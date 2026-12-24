@@ -116,7 +116,7 @@ import { isLocalSshAgent, sshAgentCommand } from "./ssh-agent.ts";
 import { vault } from "./vault.ts";
 import { access, type WaitForApproval } from "./access-cli.ts";
 import { listReadiness, ready } from "./ready.ts";
-import { discover } from "./discover.ts";
+import { discover, registering } from "./discover.ts";
 import { logLimitError, validateCommand, SHARE_FILE } from "./grammar.ts";
 import { publish } from "./publish.ts";
 import { commandHelp, overview, unknownCommand, usageHint } from "./help.ts";
@@ -2261,14 +2261,14 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         return EXIT.ok;
       }
       case "access":
-        return await access(client, mcp, io, rest, values, waitForApproval(target), identity);
+        return await access(registering(client), mcp, io, rest, values, waitForApproval(target), identity);
       case "ready":
-        return await ready(client, mcp, io, rest, values);
+        return await ready(registering(client), mcp, io, rest, values);
       case "ls":
       case "show":
       case "whoami":
       case "draft":
-        return await discover(command, client, mcp, io, rest, values);
+        return await discover(command, registering(client), mcp, io, rest, values);
       case "deploy": {
         const wait = values["wait-for-approval"];
         const approvalMs = wait === undefined ? null : Math.round(Number(wait) * 1000);
@@ -2438,7 +2438,11 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       case "connection":
         return await (
           await import("./connection.ts")
-        ).connection(target, rest[0] ?? usage("connection needs a machine."), values.json ?? false);
+        ).connection(
+          { ...target, client: registering(client) },
+          rest[0] ?? usage("connection needs a machine."),
+          values.json ?? false,
+        );
       case "stats": {
         const name = rest[0] ?? usage("stats needs a machine or a Compose card.");
         const window = windowOf(values.window);
