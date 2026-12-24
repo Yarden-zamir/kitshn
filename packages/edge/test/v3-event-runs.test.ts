@@ -168,10 +168,10 @@ it("wakes the next machine at once after exit 75, and ends the run when none is 
   expect((await op("deliveries.list", {})).data?.["deliveries"]).toContainEqual(
     expect.objectContaining({ id: lease.deliveryId, state: "failed", error }),
   );
-  expect((await jobs()).map(({ placeId, state }) => [placeId, state]).toSorted()).toEqual([
-    [box.id, "canceled"],
-    [other.id, "canceled"],
-  ]);
+  expect(Object.fromEntries((await jobs()).map(({ placeId, state }) => [placeId, state]))).toEqual({
+    [box.id]: "canceled",
+    [other.id]: "canceled",
+  });
   daemon.socket.close(1000);
   next.socket.close(1000);
 });

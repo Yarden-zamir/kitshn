@@ -10549,7 +10549,7 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     });
     await op(object, "ana", "subscriptions.create", { ...crashed, retry: { maxAttempts: 1 } });
     await op(object, mac, "events.publish", crash("c1"));
-    const { deliveryId } = (await op(object, mac, "deliveries.claim", {})).body.data?.["delivery"] as {
+    const { deliveryId } = (await op(object, mac, "deliveries.claim", {})).body.data!["delivery"] as {
       deliveryId: string;
     };
     const outcome = { _tag: "exited", code: 1, signal: null };

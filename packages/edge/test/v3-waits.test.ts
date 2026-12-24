@@ -450,7 +450,7 @@ describe("Update now", () => {
     const data = { placeId: "now-r", bootId: "b" };
     await asMachine("events.publish", { type: "place.boot", subject: "now-r", id: "now-r-boot", data });
     const claimed = await asMachine("deliveries.claim", { pinnedRecipes: true });
-    const { deliveryId } = claimed.data?.["delivery"] as { deliveryId: string };
+    const { deliveryId } = claimed.data!["delivery"] as { deliveryId: string };
     const jobId = `${deliveryId}_1`;
     await report(waiting([jobId]));
     expect(await op("place.update", { cardId: "now-r", jobIds: [jobId] })).toMatchObject({ ok: true });
