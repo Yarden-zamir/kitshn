@@ -1116,6 +1116,8 @@ async function rolloutIn(
   if (!blueGreen) stopProxy(data, cardId);
   emit(`kitshn: starting ${cardId} release ${release} in ${project} (${strategy})...\n`);
   const decoder = new TextDecoder();
+  // One that hangs would keep the app from every later deploy, and its machine from its update.
+  const hour = AbortSignal.timeout(60 * 60_000);
   const code = await runner.stream(
     [
       ...compose(project, "--project-directory", source.projectDir, "-f", "-", "up", "-d"),
@@ -1124,7 +1126,7 @@ async function rolloutIn(
       "--remove-orphans",
     ],
     (chunk) => emit(decoder.decode(chunk, { stream: true })),
-    new AbortController().signal,
+    hour,
     { cwd: source.cwd, env, stdin: config },
   );
   const tail = decoder.decode();
@@ -1147,7 +1149,12 @@ async function rolloutIn(
     }
     throw new Error(why);
   };
-  if (code !== 0) await fail(`docker compose up failed (exit code ${String(code)}).`);
+  if (code !== 0)
+    await fail(
+      hour.aborted
+        ? "kitshn stopped this deploy, because it did not end within an hour."
+        : `docker compose up failed (exit code ${String(code)}).`,
+    );
   if (blueGreen) {
     const target: Target = slotPort === null ? { unix: join(socketDir, APP_SOCKET) } : { port: slotPort };
     if (!(await waitHealthy(target, plan.healthcheck)))
