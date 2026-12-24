@@ -552,8 +552,8 @@ async function twoPeople(f: Awaited<ReturnType<typeof setup>>) {
   );
   // As the Worker runs a call without the verified login of a page.
   const plain = { identityRequest: undefined, combined: () => deployRequests(hooks) } as object;
-  const call = (op: string, args: unknown, who = "sam") =>
-    run(who, { requestId: undefined, ...plain }, {}, op, args);
+  const call = (op: string, args: unknown, who = "sam", requestId?: string) =>
+    run(who, { requestId, ...plain }, {}, op, args);
   const yes = (who: string, id: string) => {
     const { api, response } = action(who, id, "approve");
     return api.answer(response);
@@ -593,8 +593,8 @@ const changes: Record<(typeof mapOperations)[number], object> = {
   },
   "change.undo": {},
 };
-for (const op of mapOperations)
-  test(op + " asks both people, and runs once after both", async (f) => {
+for (const [op, named] of mapOperations.flatMap((op) => [[op, true] as const, [op, false] as const]))
+  test(`${op} asks both people, and runs once after both${named ? ", by its request ID" : ""}`, async (f) => {
     const { call, yes } = await twoPeople(f);
     let args = changes[op];
     if (op === "change.undo") {
@@ -604,16 +604,18 @@ for (const op of mapOperations)
     }
     const before = f.count("changes");
     const written = () => f.count("changes") + f.count("card_icons");
-    const id = pending(await call(op, args));
+    // A page names its request, and an agent may not.
+    const send = () => call(op, args, "sam", named ? "mine" : undefined);
+    const id = pending(await send());
     expect(written()).toBe(before);
     expect(yes("owner", id)).toBe(true);
-    expect(pending(await call(op, args))).toBe(id);
+    expect(pending(await send())).toBe(id);
     expect(yes("jo", id)).toBe(true);
     expect(written()).toBe(before);
-    expect(await call(op, args)).toMatchObject({ ok: true });
+    expect(await send()).toMatchObject({ ok: true });
     expect(written()).toBe(before + 1);
     // Used up: the same call never runs on these approvals again.
-    expect(await call(op, args)).not.toMatchObject({ ok: true });
+    expect(await send()).not.toMatchObject({ ok: true });
     expect(written()).toBe(before + 1);
   });
 

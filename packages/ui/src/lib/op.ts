@@ -5,6 +5,7 @@ import { mapRequestWatcher } from "./map-requests.ts";
 import { identityEnabled } from "./identity-enabled.ts";
 import {
   identityMapOperations,
+  mapOperations,
   INTENT_HEADER,
   REQUEST_HEADER,
   hasCommandReceipt,
@@ -463,15 +464,15 @@ export type PluginOpResult =
 export const isPasskeyRefusal = (result: PluginOpResult) =>
   !result.ok && "error" in result && result.error.code === "passkey";
 
+/** Whether kitshn takes this change only with the verified login of the page. */
+const isVerified = (name: string) => identityMapOperations.some((op) => op === name);
+
 /** The headers of a call: those of `init`, plus the intent when there is one. */
 function headersOf(name: string, init: RequestInit, intent: string | undefined, requestId: string): Headers {
   const headers = new Headers(init.headers);
   headers.set(REQUEST_HEADER, requestId);
   if (
-    (name === "state.read" ||
-      name === "state.access" ||
-      name === "command.status" ||
-      identityMapOperations.some((op) => op === name)) &&
+    (name === "state.read" || name === "state.access" || name === "command.status" || isVerified(name)) &&
     identityEnabled()
   )
     headers.set("Kitshn-Identity", "1");
@@ -502,7 +503,7 @@ export async function postOp(name: string, init: RequestInit, opts: CallOpOption
   const release = holdPage();
   try {
     const watch =
-      identityMapOperations.some((op) => op === name) && identityEnabled() ? mapRequestWatcher() : undefined;
+      mapOperations.some((op) => op === name) && identityEnabled() ? mapRequestWatcher() : undefined;
     const result = await resultOf(name, await send(name, init, { ...opts, requestId }));
     if (
       watch &&
@@ -513,7 +514,8 @@ export async function postOp(name: string, init: RequestInit, opts: CallOpOption
       typeof init.body === "string"
     ) {
       const headers = new Headers(init.headers);
-      headers.set("x-kitshn-request-parent", result.askId);
+      // The other changes find the request that they waited for by themselves.
+      if (isVerified(name)) headers.set("x-kitshn-request-parent", result.askId);
       const original = { ...init, headers };
       watch(result.askId, {
         op: name,
