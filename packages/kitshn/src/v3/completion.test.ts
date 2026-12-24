@@ -1,6 +1,7 @@
 import { named } from "@kitshn/core/discovery";
 import { spawnSync } from "node:child_process";
 import {
+  existsSync,
   chmodSync,
   mkdirSync,
   mkdtempSync,
@@ -16,6 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
+import { refreshNames } from "./completion-names.ts";
 import { GROUPS, commandNames, flagsFor, specsOf, type CommandSpec, type Completes } from "./commands.ts";
 import type { CliIo } from "./common.ts";
 import {
@@ -720,6 +722,18 @@ describe("names from kitshn", () => {
     expect(matching(found.candidates, "קני").map(({ value }) => value)).toEqual(["רשימת קניות app"]);
   });
 
+  it("offers a store by its ID when its name holds a comma, because --secrets takes several", () => {
+    const cards = ["סודות, בית", "Home, Keys"].map((label, index) => ({
+      id: `s${index}`,
+      label,
+      look: "vault",
+      room: "Home",
+      vault: true as const,
+    }));
+    const found = namedCandidates({ kind: "store", before: [] }, { machines: [], cards, rooms: [], ops: [] });
+    expect(values(found)).toEqual(["s0", "home-keys"]);
+  });
+
   it("sends no control character of a name to the terminal", async () => {
     for (const words of [
       ["run", ""],
@@ -762,21 +776,25 @@ describe("the kept names", () => {
     server: "https://kit.example",
     file: join(dir, "cache", "a.json"),
     stamp: null,
+    stampNow: () => over.stamp ?? null,
     ...over,
   });
-  const write = (names: Names | Why, who: Caller = caller()) =>
+  const write = (names: Names | Why, who: Caller = caller()) => {
     keep(who.file, {
       ...(typeof names === "string" ? { why: names } : { names }),
       stamp: who.stamp,
       who: null,
       until: null,
     });
+    // Whoever read them frees the lock.
+    rmSync(`${who.file}.lock`, { force: true });
+  };
 
   it("make only the first Tab wait, and are read again in the background for the next one", async () => {
     let reads = 0;
     const refresh = async () => write(of(`read ${++reads}`));
-    expect(await keptNames(caller(), noLogin, refresh)).toEqual(of("read 1"));
-    expect(await keptNames(caller(), noLogin, refresh)).toEqual(of("read 1"));
+    expect(await keptNames(caller(), noLogin, refresh, 1500)).toEqual(of("read 1"));
+    expect(await keptNames(caller(), noLogin, refresh, 1500)).toEqual(of("read 1"));
     expect(reads).toBe(1);
     const later = Date.now() + FRESH_MS + 1000;
     // The old names answer at once, although the read never ends. Another Tab of that moment starts no second read.
@@ -805,7 +823,7 @@ describe("the kept names", () => {
     writeFileSync(target, JSON.stringify({ names: of("planted"), stamp: null, who: null, until: null }));
     rmSync(file);
     symlinkSync(target, file);
-    expect(await keptNames(caller(), noLogin, async () => write(of("mine")))).toEqual(of("mine"));
+    expect(await keptNames(caller(), noLogin, async () => write(of("mine")), 1500)).toEqual(of("mine"));
     expect(readFileSync(target, "utf8")).toContain("planted");
     // A file that nobody asked for in a month goes.
     const old = join(dirname(file), "old.json");
@@ -822,7 +840,7 @@ describe("the kept names", () => {
     const planted = JSON.stringify({ names: of("planted"), stamp: null, who: null, until: null });
     writeFileSync(join(theirs, "a.json"), planted);
     let reads = 0;
-    expect(await keptNames(caller(), noLogin, async () => reads++)).toBe("no-folder");
+    expect(await keptNames(caller(), noLogin, async () => reads++, 1500)).toBe("no-folder");
     expect(reads).toBe(0);
     expect(readdirSync(theirs)).toEqual(["a.json"]);
     expect(readFileSync(join(theirs, "a.json"), "utf8")).toBe(planted);
@@ -850,7 +868,9 @@ describe("the kept names", () => {
     expect(await keptNames(caller(), noLogin, refresh, 30)).toBe("slow");
     expect(reads).toBe(1);
     utimesSync(`${caller().file}.lock`, 1, 1);
-    expect(await keptNames(caller(), noLogin, async () => (reads++, write(of("next"))))).toEqual(of("next"));
+    expect(await keptNames(caller(), noLogin, async () => (reads++, write(of("next"))), 1500)).toEqual(
+      of("next"),
+    );
     expect(reads).toBe(2);
   });
 
@@ -859,7 +879,7 @@ describe("the kept names", () => {
     const who = caller({ stamp: "alex" });
     // Somebody else signed in between the Tab and the read.
     const other = async () => keep(who.file, { names: of("of sam"), stamp: "sam", who: "sam", until: null });
-    expect(await keptNames(who, store, other)).toBe("slow");
+    expect(await keptNames(who, store, other, 1500)).toBe("slow");
   });
 
   it("end their read for sure, whatever holds it", async () => {
@@ -975,11 +995,50 @@ describe("the kept names", () => {
     expect(stamp()).not.toBe(old);
   });
 
+  it("cost no more time than the Tab has, also when a keychain is slow", async () => {
+    const slow: LoginStore = { read: () => new Promise(() => {}), write: async () => "none" };
+    keep(caller().file, { names: of("before"), stamp: "old", who: "alex", until: null });
+    const start = performance.now();
+    expect(await keptNames(caller({ stamp: "new" }), slow, () => new Promise(() => {}), 50)).toBe("slow");
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
+  it("are not kept for a login that changed while they were read, and free the lock", async () => {
+    let who = "alex@example.com";
+    const { store } = loginOf(() => token(who));
+    await kitshn();
+    const { url } = server!;
+    const read = async (stampNow: () => string, change: () => void) => {
+      const whose = caller({ server: url, stamp: "before", stampNow });
+      writeFileSync(`${whose.file}.lock`, "");
+      const credentials = () => async () => (change(), { "cf-access-client-id": "id" });
+      await refreshNames({ caller: whose, login: store, fetch, credentials });
+      expect(existsSync(`${whose.file}.lock`)).toBe(false);
+      return existsSync(whose.file)
+        ? (JSON.parse(readFileSync(whose.file, "utf8")) as { stamp: string })
+        : null;
+    };
+    mkdirSync(dirname(caller().file), { recursive: true, mode: 0o700 });
+    expect(
+      await read(
+        () => "after",
+        () => (who = "sam@example.com"),
+      ),
+    ).toBeNull();
+    // The same person with a new token is the same person.
+    expect(
+      await read(
+        () => "after",
+        () => {},
+      ),
+    ).toMatchObject({ stamp: "after", names: expect.anything() });
+  });
+
   it("end with the login that read them", async () => {
     const { store } = loginOf(() => null);
     const who = caller({ stamp: "same" });
     keep(who.file, { names: of("before"), stamp: "same", who: "alex", until: Date.now() - 1 });
-    expect(await keptNames(who, store, async () => write("signed-out", who))).toBe("signed-out");
+    expect(await keptNames(who, store, async () => write("signed-out", who), 1500)).toBe("signed-out");
   });
 
   it("still help offline, and say why there are none", async () => {

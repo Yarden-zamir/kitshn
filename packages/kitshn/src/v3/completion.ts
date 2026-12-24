@@ -612,7 +612,9 @@ export function namedCandidates(wants: Wants, names: Names): { candidates: Candi
     among
       .filter((card) => card.look !== "place")
       .map((card) => {
-        const value = words.get(card)!;
+        const word = words.get(card)!;
+        // `--secrets` takes several, with a comma between them.
+        const value = group === "Stores" && word.includes(",") ? card.id : word;
         const title = value === card.label ? "" : `${card.label} · `;
         const where = value === card.id && value !== slugOf(card.label) ? ` in ${card.room}` : "";
         return { value, about: title + card.look + where, group, id: card.id, also: [card.label] };
@@ -725,6 +727,8 @@ export interface Caller {
   readonly file: string;
   /** The files that a new or a removed `kitshn login` changes, as they are now; null when no login names the caller. */
   readonly stamp: string | null;
+  /** The same files at the time of the call. */
+  readonly stampNow: () => string | null;
 }
 
 /** The caller of a joined machine: its server, and who `--as-machine` is. */
@@ -785,19 +789,16 @@ export function callerOf(
     .update(JSON.stringify(["names-1", origin, who, who === null ? config : ""]))
     .digest("hex")
     .slice(0, 32);
+  const keyring =
+    process.platform === "darwin"
+      ? join(homedir(), "Library", "Keychains", "login.keychain-db")
+      : join(homedir(), ".local", "share", "keyrings");
+  const stampNow = () => (who === null ? stampOf([config, join(config, "login.json"), keyring]) : null);
   return {
     server,
     file: join(cacheDir(env), "complete", `${key}.json`),
-    stamp:
-      who !== null
-        ? null
-        : stampOf([
-            config,
-            join(config, "login.json"),
-            process.platform === "darwin"
-              ? join(homedir(), "Library", "Keychains", "login.keychain-db")
-              : join(homedir(), ".local", "share", "keyrings"),
-          ]),
+    stamp: stampNow(),
+    stampNow,
   };
 }
 
@@ -898,12 +899,15 @@ export async function keptNames(
   caller: Caller,
   login: LoginStore,
   refresh: () => Promise<unknown>,
-  waitMs = REMOTE_TIMEOUT_MS,
+  waitMs: number,
   now = Date.now(),
 ): Promise<Names | Why> {
   const { file, stamp } = caller;
   const lock = `${file}.lock`;
   if (!ownFolder(join(file, ".."))) return "no-folder";
+  // A keychain can take its time too.
+  const until = performance.now() + waitMs;
+  const inTime = <T>(promise: Promise<T>) => within(promise, until - performance.now()).catch(() => null);
   /** The kept file if it is for this caller: the names of a login only while that login lives and nobody else signed in. */
   const read = async (): Promise<Kept | null> => {
     const kept = readKept(file);
@@ -916,8 +920,8 @@ export async function keptNames(
     keep(file, { ...kept, stamp }, now);
     return kept;
   };
-  const kept = await read();
-  /** Starts the one read of this caller, or answers null while another Tab has one running. */
+  const kept = await inTime(read());
+  /** Starts the one read of this caller, which frees the lock, or answers null while another Tab has one running. */
   const start = (): Promise<unknown> | null => {
     const running = statSync(lock, { throwIfNoEntry: false });
     if (running !== undefined && now - running.mtimeMs > REFRESH_MS) rmSync(lock, { force: true });
@@ -928,7 +932,7 @@ export async function keptNames(
     }
     // What is there is not for this caller, so nobody may find it once the read ends without an answer.
     if (kept?.names === undefined) rmSync(file, { force: true });
-    return refresh().finally(() => rmSync(lock, { force: true }));
+    return refresh();
   };
   if (kept?.names !== undefined) {
     const age = now - statSync(file).mtimeMs;
@@ -940,13 +944,11 @@ export async function keptNames(
     }
     return kept.names;
   }
-  // The other read ends, or the time of this Tab does.
-  const until = performance.now() + waitMs;
   const other = async () => {
     while (existsSync(lock) && performance.now() < until) await new Promise((done) => setTimeout(done, 20));
   };
-  await within(start() ?? other(), waitMs).catch(() => {});
-  const fresh = await read();
+  await inTime(start() ?? other());
+  const fresh = await inTime(read());
   return fresh?.names ?? fresh?.why ?? "slow";
 }
 
@@ -1011,15 +1013,18 @@ export function matching(candidates: readonly Candidate[], typed: string): reado
 
 export interface TabIo {
   /** The kept names of the caller of the line. */
-  readonly names: () => Promise<Names | Why>;
+  readonly names: (waitMs: number) => Promise<Names | Why>;
   /** The candidates that only kitshn knows now. Without it, `answerTab` answers null for them. */
-  readonly live?: (wants: Wants, names: Names | null) => Promise<readonly Candidate[] | Why>;
+  readonly live?: (wants: Wants, names: Names | null, waitMs: number) => Promise<readonly Candidate[] | Why>;
 }
 
 /** The lines that answer one Tab (the protocol above the scripts), or null when it needs `live`. */
 export async function answerTab(tab: Extract<Tab, { refresh: false }>, io: TabIo): Promise<string[] | null> {
   const { plan, shell, held } = tab;
   const { wants } = plan;
+  // One limit for the whole Tab: a keychain, the names and a live read share it.
+  const until = performance.now() + REMOTE_TIMEOUT_MS;
+  const left = () => Math.max(0, Math.ceil(until - performance.now()));
   if (wants !== null && isLive(wants) && io.live === undefined) return null;
   let found: { readonly candidates: readonly Candidate[]; readonly note?: string | undefined } = {
     candidates: [],
@@ -1027,11 +1032,11 @@ export async function answerTab(tab: Extract<Tab, { refresh: false }>, io: TabIo
   if (wants !== null) {
     // Members, Asks and Wires come from one read of their own. A Job or a key needs the card first.
     const needs = !isLive(wants) || wants.kind === "job" || wants.kind === "store-key";
-    const names = needs ? await io.names() : null;
+    const names = needs ? await io.names(left()) : null;
     if (typeof names === "string") found = { candidates: [], note: NOTES[names] };
     else if (!isLive(wants)) found = namedCandidates(wants, names!);
     else {
-      const live = await io.live!(wants, names);
+      const live = await io.live!(wants, names, left());
       found = typeof live === "string" ? { candidates: [], note: NOTES[live] } : { candidates: live };
     }
   }
@@ -1097,7 +1102,7 @@ export async function quickTab(
     return null;
   }
   return answerTab(tab, {
-    names: async () => {
+    names: async (waitMs) => {
       const { server, asMachine } = tab.plan;
       const caller = callerOf(tab.plan, env, machine());
       if (caller === null) return "no-server";
@@ -1120,7 +1125,7 @@ export async function quickTab(
           child.once("error", () => done());
           child.unref();
         });
-      return keptNames(caller, login, refresh);
+      return keptNames(caller, login, refresh, waitMs);
     },
   });
 }

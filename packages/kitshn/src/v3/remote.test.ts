@@ -27,6 +27,7 @@ import {
 } from "./remote.ts";
 import { Session, bridgeDial, dialOf, pumpJob, relayProblem, sessionKey } from "./session.ts";
 import { runSshShim, sshShimArgs } from "./ssh-shim.ts";
+import { NAMED_OPS } from "./named-ops.testkit.ts";
 import {
   ask,
   echoJob,
@@ -119,14 +120,15 @@ function localSignal() {
 }
 
 /** What kitshn answers when the input names a card that is not on the map: a name is no id. */
-function unknownCard({ input }: Recorded): Reply | null {
+function unknownCard({ path, input }: Recorded): Reply | null {
   const { cardId, secrets = [] } = (input ?? {}) as { cardId?: string; secrets?: string[] };
   const { cards = [], places = [] } = state as { cards?: { id: string }[]; places?: { placeId: string }[] };
   const ids = new Set([...cards.map(({ id }) => id), ...places.map(({ placeId }) => placeId), "a", "b"]);
   const wrong = [...(cardId === undefined ? [] : [cardId]), ...secrets].find((id) => !ids.has(id));
   if (wrong === undefined) return null;
+  const name = path.replace(/^\/op\//, "");
   return /^[\w-]+$/.test(wrong)
-    ? refuse(`No card ${wrong}.`, "not-found")
+    ? refuse(NAMED_OPS[name]?.[1](name, wrong) ?? `No card ${wrong}.`, "not-found")
     : refuse("Invalid input.", "invalid");
 }
 
@@ -420,9 +422,10 @@ describe("names on a command line", () => {
     expect(lines.at(-1)).toContain("2 cards are named web: name one by id (q1w2e3 in Home, z9y8x7 in Team).");
     expect(paths()).toEqual([`/op/${name}`, "/op/state.read"]);
     await server!.close();
-    // The first answer stands when no card has the name, or when the map cannot be read for any reason.
-    expect(await cli(line("nobody"), done, null)).toBe(EXIT.failed);
-    expect(lines.at(-1)).toContain("No card nobody. (not-found)");
+    expect(await cli(line("climbng"), done, null)).toBe(EXIT.failed);
+    expect(lines.at(-1)).toBe("kitshn: No card that you see has the ID or the name climbng.");
+    expect(paths()).toEqual([`/op/${name}`, "/op/state.read"]);
+    // The first answer stands when the map cannot be read for any reason.
     for (const map of [
       refuse("no"),
       ask("a1"),
@@ -436,23 +439,48 @@ describe("names on a command line", () => {
       const env = { KITSHN_SERVER: server.url, KITSHN_TOKEN: "id:secret" };
       const io = { env, cwd: dir, out: () => {}, err: (text: string) => lines.push(text), write: () => {} };
       expect(await runCli(line("climbing-log"), io)).toBe(EXIT.failed);
-      expect(lines.at(-1)).toContain("No card climbing-log. (not-found)");
+      expect(lines.at(-1)).toContain(`${NAMED_OPS[name]![1](name, "climbing-log")} (not-found)`);
     }
   });
 
-  it("asks the map only for a card that is missing, not for a Job or an Action", async () => {
+  it("keeps the first answer for an id, after one read of the map", async () => {
     for (const [argv, message] of [
       [["jobs", "x7fk2p", "j-9"], "Card x7fk2p has no Job j-9."],
       [["do", "x7fk2p", "nope", "--json"], "Card x7fk2p has no Action nope."],
-      [["logs", "x7fk2p"], "No stored recipe."],
+      [["restart", "x7fk2p"], "No op compose.restart."],
     ] as const) {
-      await cli(argv, () => refuse(message, "not-found"), null);
-      expect(
-        server!.calls.map((call) => call.path),
-        argv.join(" "),
-      ).not.toContain("/op/state.read");
+      expect(await cli(argv, () => refuse(message, "not-found"), null)).toBe(EXIT.failed);
+      expect(lines.at(-1)).toContain(message);
+      expect(server!.calls.filter(({ path }) => path === "/op/state.read")).toHaveLength(1);
+      expect(server!.calls).toHaveLength(2);
       await server!.close();
     }
+    // Two calls that miss something still read it once.
+    await cli(
+      ["logs", "x7fk2p", "--plugin", "compose"],
+      () => refuse("No stored recipe.", "not-found"),
+      null,
+    );
+    await server!.close();
+    await cli(["jobs", "logs", "x7fk2p", "j-9", "--follow"], () => refuse("No Job.", "not-found"), null);
+    expect(server!.calls.filter(({ path }) => path === "/op/state.read")).toHaveLength(1);
+    await server!.close();
+    // Another refusal says nothing about the word.
+    await cli(["restart", "climbing-log"], () => refuse("Refused."), null);
+  });
+
+  it("tells a card from a store of the same name", async () => {
+    const vault = { ...twin("v1", "Climbing Log", "r-home"), capabilities: { values_meta: { config: {} } } };
+    state = { ...state, cards: [twin("c1", "Web Shop", "r-home"), { ...vault, name: "web-shop" }] };
+    const line = ["do", "c1", "go", "--json", "--secrets", "web-shop"];
+    expect(await cli(line, () => run({ kind: "started", jobId: "j" }), null), lines.join("\n")).toBe(EXIT.ok);
+    expect(op("action.go")?.input).toMatchObject({ cardId: "c1", secrets: ["v1"] });
+  });
+
+  it("changes nothing of the input of kitshn op", async () => {
+    const input = { cardId: "climbing-log", secrets: [{ id: "one" }], argv: ["ls"] };
+    await cli(["op", "exec.run", JSON.stringify(input)], () => run({}), null);
+    expect(server!.calls.map(({ path, input: sent }) => [path, sent])).toEqual([["/op/exec.run", input]]);
   });
 
   it("finds the env of an app by the name of its card, from one read of the recipe", async () => {
@@ -504,7 +532,7 @@ export default defineApps({ web: compose({ card: "x7fk2p", file: "compose.yml", 
       ["CAFÉ", "c1"],
     ]) {
       await cli(["restart", word!], () => run({ releaseTag: null }), null);
-      if (id === undefined) expect(lines.at(-1)).toContain(`No card ${word}.`);
+      if (id === undefined) expect(lines.at(-1)).toContain(`has the ID or the name ${word}.`);
       else expect(op("compose.restart")?.input, word).toEqual({ cardId: id });
       await server!.close();
     }

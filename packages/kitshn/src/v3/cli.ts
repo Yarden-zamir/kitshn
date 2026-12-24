@@ -1737,7 +1737,7 @@ async function kindOfCard(
   const stored = answer.ok ? Schema.decodeUnknownOption(StoredRecipe)(answer.data) : Option.none();
   if (Option.isSome(stored)) {
     const { cards, apps } = stored.value.current;
-    const key = Object.keys(cards).find((each) => cards[each] === client.idOf(cardId));
+    const key = Object.keys(cards).find((each) => cards[each] === client.card());
     const app = key === undefined ? undefined : apps[key];
     if (key !== undefined) {
       const kind = storedPluginKind(key, app);
@@ -1748,7 +1748,7 @@ async function kindOfCard(
     return usage(`Name the plugin of ${cardId} with --plugin, such as --plugin compose.`);
   await warnUntrusted(dir, io, await deployContext(client));
   const apps = loadRecipe(dir, io, offlineZones(io.env)).apps;
-  const entry = Object.entries(apps).find(([key, app]) => cardOf(key, app) === client.idOf(cardId));
+  const entry = Object.entries(apps).find(([key, app]) => cardOf(key, app) === client.card());
   if (entry === undefined)
     return usage(`No app of ${RECIPE_FILE} deploys to ${cardId}. Name it with --plugin.`);
   return pluginKindOf(entry[1]);
@@ -1781,23 +1781,22 @@ async function rollback(client: OpClient, io: CliIo, dir: string, word: string, 
       return app && appEnv(client, io, app, cardId, false, deployParams);
     };
   }
-  const send = async (id: string) => {
-    const env = await envOfCard(id);
+  // The env of the app follows from the id, so a name has to become one before the call goes out again.
+  const names = remote.byName(client, word);
+  const send = async () => {
+    const cardId = names.card()!;
+    const env = await envOfCard(cardId);
     return client.call("compose.rollback", {
-      cardId: id,
+      cardId,
       ...(release === undefined ? {} : { releaseTag: release }),
       ...(env === undefined ? {} : { env: env.values, secretKeys: [...env.secretKeys] }),
     });
   };
-  let cardId = word;
-  let answer = await send(cardId);
-  // The env of the app follows from the id, so a name has to become one before the call goes out again.
-  const id =
-    !answer.ok && "error" in answer ? await remote.idBehind(client, word, answer.error.message) : null;
-  if (id !== null) answer = await send((cardId = id));
+  let answer = await send();
+  if (!answer.ok && "error" in answer && (await names.again(answer.error))) answer = await send();
   const data = dataOf(client, "compose.rollback", answer) as BuiltinOutput<"compose.rollback">;
   io.out(
-    `kitshn: ${cardId} runs release ${data.releaseTag}${data.commit === null ? "" : ` (commit ${data.commit.slice(0, 7)})`}, after ${data.previousReleaseTag ?? "none"}. Kept: ${data.retainedReleases.join(", ")}.`,
+    `kitshn: ${names.card()} runs release ${data.releaseTag}${data.commit === null ? "" : ` (commit ${data.commit.slice(0, 7)})`}, after ${data.previousReleaseTag ?? "none"}. Kept: ${data.retainedReleases.join(", ")}.`,
   );
   return EXIT.ok;
 }
@@ -2038,13 +2037,15 @@ async function complete(argv: readonly string[], io: CliIo): Promise<number> {
     return EXIT.ok;
   }
   const lines = await answerTab(tab, {
-    names: async () => {
+    names: async (waitMs) => {
       const whose = caller();
-      return whose === null ? "no-server" : keptNames(whose, login, () => refreshNames(source(whose)));
+      return whose === null
+        ? "no-server"
+        : keptNames(whose, login, () => refreshNames(source(whose)), waitMs);
     },
-    live: async (wants, names) => {
+    live: async (wants, names, waitMs) => {
       const whose = caller();
-      return whose === null ? "no-server" : liveNames(source(whose), wants, names);
+      return whose === null ? "no-server" : liveNames(source(whose), wants, names, waitMs);
     },
   });
   for (const line of lines ?? []) io.out(line);
@@ -2175,10 +2176,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       : command === "jobs" && remote.isJobCommand(rest[0])
         ? rest[1]
         : rest[0];
-    const client = remote.byName(
-      direct.client,
-      [word, values.card, ...secrets].filter((each) => each !== undefined),
-    );
+    const client = remote.byName(direct.client, word ?? values.card, secrets);
     const target = { ...direct, client };
     if (command === "login")
       return await remote.login(

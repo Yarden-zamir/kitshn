@@ -11,7 +11,6 @@ import {
   personOf,
   within,
   REFRESH_MS,
-  REMOTE_TIMEOUT_MS,
   type Caller,
   type Candidate,
   type Names,
@@ -106,23 +105,29 @@ export async function refreshNames(source: Source): Promise<void> {
   }
 }
 async function readNames(source: Source): Promise<void> {
-  const { file, stamp, server } = source.caller;
-  const person = stamp === null ? null : await personOf(source.login, server).catch(() => null);
-  const kept = { stamp, who: person?.who ?? null, until: person?.until ?? null };
+  const { file, stamp, stampNow, server } = source.caller;
+  const person = () => (stamp === null ? null : personOf(source.login, server).catch(() => null));
+  const before = await person();
+  const save = async (found: { readonly names: Names } | { readonly why: Why }) => {
+    const now = stampNow();
+    const who = now === stamp ? before : await person();
+    // Another login since then: these names are not for that person.
+    if (who?.who === before?.who)
+      keep(file, { ...found, stamp: now, who: who?.who ?? null, until: who?.until ?? null });
+  };
   let connection;
   try {
     connection = await connect(source, REFRESH_MS);
   } catch {
-    return keep(file, { ...kept, why: "signed-out" });
+    return save({ why: "signed-out" });
   }
   try {
     const support = await connection.support();
-    const names = namesOf(await passiveState(connection.client, support), support.tools);
-    keep(file, { ...kept, names });
+    await save({ names: namesOf(await passiveState(connection.client, support), support.tools) });
   } catch (error) {
     const why = whyOf(error);
     // The names of before still help without a network. Nobody keeps them after a refusal.
-    if (why !== "offline" || !existsSync(file)) keep(file, { ...kept, why });
+    if (why !== "offline" || !existsSync(file)) await save({ why });
   }
 }
 
@@ -131,14 +136,8 @@ export async function liveNames(
   source: Source,
   wants: Wants,
   names: Names | null,
+  waitMs: number,
 ): Promise<readonly Candidate[] | Why> {
-  let connection: Awaited<ReturnType<typeof connect>>;
-  try {
-    connection = await connect(source, REMOTE_TIMEOUT_MS);
-  } catch {
-    return "signed-out";
-  }
-  const { client } = connection;
   const card = () => {
     const word = wants.before[0] ?? "";
     const found = named(names === null ? [] : cardsAndMachines(names.machines, names.cards), word);
@@ -146,7 +145,10 @@ export async function liveNames(
     const [one, other] = vaults.length > 0 && wants.kind === "store-key" ? vaults : found;
     return other === undefined ? (one?.id ?? word) : null;
   };
-  const read = async (): Promise<readonly Candidate[]> => {
+  const read = async (): Promise<readonly Candidate[] | Why> => {
+    const connection = await connect(source, waitMs).catch(() => null);
+    if (connection === null) return "signed-out";
+    const { client } = connection;
     const support = await connection.support();
     switch (wants.kind) {
       case "store-key": {
@@ -213,5 +215,5 @@ export async function liveNames(
         return [];
     }
   };
-  return within(read(), REMOTE_TIMEOUT_MS).catch(whyOf);
+  return within(read(), waitMs).catch(whyOf);
 }

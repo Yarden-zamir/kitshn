@@ -379,57 +379,52 @@ export function findStore({ cards, rooms }: Pick<State, "cards" | "rooms">, word
 /** A vault: a card with `values_meta`, which `vault list` names. */
 export const isVault = (card: Pick<CardRef, "configs">) => card.configs["values_meta"] !== undefined;
 
-/** The map without a request for approval, or null when it cannot be read for any reason. */
-const mapIfAny = (client: OpClient) => readState(client, {}, { noAsk: true }).catch(() => null);
-
-/** Whether kitshn says that no card has the id `word`, or `word` has not the form of one. */
-const isNoId = (word: string, message: string) =>
-  message.includes(`No card ${word}.`) || !REQUEST_ID.test(word);
+/** A client for a line that names a card or stores, each by its id or its name. */
+export interface NamedClient extends OpClient {
+  /** The id of the card, as far as a call needed it. */
+  readonly card: () => string | undefined;
+  /** Whether the names of the line became ids after `error`, so the call is worth another try. */
+  readonly again: (error: OpError | undefined) => Promise<boolean>;
+}
 
 /**
- * The id of the card whose name is `word`, once kitshn refused `word` as an id with `message`. null: the refusal
- * stands. So an id costs no read of the map, and a map that cannot be read changes nothing.
+ * Sends the words as they are, because an id needs no map. Once kitshn finds something missing, the map says what each
+ * word is: the id of a card, its name, or neither. It is read once, without a request for approval, and an answer of
+ * kitshn stands when it cannot be read.
  */
-export async function idBehind(client: OpClient, word: string, message: string): Promise<string | null> {
-  const state = isNoId(word, message) ? await mapIfAny(client) : null;
-  const id = state === null ? undefined : findCard(state, word)?.id;
-  return id === undefined || id === word ? null : id;
-}
-
-/** A client that sends `words` as ids, and the id behind a name once kitshn knows no such id. */
-export interface NamedClient extends OpClient {
-  /** The id that stood behind `word`, once a call needed it. */
-  readonly idOf: (word: string) => string;
-}
-export function byName(client: OpClient, words: readonly string[]): NamedClient {
-  const ids = new Map<string, string>();
-  const idOf = (word: string) => ids.get(word) ?? word;
-  let state: State | null | undefined;
-  const call = async (name: string, input: unknown, options?: CallOptions) => {
-    for (;;) {
-      const { cardId, secrets } = isRecord(input) ? input : {};
-      const stores = Array.isArray(secrets) ? secrets.map(String) : [];
-      const sent = {
-        ...(isRecord(input) ? input : {}),
-        ...(typeof cardId === "string" ? { cardId: idOf(cardId) } : {}),
-        ...(stores.length > 0 ? { secrets: stores.map(idOf) } : {}),
-      };
-      const answer = await client.call(name, isRecord(input) ? sent : input, options);
-      if (answer.ok || !("error" in answer)) return answer;
-      const { message } = answer.error;
-      const word = [cardId, ...stores].find(
-        (each): each is string =>
-          typeof each === "string" && words.includes(each) && !ids.has(each) && isNoId(each, message),
-      );
-      if (word === undefined) return answer;
-      state ??= await mapIfAny(client);
-      if (state === null) return answer;
-      const id = (word === cardId ? findCard(state, word) : findStore(state, word))?.id;
-      if (id === undefined || id === word) return answer;
-      ids.set(word, id);
-    }
+export function byName(client: OpClient, card?: string, stores: readonly string[] = []): NamedClient {
+  const words = [...(card === undefined ? [] : [card]), ...stores];
+  let ids = { card, stores };
+  let asked = false;
+  const again = async (error: OpError | undefined) => {
+    const noId = error?.code === "invalid" && words.some((word) => !REQUEST_ID.test(word));
+    if (asked || words.length === 0 || (error?.code !== "not-found" && !noId)) return false;
+    asked = true;
+    const state = await readState(client, {}, { noAsk: true }).catch(() => null);
+    if (state === null) return false;
+    const idOf = (find: typeof findCard | typeof findStore) => (word: string) =>
+      find(state, word)?.id ?? fail(`No card that you see has the ID or the name ${safeText(word)}.`);
+    ids = {
+      card: card === undefined ? undefined : idOf(findCard)(card),
+      stores: stores.map(idOf(findStore)),
+    };
+    return ids.card !== card || ids.stores.some((id, index) => id !== stores[index]);
   };
-  return { server: client.server, call, idOf } as NamedClient;
+  const call = async (name: string, input: unknown, options?: CallOptions) => {
+    // Only the words of the line, never what else an input holds, such as the one of `kitshn op`.
+    const hasCard = isRecord(input) && card !== undefined && input["cardId"] === card;
+    const hasStores = isRecord(input) && stores.length > 0 && input["secrets"] === stores;
+    if (!hasCard && !hasStores) return client.call(name, input, options);
+    const send = () =>
+      client.call(
+        name,
+        { ...input, ...(hasCard && { cardId: ids.card }), ...(hasStores && { secrets: ids.stores }) },
+        options,
+      );
+    const answer = await send();
+    return !answer.ok && "error" in answer && (await again(answer.error)) ? send() : answer;
+  };
+  return { server: client.server, call, card: () => ids.card, again } as NamedClient;
 }
 
 // ── Sessions ────────────────────────────────────────────────────────────────
