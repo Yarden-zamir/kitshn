@@ -115,6 +115,20 @@ export default defineApp(site({ output: seen || "none" }));
     expect(() => evaluateRecipe(dir, inputs(), { PATH: process.env["PATH"] })).toThrow(
       "export default defineApp",
     );
+    writeFileSync(join(dir, "kitshn.recipe.ts"), `import { $ } from "bun";\nexport default $;\n`);
+    expect(() => evaluateRecipe(dir, inputs(), { PATH: process.env["PATH"] })).toThrow(
+      'imports "bun", and a deploy reads it with Node. Import it in your function: await import("bun").',
+    );
+    // A recipe that goes on without it is fine.
+    writeFileSync(
+      join(dir, "kitshn.recipe.ts"),
+      `import { defineApp, site } from "kitshn";
+try { await import("bun"); } catch (error) { console.warn(error.message); }
+export default defineApp(site({ output: "dist" }));\n`,
+    );
+    expect(evaluateRecipe(dir, inputs(), { PATH: process.env["PATH"] })).toEqual({
+      app: { site: { output: "dist" } },
+    });
   });
 });
 

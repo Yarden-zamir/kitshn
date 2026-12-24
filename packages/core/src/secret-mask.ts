@@ -24,7 +24,8 @@ export const secretValuesOf = (
 
 /**
  * Every form in which a secret may show up in output: the raw value, its URL encoding, its base64 (UTF-8) and its
- * JSON string escape, and the same for each line of a multiline secret. Sorted longest first, so a scan takes the
+ * JSON string escape, the same for each line of a multiline secret, and with each run of white space as one space, as a
+ * shell prints an unquoted variable. Sorted longest first, so a scan takes the
  * longest match at a position.
  */
 export const expandSecretVariants = (secrets: readonly string[]): readonly string[] => {
@@ -38,6 +39,7 @@ export const expandSecretVariants = (secrets: readonly string[]): readonly strin
   };
   for (const secret of secrets) {
     add(secret);
+    add(secret.trim().replace(/\s+/g, " "));
     if (!secret.includes("\n")) continue;
     for (const line of secret.split("\n")) add(line.endsWith("\r") ? line.slice(0, -1) : line);
   }

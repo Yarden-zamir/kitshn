@@ -218,6 +218,9 @@ export async function tunnelGate(
     req.pipe(upstream);
   };
   const server = createServer((req, res) => void forward(req, res).catch(() => res.destroy()));
+  // `cloudflared` uses an idle connection again for up to 90 s. With the default of 5 s, a request that
+  // arrives while this end closes fails with 502.
+  server.keepAliveTimeout = 120_000;
   server.on("upgrade", (req: IncomingMessage, client: Socket, head: Buffer) => {
     client.on("error", () => client.destroy());
     const location = secureAddress(req);

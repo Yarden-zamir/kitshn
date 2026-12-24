@@ -155,13 +155,12 @@ export function eventInput(input: unknown, data: unknown): Readonly<Record<strin
   return fill(input) as Readonly<Record<string, unknown>>;
 }
 
-/** Whether a machine runs it for a commit of GitHub, so that the commit shows how it ended. */
-export const buildsCommit = (spec: Pick<SubscriptionShape, "on" | "handler">): boolean =>
-  spec.handler.kind !== "op" && namesCommit(spec.on);
-
-/** Whether each machine gets one chance to run it, and a failure is the result: a command that builds a commit. */
+/**
+ * Whether a command or a function builds a commit: each machine gets one chance to run it, a failure is the result, and
+ * the commit shows how it ended.
+ */
 export const oneChance = (spec: Pick<SubscriptionShape, "on" | "handler">): boolean =>
-  spec.handler.kind === "command" && namesCommit(spec.on);
+  spec.handler.kind !== "op" && namesCommit(spec.on);
 
 /**
  * How the runs of a subscription get along. Runs that put `files` into the release of the same tag would delete each
@@ -221,7 +220,7 @@ export function subscriptionShapeProblems(
       if (spec[field] !== undefined)
         problems.push({
           path: field,
-          message: `A command of a GitHub event gets one chance on each machine of runOn, so it takes no ${field}.`,
+          message: `A build of a commit gets one chance on each machine of runOn, so it takes no ${field}.`,
         });
   // The author of a pull request writes the code that would read them.
   if (spec.on === "github.pr_synced" && spec.secrets !== undefined)
@@ -231,10 +230,10 @@ export function subscriptionShapeProblems(
         "A subscription to pull requests gets no keys. They go only to a commit on the default branch: use github.pushed or github.tagged.",
     });
   if (spec.files !== undefined && handler.kind !== "op") {
-    if (handler.kind !== "command" || spec.on !== "github.tagged")
+    if (spec.on !== "github.tagged")
       problems.push({
         path: "files",
-        message: "Files go into the GitHub release of a tag, so only a command of github.tagged takes them.",
+        message: "Files go into the GitHub release of a tag, so only a build of github.tagged takes them.",
       });
     if (spec.concurrency?.key === "sha")
       problems.push({
@@ -253,7 +252,7 @@ export function subscriptionShapeProblems(
     problems.push({
       path: "fallback",
       message:
-        "fallback names a workflow that builds a commit, so it is for a command of github.pushed, github.tagged or github.pr_synced.",
+        "fallback names a workflow that builds a commit, so it is for a command or a function of github.pushed, github.tagged or github.pr_synced.",
     });
   if (spec.fallback !== undefined && spec.catchUp === true)
     problems.push({

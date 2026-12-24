@@ -3,6 +3,10 @@
 // The daemon sends `start` with the `kitshn` module, the child asks for heartbeats and sends its outcome. A callback
 // that throws sends `failed` with no message, as a message may hold a secret.
 import type { Outcome } from "@kitshn/core/client";
+import { repoSlug } from "kitshn";
+import type { runtimeModule } from "kitshn/recipe-callback";
+import type { Lease } from "./deliveries.ts";
+import { type CheckoutRequest, decodeFullName } from "./event-checkout.ts";
 
 /** What the child needs of the delivery; its folder is its working directory. */
 export interface ChildStart {
@@ -18,6 +22,26 @@ export interface ChildStart {
   readonly checkpoint: unknown;
   /** The copy of the file that the event is about. Missing for an event without one. */
   readonly file?: { readonly path: string };
+}
+
+/** What a function gets that builds a commit (`BUILD_CHILD` of kitshn/recipe-callback), as JSON on its stdin. */
+export interface BuildStart extends Pick<ChildStart, "name" | "inputs" | "event" | "attempt"> {
+  /** The checkout of the deploy, where the child starts. It goes to `commit` right before the call. */
+  readonly folder: string;
+  readonly commit?: string;
+  readonly runtime: ReturnType<typeof runtimeModule>;
+}
+
+/** What every function gets, from its lease and the repo of its code. */
+export function callOf(name: string, lease: Lease, repo: CheckoutRequest["repo"], zone: string | null) {
+  if (zone === null) throw new Error("kitshn has named no zone for this machine yet");
+  const [owner, repoName] = decodeFullName(repo.fullName).split("/") as [string, string];
+  return {
+    name,
+    inputs: { zone, zones: [zone], repo: { owner, name: repoName, slug: repoSlug(repoName) } },
+    event: lease.event,
+    attempt: lease.attempt,
+  };
 }
 
 export type ToChild =

@@ -69,7 +69,7 @@ const formsOf = (folder: string) => {
   }
 };
 
-/** Reads the output of one command in the checkout `folder` as it comes, and keeps only its end. */
+/** Reads the output of one build in its checkouts as it comes, and keeps only its end. */
 export class PrintedLog {
   #log = "";
   /** The start of the log is not there any more. */
@@ -82,12 +82,12 @@ export class PrintedLog {
 
   readonly #values: readonly string[];
 
-  constructor(folder: string, maskValues: readonly string[], home = homedir()) {
+  constructor(folders: readonly string[], maskValues: readonly string[], home = homedir()) {
     this.#values = expandSecretVariants(maskValues);
     // A name that goes on is another folder.
     const end = "(?![A-Za-z0-9_-])";
     this.#paths = [
-      ...formsOf(folder).flatMap(
+      ...folders.flatMap(formsOf).flatMap(
         (each) =>
           [
             [folderPattern(each, "[\\\\/]+(?=[^\\s\\\\/])"), ""],
@@ -131,7 +131,7 @@ export class PrintedLog {
   /** The job-shim masked what the command wrote. A value with a control character in it is whole only now. */
   #masked = (text: string) => scrubSecrets(text, this.#values);
 
-  readonly clean = (line: string) => this.#masked(this.#plain(line));
+  readonly clean = (text: string) => this.#masked(text.replaceAll(/[^\n]+/g, (line) => this.#plain(line)));
 
   end(): Printed {
     for (const stream of ["stdout", "stderr"] as const) {
@@ -139,8 +139,7 @@ export class PrintedLog {
       this.#open[stream] = "";
       if (rest !== "") this.#keep(rest);
     }
-    const lines = this.#log.split("\n").map((line) => this.#plain(line));
-    const all = Buffer.from(this.#masked(lines.join("\n")).trim());
+    const all = Buffer.from(this.clean(this.#log).trim());
     let from = Math.max(0, all.length - MAX_LOG_TAIL_BYTES);
     // Never the second half of a character.
     while ((all[from]! & 0xc0) === 0x80) from += 1;
