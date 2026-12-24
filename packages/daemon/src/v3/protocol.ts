@@ -71,9 +71,10 @@ import type { JWTPayload } from "jose";
  * Minor 4.14 runs the command of an event as a Job, for a GitHub event in a checkout of its commit. An older daemon gets
  * no run of an event until it has its update (`speaksEventJobs`): it would run the command in the home folder.
  *
- * Minor 4.16 passes the calls of hooks, op buttons and notifications of its Sites on to kitshn, and writes the rows of
- * their inbound webhooks. An older daemon would serve no data at all for a Site with such a feature, so it never gets to
- * see one (`speaksSiteCalls`). 4.15 belongs to the files of a release.
+ * Minor 4.15 puts the `files` of a run into the GitHub release of its tag. A run waits for a daemon that can do this too.
+ *
+ * Minor 4.16 passes the calls of hooks, op buttons and notifications of its Sites on to kitshn. A Site with such a
+ * feature waits for a daemon that can do this (`speaksSiteCalls`).
  */
 export const V3_PROTOCOL = "4.16.0";
 /** The `installation` of a machine that joined before its daemon named one. */
@@ -101,8 +102,8 @@ function atLeast(protocol: string, major: number, minor: number): boolean {
   );
 }
 
-/** Whether a daemon that named `protocol` runs the command of an event as a Job (4.14 or later). */
-export const speaksEventJobs = (protocol: string) => atLeast(protocol, 4, 14);
+/** Whether a daemon that named `protocol` runs the command of an event as a Job, and publishes its files (4.15 or later). */
+export const speaksEventJobs = (protocol: string) => atLeast(protocol, 4, 15);
 
 /** Whether a daemon that named `protocol` serves a Site with hooks, op buttons, webhooks, notifications or crons (4.16). */
 export const speaksSiteCalls = (protocol: string) => atLeast(protocol, 4, 16);

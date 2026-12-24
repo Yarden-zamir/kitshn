@@ -41,13 +41,13 @@ describe("Sparkline", () => {
         max={100}
         tone="info"
         format={(value) => `${value}%`}
-        cap={{ value: 90, label: "Cap 90%" }}
+        cap={{ value: 90, label: "Limit 90%" }}
         markers={[{ at: 2000, label: "Deploy succeeded at 10:00" }]}
       />,
     );
     expect(document.querySelector(".spark-cap")).not.toBeNull();
     expect(screen.getByText("peak 80%")).toBeTruthy();
-    expect(screen.getByText("Cap 90%")).toBeTruthy();
+    expect(screen.getByText("Limit 90%")).toBeTruthy();
     const marker = screen.getByRole("button", { name: "Deploy succeeded at 10:00" });
     await userEvent.tab();
     await userEvent.tab();
@@ -87,8 +87,8 @@ describe("CardStats", () => {
     expect(cap.textContent).toContain(`All previews of ${DEMO_PREVIEW_LIMITS.group} share 1 CPU and 256 MiB`);
     const status = screen.getByRole("status");
     expect(status.textContent).toContain("OOMKILLED");
-    expect(status.textContent).toContain("shared memory cap of the previews (256 MiB)");
-    expect(screen.getByText("Cap 256 MiB")).toBeTruthy();
+    expect(status.textContent).toContain("shared memory limit of the previews (256 MiB)");
+    expect(screen.getByText("Limit 256 MiB")).toBeTruthy();
     expect(within(screen.getByRole("list", { name: "Containers of pr-88" })).getByText("OOM")).toBeTruthy();
   });
 

@@ -12,9 +12,11 @@ import {
   pluginKindOf,
   validateRecipe,
   storedPluginKind,
+  subscriptionSpecOf,
   APP_FIELD_NAMES,
   type Apps,
   type CommandAction,
+  type RecipeSubscription,
 } from "./recipe.ts";
 import { composeAccessFields } from "./cli.ts";
 import { composeAccessLines } from "./recipe-cli.ts";
@@ -661,6 +663,18 @@ describe("the subscriptions of a recipe (section 1.6)", () => {
         }),
       ),
     ).toEqual([]);
+  });
+
+  it("gives a build the keys of its own app for `secrets: true`", () => {
+    const own = { ...command, secrets: true } as const;
+    expect(validateRecipe(box({ login: own }))).toEqual([]);
+    const at = { appCard: "app-1", machine: null, source: "o/app" };
+    expect(subscriptionSpecOf("login", own as RecipeSubscription, at)).toMatchObject({ secrets: ["app-1"] });
+    const named = { ...command, secrets: ["v-1"] } as unknown as RecipeSubscription;
+    expect(subscriptionSpecOf("login", named, at)).toMatchObject({ secrets: ["v-1"] });
+    expect(validateRecipe(box({ login: { ...own, on: "github.pr_synced" } }))).toMatchObject([
+      { path: "box.subscriptions.login.secrets" },
+    ]);
   });
 
   it("says what is wrong with each handler, and where", () => {

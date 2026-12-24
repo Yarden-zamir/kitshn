@@ -531,6 +531,7 @@ const startsDeliveries = (name: string, data: unknown) =>
     : name === "deliveries.replay" ||
       // The machine can have given its run back, or left room for the next one.
       name === "deliveries.complete" ||
+      name === "deliveries.stopped" ||
       (name === "pause.set" && (data as { readonly paused: boolean }).paused === false);
 
 /** Every tab socket has this tag, so live events never go to daemon sockets. A colon cannot be part of a Member id. */

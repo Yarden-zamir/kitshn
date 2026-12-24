@@ -155,6 +155,7 @@ import {
 } from "./passes.ts";
 import { executionContext, jobAudience, type Broadcast } from "./events.ts";
 import { cardTitle, findLeaf, loadGraph, daemonCaller } from "./graph.ts";
+import { unattendedGraph } from "./unattended.ts";
 import {
   DAEMON_EXPOSURES_KIND,
   claimedHostnames,
@@ -1484,13 +1485,18 @@ export class ConnectBridge {
       const how = event.kind === "exit" ? { code: event.code, signal: event.signal } : {};
       const run = this.events.exited(job.id, how, Date.now());
       if (run === "leased") return;
-      if (run === "ended")
-        return this.publish(
+      if (run === "ended") {
+        this.publish(
           this.events
             .takeJobs()
             .flatMap((id) => store.getJob(sql, id) ?? [])
             .map(jobEvent),
         );
+        // The next run of its tag waited for this end.
+        for (const place of this.events.wakePlaces(Date.now(), () => unattendedGraph(sql)))
+          this.wakeDeliveries(place);
+        return;
+      }
     }
     // A deploy Session (`deploy.start`) ends with its release, which the card keeps (`jobDone`).
     if (event.kind === "exit" && event.deploy !== undefined && job.kind === "deploy")

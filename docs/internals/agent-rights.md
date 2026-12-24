@@ -70,7 +70,7 @@ Approval records consent. Target readiness is checked when requesting and retryi
 
 ## GitHub tokens
 
-- **K-1761** A repo token with "read" holds Contents read and Metadata read. "write" holds Contents write, Pull requests write and Metadata read. No token gives Workflows, Secrets, Administration or Issues.
+- **K-1761** A repo token with "read" holds Contents read and Metadata read. "write" holds Contents write, Pull requests write and Metadata read. "release" holds Contents write and Metadata read, and needs the same rights as "write". No token gives Workflows, Secrets, Administration or Issues.
 - **K-1762** `github.mint_token` makes an installation token for one repo only, with the permissions of K-1761. GitHub fixes its life at 1 hour. When kitshn knows the repo id, it checks it, so a rename or a new repo with the old name gets no token.
 - **K-1766** An owner without the App gets "the kitshn App is not installed on <owner>" and no token.
 - **K-1767** A blocked workflow run never deploys by itself. After an owner allows it, `github.rerun_on_allow` starts that run again through the GitHub App, with a token that holds only Actions (K-718).

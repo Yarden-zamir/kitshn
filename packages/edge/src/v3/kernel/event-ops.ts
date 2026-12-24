@@ -12,6 +12,7 @@ import {
   eventOps,
   isEventOpName,
   machinePlace,
+  repoIdOf,
   type CardId,
   type ChangeId,
   type SubscriptionSpec,
@@ -264,14 +265,25 @@ async function credentials(
   if (held === null) throw fenced();
   const { owner, spec } = held.sub;
   if (held.row.target !== "machine") throw fenced();
+  if (lease.release === true && spec.files === undefined)
+    throw refused("This subscription puts no files into a release.");
   const problem = deliveryProblem(graph, held.sub, held.row, now, placeId);
   if (problem !== null) throw refused(`Refused: ${problem}`);
+  const event = JSON.parse(held.row.event) as EventEnvelope;
+  /** Somebody can link the card to another repository while its run waits or goes on. */
+  const mustBeItsRepo = (current: Graph) => {
+    const card = current.cards.get(event.subject);
+    const { repo: name, repoId } = event.data as EventPayload<"github.tagged">;
+    if (oneChance(spec) && card !== undefined && repoIdOf(card) !== repoId)
+      throw refused(`${event.subject} belongs to another repository now, and this event is from ${name}.`);
+  };
+  mustBeItsRepo(graph);
   if (runAs === undefined)
     throw new OpFailure("not-found", "This kitshn reads no credentials of deliveries.");
   const secrets: Record<string, string> = {};
   const secretKeys = new Set<string>();
   // In order: a later card wins a key that two give, and with it whether the key is a secret.
-  for (const cardId of spec.secrets ?? []) {
+  for (const cardId of lease.release === true ? [] : (spec.secrets ?? [])) {
     const data = (await asSubscriber(runAs, owner, "secrets.inject", { cardId, keys: null })) as {
       readonly values: Readonly<Record<string, string>>;
       readonly secretKeys: readonly string[];
@@ -284,11 +296,11 @@ async function credentials(
   }
   let repo: EventOpOutput<"deliveries.credentials">["repo"] = null;
   if (spec.handler.kind === "recipe" || oneChance(spec)) {
-    const cardId =
-      spec.handler.kind === "recipe"
-        ? (spec.handler.repo as CardId)
-        : (JSON.parse(held.row.event) as EventEnvelope).subject;
-    const token = (await asSubscriber(runAs, owner, "github.mint_token", { cardId, permission: "read" })) as {
+    const cardId = spec.handler.kind === "recipe" ? (spec.handler.repo as CardId) : event.subject;
+    const token = (await asSubscriber(runAs, owner, "github.mint_token", {
+      cardId,
+      permission: lease.release === true ? "release" : "read",
+    })) as {
       readonly token: string;
       readonly expiresAt: string;
       readonly defaultBranch: string;
@@ -306,6 +318,7 @@ async function credentials(
     deliveryProblem(unattendedGraph(sql), still.sub, still.row, at, placeId) !== null
   )
     throw fenced();
+  mustBeItsRepo(unattendedGraph(sql));
   return { secrets, secretKeys: [...secretKeys], repo };
 }
 
@@ -622,6 +635,7 @@ function run(
             leased.target.handler.kind === "recipe" ||
             oneChance(leased.sub.spec),
           timeoutMs: leased.sub.spec.timeout ?? DEFAULT_HANDLER_TIMEOUT_MS,
+          ...(leased.sub.spec.files === undefined ? {} : { files: leased.sub.spec.files }),
         },
       });
     }

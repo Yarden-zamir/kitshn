@@ -24,7 +24,7 @@ type JobSeen = {
 };
 
 /** An app with a repository, whose tags build on `runOn`. */
-async function app(cardId: string, repoId: string, runOn: string[]) {
+async function app(cardId: string, repoId: string, runOn: string[], files?: string[]) {
   await dev("/api/state");
   await runInDurableObject(kernel(), (_, state) =>
     putCard(
@@ -42,6 +42,7 @@ async function app(cardId: string, repoId: string, runOn: string[]) {
       where: { subject: cardId },
       runOn,
       handler: { kind: "command", run: "make release" },
+      ...(files && { files }),
     },
     "subscriptionId",
   );
@@ -152,6 +153,35 @@ it("stops a run for whoever controls the app, also while its machine is away, an
   expect(await again()).toMatchObject({ ok: true });
   back.socket.close(1000);
   next.socket.close(1000);
+});
+
+it("starts the newest run of a tag as soon as the machine of the older one says that it is gone", async () => {
+  const box = await machine("tag-box");
+  const daemon = await box.daemon(V3_PROTOCOL);
+  const { tag } = await app("tag-app", "504", [box.id], ["*.dmg"]);
+  const ends = {
+    stopped: (lease: Lease) =>
+      box.op("deliveries.stopped", { deliveryId: lease.deliveryId, attempt: lease.attempt }),
+    // It comes back without its lease, so only the end of the process says it.
+    report: async (lease: Lease) => {
+      const event = { kind: "exit", code: null, signal: "KILL" };
+      const jobId = `${lease.deliveryId}_1`;
+      daemon.socket.send(JSON.stringify({ type: "job-report", jobId, event }));
+    },
+  };
+  for (const [name, finish] of Object.entries(ends)) {
+    await tag(`${name}-1`);
+    const old = (await claim(box))!;
+    await tag(`${name}-2`);
+    expect(await claim(box)).toBeNull();
+    const woken = daemon.messages.filter(({ type }) => type === "deliveries.wake").length;
+    await finish(old);
+    expect(await daemon.until("deliveries.wake", woken + 1), name).toBeDefined();
+    const next = (await claim(box))!;
+    expect(next.deliveryId).not.toBe(old.deliveryId);
+    await complete(box, next, 1);
+  }
+  daemon.socket.close(1000);
 });
 
 it("wakes the next machine at once after exit 75, and ends the run when none is left", async () => {
