@@ -124,15 +124,12 @@ export const webSocket: OpenSocket = (url, headers, events) => {
 
 /** The code of a connection that broke with no close frame. */
 const LOST = 1006;
-/** The connection went away, or the machine did for a moment: the same work can go on over a new Session. */
-const PASSING_CLOSES: ReadonlySet<number> = new Set([
-  LOST,
-  1001,
-  1011,
-  1012,
-  SESSION_CLOSE.lease,
-  SESSION_CLOSE.update,
-]);
+/**
+ * Whether the same work can go on over a new Session: the connection broke, or the machine updates, restarts or lost
+ * kitshn for a moment. No other Session gets past these three.
+ */
+const isPassing = (code: number) =>
+  code !== SESSION_CLOSE.pass && code !== SESSION_CLOSE.revoked && code !== SESSION_CLOSE.protocol;
 
 /** What one close code of a Session means to the caller. */
 export function closeText(code: number, reason: string): string {
@@ -155,9 +152,9 @@ export function closeText(code: number, reason: string): string {
 export class SessionError extends CliError {
   /** Whether the work can go on over a new Session. */
   readonly passing: boolean;
-  constructor(message: string, code?: number) {
+  constructor(message: string, passing = false) {
     super(message);
-    this.passing = code !== undefined && PASSING_CLOSES.has(code);
+    this.passing = passing;
   }
 }
 
@@ -473,9 +470,9 @@ export class Session {
           // 1006 before the nonce: the dial failed (no HTTP 101). After `nonce` (phase `ready`), the socket already
           // upgraded and the daemon may have redeemed the Pass, so probing the relay would only see a spent Pass.
           if (code !== 1006 || phase !== "nonce")
-            return reject(new SessionError(closeText(code, reason), code));
+            return reject(new SessionError(closeText(code, reason), isPassing(code)));
           void problem(failure).then(
-            (text) => reject(new SessionError(text, code)),
+            (text) => reject(new SessionError(text, isPassing(code))),
             (error: unknown) => reject(new SessionError(errorText(error))),
           );
         },
@@ -737,7 +734,7 @@ export async function pumpJob(session: Session, io: JobIo): Promise<JobExit> {
           throw error;
         });
   const ended = session.ended.then(({ code, reason }) => {
-    throw new SessionError(closeText(code, reason), code);
+    throw new SessionError(closeText(code, reason), isPassing(code));
   });
   const result = await Promise.race([exit, ended, stdinFailed]).then(
     (value) => ({ value }),

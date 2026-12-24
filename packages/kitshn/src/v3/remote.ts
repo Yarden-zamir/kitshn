@@ -12,6 +12,7 @@ import {
   SESSION_CLOSE,
   askResubmits,
   sessionHostname,
+  storageText,
 } from "@kitshn/core/client";
 import { wordsFor } from "@kitshn/core/discovery";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -1125,6 +1126,7 @@ function channel() {
     readonly dropped: (error: Error) => void;
   };
   const items: Item[] = [];
+  let size = 0;
   let ended = false;
   let stopped = false;
   let failure: unknown;
@@ -1134,12 +1136,17 @@ function channel() {
     push: (bytes: Uint8Array) =>
       new Promise<void>((taken, drop) => {
         if (stopped) return drop(dropped());
+        size += bytes.byteLength;
         items.push({ bytes, taken, dropped: drop });
         wake?.();
       }),
     end: () => {
       ended = true;
       wake?.();
+    },
+    /** The bytes that went in. */
+    get size() {
+      return size;
     },
     /** Ends the channel from the side that takes the bytes. True when the side that pushes had not ended yet. */
     get finished() {
@@ -1200,9 +1207,24 @@ function valueOf<T>(result: PromiseSettledResult<T>): T {
 
 // The source identifies folders before a receiver starts. Each regular-file endpoint runs once,
 // under its own fresh Pass. Only a successful source exit becomes EOF at the receiver.
-async function copyRegular(remote: Remote, source: CpEnd, sink: CpEnd, route: SessionRoute) {
+async function copyOnce(remote: Remote, source: CpEnd, sink: CpEnd, route: SessionRoute, file: FileCopy) {
   const { COPY_COMMAND, copyEndpoint } = await import("./send.ts");
-  const sourcePlace = source.kind === "remote" ? await machineOf(remote.client, source.target) : null;
+  /** After a break, kitshn or the machine can be away for a moment too. */
+  const passing = async <T>(call: Promise<T>) => {
+    try {
+      return await call;
+    } catch (error) {
+      const { problem, again } = readProblem(remote.io, error);
+      throw file.again && again ? new SessionError(problem, true) : error;
+    }
+  };
+  const placeOf = async (end: CpEnd) => {
+    if (end.kind === "local") return null;
+    const place = file.places.get(end.target) ?? (await machineOf(remote.client, end.target));
+    file.places.set(end.target, place);
+    return place;
+  };
+  const sourcePlace = await placeOf(source);
   const paths = (sourcePlace ? onWindows(sourcePlace, source.path) : process.platform === "win32")
     ? win32
     : posix;
@@ -1222,18 +1244,14 @@ async function copyRegular(remote: Remote, source: CpEnd, sink: CpEnd, route: Se
   ) => {
     if (!place) return copyEndpoint(argv, remote.io.cwd, stdin, stdout, () => abort.signal.throwIfAborted());
     const key = await sessionKey();
-    const grant = grantOf(
-      "exec.run",
-      await callData(remote.client, "exec.run", {
-        cardId: place.placeId,
-        argv,
-        stdin: true,
-        key: key.thumbprint,
-      }),
-    );
+    const input = { cardId: place.placeId, argv, stdin: true, key: key.thumbprint };
+    // Nobody waits for an approval in the middle of a copy, so a new try never asks for one.
+    const call = callData(remote.client, "exec.run", input, file.again ? { noAsk: true } : {});
+    const grant = grantOf("exec.run", await passing(call));
     abort.signal.throwIfAborted();
     const session = await openSession(remote, grant, key, route);
     sessions.push(session);
+    if (sessions.length === (source.kind === sink.kind ? 2 : 1)) file.started = true;
     abort.signal.throwIfAborted();
     const exit = await pumpJob(session, { stdin, stdout, stderr: stderrOf(remote.io) });
     if (exit.code !== 0 || exit.error !== undefined)
@@ -1250,12 +1268,14 @@ async function copyRegular(remote: Remote, source: CpEnd, sink: CpEnd, route: Se
       const folder = Buffer.from(bytes).toString() === "null";
       first.resolve(!folder);
       if (folder) return;
+      const about: unknown = JSON.parse(Buffer.from(bytes).toString());
+      if (isRecord(about) && typeof about["size"] === "number") file.size = about["size"];
     } else if (awaitingOffset) {
       const answer: unknown = JSON.parse(Buffer.from(bytes).toString());
-      if (isRecord(answer) && typeof answer["start"] === "number" && answer["start"] > 0)
-        remote.io.err(`kitshn: verified ${answer["start"]} bytes. Resuming the copy.`);
+      file.verified = isRecord(answer) && typeof answer["start"] === "number" ? answer["start"] : 0;
+      if (file.verified > 0) remote.io.err(`kitshn: verified ${file.verified} bytes. Resuming the copy.`);
       awaitingOffset = false;
-    }
+    } else file.sent += bytes.byteLength;
     await data.push(bytes);
   }).then(() => {
     if (!identified) throw new CliError("The source closed without identifying the file.");
@@ -1275,7 +1295,7 @@ async function copyRegular(remote: Remote, source: CpEnd, sink: CpEnd, route: Se
       await read;
       return false;
     }
-    const sinkPlace = sink.kind === "remote" ? await machineOf(remote.client, sink.target) : null;
+    const sinkPlace = await placeOf(sink);
     abort.signal.throwIfAborted();
     write = run(sinkPlace, [COPY_COMMAND, "write", sink.path, name, binding], data, async (bytes) => {
       awaitingOffset = true;
@@ -1296,6 +1316,58 @@ async function copyRegular(remote: Remote, source: CpEnd, sink: CpEnd, route: Se
   }
 }
 
+/** What the tries of one copy know of each other. */
+class FileCopy {
+  readonly places = new Map<string, Place>();
+  size = 0;
+  /** The bytes that this copy sent, over all its tries. */
+  sent = 0;
+  /** Where the last try went on. */
+  verified = 0;
+  /** Every Session of a try was open, so the caller may do this and a later failure is a break. */
+  started = false;
+  /** This is not the first try. */
+  again = false;
+}
+
+/** The waits before a copy tries again after a break. A try that found more bytes at the target starts them anew. */
+const COPY_WAITS_MS = [1000, 2000, 4000, 8000, 15_000, 30_000];
+
+/** Copies one file, and goes on after a break. Null when the source is no regular file. */
+async function copyRegular(remote: Remote, source: CpEnd, sink: CpEnd): Promise<FileCopy | null> {
+  const { io } = remote;
+  const file = new FileCopy();
+  for (let best = 0, tries = 0; ; tries += 1) {
+    try {
+      // A login can end during a long copy, so each try reads it again.
+      return (await copyOnce(remote, source, sink, await sessionRoute(remote), file)) ? file : null;
+    } catch (error) {
+      if (!file.started || !(error instanceof SessionError) || !error.passing) throw error;
+      if (file.verified > best) tries = 0;
+      best = Math.max(best, file.verified);
+      const ms = COPY_WAITS_MS[tries];
+      if (ms === undefined)
+        throw new CliError(
+          `${error.message} The copy stopped after ${tries} tries that brought nothing new. Run the same command again to go on from the last verified byte.`,
+        );
+      io.err(`kitshn: ${error.message} Trying again in ${ms / 1000} s.`);
+      await (io.sleep ?? wait)(ms);
+      file.again = true;
+    }
+  }
+}
+
+/** What the last line of `kitshn cp` says about the bytes. */
+function copiedText(size: number, sent: number, ms: number, route: SessionRoute) {
+  const seconds = Math.max(ms, 1) / 1000;
+  return [
+    `${storageText(size)} in ${seconds < 100 ? `${seconds.toFixed(1)} s` : `${Math.round(seconds / 60)} min`}`,
+    ...(sent < size ? [`${storageText(size - sent)} of it was there already`] : []),
+    ...(sent > 0 ? [`${storageText(Math.round(sent / seconds))}/s`] : []),
+    route.kind === "relay" ? "through the relay of kitshn" : "through the tunnel",
+  ].join(", ");
+}
+
 /**
  * `kitshn cp <from> <to>`: copies a verified file, or falls back to tar for a folder or link. Each tar side is one
  * `exec.run` Session. When the side that unpacks ends first, the side that packs stops, and only the code of the side
@@ -1307,8 +1379,15 @@ export async function cp(remote: Remote, from: string, to: string) {
   const sink = cpEnd(to, remote.io.cwd);
   if (source.kind === "local" && sink.kind === "local")
     return usage("kitshn cp copies to or from a machine: name one side as <machine>:<path>.");
+  const began = performance.now();
   const route = await sessionRoute(remote);
-  if (await copyRegular(remote, source, sink, route)) return EXIT.ok;
+  const done = (size: number, sent: number) => {
+    const facts = copiedText(size, sent, performance.now() - began, route);
+    remote.io.out(`Copied ${safeText(from)} -> ${safeText(to)} (${facts})`);
+    return EXIT.ok;
+  };
+  const file = await copyRegular(remote, source, sink);
+  if (file !== null) return done(file.size, file.sent);
   // Both calls first, so an Ask of either opens no Session; both Passes then open within their 60 s.
   const start = async (end: Extract<CpEnd, { kind: "remote" }>, stdin: boolean) => {
     const place = await machineOf(remote.client, end.target);
@@ -1385,8 +1464,8 @@ export async function cp(remote: Remote, from: string, to: string) {
     ]);
     // The side that packs stopped because the side that unpacks ended first, so only the side that unpacks counts.
     if (cut) return valueOf(written);
-    const code = valueOf(read);
-    return code !== 0 ? code : valueOf(written);
+    const code = valueOf(read) || valueOf(written);
+    return code === EXIT.ok ? done(bytes.size, bytes.size) : code;
   } finally {
     for (const session of sessions) session.close();
   }

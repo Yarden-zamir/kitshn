@@ -992,63 +992,126 @@ function folderMachine(job: (input: Record<string, unknown>) => FakeJob) {
 }
 
 describe("kitshn cp", () => {
-  it("resumes a 1006 cut with a fresh Pass and leaves the prior destination intact while access is revoked", async () => {
+  /**
+   * A machine with one file. `cuts` holds, for each Session, how many bytes it sends before it closes with `code`; after
+   * the last one, a Session sends the rest.
+   */
+  function fileMachine(cuts: { readonly after: number; readonly code: number }[]) {
     const source = randomBytes(98_005);
     const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
-    const path = join(dir, "result.bin");
-    writeFileSync(path, "old");
-    let cut = true;
-    let revoked = false;
     const offsets: number[] = [];
-    const machine = fakeMachine(() => ({
-      ready(session) {
-        session.send({
-          channel: "stdout",
-          stream: 0,
-          bytes: Buffer.from(JSON.stringify({ size: source.length, mode: 0o600, sha256: hash(source) })),
-        });
-      },
-      frame(session, frame) {
-        if (frame.channel !== "stdin") return;
-        const { offset, prefix } = JSON.parse(Buffer.from(frame.bytes).toString());
-        offsets.push(offset);
-        expect(prefix).toBe(hash(source.subarray(0, offset)));
-        session.send({ channel: "stdout", stream: 0, bytes: Buffer.from(JSON.stringify({ start: offset })) });
-        const end = cut ? 43_007 : source.length;
-        session.send({ channel: "stdout", stream: 0, bytes: source.subarray(offset, end) });
-        if (cut) session.close(1006);
-        else session.send({ channel: "exit", stream: 0, code: 0, signal: null });
-      },
-    }));
-    server = await fakeKitshn((call) =>
-      call.path === "/op/state.read"
-        ? run(STATE)
-        : revoked
-          ? refuse("no longer allowed")
-          : machine.grant(call),
+    const machine = fakeMachine(() => {
+      const cut = cuts.shift();
+      return {
+        ready(session) {
+          const about = { size: source.length, mode: 0o600, sha256: hash(source) };
+          session.send({ channel: "stdout", stream: 0, bytes: Buffer.from(JSON.stringify(about)) });
+        },
+        frame(session, frame) {
+          if (frame.channel !== "stdin") return;
+          const { offset, prefix } = JSON.parse(Buffer.from(frame.bytes).toString());
+          offsets.push(offset);
+          expect(prefix).toBe(hash(source.subarray(0, offset)));
+          session.send({
+            channel: "stdout",
+            stream: 0,
+            bytes: Buffer.from(JSON.stringify({ start: offset })),
+          });
+          const bytes = source.subarray(offset, cut ? offset + cut.after : source.length);
+          if (bytes.length > 0) session.send({ channel: "stdout", stream: 0, bytes });
+          if (cut) session.close(cut.code);
+          else session.send({ channel: "exit", stream: 0, code: 0, signal: null });
+        },
+      };
+    });
+    return { machine, source, offsets };
+  }
+  const waits: number[] = [];
+  const copyFile = (machine: FakeMachine, answer = (call: Recorded): Reply => machine.grant(call)) => {
+    waits.length = 0;
+    return cli(["cp", "box:/result.bin", "."], answer, machine, { sleep: async (ms) => void waits.push(ms) });
+  };
+  const runs = () => server!.calls.filter((call) => call.path === "/op/exec.run");
+
+  it("goes on by itself after each break, from the last verified byte and with a fresh Pass", async () => {
+    const { machine, source, offsets } = fileMachine([
+      { after: 43_007, code: 1006 },
+      { after: 20_000, code: SESSION_CLOSE.update },
+    ]);
+    expect(await copyFile(machine)).toBe(EXIT.ok);
+    expect(readFileSync(join(dir, "result.bin")).equals(source)).toBe(true);
+    expect(offsets).toEqual([0, 43_007, 63_007]);
+    expect(waits).toEqual([1000, 1000]);
+    expect(lines).toContain("kitshn: the Session closed (1006). Trying again in 1 s.");
+    expect(lines.at(-1)).toMatch(
+      /^Copied box:\/result\.bin -> \. \(98 KB in \d+\.\d s, \S+ [KMG]B\/s, through the tunnel\)$/,
     );
-    const copy = () =>
-      runCli(["cp", "box:/result.bin", "."], {
+    // Each try gets its own Pass, and only the first one may ask somebody for approval.
+    expect(runs().map((call) => call.headers["x-kitshn-no-ask"])).toEqual([undefined, "1", "1"]);
+    // The machine is known already, so a new try does not read the map again.
+    expect(server!.calls.filter((call) => call.path === "/op/state.read")).toHaveLength(1);
+  });
+
+  it("stops after six tries that brought nothing new, and says how to go on", async () => {
+    writeFileSync(join(dir, "result.bin"), "old");
+    const { machine, offsets } = fileMachine([
+      { after: 43_007, code: 1006 },
+      ...Array.from({ length: 20 }, () => ({ after: 0, code: 1006 })),
+    ]);
+    expect(await copyFile(machine)).toBe(EXIT.remote);
+    expect(waits).toEqual([1000, 1000, 2000, 4000, 8000, 15_000, 30_000]);
+    expect(offsets).toHaveLength(8);
+    expect(lines.at(-1)).toContain("after 6 tries that brought nothing new. Run the same command again");
+    expect(readFileSync(join(dir, "result.bin"), "utf8")).toBe("old");
+  });
+
+  it("waits for a machine that is offline after a break, but never for a refusal", async () => {
+    const away = fileMachine([{ after: 43_007, code: SESSION_CLOSE.lease }]);
+    let calls = 0;
+    const offline: Reply = { json: { ok: false, error: { code: "offline", message: "box is offline" } } };
+    expect(await copyFile(away.machine, (call) => (++calls === 2 ? offline : away.machine.grant(call)))).toBe(
+      EXIT.ok,
+    );
+    expect(waits).toEqual([1000, 2000]);
+    await server?.close();
+
+    writeFileSync(join(dir, "result.bin"), "old");
+    const refused = fileMachine([{ after: 43_007, code: 1006 }]);
+    calls = 0;
+    expect(
+      await copyFile(refused.machine, (call) =>
+        ++calls > 1 ? refuse("no longer allowed") : refused.machine.grant(call),
+      ),
+    ).not.toBe(EXIT.ok);
+    expect(waits).toEqual([1000]);
+    expect(lines.at(-1)).toContain("no longer allowed");
+    expect(readFileSync(join(dir, "result.bin"), "utf8")).toBe("old");
+    // The same command later still goes on where the copy stopped.
+    calls = 0;
+    expect(
+      await runCli(["cp", "box:/result.bin", "."], {
         env: { KITSHN_SERVER: server!.url, KITSHN_TOKEN: "id:secret" },
         cwd: dir,
-        out: () => {},
-        err: (line) => lines.push(line),
+        out: (line) => lines.push(line),
+        err: () => {},
         write: () => {},
-        openSocket: machine.open,
-      });
-    expect(await copy()).not.toBe(0);
-    expect(lines.join(" ")).toContain("1006");
-    expect(readFileSync(path, "utf8")).toBe("old");
-    revoked = true;
-    expect(await copy()).not.toBe(0);
-    expect(machine.sessions).toHaveLength(1);
-    expect(readFileSync(path, "utf8")).toBe("old");
-    cut = revoked = false;
-    expect(await copy()).toBe(0);
-    expect(offsets).toEqual([0, 43_007]);
-    expect(machine.sessions).toHaveLength(2);
-    expect(readFileSync(path).equals(source)).toBe(true);
+        openSocket: refused.machine.open,
+      }),
+    ).toBe(EXIT.ok);
+    expect(refused.offsets).toEqual([0, 43_007]);
+    expect(lines.at(-1)).toContain("43 KB of it was there already");
+    expect(readFileSync(join(dir, "result.bin")).equals(refused.source)).toBe(true);
   });
+
+  it.each([SESSION_CLOSE.revoked, SESSION_CLOSE.pass, SESSION_CLOSE.protocol])(
+    "never tries again after the machine closed with %i",
+    async (code) => {
+      const { machine } = fileMachine([{ after: 10, code }]);
+      expect(await copyFile(machine)).toBe(EXIT.remote);
+      expect(waits).toEqual([]);
+      expect(machine.sessions).toHaveLength(1);
+    },
+  );
 
   it("reads machine and local ends", () => {
     expect(cpEnd("box:/srv/data", "/home")).toEqual({ kind: "remote", target: "box", path: "/srv/data" });
