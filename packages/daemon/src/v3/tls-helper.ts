@@ -3,17 +3,24 @@
 // (kept.ts). The helper stays over updates too. It decides nothing and stores nothing. The daemon names the address of
 // each stream, and the helper ends every stream when the daemon ends or lets the lease run out.
 import { randomBytes } from "node:crypto";
-import { chmodSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { type Socket, connect, createServer } from "node:net";
 import { join } from "node:path";
 import { connect as connectTls } from "node:tls";
-import { carried, carry, isLeaving } from "../kept.ts";
+import { carried, carry, isLeaving, peerEnded } from "../kept.ts";
 import { errorText } from "./run.ts";
 
 /** What the daemon and the helper say to each other, and the runtime with the TLS code. Another one gets a new helper. */
 const VERSION = `1 ${Bun.version}`;
-/** A stream does not wait longer for a helper: the daemon then holds the keys itself, until its next update. */
+/** A stream does not wait longer for all of it: the daemon then holds the keys itself, until its next update. */
 const ANSWER_MS = 2000;
+/** A slow start still counts for later streams. */
+const START_MS = 10_000;
+/** The daemon ends each stream with its access. The helper only does it for one that hangs, so it can wait a moment. */
+const GRACE_MS = 500;
+/** What the helper already has of a side that is gone has to move on in this time. */
+const STUCK_MS = 800;
+const LOOK_MS = 200;
 const BEAT_MS = 5000;
 
 /** On the first connection, whose first line is the secret. */
@@ -22,8 +29,8 @@ type Order =
   | { readonly id: string; readonly host: string; readonly port: number }
   /** Without a later one, every stream ends then. */
   | { readonly until: number }
-  /** Another helper takes the new streams, so this one ends with its last. */
-  | { readonly last: true };
+  /** Whether another helper takes the new streams, so this one ends with its last. */
+  | { readonly last: boolean };
 type Reply = { readonly ok: true } | { readonly ok: false; readonly error: string };
 
 /** Calls `line` with each line of the socket, until it says that the rest are other bytes. */
@@ -48,8 +55,9 @@ function readLines(socket: Socket, line: (text: string) => boolean | void) {
 /** `kitshn tls-helper`: the daemon starts it, never a person. */
 export async function runTlsHelper(): Promise<void> {
   const { path, secret } = JSON.parse(await Bun.stdin.text()) as { path: string; secret: string };
-  const targets = new Map<string, { readonly host: string; readonly port: number }>();
-  const streams = new Set<Socket>();
+  const targets = new Map<string, { readonly host: string; readonly port: number; readonly end: number }>();
+  /** The far end of each stream, and when its bytes last moved. */
+  const streams = new Map<Socket, { readonly far: Socket; moved: string; at: number }>();
   let daemon: Socket | null = null;
   let until = Date.now() + BEAT_MS * 2;
   let last = false;
@@ -59,16 +67,16 @@ export async function runTlsHelper(): Promise<void> {
   };
   const obey = (order: Order) => {
     if ("until" in order) until = order.until;
-    else if ("last" in order) last = true;
+    else if ("last" in order) last = order.last;
     else {
-      targets.set(order.id, order);
+      targets.set(order.id, { ...order, end: Date.now() + ANSWER_MS });
       daemon?.write(`${order.id}\n`);
     }
   };
   const open = (near: Socket, { host, port }: { readonly host: string; readonly port: number }) => {
     const reply = (text: Reply) => `${JSON.stringify(text)}\n`;
-    streams.add(near);
     const far = connectTls({ host, port, servername: host });
+    streams.set(near, { far, moved: "", at: Date.now() });
     far.once("secureConnect", () => {
       near.write(reply({ ok: true }));
       near.pipe(far).pipe(near);
@@ -103,10 +111,21 @@ export async function runTlsHelper(): Promise<void> {
   process.umask(0o177);
   server.listen(path, () => console.log("ready"));
   setInterval(() => {
-    if (Date.now() > until) for (const near of streams) near.destroy();
-    if (last && streams.size === 0) end();
-    if (daemon === null && Date.now() > until) end();
-  }, 200);
+    const now = Date.now();
+    for (const [near, stream] of streams) {
+      const { far } = stream;
+      const waiting = [near.writableLength, far.writableLength];
+      const moved = [near.bytesRead, far.bytesRead, ...waiting].join();
+      const stuck = waiting.some((bytes) => bytes > 0) && (peerEnded(near) || peerEnded(far));
+      if (moved !== stream.moved || !stuck) Object.assign(stream, { moved, at: now });
+      if (now > until + GRACE_MS || now - stream.at >= STUCK_MS) {
+        far.destroy();
+        near.destroy();
+      }
+    }
+    for (const [id, target] of targets) if (now > target.end) targets.delete(id);
+    if ((last && streams.size === 0) || (daemon === null && now > until)) end();
+  }, LOOK_MS);
   await new Promise<never>(() => {});
 }
 
@@ -114,7 +133,7 @@ interface Running {
   readonly path: string;
   readonly daemon: Socket;
   /** The streams whose address the helper did not confirm yet. */
-  readonly waiting: Map<string, () => void>;
+  readonly waiting: Map<string, (known: boolean) => void>;
 }
 interface Info {
   readonly path: string;
@@ -132,23 +151,26 @@ export interface TlsHelperOptions {
 
 const NAME = "tls-helper";
 
+type Starting = { readonly child: Bun.Subprocess; readonly path: string } | null;
+
 /** The daemon's side. One helper has all streams; an old one of another version keeps only those that it has. */
 export class TlsHelper {
   readonly #all = new Set<Running>();
   #current: Promise<Running | null> | null = null;
-  readonly #beat: ReturnType<typeof setInterval>;
+  /** A helper that does not serve yet, so nothing else would end it. */
+  #starting: Starting = null;
+  #stopped = false;
+  #beat: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly options: TlsHelperOptions) {
     for (const { info, socket } of carried(NAME)) {
       const { path, version } = info as Info;
       const running = this.#follow(path, version, socket);
-      if (version === VERSION && this.#current === null) this.#current = Promise.resolve(running);
-      else this.#tell(running, { last: true });
+      const goesOn = version === VERSION && this.#current === null;
+      if (goesOn) this.#current = Promise.resolve(running);
+      this.#tell(running, { last: !goesOn });
     }
-    this.#beat = setInterval(() => {
-      for (const running of this.#all) this.#renew(running);
-    }, BEAT_MS);
-    this.#beat.unref?.();
+    this.renew();
   }
 
   /** The helpers that run for this daemon now. */
@@ -157,53 +179,82 @@ export class TlsHelper {
   }
 
   /**
-   * A paused connection whose bytes go to `host` through TLS. Null: there is no helper. Throws when the host is not there.
+   * Tells the helpers how long the access lasts: at once when a policy comes, and again when it says that it ends or
+   * changes. After a start there is no policy yet, and they go on with the last word.
+   */
+  renew() {
+    clearTimeout(this.#beat);
+    if (this.#stopped) return;
+    const until = this.options.lease();
+    const left = until - Date.now();
+    if (left > 0) for (const running of this.#all) this.#tell(running, { until });
+    this.#beat = setTimeout(() => this.renew(), left > 0 ? Math.min(left + 1, BEAT_MS) : BEAT_MS);
+    this.#beat.unref?.();
+  }
+
+  /**
+   * A paused connection whose bytes go to `host` through TLS. Null: no helper answered in time, so the daemon does it
+   * itself. Throws only when the host refused, or has the wrong certificate.
    */
   async open(host: string, port: number): Promise<Socket | null> {
-    const running = await (this.#current ??= this.#start());
-    if (running === null) {
-      this.#current = null;
-      return null;
-    }
+    const over = new AbortController();
+    const asked = this.#ask(host, port, over.signal);
+    const late = Symbol();
+    const socket = await Promise.race([asked, Bun.sleep(ANSWER_MS).then(() => late)]);
+    if (typeof socket !== "symbol") return socket;
+    // Only this stream gives up. The helper forgets it, and the others go on.
+    over.abort();
+    asked.then(
+      (answer) => answer?.destroy(),
+      () => {},
+    );
+    return null;
+  }
+
+  async #ask(host: string, port: number, over: AbortSignal): Promise<Socket | null> {
+    const starting = (this.#current ??= this.#start());
+    const running = await starting;
+    if (running === null && this.#current === starting) this.#current = null;
+    if (running === null || over.aborted) return null;
     const id = randomBytes(32).toString("hex");
-    this.#renew(running);
-    this.#tell(running, { id, host, port });
     const known = await new Promise<boolean>((resolve) => {
-      const late = setTimeout(() => resolve(false), ANSWER_MS);
-      running.waiting.set(id, () => (clearTimeout(late), resolve(true)));
+      running.waiting.set(id, resolve);
+      over.addEventListener("abort", () => resolve(false));
+      this.#tell(running, { id, host, port });
+      if (running.daemon.destroyed) resolve(false);
     });
     running.waiting.delete(id);
-    if (!known) {
-      // It closes its streams when it wakes up.
-      running.daemon.destroy();
-      return null;
-    }
+    if (!known) return null;
     const socket = connect(running.path);
+    over.addEventListener("abort", () => socket.destroy());
     return new Promise((resolve, reject) => {
-      const failed = (error: Error) => (socket.destroy(), reject(error));
-      const closed = () => failed(new Error("the TLS helper closed the stream"));
-      socket.once("error", failed).once("close", closed);
+      const away = () => (socket.destroy(), resolve(null));
+      socket.once("error", away).once("close", away);
       socket.write(`${id}\n`);
       readLines(socket, (text) => {
         const reply = JSON.parse(text) as Reply;
-        if (reply.ok) {
-          socket.off("error", failed).off("close", closed);
-          resolve(socket);
-        } else failed(new Error(reply.error));
+        socket.off("error", away).off("close", away);
+        if (reply.ok) resolve(socket);
+        else {
+          socket.on("error", () => {}).destroy();
+          reject(new Error(reply.error));
+        }
         return true;
       });
     });
   }
 
   stop() {
-    clearInterval(this.#beat);
+    this.#stopped = true;
+    clearTimeout(this.#beat);
+    this.#end(this.#starting);
     if (!isLeaving()) for (const { daemon } of this.#all) daemon.destroy();
   }
 
-  /** After a start there is no lease yet, and the helper goes on with the last one. */
-  #renew(running: Running) {
-    const until = this.options.lease();
-    if (until > Date.now()) this.#tell(running, { until });
+  #end(starting: Starting) {
+    if (starting === null) return;
+    starting.child.kill();
+    rmSync(starting.path, { force: true });
   }
 
   #tell({ daemon }: Running, order: Order) {
@@ -214,10 +265,11 @@ export class TlsHelper {
     const running: Running = { path, daemon, waiting: new Map() };
     this.#all.add(running);
     carry(NAME, { path, version } satisfies Info, daemon);
-    readLines(daemon, (id) => running.waiting.get(id)?.());
+    readLines(daemon, (id) => running.waiting.get(id)?.(true));
     daemon.on("error", () => daemon.destroy());
     daemon.once("close", () => {
       this.#all.delete(running);
+      for (const answer of running.waiting.values()) answer(false);
       void this.#current?.then((current) => {
         if (current === running) this.#current = null;
       });
@@ -226,9 +278,11 @@ export class TlsHelper {
   }
 
   async #start(): Promise<Running | null> {
+    if (this.#stopped) return null;
     // The path of a socket has little room (K-607).
     const path = join(this.options.data, `h.${randomBytes(3).toString("hex")}`);
     const secret = randomBytes(32).toString("hex");
+    let starting: Starting = null;
     try {
       const child = Bun.spawn([...this.options.command, "tls-helper"], {
         stdin: new Blob([JSON.stringify({ path, secret })]),
@@ -236,24 +290,31 @@ export class TlsHelper {
         stderr: "ignore",
         env: process.env,
       });
+      this.#starting = starting = { child, path };
       child.unref();
       const reader = child.stdout.getReader();
-      const ready = await Promise.race([reader.read(), Bun.sleep(ANSWER_MS).then(() => null)]);
-      if (ready === null || ready.done) {
-        child.kill();
-        throw new Error("it did not start in time");
-      }
+      const ready = await Promise.race([reader.read(), Bun.sleep(START_MS).then(() => null)]);
+      if (ready === null || ready.done) throw new Error("it did not start");
       reader.releaseLock();
-      chmodSync(path, 0o600);
       const daemon = connect(path);
       await new Promise<void>((resolve, reject) => daemon.once("connect", resolve).once("error", reject));
+      if (this.#stopped) {
+        daemon.destroy();
+        throw new Error("the daemon stops");
+      }
       daemon.write(`${secret}\n`);
-      return this.#follow(path, VERSION, daemon);
+      const running = this.#follow(path, VERSION, daemon);
+      this.renew();
+      return running;
     } catch (error) {
-      this.options.log(
-        `no TLS helper, so a stream to another machine ends with the next update: ${errorText(error)}`,
-      );
+      this.#end(starting);
+      if (!this.#stopped)
+        this.options.log(
+          `no TLS helper, so a stream to another machine ends with the next update: ${errorText(error)}`,
+        );
       return null;
+    } finally {
+      this.#starting = null;
     }
   }
 }

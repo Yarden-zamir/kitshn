@@ -980,7 +980,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     access,
     log,
     cursor: recovery.cursor,
-    renewDoors: ports.syncDoors,
+    renewDoors: () => {
+      helper?.renew();
+      return ports.syncDoors();
+    },
     close: (ids, expired) =>
       sessions.close(
         ids,
@@ -988,6 +991,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         expired ? "Machine policy expired." : "Access revoked.",
       ),
     async sync() {
+      helper?.renew();
       const liveCards = new Set(grants.all().map((table) => table.cardId));
       cardIssues.pruneCards(liveCards);
       const wanted = wantedDoors(grants.all());
