@@ -59,6 +59,8 @@ export const loginHeaders = (token: string, login?: IdentityLogin) => ({
 
 /** kitshn said no and why, and changed nothing. */
 class IdentityRefusal extends RefusedError {}
+/** An owner turned combined approvals off, so a login of theirs means nothing any more. */
+class IdentityOff extends RefusedError {}
 
 async function post(
   fetcher: Fetch,
@@ -77,6 +79,8 @@ async function post(
     body: JSON.stringify(body),
   }).catch(() => fail("No identity reply. Check the request before acting again."));
   checkPlan(response);
+  if (response.status === 404 && response.headers.get("Kitshn-Identity") === "off")
+    throw new IdentityOff("Combined approvals are off on this kitshn. Run kitshn login once more.");
   if ((response.status === 404 || response.status === 405) && route === "capabilities") return null;
   if (response.status === 403 || response.status === 409) {
     const data: unknown = await response.json().catch(() => null);
@@ -95,13 +99,17 @@ export async function connectIdentity(origin: string, token: string, fetcher: Fe
   const previous = saved?.identity && checkedLogin(origin, saved.identity);
   // Only the authority can rotate a still-live handle onto a new Access assertion.
   const rotate = previous && previous.expiresAt > Date.now() && saved.kitshn !== token;
-  const data = rotate
-    ? await post(fetcher, origin, loginHeaders(token, previous), "refresh", {})
-    : await post(fetcher, origin, loginHeaders(token), "capabilities", {
+  const asked = rotate
+    ? post(fetcher, origin, loginHeaders(token, previous), "refresh", {})
+    : post(fetcher, origin, loginHeaders(token), "capabilities", {
         version: 1,
         device: ("kitshn on " + hostname()).slice(0, 80),
       });
-  if (data === null && !previous) return undefined;
+  const data = await asked.catch((error: unknown) => {
+    if (error instanceof IdentityOff) return undefined;
+    throw error;
+  });
+  if (data === undefined || (data === null && !previous)) return undefined;
   const login = checkedLogin(origin, rotate ? { ...data, handle: previous.handle } : data);
   if (login.expiresAt <= Date.now() || (previous && !samePerson(previous.person, login.person))) invalid();
   return login;

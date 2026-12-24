@@ -160,6 +160,23 @@ it.each([401, 403, 404, 405, 503])("never downgrades a supported login on HTTP %
   expect(f.saved()).toEqual(tokens);
   expect(f.err.join()).not.toContain("private");
 });
+it("signs in the ordinary way once kitshn says that combined approvals are off", async () => {
+  const off = () => new Response(null, { status: 404, headers: { "Kitshn-Identity": "off" } });
+  const f = fixture(off, off, () => Response.json({ ok: true, data: { viewer: { memberId: "member" } } }));
+  expect(await f.run(["requests"])).toBe(1);
+  expect(f.err.join()).toContain("Combined approvals are off on this kitshn. Run kitshn login once more.");
+  expect(f.saved()).toEqual(tokens);
+  expect(await f.run(["login"])).toBe(0);
+  expect(f.saved()?.identity).toBeUndefined();
+  expect(f.calls[2]?.headers.has("Kitshn-Login")).toBe(false);
+});
+it("tells a login from before combined approvals to sign in again, with the request", async () => {
+  const f = fixture(pending);
+  f.save({ ...tokens, identity: undefined } as unknown as LoginTokens);
+  expect(await f.run(op)).toBe(1);
+  expect(f.err.join()).toContain("Run kitshn login, then the same command again.");
+  expect(f.err.join()).toContain(origin + "/ask/req?request=1");
+});
 it("retries only the ready parent with the identical command and login", async () => {
   const f = fixture(
     pending,

@@ -247,7 +247,11 @@ export function opClient(
             return fail("Cannot continue this identity request. Check the request before acting again.");
           if ((service || oidc) && !("handle" in raw))
             return { ok: false, askId: raw["askId"], identityRequest: true };
-          if (!personal || !waitForRequest)
+          if (!personal)
+            return fail(
+              `Somebody has to answer this, and your login is from before combined approvals were turned on. Run kitshn login, then the same command again. The request stays open: ${askLink(server, raw["askId"])}?request=1`,
+            );
+          if (!waitForRequest)
             return fail("Cannot continue this identity request. Check the request before acting again.");
           const wait = options.requestWait;
           const signals = [AbortSignal.timeout(wait?.timeoutMs ?? 15 * 60_000)];
