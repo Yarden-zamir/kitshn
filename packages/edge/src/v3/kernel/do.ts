@@ -2519,9 +2519,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * #384: starts the `kitshn.yml` workflow of a repo for a redeploy. null: no GitHub App is configured, so the caller
    * runs `kitshn deploy` itself.
    */
+  protected startsWorkflows(): boolean {
+    return false;
+  }
   protected dispatchWorkflow(
     _repoId: string,
     _branch: string | null,
+    /** Asked before each request that has an effect. It throws when the right ended. */
+    _allowed?: () => void,
   ): Promise<{ repo: string; branch: string; url: string }> | null {
     return null;
   }
@@ -3150,7 +3155,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           return "elsewhere" in env ? null : env;
         },
         machine: (cardId, placeId, caller, input) => this.machineRedeploy(cardId, placeId, caller, input),
-        dispatch: (repoId, branch) => this.dispatchWorkflow(repoId, branch),
+        startsWorkflows: () => this.startsWorkflows(),
+        dispatch: (repoId, branch, allowed) => this.dispatchWorkflow(repoId, branch, allowed),
       },
     };
     const deploy = deployPlugin(deployConfig);

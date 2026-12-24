@@ -28,6 +28,7 @@ import {
   type AskNames,
   type Said,
   type Shows,
+  targetOf,
 } from "./ask-inputs.ts";
 import type { Level } from "./model.ts";
 import { CardIdSchema as CardId, TimeSchema as Time } from "./ops.ts";
@@ -189,10 +190,13 @@ export const composeOps = {
     ask: DEPLOY_REDEPLOY_ASK,
     shows: {
       cardId: TARGET,
-      rebuild: decides.when(
-        "Builds it again from its source.",
-        "Starts the release that runs now again, with the values that its keys have now. When kitshn does not hold them all, its GitHub workflow builds it again.",
-      ),
+      rebuild: decides.line((rebuild: boolean | undefined, input: unknown, names) => {
+        const branch = names.branch(targetOf(input));
+        const from = branch === null ? said`the default branch` : said`the branch ${branch}`;
+        return rebuild === true
+          ? said`Builds it again from its source: its GitHub workflow runs on ${from}.`
+          : said`Starts the release that runs now again, with the values that its keys have now. When kitshn does not hold them all, its GitHub workflow builds it again from ${from}.`;
+      }),
     },
     after: BY_CALL,
   }),

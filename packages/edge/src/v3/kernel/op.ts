@@ -258,6 +258,7 @@ import { missedIn } from "./pubsub.ts";
 import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { awaitRoutesAgain } from "./site-retention.ts";
 import { limitedShare } from "./limited-share.ts";
+import { deployCovers } from "./run-approvals.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
 import { addMachineText, fittingPlaces, ownRepoId, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { oweRestart } from "./run-restarts.ts";
@@ -2176,6 +2177,10 @@ async function runPrepared(
       };
     }
   }
+  const unready = await call.op.ready?.(call.input, pluginCaller(caller)).then(
+    () => null,
+    (error: unknown) => ({ error }),
+  );
   const graph = loadGraph(sql);
   // A deploy that started goes on with the approval that it used up. Without one, the rule decides again.
   const same = deploy && {
@@ -2247,8 +2252,10 @@ async function runPrepared(
       { ...same!, plan: deploy!.plan!, live: deploy!.live ?? null, approval, job: plugins.command?.id },
       now,
     );
+  const covered =
+    call.op.withDeploy && !caller.preview && deployCovers(sql, graph, caller, call.requirements, name, now);
   const gated =
-    unchecked || started
+    unchecked || started || covered
       ? allowed(sql, graph)
       : gate(
           storage,
@@ -2279,9 +2286,10 @@ async function runPrepared(
             ...(call.op.joins ? { joins: () => call.op.joins!(call.input, caller.memberId) } : {}),
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
-            ...(call.op.beforeAsk
-              ? { beforeAsk: (asks: boolean) => call.op.beforeAsk!(call.input, caller.memberId, asks) }
-              : {}),
+            beforeAsk(asks) {
+              call.op.beforeAsk?.(call.input, caller.memberId, asks);
+              if (asks && unready) throw unready.error;
+            },
           },
           paused,
           now,
@@ -2300,7 +2308,7 @@ async function runPrepared(
   // which release is live.
   const target = call.requirements.find((need) => need.targetKind === "card");
   const chosen =
-    used === null || target?.targetKind !== "card"
+    (used === null && gated.id === null) || target?.targetKind !== "card"
       ? {}
       : chosenRelease(sql, graph, target.targetId, name, rawInput);
   const siteConfig = name === "site.configure";

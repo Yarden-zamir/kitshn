@@ -72,11 +72,16 @@ export function spanText(ms: number): Said {
   ).find(([each]) => ms >= each && ms % each === 0) ?? [1, "millisecond"];
   return word(`${ms / size} ${unit}${ms === size ? "" : "s"}`);
 }
-/** The time in a release tag (`20261221100000-abc1234`), or the tag itself when it holds none. */
+/** The time in a release tag (`20261221100000-abc1234`, for a Site also with milliseconds), or null. */
+export function releaseTime(tag: string): number | null {
+  const at = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(\d{3})?-/.exec(tag);
+  const time = at && Date.UTC(+at[1]!, +at[2]! - 1, +at[3]!, +at[4]!, +at[5]!, +at[6]!, +(at[7] ?? 0));
+  return time !== null && Number.isFinite(time) ? time : null;
+}
+/** That time, or the tag itself when it holds none. */
 export function releaseText(tag: string): Said {
-  const at = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)-/.exec(tag);
-  const time = at && Date.UTC(+at[1]!, +at[2]! - 1, +at[3]!, +at[4]!, +at[5]!, +at[6]!);
-  return time === null || !Number.isFinite(time) ? said`${tag}` : said`${timeText(time)} (${tag})`;
+  const time = releaseTime(tag);
+  return time === null ? said`${tag}` : said`${timeText(time)} (${tag})`;
 }
 
 /**
@@ -150,6 +155,12 @@ export interface AskNames {
    * know.
    */
   held(cardId: string, key: string, use: "app" | "previews"): "secret" | "value" | null | undefined;
+  /** When the version that runs now came, or null when kitshn does not know. */
+  versionAt(cardId: string): number | null;
+  /** The branch whose workflow builds the app again, or null for the default branch. */
+  branch(cardId: string): string | null;
+  /** Whether kitshn keeps a backup of the card. */
+  backedUp(cardId: string): boolean;
   /** When that one was set. null: there is none, nobody knows when, or not everybody may know. */
   setAt(cardId: string, key: string, use: "app" | "previews"): number | null;
   /** When a backup run started, or null when kitshn keeps no such run. */
@@ -399,6 +410,20 @@ export const addresses = parts(
     return [deciding(said`Address: ${list}`), ...(list.length > 0 ? openApp(targetOf(input), names) : [])];
   },
 );
+const stopsAnswering = (cardId: string, names: AskNames): Lines => {
+  const hosts = names.hostnames(cardId);
+  return hosts.length === 0 ? [] : [deciding(said`It stops answering at: ${hosts}`)];
+};
+/** The place of `cardId` for a call that stops the app: where it answers now, and then no more. */
+export const STOPS = parts((cardId: string, _input: unknown, names) => stopsAnswering(cardId, names));
+/** The same for a call that removes it. The time of the version makes a newer one ask again. */
+export const REMOVES = parts((cardId: string, _input: unknown, names) => {
+  const at = names.versionAt(cardId);
+  return [
+    ...(at === null ? [] : [deciding(said`Removes the version from ${timeText(at)}.`)]),
+    ...stopsAnswering(cardId, names),
+  ];
+});
 /** The same for a deploy that keeps the addresses of the app when it names none. */
 export const keptAddresses = parts((hosts: readonly string[] | undefined, input: unknown, names) =>
   addresses.lines(hosts ?? names.hostnames(targetOf(input)), input, names),
