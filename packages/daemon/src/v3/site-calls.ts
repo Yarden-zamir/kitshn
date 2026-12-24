@@ -10,9 +10,11 @@ import {
   SITE_ANSWER_HEADER,
   SITE_CALL_HEADER,
   SITE_CALLS_PATH,
+  SITE_FILE_KEY,
   SITE_MOVE_PATH,
   TURNSTILE_HEADER,
   type SiteCall,
+  type SiteUpload,
 } from "@kitshn/core/active-site";
 import { REQUEST_HEADER, type CardId } from "@kitshn/core/client";
 import type { MachineIdentity } from "./connect.ts";
@@ -25,7 +27,7 @@ export interface SiteCalls {
   /** Throws when kitshn cannot say it, so a webhook is never refused for a wrong secret then. */
   secretMatches(cardId: CardId, webhook: NonNullable<SiteCall["webhook"]>): Promise<boolean>;
   /** The data of a Site that moves here with this release, or one of its files. */
-  moving(cardId: CardId, revision: string, uploadId?: string): Promise<Response>;
+  moving(cardId: CardId, revision: string, file?: Pick<SiteUpload, "id" | "r2Key">): Promise<Response>;
 }
 
 /** A hook that answers at once can take 10 seconds, and an op button waits for a machine. */
@@ -53,6 +55,13 @@ const away = (status: number, code: string, message: string) =>
   );
 export const siteAway = () =>
   away(503, "kitshn-away", "This site cannot reach kitshn now, so nothing happened. Try again in a moment.");
+/** The data came with a move, and the disk did not take it to its place yet. */
+export const siteWaits = () =>
+  away(
+    503,
+    "not-ready",
+    "The data of this site is not in its place yet, so nothing happened. Try again in a moment.",
+  );
 /** The call went out and no answer came back. The hook or the button can have done its work. */
 const unconfirmed = () =>
   away(502, "unconfirmed", "kitshn did not answer. Check whether it worked before you send it again.");
@@ -125,9 +134,14 @@ export function siteCalls(
       if (!response.ok) throw new Error(`kitshn answered HTTP ${response.status} for a webhook`);
       return ((await response.json()) as { matches?: unknown }).matches === true;
     },
-    async moving(...path) {
-      const url = new URL(SITE_MOVE_PATH + path.filter(Boolean).join("/"), identity.server);
-      const response = await fetcher(url, { headers: login, redirect: "manual" });
+    async moving(cardId, revision, file) {
+      const url = new URL(
+        `${SITE_MOVE_PATH}${cardId}/${revision}${file ? `/${file.id}` : ""}`,
+        identity.server,
+      );
+      // Another file can have the same ID by now.
+      const headers = { ...login, ...(file && { [SITE_FILE_KEY]: encodeURIComponent(file.r2Key) }) };
+      const response = await fetcher(url, { headers, redirect: "manual" });
       if (response.status !== 200) throw new Error(`kitshn answered HTTP ${response.status} for a move`);
       return response;
     },

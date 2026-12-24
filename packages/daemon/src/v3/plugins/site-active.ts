@@ -106,6 +106,17 @@ export interface SiteEvents {
 }
 const NO_EVENTS: SiteEvents = { takes: () => false, publish: async () => "ack" };
 
+/** Waits until the disk holds a file, or the names in a folder. Windows cannot do the second. */
+export function toDisk(path: string): void {
+  if (process.platform === "win32") return;
+  const file = openSync(path, "r");
+  try {
+    fsyncSync(file);
+  } finally {
+    closeSync(file);
+  }
+}
+
 /** The data of one Active Site on this machine: `site.db`, its upload folder and its live sockets. */
 export class MachineSiteBackend extends DiskSiteBackend {
   readonly #db: Database;
@@ -219,9 +230,7 @@ export class MachineSiteBackend extends DiskSiteBackend {
   /** Writes the whole database into one new file, which no connection has open. */
   saveTo(path: string): void {
     this.#db.prepare("VACUUM INTO ?").run(path);
-    const file = openSync(path, "r+");
-    fsyncSync(file);
-    closeSync(file);
+    toDisk(path);
   }
 
   close(): void {

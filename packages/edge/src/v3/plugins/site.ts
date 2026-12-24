@@ -641,7 +641,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
         shows: { cardId: TARGET, ...BEFORE_MOVE_SHOWN },
         after: READS,
         async run(_context, input) {
-          activeOf(input.cardId);
+          if (!input.beforeMove) activeOf(input.cardId);
           const snapshot = await backendOf(input.cardId, input.beforeMove).exportSite();
           if (snapshot === null)
             throw new PluginError(

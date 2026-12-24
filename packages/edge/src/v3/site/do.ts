@@ -316,9 +316,8 @@ export class SiteDO extends DurableObject {
   async settleMove(): Promise<void> {
     const { move } = this;
     if (move === null) return;
-    const owner = await this.resolver()
-      .siteOwner(move.siteId)
-      .catch(() => "wait" as const);
+    const ask = async () => this.resolver().siteOwner(move.siteId);
+    const owner = await ask().catch(() => "wait" as const);
     // Another move can have started meanwhile.
     if (this.move !== move) return;
     const askAt = Date.now() + (owner === "machine" ? OWNER_CHECK_MS : SAFETY_ALARM_MS);

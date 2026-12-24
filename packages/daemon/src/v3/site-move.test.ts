@@ -1,7 +1,9 @@
 import { SITE_FILE_MD5, uploadKey } from "@kitshn/core/active-site";
 import { jobSpecHash } from "@kitshn/core/client";
 import { snapshotDigest } from "@kitshn/edge/site-data";
+import { mock } from "bun:test";
 import { createHash } from "node:crypto";
+import * as disk from "node:fs";
 import {
   chmodSync,
   existsSync,
@@ -75,19 +77,20 @@ function cloud() {
   };
 }
 
-function machine(source: ReturnType<typeof cloud>) {
-  const data = tempFolder();
+function machine(source: ReturnType<typeof cloud>, data = tempFolder()) {
   const grants = new GrantTable();
   const asked: string[] = [];
   /** What kitshn answers instead for a file. */
   const answers = new Map<string, () => Response | Promise<Response>>();
   const calls = {
-    async moving(_cardId, _revision, uploadId) {
-      asked.push(uploadId ?? "rows");
-      const other = answers.get(uploadId ?? "rows");
+    async moving(_cardId, _revision, file) {
+      asked.push(file?.id ?? "rows");
+      const other = answers.get(file?.id ?? "rows");
       if (other) return other();
-      if (uploadId === undefined) return Response.json(source.data.exportMove());
-      const text = source.files.get(uploadId)!;
+      if (file === undefined) return Response.json(source.data.exportMove());
+      // As kitshn: the present file of this ID has to be the one that the machine means.
+      if (source.data.getUpload(file.id)?.r2Key !== file.r2Key) throw new Error("kitshn answered HTTP 404");
+      const text = source.files.get(file.id)!;
       return new Response(text, {
         headers: { [SITE_FILE_MD5]: createHash("md5").update(text).digest("hex") },
       });
@@ -164,8 +167,9 @@ function machine(source: ReturnType<typeof cloud>) {
 }
 /** As if nothing had touched what waits there for so long. */
 const age = (folder: string, ms: number) => {
-  for (const each of readdirSync(join(folder, "incoming")))
-    utimesSync(join(folder, "incoming", each), new Date(Date.now() - ms), new Date(Date.now() - ms));
+  const then = new Date(Date.now() - ms);
+  for (const place of ["incoming", "moving"].map((name) => join(folder, name)))
+    if (existsSync(place)) for (const each of readdirSync(place)) utimesSync(join(place, each), then, then);
 };
 
 describe("a live Site that comes to this machine", () => {
@@ -194,7 +198,8 @@ describe("a live Site that comes to this machine", () => {
     expect(await box.page("_kitshn/uploads/a")).toEqual({ status: 200, text: "first file" });
     expect(await box.page("_kitshn/uploads/b")).toEqual({ status: 200, text: "second" });
     expect(readdirSync(join(siteDataOf(box.folder), "uploads")).sort()).toEqual(["a", "b"]);
-    expect(existsSync(join(box.folder, "incoming"))).toBe(false);
+    box.plugin.drain();
+    expect(readdirSync(box.folder).filter((name) => ["incoming", "moving"].includes(name))).toEqual([]);
     // A late or repeated switch changes nothing any more.
     new MachineSiteBackend(siteDataOf(box.folder), id).data.importSite({ version: 1, rows: [] });
     await box.call("site.activate_release", release);
@@ -365,7 +370,7 @@ describe("a move that did not finish", () => {
     await box.call("site.take", { revision: second.revision });
     age(box.folder, DAY + 60_000);
     const now = new Date();
-    utimesSync(join(box.folder, "incoming", second.revision), now, now);
+    utimesSync(join(box.folder, "moving", second.revision), now, now);
     box.plugin.drain();
     await box.take(second.revision);
     await box.call("site.activate_release", second);
@@ -514,4 +519,301 @@ it.skipIf(process.getuid?.() === 0)(
     await box.call("site.rollback", { release: failed.revision });
     expect(await box.notes()).toEqual(["new", "old"]);
   },
+);
+
+it("takes nothing of a failed try into the live data and its backups", async () => {
+  const site = cloud();
+  site.note("old");
+  const box = machine(site);
+  const release = await box.stage(revisionOf(1));
+  const { revision } = release;
+  await box.call("site.take", { revision });
+  // Crash in takeAll after VACUUM INTO and before the rename and finally.
+  const leftover = join(box.folder, "incoming", revision, "try-" + crypto.randomUUID());
+  const old = new MachineSiteBackend(leftover, id);
+  old.data.importSite({ version: 1, rows: site.data.exportSite()!.rows });
+  old.saveTo(join(leftover, "whole.db"));
+  old.close();
+  site.data.importSite({ version: 1, rows: [] });
+  site.note("new");
+  await box.take(revision);
+  await box.call("site.activate_release", release);
+  box.place();
+  expect(await box.notes()).toEqual(["new"]);
+  expect(readdirSync(siteDataOf(box.folder)).filter((path) => path.startsWith("try-"))).toEqual([]);
+});
+
+it("does not bring a deleted file back with a late download", async () => {
+  const site = cloud();
+  const box = machine(site);
+  const release = await box.stage(revisionOf(1));
+  const { revision } = release;
+  site.file("gone", "old");
+  let send!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    send = resolve;
+  });
+  let fetched!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    fetched = resolve;
+  });
+  box.answers.set("gone", async () => {
+    fetched();
+    await wait;
+    return new Response("old", {
+      headers: { [SITE_FILE_MD5]: createHash("md5").update("old").digest("hex") },
+    });
+  });
+  const late = box.call("site.take", { revision, digest: site.digest() });
+  await pending;
+  site.data.sql.all("DELETE FROM uploads");
+  await box.take(revision);
+  await box.call("site.activate_release", release);
+  send();
+  await expect(late).rejects.toThrow("A newer try");
+  box.place();
+  expect(existsSync(join(siteDataOf(box.folder), "uploads", "gone"))).toBe(false);
+});
+
+it("has no part of an older try when the Site comes here during its download", async () => {
+  const site = cloud();
+  const box = machine(site);
+  const release = await box.stage(revisionOf(1));
+  const { revision } = release;
+  site.file("gone", "old");
+  let close!: () => void;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("old"));
+      close = () => controller.close();
+    },
+  });
+  box.answers.set(
+    "gone",
+    () => new Response(body, { headers: { [SITE_FILE_MD5]: createHash("md5").update("old").digest("hex") } }),
+  );
+  const late = box.call("site.take", { revision, digest: site.digest() }).catch(() => {});
+  const waiting = join(box.folder, "moving", revision);
+  const attempt = readdirSync(waiting).find((s) => s.startsWith("try-"))!;
+  const part = join(waiting, attempt, "part");
+  for (let i = 0; i < 100 && Bun.file(part).size !== 3; i++) await Bun.sleep(2);
+  expect(Bun.file(part).size).toBe(3);
+  site.data.sql.all("DELETE FROM uploads");
+  await box.take(revision);
+  await box.call("site.activate_release", release);
+  box.place();
+  close();
+  await late;
+  expect(existsSync(join(siteDataOf(box.folder), attempt, "part"))).toBe(false);
+});
+
+it.skipIf(process.getuid?.() === 0)("names no release while its data cannot come to its place", async () => {
+  const site = cloud();
+  site.note("one");
+  const box = machine(site);
+  const release = await box.stage(revisionOf(1));
+  await box.take(release.revision);
+  await box.call("site.activate_release", release);
+  const incoming = join(box.folder, "incoming");
+  chmodSync(incoming, 0o500);
+  try {
+    box.place();
+    expect(existsSync(join(incoming, release.revision, "site.db"))).toBe(true);
+    expect(existsSync(join(siteDataOf(box.folder), "site.db"))).toBe(false);
+    await expect(box.call("site.releases", {})).rejects.toThrow("not in its place yet");
+    expect(await box.page("_kitshn/data/notes")).toMatchObject({ status: 503 });
+    const status = await box.call("site.releases", {}).catch(() => null);
+    expect(status).not.toMatchObject({
+      current: release.revision,
+      configDigest: await jobSpecHash(CONFIG),
+    });
+  } finally {
+    chmodSync(incoming, 0o700);
+    box.plugin.drain();
+    expect(await box.notes()).toEqual(["one"]);
+  }
+});
+
+it("takes the data of now after a disk was full", async () => {
+  const site = cloud();
+  site.note("one");
+  const box = machine(site);
+  const release = await box.stage(revisionOf(1));
+  const { revision } = release;
+  await box.take(revision);
+  await box.call("site.activate_release", release);
+  site.note("two");
+  const save = MachineSiteBackend.prototype.saveTo;
+  try {
+    MachineSiteBackend.prototype.saveTo = function (path) {
+      writeFileSync(path, "partial");
+      throw Object.assign(new Error("full disk"), { code: "ENOSPC" });
+    };
+    await expect(box.call("site.take", { revision, digest: site.digest() })).rejects.toThrow("full disk");
+  } finally {
+    MachineSiteBackend.prototype.saveTo = save;
+  }
+  site.note("three");
+  await box.take(revision);
+  await box.call("site.activate_release", release);
+  box.place();
+  expect(await box.notes()).toEqual(["one", "three", "two"]);
+});
+
+it("takes no other file that has the same ID by then", async () => {
+  const site = cloud();
+  site.file("a", "first");
+  const box = machine(site);
+  const release = await box.stage(revisionOf(1));
+  const { revision } = release;
+  const a = site.data.getUpload("a")!;
+  const before = Response.json(site.data.exportMove());
+  // The listing names A. While the daemon transfers earlier files the owner goes back
+  // to before A, then upload_add reuses the public ID with a different immutable object B.
+  box.answers.set("rows", () => {
+    site.data.sql.all("DELETE FROM uploads");
+    site.data.recordUpload({ ...a, r2Key: uploadKey(id, "b-object", a.filename) });
+    site.files.set("a", "other");
+    return before;
+  });
+  // As in serveMove, the file response looks up the current upload by ID and returns its MD5.
+  await box.call("site.take", { revision }).catch(() => {});
+  expect(box.asked).toContain("a");
+  box.answers.clear();
+  // Undo the change of time and rerun the same move. Neither R2 object changed.
+  site.data.sql.all("DELETE FROM uploads");
+  site.data.recordUpload(a);
+  site.files.set("a", "first");
+  await box.take(revision);
+  await box.call("site.activate_release", release);
+  box.place();
+  expect(await box.page("_kitshn/uploads/a")).toEqual({ status: 200, text: "first" });
+});
+
+/** Lets one operation on the disk fail, or all from one on, as when the daemon stops there. */
+const fault = { at: Infinity, stops: false, count: 0, name: "" };
+const CHANGES = [
+  "mkdirSync",
+  "renameSync",
+  "rmSync",
+  "linkSync",
+  "symlinkSync",
+  "openSync",
+  "fsyncSync",
+  "writeFileSync",
+  "readdirSync",
+] as const;
+const real = { ...disk };
+mock.module("node:fs", () => ({
+  ...real,
+  ...Object.fromEntries(
+    CHANGES.map((name) => [
+      name,
+      (...args: unknown[]) => {
+        const now = fault.count++;
+        if (now === fault.at || (fault.stops && now > fault.at)) {
+          if (now === fault.at) fault.name = `${name} ${String(args[0]).split("/sites/").at(-1)}`;
+          throw Object.assign(new Error(`EIO: ${name}`), { code: "EIO" });
+        }
+        return (real[name] as (...args: unknown[]) => unknown)(...args);
+      },
+    ]),
+  ),
+}));
+
+it.each([false, true])(
+  "ends with exactly the data of the Site, whatever fails on the disk (daemon stops: %s)",
+  async (stops) => {
+    let covered = 0;
+    for (let at = 0; ; at++) {
+      const site = cloud();
+      site.note("one");
+      site.file("a", "first file");
+      site.file("b", "second");
+      let box = machine(site);
+      const release = await box.stage(revisionOf(1));
+      const { revision } = release;
+      const off = () => Object.assign(fault, { at: Infinity, stops: false });
+      /** A daemon that stopped starts again on the same disk. */
+      const again = () => {
+        off();
+        if (stops) box = machine(site, box.data);
+      };
+      Object.assign(fault, { at, stops, count: 0, name: "" });
+      let switched = false;
+      for (let tries = 0; tries < 3 && !switched; tries++)
+        try {
+          await box.call("site.take", { revision });
+          const digest = site.digest();
+          expect(await box.call("site.take", { revision, digest })).toEqual({ digest });
+          await box.call("site.activate_release", release);
+          switched = true;
+        } catch {
+          // kitshn gives the Site back, and somebody goes on with it there.
+          const why = fault.name;
+          again();
+          fault.name = why;
+          site.note(`after try ${tries}`);
+          site.data.sql.all("DELETE FROM uploads WHERE id='a'");
+        }
+      expect(switched, fault.name).toBe(true);
+      const wanted = site.data
+        .exportSite()!
+        .rows.map(({ id }) => id)
+        .sort();
+      /** What a visitor reads is all of it, or an error that says to try again. */
+      const reads = async () => {
+        const { status, text } = await box.page("_kitshn/data/notes").catch(() => ({ status: 0, text: "" }));
+        if (status === 200)
+          expect(
+            JSON.parse(text)
+              .rows.map((row: { id: string }) => row.id)
+              .sort(),
+            fault.name,
+          ).toEqual(wanted);
+        else expect([0, 503], fault.name).toContain(status);
+        return status === 200;
+      };
+      const step = (run: () => void) => {
+        try {
+          run();
+        } catch {
+          // The daemon stopped here.
+        }
+      };
+      step(() => box.place());
+      await reads();
+      step(() => box.plugin.drain());
+      await reads();
+      const reached = fault.count > at;
+      if (stops && reached) {
+        again();
+        box.place();
+      }
+      off();
+      box.plugin.drain();
+      expect(await reads(), fault.name).toBe(true);
+      expect(await box.call("site.releases", {})).toMatchObject({ current: revision });
+      const live = siteDataOf(box.folder);
+      expect(
+        readdirSync(live).filter((name) => !/^site\.db(-wal|-shm)?$/.test(name)),
+        fault.name,
+      ).toEqual(["uploads"]);
+      expect(readdirSync(join(live, "uploads")).sort(), fault.name).toEqual(
+        site.data
+          .exportSite()!
+          .uploads.map(({ id }) => id)
+          .sort(),
+      );
+      box.plugin.drain();
+      expect(
+        readdirSync(box.folder).filter((name) => ["incoming", "moving"].includes(name)),
+        fault.name,
+      ).toEqual([]);
+      if (!reached) break;
+      covered++;
+    }
+    expect(covered).toBeGreaterThan(40);
+  },
+  60_000,
 );

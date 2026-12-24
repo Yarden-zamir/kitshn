@@ -262,7 +262,7 @@ export function siteFileOps(config: SiteFilesConfig) {
       after: READS,
       run: (_context, { cardId, id, offset = 0, beforeMove }) =>
         whileOpen(async () => {
-          config.activeOf(cardId);
+          if (!beforeMove) config.activeOf(cardId);
           const file = await config.backendOf(cardId, beforeMove).getUpload(id);
           if (file === null) throw new PluginError("not-found", `No upload ${id} in ${cardId}.`);
           const { sizeBytes, r2Key } = file;

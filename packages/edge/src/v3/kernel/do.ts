@@ -4150,10 +4150,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private handoverDue: number | null = null;
   private endHandovers(now: number): void {
     const { sql } = this.ctx.storage;
-    this.handoverDue = nextHandover(sql);
-    if (this.handoverDue === null || this.handoverDue > now) return;
-    endHandover(sql, null, now);
-    this.handoverDue = nextHandover(sql);
+    try {
+      this.handoverDue = nextHandover(sql);
+      if (this.handoverDue === null || this.handoverDue > now) return;
+      endHandover(sql, null, now);
+      this.handoverDue = nextHandover(sql);
+    } catch (error) {
+      console.error("v3 moves of Sites not ended; the next alarm tries it again", error);
+      // Past due, so `nextAlarm` waits its retry time.
+      this.handoverDue = now;
+    }
   }
 
   /** RPC of `SiteDO`: who owns its data. The one place that ends a move, so no switch can come after this answer. */

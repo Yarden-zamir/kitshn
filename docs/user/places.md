@@ -87,22 +87,32 @@ Add `runsOn` to the recipe of a site on `place-edge` and deploy again. The site 
 site({ output: "public", runsOn: "bigmac", /* everything else as before */ });
 ```
 
-1. You get one request. It names the machine and what leaves Cloudflare. You need `control` on the card and on the machine.
+1. You need `control` on the card and on the machine. If you need an approval for it, there is one request. It names the machine and what leaves Cloudflare.
 2. The files go to the machine first, while the site works as before. The deploy shows how many are left.
-3. Then the site takes no change, usually for some seconds, and at most until kitshn answers. Whoever saves something reads that nothing was saved, and can try again. Reading goes on.
+3. Then the site takes no change, usually for some seconds. Whoever saves something reads that nothing was saved, and can try again. Until the new address answers, the site can stay read-only. Reading goes on.
 4. The machine compares every file, key and row with the original. Only then does the address go there.
 
 Hooks, waiting calls and crons do not move, because kitshn runs them at both places. The move sends none of them twice. As everywhere, a call can go out again when its answer got lost.
 
-**If something goes wrong,** the site goes on at Cloudflare by itself and takes changes again. Run the same deploy again within a day, and it goes on under the same approval. You can also remove `runsOn` and deploy as before. The copy that the machine already has goes after about a day.
+**If something goes wrong,** it depends on when:
+
+- **Before the switch,** the site goes on at Cloudflare by itself and takes changes again. Run the same deploy again within a day, and it goes on under the same approval. You can also remove `runsOn` and deploy as before. The machine deletes what a failed move left, usually after a day, once it is connected.
+- **After the switch,** the machine has the data, and only the address can still be missing. The site stays read-only until it answers. Run the same deploy again to see what it waits for.
 
 **There is no way back.** kitshn cannot move the site back to Cloudflare, and `site.go_back` ends, because a machine keeps no history. From the move on, only backups of the machine hold the data, so turn them on first.
 
-**The copy at Cloudflare** stays for 7 days. Then kitshn deletes it, and at once when you delete the card. Whoever has `control` can read it in that time:
+**The copy at Cloudflare** stays for 7 days. Nobody can read it after that, and kitshn deletes it then, or at once when you delete the card. Whoever has `control` can read it in that time, with all of its files:
 
 ```sh
 kitshn op site.export '{"cardId":"club","beforeMove":true}' > club.json
-kitshn op site.upload_read '{"cardId":"club","id":"cat-1","beforeMove":true}' | jq -r .base64 | base64 -d > cat.png
+for id in $(jq -r '.uploads[].id' club.json); do
+  offset=0
+  while [ "$offset" != null ]; do
+    part=$(kitshn op site.upload_read "{\"cardId\":\"club\",\"id\":\"$id\",\"offset\":$offset,\"beforeMove\":true}")
+    printf %s "$part" | jq -r .base64 | base64 -d >> "$id"
+    offset=$(printf %s "$part" | jq .next)
+  done
+done
 ```
 
 - The copy also holds what somebody deletes on the machine during these 7 days. If a person asks you to delete their data, remember this copy.

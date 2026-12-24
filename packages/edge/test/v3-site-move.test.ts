@@ -1,6 +1,6 @@
 import { runInDurableObject } from "cloudflare:test";
 import { createHash } from "node:crypto";
-import { SITE_FILE_MD5, SITE_MOVE_PATH, type ActiveConfig } from "@kitshn/core/active-site";
+import { SITE_FILE_KEY, SITE_FILE_MD5, SITE_MOVE_PATH, type ActiveConfig } from "@kitshn/core/active-site";
 import { DEPLOY_SET_ID, jobSpecHash } from "@kitshn/core/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
@@ -11,12 +11,12 @@ import { HANDOVER_MS } from "../src/v3/kernel/release.ts";
 import { secretsKey, writeSecret } from "../src/v3/kernel/secrets.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import { snapshotDigest } from "../src/v3/shared/site-data.ts";
-import type { SiteDO } from "../src/v3/site/do.ts";
+import { SiteDO } from "../src/v3/site/do.ts";
 import worker, { type ProductionKitshnV3 } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 import { runAlarm } from "./alarm.ts";
 import { machine } from "./machine.ts";
-import { add, bytesOf, file, object, objects, shaOf, sqlOf } from "./site-files.ts";
+import { add, bytesOf, file, object, objects, r2, shaOf, sqlOf } from "./site-files.ts";
 import { DEV_ENV, dev, kernel, made, op, person, setPause, upstream, v3Env, wire } from "./worker.ts";
 
 /**
@@ -75,14 +75,17 @@ async function home(name: string, protocol = V3_PROTOCOL) {
       string,
       any
     >[];
-  const read = async (cardId: string, revision: string, id?: string) =>
-    box.send(SITE_MOVE_PATH + [cardId, revision, ...(id ? [id] : [])].join("/"));
+  const read = async (cardId: string, revision: string, file?: { id: string; r2Key: string }) =>
+    box.send(SITE_MOVE_PATH + [cardId, revision, ...(file ? [file.id] : [])].join("/"), {
+      headers: file ? { [SITE_FILE_KEY]: encodeURIComponent(file.r2Key) } : {},
+    });
   /** The rows and the list of files of now, and each file compared with its checksum. */
   async function take(cardId: string, revision: string) {
     const data = await (await read(cardId, revision)).json<any>();
     const files: Record<string, string> = {};
-    for (const { id } of data.uploads) {
-      const answer = await read(cardId, revision, id);
+    for (const upload of data.uploads) {
+      const { id } = upload;
+      const answer = await read(cardId, revision, upload);
       const text = await answer.text();
       expect(answer.headers.get(SITE_FILE_MD5)).toBe(createHash("md5").update(text).digest("hex"));
       files[id] = text;
@@ -902,6 +905,264 @@ it("reads no copy past its end, also while a safety copy keeps it", async () => 
   expect((await op("site.export", { cardId: site.cardId, beforeMove: true })).ok).toBe(false);
 });
 
+it("does its other work and wakes again when the end of a move cannot be written", async () => {
+  const site = await live("rev-alarm");
+  const box = await home("rev-alarm-box");
+  const rev = await planned(site, box);
+  await inKernel((sql) =>
+    sql.exec(
+      "UPDATE site_releases SET state='activating',plan=json_set(plan,'$.until',1) WHERE revision=?",
+      rev,
+    ),
+  );
+  const result = await runInDurableObject(kernel(), async (instance: ProductionKitshnV3, { storage }) => {
+    const inner = instance as unknown as { runActionSchedules(now: number): Promise<void> };
+    const schedules = vi.spyOn(inner, "runActionSchedules");
+    storage.sql.exec(`CREATE TRIGGER simulate_failed_end BEFORE UPDATE OF plan ON site_releases
+      WHEN json_extract(OLD.plan,'$.until')=1 AND json_extract(NEW.plan,'$.until') IS NULL
+      BEGIN SELECT RAISE(ABORT,'handover update failed'); END`);
+    try {
+      await storage.deleteAlarm();
+      await instance.alarm();
+      return { runs: schedules.mock.calls.length, armed: (await storage.getAlarm()) !== null };
+    } finally {
+      schedules.mockRestore();
+      storage.sql.exec("DROP TRIGGER simulate_failed_end");
+      await storage.setAlarm(Date.now() + 60000);
+    }
+  });
+  await runAlarm(kernel() as never);
+  await goesOn(site);
+  expect(result).toEqual({ runs: 1, armed: true });
+});
+
+it("ends the earliest move first, and keeps a nearer alarm", async () => {
+  const site = await live("rev-multi");
+  const box = await home("rev-multi-box");
+  const a = await planned(site, box);
+  const b = await planned(site, box, "Three");
+  const { nextHandover } = await import("../src/v3/kernel/release.ts");
+  const second = Date.now() + 50000;
+  await inKernel((sql) => {
+    for (const [revision, until] of [
+      [a, 1],
+      [b, second],
+    ] as const)
+      sql.exec(
+        "UPDATE site_releases SET state='activating',plan=json_set(plan,'$.until',?) WHERE revision=?",
+        until,
+        revision,
+      );
+    expect(nextHandover(sql)).toBe(1);
+  });
+  await runAlarm(kernel() as never);
+  expect(await inKernel(nextHandover)).toBe(second);
+  await runInDurableObject(kernel(), async (instance: ProductionKitshnV3, { storage }) => {
+    expect(await storage.getAlarm()).toBeLessThanOrEqual(second);
+    const inner = instance as unknown as { scheduleAlarm(at: number): Promise<void> };
+    const earlier = Date.now() + 10000;
+    await inner.scheduleAlarm(earlier);
+    expect(await storage.getAlarm()).toBeLessThanOrEqual(earlier);
+  });
+  await inKernel((sql) =>
+    sql.exec("UPDATE site_releases SET plan=json_set(plan,'$.until',1) WHERE revision=?", b),
+  );
+  await runAlarm(kernel() as never);
+  expect(await inKernel(nextHandover)).toBeNull();
+});
+
+it("writes the key of a stored file once, whatever is sent again", async () => {
+  const site = await live("rev-keys");
+  const { cardId, host, email } = site;
+  const aud = await inKernel(
+    (sql) =>
+      sql
+        .exec<{ aud: string }>(
+          "SELECT json_extract(applied,'$.aud') AS aud FROM cf_objects WHERE kind='access_app' AND instr(key, ?)=1 AND json_extract(applied,'$.aud')!=''",
+          cardId + ":" + host,
+        )
+        .toArray()[0]!.aud,
+  );
+  const handle = await site.visit("_kitshn/recovery/prepare", {
+    method: "POST",
+    body: JSON.stringify({ action: "upload", name: "" }),
+  });
+  const send = async (body: string, again = false) =>
+    worker.fetch(
+      new Request("https://" + host + "/_kitshn/" + (again ? "recovery/upload" : "uploads"), {
+        method: "POST",
+        body,
+        headers: {
+          cookie: "CF_Authorization=" + (await accessToken(aud, { email })),
+          origin: "https://" + host,
+          "x-kitshn-requested": "1",
+          "content-length": String(body.length),
+          "content-type": "text/plain",
+          ...(again ? { "x-kitshn-request-id": handle.body.id } : {}),
+        },
+      }),
+      v3Env,
+    );
+  expect((await send("abcd")).status).toBe(201);
+  expect((await send("abcd")).status).toBe(201);
+  expect((await send("abcd", true)).status).toBe(201);
+  const keys = await objects(cardId);
+  expect(keys.length).toBe(4);
+  expect((await send("abcd", true)).status).toBe(200);
+  expect((await send("zzzz", true)).status).toBe(409);
+  expect((await add(file(cardId, "woof"), "woof")).ok).toBe(true);
+  expect((await op("site.import", { cardId, snapshot: { version: 1, rows: [], kv: [] } })).ok).toBe(true);
+  expect(await objects(cardId)).toEqual(keys);
+  expect((await op("site.upload_read", { cardId, id: "one" })).data).toMatchObject({ base64: btoa("meow") });
+});
+
+it("knows of no old copy in another account", async () => {
+  const { copyOf, returnInto } = await import("./copy.ts");
+  const { movedCopy } = await import("../src/v3/kernel/site-retention.ts");
+  const site = await live("rev-copy");
+  const box = await home("rev-copy-box");
+  await site.confirmed(await planned(site, box), "Two", [box.id]);
+  const bytes = await inKernel((sql) => copyOf(sql, Date.now()));
+  for (const account of ["account-one", "account-two"]) {
+    const present = await runInDurableObject(object(crypto.randomUUID()), async (_, { storage }) => {
+      await storage.deleteAll();
+      await returnInto(storage, bytes, account, Date.now());
+      return movedCopy(storage.sql, site.cardId) !== null;
+    });
+    expect(present, account).toBe(account === "account-one");
+  }
+});
+
+it("stays read-only at Cloudflare until the new address answers", async () => {
+  const site = await live("rev-wait");
+  const box = await home("rev-wait-box");
+  const rev = await planned(site, box);
+  box.serves("elsewhere.example.com");
+  expect((await site.activate(rev, "Two", [box.id]))["data"].state).toBe("routing");
+  expect(await site.place()).toBe(box.id);
+  expect((await site.note("after answer")).status).toBe(503);
+});
+
+it("reads the old copy also when the Site has no features any more", async () => {
+  const site = await live("rev-disabled");
+  const box = await home("rev-disabled-box");
+  await site.confirmed(await planned(site, box), "Two", [box.id]);
+  const old = { cardId: site.cardId, beforeMove: true };
+  expect((await op("site.export", old)).ok).toBe(true);
+  const answer = await op("site.configure", { cardId: site.cardId, active: {} });
+  expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true });
+  const result = await op("site.export", old);
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+});
+
+describe("one call that fails between kitshn and the app", () => {
+  /** The next call of `name` fails: before it arrives, or only its answer gets lost. */
+  function failsOnce(name: string, arrives: boolean) {
+    const proto = SiteDO.prototype as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+    const real = proto[name]!;
+    const happened = { yet: false };
+    const spy = vi.spyOn(proto, name).mockImplementation(async function (this: SiteDO, ...args) {
+      spy.mockRestore();
+      happened.yet = true;
+      if (arrives) await real.apply(this, args);
+      throw new Error("Network connection lost.");
+    });
+    return happened;
+  }
+  const CALLS = [
+    "dataSize",
+    "holdChanges",
+    "checkShapes",
+    "syncCrons",
+    "closeSockets",
+    "exportMove",
+    "getUpload",
+  ];
+  it.each(CALLS.flatMap((name) => [[name, false] as const, [name, true] as const]))(
+    "ends with one owner of all rows: %s, arrived: %s",
+    async (name, arrives) => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const id = `mv-call-${name.toLowerCase()}-${arrives ? "after" : "before"}`;
+      const site = await live(id);
+      const box = await home(`${id}-box`);
+      box.serves(site.host);
+      // The release changes the shape of the rows, so kitshn checks them at Cloudflare.
+      const notes = { ...ACTIVE.collections!["notes"], shape: { fields: { text: { type: "string" } } } };
+      const active = { ...ACTIVE, collections: { notes } };
+      const configured = await op("site.configure", { cardId: site.cardId, active });
+      expect(configured, JSON.stringify(configured)).toMatchObject({ ok: true });
+      const fault = failsOnce(name, arrives);
+      let revision = "";
+      let confirmed = false;
+      const saved = ["first"];
+      for (let tries = 0; tries < 60 && !confirmed; tries++) {
+        const plan = revision ? null : await site.plan("Two", [box.id]);
+        if (plan && !plan["ok"]) continue;
+        revision ||= plan!["data"].revision;
+        const answer = await site.activate(revision, "Two", [box.id]);
+        confirmed = answer["data"]?.state === "confirmed";
+        if (confirmed) break;
+        if ((await site.place()) === "place-edge") {
+          // Whoever reads "saved" finds it on the machine later.
+          const text = `try ${tries}`;
+          const added = await site.note(text);
+          expect(added.status, added.text).toBe(201);
+          saved.push(text);
+        } else expect(await importInto(site.cardId)).toContain("moves");
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect([confirmed, fault.yet]).toEqual([true, true]);
+      expect(await site.place()).toBe(box.id);
+      const rows = box.taken().data.rows as { data: { text: string } }[];
+      expect(rows.map(({ data }) => data.text).sort()).toEqual(saved.sort());
+      expect(box.taken().files).toEqual({ one: "meow" });
+    },
+  );
+
+  it("stays closed when the word to open gets lost, and asks at its end time", async () => {
+    const site = await live("mv-word");
+    const box = await home("mv-word-box");
+    const revision = await planned(site, box);
+    box.scripts["site.activate_release"] = () => {
+      throw new Error("no socket");
+    };
+    failsOnce("settleMove", false);
+    expect((await site.activate(revision, "Two", [box.id]))["ok"]).toBe(false);
+    expect((await site.note("lost")).status).toBe(503);
+    const askAt = await runInDurableObject(object(site.cardId), (_: SiteDO, { storage }) =>
+      storage.getAlarm(),
+    );
+    expect(askAt).toBeLessThanOrEqual(Date.now() + HANDOVER_MS);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(askAt! + 1);
+    await runInDurableObject(object(site.cardId), (instance: SiteDO) => instance.alarm());
+    clock.mockRestore();
+    await goesOn(site);
+  });
+
+  it("deletes the old copy with the next alarm when the first try fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const site = await live("mv-drop");
+    const box = await home("mv-drop-box");
+    await site.confirmed(await planned(site, box), "Two", [box.id]);
+    const purge = () =>
+      runInDurableObject(kernel(), (instance: ProductionKitshnV3) =>
+        instance.purgeDeletedSites(Date.now() + 8 * 24 * 60 * 60 * 1000),
+      );
+    const app = vi
+      .spyOn(SiteDO.prototype, "dropCopy")
+      .mockRejectedValue(new Error("Network connection lost."));
+    await purge();
+    app.mockRestore();
+    expect(await rowsIn(site.cardId, "rows")).toBe(1);
+    const files = vi.spyOn(r2(), "delete").mockRejectedValue(new Error("R2 is away"));
+    await purge();
+    files.mockRestore();
+    expect(await objects(site.cardId)).toHaveLength(1);
+    await purge();
+    expect(await objects(site.cardId)).toEqual([]);
+  });
+});
+
 describe("the request of a move", () => {
   it("names the machine, what leaves Cloudflare and that kitshn cannot move it back", async () => {
     const site = await live("mv-asks");
@@ -937,10 +1198,10 @@ describe("the request of a move", () => {
       `to the machine ${box.id}`,
       "Its keys, rows and files leave Cloudflare",
       "takes no change and says that nothing was saved",
-      "usually for some seconds, at most until kitshn answers",
-      "can leave a copy on the machine for a day",
+      "Until the new address answers, the app can stay read-only",
+      "deletes what a failed move left, usually after a day, once it is connected",
       "for 7 days",
-      "Then kitshn deletes it, and at once with the card",
+      "Nobody can read it after that, and kitshn deletes it then, or at once with the card",
       "kitshn cannot move the app back",
     ])
       expect(said).toContain(part);
@@ -960,7 +1221,14 @@ describe("the request of a move", () => {
     const other = await home("mv-asks-other");
     expect((await other.read(site.cardId, revision)).status).toBe(403);
     expect((await box.read(site.cardId, revision)).status).toBe(200);
-    expect((await box.read(site.cardId, revision, "nothing")).status).toBe(404);
+    const [stored] = (await (await box.read(site.cardId, revision)).json<any>()).uploads;
+    expect(await (await box.read(site.cardId, revision, stored)).text()).toBe("meow");
+    // The same ID can name another file since the machine got its list.
+    for (const other of [
+      { ...stored, id: "nothing" },
+      { ...stored, r2Key: `${stored.r2Key}x` },
+    ])
+      expect((await box.read(site.cardId, revision, other)).status).toBe(404);
     await made(
       "wire.set",
       {

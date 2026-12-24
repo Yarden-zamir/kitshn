@@ -89,6 +89,7 @@ import {
   SITE_ANSWER_HEADER,
   SITE_CALL_HEADER,
   SITE_CALLS_PATH,
+  SITE_FILE_KEY,
   SITE_FILE_MD5,
   SITE_MOVE_PATH,
   releaseHeaders,
@@ -1653,7 +1654,9 @@ async function serveMove(
   if (uploadId === undefined)
     return Response.json(await (site as unknown as SiteDO).exportMove(), { headers });
   const upload = await site.getUpload(uploadId);
-  const file = upload && (await env.BUCKET?.get(upload.r2Key));
+  // The list that the machine has can be older, and the ID can name another file since then.
+  const same = upload && encodeURIComponent(upload.r2Key) === request.headers.get(SITE_FILE_KEY);
+  const file = same ? await env.BUCKET?.get(upload.r2Key) : null;
   const md5 = file?.checksums.md5;
   if (!file || !md5) {
     await file?.body.cancel();
