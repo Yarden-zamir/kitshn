@@ -25,7 +25,6 @@ import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } f
 import { allowsWireEdit, checkOAuthChanges, oauthMember, oauthRefusal } from "./oauth-members.ts";
 import { prepareCommand, commandStatus, CommandError, type Command } from "./commands.ts";
 import {
-  type BuiltinOperations,
   CONTINUATION_ARG,
   EVERYONE_MEMBER_ID,
   isInputLine,
@@ -167,6 +166,7 @@ import {
   type OpContext,
   type PluginOff,
   type PluginOp,
+  type Start,
 } from "../plugins/contract.ts";
 import type { PreparedCall, Registry } from "../plugins/registry.ts";
 import {
@@ -237,6 +237,8 @@ import { limitedShare } from "./limited-share.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
 import { addMachineText, fittingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { oweRestart } from "./run-restarts.ts";
+import { beginStart, findStart, startHandle } from "./starts.ts";
+import { digest } from "../identity/session.ts";
 import {
   cardTitle,
   combinedRequirements,
@@ -595,6 +597,8 @@ export interface PluginRun {
   readonly registry: Registry;
   /** The built-in plugins that stay off, so a call of one of their ops says why instead of only "No op". */
   readonly off?: readonly PluginOff[];
+  /** The last deploy of each card that runs now, so two of them never go live at once (`inTurn`). */
+  readonly turns?: Map<string, Promise<unknown>>;
   /** The raw body of a `body: "bytes"` op, else null. */
   readonly body: ReadableStream<Uint8Array> | null;
   /** Pushes `job.updated` events while the op still runs. */
@@ -1056,7 +1060,13 @@ async function run(
     : [];
   if (draft?.siteDrop && call.op === "card.create") {
     const requirements = [...kernelRequirements(graph, call), ...publishing];
-    const verdict = operationVerdict(graph, caller, { op: call.op, requirements, askable }, now);
+    const verdict = askableVerdict(
+      graph,
+      { caller: caller.memberId, passkey: caller.passkey },
+      requirements,
+      askable,
+      now,
+    );
     if (verdict.verdict === "refuse") {
       if (verdict.reason === "missing" && verdict.passkeyHelps)
         throw new OpFailure("passkey", "Confirm with your passkey.");
@@ -1099,7 +1109,8 @@ async function run(
       { ...cardTarget(call.input.cardId), level: "control", op: null },
     ] satisfies Requirement[];
     if (
-      operationVerdict(graph, caller, { op: call.op, requirements: workload }, now).verdict === "run" &&
+      evaluateRule(graph, { caller: caller.memberId, passkey: caller.passkey, requirements: workload }, now)
+        .verdict === "run" &&
       routesMatch(sql, graph, call.input)
     ) {
       const scoped = siteButtonRefusal(graph, caller, workload, now);
@@ -1112,7 +1123,14 @@ async function run(
   }
   if (share && !caller.preview && !plugins.command?.asked) {
     const wires = sharedAlready(graph, share);
-    const verdict = operationVerdict(graph, caller, { op: call.op, requirements, share }, now);
+    const verdict = askableVerdict(
+      graph,
+      { caller: caller.memberId, passkey: caller.passkey },
+      requirements,
+      [],
+      now,
+      share,
+    );
     // After the rule, and only for who knows the answer: they see these Wires, or an approval of theirs made them.
     if (wires !== null && verdict.verdict !== "refuse") {
       const seen = new Set(visibleGraph(graph, caller.memberId, now).wires.map((wire) => wire.id));
@@ -1521,54 +1539,6 @@ export function canClosedPrTearDown(
   return true;
 }
 
-// The Ask hash covers JSON, never a stream. Require an explicit decision for every raw upload,
-// including old Asks whose plugin is no longer present in the current registry.
-type UploadName = {
-  [K in keyof BuiltinOperations]: BuiltinOperations[K] extends { readonly body: "bytes" } ? K : never;
-}[keyof BuiltinOperations];
-const uploadBindings = {
-  "cf-app.assets_upload": "unbound",
-  "files.drop_offline": "verified-digest",
-  "site.upload_add": "verified-digest",
-  "release.upload": "release-manifest",
-} as const satisfies Record<UploadName, "unbound" | "verified-digest" | "release-manifest">;
-const unboundUpload = (op: string) =>
-  Object.hasOwn(uploadBindings, op) && uploadBindings[op as UploadName] === "unbound";
-/** The same authority check applies to passive proposals and to execution, before any Ask is opened. */
-export function operationVerdict(
-  graph: Graph,
-  caller: Pick<Caller, "memberId" | "passkey">,
-  call: {
-    op: string;
-    requirements: readonly Requirement[];
-    askable?: readonly Requirement[];
-    share?: Share;
-  },
-  now: number,
-) {
-  const rule = (passkey: boolean) =>
-    askableVerdict(
-      graph,
-      { caller: caller.memberId, passkey },
-      call.requirements,
-      call.askable ?? [],
-      now,
-      call.share,
-    );
-  const verdict = rule(caller.passkey);
-  // A one-time approval cannot bind arbitrary bytes, even after a step-up.
-  if (
-    unboundUpload(call.op) &&
-    (verdict.verdict === "ask" ||
-      (verdict.verdict === "refuse" &&
-        verdict.reason === "missing" &&
-        verdict.passkeyHelps &&
-        rule(true).verdict === "ask"))
-  )
-    return { verdict: "direct-upload" } as const;
-  return verdict;
-}
-
 const personNeeded = (op: string) =>
   new OpFailure(
     "passkey",
@@ -1677,8 +1647,8 @@ export function gate(
       }
     }
   }
-  const rule = operationVerdict(graph, caller, call, now);
-  if (rule.verdict === "direct-upload") throw refused({ reason: "upload-not-covered" });
+  const asker = { caller: caller.memberId, passkey: caller.passkey };
+  const rule = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, call.share);
   if (rule.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
     if (rule.reason === "missing" && rule.passkeyHelps) call.beforeAsk?.(false);
@@ -1855,13 +1825,72 @@ async function runPlugin(
   plugins: PluginRun,
 ): Promise<OpOutcome> {
   const call = plugins.registry.prepare(name, rawInput);
+  const { op } = call;
+  if (!op.starts) return runPrepared(storage, caller, call, rawInput, now, plugins, op.continues ? {} : null);
+  const { cardId } = call.input as { readonly cardId: CardId };
+  return inTurn(plugins.turns, cardId, async () => {
+    const rule = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
+    const refuses = evaluateRule(loadGraph(storage.sql), rule, now).verdict === "refuse";
+    const found = refuses ? null : await op.starts!(call.input, pluginCaller(caller));
+    const deploy = found && { plan: digest(canonicalJson(found.plan)), live: found.live };
+    return runPrepared(storage, caller, call, rawInput, now, plugins, deploy ?? {});
+  });
+}
+
+/** Two deploys of one card run one after the other. The second one then sees what the first one did. */
+async function inTurn<T>(turns = new Map<string, Promise<unknown>>(), key: string, run: () => Promise<T>) {
+  const turn = (turns.get(key) ?? Promise.resolve()).then(run, run);
+  turns.set(key, turn);
+  try {
+    return await turn;
+  } finally {
+    if (turns.get(key) === turn) turns.delete(key);
+  }
+}
+
+const pluginCaller = (caller: Caller, approvalId?: AskId): OpContext["caller"] => ({
+  ...(approvalId ? { approvalId } : {}),
+  memberId: caller.memberId,
+  ...(caller.machineClient === undefined ? {} : { machineClient: caller.machineClient }),
+  preview: caller.preview,
+  passkey: caller.passkey,
+  ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),
+  ...(caller.ask.noAsk ? { noAsk: true } : {}),
+  ...(caller.oidcPr === undefined ? {} : { oidcPr: caller.oidcPr }),
+  ...(caller.oidcHeadRef === undefined ? {} : { oidcHeadRef: caller.oidcHeadRef }),
+  ...(caller.oidcEvent === undefined ? {} : { oidcEvent: caller.oidcEvent }),
+  ...(caller.oidcRepoId === undefined ? {} : { oidcRepoId: caller.oidcRepoId }),
+  ...(caller.oidcRunId === undefined ? {} : { oidcRunId: caller.oidcRunId }),
+  ...(caller.oidcRunAttempt === undefined ? {} : { oidcRunAttempt: caller.oidcRunAttempt }),
+  ...(caller.commandId === undefined ? {} : { commandId: caller.commandId }),
+  ...(caller.cause === undefined ? {} : { cause: caller.cause }),
+});
+
+async function runPrepared(
+  storage: Storage,
+  caller: Caller,
+  call: PreparedCall,
+  rawInput: unknown,
+  now: number,
+  plugins: PluginRun,
+  /** The deploy of this call: what its approval covers and what is live now. {}: whichever its caller started. */
+  deploy: { readonly plan?: string; readonly live?: string | null } | null,
+): Promise<OpOutcome> {
+  const { name } = call;
   const { text, spots } = pluginAskText(loadGraph(storage.sql), call, rawInput);
   // The existing request binding includes the module. Keep its lookup stable across upgrades.
   const reviewText =
     name === "cf-app.deploy" && isRecord(call.input) && typeof call.input["module"] === "string"
       ? text + " · Module SHA-256 " + (await sha256Hex(call.input["module"]))
       : text;
-  const hash = await askBinding(plugins.askKey, text, withoutFields(rawInput, call.op.unbound ?? []));
+  const hash = await askBinding(
+    plugins.askKey,
+    text,
+    deploy?.plan ? deploy : withoutFields(rawInput, call.op.unbound ?? []),
+  );
+  const sameCall = deploy?.plan
+    ? await askBinding(plugins.askKey, name + ".same", { plan: deploy.plan })
+    : undefined;
   const sql = storage.sql;
   let verifyPreview: (() => string | null) | undefined;
   if (name === "deploy.preview_ensure" && isRecord(call.input)) {
@@ -1900,6 +1929,23 @@ async function runPlugin(
       if (caller.preview) throw new OpFailure("refused", "A pull request run cannot call this op.");
     }
   }
+  // A deploy that started goes on with the approval that it used up. Without one, the rule decides again.
+  const same = deploy && {
+    card_id: (call.input as { readonly cardId: CardId }).cardId,
+    op: call.op.continues ?? name,
+    caller: caller.memberId,
+  };
+  const found = same && findStart(sql, { ...same, ...deploy }, now);
+  // A pull request run has the Member of the main run, and nobody approved its env values.
+  const spent =
+    found?.approval && !caller.siteAction && !caller.preview ? store.getAsk(sql, found.approval) : null;
+  const goesOn = spent !== null && !approvalLapsed(graph, spent, decodeSpec(spent.spec), now, true);
+  if (call.op.continues && !goesOn) {
+    const rule = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
+    const { verdict } = evaluateRule(graph, rule, now);
+    // Whoever may not upload at all reads why from the gate.
+    if (verdict === "ask" || (verdict === "run" && !found)) throw refused({ reason: "no-open-deploy" });
+  }
   const after = afterOf(call.op.after ?? UNSTATED, call.input);
   // An op with no place for its inputs cannot ask at this gate (`callOp`). Were one to, the page would name them all.
   const { shows, input = call.input } = call.op.passesOn ?? {
@@ -1908,33 +1954,38 @@ async function runPlugin(
   const inputs = inputsOf(sql, graph, now, { shows, ask: call.op.ask }, input, caller.memberId);
   const gated = unchecked
     ? ({ kind: "run", approval: null } as const)
-    : gate(
-        storage,
-        graph,
-        caller,
-        {
-          op: name,
-          text: reviewText,
-          ...(spots.length > 0 ? { spots } : {}),
-          hash,
-          requirements: call.requirements,
-          after,
-          inputs,
-          ...(call.op.oneTimeReview
-            ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash, caller.memberId) }
-            : {}),
-          ...(call.op.joins ? { joins: () => call.op.joins!(call.input, caller.memberId) } : {}),
-          ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
-          ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
-          ...(call.op.beforeAsk
-            ? { beforeAsk: (asks: boolean) => call.op.beforeAsk!(call.input, caller.memberId, asks) }
-            : {}),
-        },
-        paused,
-        now,
-        plugins.command,
-      );
+    : goesOn
+      ? ({ kind: "run", approval: spent } as const)
+      : gate(
+          storage,
+          graph,
+          caller,
+          {
+            op: name,
+            text: reviewText,
+            ...(spots.length > 0 ? { spots } : {}),
+            hash,
+            requirements: call.requirements,
+            after,
+            inputs,
+            ...(sameCall ? { sameCall } : {}),
+            ...(call.op.oneTimeReview
+              ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash, caller.memberId) }
+              : {}),
+            ...(call.op.joins ? { joins: () => call.op.joins!(call.input, caller.memberId) } : {}),
+            ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
+            ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
+            ...(call.op.beforeAsk
+              ? { beforeAsk: (asks: boolean) => call.op.beforeAsk!(call.input, caller.memberId, asks) }
+              : {}),
+          },
+          paused,
+          now,
+          plugins.command,
+        );
   if (gated.kind === "ask") return gated.outcome;
+  // The caller could not deploy when this call came.
+  if (call.op.starts && !deploy?.plan) throw refused({ reason: "interrupted" });
   const previewProblem = verifyPreview?.();
   if (previewProblem) throw invalid(previewProblem);
   const used = gated.approval;
@@ -1949,11 +2000,19 @@ async function runPlugin(
       : chosenRelease(sql, graph, target.targetId, name, rawInput);
   const siteConfig = name === "site.configure";
   // Used before the first await, so a second re-send cannot run on the same approval.
-  if (!siteConfig && (used !== null || plugins.command))
+  let started = goesOn || used === null ? found : null;
+  if (!siteConfig && (used !== null || plugins.command || deploy))
     storage.transactionSync(() => {
-      if (used !== null) markUsed(sql, used.id as AskId, now);
+      if (used !== null && !goesOn) markUsed(sql, used.id as AskId, now);
+      if (same && deploy?.plan)
+        started ??= beginStart(
+          sql,
+          { ...same, plan: deploy.plan, live: deploy.live ?? null, approval: used?.id ?? null },
+          now,
+        );
       plugins.command?.dispatch(used?.id);
     });
+  const start = started && startHandle(sql, started, deploy?.live ?? null);
   const authorized = () => {
     if (caller.current?.() === false || (waitsForResume && isPaused(sql))) return false;
     const current = loadGraph(sql);
@@ -1971,7 +2030,9 @@ async function runPlugin(
     return (
       stored?.state === "approved" &&
       !decodeSpec(stored.spec).revoked &&
-      reusable(current, used, call.requirements, at, { accepted: true })
+      (goesOn
+        ? !approvalLapsed(current, stored, decodeSpec(stored.spec), at, true)
+        : reusable(current, used, call.requirements, at, { accepted: true }))
     );
   };
   const context: OpContext = {
@@ -2010,33 +2071,18 @@ async function runPlugin(
         }
       : {}),
     chosenRelease: chosen,
-    caller: {
-      ...(used ? { approvalId: used.id as AskId } : {}),
-      memberId: caller.memberId,
-      ...(caller.machineClient === undefined ? {} : { machineClient: caller.machineClient }),
-      preview: caller.preview,
-      passkey: caller.passkey,
-      ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),
-      ...(caller.ask.noAsk ? { noAsk: true } : {}),
-      ...(caller.oidcPr === undefined ? {} : { oidcPr: caller.oidcPr }),
-      ...(caller.oidcHeadRef === undefined ? {} : { oidcHeadRef: caller.oidcHeadRef }),
-      ...(caller.oidcEvent === undefined ? {} : { oidcEvent: caller.oidcEvent }),
-      ...(caller.oidcRepoId === undefined ? {} : { oidcRepoId: caller.oidcRepoId }),
-      ...(caller.oidcRunId === undefined ? {} : { oidcRunId: caller.oidcRunId }),
-      ...(caller.oidcRunAttempt === undefined ? {} : { oidcRunAttempt: caller.oidcRunAttempt }),
-      ...(caller.commandId === undefined ? {} : { commandId: caller.commandId }),
-      ...(caller.cause === undefined ? {} : { cause: caller.cause }),
-    },
+    caller: pluginCaller(caller, used?.id as AskId | undefined),
     now,
     body: plugins.body,
+    ...(start ? { start } : {}),
   };
-  const output = await withJob(storage, graph, caller, call, now, plugins, () =>
+  const output = await withJob(storage, graph, caller, call, started?.at ?? now, plugins, start, () =>
     plugins.registry.run(call, context),
   ).catch((error: unknown) => {
     throw selfCheckedRefusal(sql, caller, call, error, now);
   });
   const outcome = pluginResult(call, output);
-  if (used && outcome.result.ok && unchanged(outcome.result.data))
+  if (used && !goesOn && outcome.result.ok && unchanged(outcome.result.data))
     return {
       ...outcome,
       events: [{ event: { type: "ask.used", askId: used.id as AskId }, to: askAudience(graph, used, now) }],
@@ -2085,6 +2131,7 @@ async function withJob(
   call: PreparedCall,
   now: number,
   { publish, onJobDone }: Pick<PluginRun, "publish" | "onJobDone">,
+  start: Start | null,
   run: () => Promise<unknown>,
 ): Promise<unknown> {
   const kind = call.op.job;
@@ -2093,7 +2140,7 @@ async function withJob(
   const cardId = need?.targetKind === "card" ? need.targetId : null;
   const context = executionContext(storage.sql, caller);
   const job: store.Job = {
-    id: crypto.randomUUID(),
+    id: start?.job ?? crypto.randomUUID(),
     placeId: cardId === null ? null : (graph.cards.get(cardId)?.placeId ?? null),
     cardId,
     kind,
@@ -2136,6 +2183,8 @@ async function withJob(
     save({ ...job, state: "failed", summary, endedAt: Date.now() });
     throw error;
   }
+  // The deploy waits for its files. The call after them ends its Job.
+  if (start?.open()) return output;
   // A Compose deploy, rollback or restart answers the release that runs now (`DeployMeta`), which the Job keeps.
   const deploy =
     typeof output === "object" && output !== null && "deploy" in output
@@ -3407,7 +3456,6 @@ async function answer(
       throw refused({ reason: "grant-above-approver", share });
     }
   }
-  if (input.duration === "once" && unboundUpload(spec.op)) throw refused({ reason: "upload-not-covered" });
   // K-1780: this approval starts the Job of the Ask, so it checks now what the start needs: a connected machine, and a
   // caller who still holds the Wires of the call (its store grants are among them). The Ask holds no raw variable.
   const run = spec.run;
@@ -3620,8 +3668,6 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
   const state = askState(sql, graph, ask, now, true);
   switch (state) {
     case "pending":
-      if (unboundUpload(spec.op))
-        return step(refusalSentence({ reason: "upload-not-covered" }), { kind: "verify", reason: "unbound" });
       return step("Waiting for approval. Share askUrl with an approver, then read this Ask again.", {
         kind: "wait",
         onApproval: spec.run ? "startJob" : "returnToClient",
@@ -3704,11 +3750,6 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
         return step("The approval expired before the retry. Make the call again to make a new Ask.", {
           kind: "stop",
           reason: "expired",
-        });
-      if (unboundUpload(spec.op))
-        return step("Check the destination and contents of the upload before continuing.", {
-          kind: "verify",
-          reason: "unbound",
         });
       if (ask.caller !== caller.memberId || spec.repoRun)
         return step("Return to the original client to check the outcome.", { kind: "returnToClient" });

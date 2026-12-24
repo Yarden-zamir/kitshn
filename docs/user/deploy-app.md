@@ -222,15 +222,19 @@ Then open the old address of the script. After a few seconds it no longer shows 
 
 ## Deploy a Worker locally with approval
 
-Set `card` in the recipe. Use `kitshn deploy --app web` for a local deploy. If the Worker has assets and needs approval, keep the command open during review.
+Set `card` in the recipe. Use `kitshn deploy --app web` for a local deploy. If the deploy needs an approval, one link shows everything: the code, the number of files, the storage, the addresses and the names of the env values.
 
 ```sh
 kitshn deploy --app web --wait-for-approval 120
 ```
 
-Open each printed link, review the request and choose **Once**. The limit applies separately to each `cf-app.assets_session` and `cf-app.deploy` Ask. Use a positive number of seconds up to 86400. The CLI keeps the input in memory while it waits. A dropped connection or temporary gateway error retries only the approval read within the same deadline. After a one-time approval, the CLI retries the approved call once. If the app changes while a request waits, that request ends, and the CLI sends the same call again and prints the new link. It does not repeat the build or upload. If a file changes after the CLI builds the manifest, the CLI refuses to upload the changed bytes. Start a fresh deploy from the intended build.
+Open the printed link, review the request and choose **Once**. Nothing is made or uploaded before that. The number is how many seconds the CLI waits, up to 86400. A dropped connection or temporary gateway error retries only the approval read within the same deadline. If the app changes while the request waits, that request ends, and the CLI sends the same call again and prints the new link.
 
-Without the flag, an Ask exits 3. A timeout or another Ask on retry also exits 3. After the CLI exits, a new upload gets a new token. Start the command with the flag and approve the new request. Denial, expiry or an unusable approval exits 1. Check the Ask and any Job before another deploy. GitHub Actions keeps its own workflow retry. Only a GitHub deployment saves the compiled recipe on the server.
+The approval covers exactly these files, this code and these settings. kitshn compares each file on its way to Cloudflare and refuses another one. The values of env keys can change until the Worker is live. A new key asks again.
+
+The deploy starts with the approval, and you have 24 hours to finish it. If it stops, run the same command again with the same files. It needs no new approval, and it sends only the files that Cloudflare does not have. The previous version stays live until the new one is complete. If somebody deployed another version meanwhile, kitshn asks again.
+
+Without the flag, an Ask exits 3. A timeout or another Ask on retry also exits 3. After the approval, run the same command again. Denial, expiry or an unusable approval exits 1. Check the Ask and any Job before another deploy. GitHub Actions keeps its own workflow retry. Only a GitHub deployment saves the compiled recipe on the server.
 
 ## Recover a deploy
 

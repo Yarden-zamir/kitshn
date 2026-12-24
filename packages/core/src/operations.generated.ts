@@ -161,17 +161,9 @@ export type AdapterOperations = {
       readonly relay: string;
     };
   };
-  readonly "cf-app.assets_session": {
-    readonly input: { readonly cardId: string; readonly manifest: unknown };
-    readonly output: {
-      readonly jwt: string;
-      readonly buckets: globalThis.ReadonlyArray<globalThis.ReadonlyArray<string>>;
-      readonly uploadUrl: string;
-    };
-  };
   readonly "cf-app.assets_upload": {
-    readonly input: { readonly cardId: string; readonly jwt: string; readonly contentType: string };
-    readonly output: { readonly jwt: string | null };
+    readonly input: { readonly cardId: string };
+    readonly output: { readonly done: boolean };
     readonly body: "bytes";
   };
   readonly "cf-app.deploy": {
@@ -181,10 +173,14 @@ export type AdapterOperations = {
       readonly compatibilityDate?: string;
       readonly compatibilityFlags?: globalThis.ReadonlyArray<string>;
       readonly assets?: {
-        readonly jwt: string;
+        readonly files: globalThis.ReadonlyArray<{
+          readonly path: string;
+          readonly sha256: string;
+          readonly size: number;
+        }>;
         readonly runWorkerFirst?: boolean | globalThis.ReadonlyArray<string>;
-        readonly headers?: string | null;
-        readonly redirects?: string | null;
+        readonly headers?: string;
+        readonly redirects?: string;
       };
       readonly kv?: globalThis.ReadonlyArray<string>;
       readonly durableObjects?: { readonly [x: string]: string };
@@ -193,7 +189,11 @@ export type AdapterOperations = {
       readonly secrets?: { readonly [x: string]: string };
       readonly hostnames?: globalThis.ReadonlyArray<string>;
     };
-    readonly output: { readonly script: string; readonly observedVersion?: string };
+    readonly output: {
+      readonly script: string;
+      readonly observedVersion?: string;
+      readonly upload?: globalThis.ReadonlyArray<globalThis.ReadonlyArray<string>>;
+    };
   };
   readonly "cf-app.logs": {
     readonly input: {
@@ -219,10 +219,6 @@ export type AdapterOperations = {
   readonly "cf-app.logs_live": {
     readonly input: { readonly cardId: string };
     readonly output: { readonly tailId: string; readonly url: string };
-  };
-  readonly "cf-app.storage": {
-    readonly input: { readonly cardId: string; readonly kv: globalThis.ReadonlyArray<string> };
-    readonly output: { readonly created: globalThis.ReadonlyArray<string> };
   };
   readonly "cf-app.teardown": { readonly input: { readonly cardId: string }; readonly output: {} };
   readonly "clipboard.clear": {

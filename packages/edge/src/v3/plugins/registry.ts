@@ -27,8 +27,11 @@ import {
 } from "./contract.ts";
 
 const PUBLISH = "Update kitshn, then run: kitshn publish <file or folder> --to <card>";
+const WORKER = "Update kitshn on this computer, then deploy again.";
 const RETIRED = new Map([
   ["files.publish", `files.publish is gone. ${PUBLISH}`],
+  ["cf-app.storage", `cf-app.storage is gone. ${WORKER}`],
+  ["cf-app.assets_session", `cf-app.assets_session is gone. ${WORKER}`],
   ["state.file_destination", `state.file_destination is gone. ${PUBLISH}`],
 ]);
 /** What an older client reads of an op that is gone, or null. */
@@ -284,7 +287,7 @@ export function createRegistry(list: readonly Plugin[]): Registry {
       const prefixes = [name, ...(op.requirementOps ?? [])].map((each) => `${each}.`);
       const requirementOp = (need: Need): string | null => {
         if (need.op === null) return null;
-        if (need.op === undefined) return name;
+        if (need.op === undefined) return op.continues ?? name;
         // A requirement op as is, such as `exec.run` on the machine of a host command (A1).
         if (op.requirementOps?.includes(need.op) === true) return need.op;
         const prefix = prefixes.find((each) => need.op!.startsWith(each));
