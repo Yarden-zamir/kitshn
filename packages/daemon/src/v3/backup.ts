@@ -388,7 +388,7 @@ export async function backup(env: BackupEnv, job: BackupJob, hook: BackupHook): 
 }
 
 /** Runs a shell script of the helper image in one path, with the path at `/s`. */
-const inPath = (runner: Runner, what: string, path: BackupPath, script: string) =>
+export const inPath = (runner: Runner, what: string, path: BackupPath, script: string) =>
   must(runner, `${what} in ${path.name}`, [
     "docker",
     "run",

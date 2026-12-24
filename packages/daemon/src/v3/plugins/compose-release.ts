@@ -51,6 +51,7 @@ import {
 import { request } from "node:http";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { isAbsolute, join, relative } from "node:path";
+import { inPath } from "../backup.ts";
 import { PROXY_SOCKET, type BridgeInfo } from "../mesh.ts";
 import type { PreviewPlan } from "../preview-limits.ts";
 import type { DeployReport, Healthcheck, Service } from "../protocol.ts";
@@ -1230,7 +1231,7 @@ async function rolloutIn(
     if (previous !== null && project !== fromProject && stopsFrom) others.push(fromProject);
     for (const each of new Set(others)) await down(runner, each, emit, ["--timeout", "15"]);
     for (const tag of pruned) await dropRelease(runner, data, cardId, tag);
-    dropSources(data, cardId, source.cwd);
+    await dropSources(runner, data, cardId, source.cwd);
   } catch (error) {
     emit(`kitshn: warning: ${cardId} runs, but the clean-up after its deploy failed: ${errorText(error)}\n`);
   }
@@ -1266,14 +1267,29 @@ function withoutPreviewParent(config: unknown, preview: PreviewPlan | null): unk
 const sourceFolders = (appFolder: string) =>
   existsSync(appFolder) ? readdirSync(appFolder).filter((entry) => entry.startsWith("src-")) : [];
 
+/** Deletes a folder of an app. The daemon is not root, so a container deletes what a container wrote there as root. */
+export async function removeFolder(runner: Runner, folder: string): Promise<void> {
+  try {
+    rmSync(folder, { recursive: true, force: true });
+  } catch {
+    await inPath(runner, "the removal", { name: folder, folder }, "find /s -mindepth 1 -delete");
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
 /** Deletes the `src-*` folders that no kept release names in its settings, except `live`, the source of what runs. */
-export function dropSources(data: string, cardId: CardId, live?: string): void {
+export async function dropSources(
+  runner: Runner,
+  data: string,
+  cardId: CardId,
+  live?: string,
+): Promise<void> {
   const folder = appFolderOf(data, cardId);
   const settings = (tag: string) => readJson<unknown>(join(folder, "releases", tag, "compose.yaml"), null);
   const kept = JSON.stringify((readRecord(data, cardId)?.releases ?? []).map(settings));
   for (const entry of sourceFolders(folder))
     if (!kept.includes(entry) && join(folder, entry) !== live)
-      rmSync(join(folder, entry), { recursive: true, force: true });
+      await removeFolder(runner, join(folder, entry));
 }
 
 /** Best effort: removes the images and the folder of a release that the machine no longer keeps. */
@@ -1306,13 +1322,24 @@ export function previousRelease(record: AppRecord | null): string {
   return before;
 }
 
-/** `docker compose down` of `projects`, without those of another app. */
+/** The names of the images or the volumes that Compose made for a project. */
+export async function madeFor(runner: Runner, project: string, kind: "image" | "volume"): Promise<string[]> {
+  const name = kind === "image" ? "{{.Repository}}" : "{{.Name}}";
+  const label = `label=com.docker.compose.project=${project}`;
+  const argv = ["docker", kind, "ls", "--format", name, "--filter", label] as const;
+  return (await must(runner, `docker ${kind} ls`, argv))
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+/** `docker compose down` of `projects`, without those of another app. `all`: also their images, and their volumes. */
 export const removeProjects = (
   runner: Runner,
   data: string,
   cardId: CardId,
   projects: readonly string[],
-  extra: readonly string[] = [],
+  all?: { readonly volumes: boolean },
 ): Promise<void> =>
   withProjects(data, cardId, async (claims) => {
     // All of them before the first stop, so a removal that must wait changes nothing.
@@ -1321,8 +1348,19 @@ export const removeProjects = (
       if (other?.running) throw projectInUse(project, other.app);
       return other === null;
     });
+    const more = [...(all ? ["--remove-orphans"] : []), ...(all?.volumes ? ["--volumes"] : [])];
     for (const project of own)
-      await must(runner, "docker compose down", [...compose(project, "down", ...extra)]);
+      await must(runner, "docker compose down", [...compose(project, "down", ...more)]);
+    // `down` keeps the images that it built, and the volumes that another slot made.
+    for (const project of all ? own : []) {
+      // Only by the name that Compose gives: an image from a registry can have the label too.
+      const images = (await madeFor(runner, project, "image")).filter((name) =>
+        name.startsWith(`${project}-`),
+      );
+      if (images.length > 0) await runner.run(["docker", "image", "rm", ...images]);
+      const volumes = all?.volumes ? await madeFor(runner, project, "volume") : [];
+      if (volumes.length > 0) await must(runner, "docker volume rm", ["docker", "volume", "rm", ...volumes]);
+    }
   });
 
 /** Stops every project of an app, without those of another app, drops its kept images and its releases, and stops its proxy. Volumes stay. */
@@ -1332,10 +1370,7 @@ export async function removeReleases(
   cardId: CardId,
   volumes: boolean,
 ): Promise<void> {
-  await removeProjects(runner, data, cardId, allProjects(cardId), [
-    "--remove-orphans",
-    ...(volumes ? ["--volumes"] : []),
-  ]);
+  await removeProjects(runner, data, cardId, allProjects(cardId), { volumes });
   stopProxy(data, cardId);
   const listed = await runner.run([
     "docker",
