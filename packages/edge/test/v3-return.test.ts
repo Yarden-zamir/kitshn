@@ -1382,7 +1382,7 @@ describe("a kitshn in which nobody did anything yet", () => {
     const object = await visited();
     await inside(object, (sql) => store.putLayout(sql, "map", { zoom: 7 }));
     expect(await status(object)).toEqual({ state: "empty", code: null });
-    await install((await fullCopy()).bytes);
+    await install((await fullCopy(false, undefined, (sql) => keepsCopies(sql, "the-id"))).bytes);
     await evictDurableObject(stub(object));
     expect(await status(object)).toEqual(DONE);
     await quiet(object);
@@ -1394,6 +1394,16 @@ describe("a kitshn in which nobody did anything yet", () => {
     );
     const layout = (await openCopy(saved, OWN_KEY)).tables["ui_layout"]!.rows;
     expect(JSON.stringify(layout)).toContain('zoom\\":7');
+    // It is the state of another kitshn, so the machine never gets it into the folder of the one that came back.
+    await resume(object);
+    await runInDurableObject(stub(object), async (instance) => {
+      const names = async () =>
+        (await instance["copies"].forMachine(`client-box-${OLD}`))!.copies.map(({ name }) => name);
+      const own = await names();
+      expect(own).not.toContain(before);
+      await instance["copies"].daily(Date.now() + 1000);
+      expect(await names()).toEqual([expect.stringMatching(/-daily\.json$/), ...own]);
+    });
   });
 
   it("waits for the storage when it cannot keep that copy", async () => {
