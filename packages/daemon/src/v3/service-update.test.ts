@@ -20,7 +20,7 @@ function daemon(body: string, data = tempFolder()) {
   const from = (name: string) => JSON.stringify(join(import.meta.dirname, name));
   writeFileSync(
     file,
-    `import { fstatSync, readFileSync, readSync } from "node:fs";
+    `import { existsSync, fstatSync, readFileSync, readSync } from "node:fs";
     import { adopt, leave, replace, stopForGood } from ${from("../kept.ts")};
     import { PluginHost } from ${from("plugin.ts")};
     import { servicePlugin } from ${from("plugins/service.ts")};
@@ -193,7 +193,8 @@ describe.skipIf(process.platform === "win32")("an app over an update", () => {
       if (version === 1) {
         const { call, status, next } = make();
         await call("apply", { command: ${script(count)} });
-        await Bun.sleep(100);
+        const pids = data + "/apps/bot/data/pids";
+        while (!existsSync(pids) || readFileSync(pids, "utf8") === "") await Bun.sleep(5);
         await next();
       }
       // This version crashes, or goes back later.
@@ -210,12 +211,15 @@ describe.skipIf(process.platform === "win32")("an app over an update", () => {
       setInterval(() => {}, 1000);`,
       );
       await said("old serves");
-      const pids = readFileSync(join(data, "apps", "bot", "data", "pids"), "utf8")
-        .trim()
-        .split("\n")
-        .map(Number);
-      expect(pids).toHaveLength(2);
-      expect(pids.map(runs)).toEqual([false, true]);
+      const pids = () =>
+        readFileSync(join(data, "apps", "bot", "data", "pids"), "utf8")
+          .trim()
+          .split("\n")
+          .map(Number);
+      await until(() => pids().length === 2, "the app of the old version", 5000);
+      await Bun.sleep(300);
+      expect(pids()).toHaveLength(2);
+      expect(pids().map(runs)).toEqual([false, true]);
     },
     30_000,
   );
