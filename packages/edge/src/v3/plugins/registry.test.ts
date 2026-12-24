@@ -167,6 +167,7 @@ describe("createRegistry", () => {
       }),
       cfAppPlugin({
         accountId: "acct",
+        askKey: async () => new Uint8Array(32),
         cards,
         api: { call: async () => undefined as never, upload: async () => {}, uploadAssets: async () => null },
       }),

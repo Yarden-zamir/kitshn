@@ -31,7 +31,7 @@ import {
 } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
-import { type AssetSession, uploadAssets } from "../assets.ts";
+import { type WorkerFile, sendWorkerFiles, workerFiles } from "../assets.ts";
 import { bundleWorker, insideRepo, moduleThatFits, runBuild, workerNeedsBundle } from "../build.ts";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { contentType } from "@kitshn/core/media";
@@ -1006,6 +1006,39 @@ const waitForApproval =
     }
   };
 
+/** The deploy of a Worker: the same call again goes on, after its approval and after each upload. */
+async function deployWorker(
+  target: remote.Remote,
+  payload: { readonly cardId: string; readonly assets?: { readonly files: readonly WorkerFile[] } },
+  { folder, approvalMs, label }: { folder: string; approvalMs: number | null; label: string },
+): Promise<unknown> {
+  const { client, io } = target;
+  const name = FIELD_TARGETS["cf-app"].deploy;
+  const send = () => client.call(name, payload);
+  // The token of an upload can end before a slow upload does. Cloudflare keeps the files, so another round is short.
+  for (let round = 0; round < 3; round++) {
+    let answer = await send();
+    // GitHub Actions does not wait: kitshn starts the run again after the approval.
+    const waits = approvalMs !== null && io.env["GITHUB_ACTIONS"] !== "true" && !hasOidc(io.env);
+    if (waits && !answer.ok && "askId" in answer && !answer.identityRequest)
+      answer = await waitForApproval(target)(name, answer, {
+        ms: approvalMs,
+        send,
+        waiting: (askId, recoveryLost) =>
+          io.err(
+            `kitshn: ${label}${name} waits for approval: ${askLink(client.server, askId)}${recoveryLost ? "\n" + ASK_RECOVERY_LIMIT : ""}`,
+          ),
+      });
+    const data = dataOf(client, name, answer) as { readonly upload?: readonly (readonly string[])[] };
+    if (!data.upload) return data;
+    await sendWorkerFiles(client, payload.cardId, folder, payload.assets?.files ?? [], data.upload, {
+      ...(io.sleep ? { sleep: io.sleep } : {}),
+      note: (line) => io.err(`kitshn: ${label}${line}`),
+    });
+  }
+  return fail("The upload took too long. The previous version stays live. Run the deploy again.");
+}
+
 /** Resolve before building, hashing or asking for consent. Never mutate the saved recipe. */
 function resolveSiteHooks(app: App, deployed: ReadonlyMap<string, string>, preview: boolean, io: CliIo): App {
   const site = app.site;
@@ -1258,70 +1291,7 @@ async function deployApp(
         }
       } else moduleCode = moduleThatFits(readRepoFile(dir, cfApp.main));
 
-      if ((cfApp.kv?.length ?? 0) > 0) {
-        const storage = (await callData(client, "cf-app.storage", {
-          cardId: targetCardId,
-          kv: cfApp.kv,
-        })) as { created?: string[] };
-        for (const name of storage.created ?? []) io.err(`kitshn: ${label}created KV namespace ${name}.`);
-      }
-
-      // A new upload changes the deploy JWT. Only repeat the individual call that the user approved.
-      const workerCall = async (name: string, input: object) => {
-        const answer = await client.call(name, input);
-        if (
-          answer.ok ||
-          !("askId" in answer) ||
-          answer.identityRequest ||
-          io.env["GITHUB_ACTIONS"] === "true" ||
-          hasOidc(io.env)
-        )
-          return dataOf(client, name, answer);
-
-        if (approvalMs === null) {
-          const { askId } = answer;
-          const link = askLink(client.server, askId);
-          const warning = answer.requestRecovery === "unavailable" ? "\n" + ASK_RECOVERY_LIMIT : "";
-          if (cfApp.assets) {
-            const note =
-              name === FIELD_TARGETS["cf-app"].deploy
-                ? "A new upload needs its own approval. This link only covers the previous upload."
-                : "The asset session needs approval before upload.";
-            throw new AskedError(
-              `${name} waits for approval: ${link}${warning}\n${note} Run the deploy with --wait-for-approval 120 and choose Once at each link it prints.`,
-              askId,
-            );
-          }
-          return dataOf(client, name, answer);
-        }
-        const retry = await waitForApproval(target)(name, answer, {
-          ms: approvalMs,
-          send: () => client.call(name, input),
-          waiting: (askId, recoveryLost) =>
-            io.err(
-              `kitshn: ${label}${name} waits for approval: ${askLink(client.server, askId)}${recoveryLost ? "\n" + ASK_RECOVERY_LIMIT : ""}`,
-            ),
-        });
-        if (!retry.ok && "askId" in retry)
-          throw new AskedError(
-            `${name} still needs approval after one retry: ${askLink(client.server, retry.askId)}` +
-              (retry.requestRecovery === "unavailable" ? "\n" + ASK_RECOVERY_LIMIT : ""),
-            retry.identityRequest ? undefined : retry.askId,
-          );
-        return dataOf(client, name, retry);
-      };
-
-      const uploadedAssets =
-        cfApp.assets === undefined
-          ? null
-          : await uploadAssets(
-              insideRepo(dir, cfApp.assets.folder, "the assets folder"),
-              async (manifest) =>
-                (await workerCall("cf-app.assets_session", {
-                  cardId: targetCardId,
-                  manifest,
-                })) as AssetSession,
-            );
+      const assets = cfApp.assets && workerFiles(insideRepo(dir, cfApp.assets.folder, "the assets folder"));
 
       // A literal or a value of the env goes to the Worker as a plain var, a secret as a secret binding.
       const vars: Record<string, string> = {};
@@ -1338,21 +1308,19 @@ async function deployApp(
             ? undefined
             : [...hostnamesOf(cfApp.hostname)];
 
-      const payload: Record<string, unknown> = {
+      const payload = {
         cardId: targetCardId,
         module: moduleCode,
         compatibilityDate: cfApp.compatibilityDate,
         ...(cfApp.compatibilityFlags === undefined ? {} : { compatibilityFlags: cfApp.compatibilityFlags }),
-        ...(uploadedAssets === null
+        ...(assets === undefined
           ? {}
           : {
               assets: {
-                jwt: uploadedAssets.jwt,
+                ...assets,
                 ...(cfApp.assets?.runWorkerFirst === undefined
                   ? {}
                   : { runWorkerFirst: cfApp.assets.runWorkerFirst }),
-                ...(uploadedAssets.headers === null ? {} : { headers: uploadedAssets.headers }),
-                ...(uploadedAssets.redirects === null ? {} : { redirects: uploadedAssets.redirects }),
               },
             }),
         ...(cfApp.kv === undefined ? {} : { kv: cfApp.kv }),
@@ -1363,7 +1331,11 @@ async function deployApp(
         ...(hostnames === undefined ? {} : { hostnames }),
       };
 
-      const data = await workerCall(FIELD_TARGETS["cf-app"].deploy, payload);
+      const data = await deployWorker(target, payload, {
+        folder: cfApp.assets?.folder === undefined ? dir : join(dir, cfApp.assets.folder),
+        approvalMs,
+        label,
+      });
       const script = isRecord(data) ? String(data["script"]) : "?";
       const urls = (hostnames ?? []).map((h) => `https://${h}`);
       const observed = isRecord(data) ? data["observedVersion"] : undefined;

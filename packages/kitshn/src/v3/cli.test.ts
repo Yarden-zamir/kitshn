@@ -1691,68 +1691,113 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       vi.restoreAllMocks();
     });
 
-    it("exits 3 by default and each new invocation gets a different upload token", async () => {
+    it("exits 3 by default, with one link and nothing uploaded, and the same command goes on", async () => {
       const inputs: unknown[] = [];
-      for (const jwt of ["first", "second"]) {
+      for (const reply of [ask("cf-app.deploy"), run({ script: "worker" })]) {
         const code = await cli(["deploy"], (call) => {
-          if (call.path === "/op/cf-app.assets_session") return run({ jwt, buckets: [] });
-          if (call.path === "/op/cf-app.deploy") {
-            inputs.push(call.input);
-            return ask("cf-app.deploy");
-          }
-          return answer(call);
+          if (call.path !== "/op/cf-app.deploy") return answer(call);
+          inputs.push(call.input);
+          return reply;
         });
-        expect(code, err.join("\n")).toBe(EXIT.asked);
+        expect(code, err.join("\n")).toBe(inputs.length === 1 ? EXIT.asked : EXIT.ok);
         expect(op("ask.read")).toBeUndefined();
-        expect(err.join("\n")).toContain("--wait-for-approval");
-        expect(err.join("\n")).toContain("A new upload needs its own approval");
+        expect(op("cf-app.assets_upload")).toBeUndefined();
         await server.close();
       }
-      expect(inputs).toMatchObject([{ assets: { jwt: "first" } }, { assets: { jwt: "second" } }]);
+      expect(inputs[1]).toEqual(inputs[0]);
+      expect(inputs[0]).toMatchObject({
+        assets: { files: [{ path: "/index.html", size: 5, sha256: expect.stringMatching(/^2cf24dba/) }] },
+      });
     });
 
-    it("retries only the exact approved calls with one bundle, upload and secret lookup", async () => {
-      const fetcher = globalThis.fetch;
-      let uploads = 0;
-      vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
-        if (url !== "https://upload.invalid/") return fetcher(url, init);
-        uploads++;
-        return Response.json({ success: true, result: { jwt: "completion-token" } });
-      });
+    it("waits once, then uploads and goes on with one bundle and one secret lookup", async () => {
       const code = await cli(wait, (call) => {
         const name = call.path.slice("/op/".length);
         if (name === "ask.read") return run(approved((call.input as { askId: string }).askId));
         if (name === "secrets.inject") return run({ values: { KEY: "private-binding" } });
-        if (name === "cf-app.assets_session" || name === "cf-app.deploy") {
-          if (op(name) === call) return ask(name);
-          if (name === "cf-app.deploy") return run({ script: "worker" });
-          const { manifest } = call.input as { manifest: Record<string, { hash: string }> };
-          return run({
-            jwt: "upload-token",
-            buckets: [[manifest["/index.html"]!.hash]],
-            uploadUrl: "https://upload.invalid/",
-          });
-        }
+        if (name === "cf-app.assets_upload") return run({ done: true });
+        if (name === "cf-app.deploy")
+          return [ask(name), run({ script: "worker", upload: [["/index.html"]] }), run({ script: "worker" })][
+            calls(name).length - 1
+          ]!;
         return answer(call);
       });
       expect(code, err.join("\n")).toBe(EXIT.ok);
       expect(build.bundleWorker).toHaveBeenCalledTimes(1);
-      expect(uploads).toBe(1);
-      expect(op("deploy.recipe_save")).toBeUndefined();
       expect(calls("secrets.inject")).toHaveLength(1);
-      for (const name of ["cf-app.assets_session", "cf-app.deploy"]) {
-        const requests = calls(name);
-        expect(requests).toHaveLength(2);
-        expect(requests[1]!.body).toEqual(requests[0]!.body);
-        expect(err.join("\n")).toContain(`${server.url}/ask/${name}`);
-      }
-      expect(op("cf-app.deploy")?.input).toMatchObject({
-        assets: { jwt: "completion-token" },
-        secrets: { KEY: "private-binding" },
-      });
-      expect([...out, ...err].join("\n")).not.toMatch(/completion-token|upload-token|private-binding/);
+      expect(calls("ask.read")).toHaveLength(1);
+      const [first, ...others] = calls("cf-app.deploy");
+      expect(others.map(({ body }) => body)).toEqual([first!.body, first!.body]);
+      const sent = calls("cf-app.assets_upload");
+      expect(sent).toHaveLength(1);
+      expect(String(sent[0]!.body)).toMatch(
+        /^\{"sha256":"2cf24dba[^\n]+"type":"text\/html; charset=utf-8"\}\nhello$/,
+      );
+      expect(err.join("\n")).toContain(`${server.url}/ask/cf-app.deploy`);
+      expect(err.join("\n")).toContain("Files to upload: 1");
+      expect([...out, ...err].join("\n")).not.toContain("private-binding");
       expect(out).toContain("kitshn: deployed web: Worker worker");
     });
+
+    const needsPage = (call: { path: string }) =>
+      call.path === "/op/cf-app.deploy"
+        ? run({
+            script: "worker",
+            ...(calls("cf-app.deploy").length === 1 ? { upload: [["/index.html"]] } : {}),
+          })
+        : null;
+
+    it("sends a group again after a short failure", async () => {
+      let failures = 1;
+      const code = await cli(["deploy"], (call) => {
+        if (call.path === "/op/cf-app.assets_upload")
+          return failures-- > 0 ? refuse("Cloudflare is busy", "offline") : run({ done: true });
+        return needsPage(call) ?? answer(call);
+      });
+      expect(code, err.join("\n")).toBe(EXIT.ok);
+      expect(calls("cf-app.assets_upload")).toHaveLength(2);
+    });
+
+    it("sends a group again when the connection breaks, and asks for no receipt", async () => {
+      const fetcher = globalThis.fetch;
+      let broken = false;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+        const answer = await fetcher(url, init);
+        if (broken || !(url instanceof URL) || url.pathname !== "/op/cf-app.assets_upload") return answer;
+        broken = true;
+        throw new TypeError("fetch failed");
+      });
+      const code = await cli(["deploy"], (call) =>
+        call.path === "/op/cf-app.assets_upload" ? run({ done: true }) : (needsPage(call) ?? answer(call)),
+      );
+      expect(code, err.join("\n")).toBe(EXIT.ok);
+      expect(calls("cf-app.assets_upload")).toHaveLength(2);
+      expect(op("command.status")).toBeUndefined();
+    });
+
+    it.each(["HELLO", "hello, longer", "h"])(
+      "stops when a file changes after the plan (%s)",
+      async (changed) => {
+        const code = await cli(["deploy"], (call) => {
+          if (call.path === "/op/cf-app.deploy") files({ "dist/index.html": changed });
+          if (call.path !== "/op/cf-app.assets_upload") return needsPage(call) ?? answer(call);
+          // As kitshn does it: the line has to be true for the bytes after it.
+          const [line, bytes] = String(call.body).split("\n") as [string, string];
+          const { sha256, size } = JSON.parse(line) as { sha256: string; size: number };
+          const same = bytes.length === size && createHash("sha256").update(bytes).digest("hex") === sha256;
+          return same
+            ? run({ done: true })
+            : refuse("A file is not the one that this deploy covers", "invalid");
+        });
+        expect(code).toBe(EXIT.failed);
+        expect(err.join("\n")).toContain("A file is not the one that this deploy covers");
+        const [sent, ...more] = calls("cf-app.assets_upload");
+        expect(more).toEqual([]);
+        expect(calls("cf-app.deploy")).toHaveLength(1);
+        const { assets } = op("cf-app.deploy")!.input as { assets: { files: { sha256: string }[] } };
+        expect(String(sent!.body)).toContain(assets.files[0]!.sha256);
+      },
+    );
 
     it.each([true, false])(
       "does not replay an approved Worker upload after losing its success response (observed %s)",
@@ -1774,7 +1819,6 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
           return response;
         });
         const code = await cli(wait, (call) => {
-          if (call.path === "/op/cf-app.assets_session") return run({ jwt: "unused", buckets: [] });
           if (call.path === "/op/ask.read") return run(approved(deploy));
           if (call.path === "/op/command.status")
             return run(
@@ -1808,15 +1852,7 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       },
     );
 
-    const session = "cf-app.assets_session";
-    it("explains how to keep the upload at the first asset Ask", async () => {
-      const code = await cli(["deploy"], (call) =>
-        call.path === "/op/" + session ? ask(session) : answer(call),
-      );
-      expect(code).toBe(EXIT.asked);
-      expect(err.join("\n")).toContain("--wait-for-approval");
-      expect(op("cf-app.deploy")).toBeUndefined();
-    });
+    const session = "cf-app.deploy";
     it.each(["socket", "gateway", "body", "reset", "malformed"])(
       "handles a %s read without repeating a write",
       async (kind) => {
@@ -1851,7 +1887,7 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
         expect(err.join("\n")).toContain("access changed (refused). It stays open");
         expect(reads).toBe(2);
         expect(calls(session)).toHaveLength(1);
-        expect(op("cf-app.deploy")).toBeUndefined();
+        expect(op("cf-app.assets_upload")).toBeUndefined();
       },
     );
     it.each([
@@ -1880,7 +1916,7 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       expect(code).toBe(EXIT.failed);
       expect(calls(session)).toHaveLength(1);
       expect(calls("ask.read")).toHaveLength(1);
-      expect(op("cf-app.deploy")).toBeUndefined();
+      expect(op("cf-app.assets_upload")).toBeUndefined();
     });
 
     it("stops after one retry if the server needs a new Ask", async () => {
@@ -1910,8 +1946,7 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
           return run(askId === "ask-1" ? changed(askId) : { ...approved(session), askId });
         }
         const sent = calls(session).length;
-        if (call.path === `/op/${session}`)
-          return sent <= 2 ? ask(`ask-${sent}`) : run({ jwt: "jwt", buckets: [] });
+        if (call.path === `/op/${session}`) return sent <= 2 ? ask(`ask-${sent}`) : run({ script: "worker" });
         return answer(call);
       });
       expect(code, err.join("\n")).toBe(EXIT.ok);
@@ -1940,12 +1975,11 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       expect(code).toBe(EXIT.failed);
       expect(err.join("\n")).toContain("access changed (refused)");
       expect(calls(session)).toHaveLength(2);
-      expect(op("cf-app.deploy")).toBeUndefined();
+      expect(op("cf-app.assets_upload")).toBeUndefined();
     });
 
     it("leaves other Asks in the same deploy alone", async () => {
       const code = await cli(wait, (call) => {
-        if (call.path === `/op/${session}`) return run({ jwt: "unused", buckets: [] });
         if (call.path === "/op/secrets.inject") return ask("keys");
         return answer(call);
       });
@@ -1962,7 +1996,7 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       expect(code).toBe(EXIT.asked);
       expect(err.join("\n")).toContain("timed out");
       expect(calls(session)).toHaveLength(1);
-      expect(op("cf-app.deploy")).toBeUndefined();
+      expect(op("cf-app.assets_upload")).toBeUndefined();
     });
 
     it("also bounds the approval read if the server stops responding", async () => {

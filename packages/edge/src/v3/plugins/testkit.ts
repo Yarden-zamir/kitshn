@@ -3,7 +3,7 @@ import type { CardId, MemberId } from "@kitshn/core";
 import { card } from "../db/testkit.ts";
 import { toCard } from "../kernel/graph.ts";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair, type JWTPayload } from "jose";
-import type { CardReader, Plugin, PluginCard } from "./contract.ts";
+import type { CardReader, Plugin, PluginCard, Start } from "./contract.ts";
 import { createRegistry } from "./registry.ts";
 
 type CardParts = { readonly id: string } & Parameters<typeof card>[1];
@@ -23,14 +23,40 @@ export async function callPlugin(
   plugin: Plugin,
   name: string,
   input: unknown,
-  options: { readonly preview?: boolean; readonly body?: ReadableStream<Uint8Array> } = {},
+  options: {
+    readonly preview?: boolean;
+    readonly body?: ReadableStream<Uint8Array>;
+    readonly start?: Start;
+  } = {},
 ): Promise<unknown> {
   const registry = createRegistry([plugin]);
-  return registry.run(registry.prepare(name, input), {
-    caller: { memberId: "caller" as MemberId, preview: options.preview ?? false },
+  const call = registry.prepare(name, input);
+  const caller = { memberId: "caller" as MemberId, preview: options.preview ?? false };
+  const live = (await call.op.starts?.(call.input, caller))?.live ?? null;
+  return registry.run(call, {
+    caller,
     now: Date.now(),
     body: options.body ?? null,
+    start: options.start ?? memoryStart(live),
   });
+}
+
+/** A deploy that just started, as kernel/starts.ts keeps it. */
+export function memoryStart(live: string | null = null): Start {
+  let upload: ReturnType<Start["upload"]> = null;
+  let open = true;
+  return {
+    job: "job-1",
+    live,
+    seen: live,
+    stopped: false,
+    open: () => open,
+    upload: () => upload,
+    keepUpload: (token, done) => void (upload = { token, done }),
+    activate: () => open,
+    back: () => void (upload = null),
+    end: () => void (open = false),
+  };
 }
 
 /** An RS256 key, its key set, and a signer of tokens with it. */

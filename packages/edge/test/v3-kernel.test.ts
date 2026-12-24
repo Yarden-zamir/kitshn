@@ -23,7 +23,7 @@ import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
-import { BY_CALL, isMachineCard, workloadIngress, type JsonObject } from "@kitshn/core";
+import { isMachineCard, workloadIngress, type JsonObject } from "@kitshn/core";
 import {
   HISTORY_CATEGORIES,
   HISTORY_STATUSES,
@@ -64,7 +64,6 @@ import {
   type Wire,
 } from "../src/v3/db/store.ts";
 import {
-  askBinding,
   AUTO_SETS,
   DEFAULT_HANDLER_TIMEOUT_MS,
   MAX_SUBSCRIPTIONS_PER_MEMBER,
@@ -90,18 +89,11 @@ import { trackSql } from "../src/v3/db/cost.ts";
 import { history } from "../src/v3/kernel/history.ts";
 import * as store from "../src/v3/db/store.ts";
 import { generateVapidJwk, vapidKey } from "../src/v3/kernel/push.ts";
-import {
-  decodeSpec,
-  recordAnswer,
-  requirementsText,
-  reviewKey,
-  type AskView,
-} from "../src/v3/kernel/asks.ts";
+import { decodeSpec, type AskView } from "../src/v3/kernel/asks.ts";
 import { ASK_DURATION_HEADER, INPUT_HEADER, TAB_TAG } from "../src/v3/kernel/do.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
 import { MAX_ASK_REFERENCES, nextReceiptSweep, sweepReceipts } from "../src/v3/kernel/commands.ts";
 import {
-  createAsk,
   gate,
   spendApproval,
   NO_ASK_HINT,
@@ -621,8 +613,6 @@ describe("recovering a command", () => {
         "x-kitshn-request-id": "one",
         [INPUT_HEADER]: JSON.stringify({
           cardId: "worker",
-          jwt: "fixture",
-          contentType: "multipart/form-data; boundary=test",
         }),
       },
     });
@@ -3116,13 +3106,13 @@ describe("/mcp", () => {
 });
 
 describe("raw upload approval boundary", () => {
-  for (const { name, input, original, replacement, result } of [
+  for (const { name, input, original, result } of [
     {
       name: "cf-app.assets_upload",
-      input: { cardId: "worker", jwt: "fixture", contentType: "multipart/form-data; boundary=test" },
-      original: '--test\r\nContent-Disposition: form-data; name="asset"\r\n\r\nYQ==\r\n--test--\r\n',
-      replacement: '--test\r\nContent-Disposition: form-data; name="asset"\r\n\r\nYg==\r\n--test--\r\n',
-      result: { jwt: null },
+      input: { cardId: "worker" },
+      original:
+        '{"sha256":"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb","size":1,"type":"text/plain"}\na',
+      result: { done: true },
     },
   ]) {
     const upload = async (object: string, who: Who, body: string) => {
@@ -3134,23 +3124,32 @@ describe("raw upload approval boundary", () => {
       return response.json<OpAnswer>();
     };
 
-    it(name + " offers proof only if it unlocks direct upload", async () => {
+    const open = (object: string, caller: string) =>
+      inDb(object, (sql) =>
+        sql.exec(
+          `INSERT INTO deploy_starts(card_id,job,op,caller,plan,state,upload,upload_ends,at)
+           VALUES ('worker','job','cf-app.deploy',?,'p','staging','session',?1+9e5,?2) ON CONFLICT DO NOTHING`.replace(
+            "?1",
+            "?2",
+          ),
+          caller,
+          Date.now(),
+        ),
+      );
+
+    it(name + " offers proof to a share that needs it", async () => {
       const object = await seed();
-      const grant = (asks: string | null) =>
-        inDb(object, (sql) =>
-          putWire(sql, wire("proof", { who: "bob", needsPasskey: true, asks, ops: [name] })),
-        );
-      await grant("ana");
-      expect(await upload(object, "bob", original)).toMatchObject({
-        ok: false,
-        error: { code: "refused", message: expect.stringContaining("can't cover an upload") },
-      });
-      await grant(null);
+      await open(object, "bob");
+      await inDb(object, (sql) =>
+        putWire(sql, wire("proof", { who: "bob", needsPasskey: true, ops: ["cf-app.deploy"] })),
+      );
       expect(await upload(object, "bob", original)).toMatchObject({ ok: false, error: { code: "passkey" } });
     });
 
     it(name + " accepts directly permitted uploads", async () => {
       const object = await seed();
+      await open(object, "ana");
+      await runInDurableObject(stub(object), (instance) => instance.workers.session("session"));
       expect(await upload(object, "ana", original)).toMatchObject({ ok: true, data: result });
     });
 
@@ -3159,91 +3158,6 @@ describe("raw upload approval boundary", () => {
       const first = await upload(object, "agent", original);
       expect(first).toMatchObject({ ok: false, error: { code: "refused" } });
       expect(first.askId).toBeUndefined();
-    });
-
-    const legacyAsk = (object: string, approved: boolean) =>
-      runInDurableObject(stub(object), async (_, { storage }) => {
-        const { sql } = storage;
-        const graph = loadGraph(sql);
-        const requirement = {
-          targetKind: "card",
-          targetId: input.cardId as CardId,
-          level: "control",
-          op: name,
-        } as const;
-        const requirements = [requirement];
-        const text = requirementsText(name, requirements);
-        const hash = await askBinding(await askBindingKey(sql, TEST_MASTER_KEY), text, input);
-        const now = Date.now();
-        const { result } = createAsk(
-          storage,
-          graph,
-          {
-            memberId: "agent" as MemberId,
-            passkey: false,
-            preview: false,
-            ask: NO_ASK_HINT,
-            plugin: null,
-          },
-          {
-            op: name,
-            text,
-            hash,
-            after: BY_CALL,
-            requirements,
-            pending: [{ requirement, approvers: ["ana" as MemberId] }],
-          },
-          now,
-        );
-        if (result.ok || !("askId" in result)) throw new Error("Expected a legacy Ask");
-        if (!approved) return result.askId;
-        const ask = store.decideAsk(sql, result.askId, "approved")!;
-        const answer = {
-          by: "ana",
-          duration: "once",
-          targetScope: "card",
-          opScope: "op",
-          requirements,
-        } as const;
-        recordAnswer(sql, result.askId, {
-          ...answer,
-          review: reviewKey(graph, ask, decodeSpec(ask.spec), now, answer),
-        });
-        return result.askId;
-      });
-
-    it(name + " refuses a one-time answer to an old pending Ask but allows denial", async () => {
-      const object = await seed();
-      const askId = await legacyAsk(object, false);
-      const read = async () => (await op(object, "agent", "ask.read", { askId })).body.data;
-      expect(await read()).toMatchObject({
-        state: "pending",
-        nextAction: { kind: "verify", reason: "unbound" },
-      });
-      const answer = await op(object, "ana", "ask.answer", {
-        askId,
-        answer: "approve",
-        duration: "once",
-        targetScope: "card",
-        opScope: "op",
-      });
-      expect(answer.body).toMatchObject({ ok: false, error: { code: "refused" } });
-      expect(await read()).toMatchObject({ state: "pending", used: false });
-      expect((await op(object, "ana", "ask.answer", { askId, answer: "deny" })).body.ok).toBe(true);
-      expect(await read()).toMatchObject({ state: "denied" });
-    });
-
-    it(name + " neither recommends nor spends a legacy metadata-only approval", async () => {
-      const object = await seed();
-      const askId = await legacyAsk(object, true);
-      const read = async () => (await op(object, "agent", "ask.read", { askId })).body.data;
-      expect.soft(await read()).toMatchObject({
-        state: "approved",
-        used: false,
-        nextAction: { kind: "verify", reason: "unbound" },
-      });
-      expect.soft((await upload(object, "agent", replacement)).ok).toBe(false);
-      expect(await read()).toMatchObject({ used: false });
     });
   }
 });
@@ -4267,7 +4181,7 @@ describe("plugin ops", () => {
     });
     expect(deployed.body).toEqual({
       ok: true,
-      data: { script: "worker", observedVersion: "12345678-aaaa-bbbb-cccc-123456789012" },
+      data: { script: "worker", observedVersion: "12345678-aaaa-bbbb-cccc-000000000001" },
     });
     const jobs = await inDb(current, (sql) =>
       sql.exec("SELECT kind, card_id, caller, state FROM jobs").toArray(),
@@ -8960,13 +8874,15 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
     // The stranger sees jobs of the place `vps`, but snoozed them.
     await mute(object, "stranger", "job", Date.now() + HOUR);
 
-    // A deploy that names a KV namespace with no storage fails inside its job. Only ana reaches the card `worker`.
+    // A script that Cloudflare refuses fails inside its job. Only ana reaches the card `worker`.
+    await runInDurableObject(stub(object), (instance) => {
+      instance.workers.fail = { at: "PUT ", status: 400 };
+    });
     const failed = await op(object, "ana", "cf-app.deploy", {
       cardId: "worker",
       module: "export default {};",
-      kv: ["CACHE"],
     });
-    expect(failed.body.error?.code).toBe("invalid");
+    expect(failed.body.ok).toBe(false);
     const pushes = () => runInDurableObject(stub(object), (instance) => [...instance.pushes]);
     await until(async () => (await pushes()).length === 2);
     const jobId = await inDb(

@@ -1,5 +1,5 @@
 // The `cf-app` edge plugin: a Cloudflare Worker (or Workers Static Assets site) as a card, with a `worker` exposure
-// for its hostnames and the ops `storage`, `assets_session`, `deploy`, `teardown`, `logs` and `logs_live`.
+// for its hostnames and the ops `deploy`, `assets_upload`, `teardown`, `logs` and `logs_live`.
 // `logs_live` returns the URL of a Cloudflare tail, so the browser streams from Cloudflare directly (section 4).
 import {
   WORKER_SCRIPT_PATTERN,
@@ -20,10 +20,10 @@ import {
   targetOf,
   inside,
   keptAddresses,
-  leftOut,
+  refusalSentence,
   parts,
   said,
-  secret,
+  sorted,
   timeText,
 } from "@kitshn/core";
 import type { CardId } from "@kitshn/core";
@@ -31,7 +31,8 @@ import { MAX_MODULE_CHARS } from "@kitshn/core/client";
 import type { AppAccess } from "@kitshn/core/machine";
 import { Schema } from "effect";
 import type { LogAnswer } from "@kitshn/core/logs";
-import { parseConfigFile, parseManifest, parseWorkerSecrets, workerMetadata } from "./cf-worker.ts";
+import { parseWorkerSecrets, workerMetadata } from "./cf-worker.ts";
+import { WorkerFiles, checkedUpload, manifestOf } from "./worker-files.ts";
 import { CloudflareError, cloudflare } from "./cloudflare.ts";
 import { cardHostnames } from "../kernel/hosts.ts";
 import type { HostClaimant } from "../kernel/zones.ts";
@@ -64,31 +65,36 @@ export function keptHostnames(card: PluginCard): readonly string[] {
   return explicit.length > 0 ? explicit : cardHostnames(card);
 }
 
-/** A script name that Cloudflare accepts. */
-/** Cloudflare lists the active deployment first. Its script hash verifies code only. */
-async function observedVersion(api: CloudflareApi, path: string, etag: string) {
+interface Deployment {
+  readonly id: string;
+  readonly versions?: readonly { readonly percentage: number; readonly version_id: string }[];
+}
+/** The active deployment, which Cloudflare lists first. null: no such script. */
+async function deploymentOf(api: ReleaseAccount, script: string): Promise<Deployment | null> {
   try {
-    const { deployments } = await api.call<{
-      deployments: { versions: { percentage: number; version_id: string }[] }[];
-    }>("GET", path + "/deployments");
-    const versions = deployments[0]?.versions;
-    const only = versions?.[0];
-    if (
-      versions?.length !== 1 ||
-      only?.percentage !== 100 ||
-      typeof only.version_id !== "string" ||
-      !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(only.version_id)
-    )
-      return;
-    const version = await api.call<{ resources: { script: { etag: string } } }>(
+    const { deployments } = await api.call<{ deployments: readonly Deployment[] }>(
       "GET",
-      path + "/versions/" + only.version_id,
+      `/accounts/${api.accountId}/workers/scripts/${script}/deployments`,
     );
-    if (version.resources.script.etag === etag) return only.version_id;
-  } catch {
-    // Verification can be unavailable after a successful upload. Never repeat the write.
+    if (typeof deployments[0]?.id !== "string")
+      throw new Error("Cloudflare did not identify the Worker deployment.");
+    return deployments[0];
+  } catch (error) {
+    if (error instanceof CloudflareError && error.status === 404) return null;
+    throw error;
   }
 }
+
+/** The live version, if all visitors get the one of this deploy. null: another one is live. Throws without an answer. */
+async function liveVersion(api: ReleaseAccount, script: string, tag: string) {
+  const [only, ...others] = (await deploymentOf(api, script))?.versions ?? [];
+  if (!only || others.length > 0 || only.percentage !== 100) return null;
+  const path = `/accounts/${api.accountId}/workers/workers/${script}/versions/${only.version_id}`;
+  const { annotations } = await api.call<{ annotations?: Record<string, string> }>("GET", path);
+  return annotations?.["workers/tag"] === tag ? only.version_id : null;
+}
+
+/** A script name that Cloudflare accepts. */
 const Script = Schema.String.check(Schema.isPattern(WORKER_SCRIPT_PATTERN));
 const Hostname = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(253));
 const Identifier = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/));
@@ -111,9 +117,9 @@ export interface CloudflareApi {
     body?: unknown,
   ) => Promise<T>;
   /** A multipart upload, such as a Worker script. */
-  readonly upload: (path: string, form: FormData) => Promise<void | string>;
+  readonly upload: (path: string, form: FormData) => Promise<void>;
   /**
-   * K-805: one bucket of a static assets upload, a multipart body as is, with the session `jwt` of `assets_session`.
+   * K-805: one bucket of a static assets upload, a multipart body as is, with the `jwt` of its session.
    * Answers the completion token that the last bucket gets, or null.
    */
   readonly uploadAssets: (
@@ -126,42 +132,9 @@ export interface CloudflareApi {
 
 export const cloudflareApi = (token: string): CloudflareApi => ({
   call: (method, path, body) => cloudflare(token, method, path, body),
-  async upload(path, form) {
-    const response = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
-      method: "PUT",
-      headers: { authorization: `Bearer ${token}` },
-      body: form,
-    });
-    const answer = (await response.json().catch(() => null)) as {
-      success?: boolean;
-      errors?: unknown;
-      result?: { etag?: unknown };
-    } | null;
-    if (!response.ok || answer?.success !== true)
-      throw new CloudflareError(
-        response.status,
-        `PUT ${path} failed: ${JSON.stringify(answer?.errors ?? null)}`,
-      );
-    if (typeof answer.result?.etag === "string") return answer.result.etag;
-  },
-  async uploadAssets(path, jwt, contentType, body) {
-    const response = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${jwt}`, "content-type": contentType },
-      body,
-    });
-    const answer = (await response.json().catch(() => null)) as {
-      success?: boolean;
-      result?: { jwt?: string };
-      errors?: unknown;
-    } | null;
-    if (!response.ok || answer?.success !== true)
-      throw new CloudflareError(
-        response.status,
-        `POST ${path} failed: ${JSON.stringify(answer?.errors ?? null)}`,
-      );
-    return answer.result?.jwt ?? null;
-  },
+  upload: (path, form) => cloudflare(token, "PUT", path, form),
+  uploadAssets: async (path, jwt, contentType, body) =>
+    (await cloudflare<{ jwt?: string } | null>(jwt, "POST", path, body, contentType))?.jwt ?? null,
 });
 
 /** Storage for Worker KV namespace IDs per `(cardId, binding)`. */
@@ -183,6 +156,8 @@ export interface DeployedWorker {
 export interface CfAppConfig {
   readonly accountId: string;
   readonly api: CloudflareApi;
+  /** The secret of this kitshn that names the files at Cloudflare (worker-files.ts). */
+  readonly askKey: () => Promise<Uint8Array>;
   readonly cards: CardReader;
   readonly kv?: CfKvStore;
   /** The other cards whose Worker script is `script` (`sqlWorkerScriptOwners`). Missing: no card claims another's. */
@@ -215,7 +190,7 @@ const LogAnswerSchema: Schema.Decoder<LogAnswer> = Schema.Union([
 ]);
 
 const AssetsInput = Schema.Struct({
-  jwt: Schema.String.check(Schema.isMinLength(1)),
+  files: WorkerFiles,
   runWorkerFirst: Schema.optionalKey(
     Schema.Union([
       Schema.Boolean,
@@ -225,8 +200,9 @@ const AssetsInput = Schema.Struct({
       ),
     ]),
   ),
-  headers: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  redirects: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  // K-805: the text of the two files that Cloudflare reads.
+  headers: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(100_000))),
+  redirects: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(100_000))),
 });
 
 /** The compatibility date of a Worker whose deploy names none. */
@@ -257,7 +233,11 @@ const DeployInput = Schema.Struct({
 });
 
 const assetShows: Shows<typeof AssetsInput.Type> = {
-  jwt: secret("Token of the uploaded files"),
+  files: decides.line((files: typeof WorkerFiles.Type) =>
+    files.length === 1
+      ? said`This request covers exactly 1 file of the app.`
+      : said`This request covers exactly these ${files.length} files of the app, and no others.`,
+  ),
   runWorkerFirst: details(
     "The code answers before the files",
     (first: (typeof AssetsInput.Type)["runWorkerFirst"]) =>
@@ -334,11 +314,62 @@ export function validateWorkerScript(
   return name;
 }
 
+const must = <T extends object | string | null>(value: T): Exclude<T, { readonly error: string }> => {
+  if (typeof value === "object" && value !== null && "error" in value)
+    throw new PluginError("invalid", String(value.error));
+  return value as Exclude<T, { readonly error: string }>;
+};
+
+/** What Cloudflare gets with the script. It refuses what Cloudflare would, so that happens before anybody is asked. */
+function metadataOf(
+  {
+    cardId: _card,
+    module: _code,
+    hostnames: _hosts,
+    crons: _crons,
+    secrets,
+    assets,
+    ...app
+  }: typeof DeployInput.Type,
+  given: {
+    readonly kv: ReadonlyMap<string, string>;
+    readonly access: AppAccess;
+    readonly jwt: string | null;
+  },
+) {
+  const { runWorkerFirst } = assets ?? {};
+  return must(
+    workerMetadata(
+      {
+        main: "worker.js",
+        compatibilityDate: DEFAULT_COMPATIBILITY_DATE,
+        ...app,
+        ...(assets
+          ? { assets: { folder: ".", ...(runWorkerFirst === undefined ? {} : { runWorkerFirst }) } }
+          : {}),
+      },
+      {
+        kv: given.kv,
+        access: given.access,
+        secrets: must(parseWorkerSecrets(secrets)).secrets,
+        assets: assets
+          ? {
+              jwt: given.jwt!,
+              headers: assets.headers ?? null,
+              redirects: assets.redirects ?? null,
+            }
+          : null,
+      },
+    ),
+  ).metadata;
+}
+
 const previewOfCard = (card: PluginCard | null) =>
   card === null ? null : (previewOf(card) as CardId | null);
 
 export function cfAppPlugin(config: CfAppConfig): Plugin {
   const account = `/accounts/${config.accountId}`;
+  const cf = (): ReleaseAccount => ({ ...config.api, accountId: config.accountId });
 
   /** Reads the checked Worker script name (`validateWorkerScript`) of a `cf-app` or legacy `site.static` card. */
   function scriptOf(cardId: CardId): { readonly script: string; readonly hostnames: readonly string[] } {
@@ -397,111 +428,38 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
       },
     },
     ops: {
-      storage: callOp({
-        description: "Create the KV namespaces that a Cloudflare Worker app card needs.",
-        input: Schema.Struct({
-          cardId: CardIdSchema,
-          kv: Schema.Array(Identifier).check(Schema.isMaxLength(10)),
-        }),
-        output: Schema.Struct({ created: Schema.Array(Schema.String) }),
-        ...onCard("control"),
-        shows: { cardId: TARGET, kv: decides("Makes the KV stores") },
-        after: BY_CALL,
-        async run(_context, input) {
-          const { script } = scriptOf(input.cardId);
-          if (input.kv.length === 0) return { created: [] };
-          if (config.kv === undefined)
-            throw new PluginError("internal", "KV storage is not configured on this kitshn.");
-          const created: string[] = [];
-          for (const name of input.kv) {
-            if (config.kv.get(input.cardId, name) !== null) continue;
-            const ns = await config.api.call<{ id: string }>("POST", `${account}/storage/kv/namespaces`, {
-              title: `${script}-${name}`.slice(0, 64),
-            });
-            config.kv.put(input.cardId, name, ns.id);
-            created.push(name);
-          }
-          return { created };
-        },
-      }),
-      assets_session: callOp({
-        description:
-          "Start a Workers static assets upload session for an asset manifest. Answers the upload token and the files to upload.",
-        input: Schema.Struct({
-          cardId: CardIdSchema,
-          manifest: Schema.Unknown,
-        }),
-        output: Schema.Struct({
-          jwt: Schema.String,
-          buckets: Schema.Array(Schema.Array(Schema.String)),
-          uploadUrl: Schema.String,
-        }),
-        ...onCard("control"),
-        shows: {
-          cardId: TARGET,
-          manifest: decides(
-            "Files to upload",
-            (manifest: unknown) =>
-              said`${typeof manifest === "object" && manifest !== null ? Object.keys(manifest).length : 0}`,
-          ),
-        },
-        after: BY_CALL,
-        async run(_context, input) {
-          const { script } = scriptOf(input.cardId);
-          const manifest = parseManifest(input.manifest);
-          if (typeof manifest === "string") throw new PluginError("invalid", manifest);
-          const session = await config.api.call<{ jwt: string; buckets?: Array<Array<string>> }>(
-            "POST",
-            `${account}/workers/scripts/${script}/assets-upload-session`,
-            { manifest },
-          );
-          return {
-            jwt: session.jwt,
-            buckets: session.buckets ?? [],
-            uploadUrl: `https://api.cloudflare.com/client/v4${account}/workers/assets/upload?base64=true`,
-          };
-        },
-      }),
-      /**
-       * One bucket of `assets_session` through the Worker, for the map: api.cloudflare.com answers no CORS preflight, so
-       * a browser cannot post to `uploadUrl` itself. The CLI posts there directly.
-       */
+      /** Sends files that the deploy still misses. The browser and the CLI hold no token of Cloudflare. */
       assets_upload: callOp({
         description:
-          "Upload one bucket of a static assets session (a multipart body of base64 files keyed by hash) through kitshn. Answers the completion token after the last bucket.",
-        input: Schema.Struct({
-          cardId: CardIdSchema,
-          jwt: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(8192)),
-          contentType: Schema.String.check(
-            Schema.isStartingWith("multipart/form-data; boundary="),
-            Schema.isMaxLength(200),
-          ),
-        }),
-        output: Schema.Struct({ jwt: Schema.NullOr(Schema.String) }),
+          "Upload files of a started cf-app.deploy: one line of JSON with sha256, size and type before the bytes of each. Send each group that the deploy named as one body. Answers whether every file arrived.",
+        input: Schema.Struct({ cardId: CardIdSchema }),
+        output: Schema.Struct({ done: Schema.Boolean }),
         ...onCard("control"),
+        continues: "cf-app.deploy",
         body: "bytes",
-        shows: {
-          cardId: TARGET,
-          jwt: secret("Token of the upload"),
-          contentType: leftOut("It only says how the files are packed."),
-        },
+        shows: { cardId: TARGET },
         after: BY_CALL,
-        async run(context, input) {
-          scriptOf(input.cardId);
-          if (context.body === null)
-            throw new PluginError("invalid", "An assets upload needs the multipart bucket as its body.");
+        async run({ body, start }) {
+          const sent = start!.upload();
+          // The answer to the last group got lost, and the group comes again.
+          if (sent?.done) return { done: true };
+          if (body === null || sent === null)
+            throw new PluginError("refused", refusalSentence({ reason: "no-open-deploy" }));
+          const upload = checkedUpload(await config.askKey(), body);
           try {
             const jwt = await config.api.uploadAssets(
               `${account}/workers/assets/upload?base64=true`,
-              input.jwt,
-              input.contentType,
-              context.body,
+              sent.token,
+              upload.contentType,
+              upload.body,
             );
-            return { jwt };
+            if (jwt !== null) start!.keepUpload(jwt, true);
+            return { done: jwt !== null };
           } catch (error) {
+            if (upload.wrong()) throw new PluginError("invalid", refusalSentence({ reason: "file-changed" }));
             if (!(error instanceof CloudflareError)) throw error;
             // The body is a stream that is gone now, so the caller retries: `offline` says that a retry may pass.
-            const transient = error.status === 429 || error.status >= 500;
+            const transient = error.status === 0 || error.status === 429 || error.status >= 500;
             throw new PluginError(
               transient ? "offline" : "invalid",
               `Cloudflare ${transient ? "is busy" : "refused the upload"} (HTTP ${error.status}).`,
@@ -510,120 +468,125 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         },
       }),
       deploy: callOp({
-        description: "Deploy the Cloudflare Worker script of an app card and route its hostnames.",
+        description:
+          "Deploy the Cloudflare Worker of an app card: its storage, files, script and addresses. An answer with `upload` names the files that kitshn still needs. Send them with cf-app.assets_upload, then call this again with the same input.",
         input: DeployInput,
-        output: Schema.Struct({ script: Script, observedVersion: Schema.optionalKey(Schema.String) }),
+        output: Schema.Struct({
+          script: Script,
+          observedVersion: Schema.optionalKey(Schema.String),
+          upload: Schema.optionalKey(Schema.Array(Schema.Array(Schema.String))),
+        }),
         ...onCard("control"),
         job: "deploy",
+        async starts(input, caller) {
+          const { vars, secrets, ...rest } = input;
+          const { script, hostnames } = scriptOf(input.cardId);
+          const next = input.hostnames ?? hostnames;
+          if (next.length > 0)
+            config.validateHostnames?.(input.cardId, next, {
+              memberId: caller.memberId,
+              passkey: caller.passkey ?? false,
+              op: "cf-app.deploy",
+              now: Date.now(),
+              previewOf: previewOfCard(config.cards.get(input.cardId)),
+            });
+          if (input.kv?.length && config.kv === undefined)
+            throw new PluginError("internal", "KV storage is not configured on this kitshn.");
+          const files = input.assets?.files ?? [];
+          if (new Set(files.map(({ path }) => path)).size < files.length)
+            throw new PluginError("invalid", "The list of files names a path twice.");
+          const kv = new Map((input.kv ?? []).map((name) => [name, ""]));
+          metadataOf(input, { kv, access: { teamDomain: "", audiences: [] }, jwt: "" });
+          return {
+            plan: {
+              ...rest,
+              script,
+              ...(input.hostnames ? {} : { keeps: hostnames }),
+              // The values can change until the deploy is live. The approval covers their names.
+              vars: sorted(Object.keys(vars ?? {})),
+              secrets: sorted(Object.keys(secrets ?? {})),
+            },
+            live: await workerDeployment(cf(), script),
+          };
+        },
         shows: cfDeployShows,
         after: BY_CALL,
         async run(context, input) {
-          const current = scriptOf(input.cardId);
-          const { script } = current;
-          const nextHostnames = input.hostnames ?? current.hostnames;
-          if (nextHostnames.length > 0)
-            config.validateHostnames?.(input.cardId, nextHostnames, {
-              memberId: context.caller.memberId,
-              passkey: context.caller.passkey ?? false,
-              op: "cf-app.deploy",
-              now: context.now,
-              previewOf: previewOfCard(config.cards.get(input.cardId)),
+          const start = context.start!;
+          const { script, hostnames } = scriptOf(input.cardId);
+          const path = `${account}/workers/scripts/${script}`;
+          let version: string | null = null;
+          if (start.stopped && start.seen !== start.live) {
+            version = await liveVersion(cf(), script, start.job).catch(() => {
+              throw new PluginError("offline", refusalSentence({ reason: "deploy-unread" }));
             });
-          const headers = parseConfigFile("_headers", input.assets?.headers ?? null);
-          if (headers !== null && typeof headers !== "string")
-            throw new PluginError("invalid", headers.error);
-          const redirects = parseConfigFile("_redirects", input.assets?.redirects ?? null);
-          if (redirects !== null && typeof redirects !== "string")
-            throw new PluginError("invalid", redirects.error);
-
-          let metadata: Record<string, unknown>;
-          let moduleCode: string;
-          {
-            moduleCode = input.module;
-            const parsedSecrets = parseWorkerSecrets(input.secrets);
-            if ("error" in parsedSecrets) throw new PluginError("invalid", parsedSecrets.error);
-            const kvMap = new Map<string, string>();
-            for (const name of input.kv ?? []) {
-              const nsId = config.kv?.get(input.cardId, name) ?? null;
-              if (nsId === null)
-                throw new PluginError(
-                  "invalid",
-                  `The KV namespace of ${name} is missing. Run cf-app.storage first.`,
-                );
-              kvMap.set(name, nsId);
+            if (version === null) {
+              start.end();
+              throw new PluginError("refused", refusalSentence({ reason: "deploy-unconfirmed" }));
             }
-            const built = workerMetadata(
-              {
-                main: "worker.js",
-                compatibilityDate: input.compatibilityDate ?? DEFAULT_COMPATIBILITY_DATE,
-                ...(input.compatibilityFlags === undefined
-                  ? {}
-                  : { compatibilityFlags: input.compatibilityFlags }),
-                ...(input.assets === undefined
-                  ? {}
-                  : {
-                      assets: {
-                        folder: ".",
-                        ...(input.assets.runWorkerFirst === undefined
-                          ? {}
-                          : { runWorkerFirst: input.assets.runWorkerFirst }),
-                      },
-                    }),
-                ...(input.kv === undefined ? {} : { kv: input.kv }),
-                ...(input.durableObjects === undefined ? {} : { durableObjects: input.durableObjects }),
-                ...(input.vars === undefined ? {} : { vars: input.vars }),
-              },
-              {
-                kv: kvMap,
-                secrets: parsedSecrets.secrets,
-                access: (await config.accessOf?.(input.cardId)) ?? { teamDomain: "", audiences: [] },
-                assets: input.assets === undefined ? null : { jwt: input.assets.jwt, headers, redirects },
-              },
-            );
-            if ("error" in built) throw new PluginError("invalid", built.error);
-            metadata = built.metadata;
           }
-
-          const scripts = await config.api.call<ReadonlyArray<{ id: string }>>(
-            "GET",
-            `${account}/workers/scripts`,
-          );
-          const isNew = !scripts.some((item) => item.id === script);
-          const form = new FormData();
-          form.append("metadata", new Blob([JSON.stringify(metadata)], { type: "application/json" }));
-          form.append(
-            "worker.js",
-            new Blob([moduleCode], { type: "application/javascript+module" }),
-            "worker.js",
-          );
-          const path = account + "/workers/scripts/" + script;
-          const etag = await config.api.upload(path, form);
-          // A preview never does the scheduled work of the app a second time, whoever deploys it.
-          const preview = context.caller.preview || previewOfCard(config.cards.get(input.cardId)) !== null;
-          if (input.crons !== undefined && !preview) {
-            await config.api.call(
-              "PUT",
-              `${account}/workers/scripts/${script}/schedules`,
-              input.crons.map((cron) => ({ cron })),
-            );
+          if (version === null) {
+            const kv = await storesOf(input.cardId, script, input.kv ?? []);
+            const sent = start.upload();
+            let jwt = sent?.done ? sent.token : null;
+            if (input.assets && jwt === null) {
+              const { manifest, paths } = manifestOf(await config.askKey(), input.assets.files);
+              const session = await config.api.call<{ jwt: string; buckets?: string[][] }>(
+                "POST",
+                `${path}/assets-upload-session`,
+                { manifest },
+              );
+              const upload = (session.buckets ?? []).map((names) => names.map((name) => paths.get(name)!));
+              start.keepUpload(session.jwt, upload.length === 0);
+              if (upload.length > 0) return { script, upload };
+              jwt = session.jwt;
+            }
+            const access = (await config.accessOf?.(input.cardId)) ?? { teamDomain: "", audiences: [] };
+            const metadata = {
+              ...metadataOf(input, { kv, access, jwt }),
+              annotations: { "workers/tag": start.job },
+            };
+            const form = new FormData();
+            form.append("metadata", new Blob([JSON.stringify(metadata)], { type: "application/json" }));
+            const code = new Blob([input.module], { type: "application/javascript+module" });
+            form.append("worker.js", code, "worker.js");
+            if (context.authorized?.() === false || !start.activate())
+              throw new PluginError("refused", refusalSentence({ reason: "deploy-replaced" }));
+            try {
+              await config.api.upload(path, form);
+            } catch (error) {
+              // Cloudflare refused it, so the version from before stays live. Any other failure leaves that open.
+              if (error instanceof CloudflareError && error.status >= 400 && error.status < 500) start.back();
+              throw error;
+            }
           }
           // The workers.dev address would skip Access. If it cannot be turned off, a new script goes away again.
           try {
-            await config.api.call("POST", `${account}/workers/scripts/${script}/subdomain`, {
-              enabled: false,
-              previews_enabled: false,
-            });
+            await config.api.call("POST", `${path}/subdomain`, { enabled: false, previews_enabled: false });
           } catch (error) {
-            if (isNew) await teardown(script);
+            const own = () => liveVersion(cf(), script, start.job).catch(() => null);
+            if (start.live === null && (await own()) !== null) {
+              await teardown(script);
+              start.back();
+            }
             throw error;
           }
+          // A preview never does the scheduled work of the app a second time, whoever deploys it.
+          const preview = context.caller.preview || previewOfCard(config.cards.get(input.cardId)) !== null;
+          if (input.crons !== undefined && !preview)
+            await config.api.call(
+              "PUT",
+              `${path}/schedules`,
+              input.crons.map((cron) => ({ cron })),
+            );
+          version ??= await liveVersion(cf(), script, start.job).catch(() => null);
           config.onDeploy?.(input.cardId, {
             script,
-            hostnames: nextHostnames,
+            hostnames: input.hostnames ?? hostnames,
             named: input.hostnames !== undefined,
           });
-          const observed = etag && input.module ? await observedVersion(config.api, path, etag) : undefined;
-          return observed ? { script, observedVersion: observed } : { script };
+          start.end();
+          return version ? { script, observedVersion: version } : { script };
         },
       }),
       teardown: callOp({
@@ -693,6 +656,23 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
     },
   };
 
+  /** The KV stores of the app. It makes the ones that are missing. */
+  async function storesOf(cardId: CardId, script: string, names: readonly string[]) {
+    const stores = new Map<string, string>();
+    for (const name of names) {
+      let id = config.kv!.get(cardId, name);
+      if (id === null) {
+        const title = `${script}-${name}`.slice(0, 64);
+        ({ id } = await config.api.call<{ id: string }>("POST", `${account}/storage/kv/namespaces`, {
+          title,
+        }));
+        config.kv!.put(cardId, name, id);
+      }
+      stores.set(name, id);
+    }
+    return stores;
+  }
+
   async function teardown(script: string) {
     await deleteScript(config.api, config.accountId, script);
   }
@@ -746,20 +726,8 @@ export interface RetiredWorker {
 }
 
 /** A script name can be reused. The latest deployment id identifies the version that the owner saw. */
-export async function workerDeployment(api: ReleaseAccount, script: string): Promise<string | null> {
-  try {
-    const result = await api.call<{ deployments: readonly { id: string }[] }>(
-      "GET",
-      `/accounts/${api.accountId}/workers/scripts/${script}/deployments`,
-    );
-    const id = result.deployments[0]?.id;
-    if (!id || typeof id !== "string") throw new Error("Cloudflare did not identify the Worker deployment.");
-    return id;
-  } catch (error) {
-    if (error instanceof CloudflareError && error.status === 404) return null;
-    throw error;
-  }
-}
+export const workerDeployment = async (api: ReleaseAccount, script: string) =>
+  (await deploymentOf(api, script))?.id ?? null;
 
 /** Delete only the approved resources. Recheck ownership after every wait, even after a lost reply. */
 export async function retireApprovedWorker(

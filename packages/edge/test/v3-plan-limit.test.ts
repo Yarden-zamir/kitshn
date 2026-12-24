@@ -129,7 +129,7 @@ it("keeps the unknown receipt when SQL runs out after the handler committed", as
   expect((await send("state.read", {})).status).toBe(200);
   await runInDurableObject(stub(), (_, state) => {
     putCard(state.storage.sql, card("vault", { capabilities: { values_meta: { allowInPreviews: false } } }));
-    exhaust(state.storage, /^UPDATE command_receipts SET outcome = 'committed'/);
+    exhaust(state.storage, /^UPDATE command_receipts SET outcome=/);
   });
   const result = await send("values.set", { cardId: "vault", key: "LIMIT", value: "12", preview: false });
   expect(result.status, await result.text()).toBe(503);

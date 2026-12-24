@@ -180,6 +180,8 @@ export function opClient(
       return fail("Invalid identity operation name.");
     const requestId = requestIdOf(name, input, options.requestId);
     const json = JSON.stringify(input);
+    // kitshn takes these twice without harm, so they keep no receipt.
+    const sendsAgain = name === "release.upload" || name === "cf-app.assets_upload";
     const init = {
       method: "POST",
       redirect: "error",
@@ -203,7 +205,7 @@ export function opClient(
         const transportFailure = (error: unknown): never => {
           if (parent && !hasCommandReceipt(name))
             return fail("Lost request reply. Verify the target before acting again.");
-          if (name === "release.upload" && !options.signal?.aborted && error instanceof TypeError)
+          if (sendsAgain && !options.signal?.aborted && error instanceof TypeError)
             throw new TransientHttpError("The upload connection failed.", { cause: error });
           throw error;
         };
@@ -222,11 +224,7 @@ export function opClient(
           );
         }
         const raw: unknown = await response.json().catch((error: unknown) => {
-          if (
-            (name === "ask.read" || name === "release.upload") &&
-            response.ok &&
-            !(error instanceof SyntaxError)
-          )
+          if ((name === "ask.read" || sendsAgain) && response.ok && !(error instanceof SyntaxError))
             transportFailure(error);
           return null;
         });

@@ -180,6 +180,7 @@ import { RegistryError, createRegistry, retiredOp, type Registry } from "../plug
 import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
 import { releasePlugin } from "./release.ts";
 import { activeSiteRevision, pendingSiteRoutes, reserveSite } from "./release-store.ts";
+import { endOldStarts } from "./starts.ts";
 import { nextPrune, pruneSites } from "./site-prune.ts";
 import { askAudience, readsAsk, askUrl, askView, sha256Hex, decodeSpec } from "./asks.ts";
 import { answerableAsks, askState, callerAsks, endOf } from "./ask-state.ts";
@@ -5973,6 +5974,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       },
       registry,
       off: this.offOnce,
+      turns: this.turns,
       body,
       publish: (events) => this.publish(events),
       machineStatus: (placeId) => this.machineStatus(placeId),
@@ -6205,6 +6207,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   private readonly siteUploads = new Map<string, number>();
+  private readonly turns = new Map<string, Promise<unknown>>();
 
   /** Removes the older versions of the Sites that are due at `now`. The alarm calls it; tests choose the time. */
   async pruneReleases(now: number, calls?: number): Promise<void> {
@@ -6736,7 +6739,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         console.error("v3 identity expiry unavailable");
       }
       try {
-        this.ctx.storage.transactionSync(() => store.pruneHistory(this.ctx.storage.sql, now));
+        this.ctx.storage.transactionSync(() => {
+          endOldStarts(this.ctx.storage.sql, now);
+          store.pruneHistory(this.ctx.storage.sql, now);
+        });
       } catch (error) {
         console.error("v3 History retention failed", error);
         try {

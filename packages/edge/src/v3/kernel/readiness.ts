@@ -14,7 +14,7 @@ import {
 import { CardIdSchema, callOp } from "../plugins/contract.ts";
 import { loadGraph } from "./graph.ts";
 import type { IntrospectSource } from "./introspect.ts";
-import { operationVerdict, pauseModeOf, pickApprover } from "./op.ts";
+import { askableVerdict, pauseModeOf, pickApprover } from "./op.ts";
 import { sessionUrls } from "./passes.ts";
 import { freshReleaseRoute, releaseRevision } from "./release.ts";
 import { holdsTopRoom, READ_MAP, visibleGraph } from "./state.ts";
@@ -242,9 +242,8 @@ export const readiness = (source: IntrospectSource) =>
           : result;
       };
       const access = (requirements: readonly Requirement[]) => {
-        const verdict = operationVerdict(graph, { memberId, passkey }, { op: call.op, requirements }, now);
+        const verdict = askableVerdict(graph, { caller: memberId, passkey }, requirements, [], now);
         if (verdict.verdict === "run") return null;
-        if (verdict.verdict === "direct-upload") return answer("unsupported");
         if (verdict.verdict === "ask")
           return { ...answer("approval", ["control"]), ...approver(pickApprover(verdict.pending)) };
         return answer(
