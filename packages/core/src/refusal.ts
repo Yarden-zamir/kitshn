@@ -126,6 +126,10 @@ const REASONS = {
     "Another deploy of this app started, or somebody changed your access.",
     "Run the deploy again if you still want this version.",
   ),
+  "access-ended-meanwhile": says(
+    "kitshn paused, or the access for this ended, before it was done. Nothing changed.",
+    "Send it again once you have the access.",
+  ),
   "service-asks-one": says(
     "Several people can't approve a service yet.",
     "Ask an owner for a share that needs one approval or none.",

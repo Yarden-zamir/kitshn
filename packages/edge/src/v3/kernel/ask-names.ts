@@ -156,10 +156,15 @@ export function askNames(
   if (asked === undefined) return names;
   const card = (id: string) => graph.cards.get(id as CardId);
   /** What an answer depends on, where the answer holds more or takes a part of the call. */
-  const basis: Readonly<Record<string, (id: string, other: string) => unknown>> = {
+  const basis: Readonly<Record<string, (id: string, other: string, last: string) => unknown>> = {
     storedActions: (id) => {
       const found = card(id);
       return found && [actionsOf(found), definerHolds(graph, found, now)];
+    },
+    // The page may not say it to everybody, and the call still depends on it.
+    setAt: (id, key, use) => {
+      const row = valueOf(sql, id, key, use as "app" | "previews");
+      return row && [row.setAt];
     },
     // Of a workload the lines say the driver and the rights on the host. Each deploy writes the rest.
     config: (id, capability) => {
@@ -174,7 +179,7 @@ export function askNames(
         const answer = read(...args);
         const ids = args.filter((arg) => typeof arg === "string") as readonly string[];
         const held = basis[name];
-        asked.set(JSON.stringify([name, ...ids]), held ? held(ids[0]!, ids[1]!) : answer);
+        asked.set(JSON.stringify([name, ...ids]), held ? held(ids[0]!, ids[1]!, ids[2]!) : answer);
         return answer;
       },
     ]),
@@ -198,6 +203,9 @@ export const startsOnceFinished = (
     ),
   ].map(line.open);
 
+const valueOf = (sql: SqlStorage, cardId: string, key: string, use: "app" | "previews") =>
+  store.getValue(sql, cardId, use === "app" ? key : overrideKey(key));
+
 /** When nobody can answer, nobody reads it, and nothing shows. */
 export const allSee =
   (graph: Graph, approver: MemberId | readonly MemberId[], now: number) =>
@@ -216,6 +224,11 @@ function plainNames(
   const readers = [approver].flat().flatMap((each) => [...leavesOf(graph, each)]);
   /** Whether everybody who reads this passes. When nobody can answer, nobody reads it, and nothing shows. */
   const all = (test: (leaf: MemberId) => boolean) => readers.length > 0 && readers.every(test);
+  /** undefined: not everybody who reads the page may know. */
+  const valueRow = (cardId: string, key: string, use: "app" | "previews") =>
+    all((leaf) => seesKey(graph, leaf, cardId as CardId, key, now, true))
+      ? valueOf(sql, cardId, key, use)
+      : undefined;
   const sees = allSee(graph, approver, now);
   const named = (name: string, id: string, all: Iterable<{ readonly name: string }>): Said => {
     let same = 0;
@@ -337,11 +350,11 @@ function plainNames(
     },
     previousRelease: (cardId) => previousRelease(sql, graph, cardId as CardId),
     held(cardId, key, use) {
-      if (!all((leaf) => seesKey(graph, leaf, cardId as CardId, key, now, true))) return undefined;
-      const row = store.getValue(sql, cardId, use === "app" ? key : overrideKey(key));
+      const row = valueRow(cardId, key, use);
       return row && (row.encrypted ? "secret" : "value");
     },
     backedUp: (cardId) => restorePoints(sql, cardId as CardId).some(({ state }) => state === "succeeded"),
+    setAt: (cardId, key, use) => valueRow(cardId, key, use)?.setAt ?? null,
     backupTime: (cardId, runId) =>
       restorePoints(sql, cardId as CardId).find((point) => point.runId === runId)?.at ?? null,
   };

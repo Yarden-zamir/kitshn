@@ -17,6 +17,7 @@ import {
   proxyRulePathProblem,
   cardTarget,
   linksOf,
+  proxySetupProblem,
   secretReadOp,
   type Card,
   type CardId,
@@ -312,6 +313,8 @@ export interface ProxyPluginConfig {
    * which only this answer holds. Missing: this kitshn issues no token (no KITSHN_STORES_KEY).
    */
   readonly issueToken?: (issue: IssueProxyToken) => Promise<IssuedProxyToken>;
+  /** Throws unless this Member reads the key without an approval: the proxy reads it as them on each call. */
+  readonly checkReader?: (memberId: MemberId, vaultId: CardId, key: string) => void;
   /** Throws why this Member can issue no token until then: it calls as they do. */
   readonly checkIssuer?: (issue: IssuerOf) => void;
   /** Deletes a token leaf of the card, and with it its Wire, in one recorded change. */
@@ -368,6 +371,8 @@ const off = () =>
 export function proxyPlugin(config: ProxyPluginConfig): Plugin {
   /** The proxy as kitshn stores it, or why it cannot be one. */
   const checked = ({ cardId, proxy, vaultId }: ConfigureInput) => {
+    const problem = config.cards.get(cardId) && proxySetupProblem(config.cards.get(cardId)!);
+    if (problem) throw new PluginError("invalid", problem);
     for (const id of [cardId, vaultId ?? cardId])
       if (config.cards.get(id) === null) throw new PluginError("not-found", `No card ${id}.`);
     const normalized = normalizeBaseUrl(
@@ -441,7 +446,11 @@ export function proxyPlugin(config: ProxyPluginConfig): Plugin {
           vaultId: leftOut("The line of each key names the card that holds it."),
         },
         after: BY_CALL,
-        beforeAsk: (input) => void checked(input),
+        beforeAsk(input, memberId, asks) {
+          checked(input);
+          const { cardId, vaultId = cardId, proxy } = input;
+          if (asks) for (const { key } of proxyAuthsOf(proxy)) config.checkReader?.(memberId, vaultId, key);
+        },
         async run(context, input) {
           // The proxy sends the key as `grantedBy` on every call, so it must name one signed-in Member, and a pull
           // request run never binds a key of the vault to a card.

@@ -4,6 +4,7 @@ import {
   capabilityConfig,
   cardTarget,
   kernelOps,
+  refusalSentence,
   workloadDriver,
   type CapabilityKey,
   type Card,
@@ -186,6 +187,11 @@ export interface OpContext {
   /** The deploy that this call starts or goes on with. Every op with `starts` or `continues` has one. */
   readonly start?: Start;
 }
+/** For a call that waited for something outside of kitshn, right before it writes. */
+export function stillAllowed({ authorized }: Pick<OpContext, "authorized">) {
+  if (authorized?.() === false)
+    throw new PluginError("refused", refusalSentence({ reason: "access-ended-meanwhile" }));
+}
 
 /** A deploy between its approval and the moment when it is live (kernel/starts.ts). */
 export interface Start {
@@ -338,9 +344,10 @@ interface OpBase<I extends Schema.Top> {
   /**
    * It only reads stored values, and an answer can get lost or be needed again: `kitshn deploy` reads the keys of an app
    * in each run. So on several approvals the same caller may make exactly this call again for a day, while no stored
-   * value changed.
+   * value changed. It answers where each value comes from for this caller now, or null when the input says it all: a
+   * change of that asks again too. Never a value.
    */
-  readonly readsValues?: true;
+  readsValues?(input: I["Type"], caller: PluginCaller): unknown;
   /** Op names that `requires` may name, as is or with one more segment, instead of this op, such as `values.read`. */
   readonly requirementOps?: readonly string[];
 }

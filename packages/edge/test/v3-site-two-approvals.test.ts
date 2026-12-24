@@ -35,6 +35,7 @@ import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
 import type { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { CARD_BUSY, V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { PluginError } from "../src/v3/plugins/contract.ts";
+import { githubPlugin } from "../src/v3/plugins/github.ts";
 import { cfAppPlugin } from "../src/v3/plugins/cf-app.ts";
 import { sqlCards } from "../src/v3/plugins/sql.ts";
 import { FakeWorkers } from "../src/v3/plugins/workers.fixture.ts";
@@ -106,7 +107,12 @@ async function fixture(state: DurableObjectState) {
     providerLeaf: (_id, _row, { id }) => (id === "" ? ("shop" as MemberId) : null),
   };
   /** GitHub as kitshn meets it: the attempt of each run, whether it still goes on, and what kitshn started. */
-  const github = { attempts: new Map<string, number>(), running: new Set<string>(), started: [] as string[] };
+  const github = {
+    onResolve: undefined as (() => void) | undefined,
+    attempts: new Map<string, number>(),
+    running: new Set<string>(),
+    started: [] as string[],
+  };
   const workers = new FakeWorkers();
   workers.live("api");
   /** The machines that are awake. */
@@ -145,7 +151,25 @@ async function fixture(state: DurableObjectState) {
         cards: sqlCards(sql),
         onDeploy: (cardId, deployed) => this.deployCardUpdated(cardId, deployed),
       });
-      return [...super.createPlugins(sql).filter(({ kind }) => kind !== "cf-app"), cloudflare];
+      const repoPlugin = githubPlugin({
+        verify: { audiences: [origin], ownerIds: ["7"] },
+        cards: sqlCards(sql),
+        runs: { allow: () => {} },
+        app: {
+          resolveRepo: async (repo: string) => {
+            github.onResolve?.();
+            return { repo, repoId: "42", private: true, defaultBranch: "main" };
+          },
+        } as never,
+        linkRepo: (id, data, who) => this.linkRepo(id, data, who),
+        verifierOf: () => "token",
+        recordChange: () => "change",
+      });
+      return [
+        ...super.createPlugins(sql).filter(({ kind }) => kind !== "cf-app" && kind !== "github"),
+        cloudflare,
+        repoPlugin,
+      ];
     }
     protected override deployBridge() {
       const bridge = super.deployBridge() as ConnectBridge;
@@ -1464,7 +1488,7 @@ describe("secrets and values under a share that needs two approvals", () => {
     const next = await f.op("bot", "secrets.set", write());
     expect(next).toMatchObject(asks);
     expect(next.askId).not.toBe(fresh.askId);
-    expect(await text(f, next)).toContain("Replaces the one that is there now.");
+    expect(await text(f, next)).toMatch(/Replaces the one from \d+ \w+ \d{4}, [\d:]+ UTC\./);
     // Another value is another call.
     const other = await f.op("bot", "secrets.set", write({ value: "another" }));
     expect(other.askId).not.toBe(next.askId);
@@ -1550,9 +1574,14 @@ describe("secrets and values under a share that needs two approvals", () => {
     // Jo may approve the write, but lists and reads no names.
     f.sql.exec("DELETE FROM wires WHERE id='jo'");
     f.grant("garden", "jo", { ops: ["secrets.set"] });
-    const page = await text(f, await f.op("bot", "secrets.set", write({ value: "another" })));
+    const send = () => f.op("bot", "secrets.set", write({ value: "another" }));
+    const asked = await send();
+    const page = await text(f, asked);
     expect(page).toContain("Not everybody who reads this may know whether there is one now.");
     expect(page).not.toContain("Replaces the one");
+    // The call still notices that the present one is another one by now.
+    await store(f, { value: "in between" });
+    expect((await send()).askId).not.toBe(asked.askId);
   });
 
   scenario("asks both for the keys and the bindings of an app", async (f) => {
@@ -1587,6 +1616,105 @@ const once = async (f: Fixture, name: string, input: object, page: RegExp, more:
   expect(again.askId, name).not.toBe(asked.askId);
   return done;
 };
+scenario("nobody is asked for two Actions to append at once", async (f) => {
+  const ping = { kind: "http", title: "Ping", level: "use", url: "https://up.example.org/", method: "GET" };
+  const input = { cardId: "api", append: { ping, pong: ping } };
+  const asked = await f.op("bot", "actions.configure", input);
+  if (asked.askId) {
+    await both(f, asked.askId);
+    expect((await f.op("bot", "actions.configure", input)).error?.message).toContain("Append exactly one");
+  }
+  expect(f.requests()).toEqual([]);
+});
+
+scenario("nobody is asked for a file of a Site that takes none", async (f) => {
+  const file = {
+    cardId: "site",
+    id: "a".repeat(32),
+    filename: "a.txt",
+    contentType: "text/plain",
+    sizeBytes: 5,
+    sha256: await sha256("hello"),
+  };
+  const asked = await f.op("bot", "site.upload_add", file, "hello");
+  if (asked.askId) {
+    await both(f, asked.askId);
+    expect((await f.op("bot", "site.upload_add", file, "hello")).error?.message).toContain("no Active Site");
+  }
+  expect(f.requests()).toEqual([]);
+});
+
+scenario("nobody is asked for a proxy on a Card that needs its machine route", async (f) => {
+  const input = { cardId: "app", proxy: { baseUrl: "https://api.example.org" } };
+  const asked = await f.op("bot", "proxy.configure", input);
+  if (asked.askId) {
+    await both(f, asked.askId);
+    expect((await f.op("bot", "proxy.configure", input)).error?.message).toContain("keep the machine route");
+  }
+  expect(f.requests()).toEqual([]);
+});
+
+scenario("nobody is asked for a proxy whose key the caller reads only with approvals", async (f) => {
+  putCard(f.sql, card("weather", { roomId: "garden" }));
+  expect(
+    await f.op("owner", "secrets.set", { cardId: "weather", key: "KEY", value: "fixture", preview: false }),
+  ).toMatchObject({ ok: true });
+  const input = {
+    cardId: "weather",
+    proxy: {
+      baseUrl: "https://api.example.org",
+      auth: { header: "x-api-key", key: "KEY" },
+    },
+  };
+  const asked = await f.op("bot", "proxy.configure", input);
+  if (asked.askId) {
+    await both(f, asked.askId);
+    expect(await f.op("bot", "proxy.configure", input)).toMatchObject({ ok: true });
+    const { resolveProxy } = await import("../src/v3/kernel/proxy.ts");
+    const resolved = await resolveProxy(
+      {
+        graph: loadGraph(f.sql),
+        now: Date.now(),
+        pauseMode: "off",
+        reservedHosts: [],
+        readSecret: async () => {
+          throw Error("unexpected read");
+        },
+      },
+      "owner" as MemberId,
+      "weather",
+      "GET",
+    );
+    expect(resolved).toMatchObject({
+      ok: false,
+      status: 403,
+      message: expect.stringContaining("no longer reads"),
+    });
+  }
+  expect(f.requests()).toEqual([]);
+});
+
+for (const what of ["pause", "unshare"] as const)
+  scenario("a Card gets no repository when access ends while GitHub answers: " + what, async (f) => {
+    f.grant(KITSHN_ROOM_ID, "jo");
+    f.share(TWO, { targetId: KITSHN_ROOM_ID });
+    const send = () => f.op("bot", "github.link_repo", { cardId: "api", repo: "acme/shop" });
+    const asked = await send();
+    expect(asked).toMatchObject(asks);
+    await both(f, asked.askId);
+    let resolved = false;
+    f.github.onResolve = () => {
+      resolved = true;
+      if (what === "pause") f.pause(true);
+      else f.unshare();
+    };
+    const result = await send();
+    expect(resolved).toBe(true);
+    expect(
+      Array.from(loadGraph(f.sql).cards.values()).find((c) => c.id === "api")?.capabilities.repo,
+    ).toBeUndefined();
+    expect(result.ok).toBe(false);
+  });
 
 describe("settings and Site data under a share that needs two approvals", () => {
   const cardId = "site";
@@ -1710,6 +1838,40 @@ describe("settings and Site data under a share that needs two approvals", () => 
       expect(last.askId).not.toBe(next.askId);
     },
   );
+
+  scenario("asks nobody for data that the Site does not keep", async (f) => {
+    const visitorId = "visitor-" + "0".repeat(40);
+    putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: { name: "box" } } }));
+    const onBox = { roomId: "garden", placeId: "box", capabilities: { workload: { driver: "site" } } };
+    putCard(f.sql, card("lan", onBox));
+    for (const [name, input, says] of [
+      ["site.kv_set", { cardId, key: "score", value: 1 }, "does not turn on kv"],
+      ["site.kv_patch", { cardId, key: "score", patch: {} }, "does not turn on kv"],
+      ["site.kv_delete", { cardId, key: "score" }, "does not turn on kv"],
+      ["site.rows_mutate", { cardId, collection: "x", action: "delete", id: "1" }, "no Active Site"],
+      ["site.import", { cardId, snapshot: { version: 1, rows: [] } }, "no Active Site"],
+      ["site.block_visitor", { cardId: "lan", visitorId }, "runs on a machine"],
+      ["github.link_repo", { cardId: "api", repo: "no name" }, "is not a GitHub owner/name"],
+    ] as const) {
+      if (name === "github.link_repo") f.share(TWO, { targetId: KITSHN_ROOM_ID });
+      const { error, askId } = await f.op("bot", name, input);
+      expect(askId, name).toBeUndefined();
+      expect(error?.message, name).toContain(says);
+    }
+    expect(f.requests()).toEqual([]);
+  });
+
+  scenario("keeps no file for a machine when kitshn pauses while it arrives", async (f) => {
+    putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: { name: "box" } } }));
+    const file = { cardId: "box", filename: "a.txt", size: 5, sha256: await sha256("hello") };
+    const send = () => f.op("bot", "files.drop_offline", file, "hello");
+    await both(f, (await send()).askId);
+    // Its place is reserved before the first byte.
+    f.sql.exec(`CREATE TRIGGER pauses AFTER INSERT ON offline_drops
+      BEGIN INSERT OR REPLACE INTO meta (key, value) VALUES ('${PAUSE_MODE_KEY}', 'pause'); END`);
+    expect((await send()).error?.message).toContain("before it was done");
+    expect(f.sql.exec("SELECT 1 FROM offline_drops").toArray()).toEqual([]);
+  });
 
   scenario("says that kitshn is paused instead of asking", async (f) => {
     f.pause(true);
@@ -2981,4 +3143,165 @@ scenario("a call with another request ID finishes the request that it names", as
   await both(f, first.askId);
   const done = await send("second", first.askId);
   expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+});
+
+scenario(
+  "a Worker deploy that nobody could confirm does not run again under its request ID, also with an own right",
+  async (f) => {
+    const plan = JSON.stringify(await f.workerPlan());
+    const send = async () =>
+      (
+        await f.post("bot", "/op/cf-app.deploy", plan, { "x-kitshn-request-id": "lost-final" })
+      ).json<Answer>();
+    await both(f, (await send()).askId);
+    await f.uploadWorker((await send()).data.upload);
+    f.workers.fail = { at: "/versions/", status: 503 };
+    expect((await send()).data).toEqual({ script: "api" });
+    expect(f.workers.uploads).toHaveLength(1);
+    // The caller now also has a direct grant. The first command is still committed.
+    f.grant("garden", "bot");
+    await send();
+    expect(f.workers.uploads).toHaveLength(1);
+  },
+);
+
+scenario("deleting a value asks again when another one took its place", async (f) => {
+  const key = { cardId: "api", key: "COLOR", preview: false };
+  const write = (value: string) => f.op("owner", "values.set", { ...key, value });
+  expect(await write("red")).toMatchObject({ ok: true });
+  const remove = () => f.op("bot", "values.delete", key);
+  const asked = await remove();
+  await both(f, asked.askId);
+  expect(await write("blue")).toMatchObject({ ok: true });
+  expect(await remove()).toMatchObject(asks);
+});
+
+scenario("deleting a value asks again when it would take a new value for previews too", async (f) => {
+  const key = { cardId: "api", key: "COLOR", preview: false };
+  expect(await f.op("owner", "values.set", { ...key, value: "red" })).toMatchObject({ ok: true });
+  const remove = () => f.op("bot", "values.delete", key);
+  const asked = await remove();
+  await both(f, asked.askId);
+  expect(await f.op("owner", "values.set", { ...key, preview: true, value: "blue" })).toMatchObject({
+    ok: true,
+  });
+  expect(await remove()).toMatchObject(asks);
+});
+
+scenario(
+  "nobody is asked for a preview value without its value, when the caller may know that",
+  async (f) => {
+    f.grant("garden", "bot", { ops: ["secrets.list"] });
+    const result = await f.op("bot", "values.set", {
+      cardId: "api",
+      key: "COLOR",
+      value: "red",
+      preview: true,
+    });
+    expect(result.askId).toBeUndefined();
+    expect(f.requests()).toEqual([]);
+  },
+);
+
+scenario("reading the keys of an app asks again when the caller may read another source", async (f) => {
+  const value = { cardId: "site", key: "COLOR", value: "red", preview: false };
+  expect(await f.op("owner", "secrets.set", value)).toMatchObject({ ok: true });
+  const read = () =>
+    f.op("bot", "stores.env", {
+      cardId: "api",
+      env: { COLOR: { kind: "secret", from: "site" } },
+    });
+  const asked = await read();
+  expect(asked).toMatchObject(asks);
+  await both(f, asked.askId);
+  const first = await read();
+  expect(first).toMatchObject({ ok: true, data: { values: {} } });
+  expect(Object.keys(first.data.values)).toHaveLength(0);
+  f.shareWith("bot", { level: "control", ops: ["secrets.read.COLOR"] });
+  const next = await read();
+  expect(Object.keys(next.data?.values ?? {})).toHaveLength(0);
+  expect(next).toMatchObject(asks);
+});
+
+scenario(
+  "a Worker deploy without approvals that nobody could confirm does not run again under its request ID",
+  async (f) => {
+    const plan = JSON.stringify({ cardId: "api", module: "export default {}" });
+    const send = async () =>
+      (
+        await f.post("owner", "/op/cf-app.deploy", plan, { "x-kitshn-request-id": "lost-direct" })
+      ).json<Answer>();
+    f.workers.fail = { at: "/versions/", status: 503 };
+    expect((await send()).data).toEqual({ script: "api" });
+    expect(f.workers.uploads).toHaveLength(1);
+    await send();
+    expect(f.workers.uploads).toHaveLength(1);
+  },
+);
+
+scenario("reading the keys of an app asks again when they come from another card", async (f) => {
+  for (const id of ["site", "app"]) {
+    const value = { cardId: id, key: "COLOR", value: id, preview: false };
+    expect(await f.op("owner", "secrets.set", value)).toMatchObject({ ok: true });
+    f.grant(id, "bot", { targetKind: "card", ops: ["secrets.read.COLOR"] });
+  }
+  const bind = (id: string) =>
+    f.op("owner", "stores.set_bindings", {
+      cardId: "api",
+      bindings: { stores: [id] },
+    });
+  expect(await bind("site")).toMatchObject({ ok: true });
+  const read = () => f.op("bot", "stores.env", { cardId: "api", env: { COLOR: { kind: "secret" } } });
+  const asked = await read();
+  expect(asked).toMatchObject(asks);
+  await both(f, asked.askId);
+  const first = await read();
+  expect(first.ok && first.data.values.COLOR === "site").toBe(true);
+  expect(await bind("app")).toMatchObject({ ok: true });
+  const next = await read();
+  expect(next.data?.values?.COLOR === "app").toBe(false);
+  expect(next.askId).toEqual(expect.any(String));
+});
+
+for (const state of ["denied", "expired", "stale", "paused", "different caller"] as const)
+  scenario("a read does not repeat: " + state, async (f) => {
+    const key = { cardId: "api", key: "COLOR" };
+    const write = (value: string) => f.op("owner", "values.set", { ...key, preview: false, value });
+    await write("red");
+    const read = (who = "bot") => f.op(who, "values.read", key);
+    if (state === "different caller")
+      f.shareAll([{ id: "kim-share", targetId: "garden", who: "kim", requirements: TWO }]);
+    const asked = await read();
+    expect(asked).toMatchObject(asks);
+    if (state === "denied") {
+      const row = (await f.view("jo", asked.askId!))!.rows.find((r) => r.actions.includes("deny"))!;
+      await f.identity("jo", "respond", {
+        response: { requestId: asked.askId, rowId: row.id, nonce: row.nonce, action: "deny" },
+      });
+    } else {
+      await both(f, asked.askId);
+      if (state === "expired") f.advance(DAY + 10);
+      if (state === "stale") await f.op("owner", "values.delete", { ...key, preview: false });
+      if (state === "paused" || state === "different caller") expect((await read()).ok).toBe(true);
+      if (state === "paused") f.pause(true);
+    }
+    const next = await read(state === "different caller" ? "kim" : "bot");
+    expect(next.ok).toBe(false);
+    if (state === "paused") {
+      expect(next.error?.code).toBe("paused");
+      expect(f.requests()).toEqual(["consumed"]);
+    } else {
+      expect(next).toMatchObject(asks);
+      expect(next.askId).not.toBe(asked.askId);
+      if (state !== "different caller") expect(f.requests()).toContain(state);
+    }
+  });
+
+scenario("two calls at once change a value once", async (f) => {
+  const input = { cardId: "api", key: "COLOR", value: "red", preview: false };
+  const send = () => f.op("bot", "values.set", input);
+  await both(f, (await send()).askId);
+  const done = await Promise.all([send(), send()]);
+  expect(done.filter((r) => r.ok)).toHaveLength(1);
+  expect(f.requests().filter((r) => r === "consumed")).toHaveLength(1);
 });

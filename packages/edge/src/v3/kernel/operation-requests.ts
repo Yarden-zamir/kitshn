@@ -266,8 +266,8 @@ export function operationKernel(hooks: OperationHooks): Kernel {
 export type SeveralCall = Describing & {
   readonly tryOut?: (() => Graph) | undefined;
   readonly beforeAsk?: ((asks: boolean) => void) | undefined;
-  /** The version of all stored values, for a call that only reads them (`OpBase.readsValues`). */
-  readonly values?: string | undefined;
+  /** For a call that only reads stored values: which ones it would get now (`OpBase.readsValues`). */
+  readonly values?: (() => string) | undefined;
   /** The app of a deploy. */
   readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
 };
@@ -338,7 +338,7 @@ export function gateSeveral(
   if (!kernel.enabled() || !currentIdentity(sql, projection.identity))
     throw new OpFailure("refused", "Identity operations are unavailable.");
   const adapter = requestAdapter(s, kernel, { identity: projection.identity, login: hooks.login });
-  const { values } = call;
+  const values = call.values?.();
   if (values !== undefined && caller.memberId !== EVERYONE_MEMBER_ID) {
     const id = adapter.ran({ op, argsHash: call.hash });
     const ran = id && operationReference(sql, id);

@@ -23,7 +23,15 @@ import {
   beamNameProblem,
   type DropResult,
 } from "kitshn/beam";
-import { CardIdSchema, PluginError, callOp, onCard, type CardReader, type PluginOp } from "./contract.ts";
+import {
+  CardIdSchema,
+  PluginError,
+  callOp,
+  onCard,
+  stillAllowed,
+  type CardReader,
+  type PluginOp,
+} from "./contract.ts";
 import type { Bucket } from "./files.ts";
 
 /** The prefix of every drop in R2: outside `files/`, so no files card ever lists or deletes it. */
@@ -110,6 +118,15 @@ export function dropOfflineOp(
   cards: CardReader,
   queue: DropQueue,
 ): PluginOp {
+  const check = ({ cardId, filename }: { readonly cardId: CardId; readonly filename: string }) => {
+    const card = cards.get(cardId);
+    if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
+    // place-edge is a place with no daemon, so it would never take the file.
+    if (!isMachineCard(card))
+      throw new PluginError("invalid", `Card ${cardId} is no machine: only a machine takes files.`);
+    const problem = beamNameProblem(filename);
+    if (problem !== null) throw new PluginError("invalid", `${problem}.`);
+  };
   return callOp({
     description:
       "Queue one file, sent as the raw request body, for the inbox of a machine that may be offline (at most 100 MB, kept 1h to 14d, default 7d). Its daemon takes it when it connects. Only over HTTP.",
@@ -143,6 +160,7 @@ export function dropOfflineOp(
       sha256: details("SHA-256"),
     },
     after: lost("Undo in History does not take the file back."),
+    beforeAsk: (input) => check(input),
     async run(context, input): Promise<DropResult> {
       const { caller, now } = context;
       if (caller.memberId === EVERYONE_MEMBER_ID)
@@ -150,13 +168,7 @@ export function dropOfflineOp(
       if (caller.preview) throw new PluginError("refused", "A pull request run cannot queue files.");
       if (context.body === null)
         throw new PluginError("invalid", "An offline drop needs the file as its body.");
-      const card = cards.get(input.cardId);
-      if (card === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
-      // place-edge is a place with no daemon, so it would never take the file.
-      if (!isMachineCard(card))
-        throw new PluginError("invalid", `Card ${input.cardId} is no machine: only a machine takes files.`);
-      const problem = beamNameProblem(input.filename);
-      if (problem !== null) throw new PluginError("invalid", `${problem}.`);
+      check(input);
       const drop: QueuedDrop = {
         id: crypto.randomUUID(),
         placeId: input.cardId,
@@ -171,6 +183,7 @@ export function dropOfflineOp(
       const key = dropKey(drop.placeId, drop.id);
       try {
         await putVerified(bucket, key, context.body, drop.size, drop.sha256);
+        stillAllowed(context);
         if (!queue.commit(drop.id))
           throw new PluginError("invalid", "The drop expired before its upload ended; send it again.");
       } catch (error) {

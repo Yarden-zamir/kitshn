@@ -791,7 +791,11 @@ export async function runOp(
       plugins,
       plugins.requestId,
     );
-    const replay = command?.replay();
+    const deploys = plugins.registry.ops.get(name)?.op.starts && isRecord(rawInput) && rawInput["cardId"];
+    const start = { card_id: deploys as CardId, op: name, caller: caller.memberId };
+    const replay = command?.replay(
+      typeof deploys === "string" && findStart(storage.sql, start, now) !== null,
+    );
     if (replay) return replay;
     if (identity?.parentId !== undefined) command?.goesOnWith(identity.parentId);
     if (identity) caller = { ...caller, passkey: false };
@@ -1725,7 +1729,7 @@ export function gate(
     tryOut?: (() => Graph) | undefined;
     /** The app of a deploy. */
     deploys?: SeveralCall["deploys"];
-    values?: string;
+    values?: SeveralCall["values"];
     /** The op's `joins` for this call. */
     joins?: () => readonly MemberId[];
     /** The op's `beforeAsk`: refuses what no approval of this call can grant, before any Ask or approval lookup. */
@@ -2174,7 +2178,14 @@ async function runPrepared(
     (error: unknown) => ({ error }),
   );
   const graph = loadGraph(sql);
-  const replay = plugins.command?.replay();
+  // A deploy that started goes on with the approval that it used up. Without one, the rule decides again.
+  const same = deploy && {
+    card_id: (call.input as { readonly cardId: CardId }).cardId,
+    op: call.op.continues ?? name,
+    caller: caller.memberId,
+  };
+  const found = same && findStart(sql, { ...same, ...deploy }, now);
+  const replay = plugins.command?.replay(!!found);
   if (replay) return replay;
   const paused = isPaused(sql);
   // K-1504: during a pause only read ops, self-gated ops (which check Pause themselves), and ops that declare
@@ -2195,13 +2206,6 @@ async function runPrepared(
       if (caller.preview) throw new OpFailure("refused", "A pull request run cannot call this op.");
     }
   }
-  // A deploy that started goes on with the approval that it used up. Without one, the rule decides again.
-  const same = deploy && {
-    card_id: (call.input as { readonly cardId: CardId }).cardId,
-    op: call.op.continues ?? name,
-    caller: caller.memberId,
-  };
-  const found = same && findStart(sql, { ...same, ...deploy }, now);
   // A pull request run has the Member of the main run, and nobody approved its env values.
   const spent = caller.siteAction || caller.preview ? null : found?.approval;
   const holds = (start: StartRow, current: Graph, at: number) =>
@@ -2258,7 +2262,15 @@ async function runPrepared(
             after,
             inputs,
             ...(sameCall ? { sameCall } : {}),
-            ...(call.op.readsValues ? { values: store.getMeta(sql, store.STORES_REVISION_KEY) ?? "" } : {}),
+            ...(call.op.readsValues
+              ? {
+                  values: () =>
+                    fingerprint(
+                      store.getMeta(sql, store.STORES_REVISION_KEY) ?? "",
+                      call.op.readsValues!(call.input, pluginCaller(caller)),
+                    ),
+                }
+              : {}),
             ...(deploy?.plan ? { deploys: { cardId: same!.card_id } } : {}),
             ...(call.op.oneTimeReview
               ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash, caller.memberId) }

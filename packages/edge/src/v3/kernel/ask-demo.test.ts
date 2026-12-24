@@ -65,6 +65,7 @@ const names: AskNames = {
   machine: () => null,
   held: () => undefined,
   backedUp: () => false,
+  setAt: () => null,
   backupTime: () => null,
 };
 

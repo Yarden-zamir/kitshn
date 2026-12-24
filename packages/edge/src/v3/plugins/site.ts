@@ -20,6 +20,7 @@ import {
   lost,
   said,
   VISITOR_ID,
+  type JsonObject,
 } from "@kitshn/core";
 import type { EdgeSiteBackend } from "../site/submissions.ts";
 import type { MachineData } from "../site/machine.ts";
@@ -192,7 +193,8 @@ export function sitePlugin(config: SiteConfig): Plugin {
   }
 
   /** The backend of a key of an Active Site card whose matching feature is on. */
-  function target(cardId: CardId, key: string, memberId: MemberId): MachineData {
+  /** The Site keeps this kind of data, and the key can be one. */
+  function checkKey({ cardId, key }: { readonly cardId: CardId; readonly key: string }) {
     const { card } = readWorkload(config.cards, cardId, ["site"], Schema.Unknown);
     const active = activeConfigOf(card);
     const feature = key === STATE_KEY ? "state" : "kv";
@@ -205,6 +207,9 @@ export function sitePlugin(config: SiteConfig): Plugin {
       const problem = keyProblem(key, "shared");
       if (problem !== null) throw new PluginError("invalid", problem);
     }
+  }
+  function target(cardId: CardId, key: string, memberId: MemberId): MachineData {
+    checkKey({ cardId, key });
     return dataOf(cardId, memberId);
   }
 
@@ -245,6 +250,25 @@ export function sitePlugin(config: SiteConfig): Plugin {
       level: level === null ? proven : higherLevel(level, proven),
       principalId: config.principalOf(memberId),
     };
+  }
+
+  /** The Site keeps data, and each row fits the shape of its collection. */
+  function checkImport(input: {
+    readonly cardId: CardId;
+    readonly snapshot: {
+      readonly rows?: readonly { readonly collection: string; readonly data: JsonObject }[];
+    };
+  }) {
+    const active = activeOf(input.cardId);
+    for (const row of input.snapshot.rows ?? []) {
+      const shape =
+        active.collections && Object.hasOwn(active.collections, row.collection)
+          ? active.collections[row.collection]?.shape
+          : undefined;
+      if (!shape) continue;
+      const problem = rowShapeProblem(shape, row.data);
+      if (problem) throw new PluginError("invalid", `Import into ${row.collection} failed. ${problem}`);
+    }
   }
 
   const ifMatchOf = (ifVersion: number | string | undefined): IfMatch | null => {
@@ -511,6 +535,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
           ifVersion: VERSION,
         },
         after: ({ action }) => (action === "delete" ? lost("The row goes for good.") : BY_CALL),
+        beforeAsk: ({ cardId, collection }) => void collectionOf(cardId, collection),
         async run(context, input) {
           const { rules, indexes, shape } = collectionOf(input.cardId, input.collection);
           const change: RowChange =
@@ -675,17 +700,9 @@ export function sitePlugin(config: SiteConfig): Plugin {
           ),
         },
         after: lost("The data that this replaces goes for good."),
+        beforeAsk: checkImport,
         async run(_context, input) {
-          const active = activeOf(input.cardId);
-          for (const row of input.snapshot.rows ?? []) {
-            const shape =
-              active.collections && Object.hasOwn(active.collections, row.collection)
-                ? active.collections[row.collection]?.shape
-                : undefined;
-            if (!shape) continue;
-            const problem = rowShapeProblem(shape, row.data);
-            if (problem) throw new PluginError("invalid", `Import into ${row.collection} failed. ${problem}`);
-          }
+          checkImport(input);
           const problem = await backendOf(input.cardId).importSite(input.snapshot);
           if (problem !== null) throw new PluginError("invalid", problem.problem);
           return { kv: input.snapshot.kv?.length ?? 0, rows: input.snapshot.rows?.length ?? 0 };
@@ -715,6 +732,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
         }),
         output: Entry,
         ...onCard("use"),
+        beforeAsk: checkKey,
         ask: { text: "set the key {key} of {card}" },
         shows: { cardId: TARGET, key: decides("Key"), value: siteValue(said`New value`), ifVersion: VERSION },
         after: BY_CALL,
@@ -731,6 +749,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
         }),
         output: Entry,
         ...onCard("use"),
+        beforeAsk: checkKey,
         ask: { text: "change the key {key} of {card}" },
         shows: { cardId: TARGET, key: decides("Key"), patch: siteValue(said`Change`), ifVersion: VERSION },
         after: BY_CALL,
@@ -746,6 +765,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
         }),
         output: Schema.Struct({}),
         ...onCard("use"),
+        beforeAsk: checkKey,
         ask: { text: "delete the key {key} of {card}" },
         shows: { cardId: TARGET, key: decides("Key"), ifVersion: VERSION },
         after: lost("The value goes for good."),
