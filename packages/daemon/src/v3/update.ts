@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
+import { rest } from "../kept.ts";
 import { restartSoon } from "../restart.ts";
 import { type Platform, expectedHash, releaseAsset, releaseFiles } from "../service.ts";
 import {
@@ -29,6 +30,9 @@ import { readJson } from "./plugins/common.ts";
 import { isRelease } from "./protocol.ts";
 import { errorText } from "./run.ts";
 
+/** An update waits this long for a moment without a long request. */
+const REST_MS = 60_000;
+
 type Download =
   | { readonly ok: true; readonly files: ReadonlyArray<Uint8Array> }
   | { readonly ok: false; readonly reason: string };
@@ -40,6 +44,8 @@ export interface UpdateIo {
   /** Writes the new binary as an executable file, in place of a leftover one. */
   readonly writeBinary: (path: string, bytes: Uint8Array) => void;
   readonly files: InstallFiles;
+  /** Waits for a moment without a long request, for a while. */
+  readonly rest?: () => Promise<void>;
   /** K-601: exits soon, so the service manager starts the new binary. */
   readonly restart: () => void;
   readonly log: (text: string) => void;
@@ -258,6 +264,8 @@ export function selfUpdater(
     const actual = createHash("sha256").update(packed).digest("hex");
     if (expected === null || expected !== actual)
       return failed(`${name} of edge-${version} does not match its SHA256SUMS.`);
+    // A long answer, such as the one of a language model, gets time to end. New requests still go through.
+    await io.rest?.();
     // A Session may have arrived during the download. Do not start the marker clock or touch the
     // executable until admission is closed. `UpdateHub` then waits again, without the disk queue.
     if (sessions) {
@@ -486,6 +494,7 @@ export function nodeUpdateIo(
         writeMarker: (marker) => writeMarker(data, marker),
         removeMarker: remove,
       },
+      rest: () => rest(REST_MS),
       restart,
       log,
     },

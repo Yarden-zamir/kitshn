@@ -233,10 +233,26 @@ jobs:
           pnpm exec tsc -p scripts/app-recipes
           node scripts/check-app-recipes.ts
 
+  # #926: the release binary updates itself while somebody calls it. Never on a computer with kitshn. The same on a
+  # Mac is mac-updates.yml, because no release waits for a Mac.
+  updates:
+    needs: [source]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *pnpm
+      - *node
+      - *bun
+      - *install
+      - run: pnpm --filter @kitshn/daemon run test src/v3/update-traffic.test.ts src/restart.test.ts src/kept.test.ts
+        env:
+          KITSHN_UPDATE_TRAFFIC: "1"
+
   check:
     name: kitshn v3 checks
     if: always()
-    needs: [source, static, tests, workers, browser, packaging, plan]
+    needs: [source, static, tests, workers, browser, packaging, updates, plan]
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ needs.source.outputs.sha }}

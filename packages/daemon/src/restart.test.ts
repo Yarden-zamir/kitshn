@@ -1,10 +1,14 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { Agent, type RequestOptions, request } from "node:http";
+import { type AddressInfo, connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { restartSoon, windowsRestartArgs } from "./restart.ts";
 import type { Platform } from "./service.ts";
+import { until } from "./v3/testkit.ts";
 
 describe("the restart of the Windows task (K-622)", () => {
   it("starts the task from a waiter outside the task's run, after that run is over", () => {
@@ -82,35 +86,112 @@ describe("restartSoon", () => {
 });
 
 describe.skipIf(process.platform === "win32")("a real update that crashes at its start (K-629)", () => {
-  it("brings the version before it back, and only the crashes cost a new process", async () => {
+  /** Asks one after the other until `stop`, and notes each answer that is not the one of a daemon that serves. */
+  function ask(options: RequestOptions, stop: AbortSignal) {
+    const seen = { answers: 0, failures: [] as string[], longestMs: 0 };
+    const one = () =>
+      new Promise<string>((resolve) => {
+        const call = request(options, (answer) => {
+          let body = "";
+          answer.on("data", (chunk) => (body += chunk)).on("end", () => resolve(body));
+        });
+        call.on("error", (error) => resolve(String(error)));
+        call.end();
+      });
+    const done = (async () => {
+      while (!stop.aborted) {
+        const begun = performance.now();
+        const body = await one();
+        seen.longestMs = Math.max(seen.longestMs, performance.now() - begun);
+        if (body === "v1") seen.answers += 1;
+        else seen.failures.push(body);
+        await Bun.sleep(5);
+      }
+      return seen;
+    })();
+    return done;
+  }
+
+  /** Like `ask`, on one connection, and each request comes in pieces. */
+  async function askInPieces(port: number, stop: AbortSignal) {
+    const seen = { answers: 0, failures: [] as string[] };
+    const socket = connect(port, "127.0.0.1");
+    onTestFinished(() => void socket.destroy());
+    let got = "";
+    let closed = false;
+    socket.on("data", (data) => (got += String(data)));
+    socket.on("error", (error) => seen.failures.push(String(error)));
+    socket.on("close", () => (closed = true));
+    while (!stop.aborted && !closed) {
+      got = "";
+      for (const piece of ["GET / HT", "TP/1.1\r\nHo", "st: a\r\nX: ", "1\r", "\n\r\n"]) {
+        socket.write(piece);
+        await Bun.sleep(8);
+      }
+      await until(() => closed || got.endsWith("v1") || got.includes("HTTP/1.1 4"), "an answer", 20_000);
+      if (got.startsWith("HTTP/1.1 200")) seen.answers += 1;
+      else seen.failures.push(got || "closed");
+    }
+    return seen;
+  }
+
+  it("brings the version before it back in the same process, and no caller hears of it", async () => {
     const folder = mkdtempSync(join(tmpdir(), "k3-"));
     onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
-    const [source, binary, next] = ["daemon.ts", "daemon", "daemon.new"].map((name) =>
-      join(folder, name),
-    ) as [string, string, string];
+    const [source, binary, next, log, socketPath] = ["daemon.ts", "daemon", "daemon.new", "log", "s"].map(
+      (name) => join(folder, name),
+    ) as [string, string, string, string, string];
     const from = (file: string) => JSON.stringify(join(import.meta.dirname, file));
-    // The start of a daemon, with the real gate, the real marker and the real restart.
+    const free = createServer().listen(0, "127.0.0.1");
+    await once(free, "listening");
+    const { port } = free.address() as AddressInfo;
+    await new Promise((resolve) => free.close(resolve));
+    // The start of a daemon, with the real gate, the real marker, the real sockets and the real restart.
     writeFileSync(
       source,
-      `import { appendFileSync, copyFileSync, existsSync, renameSync } from "node:fs";
+      `import { spawn, spawnSync } from "node:child_process";
+      import { appendFileSync, copyFileSync, existsSync, renameSync } from "node:fs";
+      import { once } from "node:events";
+      import { createServer as createHttp } from "node:http";
+      import { createServer } from "node:net";
       import { exitLog, updateGate } from ${from("boot.ts")};
+      import { Requests, adopt, listen } from ${from("kept.ts")};
       import { restartSoon } from ${from("restart.ts")};
       import { writeMarker } from ${from("update.ts")};
       const version = process.env.TEST_VERSION, folder = process.argv[2];
-      const log = (text) => appendFileSync(folder + "/log", [version, process.pid, text].join(" ") + "\\n");
+      const log = (...words) => appendFileSync(folder + "/log", [version, process.pid, ...words].join(" ") + "\\n");
+      adopt();
       exitLog(process.platform, folder, version, log);
       log("starts");
+      const serve = async (place) => {
+        const server = createHttp((_, answer) => answer.end(version));
+        const listener = createServer((socket) => void server.emit("connection", socket));
+        await listen(listener, place, new Requests(server));
+      };
+      const children = async () => {
+        const child = spawn("ls", ["/dev/fd"], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+        const [data] = await once(child.stdout, "data");
+        for (const list of [data, spawnSync("ls", ["/dev/fd"]).stdout])
+          log("child has", String(list).trim().split("\\n").length, "files");
+      };
+      if (!process.env.KITSHN_KEPT && version === "v1" && !existsSync(folder + "/update")) await children();
       if (await updateGate(process.platform, folder, version, log)) {
         if (version === "v2") throw new Error("broken");
-        if (existsSync(folder + "/daemon.new")) {
+        await serve({ host: "127.0.0.1", port: ${port} });
+        await serve({ path: folder + "/s" });
+        await children();
+        log("serves");
+        const timer = setInterval(() => {
+          if (!existsSync(folder + "/update") || !existsSync(folder + "/daemon.new")) return;
+          clearInterval(timer);
+          log("child", spawn("sleep", ["0.8"], { detached: true, stdio: "ignore" }).pid);
           copyFileSync(folder + "/daemon", folder + "/daemon.old");
           renameSync(folder + "/daemon.new", folder + "/daemon");
           const deadline = Date.now() + 300000;
           writeMarker(folder, { jobId: 0, from: "v1", to: "v2", previous: folder + "/daemon.old", deadline, starts: 0, state: "pending" });
-          restartSoon(process.platform, log);
-        } else log("serves");
-        setInterval(() => {}, 1000);
-      }`.replaceAll("\\\\n", "\\n"),
+          restartSoon(process.platform, log, () => Bun.sleep(300));
+        }, 20);
+      }`,
     );
     for (const [version, out] of [
       ["v1", binary],
@@ -121,33 +202,140 @@ describe.skipIf(process.platform === "win32")("a real update that crashes at its
         ["build", "--compile", "--define", `process.env.TEST_VERSION="${version}"`, source, "--outfile", out],
         { stdio: "pipe", cwd: folder },
       );
-    const lines = () => (existsSync(join(folder, "log")) ? readFileSync(join(folder, "log"), "utf8") : "");
-    const serves = () => /^v1 \d+ serves$/m.test(lines());
-    // systemd and launchd: whatever ends starts again.
-    const pids: number[] = [];
-    while (!serves() && pids.length < 6) {
-      const daemon = Bun.spawn([binary, folder], { stdout: "ignore", stderr: "ignore" });
-      onTestFinished(() => daemon.kill("SIGKILL"));
-      pids.push(daemon.pid);
-      while (daemon.exitCode === null && !serves()) await Bun.sleep(50);
-    }
-    const starts = lines()
-      .split("\n")
-      .filter((line) => line.endsWith(" starts"))
-      .map((line) => line.split(" ").slice(0, 2).join(" "));
-    const [first, second, third, last] = pids;
-    expect(starts).toEqual([
-      `v1 ${first}`,
-      // In the same process, so nothing waits for a service manager.
-      `v2 ${first}`,
-      `v2 ${second}`,
-      `v2 ${third}`,
-      `v2 ${last}`,
-      `v1 ${last}`,
-    ]);
+    const lines = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
+    const serves = (times: number) => () =>
+      lines().filter((line) => line.endsWith(" serves")).length >= times;
+    const daemon = Bun.spawn([binary, folder], { stdout: "ignore", stderr: "ignore" });
+    onTestFinished(() => daemon.kill("SIGKILL"));
+    await until(serves(1), "the first daemon", 20_000);
+    const stop = new AbortController();
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    const tcp = { host: "127.0.0.1", port };
+    const asked = [
+      { ...tcp, agent: false as const },
+      { ...tcp, agent },
+      { socketPath, agent: false as const },
+    ].map((options) => ask(options, stop.signal));
+    // Some of these requests begin while the daemon stops, on a connection that rested before.
+    const pieces = Array.from({ length: 8 }, async (_, at) => {
+      await Bun.sleep(at * 6);
+      return askInPieces(port, stop.signal);
+    });
+    await Bun.sleep(200);
+    writeFileSync(join(folder, "update"), "");
+    await until(serves(2), "the daemon that came back", 30_000);
+    await Bun.sleep(500);
+    stop.abort();
+    const pid = daemon.pid;
+    expect(lines().filter((line) => line.endsWith(" starts"))).toEqual(
+      // The service manager sees no end, so nobody waits for it.
+      ["v1", "v2", "v2", "v2", "v2", "v1"].map((version) => `${version} ${pid} starts`),
+    );
     expect(JSON.parse(readFileSync(join(folder, "update.json"), "utf8"))).toMatchObject({
       state: "rolled-back",
       reason: expect.stringContaining("broken"),
     });
+    for (const seen of await Promise.all(asked)) {
+      expect(seen.failures).toEqual([]);
+      expect(seen.answers).toBeGreaterThan(20);
+    }
+    for (const seen of await Promise.all(pieces)) {
+      expect(seen.failures).toEqual([]);
+      expect(seen.answers).toBeGreaterThan(5);
+    }
+    // A child before the first port opened, and later ones beside the ports: none holds a port or a caller.
+    const files = lines().filter((line) => line.endsWith(" files"));
+    expect(files).toEqual(Array(6).fill(files[0]));
+    // A child that ended while the versions changed leaves the process table.
+    const child = lines()
+      .find((line) => /child \d+$/.test(line))!
+      .split(" ")
+      .at(-1)!;
+    expect(spawnSync("ps", ["-o", "pid,stat,comm", "-p", child], { encoding: "utf8" }).stdout).not.toContain(
+      child,
+    );
   }, 90_000);
+});
+
+describe.skipIf(process.platform === "win32")("a stop that somebody wants", () => {
+  let folder = "";
+  let binary = "";
+  beforeAll(() => {
+    folder = mkdtempSync(join(tmpdir(), "k3-"));
+    binary = join(folder, "daemon");
+    const from = (file: string) => JSON.stringify(join(import.meta.dirname, file));
+    writeFileSync(
+      join(folder, "daemon.ts"),
+      `import { createServer } from "node:net";
+      import { exitLog, updateGate } from ${from("boot.ts")};
+      import { adopt, listen } from ${from("kept.ts")};
+      import { restartSoon } from ${from("restart.ts")};
+      import { runDaemon } from ${from("v3/main.ts")};
+      const [folder, kind] = process.argv.slice(2);
+      if (kind === "once") process.exit(0);
+      const log = () => {};
+      console.log("starts");
+      adopt();
+      exitLog(process.platform, folder, "v2", log);
+      void runDaemon({}, {
+        gate: () => updateGate(process.platform, folder, "v2", log),
+        start: async () => {
+          const server = createServer();
+          await listen(server, { path: folder + "/s" });
+          console.log("serves");
+          let stops = 0;
+          // Whoever asks a second time finds nothing left to do.
+          const stop = async () => {
+            if (stops++ > 0) return;
+            await Bun.sleep(600);
+            if (kind === "fails") throw new Error("a part does not stop");
+            server.close();
+            console.log("closed");
+          };
+          if (kind === "planned") restartSoon(process.platform, log, stop);
+          return stop;
+        },
+        onSignal: (signal, handler) => process.on(signal, handler),
+        exit: (code) => process.exit(code),
+        log,
+      });`,
+    );
+    execFileSync(process.execPath, ["build", "--compile", "daemon.ts", "--outfile", binary], {
+      stdio: "pipe",
+      cwd: folder,
+    });
+    // A Mac checks a new program at its first start, and that can take seconds. No case should pay for it.
+    const first = spawnSync(binary, [folder, "once"], { timeout: 25_000 });
+    expect(first.status).toBe(0);
+  }, 60_000);
+  afterAll(() => rmSync(folder, { recursive: true, force: true }));
+
+  it.each([
+    ["fails while an update waits for its confirmation", "fails", 50, 1],
+    ["comes before a planned restart", "planned", 100, 0],
+    ["comes while the daemon already leaves for its restart", "planned", 700, 0],
+  ])(
+    "is the end when it %s",
+    async (_, kind, afterMs, code) => {
+      const data = join(folder, `${kind}${afterMs}`);
+      mkdirSync(data);
+      const marker = { jobId: 0, from: "v1", to: "v2", previous: binary, starts: 0, state: "pending" };
+      writeFileSync(join(data, "update.json"), JSON.stringify({ ...marker, deadline: Date.now() + 300_000 }));
+      const daemon = Bun.spawn([binary, data, kind], { stdout: "pipe", stderr: "ignore" });
+      onTestFinished(() => daemon.kill("SIGKILL"));
+      let said = "";
+      const reads = (async () => {
+        for await (const text of daemon.stdout.pipeThrough(new TextDecoderStream())) said += text;
+      })();
+      await until(() => said.includes("serves"), "the daemon", 10_000);
+      await Bun.sleep(afterMs);
+      daemon.kill("SIGTERM");
+      expect(await Promise.race([daemon.exited, Bun.sleep(5000)])).toBe(code);
+      await reads;
+      // Nothing starts again. The stop has its time, except when the restart began to close the parts already.
+      const whole = kind === "planned" && afterMs < 500 ? "closed\n" : "";
+      expect([said, existsSync(join(data, "s"))]).toEqual([`starts\nserves\n${whole}`, kind === "fails"]);
+    },
+    30_000,
+  );
 });
