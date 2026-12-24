@@ -974,8 +974,11 @@ export function releasePlugin(
     if (begun) return begun;
     const retire = await predecessor(config, card, caller, placeId);
     if (retire) requirements.push(...removalNeeds(card, retire, placeId));
-    const leaves = retire?.kind === "site";
+    // A recipe without features keeps those of the map.
+    const leaves = retire?.kind === "site" && (manifest.active ?? activeConfigOf(card) ?? {});
     if (leaves) {
+      const problem = machineDataProblem(leaves);
+      if (problem) throw new PluginError("invalid", problem);
       bridge?.requireSiteCalls(placeId, {}, true);
       if (tunnelOf(graph, placeId, card) === null)
         throw new PluginError(
@@ -1305,6 +1308,7 @@ export function releasePlugin(
     const before = snapshot(graph, card);
     if ((await jobSpecHash(before)) !== plan.before) changed();
     const { placeId, hostnames } = plan;
+    const leaves = plan.retire?.kind === "site";
     const check = () => {
       const current = rowOf(input);
       if (current.state !== "staging" && current.state !== "activating") changed();
@@ -1315,7 +1319,8 @@ export function releasePlugin(
       )
         changed();
       validateDestination(fresh.graph, fresh.card, placeId, hostnames, caller.memberId);
-      if (manifest.active && config.changesTime(card.id)) throw new PluginError("offline", CHANGES_TIME);
+      if ((manifest.active || leaves) && config.changesTime(card.id))
+        throw new PluginError("offline", CHANGES_TIME);
       return {
         card: fresh.card,
         active: manifest.active && grants(card.id, manifest.active, caller.memberId, fresh.graph),
@@ -1324,7 +1329,6 @@ export function releasePlugin(
     let socket: string | null = null;
     const rules = placeId === PLACE_EDGE_ID ? await ready(row, manifest) : {};
     let deadline = Infinity;
-    const leaves = plan.retire?.kind === "site";
     /** What the machine must hold when the place switches, and what it holds. */
     let digest: string | null = null;
     let taken: string | null | undefined = null;
@@ -1754,7 +1758,8 @@ export function releasePlugin(
     },
     takes(placeId, { cardId, revision }) {
       const row = findRow(cardId as CardId, revision);
-      if (!row || (row.state !== "staging" && row.state !== "activating")) return false;
+      // Another release can have moved the Site to another machine.
+      if (!row || row.current || store.getCard(sql, cardId)?.placeId !== PLACE_EDGE_ID) return false;
       const plan = planOf(row);
       return plan.retire?.kind === "site" && plan.placeId === placeId && holdsFor(row, false, true);
     },

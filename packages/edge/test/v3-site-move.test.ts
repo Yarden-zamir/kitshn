@@ -475,6 +475,27 @@ describe("a live Site that gets runsOn", () => {
     await runAlarm(kernel() as never);
     expect(await objects(site.cardId)).toEqual([]);
     expect(await rowsIn(site.cardId, "rows")).toBe(0);
+    // It asks once a day at most, also now that the card is gone.
+    await runInDurableObject(object(site.cardId), async (instance: SiteDO, { storage }) => {
+      await instance.settleMove();
+      const { askAt } = storage.kv.get<{ askAt: number }>("move")!;
+      expect(askAt - Date.now()).toBeGreaterThan(23 * 60 * 60 * 1000);
+      // The alarm of the handover comes once more, and then that of the next day.
+      await storage.deleteAlarm();
+      await instance.alarm();
+      expect(await storage.getAlarm()).toBe(askAt);
+    });
+  });
+
+  it("gives its data to no machine that another release named before", async () => {
+    const site = await live("mv-two");
+    const first = await home("mv-two-first");
+    const second = await home("mv-two-second");
+    const old = await planned(site, first);
+    expect((await first.read(site.cardId, old)).status).toBe(200);
+    await site.confirmed(await planned(site, second, "Three"), "Three", [second.id]);
+    expect((await first.read(site.cardId, old)).status).toBe(403);
+    expect((await site.activate(old, "Two", [first.id]))["ok"]).toBe(false);
   });
 
   it("moves a Site without data too", async () => {
@@ -786,6 +807,16 @@ describe("the request of a move", () => {
       expect(await op("subscriptions.delete", { subscriptionId: id })).toMatchObject({ ok: true });
     }
     for (const subject of [site.cardId, { room: "private" }]) await handler(subject, [box.id]);
+
+    // A recipe that names no feature keeps those of the map, and their queries.
+    const queries = { q: { sql: "WITH n AS (SELECT 1 AS a) SELECT a FROM n", read: "view" } };
+    const configure = (active: object) => op("site.configure", { cardId: site.cardId, active });
+    expect(await configure({ ...ACTIVE, queries })).toMatchObject({ ok: true });
+    const files = [{ path: "index.html", contentType: "text/html", sha256: shaOf(bytesOf("Two")) }];
+    const plain = { key: "app", move: false, hostnames: [site.host], files, runsOn: [box.id] };
+    const without = await op("release.deploy", { cardId: site.cardId, manifest: plain });
+    expect(without.error?.message, JSON.stringify(without)).toContain("uses WITH");
+    expect(await configure(ACTIVE)).toMatchObject({ ok: true });
 
     await runInDurableObject(object(site.cardId), (_: SiteDO, { storage }) => {
       for (let i = 0; i < 9; i++)

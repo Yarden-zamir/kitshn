@@ -170,6 +170,7 @@ import {
   forgetPurgedSite,
   nextSitePurge,
   releaseSites,
+  wasOnMachine,
 } from "./site-retention.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import { CardIdSchema, PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
@@ -4146,9 +4147,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   siteOwner(siteId: string): "cloudflare" | "machine" | "wait" {
     const { sql } = this.ctx.storage;
     const card = store.getCard(sql, siteId);
-    // Undo can bring a deleted Card back.
-    if (card === null) return "wait";
-    if (machinePlace(card) !== null) return "machine";
+    // The releases of a deleted Card are gone, so nothing can switch it.
+    if (card === null ? wasOnMachine(sql, siteId) : machinePlace(card) !== null) return "machine";
     return endHandover(sql, siteId, Date.now()) ? "cloudflare" : "wait";
   }
 

@@ -46,8 +46,8 @@ export interface ReleaseView {
   /** The machine that serves the Site, or null for kitshn itself. */
   readonly machine: string | null;
   readonly moves: boolean;
-  /** The live Site goes from Cloudflare to its machine, with its data. */
-  readonly leaves?: boolean;
+  /** The live Site goes from Cloudflare to its machine, with its data and these features. */
+  readonly leaves?: ActiveConfig | false;
   /** The app before the release, or null for its first version. */
   readonly before: {
     /** null: kitshn does not know them, as for an imported app. */
@@ -226,7 +226,11 @@ export function releaseTitle(
 }
 
 /** What the move of a live Site from Cloudflare to a machine takes along, ends and leaves behind. */
-function leaveLines({ machine, before, manifest }: ReleaseView, names: AskNames): readonly AskLine[] {
+function leaveLines(
+  { machine, before, manifest }: ReleaseView,
+  active: ActiveConfig,
+  names: AskNames,
+): readonly AskLine[] {
   const rules = Object.keys(RULES).filter((name) =>
     [...(before?.files ?? []), ...manifest.files].some(({ path }) => path === name),
   );
@@ -238,7 +242,7 @@ function leaveLines({ machine, before, manifest }: ReleaseView, names: AskNames)
       said`For up to a minute the app takes no change and says that nothing was saved. Reading goes on.`,
     ),
     ...(rules.length === 0 ? [] : [deciding(said`A machine does not read ${rules}, so they end.`)]),
-    ...(visitorsReachKitshn(manifest.active ?? {}) ? [deciding(said`${MACHINE_VISITORS}`)] : []),
+    ...(visitorsReachKitshn(active) ? [deciding(said`${MACHINE_VISITORS}`)] : []),
     deciding(
       said`The copy at Cloudflare stays for 7 days, for site.export and site.upload_read. Then kitshn deletes it. Until then it also holds what somebody deletes on the machine.`,
     ),
@@ -277,7 +281,7 @@ export function releaseLines(release: ReleaseView, names: AskNames): readonly As
             .map((name) => said`the header ${name} (value hidden)`),
         ];
   return [
-    ...(leaves ? leaveLines(release, names) : []),
+    ...(leaves ? leaveLines(release, leaves, names) : []),
     ...decides,
     ...summary,
     ...what.filter(({ kind }) => kind === "detail"),

@@ -1654,7 +1654,10 @@ async function serveMove(
   const upload = await site.getUpload(uploadId);
   const file = upload && (await env.BUCKET?.get(upload.r2Key));
   const md5 = file?.checksums.md5;
-  if (!file || !md5) return text("kitshn has no such file with a checksum.", 404);
+  if (!file || !md5) {
+    await file?.body.cancel();
+    return text("kitshn has no such file with a checksum.", 404);
+  }
   return new Response(file.body, {
     headers: { ...headers, [SITE_FILE_MD5]: Buffer.from(md5).toString("hex") },
   });

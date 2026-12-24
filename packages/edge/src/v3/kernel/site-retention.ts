@@ -34,12 +34,16 @@ const movedCopies = (sql: SqlStorage) =>
 export const dueMovedCopies = (sql: SqlStorage, now: number) =>
   movedCopies(sql).flatMap(({ id, until }) => (until <= now ? [id as CardId] : []));
 
+/** Whether a deleted Site ran on a machine, so its data is there. */
+export const wasOnMachine = (sql: SqlStorage, id: string) =>
+  store.getPluginKv(sql, MACHINE_SITE_IDS, id) !== null;
+
 /** All drivers share the card id. Only Undo can reclaim one that still owns Site data. */
 export function reservedSiteId(sql: SqlStorage, id: string) {
   return (
     activeSiteRevision(sql, id) !== null ||
     store.getPluginKv(sql, DELETED_SITES_KIND, id) !== null ||
-    store.getPluginKv(sql, MACHINE_SITE_IDS, id) !== null
+    wasOnMachine(sql, id)
   );
 }
 
