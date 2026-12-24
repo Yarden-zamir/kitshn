@@ -1029,6 +1029,18 @@ scenario("a deploy goes on when more people of a group could approve it now", as
   expect(await f.activate(revision)).toMatchObject({ ok: true });
 });
 
+scenario("a request to several people quotes a name with a space once", async (f) => {
+  f.sql.exec("UPDATE cards SET name='Trip planner' WHERE id='site'");
+  f.sql.exec("UPDATE rooms SET name='Old shed' WHERE id='shed'");
+  f.grant("shed", "jo");
+  f.shareAll([{ id: "shed", targetId: "shed", requirements: TWO }]);
+  const { askId } = await f.op("bot", "card.move", { cardId: "site", toRoomId: "shed" });
+  const { effects } = (await f.view("jo", askId!))!;
+  expect(effects.join("\n")).toContain('"Trip planner"');
+  expect(effects.join("\n")).toContain('"Old shed"');
+  expect(effects.filter((text) => text.includes("\\"))).toEqual([]);
+});
+
 describe("a page under a share that needs two approvals", () => {
   const page = async (f: Fixture, requestId: string, files: Record<string, string> = FILES) => {
     const manifest = await manifestOf(files, { key: "site", hostnames: [] });
@@ -1042,11 +1054,12 @@ describe("a page under a share that needs two approvals", () => {
     (await f.view("jo", askId!))!.effects.filter((text) => !text.startsWith("Checksum"));
 
   scenario("asks in the words of a page: what, where, and who can open it", async (f) => {
+    f.sql.exec("UPDATE cards SET name='Trip planner' WHERE id='site'");
     const { deploy } = await page(f, "one");
     const { askId } = await deploy();
-    const start = ["New files for the page site in Garden.", "The page has no address."];
+    const start = ['New files for the page "Trip planner" in Garden.', "The page has no address."];
     expect(await f.view("jo", askId!)).toMatchObject({
-      text: "publish the page site with no address",
+      text: 'publish the page "Trip planner" with no address',
       decision: { headline: start[0], access: "none" },
     });
     expect(await says(f, askId)).toEqual([

@@ -1113,21 +1113,22 @@ export function releasePlugin(
     /** What its request says, for one person and for several. */
     const pageSays = page && {
       askable,
-      page: (graph: Graph) =>
-        pageAsk(
-          graph,
-          caller.memberId,
-          {
-            name: graph.cards.get(cardId)!.name,
-            cardId,
-            requestId: id ?? digest,
-            roomId: card.roomId,
-            addresses,
-            files: manifest.files,
-            live: approvedBefore,
-          },
-          Date.now(),
-        ),
+      page: (graph: Graph) => {
+        const { name } = graph.cards.get(cardId)!;
+        const asked = {
+          name,
+          cardId,
+          requestId: id ?? digest,
+          roomId: card.roomId,
+          addresses,
+          files: manifest.files,
+          live: approvedBefore,
+        };
+        return {
+          ...pageAsk(graph, caller.memberId, asked, Date.now()),
+          text: pageText(name, addresses, !!head),
+        };
+      },
       inputs: () => pageFiles(manifest.files),
     };
     const view: ReleaseView = {
@@ -1266,10 +1267,7 @@ export function releasePlugin(
         requirements,
         deploys: { cardId },
         after: after ?? BY_CALL,
-        text: (names) =>
-          page
-            ? pageText(names.card(cardId).text, addresses, !!head)
-            : render(said`${names.card(cardId)}`.text),
+        text: (names) => render(said`${names.card(cardId)}`.text),
         inputs: (names) => [
           ...(transition
             ? moveLines(
