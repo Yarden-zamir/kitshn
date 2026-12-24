@@ -13,11 +13,12 @@ import type { CardHealth, CardId, CardIssue, JobId, PlaceMeshMode, UidCheckMode 
 import type { MachinePolicy } from "./policy.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
+import { request } from "node:https";
 import { join } from "node:path";
 import { readJson } from "./plugins/common.ts";
 import { writeJsonFile } from "./job-shim.ts";
 import { POLICY_REFRESH_MS, KEEPALIVE_MS, type SignalName } from "@kitshn/core/client";
-import type { BackupReport, ExposureOutcome, JobOutput, JobSpec, Redeemed } from "./protocol.ts";
+import type { BackupReport, ExposureOutcome, JobOutput, JobSpec, LocalDoorAt, Redeemed } from "./protocol.ts";
 import type { JobEvent } from "./jobs.ts";
 import type { RedeemRequest } from "./sessions.ts";
 import type { AccessTable } from "./grants.ts";
@@ -262,6 +263,8 @@ export interface ConnectionDeps {
   readonly events?: (message: EventsMessage) => void;
   /** Claims deliveries (deliveries.ts) on `deliveries.wake`, and on each accept after a heartbeat. */
   readonly deliveries?: { wake(): void; accepted(): void };
+  /** A caller comes over the local network with this server name (local-door.ts). */
+  readonly expectLocal?: (name: string) => void;
   /** `/connect` was refused with this status (`refusedUpgrade`): kitshn or Access refuses this machine itself. */
   readonly refused?: (status: number) => void;
   readonly limited?: (resetAt: number) => void;
@@ -616,6 +619,9 @@ export class Connection {
       case "result-ack":
         this.#jobHub.acknowledge(message.id);
         return;
+      case "local-expect":
+        deps.expectLocal?.(message.name);
+        return;
       case "policy-lease":
         if (deps.policy.extend(message.revision, message.expiresAt))
           this.#refreshAt = Math.min(Date.now() + POLICY_REFRESH_MS, message.expiresAt - KEEPALIVE_MS);
@@ -790,6 +796,13 @@ export class Connection {
     });
   }
 
+  /** Tells kitshn where this machine takes direct Sessions. False when this connection is not accepted. */
+  localNetwork(at: LocalDoorAt | null): boolean {
+    if (this.#phase !== "accepted") return false;
+    this.#send({ type: "local-network", at });
+    return true;
+  }
+
   /** Sends a `job-report`. False when this connection is not accepted, so the report waits for the next one. */
   reportJob(jobId: JobId, event: JobEvent): boolean {
     if (this.#phase !== "accepted") return false;
@@ -942,6 +955,23 @@ export async function setStateOverLink(
     if (Date.now() >= end) throw new Error("the daemon is not connected to kitshn");
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
+}
+
+/**
+ * Lets kitshn see the public address of this machine over IPv4 and over IPv6 (#930). `/connect` itself uses only one of
+ * them, and a caller on the same Wi-Fi may use the other. A family that this network lacks fails, which is an answer too.
+ */
+export function showPublicAddresses({ server, clientId, clientSecret }: MachineIdentity) {
+  const url = new URL("/connect", server);
+  if (url.protocol !== "https:") return;
+  const headers = { "CF-Access-Client-Id": clientId, "CF-Access-Client-Secret": clientSecret };
+  for (const family of [4, 6])
+    request(url, { family, headers, timeout: HANDSHAKE_MS }, (response) => response.resume())
+      .on("timeout", function () {
+        this.destroy();
+      })
+      .on("error", () => {})
+      .end();
 }
 
 /** Opens `/connect` with the machine's Access service token, and resolves when it closes. */

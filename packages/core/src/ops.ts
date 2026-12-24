@@ -41,6 +41,7 @@ import {
   EXTERNAL_PREFIX,
   OP_PATTERN,
   PLACE_INGRESSES,
+  LOCAL_NETWORK_MODES,
   PLACE_MESH_MODES,
   isCapabilityKey,
   parseCardIcon,
@@ -876,6 +877,15 @@ export const kernelOps = {
       "Set whether the machine's loopback mesh listener is on (loopback) or off. Local KITSHN_MESH_PORT=off always overrides to off.",
     ask: { text: "set the loopback mesh of the machine {placeId} to {mesh}" },
     shows: { placeId: TARGET, mesh: decides("Loopback mesh") },
+    after: BY_CALL,
+  }),
+  "place.set_local_network": defineOp({
+    input: Schema.Struct({ placeId: CardId, localNetwork: Schema.Literals(LOCAL_NETWORK_MODES) }),
+    output: Changed,
+    description:
+      "Set whether a Session with the machine goes straight over the local network when caller and machine share one (direct), or always through the tunnel (off). With off, the machine tells kitshn no local address and opens no port.",
+    ask: { text: "set the direct route on the local network of the machine {placeId} to {localNetwork}" },
+    shows: { placeId: TARGET, localNetwork: decides("Local network") },
     after: BY_CALL,
   }),
   "machine.join": defineOp({

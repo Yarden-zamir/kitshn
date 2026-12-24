@@ -121,6 +121,10 @@ const SessionGrant = Schema.Struct({
   expiresAt: Time,
   direct: Text,
   relay: Text,
+  /** Only for a caller on the network of the machine (`LocalRoute`). */
+  local: Schema.optionalKey(
+    Schema.Struct({ addresses: Schema.Array(Text), port: Schema.Int, name: Text, certificate: Text }),
+  ),
 });
 /** `wait: true`: the end of the Job. `exitCode` is null when a signal ended it (`signal`). */
 const Done = Schema.Struct({

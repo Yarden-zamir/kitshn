@@ -1,0 +1,172 @@
+// The direct route of a Session on the local network (#930). A caller that shares the public address of this machine
+// gets, with its Pass, the local addresses, a port, a server name that works once, and the certificate of this daemon.
+// The port is open only while kitshn announced a caller or a direct Session runs. Behind the TLS, the bytes go to the
+// session endpoint that the tunnel uses too, so the Pass, the key proof and the lease decide there as always.
+import { type Server, type Socket, connect, createServer } from "node:net";
+import { networkInterfaces } from "node:os";
+import { type SecureContext, createSecureContext, createServer as createTlsServer } from "node:tls";
+import { PASS_TTL_MS } from "@kitshn/core/client";
+import type { LocalDoorAt, Service } from "./protocol.ts";
+import { errorText } from "./run.ts";
+
+/** Connections that have not named their caller yet: this many together, this many of one address, for this long. */
+const UNNAMED = 16;
+const UNNAMED_OF_ONE = 4;
+const UNNAMED_MS = 2000;
+/** Names that wait for their caller. */
+const NAMES = 64;
+
+/** Interfaces of a VPN, a container or a virtual machine: a caller on the same Wi-Fi reaches none of them. */
+const VIRTUAL =
+  /^(utun|tun|tap|ppp|ipsec|gpd|wg|tailscale|zt|docker|br-|bridge|veth|virbr|vmnet|vmenet|vboxnet|cni|flannel|awdl|llw|ap\d)|vEthernet|VPN|WSL|VMware|VirtualBox/i;
+const PRIVATE = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/;
+
+/** The addresses of this machine on its Wi-Fi and Ethernet. */
+export const localAddresses = (interfaces = networkInterfaces()): string[] =>
+  Object.entries(interfaces)
+    .filter(([name]) => !VIRTUAL.test(name))
+    .flatMap(([, entries]) => entries ?? [])
+    .filter(({ family, internal, address }) => family === "IPv4" && !internal && PRIVATE.test(address))
+    .map(({ address }) => address)
+    .slice(0, 3);
+
+/** A new key and its certificate. Both last as long as this process, and nothing writes them anywhere. */
+async function newIdentity(): Promise<{ readonly certificate: string; readonly context: SecureContext }> {
+  // Loaded here, as only a machine with a direct route needs them. The second one needs what the first adds to Reflect.
+  await import("reflect-metadata");
+  const { SubjectAlternativeNameExtension, X509CertificateGenerator } = await import("@peculiar/x509");
+  const algorithm = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" };
+  const keys = (await crypto.subtle.generateKey(algorithm, true, ["sign", "verify"])) as CryptoKeyPair;
+  const made = await X509CertificateGenerator.createSelfSigned({
+    serialNumber: "01",
+    // It names nothing of this machine.
+    name: "CN=local",
+    // The clocks of two computers differ, and a daemon can run for months.
+    notBefore: new Date(Date.now() - 86_400_000),
+    notAfter: new Date(Date.now() + 10 * 365 * 86_400_000),
+    signingAlgorithm: algorithm,
+    keys,
+    extensions: [new SubjectAlternativeNameExtension([{ type: "dns", value: "*.local.invalid" }])],
+  });
+  const secret = Buffer.from(await crypto.subtle.exportKey("pkcs8", keys.privateKey)).toString("base64");
+  const certificate = made.toString("pem");
+  const key = `-----BEGIN PRIVATE KEY-----\n${secret}\n-----END PRIVATE KEY-----\n`;
+  return { certificate, context: createSecureContext({ key, cert: certificate, minVersion: "TLSv1.3" }) };
+}
+
+export interface LocalDoorOptions {
+  /** The session endpoint. */
+  readonly service: Service;
+  readonly port: number;
+  readonly log: (text: string) => void;
+  readonly addresses?: () => string[];
+}
+
+export class LocalDoor {
+  readonly #options: LocalDoorOptions;
+  #identity: ReturnType<typeof newIdentity> | undefined;
+  #context: SecureContext | undefined;
+  /** The names that still wait for their caller, each with its end. */
+  readonly #names = new Map<string, ReturnType<typeof setTimeout>>();
+  #servers: Server[] = [];
+  /** Every open connection. Its value is the address of a caller that has not named itself, then null. */
+  readonly #sockets = new Map<Socket, string | null>();
+  readonly #tls = createTlsServer({
+    minVersion: "TLSv1.3",
+    // Before the certificate goes out. A wrong or used name ends the connection, so a stranger sees no more than a port.
+    SNICallback: (name, done) => {
+      const waits = this.#names.get(name);
+      if (waits === undefined || this.#context === undefined) return done(new Error("unknown name"));
+      clearTimeout(waits);
+      this.#names.delete(name);
+      done(null, this.#context);
+    },
+  });
+
+  constructor(options: LocalDoorOptions) {
+    this.#options = options;
+    this.#tls.on("tlsClientError", (_error, socket) => socket.destroy());
+    this.#tls.on("secureConnection", (caller) => {
+      for (const [socket] of this.#sockets)
+        if (socket.remotePort === caller.remotePort && socket.remoteAddress === caller.remoteAddress)
+          this.#sockets.set(socket, null);
+      const { service } = this.#options;
+      const session =
+        service.kind === "unix" ? connect(service.path) : connect({ host: "127.0.0.1", port: service.port });
+      for (const [from, to] of [
+        [caller, session],
+        [session, caller],
+      ] as const) {
+        from.pipe(to);
+        from.on("error", () => to.destroy());
+        from.on("close", () => to.destroy());
+      }
+    });
+  }
+
+  /** Where callers come, for kitshn. Null: this machine is on no local network. */
+  async at(): Promise<LocalDoorAt | null> {
+    const addresses = (this.#options.addresses ?? localAddresses)();
+    if (addresses.length === 0) return null;
+    this.#identity ??= newIdentity();
+    const { certificate, context } = await this.#identity;
+    this.#context = context;
+    return { addresses, port: this.#options.port, certificate };
+  }
+
+  /** Lets one caller in that names itself `name`, and opens the port for it. */
+  expect(name: string) {
+    if (this.#names.size >= NAMES || this.#names.has(name)) return;
+    const end = setTimeout(() => {
+      this.#names.delete(name);
+      this.#rest();
+    }, PASS_TTL_MS);
+    end.unref?.();
+    this.#names.set(name, end);
+    if (this.#servers.length === 0)
+      this.#servers = (this.#options.addresses ?? localAddresses)().map((host) => this.#listen(host));
+  }
+
+  /**
+   * Takes nobody new: the lease ended, the network changed, or the switch is off. An open connection ends with its
+   * Session, which says why.
+   */
+  close() {
+    for (const end of this.#names.values()) clearTimeout(end);
+    this.#names.clear();
+    for (const [socket, from] of this.#sockets) if (from !== null) socket.destroy();
+    for (const server of this.#servers) server.close();
+    this.#servers = [];
+  }
+
+  #listen(host: string): Server {
+    const server = createServer((socket) => {
+      const from = socket.remoteAddress ?? "";
+      const unnamed = [...this.#sockets.values()].filter((address) => address !== null);
+      if (unnamed.length >= UNNAMED || unnamed.filter((address) => address === from).length >= UNNAMED_OF_ONE)
+        return void socket.destroy();
+      this.#sockets.set(socket, from);
+      const late = setTimeout(() => {
+        if (this.#sockets.get(socket) === from) socket.destroy();
+      }, UNNAMED_MS);
+      socket.on("error", () => socket.destroy());
+      socket.on("close", () => {
+        clearTimeout(late);
+        this.#sockets.delete(socket);
+        this.#rest();
+      });
+      this.#tls.emit("connection", socket);
+    });
+    server.on("error", (error) => {
+      this.#options.log(`the port for the local network did not open: ${errorText(error)}`);
+    });
+    return server.listen({ host, port: this.#options.port });
+  }
+
+  /** Closes the port once nobody is expected and nobody is here. */
+  #rest() {
+    if (this.#names.size > 0 || [...this.#sockets.values()].includes(null)) return;
+    for (const server of this.#servers) server.close();
+    this.#servers = [];
+  }
+}

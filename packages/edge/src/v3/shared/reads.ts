@@ -5,6 +5,7 @@ import {
   CARD_TAGS,
   LEVELS,
   LINK_RELATIONS,
+  LOCAL_ROUTE_STATES,
   OPEN_WORK,
   PAUSE_MODES,
   PROBLEM_EFFECTS,
@@ -45,6 +46,8 @@ const MachinePlugin = Schema.Struct({
 });
 export const MachineInfo = Schema.Struct({
   checkAllowed: Schema.optionalKey(Schema.Boolean),
+  /** Whether a Session of this caller goes straight to the machine, or why not. Never where the machine is. */
+  localRoute: Schema.optionalKey(Schema.Literals(LOCAL_ROUTE_STATES)),
   connection: Schema.optionalKey(
     Schema.Struct({
       agent: Schema.Literals(["connected", "legacy", "disconnected"]),

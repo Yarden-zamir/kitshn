@@ -16,6 +16,7 @@ import {
   ISSUE_KIND_PATTERN,
   ISSUE_SEVERITIES,
   LEVELS,
+  LOCAL_NETWORK_MODES,
   PLACE_MESH_MODES,
   RELEASE_TAG,
   STANDARD_VERIFIERS,
@@ -81,8 +82,11 @@ import { Schema } from "effect";
  * do this too (`speaksEventJobs`).
  *
  * Minor 4.19 takes the data of a live Site from kitshn (`site.take`). No Site moves to an older daemon (`speaksSiteMoves`).
+ *
+ * Minor 4.20 adds the direct route of a Session on the local network. A daemon tells its local addresses only after a
+ * policy with `localNetwork: "direct"`, so it says nothing to an older Worker.
  */
-export const V3_PROTOCOL = "4.19.0";
+export const V3_PROTOCOL = "4.20.0";
 /** The `installation` of a machine that joined before its daemon named one. */
 export const FIRST_INSTALLATION = "first";
 /**
@@ -110,6 +114,9 @@ function atLeast(protocol: string, major: number, minor: number): boolean {
 
 /** Whether a daemon that named `protocol` runs a command or a build as a Job, and publishes its files. */
 export const speaksEventJobs = (protocol: string) => atLeast(protocol, 4, 18);
+
+/** Whether a daemon that named `protocol` can take a Session on its local network. */
+export const speaksLocalNetwork = (protocol: string) => atLeast(protocol, 4, 20);
 
 /** Whether a daemon that named `protocol` serves a Site with hooks, op buttons, webhooks, notifications or crons (4.17). */
 export const speaksSiteCalls = (protocol: string) => atLeast(protocol, 4, 17);
@@ -712,6 +719,16 @@ export const SESSION_EXPOSURE_PLUGIN = "exec";
 
 const Unknown = Schema.Unknown;
 
+const LocalDoorAt = Schema.Struct({
+  addresses: Schema.Array(Schema.String.check(Schema.isPattern(/^\d{1,3}(\.\d{1,3}){3}$/))).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(3),
+  ),
+  port: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 })),
+  certificate: Schema.String.check(Schema.isMaxLength(1024)),
+});
+export type LocalDoorAt = typeof LocalDoorAt.Type;
+
 /** Messages from the Worker to the daemon. */
 const PolicyView = Schema.Struct({
   tables: Schema.Array(CardGrants),
@@ -719,6 +736,7 @@ const PolicyView = Schema.Struct({
   peers: Schema.Array(Peer),
   revoked: Schema.NullOr(Schema.Array(JobId)),
   mesh: Schema.optionalKey(Schema.Literals(PLACE_MESH_MODES)),
+  localNetwork: Schema.optionalKey(Schema.Literals(LOCAL_NETWORK_MODES)),
 });
 export type PolicyView = typeof PolicyView.Type;
 
@@ -732,6 +750,7 @@ const Policy = Schema.Struct({
   peers: Schema.Array(Peer),
   revoked: Schema.NullOr(Schema.Array(JobId)),
   mesh: Schema.optionalKey(Schema.Literals(PLACE_MESH_MODES)),
+  localNetwork: Schema.optionalKey(Schema.Literals(LOCAL_NETWORK_MODES)),
   transitions: Schema.Array(Schema.Struct({ at: Schema.Int, value: PolicyView })),
 });
 export type Policy = typeof Policy.Type;
@@ -739,6 +758,8 @@ export type Policy = typeof Policy.Type;
 export const WorkerMessage = Schema.Union([
   Schema.Struct({ type: Schema.Literal("policy-lease"), revision: Schema.Int, expiresAt: Schema.Int }),
   Schema.Struct({ type: Schema.Literal("job-ack"), jobId: JobId }),
+  /** Somebody on the network of this machine got a Pass for it and comes with this server name, within `PASS_TTL_MS`. */
+  Schema.Struct({ type: Schema.Literal("local-expect"), name: Text }),
   Schema.Struct({ type: Schema.Literal("result-ack"), id: Schema.Int }),
   /** K-1704: the first message. The legacy subset keeps its shape. */
   Schema.Struct({ type: Schema.Literal("challenge"), challenge: Text, fingerprint: Schema.NullOr(Text) }),
@@ -1217,6 +1238,8 @@ export const DaemonV3Message = Schema.Union([
     revision: Schema.Int,
     supportsLeaseExtend: Schema.optionalKey(Schema.Boolean),
   }),
+  /** Where this machine takes direct Sessions (`LocalRoute`); null: nowhere. */
+  Schema.Struct({ type: Schema.Literal("local-network"), at: Schema.NullOr(LocalDoorAt) }),
   Schema.Struct({ type: Schema.Literal("ping") }),
 ]);
 export type DaemonV3Message = typeof DaemonV3Message.Type;

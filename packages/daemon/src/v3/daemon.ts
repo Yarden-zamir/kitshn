@@ -5,7 +5,7 @@ import type { CardId, CardIssue, PlaceMeshMode, UidCheckMode } from "@kitshn/cor
 import { fingerprintOf, parsePrivateKey, type MachinePrivateKey } from "@kitshn/core/machine";
 import { MachinePolicy } from "./policy.ts";
 import { tunnelGate } from "./tunnel-gate.ts";
-import { SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
+import { KEEPALIVE_MS, SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -47,6 +47,7 @@ import {
 } from "./connect.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { LanDoors, wantedDoors } from "./lan-doors.ts";
+import { LocalDoor } from "./local-door.ts";
 import { Jobs } from "./jobs.ts";
 import { ReachTable, serveLinks } from "./link.ts";
 import { CardMeshSockets, type MeshServer, meshPortOf, serveMesh } from "./mesh.ts";
@@ -223,7 +224,10 @@ export function shimLauncher(log: (text: string) => void): () => Promise<Argv> {
  * A loopback port of this daemon, kept in the file `name` of the data folder. It stays the same across starts, because
  * the tunnel leads there. When another program has it by now, a new one takes its place, so the start goes on.
  */
-export async function keptPort(data: string, name: "session-port" | "gate-port"): Promise<number> {
+export async function keptPort(
+  data: string,
+  name: "session-port" | "gate-port" | "local-port",
+): Promise<number> {
   const file = join(data, name);
   const kept = existsSync(file) ? Number(readFileSync(file, "utf8").trim()) : 0;
   if (holds({ host: "127.0.0.1", port: kept })) return kept;
@@ -557,6 +561,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   const listen = options.sessionListen ?? { port: await keptPort(data, "session-port") };
   const sessionService: Service =
     "unix" in listen ? { kind: "unix", path: listen.unix } : { kind: "port", port: listen.port };
+  const localDoor = new LocalDoor({ service: sessionService, port: await keptPort(data, "local-port"), log });
   const sshAgent = sshAgentEnv(process.env);
   let current: Connection | null = null;
   const metrics = new Metrics({
@@ -904,6 +909,23 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   };
   await syncMesh();
 
+  // The direct route on the local network (#930): on the map, and `KITSHN_LOCAL_NETWORK=off` wins. Off, this machine
+  // tells kitshn no address and opens no port.
+  let told: { readonly by: Connection; readonly at: string } | null = null;
+  const takesLocal = () =>
+    process.env["KITSHN_LOCAL_NETWORK"] !== "off" && policy?.localNetwork() === "direct";
+  const tellLocal = async () => {
+    const at = takesLocal() ? await localDoor.at() : null;
+    const by = current;
+    const text = JSON.stringify(at);
+    if (by === null || (told?.by === by ? told.at === text : at === null) || !by.localNetwork(at)) return;
+    if (told !== null && told.at !== text) localDoor.close();
+    if (told?.by !== by) showPublicAddresses(identity);
+    told = { by, at: text };
+  };
+  const localTimer = setInterval(() => void tellLocal(), KEEPALIVE_MS);
+  localTimer.unref?.();
+
   // Placement facts (`place:docker`, `place:gpu`): probed in the background, so a slow `docker info` never holds the
   // start; a change sends `status` again.
   let facts: Facts | null = null;
@@ -973,16 +995,19 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     log,
     cursor: recovery.cursor,
     renewDoors: ports.syncDoors,
-    close: (ids, expired) =>
+    close: (ids, expired) => {
+      if (ids === null) localDoor.close();
       sessions.close(
         ids,
         expired ? SESSION_CLOSE.lease : SESSION_CLOSE.revoked,
         expired ? "Machine policy expired." : "Access revoked.",
-      ),
+      );
+    },
     async sync() {
       const liveCards = new Set(grants.all().map((table) => table.cardId));
       cardIssues.pruneCards(liveCards);
       const wanted = wantedDoors(grants.all());
+      void tellLocal();
       await Promise.all([lanDoors.sync(wanted), cardMesh.sync(), ports.syncDoors(), syncMesh()]);
       if (lanDoors.list().some((door) => door.problem !== null)) throw new Error("A LAN door did not open.");
       if (
@@ -1073,6 +1098,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         localEvents.online(message.subscribed);
       },
       deliveries,
+      expectLocal: (name) => takesLocal() && localDoor.expect(name),
       // A revoked or deleted machine stops its offline triggers at once.
       refused: () => {
         policy?.clear();
@@ -1103,6 +1129,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     gateway?.stop();
     current?.close();
     clearInterval(factsTimer);
+    clearInterval(localTimer);
+    localDoor.close();
     placeWatch.stop();
     localEvents.stop();
     deliveries.stop();

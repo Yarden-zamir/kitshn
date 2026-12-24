@@ -50,6 +50,25 @@ export const PASS_PARAM = "pass";
 /** K-637: the first label of every session host. Hostname checks reserve it, so no card can claim one. */
 export const SESSION_HOST_PREFIX = "kitshn-s-";
 
+/**
+ * Where one caller reaches a machine on the network that both share (#930): local IPv4 addresses, the port that the
+ * machine opens for this call, a server name that works once, and the certificate that its daemon made at its start.
+ * Local addresses are personal data. They go out only with a Pass, and no log, History, state or page holds them.
+ */
+export interface LocalRoute {
+  readonly addresses: readonly string[];
+  readonly port: number;
+  readonly name: string;
+  readonly certificate: string;
+}
+/**
+ * Whether a caller gets a `LocalRoute`, or why not. `off`: the switch of the machine. `old`: its daemon is too old.
+ * `none`: it has no local address, or it turned the route off itself. `elsewhere`: another public address. `families`:
+ * one of both came over IPv4 and the other over IPv6, so nobody knows.
+ */
+export const LOCAL_ROUTE_STATES = ["ready", "off", "old", "none", "elsewhere", "families"] as const;
+export type LocalRouteState = (typeof LOCAL_ROUTE_STATES)[number];
+
 /** The longest DNS label. */
 const LABEL_MAX = 63;
 const LABEL = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
