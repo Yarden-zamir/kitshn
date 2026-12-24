@@ -233,14 +233,11 @@ jobs:
           pnpm exec tsc -p scripts/app-recipes
           node scripts/check-app-recipes.ts
 
-  # #926: the release binary updates itself while somebody calls it. Never on a computer with kitshn.
+  # #926: the release binary updates itself while somebody calls it. Never on a computer with kitshn. The same on a
+  # Mac is mac-updates.yml, because no release waits for a Mac.
   updates:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-latest, macos-latest]
     needs: [source]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - *checkout

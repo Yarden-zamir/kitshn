@@ -2,7 +2,7 @@
 
 ## Check the candidate
 
-The [release workflow](../../.github/workflows/edge.yml) runs on pull requests, merge groups and pushes to the default branch. Pull requests and merge groups test the combined revision. Keep `kitshn v3 checks` as the single required job. It requires success from source selection, static checks, workspace tests, all five Worker shards, browser checks, planning, packaging, and an update of the daemon under traffic on Linux and macOS.
+The [release workflow](../../.github/workflows/edge.yml) runs on pull requests, merge groups and pushes to the default branch. Pull requests and merge groups test the combined revision. Keep `kitshn v3 checks` as the single required job. It requires success from source selection, static checks, workspace tests, all five Worker shards, browser checks, planning, packaging, and an update of the daemon under traffic on Linux. [The same on a Mac](../../.github/workflows/mac-updates.yml) runs apart, only for a pull request that touches the daemon, because no release waits for a Mac.
 
 Use the Bun version in [`.bun-version`](../../.bun-version). Run `pnpm install --frozen-lockfile`, then `pnpm run check` or `bun run check` from the repository root. Both run the same workspace checks.
 

@@ -1,0 +1,38 @@
+name: updates on a Mac
+
+# #926: the release binary updates itself while somebody calls it, as the job `updates` of edge.yml does on Linux.
+on:
+  pull_request:
+    paths:
+      - .bun-version
+      - .github/workflows/mac-updates.yml
+      - packages/daemon/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-updates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  updates:
+    name: updates (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @kitshn/daemon run test src/v3/update-traffic.test.ts src/restart.test.ts src/kept.test.ts
+        env:
+          KITSHN_UPDATE_TRAFFIC: "1"
