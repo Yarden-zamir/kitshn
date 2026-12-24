@@ -52,12 +52,13 @@ jobs:
     with:
       sha: ${{ needs.source.outputs.sha }}
 
-  # What the Macs never run, because the real kitshn runs there: the daemon and Docker. And what only Linux can show.
+  # What no Mac runs: the daemon and Docker, because the real kitshn is there, the tests that start thousands of
+  # processes, and what only Linux can show.
   linux:
     strategy:
       fail-fast: false
       matrix:
-        of: [packages, whole-way]
+        of: [daemon, installer, whole-way]
     needs: [source]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -82,24 +83,28 @@ jobs:
         run: pnpm install --frozen-lockfile
       # The shells that `kitshn completion` writes for. The runner brings bash and PowerShell. And the program of the
       # app that `compose-docker.test.ts` deploys to the Docker of the runner.
-      - if: matrix.of == 'packages'
+      - if: matrix.of == 'daemon'
         run: sudo apt-get install -y --no-install-recommends bash-completion busybox-static fish zsh
-      - if: matrix.of == 'packages'
+      - if: matrix.of == 'daemon'
         run: pnpm --filter @kitshn/daemon run test
         env:
           KITSHN_REAL_DOCKER: "1"
-      - if: matrix.of == 'packages'
+      - if: matrix.of == 'daemon'
         run: pnpm --filter kitshn run test src/v3/completion
       # The oldest jq that the installer supports. The jq of this runner takes more syntax.
-      - if: matrix.of == 'packages'
+      - if: matrix.of == 'installer'
         run: |
           mkdir "$KITSHN_OLDEST_JQ"
           curl --retry 3 --max-time 60 -fsSL https://github.com/jqlang/jq/releases/download/jq-1.6/jq-linux64 -o "$KITSHN_OLDEST_JQ/jq"
           echo "af986793a515d500ab2d35f8d2aecd656e764504b789b66d7e1a0b727a124c44  $KITSHN_OLDEST_JQ/jq" | sha256sum -c
           chmod +x "$KITSHN_OLDEST_JQ/jq"
-          pnpm --filter @kitshn/edge run test --project node src/v3/install.test.ts
-        env:
+        env: &oldest-jq
           KITSHN_OLDEST_JQ: ${{ runner.temp }}/oldest-jq
+      - if: matrix.of == 'installer'
+        run: pnpm --filter @kitshn/edge run test --project node --maxWorkers=2 src/v3/install.test.ts src/v3/update.test.ts
+        env: *oldest-jq
+      - if: matrix.of == 'installer'
+        run: bun test ./scripts/delivery.test.ts
       - if: matrix.of == 'whole-way'
         run: pnpm --filter @kitshn/edge run test --project node src/v3/whole-way
         env:

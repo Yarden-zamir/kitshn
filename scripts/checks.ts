@@ -24,14 +24,20 @@ export const parts: Readonly<Record<string, Part>> = {
     takes: 2,
     run: `versions="$(grep -E '^  workerd@' pnpm-lock.yaml | sort -u)"
       echo "workerd lockstep: $versions" && test "$(echo "$versions" | wc -l)" -eq 1 &&
-      pnpm run check:static && bun test ./scripts/delivery.test.ts &&
+      pnpm run check:static &&
       sh -n packages/edge/public/install && sh -n packages/edge/public/join`,
   },
   packages: {
     takes: 2,
     run: "pnpm --filter './packages/*' --filter '!@kitshn/edge' --filter '!@kitshn/daemon' run test",
   },
-  edge: { takes: 2, run: "pnpm --filter @kitshn/edge run test --project node --maxWorkers=2" },
+  // The tests of the installer start thousands of processes. A managed Mac needs 20 ms for each one, so GitHub runs them
+  // (the job `linux` of edge.yml).
+  edge: {
+    takes: 2,
+    run: `pnpm --filter @kitshn/edge run test --project node --maxWorkers=2 \\
+      --exclude '**/install.test.ts' --exclude '**/update.test.ts'`,
+  },
   ...Object.fromEntries([
     ...shards("workers", 5, 1, (shard) => `KITSHN_WORKER_SHARD=${shard} pnpm --filter @kitshn/edge run test`),
     ...shards(

@@ -41,7 +41,8 @@ export async function workflowLacks(text: string, on: SubscriptionSpec["on"]): P
       : missing.length > 0
         ? [named]
         : []),
-    ...(on === "github.pr_synced" && !has("pull_request")
+    // A workflow for pull requests can call this one for those of strangers.
+    ...(on === "github.pr_synced" && !has("pull_request") && !has("workflow_call")
       ? ["the trigger pull_request, which checks the pull requests of strangers"]
       : []),
   ];

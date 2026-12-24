@@ -56,12 +56,17 @@ profile='(version 1)
 (deny process-exec* (literal "/usr/bin/security") (literal "/bin/launchctl"))
 (deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))'
 
-# People and agents work on this Mac, so the checks give way. `env -i` drops all variables of the service of kitshn.
-nice -n 10 sandbox-exec -p "$profile" \
+# People and agents work on this Mac, so it checks one commit at a time, and the checks give way. `lockf` exits with 75
+# too. `env -i` drops all variables of the service of kitshn.
+code=0
+lockf -s -k -t 10 "$cache/lock" nice -n 10 sandbox-exec -p "$profile" \
   -D HOME="$(cd "$HOME" && pwd -P)" -D CACHE="$cache" -D PNPM="$cache/pnpm" -D BROWSERS="$cache/browsers" \
   -D CHECKOUT="$checkout" -D WORK="$work" -D GIT="$(git rev-parse --path-format=absolute --git-common-dir)" \
   env -i HOME="$work/home" TMPDIR="$work/tmp" PATH="$tools/bin:/usr/bin:/bin:/usr/sbin:/sbin" LANG=en_US.UTF-8 \
   GITHUB_ACTIONS=true GITHUB_WORKSPACE="$checkout" \
   PLAYWRIGHT_BROWSERS_PATH="$cache/browsers" PNPM_CONFIG_STORE_DIR="$cache/pnpm" \
   bash -c 'pnpm install --frozen-lockfile --reporter=append-only &&
-    pnpm --filter @kitshn/ui exec playwright install --only-shell chromium && node scripts/checks.ts "$@"' checks "$@"
+    pnpm --filter @kitshn/ui exec playwright install --only-shell chromium && node scripts/checks.ts "$@"' checks "$@" ||
+  code=$?
+if [ "$code" = 75 ]; then echo "This Mac checks another commit."; fi
+exit "$code"
