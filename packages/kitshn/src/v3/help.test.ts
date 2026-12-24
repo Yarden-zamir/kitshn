@@ -5,6 +5,7 @@ import { COMMAND_SPECS, flagsOf, specsOf, type FlagSpec } from "./commands.ts";
 import type { CliIo } from "./common.ts";
 import { commandHelp, overview, shellLine, shellQuote, suggest, unknownCommand } from "./help.ts";
 import { SSH_AGENT_OPTIONS } from "./ssh-agent.ts";
+import { fakeKitshn, refuse } from "./testkit.ts";
 
 type Options = Readonly<
   Record<
@@ -146,6 +147,36 @@ describe("errors that name the next command", () => {
     expect(err[0]).toBe(
       "kitshn: unknown command.\nDid you mean:\n  kitshn vault\nRun kitshn --help to see all commands.",
     );
+  });
+
+  it.each([
+    ["site.rows", "Did you mean:\n  kitshn op site.rows_list"],
+    ["card.mov", "Did you mean:\n  kitshn op card.move"],
+    ["jobs.lists", "Did you mean:\n  kitshn op jobs.list"],
+    ["secret.list", "Did you mean:\n  kitshn op secrets.list"],
+    ["usage.read", "The plain command for it:\n  kitshn usage"],
+    ["asks.list", "The plain command for it:\n  kitshn asks"],
+    ["history.list", "Did you mean kitshn op diagnostics.read for recent changes (owners only)?"],
+    ["release.list", "The ops of release: revise, activate."],
+    ["nonsense.x", null],
+  ])("says what to use for the op %s, which kitshn does not have", async (name, says) => {
+    const ops = ["ask.read", "card.move", "jobs.list", "release.revise", "release.activate"];
+    const tools = [...ops, "secrets.list", "site.rows_list", "site.rows_mutate"].map((op) => ({ name: op }));
+    const server = await fakeKitshn(({ path }) =>
+      path === "/mcp"
+        ? { json: { jsonrpc: "2.0", id: 1, result: { tools } } }
+        : refuse(`No op ${name}.`, "not-found"),
+    );
+    const err: string[] = [];
+    const env = { KITSHN_SERVER: server.url, KITSHN_TOKEN: "a:b" };
+    expect(await runCli(["op", name], io([], err, { env, fetch }))).toBe(EXIT.failed);
+    await server.close();
+    const lines = [
+      `kitshn: No op ${name}.`,
+      ...(says === null ? [] : [says]),
+      "Run kitshn ops to see all ops.",
+    ];
+    expect(err).toEqual([lines.join("\n")]);
   });
 
   it("follows a bad argument with the synopsis of that subcommand", async () => {

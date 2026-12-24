@@ -58,7 +58,7 @@ export default defineApps({
 });
 ```
 
-Use `runsOn` for the first deploy from GitHub Actions. It selects a machine from Deploy machines. Later deploys keep that card and machine. A Site stops with a message if its `runsOn` names other machines later, because [a deploy cannot move it](places.md#an-active-site-on-a-machine). To target an existing service, replace `runsOn` with `card`. Without either option, `kitshn deploy` uses the app key as the card id. For `kitshn apply`, omit `runsOn` and select the machine with `--machine`. Starting arbitrary code requires control of the service and permission to run `exec.run` on the machine.
+Use `runsOn` for the first deploy from GitHub Actions. It selects a machine from Deploy machines. Later deploys keep that card and machine. A Site at Cloudflare is the exception: a later `runsOn` [moves it to that machine](places.md#move-a-live-site-to-your-machine) with its data. To target an existing service, replace `runsOn` with `card`. Without either option, `kitshn deploy` uses the app key as the card id. For `kitshn apply`, omit `runsOn` and select the machine with `--machine`. Starting arbitrary code requires control of the service and permission to run `exec.run` on the machine.
 
 With `source: true`, commit the files first. The CLI streams a Git archive of the recipe directory at HEAD, excluding `.env` and `.env.*`. Keep secrets out of tracked files. The machine needs the runtime and dependencies. Symlinks are refused. Each upload gets a fresh directory. Older directories stay on disk so existing Jobs can finish. Use `KITSHN_DATA_DIR` for data that survives redeployment. Without `source`, the command uses files already on the machine and defaults to the data directory.
 
@@ -229,7 +229,7 @@ Set `card` in the recipe. Use `kitshn deploy --app web` for a local deploy. If t
 kitshn deploy --app web --wait-for-approval 120
 ```
 
-Open the printed link, review the request and choose **Once**. Nothing is made or uploaded before that. The number is how many seconds the CLI waits, up to 86400. A dropped connection or temporary gateway error retries only the approval read within the same deadline. If the app changes while the request waits, that request ends, and the CLI sends the same call again and prints the new link.
+Open the printed link, review the request and choose **Once**. Nothing is made or uploaded before that. The number is how many seconds the CLI waits for each request, up to 86400. The flag works the same for every kind of app, also for a Site. A dropped connection or temporary gateway error retries only the approval read within the same deadline. If the app changes while the request waits, that request ends, and the CLI sends the same call again and prints the new link.
 
 For an app that runs already, the request first says what changes against the running version: each new or removed variable, secret name, address and setting, with the value from before where there is one. What stays the same is in Details. kitshn never shows the value of a secret, and it says that the code or files change, but not how. The first deploy after an update of kitshn, or after somebody deployed the Worker without kitshn, has nothing to compare with, and the request says so.
 

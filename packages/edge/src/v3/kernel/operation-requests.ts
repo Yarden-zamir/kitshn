@@ -29,7 +29,7 @@ import {
   currentIdentity,
   operationReference,
   type Described,
-  isDeploy,
+  isMapOperation,
   projectIdentity,
   type Projection,
 } from "./operation-references.ts";
@@ -247,8 +247,8 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
     },
     commit({ id, op }) {
       endRestart(s.sql, id);
-      // A deploy only starts here. It confirms once it is live.
-      return isDeploy(op) && op !== MAKES_APP ? "committed" : "confirmed";
+      // Only a change of the map is done in this transaction. Anything else starts here.
+      return isMapOperation(op) || op === MAKES_APP ? "confirmed" : "committed";
     },
   };
   return kernel;
@@ -263,6 +263,8 @@ export function operationKernel(hooks: OperationHooks): Kernel {
 export type SeveralCall = Describing & {
   readonly tryOut?: (() => Graph) | undefined;
   readonly beforeAsk?: ((asks: boolean) => void) | undefined;
+  /** For a call that only reads stored values: their version now, and where they come from (`OpBase.readsValues`). */
+  readonly reads?: (() => { readonly revision: string; readonly sources: string }) | undefined;
   /** The app of a deploy. */
   readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
 };
@@ -311,7 +313,14 @@ export function gateSeveral(
   // Another attempt of the run is the same request.
   const { attempt: _attempt, ...run } = asks ?? {};
   // `before` compares the parts of the card, and only until the deploy starts.
-  const said = { ...call, oneUse: true, ...(app && bindsOf(op).untilStart ? { fields: [] } : {}) };
+  const reads = call.reads?.();
+  const values = reads && reads.revision + " " + reads.sources;
+  const said = {
+    ...call,
+    ...(reads ? { sources: reads.sources } : {}),
+    oneUse: true,
+    ...(app && bindsOf(op).untilStart ? { fields: [] } : {}),
+  };
   const project = (finished?: Graph): Projection => ({
     identity: projectIdentity(caller),
     review: {
@@ -332,6 +341,17 @@ export function gateSeveral(
   if (!kernel.enabled() || !currentIdentity(sql, projection.identity))
     throw new OpFailure("refused", "Identity operations are unavailable.");
   const adapter = requestAdapter(s, kernel, { identity: projection.identity, login: hooks.login });
+  if (values !== undefined && caller.memberId !== EVERYONE_MEMBER_ID) {
+    const id = adapter.ran({ op, argsHash: call.hash });
+    const ran = id && operationReference(sql, id);
+    // They have these values already, so nobody learns more.
+    if (
+      ran &&
+      ran.values === values &&
+      canonicalJson(ran.review.spec.requirements) === canonicalJson(call.requirements)
+    )
+      return { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null };
+  }
   const outcome = explained(() =>
     s.store.transactionSync(() => {
       const started = adapter.start(
@@ -351,24 +371,11 @@ export function gateSeveral(
   );
   if (outcome.state === "direct")
     return { kind: "run", id: null, approval: null, page: null, use: () => {}, again: () => null };
-  if (outcome.state === "pending")
-    return {
-      kind: "ask",
-      outcome: {
-        ...(outcome.named ? { storedAskReference: true as const } : {}),
-        result: {
-          ok: false,
-          identityRequest: true,
-          askId: outcome.id as AskId,
-          ...(outcome.continuation ? { continuation: outcome.continuation } : {}),
-        },
-        events: [],
-      },
-    };
   if (outcome.state === "refused") throw refused({ reason: decisionReasons[outcome.reason] });
   const { id, state } = outcome;
+  const open = state === "ready" || state === "pending";
   const again = () => {
-    if (state === "ready") s.store.transactionSync(() => maintenance.stale(id));
+    if (open) s.store.transactionSync(() => maintenance.stale(id));
     // Nobody but this visitor holds the continuation, and it names the request that ended.
     if (caller.memberId === EVERYONE_MEMBER_ID) return null;
     command?.startAnew();
@@ -378,19 +385,42 @@ export function gateSeveral(
   // Another deploy took the place of this one, or another version is live.
   const anew = state === "stale" && !app ? again() : null;
   if (anew) return anew;
-  if (state !== "ready") throw refused({ reason: "request-closed", state });
+  if (!open) throw refused({ reason: "request-closed", state });
   const { spec } = operationReference(sql, id)!.review;
   const same =
     canonicalJson(spec.requirements) === canonicalJson(call.requirements) &&
+    spec.sources === reads?.sources &&
     // The run compares such a change of the map with what it really did.
     (COMPARES_MAP.has(op) || saysOnPage(spec) === saysOnPage(projection.review.spec));
   if (!same) return again();
+  if (state === "pending")
+    return {
+      kind: "ask",
+      outcome: {
+        ...(outcome.named ? { storedAskReference: true as const } : {}),
+        result: {
+          ok: false,
+          identityRequest: true,
+          askId: id as AskId,
+          ...(outcome.continuation ? { continuation: outcome.continuation } : {}),
+        },
+        events: [],
+      },
+    };
   return {
     kind: "run",
     id,
     approval: null,
     page: { spec, readers },
-    use: () => explained(() => adapter.take(id)),
+    use() {
+      explained(() => adapter.take(id));
+      if (values !== undefined)
+        sql.exec(
+          "UPDATE request_operation_refs SET projection=json_set(projection,'$.values',?) WHERE parent=?",
+          values,
+          id,
+        );
+    },
     again,
   };
 }

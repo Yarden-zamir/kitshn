@@ -4,6 +4,10 @@ import { addressConfigs, cardLook, configHostnames, hostOf } from "./card-look.t
 import { HIDDEN_PLACE, HIDDEN_PLACE_ID, PLACE_EDGE_ID } from "./model.ts";
 import type { HasCapabilities } from "./card.js";
 
+/** The refusal of a passive read for an identity that never called an op. The plain read makes its Member, without a request. */
+export const NOT_REGISTERED =
+  "Run kitshn op state.read with this same identity to register it as a Member, then repeat your search. Discovery alone cannot register you.";
+
 type Named = { readonly id: string; readonly name: string };
 type VisibleCard = {
   readonly id: string;

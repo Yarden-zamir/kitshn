@@ -31,6 +31,8 @@ export const WAIT_STATES = [
   /** `trek-site`: its address at `workers.dev` can ask for a login, or has no room. */
   "address-login",
   "address-full",
+  /** `trek-site`: its new files start nothing. */
+  "files",
 ] as const;
 export type WaitState = (typeof WAIT_STATES)[number];
 
@@ -120,6 +122,7 @@ export function demoWaits(state: WaitState | null = stateOf()) {
                 }
               : {},
           ...(address && { address: { "trek-site": address } }),
+          ...(state === "files" && { files: ["trek-site" as CardId] }),
         },
       };
     },

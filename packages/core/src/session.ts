@@ -18,14 +18,22 @@ export const PASS_TTL_MS = 60_000;
  */
 export const INITIAL_CREDIT_BYTES = 64 * 1024;
 /**
- * The window that a CLI and a daemon of this version keep open per stream. 64 KiB over a tunnel with a 150 ms round
- * trip carries about 430 KiB/s; 1 MiB lets a copy run at the speed of the link.
+ * The window that a CLI and a daemon of this version open per stream. A stream carries at most one window for each round
+ * trip: 1 MiB over 300 ms gives about 3 MB/s. So a receiver widens it, up to `STREAM_WINDOW_MAX_BYTES`, while that makes
+ * the stream faster (`StreamWindows` of the CLI).
  */
 export const STREAM_WINDOW_BYTES = 1024 * 1024;
+export const STREAM_WINDOW_MAX_BYTES = 4 * STREAM_WINDOW_BYTES;
 /** The `credit` that a receiver grants at the start of a stream to widen it from `INITIAL_CREDIT_BYTES` to `STREAM_WINDOW_BYTES`. */
 export const STREAM_WINDOW_EXTRA = STREAM_WINDOW_BYTES - INITIAL_CREDIT_BYTES;
 /** Each side sends a `keepalive` frame this often, because Cloudflare drops a connection that is idle for 100 s. */
 export const KEEPALIVE_MS = 30_000;
+/**
+ * A client that hears nothing while it sends this many keepalives takes the connection as gone: after 90 to 120 s, no
+ * later than the policy of the machine runs out (`LEASE_MS`). It counts its own ticks and not the time. So a computer
+ * that slept wakes up with one tick more, and a line that takes a minute for one frame still counts as alive.
+ */
+export const SILENT_KEEPALIVES = 3;
 /** Maximum age of the policy that authorizes protected connections, including interactive Sessions. */
 export const LEASE_MS = 2 * 60_000;
 export const POLICY_REFRESH_MS = LEASE_MS / 2;

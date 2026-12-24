@@ -127,9 +127,7 @@ export function runtimeRequests(
   // Both kernels read the same graph, pins and methods. Only their frozen references differ.
   // The response path never reserves or commits an originating operation.
   const owner = (op: string) => {
-    if (keepsRequest(op)) return local;
-    steady(op === "wire.set" || op === "wire.delete" || op === "identity.trust");
-    return edits;
+    return keepsRequest(op) ? local : edits;
   };
   const kernel: Kernel = {
     ...local,

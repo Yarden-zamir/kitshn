@@ -63,6 +63,7 @@ import {
   runOnProblem,
   showsEvent,
   showsSubscription,
+  missedSites,
   specProblem,
   speaksOfItself,
   subjectTarget,
@@ -446,6 +447,7 @@ function run(
         mine.some((each) => expected.get(each.id) !== each.version)
       )
         throw invalid("The recipe subscriptions changed. Read subscriptions.list and try again.");
+      const texts = input.specs.flatMap((spec) => missedSites(graph, caller.memberId, spec, now)?.text ?? []);
       const changeId = storage.transactionSync(() => {
         for (const step of steps) {
           if (step.kind === "delete" || step.kind === "replace") engine.deleteSubscription(step.id, now);
@@ -468,7 +470,8 @@ function run(
           null,
         );
       });
-      return { data: { changed: steps.length }, changeId };
+      const warning = [...new Set(texts)].join(" ");
+      return { data: { changed: steps.length, ...(warning && { warning }) }, changeId };
     }
     case "subscriptions.create":
     case "subscriptions.update": {
@@ -499,6 +502,9 @@ function run(
         throw refused(
           `A Member holds at most ${MAX_SUBSCRIPTIONS_PER_MEMBER} subscriptions. Delete one first.`,
         );
+      // Nobody loses anything by a refusal here. With another Site in the Room the handler still has work.
+      const missed = missedSites(graph, caller.memberId, spec, now);
+      if (missed?.all) throw refused(missed.text);
       const id = old?.id ?? crypto.randomUUID();
       const changeId = storage.transactionSync(() => {
         engine.putSubscription(id, caller.memberId, spec, now, old?.createdAt ?? now);
@@ -511,7 +517,8 @@ function run(
           null,
         );
       });
-      return { data: update === null ? { subscriptionId: id } : {}, changeId };
+      const warned = missed === null ? {} : { warning: missed.text };
+      return { data: { ...(update === null && { subscriptionId: id }), ...warned }, changeId };
     }
     case "subscriptions.delete": {
       const input = rawInput as EventOpInput<"subscriptions.delete">;

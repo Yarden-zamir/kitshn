@@ -77,6 +77,7 @@ export const BUILT_IN_ISSUE_KINDS = [
   "runtime_unconfigured",
   "reconcile_off",
   "github_webhook",
+  "files_missed",
   "copies_failing",
   "copies_machine",
   "return_left",

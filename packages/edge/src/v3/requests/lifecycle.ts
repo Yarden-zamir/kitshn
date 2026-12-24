@@ -116,6 +116,21 @@ export class Requests {
     return null;
   }
 
+  /** The request on which this caller made exactly this call, since `after`. */
+  ran(op: string, origin: Origin, after: number): string | null {
+    const [row] = this.sql
+      .exec<{ id: string }>(
+        `SELECT id FROM request_parents WHERE closed='consumed' AND closed_at>? AND caller=?
+        AND json_extract(frozen,'$.op')=? AND json_extract(frozen,'$.origin.identity')=? ORDER BY closed_at DESC`,
+        after,
+        origin.caller,
+        op,
+        origin.identity,
+      )
+      .toArray();
+    return row?.id ?? null;
+  }
+
   create(ask: FrozenAsk, requirements: readonly Requirement[], login: Login | null, now: number) {
     return this.storage.transactionSync(() => {
       check(Number.isSafeInteger(ask.expiresAt) && ask.expiresAt > now && ask.expiresAt <= now + ASK_TTL_MS);

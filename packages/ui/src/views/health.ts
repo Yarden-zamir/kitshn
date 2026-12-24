@@ -65,6 +65,7 @@ import { cardFace } from "../rooms/face.ts";
 import { alertBadge, healthText } from "../rooms/health.ts";
 import { cardOpGate } from "../rooms/impact.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
+import { missedFilesText } from "@kitshn/core/client";
 import { canUpdate, RESTART_TUNNEL, runsFor, runsText } from "../rooms/waits.ts";
 
 /** An address that a Worker outside kitshn holds, and that an owner may give to the card. */
@@ -118,6 +119,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   runtime_unconfigured: "Integration not set up",
   reconcile_off: "Reconciliation off",
   github_webhook: "GitHub tells kitshn too little",
+  files_missed: "New files start nothing",
   copies_failing: "No working copy of kitshn",
   copies_machine: "Copies on a machine out of date",
   return_left: "Left to do after a return",
@@ -1115,6 +1117,22 @@ const gitHubIssues = ({ github }: HealthInput): Issue[] =>
     }),
   );
 
+/** An upload to such a Site starts nothing, although a handler of its Room waits for one. */
+const missedFiles = ({ graph, waits }: HealthInput): Issue[] =>
+  (waits?.files ?? []).map((cardId) =>
+    issue({
+      id: `files:${cardId}`,
+      kind: "files_missed",
+      when: "later",
+      icon: "bolt",
+      name: title(graph, cardId),
+      text: "New files start nothing, because their handler is for the whole Room.",
+      detail: missedFilesText([title(graph, cardId)]),
+      cardId,
+      fix: { kind: "card", cardId },
+    }),
+  );
+
 /** One entry for the whole list, until nothing is left on it. */
 function returnIssues({ returned }: HealthInput): Issue[] {
   const left = returned ? leftToDo(returned) : 0;
@@ -1156,6 +1174,7 @@ export function healthIssues(input: HealthInput): Issue[] {
     ...proxyIssues(input),
     ...integrationIssues(input),
     ...gitHubIssues(input),
+    ...missedFiles(input),
     ...copyIssues(input),
     ...containmentIssues(input),
   ];

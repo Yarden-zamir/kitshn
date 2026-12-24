@@ -50,6 +50,13 @@ export const stagedAt = (revision: string) =>
 /** Until when a release that started on an approval can go live. The same call goes on until then. */
 export const startEnds = (revision: string) => stagedAt(revision) + 24 * 60 * 60 * 1000;
 
+/**
+ * A move to a machine that did not finish. The Site works at Cloudflare as before. The same deploy goes on with it for a
+ * day, and nothing else waits for it.
+ */
+export const FAILED_MOVE = `state='activating' AND current=0 AND json_extract(plan,'$.retire.kind') IS 'site'
+  AND json_extract(plan,'$.until') IS NULL`;
+
 export const revisionPrefix = (cardId: string, revision: string) => `site-releases/${cardId}/${revision}/`;
 
 export const PRUNE_KIND = "site-prune" satisfies KvKind;

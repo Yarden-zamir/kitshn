@@ -106,7 +106,7 @@ function files(entries: Record<string, string>) {
 }
 
 const recipe = (apps: string) =>
-  `import { defineApps, compose, cfApp, site, file, ports, plugin, secret, subscribe, value } from "kitshn";\nexport default defineApps(${apps});\n`;
+  `import { action, cardActions, cfApp, compose, defineApps, file, plugin, ports, secret, service, site, subscribe, value } from "kitshn";\nexport default defineApps(${apps});\n`;
 
 const TSC = fileURLToPath(new URL("../../node_modules/.bin/tsc", import.meta.url));
 const CONTEXT = {
@@ -1404,7 +1404,10 @@ export default defineApps({
   });
 
   /** Deploys a Site whose release has the state `stateAt(ms)` after so much waiting. */
-  async function deployUntil(stateAt: (waited: number) => string) {
+  async function deployUntil(
+    stateAt: (waited: number) => string,
+    copying: (waited: number) => number = () => 0,
+  ) {
     files({
       "kitshn.recipe.ts": recipe(`{ board: site({ card: "board", output: "dist" }) }`),
       "dist/index.html": "hi",
@@ -1421,7 +1424,11 @@ export default defineApps({
             : call.path === "/op/release.activate"
               ? stateAt(waited) === "refused"
                 ? refuse("The approved release changed.", "refused")
-                : run({ ...release, state: stateAt(waited) })
+                : run({
+                    ...release,
+                    state: stateAt(waited),
+                    ...(copying(waited) ? { copying: copying(waited) } : {}),
+                  })
               : run({}),
     );
     const code = await runCli(["deploy"], {
@@ -1441,6 +1448,18 @@ export default defineApps({
     const { code, waited, message } = await deployUntil((ms) => (ms < 30_000 ? "routing" : "confirmed"));
     expect([code, message.split(WAITS).length - 1]).toEqual([EXIT.ok, 1]);
     expect(waited).toBeLessThan(35_000);
+  });
+
+  it("waits as long as files go to the machine, and then as long as ever for the address", async () => {
+    const minutes = 10 * 60_000;
+    const { code, waited, message } = await deployUntil(
+      (ms) => (ms < minutes ? "staging" : ms < minutes + 30_000 ? "routing" : "confirmed"),
+      (ms) => (ms < minutes / 2 ? 2 : ms < minutes ? 1 : 0),
+    );
+    expect(code, message).toBe(EXIT.ok);
+    expect(waited).toBeGreaterThan(minutes);
+    // Each number once.
+    for (const left of [2, 1]) expect(message.split(`Files left: ${left}.`)).toHaveLength(2);
   });
 
   it("says nothing of a wait when the address answers at once, and passes a refusal on at once", async () => {
@@ -2033,14 +2052,33 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       expect(op("cf-app.assets_upload")).toBeUndefined();
     });
 
-    it("leaves other Asks in the same deploy alone", async () => {
+    it.each([
+      ["secrets.inject", null],
+      ["release.deploy", `{ web: site({ card: "web", output: "dist" }) }`],
+      ["service.apply", `{ web: service({ card: "web", command: ["node", "app.js"] }) }`],
+      ["ports.set", `{ web: ports({ card: "web", hostname: "web", port: 80, protocol: "tcp" }) }`],
+      [
+        "actions.configure",
+        `{ web: cardActions({ card: "web", actions: { go: action({ title: "Go", level: "control", run: () => ["true"] }) } }) }`,
+      ],
+      [
+        "subscriptions.replace",
+        `{ web: site({ card: "web", output: "dist", subscriptions: { go: subscribe({ on: "github.pushed", runOn: "box", run: "true" }) } }) }`,
+      ],
+    ])("waits for the approval of %s too, whatever the kind of the app", async (name, app) => {
+      if (app !== null) files({ "kitshn.recipe.ts": recipe(app) });
       const code = await cli(wait, (call) => {
-        if (call.path === "/op/secrets.inject") return ask("keys");
+        if (call.path === "/op/ask.read") return run(approved(name));
+        if (call.path === `/op/${name}` && calls(name).length === 1) return ask(name);
+        if (call.path.startsWith("/op/release."))
+          return run({ revision: "rev-1", placeId: "place-edge", state: "confirmed" });
+        if (call.path === "/op/state.read") return run({ viewer: { memberId: "me", name: "me" } });
         return answer(call);
       });
-      expect(code).toBe(EXIT.asked);
-      expect(op("ask.read")).toBeUndefined();
-      expect(op("cf-app.deploy")).toBeUndefined();
+      expect(code, err.join("\n")).toBe(EXIT.ok);
+      expect(calls(name)).toHaveLength(2);
+      expect(calls(name)[1]!.input).toEqual(calls(name)[0]!.input);
+      expect(err.join("\n")).toContain(`${name} waits for approval: ${server.url}/ask/${name}`);
     });
 
     it("bounds a pending Ask without a retry", async () => {

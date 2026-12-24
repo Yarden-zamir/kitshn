@@ -5,7 +5,6 @@ import { mapRequestWatcher } from "./map-requests.ts";
 import { identityEnabled } from "./identity-enabled.ts";
 import {
   identityMapOperations,
-  mapOperations,
   INTENT_HEADER,
   REQUEST_HEADER,
   hasCommandReceipt,
@@ -502,8 +501,8 @@ export async function postOp(name: string, init: RequestInit, opts: CallOpOption
   const requestId = opts.requestId ?? crypto.randomUUID();
   const release = holdPage();
   try {
-    const watch =
-      mapOperations.some((op) => op === name) && identityEnabled() ? mapRequestWatcher() : undefined;
+    // A read shows its answer where somebody asked for it, so they send it again themselves.
+    const watch = hasCommandReceipt(name) && identityEnabled() ? mapRequestWatcher() : undefined;
     const result = await resultOf(name, await send(name, init, { ...opts, requestId }));
     if (
       watch &&

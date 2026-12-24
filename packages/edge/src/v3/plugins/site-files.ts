@@ -25,7 +25,7 @@ import {
 } from "@kitshn/core/active-site";
 import { Schema } from "effect";
 import { createHash } from "node:crypto";
-import { isSiteClosed } from "../shared/site-closed.ts";
+import { MOVES_NOW, isSiteClosed, isSiteMoving } from "../shared/site-closed.ts";
 import {
   exactBody,
   releaseAttempt,
@@ -45,7 +45,7 @@ export interface SiteFilesConfig {
   readonly principalOf: (memberId: MemberId) => string | null;
   readonly activeOf: (cardId: CardId) => ActiveConfig;
   /** Checks that the Site is on the edge and open. */
-  readonly backendOf: (cardId: CardId) => EdgeSiteBackend;
+  readonly backendOf: (cardId: CardId, beforeMove?: boolean) => EdgeSiteBackend;
   /** The same storage without a check, to clean up in a Site that closed or went meanwhile. */
   readonly backend: (cardId: CardId) => EdgeSiteBackend;
 }
@@ -62,9 +62,22 @@ export const Upload = Schema.Struct({
   createdAt: Schema.Number,
 });
 
+/** Only reads take it, because nothing writes into the old copy. */
+export const BeforeMove = {
+  beforeMove: Schema.optionalKey(Schema.Boolean).annotate({
+    description: "Read what Cloudflare keeps for 7 days after the Site moved to a machine.",
+  }),
+};
+export const BEFORE_MOVE_SHOWN = {
+  beforeMove: decides.line((old: boolean | undefined) =>
+    old ? said`Reads the copy from before the move.` : [],
+  ),
+};
+
 /** Says that the app is closed when it closed during the call. */
 const whileOpen = <T>(run: () => Promise<T>) =>
   run().catch((error: unknown) => {
+    if (isSiteMoving(error)) throw new PluginError("offline", MOVES_NOW);
     throw isSiteClosed(error) ? new PluginError("offline", CHANGES_TIME) : error;
   });
 
@@ -162,7 +175,8 @@ export function siteFileOps(config: SiteFilesConfig) {
       // The answer got lost, so the upload can be there. The same call again tells. If this one fails too, nobody knows,
       // so the object stays. Without an upload it has the record of its attempt, which a later upload cleans up.
       const again = stillOpen();
-      return again.backend.finishFile(file, again.total);
+      // Reads go on in an app that moves meanwhile, and it takes no second try.
+      return (await again.backend.getUpload(file.id)) ?? again.backend.finishFile(file, again.total);
     });
     // Another call with this ID was first, or a limit filled up meanwhile.
     if (typeof stored === "string" || stored.r2Key !== file.r2Key) await end();
@@ -233,6 +247,7 @@ export function siteFileOps(config: SiteFilesConfig) {
         cardId: CardIdSchema,
         id: UploadId,
         offset: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+        ...BeforeMove,
       }),
       output: Schema.Struct({ base64: Schema.String, next: Schema.NullOr(Schema.Int) }),
       ...onCard("control"),
@@ -242,12 +257,13 @@ export function siteFileOps(config: SiteFilesConfig) {
         cardId: TARGET,
         id: decides("File"),
         offset: details("Reads from byte", (offset: number | undefined) => said`${offset ?? 0}`),
+        ...BEFORE_MOVE_SHOWN,
       },
       after: READS,
-      run: (_context, { cardId, id, offset = 0 }) =>
+      run: (_context, { cardId, id, offset = 0, beforeMove }) =>
         whileOpen(async () => {
-          config.activeOf(cardId);
-          const file = await config.backendOf(cardId).getUpload(id);
+          if (!beforeMove) config.activeOf(cardId);
+          const file = await config.backendOf(cardId, beforeMove).getUpload(id);
           if (file === null) throw new PluginError("not-found", `No upload ${id} in ${cardId}.`);
           const { sizeBytes, r2Key } = file;
           if (offset >= sizeBytes)

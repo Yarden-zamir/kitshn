@@ -160,22 +160,25 @@ export function coversCard(
   return roomId === subject.room || graph.rooms.get(roomId)?.parentRoomId === subject.room;
 }
 
+type Handler = Pick<UploadHandler, "on" | "where"> & { readonly handler: { readonly kind: string } };
+
+/**
+ * Whether the handler covers the card and gets none of its new files: a Site on a machine keeps them there, and one
+ * `runOn` cannot follow a whole Room to the machine of each Site.
+ */
+export const missesFiles = (graph: Graph, card: Card, { on, where: { subject }, handler }: Handler) =>
+  on === "site.uploaded" &&
+  handler.kind !== "op" &&
+  typeof subject !== "string" &&
+  machinePlace(card) !== null &&
+  coversCard(graph, card, subject);
+/** What to do instead. The reader can be somebody who does not see the machine. */
+export const missedFilesText = (cardIds: readonly string[]) =>
+  `${cardIds.join(", ")} ${cardIds.length === 1 ? "keeps its" : "keep their"} new files on a machine, so a handler of a whole Room gets none of them. Make a handler for each such Site: where.subject names the Site, and runOn its machine.`;
+
 /** Whether an event of the card can start the handler. */
-export function startsFrom(
-  graph: Graph,
-  card: Card,
-  {
-    on,
-    where: { subject },
-    handler,
-  }: Pick<UploadHandler, "on" | "where"> & {
-    readonly handler: { readonly kind: string };
-  },
-): boolean {
-  // One `runOn` cannot follow the files of a whole Room to the machine of each Site.
-  const away = on === "site.uploaded" && handler.kind !== "op" && machinePlace(card) !== null;
-  return (typeof subject === "string" || !away) && coversCard(graph, card, subject);
-}
+export const startsFrom = (graph: Graph, card: Card, handler: Handler): boolean =>
+  coversCard(graph, card, handler.where.subject) && !missesFiles(graph, card, handler);
 
 export interface StrangerStart<H> {
   readonly cardId: CardId;

@@ -16,7 +16,7 @@ import {
   openAsBlob,
   statSync,
 } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   BEAM_OP,
   COPY_COMMAND,
@@ -322,6 +322,61 @@ function stageFor(dir: string, key: string) {
   return { path, idle: join(folder, `${key}.0.${id}.part`) };
 }
 
+/** A copy that receives a file in this process. */
+class Receiving {
+  static readonly #all = new Set<Receiving>();
+  readonly #ended = Promise.withResolvers<void>();
+  #movedAt = Date.now();
+  /** Every byte came, so it ends without its sender. */
+  complete = false;
+  readonly #key: string;
+  #stop = () => {};
+  private constructor(key: string) {
+    this.#key = key;
+  }
+
+  /**
+   * Waits until no copy without a sender holds the partial file of `key`, then starts a new one. A connection can go
+   * silent with no close, and its Session holds the file for up to two minutes more. So a copy that did nothing for
+   * `quietMs` ends here, and the new one goes on from its bytes. One that still moves has a sender of its own: it keeps
+   * its file, and the new copy writes another one.
+   */
+  static async start(key: string, check: Check, quietMs: number) {
+    const from = Date.now();
+    for (const other of [...this.#all].filter((copy) => copy.#key === key))
+      while (this.#all.has(other) && (other.complete || other.#movedAt <= from)) {
+        if (!other.complete && Date.now() - other.#movedAt >= quietMs) other.#stop();
+        await Promise.race([other.#ended.promise, new Promise((done) => setTimeout(done, quietMs / 50))]);
+        check();
+      }
+    const copy = new Receiving(key);
+    this.#all.add(copy);
+    return copy;
+  }
+
+  moved() {
+    this.#movedAt = Date.now();
+  }
+
+  /** The frames of `input`, until a newer copy stops this one. */
+  read(input: AsyncIterator<Uint8Array>) {
+    return {
+      next: () =>
+        new Promise<IteratorResult<Uint8Array>>((resolve, reject) => {
+          this.#stop = () => reject(new Error("A newer copy of the same file took over."));
+          input.next().then(resolve, reject);
+        }),
+    };
+  }
+
+  end() {
+    Receiving.#all.delete(this);
+    this.#ended.resolve();
+  }
+}
+/** A copy that moves gets its next bytes long before this, unless its sender still checks a very large file. */
+const QUIET_MS = 5000;
+
 async function copySink(
   dir: string,
   name: string,
@@ -329,6 +384,7 @@ async function copySink(
   input: AsyncIterator<Uint8Array>,
   write: Write,
   check: Check,
+  quietMs: number,
 ) {
   if (
     !name ||
@@ -346,11 +402,30 @@ async function copySink(
   check();
   mkdirSync(dir, { recursive: true });
   const final = join(dir, name);
+  const copy = await Receiving.start(keyOf(binding, final, size, sha256, mode), check, quietMs);
+  try {
+    await receiveFile(final, { binding, size, sha256, mode }, copy, copy.read(input), write, () => {
+      check();
+      copy.moved();
+    });
+  } finally {
+    copy.end();
+  }
+}
+
+async function receiveFile(
+  final: string,
+  { binding, size, sha256, mode }: { binding: string; size: number; sha256: string; mode: number },
+  copy: Receiving,
+  input: AsyncIterator<Uint8Array>,
+  write: Write,
+  check: Check,
+) {
   const before = stamp(final);
   // A previous publish may have succeeded without its reply. Reconcile it without replacing the file.
   const complete =
     before !== null && statSync(final).size === size && (await digest(final, size, check)) === sha256;
-  const stage = complete ? null : stageFor(dir, keyOf(binding, final, before, size, sha256, mode));
+  const stage = complete ? null : stageFor(dirname(final), keyOf(binding, final, before, size, sha256, mode));
   const path = stage?.path ?? final;
   let published = false;
   try {
@@ -376,6 +451,7 @@ async function copySink(
           count += bytesWritten;
         }
       }
+      copy.complete = count === size;
       await file?.sync();
     } finally {
       await file?.close();
@@ -406,6 +482,7 @@ export async function copyEndpoint(
   stdin: AsyncIterable<Uint8Array>,
   write: Write,
   check: Check,
+  quietMs = QUIET_MS,
 ) {
   const [command, role, path, name, binding] = argv;
   if (command !== COPY_COMMAND || !path) throw new Error("Invalid copy command.");
@@ -415,9 +492,10 @@ export async function copyEndpoint(
     if (role === "read" && argv.length === 3)
       return await copySource(resolve(home, path), input, write, check);
     if (role === "write" && argv.length === 5 && name && binding)
-      return await copySink(resolve(home, path), name, binding, input, write, check);
+      return await copySink(resolve(home, path), name, binding, input, write, check, quietMs);
     throw new Error("Invalid copy role.");
   } finally {
-    await input.return?.();
+    // Not awaited: a sender that went silent never ends the read that a newer copy left.
+    input.return?.().catch(() => {});
   }
 }
