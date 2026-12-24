@@ -279,7 +279,7 @@ function effects(
             : was !== is
               ? ` goes from ${was} to ${is} on `
               : other === is
-                ? ` also has ${is} through another share on `
+                ? ` ${held(prior).some((g) => affected.has(g.source.wireId)) ? "keeps" : "also has"} ${is} through another share on `
                 : ` keeps ${is}, under the conditions of this share, on `;
       const everyone = id === EVERYONE_MEMBER_ID;
       const text = (everyone ? "Anyone on the internet" : name(id)) + what;
