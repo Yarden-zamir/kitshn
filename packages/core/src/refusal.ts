@@ -120,18 +120,18 @@ const REASONS = {
     "Whoever asked for this no longer has the access that it needs.",
     "They can send it again once they have it.",
   ),
-  "upload-not-covered": says(
-    "An approval for one time can't cover an upload, because kitshn can't check its files.",
-    "Ask for access to this Card instead.",
-  ),
   "no-open-deploy": says("No deploy of yours waits for these files.", "Run the deploy again."),
   "file-changed": says("A file is not the one that this deploy covers.", "Run the deploy again."),
   "deploy-replaced": says(
     "Another deploy of this app started, or somebody changed your access.",
     "Run the deploy again if you still want this version.",
   ),
+  "deploy-unread": says(
+    "The deploy stopped while it went live, and Cloudflare doesn't say now which version is live.",
+    "Run the same deploy again in a minute.",
+  ),
   "deploy-unconfirmed": says(
-    "The deploy stopped while it went live, and kitshn can't tell which version is live now.",
+    "The deploy stopped while it went live, and another version is live now. It may be older or newer than this one.",
     "Check the app before you deploy again.",
   ),
   "app-cannot-approve": says(

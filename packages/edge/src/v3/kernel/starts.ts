@@ -83,23 +83,22 @@ export function endOldStarts(sql: SqlStorage, now: number) {
 export function startHandle(sql: SqlStorage, { job, live, state }: StartRow, seen: string | null): Start {
   const write = (set: string, ...values: (string | number | null)[]) =>
     sql.exec(`UPDATE deploy_starts SET ${set} WHERE job=?`, ...values, job).rowsWritten > 0;
-  const upload = (uploaded: 0 | 1) =>
-    sql
-      .exec<{ upload: string }>(
-        "SELECT upload FROM deploy_starts WHERE job=? AND upload IS NOT NULL AND uploaded=? AND upload_ends>?",
-        job,
-        uploaded,
-        Date.now(),
-      )
-      .toArray()[0]?.upload ?? null;
   return {
     job,
     live,
     seen,
     stopped: state === "activating",
     open: () => sql.exec("SELECT 1 FROM deploy_starts WHERE job=?", job).toArray().length > 0,
-    upload: () => upload(0),
-    uploaded: () => upload(1),
+    upload() {
+      const [row] = sql
+        .exec<{ token: string; done: number }>(
+          "SELECT upload AS token, uploaded AS done FROM deploy_starts WHERE job=? AND upload IS NOT NULL AND upload_ends>?",
+          job,
+          Date.now(),
+        )
+        .toArray();
+      return row ? { token: row.token, done: row.done === 1 } : null;
+    },
     keepUpload: (token, done) =>
       void write("upload=?, uploaded=?, upload_ends=?", token, Number(done), Date.now() + UPLOAD_MS),
     activate: () => write("state='activating'"),

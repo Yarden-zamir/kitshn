@@ -1758,6 +1758,23 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       expect(calls("cf-app.assets_upload")).toHaveLength(2);
     });
 
+    it("sends a group again when the connection breaks, and asks for no receipt", async () => {
+      const fetcher = globalThis.fetch;
+      let broken = false;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+        const answer = await fetcher(url, init);
+        if (broken || !(url instanceof URL) || url.pathname !== "/op/cf-app.assets_upload") return answer;
+        broken = true;
+        throw new TypeError("fetch failed");
+      });
+      const code = await cli(["deploy"], (call) =>
+        call.path === "/op/cf-app.assets_upload" ? run({ done: true }) : (needsPage(call) ?? answer(call)),
+      );
+      expect(code, err.join("\n")).toBe(EXIT.ok);
+      expect(calls("cf-app.assets_upload")).toHaveLength(2);
+      expect(op("command.status")).toBeUndefined();
+    });
+
     it.each(["HELLO", "hello, longer", "h"])(
       "stops when a file changes after the plan (%s)",
       async (changed) => {

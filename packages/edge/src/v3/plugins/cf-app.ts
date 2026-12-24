@@ -85,18 +85,13 @@ async function deploymentOf(api: ReleaseAccount, script: string): Promise<Deploy
   }
 }
 
-/** The live version, if all visitors get the one of this deploy. */
+/** The live version, if all visitors get the one of this deploy. null: another one is live. Throws without an answer. */
 async function liveVersion(api: ReleaseAccount, script: string, tag: string) {
-  try {
-    const [only, ...others] = (await deploymentOf(api, script))?.versions ?? [];
-    if (!only || others.length > 0 || only.percentage !== 100) return null;
-    const path = `/accounts/${api.accountId}/workers/workers/${script}/versions/${only.version_id}`;
-    const { annotations } = await api.call<{ annotations?: Record<string, string> }>("GET", path);
-    return annotations?.["workers/tag"] === tag ? only.version_id : null;
-  } catch {
-    // Nobody can tell now. Never repeat the write because of that.
-    return null;
-  }
+  const [only, ...others] = (await deploymentOf(api, script))?.versions ?? [];
+  if (!only || others.length > 0 || only.percentage !== 100) return null;
+  const path = `/accounts/${api.accountId}/workers/workers/${script}/versions/${only.version_id}`;
+  const { annotations } = await api.call<{ annotations?: Record<string, string> }>("GET", path);
+  return annotations?.["workers/tag"] === tag ? only.version_id : null;
 }
 
 /** A script name that Cloudflare accepts. */
@@ -445,14 +440,16 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         shows: { cardId: TARGET },
         after: BY_CALL,
         async run({ body, start }) {
-          const token = start!.upload();
-          if (body === null || token === null)
+          const sent = start!.upload();
+          // The answer to the last group got lost, and the group comes again.
+          if (sent?.done) return { done: true };
+          if (body === null || sent === null)
             throw new PluginError("refused", refusalSentence({ reason: "no-open-deploy" }));
           const upload = checkedUpload(await config.askKey(), body);
           try {
             const jwt = await config.api.uploadAssets(
               `${account}/workers/assets/upload?base64=true`,
-              token,
+              sent.token,
               upload.contentType,
               upload.body,
             );
@@ -481,30 +478,36 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         }),
         ...onCard("control"),
         job: "deploy",
-        starts: {
-          // The values can change until the deploy is live. The approval covers their names.
-          plan: ({ vars, secrets, ...rest }) => ({
-            ...rest,
-            vars: sorted(Object.keys(vars ?? {})),
-            secrets: sorted(Object.keys(secrets ?? {})),
-          }),
-          async live(input, caller) {
-            const { script, hostnames } = scriptOf(input.cardId);
-            const next = input.hostnames ?? hostnames;
-            if (next.length > 0)
-              config.validateHostnames?.(input.cardId, next, {
-                memberId: caller.memberId,
-                passkey: caller.passkey ?? false,
-                op: "cf-app.deploy",
-                now: Date.now(),
-                previewOf: previewOfCard(config.cards.get(input.cardId)),
-              });
-            if (input.kv?.length && config.kv === undefined)
-              throw new PluginError("internal", "KV storage is not configured on this kitshn.");
-            const kv = new Map((input.kv ?? []).map((name) => [name, ""]));
-            metadataOf(input, { kv, access: { teamDomain: "", audiences: [] }, jwt: "" });
-            return workerDeployment(cf(), script);
-          },
+        async starts(input, caller) {
+          const { vars, secrets, ...rest } = input;
+          const { script, hostnames } = scriptOf(input.cardId);
+          const next = input.hostnames ?? hostnames;
+          if (next.length > 0)
+            config.validateHostnames?.(input.cardId, next, {
+              memberId: caller.memberId,
+              passkey: caller.passkey ?? false,
+              op: "cf-app.deploy",
+              now: Date.now(),
+              previewOf: previewOfCard(config.cards.get(input.cardId)),
+            });
+          if (input.kv?.length && config.kv === undefined)
+            throw new PluginError("internal", "KV storage is not configured on this kitshn.");
+          const files = input.assets?.files ?? [];
+          if (new Set(files.map(({ path }) => path)).size < files.length)
+            throw new PluginError("invalid", "The list of files names a path twice.");
+          const kv = new Map((input.kv ?? []).map((name) => [name, ""]));
+          metadataOf(input, { kv, access: { teamDomain: "", audiences: [] }, jwt: "" });
+          return {
+            plan: {
+              ...rest,
+              script,
+              ...(input.hostnames ? {} : { keeps: hostnames }),
+              // The values can change until the deploy is live. The approval covers their names.
+              vars: sorted(Object.keys(vars ?? {})),
+              secrets: sorted(Object.keys(secrets ?? {})),
+            },
+            live: await workerDeployment(cf(), script),
+          };
         },
         shows: cfDeployShows,
         after: BY_CALL,
@@ -514,7 +517,9 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
           const path = `${account}/workers/scripts/${script}`;
           let version: string | null = null;
           if (start.stopped && start.seen !== start.live) {
-            version = await liveVersion(cf(), script, start.job);
+            version = await liveVersion(cf(), script, start.job).catch(() => {
+              throw new PluginError("offline", refusalSentence({ reason: "deploy-unread" }));
+            });
             if (version === null) {
               start.end();
               throw new PluginError("refused", refusalSentence({ reason: "deploy-unconfirmed" }));
@@ -522,7 +527,8 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
           }
           if (version === null) {
             const kv = await storesOf(input.cardId, script, input.kv ?? []);
-            let jwt = start.uploaded();
+            const sent = start.upload();
+            let jwt = sent?.done ? sent.token : null;
             if (input.assets && jwt === null) {
               const { manifest, paths } = manifestOf(await config.askKey(), input.assets.files);
               const session = await config.api.call<{ jwt: string; buckets?: string[][] }>(
@@ -554,6 +560,17 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
               throw error;
             }
           }
+          // The workers.dev address would skip Access. If it cannot be turned off, a new script goes away again.
+          try {
+            await config.api.call("POST", `${path}/subdomain`, { enabled: false, previews_enabled: false });
+          } catch (error) {
+            const own = () => liveVersion(cf(), script, start.job).catch(() => null);
+            if (start.live === null && (await own()) !== null) {
+              await teardown(script);
+              start.back();
+            }
+            throw error;
+          }
           // A preview never does the scheduled work of the app a second time, whoever deploys it.
           const preview = context.caller.preview || previewOfCard(config.cards.get(input.cardId)) !== null;
           if (input.crons !== undefined && !preview)
@@ -562,17 +579,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
               `${path}/schedules`,
               input.crons.map((cron) => ({ cron })),
             );
-          // The workers.dev address would skip Access. If it cannot be turned off, a new script goes away again.
-          try {
-            await config.api.call("POST", `${path}/subdomain`, { enabled: false, previews_enabled: false });
-          } catch (error) {
-            if (start.live === null) {
-              await teardown(script);
-              start.back();
-            }
-            throw error;
-          }
-          version ??= await liveVersion(cf(), script, start.job);
+          version ??= await liveVersion(cf(), script, start.job).catch(() => null);
           config.onDeploy?.(input.cardId, {
             script,
             hostnames: input.hostnames ?? hostnames,

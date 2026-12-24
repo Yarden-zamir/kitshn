@@ -272,10 +272,50 @@ describe("a Worker deploy that stops half way", () => {
     await inCloudflare(at, (workers) => workers.live("api", "somebody-else"));
     expect(await deploy(at, agent, plan)).toMatchObject({
       ok: false,
-      error: { message: expect.stringContaining("can't tell which version is live now") },
+      error: { message: expect.stringContaining("another version is live now") },
     });
     expect(await inCloudflare(at, ({ uploads }) => uploads.length)).toBe(1);
     expect((await deploy(at, agent, plan)).askId).toEqual(expect.any(String));
+  });
+
+  it("keeps the approval while Cloudflare does not say which version is live", async () => {
+    const { at, plan } = await ready();
+    await inCloudflare(
+      at,
+      (workers) => void (workers.fail = { at: "PUT /accounts/acct/workers/scripts/api", after: true }),
+    );
+    await deploy(at, agent, plan);
+    await inCloudflare(at, (workers) => void (workers.fail = { at: "/versions/", status: 503 }));
+    expect(await deploy(at, agent, plan)).toMatchObject({
+      ok: false,
+      error: { code: "offline", message: expect.stringContaining("Run the same deploy again") },
+    });
+    expect(await deploy(at, agent, plan)).toMatchObject({
+      ok: true,
+      data: { observedVersion: expect.any(String) },
+    });
+    expect(await inCloudflare(at, ({ uploads }) => uploads.length)).toBe(1);
+    expect(await askCount(at)).toBe(1);
+  });
+
+  it("turns off the workers.dev address before anything that can fail after it", async () => {
+    const { at, plan } = await ready(false);
+    await inCloudflare(at, (workers) => void (workers.fail = { at: "/schedules", status: 400 }));
+    const timed = { ...plan, crons: ["0 * * * *"] };
+    expect(await deploy(at, ana, timed)).toMatchObject({ ok: false });
+    expect(await inCloudflare(at, ({ calls }) => calls.some((each) => each.endsWith("/subdomain")))).toBe(
+      true,
+    );
+    expect(await deploy(at, ana, timed)).toMatchObject({ ok: true });
+  });
+
+  it("does not take away a new script that somebody else replaced meanwhile", async () => {
+    const { at, plan } = await ready(false);
+    await inCloudflare(at, (workers) => {
+      workers.fail = { at: "/subdomain", status: 500, then: () => workers.live("api", "somebody-else") };
+    });
+    expect(await deploy(at, agent, plan)).toMatchObject({ ok: false });
+    expect(await inCloudflare(at, ({ scripts }) => scripts.get("api")?.tag)).toBe("somebody-else");
   });
 
   it("asks again when another version went live before it", async () => {
@@ -347,6 +387,77 @@ describe("a Worker deploy that stops half way", () => {
     expect(await inCloudflare(at, ({ scripts }) => scripts.size)).toBe(0);
     expect(await deploy(at, agent, plan)).toMatchObject({ ok: true, data: { script: "api" } });
     expect(await askCount(at)).toBe(1);
+  });
+});
+
+describe("what a Worker deploy needs", () => {
+  it.each(["a share for the deploy alone", "an approval for an hour"])(
+    "is enough for its files too: %s",
+    async (way) => {
+      const at = await seed();
+      const plan = await planOf(FILES);
+      if (way.startsWith("a share"))
+        await inDb(at.object, (sql) =>
+          putWire(sql, wire("ask-agent", { targetId: "team", who: "agent", ops: ["cf-app.deploy"] })),
+        );
+      else {
+        const { askId } = await deploy(at, agent, plan);
+        const answer = { answer: "approve", duration: "1h", targetScope: "card", opScope: "op" };
+        expect(await send(at, ana, "ask.answer", { askId, ...answer })).toMatchObject({ ok: true });
+      }
+      await uploadAll(at, agent, FILES, (await deploy(at, agent, plan)).data!.upload!);
+      expect(await deploy(at, agent, plan)).toMatchObject({ ok: true, data: { script: "api" } });
+    },
+  );
+
+  it("takes the last group again when its answer got lost", async () => {
+    const at = await seed();
+    const { data } = await deploy(at, ana, await planOf(FILES));
+    await uploadAll(at, ana, FILES, data!.upload!);
+    expect(await upload(at, ana, FILES, data!.upload!.at(-1)!)).toEqual({ ok: true, data: { done: true } });
+  });
+
+  it("is a list that names each path once", async () => {
+    const at = await seed();
+    const files = [...(await listed({ "/index.html": "one" })), ...(await listed({ "/index.html": "two" }))];
+    expect(await deploy(at, agent, await planOf(null, { assets: { files } }))).toMatchObject({
+      ok: false,
+      error: { code: "invalid", message: "The list of files names a path twice." },
+    });
+    expect(await askCount(at)).toBe(0);
+  });
+
+  it.each([
+    ["addresses", { script: "api", hostnames: ["b.example.com"] }],
+    ["script", { script: "other", hostnames: ["a.example.com"] }],
+  ])("is asked again when the %s that it keeps change", async (_, config) => {
+    const at = await seed();
+    const put = (workload: object) =>
+      inDb(at.object, (sql) => {
+        const capabilities = { workload: { driver: "cf-worker", ...workload } };
+        putCard(sql, card("api", { placeId: "place-edge", roomId: "team", capabilities }));
+        putWire(
+          sql,
+          wire("zone", { targetKind: "card", targetId: "zone-example_com", who: "agent", level: "use" }),
+        );
+      });
+    await put({ script: "api", hostnames: ["a.example.com"] });
+    const plan = await planOf(FILES);
+    await approve(at, (await deploy(at, agent, plan)).askId);
+    await uploadAll(at, agent, FILES, (await deploy(at, agent, plan)).data!.upload!);
+    await put(config);
+    expect((await deploy(at, agent, plan)).askId).toEqual(expect.any(String));
+    expect(await inCloudflare(at, ({ uploads }) => uploads)).toEqual([]);
+  });
+
+  it("ends its Job also when the card is gone", async () => {
+    const at = await seed();
+    await deploy(at, ana, await planOf(FILES));
+    expect(await send(at, ana, "card.delete", { cardId: "api" })).toMatchObject({ ok: true });
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 25 * HOUR);
+    await runInDurableObject(stub(at.object), (instance) => instance.alarm());
+    expect(await jobs(at)).toMatchObject([{ state: "failed" }]);
+    expect(await inDb(at.object, (sql) => sql.exec("SELECT 1 FROM deploy_starts").toArray())).toEqual([]);
   });
 });
 

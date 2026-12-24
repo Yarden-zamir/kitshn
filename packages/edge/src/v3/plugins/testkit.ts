@@ -49,7 +49,7 @@ export async function callPlugin(
   const registry = createRegistry([plugin]);
   const call = registry.prepare(name, input);
   const caller = { memberId: "caller" as MemberId, preview: options.preview ?? false };
-  const live = (await call.op.starts?.live(call.input, caller)) ?? null;
+  const live = (await call.op.starts?.(call.input, caller))?.live ?? null;
   return registry.run(call, {
     caller,
     now: Date.now(),
@@ -60,7 +60,7 @@ export async function callPlugin(
 
 /** A deploy that just started, as kernel/starts.ts keeps it. */
 export function memoryStart(live: string | null = null): Start {
-  let token: { readonly jwt: string; readonly done: boolean } | null = null;
+  let upload: ReturnType<Start["upload"]> = null;
   let open = true;
   return {
     job: "job-1",
@@ -68,11 +68,10 @@ export function memoryStart(live: string | null = null): Start {
     seen: live,
     stopped: false,
     open: () => open,
-    upload: () => (token?.done === false ? token.jwt : null),
-    uploaded: () => (token?.done === true ? token.jwt : null),
-    keepUpload: (jwt, done) => void (token = { jwt, done }),
+    upload: () => upload,
+    keepUpload: (token, done) => void (upload = { token, done }),
     activate: () => open,
-    back: () => void (token = null),
+    back: () => void (upload = null),
     end: () => void (open = false),
   };
 }

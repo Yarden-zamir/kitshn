@@ -161,7 +161,7 @@ export function tracks(name: string, plugins: Pick<PluginRun, "registry">) {
   )
     return false;
   const op = plugins.registry.ops.get(name)?.op;
-  return op !== undefined && op.read === undefined && !name.startsWith("release.");
+  return op !== undefined && op.read === undefined && !op.continues && !name.startsWith("release.");
 }
 
 /** A synchronous write and its receipt share a transaction. An external dispatch first records uncertainty. */

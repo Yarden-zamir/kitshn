@@ -193,9 +193,8 @@ export interface Start {
   readonly stopped: boolean;
   /** false: it ended, or a newer deploy took its place. */
   open(): boolean;
-  /** The token of the upload that waits for files, or of the one that has them all. null once it is too old. */
-  upload(): string | null;
-  uploaded(): string | null;
+  /** The upload that waits for files or has them all (`done`). null once its token is too old. */
+  upload(): { readonly token: string; readonly done: boolean } | null;
   keepUpload(token: string, done: boolean): void;
   /** Goes live now. false: a newer deploy took its place. */
   activate(): boolean;
@@ -257,14 +256,14 @@ interface OpBase<I extends Schema.Top> {
   readonly job?: JobKind;
   /**
    * A deploy that goes live some time after its approval. The approval binds `plan` instead of the whole input. The same
-   * plan again goes on with the deploy that started, and needs no second approval.
+   * plan again goes on with the deploy that started, and needs no second approval. It refuses what no approval can
+   * grant, and names the version that is live now. The kernel asks it only for a caller who can run the op or ask.
    */
-  readonly starts?: {
-    plan(input: I["Type"]): unknown;
-    /** Refuses what no approval can grant, and names the version that is live now. Only for who can run it or ask. */
-    live(input: I["Type"], caller: PluginCaller): Promise<string | null>;
-  };
-  /** The op with `starts` whose open deploy on this card the call belongs to. */
+  starts?(
+    input: I["Type"],
+    caller: PluginCaller,
+  ): Promise<{ readonly plan: unknown; readonly live: string | null }>;
+  /** The op with `starts` whose open deploy on this card the call belongs to. Whoever may start it may call this. */
   readonly continues?: string;
   /**
    * What the approver reads when a call makes an Ask (`renderAsk`), with the input fields that it hides. Besides the

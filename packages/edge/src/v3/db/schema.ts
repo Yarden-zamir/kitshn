@@ -386,8 +386,7 @@ export const TABLES = {
     due INTEGER GENERATED ALWAYS AS (json_extract(restart,'$.due')) VIRTUAL
   ) STRICT`,
   deploy_starts: `CREATE TABLE IF NOT EXISTS deploy_starts (
-    card_id TEXT PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
-    job TEXT NOT NULL, op TEXT NOT NULL, caller TEXT NOT NULL, plan TEXT NOT NULL, live TEXT, approval TEXT,
+    card_id TEXT PRIMARY KEY, job TEXT NOT NULL, op TEXT NOT NULL, caller TEXT NOT NULL, plan TEXT NOT NULL, live TEXT, approval TEXT,
     state TEXT NOT NULL CHECK (state IN ('staging','activating')),
     upload TEXT, uploaded INTEGER NOT NULL DEFAULT 0, upload_ends INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL
   ) STRICT`,

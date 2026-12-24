@@ -3095,13 +3095,12 @@ describe("/mcp", () => {
 });
 
 describe("raw upload approval boundary", () => {
-  for (const { name, input, original, replacement, result } of [
+  for (const { name, input, original, result } of [
     {
       name: "cf-app.assets_upload",
       input: { cardId: "worker" },
       original:
         '{"sha256":"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb","size":1,"type":"text/plain"}\na',
-      replacement: "b",
       result: { done: true },
     },
   ]) {
@@ -3127,19 +3126,12 @@ describe("raw upload approval boundary", () => {
         ),
       );
 
-    it(name + " offers proof only if it unlocks direct upload", async () => {
+    it(name + " offers proof to a share that needs it", async () => {
       const object = await seed();
       await open(object, "bob");
-      const grant = (asks: string | null) =>
-        inDb(object, (sql) =>
-          putWire(sql, wire("proof", { who: "bob", needsPasskey: true, asks, ops: [name] })),
-        );
-      await grant("ana");
-      expect(await upload(object, "bob", original)).toMatchObject({
-        ok: false,
-        error: { code: "refused", message: expect.stringContaining("can't cover an upload") },
-      });
-      await grant(null);
+      await inDb(object, (sql) =>
+        putWire(sql, wire("proof", { who: "bob", needsPasskey: true, ops: ["cf-app.deploy"] })),
+      );
       expect(await upload(object, "bob", original)).toMatchObject({ ok: false, error: { code: "passkey" } });
     });
 
@@ -3155,91 +3147,6 @@ describe("raw upload approval boundary", () => {
       const first = await upload(object, "agent", original);
       expect(first).toMatchObject({ ok: false, error: { code: "refused" } });
       expect(first.askId).toBeUndefined();
-    });
-
-    const legacyAsk = (object: string, approved: boolean) =>
-      runInDurableObject(stub(object), async (_, { storage }) => {
-        const { sql } = storage;
-        const graph = loadGraph(sql);
-        const requirement = {
-          targetKind: "card",
-          targetId: input.cardId as CardId,
-          level: "control",
-          op: name,
-        } as const;
-        const requirements = [requirement];
-        const text = requirementsText(name, requirements);
-        const hash = await askBinding(await askBindingKey(sql, TEST_MASTER_KEY), text, input);
-        const now = Date.now();
-        const { result } = createAsk(
-          storage,
-          graph,
-          {
-            memberId: "agent" as MemberId,
-            passkey: false,
-            preview: false,
-            ask: NO_ASK_HINT,
-            plugin: null,
-          },
-          {
-            op: name,
-            text,
-            hash,
-            after: BY_CALL,
-            requirements,
-            pending: [{ requirement, approvers: ["ana" as MemberId] }],
-          },
-          now,
-        );
-        if (result.ok || !("askId" in result)) throw new Error("Expected a legacy Ask");
-        if (!approved) return result.askId;
-        const ask = store.decideAsk(sql, result.askId, "approved")!;
-        const answer = {
-          by: "ana",
-          duration: "once",
-          targetScope: "card",
-          opScope: "op",
-          requirements,
-        } as const;
-        recordAnswer(sql, result.askId, {
-          ...answer,
-          review: reviewKey(graph, ask, decodeSpec(ask.spec), now, answer),
-        });
-        return result.askId;
-      });
-
-    it(name + " refuses a one-time answer to an old pending Ask but allows denial", async () => {
-      const object = await seed();
-      const askId = await legacyAsk(object, false);
-      const read = async () => (await op(object, "agent", "ask.read", { askId })).body.data;
-      expect(await read()).toMatchObject({
-        state: "pending",
-        nextAction: { kind: "verify", reason: "unbound" },
-      });
-      const answer = await op(object, "ana", "ask.answer", {
-        askId,
-        answer: "approve",
-        duration: "once",
-        targetScope: "card",
-        opScope: "op",
-      });
-      expect(answer.body).toMatchObject({ ok: false, error: { code: "refused" } });
-      expect(await read()).toMatchObject({ state: "pending", used: false });
-      expect((await op(object, "ana", "ask.answer", { askId, answer: "deny" })).body.ok).toBe(true);
-      expect(await read()).toMatchObject({ state: "denied" });
-    });
-
-    it(name + " neither recommends nor spends a legacy metadata-only approval", async () => {
-      const object = await seed();
-      const askId = await legacyAsk(object, true);
-      const read = async () => (await op(object, "agent", "ask.read", { askId })).body.data;
-      expect.soft(await read()).toMatchObject({
-        state: "approved",
-        used: false,
-        nextAction: { kind: "verify", reason: "unbound" },
-      });
-      expect.soft((await upload(object, "agent", replacement)).ok).toBe(false);
-      expect(await read()).toMatchObject({ used: false });
     });
   }
 });

@@ -1061,7 +1061,13 @@ async function run(
     : [];
   if (draft?.siteDrop && call.op === "card.create") {
     const requirements = [...kernelRequirements(graph, call), ...publishing];
-    const verdict = operationVerdict(graph, caller, { op: call.op, requirements, askable }, now);
+    const verdict = askableVerdict(
+      graph,
+      { caller: caller.memberId, passkey: caller.passkey },
+      requirements,
+      askable,
+      now,
+    );
     if (verdict.verdict === "refuse") {
       if (verdict.reason === "missing" && verdict.passkeyHelps)
         throw new OpFailure("passkey", "Confirm with your passkey.");
@@ -1104,7 +1110,8 @@ async function run(
       { ...cardTarget(call.input.cardId), level: "control", op: null },
     ] satisfies Requirement[];
     if (
-      operationVerdict(graph, caller, { op: call.op, requirements: workload }, now).verdict === "run" &&
+      evaluateRule(graph, { caller: caller.memberId, passkey: caller.passkey, requirements: workload }, now)
+        .verdict === "run" &&
       routesMatch(sql, graph, call.input)
     ) {
       const scoped = siteButtonRefusal(graph, caller, workload, now);
@@ -1117,7 +1124,14 @@ async function run(
   }
   if (share && !caller.preview && !plugins.command?.asked) {
     const wires = sharedAlready(graph, share);
-    const verdict = operationVerdict(graph, caller, { op: call.op, requirements, share }, now);
+    const verdict = askableVerdict(
+      graph,
+      { caller: caller.memberId, passkey: caller.passkey },
+      requirements,
+      [],
+      now,
+      share,
+    );
     // After the rule, and only for who knows the answer: they see these Wires, or an approval of theirs made them.
     if (wires !== null && verdict.verdict !== "refuse") {
       const seen = new Set(visibleGraph(graph, caller.memberId, now).wires.map((wire) => wire.id));
@@ -1526,54 +1540,6 @@ export function canClosedPrTearDown(
   return true;
 }
 
-// The Ask hash covers JSON, never a stream. Require an explicit decision for every raw upload,
-// including old Asks whose plugin is no longer present in the current registry.
-type UploadName = {
-  [K in keyof BuiltinOperations]: BuiltinOperations[K] extends { readonly body: "bytes" } ? K : never;
-}[keyof BuiltinOperations];
-const uploadBindings = {
-  "cf-app.assets_upload": "unbound",
-  "files.drop_offline": "verified-digest",
-  "site.upload_add": "verified-digest",
-  "release.upload": "release-manifest",
-} as const satisfies Record<UploadName, "unbound" | "verified-digest" | "release-manifest">;
-const unboundUpload = (op: string) =>
-  Object.hasOwn(uploadBindings, op) && uploadBindings[op as UploadName] === "unbound";
-/** The same authority check applies to passive proposals and to execution, before any Ask is opened. */
-export function operationVerdict(
-  graph: Graph,
-  caller: Pick<Caller, "memberId" | "passkey">,
-  call: {
-    op: string;
-    requirements: readonly Requirement[];
-    askable?: readonly Requirement[];
-    share?: Share;
-  },
-  now: number,
-) {
-  const rule = (passkey: boolean) =>
-    askableVerdict(
-      graph,
-      { caller: caller.memberId, passkey },
-      call.requirements,
-      call.askable ?? [],
-      now,
-      call.share,
-    );
-  const verdict = rule(caller.passkey);
-  // A one-time approval cannot bind arbitrary bytes, even after a step-up.
-  if (
-    unboundUpload(call.op) &&
-    (verdict.verdict === "ask" ||
-      (verdict.verdict === "refuse" &&
-        verdict.reason === "missing" &&
-        verdict.passkeyHelps &&
-        rule(true).verdict === "ask"))
-  )
-    return { verdict: "direct-upload" } as const;
-  return verdict;
-}
-
 const personNeeded = (op: string) =>
   new OpFailure(
     "passkey",
@@ -1682,8 +1648,8 @@ export function gate(
       }
     }
   }
-  const rule = operationVerdict(graph, caller, call, now);
-  if (rule.verdict === "direct-upload") throw refused({ reason: "upload-not-covered" });
+  const asker = { caller: caller.memberId, passkey: caller.passkey };
+  const rule = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, call.share);
   if (rule.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
     if (rule.reason === "missing" && rule.passkeyHelps) call.beforeAsk?.(false);
@@ -1864,11 +1830,11 @@ async function runPlugin(
   if (!starts) return runPrepared(storage, caller, call, rawInput, now, plugins, continues ? {} : null);
   const { cardId } = call.input as { readonly cardId: CardId };
   return inTurn(plugins.turns, cardId, async () => {
-    const plan = digest(canonicalJson(starts.plan(call.input)));
     const rule = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
     const refuses = evaluateRule(loadGraph(storage.sql), rule, now).verdict === "refuse";
-    const live = refuses ? null : await starts.live(call.input, pluginCaller(caller));
-    return runPrepared(storage, caller, call, rawInput, now, plugins, { plan, live });
+    const found = refuses ? null : await starts(call.input, pluginCaller(caller));
+    const deploy = found && { plan: digest(canonicalJson(found.plan)), live: found.live };
+    return runPrepared(storage, caller, call, rawInput, now, plugins, deploy ?? {});
   });
 }
 
@@ -2019,6 +1985,8 @@ async function runPrepared(
           plugins.command,
         );
   if (gated.kind === "ask") return gated.outcome;
+  // The caller could not deploy when this call came.
+  if (call.op.starts && !deploy?.plan) throw refused({ reason: "interrupted" });
   const previewProblem = verifyPreview?.();
   if (previewProblem) throw invalid(previewProblem);
   const used = gated.approval;
@@ -3489,7 +3457,6 @@ async function answer(
       throw refused({ reason: "grant-above-approver", share });
     }
   }
-  if (input.duration === "once" && unboundUpload(spec.op)) throw refused({ reason: "upload-not-covered" });
   // K-1780: this approval starts the Job of the Ask, so it checks now what the start needs: a connected machine, and a
   // caller who still holds the Wires of the call (its store grants are among them). The Ask holds no raw variable.
   const run = spec.run;
@@ -3702,8 +3669,6 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
   const state = askState(sql, graph, ask, now, true);
   switch (state) {
     case "pending":
-      if (unboundUpload(spec.op))
-        return step(refusalSentence({ reason: "upload-not-covered" }), { kind: "verify", reason: "unbound" });
       return step("Waiting for approval. Share askUrl with an approver, then read this Ask again.", {
         kind: "wait",
         onApproval: spec.run ? "startJob" : "returnToClient",
@@ -3786,11 +3751,6 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
         return step("The approval expired before the retry. Make the call again to make a new Ask.", {
           kind: "stop",
           reason: "expired",
-        });
-      if (unboundUpload(spec.op))
-        return step("Check the destination and contents of the upload before continuing.", {
-          kind: "verify",
-          reason: "unbound",
         });
       if (ask.caller !== caller.memberId || spec.repoRun)
         return step("Return to the original client to check the outcome.", { kind: "returnToClient" });
