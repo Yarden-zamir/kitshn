@@ -11,7 +11,7 @@ export function accessEnv(access: AppAccess): Record<string, string> {
 }
 
 /**
- * K-1908, K-822: every service of a Compose app gets the kitshn variables of the job, so the app needs no Compose
+ * K-822: every service of a Compose app gets the kitshn variables of the job, so the app needs no Compose
  * change; a value that the app sets itself wins. No file holds the notify token: the key goes in as null, and each
  * place where Compose interpolated the token (another key, a command, a label, a build arg) becomes
  * `${KITSHN_NOTIFY_TOKEN}` again, which Compose fills in from its own environment at `up`. Each name in `fromEnv` also
@@ -41,7 +41,7 @@ export function withAppEnv(
         const own = service["environment"];
         // `docker compose config --format json` gives the environment as a map; anything else is unexpected.
         if (own !== undefined && (typeof own !== "object" || own === null || Array.isArray(own)))
-          throw new Error(`the environment of the service ${name} is not a map (K-1908)`);
+          throw new Error(`the environment of the service ${name} is not a map`);
         return [name, { ...service, environment: { ...values, ...(own as Record<string, string | null>) } }];
       }),
     ),

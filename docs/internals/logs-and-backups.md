@@ -1,13 +1,13 @@
 # Logs, backups and copies of kitshn
 
-The [workload driver](../v3/architecture.md#4-logs-backups-and-jobs) selects the log transport. The daemon owns local spools and backups. A copy of kitshn itself is another thing than a backup of an app. The rules at the end describe kitshn 2.
+The [workload driver](../v3/architecture.md#4-logs-backups-and-jobs) selects the log transport. The daemon owns local spools and backups. A copy of kitshn itself is another thing than a backup of an app.
 
 ## Logs
 
-- **K-1801** A log search takes a text and a time range, and shows at most the newest 500 matching lines (`LOG_LINES`). The answer also counts every line that matched. "Live" follows new lines.
+- **K-1801** A log search of a Worker app takes a text and a time range, and shows at most the newest 500 matching lines (`LOG_LINES`). The answer also counts every line that matched. "Live" follows new lines.
 - **K-1802** [Driver contracts](../../packages/core/src/drivers.ts) declare log operations. A Card's appearance cannot enable a log viewer or change its source. Logs can reveal private data, so a read needs `use` on the Card. Public `view` alone grants no logs.
 - **K-1803** A Compose app keeps its logs on its machine, in Docker. No log line goes into the Durable Object or R2.
-- **K-1804** A Compose search goes to the daemon of the card's machine, which reads the Docker logs of that project and sends the newest matches and the count. The daemon stops a search at its time limit and says that it was cut, so the newest lines of the range may be missing. A search writes no row.
+- **K-1804** `compose.logs` goes to the daemon of the card's machine, which reads the newest lines of the Docker logs of that project, at most 5,000. It takes no text and no time range.
 - **K-1805** "Live" on a Compose card opens a Session of `compose.logs_live` (section 3 of the architecture): the op answers a Pass, and the browser goes through the relay of the Worker. It stops when the view or the Session closes, and a dropped Session gets a new Pass.
 - **K-1806** A Worker app logs to Workers Logs, which each deploy turns on. Cloudflare keeps the events, and kitshn stores none. Search uses the telemetry query API, which needs "Account > Workers Observability > Edit". Without it, the bootstrap warns, and Live still works.
 - **K-1807** "Live" on a Worker card starts a tail through the API, and the map connects to the tail address itself, so tail events cost no Worker or Durable Object request. Known limit: kitshn does not delete the tail; Cloudflare ends it after a few hours. Revisit when a script hits the limit on open tails.
@@ -76,11 +76,3 @@ A copy is one JSON file with the people, access, cards, settings and encrypted s
 - **copies/list-after** `copies.returned` works out what is left from the present state and stores no list, so an entry goes away when somebody did it or deleted its card. When nothing is left, and the bucket said which Sites have no files, kitshn forgets the return for good. See the [tests of the list](../../packages/edge/test/v3-return.test.ts).
 
 Known limit: a copy holds at most 40 MB, because kitshn builds it in memory. A map with 137 cards needs 0.06 MB. A custom icon can add up to 0.14 MB.
-
-## kitshn 2 rules that v3 still cites
-
-These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: a kitshn 2 procedure in `docs/operations/`, or a field that v3 carries over from kitshn 2.
-
-- **K-1808** "Deploy runs" lists the newest 20 deploys of the card with their state, reason and run link. A Compose deploy shows its job output. The output of a static or Worker deploy stays in GitHub Actions.
-- **K-1822** "Restore kitshn to a time…" needs a fresh passkey (K-1504) and a confirm that names what goes out of step. It rewinds everything in the Durable Object, but not Cloudflare. The next alarm makes Cloudflare match the restored state (K-408). The restart loses writes after the restore point, so the restore keeps its finish in R2 (`state/restore-pending.json`). The finish sets the job ids past the old highest one, so a late daemon result finds no other job. It records the restore with an undo bookmark and rotates the pass key (K-1771) as its last step, because the restored storage can hold a retired key.
-- **K-1831** The state export is one JSON file of every Durable Object table, with the account id and the schema version. It leaves out the one-time codes, the jobs, `deploy_cards` (the triggers of `deploys` fill it again), and each secret that `SECRET_ROWS` (`packages/edge/src/worker/backups.ts`) names: the pass key, the sealed GitHub tokens, the VAPID key and the push subscriptions. A new secret is one line there, and a test checks each line.

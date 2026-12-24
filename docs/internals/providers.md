@@ -25,20 +25,6 @@ Run `bun packages/edge/scripts/generate-contracts.ts` after a schema change. Add
 - **K-723** A PR build of kitshn gets its own prerelease, `pr-<n>-<sha12>`, for the CI of a plugin in another repo. Its tag is never an `edge-<sha12>`, so no deploy, join or daemon update picks it up, and it never touches the rolling `edge` release.
 - **K-724** The daemon names its protocol in the challenge answer and status. The [Worker](../../packages/edge/src/v3/kernel/connect.ts) limits a signed daemon from before protocol 4.8, or of another major version, to the update path. Without a key, only legacy daemons report status. The v3 daemon waits until a computer joins again (K-1708). A compatible major version alone does not prove support for [leased policy](machines.md#machine-authority).
 
-## kitshn 2 rules that v3 still cites
-
-These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: a kitshn 2 procedure in `docs/operations/`, or a field that v3 carries over from kitshn 2.
-
-- **K-709** A resource kind can carry a desired state: a JSON value of at most 64 KB that kitshn stores and pushes to every machine with that provider, without reading it. A value has a shared part, one part per machine and one part per circle. Each machine gets only the shared part, its own part and the parts of the circles that hold a card of that provider on it. A provider may send a JSON Schema of the value, so the map can edit it with generic controls. kitshn does not validate a value against the schema: the provider validates what it applies. A provider never puts a secret in desired state, because an agent reads it with "reads" (K-1730). History records each change, without Undo. `desired-init` writes a part only when it is absent, atomically with owner edits; an empty object is present. A distinct message type makes older daemons and Workers refuse initialization without writing. kitshn checks the kind against the last provider report, so the daemon sends a waiting report before it forwards `desired-set` or `desired-init`.
-- **K-722** Exec on another machine runs through kitshn, streamed, with no link. An agent on machine A sends `exec` with the target B, the command, a folder, a timeout (1 to 3,600 seconds) and its `KITSHN_ATTEST`. The answer is `running`, `waiting` with a proposal, or `ended`. Rules:
-  - Output flows only within the caller's credit (1 MiB at the start), so the process on B blocks on a full pipe and no hop buffers more. Exactly one `exec-exit` ends the run.
-  - The effect is "runs" of A (K-1730). With no mode set, the run asks the Owner, and "off" refuses.
-  - kitshn picks the provider on B from the cards that A controls on B, never from A. With several, A names one in `targetProvider`.
-  - On B the command runs as the exec user of that provider, never as the daemon user where they differ, because the daemon user holds the machine key. A non-root daemon runs it through one sudo rule for `/usr/local/lib/kitshn/exec`, which root installs with `kitshn exec install`. So a broken provider never blocks a repair. Without the rule, the provider's bridge runs it.
-  - Each run starts in `/` with a small environment and its own process group, and no profile runs. A run ends with its main process, and B ends the rest of the group, so a background process never keeps a run open.
-  - kitshn keeps each run in a table and relays each frame. An offline B ends the run at once. A daemon without `protocol-2` refuses it. History records each run at its end (K-1610).
-  - Known limit: Windows has no process groups, so a kill ends only `powershell.exe`. Revisit when Windows runs exec in use.
-
 ## Routing adapters
 
 A [routing adapter](../../packages/core/src/routing.ts) plans a complete set of claims for one operator scope. Its capabilities describe the features the adapter exposes. Planning performs no I/O. The caller checks authority, resolves targets and verifies any later application.
