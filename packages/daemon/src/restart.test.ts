@@ -272,6 +272,7 @@ describe.skipIf(process.platform === "win32")("a stop that somebody wants", () =
       import { restartSoon } from ${from("restart.ts")};
       import { runDaemon } from ${from("v3/main.ts")};
       const [folder, kind] = process.argv.slice(2);
+      if (kind === "once") process.exit(0);
       const log = () => {};
       console.log("starts");
       adopt();
@@ -303,31 +304,38 @@ describe.skipIf(process.platform === "win32")("a stop that somebody wants", () =
       stdio: "pipe",
       cwd: folder,
     });
-  }, 30_000);
+    // A Mac checks a new program at its first start, and that can take seconds. No case should pay for it.
+    const first = spawnSync(binary, [folder, "once"], { timeout: 25_000 });
+    expect(first.status).toBe(0);
+  }, 60_000);
   afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
   it.each([
     ["fails while an update waits for its confirmation", "fails", 50, 1],
     ["comes before a planned restart", "planned", 100, 0],
     ["comes while the daemon already leaves for its restart", "planned", 700, 0],
-  ])("is the end when it %s", async (_, kind, afterMs, code) => {
-    const data = join(folder, `${kind}${afterMs}`);
-    mkdirSync(data);
-    const marker = { jobId: 0, from: "v1", to: "v2", previous: binary, starts: 0, state: "pending" };
-    writeFileSync(join(data, "update.json"), JSON.stringify({ ...marker, deadline: Date.now() + 300_000 }));
-    const daemon = Bun.spawn([binary, data, kind], { stdout: "pipe", stderr: "ignore" });
-    onTestFinished(() => daemon.kill("SIGKILL"));
-    let said = "";
-    const reads = (async () => {
-      for await (const text of daemon.stdout.pipeThrough(new TextDecoderStream())) said += text;
-    })();
-    await until(() => said.includes("serves"), "the daemon", 10_000);
-    await Bun.sleep(afterMs);
-    daemon.kill("SIGTERM");
-    expect(await Promise.race([daemon.exited, Bun.sleep(5000)])).toBe(code);
-    await reads;
-    // Nothing starts again. The stop has its time, except when the restart began to close the parts already.
-    const whole = kind === "planned" && afterMs < 500 ? "closed\n" : "";
-    expect([said, existsSync(join(data, "s"))]).toEqual([`starts\nserves\n${whole}`, kind === "fails"]);
-  });
+  ])(
+    "is the end when it %s",
+    async (_, kind, afterMs, code) => {
+      const data = join(folder, `${kind}${afterMs}`);
+      mkdirSync(data);
+      const marker = { jobId: 0, from: "v1", to: "v2", previous: binary, starts: 0, state: "pending" };
+      writeFileSync(join(data, "update.json"), JSON.stringify({ ...marker, deadline: Date.now() + 300_000 }));
+      const daemon = Bun.spawn([binary, data, kind], { stdout: "pipe", stderr: "ignore" });
+      onTestFinished(() => daemon.kill("SIGKILL"));
+      let said = "";
+      const reads = (async () => {
+        for await (const text of daemon.stdout.pipeThrough(new TextDecoderStream())) said += text;
+      })();
+      await until(() => said.includes("serves"), "the daemon", 10_000);
+      await Bun.sleep(afterMs);
+      daemon.kill("SIGTERM");
+      expect(await Promise.race([daemon.exited, Bun.sleep(5000)])).toBe(code);
+      await reads;
+      // Nothing starts again. The stop has its time, except when the restart began to close the parts already.
+      const whole = kind === "planned" && afterMs < 500 ? "closed\n" : "";
+      expect([said, existsSync(join(data, "s"))]).toEqual([`starts\nserves\n${whole}`, kind === "fails"]);
+    },
+    30_000,
+  );
 });
