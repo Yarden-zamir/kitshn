@@ -120,7 +120,7 @@ import { clientGrants } from "./client-grants.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { appKey, lanCardsOf } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, type Need, type Plugin } from "../plugins/contract.ts";
-import { RequirementSchema, sha256Hex } from "./asks.ts";
+import { sha256Hex } from "./asks.ts";
 import { hostAccessOf } from "./deploy.ts";
 import { passesOn } from "../plugins/machine-contracts.ts";
 import { retiredOp } from "../plugins/registry.ts";
@@ -2611,7 +2611,10 @@ export class ConnectBridge {
       );
   }
 
-  /** `job-start`: starts a Job with no Session. Resolves with the `result` data: `{}`, or `WaitResult` with `wait`. */
+  /**
+   * `job-start`: starts a Job with no Session. Whoever calls it checked the Job, Pause and the rule in the same turn
+   * (exec.ts). Resolves with the `result` data: `{}`, or `WaitResult` with `wait`.
+   */
   startJob(
     placeId: CardId,
     jobId: JobId,
@@ -2619,27 +2622,6 @@ export class ConnectBridge {
     wait: { readonly timeoutMs: number; readonly maxBytes: number } | null,
     startTimeoutMs?: number,
   ): Promise<unknown> {
-    const sql = this.ctx.storage.sql;
-    const p = currentProjection(sql);
-    if (p) {
-      const job = store.getJob(sql, jobId);
-      const requirements = Schema.decodeUnknownOption(
-        Schema.Struct({ requirements: Schema.Array(RequirementSchema) }),
-      )(job?.progress);
-      if (
-        !job ||
-        job.placeId !== placeId ||
-        job.state !== "queued" ||
-        pauseModeOf(sql) !== "off" ||
-        Option.isNone(requirements) ||
-        !p.permits(
-          job.caller as MemberId,
-          requirements.value.requirements as readonly Requirement[],
-          Date.now(),
-        )
-      )
-        return Promise.reject(new PluginError("refused", "This Job has no current offline authority."));
-    }
     // `wait` ends before the Worker stops waiting: the daemon answers by `timeoutMs`, and a minute more covers the trip.
     const timeout = wait === null ? (startTimeoutMs ?? MACHINE_CALL_TIMEOUT_MS) : wait.timeoutMs + 60_000;
     return this.request(
