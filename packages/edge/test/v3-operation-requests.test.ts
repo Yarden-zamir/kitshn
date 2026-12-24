@@ -387,6 +387,29 @@ test("a legacy plain approval retains its duration gate", async ({ sql, run, gra
   expect(count("request_parents")).toBe(0);
 });
 
+test("another default verification time keeps a single approval in combined approvals", async ({
+  sql,
+  storage,
+  run,
+  grant,
+  count,
+  approve,
+  room,
+}) => {
+  store.putWire(sql, { ...grant, id: "legacy", who: "sam", asks: "owner", needsPasskey: false });
+  const { revision, trust } = identitySnapshot(sql);
+  changeIdentity(
+    storage,
+    { revision, trust: { ...trust, defaultAgeMs: 3_600_000 } },
+    { extendedWrites: true, supported: () => true, authorize: () => true },
+  );
+  const id = pending(await run("sam"));
+  expect(count("asks")).toBe(0);
+  approve(id);
+  expect(await run("sam")).toMatchObject({ ok: true });
+  expect(room()).toBe("Orchard");
+});
+
 test("anonymous retry needs its own continuation even with the exact parent", async ({
   run,
   allow,

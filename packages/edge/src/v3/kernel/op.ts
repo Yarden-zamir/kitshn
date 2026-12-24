@@ -156,6 +156,7 @@ import {
   mayApprove,
   normalizeWireRequirements,
   notAsked,
+  INITIAL_VERIFICATION_AGE_MS,
   principalOf,
   refusalSentence,
   type Refusal,
@@ -239,6 +240,7 @@ import {
   somebodyCanAnswer,
   versionChanged,
 } from "./ask-state.ts";
+import { trustSettings } from "../db/identity-store.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { keepApprovals } from "./ask-keep.ts";
 import type { DeployRequests } from "./operation-requests.ts";
@@ -1646,9 +1648,13 @@ function severalOf(
   if (command?.legacyAsk() || notAsked(op)) return null;
   const isMissing = (rule: Rule) => rule.verdict === "refuse" && rule.reason === "missing";
   // The page of a login verifies people in place, also whoever gives the only approval.
-  if (login)
+  if (login) {
+    const verifies = () =>
+      hasCombinedWires(graph) ||
+      trustSettings(login.sessions.sql).defaultAgeMs !== INITIAL_VERIFICATION_AGE_MS;
     return (call: SeveralCall, rule: Rule) =>
-      isMissing(rule) || hasCombinedWires(graph) ? gateSeveral(login, caller, call, command) : null;
+      isMissing(rule) || verifies() ? gateSeveral(login, caller, call, command) : null;
+  }
   if (caller.plugin !== null || caller.siteButton || caller.siteAction || caller.preview || caller.cause)
     return null;
   if (caller.memberId === EVERYONE_MEMBER_ID) return null;
