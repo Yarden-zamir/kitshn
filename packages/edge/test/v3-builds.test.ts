@@ -490,6 +490,28 @@ describe("its own repository", () => {
     expect(await calls()).toEqual(["777 ci.yml"]);
   });
 
+  it("needs no share for the fallback of its builds and for their checks", async () => {
+    await inDb(object, (sql) => {
+      for (const each of loadGraph(sql).wires.values()) if (each.who === SHOP) deleteWire(sql, each.id);
+      const on = (id: string, targetId: string, ops: string[]) =>
+        putWire(sql, wire(id, { who: SHOP, targetKind: "card", targetId, ops }));
+      on("w-hears", CARD, ["event:github.tagged"]);
+      on("w-runs", "m-a", ["events.run"]);
+    });
+    const own = build({ runOn: "m-a", secrets: undefined, fallback: "mac.yml" });
+    expect(await sync(object, run(2), [own])).toMatchObject({ ok: true, data: { changed: 1 } });
+    // Its machine sleeps.
+    expect(await stub(object).githubWebhook("d-f", tag("777"))).toMatchObject({ deliveries: 1 });
+    const kept = await inDb(object, (sql) =>
+      sql
+        .exec(
+          "SELECT target, json_extract(record, '$.silent') AS silent FROM deliveries JOIN commit_checks ON run = id",
+        )
+        .one(),
+    );
+    expect(kept).toEqual({ target: "edge-fallback", silent: null });
+  });
+
   it("applies the trust settings of the card that is linked to the repository", async () => {
     const trusted = async (id: string) => {
       const request = {

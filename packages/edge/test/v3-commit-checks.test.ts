@@ -664,6 +664,20 @@ describe("the fallback on GitHub Actions", () => {
     expect(github.runs).toHaveLength(2);
   });
 
+  it("never takes the run of another commit for its own after a lost answer", async () => {
+    const object = await seed(FALLBACK, false);
+    await tag(object);
+    github.loses = /dispatches/;
+    await tag(object);
+    await passes(object, MINUTE);
+    const [first, second, ...more] = github.runs;
+    expect(more).toEqual([]);
+    github.end("success", first);
+    github.end("failure", second);
+    await passes(object, 60 * MINUTE);
+    expect(github.checks.map(({ conclusion }) => conclusion)).toEqual(["success", "failure"]);
+  });
+
   it("finds the run of a GitHub that names none in its answer", async () => {
     github.namesRun = false;
     const object = await seed(FALLBACK, false);
