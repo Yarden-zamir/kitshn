@@ -55,7 +55,7 @@ function door(cloudflare: LocalCloudflare, audience: (path: string) => string, p
       (token) => token["client_id"] === id && token["client_secret"] === secret,
     );
     const token = machine ? await cloudflare.login({ common_name: String(id) }, audience(url!)) : person;
-    return { ...headers, host: HOST, ...(token ? { "cf-access-jwt-assertion": token } : {}) };
+    return { ...headers, ...(token ? { "cf-access-jwt-assertion": token } : {}) };
   };
   const server = createServer(async (request, response) => {
     const { method, url } = request;
