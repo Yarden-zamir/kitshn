@@ -4,7 +4,10 @@ import {
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
   canonicalJson,
+  cardTarget,
+  evaluateRule,
   kernelOps,
+  leavesOf,
   askBinding,
   targetKey,
   showValue,
@@ -12,6 +15,8 @@ import {
   type Requirement,
   suppliedIcon,
   type AskId,
+  type CardId,
+  type Graph,
   type MemberId,
   type VerificationMethod,
   line,
@@ -72,6 +77,33 @@ export interface OperationRequest extends OperationHooks {
   login: Authenticated["login"];
   parentId?: string;
 }
+
+const MAKES_APP = "deploy.ensure_card";
+/** What a deploy replaces. An app that does not exist yet has one state. */
+const appState = (sql: SqlStorage, card: Parameters<typeof siteState>[1] | undefined) =>
+  card ? siteState(sql, card) : "new";
+
+/** What one person alone may do: `may` gets their login, and whether they proved themselves. */
+export type May = (test: (leaf: MemberId, proved: boolean) => boolean) => boolean;
+/**
+ * Whether one of the people who must say yes can give this right alone (`deploys/new-app`). A right with a condition of
+ * its own cannot be lent, so nobody counts as proved.
+ */
+export const lender =
+  (graph: Graph, caller: MemberId, readers: readonly MemberId[]): May =>
+  (test) =>
+    readers.some(
+      (id) =>
+        id !== caller &&
+        id !== EVERYONE_MEMBER_ID &&
+        graph.members.has(id) &&
+        leavesOf(graph, id).size > 0 &&
+        [...leavesOf(graph, id)].every((leaf) => test(leaf, false)),
+    );
+const runs = (graph: Graph, caller: MemberId, passkey: boolean, need: Requirement, now: number) =>
+  evaluateRule(graph, { caller, passkey, requirements: [need] }, now).verdict === "run";
+export const lends = (may: May, graph: Graph, need: Requirement, now: number) =>
+  may((leaf, proved) => runs(graph, leaf, proved, need, now));
 
 /** `id`: the request that it runs on. */
 type Execute = (id?: string) => OpOutcome;
@@ -183,27 +215,27 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       const { review } = projection;
       if (!scope.checkK105(s.now()).ok) return null;
       if (deploys(review)) {
-        const { cardId, before, text, lines, requirements, after, names } = review.input;
-        const card = scope.cards.get(cardId);
+        const { cardId, before, text, lines, requirements, lent = [], subjects, after, names } = review.input;
         const { untilStart } = bindsOf(op);
-        if (!card || (siteState(s.sql, card) !== before && !(untilStart && hasStart(s.sql, id)))) return null;
-        const answers = heardNow(
-          s.sql,
-          loadGraph(s.sql),
-          names.readers,
-          s.now(),
-          origin.caller as MemberId,
-          names.asked,
-        );
+        if (appState(s.sql, scope.cards.get(cardId)) !== before && !(untilStart && hasStart(s.sql, id)))
+          return null;
+        const graph = loadGraph(s.sql);
+        const caller = origin.caller as MemberId;
+        const may = lender(graph, caller, names.readers);
+        if (!lent.every((need) => lends(may, graph, need, s.now()))) return null;
+        const answers = heardNow(s.sql, graph, names.readers, s.now(), caller, names.asked);
         if (heardAs({ argsHash: before }, answers) !== names.heard) return null;
         return {
-          target: targetKey(requirements[0]!),
+          target: targetKey(cardTarget(cardId)),
           replaces: true,
           completion: "retry",
           revision: "site-v1",
+          lent,
+          readers: names.readers,
           spec: {
             op,
             text,
+            ...(subjects ? { subjects } : {}),
             // `before` compares the parts of the card, and only until the deploy starts.
             ...(untilStart ? { fields: [] } : {}),
             ...classified(lines, after ?? BY_CALL),
@@ -288,7 +320,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       result = start.execute(id);
       if (!result.result.ok) throw new Error("Operation failed before confirmation");
       // A deploy only starts here. It confirms once it is live.
-      return isDeploy(op) ? "committed" : "confirmed";
+      return isDeploy(op) && op !== MAKES_APP ? "committed" : "confirmed";
     },
   };
   return { kernel, result: () => result };
@@ -346,27 +378,26 @@ export function deployRequests(hooks: OperationHooks) {
      */
     async start(
       caller: Asker & { noAsk?: boolean; oidcRunAttempt?: string | null },
-      deploy: Pick<Deploy, "op"> & Omit<Deploy["input"], "before" | "lines" | "names">,
+      deploy: Pick<Deploy, "op"> & Omit<Deploy["input"], "before" | "text" | "lines" | "names">,
       /** What the approvals bind besides the page. */
       bind: { readonly key: Uint8Array<ArrayBuffer>; readonly [part: string]: unknown },
-      linesOf: (names: AskNames) => readonly AskLine[],
+      /** The page. It names only what everybody who reads it may see. */
+      pageOf: (names: AskNames) => Pick<Deploy["input"], "text" | "lines">,
       execute: Execute,
       started = () => false,
     ) {
       const { sql } = sessions;
       const { op, ...plan } = deploy;
-      const { cardId, text } = plan;
       const graph = loadGraph(sql);
-      const card = graph.cards.get(cardId);
+      const before = appState(sql, graph.cards.get(plan.cardId));
       const readers = readersOf(caller.memberId, plan.requirements);
-      if (!card || !readers) return;
-      const before = siteState(sql, card);
+      if ((before === "new") !== (op === MAKES_APP) || !readers) return;
       const asked: Asked = new Map();
-      const lines = linesOf(askNames(sql, graph, readers, sessions.now(), caller.memberId, asked));
+      const page = pageOf(askNames(sql, graph, readers, sessions.now(), caller.memberId, asked));
       const heard = heardAs({ argsHash: before }, [...asked.values()]);
-      const input = { ...plan, before, lines, names: { readers, asked: [...asked.keys()], heard } };
+      const input = { ...plan, ...page, before, names: { readers, asked: [...asked.keys()], heard } };
       const { key, ...more } = bind;
-      const argsHash = await askBinding(key, text, { deploy: input, ...more });
+      const argsHash = await askBinding(key, page.text, { deploy: input, ...more });
       if (started()) return;
       const asks = repoRunOf(loadGraph(sessions.sql), caller);
       if (asks && newerAsks(sessions.sql, input.cardId, asks))
@@ -388,6 +419,20 @@ export function deployRequests(hooks: OperationHooks) {
       )!;
     },
     readers: readersOf,
+    /** Where the open request of this caller puts the new app. */
+    askedPlace: (caller: MemberId, cardId: CardId) =>
+      sessions.sql
+        .exec<{ place: CardId }>(
+          `SELECT json_extract(projection,'$.review.input.place') AS place
+            FROM request_operation_refs JOIN request_parents ON id=parent
+            WHERE closed IS NULL AND expires_at>? AND json_extract(projection,'$.review.op')=?
+              AND json_extract(projection,'$.review.input.cardId')=? AND json_extract(projection,'$.identity.memberId')=?`,
+          sessions.now(),
+          MAKES_APP,
+          cardId,
+          caller,
+        )
+        .toArray()[0]?.place,
     /** Whether a deploy that started on this request may still go live. */
     holds: (id: string) => requests().holds(id),
     confirm: (id: string) => requests().confirm(id),

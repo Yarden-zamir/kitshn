@@ -1988,11 +1988,10 @@ async function runPrepared(
       {
         op: name as Deploy["op"],
         cardId: same!.card_id,
-        text: reviewText,
         requirements: call.requirements,
       },
       { key: plugins.askKey, plan: deploy.plan, live: deploy.live },
-      (names) => inputLines({ shows, ask: call.op.ask }, input, names, false),
+      (names) => ({ text: reviewText, lines: inputLines({ shows, ask: call.op.ask }, input, names, false) }),
       (id) => {
         started = begin(id ?? null);
         return { result: { ok: true, data: null }, events: [] };

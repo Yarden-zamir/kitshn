@@ -1063,17 +1063,20 @@ export function releasePlugin(
       let other: SiteRelease | null = null;
       const answer = await combined.start(
         caller,
-        { op: OP, cardId, text, requirements, ...(after ? { after } : {}) },
+        { op: OP, cardId, requirements, ...(after ? { after } : {}) },
         { key, ...bind },
-        (names) => [
-          ...(transition
-            ? moveLines(
-                transition,
-                placeId === PLACE_EDGE_ID ? "kitshn itself" : said`${names.card(placeId)}`.text,
-              )
-            : []),
-          ...releaseLines(view, names),
-        ],
+        (names) => ({
+          text: render(said`${names.card(cardId)}`.text),
+          lines: [
+            ...(transition
+              ? moveLines(
+                  transition,
+                  placeId === PLACE_EDGE_ID ? "kitshn itself" : said`${names.card(placeId)}`.text,
+                )
+              : []),
+            ...releaseLines(view, names),
+          ],
+        }),
         (combinedId) => ({ result: { ok: true, data: begin(combinedId) }, events: [] }),
         () => (other = startedRow({ retire, previousMachineSite })) !== null,
       );

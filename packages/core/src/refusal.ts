@@ -126,6 +126,10 @@ const REASONS = {
     "Another deploy of this app started, or somebody changed your access.",
     "Run the deploy again if you still want this version.",
   ),
+  "service-asks-one": says(
+    "Several people can't approve a service yet.",
+    "Ask an owner for a share that needs one approval or none.",
+  ),
   "deploy-unread": says(
     "The deploy stopped while it went live, and Cloudflare doesn't say now which version is live.",
     "Run the same deploy again in a minute.",

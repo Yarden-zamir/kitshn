@@ -779,6 +779,18 @@ export const ownRequest = (
     ? { text: spec.newApp.text, approver: spec.newApp.owner ? "an owner" : "an approver" }
     : null;
 
+/** Whether anyone can call this proxy already, and so spend its key. */
+export const spendsOpenly = (graph: Graph, cardId: CardId, now: number) =>
+  graph.cards.has(cardId) &&
+  effectiveWires(graph, cardTarget(cardId)).some(
+    (wire) =>
+      wire.who === EVERYONE_MEMBER_ID &&
+      isActive(wire, now) &&
+      wire.asks === null &&
+      (wire.level === "use" || wire.level === "control") &&
+      (wire.ops === null || wire.ops.some((pattern) => opPatternCovers(pattern, PROXY_CALL_OP))),
+  );
+
 /**
  * The deploy part of an Ask for the Approval UI. The Rooms and Members that the approver may pick for its own
  * Wires go only to a viewer who is not the caller, so a repo that asks learns no names of the map.
@@ -805,16 +817,6 @@ function deployView(
       },
       now,
     ).verdict === "run";
-  const publicSpendOf = (cardId: CardId) =>
-    graph.cards.has(cardId) &&
-    effectiveWires(graph, cardTarget(cardId)).some(
-      (wire) =>
-        wire.who === EVERYONE_MEMBER_ID &&
-        isActive(wire, now) &&
-        wire.asks === null &&
-        (wire.level === "use" || wire.level === "control") &&
-        (wire.ops === null || wire.ops.some((pattern) => opPatternCovers(pattern, PROXY_CALL_OP))),
-    );
   return {
     roomId: deploy.roomId,
     roomName: graph.rooms.get(deploy.roomId as RoomId)?.name ?? deploy.roomId,
@@ -853,7 +855,7 @@ function deployView(
             return {
               cardId,
               name: card ? cardTitle(card) : cardId,
-              publicSpend: canSee ? publicSpendOf(target) : false,
+              publicSpend: canSee ? spendsOpenly(graph, target, now) : false,
             };
           }),
         }
@@ -1700,7 +1702,7 @@ export function decisionDetails(
 }
 
 /** Whether a card in this Room opens to people who did not sign in. */
-const isOpen = (ordinary: Graph, id: RoomId, now: number) =>
+export const isOpen = (ordinary: Graph, id: RoomId, now: number) =>
   effectiveAudience(reviewGraph(ordinary), roomTarget(id), now).grants.some(
     (grant) => grant.leafId === EVERYONE_MEMBER_ID,
   );
