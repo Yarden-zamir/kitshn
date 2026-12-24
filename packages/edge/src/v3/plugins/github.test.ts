@@ -358,8 +358,9 @@ const run = (repoId: string) => ({ repoId, repo: "ann/site" });
 describe("github ops", () => {
   const repoCard = {
     id: "repo1",
-    kind: "repo",
-    body: { repo: "ann/site", repoId: "42", previewTrust: "strict", trustedRefs: ["refs/heads/main"] },
+    capabilities: {
+      repo: { repo: "ann/site", repoId: "42", previewTrust: "strict", trustedRefs: ["refs/heads/main"] },
+    },
   };
 
   async function plugin(card = repoCard) {
@@ -464,7 +465,7 @@ describe("github ops", () => {
         true,
       ).map(({ text }) => text);
     const { github, links } = await plugin();
-    const card = repoCard.body;
+    const card = repoCard.capabilities.repo;
     const strict = "Previews deploy without a question for: the owner of the repository";
     expect(says({ repo: "Ann/Site" }, card)).toContain(strict);
     await callPlugin(github, "github.link_repo", { cardId: "repo1", repo: "Ann/Site" });
@@ -474,7 +475,7 @@ describe("github ops", () => {
     await callPlugin(github, "github.link_repo", { cardId: "repo1", repo: "ann/old-name" });
     expect(links.at(-1)?.repo).toEqual({ repo: "ann/site", repoId: "42" });
     // The page says that the settings stay, so the call must not carry them over to another repository.
-    const moved = await plugin({ ...repoCard, body: { ...card, repoId: "41" } });
+    const moved = await plugin({ ...repoCard, capabilities: { repo: { ...card, repoId: "41" } } });
     await expect(
       callPlugin(moved.github, "github.link_repo", { cardId: "repo1", repo: "ann/site" }),
     ).rejects.toThrow("That name now points to a different GitHub repository. Review it again.");
@@ -676,7 +677,7 @@ describe("github ops", () => {
     const { keys } = await jwtSigner();
     const unlinked = githubPlugin({
       verify: { audiences: [AUDIENCE], ownerIds: ["7"], keys },
-      cards: cardsOf({ id: "old", kind: "repo", body: { repo: "ann/old" } }),
+      cards: cardsOf({ id: "old", capabilities: { repo: { repo: "ann/old" } } }),
       app: {} as never,
       runs: { allow: () => {} },
       linkRepo: async () => "change",

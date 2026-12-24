@@ -18,9 +18,11 @@ import { ACCESS_KIND } from "../kernel/kinds.ts";
 import { ICON_LIMIT, ICON_TYPES } from "kitshn/icon";
 import { ACTION_TRIGGERS } from "../../../../kitshn/src/v3/recipe.ts";
 import {
+  AUTO_SETS,
   BUILT_IN_CAPABILITIES,
   CARD_TAGS,
   DEPLOY_SET_ID,
+  DEPLOY_SET_NAME,
   EXTERNAL_PREFIX,
   KERNEL_SETS,
   LINK_RELATIONS,
@@ -35,9 +37,6 @@ import {
 import { LOGIN_NAME } from "./identity-schema.ts";
 import { storageKey } from "./cost.ts";
 import { OAUTH_INDEXES, OAUTH_TABLES } from "./oauth-schema.ts";
-import { migrateExecutions } from "../kernel/execution-schema.ts";
-import { migrateCardsToCapabilities, migrateHistoryFileToSite } from "./migrate-capabilities.ts";
-import { insertAutoSets, migratePlaceLabels } from "./migrate-sets.ts";
 
 /**
  * The relational SQLite schema of the v3 Durable Object (docs/v3/architecture.md section 5).
@@ -48,7 +47,7 @@ import { insertAutoSets, migratePlaceLabels } from "./migrate-sets.ts";
 
 export const LEVELS = ["view", "use", "control"] as const;
 export const TARGET_KINDS = ["room", "card"] as const;
-/** The `kind` column of `members`. An identity is a `set` row with `identity = 1` (schema 6), so its leaves are edges. */
+/** The `kind` column of `members`. An identity is a `set` row with `identity = 1`, so its leaves are edges. */
 export const MEMBER_KINDS = ["leaf", "set"] as const;
 
 export type Level = (typeof LEVELS)[number];
@@ -59,57 +58,6 @@ export const sqlList = (values: ReadonlyArray<string>) => values.map((value) => 
 
 const bool = (column: string) => `${column} INTEGER NOT NULL DEFAULT 0 CHECK (${column} IN (0, 1))`;
 const json = (column: string) => `${column} TEXT NOT NULL CHECK (json_valid(${column}))`;
-
-/**
- * The `jobs` table under `name`, so the schema 3 migration can rebuild it with the current CHECK lists. `exit_code` and
- * `signal`: how its process ended (`exit_code` is null when a signal ended it). `notify`: push the caller at its end.
- */
-const jobsTable = (name: string) => `CREATE TABLE ${name} (
-    id TEXT PRIMARY KEY,
-    place_id TEXT REFERENCES cards (id) ON DELETE SET NULL,
-    card_id TEXT REFERENCES cards (id) ON DELETE SET NULL,
-    kind TEXT NOT NULL CHECK (kind IN (${sqlList(JOB_KINDS)})),
-    caller TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN (${sqlList(JOB_STATES)})),
-    progress TEXT CHECK (progress IS NULL OR json_valid(progress)),
-    summary TEXT,
-    created_at INTEGER NOT NULL,
-    exit_code INTEGER,
-    signal TEXT,
-    ended_at INTEGER,
-    ${bool("notify")}
-  ) STRICT`;
-
-/** Schema 8 made `action_schedules` with a cron `schedule` on every row; schema 11 rebuilds it with `trigger`. */
-const ACTION_SCHEDULES_V8 = `CREATE TABLE IF NOT EXISTS action_schedules (
-    card_id TEXT NOT NULL,
-    action_name TEXT NOT NULL,
-    schedule TEXT NOT NULL,
-    next_run_at INTEGER NOT NULL,
-    last_run_at INTEGER,
-    last_job_id TEXT,
-    last_outcome TEXT,
-    PRIMARY KEY (card_id, action_name)
-  ) STRICT`;
-
-/**
- * One row per Action that starts on its own: a cron `schedule` (with `next_run_at`), a `trigger`, or both, and the
- * built-in daily backup (`BACKUP_SCHEDULE` of schedules.ts). `last_*` is what the last such run did, for `concurrency`
- * and the map.
- */
-const actionSchedulesTable = (name: string) => `CREATE TABLE IF NOT EXISTS ${name} (
-    card_id TEXT NOT NULL,
-    action_name TEXT NOT NULL,
-    schedule TEXT,
-    next_run_at INTEGER,
-    trigger TEXT CHECK (trigger IS NULL OR trigger IN (${sqlList(ACTION_TRIGGERS)})),
-    last_run_at INTEGER,
-    last_job_id TEXT,
-    last_outcome TEXT,
-    PRIMARY KEY (card_id, action_name),
-    CHECK ((schedule IS NULL) = (next_run_at IS NULL)),
-    CHECK (schedule IS NOT NULL OR trigger IS NOT NULL)
-  ) STRICT`;
 
 const cardCapabilitiesTable = (name: string) =>
   `CREATE TABLE IF NOT EXISTS ${name} (
@@ -140,7 +88,6 @@ export const TABLES = {
   )`,
   // The same shape as the v2 `meta`, so both schemas can share it during the in-place import.
   meta: "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-  // Schema 4 dropped the `public` column of `rooms` and `cards`: an `everyone` Wire took its place.
   rooms: `CREATE TABLE rooms (
     id TEXT PRIMARY KEY,
     parent_room_id TEXT REFERENCES rooms (id) ON DELETE RESTRICT CHECK (parent_room_id != id),
@@ -187,6 +134,7 @@ export const TABLES = {
     applied_version INTEGER,
     error TEXT,
     retry_at INTEGER,
+    generation TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (card_id, capability)
   ) STRICT`,
   members: `CREATE TABLE members (
@@ -195,6 +143,8 @@ export const TABLES = {
     verifier TEXT,
     external_id TEXT,
     ${json("body")},
+    identity INTEGER NOT NULL DEFAULT 0 CHECK (identity IN (0, 1) AND (identity = 0 OR kind = 'set')),
+    managed_by TEXT CHECK (managed_by IS NULL OR (kind = 'set' AND identity = 0 AND json_valid(managed_by))),
     CHECK ((kind = 'leaf' AND verifier IS NOT NULL AND external_id IS NOT NULL)
       OR (kind = 'set' AND verifier IS NULL AND external_id IS NULL)),
     UNIQUE (verifier, external_id)
@@ -224,9 +174,26 @@ export const TABLES = {
     member TEXT NOT NULL,
     summary TEXT NOT NULL,
     ${json("patch")},
-    undoes INTEGER REFERENCES changes (id) ON DELETE SET NULL
+    undoes INTEGER REFERENCES changes (id) ON DELETE SET NULL,
+    undo_blocked TEXT
   ) STRICT`,
-  jobs: jobsTable("jobs"),
+  // `exit_code` and `signal`: how its process ended (`exit_code` is null when a signal ended it). `notify`: push the
+  // caller at its end.
+  jobs: `CREATE TABLE jobs (
+    id TEXT PRIMARY KEY,
+    place_id TEXT REFERENCES cards (id) ON DELETE SET NULL,
+    card_id TEXT REFERENCES cards (id) ON DELETE SET NULL,
+    kind TEXT NOT NULL CHECK (kind IN (${sqlList(JOB_KINDS)})),
+    caller TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN (${sqlList(JOB_STATES)})),
+    progress TEXT CHECK (progress IS NULL OR json_valid(progress)),
+    summary TEXT,
+    created_at INTEGER NOT NULL,
+    exit_code INTEGER,
+    signal TEXT,
+    ended_at INTEGER,
+    ${bool("notify")}
+  ) STRICT`,
   asks: `CREATE TABLE asks (
     id TEXT PRIMARY KEY,
     caller TEXT NOT NULL REFERENCES members (id) ON DELETE CASCADE,
@@ -300,9 +267,27 @@ export const TABLES = {
     created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL
   ) STRICT`,
-  // Scheduled card Actions (kernel/schedules.ts): the run cursor of each Action with a `schedule` in a card body. The
-  // kernel rebuilds the rows from the card bodies after every graph change, so no foreign key.
-  action_schedules: actionSchedulesTable("action_schedules"),
+  // One row per Action that starts on its own (kernel/schedules.ts): a cron `schedule` (with `next_run_at`), a
+  // `trigger`, or both, and the built-in daily backup (`BACKUP_SCHEDULE`). `last_*` is what the last such run did, for
+  // `concurrency` and the map, and `consecutive_failures` its health. The kernel rebuilds the rows from the cards after
+  // every graph change, so no foreign key, and a run never bumps a capability version or lands in History.
+  action_schedules: `CREATE TABLE action_schedules (
+    card_id TEXT NOT NULL,
+    action_name TEXT NOT NULL,
+    schedule TEXT,
+    next_run_at INTEGER,
+    trigger TEXT CHECK (trigger IS NULL OR trigger IN (${sqlList(ACTION_TRIGGERS)})),
+    last_run_at INTEGER,
+    last_job_id TEXT,
+    last_outcome TEXT,
+    last_status TEXT CHECK (last_status IS NULL OR last_status IN ('ok', 'failing')),
+    last_checked_at INTEGER,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0),
+    last_error TEXT,
+    PRIMARY KEY (card_id, action_name),
+    CHECK ((schedule IS NULL) = (next_run_at IS NULL)),
+    CHECK (schedule IS NOT NULL OR trigger IS NOT NULL)
+  ) STRICT`,
   // Subscriptions to typed events (kernel/pubsub.ts). `owner` is the subscriber: each delivery runs under its Wires,
   // checked again at every delivery. `spec` is the `SubscriptionSpec` of `@kitshn/core`. WITHOUT ROWID: the text key
   // is the table itself, so a write touches no extra key index.
@@ -314,7 +299,9 @@ export const TABLES = {
     subject_id TEXT NOT NULL,
     ${json("spec")} CHECK (json_type(spec) = 'object'),
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+    retired_at INTEGER
   ) STRICT, WITHOUT ROWID`,
   // One row per event that one subscription takes (kernel/pubsub.ts). `(subscription_id, event_source, event_id)` is
   // the inbox of the subscriber, so an event reaches it once. `attempt` counts the leases and is the fencing token of
@@ -322,7 +309,8 @@ export const TABLES = {
   // snooze gave back since then, so `attempt - attempt_base - snoozes` is what the retries spent. `place_id` is the
   // machine of the lease, or the one that `wait-for-place` waits for; `last_place_id` the machine whose lease ran out
   // under `retry-elsewhere`, which runs it again only when no other machine can. No foreign key on it: the card may go,
-  // and the claim checks it again.
+  // and the claim checks it again. `fallback = 1` runs the `fallback` op of the subscription in place of its handler, and
+  // only `place-edge` claims it. A delivery owns its attempts: `attempts` is in the same row as the lease.
   deliveries: `CREATE TABLE IF NOT EXISTS deliveries (
     id TEXT PRIMARY KEY,
     subscription_id TEXT NOT NULL REFERENCES event_subscriptions (id) ON DELETE CASCADE,
@@ -345,6 +333,15 @@ export const TABLES = {
     error TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
+    fallback INTEGER NOT NULL DEFAULT 0 CHECK (fallback IN (0, 1)),
+    subscription_version INTEGER NOT NULL DEFAULT 1 CHECK (subscription_version > 0),
+    target TEXT NOT NULL DEFAULT 'machine' CHECK (target IN ('machine', 'edge-op', 'edge-fallback')),
+    attempts TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(attempts) AND json_type(attempts) = 'array'),
+    receipt TEXT,
+    command_id TEXT,
+    parent_execution_id TEXT,
+    debounce_key TEXT,
+    throttle_key TEXT,
     UNIQUE (subscription_id, event_source, event_id),
     CHECK ((state = 'leased') = (lease_until IS NOT NULL)),
     CHECK (state != 'pending' OR next_at IS NOT NULL)
@@ -426,6 +423,42 @@ const reachedFromNewMember = `WITH RECURSIVE reached (id) AS (
     SELECT NEW.member_id UNION SELECT e.member_id FROM member_edges e JOIN reached r ON e.set_id = r.id
   ) SELECT 1 FROM reached WHERE id = NEW.set_id`;
 
+/**
+ * The built-in `place-edge` card stays a place of the edge: no delete, no loss of its `place` capability, and no other
+ * card claims `kind: "edge"`.
+ */
+const PLACE_EDGE_CAPABILITY_TRIGGERS = [
+  `CREATE TRIGGER IF NOT EXISTS card_capabilities_place_edge_delete BEFORE DELETE ON card_capabilities
+   WHEN OLD.card_id = '${PLACE_EDGE_ID}' AND OLD.capability = 'place'
+   BEGIN ${fail("the place-edge card stays a place")}; END`,
+  `CREATE TRIGGER IF NOT EXISTS card_capabilities_place_edge_kind BEFORE UPDATE OF config ON card_capabilities
+   WHEN NEW.capability = 'place' AND (NEW.card_id = '${PLACE_EDGE_ID}') != (json_extract(NEW.config, '$.kind') IS 'edge')
+   BEGIN ${fail("only place-edge is a place of kind edge")}; END`,
+  `CREATE TRIGGER IF NOT EXISTS card_capabilities_place_edge_kind_insert BEFORE INSERT ON card_capabilities
+   WHEN NEW.capability = 'place' AND (NEW.card_id = '${PLACE_EDGE_ID}') != (json_extract(NEW.config, '$.kind') IS 'edge')
+   BEGIN ${fail("only place-edge is a place of kind edge")}; END`,
+];
+
+// Invalidate every graph projection, including changes made by cascades and set-maintenance triggers.
+// A counter would let a different transaction reuse the revision of a rolled-back write.
+const graphTables = [
+  "rooms",
+  "cards",
+  "card_capabilities",
+  "card_links",
+  "card_tags",
+  "members",
+  "member_edges",
+  "wires",
+] as const satisfies readonly TableName[];
+const graphInvalidation = graphTables.flatMap((table) =>
+  ["INSERT", "UPDATE", "DELETE"].map(
+    (action) =>
+      `CREATE TRIGGER IF NOT EXISTS graph_${table}_${action} AFTER ${action} ON ${table}
+   BEGIN UPDATE meta SET value=hex(randomblob(16)) WHERE key='graph_revision'; END`,
+  ),
+);
+
 const TRIGGERS = [
   // Depth <= 1: a Folder's parent is a top-level Room, and a Room with Folders cannot become a Folder.
   `CREATE TRIGGER rooms_depth_insert BEFORE INSERT ON rooms
@@ -469,6 +502,48 @@ const TRIGGERS = [
    BEGIN ${fail("member edge: delete and insert instead")}; END`,
   `CREATE TRIGGER members_kind_update BEFORE UPDATE OF kind ON members WHEN NEW.kind != OLD.kind
    BEGIN ${fail("member kind does not change")}; END`,
+  `CREATE TRIGGER rooms_top_delete BEFORE DELETE ON rooms WHEN OLD.id = '${KITSHN_ROOM_ID}'
+   BEGIN ${fail("the kitshn room stays")}; END`,
+  // The built-in `everyone` Member stays: no delete and no edit (`member.set` refuses it first).
+  `CREATE TRIGGER members_everyone_delete BEFORE DELETE ON members WHEN OLD.id = '${EVERYONE_MEMBER_ID}'
+   BEGIN ${fail("the everyone member stays")}; END`,
+  `CREATE TRIGGER members_everyone_update BEFORE UPDATE ON members WHEN OLD.id = '${EVERYONE_MEMBER_ID}'
+   BEGIN ${fail("the everyone member does not change")}; END`,
+  // Only the built-in Member has the `everyone` verifier. A set may hold `everyone` like any other Member.
+  `CREATE TRIGGER members_everyone_verifier BEFORE INSERT ON members
+   WHEN NEW.verifier = 'everyone' AND NEW.id != '${EVERYONE_MEMBER_ID}'
+   BEGIN ${fail("only the everyone member has the everyone verifier")}; END`,
+  `CREATE TRIGGER members_everyone_verifier_update BEFORE UPDATE OF verifier ON members
+   WHEN NEW.verifier = 'everyone' AND NEW.id != '${EVERYONE_MEMBER_ID}'
+   BEGIN ${fail("only the everyone member has the everyone verifier")}; END`,
+  `CREATE TRIGGER members_identity_update BEFORE UPDATE OF identity ON members WHEN NEW.identity != OLD.identity
+   BEGIN ${fail("member kind does not change")}; END`,
+  `CREATE TRIGGER member_edges_identity_leaf BEFORE INSERT ON member_edges
+   WHEN (SELECT identity FROM members WHERE id = NEW.set_id) = 1
+     AND (NEW.member_id = '${EVERYONE_MEMBER_ID}' OR (SELECT kind FROM members WHERE id = NEW.member_id) != 'leaf')
+   BEGIN ${fail("member edge: an identity holds only leaves")}; END`,
+  `CREATE TRIGGER member_edges_one_identity BEFORE INSERT ON member_edges
+   WHEN (SELECT identity FROM members WHERE id = NEW.set_id) = 1 AND EXISTS (
+     SELECT 1 FROM member_edges e JOIN members m ON m.id = e.set_id WHERE e.member_id = NEW.member_id AND m.identity = 1)
+   BEGIN ${fail("member edge: the leaf sits in another identity")}; END`,
+  `CREATE TRIGGER cards_place_edge_delete BEFORE DELETE ON cards WHEN OLD.id = '${PLACE_EDGE_ID}'
+   BEGIN ${fail("the place-edge card stays")}; END`,
+  ...PLACE_EDGE_CAPABILITY_TRIGGERS,
+  // An automated set (`managed_by`) stays and keeps its owner.
+  `CREATE TRIGGER members_managed_update BEFORE UPDATE OF managed_by ON members
+   WHEN NEW.managed_by IS NOT OLD.managed_by
+   BEGIN ${fail("an automated set keeps its owner")}; END`,
+  `CREATE TRIGGER members_managed_delete BEFORE DELETE ON members WHEN OLD.managed_by IS NOT NULL
+   BEGIN ${fail("an automated set stays")}; END`,
+  // K-610: without Deploy machines no first deploy finds a machine, after the Undo window too.
+  `CREATE TRIGGER members_deploy_set_delete BEFORE DELETE ON members WHEN OLD.id = '${DEPLOY_SET_ID}'
+   BEGIN ${fail("the set Deploy machines stays")}; END`,
+  // A subscription goes with the card or Room that it is about, as a Wire does.
+  `CREATE TRIGGER cards_subscriptions_delete AFTER DELETE ON cards
+   BEGIN DELETE FROM event_subscriptions WHERE subject_kind = 'card' AND subject_id = OLD.id; END`,
+  `CREATE TRIGGER rooms_subscriptions_delete AFTER DELETE ON rooms
+   BEGIN DELETE FROM event_subscriptions WHERE subject_kind = 'room' AND subject_id = OLD.id; END`,
+  ...graphInvalidation,
 ];
 
 const INDEXES = [
@@ -485,127 +560,46 @@ const INDEXES = [
   "CREATE INDEX asks_state_expires ON asks (state, expires_at)",
   // Anti-spam (section 2.3): one pending Ask per caller, target, shape and arguments.
   "CREATE UNIQUE INDEX asks_pending_dedupe ON asks (caller, target, shape, args_hash) WHERE state = 'pending'",
-];
-
-/** The tables that a later version than 1 makes (`meta` comes before every version). */
-const LATER_TABLES: ReadonlySet<string> = new Set([
-  "meta",
-  ...(Object.keys(OAUTH_TABLES) as (keyof typeof OAUTH_TABLES)[]),
-  "client_connections",
-  "card_icons",
-  "passes",
-  "secrets",
-  "offline_drops",
-  "action_schedules",
-  "card_capabilities",
-  "card_links",
-  "card_tags",
-  "capability_sync",
-  "event_subscriptions",
-  "deliveries",
-  "job_causes",
-  "value_expiry_state",
-  "command_receipts",
-  "gateway_routes",
-  "site_drops",
-  "site_releases",
-  "site_heads",
-  "site_file_publications",
-  "public_pages",
-] satisfies TableName[]);
-
-/** `rooms` and `cards` as schema 1 made them, with the `public` column that schema 4 drops. */
-const V1_TABLES: Partial<Record<TableName, string>> = {
-  rooms: `CREATE TABLE rooms (
-    id TEXT PRIMARY KEY,
-    parent_room_id TEXT REFERENCES rooms (id) ON DELETE RESTRICT CHECK (parent_room_id != id),
-    name TEXT NOT NULL,
-    ${bool("public")}
-  ) STRICT`,
-  cards: `CREATE TABLE cards (
-    id TEXT PRIMARY KEY,
-    kind TEXT NOT NULL,
-    place_id TEXT REFERENCES cards (id) ON DELETE RESTRICT,
-    room_id TEXT NOT NULL DEFAULT '${PRIVATE_ROOM_ID}' REFERENCES rooms (id) ON DELETE RESTRICT,
-    ${bool("public")},
-    ${json("body")}
-  ) STRICT`,
-};
-
-/**
- * The full-level `view` Wire of `everyone` that schema 4 writes for each Room or card of `table` that had
- * `public = 1`. Its id is fixed, so the migration test can find it. The Private room holds no Wire (and held no
- * `public`); a card in Private may hold both.
- */
-const everyoneWireFor = (table: "rooms" | "cards", targetKind: TargetKind) =>
-  `INSERT INTO wires (id, target_kind, target_id, who, level, ops, needs_passkey, asks, ends_at)
-   SELECT 'everyone:${targetKind}:' || t.id, '${targetKind}', t.id, '${EVERYONE_MEMBER_ID}', 'view', NULL, 0, NULL, NULL
-   FROM ${table} t
-   WHERE t.public = 1 ${targetKind === "room" ? `AND t.id != '${PRIVATE_ROOM_ID}'` : ""} AND NOT EXISTS (
-     SELECT 1 FROM wires w WHERE w.target_kind = '${targetKind}' AND w.target_id = t.id
-       AND w.who = '${EVERYONE_MEMBER_ID}' AND w.level = 'view' AND w.ops IS NULL AND w.needs_passkey = 0
-       AND w.asks IS NULL AND w.ends_at IS NULL)`;
-
-/** The built-in `everyone` Member stays: no delete and no edit (`member.set` refuses it first). */
-const EVERYONE_TRIGGERS = [
-  `CREATE TRIGGER members_everyone_delete BEFORE DELETE ON members WHEN OLD.id = '${EVERYONE_MEMBER_ID}'
-   BEGIN ${fail("the everyone member stays")}; END`,
-  `CREATE TRIGGER members_everyone_update BEFORE UPDATE ON members WHEN OLD.id = '${EVERYONE_MEMBER_ID}'
-   BEGIN ${fail("the everyone member does not change")}; END`,
-  // Only the built-in Member has the `everyone` verifier. A set may hold `everyone` like any other Member.
-  `CREATE TRIGGER members_everyone_verifier BEFORE INSERT ON members
-   WHEN NEW.verifier = 'everyone' AND NEW.id != '${EVERYONE_MEMBER_ID}'
-   BEGIN ${fail("only the everyone member has the everyone verifier")}; END`,
-  `CREATE TRIGGER members_everyone_verifier_update BEFORE UPDATE OF verifier ON members
-   WHEN NEW.verifier = 'everyone' AND NEW.id != '${EVERYONE_MEMBER_ID}'
-   BEGIN ${fail("only the everyone member has the everyone verifier")}; END`,
-];
-
-/**
- * The built-in `place-edge` card stays a place of the edge: no delete, no loss of its `place` capability, and no other
- * card claims `kind: "edge"`.
- */
-const PLACE_EDGE_CAPABILITY_TRIGGERS = [
-  `CREATE TRIGGER IF NOT EXISTS card_capabilities_place_edge_delete BEFORE DELETE ON card_capabilities
-   WHEN OLD.card_id = '${PLACE_EDGE_ID}' AND OLD.capability = 'place'
-   BEGIN ${fail("the place-edge card stays a place")}; END`,
-  `CREATE TRIGGER IF NOT EXISTS card_capabilities_place_edge_kind BEFORE UPDATE OF config ON card_capabilities
-   WHEN NEW.capability = 'place' AND (NEW.card_id = '${PLACE_EDGE_ID}') != (json_extract(NEW.config, '$.kind') IS 'edge')
-   BEGIN ${fail("only place-edge is a place of kind edge")}; END`,
-  `CREATE TRIGGER IF NOT EXISTS card_capabilities_place_edge_kind_insert BEFORE INSERT ON card_capabilities
-   WHEN NEW.capability = 'place' AND (NEW.card_id = '${PLACE_EDGE_ID}') != (json_extract(NEW.config, '$.kind') IS 'edge')
-   BEGIN ${fail("only place-edge is a place of kind edge")}; END`,
-];
-
-const PLACE_EDGE_TRIGGERS = [
-  `CREATE TRIGGER cards_place_edge_delete BEFORE DELETE ON cards WHEN OLD.id = '${PLACE_EDGE_ID}'
-   BEGIN ${fail("the place-edge card stays")}; END`,
-  ...PLACE_EDGE_CAPABILITY_TRIGGERS,
+  "CREATE INDEX passes_expires ON passes (expires_at)",
+  "CREATE INDEX offline_drops_place ON offline_drops (place_id, state)",
+  "CREATE INDEX offline_drops_expires ON offline_drops (expires_at)",
+  "CREATE INDEX card_links_to ON card_links (to_card_id)",
+  "CREATE INDEX card_capabilities_capability ON card_capabilities (capability)",
+  "CREATE INDEX capability_sync_retry ON capability_sync (retry_at) WHERE retry_at IS NOT NULL",
+  "CREATE INDEX capability_pending ON capability_sync (card_id, capability) WHERE desired_version IS NULL OR applied_version IS NULL OR applied_version != desired_version",
+  "CREATE INDEX action_schedules_next ON action_schedules (next_run_at)",
+  "CREATE INDEX action_schedules_trigger ON action_schedules (trigger) WHERE trigger IS NOT NULL",
+  // The alarm reads the next due delivery and the next lease to end.
+  "CREATE INDEX deliveries_next ON deliveries (next_at) WHERE state = 'pending'",
+  "CREATE INDEX deliveries_lease ON deliveries (lease_until) WHERE state = 'leased'",
+  "CREATE INDEX site_visible ON site_releases(card_id,revision DESC) WHERE current=1 OR state IN ('staging','activating')",
+  "CREATE UNIQUE INDEX site_current ON site_releases(card_id) WHERE current=1",
+  // Every machine renewal checks open Session gates. Completed Jobs never contribute to this scan.
+  "CREATE INDEX live_session_jobs ON jobs (place_id,id) WHERE state IN ('queued','running') AND place_id IS NOT NULL AND json_type(progress, '$.sessions')='array'",
+  "CREATE INDEX receipt_age ON command_receipts (accepted_at)",
+  // Ordinary changes, successful Jobs and open deliveries need no entries in these indexes.
+  "CREATE INDEX changes_undoes ON changes (undoes) WHERE undoes IS NOT NULL",
+  "CREATE INDEX jobs_failed ON jobs (created_at DESC, id DESC) WHERE state = 'failed' OR state = 'lost'",
+  "CREATE INDEX deliveries_retention ON deliveries (updated_at) WHERE state NOT IN ('pending', 'leased')",
+  "CREATE INDEX card_icons_card ON card_icons (card_id)",
+  "CREATE INDEX clients_state ON client_connections(state,expires_at)",
+  "CREATE INDEX clients_initiator ON client_connections(initiator,entry,state)",
 ];
 
 /**
  * The leaves that each kernel set holds, as an SQL condition on the row `row`. A machine's leaf names its place card;
  * an attested sub-identity (`<placeId>/<plugin>:<subject>`) is a `place` leaf too, but no machine.
  */
-const OTHER_KERNEL_SETS = [
+const isGuestRow = (row: string) => `(json_extract(${row}.body, '$.guest') IS 1)`;
+const KERNEL_SET_RULES = [
+  // `access/guest`: a guest gets nothing that nobody shared with them, so People leaves them out.
+  [KERNEL_SETS.people.id, (row: string) => `${row}.verifier = 'person' AND NOT ${isGuestRow(row)}`],
   [
     KERNEL_SETS.machines.id,
     (row: string) => `${row}.verifier = 'place' AND instr(${row}.external_id, '/') = 0`,
   ],
   [KERNEL_SETS.repos.id, (row: string) => `${row}.verifier = 'repo'`],
 ] as const;
-const isGuestRow = (row: string) => `(json_extract(${row}.body, '$.guest') IS 1)`;
-/** `access/guest`: a guest gets nothing that nobody shared with them, so People leaves them out. */
-const KERNEL_SET_RULES = [
-  [KERNEL_SETS.people.id, (row: string) => `${row}.verifier = 'person' AND NOT ${isGuestRow(row)}`],
-  ...OTHER_KERNEL_SETS,
-] as const;
-/** The rules of schema 12, from before guests. `GUEST_ADDITIONS` replaces their triggers. */
-const SHIPPED_SET_RULES = [
-  [KERNEL_SETS.people.id, (row: string) => `${row}.verifier = 'person'`],
-  ...OTHER_KERNEL_SETS,
-] as const;
-type SetRules = readonly (readonly [string, (row: string) => string])[];
 // Approval previews and the membership triggers must select the same automatic sets.
 const membershipQuery = KERNEL_SET_RULES.map(
   ([id, holds]) => `SELECT '${id}' AS id FROM subject WHERE ${holds("subject")}`,
@@ -622,55 +616,28 @@ export const automaticMemberships = (sql: SqlStorage, verifier: string, external
     .map((row) => row.id);
 
 const kernelSetIds = sqlList(KERNEL_SET_RULES.map(([id]) => id));
-const addToKernelSets = (rules: SetRules) =>
-  rules
-    .map(
-      ([id, holds]) =>
-        `INSERT INTO member_edges (set_id, member_id) SELECT '${id}', NEW.id
+const addToKernelSets = KERNEL_SET_RULES.map(
+  ([id, holds]) =>
+    `INSERT INTO member_edges (set_id, member_id) SELECT '${id}', NEW.id
      WHERE ${holds("NEW")} AND EXISTS (SELECT 1 FROM members WHERE id = '${id}');`,
-    )
-    .join("\n");
+).join("\n");
 
 /**
- * Automated sets (`managed_by`): the kernel keeps the members of `all:*` with these triggers, so every path that makes
- * or deletes a leaf (an op, a join, an import, Undo) keeps them true. An automated set stays and keeps its owner.
+ * The kernel keeps the members of `all:*` with these triggers, so every path that makes or deletes a leaf (an op, a
+ * join, an import, Undo) keeps them true. `access/guest`: People follows the mark of a guest, and no path puts a guest
+ * in a set or an identity.
  */
-const AUTO_SET_TRIGGERS = [
-  `CREATE TRIGGER members_managed_update BEFORE UPDATE OF managed_by ON members
-   WHEN NEW.managed_by IS NOT OLD.managed_by
-   BEGIN ${fail("an automated set keeps its owner")}; END`,
-  `CREATE TRIGGER members_managed_delete BEFORE DELETE ON members WHEN OLD.managed_by IS NOT NULL
-   BEGIN ${fail("an automated set stays")}; END`,
-  // K-610: without Deploy machines no first deploy finds a machine, after the Undo window too.
-  `CREATE TRIGGER members_deploy_set_delete BEFORE DELETE ON members WHEN OLD.id = '${DEPLOY_SET_ID}'
-   BEGIN ${fail("the set Deploy machines stays")}; END`,
-  `CREATE TRIGGER members_kernel_sets_insert AFTER INSERT ON members WHEN NEW.kind = 'leaf'
-   BEGIN ${addToKernelSets(SHIPPED_SET_RULES)} END`,
-  `CREATE TRIGGER members_kernel_sets_update AFTER UPDATE OF verifier, external_id ON members
-   WHEN NEW.kind = 'leaf' AND (NEW.verifier IS NOT OLD.verifier OR NEW.external_id IS NOT OLD.external_id)
-   BEGIN
-     DELETE FROM member_edges WHERE member_id = NEW.id AND set_id IN (${kernelSetIds});
-     ${addToKernelSets(SHIPPED_SET_RULES)}
-   END`,
-  ...SHIPPED_SET_RULES.map(
-    ([id, holds]) =>
-      `INSERT INTO member_edges (set_id, member_id) SELECT '${id}', m.id FROM members m
-       WHERE m.kind = 'leaf' AND ${holds("m")}`,
-  ),
-];
-
-/** `access/guest`: People follows the mark of a guest, and no path puts a guest in a set or an identity. */
 const GUEST_ADDITIONS = [
   "DROP TRIGGER IF EXISTS members_kernel_sets_insert",
   `CREATE TRIGGER members_kernel_sets_insert AFTER INSERT ON members WHEN NEW.kind = 'leaf'
-   BEGIN ${addToKernelSets(KERNEL_SET_RULES)} END`,
+   BEGIN ${addToKernelSets} END`,
   "DROP TRIGGER IF EXISTS members_kernel_sets_update",
   `CREATE TRIGGER members_kernel_sets_update AFTER UPDATE OF verifier, external_id, body ON members
    WHEN NEW.kind = 'leaf' AND (NEW.verifier IS NOT OLD.verifier OR NEW.external_id IS NOT OLD.external_id
      OR ${isGuestRow("NEW")} IS NOT ${isGuestRow("OLD")})
    BEGIN
      DELETE FROM member_edges WHERE member_id = NEW.id AND set_id IN (${kernelSetIds});
-     ${addToKernelSets(KERNEL_SET_RULES)}
+     ${addToKernelSets}
    END`,
   `CREATE TRIGGER IF NOT EXISTS member_edges_no_guest BEFORE INSERT ON member_edges
    WHEN EXISTS (SELECT 1 FROM members m WHERE m.id = NEW.member_id AND ${isGuestRow("m")})
@@ -685,253 +652,46 @@ const GUEST_ADDITIONS = [
    BEGIN ${fail("a guest joins no set or identity")}; END`,
 ];
 
-/** A subscription goes with the card or Room that it is about, as a Wire does. */
-const SUBSCRIPTION_TRIGGERS = [
-  `CREATE TRIGGER cards_subscriptions_delete AFTER DELETE ON cards
-   BEGIN DELETE FROM event_subscriptions WHERE subject_kind = 'card' AND subject_id = OLD.id; END`,
-  `CREATE TRIGGER rooms_subscriptions_delete AFTER DELETE ON rooms
-   BEGIN DELETE FROM event_subscriptions WHERE subject_kind = 'room' AND subject_id = OLD.id; END`,
+const automatedSet = ({ id, name, managedBy }: (typeof AUTO_SETS)[number]) =>
+  `INSERT INTO members (id, kind, body, managed_by)
+   VALUES ('${id}', 'set', '${JSON.stringify({ name })}', '${JSON.stringify(managedBy)}')`;
+
+/** What every kitshn holds from the start. */
+const FIRST_ROWS = [
+  `INSERT INTO rooms (id, name) VALUES ('${PRIVATE_ROOM_ID}', 'Private'), ('${KITSHN_ROOM_ID}', 'kitshn')`,
+  `INSERT INTO members (id, kind, verifier, external_id, body)
+   VALUES ('${EVERYONE_MEMBER_ID}', 'leaf', 'everyone', 'everyone', '{"name":"Everyone"}')`,
+  // Every edge workload (`site`, `cf-worker`) runs on this card.
+  `INSERT INTO cards (id, name) VALUES ('${PLACE_EDGE_ID}', 'Cloudflare edge')`,
+  `INSERT INTO card_capabilities (card_id, capability, config)
+   VALUES ('${PLACE_EDGE_ID}', 'place', '{"kind":"edge","ingress":"tunnel"}')`,
+  ...AUTO_SETS.map(automatedSet),
+  // K-610: the consent set exists in every store, so an owner offers a machine to deploys by adding it.
+  `INSERT INTO members (id, kind, body)
+   VALUES ('${DEPLOY_SET_ID}', 'set', '${JSON.stringify({ name: DEPLOY_SET_NAME })}')`,
+  "INSERT INTO meta(key,value) VALUES ('graph_revision',hex(randomblob(16)))",
 ];
 
-// Invalidate every graph projection, including changes made by cascades and set-maintenance triggers.
-// A counter would let a different transaction reuse the revision of a rolled-back write.
-const graphTables = [
-  "rooms",
-  "cards",
-  "card_capabilities",
-  "card_links",
-  "card_tags",
-  "members",
-  "member_edges",
-  "wires",
-] as const satisfies readonly TableName[];
-const graphInvalidation = graphTables.flatMap((table) =>
-  ["INSERT", "UPDATE", "DELETE"].map(
-    (action) =>
-      `CREATE TRIGGER IF NOT EXISTS graph_${table}_${action} AFTER ${action} ON ${table}
-   BEGIN UPDATE meta SET value=hex(randomblob(16)) WHERE key='graph_revision'; END`,
-  ),
-);
+/** The oldest data that this code reads, and the version that a new database starts with. */
+export const OLDEST_SCHEMA_VERSION = 19;
 
 /**
- * Each schema version as its statements. Append a version; never edit a shipped one.
- * The key `v3_schema_version` differs from the v2 `schema_version`, so the in-place importer (WP1.4) can run
- * both in one Durable Object.
+ * A new database, then each later version as its statements. Append a version; never edit a shipped one. The first entry
+ * runs only for a new database, so an older one gets a change of its tables from a version of its own or `ADDITIONS`.
+ * The key `v3_schema_version` differs from the v2 `schema_version`, so both can live in one Durable Object.
  */
 const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => void)>> = [
-  [
-    ...Object.entries(TABLES)
-      .filter(([name]) => !LATER_TABLES.has(name))
-      .map(([name, statement]) => V1_TABLES[name as TableName] ?? statement),
-    ...TRIGGERS,
-    ...INDEXES,
-    `INSERT INTO rooms (id, parent_room_id, name, public) VALUES ('${PRIVATE_ROOM_ID}', NULL, 'Private', 0)`,
-  ],
-  // The top Room. An object from before it gets the row here, with no Wire, so no access changes until an owner adds one.
-  [
-    `INSERT INTO rooms (id, parent_room_id, name, public) VALUES ('${KITSHN_ROOM_ID}', NULL, 'kitshn', 0)
-     ON CONFLICT (id) DO NOTHING`,
-    `CREATE TRIGGER rooms_top_delete BEFORE DELETE ON rooms WHEN OLD.id = '${KITSHN_ROOM_ID}'
-     BEGIN ${fail("the kitshn room stays")}; END`,
-  ],
-  // The exec redesign (#401). It rolls forward only: an older Worker cannot read the new job kinds or `intent`.
-  [
-    // `jobs` takes the Session kinds, `lost`, and the end of a process. SQLite cannot change a CHECK: it is rebuilt.
-    jobsTable("jobs_next"),
-    `INSERT INTO jobs_next (id, place_id, card_id, kind, caller, state, progress, summary, created_at)
-     SELECT id, place_id, card_id, kind, caller, state, progress, summary, created_at FROM jobs`,
-    "DROP TABLE jobs",
-    "ALTER TABLE jobs_next RENAME TO jobs",
-    "CREATE INDEX jobs_place_state ON jobs (place_id, state)",
-    "CREATE INDEX jobs_created_at ON jobs (created_at)",
-    TABLES.passes,
-    "CREATE INDEX passes_expires ON passes (expires_at)",
-    TABLES.secrets,
-    // B12: `reason` became `intent`. A row that has `intent` stays as it is.
-    `UPDATE asks SET spec = json_set(json_remove(spec, '$.reason'), '$.intent', json_extract(spec, '$.reason'))
-     WHERE json_type(spec, '$.intent') IS NULL`,
-  ],
-  // The built-in `everyone` Member replaces `public` (#446). It rolls forward only: an older Worker reads the dropped
-  // `public` column. A plain INSERT: a row that already holds the id `everyone` fails the migration loudly.
-  [
-    `INSERT INTO members (id, kind, verifier, external_id, body)
-     VALUES ('${EVERYONE_MEMBER_ID}', 'leaf', 'everyone', 'everyone', '{"name":"Everyone"}')`,
-    ...EVERYONE_TRIGGERS,
-    everyoneWireFor("rooms", "room"),
-    everyoneWireFor("cards", "card"),
-    "ALTER TABLE rooms DROP COLUMN public",
-    "ALTER TABLE cards DROP COLUMN public",
-  ],
-  // Safe Compose deploys (#384): `jobs` takes the kinds `rollback` and `restart`. It rolls forward only: an older Worker
-  // cannot read those kinds. SQLite cannot change a CHECK, so the table is rebuilt with every column.
-  [
-    jobsTable("jobs_next"),
-    `INSERT INTO jobs_next (id, place_id, card_id, kind, caller, state, progress, summary, created_at, exit_code, signal,
-       ended_at, notify)
-     SELECT id, place_id, card_id, kind, caller, state, progress, summary, created_at, exit_code, signal, ended_at,
-       notify FROM jobs`,
-    "DROP TABLE jobs",
-    "ALTER TABLE jobs_next RENAME TO jobs",
-    "CREATE INDEX jobs_place_state ON jobs (place_id, state)",
-    "CREATE INDEX jobs_created_at ON jobs (created_at)",
-  ],
-  // Identities. SQLite cannot widen the `kind` CHECK without a rebuild of `members`, and that rebuild would cascade
-  // to every Wire and edge (foreign keys stay on in a Durable Object), so a flag marks the `set` rows that are identities.
-  [
-    `ALTER TABLE members ADD COLUMN identity INTEGER NOT NULL DEFAULT 0
-       CHECK (identity IN (0, 1) AND (identity = 0 OR kind = 'set'))`,
-    `CREATE TRIGGER members_identity_update BEFORE UPDATE OF identity ON members WHEN NEW.identity != OLD.identity
-     BEGIN ${fail("member kind does not change")}; END`,
-    `CREATE TRIGGER member_edges_identity_leaf BEFORE INSERT ON member_edges
-     WHEN (SELECT identity FROM members WHERE id = NEW.set_id) = 1
-       AND (NEW.member_id = '${EVERYONE_MEMBER_ID}' OR (SELECT kind FROM members WHERE id = NEW.member_id) != 'leaf')
-     BEGIN ${fail("member edge: an identity holds only leaves")}; END`,
-    `CREATE TRIGGER member_edges_one_identity BEFORE INSERT ON member_edges
-     WHEN (SELECT identity FROM members WHERE id = NEW.set_id) = 1 AND EXISTS (
-       SELECT 1 FROM member_edges e JOIN members m ON m.id = e.set_id WHERE e.member_id = NEW.member_id AND m.identity = 1)
-     BEGIN ${fail("member edge: the leaf sits in another identity")}; END`,
-  ],
-  // Offline file drops (`files.drop_offline`). An older Worker ignores the table.
-  [
-    TABLES.offline_drops,
-    "CREATE INDEX IF NOT EXISTS offline_drops_place ON offline_drops (place_id, state)",
-    "CREATE INDEX IF NOT EXISTS offline_drops_expires ON offline_drops (expires_at)",
-  ],
-  // Scheduled card Actions. An older Worker ignores the table.
-  [ACTION_SCHEDULES_V8, "CREATE INDEX IF NOT EXISTS action_schedules_next ON action_schedules (next_run_at)"],
-  // Pure capabilities: `kind` and `body` of every card become capabilities, links and tags (legacy-cards.ts), the cards
-  // in History too, and the store and endpoint ops in Wires become `secrets.*`, `values.*` and `proxy.*`. It rolls
-  // forward only: an older Worker reads the dropped columns.
-  [
-    TABLES.card_capabilities,
-    TABLES.card_links,
-    TABLES.card_tags,
-    TABLES.capability_sync,
-    "ALTER TABLE cards ADD COLUMN name TEXT NOT NULL DEFAULT ''",
-    "ALTER TABLE cards ADD COLUMN icon TEXT REFERENCES blobs (id) ON DELETE SET NULL",
-    "ALTER TABLE cards ADD COLUMN notes TEXT NOT NULL DEFAULT ''",
-    migrateCardsToCapabilities,
-    "ALTER TABLE cards DROP COLUMN kind",
-    "ALTER TABLE cards DROP COLUMN body",
-    "CREATE INDEX IF NOT EXISTS card_links_to ON card_links (to_card_id)",
-    "CREATE INDEX IF NOT EXISTS card_capabilities_capability ON card_capabilities (capability)",
-    "CREATE INDEX IF NOT EXISTS capability_sync_retry ON capability_sync (retry_at) WHERE retry_at IS NOT NULL",
-  ],
-  // The built-in `place-edge` card. Every edge workload (`site`, `cf-worker`) runs on it, and the `file` driver folds
-  // into `site` (single-file mode). It rolls forward only: an older Worker reads a card on `place-edge` as a machine card.
-  [
-    `INSERT INTO cards (id, place_id, room_id, name, icon, notes)
-     VALUES ('${PLACE_EDGE_ID}', NULL, '${PRIVATE_ROOM_ID}', 'Cloudflare edge', NULL, '')`,
-    `INSERT INTO card_capabilities (card_id, capability, version, config, granted_by)
-     VALUES ('${PLACE_EDGE_ID}', 'place', 1, '{"kind":"edge","ingress":"tunnel"}', NULL)`,
-    `UPDATE card_capabilities SET config = json_set(config, '$.kind', 'machine'), version = version + 1
-     WHERE capability = 'place' AND card_id != '${PLACE_EDGE_ID}'`,
-    ...PLACE_EDGE_TRIGGERS,
-    // A `file` card with no text `name` keeps no `file` key, as `fileAsSite` does for History; never `"file": null`.
-    `UPDATE card_capabilities
-     SET config = CASE WHEN json_type(config, '$.name') = 'text'
-         THEN json_set(json_remove(config, '$.name'), '$.driver', 'site', '$.file', json_extract(config, '$.name'))
-         ELSE json_set(json_remove(config, '$.name'), '$.driver', 'site') END,
-       version = version + 1
-     WHERE capability = 'workload' AND json_extract(config, '$.driver') = 'file'`,
-    migrateHistoryFileToSite,
-    `UPDATE cards SET place_id = '${PLACE_EDGE_ID}' WHERE place_id IS NULL AND id IN (
-       SELECT card_id FROM card_capabilities WHERE capability = 'workload'
-         AND json_extract(config, '$.driver') IN ('site', 'cf-worker'))`,
-  ],
-  // Triggered Actions (`login`, `wake`, `webhook`) and the daily backup share `action_schedules`, and the day of the
-  // last daily backup moves from `meta` into its row. It rolls forward only: an older Worker reads no `trigger`.
-  [
-    actionSchedulesTable("action_schedules_v11"),
-    `INSERT INTO action_schedules_v11 (card_id, action_name, schedule, next_run_at, last_run_at, last_job_id, last_outcome)
-     SELECT card_id, action_name, schedule, next_run_at, last_run_at, last_job_id, last_outcome FROM action_schedules`,
-    "DROP TABLE action_schedules",
-    "ALTER TABLE action_schedules_v11 RENAME TO action_schedules",
-    "CREATE INDEX IF NOT EXISTS action_schedules_next ON action_schedules (next_run_at)",
-    "CREATE INDEX IF NOT EXISTS action_schedules_trigger ON action_schedules (trigger) WHERE trigger IS NOT NULL",
-    "DELETE FROM meta WHERE key = 'backup_last_daily_date'",
-  ],
-  // Automated Member sets, machine labels as sets, and typed events. `members` takes a column with ALTER TABLE, never a
-  // rebuild, which would cascade to every Wire and edge. It rolls forward only: an older Worker reads the labels.
-  [
-    `ALTER TABLE members ADD COLUMN managed_by TEXT
-       CHECK (managed_by IS NULL OR (kind = 'set' AND identity = 0 AND json_valid(managed_by)))`,
-    insertAutoSets,
-    ...AUTO_SET_TRIGGERS,
-    migratePlaceLabels,
-    TABLES.event_subscriptions,
-    TABLES.deliveries,
-    ...SUBSCRIPTION_TRIGGERS,
-    // The alarm reads the next due delivery and the next lease to end; the ops read a subscription's deliveries.
-    "CREATE INDEX IF NOT EXISTS deliveries_next ON deliveries (next_at) WHERE state = 'pending'",
-    "CREATE INDEX IF NOT EXISTS deliveries_lease ON deliveries (lease_until) WHERE state = 'leased'",
-    "CREATE INDEX IF NOT EXISTS deliveries_subscription ON deliveries (subscription_id, state, concurrency_key)",
-  ],
-  // The `fallback` op of a subscription runs in kitshn in place of its handler (`fallback = 1`: only `place-edge` claims
-  // it), and a Job that an `op` handler starts keeps its delivery for the loop guard. An older Worker ignores both.
-  [
-    "ALTER TABLE deliveries ADD COLUMN fallback INTEGER NOT NULL DEFAULT 0 CHECK (fallback IN (0, 1))",
-    TABLES.job_causes,
-  ],
-  // The health of an Action that starts on its own: its last pass or failure, and how many failed in a row. It lives
-  // outside `card_capabilities`, so a run never bumps a capability version or lands in History. An older Worker
-  // ignores the columns.
-  [
-    "ALTER TABLE action_schedules ADD COLUMN last_status TEXT CHECK (last_status IS NULL OR last_status IN ('ok', 'failing'))",
-    "ALTER TABLE action_schedules ADD COLUMN last_checked_at INTEGER",
-    "ALTER TABLE action_schedules ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0)",
-    "ALTER TABLE action_schedules ADD COLUMN last_error TEXT",
-  ],
-  // The expiry stage that the alarm last announced for each key with an `expiresAt`. An older Worker ignores it.
-  [TABLES.value_expiry_state],
-  [
-    "ALTER TABLE changes ADD COLUMN undo_blocked TEXT",
-    TABLES.site_heads,
-    TABLES.site_releases,
-    "CREATE INDEX site_visible ON site_releases(card_id,revision DESC) WHERE current=1 OR state IN ('staging','activating')",
-    "CREATE UNIQUE INDEX IF NOT EXISTS site_current ON site_releases(card_id) WHERE current=1",
-    migrateExecutions,
-    ...graphInvalidation,
-    // Every machine renewal checks open Session gates. Completed Jobs never contribute to this scan.
-    "CREATE INDEX IF NOT EXISTS live_session_jobs ON jobs (place_id,id) WHERE state IN ('queued','running') AND place_id IS NOT NULL AND json_type(progress, '$.sessions')='array'",
-    "INSERT OR REPLACE INTO meta(key,value) VALUES ('graph_revision',hex(randomblob(16)))",
-    TABLES.command_receipts,
-    "CREATE INDEX IF NOT EXISTS receipt_age ON command_receipts (accepted_at)",
-    "ALTER TABLE capability_sync ADD COLUMN generation TEXT NOT NULL DEFAULT ''",
-    "CREATE INDEX IF NOT EXISTS capability_pending ON capability_sync (card_id, capability) WHERE desired_version IS NULL OR applied_version IS NULL OR applied_version != desired_version",
-  ],
-  [
-    // Ordinary changes, successful Jobs and open deliveries need no entries in these indexes.
-    "CREATE INDEX changes_undoes ON changes (undoes) WHERE undoes IS NOT NULL",
-    "CREATE INDEX jobs_failed ON jobs (created_at DESC, id DESC) WHERE state = 'failed' OR state = 'lost'",
-    "CREATE INDEX deliveries_retention ON deliveries (updated_at) WHERE state NOT IN ('pending', 'leased')",
-  ],
-  [
-    // Text choices have no blob. Preserve legacy values while removing only the old icon foreign key.
-    "ALTER TABLE cards RENAME COLUMN icon TO legacy_icon",
-    "ALTER TABLE cards ADD COLUMN icon TEXT",
-    "UPDATE cards SET icon = legacy_icon WHERE legacy_icon IS NOT NULL",
-    "ALTER TABLE cards DROP COLUMN legacy_icon",
-    // Move explicit shared map choices once. Never replace an existing card icon or read malformed entries.
-    `UPDATE cards SET icon = CASE json_extract(d.value, '$.iconMode') WHEN 'type' THEN 'builtin' ELSE 'favicon' END
-      FROM ui_layout l, json_each(l.body, '$.display') d
-      WHERE l.scope = 'map' AND d.key = 'card:' || cards.id AND cards.icon IS NULL
-        AND CASE WHEN d.type = 'object' THEN json_extract(d.value, '$.iconMode') IN ('type','favicon') ELSE 0 END`,
-    TABLES.card_icons,
-    "CREATE INDEX card_icons_card ON card_icons (card_id)",
-  ],
-  [
-    TABLES.client_connections,
-    "CREATE INDEX clients_state ON client_connections(state,expires_at)",
-    "CREATE INDEX clients_initiator ON client_connections(initiator,entry,state)",
-  ],
+  [...Object.values(TABLES), ...TRIGGERS, ...INDEXES, ...FIRST_ROWS],
   // Version 20 is a minimum reader version. A Worker that ignores workload ingress must never serve these Cards.
   [],
 ];
+/** How many of `MIGRATIONS` a database of this version went through. */
+const steps = (version: number) => (version === 0 ? 0 : version - OLDEST_SCHEMA_VERSION + 1);
+
 export const V3_BASE_SCHEMA_VERSION = 19;
 const WORKLOAD_LAN_VERSION = 20;
 
-export const V3_SCHEMA_VERSION = MIGRATIONS.length;
+export const V3_SCHEMA_VERSION = OLDEST_SCHEMA_VERSION + MIGRATIONS.length - 1;
 // Identity follows the LAN workload compatibility gate.
 export const IDENTITY_SCHEMA_VERSION = 21;
 if (V3_SCHEMA_VERSION + 1 !== IDENTITY_SCHEMA_VERSION)
@@ -1282,7 +1042,15 @@ export function migrateV3(
   const target = requested === "activate-identity" ? V3_SCHEMA_VERSION : (requested ?? V3_SCHEMA_VERSION);
   if (!Number.isInteger(from) || from < 0 || (!active && from > V3_SCHEMA_VERSION))
     throw new Error(`v3 schema version ${row?.value} is not one this code knows`);
-  if (!Number.isInteger(target) || (!active && target < from) || target > V3_SCHEMA_VERSION)
+  if (from > 0 && from < OLDEST_SCHEMA_VERSION)
+    throw new Error(
+      `v3 schema version ${from} is older than ${OLDEST_SCHEMA_VERSION}, the oldest one that this code reads`,
+    );
+  if (
+    !Number.isInteger(target) ||
+    (!active && target < Math.max(from, OLDEST_SCHEMA_VERSION)) ||
+    target > V3_SCHEMA_VERSION
+  )
     throw new Error(`v3 schema version ${target} is no step forward from ${from}`);
   if (
     (active || requested !== "activate-identity") &&
@@ -1302,7 +1070,7 @@ export function migrateV3(
   if (from > 0) before?.();
   let installed = active ? from : target;
   storage.transactionSync(() => {
-    for (const statements of MIGRATIONS.slice(from, target))
+    for (const statements of MIGRATIONS.slice(steps(from), steps(target)))
       for (const statement of statements) {
         if (typeof statement === "string") sql.exec(statement);
         else statement(sql);

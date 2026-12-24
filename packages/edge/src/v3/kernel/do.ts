@@ -5696,7 +5696,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     });
     if (created.changeId !== null) {
       this.publish([{ event: { type: "graph.changed", changeId: created.changeId }, to: "all" }]);
-      // The leaf joins `all:repos` (schema 12), so the Access plan runs again as for any change of a set.
+      // The leaf joins `all:repos` so the Access plan runs again as for any change of a set.
       if (this.cloudflare() !== null) {
         this.reconcileAgain = true;
         this.planInBackground(Date.now());

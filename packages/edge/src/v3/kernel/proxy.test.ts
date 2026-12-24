@@ -1,4 +1,4 @@
-import type { MemberId, PauseMode } from "@kitshn/core/client";
+import type { JsonObject, MemberId, PauseMode } from "@kitshn/core/client";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { PluginError, type VerifiedIdentity } from "../plugins/contract.ts";
@@ -95,8 +95,8 @@ describe("proxy.configure", () => {
   const written: { cardId: string; proxy: ProxyConfig; memberId: string; vaultId: string | null }[] = [];
   const plugin = proxyPlugin({
     cards: cardsOf(
-      { id: "api", kind: "endpoint", body: {} },
-      { id: "vault", kind: "secret-store", body: {} },
+      { id: "api", capabilities: { proxy: {} } },
+      { id: "vault", capabilities: { values_meta: {} } },
     ),
     reservedHosts: () => ["kit.example.com"],
     configure: async (cardId, proxy, memberId, vaultId) => {
@@ -159,19 +159,18 @@ function deps(
   more: {
     wires?: ReturnType<typeof wire>[];
     pauseMode?: PauseMode;
-    config?: unknown;
+    config?: JsonObject;
     failRead?: boolean;
   } = {},
 ) {
   const reads: { memberId: string; ref: SecretRef }[] = [];
   const config = more.config ?? {
     baseUrl: "https://api.anthropic.com",
-    auth: { storeId: "vault", key: "KEY", header: "x-api-key" },
+    auth: { key: "KEY", header: "x-api-key" },
     headers: { "anthropic-version": "2023-06-01" },
     methods: ["POST"],
-    grantedBy: "alice",
   };
-  // An endpoint card of schema 8: the migration makes it a proxy with a uses link to the vault and alice as the grant.
+  // alice configured the proxy, which reads the key of the vault.
   const graph = world(
     more.wires ?? [
       wire("caller", { card: "api" }, "bob", { level: "use" }),
@@ -179,8 +178,13 @@ function deps(
     ],
     {
       cards: [
-        { id: "api", kind: "endpoint", body: { endpoint: config } },
-        { id: "vault", kind: "secret-store", body: {} },
+        {
+          id: "api",
+          capabilities: { proxy: config },
+          links: [{ relation: "uses", toCardId: "vault", config: {} }],
+          grantedBy: "alice",
+        },
+        { id: "vault", capabilities: { values_meta: {} } },
       ],
     },
   );
@@ -272,7 +276,7 @@ describe("resolveProxy", () => {
 
   it("refuses a proxy with no config, hides missing/unwired cards as 403, and 404s wired non-proxies", async () => {
     const { deps: d } = deps({
-      config: "broken",
+      config: {},
       wires: [
         wire("caller", { card: "api" }, "bob", { level: "use" }),
         wire("vault-use", { card: "vault" }, "bob", { level: "use" }),

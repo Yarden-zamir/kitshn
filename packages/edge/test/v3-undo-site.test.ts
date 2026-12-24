@@ -34,7 +34,12 @@ async function seen() {
 async function site(name: string) {
   await dev("/api/state");
   const host = `${name}.example.com`;
-  const card = { kind: "site", roomId: PRIVATE_ROOM_ID, placeId: null, body: { hostname: host } };
+  const card = {
+    name: "site",
+    roomId: PRIVATE_ROOM_ID,
+    placeId: null,
+    capabilities: { workload: { driver: "site", hostname: host } },
+  };
   const cardId = await made("card.create", card, "cardId");
   await wire(cardId, "everyone", "view");
   let count = 0;

@@ -105,17 +105,6 @@ export interface ReturnSource {
   background(work: Promise<void>): void;
 }
 
-const WORK_TABLES = [
-  "changes",
-  "rooms",
-  "cards",
-  "card_capabilities",
-  "members",
-  "member_edges",
-  "asks",
-  "jobs",
-  "values",
-];
 /**
  * Whether a copy would replace something that somebody made, so that it needs their word. A start and the first visit
  * alone make the two Rooms, the cards of the domains and the owners that the installer names, so that kitshn still counts
@@ -124,9 +113,6 @@ const WORK_TABLES = [
  */
 export function holdsData(sql: SqlStorage): boolean {
   if (!hasMap(sql)) return false;
-  // This runs before `migrateV3`, so an old database can lack a table. Then an owner is enough.
-  if (!WORK_TABLES.every((table) => store.hasTable(sql, table)))
-    return store.hasTable(sql, "members") && store.holdsMembers(sql);
   const { found } = sql
     .exec<{ found: number }>(
       `SELECT EXISTS (SELECT 1 FROM changes) OR EXISTS (SELECT 1 FROM asks) OR EXISTS (SELECT 1 FROM jobs)

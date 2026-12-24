@@ -11,7 +11,7 @@ import {
   putRoom,
   putWire,
 } from "../src/v3/db/store.ts";
-import { legacyCard } from "../src/v3/db/testkit.ts";
+import { card } from "../src/v3/db/testkit.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import { inDb, stub, testEnv, wire } from "./kernel.ts";
@@ -415,16 +415,7 @@ describe("a first deploy keeps what the approver changed (#721)", () => {
       const object = await seed();
       await inDb(object, (sql) => {
         for (const [order, id] of ["m-a", "m-b"].entries()) {
-          putCard(
-            sql,
-            legacyCard({
-              id,
-              kind: "place",
-              placeId: null,
-              roomId: "team",
-              body: { name: id, machine: { order } },
-            }),
-          );
+          putCard(sql, card(id, { roomId: "team", capabilities: { place: { machine: { order } } } }));
           putMember(sql, { id: `leaf-${id}`, kind: "leaf", verifier: "place", externalId: id, body: {} });
           addMemberEdge(sql, DEPLOY_SET_ID, `leaf-${id}`);
         }

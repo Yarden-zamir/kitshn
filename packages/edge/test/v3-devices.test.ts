@@ -16,7 +16,7 @@ import { DEVICE_INVITE_KIND, DEVICE_INVITE_TTL_MS } from "../src/v3/kernel/devic
 import { sha256Hex } from "../src/v3/kernel/parity.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER } from "./v3-kernel-worker.ts";
 import { inDb, stub, testEnv } from "./kernel.ts";
-import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
+import { card } from "../src/v3/db/testkit.ts";
 
 /** K-1601, K-1617: device invites, the public `POST /join/device`, `GET /device/machines` and `device.revoke`. */
 
@@ -48,30 +48,18 @@ async function seed() {
   await inDb(name, (sql) => {
     for (const id of ["owner", "team", "lab", "scoped-room"])
       putRoom(sql, { id, parentRoomId: null, name: id });
-    putCard(
-      sql,
-      legacyCard({
-        id: "mac",
-        kind: "place",
-        placeId: null,
-        roomId: "private",
-        body: { name: "Mac" },
-      }),
-    );
+    putCard(sql, card("mac", { name: "Mac", capabilities: { place: {} } }));
     const placed = (id: string, roomId: string, body: Record<string, string>) =>
-      putCard(sql, legacyCard({ id, kind: "t3", placeId: "mac", roomId, body }));
+      putCard(sql, card(id, { roomId, placeId: "mac", capabilities: { "external:t3": body } }));
     placed("t3-a", "team", { hostname: "t3-a.example.com" });
     placed("t3-b", "lab", { hostname: "t3-b.example.com" });
     placed("no-address", "team", {});
     placed("scoped", "scoped-room", { hostname: "scoped.example.com" });
     putCard(
       sql,
-      legacyCard({
-        id: "edge-file",
-        kind: "file",
-        placeId: null,
+      card("edge-file", {
         roomId: "team",
-        body: { hostname: "file.example.com" },
+        capabilities: { workload: { driver: "site", hostname: "file.example.com" } },
       }),
     );
     for (const [id, who] of [
@@ -121,7 +109,7 @@ interface OpAnswer {
 async function op(object: string, who: Identity, name: string, input: unknown) {
   const response = await call(object, who, `/op/${name}`, {
     method: "POST",
-    body: JSON.stringify(legacyOpInput(name, input)),
+    body: JSON.stringify(input),
   });
   return { status: response.status, body: (await response.json()) as OpAnswer };
 }

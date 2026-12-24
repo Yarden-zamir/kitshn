@@ -464,6 +464,17 @@ check_worker() {
 }
 # An update asks the running version what works, before its first write and after its last one (docs/operations/delivery.md).
 CHECK_KEY=$(printf '%s' "$settings" | jq -r '[.bindings[]? | select(.name == "KITSHN_CHECK_KEY" and .type == "plain_text") | .text][0] // ""')
+# Each upload since 22 December 2026 brings that key. An older kitshn can hold data that no version reads any more.
+if [ "$settings" != "{}" ] && [ -z "$CHECK_KEY" ] && [ "${1:-}" != --google-login ]; then
+  release=https://github.com/Yarden-zamir/kitshn/releases/download/edge-7cd5d3534c44
+  step="curl -fsSL $release/kitshn-install.sh | KITSHN_BUNDLE=$release/kitshn-edge.tar.gz sh${1:+ -s -- $1}"
+  # Only the entry for Windows brings jq as a function. That entry downloads the installer of the rolling release.
+  [ "$(command -v jq)" != jq ] || step="\$env:KITSHN_BUNDLE='$release/kitshn-edge.tar.gz'; & ([scriptblock]::Create([Net.WebClient]::new().DownloadString('$release/kitshn-install.ps1').Replace('/edge/', '/${release##*/}/'))); \$env:KITSHN_BUNDLE=\$null"
+  die "this kitshn is from before 22 December 2026, and this version cannot read data that old. Nothing changed. Update in two steps:
+1. Install the version of 24 December 2026, with the same settings:
+  $step
+2. Run this setup again."
+fi
 OLD_NAME=$(printf '%s' "$settings" | jq -r '[.bindings[]? | select(.name == "KITSHN_VERSION") | .text][0] // "the previous version"')
 # BACK: the version from before this run. NEW: the version that this run made, as the answer of the upload names it.
 BACK=""
@@ -1536,7 +1547,6 @@ switch KITSHN_V3_DAEMON_UPGRADE "${KITSHN_V3_DAEMON_UPGRADE+set}" "${KITSHN_V3_D
 # K-1815: backups are opt-in, on a new install too, and turning them off keeps KITSHN_BACKUP_KEY.
 switch KITSHN_V3_BACKUP "${KITSHN_V3_BACKUP+set}" "${KITSHN_V3_BACKUP:-}" 0
 bind ACCESS_PASSKEY_AUD "$PASSKEY_AUD"
-known_key=$CHECK_KEY
 [ -n "$CHECK_KEY" ] || CHECK_KEY=$(head -c 32 /dev/urandom | base64 | tr -d '\n')
 bind KITSHN_CHECK_KEY "$CHECK_KEY"
 # kitshn remembers which request ended, so this one never runs twice. The key opens only the copy. A Worker keeps the one of
@@ -1662,7 +1672,7 @@ if [ "$settings" != "{}" ]; then BACK=$(running); fi
 [ "$BACK" != several ] || BACK=""
 echo '{}' >"$WORK/before"
 # A copy that comes back changes what works, so there is nothing to compare.
-if [ -n "$BACK" ] && [ -n "$known_key" ] && [ -z "$COPY" ]; then
+if [ -n "$BACK" ] && [ -z "$COPY" ]; then
   for pause in 2 2 last; do
     if ask && [ "$(jq -r .worker "$WORK/now")" = "$BACK" ]; then
       answers=$(visit "$(jq -r '.pages[]' "$WORK/now")" $(($(date +%s) + 60)))

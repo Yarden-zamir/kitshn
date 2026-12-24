@@ -3,7 +3,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { DEPLOY_SET_ID, type CardId } from "@kitshn/core";
 import { expect } from "vitest";
 import { addMemberEdge, putCard, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
-import { legacyCard } from "../src/v3/db/testkit.ts";
+import { card } from "../src/v3/db/testkit.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import { inDb, stub, testEnv, wire } from "./kernel.ts";
@@ -142,12 +142,9 @@ export const addMachine = (object: string, id: string, joined = true) =>
   inDb(object, (sql) => {
     putCard(
       sql,
-      legacyCard({
-        id,
-        kind: "place",
-        placeId: null,
+      card(id, {
         roomId: "team",
-        body: { name: id, machine: joined ? { clientId: `${id}.access` } : {} },
+        capabilities: { place: { machine: joined ? { clientId: `${id}.access` } : {} } },
       }),
     );
     putMember(sql, { id: `leaf-${id}`, kind: "leaf", verifier: "place", externalId: id, body: {} });

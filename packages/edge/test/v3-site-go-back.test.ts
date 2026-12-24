@@ -10,7 +10,7 @@ import { faults, remember, restartSite, restores, usePointInTime } from "./point
 import { SiteGoBacks } from "../src/v3/kernel/site-go-back.ts";
 import { ADMISSION_MS } from "../src/v3/shared/site-closed.ts";
 import { putCard } from "../src/v3/db/store.ts";
-import { legacyCard } from "../src/v3/db/testkit.ts";
+import { card } from "../src/v3/db/testkit.ts";
 import { HOST_TTL_MS } from "../src/v3/public-page.ts";
 import worker from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
@@ -569,7 +569,7 @@ function onStep(act: (this: SiteDO, input: GoBackStep) => Promise<void>) {
 async function mailHook() {
   const store = await made(
     "card.create",
-    { kind: "secret-store", roomId: PRIVATE_ROOM_ID, placeId: null, body: {} },
+    { name: "secret-store", roomId: PRIVATE_ROOM_ID, placeId: null, capabilities: { values_meta: {} } },
     "cardId",
   );
   await op("secrets.set", {
@@ -603,7 +603,12 @@ async function app(name: string, active: object) {
   const host = `${name}.example.com`;
   const cardId = await made(
     "card.create",
-    { kind: "site", roomId: PRIVATE_ROOM_ID, placeId: null, body: { hostname: host } },
+    {
+      name: "site",
+      roomId: PRIVATE_ROOM_ID,
+      placeId: null,
+      capabilities: { workload: { driver: "site", hostname: host } },
+    },
     "cardId",
   );
   await made("site.configure", { cardId, active }, "changeId");
@@ -1137,17 +1142,19 @@ describe("an app goes back in time", () => {
     await dev("/api/state");
     const plain = await made(
       "card.create",
-      { kind: "site", roomId: PRIVATE_ROOM_ID, placeId: null, body: { hostname: "back-plain.example.com" } },
+      {
+        name: "site",
+        roomId: PRIVATE_ROOM_ID,
+        placeId: null,
+        capabilities: { workload: { driver: "site", hostname: "back-plain.example.com" } },
+      },
       "cardId",
     );
     expect((await time(plain)).unable).toBe("This Site keeps no data.");
     expect(await goBack(plain, Date.now() - 60_000)).toMatchObject({ error: { code: "invalid" } });
     const { cardId } = await app("back-machine", { kv: true });
     await runInDurableObject(kernel(), (_, state) => {
-      putCard(
-        state.storage.sql,
-        legacyCard({ id: "studio", kind: "place", placeId: null, roomId: PRIVATE_ROOM_ID, body: {} }),
-      );
+      putCard(state.storage.sql, card("studio", { capabilities: { place: {} } }));
       state.storage.sql.exec("UPDATE cards SET place_id = 'studio' WHERE id = ?", cardId);
     });
     const why = "This app keeps its data on a machine. kitshn has no earlier times of it.";

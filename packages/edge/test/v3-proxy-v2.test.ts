@@ -13,7 +13,7 @@ import { hostAccessProblem, syncProxyLinks } from "../src/v3/kernel/deploy.ts";
 import { ProxyConfigSchema } from "../src/v3/plugins/proxy.ts";
 import { Schema } from "effect";
 import worker, { type V3Env } from "../src/v3/worker.ts";
-import { legacyCard } from "../src/v3/db/testkit.ts";
+import { card as storeCard } from "../src/v3/db/testkit.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 import {
   callProxy as call,
@@ -129,14 +129,9 @@ async function machine(tag: string) {
   await inDurable((sql) => {
     putCard(
       sql,
-      legacyCard({
-        id: placeId,
-        kind: "place",
-        placeId: null,
-        roomId: PRIVATE_ROOM_ID,
-        body: {
-          name: placeId,
-          machine: { clientId, key: { kind: "public", publicKey: key.x, fingerprint } },
+      storeCard(placeId, {
+        capabilities: {
+          place: { machine: { clientId, key: { kind: "public", publicKey: key.x, fingerprint } } },
         },
       }),
     );

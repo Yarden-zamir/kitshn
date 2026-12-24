@@ -998,7 +998,6 @@ describe("a kitshn with data", () => {
   };
   const site = (id: string) =>
     card(id, {
-      placeId: "place-edge",
       capabilities: { workload: { driver: "site", hostname: `${id}.example.com` } },
     });
   const fileOf = (cardId: string, revision: string) => `site-releases/${cardId}/${revision}/index.html`;

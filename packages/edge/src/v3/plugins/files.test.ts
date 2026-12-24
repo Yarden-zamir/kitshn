@@ -35,8 +35,12 @@ function fakeBucket() {
 }
 
 const cards = cardsOf(
-  { id: "f1", kind: "file", body: { hostname: null, name: "report.pdf" } },
-  { id: "s1", kind: "site", body: { hostname: "docs.example.com" } },
+  {
+    id: "f1",
+    name: "report.pdf",
+    capabilities: { workload: { driver: "site", file: "report.pdf", hostname: null } },
+  },
+  { id: "s1", capabilities: { workload: { driver: "site", hostname: "docs.example.com" } } },
 );
 const body = (text: string) => new Response(text).body!;
 
@@ -45,8 +49,8 @@ describe("files", () => {
     const registry = createRegistry([filesPlugin({ bucket: fakeBucket().bucket, cards })]);
     const graph = world([], {
       site: {
-        kind: "site",
-        body: {
+        workload: {
+          driver: "site",
           hostnames: ["pages.example.com", "example.com", "outside.test", "app.example.com", "extra.org"],
         },
       },
@@ -106,9 +110,8 @@ describe("files", () => {
   it("leaves a site on a machine to its daemon: no delete, no R2 exposure", async () => {
     const onMachine = cardsOf({
       id: "m1",
-      kind: "site",
-      body: { hostname: "m.example.com" },
       placeId: "vps",
+      capabilities: { workload: { driver: "site", hostname: "m.example.com" } },
     });
     const files = filesPlugin({ bucket: fakeBucket().bucket, cards: onMachine });
     await expect(callPlugin(files, "files.delete", { cardId: "m1", path: null })).rejects.toMatchObject({
@@ -117,7 +120,11 @@ describe("files", () => {
     const registry = createRegistry([files]);
     expect(
       registry.exposuresOf(
-        pluginCard({ id: cardId("m1"), kind: "site", body: { hostname: "m.example.com" }, placeId: "vps" }),
+        pluginCard({
+          id: cardId("m1"),
+          placeId: "vps",
+          capabilities: { workload: { driver: "site", hostname: "m.example.com" } },
+        }),
       ),
     ).toEqual([]);
   });
@@ -126,13 +133,18 @@ describe("files", () => {
     const registry = createRegistry([filesPlugin({ bucket: fakeBucket().bucket, cards })]);
     expect(
       registry.exposuresOf(
-        pluginCard({ id: cardId("s1"), kind: "site", body: { hostname: "docs.example.com" } }),
+        pluginCard({
+          id: cardId("s1"),
+          capabilities: { workload: { driver: "site", hostname: "docs.example.com" } },
+        }),
       ),
     ).toEqual([
       { hostname: "docs.example.com", target: { kind: "r2", prefix: "files/s1/" }, offlineFallback: false },
     ]);
     expect(
-      registry.exposuresOf(pluginCard({ id: cardId("f1"), kind: "file", body: { hostname: null } })),
+      registry.exposuresOf(
+        pluginCard({ id: cardId("f1"), capabilities: { workload: { driver: "site", hostname: null } } }),
+      ),
     ).toEqual([]);
   });
 
@@ -141,7 +153,10 @@ describe("files", () => {
       createRegistry([
         filesPlugin({ bucket: fakeBucket().bucket, cards, revision: () => revision }),
       ]).exposuresOf(
-        pluginCard({ id: cardId("s1"), kind: "site", body: { hostname: "docs.example.com", ...app } }),
+        pluginCard({
+          id: cardId("s1"),
+          capabilities: { workload: { driver: "site", hostname: "docs.example.com", ...app } },
+        }),
       );
     const app = { appKey: "web" };
     expect(exposed("", app)).toEqual([]);
@@ -153,7 +168,9 @@ describe("files", () => {
   it("takes a DNS name in any case as a hostname, never a path, port or scheme (K-415)", () => {
     const registry = createRegistry([filesPlugin({ bucket: fakeBucket().bucket, cards })]);
     const exposed = (hostname: string) =>
-      registry.exposuresOf(pluginCard({ id: cardId("s1"), kind: "site", body: { hostname } }));
+      registry.exposuresOf(
+        pluginCard({ id: cardId("s1"), capabilities: { workload: { driver: "site", hostname } } }),
+      );
     expect(exposed("Docs.Example.com")).toHaveLength(1);
     for (const bad of [
       "app.example.com/_kitshn/login/passkey",

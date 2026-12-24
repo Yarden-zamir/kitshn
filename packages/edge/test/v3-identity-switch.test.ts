@@ -850,7 +850,6 @@ scenario(
       f.sql,
       card("page", {
         roomId: "garden",
-        placeId: "place-edge",
         capabilities: { workload: { driver: "site", appKey: "app", hostnames: [] } },
       }),
     );
@@ -944,7 +943,6 @@ scenario("with two approvals, a deploy to a Site asks, and a new page says why n
     f.sql,
     card("page", {
       roomId: "garden",
-      placeId: "place-edge",
       capabilities: { workload: { driver: "site", appKey: "app", hostnames: [] } },
     }),
   );

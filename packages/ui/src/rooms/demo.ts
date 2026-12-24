@@ -440,7 +440,7 @@ export function demoGraph(now: number): GraphInput {
       ...DEMO_ENV_CARDS,
     ],
     members: [
-      // The built-in Member that the Worker seeds in every map (schema 4).
+      // The built-in Member that the Worker seeds in every map.
       {
         kind: "leaf",
         id: EVERYONE_MEMBER_ID,

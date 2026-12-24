@@ -1,9 +1,8 @@
 import { beforeEach, expect, it } from "vitest";
 import { NAMED_OPS } from "../../kitshn/src/v3/named-ops.testkit.ts";
-import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { runInDurableObject } from "cloudflare:test";
 import { putCard } from "../src/v3/db/store.ts";
-import { legacyCard } from "../src/v3/db/testkit.ts";
+import { card } from "../src/v3/db/testkit.ts";
 import { stubAccessCerts } from "./access.ts";
 import { dev, kernel, op, person } from "./worker.ts";
 
@@ -31,18 +30,7 @@ it("answers not-found for a card that is not there, before anything else", async
   await dev("/api/state");
   const stranger = "names@example.com";
   await person(stranger);
-  await inDb((sql) =>
-    putCard(
-      sql,
-      legacyCard({
-        id: "box-names",
-        kind: "place",
-        placeId: null,
-        roomId: PRIVATE_ROOM_ID,
-        body: { name: "box" },
-      }),
-    ),
-  );
+  await inDb((sql) => putCard(sql, card("box-names", { name: "box", capabilities: { place: {} } })));
   const before = await written();
   for (const email of [null, stranger])
     for (const [name, [input, message]] of Object.entries(NAMED_OPS)) {

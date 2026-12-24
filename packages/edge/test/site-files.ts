@@ -24,7 +24,12 @@ export async function site(name: string, active: ActiveConfig = UPLOADS) {
   const host = `${name}.example.com`;
   const cardId = await made(
     "card.create",
-    { kind: "site", roomId: PRIVATE_ROOM_ID, placeId: null, body: { hostname: host } },
+    {
+      name: "site",
+      roomId: PRIVATE_ROOM_ID,
+      placeId: null,
+      capabilities: { workload: { driver: "site", hostname: host } },
+    },
     "cardId",
   );
   await made("site.configure", { cardId, active }, "changeId");

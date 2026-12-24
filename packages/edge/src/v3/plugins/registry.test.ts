@@ -54,7 +54,7 @@ describe("createRegistry", () => {
   });
 
   it("routes a workload without a presenter and ignores looks claimed by another group", () => {
-    const card = pluginCard({ id: "site", kind: "site", body: {} });
+    const card = pluginCard({ id: "site", capabilities: { workload: { driver: "site" } } });
     const desired = [
       { hostname: "example.com", target: { kind: "r2", prefix: "site/" }, offlineFallback: false },
     ] as const;

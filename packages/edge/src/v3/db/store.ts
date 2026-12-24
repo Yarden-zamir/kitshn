@@ -544,7 +544,7 @@ export type Member =
       readonly id: string;
       readonly kind: "set";
       readonly body: Json;
-      /** An automated set (schema 12). `putMember` never writes it: only the schema makes such a set. */
+      /** An automated set. `putMember` never writes it: only the schema makes such a set. */
       readonly managedBy?: ManagedBy;
     };
 type MemberRow = {
@@ -552,11 +552,11 @@ type MemberRow = {
   kind: string;
   verifier: string | null;
   external_id: string | null;
-  /** 1 on the `set` rows that are identities (schema 6). */
+  /** 1 on the `set` rows that are identities. */
   identity: number;
   body: string;
-  /** JSON `{ plugin, key }` on an automated set. Absent before schema 12, which only the migration tests read. */
-  managed_by?: string | null;
+  /** JSON `{ plugin, key }` on an automated set. */
+  managed_by: string | null;
 };
 const managedByOf = (text: string): ManagedBy => {
   const value = parse(text);
@@ -568,9 +568,9 @@ const member = (row: MemberRow): Member => {
   const body = parse(row.body);
   if (row.kind === "set" && row.identity === 1) return { id: row.id, kind: "identity", body };
   if (row.kind === "set")
-    return (row.managed_by ?? null) === null
+    return row.managed_by === null
       ? { id: row.id, kind: "set", body }
-      : { id: row.id, kind: "set", body, managedBy: managedByOf(row.managed_by!) };
+      : { id: row.id, kind: "set", body, managedBy: managedByOf(row.managed_by) };
   if (row.kind === "leaf" && row.verifier !== null && row.external_id !== null)
     return { id: row.id, kind: "leaf", verifier: row.verifier, externalId: row.external_id, body };
   throw new Error(`member ${row.id} has a bad shape`);
@@ -643,8 +643,8 @@ export const getMember = (sql: SqlStorage, id: string): Member | null => {
 };
 
 /**
- * Whether the store holds a Member that someone made: besides the built-in `everyone` (schema 4), the automated sets
- * and the set Deploy machines (schema 12), which every store holds.
+ * Whether the store holds a Member that someone made: besides the built-in `everyone`, the automated sets and the set
+ * Deploy machines, which every store holds.
  */
 export const holdsMembers = (sql: SqlStorage): boolean =>
   sql

@@ -4,7 +4,10 @@ import { retireApprovedWorker, cfAppPlugin, type CloudflareApi } from "./cf-app.
 import { createRegistry } from "./registry.ts";
 import { callPlugin, cardId, cardsOf, pluginCard } from "./testkit.ts";
 
-const app = { id: "app1", kind: "cf-app", body: { script: "my-app", hostnames: ["app.example.com"] } };
+const app = {
+  id: "app1",
+  capabilities: { workload: { driver: "cf-worker", script: "my-app", hostnames: ["app.example.com"] } },
+};
 
 /** A fake Cloudflare API that records each call and answers from `answers` by `METHOD path`. */
 function fakeApi(answers: Record<string, unknown> = {}) {
@@ -110,7 +113,11 @@ describe("cf-app", () => {
   });
 
   it("deploys a legacy site.static card as a Worker with assets and upgrades it via onDeploy", async () => {
-    const staticCard = { id: "app-gr52-1-prod", kind: "site.static", body: { title: "gr52" } };
+    const staticCard = {
+      id: "app-gr52-1-prod",
+      name: "gr52",
+      capabilities: { "external:kitshn2": { type: "site.static" } },
+    };
     const deployed: Array<{ cardId: string; script: string; hostnames: readonly string[] }> = [];
     const { api, calls } = fakeApi({
       [`POST ${scripts}/kitshn-app-gr52-1-prod/assets-upload-session`]: {

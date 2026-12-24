@@ -9,7 +9,7 @@ import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/cor
 import worker, { type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
 import { received } from "./background.ts";
-import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
+import { card } from "../src/v3/db/testkit.ts";
 
 /** `files.drop_offline` and the `/connect/drops` routes of a machine, through the production Worker. */
 
@@ -33,7 +33,7 @@ async function op(name: string, input: unknown): Promise<OpBody> {
   const response = await dev(`/op/${name}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(legacyOpInput(name, input)),
+    body: JSON.stringify(input),
   });
   return (await response.json()) as OpBody;
 }
@@ -85,14 +85,11 @@ async function machine(id: string) {
   await inDb((sql) => {
     putCard(
       sql,
-      legacyCard({
-        id,
-        kind: "place",
-        placeId: null,
-        roomId: PRIVATE_ROOM_ID,
-        body: {
-          name: id,
-          machine: { clientId: `${id}.access`, key: { kind: "public", publicKey: key.x, fingerprint } },
+      card(id, {
+        capabilities: {
+          place: {
+            machine: { clientId: `${id}.access`, key: { kind: "public", publicKey: key.x, fingerprint } },
+          },
         },
       }),
     );
@@ -169,7 +166,12 @@ describe("files.drop_offline", () => {
     expect((await drop({ cardId: box.id, filename: "../x" }, bytesOf("x"))).body.error?.code).toBe("invalid");
     const site = await made(
       "card.create",
-      { kind: "site", roomId: PRIVATE_ROOM_ID, placeId: null, body: { hostname: "drop-refuse.example.com" } },
+      {
+        name: "site",
+        roomId: PRIVATE_ROOM_ID,
+        placeId: null,
+        capabilities: { workload: { driver: "site", hostname: "drop-refuse.example.com" } },
+      },
       "cardId",
     );
     expect((await drop({ cardId: site, filename: "a.txt" }, bytesOf("x"))).body.error?.code).toBe("invalid");
