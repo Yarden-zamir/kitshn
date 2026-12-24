@@ -40,8 +40,8 @@ interface Parcel {
   /** A resting connection, and what its caller sent after the old version stopped reading (base64). */
   readonly resting: ReadonlyArray<readonly [key: string, fd: number, sent: string]>;
   readonly streams?: readonly HeldStream[];
-  /** The daemon's own connections to a program that stays (`carry`). */
   readonly programs?: readonly Program[];
+  /** The daemon's own connections to a program that stays (`carry`). */
   readonly own?: ReadonlyArray<readonly [name: string, info: unknown, fd: number]>;
   /** Children of the old version. Nobody else would take their end, and each would stay in the process table. */
   readonly children: readonly number[];
