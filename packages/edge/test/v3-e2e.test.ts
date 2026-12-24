@@ -5907,7 +5907,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
             asks: "owner",
           });
       });
-      const { thumbprint: key } = await sessionKey();
+      const { pair, thumbprint: key } = await sessionKey();
       const bundle = {
         file: "compose.yaml",
         port: null,
@@ -5917,6 +5917,8 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       };
       const hostnames = ["groceries.example.com"];
       return {
+        daemon,
+        pair,
         send: {
           "deploy.start": (who: Who, named?: object) =>
             op(who, "deploy.start", {
@@ -5979,6 +5981,34 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         }
       },
     );
+
+    it("go with an approval only to a machine that compares them, also when it changed since then", async () => {
+      const { send: deploys, daemon, pair, close } = await sender();
+      const older = (protocol = "4.11.0") =>
+        runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, state) => {
+          for (const socket of state.getWebSockets()) {
+            const attachment = socket.deserializeAttachment() as { placeId?: string } | null;
+            if (attachment?.placeId === "vps-1") socket.serializeAttachment({ ...attachment, protocol });
+          }
+        });
+      try {
+        for (const [name, deploy] of Object.entries(deploys)) {
+          await approveOnce(askIdOf(await deploy("partner", files)));
+          const approved = (await deploy("partner", files)).body.data as never;
+          const direct = (await deploy("owner", files)).body.data as never;
+          await older();
+          expect(await redeem(daemon, approved, pair, `${name}-1`), name).toMatchObject({
+            ok: false,
+            error: expect.stringContaining("Update kitshn on it"),
+          });
+          expect(await redeem(daemon, direct, pair, `${name}-2`), name).toMatchObject({ ok: true });
+          await older(V3_PROTOCOL);
+          expect(await redeem(daemon, approved, pair, `${name}-3`), name).toMatchObject({ ok: true });
+        }
+      } finally {
+        await close();
+      }
+    });
 
     it("ask nobody while the machine cannot compare them", async () => {
       const { send: deploys, close } = await sender("4.11.0");

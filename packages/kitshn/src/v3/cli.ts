@@ -1416,21 +1416,21 @@ async function deployApp(
             note: (line) => io.err(`kitshn: ${label}${line}`),
           });
         } else {
-          const sessionKey = await newSessionKey();
-          const started = await callData(client, "release.bundle", {
-            ...ref,
-            manifest,
-            key: sessionKey.thumbprint,
-          });
           // Beside the file of a `file` app lies whatever else the folder holds. `./` keeps tar from reading a name as
           // an option.
           const paths = site ? undefined : built.paths.map((path) => "./" + path);
-          await withBundle("site", built.folder, paths, (bundle) =>
-            openBundleSession(target, targetCardId, bundle, started, sessionKey, {
+          await withBundle("site", built.folder, paths, async (bundle) => {
+            const sessionKey = await newSessionKey();
+            const started = await callData(client, "release.bundle", {
+              ...ref,
+              manifest,
+              key: sessionKey.thumbprint,
+            });
+            await openBundleSession(target, targetCardId, bundle, started, sessionKey, {
               values: {},
               secretKeys: new Set(),
-            }),
-          );
+            });
+          });
         }
       }
       let result = plan;

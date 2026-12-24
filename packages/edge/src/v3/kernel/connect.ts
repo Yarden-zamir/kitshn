@@ -689,7 +689,7 @@ export interface SessionHooks {
   readonly redeem: (
     placeId: CardId,
     message: Extract<DaemonV3Message, { type: "session-redeem" }>,
-    serviceActions: boolean,
+    protocol: string,
   ) => Promise<RedeemResult>;
   /** The OpenSSH public key line of the SSH CA, made once; null when kitshn keeps no secret. */
   readonly sshCaPublicKey: () => Promise<string | null>;
@@ -1437,11 +1437,7 @@ export class ConnectBridge {
   ) {
     let result: RedeemResult;
     try {
-      result = await this.sessions.redeem(
-        placeId,
-        message,
-        speaksServiceActions(attachmentOf(socket)?.protocol ?? ""),
-      );
+      result = await this.sessions.redeem(placeId, message, attachmentOf(socket)?.protocol ?? "");
     } catch (redeemError) {
       if (dailyLimit(redeemError)) throw redeemError;
       console.error(`v3 redeem of a Pass on ${placeId} failed`, redeemError);

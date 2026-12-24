@@ -67,8 +67,10 @@ export async function unpackBundle(
 ): Promise<void> {
   const entries = readTarGz(await readFile(archive), options);
   await rm(archive);
-  const { count, digest } = bundleFiles(entries);
-  if (named !== undefined && (named.count !== count || named.digest !== digest)) throw new Error(OTHER_FILES);
+  if (named !== undefined) {
+    const { count, digest } = bundleFiles(entries);
+    if (named.count !== count || named.digest !== digest) throw new Error(OTHER_FILES);
+  }
   // Each step refuses a name that is taken, also when only this disk treats two names as one.
   for (const path of foldersOf(entries)) await mkdir(join(folder, path), { mode: 0o755 });
   for (const { path, data, executable } of entries) {

@@ -3108,7 +3108,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 }),
               (placeId) => this.machineWentOffline(placeId, Date.now()),
               {
-                redeem: (placeId, message, serviceActions) =>
+                redeem: (placeId, message, protocol) =>
                   redeemPass(
                     this.ctx.storage,
                     placeId,
@@ -3117,7 +3117,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                     {
                       inject: (caller, stores) => this.injectStores(caller, stores),
                     },
-                    serviceActions,
+                    protocol,
                   ),
                 sshCaPublicKey: async () => {
                   const ca = await this.sshCa();
