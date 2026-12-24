@@ -1,16 +1,28 @@
-import { KITSHN_ROOM_ID, type MemberId, type RequestAction, type WireRequirement } from "@kitshn/core";
+import {
+  KITSHN_ROOM_ID,
+  mapOperations,
+  type MemberId,
+  type RequestAction,
+  type WireRequirement,
+} from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { SignJWT, generateKeyPair } from "jose";
 import { expect, it } from "vitest";
 import { migrateV3 } from "../src/v3/db/schema.ts";
+import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import * as store from "../src/v3/db/store.ts";
 import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { Sessions } from "../src/v3/identity/session.ts";
 import { NO_ASK_HINT, runOp, type Caller, type PluginRun, type OpOutcome } from "../src/v3/kernel/op.ts";
-import { operationKernel, type OperationRequest } from "../src/v3/kernel/operation-requests.ts";
+import {
+  deployRequests,
+  operationKernel,
+  type OperationRequest,
+} from "../src/v3/kernel/operation-requests.ts";
 
 import { createRegistry } from "../src/v3/plugins/registry.ts";
+import { samples } from "../../core/src/op-samples.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
 import { requestAdapter } from "../src/v3/requests/adapter.ts";
 import type { V3Env } from "../src/v3/worker.ts";
@@ -165,7 +177,22 @@ async function setup(storage: DurableObjectStorage) {
     });
     return { once, rows };
   };
-  return { answerCost, sql, hooks, allow, login, token, run, action, approve, room, count, state, grant };
+  return {
+    answerCost,
+    sql,
+    storage,
+    hooks,
+    allow,
+    login,
+    token,
+    run,
+    action,
+    approve,
+    room,
+    count,
+    state,
+    grant,
+  };
 }
 function test(name: string, body: (f: Awaited<ReturnType<typeof setup>>) => Promise<void>) {
   it(name, async () => {
@@ -309,9 +336,7 @@ test("Pause, stale effects, disabled routes and noAsk prevent writes", async ({
   expect(text()).toBe("rename the Room Garden to Orchard");
   approve(id);
   store.putMeta(sql, "pause_mode", "pause");
-  expect(await run("sam")).toMatchObject({
-    error: { message: expect.stringContaining("decides on changed") },
-  });
+  expect(await run("sam")).toMatchObject({ error: { code: "paused" } });
   store.putMeta(sql, "pause_mode", "off");
   const opts = { requestId: "second", identityRequest: hooks };
   approve(pending(await run("sam", opts)));
@@ -471,4 +496,186 @@ test("an equal edit through identity requests adds no change", async ({ allow, r
   const before = count("changes");
   expect(await rename()).toMatchObject({ ok: true, data: { changeId: "0" } });
   expect(count("changes")).toBe(before);
+});
+
+const second = { kind: "approval", memberId: member("jo"), self: true } as const;
+/** A map with one of everything that a change needs, and a share of all of it that asks two people. */
+async function twoPeople(f: Awaited<ReturnType<typeof setup>>) {
+  const { sql, storage, hooks, grant, run, action } = f;
+  store.putMember(sql, {
+    id: "jo",
+    kind: "leaf",
+    verifier: "person",
+    externalId: "jo@example.com",
+    body: { name: "Jo" },
+  });
+  store.putWire(sql, {
+    ...grant,
+    id: "jo",
+    who: "jo",
+    targetId: KITSHN_ROOM_ID,
+    asks: null,
+    needsPasskey: false,
+  });
+  for (const [id, parentRoomId] of [
+    ["shed", null],
+    ["empty", null],
+    ["corner", "garden"],
+  ] as const)
+    store.putRoom(sql, { id, name: id, parentRoomId });
+  const card = (id: string, capabilities: object, placeId: string | null = null) =>
+    store.putCard(sql, {
+      id,
+      name: id,
+      roomId: "garden",
+      placeId,
+      icon: null,
+      notes: "",
+      links: [],
+      tags: [],
+      capabilities: Object.fromEntries(
+        Object.entries(capabilities).map(([key, config]) => [key, { version: 1, config, grantedBy: null }]),
+      ),
+    });
+  card("box", { place: {} });
+  card("attic", { place: {} });
+  card("app", { workload: { driver: "compose", project: "app", hostnames: [] } }, "box");
+  changeIdentity(
+    storage,
+    {
+      revision: identitySnapshot(sql).revision,
+      wires: [
+        { ...grant, id: "two", who: "sam", targetId: KITSHN_ROOM_ID, requirements: [approval, second] },
+      ],
+    },
+    { extendedWrites: true, supported: () => true, authorize: () => true },
+  );
+  // As the Worker runs a call without the verified login of a page.
+  const plain = { identityRequest: undefined, combined: () => deployRequests(hooks) } as object;
+  const call = (op: string, args: unknown, who = "sam") =>
+    run(who, { requestId: undefined, ...plain }, {}, op, args);
+  const yes = (who: string, id: string) => {
+    const { api, response } = action(who, id, "approve");
+    return api.answer(response);
+  };
+  const says = (id: string) =>
+    JSON.parse(
+      sql.exec<{ frozen: string }>("SELECT frozen FROM request_parents WHERE id=?", id).one().frozen,
+    ) as {
+      text: string;
+      effects: string[];
+    };
+  return { call, yes, says };
+}
+
+const PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==";
+const changes: Record<(typeof mapOperations)[number], object> = {
+  "room.rename": { roomId: "garden", name: "Orchard" },
+  "card.set_tags": { cardId: "apple", tags: ["archived"] },
+  "card.set_data": { cardId: "apple", notes: "ripe" },
+  "card.stage_icon": { cardId: "apple", contentType: "image/png", base64: PNG },
+  "card.create": { name: "Pear", roomId: "garden", placeId: null, capabilities: {} },
+  "card.move": { cardId: "apple", toRoomId: "shed" },
+  "card.delete": { cardId: "apple" },
+  "card.set_place": { cardId: "app", placeId: "attic" },
+  "card.set_capability": { cardId: "apple", capability: "values_meta", config: {} },
+  "card.remove_capability": { cardId: "app", capability: "workload" },
+  "place.set_ingress": { placeId: "box", ingress: "lan" },
+  "place.set_mesh": { placeId: "box", mesh: "loopback" },
+  "room.create": { name: "Pond", parentRoomId: null },
+  "room.move": { roomId: "empty", toParentRoomId: "garden" },
+  "room.turn_into_room": { roomId: "corner" },
+  "room.delete": { roomId: "empty" },
+  "organize.createRoomAndMove": {
+    ...samples["organize.createRoomAndMove"],
+    cards: [{ cardId: "apple", fromRoomId: "garden" }],
+  },
+  "change.undo": {},
+};
+for (const op of mapOperations)
+  test(op + " asks both people, and runs once after both", async (f) => {
+    const { call, yes } = await twoPeople(f);
+    let args = changes[op];
+    if (op === "change.undo") {
+      const done = await call("room.rename", { roomId: "shed", name: "Barn" }, "owner");
+      if (!("data" in done)) throw Error(JSON.stringify(done));
+      args = { changeId: (done.data as { changeId: string }).changeId };
+    }
+    const before = f.count("changes");
+    const written = () => f.count("changes") + f.count("card_icons");
+    const id = pending(await call(op, args));
+    expect(written()).toBe(before);
+    expect(yes("owner", id)).toBe(true);
+    expect(pending(await call(op, args))).toBe(id);
+    expect(yes("jo", id)).toBe(true);
+    expect(written()).toBe(before);
+    expect(await call(op, args)).toMatchObject({ ok: true });
+    expect(written()).toBe(before + 1);
+    // Used up: the same call never runs on these approvals again.
+    expect(await call(op, args)).not.toMatchObject({ ok: true });
+    expect(written()).toBe(before + 1);
+  });
+
+test("asks nobody for a change that cannot work, or that gives access back", async (f) => {
+  const { call } = await twoPeople(f);
+  store.putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
+  const before = f.count("changes");
+  const refused = async (op: string, args: unknown, message: string) => {
+    expect(await call(op, args)).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining(message) },
+    });
+    expect(f.count("request_parents"), op).toBe(0);
+    expect(f.count("request_operation_refs"), op).toBe(0);
+  };
+  await refused("room.delete", { roomId: "garden" }, "holds cards");
+  await refused("card.delete", { cardId: "box" }, "runs cards");
+  await refused("room.rename", { roomId: "private", name: "Mine" }, "keeps its name");
+  expect(f.count("changes")).toBe(before);
+  // The deleted Card had a share, and Undo would bring it back.
+  store.putWire(f.sql, {
+    ...f.grant,
+    id: "jos",
+    targetKind: "card",
+    targetId: "apple",
+    who: "jo",
+    asks: null,
+    needsPasskey: false,
+  });
+  const deleted = await call("card.delete", { cardId: "apple" }, "owner");
+  if (!("data" in deleted)) throw Error(JSON.stringify(deleted));
+  await refused(
+    "change.undo",
+    { changeId: (deleted.data as { changeId: string }).changeId },
+    "Ask an owner to do this.",
+  );
+});
+
+test("names a Room and a person only when both people may see them", async (f) => {
+  const { call, says } = await twoPeople(f);
+  f.sql.exec("UPDATE members SET body=json_set(body,'$.name','Rob') WHERE id='repo'");
+  store.putWire(f.sql, { ...f.grant, id: "rob", who: "repo", asks: null, needsPasskey: false });
+  const move = { cardId: "apple", toRoomId: "shed" };
+  const open = says(pending(await call("card.move", { ...move, toRoomId: "empty" })));
+  expect(open.effects.join("\n")).toContain("Rob");
+  expect(open.text).toContain("Apple");
+  // Jo now controls only this Card and the Room where it goes.
+  f.sql.exec("DELETE FROM wires WHERE id='jo'");
+  for (const [targetKind, targetId] of [
+    ["card", "apple"],
+    ["room", "shed"],
+  ] as const)
+    store.putWire(f.sql, {
+      ...f.grant,
+      id: "jo-" + targetId,
+      who: "jo",
+      targetKind,
+      targetId,
+      asks: null,
+      needsPasskey: false,
+    });
+  const hidden = says(pending(await call("card.move", move)));
+  expect(hidden.effects.join("\n")).not.toContain("Rob");
+  expect(hidden.text).toContain("Apple");
 });

@@ -1,7 +1,7 @@
 // What a Wire is good for when only combined approvals can check its requirements: every text that describes such a
 // Wire comes from here, so all of them name exactly the operations of `combinedOperations`.
 import { hasFullControl } from "./audience.ts";
-import { combinedOperations } from "./commands.ts";
+import { combinedOperations, mapOperations } from "./commands.ts";
 import { KITSHN_ROOM_ID, type Wire } from "./model.ts";
 import { coversScope } from "./rule-scope.ts";
 import { normalizeWireRequirements, ordinaryConditions, type WireConditions } from "./wire-requirements.ts";
@@ -41,6 +41,10 @@ const CHANGES = {
   "identity.trust": { on: "installation", text: "changing the default verification time" },
 } satisfies Record<Change, { on: Wire["targetKind"] | "installation"; text: string }>;
 
+const WHOLE = {
+  room: "making, changing, moving or deleting its Rooms and Cards",
+  card: "changing, moving or deleting the Card",
+};
 const REFUSES = "kitshn refuses other operations, such as running a command, without asking anyone.";
 
 /** Each change needs `control`. A Room also covers its Cards. */
@@ -59,9 +63,22 @@ function allowsChange(scope: Scope, op: Change) {
 
 /** What combined approvals can ask for within these scopes together. */
 function allows(scopes: readonly Scope[]): string {
-  const names = combinedOperations
-    .filter((op) => scopes.some((scope) => allowsChange(scope, op)))
-    .map((op) => CHANGES[op].text);
+  const asked = combinedOperations.filter((op) => scopes.some((scope) => allowsChange(scope, op)));
+  // One phrase for a share that covers every change of its Room or its Card.
+  const isMap = (op: Change) => mapOperations.some((each) => each === op);
+  const whole = (["room", "card"] as const).find((kind) =>
+    scopes.some(
+      (scope) =>
+        scope.targetKind === kind &&
+        mapOperations.every(
+          (op) => (kind === "card" && CHANGES[op].on === "room") || allowsChange(scope, op),
+        ),
+    ),
+  );
+  const names = [
+    ...(whole === undefined ? [] : [WHOLE[whole]]),
+    ...asked.filter((op) => whole === undefined || !isMap(op)).map((op) => CHANGES[op].text),
+  ];
   if (names.length === 0) return "no changes";
   return `only these changes: ${new Intl.ListFormat("en", { type: "conjunction" }).format(names)}`;
 }

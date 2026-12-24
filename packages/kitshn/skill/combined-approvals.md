@@ -13,10 +13,7 @@ These requirements limit what a share allows:
 
 A share with one of them allows only these changes:
 
-- Renaming a Room.
-- Setting a Card's tags.
-- Editing a Card's name, icon or notes.
-- Uploading a Card's icon.
+- Making, changing, moving or deleting its Rooms and Cards.
 - Deploying to a Site that exists already, or turning another app into one.
 - Deploying to a Worker that exists already.
 - Deploying to a Compose app that exists already.
@@ -29,11 +26,13 @@ If a change needs access in several places, each approver needs that access only
 
 Each share allows the changes that fit it. A share of a Card never renames a Room, for example. Changing the default verification time takes an owner whose share needs no approval and no signed check. You can make all of these changes in the map, except a deploy and a new app.
 
+A change of the map asks each person once, and it runs once. After the last approval, send the same change again. kitshn first checks that the change can work, so nobody is asked for one that cannot. If the map changes in the meantime in a way that the request shows, the request ends. These still need an owner: adding a page by dropping files, and Undo when it gives somebody access back.
+
 An agent that deploys gets a link for the approvers. `kitshn asks wait` waits until all of them answered. After that, the same deploy starts, and it can finish within a day without asking again. A workflow run on GitHub does not wait: kitshn starts it again after the last approval, as it does for one approval. A newer deploy of the same app ends the older request.
 
 A new app asks twice, once in its life: first for the app, then for its files. The first request says where the app runs, its addresses and who may open it, also through its Room. If one person can approve all of it, kitshn asks only that person. If the deployer lacks something else that the app needs, such as a machine, one of the approvers must hold it without a condition. The deployer gets no share of the new app, so each later deploy asks again, unless the deployer controls the Room without approvals. A Room that does not exist is not made.
 
-kitshn refuses every other operation of such a share at once, such as making a Room, a deploy of a service, a restart or reading a secret. It asks nobody.
+kitshn refuses every other operation of such a share at once, such as running a command, a deploy of a service, a restart, reading a secret or connecting a machine. It asks nobody.
 
 A person can still see the shared Rooms and Cards on the map. An agent sees them only through another share.
 

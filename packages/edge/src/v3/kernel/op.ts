@@ -2585,7 +2585,9 @@ export function describeAsk(
   };
   // The page of a deploy to several people says all of it itself. In any other, a name shows only to who may see it.
   const known =
-    approver === null ? namedGraph(graph, askNames(sql, graph, readers, now, caller.memberId)) : graph;
+    approver === null && readers.length > 0
+      ? namedGraph(graph, askNames(sql, graph, readers, now, caller.memberId))
+      : graph;
   const proposal: Proposal =
     member ??
     (approver === null && isDeploy(op)

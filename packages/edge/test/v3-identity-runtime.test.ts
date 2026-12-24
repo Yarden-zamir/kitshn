@@ -374,7 +374,7 @@ scenario("a review says what a share allows when only combined approvals can che
   expect(await effects([approval, verification])).toEqual([]);
   expect(await effects([second, approval])).toEqual([
     expect.stringMatching(
-      /^With these requirements, this share allows only these changes: renaming a Room, .* such as making a Room, /,
+      /^With these requirements, this share allows only these changes: making, changing, .* such as running a command, /,
     ),
   ]);
 });
