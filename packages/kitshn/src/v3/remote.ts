@@ -627,6 +627,13 @@ async function finishRun(
   );
 }
 
+/** `kitshn run <word>` of a caller that kitshn tells no machines: the word may be the machine or the command. */
+export const noCommand = (word: string) =>
+  new UsageError(
+    `run needs a machine, and a command after --, such as:\n  kitshn run <machine> -- ${shellLine([safeText(word)])}`,
+    false,
+  );
+
 /** `kitshn run <machine|card> -- <command...>`: `exec.run` on the place card. */
 export async function run(remote: Remote, target: string, argv: readonly string[], flags: RunFlags) {
   const machine = await machineOf(remote.client, target, flags.sh === undefined ? argv : undefined).catch(
@@ -636,7 +643,8 @@ export async function run(remote: Remote, target: string, argv: readonly string[
       return null;
     },
   );
-  if (machine === null || (argv.length === 0 && flags.sh === undefined))
+  if (machine === null) throw noCommand(target);
+  if (argv.length === 0 && flags.sh === undefined)
     throw new UsageError(
       `run needs a command after --, such as:\n  ${shellLine(["kitshn", "run", safeText(target), "--", "df", "-h"])}`,
       false,

@@ -31,6 +31,7 @@ export {
   UID_CHECK_LABELS,
   cardIdOf,
   containmentLines,
+  noCommand,
   type ContainmentStatus,
 } from "./remote.ts";
 export { liveToken, systemStore, type LoginStore, type LoginTokens } from "./login.ts";

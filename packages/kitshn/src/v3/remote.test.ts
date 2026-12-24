@@ -412,6 +412,14 @@ describe("names on a command line", () => {
     expect(op(name)).toBeUndefined();
   });
 
+  it("says what a run with no command lacks to who cannot read the map", async () => {
+    server = await fakeKitshn(() => refuse("no"));
+    const env = { KITSHN_SERVER: server.url, KITSHN_TOKEN: "id:secret" };
+    const io = { env, cwd: dir, out: () => {}, err: (line: string) => lines.push(line), write: () => {} };
+    expect(await runCli(["run", "ls"], io)).toBe(EXIT.usage);
+    expect(lines.at(-1)).toContain("such as:\n  kitshn run <machine> -- ls");
+  });
+
   it("picks neither of a machine and a card with one name", async () => {
     state = { ...state, cards: [twin("b1", "Box", "r-home")] };
     for (const argv of [

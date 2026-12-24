@@ -1881,6 +1881,15 @@ describe("help and completion of the daemon binary", () => {
     expect(m.calls).toEqual([]);
   });
 
+  it("says what kitshn run ls lacks also to who is not signed in", async () => {
+    const m = joined();
+    expect(await runMachineCommand(m.app(["run", "ls"]), m.io)).toBe(2);
+    expect(m.err.at(-1)).toBe(
+      "kitshn: run needs a machine, and a command after --, such as:\n  kitshn run <machine> -- ls",
+    );
+    expect(m.calls).toEqual([]);
+  });
+
   it("keeps an --as-machine after -- for the remote command", async () => {
     const m = joined();
     expect(await runMachineCommand(m.app(["run", "box", "--", "echo", "--as-machine"]), m.io)).toBe(1);

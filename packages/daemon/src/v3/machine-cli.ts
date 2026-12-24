@@ -644,7 +644,8 @@ async function read(command: ReadCall, io: MachineIo): Promise<number> {
       const client = {
         server: "",
         call: async (name: string, input: unknown) =>
-          (await callKitshn(command, io, `/op/${name}`, {
+          // The read of the card itself says who it acts as.
+          (await callKitshn(command, { ...io, err: () => {} }, `/op/${name}`, {
             method: "POST",
             body: JSON.stringify(input),
             headers: { [NO_ASK_HEADER]: "1" },
@@ -739,6 +740,11 @@ async function app(
     command === "login" ? "any" : "live",
     shim ? null : args,
   ).catch(async (error: unknown) => {
+    // `kitshn run ls` lacks a machine, and a login alone would not mend it.
+    if (!shim && command === "run" && args.length === 2 && error instanceof CliError) {
+      const { noCommand } = await import("kitshn/v3");
+      throw noCommand(positionals[1]!);
+    }
     // `asks wait` ends with 1 only when kitshn says that the Ask was denied or expired. Here nothing asked it yet.
     const unread = error instanceof CliError || error instanceof SyntaxError;
     if (command !== "asks" || positionals[1] !== "wait" || !unread || error instanceof UsageError)
