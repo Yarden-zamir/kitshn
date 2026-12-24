@@ -643,7 +643,7 @@ export type AdapterOperations = {
           readonly relay: string;
           readonly machine: string;
         }
-      | { readonly running: string; readonly same: boolean };
+      | { readonly running: { readonly since: number; readonly jobId?: string } };
   };
   readonly "device.invite": {
     readonly input: { readonly name: string; readonly memberSetId?: string; readonly identityId?: string };

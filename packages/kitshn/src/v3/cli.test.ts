@@ -2522,6 +2522,36 @@ describe("a Compose deploy that goes on at its machine (#728)", () => {
     expect(bundles).toHaveLength(1);
   });
 
+  it("waits here for its approval, and says that one approval covers the whole deploy", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(`{ web: compose({ card: "web", hostname: "web" }) }`),
+      "compose.yaml": "services: {}\n",
+    });
+    const answer = ({ path }: Recorded) => {
+      if (path === "/op/deploy.start" && calls("deploy.start").length === 1) return ask("ask-7");
+      if (path === "/op/ask.read")
+        return run({
+          state: "approved",
+          askId: "ask-7",
+          op: "deploy.start",
+          used: false,
+          job: null,
+          expiresAt: Date.now() + 60_000,
+          answer: { duration: "once" },
+          next: "",
+          nextAction: { kind: "retryExact" },
+        });
+      return run({});
+    };
+    expect(await cli(["deploy"], answer)).toBe(EXIT.asked);
+    expect(err.join("\n")).toContain("It covers the whole deploy, and nothing is uploaded yet.");
+    expect(bundles).toEqual([]);
+    await server.close();
+    expect(await cli(["deploy", "--wait-for-approval", "5"], answer), err.join("\n")).toBe(EXIT.ok);
+    expect(calls("deploy.start")).toHaveLength(2);
+    expect(bundles).toHaveLength(1);
+  });
+
   it("gives up after an hour of another deploy, and says what to do", async () => {
     const other = { running: { since: Date.UTC(2026, 11, 24, 10) } };
     const { code, said, waits } = await deploy(Array.from({ length: 400 }, () => other));

@@ -926,7 +926,7 @@ describe("a Compose app under a share that needs two approvals", () => {
       "another login takes the place of an approver",
       (f: Fixture) => f.sql.exec("UPDATE members SET external_id='new@example.com' WHERE id='jo'"),
     ],
-    ["a day", (f: Fixture) => f.advance(24 * 60 * 60 * 1000 + 1)],
+    ["a day", (f: Fixture) => f.sql.exec("UPDATE deploy_starts SET at=1")],
     [
       "another release went live",
       (f: Fixture) =>

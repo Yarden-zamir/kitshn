@@ -6270,7 +6270,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       ["another release went live", setting("json_set(config,'$.deploy.activeRelease','r-9')")],
       ["somebody removed its host access", setting("json_remove(config,'$.hostAccess')")],
       ["somebody removed its addresses", setting("json_remove(config,'$.hostnames')")],
-      ["the app left the LAN", setting("json_set(config,'$.ingress','lan')")],
+      ["the app went to the LAN", setting("json_set(config,'$.ingress','lan')")],
     ] as const;
     for (const [name, changed] of CHANGES)
       scenario(`until ${name}, for the next call and for an open Pass`, async (f) => {
