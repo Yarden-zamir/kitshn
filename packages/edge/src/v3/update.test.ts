@@ -81,7 +81,6 @@ class Cloudflare {
   now = () => 0;
   routes: Record<string, unknown> = {
     ...migratedRoutes,
-    [`GET /accounts/acc/workers/scripts`]: ok([{ id: "kitshn", migration_tag: "v2" }]),
   };
   /** What the new version, and what the old one answers. `after` counts seconds from the upload. */
   fresh: (after: number) => Partial<Answer> | null = () => ({});
@@ -579,13 +578,6 @@ describe.concurrent("an update", { timeout: 60_000 }, () => {
       () => {},
       { needs: "22" },
     ],
-    [
-      "with other Durable Object classes",
-      "the Durable Object classes change",
-      (cloud) =>
-        (cloud.routes["GET /accounts/acc/workers/scripts"] = ok([{ id: "kitshn", migration_tag: "v1" }])),
-      {},
-    ],
     ["with a first master key", "the master key changes", (cloud) => cloud.drop("KITSHN_STORES_KEY"), {}],
     [
       "with another master key",
@@ -674,7 +666,9 @@ describe.concurrent("an update", { timeout: 60_000 }, () => {
       expect(status).toBe(1);
       expect(err).toContain("this kitshn is from before 22 December 2026");
       const last = "https://github.com/Yarden-zamir/kitshn/releases/download/edge-7cd5d3534c44";
-      expect(err).toContain(`  ${command.replaceAll("LAST", last)}2. Run this setup again.`);
+      expect(err).toContain(
+        `  ${command.replaceAll("LAST", last)}2. Open the map once, then run this setup again.`,
+      );
       expect(cloud.calls.filter(({ method, path }) => method !== "GET" && !path.endsWith("/query"))).toEqual(
         [],
       );

@@ -9,10 +9,13 @@ export const identityMapOperations = [
   "card.stage_icon",
 ] as const satisfies readonly OpName[];
 
+/** The deploys that go live some time after their approvals, which name the exact files. */
+export const deployOperations = ["release.deploy", "cf-app.deploy"] as const;
+
 /** Every operation that can ask for combined approvals. Sharing and the verification settings have a review of their own. */
 export const combinedOperations = [
   ...identityMapOperations,
-  "release.deploy",
+  ...deployOperations,
   "wire.set",
   "wire.delete",
   "identity.trust",

@@ -142,6 +142,7 @@ import { checkActions, definerHolds, stampActions } from "./schedules.ts";
 import type { ReservedTargets } from "./http-action.ts";
 import type { StoreEnv } from "./passes.ts";
 import { appOf, endRequests, firstDeployText, type RepoApp } from "./first-deploy.ts";
+import type { DeployRequests } from "./operation-requests.ts";
 import { OpFailure, PAUSED_MESSAGE, canClosedPrTearDown, gateDeployEnsure, pauseModeOf } from "./op.ts";
 import {
   DeployAppKey,
@@ -428,6 +429,8 @@ export interface DeployPluginConfig {
   readonly storage: Pick<DurableObjectStorage, "sql" | "transactionSync">;
   /** K-1714: the key that binds an approval of `deploy.ensure_card` to its call. */
   readonly askKey: () => Promise<Uint8Array<ArrayBuffer>>;
+  /** null while combined approvals are off, or no share of this kitshn needs them. */
+  readonly combined?: () => DeployRequests | null;
   /** Live daemon status of a machine, for the machine choice of `deploy.ensure_card`. */
   readonly machineStatus: (placeId: CardId) => PlaceRuntimeInfo;
   readonly bridge: Pick<ConnectBridge, "sendJob" | "sessionOp" | "machineCall" | "requireFiles"> | null;
@@ -851,10 +854,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               if (runs(graph, caller, need, now).verdict !== "run")
                 throw new PluginError("refused", `Refused: needs control on card:${cardId}.`);
             } else if (
-              (input.driver !== "site" && input.driver !== "cf-worker") ||
-              runs(graph, caller, need, now).verdict !== "ask"
-            ) {
               // A Site or a Worker changes nothing here, and its deploy asks for the files, so one approval covers both.
+              (input.driver !== "site" && input.driver !== "cf-worker") ||
+              (runs(graph, caller, need, now).verdict === "refuse" &&
+                !config.combined?.()?.readers(caller.memberId, [need]))
+            ) {
               await gateDeployEnsure(storage, gateCaller(caller), {
                 askKey: await config.askKey(),
                 op: ENSURE_OP,
