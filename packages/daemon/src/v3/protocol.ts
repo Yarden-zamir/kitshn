@@ -77,6 +77,9 @@ import { Schema } from "effect";
  * Minor 4.17 passes the calls of hooks, op buttons and notifications of its Sites on to kitshn. A Site with such a
  * feature waits for a daemon that can do this (`speaksSiteCalls`).
  *
+ * Minor 4.18 builds a commit with a function of the recipe as it does with a command. A run waits for a daemon that can
+ * do this too (`speaksEventJobs`).
+ *
  * Minor 4.19 takes the data of a live Site from kitshn (`site.take`). No Site moves to an older daemon (`speaksSiteMoves`).
  */
 export const V3_PROTOCOL = "4.19.0";
@@ -105,8 +108,8 @@ function atLeast(protocol: string, major: number, minor: number): boolean {
   );
 }
 
-/** Whether a daemon that named `protocol` runs the command of an event as a Job, and publishes its files, also of an annotated tag (4.16 or later). */
-export const speaksEventJobs = (protocol: string) => atLeast(protocol, 4, 16);
+/** Whether a daemon that named `protocol` runs a command or a build as a Job, and publishes its files. */
+export const speaksEventJobs = (protocol: string) => atLeast(protocol, 4, 18);
 
 /** Whether a daemon that named `protocol` serves a Site with hooks, op buttons, webhooks, notifications or crons (4.17). */
 export const speaksSiteCalls = (protocol: string) => atLeast(protocol, 4, 17);

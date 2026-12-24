@@ -240,7 +240,7 @@ function leaveLines({ machine, before, manifest }: ReleaseView, names: AskNames)
     ...(rules.length === 0 ? [] : [deciding(said`A machine does not read ${rules}, so they end.`)]),
     ...(visitorsReachKitshn(manifest.active ?? {}) ? [deciding(said`${MACHINE_VISITORS}`)] : []),
     deciding(
-      said`Cloudflare keeps its copy for 7 days, for site.export and site.upload_read. It also holds what somebody deletes on the machine in that time.`,
+      said`The copy at Cloudflare stays for 7 days, for site.export and site.upload_read. Then kitshn deletes it. Until then it also holds what somebody deletes on the machine.`,
     ),
     deciding(said`kitshn cannot move the app back, and it can no longer go back to an earlier time.`),
   ];

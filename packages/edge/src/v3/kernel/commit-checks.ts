@@ -158,11 +158,6 @@ const ended = (
   title: string,
   summary = "",
 ): Words => ({ status: "completed", conclusion, title, summary });
-const NOBODY = ended(
-  "failure",
-  "No machine could run it",
-  "No machine was there for it, and it has no fallback.",
-);
 
 function workflowWords({ conclusion, why }: Workflow): Words {
   switch (conclusion) {
@@ -220,14 +215,19 @@ function wordsOf(delivery: Delivery | null, workflow: Workflow | undefined): Wor
     return workflow?.conclusion === undefined || workflow.conclusion === "success"
       ? ended("cancelled", "Cancelled")
       : workflowWords(workflow);
-  if (state === "dead") {
-    const [last] = (JSON.parse(delivery.attempts) as { log?: string }[]).slice(-1);
-    return end?._tag === "term" && last?.log === undefined
-      ? ended("failure", "Failed")
-      : ended("failure", "It did not start", "Whoever controls the app on kitshn reads the reason there.");
+  if (state === "dead")
+    return ended("failure", "It did not start", "Whoever controls the app on kitshn reads the reason there.");
+  if (end?._tag !== "exited" || end.code === 75) {
+    const attempts = JSON.parse(delivery.attempts) as { readonly why?: string }[];
+    const said = new Set(attempts.flatMap(({ why }) => (why === undefined ? [] : [why.replace(/\.$/, "")])));
+    return ended(
+      "failure",
+      "No machine could run it",
+      said.size === 0
+        ? "No machine was there for it, and it has no fallback."
+        : `Our machines gave it back: ${[...said].join("; ")}. It has no fallback.`,
+    );
   }
-  if (end?._tag === "retry") return ended("failure", "Failed");
-  if (end?._tag !== "exited" || end.code === 75) return NOBODY;
   if (end.code === 0)
     return ended(
       "failure",

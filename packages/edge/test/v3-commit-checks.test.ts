@@ -353,6 +353,43 @@ describe("the check of a commit", () => {
     expect(github.said.at(-1)).toBe(says);
   });
 
+  it("says why no machine built it, and names none", async () => {
+    const object = await seed();
+    await tag(object);
+    const lease = (await claim(object))!;
+    await complete(object, lease, { _tag: "exited", code: 75, signal: null, why: "on battery." });
+    expect(github.said.at(-1)).toBe("failure: No machine could run it");
+    expect(github.checks.at(-1)!.output.summary).toContain(
+      "Our machines gave it back: on battery. It has no fallback.",
+    );
+    expect(github.checks.at(-1)!.output.summary).not.toContain("m-a");
+  });
+
+  it("shows nothing of a machine that gave it back when the last one printed nothing", async () => {
+    const object = await seed();
+    await addMachine(object, "pi");
+    await runInDurableObject(stub(object), (instance) => instance.online.add("pi"));
+    const { data: listed } = await op(object, ana, "subscriptions.list", {});
+    const [{ id: subscriptionId }] = listed!["subscriptions"] as [{ id: string }];
+    const both = { subscriptionId, spec: { ...release, runOn: ["mac", "pi"] } };
+    expect(await op(object, ana, "subscriptions.update", both)).toMatchObject({ ok: true });
+    await tag(object);
+    const note = { level: "failure", path: "a.ts", startLine: 1, endLine: 1, message: "of mac" } as const;
+    const back = { _tag: "exited", code: 75, signal: null, why: "on battery" };
+    await complete(object, (await claim(object))!, back, { log: "of mac", notes: [note] });
+    const pi = { verifier: "place", externalId: "pi" };
+    const { data } = await op(object, pi, "deliveries.claim", { pinnedRecipes: true });
+    const { deliveryId, attempt } = data!["delivery"] as Lease;
+    const outcome = { _tag: "not-started", reason: "No disk." };
+    expect(await op(object, pi, "deliveries.complete", { deliveryId, attempt, outcome })).toMatchObject({
+      ok: true,
+    });
+    await settle(object);
+    expect(github.said.at(-1)).toBe("failure: No machine could run it");
+    expect(github.checks.at(-1)!.output).not.toHaveProperty("annotations");
+    expect(JSON.stringify(github.checks.at(-1)!.output)).not.toContain("of mac");
+  });
+
   it("links the release of its files, and is red when they are not in it", async () => {
     const object = await seed({ files: ["*.dmg"] });
     const url = "https://github.com/acme/shop/releases/tag/v1";

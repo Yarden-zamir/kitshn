@@ -113,7 +113,7 @@ import {
   spendApproval,
 } from "./op.ts";
 import { DeployAppKey, deriveAppCardId, matchingPlaces, resolveRunOn } from "./placement.ts";
-import { uploadHandlers } from "./pubsub.ts";
+import { isSubject, uploadHandlers } from "./pubsub.ts";
 import { timeout } from "./site-go-back.ts";
 import { keepMovedCopy, SITE_RETENTION_MS } from "./site-retention.ts";
 import { moveProblem } from "./workload-placement.ts";
@@ -333,7 +333,7 @@ function newHome(
     );
   const elsewhere = uploadHandlers(config.sql).some(({ spec }) => {
     const found = resolveRunOn(graph, spec.runOn, null, "without");
-    return spec.where.subject === card.id && !("places" in found && found.places.includes(home));
+    return isSubject(graph, spec, card.id) && !("places" in found && found.places.includes(home));
   });
   if (elsewhere)
     refuse(`A handler of its new files runs on another machine. Add ${home} to the runOn of that handler.`);

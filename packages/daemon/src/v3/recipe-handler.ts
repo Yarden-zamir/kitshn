@@ -11,7 +11,6 @@ import {
   secretValuesOf,
 } from "@kitshn/core";
 import { Schema } from "effect";
-import { repoSlug } from "kitshn";
 import {
   NO_RECIPE_RUNTIME,
   type RecipeRuntime,
@@ -22,8 +21,8 @@ import {
 } from "kitshn/recipe-callback";
 import type { DeliveryHandler, HandlerRun } from "./deliveries.ts";
 import { type Spawn, daemonEnv, eventVars, spawnGroup } from "./event-command.ts";
-import type { ChildStart, FromChild, ToChild } from "./event-run.ts";
-import { type Checkouts, decodeFullName } from "./event-checkout.ts";
+import { type ChildStart, type FromChild, type ToChild, callOf } from "./event-run.ts";
+import type { Checkouts } from "./event-checkout.ts";
 import { errorText } from "./run.ts";
 
 /** Runs the callback in a checkout and resolves with its outcome. */
@@ -59,21 +58,15 @@ export function recipeHandler(options: RecipeHandlerOptions): DeliveryHandler {
       ...secretValuesOf(credentials.secrets, credentials.secretKeys),
       repo.token,
     ]);
-    const fullName = decodeFullName(repo.fullName);
-    const zone = options.zone();
-    if (zone === null) throw new Error("kitshn has named no zone for this machine yet");
+    const call = callOf(handler.export, lease, repo, options.zone());
     // The deployed revision selects the code. The event is input only, including a push to this repo.
     const { revision } = handler;
     if (!CALLBACK_REVISION.test(revision))
       return { _tag: "term", reason: "the callback has no immutable revision" };
     const checkout = { cardId: handler.repo, repo, revision, signal: run.signal };
     return options.checkouts(checkout, async (folder) => {
-      const [owner, name] = fullName.split("/") as [string, string];
       const start: ChildStart = {
-        name: handler.export,
-        inputs: { zone, zones: [zone], repo: { owner, name, slug: repoSlug(name) } },
-        event: lease.event,
-        attempt: lease.attempt,
+        ...call,
         checkpoint: lease.checkpoint,
         ...(run.file === null ? {} : { file: { path: run.file } }),
       };

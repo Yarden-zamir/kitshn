@@ -6361,7 +6361,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         takesRuns: (placeId) => bridge?.takesRuns(placeId) ?? true,
         // An end that comes twice finds its check told already, and nothing would take the log out of memory.
         onPrinted: (run, printed) => {
-          if (this.checkDue() !== null) this.printed.set(run, printed);
+          if (printed === null) this.printed.delete(run);
+          else if (this.checkDue() !== null) this.printed.set(run, printed);
         },
         onRecipeCapability: (placeId, pinnedRecipes) => {
           if (bridge?.setPinnedRecipes(placeId, pinnedRecipes)) recipeCapabilityDropped = true;

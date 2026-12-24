@@ -390,7 +390,7 @@ describe("kitshn types", () => {
   it("writes kitshn-env.d.ts that tsc accepts with the recipe, with the facts of the server", async () => {
     files({
       "kitshn.recipe.ts": `/// <reference path="./kitshn-env.d.ts" />
-import { defineApp, compose, secret, plugin, subscribe, retry, ack } from "kitshn";
+import { defineApp, compose, secret, plugin, subscribe, notHere, ack } from "kitshn";
 export default defineApp(compose({
   suggest: { room: "Apps" },
   env: { MAIL: secret.string({ from: "shared-smtp", key: "SMTP_PASS" }) },
@@ -404,7 +404,7 @@ export const wrong = plugin("nix", { flake: 1 });
 export const watch = subscribe({
   on: "github.pushed",
   runOn: "box",
-  run: async (event, context) => (event.data.sha === "x" && context.attempt < 3 ? retry("1m") : ack()),
+  run: async (event, context) => (event.data.sha === "x" && context.attempt < 3 ? notHere("busy") : ack()),
 });
 // @ts-expect-error: github.pushed has no payload field nope.
 export const badMatch = subscribe({ on: "github.pushed", where: { match: { nope: 1 } }, run: "true" });
