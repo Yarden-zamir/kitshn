@@ -52,7 +52,10 @@ async function handedOver(port: number, info: object) {
   const [near, far] = [await connection(), await connection()];
   const stream = { key: `tcp:127.0.0.1:${port}`, info, near: [near.fd, "Zmlyc3Qg"], far: [far.fd, ""] };
   const file = join(tempFolder(), "kept");
-  writeFileSync(file, JSON.stringify({ listeners: [], resting: [], children: [], streams: [stream] }));
+  writeFileSync(
+    file,
+    JSON.stringify({ files: [near.fd, far.fd], listeners: [], resting: [], children: [], streams: [stream] }),
+  );
   adopt({ KITSHN_KEPT: String(openSync(file, "r")) });
   near.seen.socket.write("early ");
   return { caller: near.seen, app: far.seen };

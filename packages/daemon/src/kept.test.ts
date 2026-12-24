@@ -1,6 +1,8 @@
-import { existsSync, statSync } from "node:fs";
+import { dlopen } from "bun:ffi";
+import { once } from "node:events";
+import { existsSync, openSync, statSync, writeFileSync } from "node:fs";
 import { createServer as createHttp } from "node:http";
-import { connect, createServer } from "node:net";
+import { type Socket, connect, createServer } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { Requests, adopt, holds, isLeaving, leave, listen, replace, rest } from "./kept.ts";
@@ -91,6 +93,37 @@ it("keeps nothing for a program that does not know this module, which starts as 
   replace(process.execPath, ["run"]);
   expect(exec).toHaveBeenCalledWith(process.execPath, [process.execPath, "run"], process.env);
 });
+
+it.skipIf(process.platform === "win32")(
+  "closes what it does not know, such as a file of a later version",
+  async () => {
+    const server = createServer({ pauseOnConnect: true });
+    await listen(server, { host: "127.0.0.1", port: 0 });
+    onTestFinished(() => void server.close());
+    const caller = connect((server.address() as { port: number }).port, "127.0.0.1");
+    const [left] = (await once(server, "connection")) as [Socket];
+    const { fd } = (left as unknown as { _handle: { fd: number } })._handle;
+    const { dup } = dlopen(process.platform === "darwin" ? "libSystem.dylib" : "libc.so.6", {
+      dup: { args: ["i32"], returns: "i32" },
+    }).symbols;
+    const parcel = { files: [dup(fd)], listeners: [], resting: [], children: [], streams: [["later", 7]] };
+    left.destroy();
+    const file = join(tempFolder(), "kept");
+    writeFileSync(file, JSON.stringify(parcel));
+    let closed = false;
+    caller.on("data", () => {}).on("close", () => (closed = true));
+    vi.useFakeTimers();
+    try {
+      adopt({ KITSHN_KEPT: String(openSync(file, "r")) });
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(closed).toBe(false);
+      await vi.advanceTimersByTimeAsync(2_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    await until(() => closed, "the end of the connection");
+  },
+);
 
 it("starts without anything that an older version left broken", () => {
   for (const value of ["", "x", "999"]) {
