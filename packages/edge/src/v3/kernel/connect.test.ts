@@ -259,11 +259,18 @@ describe("ConnectBridge requests", () => {
   });
 
   it.each([
-    { kind: "deploy", code: 0, state: "lost" },
-    { kind: "deploy", code: 1, state: "failed" },
-    { kind: "exec.run", code: 0, state: "succeeded" },
-  ] as const)("calls a $kind Job with exit $code and no release $state", async ({ kind, code, state }) => {
-    let job = { id: "job", placeId: "vps", state: "running", kind, progress: null } as unknown as store.Job;
+    { summary: "compose.deploy_bundle", code: 0, state: "lost" },
+    { summary: "compose.deploy_bundle", code: 1, state: "failed" },
+    { summary: "site.deploy_bundle", code: 0, state: "succeeded" },
+  ])("calls a $summary Job with exit $code and no release $state", async ({ summary, code, state }) => {
+    let job = {
+      id: "job",
+      placeId: "vps",
+      state: "running",
+      kind: "deploy",
+      progress: null,
+      summary,
+    } as unknown as store.Job;
     const read = vi.spyOn(store, "getJob").mockImplementation(() => job);
     const write = vi.spyOn(store, "putJob").mockImplementation((_, next) => void (job = next));
     try {

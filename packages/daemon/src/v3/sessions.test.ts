@@ -1256,6 +1256,40 @@ describe("the session endpoint", () => {
     expect(server.reserveUpdate()).toBe(true);
   });
 
+  it("fails the Job of an op whose connection breaks as the op starts", async () => {
+    const { jobs, reports } = endpoint(() => new Error("unused"));
+    let gone = 0;
+    const socket = {
+      data: { passId: PASS },
+      sendText: () => 1,
+      getBufferedAmount: () => 0,
+      // Bun dropped the first frame of the daemon.
+      sendBinary: () => 0,
+      close: () => {},
+    } as unknown as ConstructorParameters<typeof Session>[0];
+    const session = new Session(
+      socket,
+      {
+        jobs,
+        host: new PluginHost([demo]),
+        home: tempFolder(),
+        log: () => {},
+        redeem: async () => ({
+          jobId: J("cut"),
+          spec: { kind: "op", op: "demo.count", cardId: C("app"), caller: owner, input: {} },
+        }),
+      },
+      () => gone++,
+    );
+    const proof = { passId: PASS, jobId: "j", placeId: "m1", nonce: session.nonce };
+    session.message(JSON.stringify(await proveSession(await newSessionKey(), proof)));
+    await until(() => gone > 0, "the Session to go");
+    expect(reports.map(({ event }) => event)).toEqual([
+      { kind: "start" },
+      { kind: "exit", code: null, signal: null },
+    ]);
+  });
+
   it("ends the Job of an op whose client left in the middle of the input, and keeps the reason", async () => {
     const { port, jobs, reports } = slowOp();
     const c = await client(port);

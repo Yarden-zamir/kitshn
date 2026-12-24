@@ -735,10 +735,12 @@ function sessionInput(session: Session) {
 function builtinSession(
   session: Session,
   run: (input: AsyncIterable<Uint8Array>) => Promise<ExitStatus>,
+  goesOn = false,
 ): SessionKind {
   const input = sessionInput(session);
   // Widen built-in op stdin (such as `kitshn send`) to 1 MiB too; older clients treat the credit as any other grant.
   session.grant(0, STREAM_WINDOW_EXTRA);
+  session.working = goesOn;
   run(input)
     .then(
       (status) => {
@@ -782,22 +784,27 @@ function opSession(
       if (!route.live) jobs.spool(jobId, output, bytes);
     };
     keep("stdout", new Uint8Array(0));
-    session.working = !route.live;
-    return builtinSession(session, async (input) => {
-      try {
-        return await route.open(context, {
-          write(bytes, output) {
-            keep(output, bytes);
-            return session.write(0, output, bytes);
-          },
-          stdin: input,
-          signal: session.signal,
-        });
-      } catch (error) {
-        keep("stderr", new TextEncoder().encode(`${errorText(error)}\n`));
-        throw error;
-      }
-    });
+    // A connection that breaks before the op starts is no success.
+    if (!route.live) session.ownStatus = { code: null, signal: null };
+    return builtinSession(
+      session,
+      async (input) => {
+        try {
+          return await route.open(context, {
+            write(bytes, output) {
+              keep(output, bytes);
+              return session.write(0, output, bytes);
+            },
+            stdin: input,
+            signal: session.signal,
+          });
+        } catch (error) {
+          keep("stderr", new TextEncoder().encode(`${errorText(error)}\n`));
+          throw error;
+        }
+      },
+      !route.live,
+    );
   }
   session.passthrough = true;
   const plugin = route.open(context, {
