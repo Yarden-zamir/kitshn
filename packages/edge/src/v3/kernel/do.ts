@@ -857,6 +857,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     subscriptions: () => this.events().allSubscriptions(),
     graph: () => loadGraph(this.ctx.storage.sql),
     ready: () => this.returned === null,
+    plan: () => this.scheduleAlarm(null),
   });
   /** A copy of kitshn that comes back (return.ts). */
   private readonly returns = new Returns({
@@ -6111,7 +6112,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // After the commit. The alarm repeats what gets lost here.
       const data = outcome.result.data as { readonly changed?: number };
       const github = await this.githubHook.subscribed(caller.memberId, data.changed !== 0);
-      await this.scheduleAlarm(null);
+      if (github.length > 0) return { ...outcome, result: { ok: true, data: { ...data, github } } };
+    }
+    if (outcome.result.ok && name === "subscriptions.list") {
+      const github = await this.githubHook.listed(caller.memberId);
+      const data = outcome.result.data as object;
       if (github.length > 0) return { ...outcome, result: { ok: true, data: { ...data, github } } };
     }
     return outcome;

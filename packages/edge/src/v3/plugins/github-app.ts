@@ -124,7 +124,7 @@ export const AppAnswer = Schema.Struct({
   /** The settings of the App, and where somebody installs it. */
   page: Schema.String,
   install: Schema.String,
-  /** The installation that holds each repo, by the id of the repo. null: none does. */
+  /** The installation that holds each repo, by the id of the repo. null: none does. Missing: GitHub gave no answer. */
   repos: Schema.Record(
     Schema.String,
     Schema.NullOr(
@@ -172,7 +172,7 @@ export async function setUpWebhook(
   const page = `https://github.com/${type === "Organization" ? `organizations/${String(login)}/` : ""}settings/apps/${slug}`;
   const hook = { url, content_type: "json", secret, insecure_ssl: "0" };
   const active = await call(jwt, "PATCH", "/app/hook/config", hook, signal).then(() => true, on(404, false));
-  const held = await Promise.all(
+  const held = await Promise.allSettled(
     repos.map(async ([id, name]) => {
       const found = await call(jwt, "GET", `/repos/${name}/installation`, undefined, signal).catch(
         on(404, null),
@@ -193,7 +193,13 @@ export async function setUpWebhook(
     active,
     page,
     install: `${publicPage}/installations/new`,
-    repos: Object.fromEntries(held),
+    repos: Object.fromEntries(
+      held.flatMap((each) => {
+        if (each.status === "fulfilled") return [each.value];
+        console.error("v3 GitHub App not checked on one repo", each.reason);
+        return [];
+      }),
+    ),
   };
 }
 

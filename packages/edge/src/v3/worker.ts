@@ -174,10 +174,6 @@ export interface V3Env {
   readonly SITE_DO?: DurableObjectNamespace<SiteDO>;
   readonly GITHUB_APP_ID?: string;
   readonly GITHUB_APP_KEY?: string;
-  /**
-   * K-2118: the webhook secret of the kitshn GitHub App. Without it `/join/hooks/github` answers 503, so no GitHub event
-   * is published.
-   */
   /** K-811: comma-separated GitHub user ids whose repos kitshn trusts. Independent of exact repository grants. */
   readonly DEPLOY_OWNER_IDS?: string;
   readonly DEPLOY_REPOSITORIES?: string;

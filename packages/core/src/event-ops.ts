@@ -185,7 +185,7 @@ export const SubscriptionSpecSchema = Schema.Struct({
 });
 export type SubscriptionSpec = typeof SubscriptionSpecSchema.Type;
 
-/** What a person still has to do on GitHub for its events, as whole sentences. Absent: nothing. */
+/** What a person still has to do on GitHub for the caller's own subscriptions, as whole sentences. Absent: nothing. */
 const GitHubGaps = { github: Schema.optionalKey(Schema.Array(Schema.String)) };
 const Version = Schema.Int.check(Schema.isGreaterThan(0));
 const SubscriptionView = Schema.Struct({
@@ -380,6 +380,7 @@ export const eventOps = {
       subscriptions: Schema.Array(SubscriptionView),
       /** What the subscriptions are about that only a passkey shows, each subject once. Absent when there are none. */
       locked: Schema.optionalKey(Schema.Array(SubjectSchema)),
+      ...GitHubGaps,
     }),
     description: "List your subscriptions and those about the cards and Rooms that you control.",
     read: true,

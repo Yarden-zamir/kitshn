@@ -1,5 +1,5 @@
 // One compare-and-replace per recipe. A skipped app keeps its subscriptions at the versions we read.
-import { CALLBACK_REVISION, eventOps, type SubscriptionSpec, type SubscriptionView } from "@kitshn/core";
+import { CALLBACK_REVISION, eventOps, type SubscriptionSpec } from "@kitshn/core";
 import { recipeSubscriptions, replacementPlan } from "@kitshn/core/subscription-rules";
 import { Option, Schema } from "effect";
 import { CliError, fail } from "../cli-error.ts";
@@ -22,10 +22,10 @@ export function repoCardsOf(cards: readonly CardRef[], repo: string, repoId: str
 
 const decodeList = Schema.decodeUnknownOption(eventOps["subscriptions.list"].output);
 /** The subscriptions that the caller sees. */
-async function listSubscriptions(client: OpClient): Promise<readonly SubscriptionView[]> {
+async function listSubscriptions(client: OpClient) {
   const listed = decodeList(await callData(client, "subscriptions.list", {}));
   return Option.isSome(listed)
-    ? listed.value.subscriptions
+    ? listed.value
     : fail(
         "subscriptions.list answered in a shape this CLI does not know; use the CLI of the server's release.",
       );
@@ -72,11 +72,11 @@ async function sync(
   machine: string | null,
   held: ReadonlySet<string>,
 ): Promise<SyncResult> {
-  let listed: readonly SubscriptionView[] | null = null;
+  let listed: Awaited<ReturnType<typeof listSubscriptions>> | null = null;
   if (held.size === 0) {
     // The common case: a recipe with no subscriptions, which never had any, costs one call.
     listed = await listSubscriptions(client);
-    if (!listed.some((each) => each.spec.recipe !== undefined)) return "ok";
+    if (!listed.subscriptions.some((each) => each.spec.recipe !== undefined)) return "ok";
   }
   const state = await readState(client);
   const fullName = `${recipe.repo.owner}/${recipe.repo.name}`;
@@ -128,13 +128,20 @@ async function sync(
   }
   listed ??= await listSubscriptions(client);
   const scope = { repo: key, source: recipe.source };
-  const mine = recipeSubscriptions(listed, state.viewerId, scope);
+  const mine = recipeSubscriptions(listed.subscriptions, state.viewerId, scope);
   const keep = mine
     .filter((sub) => held.has(sub.spec.recipe!.name) && !deployed.has(sub.spec.recipe!.name))
     .map((sub) => sub.id);
   const steps = replacementPlan(mine, specs, keep);
-  // Without a change too, because the answer says what GitHub still lacks.
-  if (steps.length === 0 && !specs.some(({ on }) => on.startsWith("github."))) return "ok";
+  const sayGitHub = (answer: unknown) => {
+    if (!specs.some(({ on }) => on.startsWith("github."))) return;
+    if (isRecord(answer) && Array.isArray(answer["github"]))
+      for (const line of answer["github"]) io.err(`kitshn: ${String(line)}`);
+  };
+  if (steps.length === 0) {
+    sayGitHub(listed);
+    return "ok";
+  }
   const answer = await callData(client, "subscriptions.replace", {
     ...scope,
     expected: mine.map(({ id, version }) => ({ id, version })),
@@ -142,8 +149,7 @@ async function sync(
     specs,
   });
   for (const step of steps) io.out(`kitshn: subscription ${step.name}: ${PAST[step.kind]}`);
-  if (isRecord(answer) && Array.isArray(answer["github"]))
-    for (const line of answer["github"]) io.err(`kitshn: ${String(line)}`);
+  sayGitHub(answer);
   return "ok";
 }
 

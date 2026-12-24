@@ -110,6 +110,7 @@ describe("syncSubscriptions", () => {
     repoCards: readonly string[],
     existing: readonly SubscriptionView[],
     replaced: object = { changed: 3 },
+    listed: object = {},
   ) => {
     const calls: [string, unknown][] = [];
     const answers: Record<string, unknown> = {
@@ -122,7 +123,7 @@ describe("syncSubscriptions", () => {
           capabilities: { repo: { config: { repo: "O/App", repoId: "9" } } },
         })),
       },
-      "subscriptions.list": { subscriptions: existing },
+      "subscriptions.list": { subscriptions: existing, ...listed },
       "subscriptions.replace": replaced,
     };
     const client = {
@@ -146,7 +147,7 @@ describe("syncSubscriptions", () => {
     };
   };
 
-  it("says what GitHub still lacks in each deploy, also in one that changes nothing", async () => {
+  it("says what GitHub still lacks in each deploy, and one that changes nothing only reads", async () => {
     const line = "GitHub does not tell kitshn about pushes yet. Tick Push on https://github.com/x.";
     const pushed = (on: string) =>
       ({
@@ -159,17 +160,22 @@ describe("syncSubscriptions", () => {
       ["github.pushed", [`kitshn: ${line}`]],
       ["service.crashed", []],
     ] as const) {
-      const first = fake(["repo-1"], []);
-      await syncSubscriptions(first.client, io().io, pushed(on), { app: "app-card" }, APP, null);
+      const github = { github: [line] };
+      const first = fake(["repo-1"], [], { changed: 1, ...github }, github);
+      const once = io();
+      await syncSubscriptions(first.client, once.io, pushed(on), { app: "app-card" }, APP, null);
+      expect(once.lines.err).toEqual(says);
       const sent = first.calls.find(([name]) => name === "subscriptions.replace")?.[1] as {
         specs: SubscriptionSpec[];
       };
-      const again = fake(["repo-1"], [view("s-ci", "m-me", sent.specs[0]!)], { changed: 0, github: [line] });
+      const again = fake(["repo-1"], [view("s-ci", "m-me", sent.specs[0]!)], { changed: 0 }, github);
       const { lines, io: cliIo } = io();
       expect(await syncSubscriptions(again.client, cliIo, pushed(on), { app: "app-card" }, APP, null)).toBe(
         "ok",
       );
       expect(lines).toEqual({ out: [], err: says });
+      // A replacement checks every share again, so it could refuse a deploy that changes nothing.
+      expect(again.calls.map(([name]) => name)).toEqual(["state.read", "subscriptions.list"]);
     }
   });
 

@@ -128,9 +128,9 @@ kitshn gives its GitHub App the address and the secret of the webhook itself: wh
 - **Permissions & events:** the box Push for `github.pushed` and `github.tagged`, or Pull request for `github.pr_synced`. Checks (write) for `github.set_check_run`, and Actions (write) for `github.dispatch`.
 - **A new permission:** each account that installed the App has to accept it once.
 
-If something is missing, the deploy names it with a link and goes on, and so do `subscriptions.create` and `subscriptions.update` in `github` of their answer. For an owner, **Health** shows the same until it is repaired. Deploy again or open Health to check at once.
+If something is missing, the deploy names it with a link and goes on, and so do `subscriptions.create`, `subscriptions.update` and `subscriptions.list` in `github` of their answer. For an owner, **Health** shows the same until it is repaired. Deploy again or open Health to check again, at most once a minute.
 
-Health also says when everything looks right and still nothing ever came from GitHub, a day after the setup. Then look at **Advanced → Recent Deliveries** of the App.
+Health also says when kitshn has no GitHub App at all, and when everything looks right and still nothing came from GitHub a day after the setup. Then look at **Advanced → Recent Deliveries** of the App.
 
 ## Kernel events
 

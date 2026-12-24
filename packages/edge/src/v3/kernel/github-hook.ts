@@ -17,25 +17,34 @@ import * as store from "../db/store.ts";
 import { AppAnswer, setUpWebhook, type GitHubApp, type Grants } from "../plugins/github-app.ts";
 import { GITHUB_WEBHOOK_PATH, webhookSecret } from "../plugins/github-webhook.ts";
 import type { InstallationRead } from "../shared/reads.ts";
+import { sha256Hex } from "../shared/sha256.ts";
 import type { Subscription } from "./pubsub.ts";
+import { visibleGraph } from "./state.ts";
 
 const DAY = 24 * 60 * 60_000;
 const RETRY_MS = 60 * 60_000;
 /** Health asks again this soon while something is missing, so what a person just repaired goes away. */
 export const LOOK_AGAIN_MS = 60_000;
-/** One call for each repo. The free plan allows 50 for each wake. */
+/** One call for each repo. The free plan allows 50 for each wake, so the next check goes on with the others. */
 const MAX_REPOS = 40;
 
-/** A sentence that ends before its link. */
 type Gap = InstallationRead["github"][number];
+const NO_APP: Gap = {
+  text: "kitshn has no GitHub App, so GitHub tells it nothing. Run the installer with KITSHN_GITHUB_APP_ID and KITSHN_GITHUB_APP_KEY.",
+  url: null,
+};
+const said = ({ text, url }: Gap) => (url === null ? text : `${text} ${url}.`);
 
 /** `failed`: GitHub gave no answer, and `app` is the last one that it gave. `refused`: it does not take the key. */
 const State = Schema.Struct({
   at: Schema.Number,
   outcome: Schema.Literals(["ok", "failed", "refused"]),
-  /** Since when the address and the secret are in place. */
+  /** Since when this address and this secret are in place, and what tells them from others. */
   since: Schema.NullOr(Schema.Number),
+  setup: Schema.String,
   app: Schema.NullOr(AppAnswer),
+  /** When GitHub last answered for each repo. */
+  asked: Schema.Record(Schema.String, Schema.Number),
 });
 type State = typeof State.Type;
 const decodeState = Schema.decodeUnknownOption(Schema.fromJsonString(State));
@@ -76,27 +85,32 @@ interface Wanted {
   readonly repos: Map<string, { readonly repo: string; readonly needs: Set<Need> }>;
 }
 
-function wantedBy(specs: readonly SubscriptionSpec[], graph: Graph): Wanted {
+/** `cards`: those that the reader of the answer may see. */
+function wantedBy(
+  specs: readonly SubscriptionSpec[],
+  graph: Graph,
+  cards: readonly Card[] = [...graph.cards.values()],
+): Wanted {
   const wanted: Wanted = { needs: new Set(), repos: new Map() };
-  const want = (need: Need, cards: Iterable<Card>) => {
+  const want = (need: Need, held: readonly Card[]) => {
     wanted.needs.add(need);
-    for (const card of cards) {
+    for (const card of held) {
       const { repo, repoId } = capabilityConfig(card, "repo") ?? {};
       if (typeof repo !== "string" || typeof repoId !== "string") continue;
-      const held = wanted.repos.get(repoId) ?? { repo, needs: new Set<Need>() };
-      wanted.repos.set(repoId, held);
-      held.needs.add(need);
+      const entry = wanted.repos.get(repoId) ?? { repo, needs: new Set<Need>() };
+      wanted.repos.set(repoId, entry);
+      entry.needs.add(need);
     }
   };
   for (const spec of specs) {
-    const subjects = [...graph.cards.values()].filter((card) => coversCard(graph, card, spec.where.subject));
+    const subjects = cards.filter((card) => coversCard(graph, card, spec.where.subject));
     const event = EVENT_NEEDS[spec.on];
     if (event) want(event, subjects);
     for (const each of [spec.handler, spec.fallback]) {
       const need = each && "op" in each ? OP_NEEDS[each.op] : undefined;
       if (!each || !("op" in each) || !need) continue;
-      const card = graph.cards.get((each.input as { readonly cardId?: unknown }).cardId as CardId);
-      want(need, card ? [card] : subjects);
+      const { cardId } = each.input as { readonly cardId?: unknown };
+      want(need, graph.cards.has(cardId as CardId) ? cards.filter(({ id }) => id === cardId) : subjects);
     }
   }
   return wanted;
@@ -179,6 +193,13 @@ export function subscribesToGitHub(name: string, input: unknown): boolean {
   }
 }
 
+/** The newest answer for each repo that a subscription still names. */
+const kept = <T>(
+  repos: ReadonlyMap<string, unknown>,
+  older: Readonly<Record<string, T>> = {},
+  newer: Readonly<Record<string, T>> = {},
+) => Object.fromEntries(Object.entries({ ...older, ...newer }).filter(([id]) => repos.has(id)));
+
 interface Ports {
   readonly sql: () => SqlStorage;
   readonly app: () => GitHubApp | null;
@@ -187,6 +208,8 @@ interface Ports {
   readonly graph: () => Graph;
   /** false while a copy that came back waits for Resume: the other kitshn may still use the App. */
   readonly ready: () => boolean;
+  /** Plans the next check, after one that the alarm did not make. */
+  readonly plan: () => Promise<void>;
 }
 
 export class GitHubHook {
@@ -214,10 +237,26 @@ export class GitHubHook {
     return { app, address: `https://${host}${GITHUB_WEBHOOK_PATH}` };
   }
 
+  /** What is missing for this Member, who reads only names of cards that they may see. No Member: for everybody. */
   #gaps(owner?: MemberId): Gap[] {
+    const specs = this.#specs(owner);
+    if (specs.length === 0) return [];
+    if (this.ports.app() === null) return [NO_APP];
     const setting = this.#setting();
     if (setting === null) return [];
-    return gapsOf(this.#state(), wantedBy(this.#specs(owner), this.ports.graph()), setting.address);
+    const graph = this.ports.graph();
+    const cards = owner === undefined ? undefined : visibleGraph(graph, owner, Date.now()).cards;
+    return gapsOf(this.#state(), wantedBy(specs, graph, cards), setting.address);
+  }
+
+  /** Asks GitHub again while something is missing, at most once a minute, so what a person just repaired goes away. */
+  async #missing(owner?: MemberId): Promise<Gap[]> {
+    const gaps = this.#gaps(owner);
+    if (gaps.length === 0 || this.#setting() === null) return gaps;
+    if (Date.now() - (this.#state()?.at ?? 0) < LOOK_AGAIN_MS) return gaps;
+    await this.check();
+    await this.ports.plan();
+    return this.#gaps(owner);
   }
 
   /** The next check: a day after the last one, or an hour after GitHub gave no answer. null: nothing to check. */
@@ -241,47 +280,72 @@ export class GitHubHook {
   async #check(): Promise<void> {
     const setting = this.#setting();
     if (setting === null) return;
-    this.#tried = Date.now();
+    // From before the calls, because GitHub can send its first message before it answers them.
+    const started = Date.now();
+    this.#tried = started;
     const { repos } = wantedBy(this.#specs(), this.ports.graph());
-    const names = [...repos].slice(0, MAX_REPOS).map(([id, { repo }]) => [id, repo] as const);
+    const asked = this.#state()?.asked ?? {};
+    const next = [...repos]
+      .map(([id, { repo }]) => [id, repo] as const)
+      .sort(([a], [b]) => (asked[a] ?? 0) - (asked[b] ?? 0))
+      .slice(0, MAX_REPOS);
+    const secret = await webhookSecret(setting.app.key);
+    const setup = await sha256Hex(`${setting.address} ${secret}`);
     let answer: AppAnswer | "refused" | null = null;
     try {
-      const secret = await webhookSecret(setting.app.key);
-      answer = await setUpWebhook(setting.app, setting.address, secret, names);
+      answer = await setUpWebhook(setting.app, setting.address, secret, next);
     } catch (error) {
       console.error("v3 GitHub webhook not set up", error);
     }
     const before = this.#state();
     const at = Date.now();
-    const next: State =
+    const state = { at, setup, since: null, app: null, asked: {} };
+    this.#put(
       answer === null
-        ? { at, outcome: "failed", since: before?.since ?? null, app: before?.app ?? null }
+        ? { ...state, ...before, at, outcome: "failed" }
         : answer === "refused"
-          ? { at, outcome: "refused", since: null, app: null }
-          : { at, outcome: "ok", since: answer.active ? (before?.since ?? at) : null, app: answer };
-    store.putMeta(this.ports.sql(), store.GITHUB_WEBHOOK_KEY, JSON.stringify(next));
+          ? { ...state, outcome: "refused" }
+          : {
+              ...state,
+              outcome: "ok",
+              since: answer.active ? ((before?.setup === setup ? before.since : null) ?? started) : null,
+              app: { ...answer, repos: kept(repos, before?.app?.repos, answer.repos) },
+              asked: kept(
+                repos,
+                before?.asked,
+                Object.fromEntries(Object.keys(answer.repos).map((id) => [id, at])),
+              ),
+            },
+    );
   }
 
-  /** After a subscription op about GitHub: what is still missing for the subscriptions of this Member. */
+  #put = (state: State) => store.putMeta(this.ports.sql(), store.GITHUB_WEBHOOK_KEY, JSON.stringify(state));
+
+  /** For the answer of a subscription op: what is still missing for the subscriptions of this Member. */
   async subscribed(owner: MemberId, changed: boolean): Promise<string[]> {
-    if (this.ports.app() === null)
-      return [
-        "kitshn has no GitHub App, so GitHub tells it nothing. Run the installer with KITSHN_GITHUB_APP_ID and KITSHN_GITHUB_APP_KEY.",
-      ];
-    if (changed || (this.nextDue() ?? Infinity) <= Date.now() || this.#gaps(owner).length > 0)
+    if (this.#specs(owner).length === 0) return [];
+    if (changed || (this.nextDue() ?? Infinity) <= Date.now()) {
       await this.check();
-    if (this.#setting() !== null && this.#state()?.outcome === "failed")
-      return ["GitHub did not answer, so kitshn could not set up its webhook. It tries again in an hour."];
-    return this.#gaps(owner).map(({ text, url }) => `${text} ${url}.`);
+      await this.ports.plan();
+    }
+    return this.listed(owner);
+  }
+
+  /** The same for a list of subscriptions, which asks GitHub only while something is missing. */
+  async listed(owner: MemberId): Promise<string[]> {
+    const lines = (await this.#missing(owner)).map(said);
+    const asks = this.#specs(owner).length > 0 && this.#setting() !== null;
+    if (asks && this.#state()?.outcome === "failed")
+      lines.push("GitHub did not answer, so kitshn could not check its webhook. It tries again in an hour.");
+    return lines;
   }
 
   /** What Health shows. */
   async missing(): Promise<Gap[]> {
-    if (this.#gaps().length > 0 && Date.now() - (this.#state()?.at ?? 0) >= LOOK_AGAIN_MS) await this.check();
-    const gaps = this.#gaps();
+    const gaps = await this.#missing();
     const state = this.#state();
     if (gaps.length > 0 || !state?.app || state.since === null || this.#setting() === null) return gaps;
-    if (Date.now() - state.since < DAY || store.getMeta(this.ports.sql(), store.GITHUB_HEARD_KEY)) return [];
+    if (Date.now() - state.since < DAY || this.#heardAt() >= state.since) return [];
     return [
       {
         text: "Everything looks right on the page of the GitHub App, but kitshn never heard from GitHub. Check Active under Webhook, and Recent Deliveries under Advanced, on",
@@ -290,10 +354,12 @@ export class GitHubHook {
     ];
   }
 
-  /** A message with a correct signature came. At most one write a day. */
+  #heardAt = () => Number(store.getMeta(this.ports.sql(), store.GITHUB_HEARD_KEY) ?? 0);
+
+  /** A message with a correct signature came. At most one write a day, and one more for each new setup. */
   heard(now: number): void {
-    const sql = this.ports.sql();
-    if (now - Number(store.getMeta(sql, store.GITHUB_HEARD_KEY) ?? 0) >= DAY)
-      store.putMeta(sql, store.GITHUB_HEARD_KEY, String(now));
+    const last = this.#heardAt();
+    if (now - last >= DAY || last < (this.#state()?.since ?? 0))
+      store.putMeta(this.ports.sql(), store.GITHUB_HEARD_KEY, String(now));
   }
 }

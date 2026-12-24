@@ -439,6 +439,10 @@ describe("the GitHub App", () => {
       },
       { fix: { href: `${url}/2` } },
     ]);
+    // Without an App there is no page to open.
+    expect(found([{ text: "kitshn has no GitHub App.", url: null }])).toMatchObject([
+      { text: "kitshn has no GitHub App.", fix: { kind: "settings" } },
+    ]);
     expect(found([])).toEqual([]);
     expect(found(null)).toEqual([]);
   });

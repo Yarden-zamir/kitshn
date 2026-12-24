@@ -1109,9 +1109,9 @@ const gitHubIssues = ({ github }: HealthInput): Issue[] =>
       when: "later",
       icon: "bolt",
       name: "GitHub App",
-      text: `${text} GitHub.`,
+      text: url === null ? text : `${text} GitHub.`,
       cardId: null,
-      fix: { kind: "link", label: "Open GitHub", href: url },
+      fix: url === null ? { kind: "settings" } : { kind: "link", label: "Open GitHub", href: url },
     }),
   );
 
