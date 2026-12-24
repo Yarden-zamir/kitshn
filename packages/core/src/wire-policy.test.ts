@@ -292,6 +292,86 @@ describe("one complete path per target", () => {
   });
 });
 
+describe("a call with two needs", () => {
+  const needs = {
+    ...call,
+    requirements: [...call.requirements, { ...doc, level: "view", op: null } as const],
+  };
+  const both = [extended("a", "ci", [approval("alice")]), extended("d", "ci", [approval("bob")], doc)];
+  const alice = wire("alice", app, "alice");
+  const bob = wire("bob", doc, "bob");
+  const answers = (alice: string, bob: string) =>
+    new Map([
+      [M("alice"), M(alice)],
+      [M("bob"), M(bob)],
+    ]);
+  const frozen = [W("a"), W("d")];
+  const eligible = (p: ReturnType<typeof policy>, req: PolicyCall = needs) => {
+    const decision = p.evaluate(req, 0);
+    if (decision.verdict === "refuse") return decision.reason;
+    return Object.fromEntries(decision.eligible);
+  };
+
+  it("asks each approver only for the need that their share covers", () => {
+    const p = policy(...both, alice, bob);
+    expect(eligible(p)).toEqual({ alice: ["alice"], bob: ["bob"] });
+    expect(p.evaluate({ ...needs, frozen, answers: answers("alice", "bob") }, 0).verdict).toBe("run");
+    // One yes is not enough, and none of them counts for the other.
+    const one = new Map([[M("alice"), M("alice")]]);
+    expect(p.evaluate({ ...needs, frozen, answers: one }, 0)).toMatchObject({ verdict: "pending" });
+    expect(p.evaluate({ ...needs, frozen, answers: answers("bob", "alice") }, 0).verdict).toBe("refuse");
+  });
+  it("does not take the access of an approver to another need for the one that they approve", () => {
+    // Alice holds only what bob approves, and the other way round.
+    expect(eligible(policy(...both, wire("x", doc, "alice"), wire("y", app, "bob")))).toBe("infeasible");
+    expect(eligible(policy(...both, wire("x", doc, "alice"), bob))).toBe("infeasible");
+    // An answer stops to count when its own need is lost.
+    const req = { ...needs, frozen, answers: answers("alice", "bob") };
+    expect(policy(...both, { ...alice, endsAt: 100 }, bob).evaluate(req, 99).verdict).toBe("run");
+    expect(policy(...both, { ...alice, endsAt: 100 }, bob).evaluate(req, 100).verdict).toBe("refuse");
+  });
+  it("asks nobody to hold what the caller holds without a condition", () => {
+    const p = policy(both[0]!, wire("own", doc, "ci"), alice);
+    expect(eligible(p)).toEqual({ alice: ["alice"] });
+    expect(p.evaluate({ ...needs, frozen: [W("a"), W("own")] }, 0)).toMatchObject({ verdict: "pending" });
+    // The caller still has to hold it.
+    expect(eligible(policy(both[0]!, alice))).toBe("missing");
+  });
+  it("needs both of an approver whom both shares name", () => {
+    const shares = [both[0]!, extended("d", "ci", [approval("alice"), approval("bob")], doc)];
+    expect(eligible(policy(...shares, alice, bob))).toBe("infeasible");
+    expect(eligible(policy(...shares, alice, bob, wire("more", doc, "alice")))).toEqual({
+      alice: ["alice"],
+      bob: ["bob"],
+    });
+  });
+  it("lets an approver deny with the need of their share only", () => {
+    const deny = (p: ReturnType<typeof policy>, denier: string) => {
+      const decision = p.evaluate({ ...needs, frozen, denier: M(denier) }, 0);
+      return decision.verdict === "refuse" ? decision.reason : Object.fromEntries(decision.deniers);
+    };
+    expect(deny(policy(...both, alice, bob), "bob")).toEqual({ alice: ["alice"], bob: ["bob"] });
+    // A right that waits for a proof counts for a denial only with that proof.
+    const locked = policy(...both, alice, { ...bob, needsPasskey: true });
+    expect(deny(locked, "alice")).toEqual({ alice: ["alice"], bob: ["bob"] });
+    expect(deny(locked, "bob")).toBe("infeasible");
+  });
+  it("still lets nobody give more than they hold", () => {
+    const requestedWire = wire("gift", app, "gh");
+    const p = policy(
+      ...both,
+      alice,
+      bob,
+      wire("own", app, "ci", { ops: ["other"] }),
+      wire("give", top, "ci"),
+    );
+    const share = { ...needs, frozen, requestedWire };
+    expect(p.evaluate(share, 0)).toMatchObject({ reason: "infeasible" });
+    const wide = policy(...both, alice, bob, wire("give", top, "ci"), wire("wide", app, "bob"));
+    expect(wide.evaluate(share, 0).verdict).toBe("pending");
+  });
+});
+
 it("keeps a person eligible for a single Ask from another leaf of the same identity", () => {
   const graph = world([], { members: [leaf("phone", "token"), identity("me", "alice", "phone")] });
   const p = buildWirePolicy(
