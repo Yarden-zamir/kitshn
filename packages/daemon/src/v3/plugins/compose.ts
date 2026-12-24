@@ -636,6 +636,7 @@ export function composePlugin({
       },
       "compose.logs_live": {
         mode: "session",
+        live: true,
         level: "use",
         async open(context, io) {
           const cardId = cardOf(context, "compose.logs_live");

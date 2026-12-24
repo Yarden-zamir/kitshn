@@ -1,5 +1,5 @@
 import { runInDurableObject } from "cloudflare:test";
-import { KITSHN_ROOM_ID } from "@kitshn/core";
+import { KITSHN_ROOM_ID, type JsonObject } from "@kitshn/core";
 import { trackSql } from "../src/v3/db/cost.ts";
 import {
   getCfObject,
@@ -11,7 +11,7 @@ import {
   putRoom,
   putWire,
 } from "../src/v3/db/store.ts";
-import { legacyCard } from "../src/v3/db/testkit.ts";
+import { card } from "../src/v3/db/testkit.ts";
 import { type CloudflareConfig, reconcileCloudflare } from "../src/v3/kernel/cloudflare.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
@@ -29,7 +29,8 @@ export interface Machine {
   readonly cf: FakeCloudflare;
   /** Another machine beside `mac`, with the tunnel `tun-<id>`. */
   place(id: string): void;
-  card(id: string, more?: { body?: object; kind?: string; on?: string }): void;
+  /** A Compose app with the address `HOST(id)`, or a card with other capabilities. */
+  card(id: string, more?: { capabilities?: Record<string, JsonObject>; on?: string }): void;
   /** What the daemon reports: the port of each address. */
   report(ports: Record<string, number>, more?: { plugin?: string; on?: string }): void;
   run(at?: number): Promise<Awaited<ReturnType<typeof reconcileCloudflare>> & { rowsRead: number }>;
@@ -70,12 +71,9 @@ export async function onMachine(
     const place = (id: string) =>
       putCard(
         sql,
-        legacyCard({
-          id,
-          kind: "place",
-          placeId: null,
+        card(id, {
           roomId: "team",
-          body: { name: id, machine: { clientId: `${id}.access`, tunnelId: `tun-${id}` } },
+          capabilities: { place: { machine: { clientId: `${id}.access`, tunnelId: `tun-${id}` } } },
         }),
       );
     place("mac");
@@ -88,8 +86,10 @@ export async function onMachine(
       cf,
       live,
       place,
-      card: (id, { body = { hostname: HOST(id) }, kind = "compose-app", on = "mac" } = {}) =>
-        putCard(sql, legacyCard({ id, kind, placeId: on, roomId: "team", body })),
+      card: (
+        id,
+        { capabilities = { workload: { driver: "compose", hostname: HOST(id) } }, on = "mac" } = {},
+      ) => putCard(sql, card(id, { roomId: "team", placeId: on, capabilities })),
       report: (ports, { plugin = "compose", on = "mac" } = {}) =>
         putPluginKv(
           sql,

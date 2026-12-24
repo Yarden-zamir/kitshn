@@ -11,7 +11,7 @@ import {
   putWire,
   type Wire,
 } from "../src/v3/db/store.ts";
-import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
+import { card as storeCard } from "../src/v3/db/testkit.ts";
 import { subscriberCaller } from "../src/v3/kernel/event-ops.ts";
 import { nextExpiryDue } from "../src/v3/kernel/expiry.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
@@ -46,7 +46,7 @@ async function op(object: string, who: Who, name: string, input: unknown): Promi
         [TEST_OBJECT_HEADER]: object,
         [TEST_IDENTITY_HEADER]: identity(who),
       },
-      body: JSON.stringify(legacyOpInput(name, input)),
+      body: JSON.stringify(input),
     }),
     testEnv,
   );
@@ -92,16 +92,7 @@ async function seed() {
   await runInDurableObject(stub(object), (_, durable) => {
     const sql = durable.storage.sql;
     putRoom(sql, { id: "team", parentRoomId: null, name: "team" });
-    putCard(
-      sql,
-      legacyCard({
-        id: "vault",
-        kind: "secret-store",
-        placeId: null,
-        roomId: "team",
-        body: { name: "Vault" },
-      }),
-    );
+    putCard(sql, storeCard("vault", { roomId: "team", name: "Vault", capabilities: { values_meta: {} } }));
     for (const id of [...SUBSCRIBERS, "dan"])
       putMember(sql, {
         id,
@@ -420,11 +411,12 @@ describe("the retest, its cause and its failures in a row", () => {
     upstream(200);
     const cause = { deliveryId: "d-writer", depth: 2 };
     const outcome = await runInDurableObject(stub(object), (instance) =>
-      instance.op(
-        subscriberCaller("ana" as MemberId, cause),
-        "secrets.set",
-        legacyOpInput("secrets.set", { cardId: "vault", key: "API_TOKEN", value: "tok-9", preview: false }),
-      ),
+      instance.op(subscriberCaller("ana" as MemberId, cause), "secrets.set", {
+        cardId: "vault",
+        key: "API_TOKEN",
+        value: "tok-9",
+        preview: false,
+      }),
     );
     expect(outcome.result.ok).toBe(true);
     await settle(object);

@@ -23,7 +23,7 @@ import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER } from "./v3-kernel-worker.ts";
 import { inDb, stub, testEnv, wire } from "./kernel.ts";
-import { card, legacyCard } from "../src/v3/db/testkit.ts";
+import { card } from "../src/v3/db/testkit.ts";
 
 type Identity = { verifier: string; externalId: string } & Record<string, unknown>;
 const ana: Identity = { verifier: "person", externalId: "ana@example.com" };
@@ -89,25 +89,17 @@ async function seed(body: Record<string, unknown> = {}) {
     });
     putWire(sql, wire("w-owner", {}));
     putWire(sql, wire("w-shop", { targetId: "team", who: "repo:acme/shop" }));
+    putCard(sql, card("box", { roomId: "team", capabilities: { place: {} } }));
     putCard(
       sql,
-      legacyCard({ id: "box", kind: "place", placeId: null, roomId: "team", body: { name: "box" } }),
-    );
-    putCard(
-      sql,
-      legacyCard({
-        id: "web",
-        kind: "compose-app",
-        placeId: "box",
+      card("web", {
         roomId: "team",
-        body: { name: "web", appKey: "app", repoId: "777", ...body },
+        placeId: "box",
+        capabilities: { workload: { driver: "compose", appKey: "app", repoId: "777", ...body } },
       }),
     );
-    putCard(
-      sql,
-      legacyCard({ id: "web-secrets", kind: "secret-store", placeId: null, roomId: "team", body: {} }),
-    );
-    putCard(sql, legacyCard({ id: "other", kind: "secret-store", placeId: null, roomId: "team", body: {} }));
+    putCard(sql, card("web-secrets", { roomId: "team", capabilities: { values_meta: {} } }));
+    putCard(sql, card("other", { roomId: "team", capabilities: { values_meta: {} } }));
   });
   await data(object, ana, "secrets.set", {
     cardId: "web-secrets",

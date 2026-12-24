@@ -13,6 +13,9 @@ export const WAIT_STATES = [
   "update-long",
   /** `studio`: what is open belongs to people whose work the viewer may not see. */
   "update-hidden",
+  /** `studio`: a terminal and a deploy, and only the deploy. */
+  "update-deploy",
+  "update-only-deploy",
   "update-starting",
   /** `studio`: its daemon is too old to say why. */
   "update-old",
@@ -49,10 +52,13 @@ export function demoWaits(state: WaitState | null = stateOf()) {
       ...(at < shown ? { what, who } : { what: null, who: null }),
     })),
   });
+  const deploy = { jobId: "deploy", what: "deploy", who: "Alex", stays: "riffle" } as const;
   const updates: Partial<Record<WaitState, UpdateWait>> = {
     update: { why: "open", since: now - 2 * HOUR, ...open(1, 1) },
     "update-long": { why: "open", since: now - 26 * HOUR, ...open(4, 4) },
     "update-hidden": { why: "open", since: now - 2 * HOUR, ...open(0, 2) },
+    "update-deploy": { why: "open", since: now - 2 * HOUR, count: 2, open: [...open(1, 1).open, deploy] },
+    "update-only-deploy": { why: "open", since: now - 2 * HOUR, count: 1, open: [deploy] },
     "update-starting": { why: "starting", since: now - MINUTE, ...open(0, 0) },
     "update-old": { why: "unsaid", since: now - 2 * HOUR, ...open(0, 0) },
     "update-failed": { why: "failed", since: null, ...open(0, 0) },

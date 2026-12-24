@@ -140,7 +140,7 @@ import worker, {
   type FakeSites,
   type TestEnv,
 } from "./v3-kernel-worker.ts";
-import { card as fixture, legacyCard, legacyOpInput, withCapability } from "../src/v3/db/testkit.ts";
+import { card as fixture, withCapability } from "../src/v3/db/testkit.ts";
 import type { WebhookFact } from "../src/v3/plugins/github-webhook.ts";
 
 /** WP2.1 and WP2.4: the v3 kernel through the Worker, in a real SQLite Durable Object, with plugins on fakes. */
@@ -199,34 +199,21 @@ async function seed() {
     const file = (id: string, roomId: string, hostname: string | null) =>
       putCard(
         sql,
-        legacyCard({
-          id,
-          kind: "file",
-          placeId: null,
+        fixture(id, {
           roomId,
-          body: { hostname, name: `${id}.txt` },
+
+          name: `${id}.txt`,
+          capabilities: { workload: { driver: "site", file: `${id}.txt`, hostname } },
         }),
       );
     file("app", "team", "app.example.com");
     file("site", "lab", null);
+    putCard(sql, fixture("vault", { roomId: "team", capabilities: { values_meta: {} } }));
     putCard(
       sql,
-      legacyCard({
-        id: "vault",
-        kind: "secret-store",
-        placeId: null,
+      fixture("worker", {
         roomId: "team",
-        body: {},
-      }),
-    );
-    putCard(
-      sql,
-      legacyCard({
-        id: "worker",
-        kind: "cf-app",
-        placeId: null,
-        roomId: "team",
-        body: { script: "worker", hostnames: [] },
+        capabilities: { workload: { driver: "cf-worker", script: "worker", hostnames: [] } },
       }),
     );
     for (const [id, { verifier, externalId }] of Object.entries(people))
@@ -276,7 +263,7 @@ async function op(
     object,
     who,
     path,
-    { method: "POST", body: JSON.stringify(legacyOpInput(name, input)) },
+    { method: "POST", body: JSON.stringify(input) },
     route.passkeyApp,
   );
   return { status: response.status, body: (await response.json()) as OpAnswer };
@@ -1346,10 +1333,10 @@ describe("card and Room ops", () => {
       (await op(object, "ana", "change.undo", { changeId: change.body.data?.changeId })).body.ok;
 
     const created = await op(object, "ana", "card.create", {
-      kind: "file",
+      name: "new.txt",
       roomId: "team",
       placeId: null,
-      body: { name: "new.txt", hostname: null },
+      capabilities: { workload: { driver: "site", file: "new.txt", hostname: null } },
     });
     const cardId = String(created.body.data?.cardId);
     expect(await inDb(object, (sql) => getCard(sql, cardId))).toMatchObject({
@@ -1408,15 +1395,18 @@ describe("card and Room ops", () => {
     expect(await code("wire.set", { ...share("app"), targetKind: "room", targetId: "private" })).toBe(
       "invalid",
     );
-    const card = { roomId: "team", placeId: null, body: {} };
-    expect(await code("card.create", { ...card, kind: "place" })).toBe("invalid");
-    expect(await code("card.create", { ...card, kind: "file", placeId: "app" })).toBe("invalid");
-    expect(await code("card.create", { ...card, kind: "file", roomId: "gone" })).toBe("not-found");
-    expect(await code("card.create", { ...card, kind: "file" }, "bob")).toBe("refused");
+    const card = {
+      name: "file",
+      roomId: "team",
+      placeId: null,
+      capabilities: { workload: { driver: "site" } },
+    };
+    expect(await code("card.create", { ...card, capabilities: { place: {} } })).toBe("invalid");
+    expect(await code("card.create", { ...card, placeId: "app" })).toBe("invalid");
+    expect(await code("card.create", { ...card, roomId: "gone" })).toBe("not-found");
+    expect(await code("card.create", card, "bob")).toBe("refused");
     // The Private room needs control on admin, which ana holds.
-    expect(
-      (await op(object, "ana", "card.create", { ...card, kind: "file", roomId: "private" })).body.ok,
-    ).toBe(true);
+    expect((await op(object, "ana", "card.create", { ...card, roomId: "private" })).body.ok).toBe(true);
   });
 });
 
@@ -1432,7 +1422,10 @@ describe("the top Room", () => {
       ["room.move", { roomId: "lab", toParentRoomId: "kitshn" }],
       ["room.create", { name: "F", parentRoomId: "kitshn" }],
       ["card.move", { cardId: "app", toRoomId: "kitshn" }],
-      ["card.create", { kind: "file", roomId: "kitshn", placeId: null, body: {} }],
+      [
+        "card.create",
+        { name: "file", roomId: "kitshn", placeId: null, capabilities: { workload: { driver: "site" } } },
+      ],
     ];
     for (const [name, input] of refused) expect(await code(name, input), name).toBe("invalid");
     // Checked before the gate: no Ask is made for an op that can only fail.
@@ -1454,7 +1447,12 @@ describe("the top Room", () => {
     expect((await op(object, "ana", "wire.set", manage)).body.ok).toBe(true);
     // The Wire reaches a Room that held no Wire for the stranger, and Private through admin.
     expect((await op(object, "stranger", "room.rename", { roomId: "lab", name: "Lab" })).body.ok).toBe(true);
-    const inPrivate = { kind: "file", roomId: "private", placeId: null, body: {} };
+    const inPrivate = {
+      name: "file",
+      roomId: "private",
+      placeId: null,
+      capabilities: { workload: { driver: "site" } },
+    };
     expect((await op(object, "stranger", "card.create", inPrivate)).body.ok).toBe(true);
   });
 });
@@ -2017,7 +2015,7 @@ describe("workloads by place", () => {
   it("runs each driver only where it can: a site on either, a Worker on place-edge, the rest on a machine", async () => {
     const object = await seed();
     await inDb(object, (sql) =>
-      putCard(sql, legacyCard({ id: "box", kind: "place", placeId: null, roomId: "team", body: {} })),
+      putCard(sql, fixture("box", { roomId: "team", capabilities: { place: {} } })),
     );
     const create = (placeId: string | null, capabilities: Record<string, JsonObject>) =>
       op(object, "ana", "card.create", { name: "x", roomId: "team", placeId, capabilities });
@@ -2043,16 +2041,13 @@ describe("card.set_place", () => {
     const move = (cardId: string, placeId: string) =>
       op(object, "ana", "card.set_place", { cardId, placeId });
     await inDb(object, (sql) => {
-      putCard(sql, legacyCard({ id: "box", kind: "place", placeId: null, roomId: "team", body: {} }));
+      putCard(sql, fixture("box", { roomId: "team", capabilities: { place: {} } }));
       for (const id of ["docs", "live"]) {
         putCard(
           sql,
-          legacyCard({
-            id,
-            kind: "site",
-            placeId: null,
+          fixture(id, {
             roomId: "team",
-            body: id === "live" ? { active: {} } : {},
+            capabilities: { workload: { driver: "site" }, ...(id === "live" ? { data: {} } : {}) },
           }),
         );
         sql.exec(
@@ -2087,8 +2082,11 @@ describe("card.set_place", () => {
     const object = await seed();
     const cardId = "docs";
     await inDb(object, (sql) => {
-      putCard(sql, legacyCard({ id: "box", kind: "place", placeId: null, roomId: "team", body: {} }));
-      putCard(sql, legacyCard({ id: cardId, kind: "site", placeId: "box", roomId: "team", body: {} }));
+      putCard(sql, fixture("box", { roomId: "team", capabilities: { place: {} } }));
+      putCard(
+        sql,
+        fixture(cardId, { roomId: "team", placeId: "box", capabilities: { workload: { driver: "site" } } }),
+      );
     });
     const move = (placeId: string) => op(object, "ana", "card.set_place", { cardId, placeId });
     const initial = await move("place-edge");
@@ -2136,15 +2134,13 @@ describe("card.set_place", () => {
       await runInDurableObject(stub(object), async (instance, state) => {
         const sql = state.storage.sql;
         for (const id of ["first", "second", "third"])
-          putCard(sql, legacyCard({ id, kind: "place", placeId: null, roomId: "team", body: {} }));
+          putCard(sql, fixture(id, { roomId: "team", capabilities: { place: {} } }));
         putCard(
           sql,
-          legacyCard({
-            id: cardId,
-            kind: "compose-app",
-            placeId: "second",
+          fixture(cardId, {
             roomId: "team",
-            body: { deploy: { activeRelease: "v1" } },
+            placeId: "second",
+            capabilities: { workload: { driver: "compose", deploy: { activeRelease: "v1" } } },
           }),
         );
         putPluginKv(sql, "deploy-env-fp", cardId, new TextEncoder().encode("fp").buffer);
@@ -2177,8 +2173,14 @@ describe("card.set_place", () => {
   it("protects a mutable edge preview when its parent changes place", async () => {
     const object = await seed();
     await inDb(object, (sql) => {
-      putCard(sql, legacyCard({ id: "box", kind: "place", placeId: null, roomId: "team", body: {} }));
-      putCard(sql, legacyCard({ id: "docs", kind: "site", placeId: null, roomId: "team", body: {} }));
+      putCard(sql, fixture("box", { roomId: "team", capabilities: { place: {} } }));
+      putCard(
+        sql,
+        fixture("docs", {
+          roomId: "team",
+          capabilities: { workload: { driver: "site" } },
+        }),
+      );
     });
     const preview = () =>
       op(object, { ...people.ci, preview: true, oidcPr: 42 }, "deploy.preview_ensure", {
@@ -2203,10 +2205,14 @@ describe("card.set_place", () => {
     const cardId = "parent-pr-42";
     await inDb(object, (sql) => {
       for (const id of ["first", "second"])
-        putCard(sql, legacyCard({ id, kind: "place", placeId: null, roomId: "team", body: {} }));
+        putCard(sql, fixture(id, { roomId: "team", capabilities: { place: {} } }));
       putCard(
         sql,
-        legacyCard({ id: "parent", kind: "compose-app", placeId: "first", roomId: "team", body: {} }),
+        fixture("parent", {
+          roomId: "team",
+          placeId: "first",
+          capabilities: { workload: { driver: "compose" } },
+        }),
       );
     });
     const created = await preview();
@@ -2235,16 +2241,14 @@ describe("card.set_place", () => {
     const object = await seed();
     await inDb(object, (sql) => {
       for (const id of ["first", "second"])
-        putCard(sql, legacyCard({ id, kind: "place", placeId: null, roomId: "owner", body: {} }));
+        putCard(sql, fixture(id, { roomId: "owner", capabilities: { place: {} } }));
       for (const id of ["matching", "other"]) {
         putCard(
           sql,
-          legacyCard({
-            id,
-            kind: "compose-app",
-            placeId: "first",
+          fixture(id, {
             roomId: "team",
-            body: { deploy: { activeRelease: "v1" } },
+            placeId: "first",
+            capabilities: { workload: { driver: "compose", deploy: { activeRelease: "v1" } } },
           }),
         );
         putPluginKv(
@@ -2267,18 +2271,22 @@ describe("card.set_place", () => {
     const object = await seed();
     await inDb(object, (sql) => {
       for (const id of ["first", "second"])
-        putCard(sql, legacyCard({ id, kind: "place", placeId: null, roomId: "team", body: {} }));
+        putCard(sql, fixture(id, { roomId: "team", capabilities: { place: {} } }));
       putCard(
         sql,
-        legacyCard({
-          id: "reader",
-          kind: "compose-app",
-          placeId: "first",
+        fixture("reader", {
           roomId: "team",
-          body: { deploy: { activeRelease: "v1" } },
+          placeId: "first",
+          capabilities: { workload: { driver: "compose", deploy: { activeRelease: "v1" } } },
         }),
       );
-      putCard(sql, legacyCard({ id: "docs", kind: "site", placeId: null, roomId: "team", body: {} }));
+      putCard(
+        sql,
+        fixture("docs", {
+          roomId: "team",
+          capabilities: { workload: { driver: "site" } },
+        }),
+      );
       sql.exec(
         "INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,current,plan) VALUES ('rev','docs','ana','req','{}','confirmed',1,?)",
         JSON.stringify({ placeId: "place-edge" }),
@@ -2301,10 +2309,14 @@ describe("card.set_place", () => {
     const read = () => inDb(object, (sql) => getCard(sql, cardId));
     await inDb(object, (sql) => {
       for (const id of ["first", "second", "third"])
-        putCard(sql, legacyCard({ id, kind: "place", placeId: null, roomId: "team", body: {} }));
+        putCard(sql, fixture(id, { roomId: "team", capabilities: { place: {} } }));
       putCard(
         sql,
-        legacyCard({ id: cardId, kind: "compose-app", placeId: "first", roomId: "team", body: {} }),
+        fixture(cardId, {
+          roomId: "team",
+          placeId: "first",
+          capabilities: { workload: { driver: "compose" } },
+        }),
       );
     });
     const initial = await move("second");
@@ -2355,10 +2367,14 @@ describe("card.set_place", () => {
       ((await (await request(object, "ana", "/api/state")).json()) as V3State).placements[cardId];
     await inDb(object, (sql) => {
       for (const id of ["first", "second", "third"])
-        putCard(sql, legacyCard({ id, kind: "place", placeId: null, roomId: "team", body: {} }));
+        putCard(sql, fixture(id, { roomId: "team", capabilities: { place: {} } }));
       // No port and no hostnames: the machine reports no tunnel for it.
       putCard(sql, {
-        ...legacyCard({ id: cardId, kind: "site", placeId: "first", roomId: "team", body: {} }),
+        ...fixture(cardId, {
+          roomId: "team",
+          placeId: "first",
+          capabilities: { workload: { driver: "site" } },
+        }),
         capabilities: { workload: { version: 1, config: { driver: "service" }, grantedBy: null } },
       });
     });
@@ -2473,12 +2489,15 @@ describe("card.set_place", () => {
     const object = await seed();
     await runInDurableObject(stub(object), async (instance, state) => {
       const sql = state.storage.sql;
-      putCard(sql, legacyCard({ id: "box", kind: "place", placeId: null, roomId: "team", body: {} }));
+      putCard(sql, fixture("box", { roomId: "team", capabilities: { place: {} } }));
       putCard(sql, {
-        ...legacyCard({ id: "svc", kind: "site", placeId: "box", roomId: "team", body: {} }),
+        ...fixture("svc", { roomId: "team", placeId: "box", capabilities: { workload: { driver: "site" } } }),
         capabilities: { workload: { version: 1, config: { driver: "service" }, grantedBy: null } },
       });
-      putCard(sql, legacyCard({ id: "app", kind: "compose-app", placeId: "box", roomId: "team", body: {} }));
+      putCard(
+        sql,
+        fixture("app", { roomId: "team", placeId: "box", capabilities: { workload: { driver: "compose" } } }),
+      );
       const base: Job = {
         id: "svc-publish",
         placeId: "box",
@@ -2510,11 +2529,20 @@ describe("card.set_place", () => {
   it("moves a site between place-edge and a machine, never a Worker to a machine, and never a site that holds data", async () => {
     const object = await seed();
     await inDb(object, (sql) => {
-      putCard(sql, legacyCard({ id: "box", kind: "place", placeId: null, roomId: "team", body: {} }));
-      putCard(sql, legacyCard({ id: "docs", kind: "site", placeId: null, roomId: "team", body: {} }));
+      putCard(sql, fixture("box", { roomId: "team", capabilities: { place: {} } }));
       putCard(
         sql,
-        legacyCard({ id: "live", kind: "site", placeId: null, roomId: "team", body: { active: {} } }),
+        fixture("docs", {
+          roomId: "team",
+          capabilities: { workload: { driver: "site" } },
+        }),
+      );
+      putCard(
+        sql,
+        fixture("live", {
+          roomId: "team",
+          capabilities: { workload: { driver: "site" }, data: {} },
+        }),
       );
     });
     const move = (cardId: string, placeId: string, who: Who = "ana") =>
@@ -2549,12 +2577,9 @@ describe("card.set_capability", () => {
       instance.offlineZones = true;
       putCard(
         state.storage.sql,
-        legacyCard({
-          id: "site",
-          kind: "site",
+        fixture("site", {
           roomId: "lab",
-          placeId: null,
-          body: { hostname: "example.com" },
+          capabilities: { workload: { driver: "site", hostname: "example.com" } },
         }),
       );
     });
@@ -2625,10 +2650,10 @@ describe("card.set_capability", () => {
       "Hostname app.example.com is already in use. The card app.txt (app) holds it.",
     ]);
     const created = await op(object, "ana", "card.create", {
-      kind: "site",
+      name: "site",
       roomId: "team",
       placeId: null,
-      body: { hostname: "app.example.com" },
+      capabilities: { workload: { driver: "site", hostname: "app.example.com" } },
     });
     expect(created.body.error?.message).toBe(
       "Hostname app.example.com is already in use. The card app.txt (app) holds it.",
@@ -2789,10 +2814,10 @@ describe("room.delete and card.delete", () => {
     expect(await siteCache(object, "app")).toEqual([null, null]);
 
     const created = await op(object, "ana", "card.create", {
-      kind: "file",
+      name: "file",
       roomId: "team",
       placeId: null,
-      body: { hostname: "new.example.com" },
+      capabilities: { workload: { driver: "site", hostname: "new.example.com" } },
     });
     const cardId = String(created.body.data?.cardId);
     await putSiteCache(object, cardId);
@@ -2821,16 +2846,10 @@ describe("room.delete and card.delete", () => {
     expect(await code("app", "bob")).toBe("refused");
     expect(await code("gone")).toBe("not-found");
     await inDb(object, (sql) => {
-      putCard(sql, legacyCard({ id: "vps", kind: "place", placeId: null, roomId: "team", body: {} }));
+      putCard(sql, fixture("vps", { roomId: "team", capabilities: { place: {} } }));
       putCard(
         sql,
-        legacyCard({
-          id: "job",
-          kind: "compose-app",
-          placeId: "vps",
-          roomId: "team",
-          body: {},
-        }),
+        fixture("job", { roomId: "team", placeId: "vps", capabilities: { workload: { driver: "compose" } } }),
       );
     });
     expect(await code("vps")).toBe("invalid");
@@ -3426,13 +3445,18 @@ describe("alarm", () => {
       const object = await seed();
       await settled(object);
       const waits = () => inDb(object, (sql) => getMeta(sql, TOKEN_WAITS_KEY));
-      const run = (hooks: Record<string, unknown>) =>
+      const run = (hooks: JsonObject) =>
         runInDurableObject(stub(object), async (instance, state) => {
           const { sql } = state.storage;
           sql.exec("DELETE FROM secrets");
           instance.account.fail = "service_tokens";
-          const body = { active: { hooks } };
-          putCard(sql, legacyCard({ id: "hooked", kind: "site", placeId: null, roomId: "lab", body }));
+          putCard(
+            sql,
+            fixture("hooked", {
+              roomId: "lab",
+              capabilities: { workload: { driver: "site" }, data: { hooks } },
+            }),
+          );
           await state.storage.deleteAlarm();
           await instance.alarm();
         });
@@ -3488,11 +3512,15 @@ describe("alarm after an op that asks for the reconciler", () => {
     await runInDurableObject(stub(object), (instance, state) => {
       instance.tunnels.set("box", "tun-box");
       const sql = state.storage.sql;
-      putCard(sql, legacyCard({ id: "box", kind: "place", placeId: null, roomId: "team", body: {} }));
+      putCard(sql, fixture("box", { roomId: "team", capabilities: { place: {} } }));
       for (const id of ["shop", "dev"])
         putCard(
           sql,
-          legacyCard({ id, kind: "compose-app", placeId: "box", roomId: "team", body: { project: id } }),
+          fixture(id, {
+            roomId: "team",
+            placeId: "box",
+            capabilities: { workload: { driver: "compose", project: id } },
+          }),
         );
       putPluginKv(
         sql,
@@ -3514,7 +3542,7 @@ describe("alarm after an op that asks for the reconciler", () => {
   it("card.set_place preserves the reported tunnel even without a deployment record", async () => {
     const { object } = await timedMap();
     await inDb(object, (sql) =>
-      putCard(sql, legacyCard({ id: "other", kind: "place", placeId: null, roomId: "team", body: {} })),
+      putCard(sql, fixture("other", { roomId: "team", capabilities: { place: {} } })),
     );
     const routes = () => inDb(object, (sql) => daemonTunnels(sql, loadGraph(sql)));
     const before = await routes();
@@ -4253,7 +4281,13 @@ describe("Cloudflare reconciler", () => {
       const sql = state.storage.sql;
       const hostname = "example.com";
       const saveSite = (body: { hostname?: string }) =>
-        putCard(sql, legacyCard({ id: "site", kind: "site", placeId: null, roomId: "lab", body }));
+        putCard(
+          sql,
+          fixture("site", {
+            roomId: "lab",
+            capabilities: { workload: { driver: "site", ...body } },
+          }),
+        );
       saveSite({ hostname });
       const registry = createRegistry([filesPlugin({ bucket: instance.bucket, cards: sqlCards(sql) })]);
       const reconcile = (zone: string | null) =>
@@ -4298,14 +4332,12 @@ describe("Cloudflare reconciler", () => {
     await runInDurableObject(stub(object), async (instance, state) => {
       const sql = state.storage.sql;
       // Cards from kitshn 2 keep their ids, so the default script name of each is its old Worker.
-      const card = { placeId: null, roomId: "lab" };
       const hostname = "moved.example.com";
-      putCard(sql, legacyCard({ ...card, id: "folder-moved", kind: "site", body: { hostname } }));
+      const add = (id: string, workload: JsonObject) =>
+        putCard(sql, fixture(id, { roomId: "lab", capabilities: { workload } }));
+      add("folder-moved", { driver: "site", hostname });
       const script = "kitshn-folder-live";
-      putCard(
-        sql,
-        legacyCard({ ...card, id: "folder-live", kind: "cf-app", body: { script, hostnames: [] } }),
-      );
+      add("folder-live", { driver: "cf-worker", script, hostnames: [] });
       const free: Record<string, boolean> = {};
       const put = instance.cf.put.bind(instance.cf);
       instance.cf.put = (...args: Parameters<CfApiClient["put"]>) => {
@@ -4367,12 +4399,11 @@ describe("Cloudflare reconciler", () => {
     await inDb(object, (sql) =>
       putCard(
         sql,
-        legacyCard({
-          id: "worker",
-          kind: "cf-app",
-          placeId: null,
+        fixture("worker", {
           roomId: "team",
-          body: { script: "worker", hostnames: ["worker.example.com"] },
+          capabilities: {
+            workload: { driver: "cf-worker", script: "worker", hostnames: ["worker.example.com"] },
+          },
         }),
       ),
     );
@@ -4841,10 +4872,7 @@ describe("member.delete", () => {
   it("keeps everyone, a machine with a place card, and a Member that approves a Wire", async () => {
     const object = await seed();
     await inDb(object, (sql) => {
-      putCard(
-        sql,
-        legacyCard({ id: "vps", kind: "place", placeId: null, roomId: PRIVATE_ROOM_ID, body: {} }),
-      );
+      putCard(sql, fixture("vps", { capabilities: { place: {} } }));
       putMember(sql, {
         id: "vps-leaf",
         kind: "leaf",
@@ -4985,7 +5013,7 @@ describe("admin and the Private room", () => {
   it("lets an owner of admin move a card out of Private, and nobody else", async () => {
     const object = await seed();
     await inDb(object, (sql) =>
-      putCard(sql, legacyCard({ id: "secret", kind: "file", placeId: null, roomId: "private", body: {} })),
+      putCard(sql, fixture("secret", { capabilities: { workload: { driver: "site" } } })),
     );
     const move = { cardId: "secret", toRoomId: "lab" };
     expect(
@@ -4998,16 +5026,7 @@ describe("admin and the Private room", () => {
   it("lets an owner of admin create and manage an unwired Room, and names missing targets in refusals", async () => {
     const object = await seed();
     await inDb(object, (sql) =>
-      putCard(
-        sql,
-        legacyCard({
-          id: "proxy",
-          kind: "claude-proxy",
-          placeId: null,
-          roomId: "private",
-          body: { title: "Claude Proxy" },
-        }),
-      ),
+      putCard(sql, fixture("proxy", { name: "Claude Proxy", capabilities: { "external:claude-proxy": {} } })),
     );
     const created = await op(object, "ana", "room.create", {
       name: "Agents",
@@ -5518,10 +5537,10 @@ describe("parity routes", () => {
 
     // Undo of a card.create would delete a card that holds keys now.
     const created = await op(object, "ana", "card.create", {
-      kind: "file",
+      name: "keys.txt",
       roomId: "team",
       placeId: null,
-      body: { name: "keys.txt", hostname: null },
+      capabilities: { workload: { driver: "site", file: "keys.txt", hostname: null } },
     });
     const cardId = String(created.body.data?.cardId);
     const createdId = String(created.body.data?.changeId);
@@ -5736,16 +5755,7 @@ describe("parity routes", () => {
   it("GET /api/machines and POST /api/machines/join-token, for owners of admin only", async () => {
     const object = await seed();
     await inDb(object, (sql) =>
-      putCard(
-        sql,
-        legacyCard({
-          id: "vps",
-          kind: "place",
-          placeId: null,
-          roomId: "team",
-          body: { name: "vps-1" },
-        }),
-      ),
+      putCard(sql, fixture("vps", { roomId: "team", name: "vps-1", capabilities: { place: {} } })),
     );
     const listed = await getJson<{ machines: unknown[] }>(object, "ana", "/api/machines");
     expect(listed.body.machines).toEqual([
@@ -6247,7 +6257,13 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
   };
   const putFileCard = (object: string, id: string, body: { readonly [key: string]: string }) =>
     inDb(object, (sql) =>
-      putCard(sql, legacyCard({ id, kind: "site.static", placeId: null, roomId: "team", body })),
+      putCard(
+        sql,
+        fixture(id, {
+          roomId: "team",
+          capabilities: { "external:kitshn2": { type: "site.static", ...body } },
+        }),
+      ),
     );
 
   it("reads the title, description, preview image and favicon, checks the frame, and caches the answer", async () => {
@@ -6411,12 +6427,11 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
       await inDb(object, (sql) =>
         putCard(
           sql,
-          legacyCard({
-            id: "apk",
-            kind: "file",
-            placeId: null,
+          fixture("apk", {
             roomId: "team",
-            body: { hostname: "apk.example.com", name },
+            placeId: "place-edge",
+            name,
+            capabilities: { workload: { driver: "site", file: name, hostname: "apk.example.com" } },
           }),
         ),
       );
@@ -6545,12 +6560,9 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
     await inDb(object, (sql) =>
       putCard(
         sql,
-        legacyCard({
-          id: "app",
-          kind: "site.static",
-          placeId: null,
+        fixture("app", {
           roomId: "team",
-          body: { hostname: "moved.example.com" },
+          capabilities: { "external:kitshn2": { type: "site.static", hostname: "moved.example.com" } },
         }),
       ),
     );
@@ -6694,16 +6706,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
   it("lists the edge plugins with their ops and levels, the machines and the runtime flags", async () => {
     const object = await seed();
     await inDb(object, (sql) =>
-      putCard(
-        sql,
-        legacyCard({
-          id: "vps",
-          kind: "place",
-          placeId: null,
-          roomId: "team",
-          body: { name: "vps" },
-        }),
-      ),
+      putCard(sql, fixture("vps", { roomId: "team", capabilities: { place: {} } })),
     );
     const listed = await op(object, "ana", "plugins.list", {});
     expect(listed.status).toBe(200);
@@ -6990,7 +6993,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       scope: "system",
       pauseMode: "pause",
       // The members: the five people of `seed` and the built-in `everyone`.
-      // The automated sets and Deploy machines (schema 12) count as Members.
+      // The automated sets and Deploy machines count as Members.
       counts: { rooms: 5, cards: 5, members: 6 + AUTO_SETS.length + 1, wires: 5, pendingAsks: 0 },
     });
     expect(data.plugins.runtime.version).toBe("3.0.0-test");
@@ -7325,12 +7328,10 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
       machineIds.forEach((id, order) => {
         putCard(
           sql,
-          legacyCard({
-            id,
-            kind: "place",
-            placeId: null,
+          fixture(id, {
             roomId: "owner",
-            body: { name: `machine ${id}`, machine: { order } },
+            name: `machine ${id}`,
+            capabilities: { place: { machine: { order } } },
           }),
         );
         putMember(sql, {
@@ -8224,7 +8225,6 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     });
     expect(await inDb(object, (sql) => getCard(sql, shopCard))).toMatchObject({
       roomId: "deployments",
-      placeId: "place-edge",
       capabilities: {
         workload: {
           config: {
@@ -8249,16 +8249,7 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
   async function seedShopVault() {
     const object = await seedDeploy();
     await inDb(object, (sql) =>
-      putCard(
-        sql,
-        legacyCard({
-          id: "shop-vault",
-          kind: "secret-store",
-          placeId: null,
-          roomId: "deployments",
-          body: {},
-        }),
-      ),
+      putCard(sql, fixture("shop-vault", { roomId: "deployments", capabilities: { values_meta: {} } })),
     );
     return object;
   }
@@ -8460,7 +8451,7 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     expect((await askOf(object, "ana", asked.body.askId)).choices?.map((choice) => choice.id)).toEqual([
       "m-a",
     ]);
-    // An Ask from before schema 12 names a label that is no Member, as this one does once its set goes.
+    // An Ask names a set that is no Member any more once the set goes.
     await inDb(object, (sql) => store.deleteMember(sql, "nightly"));
     const view = await askOf(object, "ana", asked.body.askId);
     expect([view.placeRunsOn, view.choices]).toEqual(["Nightly", []]);
@@ -8702,12 +8693,9 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     await inDb(object, (sql) =>
       putCard(
         sql,
-        legacyCard({
-          id: "repo-example-app",
-          kind: "repo",
-          placeId: null,
+        fixture("repo-example-app", {
           roomId: "team",
-          body: { repo: "example/app", repoId: "42", previewTrust: "strict" },
+          capabilities: { repo: { repo: "example/app", repoId: "42", previewTrust: "strict" } },
         }),
       ),
     );
@@ -8719,16 +8707,15 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     await inDb(object, (sql) =>
       putCard(
         sql,
-        legacyCard({
-          id: "repo-example-app",
-          kind: "repo",
-          placeId: null,
+        fixture("repo-example-app", {
           roomId: "team",
-          body: {
-            repo: "example/app",
-            repoId: "42",
-            previewTrust: "strict",
-            trustedActors: ["tick3d-agents[bot]"],
+          capabilities: {
+            repo: {
+              repo: "example/app",
+              repoId: "42",
+              previewTrust: "strict",
+              trustedActors: ["tick3d-agents[bot]"],
+            },
           },
         }),
       ),
@@ -8739,16 +8726,15 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     await inDb(object, (sql) =>
       putCard(
         sql,
-        legacyCard({
-          id: "repo-example-app",
-          kind: "repo",
-          placeId: null,
+        fixture("repo-example-app", {
           roomId: "team",
-          body: {
-            repo: "example/app",
-            repoId: "42",
-            previewTrust: "same-repo",
-            blockedActors: ["tick3d-agents[bot]"],
+          capabilities: {
+            repo: {
+              repo: "example/app",
+              repoId: "42",
+              previewTrust: "same-repo",
+              blockedActors: ["tick3d-agents[bot]"],
+            },
           },
         }),
       ),
@@ -8762,12 +8748,9 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     await inDb(object, (sql) =>
       putCard(
         sql,
-        legacyCard({
-          id: "repo-example-app",
-          kind: "repo",
-          placeId: null,
+        fixture("repo-example-app", {
           roomId: "team",
-          body: { repo: "example/app", repoId: "999", previewTrust: "strict" },
+          capabilities: { repo: { repo: "example/app", repoId: "999", previewTrust: "strict" } },
         }),
       ),
     );
@@ -8816,12 +8799,11 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     await inDb(object, (sql) =>
       putCard(
         sql,
-        legacyCard({
-          id: "repo-example-app",
-          kind: "repo",
-          placeId: null,
+        fixture("repo-example-app", {
           roomId: "team",
-          body: { repo: "example/app", repoId: "42", trustedRefs: ["refs/heads/release/*"] },
+          capabilities: {
+            repo: { repo: "example/app", repoId: "42", trustedRefs: ["refs/heads/release/*"] },
+          },
         }),
       ),
     );
@@ -8852,7 +8834,7 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
     const jwk = await generateVapidJwk();
     await inDb(object, (sql) => {
       putMeta(sql, VAPID_META_KEY, jwk);
-      putCard(sql, legacyCard({ id: "vps", kind: "place", placeId: null, roomId: "team", body: {} }));
+      putCard(sql, fixture("vps", { roomId: "team", capabilities: { place: {} } }));
       putWire(
         sql,
         wire("w-stranger", { targetKind: "card", targetId: "vps", who: "stranger", level: "view" }),
@@ -9140,9 +9122,15 @@ describe("the top Room with the live Wire shapes", () => {
   async function seedLive() {
     const object = await seed();
     await inDb(object, (sql) => {
-      putCard(sql, legacyCard({ id: "mac", kind: "place", placeId: null, roomId: "owner", body: {} }));
-      putCard(sql, legacyCard({ id: "notes", kind: "file", placeId: null, roomId: "private", body: {} }));
-      putCard(sql, legacyCard({ id: OLD_ADMIN, kind: "admin", placeId: null, roomId: "owner", body: {} }));
+      putCard(sql, fixture("mac", { roomId: "owner", capabilities: { place: {} } }));
+      putCard(sql, fixture("notes", { capabilities: { workload: { driver: "site" } } }));
+      putCard(
+        sql,
+        fixture(OLD_ADMIN, {
+          roomId: "owner",
+          capabilities: { "external:kitshn2": { type: "kitshn.admin" } },
+        }),
+      );
       putMember(sql, {
         id: "zoe",
         kind: "leaf",
@@ -9222,10 +9210,10 @@ describe("the top Room with the live Wire shapes", () => {
 
       // The kernel ops that named the admin card or Private before.
       const { cardId } = await run("card.create", {
-        kind: "file",
+        name: "file",
         roomId: "private",
         placeId: null,
-        body: {},
+        capabilities: { workload: { driver: "site" } },
       });
       await run("card.move", { cardId, toRoomId: "lab" });
       await run("card.delete", { cardId });
@@ -9823,8 +9811,14 @@ describe("zone cards", () => {
     expect((await op(object, "ana", "card.delete", { cardId: ZONE })).body.error?.code).toBe("invalid");
     expect((await op(object, "ana", "card.delete", { cardId: "zone-other_org" })).status).toBe(200);
     expect(
-      (await op(object, "ana", "card.create", { kind: "zone", roomId: "team", placeId: null, body: {} })).body
-        .error?.code,
+      (
+        await op(object, "ana", "card.create", {
+          name: "zone",
+          roomId: "team",
+          placeId: null,
+          capabilities: { zone: {} },
+        })
+      ).body.error?.code,
     ).toBe("invalid");
   });
 
@@ -9847,10 +9841,10 @@ describe("zone cards", () => {
     expect(
       (
         await op(object, "ci", "card.create", {
-          kind: "file",
+          name: "file",
           roomId: "team",
           placeId: null,
-          body: { hostname: "two.example.com" },
+          capabilities: { workload: { driver: "site", hostname: "two.example.com" } },
         })
       ).status,
     ).toBe(200);
@@ -10060,10 +10054,7 @@ describe("events, subscriptions and deliveries (event ops)", () => {
   async function seedEvents() {
     const object = await seed();
     await inDb(object, (sql) => {
-      putCard(
-        sql,
-        legacyCard({ id: "mac", kind: "place", placeId: null, roomId: "team", body: { name: "mac" } }),
-      );
+      putCard(sql, fixture("mac", { roomId: "team", capabilities: { place: {} } }));
       putMember(sql, {
         id: "leaf-mac",
         kind: "leaf",
@@ -10071,7 +10062,10 @@ describe("events, subscriptions and deliveries (event ops)", () => {
         externalId: "mac",
         body: { name: "mac" },
       });
-      putCard(sql, legacyCard({ id: "svc", kind: "compose-app", placeId: "mac", roomId: "team", body: {} }));
+      putCard(
+        sql,
+        fixture("svc", { roomId: "team", placeId: "mac", capabilities: { workload: { driver: "compose" } } }),
+      );
     });
     return object;
   }
@@ -10254,10 +10248,7 @@ describe("events, subscriptions and deliveries (event ops)", () => {
   it("publishes an app.event of a card only from its machine, about that card, and never during a Pause", async () => {
     const object = await seedEvents();
     await inDb(object, (sql) => {
-      putCard(
-        sql,
-        legacyCard({ id: "pc", kind: "place", placeId: null, roomId: "team", body: { name: "pc" } }),
-      );
+      putCard(sql, fixture("pc", { roomId: "team", capabilities: { place: {} } }));
       putMember(sql, {
         id: "leaf-pc",
         kind: "leaf",
@@ -10837,7 +10828,7 @@ describe("external app consent", () => {
     };
     await inDb(object, (sql) => {
       for (const id of ["a", "b", "c"]) {
-        putCard(sql, legacyCard({ id, kind: "place", placeId: null, roomId: "team", body: { name: id } }));
+        putCard(sql, fixture(id, { roomId: "team", capabilities: { place: {} } }));
         putCard(
           sql,
           fixture("studio-" + id, { placeId: id, roomId: "team", capabilities: { "external:studio": {} } }),

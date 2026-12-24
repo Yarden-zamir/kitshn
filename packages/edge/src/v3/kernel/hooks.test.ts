@@ -34,9 +34,12 @@ function deps(
     ],
     {
       cards: [
-        { id: "app", kind: "compose-app", body: { hostname: "app.example.com" } },
-        { id: "board", kind: "site", body: { hostname: "board.example.com", active: { hooks } } },
-        { id: "vault", kind: "secret-store", body: {} },
+        { id: "app", capabilities: { workload: { driver: "compose", hostname: "app.example.com" } } },
+        {
+          id: "board",
+          capabilities: { workload: { driver: "site", hostname: "board.example.com" }, data: { hooks } },
+        },
+        { id: "vault", capabilities: { values_meta: {} } },
       ],
     },
   );

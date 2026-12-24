@@ -90,6 +90,12 @@ export const MIGRATED_SECRETS = [
   "KITSHN_STORES_KEY",
 ];
 
+/** Each kitshn that was updated since 22 December 2026 has it. */
+export const checkKey = {
+  type: "plain_text",
+  name: "KITSHN_CHECK_KEY",
+  text: "a-key-of-the-check-that-no-log-may-show-0001",
+};
 export const migratedRoutes = {
   ...commonRoutes,
   "GET /accounts/acc/access/apps": ok([
@@ -127,13 +133,14 @@ export const migratedRoutes = {
     bindings: [
       { type: "durable_object_namespace", name: "KITSHN", class_name: "Kitshn" },
       { type: "plain_text", name: "KITSHN_HOST", text: HOST },
+      checkKey,
       { type: "plain_text", name: "KITSHN_V3_BACKUP", text: "1" },
       ...MIGRATED_SECRETS.map((name) => ({ type: "secret_text", name })),
     ],
   }),
   "GET /accounts/acc/r2/buckets": ok({ buckets: [{ name: "kitshn" }] }),
   "GET /accounts/acc/r2/buckets/kitshn/lifecycle": ok({ rules: [{ id: "kitshn deploys" }] }),
-  "GET /accounts/acc/workers/scripts": ok([{ id: "kitshn", migration_tag: "v1" }]),
+  "GET /accounts/acc/workers/scripts": ok([{ id: "kitshn", migration_tag: "v2" }]),
   ...latestVersion(MIGRATED_SECRETS),
   "GET /accounts/acc/workers/domains": ok(
     [HOST, "pages.example.com", "files.example.com"].map((hostname) => ({ hostname, service: "kitshn" })),

@@ -258,6 +258,41 @@ describe("ConnectBridge requests", () => {
     }
   });
 
+  it.each([
+    { kind: "deploy", summary: "compose.deploy_bundle", code: 0, state: "lost" },
+    { kind: "deploy", summary: "compose.deploy_bundle", code: 1, state: "failed" },
+    { kind: "deploy", summary: "site.deploy_bundle", code: 0, state: "succeeded" },
+    // The summary of a command is the name of its program.
+    { kind: "exec.run", summary: "compose.deploy_bundle", code: 0, state: "succeeded" },
+  ])("calls the $kind Job $summary with exit $code and no release $state", async (row) => {
+    const { kind, summary, code, state } = row;
+    let job = {
+      id: "job",
+      placeId: "vps",
+      state: "running",
+      kind,
+      progress: null,
+      summary,
+    } as unknown as store.Job;
+    const read = vi.spyOn(store, "getJob").mockImplementation(() => job);
+    const write = vi.spyOn(store, "putJob").mockImplementation((_, next) => void (job = next));
+    try {
+      const ctx = { storage: { sql, sync: async () => {} } } as unknown as DurableObjectState;
+      const bridge = new ConnectBridge(ctx, { hosts: [], release: "dev" }, vi.fn());
+      const socket = {
+        readyState: WebSocket.OPEN,
+        deserializeAttachment: () => ({ placeId: "vps", phase: "v3", protocol: "4.12.0" }),
+        send: vi.fn(),
+      } as unknown as WebSocket;
+      const event = { kind: "exit", code, signal: null };
+      await bridge.message(socket, JSON.stringify({ type: "job-report", jobId: "job", event }), () => graph);
+      expect(job.state).toBe(state);
+    } finally {
+      read.mockRestore();
+      write.mockRestore();
+    }
+  });
+
   it("ignores a replaced socket's late close and keeps the successor's independent evidence", () => {
     const placeId = id("vps");
     const socket = (generation: string, readyState: number) =>

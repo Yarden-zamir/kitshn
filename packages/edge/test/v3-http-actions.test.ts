@@ -19,7 +19,7 @@ import {
   putWire,
   type Wire,
 } from "../src/v3/db/store.ts";
-import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
+import { card } from "../src/v3/db/testkit.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
 import { EventEngine } from "../src/v3/kernel/pubsub.ts";
@@ -65,7 +65,7 @@ async function op(object: string, who: Who, name: string, input: unknown): Promi
         "content-type": "application/json",
         ...headersOf(object, who),
       },
-      body: JSON.stringify(legacyOpInput(name, input)),
+      body: JSON.stringify(input),
     }),
     testEnv,
   );
@@ -96,16 +96,7 @@ async function seed() {
   await runInDurableObject(stub(object), (_, state) => {
     const sql = state.storage.sql;
     putRoom(sql, { id: "team", parentRoomId: null, name: "team" });
-    putCard(
-      sql,
-      legacyCard({
-        id: "vault",
-        kind: "secret-store",
-        placeId: null,
-        roomId: "team",
-        body: { name: "Vault" },
-      }),
-    );
+    putCard(sql, card("vault", { roomId: "team", name: "Vault", capabilities: { values_meta: {} } }));
     for (const id of ["ana", "bob", "carl"])
       putMember(sql, {
         id,
@@ -722,7 +713,7 @@ describe("what a caller with no Wire, or everyone, learns of a card", () => {
       new Request(`https://kit.example.com/public/op/${name}`, {
         method: "POST",
         headers: { "content-type": "application/json", [TEST_OBJECT_HEADER]: object },
-        body: JSON.stringify(legacyOpInput(name, input)),
+        body: JSON.stringify(input),
       }),
       testEnv,
     );
@@ -768,7 +759,7 @@ describe("what a caller with no Wire, or everyone, learns of a card", () => {
   it("checks machine routing again at proxy creation, including after a move", async () => {
     const object = await seed();
     await inDb(object, (sql) => {
-      putCard(sql, legacyCard({ id: "box", kind: "place", roomId: "team", placeId: null, body: {} }));
+      putCard(sql, card("box", { roomId: "team", capabilities: { place: {} } }));
       putCard(sql, { ...getCard(sql, "vault")!, placeId: "box" });
     });
     for (const cardId of ["box", "vault"]) {

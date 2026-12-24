@@ -82,7 +82,7 @@ describe("access", () => {
     const { cloudflare, effectOf, run } = setup();
     const named = wire("bob", { card: "site" }, "bob", { level: "use" });
     const anyone = wire("anyone", { card: "site" }, KERNEL_SETS.signedIn.id, { level: "use" });
-    const site = { kind: "site", body: { hostname: HOST, active: { state: true } } };
+    const site = { workload: { driver: "site", hostname: HOST }, data: { state: true } };
     const objects = (wires: readonly Wire[], signedInOpen: boolean) =>
       plan(world(wires, { publicSite: isPublic, site }), [r2], T0, "off", {
         signedInOpen,
@@ -102,7 +102,7 @@ describe("access", () => {
 
   it("lets nobody in more while the reason of a closed sign-in is missing", async () => {
     const anyone = wire("anyone", { card: "site" }, KERNEL_SETS.signedIn.id);
-    const site = { kind: "site", body: { hostname: HOST, active: { state: true } } };
+    const site = { workload: { driver: "site", hostname: HOST }, data: { state: true } };
     const { cloudflare, effectOf, run } = setup();
     const objects = (signedInOpen: boolean) =>
       plan(world([anyone], { site }), [r2], T0, "off", { signedInOpen }).objects;

@@ -1,5 +1,13 @@
 // The lines at the top of a card that say what it waits for (waits.ts), each with the one action that helps.
-import { closesText, openText, type Card, type Graph, type UpdateWait } from "@kitshn/core/client";
+import {
+  closable,
+  closesText,
+  openText,
+  staysText,
+  type Card,
+  type Graph,
+  type UpdateWait,
+} from "@kitshn/core/client";
 import { useState } from "react";
 import { resultNotice } from "../lib/plugin-op.ts";
 import { useHold } from "../lib/reload.ts";
@@ -118,7 +126,8 @@ export function UpdateNow(props: {
   readonly onClose: () => void;
 }) {
   const { card, gate, jobs, onClose } = props;
-  const [update] = useState(props.update);
+  const [update] = useState(() => closable(props.update));
+  const [stays] = useState(() => staysText(props.update));
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   useHold(busy);
@@ -167,6 +176,7 @@ export function UpdateNow(props: {
         <strong>This closes {openText({ ...update, count: update.open.length })}.</strong> What runs in it
         stops. Apps on the machine keep running.
       </p>
+      {stays !== "" && <p>{stays}</p>}
       <p className="muted">
         Without this, the update starts by itself once nothing is open there. What somebody opens after this
         question stays open.

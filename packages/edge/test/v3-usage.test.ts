@@ -20,7 +20,7 @@ import {
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
 import type { InstallationRead } from "../src/v3/shared/reads.ts";
 import { builtinOperations, OPERATION_SOURCES, OperationUsage } from "../src/v3/kernel/operation-usage.ts";
-import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
+import { card as storeCard } from "../src/v3/db/testkit.ts";
 import { generateVapidJwk } from "../src/v3/kernel/push.ts";
 import { VAPID_META_KEY, writeDevices, type PushDevice } from "../src/v3/kernel/parity.ts";
 import {
@@ -72,12 +72,10 @@ async function seed() {
     putRoom(sql, { id: "team", parentRoomId: null, name: "team" });
     putCard(
       sql,
-      legacyCard({
-        id: "app",
-        kind: "file",
-        placeId: null,
+      storeCard("app", {
         roomId: "team",
-        body: { hostname: "app.example.com", name: "app.txt" },
+        name: "app.txt",
+        capabilities: { workload: { driver: "site", file: "app.txt", hostname: "app.example.com" } },
       }),
     );
     for (const [id, { verifier, externalId }] of Object.entries(people))
@@ -229,13 +227,11 @@ describe("free-plan usage", () => {
     await runInDurableObject(stub(object), async (instance, state) => {
       putCard(
         state.storage.sql,
-        legacyCard({
-          id: "board",
-          kind: "site",
-          placeId: null,
+        storeCard("board", {
           roomId: "team",
-          body: {
-            active: {
+          capabilities: {
+            workload: { driver: "site" },
+            data: {
               kv: true,
               ops: {
                 save: { cardId: "app", op: "files.delete", grantedBy: "ana", fixedInput: { path: null } },
@@ -357,7 +353,7 @@ describe("free-plan usage", () => {
     for (let i = 0; i < 3; i++) expect((await request(object, "ana", "/api/state")).status).toBe(200);
     const read = await request(object, "ana", "/op/diagnostics.read", {
       method: "POST",
-      body: JSON.stringify(legacyOpInput("diagnostics.read", { cardId: "app" })),
+      body: JSON.stringify({ cardId: "app" }),
     });
     expect(read.status).toBe(200);
     const { status, body } = await usage(object);
@@ -572,12 +568,10 @@ describe("free-plan usage", () => {
       await runInDurableObject(stub(object), (_, state) => {
         putCard(
           state.storage.sql,
-          legacyCard({
-            id: "blog",
-            kind: "file",
-            placeId: null,
+          storeCard("blog", {
             roomId: "team",
-            body: { hostname: "blog.example.com", name: "blog.txt" },
+            name: "blog.txt",
+            capabilities: { workload: { driver: "site", file: "blog.txt", hostname: "blog.example.com" } },
           }),
         );
         const row: UsageState = {
@@ -640,9 +634,13 @@ describe("GET /api/installation", () => {
     const object = await seed();
     await runInDurableObject(stub(object), (_, state) => {
       const { sql } = state.storage;
-      putCard(sql, legacyCard({ id: "nas", kind: "place", placeId: null, roomId: "team", body: {} }));
+      putCard(sql, storeCard("nas", { roomId: "team", capabilities: { place: {} } }));
       for (const id of ["photos", "notes"]) {
-        const card = legacyCard({ id, kind: "compose", placeId: "nas", roomId: "team", body: {} });
+        const card = storeCard(id, {
+          roomId: "team",
+          placeId: "nas",
+          capabilities: { "external:compose": {} },
+        });
         const workload = { version: 1, config: { driver: "compose" }, grantedBy: null };
         putCard(sql, { ...card, capabilities: { ...card.capabilities, workload } });
       }

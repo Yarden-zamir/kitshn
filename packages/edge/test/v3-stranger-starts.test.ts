@@ -2,7 +2,7 @@
 import { EVERYONE_MEMBER_ID, HIDDEN_RUN, KERNEL_SETS, kernelOps, type MemberId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import { getCard, putCard, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
-import { legacyCard } from "../src/v3/db/testkit.ts";
+import { card as storeCard } from "../src/v3/db/testkit.ts";
 import { inputsOf } from "../src/v3/kernel/ask-names.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { inDb, testEnv, wire } from "./kernel.ts";
@@ -32,16 +32,11 @@ async function seed(uploads: object = ON) {
       ["shed", "Shed"],
     ] as const)
       putRoom(sql, { id, parentRoomId: null, name });
-    putCard(
-      sql,
-      legacyCard({ id: "box", kind: "place", placeId: null, roomId: "shed", body: { name: "studio" } }),
-    );
-    const site = legacyCard({
-      id: "site",
-      kind: "site",
-      placeId: null,
+    putCard(sql, storeCard("box", { roomId: "shed", name: "studio", capabilities: { place: {} } }));
+    const site = storeCard("site", {
       roomId: "work",
-      body: { hostname: "site.example.com", name: "Trip" },
+      name: "Trip",
+      capabilities: { workload: { driver: "site", hostname: "site.example.com" } },
     });
     const data = { version: 1, config: { uploads }, grantedBy: null };
     putCard(sql, { ...site, capabilities: { ...site.capabilities, data } } as never);
@@ -223,10 +218,7 @@ describe("the line", () => {
     const object = await seed();
     const box = { targetKind: "card", targetId: "box", who: "eli" } as const;
     await inDb(object, (sql) => {
-      putCard(
-        sql,
-        legacyCard({ id: "nas", kind: "place", placeId: null, roomId: "shed", body: { name: "attic" } }),
-      );
+      putCard(sql, storeCard("nas", { roomId: "shed", name: "attic", capabilities: { place: {} } }));
       putMember(sql, {
         id: "nas",
         kind: "leaf",

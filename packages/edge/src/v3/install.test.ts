@@ -9,6 +9,7 @@ import {
   HOST,
   appId,
   aud,
+  checkKey,
   policyId,
   pageInfo,
   ok,
@@ -192,6 +193,7 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
       bindings: [
         { type: "durable_object_namespace", class_name: "Kitshn" },
         { name: "KITSHN_HOST", text: HOST.toUpperCase() },
+        checkKey,
         { name: "OWNER_EMAILS", text: owners },
       ],
     }),
@@ -243,6 +245,7 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
               { type: "durable_object_namespace", class_name: "Kitshn" },
               { name: "OWNER_EMAILS", text: "private-owner@example.com" },
               { name: "KITSHN_HOST", text: HOST.toUpperCase() },
+              checkKey,
             ],
           }),
         },
@@ -505,6 +508,7 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
           bindings: [
             { type: "durable_object_namespace", class_name: "Kitshn" },
             { name: "KITSHN_HOST", text: "map.home.example.com" },
+            checkKey,
             { name: "OWNER_EMAILS", text: owners },
           ],
         }),
@@ -585,6 +589,7 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
           bindings: [
             { type: "durable_object_namespace", class_name: "Kitshn" },
             { name: "KITSHN_HOST", text: accountHost },
+            checkKey,
             { name: "OWNER_EMAILS", text: "me+site@example.com" },
             { name: "CLOUDFLARE_API_TOKEN", type: "secret_text" },
           ],
@@ -994,8 +999,8 @@ describe("a second bootstrap run on a migrated account (K-1205)", () => {
     ]);
   });
 
-  it("keeps the Durable Object, adds SiteDO, and sends no plain_text binding that clashes with a secret", () => {
-    expect(metadata.migrations).toEqual({ old_tag: "v1", new_tag: "v2", new_sqlite_classes: ["SiteDO"] });
+  it("keeps the Durable Objects, and sends no plain_text binding that clashes with a secret", () => {
+    expect(metadata.migrations).toBeUndefined();
     expect(MIGRATED_SECRETS.filter((name) => plain.has(name))).toEqual([]);
     expect(DEAD_V2_BINDINGS.filter((name) => plain.has(name))).toEqual([]);
     expect(plain.get("ACCESS_DEVICE_AUD")).toBe(aud(`${HOST}/device`));

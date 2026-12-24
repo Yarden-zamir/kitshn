@@ -6,6 +6,7 @@ import {
   type Card,
   type CardId,
   type Graph,
+  type JsonObject,
   type Member,
   type MemberId,
   type PauseMode,
@@ -14,7 +15,7 @@ import {
   type Wire,
   type WireId,
 } from "@kitshn/core/client";
-import { legacyCard, placeEdgeCard } from "../db/testkit.ts";
+import { card, placeEdgeCard } from "../db/testkit.ts";
 import { toCard } from "../kernel/graph.ts";
 import type { CfObject, Json } from "../db/store.ts";
 import { CfApiError, type CfApiClient, type CfObjectStore, type CfRequest } from "./engine.ts";
@@ -60,6 +61,8 @@ export const wire = (
   endsAt: more.endsAt ?? null,
 });
 
+type Capabilities = Readonly<Record<string, JsonObject>>;
+
 /**
  * Room `work` holds card `site` and the place card `mac`; `alice`, `bob` and `carol` are people, `ci` is a token, `mac`
  * is the machine of the place `mac`, and `mac-web` is an attested sub-identity of it. `publicSite` and a `public`
@@ -71,30 +74,24 @@ export function world(
     publicSite?: boolean;
     /** The ingress of the place `mac` (section 2.2); `tunnel` by default. */
     ingress?: "tunnel" | "lan";
-    /** The kind and body of schema 8 of the card `site` (legacy-cards.ts); a `compose-app` with no body by default. */
-    site?: { readonly kind?: string; readonly body?: unknown };
+    /** The capabilities of the card `site`; a Compose app by default. */
+    site?: Capabilities;
     /** More cards in room `work`, placed on `mac`. */
     cards?: ReadonlyArray<{
       readonly id: string;
-      readonly kind: string;
       readonly public?: boolean;
-      readonly body?: unknown;
+      readonly capabilities: Capabilities;
+      readonly links?: Card["links"];
+      readonly grantedBy?: string;
     }>;
   } = {},
 ): Graph {
-  const of = (id: string, kind: string, placeId: string | null, body: unknown): Card =>
-    toCard(legacyCard({ id, kind, placeId, roomId: "work", body }));
-  const site = of("site", options.site?.kind ?? "compose-app", null, options.site?.body ?? null);
-  const macBody = options.site?.body ?? null;
-  const mac = of(
-    "mac",
-    "place",
-    null,
-    options.ingress === undefined ? macBody : { ...(macBody as object | null), ingress: options.ingress },
-  );
-  const more = (options.cards ?? []).map((card) =>
-    of(card.id, card.kind, "mac", card.body === undefined ? (options.site?.body ?? null) : card.body),
-  );
+  const of = (id: string, more: Parameters<typeof card>[1]): Card =>
+    toCard(card(id, { roomId: "work", ...more }));
+  const site = of("site", { capabilities: options.site ?? { workload: { driver: "compose" } } });
+  const place = options.ingress === undefined ? {} : { ingress: options.ingress };
+  const mac = of("mac", { capabilities: { place } });
+  const more = (options.cards ?? []).map(({ id, ...parts }) => of(id, { placeId: "mac", ...parts }));
   const publicIds = [
     ...(options.publicSite === true ? ["site"] : []),
     ...(options.cards ?? []).flatMap((card) => (card.public === true ? [card.id] : [])),

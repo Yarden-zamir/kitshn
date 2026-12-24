@@ -128,7 +128,7 @@ describe("an app that never started (#783)", () => {
         addresses: [HOST("money"), HOST("money-eu")],
         instances: [{ machine: "box", address: HOST("money-eu") }],
       };
-      card("money", { body: { address: HOST("money"), v2 } });
+      card("money", { capabilities: { workload: { driver: "compose", address: HOST("money"), v2 } } });
       report({ money: 8000 });
       card("never", { on: "box" });
       edit(() => [{ hostname: HOST("money-eu"), service: "http://localhost:8100" }], "tun-box");
@@ -181,7 +181,7 @@ describe("an app that never started (#783)", () => {
     await onMachine(async ({ sql, card, report, run, edit, forget, live }) => {
       card("app");
       card("old");
-      card("t3", { body: {}, kind: "t3-app" });
+      card("t3", { capabilities: { "external:t3": { type: "t3-app" } } });
       report({ app: 8080, old: 8081 });
       report({ t3: 3773 }, { plugin: "t3" });
       await run();

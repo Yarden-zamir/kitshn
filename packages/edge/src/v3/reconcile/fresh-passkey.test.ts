@@ -1,7 +1,6 @@
 import {
   KITSHN_ROOM_ID,
   buildGraph,
-  type Card,
   type Graph,
   type Member,
   type MemberId,
@@ -9,7 +8,7 @@ import {
   type Wire,
 } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
-import { legacyCard } from "../db/testkit.ts";
+import { card } from "../db/testkit.ts";
 import { toCard } from "../kernel/graph.ts";
 import { FRESH_PASSKEY_MISSING_MS, syncFreshPasskey, type FreshPasskeyKnown } from "./fresh-passkey.ts";
 import { FRESH_PASSKEY_NAME, freshPasskeyPolicy } from "./plan.ts";
@@ -27,14 +26,12 @@ const leaf = (id: string, verifier: "person" | "token" = "person"): Member => ({
 
 /** Room `work` holds the card `site`. The set `owners` holds `ownerIds` and controls the top Room. */
 function world(ownerIds: readonly string[], wires: readonly Wire[] = []): Graph {
-  const card = (id: string, kind: string): Card =>
-    toCard(legacyCard({ id, kind, placeId: null, roomId: "work", body: null }));
   return buildGraph({
     rooms: [
       { id: KITSHN_ROOM_ID, parentRoomId: null, name: "kitshn" },
       { id: "work" as RoomId, parentRoomId: null, name: "work" },
     ],
-    cards: [card("site", "compose-app")],
+    cards: [toCard(card("site", { roomId: "work", capabilities: { workload: { driver: "compose" } } }))],
     members: [
       leaf("alice"),
       leaf("alice2"),

@@ -13,7 +13,7 @@ import {
   recentChanges,
   type Wire,
 } from "../src/v3/db/store.ts";
-import { card, legacyCard } from "../src/v3/db/testkit.ts";
+import { card } from "../src/v3/db/testkit.ts";
 import { resolveContent } from "../src/v3/kernel/content.ts";
 import { guestId } from "../src/v3/kernel/suggest.ts";
 import type { AskView } from "../src/v3/kernel/asks.ts";
@@ -51,12 +51,11 @@ async function seed() {
     ] as const)
       putCard(
         sql,
-        legacyCard({
-          id,
-          kind: "file",
-          placeId: null,
+        card(id, {
           roomId,
-          body: { hostname: `${id}.example.com`, name: `${id}.txt` },
+
+          name: `${id}.txt`,
+          capabilities: { workload: { driver: "site", file: `${id}.txt`, hostname: `${id}.example.com` } },
         }),
       );
     for (const [id, who] of Object.entries({ ana, bob, agent }))

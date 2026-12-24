@@ -1,9 +1,8 @@
 import { runInDurableObject } from "cloudflare:test";
 import { NO_RECIPE_RUNTIME } from "@kitshn/core";
-import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { beforeEach, describe, expect, it } from "vitest";
 import { putCard } from "../src/v3/db/store.ts";
-import { legacyCard } from "../src/v3/db/testkit.ts";
+import { card } from "../src/v3/db/testkit.ts";
 import { stubAccessCerts } from "./access.ts";
 import { machine, opThrough } from "./machine.ts";
 import { dev, kernel } from "./worker.ts";
@@ -65,12 +64,10 @@ describe("events on /connect (protocol 4.3)", () => {
     await runInDurableObject(kernel(), (_, state) => {
       putCard(
         state.storage.sql,
-        legacyCard({
-          id: "recipe-repo",
-          kind: "repo",
-          placeId: null,
-          roomId: PRIVATE_ROOM_ID,
-          body: { name: "recipe-repo", capabilities: { repo: { repo: "org/app", repoId: "1" } } },
+        card("recipe-repo", {
+          capabilities: {
+            repo: { name: "recipe-repo", capabilities: { repo: { repo: "org/app", repoId: "1" } } },
+          },
         }),
       );
     });

@@ -23,9 +23,9 @@ function setup() {
     clipboardPlugin({
       store,
       cards: cardsOf(
-        { id: "box", kind: "place", body: {} },
-        { id: "place-edge", kind: "place", body: {} },
-        { id: "notes", kind: "file", body: {} },
+        { id: "box", capabilities: { place: {} } },
+        { id: "place-edge", capabilities: { place: {} } },
+        { id: "notes", capabilities: { workload: { driver: "site" } } },
       ),
       principalOf: (memberId) => principals[memberId] ?? memberId,
       nameOf: (memberId) => `name of ${memberId}`,

@@ -26,9 +26,9 @@ const queue: DropQueue = {
   wake: () => {},
 };
 const cards = cardsOf(
-  { id: "box", kind: "place", body: {} },
-  { id: "place-edge", kind: "place", body: {} },
-  { id: "site", kind: "site", body: { hostname: null } },
+  { id: "box", capabilities: { place: {} } },
+  { id: "place-edge", capabilities: { place: {} } },
+  { id: "site", capabilities: { workload: { driver: "site", hostname: null } } },
 );
 const input = { cardId: "box", filename: "a.txt", size: 1, sha256: "0".repeat(64) };
 

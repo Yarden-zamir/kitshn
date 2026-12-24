@@ -21,7 +21,7 @@ import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import { RECIPE_CARD_KIND, recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER } from "./v3-kernel-worker.ts";
 import { inDb, stub, testEnv } from "./kernel.ts";
-import { card, legacyCard } from "../src/v3/db/testkit.ts";
+import { card } from "../src/v3/db/testkit.ts";
 
 type Identity = { verifier: string; externalId: string } & Record<string, unknown>;
 const ana: Identity = { verifier: "person", externalId: "ana@example.com" };
@@ -151,19 +151,11 @@ async function seed() {
         ops: ["secrets.read.*", "values.read.*"],
       }),
     );
-    putCard(
-      sql,
-      legacyCard({ id: "web", kind: "compose-app", placeId: null, roomId: "team", body: { name: "web" } }),
-    );
+    putCard(sql, card("web", { roomId: "team", capabilities: { workload: { driver: "compose" } } }));
     putWire(sql, wire("w-shop-web", { targetKind: "card", targetId: "web", who: "repo:acme/shop" }));
     putWire(sql, wire("w-bob-web", { targetKind: "card", targetId: "web", who: "bob", level: "view" }));
-    for (const [id, kind] of [
-      ["web-secrets", "secret-store"],
-      ["shared", "secret-store"],
-      ["shared2", "secret-store"],
-      ["vals", "value-store"],
-    ] as const)
-      putCard(sql, legacyCard({ id, kind, placeId: null, roomId: "team", body: {} }));
+    for (const id of ["web-secrets", "shared", "shared2", "vals"])
+      putCard(sql, card(id, { roomId: "team", capabilities: { values_meta: {} } }));
   });
   for (const [cardId, key, value] of [
     ["web-secrets", "DB", "short"],
@@ -618,12 +610,10 @@ describe("a key on the card of the app itself", () => {
 
     // The preview has a card of its own, whose keys are for the preview.
     await inDb(object, (sql) => {
-      const preview = legacyCard({
-        id: "web-pr-5",
-        kind: "compose-app",
-        placeId: null,
+      const preview = card("web-pr-5", {
         roomId: "team",
-        body: { name: "web #5" },
+        name: "web #5",
+        capabilities: { workload: { driver: "compose" } },
       });
       putCard(sql, { ...preview, links: [{ relation: "preview_of", toCardId: "web", config: {} }] });
       putWire(sql, wire("w-shop-pr", { targetKind: "card", targetId: "web-pr-5", who: "repo:acme/shop" }));
@@ -1103,7 +1093,7 @@ describe("stored compiled recipes (K-803)", () => {
     const keys = Array.from({ length: 32 }, (_, i) => `page-${i}`);
     await inDb(object, (sql) => {
       for (const id of keys) {
-        putCard(sql, legacyCard({ id, kind: "file", placeId: null, roomId: "team", body: {} }));
+        putCard(sql, card(id, { roomId: "team", capabilities: { workload: { driver: "site" } } }));
         putWire(sql, wire(`w-shop-${id}`, { targetKind: "card", targetId: id, who: "repo:acme/shop" }));
       }
     });
@@ -1153,7 +1143,13 @@ describe("stored compiled recipes (K-803)", () => {
     expect(await data(object, eve, "deploy.recipe_list", {})).toEqual({ recipes: [] });
     // A deploy of one app keeps the cards of the other apps of the recipe.
     await inDb(object, (sql) =>
-      putCard(sql, legacyCard({ id: "docs", kind: "file", placeId: null, roomId: "team", body: {} })),
+      putCard(
+        sql,
+        card("docs", {
+          roomId: "team",
+          capabilities: { workload: { driver: "site" } },
+        }),
+      ),
     );
     await inDb(object, (sql) =>
       putWire(sql, wire("w-shop-docs", { targetKind: "card", targetId: "docs", who: "repo:acme/shop" })),
@@ -1235,7 +1231,7 @@ describe("stored compiled recipes (K-803)", () => {
     const object = await seed();
     await inDb(object, (sql) => {
       for (const id of ["docs", "api"]) {
-        putCard(sql, legacyCard({ id, kind: "compose-app", placeId: null, roomId: "team", body: {} }));
+        putCard(sql, card(id, { roomId: "team", capabilities: { workload: { driver: "compose" } } }));
         putWire(sql, wire(`w-shop-${id}`, { targetKind: "card", targetId: id, who: "repo:acme/shop" }));
       }
     });
@@ -1248,12 +1244,10 @@ describe("stored compiled recipes (K-803)", () => {
     await inDb(object, (sql) =>
       putCard(
         sql,
-        legacyCard({
-          id: "web-pr-5",
-          kind: "compose-app",
-          placeId: null,
+        card("web-pr-5", {
           roomId: "team",
-          body: { previewOf: "web", pr: 5, headRef: "feature" },
+          capabilities: { workload: { driver: "compose" } },
+          links: [{ relation: "preview_of", toCardId: "web", config: { pr: 5, headRef: "feature" } }],
         }),
       ),
     );
@@ -1274,7 +1268,7 @@ describe("stored compiled recipes (K-803)", () => {
     await inDb(object, (sql) => {
       putCard(
         sql,
-        legacyCard({ id: "constructor", kind: "compose-app", placeId: null, roomId: "team", body: {} }),
+        card("constructor", { roomId: "team", capabilities: { workload: { driver: "compose" } } }),
       );
       putWire(
         sql,
