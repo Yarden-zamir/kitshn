@@ -153,6 +153,7 @@ import {
   refusalSentence,
   type Refusal,
   type WireRequirement,
+  type AskNames,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { BARE_PLUGIN_OPS } from "@kitshn/core/attest";

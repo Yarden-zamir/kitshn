@@ -42,6 +42,7 @@ import {
   lost,
   said,
   withHostnames,
+  type AskNames,
 } from "@kitshn/core";
 import {
   activeConfigOf,
