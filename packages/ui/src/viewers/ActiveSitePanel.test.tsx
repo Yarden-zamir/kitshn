@@ -188,7 +188,7 @@ describe("ActiveSitePanel", () => {
     const { configure } = renderPanel(graphWith("view", { state: true, uploads }));
     const file = screen.getByLabelText<HTMLInputElement>("Max file size (MB)");
     const total = screen.getByLabelText<HTMLInputElement>("Total storage (MB)");
-    expect([file.value, total.placeholder]).toEqual(["104.9", "No cap"]);
+    expect([file.value, total.placeholder]).toEqual(["104.9", "No limit"]);
     const save = screen.getByRole("button", { name: "Save limits" });
     await userEvent.type(total, "20000");
     await userEvent.click(save);

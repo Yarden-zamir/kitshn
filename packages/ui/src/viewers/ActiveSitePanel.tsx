@@ -476,14 +476,14 @@ function Uploads({
             <NumberField
               label="Max file size (MB)"
               value={maxFile}
-              placeholder="No cap"
+              placeholder="No limit"
               error={fileErr}
               onChange={setMaxFile}
             />
             <NumberField
               label="Total storage (MB)"
               value={maxTotal}
-              placeholder="No cap"
+              placeholder="No limit"
               error={totalErr}
               onChange={setMaxTotal}
             />

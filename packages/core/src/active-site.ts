@@ -557,7 +557,7 @@ export const queryLevel = (query: QueryConfig) => query.level ?? "view";
  */
 export const UploadsConfigSchema = Schema.Struct({
   enabled: Schema.Boolean,
-  /** No cap of kitshn's own when missing; Cloudflare still caps a request at `MAX_UPLOAD_BYTES`. */
+  /** `MAX_UPLOAD_BYTES` when missing, about what Cloudflare takes in one request. */
   maxBytes: Schema.optionalKey(Count(100 * 1024 ** 2)),
   /** All uploads of this site together. No limit when missing. */
   maxTotalBytes: Schema.optionalKey(Count(Number.MAX_SAFE_INTEGER)),
