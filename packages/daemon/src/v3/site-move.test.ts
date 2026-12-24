@@ -193,6 +193,48 @@ describe("a live Site that comes to this machine", () => {
     expect(await box.notes()).toEqual([]);
   });
 
+  it("keeps its data when a second release and a rollback come before any visitor", async () => {
+    const site = cloud();
+    site.note("one");
+    site.file("a", "first file");
+    const box = machine(site);
+    const first = await box.stage(revisionOf(1));
+    await box.take(first.revision);
+    await box.call("site.activate_release", first);
+    const second = await box.stage(revisionOf(2));
+    // kitshn did not say yet that the Site is here, so nobody knows whose data this is.
+    const early = "Try again in a moment";
+    await expect(box.call("site.activate_release", second)).rejects.toThrow(early);
+    box.place();
+    // At once, and not with the first visitor.
+    expect(existsSync(join(siteDataOf(box.folder), "site.db"))).toBe(true);
+    await box.call("site.activate_release", second);
+    expect((await box.page("")).text).toBe(second.revision);
+    expect(await box.notes()).toEqual(["one"]);
+    await box.call("site.rollback", {});
+    expect((await box.page("")).text).toBe(first.revision);
+    expect(await box.notes()).toEqual(["one"]);
+    expect((await box.page("_kitshn/uploads/a")).text).toBe("first file");
+  });
+
+  it("does not roll back to a failed move before its own data is in its place", async () => {
+    const site = cloud();
+    site.note("old");
+    const box = machine(site);
+    const failed = await box.stage(revisionOf(1));
+    await box.take(failed.revision);
+    await box.call("site.activate_release", failed);
+    site.note("new");
+    const moved = await box.stage(revisionOf(2));
+    await box.take(moved.revision);
+    await box.call("site.release_ready", moved);
+    await box.call("site.activate_release", moved);
+    await expect(box.call("site.rollback", { release: failed.revision })).rejects.toThrow("in a moment");
+    box.place();
+    await box.call("site.rollback", { release: failed.revision });
+    expect(await box.notes()).toEqual(["new", "old"]);
+  });
+
   it("refuses a file or rows that did not arrive whole, and gets only those again", async () => {
     const site = cloud();
     site.note("one");

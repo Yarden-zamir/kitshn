@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { addMemberEdge, getCard, putCard } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { resolvePublicHost } from "../src/v3/kernel/content.ts";
 import { HANDOVER_MS } from "../src/v3/kernel/release.ts";
 import { secretsKey, writeSecret } from "../src/v3/kernel/secrets.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
@@ -186,6 +187,8 @@ async function home(name: string, protocol = V3_PROTOCOL) {
     serves: (address: string) => void (host = address),
     off: () => connection.socket.close(),
     taken: () => taken!,
+    /** The release that the machine shows, as after a switch whose answer kitshn did not take. */
+    shows: (revision: string) => void (current = revision),
     tables,
   };
 }
@@ -290,7 +293,7 @@ async function live(name: string, active: ActiveConfig | null = ACTIVE) {
     return (body.rows as { data: { text: string } }[]).map(({ data }) => data.text).sort();
   };
   const place = () => inKernel((sql) => getCard(sql, cardId)?.placeId);
-  return { cardId, host, email, plan, activate, confirmed, publish, visit, note, notes, place };
+  return { cardId, host, email, manifestOf, plan, activate, confirmed, publish, visit, note, notes, place };
 }
 type Live = Awaited<ReturnType<typeof live>>;
 
@@ -433,6 +436,20 @@ describe("a live Site that gets runsOn", () => {
     expect(await site.visit("")).toMatchObject({ status: 200, text: PAGE });
     expect(await site.notes()).toEqual(["first"]);
     expect(await site.note("lost")).toMatchObject({ status: 503, body: { error: { code: "closed" } } });
+    // A machine that never says it: after 7 days the copy is gone, and nothing answers as if the app were empty.
+    const now = Date.now();
+    const kept = await runInDurableObject(kernel(), (_, { storage }) =>
+      storage.transaction(async (undone) => {
+        storage.sql.exec(
+          "DELETE FROM plugin_kv WHERE plugin_kind='moved-sites' AND scope_key=?",
+          site.cardId,
+        );
+        const answer = resolvePublicHost(storage.sql, site.host, now);
+        undone.rollback();
+        return answer;
+      }),
+    );
+    expect(kept).toEqual({ kind: "none" });
     box.serves(site.host);
     box.off();
     await box.connect();
@@ -470,8 +487,15 @@ describe("a live Site that gets runsOn", () => {
   it("loses its copy at Cloudflare at once when somebody deletes it", async () => {
     const site = await live("mv-gone");
     const box = await home("mv-gone-box");
-    await site.confirmed(await planned(site, box), "Two", [box.id]);
-    expect(await op("card.delete", { cardId: site.cardId })).toMatchObject({ ok: true });
+    const moved = await planned(site, box);
+    await site.confirmed(moved, "Two", [box.id]);
+    // The files of a release for the machine never lie in the bucket, so the clean-up cannot take one that it needs.
+    const stored = async () =>
+      (await v3Env.BUCKET!.list({ prefix: `site-releases/${site.cardId}/` })).objects.map(({ key }) => key);
+    expect(await stored()).toHaveLength(1);
+    expect((await stored())[0]).not.toContain(moved);
+    const deleted = await op("card.delete", { cardId: site.cardId });
+    expect(deleted, JSON.stringify(deleted)).toMatchObject({ ok: true });
     await runAlarm(kernel() as never);
     expect(await objects(site.cardId)).toEqual([]);
     expect(await rowsIn(site.cardId, "rows")).toBe(0);
@@ -485,6 +509,14 @@ describe("a live Site that gets runsOn", () => {
       await instance.alarm();
       expect(await storage.getAlarm()).toBe(askAt);
     });
+    expect(await stored()).toEqual([]);
+    // Undo brings it back on its machine, and the next release goes there.
+    const undone = await op("change.undo", { changeId: deleted.data!["changeId"] });
+    expect(undone, JSON.stringify(undone)).toMatchObject({ ok: true });
+    expect(await site.place()).toBe(box.id);
+    const next = await planned(site, box, "Three");
+    await site.confirmed(next, "Three", [box.id]);
+    expect(await stored()).toEqual([]);
   });
 
   it("gives its data to no machine that another release named before", async () => {
@@ -567,15 +599,23 @@ describe("a move that does not finish", () => {
     const box = await home("mv-after-box");
     const first = await planned(site, box);
     box.scripts["site.activate_release"] = () => {
-      throw new Error("no socket");
+      box.shows(first);
+      throw new Error("the answer got lost");
     };
     expect((await site.activate(first, "Two", [box.id]))["ok"]).toBe(false);
     box.scripts["site.activate_release"] = undefined;
+    box.got.length = 0;
     await site.publish("Three");
+    // A release at Cloudflare has nothing to ask there.
+    expect(box.got).toEqual([]);
     expect((await site.visit("")).text).toBe("Three");
     await goesOn(site);
     const second = await planned(site, box, "Four");
     expect(second).not.toBe(first);
+    // The machine still shows the release that failed. The bundle of the next one names it as the one before.
+    const bundle = { cardId: site.cardId, revision: second, key: "k".repeat(43) };
+    const session = await op("release.bundle", { ...bundle, manifest: site.manifestOf("Four", [box.id]) });
+    expect(session, JSON.stringify(session)).toMatchObject({ ok: true, data: { machine: box.id } });
     await site.confirmed(second, "Four", [box.id]);
     expect((await site.activate(first, "Two", [box.id]))["ok"]).toBe(false);
   });

@@ -762,6 +762,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     if (bucket !== undefined) {
       await deletePrefix(r2Bucket(bucket), uploadsPrefix(cardId));
       await deletePrefix(r2Bucket(bucket), siteFilePrefix(cardId));
+      // A Site that moved needs none of these: its machine has the files of each release, and it never comes back here.
       await deletePrefix(r2Bucket(bucket), "site-releases/" + cardId + "/");
     }
   }

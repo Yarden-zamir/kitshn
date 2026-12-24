@@ -41,6 +41,7 @@ import * as store from "../db/store.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import type { ActiveSiteVisit, SiteCaller } from "../shared/site-router.ts";
 import { isEmptySite, revisionPrefix } from "./release-store.ts";
+import { hasMovedCopy } from "./site-retention.ts";
 import { howToPublish } from "@kitshn/core/publish";
 import { FilesData, cardPrefix, siteHostnames } from "../plugins/files.ts";
 import { OLD_ASSET_MS, isHashedAsset, isRelativePath, validFallback } from "@kitshn/core/paths";
@@ -244,13 +245,16 @@ function siteKeys(prefix: string, pathname: string): string[] {
  * for any other Site. Its data is there for reading, and the object of the Site takes no change.
  */
 const leftVersion = (sql: SqlStorage, cardId: string) =>
-  sql
-    .exec<{ revision: string }>(
-      `SELECT ifnull(json_extract(plan,'$.previous'),'') AS revision FROM site_releases
+  // After 7 days the copy goes, also when the address is still here. Then nothing answers rather than an empty app.
+  !hasMovedCopy(sql, cardId)
+    ? null
+    : (sql
+        .exec<{ revision: string }>(
+          `SELECT ifnull(json_extract(plan,'$.previous'),'') AS revision FROM site_releases
        WHERE card_id=? AND current=1 AND state='routing' AND json_extract(plan,'$.retire.kind')='site'`,
-      cardId,
-    )
-    .toArray()[0]?.revision ?? null;
+          cardId,
+        )
+        .toArray()[0]?.revision ?? null);
 
 /**
  * The edge `file` or `site` card that owns a hostname, null for none, or `broken` when several claim it. Matches

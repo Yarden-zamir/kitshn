@@ -393,6 +393,17 @@ export function sitePlugin({
     }
     return folder;
   };
+  /**
+   * Shows another release. The data that came with the one of now waits under its name (`dataOf`), so it comes first. A
+   * `move` brings its own data, which replaces what a move before it left.
+   */
+  function show(cardId: CardId, release: string, move = false) {
+    dataOf(cardId);
+    const waits = (each: string | null) => existsSync(join(incomingOf(cardId), each ?? "none", "site.db"));
+    if (waits(currentRelease(data, cardId)) && !(move && waits(release)))
+      throw new Error("The data of this Site is not in its place yet. Try again in a moment.");
+    swapCurrent(data, cardId, release);
+  }
   /** The releases whose files come now, and how many are left. */
   const taking = new Map<string, { left: number; readonly done: Promise<unknown> }>();
   /** Gets each file that is not here yet and compares it with the checksum at kitshn. Answers the data of now. */
@@ -456,6 +467,12 @@ export function sitePlugin({
   // Worker does on every change of the map. A site that lost its data closes its database; the file stays.
   grants.onChange((changed) => {
     for (const cardId of changed) {
+      try {
+        dataOf(cardId);
+      } catch (error) {
+        // Whoever needs the data next tries it again.
+        log(`the data of the site ${cardId} is not in its place yet: ${errorText(error)}`);
+      }
       const backend = backends.get(cardId);
       if (backend === undefined) continue;
       if (activeConfigOfGrants(grants, cardId) === null) closeBackend(cardId);
@@ -637,7 +654,7 @@ export function sitePlugin({
       }
       writeJson(bundleRecord(cardId, release), settings);
       writeJson(recordOf(data, cardId), settings);
-      swapCurrent(data, cardId, release);
+      show(cardId, release);
       serve(cardId);
       const kept = prune(cardId);
       onChanged();
@@ -896,8 +913,8 @@ export function sitePlugin({
             const target = join(releasesOf(data, cardId), revision);
             mkdirSync(releasesOf(data, cardId), { recursive: true });
             if (!existsSync(target)) renameSync(path, target);
+            show(cardId, revision, true);
             serve(cardId);
-            swapCurrent(data, cardId, revision);
           }
           if (!receipt.activated) writeJson(metadata(cardId, revision), { ...receipt, activated: true });
           serve(cardId);
@@ -917,7 +934,7 @@ export function sitePlugin({
           const target = release ?? others[0];
           if (target === undefined || !siteReleases(data, cardId).includes(target))
             throw new Error(`${cardId} keeps no release ${release ?? "before the current one"}.`);
-          swapCurrent(data, cardId, target);
+          show(cardId, target);
           onChanged();
           log(`site ${cardId} rolled back to ${target}`);
           return { releaseTag: target, previousReleaseTag: current, releases: siteReleases(data, cardId) };
