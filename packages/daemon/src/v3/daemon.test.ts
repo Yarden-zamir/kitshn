@@ -136,7 +136,8 @@ describe("the direct route on the local network", () => {
         });
 
       await daemonWith(null, { server: `http://127.0.0.1:${server.port}`, signingKey: async () => key });
-      await until(() => socket !== null, "the daemon", 20_000);
+      // Its first words after the handshake. It refuses a policy that comes before that.
+      await until(() => heard.some(({ type }) => type === "status"), "the daemon", 20_000);
       // An older kitshn names no mode, and would not understand the message.
       policy();
       await applied();
