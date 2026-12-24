@@ -196,7 +196,7 @@ export function index(source: Source, trustVersion: string) {
     const decision = policy.evaluate({ ...base, ...(frozen ? { frozen: frozen as WireId[] } : {}) }, now);
     if (decision.verdict === "refuse") return { refused: decision.reason };
     const same = (ids: readonly MemberId[]) => canonicalJson([...new Set(ids)].sort());
-    if (!answered && operation.readers && same(operation.readers) !== same(whoReads(decision, caller)))
+    if (operation.readers && same(operation.readers) !== same(whoReads(decision, caller)))
       return { refused: "infeasible" as const };
     const paths = decision.selected.map((path) => path.wireId);
     const rows = new Map(decision.rows.map((row) => [rowId(row), row]));
