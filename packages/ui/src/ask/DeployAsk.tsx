@@ -249,12 +249,13 @@ function FirstDeployAsk(props: DeployAskProps) {
       wires: making.map((wire) => ({ ...wire, open: isPublic(wire) })),
       hostAccess,
       unguarded: guard === false || (guard === null && hostAccess.length > 0),
-      proxies: proxies.map(({ cardId, publicSpend }) => ({ id: cardId, open: publicSpend })),
+      proxies: proxies.map(({ cardId }) => cardId),
       env: deploy.envSummary,
     },
     {
       room: () => said`${roomName(deploy, room)}`,
       card: (id) => said`${proxies.find(({ cardId }) => cardId === id)?.name ?? id}`,
+      spends: (id) => proxies.some(({ cardId, publicSpend }) => cardId === id && publicSpend),
       member: (id) => said`${deploy.members.find((each) => each.id === id)?.name ?? id}`,
     },
   );

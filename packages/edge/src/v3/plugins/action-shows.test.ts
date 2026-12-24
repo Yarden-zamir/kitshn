@@ -16,6 +16,7 @@ function page(op: string, actions: Actions | null | undefined, before: Actions =
     storedActions: (_cardId, sent) =>
       Object.fromEntries(Object.entries(sent).map(([name, each]) => [name, { grantedBy: "bob", ...each }])),
     open: () => false,
+    spends: () => false,
     config: (_cardId, capability) => (capability === "actions" ? before : null),
     hostnames: () => [],
     preview: () => false,

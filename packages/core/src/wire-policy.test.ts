@@ -345,6 +345,20 @@ describe("a call with two needs", () => {
       bob: ["bob"],
     });
   });
+  it("asks for no proof of a need that somebody else approves", () => {
+    const seen: string[] = [];
+    const p = policy(
+      wire("own", app, "ci"),
+      both[1]!,
+      extended("bob-doc", "bob", [verify(0, "trusted-device")], doc),
+      extended("bob-app", "bob", [verify(60_000, "trusted-device")]),
+    );
+    const answerVerified: PolicyCall["answerVerified"] = (_, row) => seen.push(requirementKey(row)) > 0;
+    const answered = new Map([[M("bob"), M("bob")]]);
+    const req = { ...needs, frozen: [W("own"), W("d")], answers: answered, answerVerified };
+    expect(p.evaluate(req, 0).verdict).toBe("run");
+    expect([...new Set(seen)]).toEqual([requirementKey(verify(0, "trusted-device"))]);
+  });
   it("lets an approver deny with the need of their share only", () => {
     const deny = (p: ReturnType<typeof policy>, denier: string) => {
       const decision = p.evaluate({ ...needs, frozen, denier: M(denier) }, 0);
