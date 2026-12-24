@@ -1,16 +1,16 @@
 // The part of shell completion that calls kitshn: `kitshn __complete --refresh`, which writes the names for the next Tab,
 // and the names that a Tab reads live, because they never go to the disk. No call can make or spend an Ask: kitshn
 // refuses instead (`NO_ASK_HEADER`), and a kitshn that does not advertise passive reads gets no call at all.
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { NO_ASK_HEADER } from "@kitshn/core/client";
 import { describeTarget, named, wordsFor } from "@kitshn/core/discovery";
 import { TransientHttpError, DailyLimitError, opClient, type Credentials, type Fetch } from "./client.ts";
-import { callData, isRecord } from "./common.ts";
+import { callData, cardsAndMachines, isRecord } from "./common.ts";
 import {
-  cardsAndMachines,
   keep,
   personOf,
   within,
+  REFRESH_MS,
   REMOTE_TIMEOUT_MS,
   type Caller,
   type Candidate,
@@ -20,11 +20,7 @@ import {
 } from "./completion.ts";
 import { discoverySupport, passiveState, supportsPassive } from "./discover.ts";
 import type { LoginStore } from "./login.ts";
-import { isRedirect, type readState } from "./remote.ts";
-import { isVault } from "./vault.ts";
-
-/** How long the read for the next Tab may take. Nobody waits for it. */
-const REFRESH_TIMEOUT_MS = 20_000;
+import { isRedirect, isVault, type readState } from "./remote.ts";
 
 /** The intent of every call of a Tab, for the approver of an older kitshn that does not know `NO_ASK_HEADER`. */
 export const COMPLETION_INTENT = "shell completion (Tab)";
@@ -94,12 +90,20 @@ async function connect(source: Source, timeoutMs: number) {
 
 /** Reads the names of the caller for the next Tab. Nothing is printed: the file says why there are none. */
 export async function refreshNames(source: Source): Promise<void> {
+  try {
+    await readNames(source);
+  } finally {
+    // The Tab that started this may be gone (`keptNames`).
+    rmSync(`${source.caller.file}.lock`, { force: true });
+  }
+}
+async function readNames(source: Source): Promise<void> {
   const { file, stamp, server } = source.caller;
   const person = stamp === null ? null : await personOf(source.login, server).catch(() => null);
   const kept = { stamp, who: person?.who ?? null, until: person?.until ?? null };
   let connection;
   try {
-    connection = await connect(source, REFRESH_TIMEOUT_MS);
+    connection = await connect(source, REFRESH_MS);
   } catch {
     return keep(file, { ...kept, why: "signed-out" });
   }
@@ -129,7 +133,7 @@ export async function liveNames(
   const { client } = connection;
   const card = () => {
     const word = wants.before[0] ?? "";
-    const found = named(names === null ? [] : cardsAndMachines(names), word);
+    const found = named(names === null ? [] : cardsAndMachines(names.machines, names.cards), word);
     const vaults = found.filter((each) => "vault" in each);
     const [one, other] = vaults.length > 0 && wants.kind === "store-key" ? vaults : found;
     return other === undefined ? (one?.id ?? word) : null;
@@ -175,7 +179,8 @@ export async function liveNames(
           value: words.get(member)!,
           about: words.get(member) === member.label ? "" : member.label,
           group: "Members",
-          also: [member.label, member.id],
+          id: member.id,
+          also: [member.label],
         }));
       }
       case "wire":

@@ -1057,8 +1057,6 @@ describe("the commands that call kitshn on a joined machine", () => {
     );
     expect(m.calls.map((call) => call.url)).toEqual([
       "https://kit.example/op/card.move",
-      // The map says which card a name means.
-      "https://kit.example/op/state.read",
       "https://kit.example/op/compose.logs",
     ]);
     for (const call of m.calls) expect(call.headers).toMatchObject(token);
@@ -1225,7 +1223,6 @@ describe("an agent user that cannot read machine.json (through the plugin socket
       expect(m.out.at(-1)).toBe("line 1\nline 2");
       expect(m.sent.map(({ url, body }) => ({ url, body }))).toEqual([
         { url: "https://kit.example/op/card.move", body: '{"cardId":"a"}' },
-        { url: "https://kit.example/op/state.read", body: "{}" },
         { url: "https://kit.example/op/compose.logs", body: '{"cardId":"app","tail":30}' },
       ]);
       for (const request of m.sent) {
@@ -1827,9 +1824,7 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
   it("kitshn inspect sends the card, and refuses an Ask or an answer that it does not know", async () => {
     const m = joined({ KITSHN_TOKEN: "a:b" }, answers);
     expect(await runMachineCommand(m.command(["inspect", "groceries"]), m.io)).toBe(0);
-    expect(m.calls.at(-1)?.body).toBe(JSON.stringify({ cardId: "groceries" }));
-    // The map says which card a name means, and is asked without a request for approval.
-    expect(m.calls[0]?.headers).toMatchObject({ "x-kitshn-no-ask": "1" });
+    expect(m.calls.map((call) => call.body)).toEqual([JSON.stringify({ cardId: "groceries" })]);
     const text = m.out[0]!;
     expect(text).toContain("card       Groceries (groceries)  compose");
     expect(text).toContain("room       Photos (photos) in Family (family)");
@@ -1923,15 +1918,15 @@ describe("help and completion of the daemon binary", () => {
     expect(m.out).toEqual([":\tNot signed in, so there are no names. Run kitshn login."]);
     expect(m.calls).toEqual([]);
     expect(await runMachineCommand(complete("--as-machine", "run", ""), m.io)).toBe(0);
-    expect(m.out.slice(1)).toEqual([":", "box"]);
+    expect(m.out.slice(1)).toEqual([":", "box\tonline\tMachines\t"]);
     // The next Tab of the machine calls nothing.
     expect(await runMachineCommand(complete("--as-machine", "run", ""), m.io)).toBe(0);
-    expect(m.out.splice(3)).toEqual([":", "box"]);
+    expect(m.out.splice(3)).toEqual([":", "box\tonline\tMachines\t"]);
     expect(m.calls.map((c) => new URL(c.url).pathname)).toEqual(["/mcp", "/op/state.read"]);
     expect(JSON.parse(String(m.calls[1]?.body))).toEqual({ _passive: true });
     expect(m.calls[0]?.headers).toMatchObject({ "cf-access-client-id": "cid", "x-kitshn-no-ask": "1" });
     expect(await runMachineCommand(complete("sta"), m.io)).toBe(0);
-    expect(m.out.slice(3)).toEqual([":", "state", "stats", "status"]);
+    expect(m.out.slice(3).map((line) => line.split("\t")[0])).toEqual([":", "state", "stats", "status"]);
     // No "acting as machine" notice and no error reach the terminal on Tab.
     expect(m.err).toEqual([]);
   });
@@ -2000,7 +1995,7 @@ describe("help and completion of the daemon binary", () => {
         io,
       ),
     ).toBe(0);
-    expect(m.out).toEqual([":", "list", "run", "get", "set", "delete"]);
+    expect(m.out.map((line) => line.split("\t")[0])).toEqual([":", "list", "run", "get", "set", "delete"]);
     expect(reads).toBe(0);
     expect(m.err).toEqual([]);
   });

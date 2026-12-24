@@ -9,6 +9,7 @@ import {
   chmodSync,
   closeSync,
   constants,
+  existsSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -17,7 +18,6 @@ import {
   renameSync,
   rmSync,
   statSync,
-  unlinkSync,
   utimesSync,
   writeSync,
 } from "node:fs";
@@ -26,7 +26,7 @@ import { isAbsolute, join } from "node:path";
 import { LEVELS } from "@kitshn/core/client";
 import { choicesFor, named, slugOf, wordsFor, type DiscoveryParam } from "@kitshn/core/discovery";
 import { hasOidc, serviceToken, stripAmbientCredentials } from "./client.ts";
-import { isRecord } from "./common.ts";
+import { cardsAndMachines, isRecord } from "./common.ts";
 import {
   AS_MACHINE_FLAG,
   COMPLETION_SHELLS,
@@ -56,6 +56,8 @@ export const COMPLETE_COMMAND = "__complete";
 export const REMOTE_TIMEOUT_MS = 1500;
 /** Names older than this are read again for the next Tab. */
 export const FRESH_MS = 15_000;
+/** The process that reads them ends after this long, whatever holds it: kitshn, or a keychain that asks a person. */
+export const REFRESH_MS = 20_000;
 /** Names that no Tab asked for in this time go. */
 const KEEP_MS = 30 * 24 * 60 * 60_000;
 
@@ -241,7 +243,9 @@ export interface Candidate {
   readonly group: string;
   /** The word goes on after it, such as `box:`. */
   readonly open?: true;
-  /** Other texts that find it, such as the title and the id of a card. */
+  /** The id of what a name stands for, which finds it too. */
+  readonly id?: string;
+  /** Other texts that find it, such as the title of a card. */
   readonly also?: readonly string[];
 }
 
@@ -557,7 +561,7 @@ export interface Names {
 }
 
 /** Why there are no names. */
-export type Why = "signed-out" | "offline" | "refused" | "slow" | "no-server";
+export type Why = "signed-out" | "offline" | "refused" | "slow" | "no-server" | "no-folder";
 
 /** One line for a person, with the command that helps. */
 const NOTES: Readonly<Record<Why, string>> = {
@@ -565,6 +569,7 @@ const NOTES: Readonly<Record<Why, string>> = {
   offline: "kitshn does not answer. Check the connection, then kitshn whoami.",
   refused: "You cannot read the names of this kitshn. Run kitshn whoami to see who you are.",
   slow: "Reading the names from kitshn. Press Tab again in a moment.",
+  "no-folder": "The cache folder of kitshn is not yours alone, so it keeps no names there.",
   "no-server": "No kitshn is named. Set KITSHN_SERVER or pass --server <url>.",
 };
 
@@ -588,22 +593,19 @@ const several = (found: readonly { readonly id: string }[], word: string) =>
     ? `${found.length} cards are named ${word}: use ${found.map(({ id }) => id).join(" or ")}.`
     : "";
 
-/** What a word can name where a command takes a card: every machine, by the name that `run` takes, and every other card. */
-export const cardsAndMachines = ({ machines, cards }: Pick<Names, "machines" | "cards">) => [
-  ...machines,
-  ...cards.filter((card) => card.look !== "place"),
-];
-
 /** The candidates of a word that the kept names answer, and a note. */
 export function namedCandidates(wants: Wants, names: Names): { candidates: Candidate[]; note?: string } {
   const { kind, before, look } = wants;
-  const words = wordsFor<{ readonly id: string; readonly label: string }>(cardsAndMachines(names));
+  const words = wordsFor<{ readonly id: string; readonly label: string }>(
+    cardsAndMachines(names.machines, names.cards),
+  );
   const machine = (suffix = "", among: typeof words = wordsFor(names.machines)): Candidate[] =>
     names.machines.map((each) => ({
       value: among.get(each)! + suffix,
       about: each.online ? "online" : "offline",
       group: "Machines",
-      also: [each.label, each.id],
+      id: each.id,
+      also: [each.label],
       ...(suffix === "" ? {} : { open: true as const }),
     }));
   const cards = (among: Names["cards"], group = "Cards"): Candidate[] =>
@@ -613,7 +615,7 @@ export function namedCandidates(wants: Wants, names: Names): { candidates: Candi
         const value = words.get(card)!;
         const title = value === card.label ? "" : `${card.label} · `;
         const where = value === card.id && value !== slugOf(card.label) ? ` in ${card.room}` : "";
-        return { value, about: title + card.look + where, group, also: [card.label, card.id] };
+        return { value, about: title + card.look + where, group, id: card.id, also: [card.label] };
       });
   switch (kind) {
     case "machine":
@@ -645,7 +647,8 @@ export function namedCandidates(wants: Wants, names: Names): { candidates: Candi
           value: rooms.get(room)!,
           about: rooms.get(room) === room.label ? "" : room.label,
           group: "Rooms",
-          also: [room.label, room.id],
+          id: room.id,
+          also: [room.label],
         })),
       };
     }
@@ -671,7 +674,7 @@ export function namedCandidates(wants: Wants, names: Names): { candidates: Candi
     }
     case "action":
     case "param": {
-      const found = named(cardsAndMachines(names), before[0] ?? "");
+      const found = named(cardsAndMachines(names.machines, names.cards), before[0] ?? "");
       if (found.length !== 1) return { candidates: [], note: several(found, before[0] ?? "") };
       const actions = names.cards.find((card) => card.id === found[0]!.id)?.actions ?? [];
       if (kind === "action")
@@ -774,7 +777,8 @@ export function callerOf(
       who = "no attestation";
     }
   else if (serviceToken(mine) !== null) who = JSON.stringify(serviceToken(mine));
-  else if (hasOidc(mine)) who = "oidc";
+  // Nobody presses Tab in a workflow, and all repositories on one runner would look the same.
+  else if (hasOidc(mine)) return null;
   else if (line.asMachine) who = `machine ${machine?.clientId}`;
   const config = configDir(env);
   const key = createHash("sha256")
@@ -898,33 +902,51 @@ export async function keptNames(
   now = Date.now(),
 ): Promise<Names | Why> {
   const { file, stamp } = caller;
-  const kept = ownFolder(join(file, "..")) ? readKept(file) : null;
-  if (kept?.names !== undefined && (kept.until === null || kept.until > now)) {
+  const lock = `${file}.lock`;
+  if (!ownFolder(join(file, ".."))) return "no-folder";
+  /** The kept file if it is for this caller: the names of a login only while that login lives and nobody else signed in. */
+  const read = async (): Promise<Kept | null> => {
+    const kept = readKept(file);
+    if (kept?.names === undefined) return kept;
+    if (kept.until !== null && kept.until <= Date.now()) return null;
     // The files of the login did not change, so nobody signed in or out. Else only the login itself can say who it is.
-    let same = kept.stamp === stamp;
-    if (!same) {
-      const person = await personOf(login, caller.server).catch(() => null);
-      same = person !== null && person.who === kept.who;
-      if (same) keep(file, { ...kept, stamp }, now);
+    if (kept.stamp === stamp) return kept;
+    const person = await personOf(login, caller.server).catch(() => null);
+    if (person === null || person.who !== kept.who) return null;
+    keep(file, { ...kept, stamp }, now);
+    return kept;
+  };
+  const kept = await read();
+  /** Starts the one read of this caller, or answers null while another Tab has one running. */
+  const start = (): Promise<unknown> | null => {
+    const running = statSync(lock, { throwIfNoEntry: false });
+    if (running !== undefined && now - running.mtimeMs > REFRESH_MS) rmSync(lock, { force: true });
+    try {
+      closeSync(openSync(lock, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | NOFOLLOW, 0o600));
+    } catch {
+      return null;
     }
-    if (same) {
-      const age = now - statSync(file).mtimeMs;
-      // The clock of a file is finer than ours, so a new one can look a moment ahead.
-      if (age > FRESH_MS || age < -1000) {
-        // The new time keeps the next Tabs from starting another one.
-        utimesSync(file, now / 1000, now / 1000);
-        void refresh().catch(() => {});
-      }
-      return kept.names;
+    // What is there is not for this caller, so nobody may find it once the read ends without an answer.
+    if (kept?.names === undefined) rmSync(file, { force: true });
+    return refresh().finally(() => rmSync(lock, { force: true }));
+  };
+  if (kept?.names !== undefined) {
+    const age = now - statSync(file).mtimeMs;
+    // The clock of a file is finer than ours, so a new one can look a moment ahead.
+    if (age > FRESH_MS || age < -1000) {
+      // The new time keeps the next Tabs from starting another one.
+      utimesSync(file, now / 1000, now / 1000);
+      void start()?.catch(() => {});
     }
+    return kept.names;
   }
-  try {
-    unlinkSync(file);
-  } catch {
-    // The first Tab of this caller.
-  }
-  await within(refresh(), waitMs).catch(() => {});
-  const fresh = readKept(file);
+  // The other read ends, or the time of this Tab does.
+  const until = performance.now() + waitMs;
+  const other = async () => {
+    while (existsSync(lock) && performance.now() < until) await new Promise((done) => setTimeout(done, 20));
+  };
+  await within(start() ?? other(), waitMs).catch(() => {});
+  const fresh = await read();
   return fresh?.names ?? fresh?.why ?? "slow";
 }
 
@@ -939,8 +961,6 @@ export type Tab =
       readonly plan: Plan;
       /** What bash keeps of the word under the cursor, because it splits a word at `:` and `=`. */
       readonly held: string;
-      /** The bash script of an earlier version, in a shell that was open during the update, reads values alone. */
-      readonly plain: boolean;
     };
 
 export function tabOf(argv: readonly string[], scope: Scope): Tab | null {
@@ -968,20 +988,20 @@ export function tabOf(argv: readonly string[], scope: Scope): Tab | null {
       shell,
       plan: planCompletion(tail.map(shellUnquote), scope),
       held: "",
-      plain: shell === "bash",
     };
   const line = tail[0] ?? "";
   const { words, at } = shellWords(line);
   const typed = line.slice(at);
   const held = typed.endsWith(cur) ? shellUnquote(typed.slice(0, typed.length - cur.length)) : "";
-  return { refresh: false, shell, plan: planCompletion(words, scope), held, plain: false };
+  return { refresh: false, shell, plan: planCompletion(words, scope), held };
 }
 
 /** The candidates that the typed word can mean: one of their texts starts with it, else a word inside one does. */
 export function matching(candidates: readonly Candidate[], typed: string): readonly Candidate[] {
   const wanted = typed.toLowerCase();
   if (wanted === "") return candidates;
-  const texts = (each: Candidate) => [each.value, ...(each.also ?? [])].map((text) => text.toLowerCase());
+  const texts = (each: Candidate) =>
+    [each.value, each.id ?? "", ...(each.also ?? [])].map((text) => text.toLowerCase());
   const starting = candidates.filter((each) => texts(each).some((text) => text.startsWith(wanted)));
   if (starting.length > 0) return starting;
   return candidates.filter((each) =>
@@ -998,7 +1018,7 @@ export interface TabIo {
 
 /** The lines that answer one Tab (the protocol above the scripts), or null when it needs `live`. */
 export async function answerTab(tab: Extract<Tab, { refresh: false }>, io: TabIo): Promise<string[] | null> {
-  const { plan, shell, held, plain } = tab;
+  const { plan, shell, held } = tab;
   const { wants } = plan;
   if (wants !== null && isLive(wants) && io.live === undefined) return null;
   let found: { readonly candidates: readonly Candidate[]; readonly note?: string | undefined } = {
@@ -1023,8 +1043,11 @@ export async function answerTab(tab: Extract<Tab, { refresh: false }>, io: TabIo
   for (const each of matching(all, plan.current)) {
     // fish matches again by itself, so an id that somebody types stays one there.
     const typedId =
-      shell === "fish" && plan.current !== "" && !matching([{ ...each, also: [] }], plan.current).length
-        ? each.also?.find((text) => text.toLowerCase().startsWith(plan.current.toLowerCase()))
+      shell === "fish" &&
+      plan.current !== "" &&
+      !each.value.toLowerCase().startsWith(plan.current.toLowerCase()) &&
+      each.id?.toLowerCase().startsWith(plan.current.toLowerCase())
+        ? each.id
         : undefined;
     const value = printable(plan.prefix + (typedId ?? each.value));
     if (value !== "" && value.startsWith(held) && !unique.has(value)) unique.set(value, { ...each, value });
@@ -1049,7 +1072,6 @@ export async function answerTab(tab: Extract<Tab, { refresh: false }>, io: TabIo
   return [
     `:${directives.join(" ")}${note ? `\t${printable(note)}` : ""}`,
     ...shown.map(({ value, about = "", group, open }) => {
-      if (plain) return value;
       const text = printable(about);
       if (shell === "fish") return text === "" ? value : `${value}\t${text}`;
       return [value.slice(held.length), text, group, open ? "1" : ""].join("\t");
@@ -1068,7 +1090,12 @@ export async function quickTab(
   self: readonly string[],
   login: LoginStore = systemStore(env),
 ): Promise<string[] | null> {
-  if (tab === null || tab.refresh) return null;
+  if (tab === null) return null;
+  if (tab.refresh) {
+    // It keeps nothing alive: a read that is done ends the process before.
+    setTimeout(() => process.exit(1), REFRESH_MS).unref();
+    return null;
+  }
   return answerTab(tab, {
     names: async () => {
       const { server, asMachine } = tab.plan;

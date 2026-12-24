@@ -143,7 +143,8 @@ describe("the compiled daemon", () => {
     expect(vault.stdout).toContain("kitshn vault - read and set the keys of your stores");
     const tab = run("__complete", "--shell", "bash", "--", "sta");
     expect(tab.status, tab.stderr).toBe(0);
-    expect(tab.stdout).toBe(":\nstate\nstats\nstatus\n");
+    const values = tab.stdout.split("\n").map((line) => line.split("\t")[0]);
+    expect(values).toEqual([":", "state", "stats", "status", ""]);
     expect(tab.stderr).toBe("");
   });
 
@@ -187,7 +188,7 @@ describe.each([
       "offline",
     );
     expect(result.code).toBe(0);
-    expect(result.stdout.split("\n")).toContain("ssh-agent");
+    expect(result.stdout).toContain("\nssh-agent\t");
     expect(result.calls).toEqual([]);
   });
 
@@ -337,16 +338,16 @@ describe.each([
   });
 
   it.each([
-    ["restart box --service api", "/op/compose.restart", { cardId: "place-1", service: "api" }],
-    ["rollback box --release r-41", "/op/compose.rollback", { cardId: "place-1", releaseTag: "r-41" }],
+    ["restart box --service api", "/op/compose.restart", { cardId: "box", service: "api" }],
+    ["rollback box --release r-41", "/op/compose.rollback", { cardId: "box", releaseTag: "r-41" }],
     ["op state.read --passkey", "/op/passkey/state.read", {}],
-    ["logs box --plugin compose --tail 1", "/op/compose.logs", { cardId: "place-1", tail: 1 }],
+    ["logs box --plugin compose --tail 1", "/op/compose.logs", { cardId: "box", tail: 1 }],
   ] as const)("preserves the requested arguments for %s", async (command, path, input) => {
     const result = await invoke(executable, command);
     expect(result.code, result.stderr).toBe(3);
-    // The map says which card the name box means, before the call.
-    const reads = ["/op/deploy.context", "/op/state.read"];
-    expect(result.calls.filter((call) => !reads.includes(call.path))).toMatchObject([{ path, input }]);
+    expect(result.calls.filter((call) => call.path !== "/op/deploy.context")).toMatchObject([
+      { path, input },
+    ]);
   });
 
   it("keeps repeated tool arguments", async () => {

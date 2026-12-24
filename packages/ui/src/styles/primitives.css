@@ -12,6 +12,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  /* A link with this look does not center its lines by itself. */
+  text-align: center;
   gap: 5px;
   padding: 5px 11px;
   min-height: 2rem;

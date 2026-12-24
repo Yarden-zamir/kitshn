@@ -14,12 +14,11 @@ import {
   callData,
   isRecord,
   nameWithId,
-  pickNamed,
   safeText,
   usage,
   type LocalSignal,
 } from "./common.ts";
-import { githubMask, readState, stderrOf, type CardRef, type Remote } from "./remote.ts";
+import { findStore, githubMask, isVault, readState, stderrOf, type Remote } from "./remote.ts";
 import type { Sink } from "./session.ts";
 import {
   isUnreachable,
@@ -33,19 +32,7 @@ import {
 async function visibleStores(remote: Remote) {
   const { cards, rooms } = await readState(remote.client);
   const roomName = (id: string) => rooms.find((room) => room.id === id)?.name ?? id;
-  return cards.map((card) => ({ ...card, room: roomName(card.roomId) }));
-}
-
-/** A vault: a card with `values_meta`, which `vault list` names. */
-export const isVault = (card: Pick<CardRef, "configs">) => card.configs["values_meta"] !== undefined;
-
-type Store = CardRef & { readonly room: string };
-
-/** The card that `name` names: by id, else a vault with that name, else any other card with it. */
-export function findStore(stores: readonly Store[], name: string): Store | null {
-  const pick = (among: readonly Store[]) =>
-    pickNamed(among, name, "stores", ({ id, title: label, room: where }) => ({ id, label, where }));
-  return stores.find((store) => store.id === name) ?? pick(stores.filter(isVault)) ?? pick(stores);
+  return { rooms, cards: cards.map((card) => ({ ...card, room: roomName(card.roomId) })) };
 }
 
 /**
@@ -56,7 +43,7 @@ async function storeRef(
   remote: Remote,
   name: string,
 ): Promise<{ readonly id: string; readonly title: string }> {
-  let stores: Store[];
+  let stores: Awaited<ReturnType<typeof visibleStores>>;
   try {
     stores = await visibleStores(remote);
   } catch (error) {
@@ -65,7 +52,7 @@ async function storeRef(
   }
   const store = findStore(stores, name);
   if (store !== null) return { id: store.id, title: store.title };
-  const known = stores
+  const known = stores.cards
     .filter(isVault)
     .map((each) => nameWithId(each.title, each.id))
     .join(", ");
@@ -75,7 +62,7 @@ async function storeRef(
 async function list(remote: Remote, name: string | undefined): Promise<number> {
   const { io, client } = remote;
   if (name === undefined) {
-    const vaults = (await visibleStores(remote)).filter(isVault);
+    const vaults = (await visibleStores(remote)).cards.filter(isVault);
     // Pipes consume the original tab-separated columns. Only the terminal gets a display label.
     for (const store of vaults)
       io.out(

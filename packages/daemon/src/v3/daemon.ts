@@ -142,7 +142,12 @@ export interface DaemonOptions {
   readonly allowedPlugins: ReadonlySet<string>;
   /** The argv that starts this binary for a job-shim (`shimLauncher`). */
   readonly shimCommand?: () => Promise<Argv>;
-  /** Where the session endpoint listens (`sessionListen`). */
+  /**
+   * Where the session endpoint listens: a loopback port on every platform. cloudflared refuses a WebSocket upgrade to a
+   * `unix:` origin ("http: no Host in request URL"), so a socket file would refuse every Session through the tunnel.
+   * Known limit: other users of the machine can reach the port, and the Pass and its key proof stop them (K-637).
+   * Revisit with a socket file when cloudflared upgrades WebSockets to `unix:` origins.
+   */
   readonly sessionListen?: SessionListen;
   /** How often the daemon pings kitshn (`KEEPALIVE_MS`). */
   readonly keepaliveMs?: number;
@@ -208,21 +213,18 @@ export function shimLauncher(log: (text: string) => void): () => Promise<Argv> {
 }
 
 /**
- * Where the session endpoint listens: a loopback port that stays the same across starts (`session-port` in the data
- * folder), on every platform. cloudflared refuses a WebSocket upgrade to a `unix:` origin ("http: no Host in request
- * URL"), so a socket file would refuse every Session through the tunnel. Known limit: other users of the machine can
- * reach the port, and the Pass and its key proof stop them (K-637). Revisit with a socket file when cloudflared
- * upgrades WebSockets to `unix:` origins.
+ * A loopback port of this daemon, kept in the file `name` of the data folder. It stays the same across starts, because
+ * the tunnel leads there. When another program has it by now, a new one takes its place, so the start goes on.
  */
-export async function sessionListen(data: string): Promise<SessionListen> {
-  const file = join(data, "session-port");
+export async function keptPort(data: string, name: "session-port" | "gate-port"): Promise<number> {
+  const file = join(data, name);
   const kept = existsSync(file) ? Number(readFileSync(file, "utf8").trim()) : 0;
   const port =
     (Number.isInteger(kept) && kept > 0 && kept < 65536 ? await bindMetricsPort(kept) : null) ??
     (await bindMetricsPort(0));
-  if (port === null) throw new Error("no free loopback port for the session endpoint");
+  if (port === null) throw new Error(`no free loopback port for ${name}`);
   writeFileSync(file, String(port), { mode: 0o600 });
-  return { port };
+  return port;
 }
 
 /**
@@ -542,7 +544,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   });
   const localhost = localhostPlugin({ data });
   const machine = new MachineInfo(identity.machineId);
-  const listen = options.sessionListen ?? (await sessionListen(data));
+  const listen = options.sessionListen ?? { port: await keptPort(data, "session-port") };
   const sessionService: Service =
     "unix" in listen ? { kind: "unix", path: listen.unix } : { kind: "port", port: listen.port };
   const sshAgent = sshAgentEnv(process.env);
@@ -910,8 +912,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     bridge: (cardId) => cardMesh.bridgeInfo(cardId),
     places: (cardId) => grants.has(cardId),
   });
-  const gateFile = join(data, "gate-port");
-  const oldPort = existsSync(gateFile) ? Number(readFileSync(gateFile, "utf8")) : 0;
   const gate = await tunnelGate(
     grants,
     access,
@@ -934,9 +934,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
                   : [],
               ),
         ),
-    oldPort,
+    await keptPort(data, "gate-port"),
   );
-  writeFileSync(gateFile, String(gate.port), { mode: 0o600 });
   policy = new MachinePolicy({
     gateway,
     grants,

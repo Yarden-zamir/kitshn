@@ -42,6 +42,7 @@ import {
   couldNotRead,
   dataOf,
   isRecord,
+  cardsAndMachines,
   nameWithId,
   pickNamed,
   safeText,
@@ -341,43 +342,94 @@ export async function statsTarget(
 ): Promise<{ readonly cardId: string; readonly kind: "place" | "compose"; readonly name: string }> {
   const state = await readState(client);
   const card = findCard(state, target);
-  if (card?.look === "place") return { cardId: card.id, kind: "place", name: card.title };
-  if (card?.look === "compose") return { cardId: card.id, kind: "compose", name: card.title };
+  if (card?.look === "place" || card?.look === "compose")
+    return { cardId: card.id, kind: card.look, name: card.label };
   if (card !== null)
     return usage(
-      `${nameWithId(card.title, card.id)} is a ${card.look} card: stats reads a machine or a Compose app.`,
+      `${nameWithId(card.label, card.id)} is a ${card.look} card: stats reads a machine or a Compose app.`,
     );
   return usage(`No machine or card is named ${target}.`);
 }
 
+type State = Awaited<ReturnType<typeof readState>>;
+
 /** The card that `word` names: a machine or any other card, by its id or its name. */
-export function findCard(
-  { places, cards, rooms }: Pick<Awaited<ReturnType<typeof readState>>, "places" | "cards" | "rooms">,
-  word: string,
-): { readonly id: string; readonly title: string; readonly look: string } | null {
-  // A machine goes by the name that `run` takes, and counts once with its card.
-  const machines = places.map(({ placeId: id, name: title }) => ({ id, title, look: "place", roomId: "" }));
-  const others = cards.filter((card) => !machines.some((machine) => machine.id === card.id));
-  return pickNamed([...machines, ...others], word, "cards", ({ id, title: label, roomId }) => ({
-    id,
-    label,
-    where: rooms.find((room) => room.id === roomId)?.name,
-  }));
+export const findCard = ({ places, cards, rooms }: Pick<State, "places" | "cards" | "rooms">, word: string) =>
+  pickNamed(
+    cardsAndMachines(
+      places.map(({ placeId: id, name: label }) => ({ id, label, look: "place" })),
+      cards.map((card) => ({ ...card, label: card.title })),
+    ),
+    word,
+    "cards",
+    (card) => ({ ...card, where: rooms.find((room) => "roomId" in card && room.id === card.roomId)?.name }),
+  );
+
+/** The store that `word` names: by id, else a vault with that name, else any other card with it. */
+export function findStore({ cards, rooms }: Pick<State, "cards" | "rooms">, word: string): CardRef | null {
+  const pick = (among: readonly CardRef[]) =>
+    pickNamed(among, word, "stores", ({ id, title: label, roomId }) => ({
+      id,
+      label,
+      where: rooms.find((room) => room.id === roomId)?.name ?? roomId,
+    }));
+  return cards.find((card) => card.id === word) ?? pick(cards.filter(isVault)) ?? pick(cards);
 }
 
+/** A vault: a card with `values_meta`, which `vault list` names. */
+export const isVault = (card: Pick<CardRef, "configs">) => card.configs["values_meta"] !== undefined;
+
+/** The map without a request for approval, or null when it cannot be read for any reason. */
+const mapIfAny = (client: OpClient) => readState(client, {}, { noAsk: true }).catch(() => null);
+
+/** Whether kitshn says that no card has the id `word`, or `word` has not the form of one. */
+const isNoId = (word: string, message: string) =>
+  message.includes(`No card ${word}.`) || !REQUEST_ID.test(word);
+
 /**
- * The id of the card that `word` names. The map answers without an approval request. A caller that cannot read it, such
- * as a service token, names the card by its id, so `word` then goes to the op as it is.
+ * The id of the card whose name is `word`, once kitshn refused `word` as an id with `message`. null: the refusal
+ * stands. So an id costs no read of the map, and a map that cannot be read changes nothing.
  */
-export async function cardIdOf(client: OpClient, word: string): Promise<string> {
-  let state;
-  try {
-    state = await readState(client, {}, { noAsk: true });
-  } catch (error) {
-    if (error instanceof CliError) return word;
-    throw error;
-  }
-  return findCard(state, word)?.id ?? word;
+export async function idBehind(client: OpClient, word: string, message: string): Promise<string | null> {
+  const state = isNoId(word, message) ? await mapIfAny(client) : null;
+  const id = state === null ? undefined : findCard(state, word)?.id;
+  return id === undefined || id === word ? null : id;
+}
+
+/** A client that sends `words` as ids, and the id behind a name once kitshn knows no such id. */
+export interface NamedClient extends OpClient {
+  /** The id that stood behind `word`, once a call needed it. */
+  readonly idOf: (word: string) => string;
+}
+export function byName(client: OpClient, words: readonly string[]): NamedClient {
+  const ids = new Map<string, string>();
+  const idOf = (word: string) => ids.get(word) ?? word;
+  let state: State | null | undefined;
+  const call = async (name: string, input: unknown, options?: CallOptions) => {
+    for (;;) {
+      const { cardId, secrets } = isRecord(input) ? input : {};
+      const stores = Array.isArray(secrets) ? secrets.map(String) : [];
+      const sent = {
+        ...(isRecord(input) ? input : {}),
+        ...(typeof cardId === "string" ? { cardId: idOf(cardId) } : {}),
+        ...(stores.length > 0 ? { secrets: stores.map(idOf) } : {}),
+      };
+      const answer = await client.call(name, isRecord(input) ? sent : input, options);
+      if (answer.ok || !("error" in answer)) return answer;
+      const { message } = answer.error;
+      const word = [cardId, ...stores].find(
+        (each): each is string =>
+          typeof each === "string" && words.includes(each) && !ids.has(each) && isNoId(each, message),
+      );
+      if (word === undefined) return answer;
+      state ??= await mapIfAny(client);
+      if (state === null) return answer;
+      const id = (word === cardId ? findCard(state, word) : findStore(state, word))?.id;
+      if (id === undefined || id === word) return answer;
+      ids.set(word, id);
+    }
+  };
+  return { server: client.server, call, idOf } as NamedClient;
 }
 
 // ── Sessions ────────────────────────────────────────────────────────────────
@@ -676,7 +728,7 @@ export async function run(remote: Remote, target: string, argv: readonly string[
 /** `kitshn do <card> <action> [name=value...]`: `action.<name>`, with the argv that the card body holds. */
 export async function doAction(
   remote: Remote,
-  card: string,
+  cardId: string,
   action: string,
   pairs: readonly string[],
   flags: RunFlags,
@@ -694,19 +746,8 @@ export async function doAction(
   const name = `action.${action}`;
   const route = flags.json || flags.detach ? null : await sessionRoute(remote);
   const { input, key } = await runInput(flags);
-  const send = (cardId: string) => remote.client.call(name, { cardId, params, ...input });
-  let cardId = card;
-  let answer = await send(cardId);
-  // Only a name needs the map, so a script that gives the id pays for no read.
-  if (
-    !answer.ok &&
-    "error" in answer &&
-    (answer.error.code === "not-found" || answer.error.code === "invalid")
-  ) {
-    cardId = await cardIdOf(remote.client, card);
-    if (cardId !== card) answer = await send(cardId);
-  }
-  return finishRun(remote, name, cardId, dataOf(remote.client, name, answer), key, route, flags);
+  const data = await callData(remote.client, name, { cardId, params, ...input });
+  return finishRun(remote, name, cardId, data, key, route, flags);
 }
 
 // ── ssh ─────────────────────────────────────────────────────────────────────
@@ -1003,7 +1044,7 @@ export async function connect(remote: Remote, target: string, local: number | nu
   const state = await readState(remote.client);
   const found = findCard(state, target);
   const card = state.cards.find((entry) => entry.id === found?.id);
-  const label = found === null ? safeText(target) : nameWithId(found.title, found.id);
+  const label = found === null ? safeText(target) : nameWithId(found.label, found.id);
   if (card?.look !== "port") return usage(`${label} is no port card that you reach.`);
   const cardId = card.id;
   const body = configOf(card, "workload");
@@ -1440,9 +1481,8 @@ export async function jobs(
   flags: { readonly json: boolean; readonly follow: boolean; readonly stdin: boolean },
 ) {
   const { client, io } = remote;
-  const [target, jobId] = args;
-  if (target === undefined) return usage("jobs needs a machine or a card.");
-  const cardId = await cardIdOf(client, target);
+  const [cardId, jobId] = args;
+  if (cardId === undefined) return usage("jobs needs a machine or a card.");
   if (command === null && jobId === undefined) {
     const data = await callData(client, "jobs.list", { cardId });
     const rows = isRecord(data) ? list(data["jobs"]) : [];

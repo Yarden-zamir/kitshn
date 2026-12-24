@@ -1722,7 +1722,7 @@ async function logs(target: remote.Remote, cardId: string, kind: string, live: b
  * the recipe in `dir`. Only the last runs repo code, so it warns first about a repo whose owner kitshn does not trust.
  */
 async function kindOfCard(
-  client: OpClient,
+  client: remote.NamedClient,
   io: CliIo,
   dir: string,
   cardId: string,
@@ -1737,7 +1737,7 @@ async function kindOfCard(
   const stored = answer.ok ? Schema.decodeUnknownOption(StoredRecipe)(answer.data) : Option.none();
   if (Option.isSome(stored)) {
     const { cards, apps } = stored.value.current;
-    const key = Object.keys(cards).find((each) => cards[each] === cardId);
+    const key = Object.keys(cards).find((each) => cards[each] === client.idOf(cardId));
     const app = key === undefined ? undefined : apps[key];
     if (key !== undefined) {
       const kind = storedPluginKind(key, app);
@@ -1748,7 +1748,7 @@ async function kindOfCard(
     return usage(`Name the plugin of ${cardId} with --plugin, such as --plugin compose.`);
   await warnUntrusted(dir, io, await deployContext(client));
   const apps = loadRecipe(dir, io, offlineZones(io.env)).apps;
-  const entry = Object.entries(apps).find(([key, app]) => cardOf(key, app) === cardId);
+  const entry = Object.entries(apps).find(([key, app]) => cardOf(key, app) === client.idOf(cardId));
   if (entry === undefined)
     return usage(`No app of ${RECIPE_FILE} deploys to ${cardId}. Name it with --plugin.`);
   return pluginKindOf(entry[1]);
@@ -1771,25 +1771,31 @@ async function restart(client: OpClient, io: CliIo, cardId: string, service: str
  * Starts a release that the machine keeps. With the recipe of the app in `dir`, the CLI reads its env as a deploy does
  * (stores, then `KITSHN_<KEY>` params); else kitshn reads it from the stores that the caller may use.
  */
-async function rollback(
-  client: OpClient,
-  io: CliIo,
-  dir: string,
-  cardId: string,
-  release: string | undefined,
-) {
-  let env: AppEnv | undefined;
+async function rollback(client: OpClient, io: CliIo, dir: string, word: string, release: string | undefined) {
+  let envOfCard = async (_cardId: string): Promise<AppEnv | undefined> => undefined;
   if (existsSync(join(dir, RECIPE_FILE))) {
     const deployParams = readDeployParams(io);
     const loaded = loadRecipe(dir, io, contextZones(await deployContext(client), io), deployParams.secrets);
-    const app = Object.entries(loaded.apps).find(([key, each]) => cardOf(key, each) === cardId)?.[1];
-    if (app !== undefined) env = await appEnv(client, io, app, cardId, false, deployParams);
+    envOfCard = async (cardId) => {
+      const app = Object.entries(loaded.apps).find(([key, each]) => cardOf(key, each) === cardId)?.[1];
+      return app && appEnv(client, io, app, cardId, false, deployParams);
+    };
   }
-  const data = (await callData(client, "compose.rollback", {
-    cardId,
-    ...(release === undefined ? {} : { releaseTag: release }),
-    ...(env === undefined ? {} : { env: env.values, secretKeys: [...env.secretKeys] }),
-  })) as BuiltinOutput<"compose.rollback">;
+  const send = async (id: string) => {
+    const env = await envOfCard(id);
+    return client.call("compose.rollback", {
+      cardId: id,
+      ...(release === undefined ? {} : { releaseTag: release }),
+      ...(env === undefined ? {} : { env: env.values, secretKeys: [...env.secretKeys] }),
+    });
+  };
+  let cardId = word;
+  let answer = await send(cardId);
+  // The env of the app follows from the id, so a name has to become one before the call goes out again.
+  const id =
+    !answer.ok && "error" in answer ? await remote.idBehind(client, word, answer.error.message) : null;
+  if (id !== null) answer = await send((cardId = id));
+  const data = dataOf(client, "compose.rollback", answer) as BuiltinOutput<"compose.rollback">;
   io.out(
     `kitshn: ${cardId} runs release ${data.releaseTag}${data.commit === null ? "" : ` (commit ${data.commit.slice(0, 7)})`}, after ${data.previousReleaseTag ?? "none"}. Kept: ${data.retainedReleases.join(", ")}.`,
   );
@@ -1937,6 +1943,8 @@ export const SERVER_COMMANDS: ReadonlySet<string> = new Set(
 export const COMMANDS: ReadonlySet<string> = new Set(
   COMMAND_SPECS.filter((spec) => spec.scope === "app").map((spec) => spec.name),
 );
+/** The commands whose first word is a card. `access`, `ready`, `connect` and `publish --to` read the map themselves. */
+const CARD_FIRST: ReadonlySet<string> = new Set(["restart", "redeploy", "logs", "jobs", "do", "stats"]);
 /** The commands that exit with the code of a remote command, as `jobs logs --follow` does: a failure of kitshn exits 255. */
 const REMOTE_EXIT: ReadonlySet<string> = new Set(["run", "ssh", "cp"]);
 
@@ -2157,8 +2165,21 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       passkey: values.passkey ?? false,
       ...(values.intent === undefined ? {} : { intent: values.intent }),
     };
-    const { server, fetcher, store, auth, target, identity } = serverOf(values.server, io, call);
-    const client = target.client;
+    const { server, fetcher, store, auth, target: direct, identity } = serverOf(values.server, io, call);
+    const secrets = (values.secrets ?? [])
+      .flatMap((value) => value.split(","))
+      .filter((value) => value !== "");
+    // The words of the line that name a card. A card that a recipe names is always an id.
+    const word = !CARD_FIRST.has(command)
+      ? undefined
+      : command === "jobs" && remote.isJobCommand(rest[0])
+        ? rest[1]
+        : rest[0];
+    const client = remote.byName(
+      direct.client,
+      [word, values.card, ...secrets].filter((each) => each !== undefined),
+    );
+    const target = { ...direct, client };
     if (command === "login")
       return await remote.login(
         server,
@@ -2173,13 +2194,11 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       return await (await import("./export.ts")).exportCopy(server, io, fetcher, store);
     }
     const mcp: McpTarget = { server, credentials: auth, fetch: fetcher };
-    /** The card that the first word names, by its id or its name. */
-    const card = () => remote.cardIdOf(client, rest[0] ?? usage(`${command} needs a card.`));
     const required = (name: "card" | "hostname") => values[name] ?? usage(`${command} needs --${name}.`);
     const flags: remote.RunFlags = {
       cwd: values.cwd ?? null,
       env: envOf(values.env ?? []),
-      secrets: (values.secrets ?? []).flatMap((value) => value.split(",")).filter((value) => value !== ""),
+      secrets,
       stdin: command === "do" ? (values.stdin ?? false) : !(values["no-stdin"] ?? false),
       detach: values.detach ?? false,
       notify: values.notify ?? false,
@@ -2244,16 +2263,27 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       case "apply":
         return await apply(target, dir, values.app ?? null, values.machine);
       case "restart":
-        return await restart(client, io, await card(), values.service);
+        return await restart(client, io, rest[0] ?? usage("restart needs a card."), values.service);
       case "rollback":
-        return await rollback(client, io, dir, await card(), values.release);
+        return await rollback(
+          direct.client,
+          io,
+          dir,
+          rest[0] ?? usage("rollback needs a card."),
+          values.release,
+        );
       case "redeploy":
-        return await redeploy(client, io, await card(), values.rebuild ?? false);
+        return await redeploy(
+          client,
+          io,
+          rest[0] ?? usage("redeploy needs a card."),
+          values.rebuild ?? false,
+        );
       case "logs": {
         const tail = Number(values.tail ?? "200");
         if (!Number.isInteger(tail) || tail < 1 || tail > 5000)
           return usage("--tail takes a number from 1 to 5000.");
-        const cardId = await card();
+        const cardId = rest[0] ?? usage("logs needs a card.");
         const kind = await kindOfCard(client, io, dir, cardId, values.plugin);
         if (values.tail !== undefined && kind !== "compose" && kind !== "service")
           return usage(logLimitError(kind));
@@ -2276,13 +2306,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         const what = rest[0] ?? "";
         const port = portOf(what) ?? usage(SHARE_FILE);
         if (values.card !== undefined)
-          return await sharePort(
-            client,
-            io,
-            port,
-            await remote.cardIdOf(client, values.card),
-            required("hostname"),
-          );
+          return await sharePort(client, io, port, values.card, required("hostname"));
         return await shareEphemeral(target, {
           ...(wait === undefined ? {} : { approvalMs: Math.round(Number(wait) * 1000) }),
           port,
