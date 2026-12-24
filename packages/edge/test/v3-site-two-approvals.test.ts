@@ -1960,7 +1960,9 @@ describe("a new app under a share that needs two approvals", () => {
     machines(f, "box");
     f.grant("garden", "kim");
     f.unshare();
-    const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign"]);
+    const pair = await (crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
+      "sign",
+    ]) as Promise<CryptoKeyPair>);
     const { kty, crv, x, y } = (await crypto.subtle.exportKey("jwk", pair.publicKey)) as JsonWebKey;
     f.trust([
       {
