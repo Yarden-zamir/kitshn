@@ -88,7 +88,7 @@ it("tells the requests of one connection apart, also when the next one comes at 
   const server = createHttp((_, response) => void setTimeout(() => response.end("done"), 5));
   const requests = new Requests(server);
   const listener = createServer((socket) => void server.emit("connection", socket));
-  await listen(listener, { host: "127.0.0.1", port: 0 }, requests);
+  await listen(listener, { host: "127.0.0.1", port: 0 }, { requests });
   onTestFinished(() => void listener.close());
   const { port } = listener.address() as { port: number };
   let half = false;
