@@ -17,6 +17,23 @@ describe("view routes", () => {
     expect(hashOfRoute({ view: "map", cardId: "list" as CardId })).toBe("#card/list");
   });
 
+  it("reads the keys that a deploy misses, and nothing else, and never writes them back", () => {
+    const add = (query: string) => routeOfHash(`#card/list?${query}`).add;
+    const secret = (key: string) => ({ key, secret: true });
+    const link = "add=STRIPE_KEY,SITE_URL:plain";
+    expect(add(link)).toEqual([secret("STRIPE_KEY"), { key: "SITE_URL", secret: false }]);
+    expect(add(encodeURI(link).replaceAll(",", "%2C").replaceAll(":", "%3A"))).toEqual(add(link));
+    expect(add("add=A,A:plain,,bad key,1X,B:other,C:plain:plain,D=1,%zz,E&value=x&F")).toEqual([
+      secret("A"),
+      secret("E"),
+    ]);
+    for (const query of ["", "add=", "add=:plain", "other=A"])
+      expect(routeOfHash(`#card/list?${query}`)).toEqual({ view: "map", cardId: "list" });
+    expect(hashOfRoute(routeOfHash(`#card/list?${link}`))).toBe("#card/list");
+    // Only the link of a card has them.
+    expect(routeOfHash("#activity/list?add=A")).toEqual({ view: "activity", cardId: "list?add=A" });
+  });
+
   it("writes a hash that reads back as the same route, and none for the map", () => {
     expect(hashOfRoute(MAP_ROUTE)).toBe("");
     for (const view of VIEW_IDS.filter((each) => each !== "map")) {

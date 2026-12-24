@@ -3,6 +3,7 @@
 // link or a reload lands on it.
 import { REQUEST_ID, type AskId, type CardId } from "@kitshn/core/client";
 import type { IconName } from "../primitives/Icons.tsx";
+import { STORE_KEY, type MissingKey } from "../viewers/stores.ts";
 
 export const VIEW_IDS = ["map", "inbox", "activity", "health"] as const;
 export type ViewId = (typeof VIEW_IDS)[number];
@@ -33,11 +34,24 @@ export const VIEWS: Readonly<Record<ViewId, ViewMeta>> = {
 export interface ViewRoute {
   readonly view: ViewId;
   readonly cardId: CardId | null;
+  /** The keys that a deploy misses on the card. The address loses them once the card is open (`hashOfRoute`). */
+  readonly add?: readonly MissingKey[];
 }
 
 export const MAP_ROUTE: ViewRoute = { view: "map", cardId: null };
 
 const isViewId = (value: string): value is ViewId => (VIEW_IDS as readonly string[]).includes(value);
+
+/** The keys of `?add=STRIPE_KEY,SITE_URL:plain`: names only, never a value. Anything else is left out. */
+function missingKeys(query: string): readonly MissingKey[] {
+  const keys = new Map<string, MissingKey>();
+  for (const part of (new URLSearchParams(query).get("add") ?? "").split(",")) {
+    const secret = !part.endsWith(":plain");
+    const key = secret ? part : part.slice(0, -":plain".length);
+    if (STORE_KEY.test(key) && !keys.has(key)) keys.set(key, { key, secret });
+  }
+  return [...keys.values()];
+}
 
 /**
  * The route of an address hash: `#card/riffle` or `#activity/riffle`. The Inbox opens over the map,
@@ -48,13 +62,19 @@ export function routeOfHash(hash: string): ViewRoute {
   const slash = text.indexOf("/");
   const name = slash === -1 ? text : text.slice(0, slash);
   if (name !== "card" && !isViewId(name)) return MAP_ROUTE;
+  const [target = "", query = ""] = slash === -1 ? [] : text.slice(slash + 1).split("?", 2);
   let rest: string;
   try {
-    rest = slash === -1 ? "" : decodeURIComponent(text.slice(slash + 1));
+    rest = decodeURIComponent(name === "card" ? target : text.slice(name.length + 1));
   } catch {
     return MAP_ROUTE;
   }
-  if (name === "card") return REQUEST_ID.test(rest) ? { view: "map", cardId: rest as CardId } : MAP_ROUTE;
+  if (name === "card") {
+    const add = missingKeys(query);
+    return REQUEST_ID.test(rest)
+      ? { view: "map", cardId: rest as CardId, ...(add.length > 0 && { add }) }
+      : MAP_ROUTE;
+  }
   return { view: name, cardId: name === "activity" && rest !== "" ? (rest as CardId) : null };
 }
 
