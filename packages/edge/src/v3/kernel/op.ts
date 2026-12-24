@@ -152,6 +152,7 @@ import {
   normalizeWireRequirements,
   principalOf,
   refusalSentence,
+  type Refusal,
   type WireRequirement,
 } from "@kitshn/core";
 import { Schema } from "effect";
@@ -286,7 +287,6 @@ import {
   stricterTwin,
 } from "./share.ts";
 import {
-  APP_EXISTS,
   appExists,
   approverAgain,
   askRefusal,
@@ -1525,9 +1525,6 @@ const uploadBindings = {
 } as const satisfies Record<UploadName, "unbound" | "verified-digest" | "release-manifest">;
 const unboundUpload = (op: string) =>
   Object.hasOwn(uploadBindings, op) && uploadBindings[op as UploadName] === "unbound";
-const UNBOUND_UPLOAD =
-  "A one-time approval cannot verify the uploaded bytes. This upload needs direct access.";
-
 /** The same authority check applies to passive proposals and to execution, before any Ask is opened. */
 export function operationVerdict(
   graph: Graph,
@@ -1672,7 +1669,7 @@ export function gate(
     }
   }
   const rule = operationVerdict(graph, caller, call, now);
-  if (rule.verdict === "direct-upload") throw new OpFailure("refused", UNBOUND_UPLOAD);
+  if (rule.verdict === "direct-upload") throw refused({ reason: "upload-not-covered" });
   if (rule.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
     if (rule.reason === "missing" && rule.passkeyHelps) call.beforeAsk?.();
@@ -1835,10 +1832,7 @@ function capWire(
   if (evaluateWireSet(graph, request, now).verdict === "run") return;
   if (!caller.passkey && evaluateWireSet(graph, { ...request, passkey: true }, now).verdict === "run")
     throw new OpFailure("passkey", `This Wire needs a passkey. Retry on /op/passkey/${op}.`);
-  throw new OpFailure(
-    "refused",
-    `Refused: the Wire gives more than you hold on ${targetKey(asTarget(wire))} (its level, ops, approver, passkey or end).`,
-  );
+  throw refused({ reason: "more-than-you-hold" });
 }
 
 // ── Plugin ops ──────────────────────────────────────────────────────────────
@@ -2225,12 +2219,9 @@ function refusal(
   share?: OpInput<"wire.share">,
 ): OpFailure {
   if (verdict.reason !== "missing")
-    return new OpFailure(
-      "refused",
-      refusalSentence({
-        reason: verdict.reason === "grant-above-caller" ? "more-than-you-hold" : verdict.reason,
-      }),
-    );
+    return refused({
+      reason: verdict.reason === "grant-above-caller" ? "more-than-you-hold" : verdict.reason,
+    });
   if (verdict.passkeyHelps)
     return new OpFailure("passkey", `This op needs a passkey: retry on /op/passkey/${name}.`);
   const needs = verdict.missing.map(
@@ -2574,15 +2565,27 @@ const sameCalls = (sql: SqlStorage, caller: MemberId, key: string, now: number):
     .toArray()
     .map(store.ask);
 
-/** What an approver reads whose tap came too late. The page of the request says the same. */
-const REQUEST_ENDED =
-  "Something that this request decides on changed, so nobody can approve it any more. The caller can send the call again.";
+/** A refusal in the words of the one list (core/src/refusal.ts). */
+export const refused = (refusal: Refusal, code: "refused" | "invalid" = "refused") =>
+  new OpFailure(code, refusalSentence(refusal));
+
+/** Why nobody can answer or cancel this request any more. */
+function closed({ state, spec }: Pick<store.Ask, "state" | "spec">): OpFailure {
+  const { answer, usedAt } = decodeSpec(spec);
+  if (state === "approved" && usedAt === null) return refused({ reason: "already-answered" }, "invalid");
+  const how = {
+    approved: "consumed",
+    denied: answer === null ? "cancelled" : "denied",
+    expired: "expired",
+    pending: "expired",
+  } as const;
+  return refused({ reason: "request-closed", state: how[state] }, "invalid");
+}
 
 function pendingAsk(sql: SqlStorage, askId: AskId, now: number): store.Ask {
   const ask = store.getAsk(sql, askId);
   if (ask === null) throw new OpFailure("not-found", `No Ask ${askId}.`);
-  if (ask.state !== "pending" || ask.expiresAt <= now)
-    throw new OpFailure("invalid", `Ask ${askId} is no longer pending.`);
+  if (ask.state !== "pending" || ask.expiresAt <= now) throw closed(ask);
   return ask;
 }
 
@@ -3090,8 +3093,7 @@ function revokeApproval(
   if (!ask || ask.state !== "approved") throw new OpFailure("not-found", "No such approval.");
   const spec = decodeSpec(ask.spec);
   const answer = spec.answer;
-  if (answer?.by !== caller.memberId)
-    throw new OpFailure("refused", "Only the original approver can withdraw these grants.");
+  if (answer?.by !== caller.memberId) throw refused({ reason: "not-your-approval" });
   const status = grantStatus(graph, spec, now);
   if (!status) throw invalid("This approval has no grants.");
   if (answer.until !== undefined) {
@@ -3114,7 +3116,7 @@ function revokeApproval(
     if (!holdsGrant(graph, caller.memberId, caller.passkey, wire, now)) {
       if (!caller.passkey && holdsGrant(graph, caller.memberId, true, wire, now))
         throw new OpFailure("passkey", "Confirm with a passkey to revoke access.");
-      throw new OpFailure("refused", "You no longer hold all the access this approval granted.");
+      throw refused({ reason: "revoke-lacks-level" });
     }
   }
   const changeId = storage.transactionSync(() => {
@@ -3160,12 +3162,12 @@ async function answer(
     });
   const asked = store.getAsk(sql, input.askId);
   if (asked && readsAsk(graph, asked, caller.memberId, now)) {
-    if (appExists(graph, asked)) throw new OpFailure("invalid", APP_EXISTS);
+    if (appExists(graph, asked)) throw refused({ reason: "app-exists" }, "invalid");
     if (
       asked.state === "pending" &&
       endOf(sql, graph, asked, decodeSpec(asked.spec), now, true) === "changed"
     )
-      throw new OpFailure("refused", REQUEST_ENDED);
+      throw refused({ reason: "request-closed", state: "stale" });
   }
   const ask = pendingAsk(sql, input.askId, now);
   const askId = ask.id as AskId;
@@ -3177,13 +3179,16 @@ async function answer(
   });
 
   if (input.answer === "deny") {
-    if (!readsAsk(graph, ask, caller.memberId, now))
-      throw new OpFailure("refused", refusalSentence({ reason: "not-an-approver" }));
+    // Who says no to their own request cancels it.
     if (caller.memberId === askCaller)
-      throw new OpFailure("refused", "Refused: self-approval. Use ask.cancel.");
+      return storage.transactionSync(() => {
+        const outcome = cancel(storage, graph, caller, askId, now);
+        plugins.command?.confirm({});
+        return outcome;
+      });
+    if (!readsAsk(graph, ask, caller.memberId, now)) throw refused({ reason: "not-an-approver" });
     storage.transactionSync(() => {
-      if (store.decideAsk(sql, askId, "denied") === null)
-        throw new OpFailure("invalid", "The Ask is no longer pending.");
+      if (store.decideAsk(sql, askId, "denied") === null) throw closed(store.getAsk(sql, askId)!);
       closeClientAsk(sql, ask, "denied");
       recordAnswer(sql, askId, { by: caller.memberId, duration: null });
       keepRepoLine(sql, graph, ask);
@@ -3203,7 +3208,7 @@ async function answer(
         : "This request needs a one-time approval.",
     );
   if ((spec.personPasskey || spec.newApp?.owner) && !isPerson(graph, caller.memberId))
-    throw new OpFailure("refused", "Only a person can approve this request.");
+    throw refused({ reason: "person-only" });
   if (spec.personPasskey && !caller.passkey)
     throw new OpFailure("passkey", "This answer needs a passkey: retry on /op/passkey/ask.answer.");
   let chosenPlaceId: CardId | null = null;
@@ -3378,13 +3383,11 @@ async function answer(
           "passkey",
           "Approving these Wires needs a passkey: retry on /op/passkey/ask.answer.",
         );
-      throw new OpFailure(
-        "refused",
-        `Refused: a Wire for ${"memberId" in wire.who ? nameOf(graph, wire.who.memberId) : wire.who.create.externalId} gives more than you hold on ${targetKey(landsIn)} (its level, ops, approver, passkey or end).`,
-      );
+      const share = "memberId" in wire.who ? nameOf(graph, wire.who.memberId) : wire.who.create.externalId;
+      throw refused({ reason: "grant-above-approver", share });
     }
   }
-  if (input.duration === "once" && unboundUpload(spec.op)) throw new OpFailure("refused", UNBOUND_UPLOAD);
+  if (input.duration === "once" && unboundUpload(spec.op)) throw refused({ reason: "upload-not-covered" });
   // K-1780: this approval starts the Job of the Ask, so it checks now what the start needs: a connected machine, and a
   // caller who still holds the Wires of the call (its store grants are among them). The Ask holds no raw variable.
   const run = spec.run;
@@ -3396,29 +3399,25 @@ async function answer(
       );
     const request = { caller: askCaller, passkey: run.passkey, requirements: spec.requirements };
     if (evaluateRule(graph, request, now).verdict === "refuse")
-      throw new OpFailure("refused", "Refused: the caller no longer holds the Wires of this call.");
+      throw refused({ reason: "asker-lost-access" });
   }
 
   // An approval that starts its Job or connects a client uses the login of the Ask. Another call proves it again when
   // it runs.
   if (!requesterStillAsks(graph, ask, spec, now, run === undefined && !spec.client ? now : 0))
-    throw new OpFailure(
-      "refused",
-      "The caller no longer holds the same request authority. Submit the call again.",
-    );
+    throw refused({ reason: "request-closed", state: "stale" });
   // The form of the page, such as its Rooms, is not part of the request, so the request itself stays open.
   if (
     input.review === undefined
       ? spec.review === undefined
       : input.review !== displayReview(graph, ask, spec, now)
   )
-    throw new OpFailure("refused", "The request shows something else by now. Look at it again.");
+    throw refused({ reason: "request-changed" });
   const restarts = spec.repoRun !== undefined && plugins.restartsRun?.(spec.repoRun) === true;
   // One transaction: the Wires and the approval land together, or neither does. An approval that starts its Job is
   // used in the same transaction, so a re-send of the call cannot run it a second time.
   const { recorded, data } = storage.transactionSync(() => {
-    if (store.decideAsk(sql, askId, "approved") === null)
-      throw new OpFailure("invalid", "The Ask is no longer pending.");
+    if (store.decideAsk(sql, askId, "approved") === null) throw closed(store.getAsk(sql, askId)!);
     if (run !== undefined || spec.client) markUsed(sql, askId, now);
     const writer = new Writer(sql);
     const existing = new Set<string>();
@@ -3509,7 +3508,7 @@ async function answer(
             ).verdict !== "run" ||
             (recorded.duration === "once" && !requesterStillAsks(current, ask, spec, now))
           )
-            throw new OpFailure("refused", "The approved call changed before dispatch.");
+            throw refused({ reason: "request-closed", state: "stale" });
         },
       };
       const { command, ...execution } = plugins;
@@ -3546,7 +3545,7 @@ function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, no
   if (ask === null) throw new OpFailure("not-found", `No Ask ${askId}.`);
   // Every visitor with no login is `everyone`, so none of them owns an Ask that `everyone` made.
   if (ask.caller !== caller.memberId || caller.memberId === EVERYONE_MEMBER_ID)
-    throw new OpFailure("refused", "Only the caller cancels an Ask.");
+    throw refused({ reason: "not-your-request" });
   // A caller may abandon an unused Wire approval. This never withdraws a granted Wire.
   if (ask.state === "approved" && ask.expiresAt > now) {
     const spec = decodeSpec(ask.spec);
@@ -3565,11 +3564,9 @@ function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, no
     }
   }
   // The page of a request that ended leads to the one that takes its place.
-  if (
-    (ask.state === "pending" && askState(sql, graph, ask, now) === "expired") ||
-    store.decideAsk(sql, askId, "denied") === null
-  )
-    throw new OpFailure("invalid", "The Ask is no longer pending.");
+  if (ask.state === "pending" && askState(sql, graph, ask, now) === "expired")
+    throw refused({ reason: "request-closed", state: "stale" }, "invalid");
+  if (store.decideAsk(sql, askId, "denied") === null) throw closed(ask);
   closeClientAsk(sql, ask, "denied");
   const to = askAudience(graph, ask, now);
   return {
@@ -3588,7 +3585,11 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
   if (!spec.exists && !spec.replaced && endOf(sql, graph, ask, spec, now, true) === "changed") {
     const newer = followed(sql, spec);
     // Only the caller sends its call again, and only it knows the new request.
-    if (ask.caller !== caller.memberId) return step(REQUEST_ENDED, { kind: "stop", reason: "changed" });
+    if (ask.caller !== caller.memberId)
+      return step(refusalSentence({ reason: "request-closed", state: "stale" }), {
+        kind: "stop",
+        reason: "changed",
+      });
     return step(
       newer === null
         ? "Something that this request decides on changed, so it ended and nothing ran. Send the same call again to make a new request."
@@ -3599,7 +3600,8 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
   const state = askState(sql, graph, ask, now, true);
   switch (state) {
     case "pending":
-      if (unboundUpload(spec.op)) return step(UNBOUND_UPLOAD, { kind: "verify", reason: "unbound" });
+      if (unboundUpload(spec.op))
+        return step(refusalSentence({ reason: "upload-not-covered" }), { kind: "verify", reason: "unbound" });
       return step("Waiting for approval. Share askUrl with an approver, then read this Ask again.", {
         kind: "wait",
         onApproval: spec.run ? "startJob" : "returnToClient",
@@ -3689,7 +3691,7 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
           reason: "expired",
         });
       if (unboundUpload(spec.op))
-        return step(UNBOUND_UPLOAD + " Check the destination and contents before continuing.", {
+        return step("Check the destination and contents of the upload before continuing.", {
           kind: "verify",
           reason: "unbound",
         });

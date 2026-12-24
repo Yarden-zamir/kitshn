@@ -78,6 +78,7 @@ import {
   PAUSED_MESSAGE,
   gate,
   pauseModeOf,
+  refused,
   renderCardText,
   siteButtonRefusal,
   type Caller,
@@ -465,11 +466,10 @@ export async function runExec(
   if (approved !== null) {
     approved.recheck?.(graph);
     // The text or the input changed since the Ask: a card title, the body of an Action, or the stored call itself.
-    if (hash !== approved.argsHash)
-      throw new OpFailure("refused", "Refused: the call is no longer the one that the Ask showed.");
+    if (hash !== approved.argsHash) throw refused({ reason: "request-closed", state: "stale" });
     const request = { caller: caller.memberId, passkey: caller.passkey, requirements: plan.requirements };
     if (plan.requirements.length > 0 && evaluateRule(graph, request, now).verdict === "refuse")
-      throw new OpFailure("refused", "Refused: the caller no longer holds the Wire of this call.");
+      throw refused({ reason: "asker-lost-access" });
   } else if (plan.requirements.length > 0) {
     const run =
       plan.runsOnApproval === null

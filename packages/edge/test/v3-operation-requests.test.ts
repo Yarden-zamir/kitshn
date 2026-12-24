@@ -277,7 +277,7 @@ test("untracked pending retry never falls through to a new direct grant", async 
   approve(id);
   allow("sam");
   expect(await run("sam", opts)).toMatchObject({
-    error: { message: expect.stringContaining("no longer the same") },
+    error: { message: expect.stringContaining("decides on changed") },
   });
   expect(room()).toBe("Garden");
   expect(count("request_parents")).toBe(1);
@@ -307,14 +307,14 @@ test("Pause, stale effects, disabled routes and noAsk prevent writes", async ({
   approve(id);
   store.putMeta(sql, "pause_mode", "pause");
   expect(await run("sam")).toMatchObject({
-    error: { message: expect.stringContaining("no longer the same") },
+    error: { message: expect.stringContaining("decides on changed") },
   });
   store.putMeta(sql, "pause_mode", "off");
   const opts = { requestId: "second", identityRequest: hooks };
   approve(pending(await run("sam", opts)));
   store.putRoom(sql, { id: "garden", parentRoomId: null, name: "Other" });
   expect(await run("sam", opts)).toMatchObject({
-    error: { message: expect.stringContaining("no longer the same") },
+    error: { message: expect.stringContaining("decides on changed") },
   });
   expect(count("request_receipts")).toBe(0);
 });

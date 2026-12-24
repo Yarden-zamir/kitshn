@@ -1,4 +1,4 @@
-import { isRecord } from "@kitshn/core/client";
+import { isRecord, refusalIn } from "@kitshn/core/client";
 import type { RequestResponse, RequestView } from "@kitshn/core/client";
 import { mapRequestsWait } from "../lib/map-requests.ts";
 import { checkPlan, identityLogin } from "../lib/op.ts";
@@ -111,13 +111,6 @@ export function reasonFor(error: unknown, unknown: string) {
   return text === "" ? unknown : text;
 }
 
-/** The reason that kitshn sent, in one text, or null. */
-export function reasonIn(data: unknown) {
-  if (!isRecord(data) || !isRecord(data.error)) return null;
-  const { message, next } = data.error;
-  return string(message) ? message + (string(next) ? " " + next : "") : null;
-}
-
 // Mutations never go through a redirect or automatic retry, even after Access renewal.
 async function post(path: string, body: unknown, signal: AbortSignal) {
   signal.throwIfAborted();
@@ -135,7 +128,7 @@ async function post(path: string, body: unknown, signal: AbortSignal) {
   checkPlan(result);
   noteServerIdentity(result.headers.get("Kitshn-Identity"));
   if ([401, 403, 409].includes(result.status)) {
-    const reason = reasonIn(await result.json().catch(() => null));
+    const reason = refusalIn(await result.json().catch(() => null));
     if (result.status !== 409) throw new SignedOut(reason ?? "");
     if (reason !== null) throw new Refusal(reason);
   }

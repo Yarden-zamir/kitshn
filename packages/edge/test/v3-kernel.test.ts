@@ -1270,6 +1270,35 @@ describe("Asks", () => {
     expect((await noAsk("ana", "yes")).status).toBe(400);
   });
 
+  it("cancels a request that its caller denies, and says how a closed one ended", async () => {
+    const object = await seed();
+    const ask = async (notes: string) =>
+      (await op(object, "agent", "card.set_data", { cardId: "app", notes })).body.askId!;
+    const answer = async (who: Who, input: object) => (await op(object, who, "ask.answer", input)).body;
+    const said = (body: OpAnswer) => [body.error?.code, body.error?.message];
+    const mine = await ask("x");
+    expect((await answer("agent", { askId: mine, answer: "deny" })).ok).toBe(true);
+    expect(await (await request(object, "agent", `/api/asks/${mine}`)).json()).toMatchObject({
+      state: "denied",
+      answeredBy: null,
+    });
+    expect(said(await answer("ana", { askId: mine, answer: "deny" }))).toEqual([
+      "invalid",
+      "This request was cancelled. Send it again if you still need it.",
+    ]);
+    const denied = await ask("y");
+    expect((await answer("ana", { askId: denied, answer: "deny" })).ok).toBe(true);
+    expect(said(await answer("ana", { askId: denied, answer: "deny" }))).toEqual([
+      "invalid",
+      "Somebody denied this request.",
+    ]);
+    const open = await ask("z");
+    expect(said((await op(object, "ana", "ask.cancel", { askId: open })).body)).toEqual([
+      "refused",
+      "Only who sent this request can cancel it. If it waits for you, you can deny it.",
+    ]);
+  });
+
   it("serves the Approval UI only the Asks that the viewer made or answers", async () => {
     const object = await seed();
     const { body } = await op(object, "agent", "card.set_data", { cardId: "app", notes: "x" });
@@ -1840,7 +1869,7 @@ describe("wire.set grant cap", () => {
     const full = await op(object, "stranger", "wire.set", wireOn("kitshn", "stranger", {}));
     expect(full.body.error).toMatchObject({
       code: "refused",
-      message: expect.stringContaining("more than you hold"),
+      message: expect.stringContaining("more access than you have"),
     });
     expect((await op(object, "stranger", "wire.set", wireOn("team", "bob", {}))).body.error?.code).toBe(
       "refused",
@@ -3095,7 +3124,7 @@ describe("raw upload approval boundary", () => {
       await grant("ana");
       expect(await upload(object, "bob", original)).toMatchObject({
         ok: false,
-        error: { code: "refused", message: expect.stringContaining("uploaded bytes") },
+        error: { code: "refused", message: expect.stringContaining("can't cover an upload") },
       });
       await grant(null);
       expect(await upload(object, "bob", original)).toMatchObject({ ok: false, error: { code: "passkey" } });

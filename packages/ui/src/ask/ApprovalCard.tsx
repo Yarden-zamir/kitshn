@@ -1,5 +1,5 @@
 import { useState, type KeyboardEvent, type ReactNode } from "react";
-import type { CardId } from "@kitshn/core/client";
+import { refusalText, type CardId } from "@kitshn/core/client";
 import { Button } from "../primitives/Button.tsx";
 import { Dot } from "../primitives/Dot.tsx";
 import { Icon } from "../primitives/Icons.tsx";
@@ -302,7 +302,8 @@ export function ApprovalCard(props: ApprovalCardProps) {
                           : state.status === "outdated"
                             ? stamp("expired", "ENDED", [
                                 state.by === null
-                                  ? "Something that this request decides on changed, so nobody can approve it any more."
+                                  ? refusalText({ reason: "request-closed", state: "stale" }, () => null)
+                                      .message
                                   : `${state.by} approved it. Something that it decides on changed before the call ran.`,
                                 newer
                                   ? "Nothing ran. A new request took its place."
