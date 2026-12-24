@@ -35,7 +35,9 @@ beforeEach(() => {
     `#!/bin/sh
 case "$1" in
   completion) cat "${bin}/$2.script" ;;
-  *) printf '%s\\n' "$@" > "${bin}/argv"; cat "${bin}/tab" ;;
+  *) printf '%s\\n' "$@" > "${bin}/argv"
+     # fish gets two columns (completion.test.ts), the others four.
+     if [ "$3" = fish ]; then cut -f 1,2 "${bin}/tab"; else cat "${bin}/tab"; fi ;;
 esac
 `,
   );
@@ -93,6 +95,24 @@ describe("kitshn completion install", () => {
           "print $_comps[kitshn]; words=(kitshn ''); CURRENT=2; compadd() { :; }; zstyle() { return 1 }; _kitshn_load; print $_comps[kitshn]",
         ]),
       ).toEqual(["_kitshn_load", "_kitshn"]);
+    },
+    SLOW,
+  );
+
+  it.skipIf(!has("zsh"))(
+    "gives Tab back to the widget that had it, and runs that one",
+    async () => {
+      write(".zshrc", "my-tab() { :; }\nzle -N my-tab\nbindkey '^I' my-tab\n");
+      await install("zsh");
+      const press =
+        "zle() { [[ $1 == -* ]] || print zle $*; }; _kitshn_tab; bindkey '^I'; print $_comps[kitshn]";
+      expect(inShell("zsh", ["-ic", press])).toEqual(["zle my-tab", '"^I" my-tab', "_kitshn_load"]);
+      write(".zshrc", "");
+      await install("zsh");
+      expect(inShell("zsh", ["-ic", press]).slice(0, 2)).toEqual([
+        "zle expand-or-complete",
+        '"^I" expand-or-complete',
+      ]);
     },
     SLOW,
   );

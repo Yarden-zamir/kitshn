@@ -550,6 +550,10 @@ describe("names from kitshn", () => {
       expect((await tab(["logs", typed])).names, typed).toEqual(["climbing-log"]);
     // fish matches again by itself, so an id that somebody types stays one.
     expect((await tab(["logs", "x7f"], {}, noLogin, "fish")).names).toEqual(["x7fk2p9q"]);
+    // fish takes a word and what it is, and would show any other column.
+    expect((await tab(["restart", "climb"], {}, noLogin, "fish")).found).toEqual([
+      "climbing-log\tClimbing Log · compose",
+    ]);
     // Only the id of that very card may stand for it, never its title: two cards are named so.
     expect((await tab(["logs", "we"], {}, noLogin, "fish")).names).toEqual(["q1w2e3r4", "z9y8x7w6"]);
     expect((await tab(["access", "revoke", "sam"], {}, noLogin, "fish")).names).toEqual(["wire-1"]);

@@ -27,10 +27,12 @@ const BLOCKS: Partial<Record<Shell, string>> = {
 if (( $+functions[compdef] )); then
   compdef _kitshn_load kitshn
 else
+  # Tab goes back to what it ran before, such as the completion of fzf.
+  _kitshn_was=\${"$(bindkey '^I')"##* }
   _kitshn_tab() {
-    bindkey '^I' expand-or-complete
+    bindkey '^I' $_kitshn_was
     autoload -Uz compinit && compinit -i && compdef _kitshn_load kitshn
-    zle expand-or-complete
+    zle $_kitshn_was
   }
   zle -N _kitshn_tab
   bindkey '^I' _kitshn_tab

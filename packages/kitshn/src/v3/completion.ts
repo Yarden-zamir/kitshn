@@ -980,7 +980,7 @@ export function tabOf(argv: readonly string[], scope: Scope): Tab | null {
     const words = Buffer.from(tail[0] ?? "", "base64")
       .toString("utf8")
       .split("\0");
-    return { refresh: false, shell, plan: planCompletion(words, scope), held: "", plain: false };
+    return { refresh: false, shell, plan: planCompletion(words, scope), held: "" };
   }
   if (cur === null)
     return {
