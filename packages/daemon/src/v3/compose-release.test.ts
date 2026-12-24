@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { createServer as createHttpServer, type Server } from "node:http";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { PluginHost } from "./plugin.ts";
 import { composePlugin } from "./plugins/compose.ts";
 import { appSocketFolder, meshSocketFolder } from "./apphost.ts";
@@ -1014,6 +1014,28 @@ describe("compose containment (K-818)", () => {
     ).toMatchObject({
       services: ["web"],
     });
+  });
+
+  it("stops a deploy that hangs, and the next one can start", async () => {
+    const hour = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(hour.signal);
+    onTestFinished(() => timeout.mockRestore());
+    const fake = docker();
+    const stream: typeof fake.runner.stream = async (_argv, _onChunk, signal) => {
+      // As `docker compose up` ends after a SIGTERM.
+      const stopped = new Promise((resolve) => signal.addEventListener("abort", resolve));
+      hour.abort();
+      await stopped;
+      return 130;
+    };
+    const data = tempFolder();
+    const host = (runner: typeof fake.runner) => new PluginHost([composePlugin({ data, runner })]);
+    await expect(deployApp(host({ ...fake.runner, stream }), at("shop", deployInput))).rejects.toThrow(
+      "kitshn stopped this deploy, because it did not end within an hour.",
+    );
+    expect(timeout).toHaveBeenCalledWith(3_600_000);
+    timeout.mockRestore();
+    await deployApp(host(fake.runner), at("shop", deployInput));
   });
 
   it("points the app at its loopback bridge on Docker Desktop, and masks the secret in the output", async () => {
