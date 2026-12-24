@@ -297,7 +297,7 @@ export function acceptExposures(
   const dropped: DroppedExposure[] = [];
   for (const exposure of reported) {
     if (exposure.kind !== "tunnel") continue;
-    const { cardId, service, httpHostHeader } = exposure;
+    const { cardId, service } = exposure;
     const hostname = exposure.hostname.toLowerCase();
     if (sessionHost !== null && hostname === sessionHost && cardId === placeId && !taken.has(hostname)) {
       taken.add(hostname);
@@ -323,7 +323,6 @@ export function acceptExposures(
       hostname,
       service,
       ...(plugin === "site" && exposure.siteSocket ? { siteSocket: exposure.siteSocket } : {}),
-      ...(httpHostHeader === undefined ? {} : { httpHostHeader }),
     });
   }
   const order = (tunnel: DaemonTunnel) => `${tunnel.cardId} ${tunnel.hostname}`;

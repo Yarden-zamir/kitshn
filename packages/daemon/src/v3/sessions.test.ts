@@ -1090,7 +1090,7 @@ describe("the session endpoint", () => {
         stream: 1,
         code: null,
         signal: null,
-        error: expect.stringContaining(`127.0.0.1:${port}`),
+        error: expect.stringContaining(`localhost:${port}`),
       },
       { channel: "close", stream: 1 },
     ]);

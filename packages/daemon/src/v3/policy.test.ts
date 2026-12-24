@@ -422,7 +422,7 @@ describe("machine policy", () => {
     const origin = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      fetch: (req) => new Response(req.headers.get("host")),
+      fetch: ({ headers }) => new Response(`${headers.get("host")} ${headers.get("x-forwarded-host")}`),
     });
     onTestFinished(() => void origin.stop(true));
     const gate = await tunnelGate(
@@ -444,10 +444,55 @@ describe("machine policy", () => {
     const request = () => fetch("http://127.0.0.1:" + gate.port, { keepalive: false });
     expect((await request()).status).toBe(403);
     await policy.apply(snapshot, initial);
-    expect(await (await request()).text()).toBe("localhost");
+    expect(await (await request()).text()).toBe("localhost 127.0.0.1");
     clock.now = snapshot.expiresAt;
     expect((await request()).status).toBe(403);
     expect((await fetch(origin.url)).status).toBe(200);
+  });
+
+  it("reaches a shared dev server on the IPv6 loopback address alone, and no app there", async () => {
+    const { grants, access, policy, initial, snapshot } = setup();
+    const serve = (hostname: string, port = 0) => {
+      const server = Bun.serve({
+        hostname,
+        port,
+        fetch: (req, self) => (self.upgrade(req) ? undefined : new Response(hostname)),
+        websocket: { open: (ws) => void ws.send(hostname), message() {} },
+      });
+      onTestFinished(() => void server.stop(true));
+      return server.port!;
+    };
+    const port = serve("::1");
+    const app = {
+      plugin: "test",
+      kind: "tunnel" as const,
+      cardId,
+      hostname: "127.0.0.1",
+      service: { kind: "port" as const, port },
+    };
+    let route: typeof app & { httpHostHeader?: "localhost" } = { ...app, httpHostHeader: "localhost" };
+    const gate = await tunnelGate(grants, access, () => [route], 0);
+    onTestFinished(() => gate.stop());
+    await policy.apply(snapshot, initial);
+    const page = async () => {
+      const answer = await fetch(`http://127.0.0.1:${gate.port}`, { keepalive: false });
+      return answer.ok ? answer.text() : answer.status;
+    };
+    const live = () =>
+      new Promise((resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${gate.port}`);
+        ws.onmessage = ({ data }) => (resolve(data), ws.close());
+        ws.onerror = () => reject(new Error("upgrade failed"));
+      });
+    expect([await page(), await live()]).toEqual(["::1", "::1"]);
+    // Another user of the machine could listen there, so an app is only ever on 127.0.0.1.
+    route = app;
+    expect(await page()).toBe(502);
+    await expect(live()).rejects.toThrow("upgrade failed");
+    route = { ...app, httpHostHeader: "localhost" };
+    expect(await page()).toBe("::1");
+    serve("127.0.0.1", port);
+    expect([await page(), await live()]).toEqual(["127.0.0.1", "127.0.0.1"]);
   });
 });
 

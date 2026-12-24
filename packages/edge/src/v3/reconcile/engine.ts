@@ -580,7 +580,7 @@ export async function reconcile({
    */
   const resolveIngress = (body: IngressBody): { body: ResolvedIngressBody; pending: string[] } => {
     const pending: string[] = [];
-    const ingress = body.ingress.map(({ check, httpHostHeader, origin, ...rule }): CloudflaredRule => {
+    const ingress = body.ingress.map(({ check, origin, ...rule }): CloudflaredRule => {
       const { access: held, ...settings } = origin ?? {};
       let aud: string | null = null;
       let missing: string | null = null;
@@ -601,7 +601,6 @@ export async function reconcile({
       if (missing !== null && !keeps) pending.push(`${rule.hostname}: ${missing}`);
       const originRequest = {
         ...settings,
-        ...(httpHostHeader === undefined ? {} : { httpHostHeader }),
         ...(keeps
           ? { access: held }
           : aud === null || body.teamName === null

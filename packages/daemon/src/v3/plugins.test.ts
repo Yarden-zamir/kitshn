@@ -505,8 +505,15 @@ describe("localhost plugin", () => {
     expect(
       await host.call("localhost.share", at("dev", { hostname: "dev.example.com", port: 5173 })),
     ).toEqual({ online: true });
+    // Vite and other dev servers refuse the public name.
     expect(host.exposures()).toEqual([
-      { kind: "tunnel", cardId: "dev", hostname: "dev.example.com", service: { kind: "port", port: 5173 } },
+      {
+        kind: "tunnel",
+        cardId: "dev",
+        hostname: "dev.example.com",
+        service: { kind: "port", port: 5173 },
+        httpHostHeader: "localhost",
+      },
     ]);
     listening = false;
     expect(
@@ -515,6 +522,15 @@ describe("localhost plugin", () => {
     await host.call("localhost.stop", at("dev", null));
     expect(host.exposures()).toEqual([]);
     await expect(host.call("localhost.stop", at("dev", null))).rejects.toThrow("not shared");
+  });
+
+  it("finds a server that listens on the IPv6 loopback address alone, as Vite does on macOS", async () => {
+    const server = Bun.serve({ hostname: "::1", port: 0, fetch: () => new Response("dev") });
+    onTestFinished(() => void server.stop(true));
+    const host = new PluginHost([localhostPlugin({ data: tempFolder() })]);
+    expect(
+      await host.call("localhost.share", at("dev", { hostname: "dev.example.com", port: server.port })),
+    ).toEqual({ online: true });
   });
 });
 

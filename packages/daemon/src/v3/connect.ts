@@ -520,7 +520,7 @@ export class Connection {
       const reported = exposures.map((exposure) => {
         if (exposure.kind !== "tunnel" || port === undefined || plugin === SESSION_EXPOSURE_PLUGIN)
           return exposure;
-        // Keep Host for routing. The gate restores any localhost override at the origin.
+        // Keep Host for routing. The gate sets `localhost` for a server that asks for it.
         const { httpHostHeader: _header, ...rest } = exposure;
         return {
           ...rest,

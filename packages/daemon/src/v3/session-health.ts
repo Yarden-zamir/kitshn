@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { connect } from "node:net";
 import { isRecord } from "@kitshn/core/client";
 import { join } from "node:path";
-import { EDGE_PORT, REGIONS } from "../pin.ts";
+import { EDGE_PORT, REGIONS } from "../tunnel.ts";
 import type { ExposureOutcome } from "./protocol.ts";
 
 /**

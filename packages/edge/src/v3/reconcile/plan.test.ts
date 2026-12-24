@@ -299,22 +299,17 @@ describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
       { id: "t3", capabilities: { "external:t3": { type: "t3-app" } } },
     ],
   });
-  const at = (
-    cardId: string,
-    hostname: string,
-    service: string,
-    more: { httpHostHeader?: "localhost" } = {},
-  ) => ({
+  const at = (cardId: string, hostname: string, service: string) => ({
     cardId: cardId as CardId,
     hostname,
     zoneId: ZONE,
-    target: { kind: "tunnel", tunnelId: "tun-1", service, offline: false, ...more } as const,
+    target: { kind: "tunnel", tunnelId: "tun-1", service, offline: false } as const,
   });
   const exposures = [
     at("tick3d", "tick3d.example.com", "unix:/s/tick3d/app.sock"),
     at("t3", "t3-vps.example.com", "http://localhost:3773"),
     at("money", "money.example.com", "unix:/s/money/app.sock"),
-    at("site", "dev.example.com", "http://localhost:5173", { httpHostHeader: "localhost" }),
+    at("site", "dev.example.com", "http://localhost:5173"),
   ];
   const accessApps: AccessAppListing[] = [
     {
@@ -372,7 +367,6 @@ describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
           {
             hostname: "dev.example.com",
             service: "http://localhost:5173",
-            httpHostHeader: "localhost",
             check: { app: "site:dev.example.com" },
           },
           {

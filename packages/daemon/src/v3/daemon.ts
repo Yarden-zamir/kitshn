@@ -27,7 +27,7 @@ import {
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { publicAddresses } from "../doors.ts";
-import { bindMetricsPort, isTunnelRemoved } from "../pin.ts";
+import { bindMetricsPort, isTunnelRemoved } from "../tunnel.ts";
 import { type Platform, capLogFile, macLogFile, ownUid, pathsFor } from "../service.ts";
 import { skillUpdates } from "../skill.ts";
 import { oldBinaries } from "../update.ts";
@@ -78,7 +78,7 @@ import { sshAgentEnv, sshAgentPlugin } from "./plugins/ssh-agent.ts";
 import { type PublicAddresses, portsPlugin } from "./plugins/ports.ts";
 import { type Argv, type Runner, bunRunner, errorText } from "./run.ts";
 import { probeEdge, probeTunnel, sessionProblem, singleSince, tunnelStatus } from "./session-health.ts";
-import { CALM, type TunnelWatch, serviceTunnelWatch, watchTunnel } from "./tunnel-watchdog.ts";
+import { CALM, type TunnelWatch, dropPin, serviceTunnelWatch, watchTunnel } from "./tunnel-watchdog.ts";
 import { type SessionListen, SessionServer, execPlugin, execPort } from "./sessions.ts";
 import { keepCaKey, sshProblem } from "./ssh.ts";
 import {
@@ -1207,6 +1207,10 @@ export async function startMachine(
     resolve(config.machineFile) === resolve(paths.config) && identity.server === fromFile("server")
       ? skillUpdates(homedir(), identity.server, log)
       : null;
+  // Only touch the installed user tunnel service when running against the machine's default data folder, so a
+  // dev `kitshn run --data <dir>` with a copied folder never restarts the real tunnel service.
+  const ownsTunnel = resolve(config.data) === resolve(paths.data);
+  if (ownsTunnel) void dropPin(config.os, paths, ownUid(), bunRunner, log);
   let stopAll = async () => {};
   const io = nodeUpdateIo(config.data, config.os, log, () => stopAll());
   const watch = new UpdateWatch(io.watch, version);
@@ -1237,9 +1241,7 @@ export async function startMachine(
       watch.dropped();
       skill?.dropped();
     },
-    // Only watch the installed user tunnel service when running against the machine's default data folder, so a
-    // dev `kitshn run --data <dir>` with a copied folder never restarts the real tunnel service.
-    ...(resolve(config.data) === resolve(paths.data)
+    ...(ownsTunnel
       ? {
           tunnelWatch: serviceTunnelWatch(config.os, paths.tunnelService, ownUid(), bunRunner),
         }
