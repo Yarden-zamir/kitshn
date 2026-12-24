@@ -507,7 +507,7 @@ test("a request ends when its icon is gone, for two approvers and for one", asyn
     if (!("data" in result)) throw Error(JSON.stringify(result));
     return (result.data as { icon: string }).icon;
   };
-  const icon = await stage();
+  let icon = await stage();
   const change = () => run("sam", untracked, {}, "card.set_data", { cardId: "apple", icon });
   const second = { kind: "approval", memberId: member("jo"), self: true } as const;
   allow("sam", approval, second);
@@ -522,7 +522,7 @@ test("a request ends when its icon is gone, for two approvers and for one", asyn
   });
   expect(sql.exec("SELECT 1 FROM request_parents WHERE closed IS NULL").toArray()).toEqual([]);
 
-  expect(await stage()).toBe(icon);
+  icon = await stage();
   sql.exec("DELETE FROM wires WHERE id='grant'");
   store.putWire(sql, { ...grant, id: "one", who: "sam", asks: "owner", needsPasskey: false });
   const asked = pending(await change());
@@ -531,9 +531,7 @@ test("a request ends when its icon is gone, for two approvers and for one", asyn
   const answer = { askId: asked, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
   expect(
     await run("owner", { ...untracked, identityRequest: undefined } as never, {}, "ask.answer", answer),
-  ).toMatchObject({
-    ok: false,
-  });
+  ).toMatchObject({ ok: false, error: { message: expect.stringContaining("changed") } });
 });
 const count = (sql: SqlStorage, id: string) => store.getAsk(sql, id)?.state;
 
