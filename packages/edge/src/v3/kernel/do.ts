@@ -184,7 +184,7 @@ import { RegistryError, createRegistry, retiredOp, type Registry } from "../plug
 import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
 import { releasePlugin } from "./release.ts";
 import { activeSiteRevision, pendingSiteRoutes, reserveSite } from "./release-store.ts";
-import { COMPOSE_BUNDLE_OP, endOldStarts, endStart, startOf } from "./starts.ts";
+import { COMPOSE_BUNDLE_OP, endOldStarts, endStart, startOf, type Landing } from "./starts.ts";
 import { nextPrune, pruneSites } from "./site-prune.ts";
 import { askAudience, readsAsk, askUrl, askView, sha256Hex, decodeSpec } from "./asks.ts";
 import { answerableAsks, askState, callerAsks, endOf } from "./ask-state.ts";
@@ -1678,12 +1678,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const start =
         job.state === "succeeded" && job.summary === COMPOSE_BUNDLE_OP ? endStart(sql, job.id) : undefined;
       if (start?.approval) this.deployRequests()?.confirm(start.approval);
-      const { upload: actions } = start ?? {};
+      const { actions, says } = JSON.parse(start?.upload ?? "{}") as Partial<Landing>;
       const wrote = actions && writeActions(sql, start!.card_id, start!.caller, actions, Date.now());
       if (recordDeployment(this.ctx.storage.sql, job) === false || job.state !== "succeeded") return;
       if (job.kind === "teardown") removed(this.driftDeps(), job.cardId as CardId);
       else if (job.kind === "deploy" || job.kind === "rollback")
-        await deployed(this.driftDeps(), job.cardId as CardId, deployOf(job.progress));
+        await deployed(this.driftDeps(), job.cardId as CardId, deployOf(job.progress), says);
       if (wrote) await this.reconcileSoon();
     } catch (error) {
       console.error(`v3 deploy state of ${job.cardId} not saved`, error);
@@ -2915,13 +2915,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * Updates the `cf-worker` workload of a card after a deploy, and schedules Cloudflare reconciliation. An imported
    * kitshn 2 static site (`external:kitshn2`) becomes a `cf-worker` workload here.
    */
-  protected deployCardUpdated(cardId: CardId, { script, hostnames, named }: DeployedWorker): void {
+  protected deployCardUpdated(cardId: CardId, { script, hostnames, named, version }: DeployedWorker): void {
     const sql = this.ctx.storage.sql;
     const card = store.getCard(sql, cardId);
     if (card === null) return;
     const legacy = externalCapability(KITSHN2_PLUGIN);
     const previous = capabilityConfig(card, "workload") ?? capabilityConfig(card, legacy) ?? {};
-    const { type: _type, ...rest } = previous;
+    const { type: _type, version: _version, ...rest } = previous;
     this.ctx.storage.transactionSync(() => {
       if (card.capabilities[legacy] !== undefined) writeDeployedCapability(sql, cardId, legacy, null);
       writeDeployedCapability(sql, cardId, "workload", {
@@ -2932,6 +2932,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           hostnames: [...hostnames],
           ...(hostnames[0] === undefined ? {} : { address: hostnames[0] }),
           status: "online",
+          ...(version === null ? {} : { version }),
         },
         grantedBy: card.capabilities.workload?.grantedBy ?? null,
       });

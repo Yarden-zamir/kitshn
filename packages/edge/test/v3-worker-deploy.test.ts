@@ -177,6 +177,175 @@ describe("one request for a Worker deploy", () => {
   });
 });
 
+describe("what a Worker deploy changes", () => {
+  const V1 = { vars: { MODE: "a", OLD: "x" }, secrets: { KEY: "s1" }, crons: ["0 * * * *"] };
+  const lines = async (at: Site, plan: object) => {
+    const { askId } = await deploy(at, agent, plan);
+    const page = await pageOf(at, askId);
+    return { askId, first: page.first, all: JSON.stringify(page) };
+  };
+
+  it("says what is new and gone against the running version, and never a value", async () => {
+    const at = await seed();
+    const unknown = await lines(at, await planOf(null, V1));
+    expect(unknown.first).toContain(
+      "kitshn does not know what the running version had, so it cannot say what changes.",
+    );
+    expect(await deploy(at, ana, await planOf(null, V1))).toMatchObject({ ok: true });
+    const next = await planOf(null, {
+      ...V1,
+      vars: { MODE: "b", NEW: "y" },
+      secrets: { KEY: "s2" },
+      compatibilityDate: "2026-12-01",
+    });
+    const { first, all } = await lines(at, next);
+    expect(first).toEqual(
+      expect.arrayContaining([
+        "Variables (values hidden): new NEW; gone OLD",
+        expect.stringMatching(/^Compatibility date: "?2026-12-01"? \(before: .*\)$/),
+      ]),
+    );
+    expect(first.join("\n")).not.toMatch(/Secrets|Starts by itself|The code/);
+    expect(all).toContain("Secrets (values hidden): KEY");
+    expect(all).not.toMatch(/s1|s2/);
+  });
+
+  it("says that the code changes, also when it keeps its size, and when nothing does", async () => {
+    const at = await seed();
+    const plan = await planOf(null, V1);
+    expect(await deploy(at, ana, plan)).toMatchObject({ ok: true });
+    expect((await lines(at, plan)).first).toContain("Nothing changes against the running version.");
+    const code = { ...plan, module: MODULE.replace("{}", "[]") };
+    const { first, askId } = await lines(at, code);
+    expect(first).toContain("The code or its files change. kitshn does not show how.");
+    // The approval still covers this deploy, and the next one compares with it.
+    expect(await approve(at, askId)).toMatchObject({ ok: true });
+    expect(await deploy(at, agent, code)).toMatchObject({ ok: true });
+    expect((await lines(at, plan)).first).toContain(
+      "The code or its files change. kitshn does not show how.",
+    );
+  });
+
+  const NOTHING = "Nothing changes against the running version.";
+  it("sees another rule of _redirects or _headers, also when it has the same size", async () => {
+    const at = await seed();
+    const assets = {
+      files: await listed({ "/index.html": "one" }),
+      redirects: "/a https://good.example 302",
+    };
+    const rules = (more: object) => ({ cardId: "api", module: MODULE, assets: { ...assets, ...more } });
+    const { data } = await deploy(at, ana, rules({ headers: "/a\n X: 1" }));
+    for (const group of data!.upload!) await upload(at, ana, { "/index.html": "one" }, group);
+    expect(await deploy(at, ana, rules({ headers: "/a\n X: 1" }))).toMatchObject({ ok: true });
+    expect((await lines(at, rules({ headers: "/a\n X: 1" }))).first).toContain(NOTHING);
+    for (const more of [
+      { headers: "/a\n X: 1", redirects: "/a https://evil.example 302" },
+      { headers: "/a\n X: 2" },
+    ]) {
+      const { first } = await lines(at, rules(more));
+      expect(first).toContain("The code or its files change. kitshn does not show how.");
+      expect(first).not.toContain(NOTHING);
+    }
+  });
+
+  it("says that a value changes, and a yes to a page without that covers no other value", async () => {
+    const at = await seed();
+    const CHANGE = "Values of its variables or keys change.";
+    expect(await deploy(at, ana, await planOf(null, V1))).toMatchObject({ ok: true });
+    for (const more of [{ vars: { MODE: "b", OLD: "x" } }, { secrets: { KEY: "s2" } }]) {
+      const { first, all } = await lines(at, await planOf(null, { ...V1, ...more }));
+      expect(first).toContain(CHANGE);
+      expect(first).not.toContain(NOTHING);
+      expect(all).not.toMatch(/s1|s2/);
+    }
+    // Both people read "Nothing changes", and the files go up before the values do.
+    const files = { "/index.html": "one" };
+    const same = await planOf(files, V1);
+    const first = await deploy(at, ana, same);
+    for (const group of first.data!.upload!) await upload(at, ana, files, group);
+    expect(await deploy(at, ana, same)).toMatchObject({ ok: true });
+    const again = { ...same, assets: { files: await listed({ "/index.html": "one" }) } };
+    const { askId, first: says } = await lines(at, again);
+    expect(says).toContain(NOTHING);
+    expect(await approve(at, askId)).toMatchObject({ ok: true });
+    const other = await deploy(at, agent, { ...again, secrets: { KEY: "s2" } });
+    expect(other).toMatchObject({ ok: false, askId: expect.any(String) });
+    expect(other.askId).not.toBe(askId);
+    expect((await pageOf(at, other.askId)).first).toContain(CHANGE);
+  });
+
+  it("covers no other value in the middle of a deploy whose page said that nothing changes", async () => {
+    const at = await seed();
+    const files = { "/index.html": "one" };
+    const plan = await planOf(files, V1);
+    const live = await deploy(at, ana, plan);
+    for (const group of live.data!.upload!) await upload(at, ana, files, group);
+    expect(await deploy(at, ana, plan)).toMatchObject({ ok: true });
+    await inCloudflare(at, (workers) => workers.files.clear());
+    const { askId } = await lines(at, plan);
+    expect(await approve(at, askId)).toMatchObject({ ok: true });
+    const { data } = await deploy(at, agent, plan);
+    for (const group of data!.upload!) await upload(at, agent, files, group);
+    expect(await deploy(at, agent, { ...plan, vars: { MODE: "z", OLD: "x" } })).toMatchObject({
+      ok: false,
+      askId: expect.any(String),
+    });
+    expect(await inCloudflare(at, ({ uploads }) => uploads.length)).toBe(1);
+  });
+
+  it("keeps the warning about an open app red on every deploy, and names the times that it keeps", async () => {
+    const at = await seed();
+    const hostnames = ["api.example.com"];
+    expect(await deploy(at, ana, await planOf(null, { ...V1, hostnames }))).toMatchObject({ ok: true });
+    await inDb(at.object, (sql) => {
+      putWire(sql, wire("all", { targetId: "team", who: "everyone", level: "view" }));
+    });
+    const { crons: _crons, ...kept } = V1;
+    for (let turn = 0; turn < 2; turn++) {
+      const plan = await planOf(null, { ...kept, hostnames });
+      const { view, first, details } = await pageOf(at, (await deploy(at, agent, plan)).askId);
+      expect(view.decision.lines).toContainEqual({
+        text: "Anyone on the internet can open this app. Everyone may view it.",
+        kind: "public",
+      });
+      expect(first.join("\n")).not.toMatch(/No longer|New ·/);
+      expect(details).toContain('Starts by itself (UTC): "0 * * * *"');
+      // The next version leaves the times out too, and they still run.
+      expect(await deploy(at, ana, plan)).toMatchObject({ ok: true });
+    }
+    const { first } = await lines(at, await planOf(null, { ...kept, hostnames, crons: [] }));
+    expect(first).toContain('No longer · Starts by itself (UTC): "0 * * * *"');
+  });
+
+  it("ends a request when another deploy goes live first", async () => {
+    const at = await seed();
+    const plan = await planOf(null, V1);
+    expect(await deploy(at, ana, plan)).toMatchObject({ ok: true });
+    const { askId, first } = await lines(at, plan);
+    expect(first).toContain(NOTHING);
+    expect(await deploy(at, ana, { ...plan, vars: { MODE: "z" } })).toMatchObject({ ok: true });
+    expect((await approve(at, askId)).error?.message).toContain("changed");
+    expect((await lines(at, plan)).first).toContain("Variables (values hidden): new OLD");
+  });
+
+  it("compares with nothing while visitors get two versions", async () => {
+    const at = await seed();
+    const plan = await planOf(null, V1);
+    expect(await deploy(at, ana, plan)).toMatchObject({ ok: true });
+    await inCloudflare(at, (workers) => void (workers.split = true));
+    expect((await lines(at, plan)).first).toContain(
+      "kitshn does not know what the running version had, so it cannot say what changes.",
+    );
+  });
+
+  it("says nothing about a version before the first one", async () => {
+    const at = await seed(false);
+    const { first } = await lines(at, await planOf(null, V1));
+    expect(first).toContain("Variables (values hidden): MODE, OLD");
+    expect(first.join("\n")).not.toMatch(/running version/);
+  });
+});
+
 describe("the files of a Worker", () => {
   it("lets no other bytes pass than the approved ones, whoever sends them", async () => {
     const at = await seed();

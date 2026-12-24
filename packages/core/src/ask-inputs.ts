@@ -12,11 +12,18 @@ import type { MachineName, StartChange } from "./stranger-starts.ts";
 /** Text that is safe to show: words of kitshn around values that `said` escaped. Only `said` makes one. */
 export class Said {
   readonly text: string;
-  private constructor(text: string) {
+  /** The entries of the list that the text ends with. */
+  readonly items: readonly string[] | undefined;
+  private constructor(text: string, items?: readonly string[]) {
     this.text = text;
+    this.items = items;
   }
   static of(words: readonly string[], values: readonly Sayable[]): Said {
-    return new Said(words.map((word, at) => word + (at < values.length ? show(values[at]!) : "")).join(""));
+    const last = values.at(-1);
+    return new Said(
+      words.map((word, at) => word + (at < values.length ? show(values[at]!) : "")).join(""),
+      Array.isArray(last) && words.at(-1) === "" ? last.map(show) : undefined,
+    );
   }
 }
 type Word = string | number;
@@ -140,7 +147,18 @@ export interface AskNames {
   backupTime(cardId: string, runId: string): number | null;
 }
 
-type Lines = readonly AskLine[];
+/** `label`: the words of kitshn in front of a value. `items`: the entries, when it is a list. */
+export interface InputLine extends AskLine {
+  readonly label?: string;
+  readonly items?: readonly string[];
+  /** The input that it is about. */
+  readonly of?: string;
+  /** The call leaves this input out, so the app keeps what it has. The line does not say what that is. */
+  readonly keeps?: true;
+  /** The line compares the call with the card already, which is what is in force now. */
+  readonly compared?: "same" | "change";
+}
+type Lines = readonly InputLine[];
 /** `lines` uses the method syntax, so a place for a wide value takes a narrow one. */
 interface Shown<V, I> {
   readonly at: "decides" | "details";
@@ -176,6 +194,13 @@ type Show<V, I> = {
 const plain = (value: Plain): Said | null =>
   value === undefined ? null : value === null || value === "" ? word(showValue(value)) : said`${value}`;
 
+/** `label`: the words of kitshn in front, which say the same in every version of an app (`versionChanges`). */
+const inputLine = (kind: LineKind, before: string, { text, items }: Said): InputLine => {
+  const whole = before + text;
+  const list = items?.length === 0 ? showValue(null) : items?.join(", ");
+  const label = list === undefined ? before : whole.slice(0, whole.length - list.length);
+  return { text: whole, kind, ...(label === "" ? {} : { label }), ...(items ? { items } : {}) };
+};
 const listOf = (shown: Said | readonly Said[] | null) =>
   shown === null ? [] : shown instanceof Said ? [shown] : shown;
 function placed(at: "decides" | "details") {
@@ -187,14 +212,15 @@ function placed(at: "decides" | "details") {
     return {
       at,
       lines: (value: never, input: never, names) =>
-        listOf(show(value, input, names)).map((each) => ({ text: `${label}: ${each.text}`, kind })),
+        listOf(show(value, input, names)).map((each) => inputLine(kind, `${label}: `, each)),
     };
   }
   return Object.assign(field, {
     /** Whole lines, for what a value means. Start them with words of kitshn. */
     line: <V, I>(show: Show<V, I>): Shown<V, I> => ({
       at,
-      lines: (value, input, names) => listOf(show(value, input, names)).map(({ text }) => ({ text, kind })),
+      lines: (value, input, names) =>
+        listOf(show(value, input, names)).map((each) => inputLine(kind, "", each)),
     }),
     /** A switch in words. Off says nothing unless `off` has words for it. */
     when: (on: string, off?: string): Shown<boolean | undefined, unknown> => ({
@@ -204,12 +230,12 @@ function placed(at: "decides" | "details") {
     /** Free names, such as variables: the names show and the values do not. */
     names: (label: string): Shown<Readonly<Record<string, unknown>> | null | undefined, unknown> => ({
       at,
-      lines: (value) => namesOf(label, value).map(({ text }) => ({ text, kind })),
+      lines: (value) => namesOf(label, value).map((each) => inputLine(kind, "", each)),
     }),
     /** The same, for a call that leaves the app without any when it names none. */
     allNames: (label: string): Shown<Readonly<Record<string, unknown>> | undefined, unknown> => ({
       at,
-      lines: (value) => namesOf(label, value ?? {}).map(({ text }) => ({ text, kind })),
+      lines: (value) => namesOf(label, value ?? {}).map((each) => inputLine(kind, "", each)),
     }),
     /** The same for JSON of the caller, with the names at every depth. */
     fields: (label: string): Shown<unknown, unknown> => ({
@@ -223,10 +249,11 @@ function placed(at: "decides" | "details") {
         value === undefined
           ? []
           : [
-              {
-                text: `${label} (kitshn does not show its content): ${sizeText(new TextEncoder().encode(value).length).text}`,
+              inputLine(
                 kind,
-              },
+                `${label} (kitshn does not show its content): `,
+                sizeText(new TextEncoder().encode(value).length),
+              ),
             ],
     }),
   });
@@ -282,30 +309,35 @@ export const inside = <V extends object>(
   value: V,
   names: AskNames,
 ): Lines =>
-  linesOf(shows as AnyShows, value, names).map(({ text, kind }) => ({
-    text: of === null ? text : `${of.text} · ${text}`,
-    kind,
-  }));
+  linesOf(shows as AnyShows, value, names).map((each) =>
+    of === null
+      ? each
+      : {
+          ...each,
+          text: `${of.text} · ${each.text}`,
+          ...(each.label === undefined ? {} : { label: `${of.text} · ${each.label}` }),
+        },
+  );
 /** A place that makes lines of both kinds, for an input whose parts have places of their own. */
 export const parts = <V, I>(
   lines: { of(value: V, input: I, names: AskNames): Lines }["of"],
 ): Shown<V, I> => ({ at: "decides", lines });
 /** A first-screen line, or a line of Details, in `parts`. */
-export const deciding = ({ text }: Said): AskLine => line.decides(text);
-export const detail = ({ text }: Said): AskLine => line.detail(text);
+export const deciding = (each: Said): InputLine => inputLine("decides", "", each);
+export const detail = (each: Said): InputLine => inputLine("detail", "", each);
 
 function linesOf(
   shows: AnyShows,
   input: object,
   names: AskNames,
   saidAlready: (name: string, value: unknown) => boolean = () => false,
-) {
+): Lines {
   const values = input as Readonly<Record<string, unknown>>;
   return [
     ...Object.entries(shows).flatMap(([key, place]) =>
       place.at === "target" || place.at === "out" || saidAlready(place.as ?? key, values[key])
         ? []
-        : place.lines(values[key] as never, input as never, names),
+        : place.lines(values[key] as never, input as never, names).map((each) => ({ ...each, of: key })),
     ),
     // The contract of an outside plugin, or of a newer machine, is not known here. Say so, and never the value.
     ...sorted(
@@ -321,13 +353,26 @@ function linesOf(
  * the place of that text (`titled`): what decides never depends on the title.
  */
 export function inputLines(
-  { shows, ask }: { readonly shows: AnyShows; readonly ask?: AskTemplate | undefined },
+  contract: Contract,
+  input: unknown,
+  names: AskNames,
+  titled: boolean,
+): readonly AskLine[] {
+  return labeledLines(contract, input, names, titled).map(({ text, kind }) => ({ text, kind }));
+}
+/** The same lines with what `versionChanges` compares. */
+export function labeledLines(
+  { shows, ask }: Contract,
   input: unknown,
   names: AskNames,
   titled: boolean,
 ): Lines {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return [];
   return linesOf(shows, input, names, (name, value) => !titled && !!ask && saysValue(ask, name, value));
+}
+interface Contract {
+  readonly shows: AnyShows;
+  readonly ask?: AskTemplate | undefined;
 }
 
 /** The card of the call, for a place whose own part of the contract does not name it. */

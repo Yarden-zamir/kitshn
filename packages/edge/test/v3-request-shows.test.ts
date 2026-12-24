@@ -400,8 +400,10 @@ it("names what a deploy keeps when the call does not name it", async () => {
     expect(kept).toContain("Stays as it is: the Actions sync");
     expect(kept).toContain("Variables: TOKEN");
     const gone = await lines("deploy.start", { ...deploy, hostAccess: [], proxies: [], actions: {} });
-    expect(gone).toContain("Its containers may use of the machine: nothing more than usual");
-    expect(gone).toContain("Calls outside APIs through: (none)");
+    expect(gone.join("\n")).toContain(
+      "Its containers may use of the machine: nothing more than usual (before: Direct access to a device",
+    );
+    expect(gone).toContain('Calls outside APIs through: (none) (before: "Prices API")');
     expect(gone).toContain("Removes the Actions: sync");
     expect(gone.join("\n")).not.toMatch(/keep/i);
   } finally {
