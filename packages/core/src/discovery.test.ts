@@ -45,7 +45,7 @@ const groceries = {
     workload: capability({ driver: "compose", hostnames: ["list.example.test", "FOOD.example.test"] }),
     "external:shop": capability({
       address: "https://SHOP.example.test/private-path?private-key",
-      v2: { addresses: ["old.example.test", "private@secret.example.test", "private.example.test/path"] },
+      hostnames: ["old.example.test", "private@secret.example.test", "private.example.test/path"],
     }),
     values_meta: capability({ keys: { "private-key": {} } }),
   },

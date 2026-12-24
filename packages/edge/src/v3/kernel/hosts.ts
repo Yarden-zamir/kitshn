@@ -55,17 +55,6 @@ export function zoneIdForHost(
 
 export const exposureScopeKey = (placeId: CardId, plugin: string): string => `${placeId}/${plugin}`;
 
-/**
- * The place and plugin of a scope key, or null for a flat `<placeId>` row that a daemon from before per-plugin buckets
- * (#355) wrote: no daemon that connects now reports one, so its hostnames are free.
- */
-function scopePlace(scopeKey: string): { readonly placeId: CardId; readonly plugin: string } | null {
-  const slash = scopeKey.indexOf("/");
-  return slash < 0
-    ? null
-    : { placeId: scopeKey.slice(0, slash) as CardId, plugin: scopeKey.slice(slash + 1) };
-}
-
 /** A tunnel exposure that the daemon of a place reported and the Worker accepted (`acceptExposures`). */
 const DaemonTunnel = Schema.Struct({
   cardId: CardIdSchema,
@@ -82,29 +71,24 @@ export const ingressOf = (service: Service) =>
 export const decodeTunnels = Schema.decodeUnknownSync(Schema.Array(DaemonTunnel));
 
 /**
- * Reads all stored daemon exposure rows for live placed cards, sorted so named plugin buckets come before `"legacy"`.
+ * Reads all stored daemon exposure rows for live placed cards, by place and then by plugin.
  */
 function rawDaemonTunnels(
   sql: SqlStorage,
   graph: Graph,
 ): Array<DaemonTunnel & { readonly placeId: CardId; readonly plugin: string }> {
-  const rank = (plugin: string) => (plugin === "legacy" ? 1 : 0);
   const rows = sql
     .exec<{ scope_key: string; blob: ArrayBuffer }>(
       "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ? ORDER BY scope_key",
       DAEMON_EXPOSURES_KIND,
     )
     .toArray()
-    .flatMap((row) => {
-      const scope = scopePlace(row.scope_key);
-      return scope === null ? [] : [{ ...scope, blob: row.blob }];
+    .map(({ scope_key: key, blob }) => {
+      const slash = key.indexOf("/");
+      return { placeId: key.slice(0, slash) as CardId, plugin: key.slice(slash + 1), blob };
     })
     .sort((a, b) =>
-      a.placeId !== b.placeId
-        ? a.placeId < b.placeId
-          ? -1
-          : 1
-        : rank(a.plugin) - rank(b.plugin) || a.plugin.localeCompare(b.plugin),
+      a.placeId !== b.placeId ? (a.placeId < b.placeId ? -1 : 1) : a.plugin.localeCompare(b.plugin),
     );
   return rows.flatMap(({ placeId, plugin, blob }) =>
     decodeTunnels(JSON.parse(new TextDecoder().decode(blob)))
@@ -138,8 +122,7 @@ export function pluginOwnsTunnel(
 
 /**
  * The tunnel exposures that daemons reported, of the cards that still run on the place that reported them. A card
- * that went away or moved to another place loses its exposure at once, before its daemon reports again. Per-plugin
- * buckets take precedence over `"legacy"` when hostnames overlap.
+ * that went away or moved to another place loses its exposure at once, before its daemon reports again.
  */
 export function daemonTunnels(
   sql: SqlStorage,

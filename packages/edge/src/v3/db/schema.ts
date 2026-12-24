@@ -1010,6 +1010,15 @@ export const ADDITIONS: readonly Addition[] = [
       BEGIN UPDATE meta SET value=hex(randomblob(16)) WHERE key='graph_revision'; END`,
   ),
   LOGIN_NAME,
+  // kitshn 2 kept the KV namespaces of an app in a table of its own. The first row of a name is the one that counts.
+  {
+    when: "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'worker_storage'",
+    run: [
+      `INSERT OR IGNORE INTO plugin_kv(plugin_kind,scope_key,blob)
+        SELECT 'cf-kv', card_id || '/' || name, CAST(cf_id AS BLOB) FROM worker_storage
+        WHERE kind = 'kv' AND cf_id != '' AND card_id IN (SELECT id FROM cards) ORDER BY rowid`,
+    ],
+  },
 ];
 
 /** The stamp of a list of additions. It follows from the list, so no two lists share one and nobody has to raise it. */

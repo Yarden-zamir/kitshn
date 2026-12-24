@@ -14,7 +14,6 @@ import {
   type CardId,
   type Graph,
   type MemberId,
-  isRecord,
 } from "@kitshn/core/client";
 import { DOT_STATES, type DotState } from "../primitives/Dot.tsx";
 import type { IconName } from "../primitives/Icons.tsx";
@@ -91,19 +90,15 @@ const firstText = (value: unknown): string | null => {
 
 /**
  * The web address of a card body, in the order of `cardAddress` in packages/edge/src/v3/kernel/site-meta.ts:
- * `address` (imported v2 cards), `url`, `hostname`, `hostnames[0]`, then the v2 copy `v2.addresses[0]`.
+ * `address`, `url`, `hostname`, then `hostnames[0]`.
  */
-const addressOf = (body: Record<string, unknown>, v2: Record<string, unknown> | null) =>
-  firstText(body.address) ??
-  firstText(body.url) ??
-  firstText(body.hostname) ??
-  firstText(body.hostnames) ??
-  firstText(v2?.addresses);
+const addressOf = (body: Record<string, unknown>) =>
+  firstText(body.address) ?? firstText(body.url) ?? firstText(body.hostname) ?? firstText(body.hostnames);
 
 /** The same first address as the Worker, with the capability that supplied it. */
 export function cardWebsite(card: Card) {
   for (const { key, config } of addressCapabilities(card)) {
-    const address = addressOf(config, isRecord(config.v2) ? config.v2 : null);
+    const address = addressOf(config);
     if (address)
       return {
         address,
@@ -131,15 +126,14 @@ export function placeLabel(graph: Pick<Graph, "cards">, placeId: string | null):
   return place === undefined ? (unseenPlace(placeId) ?? HIDDEN_PLACE) : cardFace(place).title;
 }
 
-/** The face of a card (title, icon, status, address): its name, and the config of its look, with fallbacks for v2 cards. */
+/** The face of a card (title, icon, status, address): its name, and the config of its look. */
 export function cardFace(card: Card): CardFace {
   const body: Record<string, unknown> = lookConfig(card);
-  const v2 = isRecord(body.v2) ? body.v2 : null;
   return {
-    title: text(card.name) ?? text(v2?.name) ?? card.id,
+    title: text(card.name) ?? card.id,
     icon: iconOf(text(body.icon), lookOf(card)),
     // place-edge is Cloudflare itself: always online, with no daemon to report a status.
-    status: card.id === PLACE_EDGE_ID ? "online" : statusOf(text(body.status) ?? text(v2?.status)),
+    status: card.id === PLACE_EDGE_ID ? "online" : statusOf(text(body.status)),
     address: cardWebsite(card)?.address ?? null,
   };
 }

@@ -86,13 +86,14 @@ export const TABLE_FATES = {
   Fate | ByKind
 >;
 
-/** The tables of kitshn 2 that kitshn still reads where it was updated in place. A new installation has none of them. */
+/** The tables of kitshn 2 that kitshn still reads where it was updated in place. A new installation has neither. */
 export const OLD_TABLE_FATES = {
   library: "moves",
   library_addresses: "moves",
-  tunnel_objects: "account",
-  worker_storage: "account",
 } as const satisfies Record<string, Fate>;
+
+/** The other tables of kitshn 2 that a copy can hold. Nothing reads them any more, so they do not come back. */
+export const LEFT_TABLES: readonly string[] = ["tunnel_objects", "worker_storage"];
 
 /** The keys of `meta`. `*` stands for the id at the end of a key. */
 export const META_FATES = {

@@ -4,7 +4,7 @@
 import { connectIdentity, loginHeaders } from "./identity.ts";
 import { remoteEndpoint, validPort } from "./syntax.ts";
 import { ACTION_NAME, ghAddMaskLines, secretValuesOf } from "@kitshn/core";
-import type { OpError, PlaceMeshMode, SessionGrant, UidCheckMode } from "@kitshn/core/client";
+import type { OpError, SessionGrant } from "@kitshn/core/client";
 import {
   EVERYONE_MEMBER_ID,
   PLACE_EDGE_ID,
@@ -2019,59 +2019,4 @@ export async function logsLive(
     return EXIT.ok;
   }
   return fail(`${name} answered neither a Pass nor a wss address.`);
-}
-
-// ── containment status ───────────────────────────────────────────────────────
-
-/** What a daemon reports about its containment in its local status (`LocalStatus` of the daemon protocol). */
-export interface ContainmentStatus {
-  readonly protocol: string;
-  readonly mesh?: { readonly mode?: PlaceMeshMode; readonly uidCheck?: UidCheckMode };
-  readonly composeGuard?: boolean;
-}
-
-/** K-701: what the peer-UID check of the loopback mesh does, in the words that the map and the docs use too. */
-export const UID_CHECK_LABELS: Readonly<Record<UidCheckMode, string>> = {
-  enforced: "Blocks other OS users",
-  unsupported: "Other OS users not checked",
-  off: "Mesh off",
-};
-
-const speaksContainment = (protocol: string) => {
-  const [major = 0, minor = 0] = protocol.split(".").map(Number);
-  return major > 4 || (major === 4 && minor >= 6);
-};
-
-/**
- * The containment lines of `kitshn status` and `kitshn mesh`, in the label column of `status`: the effective mesh mode
- * (after a local `KITSHN_MESH_PORT=off`), the peer-UID check and the Compose guard (K-818). A daemon before protocol
- * 4.6 reports none of them, so it shows as unguarded.
- */
-export function containmentLines(status: ContainmentStatus): string[] {
-  if (!speaksContainment(status.protocol))
-    return [
-      `compose  unguarded: daemon protocol ${status.protocol} runs any Compose file that a deploy sends. Update the daemon.`,
-    ];
-  const lines: string[] = [];
-  const mode = status.mesh?.mode;
-  if (mode !== undefined)
-    lines.push(
-      `mesh map ${mode === "off" ? "off (turned off on the map or by KITSHN_MESH_PORT=off)" : "loopback"}`,
-    );
-  const uid = status.mesh?.uidCheck;
-  if (uid === "enforced")
-    lines.push(
-      `users    ${UID_CHECK_LABELS.enforced}. Processes of this OS user, and containers that run as it, still reach the mesh (K-1702).`,
-    );
-  else if (uid === "unsupported")
-    lines.push(
-      `users    ${UID_CHECK_LABELS.unsupported}: any local user reaches the mesh with this machine's token. Turn the mesh off on a shared machine.`,
-    );
-  if (status.composeGuard !== undefined)
-    lines.push(
-      status.composeGuard
-        ? "compose  guarded: a risky Compose setting runs only when the machine owner allowed it exactly (hostAccess)"
-        : "compose  unguarded: this daemon runs any Compose file that a deploy sends",
-    );
-  return lines;
 }
