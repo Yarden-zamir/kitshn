@@ -5,6 +5,7 @@ import {
   PRIVATE_ROOM_ID,
   canonicalJson,
   kernelOps,
+  askBinding,
   targetKey,
   showValue,
   parseCardIcon,
@@ -15,6 +16,7 @@ import {
   type VerificationMethod,
   line,
   type AskLine,
+  type AskNames,
   refusalSentence,
   type OpOutput,
   type RequestView,
@@ -30,13 +32,14 @@ import {
   type Asker,
   currentIdentity,
   operationReference,
-  type SiteDeploy,
+  type Deploy,
+  isDeploy,
   projectIdentity,
   type Projection,
   type LocalCall,
 } from "./operation-references.ts";
 import { graphEntities, loadGraph, nameOf } from "./graph.ts";
-import { heardNow } from "./ask-names.ts";
+import { askNames, heardNow, type Asked } from "./ask-names.ts";
 import { heardAs } from "./ask-state.ts";
 import { hasCardIcon } from "./card-icons.ts";
 import { siteState } from "./release-store.ts";
@@ -176,7 +179,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         return null;
       const { review } = projection;
       if (!scope.checkK105(s.now()).ok) return null;
-      if (review.op === "release.deploy") {
+      if (review.op === "release.deploy" || review.op === "cf-app.deploy") {
         const { cardId, before, text, lines, requirements, names } = review.input;
         const card = scope.cards.get(cardId);
         if (!card || siteState(s.sql, card) !== before) return null;
@@ -279,7 +282,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       result = start.execute(id);
       if (!result.result.ok) throw new Error("Operation failed before confirmation");
       // A deploy only starts here. It confirms once it is live.
-      return op === "release.deploy" ? "committed" : "confirmed";
+      return isDeploy(op) ? "committed" : "confirmed";
     },
   };
   return { kernel, result: () => result };
@@ -324,18 +327,45 @@ export function runOperationRequest(
 }
 
 /** The deploys that ask through combined approvals. */
-export function siteRequests(hooks: OperationHooks) {
+export function deployRequests(hooks: OperationHooks) {
   const { sessions } = hooks;
   const requests = () => requestMaintenance(sessions, operationKernel(hooks));
+  const readersOf = (caller: MemberId, requirements: readonly Requirement[]) =>
+    requests().readers(caller, requirements, sessions.now());
   return {
     prepare: () => sessions.preparePlanning(),
-    /** Asks, or runs `execute` once everybody approved, in the transaction that uses the approvals up. */
-    start(
+    /**
+     * Asks, or runs `execute` once everybody approved, in the transaction that uses the approvals up. undefined: no
+     * share covers the deploy any more, or `started` found that it goes on already.
+     */
+    async start(
       caller: Asker & { noAsk?: boolean; oidcRunAttempt?: string | null },
-      input: SiteDeploy["input"],
-      argsHash: string,
+      {
+        op,
+        cardId,
+        text,
+        requirements,
+      }: Pick<Deploy, "op"> & Omit<Deploy["input"], "before" | "lines" | "names">,
+      /** What the approvals bind besides the page. */
+      bind: { readonly key: Uint8Array<ArrayBuffer>; readonly [part: string]: unknown },
+      linesOf: (names: AskNames) => readonly AskLine[],
       execute: Execute,
+      started = () => false,
     ) {
+      const { sql } = sessions;
+      const graph = loadGraph(sql);
+      const card = graph.cards.get(cardId);
+      const readers = readersOf(caller.memberId, requirements);
+      if (!card || !readers) return;
+      const before = siteState(sql, card);
+      const asked: Asked = new Map();
+      const lines = linesOf(askNames(sql, graph, readers, sessions.now(), caller.memberId, asked));
+      const heard = heardAs({ argsHash: before }, [...asked.values()]);
+      const names = { readers, asked: [...asked.keys()], heard };
+      const input = { cardId, before, text, lines, requirements, names };
+      const { key, ...more } = bind;
+      const argsHash = await askBinding(key, text, { deploy: input, ...more });
+      if (started()) return;
       const asks = repoRunOf(loadGraph(sessions.sql), caller);
       if (asks && newerAsks(sessions.sql, input.cardId, asks))
         throw new OpFailure(
@@ -346,7 +376,7 @@ export function siteRequests(hooks: OperationHooks) {
       const { attempt: _attempt, ...run } = asks ?? {};
       const projection: Projection = {
         identity: projectIdentity(caller),
-        review: { op: "release.deploy", input },
+        review: { op, input } as Deploy,
         ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),
       };
       return startRequest(
@@ -355,14 +385,13 @@ export function siteRequests(hooks: OperationHooks) {
         { argsHash },
       )!;
     },
-    readers: (caller: MemberId, requirements: readonly Requirement[]) =>
-      requests().readers(caller, requirements, sessions.now()),
+    readers: readersOf,
     /** Whether a deploy that started on this request may still go live. */
     holds: (id: string) => requests().holds(id),
     confirm: (id: string) => requests().confirm(id),
   };
 }
-export type SiteRequests = ReturnType<typeof siteRequests>;
+export type DeployRequests = ReturnType<typeof deployRequests>;
 
 /** Whether an open request for this Card comes from a later run of the same repository. */
 const newerAsks = (sql: SqlStorage, cardId: string, run: Run) =>

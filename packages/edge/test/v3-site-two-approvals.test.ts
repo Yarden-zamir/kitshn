@@ -23,6 +23,9 @@ import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
 import type { WorkflowRun } from "../src/v3/plugins/github-app.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
 import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
+import { cfAppPlugin } from "../src/v3/plugins/cf-app.ts";
+import { sqlCards } from "../src/v3/plugins/sql.ts";
+import { FakeWorkers } from "../src/v3/plugins/workers.fixture.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 import { manifestOf, type Files } from "./site.ts";
 
@@ -71,6 +74,8 @@ async function fixture(state: DurableObjectState) {
   putRoom(sql, { id: "garden", name: "Garden", parentRoomId: null });
   putRoom(sql, { id: "shed", name: "Shed", parentRoomId: null });
   putCard(sql, card("box", { roomId: "shed", capabilities: { place: { name: "studio" } } }));
+  const api = { workload: { driver: "cf-worker", script: "api", hostnames: [] } };
+  putCard(sql, card("api", { roomId: "garden", placeId: "place-edge", capabilities: api }));
   putCard(sql, card("site", { roomId: "garden", capabilities: { workload: { driver: "site" } } }));
   const full = { targetKind: "room", level: "control", ops: null, endsAt: null } as const;
   const plain = { ...full, asks: null, needsPasskey: false };
@@ -84,7 +89,19 @@ async function fixture(state: DurableObjectState) {
   };
   /** GitHub as kitshn meets it: the attempt of each run, whether it still goes on, and what kitshn started. */
   const github = { attempts: new Map<string, number>(), running: new Set<string>(), started: [] as string[] };
+  const workers = new FakeWorkers();
+  workers.live("api");
   class Integrated extends ProductionKitshnV3 {
+    protected override createPlugins(sql: SqlStorage) {
+      const cloudflare = cfAppPlugin({
+        accountId: "acct",
+        api: workers,
+        askKey: () => this.askKey(),
+        cards: sqlCards(sql),
+        onDeploy: (cardId, deployed) => this.deployCardUpdated(cardId, deployed),
+      });
+      return [...super.createPlugins(sql).filter(({ kind }) => kind !== "cf-app"), cloudflare];
+    }
     protected override workflowRun(_repoId: string, runId: string): WorkflowRun {
       const attempt = () => github.attempts.get(runId) ?? 1;
       return {
@@ -201,8 +218,36 @@ async function fixture(state: DurableObjectState) {
   };
   const activate = async (revision: string, files = FILES, who = "bot") =>
     op(who, "release.activate", { cardId: "site", revision, manifest: await manifest(files) });
-  /** A workflow run of acme/shop deploys. */
-  const run = async (runId: string, files = FILES) => {
+  const workerPlan = async (files = FILES, more: object = {}) => ({
+    cardId: "api",
+    module: "export default {}",
+    assets: {
+      files: (await manifest(files)).files.map(({ path, sha256 }) => ({
+        path: "/" + path,
+        sha256,
+        size: files[path]!.length,
+      })),
+    },
+    ...more,
+  });
+  const deployWorker = async (files = FILES, more: object = {}, who = "bot") =>
+    op(who, "cf-app.deploy", await workerPlan(files, more));
+  const uploadWorker = async (groups: readonly string[][], files = FILES, who = "bot") => {
+    const { assets } = await workerPlan(files);
+    for (const group of groups) {
+      const parts = group.map((path) => {
+        const { sha256, size } = assets.files.find((file) => file.path === path)!;
+        return (
+          JSON.stringify({ sha256, size, type: "text/html; charset=utf-8" }) + "\n" + files[path.slice(1)]!
+        );
+      });
+      expect(await op(who, "cf-app.assets_upload", { cardId: "api" }, parts.join(""))).toMatchObject({
+        ok: true,
+      });
+    }
+  };
+  /** A workflow run of acme/shop deploys, or makes another call. */
+  const run = async (runId: string, files = FILES, other?: { name: string; input: object }) => {
     const caller = {
       verifier: "repo",
       externalId: "acme/shop",
@@ -217,14 +262,12 @@ async function fixture(state: DurableObjectState) {
       oidcOwner: "acme",
     };
     const response = await map.fetch(
-      new Request(origin + "/op/release.deploy", {
+      new Request(origin + "/op/" + (other?.name ?? "release.deploy"), {
         method: "POST",
         headers: { "content-type": "application/json", [CALLER_HEADER]: JSON.stringify(caller) },
-        body: JSON.stringify({
-          cardId: "site",
-          requestId: "github-" + runId,
-          manifest: await manifest(files),
-        }),
+        body: JSON.stringify(
+          other?.input ?? { cardId: "site", requestId: "github-" + runId, manifest: await manifest(files) },
+        ),
       }),
     );
     return response.json<Answer>();
@@ -232,6 +275,10 @@ async function fixture(state: DurableObjectState) {
   return {
     sql,
     flags,
+    workers,
+    workerPlan,
+    deployWorker,
+    uploadWorker,
     github,
     run,
     /** The alarm runs, and kitshn is done with each run that is due. */
@@ -754,3 +801,105 @@ scenario(
     ).toBe(403);
   },
 );
+
+describe("a Worker under a share that needs two approvals", () => {
+  const both = (f: Fixture, askId: string | undefined) =>
+    Promise.all(["owner", "jo"].map((who) => f.approve(who, askId)));
+  const outcomes = (f: Fixture) =>
+    f.sql
+      .exec("SELECT outcome FROM request_receipts ORDER BY rowid")
+      .toArray()
+      .map((row) => row["outcome"]);
+
+  scenario("asks both once for the whole plan, and goes live once", async (f) => {
+    const asked = await f.deployWorker();
+    expect(asked).toMatchObject({ ok: false, identityRequest: true, askId: expect.any(String) });
+    expect((await f.deployWorker()).askId).toBe(asked.askId);
+    const seen = await f.view("jo", asked.askId!);
+    expect(seen).toMatchObject({ op: "cf-app.deploy", state: "pending" });
+    expect(seen!.effects).toContain(
+      "Files · This request covers exactly these 2 files of the app, and no others.",
+    );
+    await f.approve("owner", asked.askId);
+    expect((await f.deployWorker()).askId).toBe(asked.askId);
+    expect(f.workers.calls.filter((each) => !each.startsWith("GET"))).toEqual([]);
+    await f.approve("jo", asked.askId);
+
+    const started = await f.deployWorker();
+    expect(started).toMatchObject({ ok: true, data: { upload: [["/about.html", "/index.html"]] } });
+    expect(f.requests()).toEqual(["consumed"]);
+    expect(outcomes(f)).toEqual(["committed"]);
+    await f.uploadWorker(started.data.upload);
+    expect(await f.deployWorker()).toMatchObject({ ok: true, data: { observedVersion: expect.any(String) } });
+    expect(outcomes(f)).toEqual(["confirmed"]);
+    expect(f.workers.uploads).toHaveLength(1);
+    expect(f.requests()).toEqual(["consumed"]);
+    // The approvals are used up, so the same files ask again.
+    expect(await f.deployWorker()).toMatchObject({ ok: false, identityRequest: true });
+  });
+
+  scenario("goes on after a break, without another approval", async (f) => {
+    await both(f, (await f.deployWorker()).askId);
+    await f.uploadWorker((await f.deployWorker()).data.upload);
+    f.workers.fail = { at: "PUT /accounts/acct/workers/scripts/api", after: true };
+    expect(await f.deployWorker()).toMatchObject({ ok: false });
+    expect(await f.deployWorker()).toMatchObject({ ok: true, data: { observedVersion: expect.any(String) } });
+    expect(f.workers.uploads).toHaveLength(1);
+    expect(outcomes(f)).toEqual(["confirmed"]);
+  });
+
+  for (const [name, change] of [
+    ["the share goes", (f: Fixture) => void f.unshare()],
+    ["an approver leaves", (f: Fixture) => void f.dropOwner()],
+    ["kitshn pauses", (f: Fixture) => f.pause(true)],
+  ] as const)
+    scenario(`stops when ${name} before it is live`, async (f) => {
+      await both(f, (await f.deployWorker()).askId);
+      const { data } = await f.deployWorker();
+      expect(data.upload).toHaveLength(1);
+      change(f);
+      expect((await f.op("bot", "cf-app.assets_upload", { cardId: "api" }, "x")).ok).toBe(false);
+      expect((await f.deployWorker()).ok).toBe(false);
+      expect(f.workers.uploads).toEqual([]);
+    });
+
+  scenario("asks again for another plan and after another version, and the older request ends", async (f) => {
+    const first = await f.deployWorker();
+    await both(f, first.askId);
+    const other = await f.deployWorker(FILES, { module: "export default { other: true }" });
+    expect(other).toMatchObject({ ok: false, identityRequest: true });
+    expect(other.askId).not.toBe(first.askId);
+    expect(f.requests().filter((closed) => closed === null)).toHaveLength(1);
+    f.workers.live("api", "somebody-else");
+    const again = await f.deployWorker(FILES, { module: "export default { other: true }" });
+    expect(again.askId).not.toBe(other.askId);
+    expect(f.requests().filter((closed) => closed === null)).toHaveLength(1);
+  });
+
+  scenario(
+    "starts its workflow run again after the last approval, and asks nothing before the deploy",
+    async (f) => {
+      f.share(TWO, { who: "shop" });
+      for (const driver of ["cf-worker", "site"]) {
+        const input = { cardId: driver === "site" ? "site" : "api", key: "app", hostnames: [], driver };
+        expect(await f.run("9", FILES, { name: "deploy.ensure_card", input })).toMatchObject({
+          ok: true,
+          data: { created: false },
+        });
+      }
+      const call = { name: "cf-app.deploy", input: await f.workerPlan() };
+      const asked = await f.run("9", FILES, call);
+      expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
+      await both(f, asked.askId);
+      await f.settle();
+      expect(f.github.started).toEqual(["9"]);
+      expect(await f.run("9", FILES, call)).toMatchObject({ ok: true, data: { upload: expect.any(Array) } });
+    },
+  );
+
+  scenario("is refused without such a share, before kitshn asks Cloudflare", async (f) => {
+    f.unshare();
+    expect(await f.deployWorker()).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(f.workers.calls).toEqual([]);
+  });
+});

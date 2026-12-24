@@ -13,7 +13,7 @@ import type { DeployPluginConfig } from "./deploy.ts";
 import { askableVerdict, reusable } from "./op.ts";
 import { pageConsent } from "./page.ts";
 import { loadGraph } from "./graph.ts";
-import type { SiteRequests } from "./operation-requests.ts";
+import type { DeployRequests } from "./operation-requests.ts";
 import { routeEvidence, activeSiteRevision, startEnds, type ReleaseRow } from "./release-store.ts";
 import { getAsk } from "../db/store.ts";
 import { decodeSpec } from "./asks.ts";
@@ -28,7 +28,7 @@ export function inspectReleases(
   reference: string | null,
   askKey: Uint8Array,
   config: Pick<DeployPluginConfig, "validateHostnames" | "zoneRequirements"> & {
-    readonly combined?: () => SiteRequests | null;
+    readonly combined?: () => DeployRequests | null;
   },
 ) {
   if (caller.cause || caller.preview) return [];

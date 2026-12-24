@@ -1,4 +1,10 @@
-import { identityMapOperations as localNames, isJsonObject, type OpInput, type OpName } from "@kitshn/core";
+import {
+  deployOperations,
+  identityMapOperations as localNames,
+  isJsonObject,
+  type OpInput,
+  type OpName,
+} from "@kitshn/core";
 import type { CardId, AskLine, MemberId, Requirement } from "@kitshn/core";
 import { getMember } from "../db/store.ts";
 import type { Identity } from "../requests/planning.ts";
@@ -10,23 +16,24 @@ export const supportsOperation = (name: string) => localNames.some((op) => op ==
 export const isLocalCall = (call: { op: OpName; input: unknown }): call is LocalCall =>
   supportsOperation(call.op);
 export type LocalCall = { [K in LocalName]: { op: K; input: OpInput<K> } }[LocalName];
-/** A deploy to a Site that exists already: what it says, what it needs, and the state that it replaces (`siteState`). */
-export type SiteDeploy = {
-  op: "release.deploy";
-  input: {
-    cardId: CardId;
-    before: string;
-    text: string;
-    lines: readonly AskLine[];
-    requirements: readonly Requirement[];
-    /** Who reads the lines, what the lines read by name, and the answers (`heardAs`). */
-    names: { readers: readonly MemberId[]; asked: readonly string[]; heard: string };
-  };
-};
+/** A deploy to an app that exists already: what it says, what it needs, and the state that it replaces (`siteState`). */
+interface DeployInput {
+  cardId: CardId;
+  before: string;
+  text: string;
+  lines: readonly AskLine[];
+  requirements: readonly Requirement[];
+  /** Who reads the lines, what the lines read by name, and the answers (`heardAs`). */
+  names: { readers: readonly MemberId[]; asked: readonly string[]; heard: string };
+}
+export type Deploy = {
+  [K in (typeof deployOperations)[number]]: { op: K; input: DeployInput };
+}[(typeof deployOperations)[number]];
 /** `run`: the workflow run that asks, which kitshn starts again after the approvals. */
-export type Projection = { identity: Identity; review: LocalCall | SiteDeploy; run?: Omit<Run, "attempt"> };
+export type Projection = { identity: Identity; review: LocalCall | Deploy; run?: Omit<Run, "attempt"> };
 /** The requests that this kernel keeps. `supportsOperation` names those that it also runs. */
-export const keepsRequest = (name: string) => supportsOperation(name) || name === "release.deploy";
+export const isDeploy = (name: string) => deployOperations.some((op) => op === name);
+export const keepsRequest = (name: string) => supportsOperation(name) || isDeploy(name);
 
 export type Asker = Pick<
   Caller,
