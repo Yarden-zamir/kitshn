@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { stampRelease } from "../../scripts/release.ts";
 import { LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
-import type { ReturnedCopy } from "@kitshn/core/client";
+import { COPIES_PATH, type ReturnedCopy } from "@kitshn/core/client";
 
 /** A copy comes back through the installer, from the file to Resume, with the real script, Worker and bucket. */
 
@@ -12,6 +12,11 @@ const COPY = join(import.meta.dirname, "../../test/copies/form-1-schema-21-f8881
 /** The key and the secret of the stored copy (`test/copy.ts`, `test/installation.ts`). */
 const KEY = "recovery-key-with-at-least-32-characters";
 const SECRET = "s3cret-of-the-shop";
+/** What the daemon does with the copies. Its types need those of Bun, which this package does not load. */
+const DAEMON = join(import.meta.dirname, "../../../daemon/src/v3/copies.ts");
+interface Daemon {
+  copyKeeper(options: object): { ready(): void; idle(): Promise<void>; report(): object | undefined };
+}
 const release = releaseFolder();
 
 beforeAll(() => {
@@ -126,9 +131,29 @@ describe("a kitshn with data", { timeout: 240_000 }, () => {
     await account();
     await cloudflare.install({ KITSHN_IMPORT: COPY, KITSHN_IMPORT_KEY: KEY });
     await resume();
-    const { name } = (await op(ANA, "copies.make", {}, true)).data as { name: string };
-    const file = join(release.dir, "own.json");
-    writeFileSync(file, await (await cloudflare.as(ANA, "/op/passkey/copies.read", { name }, true)).text());
+    const { name, bytes } = (await op(ANA, "copies.make", {}, true)).data as { name: string; bytes: number };
+    const download = () => cloudflare.as(ANA, "/op/passkey/copies.read", { name }, true);
+    // The file that a chosen machine keeps, written by its daemon.
+    const stored = await (await cloudflare.bucket()).head(`installation-copies/${name}`);
+    const installation = "11111111-1111-4111-8111-111111111111";
+    const keeper = ((await import(DAEMON)) as Daemon).copyKeeper({
+      identity: { server: "https://kit.example.com", clientId: "c", clientSecret: "s" },
+      root: join(release.dir, "kitshn-copies"),
+      log: () => {},
+      onReport: () => {},
+      fetch: async (url: URL) =>
+        url.pathname === COPIES_PATH
+          ? Response.json({
+              installation,
+              copies: [{ name, bytes, sha256: stored!.customMetadata!["sha256"] }],
+            })
+          : new Response((await download()).body as never),
+    });
+    keeper.ready();
+    await keeper.idle();
+    expect(keeper.report()).toMatchObject({ newest: name, problem: null });
+    const file = join(release.dir, "kitshn-copies", installation, name);
+    expect(readFileSync(file)).toEqual(Buffer.from(await (await download()).arrayBuffer()));
     expect((await op(ANA, "room.create", { name: "Later", parentRoomId: null })).ok).toBe(true);
     const rooms = async () =>
       ((await (await cloudflare.as(ANA, "/api/state")).json()) as { rooms: { name: string }[] }).rooms.map(

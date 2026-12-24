@@ -9,6 +9,7 @@ import { onVisibility, tabHidden } from "../lib/visible.ts";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { Facts, Row } from "../views/Row.tsx";
+import { CopiesMachineRow } from "./CopiesMachine.tsx";
 import { MISSING, copySize, copyTime, type CopiesSource, type StoredCopy } from "./copies.ts";
 import { Loaded, messageOf, type Load } from "./load.tsx";
 import { REFUSED_INSTALLATION, type InstallationRead } from "./source.ts";
@@ -276,6 +277,10 @@ function Copies({
               </>
             )}
           </Row>
+        )}
+        {/* Without copies there is nothing to keep, but a chosen machine can always stop. */}
+        {(missing === null || copies.machine !== null) && (
+          <CopiesMachineRow source={source} machine={copies.machine} onReload={onReload} now={now} />
         )}
       </ul>
       {last !== null && missing !== "storage" && (

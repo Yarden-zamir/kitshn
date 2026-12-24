@@ -54,7 +54,7 @@ import {
 import { getJson } from "../lib/kernel.ts";
 import { plural } from "../lib/format.ts";
 import { fetchWithAuthRedirect } from "../lib/op.ts";
-import { copiesFailing } from "../panels/copies.ts";
+import { copiesFailing, machineBehind } from "../panels/copies.ts";
 import { leftToDo } from "../panels/returned.ts";
 import type { HealthDiagnostics, InstallationRead, WaitingRun } from "../panels/source.ts";
 import type { IconName } from "../primitives/Icons.tsx";
@@ -117,6 +117,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   runtime_unconfigured: "Integration not set up",
   reconcile_off: "Reconciliation off",
   copies_failing: "No working copy of kitshn",
+  copies_machine: "Copies on a machine out of date",
   return_left: "Left to do after a return",
   update_waits: "Update of a machine waits",
   tunnel_single: "Tunnel with one connection",
@@ -1077,21 +1078,25 @@ function usageIssues(input: HealthInput): Issue[] {
 /** The way back after a loss is missing. Nobody notices that today. */
 function copyIssues({ copies, now }: HealthInput): Issue[] {
   const failing = copies ? copiesFailing(copies, now) : null;
-  return failing === null
-    ? []
-    : [
-        issue({
-          id: "copies",
-          kind: "copies_failing",
-          when: "later",
-          icon: "database",
-          name: "Copies of kitshn",
-          text: failing.text,
-          since: failing.since,
-          cardId: null,
-          fix: { kind: "copies" },
-        }),
-      ];
+  const behind = copies ? machineBehind(copies, now) : null;
+  const entry = { when: "later", icon: "database", cardId: null, fix: { kind: "copies" } } as const;
+  return [
+    ...(failing === null
+      ? []
+      : [issue({ ...entry, id: "copies", kind: "copies_failing", name: "Copies of kitshn", ...failing })]),
+    ...(behind === null
+      ? []
+      : [
+          issue({
+            ...entry,
+            id: "copies-machine",
+            kind: "copies_machine",
+            name: `Copies on ${behind.name}`,
+            text: behind.text,
+            since: behind.since,
+          }),
+        ]),
+  ];
 }
 
 /** One entry for the whole list, until nothing is left on it. */

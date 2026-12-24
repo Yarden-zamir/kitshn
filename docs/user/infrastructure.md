@@ -33,9 +33,24 @@ Keep one outside of Cloudflare too. As an owner, open **Settings → Copies**:
 
 Each download and each look at the key asks for your passkey, and every owner gets a message about it.
 
+### Also keep the copies on a machine
+
+A machine can keep the copies for you, so you need not remember to save one. Under **Settings → Copies**, choose **Choose a machine**. The window names everybody who can run commands on that machine, because they can read the copies there. The secrets stay locked without the recovery key. Confirm with your passkey. History has an entry, and every owner gets a message.
+
+- The machine keeps the newest 14 copies. It fetches each new one, and what it missed while it was offline.
+- kitshn never picks another machine by itself. If another computer takes the place of this one, choose it again.
+- **Stop**, **Change**, the removal of the machine and `kitshn service uninstall` delete no copy there. **Stop** says where the files are, so you can delete them.
+- Health says so when the machine is online and still lacks a copy that is older than a day.
+
+The machine needs a current version of the kitshn program. The window says so when it is too old.
+
+### When a copy did not work
+
 The section also says when a copy did not work and what to do. After more than two days without a working one, Health says so too.
 
-You can do the same in a terminal. Sign in with `kitshn login`, then run:
+### Copies in a terminal
+
+You can download a copy in a terminal too. Sign in with `kitshn login`, then run:
 
 ```sh
 kitshn export > kitshn.json
@@ -54,11 +69,21 @@ The terminal gives the key only while [combined approvals](combined-approvals.md
 
 Use this when the Worker, its data or the whole Cloudflare account is gone. You need three things:
 
-- **The copy.** Use your newest exported file. If the Cloudflare account still exists, look in its R2 bucket `kitshn` under `installation-copies/` for a newer one.
+- **The copy.** Use your newest exported file. If the Cloudflare account still exists, look in its R2 bucket `kitshn` under `installation-copies/` for a newer one. If [a machine keeps the copies](#also-keep-the-copies-on-a-machine), take the newest file there.
 - **The recovery key** of the kitshn that made the copy. It is in your password manager.
 - **A Cloudflare account** with a domain, a Zero Trust team and R2 turned on, and an API token for it. It can be another account.
 
 Apps on machines keep running the whole time.
+
+A machine keeps the copies in one of these folders. Look there as the user who runs kitshn:
+
+| System  | Folder                                         |
+| ------- | ---------------------------------------------- |
+| macOS   | `~/Library/Application Support/kitshn-copies/` |
+| Linux   | `~/.local/share/kitshn-copies/`                |
+| Windows | `%LOCALAPPDATA%\kitshn-copies\`                |
+
+On Linux, `XDG_DATA_HOME` of the service moves the folder. Inside is one folder for each kitshn, with a long ID as its name. Each file name starts with the time in UTC when kitshn made the copy, such as `2026-12-22T03-00-00-000Z-daily.json`. Copy the last one to `kitshn.json` in the folder where you run the installer.
 
 1. Download the newest installer:
 
@@ -96,7 +121,7 @@ Apps on machines keep running the whole time.
    | A Site without files | Publish it again. |
    | Combined approvals are off | [Turn them on](combined-approvals.md) again. Until then, shares that need them give nothing. |
 
-7. This kitshn has a recovery key of its own. Save it under **Settings → Copies**, and [export a new copy](#keep-a-copy-of-kitshn). Keep the earlier key as long as you keep an earlier copy.
+7. This kitshn has a recovery key of its own. Save it under **Settings → Copies**, and [export a new copy](#keep-a-copy-of-kitshn). Keep the earlier key as long as you keep an earlier copy. The machine that kept the copies goes on in the same folder once it is connected again.
 
 Without the map, use a terminal. `copies.returned` shows the list, and the last two commands resume:
 
@@ -126,7 +151,7 @@ KITSHN_IMPORT=kitshn.json KITSHN_IMPORT_REPLACE=1 KITSHN_HOST=kitshn.example.com
 
 When it asks for the recovery key, press Enter if this kitshn made the copy. An earlier kitshn had another key.
 
-kitshn first keeps a copy of its present state. If that fails, nothing changes. Its name ends with `-return.json`, and the same command with that file takes you back again. As long as that copy is there, kitshn also keeps the files that the Sites had, also of Sites that the older copy does not know. Go on with step 3 above. Machines, SSH and the recovery key stay as they are now.
+kitshn first keeps a copy of its present state. If that fails, nothing changes. Its name ends with `-return.json`, and the same command with that file takes you back again. As long as that copy is there, kitshn also keeps the files that the Sites had, also of Sites that the older copy does not know. Go on with step 3 above. Machines, SSH, the recovery key and the machine that keeps the copies stay as they are now.
 
 To go back only for one app, use [Go back](active-sites.md#go-back-to-an-earlier-time) on its page.
 

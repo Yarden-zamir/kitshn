@@ -433,7 +433,7 @@ describe("the copies of kitshn", () => {
     beforeUpdate: false,
     message: "The storage refused the copy.",
   });
-  const none = { missing: null, last: null, problem: null, keySeen: true } as const;
+  const none = { missing: null, last: null, problem: null, keySeen: true, machine: null } as const;
   const found = (copies: NonNullable<HealthInput["copies"]> | null) =>
     only("copies_failing", healthIssues(input({ copies })));
 
@@ -456,6 +456,57 @@ describe("the copies of kitshn", () => {
     ["a viewer who does not own kitshn", null],
   ] as const)("are no entry: %s", (_, copies) => {
     expect(found(copies)).toEqual([]);
+  });
+});
+
+describe("the machine that also keeps the copies", () => {
+  const DAYS = 24 * HOUR;
+  const machine = {
+    cardId: "box",
+    name: "box",
+    online: true,
+    looked: true,
+    newest: NOW - 4 * DAYS,
+    folder: "~/copies",
+    lacksSince: NOW - DAYS - 1,
+    problem: "disk-full",
+  } as const;
+  const found = (over: object) =>
+    only(
+      "copies_machine",
+      healthIssues(
+        input({
+          copies: {
+            missing: null,
+            last: { at: NOW, bytes: 1, unknown: [] },
+            problem: null,
+            keySeen: true,
+            machine: { ...machine, ...over },
+          },
+        }),
+      ),
+    );
+
+  it("is one entry with the reason once it lacks a copy that is older than a day", () => {
+    expect(found({})).toMatchObject([
+      {
+        when: "later",
+        name: "Copies on box",
+        text: "The disk of box is full. Make space there. kitshn tries again each hour.",
+        since: NOW - DAYS - 1,
+        fix: { kind: "copies" },
+      },
+    ]);
+    expect(found({ problem: null })).toMatchObject([{ text: expect.stringContaining("did not take") }]);
+  });
+
+  it.each([
+    ["offline, which has its own line", { online: false }],
+    ["a copy that is younger", { lacksSince: NOW - DAYS }],
+    ["nothing missing", { lacksSince: null, problem: null }],
+    ["it looks at this moment", { looked: false, problem: null }],
+  ])("is no entry: %s", (_, over) => {
+    expect(found(over)).toEqual([]);
   });
 });
 

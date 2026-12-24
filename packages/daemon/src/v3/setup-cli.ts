@@ -49,9 +49,11 @@ import {
 import { overview } from "kitshn/help";
 import { fetchSkill, showSkill } from "kitshn/skill";
 import { checkSkill, globalSkillPaths, installGlobalSkill, installRepoSkill } from "../skill.ts";
-import { ownSid } from "../winpipe.ts";
+import { onlyForThisUser } from "../winpipe.ts";
 import { restartRevisions } from "./connect.ts";
+import { copiesRoot } from "./copies.ts";
 import type { SetupCommand } from "./main.ts";
+import { errorText } from "./run.ts";
 import { sshInstall } from "./ssh.ts";
 
 const platform = ((): Platform => {
@@ -106,27 +108,14 @@ async function joinCommand(code: string | undefined, server: string | undefined)
     usage(
       "join needs the code of the join panel and the server:\n  kitshn join <code> --server https://kitshn.example.com",
     );
-  // K-623: Windows ignores file modes, so before the key goes in, only the user and SYSTEM get the folder, with no
-  // inherited access.
+  // K-623: before the key goes in.
   if (platform === "win32") {
     mkdirSync(dirname(paths.config), { recursive: true });
-    // SIDs, not names: SYSTEM has another name in some languages, and a bare user name can match a domain account.
-    const sid = ownSid();
-    if (sid === null) fail("kitshn cannot read the SID of this Windows account (K-623).");
-    const grant = spawnSync(
-      "icacls",
-      [
-        dirname(paths.config),
-        "/inheritance:r",
-        "/grant:r",
-        `*${sid}:(OI)(CI)F`,
-        "/grant:r",
-        "*S-1-5-18:(OI)(CI)F",
-      ],
-      { encoding: "utf8", windowsHide: true },
-    );
-    if (grant.status !== 0)
-      fail(`icacls could not protect ${dirname(paths.config)}: ${grant.stdout}${grant.stderr}`);
+    try {
+      onlyForThisUser(dirname(paths.config));
+    } catch (error) {
+      fail(errorText(error));
+    }
   }
   // K-1703: the key pair comes first, in machine.key.rekey before kitshn stores its public half, so a wrong code
   // never replaces a valid key. The next challenge that names it promotes it.
@@ -307,6 +296,9 @@ async function serviceCommand(action: string | undefined, args: ReadonlyArray<st
         ` (${paths.config} and machine.key hold the machine token and key; the data folder holds cloudflared,` +
         ` the apps and their data). Delete them with: rm -r ${folders.map((folder) => `"${folder}"`).join(" ")}`,
     );
+    const copies = copiesRoot(paths.data);
+    if (existsSync(copies))
+      console.log(`The copies of kitshn in ${copies} stay too. Somebody may need them to bring kitshn back.`);
   } else if (action === "restart") restartService(args.includes("--tunnel"));
   else if (action === "logs") showLogs(args, lines);
   else

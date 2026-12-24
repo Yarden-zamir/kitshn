@@ -1909,6 +1909,8 @@ it("the daily copy reads each row of the map at most once, and writes one", () =
       background: () => {},
       record: () => {},
       tellOwners: () => {},
+      live: () => null,
+      wake: () => {},
     });
     const cost = async (now: number) => {
       const before = meter.cost();

@@ -350,6 +350,10 @@ export type AdapterOperations = {
     readonly input: { readonly cardId: string; readonly volumes: boolean };
     readonly output: null;
   };
+  readonly "copies.keep_on": {
+    readonly input: { readonly cardId: string | null };
+    readonly output: { readonly cardId: string | null };
+  };
   readonly "copies.list": {
     readonly input: {};
     readonly output: {
@@ -358,6 +362,21 @@ export type AdapterOperations = {
         readonly at: number;
         readonly bytes: number;
         readonly reason: "daily" | "update" | "asked" | "return";
+      }>;
+    };
+  };
+  readonly "copies.machines": {
+    readonly input: {};
+    readonly output: {
+      readonly machines: globalThis.ReadonlyArray<{
+        readonly cardId: string;
+        readonly name: string;
+        readonly cannot: "offline" | "old-program" | null;
+        readonly readers: globalThis.ReadonlyArray<{
+          readonly name: string;
+          readonly kind: "everybody" | "group" | "machine" | "member";
+          readonly asks: boolean;
+        }>;
       }>;
     };
   };

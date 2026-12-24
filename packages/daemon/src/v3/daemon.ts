@@ -60,6 +60,7 @@ import { sitePlugin } from "./plugins/site.ts";
 import { servicePlugin, serviceActionContext } from "./plugins/service.ts";
 import { METRICS_INTERVAL_MS, Metrics, readHost } from "./metrics.ts";
 import { beamPlugin, desktopNotify, inboxOf, sweepStaleParts } from "./plugins/beam.ts";
+import { copiesRoot, copyKeeper } from "./copies.ts";
 import { dropDrainer } from "./drops.ts";
 import { DeliveryWorker } from "./deliveries.ts";
 import { commandHandler, daemonEnv } from "./event-command.ts";
@@ -560,6 +561,13 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   // One startup sweep of leftover `.part` files: beams and offline drops wait for it before they write their own.
   const swept = sweepStaleParts(inbox).catch(() => 0);
   const drops = dropDrainer({ identity, inbox, swept, notify, log });
+  const copies = copyKeeper({
+    identity,
+    root: copiesRoot(data),
+    log,
+    onReport: () => reportSoon(),
+    protect: async (folder) => (await import("../winpipe.ts")).onlyForThisUser(folder),
+  });
   const service = servicePlugin({ data, access, log, onPublished: () => host.refreshExposures() });
   const ports = portsPlugin({ data, runner, grants, publicAddresses: options.publicAddresses, log });
   const host = new PluginHost([
@@ -692,11 +700,13 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         ssh,
       };
       const session = sessionProblem(factsForSession);
+      const keptCopies = copies.report();
       if (connection === current)
         connection?.reportTunnel({
           sample: { observedAt, state: tunnelStatus(factsForSession) },
           ...(single === null ? {} : { singleMs: Math.max(0, observedAt - single) }),
           update: updates.waits(),
+          ...(keptCopies === undefined ? {} : { copies: keptCopies }),
         });
       const changed = session !== problems.session || ssh !== problems.ssh;
       problems = { session, ssh };
@@ -721,6 +731,11 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         void checkSessions();
       }
     }
+  };
+  /** A check that runs already can miss what is new now. */
+  const reportSoon = () => {
+    if (checking) checkAfterAccept = true;
+    else void checkSessions();
   };
   exposures.onChange((plugin) => {
     if (plugin === SESSION_EXPOSURE_PLUGIN) void checkSessions();
@@ -1023,6 +1038,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       sessionProblem: () => problems.session,
       sshProblem: () => problems.ssh,
       drops,
+      copies,
       facts: () => facts,
       containment,
       cardIssues: () => cardIssues.syncSnapshot(),
@@ -1041,8 +1057,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         accepted = true;
         machine.accept(handshake);
         keepCaKey(data, handshake.sshCaPublicKey);
-        if (checking) checkAfterAccept = true;
-        else void checkSessions();
+        reportSoon();
         void refreshVaultCache(identity, log);
         options.onAccepted?.();
       },

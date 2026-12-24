@@ -107,7 +107,7 @@ import {
   previewOf,
   withHostnames,
 } from "@kitshn/core";
-import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
+import { ACCESS_WINDOW_MS, type CopiesForMachine } from "@kitshn/core/client";
 import { DurableObject } from "cloudflare:workers";
 import {
   ATTEST_HEADER,
@@ -807,6 +807,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         const { targets, message } = ownersPush(sql, loadGraph(sql), memberId, did, Date.now());
         await this.deliverPush(targets, message, { urgency: "high", event: message.id });
       }),
+    live: (cardId) => this.bridge()?.copiesLive(cardId) ?? null,
+    wake: (cardId) => this.bridge()?.wakeCopies(cardId),
   });
   /** A copy of kitshn that comes back (return.ts). */
   private readonly returns = new Returns({
@@ -3192,6 +3194,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   }
                 });
               },
+              {
+                connected: (placeId, computer) => this.copies.machineConnected(placeId, computer),
+                said: (placeId, says) => this.copies.machineSaid(placeId, says),
+              },
             );
       // K-627: the first use after a wake. A socket that hibernated through a deploy sends no new `status`.
       this.connectOnce?.updateDaemons();
@@ -4490,6 +4496,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     await bucket.delete(stale.map((drop) => drop.key));
     const sql = this.ctx.storage.sql;
     for (const drop of stale) deleteDrop(sql, drop.id);
+  }
+
+  /** RPC of the Worker (`GET /connect/copies`): the copies of kitshn, when the machine of `clientId` keeps them. */
+  machineCopies(clientId: string): Promise<CopiesForMachine | null> {
+    return this.usage.run("copies.machine", null, () => this.copies.forMachine(clientId));
+  }
+
+  /** RPC of the Worker (`GET /connect/copies/<name>`): whether this login still gets the copies of kitshn. */
+  servesCopies(clientId: string): boolean {
+    return this.usage.run("copies.machine", null, () => this.copies.servesMachine(clientId));
   }
 
   /** RPC of the Worker (`GET /connect/drops`): the drops that wait for the machine of `clientId`, or null for none. */
@@ -5959,7 +5975,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       bridge
     )
       this.ctx.waitUntil(bridge.pushSubscriptions(loadGraph(this.ctx.storage.sql), Date.now()));
-    if (name === "pause.set") this.returned = awaitsResume(this.ctx.storage.sql);
+    if (name === "pause.set") {
+      this.returned = awaitsResume(this.ctx.storage.sql);
+      // No copy left during the Pause.
+      if (outcome.result.ok) this.copies.wakeMachine();
+    }
     const impact = this.impactOf(outcome.events);
     this.publish(outcome.events, impact);
     if (name === "files.delete") this.startPages();

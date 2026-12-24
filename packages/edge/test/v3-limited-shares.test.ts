@@ -99,6 +99,8 @@ const inputs: Record<string, object> = {
   "copies.make": {},
   "copies.recovery_key": {},
   "copies.returned": {},
+  "copies.machines": {},
+  "copies.keep_on": { cardId: null },
   "copies.read": { name: "2026-12-22T03-00-00-000Z-daily.json" },
   "pause.set": { paused: false },
 };
@@ -143,6 +145,8 @@ const WITHOUT_SHARE: Record<string, string> = {
   "copies.read": IN_PERSON,
   "copies.recovery_key": IN_PERSON,
   "copies.returned": IN_PERSON,
+  "copies.machines": IN_PERSON,
+  "copies.keep_on": IN_PERSON,
 };
 
 /** Its refusal must not answer "sharing" to a person who just tried to share. */

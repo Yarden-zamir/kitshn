@@ -129,6 +129,6 @@ An old computer that you keep still has the kitshn services, but kitshn refuses 
 
 Move or stop its workloads and preserve the data you need. Stop external plugins that recreate their cards. Remove or move hosted cards. Keep an independent way to reach the host.
 
-Run `kitshn service uninstall` locally as the service user. This removes the user services and the separate tunnel token file. The binary, configuration, machine key, local data and any SSH trust configuration remain. Protect them until you decide what to keep.
+Run `kitshn service uninstall` locally as the service user. This removes the user services and the separate tunnel token file. The binary, configuration, machine key, local data, any [copies of kitshn](infrastructure.md#also-keep-the-copies-on-a-machine) and any SSH trust configuration remain. Protect them until you decide what to keep.
 
 In **Machines**, open the machine details and select **Remove… → Remove machine**. This step cannot uninstall local services. Check for a remaining machine Member, its Wires and any provider resources before you dispose of the host.
