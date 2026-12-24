@@ -16,6 +16,7 @@ import {
   type Wire,
 } from "@kitshn/core/client";
 import { fail, usage } from "../cli-error.ts";
+import { pickNamed } from "./common.ts";
 import { UnconfirmedCommandError, type OpAnswer, type OpClient } from "./client.ts";
 import { endTime } from "./until.ts";
 
@@ -181,6 +182,13 @@ export interface AccessAdapter<View, Impact> {
 export function exact(state: VisibleState, kind: "card" | "member", text: string) {
   const match = findTargets(state, { kind, text }).exact;
   if (!match || match.kind !== kind) {
+    // Several of one name: this names them all.
+    if (kind === "card")
+      pickNamed(state.cards, text, "cards", (card) => ({
+        id: card.id,
+        label: "title" in card ? card.title : card.name,
+      }));
+    else pickNamed(state.members ?? [], text, "Members", ({ id, name: label }) => ({ id, label }));
     if (kind === "member" && text.toLowerCase().startsWith("repo:"))
       return fail(
         "No exact visible repository Member. Check the lowercase repo:owner/name ID with kitshn ls --kind member. The first trusted GitHub Actions call registers the repository. If it already ran, check which Members this caller can see.",

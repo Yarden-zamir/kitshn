@@ -357,6 +357,110 @@ describe("kitshn run", () => {
   });
 });
 
+describe("names on a command line", () => {
+  const twin = (id: string, name: string, roomId: string) => ({ id, name, look: "compose", roomId });
+  beforeEach(() => {
+    state = {
+      ...STATE,
+      rooms: [
+        { id: "r-home", name: "Home" },
+        { id: "r-team", name: "Team" },
+      ],
+      cards: [
+        twin("x7fk2p", "Climbing Log", "r-home"),
+        twin("q1w2e3", "Web", "r-home"),
+        twin("z9y8x7", "web", "r-team"),
+        // Its name is the id of another card.
+        twin("other", "q1w2e3", "r-team"),
+      ],
+    };
+  });
+  const refused = () => ({
+    json: { ok: false, error: { code: "not-found", message: "No card." } },
+    status: 404,
+  });
+
+  it.each([
+    [["restart"], "compose.restart"],
+    [["rollback"], "compose.rollback"],
+    [["redeploy"], "deploy.redeploy"],
+    [["jobs"], "jobs.list"],
+    [["logs", "--plugin", "compose"], "compose.logs"],
+    [["clip", "--clear", "--card"], "clipboard.clear"],
+    [["share", "localhost:3000", "--hostname", "h.example.com", "--card"], "localhost.share"],
+  ])("%s takes the name of a card, and its id wins", async ([command, ...flags], name) => {
+    for (const [word, id] of [
+      ["climbing-log", "x7fk2p"],
+      ["CLIMBING LOG", "x7fk2p"],
+      ["q1w2e3", "q1w2e3"],
+      ["nothing-has-this-name", "nothing-has-this-name"],
+    ]) {
+      const last = flags.at(-1) === "--card" ? [...flags, word!] : [word!, ...flags];
+      await cli(
+        [command!, ...last],
+        () => run({ jobs: [], retainedReleases: [], releaseTag: "r", commit: null }),
+        null,
+      );
+      expect(op(name)?.input, word).toMatchObject({ cardId: id });
+      // The map is asked without a request for approval.
+      if (command !== "clip") expect(op("state.read")?.headers["x-kitshn-no-ask"]).toBe("1");
+      await server!.close();
+    }
+    const last = flags.at(-1) === "--card" ? [...flags, "web"] : ["web", ...flags];
+    expect(await cli([command!, ...last], () => run({}), null)).toBe(EXIT.usage);
+    expect(lines.at(-1)).toContain("2 cards are named web: name one by id (q1w2e3 in Home, z9y8x7 in Team).");
+    expect(op(name)).toBeUndefined();
+  });
+
+  it("sends the word as it is when the caller cannot read the map", async () => {
+    server = await fakeKitshn((call) =>
+      call.path === "/op/state.read" ? refuse("no") : run({ releaseTag: null }),
+    );
+    const io = {
+      env: { KITSHN_SERVER: server.url, KITSHN_TOKEN: "id:secret" },
+      cwd: dir,
+      out: () => {},
+      err: () => {},
+      write: () => {},
+    };
+    expect(await runCli(["restart", "web"], io)).toBe(EXIT.ok);
+    expect(op("compose.restart")?.input).toEqual({ cardId: "web" });
+  });
+
+  it("runs an Action by the name of its card, and reads no map for an id", async () => {
+    const done = { kind: "done", exitCode: 0, signal: null, stdout: "", stderr: "" };
+    const only = (id: string) => (call: Recorded) =>
+      (call.input as { cardId?: string }).cardId === id ? run(done) : refused();
+    expect(await cli(["do", "climbing-log", "go", "--json"], only("x7fk2p"), null)).toBe(EXIT.ok);
+    await server!.close();
+    expect(await cli(["do", "x7fk2p", "go", "--json"], only("x7fk2p"), null)).toBe(EXIT.ok);
+    expect(op("state.read")).toBeUndefined();
+    await server!.close();
+    expect(await cli(["do", "web", "go", "--json"], only("x7fk2p"), null)).toBe(EXIT.usage);
+    expect(lines.at(-1)).toContain("2 cards are named web");
+  });
+
+  it("says that ls is no machine, names the machines and shows a line that works", async () => {
+    for (const [argv, line] of [
+      [["run", "ls"], "kitshn run box -- ls"],
+      [["run", "ls", "--", "-la"], "kitshn run box -- ls -la"],
+    ] as const) {
+      lines = [];
+      expect(await cli(argv, () => run({}), null)).toBe(EXIT.usage);
+      const said = lines.join("\n");
+      expect(said).toContain("No machine is named ls. The machines that you reach: box (place-1), ");
+      expect(said).toContain(`To run ls on box:\n  ${line}`);
+      expect(op("exec.run")).toBeUndefined();
+      await server!.close();
+    }
+    lines = [];
+    expect(await cli(["run", "box"], () => run({}), null)).toBe(EXIT.usage);
+    expect(lines.join("\n")).toContain("run needs a command after --, such as:\n  kitshn run box -- df -h");
+    // A line that runs nothing asks for no approval.
+    expect(op("state.read")?.headers["x-kitshn-no-ask"]).toBe("1");
+  });
+});
+
 describe("kitshn do", () => {
   it("keeps explicit stdin on the direct Action session without a structured edit", async () => {
     const machine = fakeMachine(echoJob(0));

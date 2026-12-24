@@ -40,28 +40,27 @@ describe("local argument checks", () => {
   });
   it("distinguishes a boolean --env prefix from a name=value pair before the command", () => {
     for (const scope of ["app", "daemon"] as const) {
-      const plan = planCompletion(["--env", "--target", "box", ""], scope);
-      expect(plan.command).toBeNull();
-      expect(plan.dynamic).toBeNull();
-      expect(plan.candidates.map((c) => c.value)).toContain("ssh-agent");
-      expect(planCompletion(["--env", "A=1", ""], scope).command).toBeNull();
-      expect(planCompletion(["--env", "A=1", "run", "--"], scope).command).toBe("run");
+      const words = (...line: string[]) => planCompletion(line, scope).candidates.map((c) => c.value);
+      expect(planCompletion(["--env", "--target", "box", ""], scope).wants).toBeNull();
+      expect(words("--env", "--target", "box", "")).toContain("ssh-agent");
+      expect(words("--env", "A=1", "")).toContain("run");
+      expect(words("--env", "A=1", "run", "--")).toContain("--cwd");
     }
   });
   it("plans prefix value flags like dispatch", () => {
     for (const scope of ["app", "daemon"] as const) {
       expect(planCompletion(["--dir", ""], scope)).toMatchObject({
-        command: null,
         files: "dirs",
-        dynamic: null,
+        wants: null,
       });
       const pending = planCompletion(["--dir", "deploy", ""], scope);
-      expect(pending.command).toBeNull();
       expect(pending.candidates.map((c) => c.value)).toContain("check");
       expect(planCompletion(["--dir", "deploy", "check", "--"], scope)).toEqual(
         planCompletion(["check", "--dir", "deploy", "--"], scope),
       );
-      expect(planCompletion(["--app", "deploy", "try", "--"], scope).command).toBe("try");
+      expect(
+        planCompletion(["--app", "deploy", "try", "--"], scope).candidates.map((c) => c.value),
+      ).toContain("--upstream");
     }
   });
   it.each([

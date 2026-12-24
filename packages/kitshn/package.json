@@ -16,6 +16,7 @@
     "./ssh-agent": "./src/ssh-agent.ts",
     "./ssh-key": "./src/ssh-key.ts",
     "./commands": "./src/v3/commands.ts",
+    "./completion": "./src/v3/completion.ts",
     "./grammar": "./src/v3/grammar.ts",
     "./help": "./src/v3/help.ts",
     "./install-hint": "./src/v3/install-hint.ts",

@@ -108,7 +108,11 @@ async function cli(...argv: string[]) {
   });
   return { code, out, err };
 }
-const tab = (...words: string[]) => cli("__complete", "--shell", "bash", "--", ...words);
+/** What a Tab offers besides flags, as values alone. */
+const names = async (...words: string[]) => {
+  const { out, ...rest } = await cli("__complete", "--shell", "bash", "--", ...words);
+  return { ...rest, out: out.filter((line) => !line.startsWith("--")) };
+};
 describe("passive readiness", () => {
   it("lists generated checks without a configured server", async () => {
     const out: string[] = [];
@@ -151,7 +155,7 @@ describe("passive readiness", () => {
     );
     expect(result.code).toBe(EXIT.ok);
     expect(result.out.join("\n")).not.toMatch(/kitshn connection|passkey|http/);
-    expect(server.calls[1]?.input).toEqual({
+    expect(server.calls[2]?.input).toEqual({
       _passive: true,
       call: {
         op: "wire.set",
@@ -240,13 +244,16 @@ describe("passive readiness", () => {
       observedAt: null,
       action: "check-route",
     });
-    expect(server.calls.map((c) => c.path)).toEqual(["/mcp", "/op/state.readiness"]);
-    expect(server.calls[1]?.input).toEqual({
+    expect(server.calls.map((c) => c.path)).toEqual(["/mcp", "/op/state.read", "/op/state.readiness"]);
+    expect(server.calls[2]?.input).toEqual({
       _passive: true,
       call: { op: "exec.forward", input: { cardId: "box", port: 8080 } },
     });
     expect((await cli("ready", "exec.run", "box", "private")).code).toBe(EXIT.usage);
-    expect(server.calls).toHaveLength(2);
+    expect(server.calls).toHaveLength(3);
+    // The name of a card or a machine stands for its id.
+    await cli("ready", "exec.run", "kitchen");
+    expect(server.calls.at(-1)?.input).toMatchObject({ call: { input: { cardId: "box" } } });
   });
 });
 
@@ -373,7 +380,7 @@ describe("scoped Action discovery", () => {
     expect((await cli("ls", "--kind", "machine")).out).toEqual(["card  Kitchen (box)"]);
     expect((await cli("show", "Kitchen", "--kind", "machine")).code).toBe(EXIT.ok);
     expect((await cli("show", "edge", "--kind", "machine")).code).toBe(EXIT.failed);
-    expect((await tab("ls", "--kind", "machine", "")).out).toEqual([":", "Kitchen"]);
+    expect((await names("ls", "--kind", "machine", "")).out).toEqual([":", "Kitchen"]);
   });
   it.each([
     ["member", "Private member", "member-test"],
@@ -410,51 +417,56 @@ describe("scoped Action discovery", () => {
       );
   });
   it("completes typed choices without executing a search or suggesting hidden Actions", async () => {
-    expect((await tab("do", "groceries", "")).out).toEqual([":", "search"]);
-    expect((await tab("do", "groceries", "search", "query=milk", "")).out).toEqual([
-      ":nospace",
+    expect((await names("do", "groceries", "")).out).toEqual([":", "search"]);
+    expect((await names("do", "groceries", "search", "query=milk", "")).out).toEqual([
+      ":",
       "area=",
+      "area=produce",
+      "area=dairy",
       "count=",
     ]);
-    expect((await tab("do", "groceries", "search", "query", "=", "area", "")).out).toEqual([
-      ":nospace",
-      "area=",
-      "count=",
-    ]);
-    expect((await tab("do", "groceries", "search", "area=d")).out).toEqual([":", "area=dairy"]);
-    expect((await tab("do", "groceries", "search", "area", "=", "d")).out).toEqual([":", "dairy"]);
-    expect((await tab("do", "groceries", "search", "area", "=")).out).toEqual([":", "produce", "dairy"]);
-    expect(server.calls.filter((c) => c.path === "/op/state.read")).toHaveLength(2);
-    expect((await tab("do", "groceries", "search", "=")).out).toEqual([":"]);
-    expect((await tab("do", "groceries", "search", "--detach", "=")).out).toEqual([":"]);
-    expect((await tab("do", "groceries", "internal", "")).out).toEqual([":"]);
+    expect((await names("do", "groceries", "search", "area=d")).out).toEqual([":", "area=dairy"]);
+    // The bash script sends the line, and gets only what bash replaces of it.
+    const bash = await cli(
+      "__complete",
+      "--shell",
+      "bash",
+      "--cur",
+      "d",
+      "--",
+      " do groceries search area=d",
+    );
+    expect(bash.out).toEqual([":", "dairy\t\tInputs\t"]);
+    expect(server.calls.filter((c) => c.path === "/op/state.read")).toHaveLength(1);
+    expect((await names("do", "groceries", "search", "=")).out).toEqual([":\tNo match for =."]);
+    expect((await names("do", "groceries", "internal", "")).out).toEqual([":"]);
     expect(server.calls.filter((c) => c.path !== "/mcp").every((c) => c.path === "/op/state.read")).toBe(
       true,
     );
   });
   it("respects the target kind when completing searches", async () => {
-    expect((await tab("ls", "--kind", "room", "")).out).toEqual([":", "home", "work"]);
-    expect((await tab("show", "--kind=action", "")).out).toEqual([":", "search"]);
-    expect((await tab("show", "--kind", "member", "")).out).toEqual([":", "member-test"]);
+    expect((await names("ls", "--kind", "room", "")).out).toEqual([":", "Home", "Work"]);
+    expect((await names("show", "--kind=action", "")).out).toEqual([":", "search"]);
+    expect((await names("show", "--kind", "member", "")).out).toEqual([":", "private-member"]);
     const cache = join(root, "kitshn", "complete");
     for (const file of readdirSync(cache))
-      expect(readFileSync(join(cache, file), "utf8")).not.toContain("member-test");
+      expect(readFileSync(join(cache, file), "utf8")).not.toMatch(/member-test|Private member/);
   });
-  it("invalidates labels after the server changes visibility or withdraws support", async () => {
-    expect((await tab("do", "")).out).toContain("groceries");
-    expect((await tab("do", "")).out).toContain("groceries");
+  it("shows after the next read what the server changed, or that it withdrew support", async () => {
+    const refresh = () => cli("__complete", "--refresh");
+    // Two cards are named Shopping, so the id stands on the line.
+    expect((await names("do", "")).out).toEqual([":", "groceries"]);
+    expect((await names("do", "groceries", "search", "area=")).out).toContain("area=dairy");
     expect(server.calls.filter((c) => c.path === "/op/state.read")).toHaveLength(1);
-    expect((await tab("do", "groceries", "search", "area=")).out).toContain("area=dairy");
-    scope = "viewer-b";
     allowed = false;
-    expect((await tab("do", "groceries", "search", "area=")).out).toEqual([":"]);
-    expect((await tab("do", "")).out).toEqual([":"]);
-    scope = "viewer-a";
+    await refresh();
+    expect((await names("do", "")).out).toEqual([":\tNothing to choose here."]);
     advertised = false;
     server.calls.length = 0;
-    expect((await tab("do", "")).out).toEqual([":"]);
+    await refresh();
+    expect((await names("do", "")).out[0]).toMatch(/^:\tYou cannot read the names/);
     expect((await cli("ls")).code).toBe(EXIT.failed);
-    expect(server.calls.map((c) => c.path)).toEqual(["/mcp", "/mcp"]);
+    expect(new Set(server.calls.map((c) => c.path))).toEqual(new Set(["/mcp"]));
   });
   it("allows known IDs on older servers without requiring discovery", async () => {
     advertised = false;

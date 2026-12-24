@@ -13,6 +13,7 @@ import {
   askResubmits,
   sessionHostname,
 } from "@kitshn/core/client";
+import { wordsFor } from "@kitshn/core/discovery";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -39,6 +40,7 @@ import {
   dataOf,
   isRecord,
   nameWithId,
+  pickNamed,
   safeText,
   usage,
   type CliIo,
@@ -200,8 +202,12 @@ const text = (value: unknown) => (typeof value === "string" ? value : "");
 const list = (value: unknown) => (Array.isArray(value) ? value.filter(isRecord) : []);
 
 /** The parts of `state.read` that the CLI reads. The Worker owns its schema, so this reads loosely. */
-export async function readState(client: OpClient, input: { readonly _passive?: true } = {}) {
-  const state = await callData(client, "state.read", input);
+export async function readState(
+  client: OpClient,
+  input: { readonly _passive?: true } = {},
+  options?: CallOptions,
+) {
+  const state = await callData(client, "state.read", input, options);
   if (!isRecord(state)) return fail("state.read answered with no state.");
   const asks = (value: unknown): AskRef[] =>
     list(value).map((ask) => ({
@@ -286,32 +292,26 @@ export async function readState(client: OpClient, input: { readonly _passive?: t
   };
 }
 
-/** The place card of `target`: its id, or the name of the machine (exact, then in any case). */
-export function findPlace(places: readonly Place[], target: string): Place | null {
-  const byId = places.find((place) => place.placeId === target);
-  if (byId !== undefined) return byId;
-  for (const same of [
-    (name: string) => name === target,
-    (name: string) => name.toLowerCase() === target.toLowerCase(),
-  ]) {
-    const named = places.filter((place) => same(place.name));
-    if (named.length === 1) return named[0]!;
-    if (named.length > 1)
-      return usage(
-        `${named.length} machines are named ${target}: name one by id (${named.map((place) => place.placeId).join(", ")}).`,
-      );
-  }
-  return null;
-}
+/** The place card of `target`: its id, or the name of the machine. */
+export const findPlace = (places: readonly Place[], target: string): Place | null =>
+  pickNamed(places, target, "machines", ({ placeId: id, name: label }) => ({ id, label }));
 
 /** The place card of a machine name or place card id. Any other card fails with what it is. */
 export async function placeOf(client: OpClient, target: string): Promise<string> {
   return (await machineOf(client, target)).placeId;
 }
 
-/** The machine of a name or place card id, with whether it is online. Any other card fails with what it is. */
-export async function machineOf(client: OpClient, target: string): Promise<Place> {
-  const { places, cards } = await readState(client);
+/**
+ * The machine of a name or place card id, with whether it is online. Any other card fails with what it is. `command`: the
+ * words after `kitshn run <target>`, so that a line with no machine gets one that works.
+ */
+export async function machineOf(
+  client: OpClient,
+  target: string,
+  command?: readonly string[],
+): Promise<Place> {
+  // A line with no command starts nothing, so it must not ask for an approval either.
+  const { places, cards } = await readState(client, {}, command?.length === 0 ? { noAsk: true } : {});
   const place = findPlace(places, target);
   if (place !== null) return place;
   const card = cards.find((entry) => entry.id === target);
@@ -322,7 +322,13 @@ export async function machineOf(client: OpClient, target: string): Promise<Place
     );
   }
   const known = places.map((entry) => nameWithId(entry.name, entry.placeId)).join(", ");
-  return usage(`No machine is named ${target}. The machines that you reach: ${known || "none"}.`);
+  const unknown = `No machine is named ${safeText(target)}. The machines that you reach: ${known || "none"}.`;
+  const [here] = places.toSorted((a, b) => Number(b.connected) - Number(a.connected));
+  if (command === undefined || here === undefined) return usage(unknown);
+  const word = wordsFor(places.map(({ placeId: id, name: label }) => ({ id, label })));
+  const name = [...word].find(([place]) => place.id === here.placeId)![1];
+  const line = shellLine(["kitshn", "run", name, "--", target, ...command].map(safeText));
+  throw new UsageError(`${unknown}\nTo run ${safeText(target)} on ${name}:\n  ${line}`, false);
 }
 
 /** The card of `kitshn stats`: a machine (by name or id), or a Compose app. Any other card fails with what it is. */
@@ -330,21 +336,42 @@ export async function statsTarget(
   client: OpClient,
   target: string,
 ): Promise<{ readonly cardId: string; readonly kind: "place" | "compose"; readonly name: string }> {
-  const { places, cards } = await readState(client);
-  const place = findPlace(places, target);
+  const state = await readState(client);
+  const place = findPlace(state.places, target);
   if (place !== null) return { cardId: place.placeId, kind: "place", name: place.name };
-  const card = cards.find((entry) => entry.id === target);
+  const card = findCard(state, target);
   if (card?.look === "compose") return { cardId: card.id, kind: "compose", name: card.title };
-  if (card !== undefined)
+  if (card !== null)
     return usage(
       `${nameWithId(card.title, card.id)} is a ${card.look} card: stats reads a machine or a Compose app.`,
     );
   return usage(`No machine or card is named ${target}.`);
 }
 
-/** A machine name becomes its place card; any other card id stays as it is. */
-async function cardOf(client: OpClient, target: string): Promise<string> {
-  return findPlace((await readState(client)).places, target)?.placeId ?? target;
+/** The card that `word` names: a machine or any other card, by its id or its name. */
+export const findCard = (
+  { cards, rooms }: Pick<Awaited<ReturnType<typeof readState>>, "cards" | "rooms">,
+  word: string,
+) =>
+  pickNamed(cards, word, "cards", ({ id, title: label, roomId }) => ({
+    id,
+    label,
+    where: rooms.find((room) => room.id === roomId)?.name,
+  }));
+
+/**
+ * The id of the card that `word` names. The map answers without an approval request. A caller that cannot read it, such
+ * as a service token, names the card by its id, so `word` then goes to the op as it is.
+ */
+export async function cardIdOf(client: OpClient, word: string): Promise<string> {
+  let state;
+  try {
+    state = await readState(client, {}, { noAsk: true });
+  } catch (error) {
+    if (error instanceof CliError) return word;
+    throw error;
+  }
+  return (findPlace(state.places, word)?.placeId ?? findCard(state, word)?.id) || word;
 }
 
 // ── Sessions ────────────────────────────────────────────────────────────────
@@ -599,7 +626,18 @@ async function finishRun(
 
 /** `kitshn run <machine|card> -- <command...>`: `exec.run` on the place card. */
 export async function run(remote: Remote, target: string, argv: readonly string[], flags: RunFlags) {
-  const machine = await machineOf(remote.client, target);
+  const machine = await machineOf(remote.client, target, flags.sh === undefined ? argv : undefined).catch(
+    (error: unknown) => {
+      // Who cannot read the map still learns what the line lacks.
+      if (argv.length > 0 || flags.sh !== undefined || error instanceof UsageError) throw error;
+      return null;
+    },
+  );
+  if (machine === null || (argv.length === 0 && flags.sh === undefined))
+    throw new UsageError(
+      `run needs a command after --, such as:\n  ${shellLine(["kitshn", "run", safeText(target), "--", "df", "-h"])}`,
+      false,
+    );
   const cardId = machine.placeId;
   const command = runArgv(machine, argv, flags.sh);
   const route = flags.json || flags.detach ? null : await sessionRoute(remote);
@@ -624,7 +662,7 @@ export async function run(remote: Remote, target: string, argv: readonly string[
 /** `kitshn do <card> <action> [name=value...]`: `action.<name>`, with the argv that the card body holds. */
 export async function doAction(
   remote: Remote,
-  cardId: string,
+  card: string,
   action: string,
   pairs: readonly string[],
   flags: RunFlags,
@@ -642,8 +680,19 @@ export async function doAction(
   const name = `action.${action}`;
   const route = flags.json || flags.detach ? null : await sessionRoute(remote);
   const { input, key } = await runInput(flags);
-  const data = await callData(remote.client, name, { cardId, params, ...input });
-  return finishRun(remote, name, cardId, data, key, route, flags);
+  const send = (cardId: string) => remote.client.call(name, { cardId, params, ...input });
+  let cardId = card;
+  let answer = await send(cardId);
+  // Only a name needs the map, so a script that gives the id pays for no read.
+  if (
+    !answer.ok &&
+    "error" in answer &&
+    (answer.error.code === "not-found" || answer.error.code === "invalid")
+  ) {
+    cardId = await cardIdOf(remote.client, card);
+    if (cardId !== card) answer = await send(cardId);
+  }
+  return finishRun(remote, name, cardId, dataOf(remote.client, name, answer), key, route, flags);
 }
 
 // ── ssh ─────────────────────────────────────────────────────────────────────
@@ -936,10 +985,11 @@ export async function forward(remote: Remote, target: string, ports: string) {
 }
 
 /** `kitshn connect <port card> [--port <local>]`: one Session of `ports.connect`, each local connection a stream. */
-export async function connect(remote: Remote, cardId: string, local: number | null) {
-  const card = (await readState(remote.client)).cards.find((entry) => entry.id === cardId);
-  const label = nameWithId(card?.title, cardId);
-  if (card === undefined || card.look !== "port") return usage(`${label} is no port card that you reach.`);
+export async function connect(remote: Remote, target: string, local: number | null) {
+  const card = findCard(await readState(remote.client), target);
+  const label = card === null ? safeText(target) : nameWithId(card.title, card.id);
+  if (card === null || card.look !== "port") return usage(`${label} is no port card that you reach.`);
+  const cardId = card.id;
   const body = configOf(card, "workload");
   if (body["protocol"] === "udp") return usage(`${label} is a UDP port; kitshn connect carries TCP only.`);
   const port =
@@ -1339,7 +1389,7 @@ export async function jobs(
   const { client, io } = remote;
   const [target, jobId] = args;
   if (target === undefined) return usage("jobs needs a machine or a card.");
-  const cardId = await cardOf(client, target);
+  const cardId = await cardIdOf(client, target);
   if (command === null && jobId === undefined) {
     const data = await callData(client, "jobs.list", { cardId });
     const rows = isRecord(data) ? list(data["jobs"]) : [];
@@ -1514,7 +1564,7 @@ const LAST_READ_MS = 3000;
 /** The op errors that another read can get past. */
 const PASSING: ReadonlySet<OpError["code"]> = new Set(["internal", "paused", "offline"]);
 
-const isRedirect = (error: unknown) =>
+export const isRedirect = (error: unknown) =>
   error instanceof TypeError &&
   (Reflect.get(error, "code") === "UnexpectedRedirect" ||
     (error.cause instanceof Error && error.cause.message === "unexpected redirect"));

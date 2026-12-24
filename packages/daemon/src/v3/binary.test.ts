@@ -116,7 +116,7 @@ describe("the compiled daemon", () => {
     expect(vault.stdout).toContain("kitshn vault - read and set the keys of your stores");
     const tab = run("__complete", "--shell", "bash", "--", "sta");
     expect(tab.status, tab.stderr).toBe(0);
-    expect(tab.stdout).toBe(":\nstats\nstate\nstatus\n");
+    expect(tab.stdout).toBe(":\nstate\nstats\nstatus\n");
     expect(tab.stderr).toBe("");
   });
 

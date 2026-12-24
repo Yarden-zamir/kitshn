@@ -194,7 +194,7 @@ const coverage: Record<string, Coverage> = {
     "Help cannot determine current access.",
   ],
   "app:__complete": [
-    "Returns shell suggestions and can cache authorized names.",
+    "Returns shell suggestions, and keeps authorized names for the next Tab.",
     "Check the candidates returned to the shell.",
     "Internal shell interface. No standalone user example.",
   ],

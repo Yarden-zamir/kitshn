@@ -19,7 +19,10 @@ export const GROUPS = [
 ] as const;
 export type Group = (typeof GROUPS)[number];
 
-/** What a word completes to. The dynamic kinds ask kitshn (completion.ts); `file` and `dir` let the shell complete. */
+/**
+ * What a word completes to: names from kitshn (completion.ts), `file` and `dir` of the shell, a fixed list, or free
+ * text. Every flag with a value and every word of a command has one: help.test.ts goes through all of them.
+ */
 export type Completes =
   | "machine"
   | "card"
@@ -35,27 +38,49 @@ export type Completes =
   | "tool"
   | "room"
   | "ask"
+  | "job"
+  | "wire"
+  /** What `ls` and `show` find: a card, or the kind that `--kind` names. */
+  | "target"
+  /** `<param>=<value>` of the Action before it. */
+  | "param"
   | "command"
   | "shell"
   | "file"
   | "dir"
   /** `cp`: a local path, or `<machine>:<path>`. */
   | "cp-end"
-  | { readonly values: readonly string[] };
+  /** `ssh`: `<machine>`, or `<user>@<machine>`. */
+  | "ssh-end"
+  /** A card of one of these kinds (`cardLook`). */
+  | { readonly look: readonly string[] }
+  /** One of these and nothing else. */
+  | { readonly values: readonly string[] }
+  /** Any text, such as one of these. */
+  | { readonly like: readonly string[] }
+  /** Any text. The shell shows what goes here: this, or the `about` of a flag. */
+  | { readonly text: string }
+  | "text";
 
-export interface FlagSpec {
+export type FlagSpec = {
   readonly requiresTarget?: true;
   /** The long name, without `--`. */
   readonly name: string;
   readonly short?: string;
-  /** The placeholder of its value; a flag with none is a switch. */
-  readonly value?: string;
   readonly multiple?: true;
+  /** The flags that make no sense next to this one, for completion. `--` stands for a command after it. */
+  readonly not?: readonly string[];
   /** Subcommand names that use this flag. An empty name means the parent form. */
   readonly only?: readonly string[];
   readonly about: string;
-  readonly completes?: Completes;
-}
+} & (
+  | {
+      /** The placeholder of its value; a flag with none is a switch. */
+      readonly value: string;
+      readonly completes: Completes;
+    }
+  | { readonly value?: undefined; readonly completes?: undefined }
+);
 
 interface Operands {
   /** Positional count after the command or subcommand. Defaults to zero. */
@@ -67,6 +92,7 @@ interface Operands {
 export interface SubSpec extends Operands {
   readonly name: string;
   readonly about: string;
+  /** What each positional completes to. The last one repeats while the arity takes more. */
   readonly args?: readonly Completes[];
 }
 
@@ -107,10 +133,16 @@ export const SERVER_FLAGS: readonly FlagSpec[] = [
   {
     name: "server",
     value: "url",
+    completes: "text",
     about: "the HTTP or HTTPS URL of the kitshn server (default: KITSHN_SERVER)",
   },
   { name: "passkey", about: "call through the passkey route (after kitshn login --passkey)" },
-  { name: "intent", value: "text", about: "tell the approver why, if the call waits for approval" },
+  {
+    name: "intent",
+    value: "text",
+    completes: "text",
+    about: "tell the approver why, if the call waits for approval",
+  },
 ];
 
 /** `--as-machine` of the daemon binary: act as this whole machine, with the token of machine.json. */
@@ -123,11 +155,34 @@ export const HELP_FLAG: FlagSpec = { name: "help", short: "h", about: "show this
 
 const SHELLS = ["zsh", "bash", "fish"] as const;
 
+/** The operations of `kitshn ready` (`readinessOperations` of the core) and the guides of `kitshn skill show`. */
+const READY_OPS = ["wire.set", "wire.delete", "exec.run", "exec.forward", "release.activate"];
+const SKILL_GUIDES = [
+  "accounts",
+  "actions",
+  "active-sites",
+  "app-identity",
+  "cards",
+  "combined-approvals",
+  "copy-site",
+  "deploy-app",
+  "events",
+  "google-login",
+  "infrastructure",
+  "local-cli",
+  "machines",
+  "places",
+  "proxies",
+  "remote",
+  "site-examples",
+];
+
 const DIR: FlagSpec = { name: "dir", value: "app", about: "the app folder (default: .)", completes: "dir" };
 const JSON_FLAG: FlagSpec = { name: "json", about: "print JSON" };
 const TIMEOUT: FlagSpec = {
   name: "timeout",
   value: "s",
+  completes: { like: ["60", "300"] },
   about: "limit the command to this many seconds (without --detach)",
 };
 const SECRETS: FlagSpec = {
@@ -137,7 +192,11 @@ const SECRETS: FlagSpec = {
   about: "put the keys of a store in the env (repeat, or a,b)",
   completes: "stores",
 };
-const DETACH: FlagSpec = { name: "detach", about: "start it as a Job and return its id" };
+const DETACH: FlagSpec = {
+  name: "detach",
+  about: "start it as a Job and return its id",
+  not: ["timeout", "sync", "no-stdin", "stdin"],
+};
 const NOTIFY: FlagSpec = {
   name: "notify",
   about: "push to you, or to the person who joined your machine, when it ends",
@@ -177,6 +236,7 @@ const IDENTITY_NOTES = [
 const DAEMON_SERVER: FlagSpec = {
   name: "server",
   value: "url",
+  completes: "text",
   about: "the HTTP or HTTPS URL of the kitshn server (default: machine.json)",
 };
 
@@ -196,6 +256,8 @@ const WIRE_FLAGS: readonly FlagSpec[] = [
   {
     name: "until",
     value: "time",
+    completes: { like: ["1h", "3d", "friday"] },
+    not: ["permanent"],
     about: 'end the access: 3d, friday (the end of that day here), "friday 18:00" or 2099-01-01T12:00Z',
   },
   { name: "permanent", about: "set no expiry" },
@@ -206,16 +268,16 @@ const WIRE_FLAGS: readonly FlagSpec[] = [
     completes: "wire-op",
     about: "replace the operation list with these patterns (repeat once per pattern)",
   },
-  { name: "unrestricted", about: "clear the operation filter for this level" },
+  { name: "unrestricted", about: "clear the operation filter for this level", not: ["op"] },
   {
     name: "approver",
     value: "member",
     completes: "member",
     about: "require approval from this Member",
   },
-  { name: "no-approver", about: "clear the approver" },
+  { name: "no-approver", about: "clear the approver", not: ["approver"] },
   { name: "require-passkey", about: "require a passkey to use this Wire" },
-  { name: "no-require-passkey", about: "clear the Wire’s passkey requirement" },
+  { name: "no-require-passkey", about: "clear the Wire’s passkey requirement", not: ["require-passkey"] },
 ];
 const ACCESS_CONDITIONS = ["grant", "edit"] as const;
 const ACCESS_CHANGES = [...ACCESS_CONDITIONS, "revoke"];
@@ -230,10 +292,10 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     serverFlags: ["server"],
     arity: [0, 1],
     usage: ["ls [query] [--kind <kind>] [--cursor <number>] [--json]"],
-    args: ["card"],
+    args: ["target"],
     flags: [
       TARGET_KIND,
-      { name: "cursor", value: "number", about: "continue from the previous list" },
+      { name: "cursor", value: "number", completes: "text", about: "continue from the previous list" },
       JSON_FLAG,
     ],
     examples: ["kitshn ls groceries", "kitshn ls --kind machine", "kitshn ls --kind action --json"],
@@ -248,7 +310,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     serverFlags: ["server"],
     arity: [1, 2],
     usage: ["show <target> [--kind <kind>] [--json]", "show <card> <action> [--json]"],
-    args: ["card", "action"],
+    args: ["target", "action"],
     flags: [TARGET_KIND, JSON_FLAG],
     examples: ["kitshn show groceries", "kitshn show groceries search"],
     notes: ["Use an exact ID, unique name or host. Choose the card and Action to see the required inputs."],
@@ -263,7 +325,9 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     arity: [0, 3],
     subcommands: [
       { name: "wire.set", arity: 2, args: ["card", "member"], about: "check an explicit Card grant" },
+      { name: "wire.delete", arity: 1, args: ["wire"], about: "check the removal of a Wire" },
     ],
+    args: [{ values: READY_OPS }, "card", { text: "a TCP port, a release or a Member" }],
     usage: [
       "ready wire.set <card-id> <member-id> --level <level> (--until <time> | --permanent) [flags]",
       "ready [<operation> <card-id> [<value>]] [--json]",
@@ -313,7 +377,12 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     usage: ["check [--dir <app>] [--server <url>]"],
     flags: [
       DIR,
-      { name: "server", value: "url", about: "also check plugin configs, env values and the stored recipe" },
+      {
+        name: "server",
+        value: "url",
+        completes: "text",
+        about: "also check plugin configs, env values and the stored recipe",
+      },
     ],
     examples: ["kitshn check", "kitshn check --dir apps/web --server https://kitshn.example.com"],
   },
@@ -330,6 +399,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       {
         name: "server",
         value: "url",
+        completes: "text",
         about: "add the Rooms, Members, store keys and plugins of that kitshn",
       },
     ],
@@ -346,17 +416,29 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
     flags: [
       DIR,
-      { name: "app", value: "key", about: "the app of the recipe to run" },
-      { name: "port", value: "n", about: "the local port" },
-      { name: "env", value: "KEY=VALUE", multiple: true, about: "an env value over .env.local (repeat)" },
+      { name: "app", value: "key", completes: "text", about: "the app of the recipe to run" },
+      { name: "port", value: "n", completes: "text", about: "the local port" },
+      {
+        name: "env",
+        value: "KEY=VALUE",
+        completes: "text",
+        multiple: true,
+        about: "an env value over .env.local (repeat)",
+      },
       { name: "check", about: "stop after the route check" },
       {
         name: "upstream",
         value: "url",
+        completes: { like: ["http://localhost:5173", "http://localhost:3000"] },
         about: "serve an Active Site with a local HTTP dev server instead of its build",
       },
       { name: "no-build", about: "skip the build command of a site or cf-app" },
-      { name: "server", value: "url", about: "warn about values that the stored recipe does not trust" },
+      {
+        name: "server",
+        value: "url",
+        completes: "text",
+        about: "warn about values that the stored recipe does not trust",
+      },
     ],
     examples: ["kitshn try", "kitshn try --app web --port 3000 --env DEBUG=1", "kitshn try --check"],
   },
@@ -369,10 +451,11 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     usage: ["deploy [--dir <app>] [--app <key>] [--wait-for-approval <s>]"],
     flags: [
       DIR,
-      { name: "app", value: "key", about: "deploy only this app of the recipe" },
+      { name: "app", value: "key", completes: "text", about: "deploy only this app of the recipe" },
       {
         name: "wait-for-approval",
         value: "s",
+        completes: { like: ["120", "600"] },
         about: "wait up to this many seconds per local Worker upload or deploy Ask (maximum 86400)",
       },
     ],
@@ -392,7 +475,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     usage: ["apply [--dir <dir>] [--app <key>] [--machine <name>]"],
     flags: [
       DIR,
-      { name: "app", value: "key", about: "apply only this app of the recipe" },
+      { name: "app", value: "key", completes: "text", about: "apply only this app of the recipe" },
       {
         name: "machine",
         value: "name",
@@ -426,9 +509,14 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     server: true,
     arity: 1,
     usage: ["rollback <card> [--release <tag>] [--dir <app>]"],
-    args: ["card"],
+    args: [{ look: ["compose"] }],
     flags: [
-      { name: "release", value: "tag", about: "the release (default: the one before the active one)" },
+      {
+        name: "release",
+        value: "tag",
+        completes: "text",
+        about: "the release (default: the one before the active one)",
+      },
       DIR,
     ],
     examples: ["kitshn rollback my-app-prod", "kitshn rollback my-app-prod --release r-41"],
@@ -441,8 +529,10 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     server: true,
     arity: 1,
     usage: ["restart <card> [--service <name>]"],
-    args: ["card"],
-    flags: [{ name: "service", value: "name", about: "restart only this Compose service" }],
+    args: [{ look: ["compose"] }],
+    flags: [
+      { name: "service", value: "name", completes: "text", about: "restart only this Compose service" },
+    ],
     examples: ["kitshn restart my-app-prod", "kitshn restart my-app-prod --service worker"],
   },
   {
@@ -455,11 +545,19 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     usage: ["logs <card> [--plugin <kind>] [--live | --tail <n>] [--dir <app>]"],
     args: ["card"],
     flags: [
-      { name: "plugin", value: "kind", about: "the plugin of the card, such as compose" },
+      {
+        name: "plugin",
+        value: "kind",
+        completes: { like: ["compose", "service", "cf-app"] },
+        not: ["dir"],
+        about: "the plugin of the card, such as compose",
+      },
       { name: "live", about: "follow new lines" },
       {
         name: "tail",
         value: "n",
+        completes: { like: ["50", "200", "1000"] },
+        not: ["live"],
         about: "Compose and supervised service history (1 to 5000 lines, default 200)",
       },
       DIR,
@@ -487,7 +585,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     server: true,
     arity: 1,
     usage: ["stats <card> [--window 1h|6h|24h] [--kind place|compose] [--json]"],
-    args: ["card"],
+    args: [{ look: ["place", "compose"] }],
     flags: [
       {
         name: "window",
@@ -527,14 +625,16 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         args: ["card", "member"],
         about: "share a Card with people by email address, or with a Member by ID",
       },
-      { name: "edit", arity: 1, about: "change at least one condition on an existing Wire" },
-      { name: "revoke", arity: 1, about: "remove one Wire by its exact ID" },
+      { name: "edit", arity: 1, args: ["wire"], about: "change at least one condition on an existing Wire" },
+      { name: "revoke", arity: 1, args: ["wire"], about: "remove one Wire by its exact ID" },
     ],
     flags: [
       JSON_FLAG,
       {
         name: "confirm",
         value: "review",
+        completes: "text",
+        not: ["preview"],
         only: ACCESS_CHANGES,
         about: "submit the exact personal sharing review",
       },
@@ -543,6 +643,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       {
         name: "wait-for-approval",
         value: "s",
+        completes: { like: ["120", "600"] },
         only: ACCESS_CHANGES,
         about: "wait up to this many seconds for the approval, then finish the change",
       },
@@ -576,12 +677,28 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
     args: ["file"],
     flags: [
-      { name: "to", value: "page", about: "publish a new version of this page", completes: "card" },
+      {
+        name: "to",
+        value: "page",
+        about: "publish a new version of this page",
+        completes: { look: ["site", "file"] },
+        not: ["new", "name", "room", "public"],
+      },
       { name: "new", about: "make another page from the same path" },
-      { name: "name", value: "name", about: "the name of a new page (default: the name of the path)" },
+      {
+        name: "name",
+        value: "name",
+        completes: "text",
+        about: "the name of a new page (default: the name of the path)",
+      },
       { name: "room", value: "room", about: "the Room of a new page (default Private)", completes: "room" },
       { name: "public", about: "choose a Room that everyone can open already" },
-      { name: "wait-for-approval", value: "s", about: "wait for the approval, then continue" },
+      {
+        name: "wait-for-approval",
+        value: "s",
+        completes: { like: ["120", "600"] },
+        about: "wait for the approval, then continue",
+      },
       { name: "json", about: "print the page, its address, its version and who can open it" },
     ],
     examples: [
@@ -606,18 +723,30 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       "share <port> [--ttl <dur>] [--machine <name>] [--room <room>] [--hostname <name>] [--public] [--wait-for-approval <s>]",
       "share localhost:<port> --card <id> --hostname <name>",
     ],
+    args: [{ text: "the local port to share, such as 3000" }],
     flags: [
-      { name: "wait-for-approval", value: "s", about: "wait for the approval of each step" },
-      { name: "ttl", value: "dur", about: "how long a port share lives (default 1h)" },
+      {
+        name: "wait-for-approval",
+        value: "s",
+        completes: { like: ["120", "600"] },
+        about: "wait for the approval of each step",
+      },
+      {
+        name: "ttl",
+        value: "dur",
+        completes: { like: ["1h", "1d", "7d"] },
+        about: "how long a port share lives (default 1h)",
+      },
       { name: "machine", value: "name", about: "the machine that runs the port", completes: "machine" },
       { name: "room", value: "room", about: "the Room of the temporary card", completes: "room" },
-      { name: "hostname", value: "name", about: "the hostname of the share" },
+      { name: "hostname", value: "name", completes: "text", about: "the hostname of the share" },
       { name: "public", about: "let anyone open the temporary port share" },
       {
         name: "card",
         value: "id",
         about: "give a local-port card that stays an address",
         completes: "card",
+        not: ["ttl", "room", "public", "machine", "wait-for-approval"],
       },
     ],
     examples: ["kitshn share 3000", "kitshn share 3000 --ttl 30m --public"],
@@ -637,18 +766,34 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
     args: ["machine"],
     flags: [
-      { name: "sh", value: "line", about: "run one quoted line in /bin/sh on Linux or macOS" },
-      { name: "no-stdin", short: "n", about: "send no stdin" },
-      { name: "cwd", value: "dir", about: "the folder on the machine" },
-      { name: "env", value: "K=V", multiple: true, about: "an env value (repeat)" },
+      {
+        name: "sh",
+        value: "line",
+        completes: "text",
+        not: ["--"],
+        about: "run one quoted line in /bin/sh on Linux or macOS",
+      },
+      { name: "no-stdin", short: "n", about: "send no stdin", not: ["json"] },
+      { name: "cwd", value: "dir", completes: "text", about: "the folder on the machine" },
+      { name: "env", value: "K=V", completes: "text", multiple: true, about: "an env value (repeat)" },
       SECRETS,
       DETACH,
       NOTIFY,
       { name: "json", about: "wait on kitshn and print the result, with no stdin" },
       TIMEOUT,
-      { name: "sync", about: "send this folder to a scratch folder and run there" },
+      {
+        name: "sync",
+        about: "send this folder to a scratch folder and run there",
+        not: ["json", "no-stdin"],
+      },
       { name: "dir", value: "path", about: "with --sync: the folder to send (default: .)", completes: "dir" },
-      { name: "out", value: "path", multiple: true, about: "with --sync: a path to copy back (repeat)" },
+      {
+        name: "out",
+        value: "path",
+        completes: "file",
+        multiple: true,
+        about: "with --sync: a path to copy back (repeat)",
+      },
     ],
     examples: [
       "kitshn run my-box -- df -h",
@@ -667,7 +812,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     serverFlags: ["server"],
     arity: [2, Infinity],
     usage: ["draft <card-id> <action> [<param>=<value>]... --detach [--json]"],
-    args: ["action-card", "action"],
+    args: ["action-card", "action", "param"],
     flags: [{ ...DETACH, about: "required to preserve the map's detached execution mode" }, JSON_FLAG],
     examples: ["kitshn draft groceries search area=dairy --detach"],
     notes: [
@@ -684,10 +829,10 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     usage: [
       "do <card> <action> [<param>=<value>]... [--secrets <store>]... [--stdin] [--detach] [--notify] [--json] [--timeout <s>]",
     ],
-    args: ["action-card", "action"],
+    args: ["action-card", "action", "param"],
     flags: [
       SECRETS,
-      { name: "stdin", about: "send stdin to the Action" },
+      { name: "stdin", about: "send stdin to the Action", not: ["json"] },
       DETACH,
       NOTIFY,
       JSON_FLAG,
@@ -704,8 +849,8 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     arity: [1, Infinity],
     passthrough: true,
     usage: ["ssh [<user>@]<machine> [--user <name>] [-- <command...>]"],
-    args: ["machine"],
-    flags: [{ name: "user", value: "name", about: "must match the daemon’s OS user" }],
+    args: ["ssh-end"],
+    flags: [{ name: "user", value: "name", completes: "text", about: "must match the daemon’s OS user" }],
     examples: ["kitshn ssh my-box", "kitshn ssh my-box -- whoami"],
     notes: [
       "Omit the username to use the daemon’s account. Both user@machine and --user reject other accounts and root.",
@@ -719,7 +864,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     server: true,
     arity: 2,
     usage: ["forward <machine> <port>[:<local>]"],
-    args: ["machine"],
+    args: ["machine", { text: "the port there, such as 8080 or 8080:9090" }],
     flags: [],
     examples: ["kitshn forward my-box 5432", "kitshn forward my-box 8080:9090"],
   },
@@ -731,8 +876,8 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     server: true,
     arity: 1,
     usage: ["connect <port card> [--port <local>]"],
-    args: ["card"],
-    flags: [{ name: "port", value: "local", about: "the local port" }],
+    args: [{ look: ["port"] }],
+    flags: [{ name: "port", value: "local", completes: "text", about: "the local port" }],
     examples: ["kitshn connect postgres", "kitshn connect postgres --port 15432"],
   },
   {
@@ -758,9 +903,14 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     usage: ["send <path> <machine> [--name <file>] [--offline [--ttl <dur>]]"],
     args: ["file", "machine"],
     flags: [
-      { name: "name", value: "file", about: "the file name there" },
+      { name: "name", value: "file", completes: "text", about: "the file name there" },
       { name: "offline", about: "queue it in kitshn until the machine connects (at most 100 MB)" },
-      { name: "ttl", value: "dur", about: "with --offline: how long it waits (default 7d, 1h to 14d)" },
+      {
+        name: "ttl",
+        value: "dur",
+        completes: { like: ["2d", "7d", "14d"] },
+        about: "with --offline: how long it waits (default 7d, 1h to 14d)",
+      },
     ],
     examples: ["kitshn send report.pdf laptop", "kitshn send build.zip my-box --offline --ttl 2d"],
   },
@@ -778,11 +928,11 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       "jobs stop <card> <jobId>",
     ],
     subcommands: [
-      { name: "logs", arity: 2, about: "read the output of a Job", args: ["card"] },
-      { name: "attach", arity: 2, about: "attach to a running Job", args: ["card"] },
-      { name: "stop", arity: 2, about: "stop a Job", args: ["card"] },
+      { name: "logs", arity: 2, about: "read the output of a Job", args: ["card", "job"] },
+      { name: "attach", arity: 2, about: "attach to a running Job", args: ["card", "job"] },
+      { name: "stop", arity: 2, about: "stop a Job", args: ["card", "job"] },
     ],
-    args: ["card"],
+    args: ["card", "job"],
     flags: [
       { ...JSON_FLAG, only: [""] },
       {
@@ -846,11 +996,22 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     server: true,
     usage: ["clip [--ttl <dur>] [--once] [--to <machine> | --card <id>] [--json]", "clip --clear"],
     flags: [
-      { name: "ttl", value: "dur", about: "how long it stays (default 2m, 5s to 15m)" },
+      {
+        name: "ttl",
+        value: "dur",
+        completes: { like: ["30s", "2m", "15m"] },
+        about: "how long it stays (default 2m, 5s to 15m)",
+      },
       { name: "once", about: "gone after the first paste" },
-      { name: "to", value: "machine", about: "put it on that machine's clipboard", completes: "machine" },
-      { name: "card", value: "id", about: "use this clipboard card", completes: "card" },
-      { name: "clear", about: "delete it now" },
+      {
+        name: "to",
+        value: "machine",
+        about: "put it on that machine's clipboard",
+        completes: "machine",
+        not: ["card"],
+      },
+      { name: "card", value: "id", about: "use this clipboard card", completes: { look: ["place"] } },
+      { name: "clear", about: "delete it now", not: ["ttl", "once"] },
       JSON_FLAG,
     ],
     examples: ["echo hello | kitshn clip", "kitshn clip --to laptop --once", "kitshn clip --clear"],
@@ -863,8 +1024,14 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     server: true,
     usage: ["paste [--from <machine> | --card <id>] [--clear] [--copy|-c] [--json]"],
     flags: [
-      { name: "from", value: "machine", about: "read that machine's clipboard", completes: "machine" },
-      { name: "card", value: "id", about: "read this clipboard card", completes: "card" },
+      {
+        name: "from",
+        value: "machine",
+        about: "read that machine's clipboard",
+        completes: "machine",
+        not: ["card"],
+      },
+      { name: "card", value: "id", about: "read this clipboard card", completes: { look: ["place"] } },
       { name: "clear", about: "delete it after the read" },
       { name: "copy", short: "c", about: "also put it on this computer's clipboard" },
       JSON_FLAG,
@@ -902,9 +1069,10 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         name: "ask-timeout",
         only: [""],
         value: "s",
+        completes: { like: ["120", "600"] },
         about: "how long a signature waits for its Ask (default 120)",
       },
-      { name: "env", only: [""], about: "print SSH_AUTH_SOCK for a shell" },
+      { name: "env", only: [""], about: "print SSH_AUTH_SOCK for a shell", not: ["--"] },
       {
         name: "data",
         only: ["init", "list"],
@@ -912,7 +1080,13 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         about: "with init or local list: the data folder of the daemon",
         completes: "dir",
       },
-      { name: "comment", only: ["init"], value: "label", about: "with init: the key comment" },
+      {
+        name: "comment",
+        only: ["init"],
+        value: "label",
+        completes: "text",
+        about: "with init: the key comment",
+      },
       { name: "force", only: ["init"], about: "with init: replace the key" },
       { ...JSON_FLAG, only: ["list"] },
     ],
@@ -979,7 +1153,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     server: true,
     arity: [1, 2],
     usage: ["op <name> [<json input> | --input <file|->] [--body <file>] [--json]"],
-    args: ["op"],
+    args: ["op", { text: "the input as JSON" }],
     flags: [
       {
         name: "input",
@@ -1009,7 +1183,12 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
     subcommands: [
       { name: "list", about: "the MCP tools, one per line" },
-      { name: "call", arity: [1, 2], about: "call one MCP tool", args: ["tool"] },
+      {
+        name: "call",
+        arity: [1, 2],
+        about: "call one MCP tool",
+        args: ["tool", { text: "the input as JSON" }],
+      },
     ],
     flags: [
       JSON_FLAG,
@@ -1029,6 +1208,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         name: "arg",
         only: ["call"],
         value: "key=value",
+        completes: "text",
         multiple: true,
         about: "set one argument (a JSON literal, else text)",
       },
@@ -1069,9 +1249,19 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
     subcommands: [
       { name: "inbox", arity: 0, about: "list your requests" },
-      { name: "sharing-status", arity: 1, about: "check a sharing receipt under the original login" },
-      { name: "read", arity: 1, about: "review one request and its effects" },
-      { name: "answer", arity: 3, about: "approve or deny one eligible row" },
+      {
+        name: "sharing-status",
+        arity: 1,
+        args: [{ text: "the id of the request" }],
+        about: "check a sharing receipt under the original login",
+      },
+      { name: "read", arity: 1, args: ["ask"], about: "review one request and its effects" },
+      {
+        name: "answer",
+        arity: 3,
+        args: ["ask", { text: "the row, as kitshn requests read shows it" }, { values: ["approve", "deny"] }],
+        about: "approve or deny one eligible row",
+      },
     ],
     flags: [JSON_FLAG],
     examples: [
@@ -1099,7 +1289,13 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
     flags: [
       JSON_FLAG,
-      { name: "timeout", only: ["wait"], value: "s", about: "with wait: how long to wait, in seconds" },
+      {
+        name: "timeout",
+        only: ["wait"],
+        value: "s",
+        completes: { like: ["60", "300"] },
+        about: "with wait: how long to wait, in seconds",
+      },
     ],
     examples: ["kitshn asks", "kitshn asks wait ask-123 --timeout 300"],
   },
@@ -1180,8 +1376,16 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     summary: "join this machine to kitshn",
     server: false,
     arity: 1,
+    args: [{ text: "the code that the map shows" }],
     usage: ["join <code> --server <address>"],
-    flags: [{ name: "server", value: "address", about: "the HTTP or HTTPS URL of the kitshn server" }],
+    flags: [
+      {
+        name: "server",
+        value: "address",
+        completes: "text",
+        about: "the HTTP or HTTPS URL of the kitshn server",
+      },
+    ],
     examples: ["kitshn join <code> --server https://kitshn.example.com"],
     notes: [
       "Run as the account that will own the daemon. After registration, run kitshn service install and kitshn skill install. The map command includes these steps.",
@@ -1208,7 +1412,13 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     flags: [
       { name: "tunnel", only: ["logs", "restart"], about: "the tunnel service instead of the daemon" },
       { name: "follow", only: ["logs"], short: "f", about: "with logs: follow new lines" },
-      { name: "lines", only: ["logs"], value: "n", about: "with logs: how many lines (default 100)" },
+      {
+        name: "lines",
+        only: ["logs"],
+        value: "n",
+        completes: { like: ["100", "1000"] },
+        about: "with logs: how many lines (default 100)",
+      },
     ],
     examples: ["kitshn service install", "kitshn service logs --follow", "kitshn service restart --tunnel"],
   },
@@ -1220,7 +1430,14 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     server: false,
     usage: ["skill show [guide]"],
     flags: [],
-    subcommands: [{ name: "show", about: "read the installation guide or an offline copy", arity: [0, 1] }],
+    subcommands: [
+      {
+        name: "show",
+        about: "read the installation guide or an offline copy",
+        arity: [0, 1],
+        args: [{ like: SKILL_GUIDES }],
+      },
+    ],
     examples: ["kitshn skill show", "kitshn skill show deploy-app"],
   },
   {
@@ -1298,8 +1515,8 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       "kitshn completion fish | source      # in ~/.config/fish/config.fish",
     ],
     notes: [
-      "Tab completes commands, flags, and, once you are signed in, names from kitshn: machines, cards, Actions, stores, keys, ops, tools and Rooms.",
-      "Names come from kitshn within 1.5 s and stay in a 15 s cache in your cache folder (names only, never values).",
+      "Tab offers what can come next, and once you are signed in names from kitshn. Type a part of a title or an ID.",
+      "Names answer from a private file in your cache folder and are read again for the next Tab. It holds no value, key or Member.",
     ],
   },
   {
@@ -1363,7 +1580,11 @@ export const flagsOf = (spec: CommandSpec): readonly FlagSpec[] => [
 export function flagsFor(spec: CommandSpec, scope: Scope, sub?: string): readonly FlagSpec[] {
   if (scope === "daemon" && spec.name === "help") return [AS_MACHINE_FLAG, HELP_FLAG];
   if (spec.name === "__complete")
-    return [{ name: "shell", value: "shell", completes: "shell", about: "shell requesting completion" }];
+    return [
+      { name: "shell", value: "shell", completes: "shell", about: "shell requesting completion" },
+      { name: "cur", value: "word", completes: "text", about: "bash: what it replaces of the line" },
+      { name: "refresh", about: "read the names again for the next Tab" },
+    ];
   const flags = flagsOf(spec).filter((flag) => {
     if (spec.name === "ssh-agent" && sub === "init" && SERVER_FLAGS.some((f) => f.name === flag.name))
       return false;

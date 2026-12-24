@@ -2,6 +2,7 @@
 // CLI has exact agent parity and no route of its own. Type-only import of the core.
 import {
   INTENT_HEADER,
+  NO_ASK_HEADER,
   REQUEST_HEADER,
   REQUEST_ID,
   hasCommandReceipt,
@@ -45,6 +46,8 @@ export interface CallOptions {
     readonly timeoutMs?: number | undefined;
     readonly pending?: () => Promise<void>;
   };
+  /** Refuse where the call would ask for an approval, and spend none (`NO_ASK_HEADER`). */
+  readonly noAsk?: true;
   /** Why the caller asks. If the call makes an Ask, the approver sees it (`INTENT_HEADER`). */
   readonly intent?: string;
 }
@@ -185,6 +188,7 @@ export function opClient(
         ...authHeaders,
         ...(personal ? { "Kitshn-Identity": "1" } : {}),
         [REQUEST_HEADER]: requestId,
+        ...(options.noAsk ? { [NO_ASK_HEADER]: "1" } : {}),
         ...(options.intent === undefined ? {} : { [INTENT_HEADER]: encodeURIComponent(options.intent) }),
         ...(options.body === undefined
           ? { "content-type": "application/json" }

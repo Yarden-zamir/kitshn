@@ -10,10 +10,15 @@ import {
 import { grantInput, parseAccess, type AccessFlags } from "./access.ts";
 import { fail, usage } from "../cli-error.ts";
 import type { OpClient } from "./client.ts";
-import { EXIT, safeText, type CliIo } from "./common.ts";
-import { discoverySupport, supportsPassive } from "./discover.ts";
+import { EXIT, pickNamed, safeText, type CliIo } from "./common.ts";
+import { discoverySupport, passiveState, supportsPassive } from "./discover.ts";
 import { shellQuote } from "./help.ts";
+import { findCard, type readState } from "./remote.ts";
 import type { McpTarget } from "./tool.ts";
+
+/** The Member that `word` names, or null: kitshn says itself that it knows none. */
+const exactMember = ({ members }: Awaited<ReturnType<typeof readState>>, word: string) =>
+  pickNamed(members, word, "Members", ({ id, name: label }) => ({ id, label }))?.id ?? null;
 
 function proposal(op: string, cardId: string, flags: AccessFlags, value?: string): ReadinessCall {
   switch (op) {
@@ -63,13 +68,15 @@ export async function ready(
   flags: AccessFlags & { json?: boolean },
 ) {
   const { json } = flags;
-  const [op, id, value] = args;
+  const [op, value] = [args[0], args[2]];
+  let id = args[1];
   if (!op || !id) return usage("Choose an exact target ID. Use kitshn ls to find it.");
-  const call = proposal(op, id, flags, value);
+  let call = proposal(op, id, flags, value);
   const origin = new URL(mcp.server).origin;
   const map = origin + "/";
-  const card = op !== "wire.delete" && REQUEST_ID.test(id) ? id : null;
-  const target = card ? map + "#card/" + encodeURIComponent(card) : map;
+  let card = op !== "wire.delete" && REQUEST_ID.test(id) ? id : null;
+  const targetOf = () => (card ? map + "#card/" + encodeURIComponent(card) : map);
+  let target = targetOf();
   let answer: Readiness;
   let accessAvailable: boolean;
   try {
@@ -93,6 +100,13 @@ export async function ready(
       return EXIT.failed;
     }
     accessAvailable = catalog.passive && supportsPassive(catalog, "state.access");
+    if (catalog.passive && op !== "wire.delete") {
+      const state = await passiveState(client, catalog);
+      const member = value === undefined || op !== "wire.set" ? null : exactMember(state, value);
+      card = id = findCard(state, id)?.id ?? id;
+      call = proposal(op, id, flags, member ?? value);
+      target = targetOf();
+    }
     // An error on the passive endpoint says nothing about the proposal's proof or approval policy.
     const result = await client.call("state.readiness", { _passive: true, call });
     if (!result.ok)

@@ -1,8 +1,9 @@
-// Shell completion: `kitshn completion <shell>` prints a script, and the script runs the hidden
-// `kitshn __complete --shell <shell> -- <words...>` on each Tab. The static part comes from the command registry
-// (commands.ts). Names from kitshn (machines, cards, Actions, stores, ops, tools, Rooms, Asks) come with the
-// identity the command line would use, within `REMOTE_TIMEOUT_MS`, and stay in a short cache, so rapid Tabs answer at
-// once. A Tab never prints an error, never waits on an Ask and never asks to log in: any failure completes nothing.
+// Shell completion: `kitshn completion <shell>` prints a script, and the script runs the hidden `kitshn __complete` on
+// each Tab. What can come next stands in the command registry (commands.ts). Names from kitshn come from a private file
+// at once, and a second process reads them again for the next Tab (`--refresh`, completion-names.ts), so only the first
+// Tab of a caller waits. A Tab never asks for an approval or a login, and prints no error into the line: a shell that
+// can show a line beside it says why there is nothing. This module loads neither the app CLI nor `effect`.
+import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
@@ -14,32 +15,36 @@ import {
   readFileSync,
   readdirSync,
   renameSync,
+  rmSync,
+  statSync,
   unlinkSync,
+  utimesSync,
   writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { LEVELS } from "@kitshn/core/client";
+import { choicesFor, named, slugOf, wordsFor, type DiscoveryParam } from "@kitshn/core/discovery";
+import { hasOidc, serviceToken, stripAmbientCredentials } from "./client.ts";
+import { isRecord } from "./common.ts";
 import {
   AS_MACHINE_FLAG,
   COMPLETION_SHELLS,
+  GROUPS,
   HELP_FLAG,
   commandFirst,
-  commandNames,
-  prefixValueFlag,
   flagsFor,
+  isServerUrl,
+  prefixValueFlag,
   specsNamed,
+  specsOf,
+  type CommandSpec,
   type Completes,
   type FlagSpec,
   type Scope,
 } from "./commands.ts";
-import { LEVELS } from "@kitshn/core/client";
-import { choicesFor, describeTarget, type DiscoveryParam } from "@kitshn/core/discovery";
-import { discoverySupport, paramHint, passiveState, supportsPassive } from "./discover.ts";
-import { AskedError, callData, isRecord } from "./common.ts";
-import type { McpTarget } from "./tool.ts";
-import { readState } from "./remote.ts";
-import type { OpClient } from "./client.ts";
-import { isVault, matchingStores, slugOf } from "./vault.ts";
+import { configDir, jwtClaims, systemStore, type LoginStore } from "./login.ts";
+import { remoteEndpoint } from "./syntax.ts";
 
 export type Shell = "zsh" | "bash" | "fish";
 export const isShell = (value: string | undefined): value is Shell =>
@@ -49,74 +54,115 @@ export const isShell = (value: string | undefined): value is Shell =>
 export const COMPLETE_COMMAND = "__complete";
 /** How long one Tab waits for kitshn. */
 export const REMOTE_TIMEOUT_MS = 1500;
-/** The intent of every call of a Tab, for the approver of an older kitshn that does not know `NO_ASK_HEADER`. */
-export const COMPLETION_INTENT = "shell completion (Tab)";
-/** How long names from kitshn stay in the cache. */
-export const CACHE_TTL_MS = 15_000;
+/** Names older than this are read again for the next Tab. */
+export const FRESH_MS = 15_000;
+/** Names that no Tab asked for in this time go. */
+const KEEP_MS = 30 * 24 * 60 * 60_000;
 
-// The protocol of `__complete`: the first line is a header, `:` and the directives (`files`, `dirs`, `nospace`) split
-// by spaces; every other line is one candidate, `value<TAB>about` for zsh and fish and the value alone for bash. A
-// candidate never holds a control character (`printable`), so it can neither break a line nor reach the terminal as
-// an escape sequence, and the header keeps a card named `:files` a candidate like any other.
+// The protocol of `__complete`. The first line is `:<directives><TAB><note>`: `files` or `dirs` for the paths of the
+// shell, `command` when the words after `--` are a command of their own, `menu` when the candidates share no start with
+// the typed word, and one line for a person. Every other line is a candidate, `value<TAB>about<TAB>group<TAB>open`,
+// where `open` says that the word goes on. Lines of a group stand together. No field holds a control character
+// (`printable`), so a name can neither break a line nor reach the terminal as an escape sequence.
 const ZSH = `#compdef kitshn
 # kitshn completion for zsh. Load it in ~/.zshrc, after compinit:
 #   eval "$(kitshn completion zsh)"
 _kitshn() {
-  local -a lines items
-  local line value desc header
+  # kitshn did the matching, so another round of matcher-list would only ask the same again.
+  (( \${_matcher_num:-1} > 1 )) && return 1
+  local line header note format title last="" ret=1
+  local -a lines parts values shown opts
+  local -i width=0 at
   lines=("\${(@f)$("\${words[1]}" ${COMPLETE_COMMAND} --shell zsh -- "\${(@)words[2,CURRENT]}" 2>/dev/null)}")
-  header=" \${lines[1]#:} "
-  for line in "\${(@)lines[2,-1]}"; do
-    [[ -z "$line" ]] && continue
-    value="\${line%%$'\\t'*}"
-    desc=""
-    [[ "$line" == *$'\\t'* ]] && desc="\${line#*$'\\t'}"
-    # _describe reads a backslash as an escape and a colon as the end of the value.
-    value="\${value//\\\\/\\\\\\\\}"
-    value="\${value//:/\\\\:}"
-    if [[ -n "$desc" ]]; then items+=("$value:$desc"); else items+=("$value"); fi
-  done
-  local ret=1
-  if (( \${#items} )); then
-    if [[ "$header" == *" nospace "* ]]; then _describe -t kitshn kitshn items -S '' && ret=0
-    else _describe -t kitshn kitshn items && ret=0; fi
+  parts=("\${(@ps:\\t:)lines[1]}")
+  header=" \${parts[1]#:} " note="\${parts[2]}"
+  if [[ "$header" == *" command "* ]]; then
+    at=\${words[(i)--]}
+    words=("\${(@)words[at+1,-1]}")
+    (( CURRENT -= at ))
+    _normal
+    return
   fi
-  if [[ "$header" == *" dirs "* ]]; then _files -/ && ret=0
-  elif [[ "$header" == *" files "* ]]; then _files && ret=0; fi
+  [[ "$header" == *" menu "* ]] && compstate[insert]=menu
+  zstyle -s ":completion:\${curcontext}:descriptions" format format || format="%B%d%b"
+  for line in "\${(@)lines[2,-1]}"; do
+    line="\${line%%$'\\t'*}"
+    (( \${#line} > width && \${#line} < 40 )) && width=\${#line}
+  done
+  # An empty line ends the last group.
+  for line in "\${(@)lines[2,-1]}" ""; do
+    parts=("\${(@ps:\\t:)line}")
+    if [[ -n "$last" && "\${parts[3]}:\${parts[4]}" != "$last" ]]; then
+      zformat -f title "$format" "d:\${last%:*}"
+      opts=(-U -l -V "kitshn-\${last%:*}" -X "$title" -d shown)
+      [[ -n "\${last##*:}" ]] && opts+=(-S '')
+      compadd "\${opts[@]}" -a values && ret=0
+      values=() shown=()
+    fi
+    last="\${parts[3]}:\${parts[4]}"
+    [[ -z "\${parts[1]}" ]] && continue
+    values+=("\${parts[1]}")
+    line="\${parts[1]}"
+    [[ -n "\${parts[2]}" ]] && line="\${(r:width:)line}  -- \${parts[2]}"
+    (( \${#parts[1]} > width )) && [[ -n "\${parts[2]}" ]] && line="\${parts[1]}  -- \${parts[2]}"
+    shown+=("\${line[1,COLUMNS-2]}")
+  done
+  if [[ "$header" == *" files "* || "$header" == *" dirs "* ]]; then
+    [[ "$PREFIX" == --*=* ]] && compset -P '*='
+    if [[ "$header" == *" dirs "* ]]; then _files -/ && ret=0; else _files && ret=0; fi
+  fi
+  [[ -n "$note" ]] && _message -r "\${note//\\%/%%}"
   return ret
 }
 if [[ "\${funcstack[1]}" == _kitshn ]]; then _kitshn "$@"; else compdef _kitshn kitshn; fi
 `;
 
-// Known limit: bash splits words at the characters of COMP_WORDBREAKS (":" and "=" among them), so lines holding
-// "--server <url>" or "<machine>:<path>" split around those characters. Revisit with _get_comp_words_by_ref if needed.
 const BASH = `# kitshn completion for bash. Load it in ~/.bashrc:
 #   eval "$(kitshn completion bash)"
 _kitshn() {
-  local cur="\${COMP_WORDS[COMP_CWORD]}" line header="" first=1 quoted
-  local -a names=()
+  local cur="\${COMP_WORDS[COMP_CWORD]}" typed="\${COMP_LINE:0:COMP_POINT}" header="" line value open quoted at
+  local -a lines=()
   COMPREPLY=()
-  while IFS= read -r line; do
-    if [[ -n "$first" ]]; then header=" \${line#:} "; first=""; continue; fi
-    [[ -n "$line" ]] && names+=("$line")
-  done < <("\${COMP_WORDS[0]}" ${COMPLETE_COMMAND} --shell bash -- "\${COMP_WORDS[@]:1:COMP_CWORD}" 2>/dev/null)
-  # Every candidate goes in as one %q-quoted shell word (never -o filenames, which leaves $(...) and \`...\` live
-  # inside double quotes on bash 5 and does not exist on macOS bash 3.2), so a name never runs or splits on Enter.
-  for line in "\${names[@]}"; do printf -v quoted '%q' "$line"; COMPREPLY+=("$quoted"); done
-  if [[ "$header" == *" files "* || "$header" == *" dirs "* ]]; then
-    local flag=-f
-    [[ "$header" == *" dirs "* ]] && flag=-d
-    while IFS= read -r line; do
-      [[ -d "$line" ]] && line+="/"
-      printf -v quoted '%q' "$line"
-      COMPREPLY+=("$quoted")
-    done < <(compgen "$flag" -- "$cur")
-    compopt -o nospace 2>/dev/null
+  # The line itself, because bash replaces only what stands after the last ":" or "=" of a word.
+  typed="\${typed#*"\${COMP_WORDS[0]}"}"
+  [[ "$COMP_WORDBREAKS" == *:* ]] && cur="\${cur##*:}"
+  [[ "$COMP_WORDBREAKS" == *=* ]] && cur="\${cur##*=}"
+  while IFS= read -r line; do lines+=("$line"); done < <(
+    "\${COMP_WORDS[0]}" ${COMPLETE_COMMAND} --shell bash --cur "$cur" -- "$typed" 2>/dev/null)
+  header="\${lines[0]%%$'\\t'*}"
+  header=" \${header#:} "
+  if [[ "$header" == *" command "* ]]; then
+    for ((at = 1; at < COMP_CWORD; at++)); do [[ "\${COMP_WORDS[at]}" == -- ]] && break; done
+    if declare -F _comp_command_offset >/dev/null; then _comp_command_offset $((at + 1)); return; fi
+    if declare -F _command_offset >/dev/null; then _command_offset $((at + 1)); return; fi
+    ((COMP_CWORD == at + 1)) && [[ "$cur" != */* ]] && header=" commands " || header=" files "
   fi
-  [[ "$header" == *" nospace "* ]] && compopt -o nospace 2>/dev/null
+  # Every candidate goes in as one %q-quoted shell word (never -o filenames, which leaves $(...) and \`...\` live inside
+  # double quotes on bash 5), so a name never runs or splits on Enter. A finished word brings its own space, because
+  # bash 3.2 has no compopt.
+  for line in "\${lines[@]:1}"; do
+    value="\${line%%$'\\t'*}"
+    open="\${line##*$'\\t'}"
+    printf -v quoted '%q' "$value"
+    [[ -n "$open" ]] || quoted+=" "
+    COMPREPLY+=("$quoted")
+  done
+  at=""
+  [[ "$header" == *" files "* ]] && at=-f
+  [[ "$header" == *" dirs "* ]] && at=-d
+  [[ "$header" == *" commands "* ]] && at=-c
+  if [[ -n "$at" ]]; then
+    while IFS= read -r line; do
+      printf -v quoted '%q' "$line"
+      if [[ "$at" != -c && -d "$line" ]]; then quoted+="/"; else quoted+=" "; fi
+      COMPREPLY+=("$quoted")
+    done < <(compgen "$at" -- "$cur")
+  fi
+  # Several names with no common start: bash would put what they share in place of the word. A blank one stops that.
+  [[ "$header" == *" menu "* ]] && COMPREPLY+=(" ")
   return 0
 }
-complete -F _kitshn kitshn
+complete -o nospace -F _kitshn kitshn
 `;
 
 const FISH = `# kitshn completion for fish. Load it in ~/.config/fish/config.fish:
@@ -128,12 +174,15 @@ function __kitshn_complete
     set -e words[1]
     set -l lines ($program ${COMPLETE_COMMAND} --shell fish -- $words "$current" 2>/dev/null)
     set -q lines[1]; or return
-    set -l header (string split ' ' -- (string sub -s 2 -- $lines[1]))
+    set -l header (string split ' ' -- (string split -f1 \\t -- (string sub -s 2 -- $lines[1])))
     set -e lines[1]
     for line in $lines
         printf '%s\\n' $line
     end
-    if contains -- dirs $header
+    if contains -- command $header
+        set -l at (contains -i -- -- $words)
+        complete -C (string join ' ' -- (string escape -- $words[(math $at + 1)..-1]) "$current")
+    else if contains -- dirs $header
         __fish_complete_directories "$current"
     else if contains -- files $header
         __fish_complete_path "$current"
@@ -150,176 +199,180 @@ export const completionScript = (shell: Shell): string => ({ zsh: ZSH, bash: BAS
 export interface Candidate {
   readonly value: string;
   readonly about?: string;
+  /** The heading that it stands under. */
+  readonly group: string;
+  /** The word goes on after it, such as `box:`. */
+  readonly open?: true;
+  /** Other texts that find it, such as the title and the id of a card. */
+  readonly also?: readonly string[];
 }
 
-/** A kind of name that comes from kitshn, with the word before it where it needs one. */
-export type Dynamic =
-  | {
-      readonly kind:
-        | "machine"
-        | "card"
-        | "member"
-        | "action-card"
-        | "store"
-        | "stores"
-        | "wire-op"
-        | "op"
-        | "tool"
-        | "room"
-        | "ask";
-    }
-  | {
-      readonly kind: "param";
-      readonly card: string;
-      readonly action: string;
-      readonly used: readonly string[];
-      readonly key: string | null;
-    }
-  | { readonly kind: "target"; readonly type: "room" | "member" | "action" }
-  | { readonly kind: "machine-path" }
-  | { readonly kind: "action"; readonly card: string }
-  | { readonly kind: "store-key"; readonly store: string };
-
-/** The text of a name with every C0 and C1 control character (ESC, BEL, tab, newline, DEL...) left out. */
-export const printable = (text: string): string =>
-  [...text]
-    .filter((char) => {
-      const code = char.codePointAt(0)!;
-      return code >= 0x20 && (code < 0x7f || code > 0x9f);
-    })
-    .join("");
-
-/**
- * A word as the shell will pass it: zsh and bash hand the completion the words as typed, so `'my store'`,
- * `"my store"` and `my\ store` all name `my store`. An unclosed quote of the word under the cursor runs to its end.
- */
-export function shellUnquote(word: string): string {
-  let out = "";
-  let quote: "'" | '"' | null = null;
-  for (let index = 0; index < word.length; index++) {
-    const char = word[index]!;
-    if (quote === "'") {
-      if (char === "'") quote = null;
-      else out += char;
-    } else if (quote === '"') {
-      if (char === '"') quote = null;
-      else if (char === "\\" && index + 1 < word.length && '"\\$`'.includes(word[index + 1]!))
-        out += word[++index];
-      else out += char;
-    } else if (char === "'" || char === '"') quote = char;
-    else if (char === "\\" && index + 1 < word.length) out += word[++index];
-    else out += char;
-  }
-  return out;
+type Kind = Extract<Completes, string>;
+/** Names that a word takes from kitshn, with the words before it. */
+export interface Wants {
+  readonly kind: Exclude<Kind, "text" | "file" | "dir" | "shell" | "command" | "level">;
+  readonly before: readonly string[];
+  readonly look?: readonly string[];
 }
+
+/** The kinds that never go to the disk, or that only kitshn knows now. */
+const LIVE: ReadonlySet<string> = new Set(["member", "store-key", "ask", "job", "wire"]);
+export const isLive = (wants: Wants) => LIVE.has(wants.kind);
 
 export interface Plan {
   readonly candidates: readonly Candidate[];
-  readonly dynamic: Dynamic | null;
+  readonly wants: Wants | null;
   readonly files: "files" | "dirs" | null;
-  /** The text that every candidate of a list word keeps before it (`a,b,` of `--secrets a,b,c`). */
+  /** The words after `--` are a command of their own. */
+  readonly command: boolean;
+  /** What goes here, for a word that only a person knows. */
+  readonly note: string;
+  /** What stays before each candidate: `a,b,` of `--secrets a,b,c`, or `--window=`. */
   readonly prefix: string;
-}
-
-const SERVER_FLAG: FlagSpec = { name: "server", value: "url", about: "the kitshn server" };
-
-const NONE: Plan = { candidates: [], dynamic: null, files: null, prefix: "" };
-
-const flagCandidates = (flags: readonly FlagSpec[]): Candidate[] => [
-  ...new Map(flags.map((flag) => [flag.name, { value: `--${flag.name}`, about: flag.about }])).values(),
-];
-
-/** The flag of a word such as `--json`, `-n` or `--server=x` among `flags`. */
-function flagOf(word: string, flags: readonly FlagSpec[]): FlagSpec | undefined {
-  if (word.startsWith("--")) {
-    const name = word.slice(2).split("=")[0];
-    return flags.find((flag) => flag.name === name);
-  }
-  return flags.find((flag) => flag.short !== undefined && word === `-${flag.short}`);
-}
-
-/** A word that completes to `completes`, with the positionals before it. */
-function planOf(
-  completes: Completes | undefined,
-  current: string,
-  before: readonly string[],
-  scope: Scope,
-): Plan {
-  if (completes === undefined) return NONE;
-  if (typeof completes === "object")
-    return { ...NONE, candidates: completes.values.map((value) => ({ value })) };
-  switch (completes) {
-    case "file":
-      return { ...NONE, files: "files" };
-    case "dir":
-      return { ...NONE, files: "dirs" };
-    case "cp-end":
-      return { ...NONE, files: "files", dynamic: { kind: "machine-path" } };
-    case "level":
-      return { ...NONE, candidates: LEVELS.map((value) => ({ value })) };
-    case "shell":
-      return { ...NONE, candidates: COMPLETION_SHELLS.map((value) => ({ value })) };
-    case "command":
-      return { ...NONE, candidates: commandCandidates(scope) };
-    case "action":
-      return before.length === 0 ? NONE : { ...NONE, dynamic: { kind: "action", card: before.at(-1)! } };
-    case "store-key":
-      return before.length === 0 ? NONE : { ...NONE, dynamic: { kind: "store-key", store: before.at(-1)! } };
-    case "stores": {
-      const comma = current.lastIndexOf(",");
-      return { ...NONE, dynamic: { kind: "stores" }, prefix: comma < 0 ? "" : current.slice(0, comma + 1) };
-    }
-    default:
-      return { ...NONE, dynamic: { kind: completes } };
-  }
-}
-
-function commandCandidates(scope: Scope): Candidate[] {
-  return commandNames(scope).map((name) => ({ value: name, about: specsNamed(name, scope)[0]!.summary }));
-}
-
-/** The words of a command line, as the parse of a Tab sees them. */
-export interface Parsed {
-  readonly command: string | null;
+  /** The word under the cursor, after `prefix`. */
+  readonly current: string;
   readonly server: string | null;
   readonly asMachine: boolean;
 }
 
+const NONE = { candidates: [], wants: null, files: null, command: false, note: "", prefix: "" };
+
+/** The text of a name with every C0 and C1 control character (ESC, BEL, tab, newline, DEL...) left out. */
+export const printable = (text: string): string => text.replace(/\p{Cc}/gu, "");
+
+/** The words of a line as the shell passes them, the last one being the word under the cursor, and where that starts. */
+export function shellWords(line: string): { readonly words: readonly string[]; readonly at: number } {
+  const words: string[] = [];
+  let word: string | null = null;
+  let quote: string | null = null;
+  let at = line.length;
+  for (let index = 0; index < line.length; index++) {
+    const char = line[index]!;
+    const next = line[index + 1];
+    if (quote === null && /\s/.test(char)) {
+      if (word !== null) words.push(word);
+      word = null;
+      continue;
+    }
+    if (word === null) at = index;
+    word ??= "";
+    if (char === quote) quote = null;
+    else if (quote === null && (char === "'" || char === '"')) quote = char;
+    else if (
+      char === "\\" &&
+      next !== undefined &&
+      (quote === null || (quote === '"' && '"\\$`'.includes(next)))
+    ) {
+      word += next;
+      index++;
+    } else word += char;
+  }
+  return { words: [...words, word ?? ""], at: word === null ? line.length : at };
+}
+/** One word as the shell passes it: zsh and fish hand it over as typed, so `'my store'` names `my store`. */
+export const shellUnquote = (word: string): string => shellWords(word).words.join(" ");
+
+/** The flag of a word such as `--json`, `-n` or `--server=x` among `flags`. */
+const flagOf = (word: string, flags: readonly FlagSpec[]) =>
+  flags.find((flag) =>
+    word.startsWith("--") ? flag.name === word.slice(2).split("=")[0] : word === `-${flag.short}`,
+  );
+
+const list = (values: readonly string[], group = "Values"): Candidate[] =>
+  values.map((value) => ({ value, group }));
+
+function commandCandidates(scope: Scope): Candidate[] {
+  const seen = new Set<string>();
+  const specs = specsOf(scope).filter((spec) => !spec.hidden && !seen.has(spec.name) && seen.add(spec.name));
+  return GROUPS.flatMap((group) =>
+    specs
+      .filter((spec) => spec.group === group)
+      .map((spec) => ({ value: spec.name, about: spec.summary, group })),
+  );
+}
+
+type Word = Partial<Omit<Plan, "server" | "asMachine">>;
+
+/** What a word that completes to `completes` offers, with the words before it. `about`: what goes here. */
+function planOf(
+  completes: Completes,
+  about: string,
+  current: string,
+  before: readonly string[],
+  scope: Scope,
+): Word {
+  const wants = (kind: Wants["kind"], look?: readonly string[]): Word => ({
+    wants: { kind, before, ...(look === undefined ? {} : { look }) },
+  });
+  const after = (at: number) => ({ prefix: current.slice(0, at + 1), current: current.slice(at + 1) });
+  if (typeof completes === "object") {
+    if ("text" in completes) return { note: completes.text };
+    return "look" in completes
+      ? wants("card", completes.look)
+      : { candidates: list("values" in completes ? completes.values : completes.like) };
+  }
+  switch (completes) {
+    case "text":
+      return { note: about };
+    case "file":
+      return { files: "files" };
+    case "dir":
+      return { files: "dirs" };
+    case "level":
+      return { candidates: list(LEVELS) };
+    case "shell":
+      return { candidates: list(COMPLETION_SHELLS) };
+    case "command":
+      return { candidates: commandCandidates(scope) };
+    case "cp-end": {
+      const machine = remoteEndpoint(current);
+      if (machine !== null) return { note: `a path on ${machine}` };
+      return { files: "files", ...wants("cp-end") };
+    }
+    case "ssh-end":
+      return { ...wants("machine"), ...after(current.lastIndexOf("@")) };
+    case "stores":
+      return { ...wants("store"), ...after(current.lastIndexOf(",")) };
+    default:
+      return wants(completes);
+  }
+}
+
 /**
  * What the last word of `words` (the words after the program, the last one being the word under the cursor, maybe
- * empty) completes to, and what the line names for the remote names: its command, `--server` and `--as-machine`.
+ * empty) completes to, and whose names the line asks for: its `--server` and `--as-machine`.
  */
-export function planCompletion(typed: readonly string[], scope: Scope): Plan & Parsed {
-  const words = typed.map(shellUnquote);
+export function planCompletion(words: readonly string[], scope: Scope): Plan {
   const current = words.at(-1) ?? "";
   const before = commandFirst(words.slice(0, -1));
   let command: string | null = null;
   let server: string | null = null;
   let asMachine = false;
-  const positionals: string[] = [];
-  let kind: string | undefined;
   let pending: FlagSpec | null = null;
-  const specs = () => {
+  let kind: string | undefined;
+  const positionals: string[] = [];
+  const used = new Set<string>();
+
+  /** The forms of the command that the line can still mean, the usual one first. */
+  const forms = (): readonly CommandSpec[] => {
     if (command === null) return [];
-    const matches = specsNamed(command, scope);
-    if (!positionals.length || matches.length < 2) return matches;
-    const setup =
-      command === "ssh" ? positionals[0] === "install" : command === "skill" && positionals[0] !== "show";
-    return matches.filter((spec) => (spec.scope === "daemon") === setup);
+    const [first] = positionals;
+    const fits = specsNamed(command, scope).filter(
+      (spec) =>
+        [...used].every((name) => flagsFor(spec, scope).some((flag) => flag.name === name)) &&
+        (first === undefined || spec.args !== undefined || spec.subcommands !== undefined),
+    );
+    const own = fits.filter((spec) => spec.subcommands?.some((sub) => sub.name === first));
+    return own.length > 0 ? own : fits;
   };
-  const flags = (): FlagSpec[] => [
-    ...(command === null && scope === "daemon" ? [AS_MACHINE_FLAG] : []),
-    ...specs().flatMap((spec) =>
-      flagsFor(
-        spec,
-        scope,
-        positionals.length === 0
-          ? undefined
-          : (spec.subcommands?.find((sub) => sub.name === positionals[0])?.name ?? ""),
-      ),
-    ),
-  ];
-  const parsed = () => ({ command, server, asMachine });
+  const flagsOfLine = () =>
+    command === null
+      ? scope === "daemon"
+        ? [AS_MACHINE_FLAG]
+        : []
+      : specsNamed(command, scope).flatMap((spec) => flagsFor(spec, scope));
+  const plan = (word: Word): Plan => ({ ...NONE, current, server, asMachine, ...word });
+
   for (const [index, word] of before.entries()) {
     if (pending !== null) {
       if (pending.name === "kind") kind = word;
@@ -327,292 +380,285 @@ export function planCompletion(typed: readonly string[], scope: Scope): Plan & P
       pending = null;
       continue;
     }
-    // The words after `--` are a command of their own: kitshn completes none of them.
-    if (word === "--") return { ...NONE, ...parsed() };
+    if (word === "--") {
+      const [form] = forms();
+      const sub = form?.subcommands?.find((each) => each.name === positionals[0]);
+      return plan({ command: (sub ?? form)?.passthrough === true });
+    }
     if (word.startsWith("-") && word !== "-") {
-      if (word === `--${AS_MACHINE_FLAG.name}`) asMachine = true;
       const flag =
         command === null
-          ? prefixValueFlag(word, before[index + 1] ?? current, scope)
-          : flagOf(word, [SERVER_FLAG, ...flags()]);
-      if (word.startsWith("--kind=")) kind = word.slice(7);
-      if (word.startsWith("--server=")) server = word.slice("--server=".length);
-      else if (flag?.value !== undefined && !word.includes("=")) pending = flag;
+          ? (prefixValueFlag(word, before[index + 1] ?? current, scope) ?? flagOf(word, flagsOfLine()))
+          : flagOf(word, flagsOfLine());
+      const equals = word.indexOf("=");
+      if (flag !== undefined) used.add(flag.name);
+      if (flag?.name === AS_MACHINE_FLAG.name) asMachine = true;
+      if (flag?.name === "kind" && equals > 0) kind = word.slice(equals + 1);
+      if (word.startsWith("--server=")) server = word.slice(equals + 1);
+      if (flag?.value !== undefined && equals < 0) pending = flag;
       continue;
     }
     if (command === null) command = word;
     else positionals.push(word);
   }
-  if (command !== null && specs().length === 0) return { ...NONE, ...parsed() };
-  if (pending !== null) {
-    const plan = planOf(pending.completes, current, positionals, scope);
-    // A prefix may select a local path, but cannot establish a caller for remote suggestions.
-    return { ...plan, dynamic: command === null ? null : plan.dynamic, ...parsed() };
-  }
-  if (current.startsWith("-")) {
-    const global =
-      command === null
-        ? [HELP_FLAG, ...(scope === "daemon" ? [{ name: "version", about: "print the version" }] : [])]
-        : [];
-    return { ...NONE, candidates: flagCandidates([...flags(), ...global]), ...parsed() };
-  }
-  if (command === null) return { ...NONE, candidates: commandCandidates(scope), ...parsed() };
-  const index = positionals.length;
-  if ((command === "ls" || command === "show") && kind === "machine")
-    return { ...NONE, ...parsed(), dynamic: index === 0 ? { kind: "machine" } : null };
-  if ((command === "ls" || command === "show") && (kind === "room" || kind === "member" || kind === "action"))
-    return { ...NONE, ...parsed(), dynamic: index === 0 ? { kind: "target", type: kind } : null };
-  if ((command === "do" || command === "draft") && index >= 2) {
-    const eq = current.indexOf("=");
-    return {
-      ...NONE,
-      ...parsed(),
-      dynamic: {
-        kind: "param",
-        card: positionals[0]!,
-        action: positionals[1]!,
-        used: positionals.slice(2).flatMap((p, i, words) => {
-          const at = p.indexOf("=");
-          if (at > 0) return [p.slice(0, at)];
-          return words[i + 1] === "=" ? [p] : [];
-        }),
-        key: eq < 0 ? null : current.slice(0, eq),
-      },
-    };
-  }
-  const plans = specs().map((spec): Plan => {
-    const subs = spec.subcommands ?? [];
-    const sub = subs.find((each) => each.name === positionals[0]);
-    if (index === 0) {
-      const own = planOf(spec.args?.[0], current, [], scope);
-      return {
-        ...own,
-        candidates: [...subs.map((each) => ({ value: each.name, about: each.about })), ...own.candidates],
-      };
-    }
-    if (sub !== undefined) return planOf(sub.args?.[index - 1], current, positionals.slice(1), scope);
-    return planOf(spec.args?.[index], current, positionals, scope);
-  });
-  return {
-    candidates: plans.flatMap((plan) => plan.candidates),
-    dynamic: plans.find((plan) => plan.dynamic !== null)?.dynamic ?? null,
-    files: plans.find((plan) => plan.files !== null)?.files ?? null,
-    prefix: plans.find((plan) => plan.prefix !== "")?.prefix ?? "",
-    ...parsed(),
+
+  const value = (flag: FlagSpec, text: string, prefix: string) => {
+    const word =
+      flag.completes === undefined ? {} : planOf(flag.completes, flag.about, text, positionals, scope);
+    // A flag before the command may name a local path, but nobody knows yet whom a name would be for.
+    return plan({
+      current: text,
+      ...word,
+      prefix: prefix + (word.prefix ?? ""),
+      ...(command === null ? { wants: null } : {}),
+    });
   };
+  if (pending !== null) return value(pending, current, "");
+  const equals = current.startsWith("--") ? current.indexOf("=") : -1;
+  if (equals > 0) {
+    const flag =
+      command === null
+        ? prefixValueFlag(current.slice(0, equals), undefined, scope)
+        : flagOf(current, flagsOfLine());
+    return flag === undefined
+      ? plan({})
+      : value(flag, current.slice(equals + 1), current.slice(0, equals + 1));
+  }
+
+  const [form] = forms();
+  if (command !== null && form === undefined) return plan({});
+  const sub = form?.subcommands?.find((each) => each.name === positionals[0]);
+  /** The flags that can still come. */
+  const flags = (): Candidate[] => {
+    const all =
+      form === undefined
+        ? [
+            ...flagsOfLine(),
+            HELP_FLAG,
+            ...(scope === "daemon" ? [{ name: "version", about: "print the version" }] : []),
+          ]
+        : flagsFor(form, scope, positionals.length === 0 ? undefined : (sub?.name ?? ""));
+    const excluded = (flag: FlagSpec) =>
+      all.some(
+        (other) => used.has(other.name) && (other.not?.includes(flag.name) || flag.not?.includes(other.name)),
+      );
+    return all
+      .filter((flag) => (flag.multiple || !used.has(flag.name)) && !excluded(flag))
+      .map((flag) => ({ value: `--${flag.name}`, about: flag.about, group: "Flags" }));
+  };
+  if (current.startsWith("-")) return plan({ candidates: [...separator(), ...flags()] });
+  if (form === undefined) return plan({ candidates: commandCandidates(scope) });
+
+  /** `--`, once everything before it is there. */
+  function separator(): Candidate[] {
+    const spec = sub ?? form;
+    const blocked = form?.flags.some((flag) => used.has(flag.name) && flag.not?.includes("--"));
+    const about = "then the command to run";
+    return spec?.passthrough && ready(spec) && !blocked ? [{ value: "--", about, group: "Command" }] : [];
+  }
+  function ready(spec: Pick<CommandSpec, "arity">) {
+    const [min] = typeof spec.arity === "object" ? spec.arity : [spec.arity ?? 0];
+    return positionals.length - (sub === undefined ? 0 : 1) >= min;
+  }
+
+  const words_ = forms().map((spec): Word => {
+    if (positionals.length === 0 && spec.subcommands !== undefined) {
+      const own = spec.args?.[0] === undefined ? {} : planOf(spec.args[0], "", current, [], scope);
+      const subs = spec.subcommands.map((each) => ({
+        value: each.name,
+        about: each.about,
+        group: "Subcommands",
+      }));
+      return { ...own, candidates: [...subs, ...(own.candidates ?? [])] };
+    }
+    const at = sub ?? spec;
+    const operands = sub === undefined ? positionals : positionals.slice(1);
+    const max = typeof at.arity === "object" ? at.arity[1] : (at.arity ?? 0);
+    const completes =
+      at.args?.[operands.length] ?? (operands.length < max && !at.passthrough ? at.args?.at(-1) : undefined);
+    if (completes === undefined) return {};
+    if (completes === "target" && kind !== undefined && kind !== "card") {
+      if (kind === "action") return { wants: { kind: "target", before: operands, look: ["action"] } };
+      return kind === "machine" || kind === "room" || kind === "member"
+        ? { wants: { kind, before: operands } }
+        : {};
+    }
+    return planOf(completes, "", current, operands, scope);
+  });
+  const merged = words_.reduce<Word>(
+    (all, word) => ({ ...word, ...all, candidates: [...(all.candidates ?? []), ...(word.candidates ?? [])] }),
+    {},
+  );
+  // Once every word that must come is there, a flag can come too.
+  const optional = form.subcommands !== undefined && form.arity === undefined && sub === undefined;
+  const next = !optional && ready(sub ?? form) ? [...separator(), ...flags()] : [];
+  return plan({ ...merged, candidates: [...(merged.candidates ?? []), ...next] });
 }
 
 // ── names from kitshn ───────────────────────────────────────────────────────
 
-/** The names of `state.read` that completion uses: no config, no value, nothing secret. */
-export interface StateNames {
-  readonly machines: readonly { readonly id: string; readonly name: string; readonly connected: boolean }[];
+/** The names that completion keeps on this computer: no config, no value, no Member and nothing secret. */
+export interface Names {
+  readonly machines: readonly { readonly id: string; readonly label: string; readonly online: boolean }[];
   readonly cards: readonly {
     readonly id: string;
-    readonly title: string;
+    readonly label: string;
     /** What the card is (`cardLook`), such as `compose` or `vault`. */
     readonly look: string;
-    /** The card holds `values_meta`: `kitshn vault` names it first. */
-    readonly vault: boolean;
-    readonly actions: readonly { readonly name: string; readonly title: string }[];
+    readonly room: string;
+    /** The card is a store of `kitshn vault`. */
+    readonly vault?: true;
+    readonly actions?: readonly {
+      readonly id: string;
+      readonly label: string;
+      readonly params: Readonly<Record<string, DiscoveryParam>>;
+    }[];
   }[];
-  readonly rooms: readonly { readonly id: string; readonly name: string }[];
+  readonly rooms: readonly { readonly id: string; readonly label: string }[];
+  readonly ops: readonly { readonly id: string; readonly about: string }[];
 }
 
-/** A pending Ask: its id, and its op as the description. Its text can hold a whole command line, so it is never cached. */
-export interface AskName {
-  readonly id: string;
-  readonly op: string;
+/** Why there are no names. */
+export type Why = "signed-out" | "offline" | "refused" | "slow" | "no-server";
+
+/** One line for a person, with the command that helps. */
+const NOTES: Readonly<Record<Why, string>> = {
+  "signed-out": "Not signed in, so there are no names. Run kitshn login.",
+  offline: "kitshn does not answer. Check the connection, then kitshn whoami.",
+  refused: "You cannot read the names of this kitshn. Run kitshn whoami to see who you are.",
+  slow: "Reading the names from kitshn. Press Tab again in a moment.",
+  "no-server": "No kitshn is named. Set KITSHN_SERVER or pass --server <url>.",
+};
+
+export function paramHint(param: DiscoveryParam) {
+  const choice = choicesFor(param, {}, null);
+  switch (choice.kind) {
+    case "enum":
+      return choice.values.join(" | ");
+    case "int":
+      return "integer " + choice.min + "…" + choice.max;
+    case "string":
+      return "text up to " + choice.maxLength + " characters matching " + choice.pattern;
+    default:
+      return "unavailable";
+  }
 }
 
-/** Where the names come from: kitshn, through a cache. */
-export interface NameSource {
-  readonly state: () => Promise<StateNames>;
-  /** Member names stay out of the on-disk label cache. */
-  readonly members?: () => Promise<readonly { id: string; name: string }[]>;
-  readonly params?: (cardId: string, action: string) => Promise<Readonly<Record<string, DiscoveryParam>>>;
-  /** The key names of a store card: never its values. */
-  readonly keys: (cardId: string) => Promise<readonly string[]>;
-  /** The MCP tools, which are the ops that a call reaches. */
-  readonly tools: () => Promise<readonly Candidate[]>;
-  /** The pending Asks of the caller, for `asks wait`; never cached. */
-  readonly asks: () => Promise<readonly AskName[]>;
-}
+/** Several things of one name, or null: a person has to name one of them by its id. */
+const several = (found: readonly { readonly id: string }[], word: string) =>
+  found.length > 1
+    ? `${found.length} cards are named ${word}: use ${found.map(({ id }) => id).join(" or ")}.`
+    : "";
 
-/** Only public labels, ids and names from the scoped state can enter the label cache. */
-export function stateNames(state: Awaited<ReturnType<typeof readState>>): StateNames {
-  return {
-    machines: state.places.map((place) => ({
-      id: place.placeId,
-      name: place.name,
-      connected: place.connected,
-    })),
-    cards: state.cards.map((card) => ({
-      id: card.id,
-      title: card.title,
-      look: card.look,
-      vault: isVault(card),
-      actions:
-        describeTarget({ cards: [card], rooms: [] }, card.id)?.actions.map(({ id, label }) => ({
-          name: id,
-          title: label,
-        })) ?? [],
-    })),
-    rooms: state.rooms,
-  };
-}
-
-/** One metadata check per Tab, one passive snapshot at most. Key names require their own advertised passive read. */
-export async function remoteSource(
-  client: OpClient,
-  mcp: McpTarget,
-  cache: { dir: string; key: string },
-): Promise<NameSource> {
-  const catalog = await discoverySupport(mcp);
-  let snapshot: ReturnType<typeof readState> | undefined;
-  const read = () => (snapshot ??= passiveState(client, catalog));
-  const source: NameSource = {
-    state: async () => stateNames(await read()),
-    members: async () => (await read()).members,
-    params: async (cardId, id) => {
-      const action = describeTarget(await read(), { kind: "action", cardId, id });
-      return action && !action.hidden ? action.params : {};
-    },
-    asks: async () => {
-      const state = await read();
-      return [...state.myAsks, ...state.asksToAnswer].map((ask) => ({ id: ask.id, op: ask.op }));
-    },
-    keys: async (cardId) => {
-      if (!supportsPassive(catalog, "secrets.names")) return [];
-      const data = await callData(client, "secrets.names", { cardId, _passive: true });
-      const keys = isRecord(data) && data["keys"];
-      return Array.isArray(keys) && keys.every((key) => typeof key === "string") ? keys : [];
-    },
-    tools: async () => {
-      return catalog.tools.flatMap((tool) => {
-        if (!isRecord(tool) || typeof tool["name"] !== "string") return [];
-        const about =
-          typeof tool["description"] === "string" ? (tool["description"].split("\n")[0] ?? "") : "";
-        return [{ value: tool["name"], about: about.length > 80 ? `${about.slice(0, 79)}…` : about }];
+/** The candidates of a word that the kept names answer, and a note. */
+export function namedCandidates(wants: Wants, names: Names): { candidates: Candidate[]; note?: string } {
+  const { kind, before, look } = wants;
+  const words = wordsFor(names.cards);
+  const machines = wordsFor(names.machines);
+  const machine = (suffix = ""): Candidate[] =>
+    names.machines.map((each) => ({
+      value: machines.get(each)! + suffix,
+      about: each.online ? "online" : "offline",
+      group: "Machines",
+      also: [each.label, each.id],
+      ...(suffix === "" ? {} : { open: true as const }),
+    }));
+  const cards = (among: Names["cards"], group = "Cards"): Candidate[] =>
+    among
+      .filter((card) => card.look !== "place")
+      .map((card) => {
+        const value = words.get(card)!;
+        const title = value === card.label ? "" : `${card.label} · `;
+        const where = value === card.id && value !== slugOf(card.label) ? ` in ${card.room}` : "";
+        return { value, about: title + card.look + where, group, also: [card.label, card.id] };
       });
-    },
-  };
-  if (!catalog.scope || !catalog.passive) return source;
-  const key = createHash("sha256")
-    .update(JSON.stringify([cache.key, catalog.scope]))
-    .digest("hex")
-    .slice(0, 32);
-  return cachedSource(source, cache.dir, key);
-}
-
-/** A name that is unique among `names`, else the id, so the command finds the one meant. */
-const uniqueName = (name: string, id: string, names: readonly string[]) =>
-  name !== "" && names.filter((each) => each === name).length === 1 ? name : id;
-
-function storeCandidates(state: StateNames): Candidate[] {
-  const stores = state.cards.filter((card) => card.vault);
-  const slugs = stores.map((store) => slugOf(store.title));
-  return stores.map((store) => ({
-    value: uniqueName(slugOf(store.title), store.id, slugs),
-    about: store.title,
-  }));
-}
-
-/** The candidates of one dynamic kind. */
-export async function dynamicCandidates(dynamic: Dynamic, source: NameSource): Promise<Candidate[]> {
-  switch (dynamic.kind) {
-    case "wire-op":
-      // These tool names need an Action name or key before they describe a Wire permission.
-      return (await source.tools()).filter(
-        ({ value }) => !["action.run", "secrets.read", "values.read"].includes(value),
-      );
+  switch (kind) {
+    case "machine":
+      return { candidates: machine() };
+    case "cp-end":
+      return { candidates: machine(":") };
+    case "card": {
+      const some = look === undefined ? names.cards : names.cards.filter((card) => look.includes(card.look));
+      return {
+        candidates: [...(look === undefined || look.includes("place") ? machine() : []), ...cards(some)],
+      };
+    }
+    case "action-card":
+      return { candidates: cards(names.cards.filter((card) => card.actions !== undefined)) };
+    case "store":
+      return {
+        candidates: cards(
+          names.cards.filter((card) => card.vault),
+          "Stores",
+        ),
+      };
+    case "room": {
+      const rooms = wordsFor(names.rooms);
+      return {
+        candidates: names.rooms.map((room) => ({
+          value: rooms.get(room)!,
+          about: rooms.get(room) === room.label ? "" : room.label,
+          group: "Rooms",
+          also: [room.label, room.id],
+        })),
+      };
+    }
     case "op":
     case "tool":
-      return [...(await source.tools())];
-    case "member":
+    case "wire-op": {
+      // These need the name of an Action or a key before they describe the permission of a Wire.
+      const partial = kind === "wire-op" ? ["action.run", "secrets.read", "values.read"] : [];
+      return {
+        candidates: names.ops
+          .filter(({ id }) => !partial.includes(id))
+          .map(({ id, about }) => ({ value: id, about, group: "Operations" })),
+      };
+    }
     case "target": {
-      if (dynamic.kind === "target" && dynamic.type === "action")
-        return (await source.state()).cards.flatMap((card) =>
-          card.actions.map((a) => ({ value: a.name, about: card.title })),
-        );
-      const rows =
-        dynamic.kind === "target" && dynamic.type === "room"
-          ? (await source.state()).rooms
-          : await source.members?.();
-      return (rows ?? []).map(({ id, name }) => ({ value: id, about: name }));
+      // `--kind action` finds the Actions of every card. Without it, a line names a card or a machine.
+      const actions = names.cards.flatMap((card) =>
+        (card.actions ?? []).map(({ id }) => ({ value: id, about: card.label, group: "Actions" })),
+      );
+      return { candidates: look?.includes("action") ? actions : [...machine(), ...cards(names.cards)] };
     }
-    case "param": {
-      const params = (await source.params?.(dynamic.card, dynamic.action)) ?? {};
-      return Object.entries(params).flatMap(([name, param]): Candidate[] => {
-        if (dynamic.used.includes(name)) return [];
-        if (dynamic.key === null) return [{ value: name + "=", about: paramHint(param) }];
-        if (dynamic.key !== name) return [];
-        const choice = choicesFor(param, {}, null);
-        if (choice.kind !== "enum") return [];
-        return choice.values.map((value) => ({ value: name + "=" + value }));
-      });
-    }
-    case "store-key": {
-      const state = await source.state();
-      const matches = matchingStores(state.cards, dynamic.store, (card) => card.vault);
-      if (matches.length > 1) return [];
-      return (await source.keys(matches[0]?.id ?? dynamic.store)).map((value) => ({ value }));
-    }
-    case "ask":
-      return (await source.asks()).map((ask) => ({ value: ask.id, about: ask.op }));
-    default:
-      break;
-  }
-  const state = await source.state();
-  const machineNames = state.machines.map((machine) => machine.name);
-  switch (dynamic.kind) {
-    case "machine":
-      return state.machines.map((machine) => ({
-        value: uniqueName(machine.name, machine.id, machineNames),
-        about: machine.connected ? "online" : "offline",
-      }));
-    case "machine-path":
-      return state.machines.map((machine) => ({
-        value: `${uniqueName(machine.name, machine.id, machineNames)}:`,
-        about: machine.connected ? "online" : "offline",
-      }));
-    case "card":
-      return state.cards.map((card) => ({ value: card.id, about: `${card.title} (${card.look})` }));
-    case "action-card":
-      return state.cards
-        .filter((card) => card.actions.length > 0)
-        .map((card) => ({ value: card.id, about: `${card.title} (${card.actions.length} Actions)` }));
     case "action":
-      return (state.cards.find((card) => card.id === dynamic.card)?.actions ?? []).map((action) => ({
-        value: action.name,
-        about: action.title,
-      }));
-    case "store":
-    case "stores":
-      return storeCandidates(state);
-    case "room":
-      return state.rooms.map((room) => ({
-        value: uniqueName(
-          room.name,
-          room.id,
-          state.rooms.map((each) => each.name),
+    case "param": {
+      const found = named(names.cards, before[0] ?? "");
+      if (found.length !== 1) return { candidates: [], note: several(found, before[0] ?? "") };
+      const actions = found[0]!.actions ?? [];
+      if (kind === "action")
+        return {
+          candidates: actions.map(({ id, label }) => ({ value: id, about: label, group: "Actions" })),
+        };
+      const used = new Set(before.slice(2).map((pair) => pair.split("=")[0]));
+      return {
+        candidates: Object.entries(actions.find(({ id }) => id === before[1])?.params ?? {}).flatMap(
+          ([name, param]): Candidate[] => {
+            if (used.has(name)) return [];
+            const choice = choicesFor(param, {}, null);
+            const open = { value: `${name}=`, about: paramHint(param), group: "Inputs", open: true as const };
+            // The values stand behind their name, so `area=` already finds them.
+            return choice.kind === "enum" && choice.values.length <= 20
+              ? [open, ...choice.values.map((value) => ({ value: `${name}=${value}`, group: "Inputs" }))]
+              : [open];
+          },
         ),
-        about: room.id,
-      }));
+      };
+    }
+    default:
+      return { candidates: [] };
   }
 }
 
-// ── the cache ───────────────────────────────────────────────────────────────
+// ── the names on this computer ──────────────────────────────────────────────
+
+type Env = Readonly<Record<string, string | undefined>>;
 
 /**
  * The cache folder of the CLI: `$XDG_CACHE_HOME/kitshn` when it is set, else `~/Library/Caches/kitshn` on macOS,
  * `%LOCALAPPDATA%\kitshn\Cache` on Windows and `~/.cache/kitshn` elsewhere.
  */
-export function cacheDir(
-  env: Readonly<Record<string, string | undefined>>,
-  platform: NodeJS.Platform = process.platform,
-  home = homedir(),
-): string {
+export function cacheDir(env: Env, platform: NodeJS.Platform = process.platform, home = homedir()): string {
   // The XDG spec ignores a relative path, which would put the cache in whatever folder the shell is in.
   const xdg = env["XDG_CACHE_HOME"];
   if (xdg && isAbsolute(xdg)) return join(xdg, "kitshn");
@@ -622,32 +668,108 @@ export function cacheDir(
   return join(home, ".cache", "kitshn");
 }
 
-/**
- * The cache key of a server and the identity that the line acts as. Only its hash names a file, so no token shows on
- * disk; the files hold names only.
- */
-export function identityKey(
-  server: string,
-  env: Readonly<Record<string, string | undefined>>,
-  asMachine: boolean,
-): string {
-  const identity = [
-    new URL(server).origin,
-    asMachine ? "machine" : "",
-    env["KITSHN_TOKEN"] ?? "",
-    env["CF_ACCESS_CLIENT_ID"] ?? "",
-    env["KITSHN_ATTEST"] ?? "",
-    env["KITSHN_ATTEST_FILE"] ?? "",
-    env["ACTIONS_ID_TOKEN_REQUEST_URL"] ? "oidc" : "",
-  ].join("\n");
-  return createHash("sha256").update(identity).digest("hex").slice(0, 32);
+/** Whose names a line asks for, and where they are kept. */
+export interface Caller {
+  readonly server: string;
+  readonly file: string;
+  /** The files that a new or a removed `kitshn login` changes, as they are now; null when no login names the caller. */
+  readonly stamp: string | null;
 }
 
+/** The caller of a joined machine: its server, and who `--as-machine` is. */
+export interface Machine {
+  readonly server: string;
+  readonly clientId: string;
+}
+
+/** The subject of an attestation without its expiry, so a renewed one is the same caller. */
+function subjectOf(token: string): string {
+  try {
+    const payload: unknown = JSON.parse(Buffer.from(token.split(".")[0]!, "base64url").toString("utf8"));
+    if (isRecord(payload)) return JSON.stringify({ ...payload, exp: 0 });
+  } catch {
+    // Another kind of token names itself.
+  }
+  return token;
+}
+
+const stampOf = (files: readonly string[]) =>
+  files
+    .map((file) => {
+      const info = statSync(file, { throwIfNoEntry: false });
+      return info === undefined ? "-" : `${info.mtimeMs}/${info.ino}`;
+    })
+    .join(" ");
+
 /**
- * How long a lookup that kitshn answered with an Ask stays off. A kitshn that knows `NO_ASK_HEADER` refuses instead
- * of asking; an older one makes one Ask, and this keeps it to one an hour.
+ * The caller of a line, from its `--server` and `--as-machine` and the environment, or null when no kitshn is named.
+ * Only a hash of the credentials names the file. Credentials of the environment count only for the server of the
+ * environment, because a Tab never sends them to another one.
  */
-export const ASKED_TTL_MS = 60 * 60_000;
+export function callerOf(
+  line: Pick<Plan, "server" | "asMachine">,
+  env: Env,
+  machine: Machine | null,
+): Caller | null {
+  const ambient = env["KITSHN_SERVER"] || machine?.server || "";
+  const server = line.server ?? ambient;
+  if (!isServerUrl(server)) return null;
+  const { origin } = new URL(server);
+  const own = isServerUrl(ambient) && new URL(ambient).origin === origin;
+  const mine = own ? env : stripAmbientCredentials(env);
+  let who: string | null = null;
+  if (mine["KITSHN_ATTEST"]) who = subjectOf(mine["KITSHN_ATTEST"]);
+  else if (mine["KITSHN_ATTEST_FILE"])
+    try {
+      who = subjectOf(readFileSync(mine["KITSHN_ATTEST_FILE"], "utf8").trim());
+    } catch {
+      who = "no attestation";
+    }
+  else if (serviceToken(mine) !== null) who = JSON.stringify(serviceToken(mine));
+  else if (hasOidc(mine)) who = "oidc";
+  else if (line.asMachine) who = `machine ${machine?.clientId}`;
+  const config = configDir(env);
+  const key = createHash("sha256")
+    .update(JSON.stringify(["names-1", origin, who, who === null ? config : ""]))
+    .digest("hex")
+    .slice(0, 32);
+  return {
+    server,
+    file: join(cacheDir(env), "complete", `${key}.json`),
+    stamp:
+      who !== null
+        ? null
+        : stampOf([
+            config,
+            join(config, "login.json"),
+            process.platform === "darwin"
+              ? join(homedir(), "Library", "Keychains", "login.keychain-db")
+              : join(homedir(), ".local", "share", "keyrings"),
+          ]),
+  };
+}
+
+/** The person of a login and when it ends, or null with no login. */
+export async function personOf(login: LoginStore, server: string) {
+  const tokens = await login.read(new URL(server).origin);
+  if (tokens === null) return null;
+  const { exp, email } = jwtClaims(tokens.kitshn);
+  const name = email ?? tokens.identity?.person.member ?? tokens.kitshn;
+  return {
+    who: createHash("sha256").update(name).digest("hex"),
+    until: exp === null ? null : exp * 1000,
+  };
+}
+
+/** The file of one caller: names, or why there are none. */
+export interface Kept {
+  readonly names?: Names;
+  readonly why?: Why;
+  readonly stamp: string | null;
+  readonly who: string | null;
+  /** When the login ends that read them. */
+  readonly until: number | null;
+}
 
 /** The flag that opens a file only when it is no symlink; 0 on Windows, which has none. */
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
@@ -670,34 +792,26 @@ function ownFolder(dir: string): boolean {
   }
 }
 
-/** Deletes the cache files that no Tab reads any more: older than `ASKED_TTL_MS`, the longest that any entry lives. */
-function sweep(dir: string, now: number) {
+/** Writes `kept` through a new random 0600 file and a rename, so a symlink there is replaced, never followed. */
+export function keep(file: string, kept: Kept, now = Date.now()) {
+  const dir = join(file, "..");
+  if (!ownFolder(dir)) return;
   for (const name of readdirSync(dir)) {
-    if (!name.endsWith(".json") && !name.endsWith(".tmp")) continue;
-    const file = join(dir, name);
-    try {
-      const info = lstatSync(file);
-      if (info.isFile() && now - info.mtimeMs > ASKED_TTL_MS) unlinkSync(file);
-    } catch {
-      // Another Tab deleted it first.
-    }
+    const old = lstatSync(join(dir, name), { throwIfNoEntry: false });
+    if (old?.isFile() && now - old.mtimeMs > KEEP_MS) rmSync(join(dir, name), { force: true });
   }
-}
-
-/** Writes `text` to `file` through a new random 0600 file and a rename, so a symlink there is replaced, never followed. */
-function writeAtomic(file: string, text: string) {
   const temporary = `${file}.${randomBytes(6).toString("hex")}.tmp`;
   const fd = openSync(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | NOFOLLOW, 0o600);
   try {
-    writeSync(fd, text);
+    writeSync(fd, JSON.stringify(kept));
   } finally {
     closeSync(fd);
   }
   renameSync(temporary, file);
 }
 
-/** The JSON of `file`, or null when it is missing, a symlink, or broken. */
-function readEntry(file: string): unknown {
+/** The kept file, or null when it is missing, a symlink, or broken. */
+function readKept(file: string): Kept | null {
   let fd: number;
   try {
     fd = openSync(file, constants.O_RDONLY | NOFOLLOW);
@@ -705,7 +819,8 @@ function readEntry(file: string): unknown {
     return null;
   }
   try {
-    return JSON.parse(readFileSync(fd, "utf8"));
+    const kept: unknown = JSON.parse(readFileSync(fd, "utf8"));
+    return isRecord(kept) ? (kept as unknown as Kept) : null;
   } catch {
     return null;
   } finally {
@@ -713,63 +828,10 @@ function readEntry(file: string): unknown {
   }
 }
 
-/**
- * A source whose answers stay `CACHE_TTL_MS` in `<dir>/<key>-<entry>.json`, mode 0600 in a 0700 folder of this user.
- * Asks and vault key names pass through uncached.
- */
-export function cachedSource(
-  source: NameSource,
-  dir: string,
-  key: string,
-  now: () => number = Date.now,
-): NameSource {
-  const cached = async <T>(entry: string, load: () => Promise<T>): Promise<T> => {
-    const file = join(dir, `${key}-${createHash("sha256").update(entry).digest("hex").slice(0, 16)}.json`);
-    const usable = ownFolder(dir);
-    const save = (value: object) => {
-      if (!usable) return;
-      try {
-        sweep(dir, now());
-        writeAtomic(file, JSON.stringify({ at: now(), ...value }));
-      } catch {
-        // A cache that cannot be written only makes the next Tab slower.
-      }
-    };
-    const saved = usable ? readEntry(file) : null;
-    if (isRecord(saved) && typeof saved["at"] === "number") {
-      const age = now() - saved["at"];
-      // An entry from the future (a clock change, or a forged file) would live forever: it counts as none.
-      if (age >= 0) {
-        if (saved["asked"] === true && age < ASKED_TTL_MS)
-          throw new AskedError("this lookup waits for an Ask");
-        if (age < CACHE_TTL_MS && "data" in saved) return saved["data"] as T;
-      }
-    }
-    try {
-      const data = await load();
-      save({ data });
-      return data;
-    } catch (error) {
-      if (error instanceof AskedError) save({ asked: true });
-      throw error;
-    }
-  };
-  return {
-    ...source,
-    state: () => cached("state", source.state),
-    ...(source.params
-      ? {
-          params: (card: string, action: string) =>
-            cached(JSON.stringify(["params", card, action]), () => source.params!(card, action)),
-        }
-      : {}),
-  };
-}
-
 /** Rejects after `ms`, so a Tab never waits longer on kitshn. */
-const within = <T>(promise: Promise<T>, ms: number): Promise<T> =>
+export const within = <T>(promise: Promise<T>, ms: number): Promise<T> =>
   new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("timed out")), ms);
+    const timer = setTimeout(() => reject(new DOMException("timed out", "TimeoutError")), ms);
     promise.then(
       (value) => (clearTimeout(timer), resolve(value)),
       (error: unknown) => (clearTimeout(timer), reject(error)),
@@ -777,70 +839,207 @@ const within = <T>(promise: Promise<T>, ms: number): Promise<T> =>
   });
 
 /**
- * The lines that answer one Tab (the protocol above the scripts): the header, then `value<TAB>about` for zsh and fish,
- * or the values that start with the current word for bash. `source`: the names from kitshn, or null with no server;
- * any failure of it completes the static part only.
+ * The names of a caller. Kept names answer at once, and `refresh` reads them again for the next Tab when they are not
+ * fresh. With none, or after another login, it waits for `refresh`, for at most `waitMs`.
  */
-export async function completeLines(
-  words: readonly string[],
-  shell: Shell,
-  scope: Scope,
-  source: ((parsed: Parsed) => NameSource | Promise<NameSource> | null) | null,
-  timeoutMs = REMOTE_TIMEOUT_MS,
-): Promise<string[]> {
-  // Bash normally splits a param=value word at "=". Complete only the part readline will replace.
-  const original = planCompletion(words, scope);
-  const split =
-    shell === "bash" && original.dynamic?.kind === "param" && (words.at(-1) === "=" || words.at(-2) === "=");
-  const index = words.length - (words.at(-1) === "=" ? 2 : 3);
-  const prefix = split ? words[index] + "=" : "";
-  const input = split
-    ? [...words.slice(0, index), prefix + (words.at(-1) === "=" ? "" : words.at(-1))]
-    : words;
-  const plan = split ? planCompletion(input, scope) : original;
-  if (
-    split &&
-    (plan.dynamic?.kind !== "param" || plan.dynamic.key !== words[index] || words[index]?.startsWith("-"))
-  )
-    return [":"];
-  const candidates = [...plan.candidates];
-  if (plan.dynamic !== null && source !== null) {
-    try {
-      const names = source(plan);
-      if (names !== null)
-        candidates.push(
-          ...(await within(
-            Promise.resolve(names).then((s) => dynamicCandidates(plan.dynamic!, s)),
-            timeoutMs,
-          )),
-        );
-    } catch {
-      // Offline, signed out or slow: complete what the CLI knows by itself.
+export async function keptNames(
+  caller: Caller,
+  login: LoginStore,
+  refresh: () => Promise<unknown>,
+  waitMs = REMOTE_TIMEOUT_MS,
+  now = Date.now(),
+): Promise<Names | Why> {
+  const { file, stamp } = caller;
+  const kept = ownFolder(join(file, "..")) ? readKept(file) : null;
+  if (kept?.names !== undefined && (kept.until === null || kept.until > now)) {
+    // The files of the login did not change, so nobody signed in or out. Else only the login itself can say who it is.
+    let same = kept.stamp === stamp;
+    if (!same) {
+      const person = await personOf(login, caller.server).catch(() => null);
+      same = person !== null && person.who === kept.who;
+      if (same) keep(file, { ...kept, stamp }, now);
+    }
+    if (same) {
+      const age = now - statSync(file).mtimeMs;
+      // The clock of a file is finer than ours, so a new one can look a moment ahead.
+      if (age > FRESH_MS || age < -1000) {
+        // The new time keeps the next Tabs from starting another one.
+        utimesSync(file, now / 1000, now / 1000);
+        void refresh().catch(() => {});
+      }
+      return kept.names;
     }
   }
-  const clean = candidates
-    .map((candidate) => ({
-      value: printable(plan.prefix + candidate.value),
-      about: printable(candidate.about ?? ""),
-    }))
-    .filter((candidate) => candidate.value !== "");
-  const current = shellUnquote(input.at(-1) ?? "");
-  const unique = [...new Map(clean.map((candidate) => [candidate.value, candidate])).values()];
-  const lines =
-    shell === "bash"
-      ? unique
-          .filter((candidate) => candidate.value.startsWith(current))
-          .map((candidate) => candidate.value.slice(prefix.length))
-      : unique.map((candidate) =>
-          candidate.about === "" ? candidate.value : `${candidate.value}\t${candidate.about}`,
-        );
+  try {
+    unlinkSync(file);
+  } catch {
+    // The first Tab of this caller.
+  }
+  await within(refresh(), waitMs).catch(() => {});
+  const fresh = readKept(file);
+  return fresh?.names ?? fresh?.why ?? "slow";
+}
+
+// ── one Tab ─────────────────────────────────────────────────────────────────
+
+/** The words of `kitshn __complete`: one Tab of a shell, or a read of the names for the next one. */
+export type Tab =
+  | { readonly refresh: true; readonly plan: Pick<Plan, "server" | "asMachine"> }
+  | {
+      readonly refresh: false;
+      readonly shell: Shell;
+      readonly plan: Plan;
+      /** What bash keeps of the word under the cursor, because it splits a word at `:` and `=`. */
+      readonly held: string;
+      /** The bash script of an earlier version, in a shell that was open during the update, reads values alone. */
+      readonly plain: boolean;
+    };
+
+export function tabOf(argv: readonly string[], scope: Scope): Tab | null {
+  const split = argv.indexOf("--");
+  const own = split < 0 ? argv : argv.slice(0, split);
+  const flag = (name: string) => (own.includes(name) ? (own[own.indexOf(name) + 1] ?? "") : null);
+  if (own.includes("--refresh"))
+    return {
+      refresh: true,
+      plan: { server: flag("--server"), asMachine: own.includes(`--${AS_MACHINE_FLAG.name}`) },
+    };
+  const shell = flag("--shell") ?? undefined;
+  if (!isShell(shell)) return null;
+  const tail = split < 0 ? [] : argv.slice(split + 1);
+  const cur = flag("--cur");
+  if (cur === null)
+    return {
+      refresh: false,
+      shell,
+      plan: planCompletion(tail.map(shellUnquote), scope),
+      held: "",
+      plain: shell === "bash",
+    };
+  const line = tail[0] ?? "";
+  const { words, at } = shellWords(line);
+  const typed = line.slice(at);
+  const held = typed.endsWith(cur) ? shellUnquote(typed.slice(0, typed.length - cur.length)) : "";
+  return { refresh: false, shell, plan: planCompletion(words, scope), held, plain: false };
+}
+
+/** The candidates that the typed word can mean: one of their texts starts with it, else a word inside one does. */
+export function matching(candidates: readonly Candidate[], typed: string): readonly Candidate[] {
+  const wanted = typed.toLowerCase();
+  if (wanted === "") return candidates;
+  const texts = (each: Candidate) => [each.value, ...(each.also ?? [])].map((text) => text.toLowerCase());
+  const starting = candidates.filter((each) => texts(each).some((text) => text.startsWith(wanted)));
+  if (starting.length > 0) return starting;
+  return candidates.filter((each) =>
+    texts(each).some((text) => text.split(/[^\p{L}\p{N}]+/u).some((part) => part.startsWith(wanted))),
+  );
+}
+
+export interface TabIo {
+  /** The kept names of the caller of the line. */
+  readonly names: () => Promise<Names | Why>;
+  /** The candidates that only kitshn knows now. Without it, `answerTab` answers null for them. */
+  readonly live?: (wants: Wants, names: Names | null) => Promise<readonly Candidate[] | Why>;
+}
+
+/** The lines that answer one Tab (the protocol above the scripts), or null when it needs `live`. */
+export async function answerTab(tab: Extract<Tab, { refresh: false }>, io: TabIo): Promise<string[] | null> {
+  const { plan, shell, held, plain } = tab;
+  const { wants } = plan;
+  if (wants !== null && isLive(wants) && io.live === undefined) return null;
+  let found: { readonly candidates: readonly Candidate[]; readonly note?: string | undefined } = {
+    candidates: [],
+  };
+  if (wants !== null) {
+    // Members, Asks and Wires come from one read of their own. A Job or a key needs the card first.
+    const needs = !isLive(wants) || wants.kind === "job" || wants.kind === "store-key";
+    const names = needs ? await io.names() : null;
+    if (typeof names === "string") found = { candidates: [], note: NOTES[names] };
+    else if (!isLive(wants)) found = namedCandidates(wants, names!);
+    else {
+      const live = await io.live!(wants, names);
+      found = typeof live === "string" ? { candidates: [], note: NOTES[live] } : { candidates: live };
+    }
+  }
+  // A flag stands last, after the names.
+  const all = [...plan.candidates];
+  const at = all.findIndex((each) => each.group === "Command" || each.group === "Flags");
+  all.splice(at < 0 ? all.length : at, 0, ...found.candidates);
+  const unique = new Map<string, Candidate>();
+  for (const each of matching(all, plan.current)) {
+    // fish matches again by itself, so an id that somebody types stays one there.
+    const typedId =
+      shell === "fish" && plan.current !== "" && !matching([{ ...each, also: [] }], plan.current).length
+        ? each.also?.find((text) => text.toLowerCase().startsWith(plan.current.toLowerCase()))
+        : undefined;
+    const value = printable(plan.prefix + (typedId ?? each.value));
+    if (value !== "" && value.startsWith(held) && !unique.has(value)) unique.set(value, { ...each, value });
+  }
+  const shown = [...unique.values()];
+  const none = wants !== null && shown.length === 0 && plan.files === null;
+  const note =
+    found.note ||
+    plan.note ||
+    (none ? (plan.current ? `No match for ${plan.current}.` : "Nothing to choose here.") : "");
+  const typed = (plan.prefix + plan.current).toLowerCase();
+  const start = shown.reduce((common, { value }) => {
+    let end = 0;
+    while (end < common.length && common[end] === value[end]) end++;
+    return common.slice(0, end);
+  }, shown[0]?.value ?? "");
   const directives = [
     ...(plan.files === null ? [] : [plan.files]),
-    ...(plan.prefix !== "" ||
-    plan.dynamic?.kind === "machine-path" ||
-    (plan.dynamic?.kind === "param" && plan.dynamic.key === null && lines.length > 0)
-      ? ["nospace"]
-      : []),
+    ...(plan.command ? ["command"] : []),
+    ...(shown.length > 1 && !start.toLowerCase().startsWith(typed) ? ["menu"] : []),
   ];
-  return [`:${directives.join(" ")}`, ...lines];
+  return [
+    `:${directives.join(" ")}${note ? `\t${printable(note)}` : ""}`,
+    ...shown.map(({ value, about = "", group, open }) => {
+      if (plain) return value;
+      const text = printable(about);
+      if (shell === "fish") return text === "" ? value : `${value}\t${text}`;
+      return [value.slice(held.length), text, group, open ? "1" : ""].join("\t");
+    }),
+  ];
+}
+
+/**
+ * Answers a Tab without the app CLI: from the registry and the kept names, which another process of `self` reads again.
+ * null: only kitshn knows the names now, so the app CLI answers (`complete` of cli.ts).
+ */
+export async function quickTab(
+  tab: Tab | null,
+  env: Env,
+  machine: () => Machine | null,
+  self: readonly string[],
+  login: LoginStore = systemStore(env),
+): Promise<string[] | null> {
+  if (tab === null || tab.refresh) return null;
+  return answerTab(tab, {
+    names: async () => {
+      const { server, asMachine } = tab.plan;
+      const caller = callerOf(tab.plan, env, machine());
+      if (caller === null) return "no-server";
+      const args = [
+        COMPLETE_COMMAND,
+        "--refresh",
+        ...(server === null ? [] : ["--server", server]),
+        ...(asMachine ? [`--${AS_MACHINE_FLAG.name}`] : []),
+      ];
+      // The words of the line stay out of it: another user could read them in the process list.
+      const refresh = () =>
+        new Promise<void>((done) => {
+          const child = spawn(self[0]!, [...self.slice(1), ...args], {
+            env,
+            detached: true,
+            stdio: "ignore",
+            windowsHide: true,
+          });
+          child.once("exit", () => done());
+          child.once("error", () => done());
+          child.unref();
+        });
+      return keptNames(caller, login, refresh);
+    },
+  });
 }

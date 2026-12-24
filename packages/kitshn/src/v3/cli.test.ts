@@ -2540,7 +2540,7 @@ describe("kitshn logs", () => {
     expect(op("cf-app.logs")?.input).toMatchObject({ cardId: "box" });
     await server.close();
     expect(await cli(["logs", "box", "--tail", "1"], () => run(stored))).toBe(EXIT.usage);
-    expect(server.calls.map((call) => call.path)).toEqual(["/op/deploy.recipe_read"]);
+    expect(server.calls.map((call) => call.path)).toEqual(["/op/state.read", "/op/deploy.recipe_read"]);
     expect(err.at(-1)).toContain("--tail is unavailable");
   });
 
@@ -2579,8 +2579,8 @@ describe("kitshn share", () => {
     expect(await cli([...argv, "--intent", "a demo", "--passkey"], () => run({ online: true }))).toBe(
       EXIT.ok,
     );
-    expect(server.calls[0]?.path).toBe("/op/passkey/localhost.share");
-    expect(server.calls[0]?.headers["x-kitshn-intent"]).toBe(encodeURIComponent("a demo"));
+    const shared = server.calls.find((call) => call.path === "/op/passkey/localhost.share");
+    expect(shared?.headers["x-kitshn-intent"]).toBe(encodeURIComponent("a demo"));
   });
 
   it("shares a local port and prints its address", async () => {

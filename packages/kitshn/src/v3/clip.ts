@@ -7,7 +7,7 @@ import { CliError, errorText, fail } from "../cli-error.ts";
 import { EXIT, callData, isRecord, nameWithId, usage, type CliIo } from "./common.ts";
 import { ttlSecondsOf } from "./syntax.ts";
 export { ttlSecondsOf } from "./syntax.ts";
-import { machineOf, type Remote } from "./remote.ts";
+import { cardIdOf, machineOf, type Remote } from "./remote.ts";
 
 /** The bounds of the Worker (`CLIPBOARD_*` of plugins/clipboard.ts), checked here too so a refusal comes early. */
 export const MAX_CLIP_BYTES = 262_144;
@@ -128,7 +128,7 @@ const durationText = (seconds: number) => (seconds % 60 === 0 ? `${seconds / 60}
 export interface ClipFlags {
   /** `--to` of `clip` or `--from` of `paste`: a machine by name or place card id. */
   readonly machine: string | undefined;
-  /** `--card`: a place card id, sent as it is. */
+  /** `--card`: a place card, by its id or its name. */
   readonly card: string | undefined;
   readonly clear: boolean;
   readonly json: boolean;
@@ -138,7 +138,9 @@ export interface ClipFlags {
 async function clipboardTarget(remote: Remote, flags: ClipFlags, machineFlag: string) {
   if (flags.machine !== undefined && flags.card !== undefined)
     return usage(`${machineFlag} and --card both name a machine: give one.`);
-  if (flags.machine === undefined) return { cardId: flags.card, label: flags.card };
+  if (flags.card !== undefined)
+    return { cardId: await cardIdOf(remote.client, flags.card), label: flags.card };
+  if (flags.machine === undefined) return { cardId: undefined, label: undefined };
   const machine = await machineOf(remote.client, flags.machine);
   return { cardId: machine.placeId, label: nameWithId(machine.name, machine.placeId) };
 }

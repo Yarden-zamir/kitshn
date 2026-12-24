@@ -44,7 +44,17 @@ import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { approvals, stoppedText } from "./approval.ts";
 import { HttpAnswerError, askLink, type OpAnswer } from "./client.ts";
-import { EXIT, askStaysOpen, dataOf, isRecord, nameWithId, safeText, usage, type CliIo } from "./common.ts";
+import {
+  EXIT,
+  askStaysOpen,
+  dataOf,
+  isRecord,
+  nameWithId,
+  pickNamed,
+  safeText,
+  usage,
+  type CliIo,
+} from "./common.ts";
 import { readState, type CardRef, type Remote } from "./remote.ts";
 import { roomOf, zoneOf } from "./share.ts";
 import { siteOutputProblem, edgeSiteRulesProblem } from "./site-output.ts";
@@ -256,14 +266,8 @@ function pageOf(all: readonly CardRef[], wanted: string): CardRef {
     cards.find((card) => card.id === wanted) ??
     cards.find((card) => configHostnames(card.configs["workload"]).includes(host));
   if (found) return found;
-  const named = cards.filter((card) => card.title.toLowerCase() === wanted.toLowerCase());
-  if (named.length > 1)
-    return usage(
-      `${named.length} cards are named ${wanted}: name one by id (${named.map((card) => card.id).join(", ")}).`,
-    );
-  const [page] = named;
-  if (page) return page;
-  return usage(`No page has the id, address or name ${wanted}.`);
+  const page = pickNamed(cards, wanted, "cards", ({ id, title: label }) => ({ id, label }));
+  return page ?? usage(`No page has the id, address or name ${wanted}.`);
 }
 
 /** The Room of a new page. `--public` only chooses among Rooms that everyone can open already. */
