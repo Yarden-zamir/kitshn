@@ -343,6 +343,11 @@ describe("compose releases", () => {
         ...fake.runner,
         run: async (argv, options) => {
           const ran = await fake.runner.run(argv, options);
+          // Its container has two volumes, and the one without a name is from the container before.
+          if (argv[1] === "ps")
+            return { ...ran, stdout: argv.at(-1)?.endsWith("project=shop-b") ? "cid" : "" };
+          if (argv[1] === "inspect" && argv.at(-1) === "cid")
+            return { ...ran, stdout: argv[3] === "{{json .Mounts}}" ? "[]" : `\nshop-b_db\n${nameless}\n` };
           if (argv[2] !== "ls" || !argv.at(-1)?.endsWith("project=shop-b")) return ran;
           // `shop_db` is the data of an app `shop` that ran in its slot b, and went without its data.
           const [volumes, images] = [
@@ -353,21 +358,29 @@ describe("compose releases", () => {
         },
       };
       containment(data, { hostAccess: ["volume:shop-b_approved", "volume:orders"] });
+      const nameless = "0f".repeat(32);
       const host = new PluginHost([composePlugin({ data, runner })]);
       await deployApp(host, at("shop-b", deployInput));
       await host.call("compose.remove", at("shop-b", { volumes: true }));
       const removed = (kind: string) =>
         commandsOf(fake.calls).filter((command) => command.startsWith(`docker ${kind} rm`));
-      expect(removed("volume")).toEqual(["docker volume rm --force shop-b_db shop-b_old"]);
+      expect(removed("volume")).toEqual([`docker volume rm --force shop-b_db shop-b_old ${nameless}`]);
       expect(removed("image")).toEqual(["docker image rm shop-b-web:latest"]);
     });
 
-    it("keeps every volume when the person keeps the data", async () => {
-      const { runner, calls } = docker();
-      const host = new PluginHost([composePlugin({ data: tempFolder(), runner })]);
-      await deployApp(host, at("shop", deployInput));
-      await host.call("compose.remove", at("shop", { volumes: false }));
-      expect(commandsOf(calls).filter((command) => /volume (ls|rm)|--volumes/.test(command))).toEqual([]);
+    it("removes only the link of a folder that a person moved to another disk", async () => {
+      const data = tempFolder();
+      const disk = tempFolder();
+      const { runner } = docker();
+      const host = new PluginHost([composePlugin({ data, runner })]);
+      mkdirSync(join(data, "apps"));
+      writeFileSync(join(disk, "own.txt"), "1");
+      symlinkSync(disk, join(data, "apps", "shop"));
+      await host.call("compose.remove", at("shop", { volumes: true }));
+      expect([existsSync(join(data, "apps", "shop")), existsSync(join(disk, "own.txt"))]).toEqual([
+        false,
+        true,
+      ]);
     });
 
     // Root may delete everything, so there is nothing to see.
@@ -778,9 +791,10 @@ describe("compose releases", () => {
     expect(commandsOf(calls).filter((call) => call.includes(" down"))).toEqual([]);
     await host.call("compose.retire_release", at("shop", identity));
     await host.call("compose.retire_release", at("shop", identity));
-    expect(commandsOf(calls).filter((call) => call.includes(" down"))).toEqual([
-      "docker compose -p shop down",
-    ]);
+    expect(commandsOf(calls).filter((call) => call.includes(" down"))).toEqual(
+      ["shop", "shop-b", "shop-g"].map((project) => `docker compose -p ${project} down --remove-orphans`),
+    );
+    expect(commandsOf(calls).filter((call) => call.includes("volume"))).toEqual([]);
   });
 
   it("removes every slot, the kept images and the releases, and keeps volumes", async () => {
@@ -799,6 +813,7 @@ describe("compose releases", () => {
     for (const project of ["shop", "shop-b", "shop-g"])
       expect(commandsOf(calls)).toContain(`docker compose -p ${project} down --remove-orphans`);
     expect(commandsOf(calls)).toContain("docker image ls --format {{.Repository}}:{{.Tag}} kitshn-rel/shop");
+    expect(commandsOf(calls).filter((call) => call.includes("volume"))).toEqual([]);
     expect(existsSync(join(data, "apps", "shop", "releases"))).toBe(false);
   });
 });

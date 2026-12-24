@@ -1322,84 +1322,85 @@ export function previousRelease(record: AppRecord | null): string {
   return before;
 }
 
-/**
- * The names of the volumes or images with the label of a project of the app. `shop-b` is a slot of `shop` and also a
- * valid id, so one of them can come from an app of before.
- */
-export async function labelled(runner: Runner, data: string, cardId: CardId, kind: "volume" | "image") {
+const lines = (text: string) =>
+  text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+/** The names of the volumes or images that Compose made for these projects, by their label. */
+async function madeFor(runner: Runner, projects: readonly string[], kind: "volume" | "image") {
   const name = kind === "image" ? "{{.Repository}}:{{.Tag}}" : "{{.Name}}";
   const names = new Set<string>();
-  for (const project of projectsOf(data, cardId)) {
+  for (const project of projects) {
     const label = `label=com.docker.compose.project=${project}`;
     const argv = ["docker", kind, "ls", "--format", name, "--filter", label] as const;
-    for (const line of (await must(runner, `docker ${kind} ls`, argv)).split("\n"))
-      if (line.trim() !== "") names.add(line.trim());
+    for (const each of lines(await must(runner, `docker ${kind} ls`, argv))) names.add(each);
   }
   return [...names];
 }
 
-/** `docker compose down` of `projects`, without those of another app. */
-export const removeProjects = (
-  runner: Runner,
-  data: string,
-  cardId: CardId,
-  projects: readonly string[],
-  extra: readonly string[] = [],
-): Promise<void> =>
-  withProjects(data, cardId, async (claims) => {
-    // All of them before the first stop, so a removal that must wait changes nothing.
-    const own = projects.filter((project) => {
-      const other = claims.take(project);
-      if (other?.running) throw projectInUse(project, other.app);
-      return other === null;
-    });
-    for (const project of own)
-      await must(runner, "docker compose down", [...compose(project, "down", ...extra)]);
-  });
+/** The named volumes of an app. One carries the label of the project that made it, which can be any slot. */
+export const namedVolumes = (runner: Runner, data: string, cardId: CardId) =>
+  madeFor(runner, projectsOf(data, cardId), "volume");
+
+/** The volumes without a name that the containers of these projects have. */
+async function namelessVolumes(runner: Runner, projects: readonly string[]) {
+  const names: string[] = [];
+  for (const project of projects) {
+    const label = `label=com.docker.compose.project=${project}`;
+    const ids = lines(await must(runner, "docker ps", ["docker", "ps", "-a", "-q", "--filter", label]));
+    if (ids.length === 0) continue;
+    const format = "{{range .Mounts}}{{println .Name}}{{end}}";
+    names.push(
+      ...lines(await must(runner, "docker inspect", ["docker", "inspect", "--format", format, ...ids])),
+    );
+  }
+  return names.filter((name) => /^[0-9a-f]{64}$/.test(name));
+}
 
 /**
- * Stops every project of an app, without those of another app, and removes its images, its releases and its proxy.
- * `volumes`: also its volumes.
+ * Removes the containers, the images and the releases of an app from this machine, without a project of another app.
+ * `volumes`: also its volumes. `docker compose down` leaves the images that it built, a volume that another slot made,
+ * and a volume without a name that a second container took over.
  */
-export async function removeReleases(
+export const removeReleases = (
   runner: Runner,
   data: string,
   cardId: CardId,
   volumes: boolean,
-): Promise<void> {
-  await removeProjects(runner, data, cardId, allProjects(cardId), [
-    "--remove-orphans",
-    ...(volumes ? ["--volumes"] : []),
-  ]);
-  stopProxy(data, cardId);
-  // `down` leaves the volumes that another slot made. Those of this app are named `<app>_<key>` (`pinVolumes`). One with
-  // an approval can hold the data of somebody else.
-  const approved = containments.get(data)?.hostAccess(cardId) ?? [];
-  const left = (volumes ? await labelled(runner, data, cardId, "volume") : []).filter(
-    (name) => name.startsWith(`${projectOf(cardId)}_`) && !approved.includes(`volume:${name}`),
-  );
-  if (left.length > 0) await must(runner, "docker volume rm", ["docker", "volume", "rm", "--force", ...left]);
-  const kept = await runner.run([
-    "docker",
-    "image",
-    "ls",
-    "--format",
-    "{{.Repository}}:{{.Tag}}",
-    releaseRepo(cardId),
-  ]);
-  // Compose calls an image that it builds `<project>-<service>:latest`.
-  const built = (await labelled(runner, data, cardId, "image")).filter(
-    (image) => image.startsWith(`${projectOf(cardId)}-`) && /^[^/]+:latest$/.test(image),
-  );
-  for (const image of kept.stdout
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .concat(built))
-    await runner.run(["docker", "image", "rm", image]);
-  rmSync(releasesFolderOf(data, cardId), { recursive: true, force: true });
-  rmSync(pendingFileOf(data, cardId), { force: true });
-}
+): Promise<void> =>
+  withProjects(data, cardId, async (claims) => {
+    // All of them before the first stop, so a removal that must wait changes nothing.
+    const own = allProjects(cardId).filter((project) => {
+      const other = claims.take(project);
+      if (other?.running) throw projectInUse(project, other.app);
+      return other === null;
+    });
+    const nameless = volumes ? await namelessVolumes(runner, own) : [];
+    const extra = ["--remove-orphans", ...(volumes ? ["--volumes"] : [])];
+    for (const project of own)
+      await must(runner, "docker compose down", [...compose(project, "down", ...extra)]);
+    stopProxy(data, cardId);
+    // An app of before can have left a volume with the same label. Those of this app are named `<app>_<key>`
+    // (`pinVolumes`), and one with an approval can hold the data of somebody else.
+    const approved = containments.get(data)?.hostAccess(cardId) ?? [];
+    const named = (volumes ? await madeFor(runner, own, "volume") : []).filter(
+      (name) => name.startsWith(`${projectOf(cardId)}_`) && !approved.includes(`volume:${name}`),
+    );
+    const left = [...named, ...nameless];
+    if (left.length > 0)
+      await must(runner, "docker volume rm", ["docker", "volume", "rm", "--force", ...left]);
+    // Compose calls an image that it builds `<project>-<service>:latest`. One from a registry can have the label too.
+    const built = (await madeFor(runner, own, "image")).filter(
+      (image) => image.startsWith(`${projectOf(cardId)}-`) && /^[^/]+:latest$/.test(image),
+    );
+    const format = "{{.Repository}}:{{.Tag}}";
+    const kept = await runner.run(["docker", "image", "ls", "--format", format, releaseRepo(cardId)]);
+    for (const image of [...built, ...lines(kept.stdout)]) await runner.run(["docker", "image", "rm", image]);
+    rmSync(releasesFolderOf(data, cardId), { recursive: true, force: true });
+    rmSync(pendingFileOf(data, cardId), { force: true });
+  });
 
 // ── boot recovery ────────────────────────────────────────────────────────────
 
