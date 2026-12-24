@@ -600,6 +600,9 @@ describe("visitor check from the Access token", async () => {
     onTestFinished(() => gate.stop());
     const host = "127.0.0.1:" + gate.port;
     const headers = { [ACCESS_TOKEN_HEADER]: await sign(fresh, mfa.aud) };
+    // Longer than the 90 s that `cloudflared` keeps an idle connection.
+    const idle = (await fetch("http://" + host)).headers.get("keep-alive");
+    expect(Number(/^timeout=(\d+)/.exec(idle ?? "")?.[1])).toBeGreaterThan(90);
     const request = (token = headers[ACCESS_TOKEN_HEADER]) =>
       fetch("http://" + host, { headers: { [ACCESS_TOKEN_HEADER]: token }, keepalive: false });
     const [header, payload] = headers[ACCESS_TOKEN_HEADER].split(".");
