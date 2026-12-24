@@ -442,11 +442,12 @@ describe("machine policy", () => {
     );
     onTestFinished(() => gate.stop());
     const request = () => fetch("http://127.0.0.1:" + gate.port, { keepalive: false });
-    expect((await request()).status).toBe(403);
+    // Nobody gets in without a word from kitshn, and that refuses no visitor for good.
+    expect((await request()).status).toBe(503);
     await policy.apply(snapshot, initial);
     expect(await (await request()).text()).toBe("localhost 127.0.0.1");
     clock.now = snapshot.expiresAt;
-    expect((await request()).status).toBe(403);
+    expect((await request()).status).toBe(503);
     expect((await fetch(origin.url)).status).toBe(200);
   });
 

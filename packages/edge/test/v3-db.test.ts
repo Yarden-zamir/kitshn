@@ -1683,15 +1683,16 @@ it("requires a sole passkey policy and grant set for audience-wide machine proof
     live = { ...app, policies: [policy, { decision: "allow" }] };
     proofs.recheck(NOW + 2000);
     expect(read(NOW + 2000)[0]).toMatchObject({ passkeyBefore: NOW / 1000 });
-    expect(read(NOW + 120000)).toEqual(plain);
+    const signedOut = [{ ...plain[0], signedOutAt: NOW / 1000 - 1 }];
+    expect(read(NOW + 120000)).toEqual(signedOut);
     await pending;
-    expect(read(NOW + 2000)).toEqual(plain);
+    expect(read(NOW + 2000)).toEqual(signedOut);
     live = app;
     proofs.graphChanged();
     read();
     await pending;
     putWire(sql, { ...who, needsPasskey: false });
-    expect(read()).toEqual(plain);
+    expect(read()).toEqual(signedOut);
     putWire(sql, who);
     store.putCfObject(sql, { ...row, applied: { ...applied, revoke: true } });
     expect(read()).toEqual([]);
@@ -1716,20 +1717,20 @@ it("requires a sole passkey policy and grant set for audience-wide machine proof
       proofs.graphChanged();
       read();
       await pending;
-      expect(read()).toEqual(plain);
+      expect(read()).toEqual(signedOut);
     }
     live = app;
     duplicate = true;
     proofs.graphChanged();
     read();
     await pending;
-    expect(read()).toEqual(plain);
+    expect(read()).toEqual(signedOut);
     duplicate = false;
     proofs.graphChanged();
     read();
     proofs.graphChanged();
     await pending;
-    expect(read()).toEqual(plain);
+    expect(read()).toEqual(signedOut);
   }));
 
 it("scopes machine passkey proof to the verified people on a shared host", () =>
@@ -1795,7 +1796,7 @@ it("scopes machine passkey proof to the verified people on a shared host", () =>
       () => {},
     );
     const read = (at = NOW) => cardAccess(sql, loadGraph(sql), "host" as CardId, at, proofs)[0]?.audiences;
-    const plain = { aud: app.aud, passkey: false };
+    let plain: object = { aud: app.aud, passkey: false };
     expect(read()).toEqual([plain]);
     await proofs.pending;
     const verified = {
@@ -1805,7 +1806,11 @@ it("scopes machine passkey proof to the verified people on a shared host", () =>
     };
     expect(read()).toEqual([verified]);
     store.putMeta(sql, SIGNED_OUT_KEY, String(NOW - 1000));
-    expect(read()).toEqual([{ ...verified, passkeyFor: { ...verified.passkeyFor, after: NOW / 1000 - 1 } }]);
+    const signedOutAt = NOW / 1000 - 1;
+    plain = { ...plain, signedOutAt };
+    expect(read()).toEqual([
+      { ...verified, signedOutAt, passkeyFor: { ...verified.passkeyFor, after: signedOutAt } },
+    ]);
     putWire(sql, wire("ana", target));
     expect(read()).toEqual([plain]);
     putWire(sql, wire("ana", { ...target, needsPasskey: true }));

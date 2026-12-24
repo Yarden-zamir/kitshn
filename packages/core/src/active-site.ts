@@ -1123,18 +1123,20 @@ export interface ShapeChange {
   deadline: number;
 }
 
-/**
- * The features that run in the kernel or on the `SiteDO` alarm, so only a site on place-edge has them. Known limit: a
- * site on a machine has state, KV, live, collections, queries and uploads only. Revisit when the daemon can call the
- * kernel for a hook, an op button, an inbound webhook, a notification or a cron of its sites.
- */
-export const EDGE_ONLY_FEATURES = [
-  "hooks",
-  "ops",
-  "inbound",
-  "notify",
-  "crons",
-] as const satisfies readonly (keyof ActiveConfig)[];
+/** What a machine passes on to kitshn for a visitor of its Site, below the path that Access opens to machines. */
+export const SITE_CALLS_PATH = "/connect/site";
+/** The request of the visitor (`SiteCall`) as base64 of JSON. Its body is the body of the call. */
+export const SITE_CALL_HEADER = "x-kitshn-site-call";
+/** On each answer of a Site: anything without it (Access, a daily limit, an older kitshn) is no answer to a visitor. */
+export const SITE_ANSWER_HEADER = "x-kitshn-site-answer";
+export interface SiteCall {
+  readonly cardId: string;
+  readonly url: string;
+  readonly method: string;
+  readonly headers: Readonly<Record<string, string>>;
+  /** Asks only whether this is the secret of the webhook. The machine answers the webhook itself. */
+  readonly webhook?: { readonly name: string; readonly token: string };
+}
 
 /**
  * Why a site on a machine cannot hold this `data` config, or null. A named query there runs on the event loop of the
@@ -1143,8 +1145,6 @@ export const EDGE_ONLY_FEATURES = [
  * `site.db` moves to a Bun Worker that a deadline can stop.
  */
 export function machineDataProblem(config: Readonly<Record<string, unknown>>): string | null {
-  const used = EDGE_ONLY_FEATURES.filter((feature) => config[feature] !== undefined);
-  if (used.length > 0) return `A site on a machine has no ${used.join(", ")}: they run on place-edge only.`;
   const queries = config["queries"];
   const named = typeof queries === "object" && queries !== null ? Object.entries(queries) : [];
   for (const [name, query] of named) {
@@ -1162,6 +1162,23 @@ export const hasSiteSockets = (config: Readonly<Record<string, unknown>> | null 
 export type ActiveFeature = (typeof ACTIVE_FEATURES)[number];
 
 export { ACTIVE_FEATURES, hasActiveFeatures, uploadRulesOf } from "./active-features.ts";
+
+/** The delivery of an `op` handler that made a row or started a Job, and its depth. */
+export interface JobCause {
+  readonly deliveryId: string;
+  readonly depth: number;
+}
+
+/** What the approver of a machine for a Site reads: kitshn cannot tell its visitor from whoever controls the machine. */
+export const MACHINE_VISITORS =
+  "The machine gets the login of each visitor. Whoever controls it can send hooks and press buttons of this app as that visitor, for as long as the login is valid.";
+
+/** The features that kitshn itself runs, also for a Site on a machine (`SITE_CALLS_PATH`). */
+export const KITSHN_FEATURES = ["hooks", "ops", "inbound", "notify", "crons"] as const;
+
+/** Whether a visitor can make kitshn itself do something: a hook, an op button or a notification. */
+export const visitorsReachKitshn = ({ hooks = {}, ops = {}, notify }: ActiveConfig): boolean =>
+  Object.keys({ ...hooks, ...ops }).length > 0 || notify?.enabled === true;
 
 /** The cards that the hooks of a config call. */
 export const hookTargetCards = (config: ActiveConfig | null | undefined): CardId[] =>
@@ -1364,6 +1381,8 @@ export interface HookEnqueue {
   readonly targetCard: string | null;
   readonly targetPlace: string | null;
   readonly createdBy: string | null;
+  /** As in `HookResolution`. Missing: the caller does not know it. */
+  readonly onMachine?: boolean;
 }
 
 /** Where an attempt goes, read fresh from the map each time. `headers` may hold the Access service token. */
@@ -1373,7 +1392,10 @@ export interface HookDispatch {
   readonly headers: Readonly<Record<string, string>>;
 }
 
-export type HookResolution =
+export type HookResolution = {
+  /** The Site runs on a machine, so its pages hear of the call there (`hookChanged`). */
+  readonly onMachine?: true;
+} & (
   | {
       readonly ok: true;
       readonly dispatch: HookDispatch;
@@ -1398,7 +1420,8 @@ export type HookResolution =
         readonly targetPlace: string | null;
         readonly turnstileSecret: string | null;
       };
-    };
+    }
+);
 
 /** The result of one attempt. `body` is the start of the answer, as text. */
 export interface DeliveryOutcome {
@@ -1953,6 +1976,7 @@ export interface LiveViewer {
   readonly level: Level | null;
 }
 
+export type HookMessage = Extract<LiveMessage, { type: "hook" }>;
 /** The events of `/_kitshn/live`. A `kv` event of a personal scope goes only to the sockets of that principal. */
 export type LiveMessage =
   | {
@@ -2059,7 +2083,7 @@ export interface ActiveSiteBackend {
    * Queues a delivered, completed or failed call again with fresh attempts; null when no such call or it is still pending,
    * `full` when the queue holds its maximum.
    */
-  replay(id: string): Promise<HookDelivery | null | "full">;
+  replay(id: string, onMachine?: boolean): Promise<HookDelivery | null | "full">;
   getRow(collection: string, id: string): Promise<SiteRow | null>;
   listRows(query: RowListQuery): Promise<RowPage | { readonly problem: string }>;
   /** Checks the guard against the stored row, writes, and sends the `row` event, in one step. */

@@ -8,6 +8,7 @@ import {
   fieldsOf,
   hiddenText,
   joined,
+  line,
   lower,
   namesOf,
   newStarts,
@@ -30,6 +31,8 @@ import {
   envelopeOf,
   queryLevel,
   rulesOf,
+  MACHINE_VISITORS,
+  visitorsReachKitshn,
   uploadLimitsOf,
   uploadRulesOf,
   type ActiveConfig,
@@ -558,6 +561,9 @@ export function featureChanges(
     const { create } = uploadRulesOf(after.uploads);
     lines.push(...newStarts({ uploads: { cardId, create, maxTotalBytes } }, names));
   }
+  // The page of a first deploy says it too, before anybody knows the features.
+  if (!visitorsReachKitshn(before) && visitorsReachKitshn(after) && names.onMachine(cardId))
+    lines.push(line.decides(MACHINE_VISITORS));
   return {
     lines: lines.length === 0 ? [] : [...lines, ...openApp(cardId, names)],
     same: all.flatMap(({ same }) => same),

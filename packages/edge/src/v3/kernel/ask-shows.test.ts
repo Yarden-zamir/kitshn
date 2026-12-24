@@ -51,6 +51,7 @@ const NAMES: AskNames = {
   storedActions: (_cardId, actions) => stamped(actions),
   open: () => true,
   spends: () => false,
+  onMachine: () => false,
   icon: () => null,
   config: () => null,
   hostnames: () => [],

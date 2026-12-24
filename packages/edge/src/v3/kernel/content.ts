@@ -13,10 +13,9 @@ import {
   compileAccess,
   effectiveAudience,
   evaluateRule,
-  getLeaf,
   higherLevel,
   isFullGrant,
-  principalOf,
+  sitePerson,
   signedInLevel,
   type Card,
   type CardId,
@@ -201,12 +200,21 @@ function passkeyLoginOpens(sql: SqlStorage, card: Card, viewer: ContentViewer): 
   if (readable(sql, card.id, { ...viewer, login: { ...login, passkey: true } }) === false) return false;
   const projection = currentProjection(sql);
   const graph = projection?.facts ?? loadGraph(sql);
-  const cardId = card.id as CardId;
-  if (projection) return projection.siteLogins(cardId, viewer.now, pauseModeOf(sql)).passkey !== null;
-  return (
-    siteLogins(graph, cardId, compileAccess(graph, cardId, viewer.now, pauseModeOf(sql)), viewer.now)
-      .passkey !== null
-  );
+  return siteLoginApps(graph, projection, card.id as CardId, viewer.now, pauseModeOf(sql)).passkey;
+}
+
+/** Which logins of its own a Site has now (`siteLogins`), for the Worker and for the machine that runs it. */
+export function siteLoginApps(
+  graph: Graph,
+  projection: ReturnType<typeof currentProjection>,
+  cardId: CardId,
+  now: number,
+  mode: ReturnType<typeof pauseModeOf>,
+) {
+  const { plain, passkey } =
+    projection?.siteLogins(cardId, now, mode) ??
+    siteLogins(graph, cardId, compileAccess(graph, cardId, now, mode), now);
+  return { plain: plain !== null, passkey: passkey !== null };
 }
 
 /** The keys of a site path: the object itself, and `index.html` for a folder or a path without an extension. */
@@ -636,6 +644,18 @@ export function resolveActiveSite(
   const card = cardOfHost(sql, hostname);
   if (card !== null && "broken" in card) return { kind: "broken", reason: card.broken };
   if (card === null || workloadDriver(card) !== "site") return { kind: "none" };
+  return siteVisit(sql, card, hostname, viewer, service);
+}
+
+/** Who calls the Active Site of a card, wherever it runs. The caller proved the login for this host of the card. */
+export function siteVisit(
+  sql: SqlStorage,
+  card: Card,
+  hostname: string,
+  viewer: ContentViewer,
+  service: string | null = null,
+): ActiveSiteAnswer {
+  viewer = observedViewer(sql, card, hostname, viewer);
   const config = activeConfigOf(card);
   if (!hasActiveFeatures(config)) return { kind: "none" };
   const projection = currentProjection(sql);
@@ -644,7 +664,6 @@ export function resolveActiveSite(
   if (!graph.cards.has(cardId)) return { kind: "none" };
   const pauseMode = pauseModeOf(sql);
   const lockdown = pauseMode === "lockdown";
-  viewer = observedViewer(sql, card, hostname, viewer);
   const level = (leaf: MemberId | null, passkey: boolean) =>
     projection
       ? projection.siteLevel(cardId, leaf, passkey, viewer.now, pauseMode)
@@ -660,9 +679,6 @@ export function resolveActiveSite(
       : service !== null
         ? (findLeaf(graph, "token", service) ?? machineMember(graph, service))
         : null;
-  const logins =
-    projection?.siteLogins(cardId, viewer.now, pauseMode) ??
-    siteLogins(graph, cardId, compileAccess(graph, cardId, viewer.now, pauseMode), viewer.now);
   const open = (index: Graph) => signedInLevel(index, cardId, viewer.now);
   /** What each verified login holds here. A service token proves no person, so it gains nothing. */
   const signedIn = lockdown ? null : projection ? projection.compileOffline(open) : open(graph);
@@ -703,21 +719,10 @@ export function resolveActiveSite(
             passkeyLevel: readClosed ? null : publicLevel,
           }
         : (() => {
-            const principal = principalOf(graph, leafId);
-            const leaf = getLeaf(graph, leafId);
-            const sets = [...graph.members.values()]
-              .filter(
-                (member) => member.kind === "set" && graph.leavesOf.get(member.id)?.has(leafId) === true,
-              )
-              .map((member) => member.id)
-              .sort();
             return {
+              ...sitePerson(graph, leafId),
               signedIn: true,
-              principalId: principal.id,
               leafId,
-              name: principal.name,
-              kind: principal.kind === "identity" ? "identity" : leaf.verifier,
-              sets,
               level: readClosed ? null : memberLevel(leafId, login?.passkey === true),
               passkey: login?.passkey === true,
               passkeyLevel: readClosed ? null : memberLevel(leafId, true),
@@ -731,7 +736,7 @@ export function resolveActiveSite(
     paused: pauseMode !== "off",
     everyoneUses,
     everyoneLevel: readClosed ? null : publicLevel,
-    logins: { plain: logins.plain !== null, passkey: logins.passkey !== null },
+    logins: siteLoginApps(graph, projection, cardId, viewer.now, pauseMode),
     caller,
   };
 }

@@ -5,6 +5,7 @@ import {
   PLACE_EDGE_ID,
   atLeast,
   higherLevel,
+  machinePlace,
   type CardId,
   type Graph,
   type Level,
@@ -21,6 +22,7 @@ import {
   VISITOR_ID,
 } from "@kitshn/core";
 import type { EdgeSiteBackend } from "../site/submissions.ts";
+import type { MachineData } from "../site/machine.ts";
 import { Schema } from "effect";
 import { configureNeeds, refuseBorrowedHookGrants, siteGrants } from "./site-config.ts";
 import { Upload, siteFileOps } from "./site-files.ts";
@@ -54,7 +56,6 @@ import {
   viewOf,
   type ActiveConfig,
   rowShapeProblem,
-  type ActiveSiteBackend,
   type IfMatch,
   type KvChange,
   type KvWriteResult,
@@ -75,6 +76,8 @@ import {
 export interface SiteConfig {
   readonly cards: CardReader;
   readonly backend: (cardId: CardId) => EdgeSiteBackend;
+  /** The data of a Site on a machine, for a caller whom kitshn checked. */
+  readonly machineData: (placeId: CardId, cardId: CardId, memberId: MemberId) => MachineData;
   /** Where the bytes of uploads live, or null when no bucket is bound. */
   readonly bucket: UploadBucket | null;
   /** The principal id that a write records for a caller leaf (`principalOf`); null for `everyone`. */
@@ -157,29 +160,39 @@ const ROW_ACTIONS = { create: said`adding it`, patch: said`changing it`, delete:
 
 export function sitePlugin(config: SiteConfig): Plugin {
   const withGrants = siteGrants(config);
-  /**
-   * The `SiteDO` of a site on place-edge. Known limit: the data of a site on a machine lives in its `site.db`, which
-   * only its `/_kitshn/*` routes and its backups reach, so these ops refuse it. Revisit when an owner needs them there.
-   */
-  function backendOf(cardId: CardId): EdgeSiteBackend {
-    const { card } = readWorkload(config.cards, cardId, ["site"], Schema.Unknown);
-    if (card.placeId !== PLACE_EDGE_ID)
-      throw new PluginError(
-        "invalid",
-        `The site ${cardId} runs on a machine: its data is reached through /_kitshn/* of the site.`,
-      );
+  /** The object of a Site at Cloudflare. It also queues the hooks of a Site on a machine. */
+  function objectOf(cardId: CardId): EdgeSiteBackend {
+    readWorkload(config.cards, cardId, ["site"], Schema.Unknown);
     if (config.time.closed(cardId)) throw new PluginError("offline", CHANGES_TIME);
     return config.backend(cardId);
+  }
+
+  /** The data of a Site, wherever it runs. */
+  function dataOf(cardId: CardId, memberId: MemberId): MachineData {
+    const { card } = readWorkload(config.cards, cardId, ["site"], Schema.Unknown);
+    const placeId = machinePlace(card);
+    return placeId === null ? objectOf(cardId) : config.machineData(placeId, cardId, memberId);
+  }
+
+  /** The data that a call can hold up or fill: whole copies, files and SQL of the caller. Only Cloudflare takes them yet. */
+  function backendOf(cardId: CardId): EdgeSiteBackend {
+    const { card } = readWorkload(config.cards, cardId, ["site"], Schema.Unknown);
+    if (machinePlace(card) !== null)
+      throw new PluginError(
+        "invalid",
+        `The site ${cardId} runs on a machine, which does not take this call yet. Read rows with site.rows_list and keys with site.kv_get. A backup of the machine holds all of its data.`,
+      );
+    return objectOf(cardId);
   }
 
   /** The backend of a site card, or null for a plain static site, which then gets no object. */
   function activeBackend(cardId: CardId): EdgeSiteBackend | null {
     const { card } = readWorkload(config.cards, cardId, ["site"], Schema.Unknown);
-    return hasActiveFeatures(activeConfigOf(card)) ? backendOf(cardId) : null;
+    return hasActiveFeatures(activeConfigOf(card)) ? objectOf(cardId) : null;
   }
 
   /** The backend of a key of an Active Site card whose matching feature is on. */
-  function target(cardId: CardId, key: string): ActiveSiteBackend {
+  function target(cardId: CardId, key: string, memberId: MemberId): MachineData {
     const { card } = readWorkload(config.cards, cardId, ["site"], Schema.Unknown);
     const active = activeConfigOf(card);
     const feature = key === STATE_KEY ? "state" : "kv";
@@ -192,7 +205,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
       const problem = keyProblem(key, "shared");
       if (problem !== null) throw new PluginError("invalid", problem);
     }
-    return backendOf(cardId);
+    return dataOf(cardId, memberId);
   }
 
   /** The `active` config of a site card that turns on a runtime feature. */
@@ -246,7 +259,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
     change: KvChange,
     ifVersion: number | string | undefined,
   ) {
-    const result: KvWriteResult = await target(cardId, key).write({
+    const result: KvWriteResult = await target(cardId, key, context.caller.memberId).write({
       scope: SHARED_SCOPE,
       key,
       change,
@@ -369,7 +382,9 @@ export function sitePlugin(config: SiteConfig): Plugin {
         after: lost("The hook runs again. Undo cannot take back what it does."),
         async run(_context, input) {
           const backend = activeBackend(input.cardId);
-          const delivery = backend === null ? null : await backend.replay(input.deliveryId);
+          const { card } = readWorkload(config.cards, input.cardId, ["site"], Schema.Unknown);
+          const delivery =
+            backend === null ? null : await backend.replay(input.deliveryId, machinePlace(card) !== null);
           if (delivery === "full")
             throw new PluginError("invalid", `${input.cardId} has too many calls waiting; replay later.`);
           if (delivery === null)
@@ -432,7 +447,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
             );
           const by = sortBy(input.sort ?? "createdAt");
           if (by === null) throw new PluginError("invalid", "sort is createdAt, updatedAt or data.<field>.");
-          const page = await backendOf(input.cardId).listRows({
+          const page = await dataOf(input.cardId, context.caller.memberId).listRows({
             collection: input.collection,
             where: Object.entries(input.where ?? {}).map(([field, value]) => ({ field, value })),
             sort: { by, dir: input.dir ?? "desc" },
@@ -507,7 +522,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
           const allow =
             input.action === "create" ? rules.create : input.action === "patch" ? rules.update : rules.delete;
           const ifVersion = input.action === "create" ? undefined : input.ifVersion;
-          const result = await backendOf(input.cardId).writeRow(
+          const result = await dataOf(input.cardId, context.caller.memberId).writeRow(
             {
               ...(shape ? { shape } : {}),
               collection: input.collection,
@@ -600,7 +615,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
           const { level } = ruleCaller(context, input.cardId, "view");
           if (level === null || !atLeast(level, need))
             throw new PluginError("refused", `The uploads of ${input.cardId} need ${need}.`);
-          return backendOf(input.cardId).uploadStats();
+          return dataOf(input.cardId, context.caller.memberId).uploadStats();
         },
       }),
       export: callOp({
@@ -685,8 +700,9 @@ export function sitePlugin(config: SiteConfig): Plugin {
         read: "rule",
         shows: { cardId: TARGET, key: decides("Key") },
         after: READS,
-        async run(_context, input) {
-          return viewOf(await target(input.cardId, input.key).read(SHARED_SCOPE, input.key));
+        async run(context, input) {
+          const data = target(input.cardId, input.key, context.caller.memberId);
+          return viewOf(await data.read(SHARED_SCOPE, input.key));
         },
       }),
       kv_set: callOp({

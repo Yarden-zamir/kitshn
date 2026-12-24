@@ -1008,8 +1008,12 @@ export type OpOutput<K extends OpName> = KernelOps[K]["output"]["Type"];
 export interface OpError {
   /** The target may have acted already. Check its Job before retrying. */
   readonly unconfirmed?: true;
-  /** `offline`: the machine that runs the target card is not connected now. */
-  readonly code: "invalid" | "refused" | "passkey" | "not-found" | "k105" | "paused" | "offline" | "internal";
+  /**
+   * `offline`: the machine that runs the target card is not connected now. `budget`: kitshn wrote its event rows of
+   * today, and the same call works after midnight UTC.
+   */
+  readonly code:
+    "invalid" | "refused" | "passkey" | "not-found" | "k105" | "paused" | "offline" | "budget" | "internal";
   readonly message: string;
 }
 

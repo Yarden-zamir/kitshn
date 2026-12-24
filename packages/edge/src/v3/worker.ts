@@ -34,8 +34,8 @@ import { serveRestic } from "./kernel/restic.ts";
 import { serveProxy, serveProxyToken } from "./kernel/proxy.ts";
 import { PROXY_TOKEN_ROUTE } from "./kernel/proxy-tokens.ts";
 import { PROXY_ROUTE } from "./plugins/proxy.ts";
-import { CardIdSchema } from "./plugins/contract.ts";
-import { Schema } from "effect";
+import { CardIdSchema, PluginError } from "./plugins/contract.ts";
+import { Option, Schema } from "effect";
 import type { Deployment } from "./kernel/introspect.ts";
 import { authorOf, loadGraph } from "./kernel/graph.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
@@ -72,10 +72,21 @@ import { SiteDO, cloudflareSiteBackend } from "./site/do.ts";
 import type { GoBackReply, GoBackStep } from "./site/go-back.ts";
 import { fileLease, serveDeliveryFile } from "./delivery-file.ts";
 import { SITE_CLOSED, isSiteClosed } from "./shared/site-closed.ts";
-import { routeActiveSite, safeNext, type UploadBucket } from "./shared/site-router.ts";
+import {
+  atKitshn,
+  routeActiveSite,
+  safeNext,
+  type ActiveSiteVisit,
+  type SiteServices,
+  type UploadBucket,
+} from "./shared/site-router.ts";
+import { machineSiteData } from "./site/machine.ts";
 import {
   ACTIVE_PREFIX,
   SDK_PATH,
+  SITE_ANSWER_HEADER,
+  SITE_CALL_HEADER,
+  SITE_CALLS_PATH,
   releaseHeaders,
   INBOUND_ROUTE,
   LOGIN_PASSKEY_PATH,
@@ -514,6 +525,12 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
           : sitePlugin({
               cards,
               backend: (cardId) => cloudflareSiteBackend(sites, cardId),
+              machineData: (placeId, cardId, memberId) =>
+                machineSiteData(async (input) => {
+                  const bridge = this.deployBridge();
+                  if (bridge === null) throw new PluginError("offline", "This kitshn has no machines.");
+                  return bridge.machineCall(placeId, cardId, "site.data", memberId, input);
+                }),
               bucket: env.BUCKET === undefined ? null : r2UploadBucket(env.BUCKET),
               principalOf: (memberId: MemberId) => authorOf(loadGraph(sql), memberId),
               levelOf: (cardId, memberId, passkey) =>
@@ -1182,6 +1199,27 @@ const r2UploadBucket = (bucket: R2Bucket): UploadBucket => ({
   delete: (key) => bucket.delete(key),
 });
 
+/** What only the kernel knows or may do for a Site and its visitor. */
+function siteServices(stub: DurableObjectStub<ProductionKitshnV3>, site: ActiveSiteVisit): SiteServices {
+  return {
+    resolveHook: (hook, withTurnstile) => stub.resolveHook(site.cardId, hook, withTurnstile),
+    fetch: (input, init) => fetch(input, init),
+    // The RPC stub types recurse through `Json`, which TypeScript cannot follow; the kernel methods are the contract.
+    runOp: (button, given, action) => {
+      const kernel = stub as unknown as Pick<ProductionKitshnV3, "siteOp" | "siteOpWithReceipt">;
+      // K-1723: a Site cookie never replaces a fresh `/op/passkey/*` login.
+      const caller = { leafId: site.caller.leafId, passkey: false };
+      return action
+        ? kernel.siteOpWithReceipt(site.cardId, button, caller, given, action)
+        : kernel.siteOp(site.cardId, button, caller, given);
+    },
+    opProgress: (button, id) => stub.siteOpProgress(site.cardId, button, site.caller.leafId, id),
+    askState: (askId) => stub.siteAskState(askId, site.caller.leafId),
+    inboundSecretMatches: (name, token) => stub.inboundSecretMatches(site.cardId, name, token),
+    notify: (message) => stub.siteNotify(site.cardId, message),
+  };
+}
+
 /** Every call to the app waits for the check, and opens the app anew: a restart breaks what was opened before it. */
 const checkedFirst = (open: () => ActiveSiteBackend, check: () => Promise<void>): ActiveSiteBackend =>
   new Proxy({} as ActiveSiteBackend, {
@@ -1332,22 +1370,8 @@ export async function serveHost(
           sites === undefined
             ? null
             : checkedFirst(() => cloudflareSiteBackend(sites, site.cardId), stillOpen),
-        resolveHook: (hook, withTurnstile) => stub.resolveHook(site.cardId, hook, withTurnstile),
-        fetch: (input, init) => fetch(input, init),
         bucket: env.BUCKET === undefined ? null : r2UploadBucket(env.BUCKET),
-        // The RPC stub types recurse through `Json`, which TypeScript cannot follow; the kernel methods are the contract.
-        runOp: (button, given, action) => {
-          const kernel = stub as unknown as Pick<ProductionKitshnV3, "siteOp" | "siteOpWithReceipt">;
-          // K-1723: a Site cookie never replaces a fresh `/op/passkey/*` login.
-          const caller = { leafId: site.caller.leafId, passkey: false };
-          return action
-            ? kernel.siteOpWithReceipt(site.cardId, button, caller, given, action)
-            : kernel.siteOp(site.cardId, button, caller, given);
-        },
-        opProgress: (button, id) => stub.siteOpProgress(site.cardId, button, site.caller.leafId, id),
-        askState: (askId) => stub.siteAskState(askId, site.caller.leafId),
-        inboundSecretMatches: (name, token) => stub.inboundSecretMatches(site.cardId, name, token),
-        notify: (message) => stub.siteNotify(site.cardId, message),
+        ...siteServices(stub, site),
       });
       return await answered.catch((error: unknown) => {
         // The app closed after the kernel answered who calls it.
@@ -1521,6 +1545,72 @@ async function handleMachineBackups(
   if (env.BUCKET === undefined) return text("R2 BUCKET is not configured.", 503);
   return serveRestic(env.BUCKET, repository, slash < 0 ? "" : rest.slice(slash), request);
 }
+
+const decodeSiteCall = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      cardId: Schema.String,
+      url: Schema.String.check(Schema.isPattern(/^https?:\/\/[^/?#@]+\/_kitshn\//)),
+      method: Schema.String,
+      headers: Schema.Record(Schema.String, Schema.String),
+      webhook: Schema.optionalKey(Schema.Struct({ name: Schema.String, token: Schema.String })),
+    }),
+  ),
+);
+
+/**
+ * What kitshn answers for a Site on a machine (`SiteCall`): its hooks, op buttons, notifications and their queue run on
+ * the same routes and the same `SiteDO` as those of a Site at Cloudflare, so no key of a hook goes to a machine. The
+ * service token proves the machine and never the visitor: kitshn checks the login of the request itself.
+ */
+async function handleMachineSite(
+  request: Request,
+  env: V3Env,
+  stub: DurableObjectStub<ProductionKitshnV3>,
+  verify: Verify,
+): Promise<Response> {
+  const identity = await verify(request);
+  if (identity?.verifier !== "token") return text("Only a machine's service token calls for a Site.", 403);
+  const header = Buffer.from(request.headers.get(SITE_CALL_HEADER) ?? "", "base64").toString();
+  const call = Option.getOrNull(decodeSiteCall(header));
+  if (request.method !== "POST" || call === null) return text("POST the call of a visitor.", 400);
+  const { cardId, method, headers } = call;
+  if (call.webhook) {
+    const matches = await stub.machineSiteSecret(identity.externalId, cardId, call.webhook);
+    return matches === null ? text(NOT_YOUR_SITE, 403) : Response.json({ matches });
+  }
+  const url = new URL(call.url);
+  const body = method === "GET" || method === "HEAD" ? null : request.body;
+  const visitor = new Request(url, { method, headers, body });
+  // The data of this Site is on its machine, so nothing may write any here.
+  if (!(await atKitshn(visitor))) return text("The machine answers this itself.", 400);
+  const { viewer } = await contentViewer(
+    contentTokens(visitor),
+    url,
+    env,
+    null,
+    stub,
+    isolateSites.freshAuth,
+  );
+  const site = (await stub.machineSite(
+    identity.externalId,
+    cardId,
+    url.hostname,
+    viewer,
+  )) as ActiveSiteAnswer;
+  if (site.kind !== "site") return text(NOT_YOUR_SITE, 403);
+  const sites = env.SITE_DO;
+  const answered = await routeActiveSite(visitor, site, {
+    login: viewer,
+    backend: () => (sites === undefined ? null : cloudflareSiteBackend(sites, site.cardId)),
+    bucket: null,
+    ...siteServices(stub, site),
+  });
+  const marked = new Response(answered.body, answered);
+  marked.headers.set(SITE_ANSWER_HEADER, "1");
+  return marked;
+}
+const NOT_YOUR_SITE = "No Site of this machine.";
 
 /** A drop id as `files.drop_offline` makes it (`crypto.randomUUID`); anything else never reaches the object. */
 const isDropId = (text: string) =>
@@ -1967,6 +2057,7 @@ const routes = {
     }
     if (url.pathname.startsWith(BACKUPS_ROUTE))
       return handleMachineBackups(request, env, stub, verify, url.pathname.slice(BACKUPS_ROUTE.length));
+    if (url.pathname === SITE_CALLS_PATH) return handleMachineSite(request, env, stub, verify);
     if (url.pathname === DROPS_PATH || url.pathname.startsWith(`${DROPS_PATH}/`))
       return handleMachineDrops(request, env, stub, verify, url.pathname.slice(DROPS_PATH.length + 1));
     if (url.pathname === COPIES_PATH || url.pathname.startsWith(`${COPIES_PATH}/`))

@@ -105,6 +105,9 @@ jobs:
         env: *oldest-jq
       - if: matrix.of == 'installer'
         run: bun test ./scripts/delivery.test.ts
+      # As in checks.yml, for the page of a Site.
+      - if: matrix.of == 'whole-way'
+        run: pnpm --filter @kitshn/ui exec playwright install --only-shell chromium
       - if: matrix.of == 'whole-way'
         run: pnpm --filter @kitshn/edge run test --project node src/v3/whole-way
         env:
