@@ -89,6 +89,7 @@ import {
   kernelAskContext,
   kernelRequirements,
   roomTarget,
+  inputLines,
   targetKey,
   holdsGrant,
   type ApprovedRoom,
@@ -230,6 +231,8 @@ import {
 } from "./ask-state.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { keepApprovals } from "./ask-keep.ts";
+import type { Deploy } from "./operation-references.ts";
+import type { DeployRequests } from "./operation-requests.ts";
 import { chosenRelease, inputsOf, type Asked, type Inputs } from "./ask-names.ts";
 import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { awaitRoutesAgain } from "./site-retention.ts";
@@ -599,6 +602,8 @@ export interface PluginRun {
   readonly off?: readonly PluginOff[];
   /** The last deploy of each card that runs now, so two of them never go live at once (`inTurn`). */
   readonly turns?: Map<string, Promise<unknown>>;
+  /** Combined approvals for an op with `starts`. null while they are off, or no share of this kitshn needs them. */
+  readonly combined?: () => DeployRequests | null;
   /** The raw body of a `body: "bytes"` op, else null. */
   readonly body: ReadableStream<Uint8Array> | null;
   /** Pushes `job.updated` events while the op still runs. */
@@ -1829,11 +1834,18 @@ async function runPlugin(
   if (!op.starts) return runPrepared(storage, caller, call, rawInput, now, plugins, op.continues ? {} : null);
   const { cardId } = call.input as { readonly cardId: CardId };
   return inTurn(plugins.turns, cardId, async () => {
-    const rule = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
-    const refuses = evaluateRule(loadGraph(storage.sql), rule, now).verdict === "refuse";
-    const found = refuses ? null : await op.starts!(call.input, pluginCaller(caller));
-    const deploy = found && { plan: digest(canonicalJson(found.plan)), live: found.live };
-    return runPrepared(storage, caller, call, rawInput, now, plugins, deploy ?? {});
+    const asker = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
+    const rule = evaluateRule(loadGraph(storage.sql), asker, now);
+    // The ordinary rule leaves out a share that needs several approvals.
+    const left = rule.verdict === "refuse" && rule.reason === "missing" && !rule.passkeyHelps;
+    const waits = left && !caller.preview && !caller.cause && !caller.siteAction;
+    const combined = waits ? plugins.combined?.() : null;
+    await combined?.prepare();
+    if (rule.verdict === "refuse" && !combined?.readers(caller.memberId, call.requirements))
+      return runPrepared(storage, caller, call, rawInput, now, plugins, {});
+    const { plan, live } = await op.starts!(call.input, pluginCaller(caller));
+    const deploy = { plan: digest(canonicalJson(plan)), live, combined };
+    return runPrepared(storage, caller, call, rawInput, now, plugins, deploy);
   });
 }
 
@@ -1874,7 +1886,7 @@ async function runPrepared(
   now: number,
   plugins: PluginRun,
   /** The deploy of this call: what its approval covers and what is live now. {}: whichever its caller started. */
-  deploy: { readonly plan?: string; readonly live?: string | null } | null,
+  deploy: { plan?: string; live?: string | null; combined?: DeployRequests | null | undefined } | null,
 ): Promise<OpOutcome> {
   const { name } = call;
   const { text, spots } = pluginAskText(loadGraph(storage.sql), call, rawInput);
@@ -1886,7 +1898,7 @@ async function runPrepared(
   const hash = await askBinding(
     plugins.askKey,
     text,
-    deploy?.plan ? deploy : withoutFields(rawInput, call.op.unbound ?? []),
+    deploy?.plan ? { plan: deploy.plan, live: deploy.live } : withoutFields(rawInput, call.op.unbound ?? []),
   );
   const sameCall = deploy?.plan
     ? await askBinding(plugins.askKey, name + ".same", { plan: deploy.plan })
@@ -1937,9 +1949,14 @@ async function runPrepared(
   };
   const found = same && findStart(sql, { ...same, ...deploy }, now);
   // A pull request run has the Member of the main run, and nobody approved its env values.
-  const spent =
-    found?.approval && !caller.siteAction && !caller.preview ? store.getAsk(sql, found.approval) : null;
-  const goesOn = spent !== null && !approvalLapsed(graph, spent, decodeSpec(spent.spec), now, true);
+  const spent = caller.siteAction || caller.preview ? null : found?.approval;
+  const holds = (id: string, current: Graph, at: number) => {
+    const ask = store.getAsk(sql, id);
+    return ask
+      ? !approvalLapsed(current, ask, decodeSpec(ask.spec), at, true)
+      : plugins.combined?.()?.holds(id) === true;
+  };
+  const goesOn = !!spent && holds(spent, graph, now);
   if (call.op.continues && !goesOn) {
     const rule = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
     const { verdict } = evaluateRule(graph, rule, now);
@@ -1952,10 +1969,27 @@ async function runPrepared(
     shows: (call.op.shows as AnyShows | undefined) ?? {},
   };
   const inputs = inputsOf(sql, graph, now, { shows, ask: call.op.ask }, input, caller.memberId);
-  const gated = unchecked
-    ? ({ kind: "run", approval: null } as const)
-    : goesOn
-      ? ({ kind: "run", approval: spent } as const)
+  let started = goesOn ? found : null;
+  const begin = (approval: string | null) =>
+    beginStart(sql, { ...same!, plan: deploy!.plan!, live: deploy!.live ?? null, approval }, now);
+  if (deploy?.plan && deploy.combined && !goesOn) {
+    plugins.command?.requireExactAsk(undefined);
+    const answer = await deploy.combined.start(
+      pluginCaller(caller),
+      { op: name as Deploy["op"], cardId: same!.card_id, text: reviewText, requirements: call.requirements },
+      { key: plugins.askKey, plan: deploy.plan, live: deploy.live },
+      (names) => inputLines({ shows, ask: call.op.ask }, input, names, false),
+      (id) => {
+        started = begin(id ?? null);
+        return { result: { ok: true, data: null }, events: [] };
+      },
+    );
+    if (!answer) throw refused({ reason: "interrupted" });
+    if (!answer.result.ok) return answer;
+  }
+  const gated =
+    unchecked || started
+      ? ({ kind: "run", approval: null } as const)
       : gate(
           storage,
           graph,
@@ -2000,23 +2034,20 @@ async function runPrepared(
       : chosenRelease(sql, graph, target.targetId, name, rawInput);
   const siteConfig = name === "site.configure";
   // Used before the first await, so a second re-send cannot run on the same approval.
-  let started = goesOn || used === null ? found : null;
+  // Whoever needs no approval any more goes on by their own right.
+  if (used === null && found) started ??= { ...found, approval: null };
   if (!siteConfig && (used !== null || plugins.command || deploy))
     storage.transactionSync(() => {
-      if (used !== null && !goesOn) markUsed(sql, used.id as AskId, now);
-      if (same && deploy?.plan)
-        started ??= beginStart(
-          sql,
-          { ...same, plan: deploy.plan, live: deploy.live ?? null, approval: used?.id ?? null },
-          now,
-        );
-      plugins.command?.dispatch(used?.id);
+      if (used !== null) markUsed(sql, used.id as AskId, now);
+      if (deploy?.plan) started ??= begin(used?.id ?? null);
+      plugins.command?.dispatch(used?.id ?? started?.approval ?? undefined);
     });
   const start = started && startHandle(sql, started, deploy?.live ?? null);
   const authorized = () => {
     if (caller.current?.() === false || (waitsForResume && isPaused(sql))) return false;
     const current = loadGraph(sql);
     const at = Date.now();
+    if (started?.approval && !used) return holds(started.approval, current, at);
     if (!used)
       return (
         unchecked ||
@@ -2030,9 +2061,7 @@ async function runPrepared(
     return (
       stored?.state === "approved" &&
       !decodeSpec(stored.spec).revoked &&
-      (goesOn
-        ? !approvalLapsed(current, stored, decodeSpec(stored.spec), at, true)
-        : reusable(current, used, call.requirements, at, { accepted: true }))
+      reusable(current, used, call.requirements, at, { accepted: true })
     );
   };
   const context: OpContext = {
@@ -2081,8 +2110,12 @@ async function runPrepared(
   ).catch((error: unknown) => {
     throw selfCheckedRefusal(sql, caller, call, error, now);
   });
+  // As for the receipt of the call (commands.ts): only a version that Cloudflare named confirms it.
+  const live = isRecord(output) && typeof output["observedVersion"] === "string";
+  if (live && started?.approval && !store.getAsk(sql, started.approval))
+    plugins.combined?.()?.confirm(started.approval);
   const outcome = pluginResult(call, output);
-  if (used && !goesOn && outcome.result.ok && unchanged(outcome.result.data))
+  if (used && outcome.result.ok && unchanged(outcome.result.data))
     return {
       ...outcome,
       events: [{ event: { type: "ask.used", askId: used.id as AskId }, to: askAudience(graph, used, now) }],

@@ -23,9 +23,9 @@ import { uuid } from "../sharing/proposal.ts";
 import { keepsRequest, supportsOperation } from "./operation-references.ts";
 import {
   requestStatus,
-  siteRequests,
+  deployRequests,
   type OperationRequest,
-  type SiteRequests,
+  type DeployRequests,
 } from "./operation-requests.ts";
 import { hasLoginCookie, identityHttp, operationSession } from "../identity/http.ts";
 import { invalidate, transport, type IdentityBindings } from "../identity/transport.ts";
@@ -748,16 +748,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return runtime && policy?.enabled() ? { runtime, hooks: operations(runtime.sessions, policy) } : null;
   }
   /** Combined approvals for a deploy, whoever starts it. */
-  private siteRequests(): SiteRequests | null {
+  private deployRequests(): DeployRequests | null {
     const combined = this.combined();
     if (!combined) return null;
     const { runtime, hooks } = combined;
-    const requests = siteRequests(hooks);
+    const requests = deployRequests(hooks);
     return {
       ...requests,
-      start: (...call) => {
+      start: async (...call) => {
         try {
-          return requests.start(...call);
+          return await requests.start(...call);
         } finally {
           invalidate(this.ctx, runtime);
           this.pushLater("identity request", () => this.pushRequests(runtime));
@@ -2892,6 +2892,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       },
       machinePlugins: (placeId) => this.bridge()?.report(placeId).plugins ?? [],
       reservedTargets: () => this.reservedTargets(),
+      combined: () => this.deployRequests(),
       redeploy: {
         env: async (cardId, caller) => {
           const env = await this.appEnvOf(cardId, caller);
@@ -2909,7 +2910,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       tunnelOf: (placeId) => this.cloudflare()?.tunnelOf(placeId) ?? null,
       account: () => this.accountApi(),
       bucket: this.releaseBucket(),
-      combined: () => this.siteRequests(),
       uploads: this.siteUploads,
       changesTime: (id) => this.goBacks.closed(id),
       checkShapes: (id, place, member, active) => this.checkSiteShapes(id, place, member, active),
@@ -5976,6 +5976,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       registry,
       off: this.offOnce,
       turns: this.turns,
+      combined: () => this.deployRequests(),
       body,
       publish: (events) => this.publish(events),
       machineStatus: (placeId) => this.machineStatus(placeId),
