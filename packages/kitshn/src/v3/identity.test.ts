@@ -4,7 +4,7 @@ import { readThrough, type VaultCache } from "./vault-cache.ts";
 import { expect, it } from "vitest";
 import { runCli, type CliIo } from "./cli.ts";
 import type { LoginTokens } from "./login.ts";
-import type { RequestView } from "@kitshn/core/client";
+import { refusalSentence, refusalText, type Refusal, type RequestView } from "@kitshn/core/client";
 
 function jsonBody(body: RequestInit["body"]) {
   if (typeof body !== "string") throw Error("Expected JSON text");
@@ -377,25 +377,18 @@ it("does not send identity credentials to a non-operation path", async () => {
   expect(await f.run(["op", "../api/identity/logout"])).toBe(1);
   expect(f.calls).toHaveLength(0);
 });
-it("prints the reason of kitshn when it refuses an answer", async () => {
+it.each<Refusal>([
+  { reason: "request-closed", state: "denied" },
+  { reason: "own-request", approver: "Owners" },
+  { reason: "approver-lacks-level" },
+])("prints the sentence of the map when kitshn refuses an answer: $reason", async (refusal) => {
   const f = fixture(
     () => inbox(),
     () => Response.json({ requirements: [] }),
-    () =>
-      Response.json(
-        {
-          error: {
-            code: "refused",
-            reason: "request-closed",
-            message: "Somebody denied this request.",
-            next: null,
-          },
-        },
-        { status: 409 },
-      ),
+    () => Response.json({ error: { code: "refused", ...refusalText(refusal, String) } }, { status: 409 }),
   );
   expect(await f.run(["requests", "answer", "req", view.rows[0]!.id, "approve"])).toBe(1);
-  expect(f.err.join()).toContain("Somebody denied this request.");
+  expect(f.err.join()).toContain(refusalSentence(refusal));
   expect(f.err.join()).not.toContain("unconfirmed");
 });
 it("refuses a ready view with unanswered rows", async () => {

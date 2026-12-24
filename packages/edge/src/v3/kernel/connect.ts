@@ -71,6 +71,7 @@ import {
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
+  BundleFiles,
   HOSTNAME,
   SESSION_EXPOSURE_PLUGIN,
   V3_PROTOCOL,
@@ -84,6 +85,7 @@ import {
   speaksPolicy,
   speaksContainment,
   speaksCopies,
+  speaksBundleFiles,
   speaksServiceActions,
   type PolicyView,
   speaksStats,
@@ -687,7 +689,7 @@ export interface SessionHooks {
   readonly redeem: (
     placeId: CardId,
     message: Extract<DaemonV3Message, { type: "session-redeem" }>,
-    serviceActions: boolean,
+    protocol: string,
   ) => Promise<RedeemResult>;
   /** The OpenSSH public key line of the SSH CA, made once; null when kitshn keeps no secret. */
   readonly sshCaPublicKey: () => Promise<string | null>;
@@ -1435,11 +1437,7 @@ export class ConnectBridge {
   ) {
     let result: RedeemResult;
     try {
-      result = await this.sessions.redeem(
-        placeId,
-        message,
-        speaksServiceActions(attachmentOf(socket)?.protocol ?? ""),
-      );
+      result = await this.sessions.redeem(placeId, message, attachmentOf(socket)?.protocol ?? "");
     } catch (redeemError) {
       if (dailyLimit(redeemError)) throw redeemError;
       console.error(`v3 redeem of a Pass on ${placeId} failed`, redeemError);
@@ -2465,10 +2463,11 @@ export class ConnectBridge {
           return target;
         }),
       ],
-      // No approval gives an address that the card may not hold, so such a call never asks.
-      ...(addresses === null
-        ? {}
-        : { beforeAsk: (_input: unknown, memberId: MemberId) => validateAddresses(memberId) }),
+      beforeAsk: (_input: unknown, memberId: MemberId, asks: boolean) => {
+        // No approval gives an address that the card may not hold, so such a call never asks.
+        if (addresses !== null) validateAddresses(memberId);
+        if (asks && name === SERVICE_PUBLISH_OP) this.requireFiles(placeId, rawInput);
+      },
       ...(HOST_COMMAND_OPS.has(name) ? { requirementOps: ["exec.run"] } : {}),
       description: `The op ${short} of the ${kind} plugin on the machine ${placeId}.`,
       ...(job === undefined ? {} : { job }),
@@ -2839,6 +2838,24 @@ export class ConnectBridge {
     if (!writeDeployedCapability(sql, cardId, "workload", { config, grantedBy: workload.grantedBy })) return;
     this.mapChanged();
     this.exposuresChanged();
+  }
+
+  /**
+   * An approval covers the files of a bundle only if the request names them and the machine compares them with what
+   * arrives. Else nobody is asked. An offline machine cannot say, and the call checks again once it starts.
+   */
+  requireFiles(placeId: CardId, input: unknown): void {
+    if (!isRecord(input) || Option.isNone(Schema.decodeUnknownOption(BundleFiles)(input["files"])))
+      throw new PluginError(
+        "invalid",
+        "This deploy needs an approval, and it does not say which files it sends. Update the kitshn CLI on this computer, then deploy again.",
+      );
+    const socket = this.socketOf(placeId);
+    if (socket !== null && !speaksBundleFiles(socket.attachment.protocol ?? ""))
+      throw new PluginError(
+        "invalid",
+        `This deploy needs an approval, and the machine ${placeId} cannot check yet that the approved files arrive. Update kitshn on it, then deploy again.`,
+      );
   }
 
   serviceActions(placeId: CardId): boolean {

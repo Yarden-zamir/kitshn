@@ -291,6 +291,7 @@ export class TestKitshnV3 extends KitshnV3 {
     const real = super.deployBridge();
     return {
       sendJob: (...args) => real!.sendJob(...args),
+      requireFiles: (...args) => real!.requireFiles(...args),
       sessionOp: (...args) =>
         this.sessionGrant ? Promise.resolve(this.sessionGrant) : real!.sessionOp(...args),
       machineCall: async (placeId, cardId, op, _memberId, input) => {

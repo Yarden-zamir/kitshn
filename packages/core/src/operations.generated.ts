@@ -1971,6 +1971,7 @@ export type AdapterOperations = {
       readonly hostnames?: globalThis.ReadonlyArray<string>;
       readonly recipeKey?: string;
       readonly environment?: string;
+      readonly files?: { readonly count: number; readonly digest: string };
       readonly key: string;
     };
     readonly output: {

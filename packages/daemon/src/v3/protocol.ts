@@ -72,8 +72,12 @@ import { Schema } from "effect";
  *
  * Minor 4.11 adds the copies of kitshn on a machine: the Worker sends `copies.ready` only to the chosen machine, and
  * nobody can choose one with an older daemon (`speaksCopies`).
+ *
+ * Minor 4.12 compares the files of a bundle with the number and digest in its request (`files` of a deploy, core/src/bundle.ts).
+ * The Worker asks nobody to approve a deploy for an older daemon, which would build whatever arrives
+ * (`speaksBundleFiles`).
  */
-export const V3_PROTOCOL = "4.11.0";
+export const V3_PROTOCOL = "4.12.0";
 /** The `installation` of a machine that joined before its daemon named one. */
 export const FIRST_INSTALLATION = "first";
 /** 4.8 validates the identity projection across the entire lease, including future views. */
@@ -124,6 +128,9 @@ export const speaksUpdateReceipt = (protocol: string) => atLeast(protocol, 4, 10
 
 /** Whether a daemon that named `protocol` keeps the copies of kitshn when an owner chose it (4.11 or later). */
 export const speaksCopies = (protocol: string) => atLeast(protocol, 4, 11);
+
+/** Whether a daemon that named `protocol` compares the files of a bundle with its request (4.12 or later). */
+export const speaksBundleFiles = (protocol: string) => atLeast(protocol, 4, 12);
 
 export const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 /**
@@ -458,8 +465,16 @@ void _reportMatchesCore;
  * bundle on stdin (one JSON line `{ "env": {...} }`, then the tar.gz bytes), so the bundle and the env of the app never
  * rest in kitshn.
  */
+const Sha256Hex = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
+/** `BundleFiles` of core/src/bundle.ts. */
+export const BundleFiles = Schema.Struct({
+  count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  digest: Sha256Hex,
+});
 export const ComposeBundleInput = Schema.Struct({
   file: Text,
+  /** What the client is about to send. Missing: a CLI from before it. */
+  files: Schema.optionalKey(BundleFiles),
   hostnames: Schema.Array(Text).check(Schema.isMinLength(1)),
   port: Schema.NullOr(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }))),
   environment: Text,

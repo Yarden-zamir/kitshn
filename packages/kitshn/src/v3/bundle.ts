@@ -1,0 +1,83 @@
+import { bundleFiles, readTarGz, type BundleFiles } from "@kitshn/core/bundle";
+import { MAX_BUNDLE_BYTES, storageText } from "@kitshn/core/client";
+import { execFileSync } from "node:child_process";
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { errorText, fail } from "../cli-error.ts";
+
+/** How each deploy packs its files. A service takes only what is committed. */
+const PACK = {
+  // `.git` differs between two checkouts of one commit, and in a workflow it can hold the token of the run.
+  compose: (folder: string) => ({
+    command: "tar",
+    args: [
+      "-czf",
+      "-",
+      "--exclude=.git",
+      "--exclude=node_modules",
+      "--exclude=.env.local",
+      "-C",
+      folder,
+      ".",
+    ],
+  }),
+  // GNU tar would match a named `./file` with the pattern of a site too, and pack nothing.
+  site: (folder: string, paths?: readonly string[]) => ({
+    command: "tar",
+    args: ["-czf", "-", ...(paths ? ["-C", folder, ...paths] : ["--exclude=.?*", "-C", folder, "."])],
+  }),
+  service: (folder: string) => ({
+    command: "git",
+    args: [
+      "-C",
+      folder,
+      "archive",
+      "--format=tar.gz",
+      "HEAD",
+      "--",
+      ".",
+      ":(exclude,glob)**/.env",
+      ":(exclude,glob)**/.env.*",
+    ],
+  }),
+};
+export interface Bundle {
+  readonly archive: string;
+  /** What a request for this deploy names, so an approval covers exactly what the machine gets. */
+  readonly files: BundleFiles;
+}
+
+/** Packs the files of a deploy before anything asks for it. The archive is gone once `deploy` ends. */
+export async function withBundle<T>(
+  kind: keyof typeof PACK,
+  folder: string,
+  paths: readonly string[] | undefined,
+  deploy: (bundle: Bundle) => Promise<T>,
+): Promise<T> {
+  const work = mkdtempSync(join(tmpdir(), "kitshn-bundle-"));
+  try {
+    const archive = join(work, "bundle.tar.gz");
+    const out = openSync(archive, "wx", 0o600);
+    const { command, args } = PACK[kind](folder, paths);
+    try {
+      execFileSync(command, args, {
+        stdio: ["ignore", out, "inherit"],
+        // Else the tar of a Mac packs a second file for each one with extended attributes.
+        env: { ...process.env, COPYFILE_DISABLE: "1" },
+      });
+    } catch (error) {
+      fail(`${command} could not pack the bundle (${errorText(error)}).`);
+    } finally {
+      closeSync(out);
+    }
+    if (statSync(archive).size > MAX_BUNDLE_BYTES)
+      fail(
+        `The files of this deploy are larger than ${storageText(MAX_BUNDLE_BYTES)}, packed. Leave out what the build does not need.`,
+      );
+    const files = bundleFiles(readTarGz(readFileSync(archive), { symlinks: kind === "compose" }));
+    return await deploy({ archive, files });
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}

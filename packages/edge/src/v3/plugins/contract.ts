@@ -251,9 +251,9 @@ interface OpBase<I extends Schema.Top> {
   /**
    * Throws a `PluginError` for what no approval of this call can grant, such as a borrowed grant that must be held
    * outright. It comes before any Ask, approval or passkey step-up, and before a call that the one rule lets run: then
-   * the refused call starts no Job.
+   * the refused call starts no Job. `asks`: the call needs an approval, a new one or one that it already has.
    */
-  beforeAsk?(input: I["Type"], memberId: MemberId): void;
+  beforeAsk?(input: I["Type"], memberId: MemberId, asks: boolean): void;
   /**
    * After authorization and before any run or Ask, check readiness and return redacted effects for one-time consent.
    * `memberId` is the caller.

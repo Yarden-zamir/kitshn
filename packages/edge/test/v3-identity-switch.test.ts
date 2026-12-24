@@ -650,7 +650,7 @@ scenario("a caller's passkey counts for ten minutes, and a later one renews it",
   f.advance(11 * MINUTE);
   expect(await f.op("ask.answer", approve(late))).toMatchObject({
     ok: false,
-    error: { message: expect.stringMatching(/Submit the call again/) },
+    error: { message: expect.stringMatching(/Send it again/) },
   });
   expect(start).not.toHaveBeenCalled();
   await f.op("ask.answer", approve(await run("soon")));

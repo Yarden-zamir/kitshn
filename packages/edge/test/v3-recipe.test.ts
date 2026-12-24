@@ -1697,7 +1697,7 @@ describe("the suggest of a first deploy (K-819)", () => {
       [{ wires: [] }, lacks],
       [{ room: { roomId: "team" }, wires: [carol] }, lacks],
       // With no wires, the suggested Wires (everyone and Family, with no ops) need what eve does not hold.
-      [{ room: { roomId: "team" } }, "Refused: a Wire for Everyone gives more than you hold on room:team"],
+      [{ room: { roomId: "team" } }, "The share for Everyone would give more access than you have."],
     ];
     for (const [extra, message] of tries) {
       const answer = await op(object, eve, "ask.answer", approve(askId, extra));

@@ -36,11 +36,12 @@ import { OLD_ASSET_MS, isHashedAsset, siteFallback, siteNavigation, type SiteSpa
 import type { BackupHook } from "../backup.ts";
 import type { ExitStatus, MachinePlugin, SessionIo } from "../plugin.ts";
 import type { DeployReport, Exposure } from "../protocol.ts";
-import { type Runner, errorText, must } from "../run.ts";
+import { errorText } from "../run.ts";
 import { Hostname, cardOf, decode, readJson, writeJson } from "./common.ts";
 import { SiteRollbackInput as RollbackInput } from "../driver-contracts.ts";
 import { newReleaseTag } from "./compose-release.ts";
-import { receiveBundle, validateTarGz } from "./compose.ts";
+import { unpackBundle } from "@kitshn/core/bundle";
+import { receiveBundle } from "./compose.ts";
 import { readFileSync } from "node:fs";
 import type { JWTVerifyGetKey } from "jose";
 import type { AccessTable, GrantTable } from "../grants.ts";
@@ -302,7 +303,6 @@ export function serveSite(
 
 export interface SitePluginOptions {
   readonly data: string;
-  readonly runner: Runner;
   /** The grant table: who reaches each site, and the Active Site of a site with `data`. */
   readonly grants: GrantTable;
   readonly access: AccessTable;
@@ -321,7 +321,6 @@ function checkHeaders(headers: Readonly<Record<string, string>>): void {
 
 export function sitePlugin({
   data,
-  runner,
   grants,
   access,
   keys,
@@ -501,14 +500,7 @@ export function sitePlugin({
         const { bytes } = await receiveBundle(io.stdin, archive);
         await say(`kitshn: received the site of ${cardId} (${storageText(bytes)}).\n`);
         // A site is files only: no symlink, so no link in a release can point at another folder of the machine.
-        validateTarGz(readFileSync(archive), { symlinks: false });
-        await must(
-          runner,
-          "tar extract",
-          process.platform === "linux"
-            ? ["tar", "--no-same-owner", "--no-same-permissions", "-xzf", archive, "-C", folder]
-            : ["tar", "-xzf", archive, "-C", folder],
-        );
+        await unpackBundle(archive, folder, undefined, { symlinks: false });
       } finally {
         rmSync(archive, { force: true });
       }

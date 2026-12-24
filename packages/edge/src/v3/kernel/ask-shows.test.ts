@@ -234,6 +234,7 @@ describe("the page of a request", () => {
         "proxy.configure.proxy.headers{}.value",
         "secrets.set.value",
         "service.apply.env{}.value",
+        "service.publish.files.digest",
         "site.configure.active.crons{}.value.payload",
         "site.configure.active.hooks{}.value.grantedBy",
         "site.configure.active.inbound{}.value.grantedBy",
@@ -362,6 +363,7 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
     "compose.deploy.previewLimits",
     "deploy.start.previewLimits",
   ],
+  "Nobody is asked for a deploy that names no files (`requireFiles`).": ["service.publish.files"],
   "The new thing gets a name or an ID that kitshn makes.": ["machine.join.name", "site.rows_mutate.id"],
   "The call only reads, and it reads no more than its access allows.": [
     "service.logs.lines",

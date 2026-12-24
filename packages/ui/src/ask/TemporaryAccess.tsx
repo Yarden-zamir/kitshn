@@ -1,4 +1,5 @@
-import { reasonFor, reasonIn, Refusal, SignedOut } from "./identity.ts";
+import { refusalIn } from "@kitshn/core/client";
+import { reasonFor, Refusal, SignedOut } from "./identity.ts";
 import { Icon } from "../primitives/Icons.tsx";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
@@ -186,7 +187,7 @@ function Panel({ account, send, changed, scope, subscribe, snapshot }: Props & {
             localStorage.getItem(key) === saved,
         );
       } else localStorage.setItem(key, saved);
-      reason = reasonIn(await call("commit", { ...change, binding }));
+      reason = refusalIn(await call("commit", { ...change, binding }));
     } catch (error) {
       reason = reasonFor(error, "") || null;
       if (error instanceof Refusal && !(error instanceof SignedOut)) localStorage.removeItem(key);

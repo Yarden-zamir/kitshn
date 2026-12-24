@@ -414,6 +414,5 @@ export function askRefusal(sql: SqlStorage, app: RepoApp, owner: boolean, now: n
   return !decodeSpec(store.ask(last).spec).newApp?.owner || hand.since ? null : `Refused: ${NO_HOLDS}`;
 }
 
-export const APP_EXISTS = "This app exists already, so there is nothing left to decide.";
 export const NO_HOLDS =
   "the owner said no to this app, so a new push does not ask again. Start the run again by hand, or change what the recipe asks for.";

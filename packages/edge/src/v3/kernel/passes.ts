@@ -16,7 +16,13 @@ import {
   isRecord,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
-import { actionEnvProblem, type JobSpec, type Redeemed } from "../../../../daemon/src/v3/protocol.ts";
+import {
+  actionEnvProblem,
+  speaksBundleFiles,
+  speaksServiceActions,
+  type JobSpec,
+  type Redeemed,
+} from "../../../../daemon/src/v3/protocol.ts";
 import * as store from "../db/store.ts";
 import {
   PASS_TTL_MS,
@@ -237,6 +243,9 @@ export function storePass(
   return { grant, ended };
 }
 
+export const BUNDLE_FILES_UPDATE =
+  "This machine cannot check yet that the approved files arrive. Update kitshn on it, then deploy again.";
+
 export const SERVICE_ACTION_UPDATE =
   "Update the machine daemon to protocol 4.7 or later to run supervised service Actions.";
 
@@ -267,7 +276,8 @@ export async function redeemPass(
   },
   now: number,
   deps: RedeemDeps,
-  serviceActions = false,
+  /** What the daemon that asks speaks now. It can be another one than when the call made the Pass. */
+  protocol = "",
 ): Promise<RedeemResult> {
   const refuse = (error: string): RedeemResult => ({ ok: false, error });
   const sql = storage.sql;
@@ -283,7 +293,16 @@ export async function redeemPass(
   if ((await jobSpecHash(pass.spec)) !== pass.specHash) return refuse("The job spec of the Pass changed.");
   const context = Schema.decodeUnknownSync(PassContext)(pass.context);
   const spec = pass.spec as JobSpec;
-  if (spec.kind === "action" && spec.supervised && !serviceActions) return refuse(SERVICE_ACTION_UPDATE);
+  if (spec.kind === "action" && spec.supervised && !speaksServiceActions(protocol))
+    return refuse(SERVICE_ACTION_UPDATE);
+  if (
+    context.approval !== undefined &&
+    spec.kind === "op" &&
+    isRecord(spec.input) &&
+    spec.input["files"] !== undefined &&
+    !speaksBundleFiles(protocol)
+  )
+    return refuse(BUNDLE_FILES_UPDATE);
   /** The Job of the Pass while the Pause, the rule and the state of the Job let the Session open, else why not. */
   const check = (graph: Graph): store.Job | string => {
     if (pauseModeOf(sql) !== "off") return "kitshn is paused, so it opens no Session.";

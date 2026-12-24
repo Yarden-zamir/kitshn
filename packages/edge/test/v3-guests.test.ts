@@ -503,7 +503,7 @@ describe("who approves a share", () => {
     );
     expect(await op(object, bob, "wire.share", share("menu", [{ memberId: "ana" }]))).toMatchObject({
       ok: false,
-      error: { code: "refused", message: expect.stringContaining("more than you hold") },
+      error: { code: "refused", message: expect.stringContaining("more access than you have") },
     });
   });
 });
