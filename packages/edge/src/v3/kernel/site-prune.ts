@@ -45,6 +45,7 @@ type Row = {
   readonly caller: string;
   readonly current: number;
   readonly state: SiteReleaseState;
+  readonly moved: number | null;
   readonly plan_type: string | null;
   readonly cancelled: number | string | null;
   readonly live_at: number | null;
@@ -74,7 +75,7 @@ function releasesOf(sql: SqlStorage, cardId: string, stored: ReadonlySet<string>
       `SELECT revision, caller, current, state, request_id, plan_type, json_extract(p,'$.cancelled') AS cancelled,
          coalesce(json_extract(p,'$.approvalId'),json_extract(p,'$.combinedId')) AS approval, json_extract(p,'$.consentId') AS consent,
          json_extract(p,'$.liveAt') AS live_at, json_extract(p,'$.previous') AS previous,
-         json_type(p,'$.previous') AS previous_type
+         json_type(p,'$.previous') AS previous_type, json_type(p,'$.retire')='object' AS moved
        FROM (SELECT *, rowid AS staged, CASE WHEN json_valid(plan) THEN plan ELSE 'null' END AS p,
          CASE WHEN json_valid(plan) THEN json_type(plan) END AS plan_type FROM site_releases WHERE card_id=?)
        ORDER BY substr(revision,1,17) DESC, staged DESC`,
@@ -195,7 +196,7 @@ function choose(
   if (site === null) return { files: [], rows: [], open: false };
   const { live, wentLive, versions, drafts } = site;
   const gone: string[] = [];
-  if (live?.state === "confirmed" && wentLive + VIEW_MS <= now) {
+  if (live && live.state !== "routing" && wentLive + VIEW_MS <= now) {
     // A release from before kitshn stored the version before it: that is the newest one that was live.
     const before = live.previous_type === null ? versions[0]?.revision : live.previous;
     gone.push(...versions.map((row) => row.revision).filter((revision) => revision !== before));
@@ -233,7 +234,9 @@ function choose(
     }
     gone.push(row.revision);
   }
-  const kept = keptVersions(sql, cardId);
+  // An open move keeps its row, because only that says what is left to remove (`openMoves`).
+  const moves = versions.filter(({ moved, state }) => moved && state !== "confirmed");
+  const kept = new Set([...keptVersions(sql, cardId), ...moves.map(({ revision }) => revision)]);
   return {
     files: gone.filter((revision) => stored.has(revision) && !kept.has(revision)),
     rows: gone.filter((revision) => stagedAt(revision) + ROW_MS <= now && !kept.has(revision)),
@@ -247,7 +250,7 @@ function nextDue(sql: SqlStorage, cardId: string, now: number): number | null {
   if (site === null) return null;
   const times = site.drafts.filter(({ row }) => !row.cancelled).map(({ ends }) => ends);
   // A version that is not confirmed yet asks for its own pass.
-  if (site.live?.state === "confirmed") times.push(site.wentLive + VIEW_MS);
+  if (site.live && site.live.state !== "routing") times.push(site.wentLive + VIEW_MS);
   times.push(pageEnds(sql, site, now) ?? Infinity);
   const next = Math.min(Infinity, ...times.filter((time) => time > now));
   return next === Infinity ? null : next;
