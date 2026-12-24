@@ -51,6 +51,8 @@ export type Review = FrozenAsk & {
   readonly rows: readonly Row[];
   readonly attempt: Attempt | null;
   readonly now: number;
+  /** Its call ran. From then on only the people who answered have to stay able to. */
+  readonly started: boolean;
 };
 export type Actor = Pick<Answer, "leaf" | "principal">;
 export type Change = {
@@ -63,6 +65,8 @@ export type Change = {
 export interface RequestAuthority {
   /** Include Pause, caller and verifier, selected paths, effects and current trust. */
   current(review: Review): boolean;
+  /** The `scopeDigest` of this review now. */
+  digest(review: Review): string;
   /** Revalidate the original reservation or exact non-command origin, including repo constraints. */
   origin(review: Review): boolean;
   session(review: Review, sessionRef: string): "live" | "ended";

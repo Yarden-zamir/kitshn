@@ -198,7 +198,7 @@ export class Requests {
         ...(startedBy ? { startedBy } : {}),
         origin: exactOrigin(origin),
       };
-      const review: Review = { ...frozen, rows, attempt, now };
+      const review: Review = { ...frozen, rows, attempt, now, started: false };
       check(
         !rows.some(verifies) ||
           (attempt !== null && this.authority.session(review, attempt.sessionRef) === "live"),
@@ -266,6 +266,7 @@ export class Requests {
         rows,
         now,
         attempt: parent.attempt && JSON.parse(parent.attempt),
+        started: parent.closed === "consumed",
       },
       closed: parent.closed,
       closedAt: parent.closed_at,
@@ -276,9 +277,10 @@ export class Requests {
     const { id, now, attempt } = review;
     check(
       this.sql.exec(
-        "UPDATE request_parents SET closed=?,closed_at=?,attempt=NULL WHERE id=? AND closed IS NULL",
+        "UPDATE request_parents SET closed=?,closed_at=?,attempt=NULL,frozen=json_set(frozen,'$.scopeDigest',?) WHERE id=? AND closed IS NULL",
         closed,
         now,
+        review.scopeDigest,
         id,
       ).rowsWritten > 0,
     );
@@ -507,10 +509,11 @@ export class Requests {
 
   private consume(review: Review) {
     check(review.rows.every(complete) && (!review.rows.some(verifies) || review.attempt !== null));
+    const scopeDigest = this.authority.digest({ ...review, started: true });
     const outcome = this.authority.commit(review);
     check(outcome === "confirmed" || outcome === "committed");
     this.sql.exec("INSERT INTO request_receipts(parent,outcome) VALUES(?,?)", review.id, outcome);
-    this.close(review, "consumed");
+    this.close({ ...review, scopeDigest }, "consumed");
   }
 
   private exact(id: string, origin: Origin, now: number) {

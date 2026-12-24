@@ -179,6 +179,8 @@ const AskSpec = Schema.Struct({
   pending: Schema.Array(Schema.Struct({ requirement: RequirementSchema, needsPasskey: Schema.Boolean })),
   /** When the re-send of a one-shot approval ran (K-1714); null until then. */
   usedAt: Schema.NullOr(Schema.Number),
+  /** The shares of the caller that a started deploy runs on (`bindStarted`). */
+  shares: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Number of scoped command references reserved while this Ask was pending. */
   requestReferences: Schema.optionalKey(Schema.Number),
   releaseRequest: Schema.optionalKey(Schema.String),
@@ -507,12 +509,40 @@ export function markUsed(sql: SqlStorage, id: AskId, now: number): void {
   endRestart(sql, id);
 }
 
-/** From the start of a deploy on, its record compares the settings of the card. The approval keeps the people and the rest. */
-export function bindPeople(sql: SqlStorage, graph: Graph, id: AskId, now: number): void {
+/** For each thing that a call needs, one share of the caller: one that allows it, else one that asks this approver. */
+function sharesOf(graph: Graph, ask: store.Ask, spec: AskSpec, now: number): string[] {
+  const leaves = callerLeaves(graph, ask.caller as MemberId);
+  const ids = spec.requirements.flatMap((need) => {
+    const [share] = effectiveAudience(graph, need, now)
+      .grants.filter(
+        (grant) =>
+          leaves.has(grant.leafId) &&
+          covers(grant, need, grant.asks !== null || spec.callerPasskey === true) &&
+          (grant.asks === null || grant.asks === ask.approver),
+      )
+      .sort(
+        (a, b) =>
+          Number(a.asks !== null) - Number(b.asks !== null) || (a.source.wireId < b.source.wireId ? -1 : 1),
+      );
+    return share ? [share.source.wireId] : [];
+  });
+  return [...new Set(ids)];
+}
+
+/**
+ * From the start of a deploy on, its record compares the settings of the card, and no share ends it but the ones that it
+ * runs on (`approval/bound-parts`). The approval keeps who asked and who approved, and the rest.
+ */
+export function bindStarted(sql: SqlStorage, graph: Graph, id: AskId, now: number): void {
   const ask = store.getAsk(sql, id)!;
-  const spec = decodeSpec(ask.spec);
-  const review = reviewKey(graph, ask, spec, now, spec.answer);
-  sql.exec("UPDATE asks SET spec=json_set(spec,'$.answer.review',?) WHERE id=?", review, id);
+  const old = decodeSpec(ask.spec);
+  const spec = { ...old, shares: sharesOf(graph, ask, old, now) };
+  sql.exec(
+    "UPDATE asks SET spec=json_set(spec,'$.shares',json(?),'$.answer.review',?) WHERE id=?",
+    JSON.stringify(spec.shares),
+    reviewKey(graph, ask, spec, now, spec.answer),
+    id,
+  );
 }
 
 /** Records who answered and with which window, in the same transaction as the answer. */
@@ -1252,8 +1282,11 @@ export function reviewKey(
 ) {
   const graph = reviewGraph(ordinary);
   const binds = bindsOf(spec.op);
-  const audience = withAudience && binds.audience !== "none";
-  const fields = binds.untilStart && spec.usedAt !== null ? [] : spec.fields;
+  const started = spec.usedAt !== null;
+  const { shares } = spec;
+  const leaves = shares && callerLeaves(graph, ask.caller as MemberId);
+  const audience = withAudience && binds.audience !== "none" && !(started && binds.audience === "approver");
+  const fields = binds.untilStart && started ? [] : spec.fields;
   const requirements = [...spec.requirements, ...(answer?.requirements ?? [])];
   const targets = affectedTargets(graph, spec, requirements).map((target) => {
     const card = target.targetKind === "card" ? graph.cards.get(target.targetId) : undefined;
@@ -1269,7 +1302,11 @@ export function reviewKey(
           if (spec.deploy && !spec.deploy.transition && target.targetKind === "card") return false;
           return !answer?.grants?.some((g) => g.id === grant.source.wireId);
         })
-      : [];
+      : shares
+        ? effectiveAudience(graph, target, now).grants.filter(
+            (grant) => leaves!.has(grant.leafId) && shares.includes(grant.source.wireId),
+          )
+        : [];
     return { row, grants };
   });
   const subjects = [

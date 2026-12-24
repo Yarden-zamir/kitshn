@@ -7,6 +7,7 @@ import {
   buildGraph,
   getLeaf,
   hasCapability,
+  showValue,
   linksOf,
   type Card,
   type CardId,
@@ -245,7 +246,15 @@ export function namedGraph(
     all: ReadonlyMap<K, T>,
     is: keyof typeof seen,
     old: ReadonlyMap<string, unknown>,
-  ) => new Map([...all].map(([id, each]) => [id, old.has(id) ? { ...each, name: seen[is](id).text } : each]));
+  ) =>
+    new Map(
+      [...all].map(([id, each]) => {
+        if (!old.has(id)) return [id, each];
+        // Every line puts the quotes around a name itself.
+        const shown = seen[is](id).text.replace(showValue(each.name), () => each.name);
+        return [id, { ...each, name: shown }];
+      }),
+    );
   const named = {
     ...review,
     cards: name(review.cards, "card", before.cards),

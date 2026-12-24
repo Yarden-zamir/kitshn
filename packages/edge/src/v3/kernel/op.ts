@@ -207,7 +207,7 @@ import {
   ownRequest,
   encodeSpec,
   markUsed,
-  bindPeople,
+  bindStarted,
   pendingAsks,
   keepRepoLine,
   recordAnswer,
@@ -1642,7 +1642,7 @@ const allowed = (
   use(at) {
     if (approval === null) return;
     markUsed(sql, approval.id as AskId, at);
-    if (bindsOf(approval.shape).untilStart) bindPeople(sql, graph, approval.id as AskId, at);
+    if (isDeploy(approval.shape)) bindStarted(sql, graph, approval.id as AskId, at);
   },
   again,
 });
@@ -2731,6 +2731,8 @@ export interface Describing {
   sources?: string;
   fields?: AskSpec["fields"];
   publish?: AskSpec["publish"];
+  /** A release of a page: what the request binds and says, with the names of this map (page.ts). */
+  page?: ((graph: Graph) => ReturnType<typeof pageAsk>) | undefined;
   oneUse?: boolean;
   lasting?: true;
   personPasskey?: boolean;
@@ -2760,15 +2762,20 @@ export function describeAsk(
   sql: SqlStorage,
   graph: Graph,
   caller: Caller,
-  ask: Describing,
+  call: Describing,
   readers: MemberId | readonly MemberId[],
   argsHash: string,
   now: number,
   /** The map with the change in it (`COMPARES_MAP`). */
   finished?: Graph,
 ): AskSpec & Classified {
-  const { op } = ask;
   const approver = typeof readers === "string" ? readers : null;
+  // The page of a deploy to several people says all of it itself. In any other, a name shows only to who may see it.
+  const plain =
+    approver === null && readers.length > 0 ? askNames(sql, graph, readers, now, caller.memberId) : null;
+  const known = plain ? namedGraph(graph, plain) : graph;
+  const ask = call.page ? { ...call, ...call.page(known) } : call;
+  const { op } = ask;
   const named = typeof ask.text === "function" ? ask.text : approver === null ? ask.named : undefined;
   const asked: Asked = new Map();
   const names = askNames(sql, graph, readers, now, caller.memberId, asked);
@@ -2829,10 +2836,6 @@ export function describeAsk(
     ...(ask.deploy === undefined ? {} : { deploy: ask.deploy }),
     answer: null,
   };
-  // The page of a deploy to several people says all of it itself. In any other, a name shows only to who may see it.
-  const plain =
-    approver === null && readers.length > 0 ? askNames(sql, graph, readers, now, caller.memberId) : null;
-  const known = plain ? namedGraph(graph, plain) : graph;
   const next = COMPARES_MAP.has(op) ? finished : undefined;
   const proposal: Proposal =
     member ??
@@ -3201,7 +3204,7 @@ export async function gateDeployEnsure(
     readonly sameCall?: string;
     onAsk?: (id: string) => void;
     /** The release of a page: what the Ask binds and shows (page.ts). */
-    readonly page?: ReturnType<typeof pageAsk>;
+    readonly page?: Describing["page"];
     readonly deferUse?: boolean;
     readonly now: number;
   },
@@ -3310,7 +3313,7 @@ export async function gateDeployEnsure(
       ...(options.release ? { release: options.release } : {}),
       ...(options.sameCall ? { sameCall: options.sameCall } : {}),
       ...(options.askable ? { askable: options.askable } : {}),
-      ...options.page,
+      ...(options.page ? { page: options.page } : {}),
       ...(options.placeCriteria === undefined ? {} : { placeCriteria: options.placeCriteria }),
       ...(options.repoRun === undefined ? {} : { repoRun: options.repoRun }),
       ...(options.deploy === undefined ? {} : { deploy: options.deploy }),
@@ -3323,13 +3326,15 @@ export async function gateDeployEnsure(
 /** Spends an approval that `gateDeployEnsure` left unused (`deferUse`), inside the caller's write transaction. */
 export function spendApproval(sql: SqlStorage, approvalId: AskId, now: number): void {
   const ask = store.getAsk(sql, approvalId);
+  const graph = loadGraph(sql);
   if (
     ask === null ||
     ask.state !== "approved" ||
-    !reusable(loadGraph(sql), ask, decodeSpec(ask.spec).requirements, now, { accepted: true })
+    !reusable(graph, ask, decodeSpec(ask.spec).requirements, now, { accepted: true })
   )
     throw new OpFailure("refused", "The approval of this call was used meanwhile. Run it again.");
   markUsed(sql, approvalId, now);
+  bindStarted(sql, graph, approvalId, now);
 }
 
 /**

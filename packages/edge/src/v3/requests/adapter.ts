@@ -43,7 +43,9 @@ export interface Kernel {
   /** Reconstruct current verifier and workflow constraints independently of the responding device. */
   identity(locator: Locator): Identity | null;
   /** Null for observed drift, Pause, failed owner simulation or restrictions. Throw on transient failure. */
-  operation(locator: Locator & { scope: ReturnType<typeof index>["scope"] }): Operation | null;
+  operation(
+    locator: Locator & Partial<Pick<Review, "started">> & { scope: ReturnType<typeof index>["scope"] },
+  ): Operation | null;
   /** Persist redacted operation references needed by the two lookups above. */
   reserve(locator: Locator): undefined;
   commit(
@@ -135,12 +137,21 @@ class Authority implements RequestAuthority {
       ) === canonicalJson(review.origin)
     );
   }
-  current(review: Review) {
+  private replan(review: Review) {
     const locator = locate(review);
     const source = this.source(review);
-    const operation = this.kernel.operation({ ...locator, scope: source.scope });
-    if (!operation) return false;
-    const plan = source.plan(locator, operation, review.now, review.paths);
+    const { started, rows, now, paths } = review;
+    const operation = this.kernel.operation({ ...locator, scope: source.scope, started });
+    const answered = new Set(rows.flatMap(({ answer }) => (answer ? [answer.leaf as MemberId] : [])));
+    return operation && source.plan(locator, operation, now, paths, started ? answered : undefined);
+  }
+  digest(review: Review) {
+    const plan = this.replan(review);
+    steady(plan?.decision);
+    return plan.ask.scopeDigest;
+  }
+  current(review: Review) {
+    const plan = this.replan(review);
     if (
       !plan?.decision ||
       plan.ask.scopeDigest !== review.scopeDigest ||
