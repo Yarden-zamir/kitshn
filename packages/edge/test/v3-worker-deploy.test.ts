@@ -546,7 +546,7 @@ describe("a Worker deploy that stops half way", () => {
     expect(await deploy(at, agent, plan)).toMatchObject({ ok: true, data: { script: "api" } });
   });
 
-  it("goes on when its approver also approves a share meanwhile, and asks again after another change", async () => {
+  it("goes on after any share meanwhile, and asks again once the app has another name", async () => {
     const open = { who: "everyone", level: "view", targetKind: "card", targetId: "api" };
     const share = { wireId: null, ops: null, asks: null, needsPasskey: false, endsAt: null, ...open };
     const { at, plan } = await ready();
@@ -559,7 +559,11 @@ describe("a Worker deploy that stops half way", () => {
     await inDb(other.at.object, (sql) =>
       putWire(sql, wire("open", { ...open, level: "view" as const, targetKind: "card" })),
     );
-    expect((await deploy(other.at, agent, other.plan)).askId).toEqual(expect.any(String));
+    expect(await deploy(other.at, agent, other.plan)).toMatchObject({ ok: true, data: { script: "api" } });
+
+    const renamed = await ready();
+    await inDb(renamed.at.object, (sql) => sql.exec("UPDATE cards SET name='Other' WHERE id='api'"));
+    expect((await deploy(renamed.at, agent, renamed.plan)).askId).toEqual(expect.any(String));
   });
 
   it("compares the lost reply first, also for a caller who needs no approval any more", async () => {
