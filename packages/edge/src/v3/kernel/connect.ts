@@ -2420,7 +2420,7 @@ export class ConnectBridge {
         if (asks && sent.wrong) throw new PluginError("invalid", sent.wrong);
         if (asks) checkPlace();
         if (asks && name === COMPOSE_ROLLBACK_OP && !plugin.external) {
-          const { releaseTag } = rawInput as { readonly releaseTag?: unknown };
+          const { releaseTag } = rawInput as { readonly releaseTag?: string };
           const problem = noSuchRelease(this.ctx.storage.sql, graph, cardId, releaseTag);
           if (problem) throw new PluginError("invalid", problem);
         }

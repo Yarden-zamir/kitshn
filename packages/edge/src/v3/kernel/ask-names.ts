@@ -122,7 +122,12 @@ export function previousRelease(sql: SqlStorage, graph: Graph, cardId: CardId): 
 }
 
 /** Why this rollback of a Compose app starts nothing, as far as kitshn knows its releases, or null. */
-export function noSuchRelease(sql: SqlStorage, graph: Graph, cardId: CardId, tag: unknown): string | null {
+export function noSuchRelease(
+  sql: SqlStorage,
+  graph: Graph,
+  cardId: CardId,
+  tag: string | undefined,
+): string | null {
   const card = graph.cards.get(cardId);
   const known = card && Option.getOrNull(deployState(capabilityConfig(card, "workload")?.["deploy"]));
   if (!known) return null;
@@ -131,7 +136,7 @@ export function noSuchRelease(sql: SqlStorage, graph: Graph, cardId: CardId, tag
     tag === undefined ? previousRelease(sql, graph, cardId) !== null : kept.some((each) => each === tag);
   return found
     ? null
-    : `${cardId} keeps no release ${tag === undefined ? "before the current one" : String(tag)}. Kept: ${kept.join(", ") || "none"}.`;
+    : `${cardId} keeps no release ${tag === undefined ? "before the current one" : tag}. Kept: ${kept.join(", ") || "none"}.`;
 }
 
 const RELEASE_FIELDS: Readonly<Record<string, string>> = {
