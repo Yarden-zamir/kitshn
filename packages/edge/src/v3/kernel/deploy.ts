@@ -101,6 +101,7 @@ import { askableVerdict, commit, pickApprover, spendApproval, recordApprovalGran
 import {
   checkRecipeSize,
   recipeByCard,
+  workflowOf,
   recipeByRepo,
   recipeByRepoId,
   saveRecipe,
@@ -482,6 +483,8 @@ export interface DeployPluginConfig {
       },
       input: { readonly releaseTag: string } & StoreEnv,
     ) => Promise<{ jobId: string; releaseTag: string }>;
+    /** Whether this kitshn has a GitHub App, which starts workflows. */
+    readonly startsWorkflows: () => boolean;
     /** Starts the repo's workflow; null when no GitHub App is configured. */
     readonly dispatch: (
       repoId: string,
@@ -584,16 +587,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           release: { releaseTag: active.value.activeRelease, ...env },
         };
     }
-    const stored = recipeByCard(sql, input.cardId);
-    const appKey =
-      typeof body["appKey"] === "string"
-        ? body["appKey"]
-        : (Object.entries(stored?.current.cards ?? {}).find(([, id]) => id === input.cardId)?.[0] ?? null);
-    const app = appKey === null ? undefined : stored?.current.apps[appKey];
+    const { appKey, branch } = workflowOf(sql, input.cardId);
+    const { repoId } = body;
     return {
       release: null,
-      repoId: redeploy && typeof body["repoId"] === "string" ? body["repoId"] : null,
-      branch: isRecord(app) && typeof app["branch"] === "string" ? app["branch"] : null,
+      repoId: redeploy?.startsWorkflows() && typeof repoId === "string" ? repoId : null,
+      branch,
       command: redeployCommand(appKey),
     };
   }

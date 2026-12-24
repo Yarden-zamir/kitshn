@@ -677,6 +677,9 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return app && workflowRun(app, repoId, runId);
   }
 
+  protected override startsWorkflows() {
+    return this.githubApp() !== null;
+  }
   protected override dispatchWorkflow(
     repoId: string,
     branch: string | null,

@@ -72,11 +72,16 @@ export function spanText(ms: number): Said {
   ).find(([each]) => ms >= each && ms % each === 0) ?? [1, "millisecond"];
   return word(`${ms / size} ${unit}${ms === size ? "" : "s"}`);
 }
-/** The time in a release tag (`20261221100000-abc1234`), or the tag itself when it holds none. */
+/** The time in a release tag (`20261221100000-abc1234`, for a Site also with milliseconds), or null. */
+export function releaseTime(tag: string): number | null {
+  const at = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(\d{3})?-/.exec(tag);
+  const time = at && Date.UTC(+at[1]!, +at[2]! - 1, +at[3]!, +at[4]!, +at[5]!, +at[6]!, +(at[7] ?? 0));
+  return time !== null && Number.isFinite(time) ? time : null;
+}
+/** That time, or the tag itself when it holds none. */
 export function releaseText(tag: string): Said {
-  const at = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)-/.exec(tag);
-  const time = at && Date.UTC(+at[1]!, +at[2]! - 1, +at[3]!, +at[4]!, +at[5]!, +at[6]!);
-  return time === null || !Number.isFinite(time) ? said`${tag}` : said`${timeText(time)} (${tag})`;
+  const time = releaseTime(tag);
+  return time === null ? said`${tag}` : said`${timeText(time)} (${tag})`;
 }
 
 /**
@@ -152,6 +157,8 @@ export interface AskNames {
   held(cardId: string, key: string, use: "app" | "previews"): "secret" | "value" | null | undefined;
   /** When the version that runs now came, or null when kitshn does not know. */
   versionAt(cardId: string): number | null;
+  /** The branch whose workflow builds the app again, or null for the default branch. */
+  branch(cardId: string): string | null;
   /** Whether kitshn keeps a backup of the card. */
   backedUp(cardId: string): boolean;
   /** When that one was set. null: there is none, nobody knows when, or not everybody may know. */

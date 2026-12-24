@@ -377,6 +377,9 @@ export class TestKitshnV3 extends KitshnV3 {
 
   /** `<repoId> <branch>` of each workflow that a redeploy started. */
   readonly dispatches: string[] = [];
+  protected override startsWorkflows() {
+    return true;
+  }
   protected override dispatchWorkflow(repoId: string, branch: string | null) {
     this.dispatches.push(`${repoId} ${branch ?? "default"}`);
     return Promise.resolve({

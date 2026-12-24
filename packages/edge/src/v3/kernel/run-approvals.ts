@@ -5,9 +5,13 @@ import { repoRunOf } from "./asks.ts";
 import { limitedShare } from "./limited-share.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
-const DEPLOYS = JSON.stringify([...deployOperations, "service.apply"]);
+const DEPLOYS = JSON.stringify([...deployOperations, "service.publish", "service.apply"]);
 
-/** Whether the caller has each access: of its own, or with a share whose approvals this run used for a deploy of that app. */
+/**
+ * Whether the caller has each access: of its own, or with a share whose approvals this run used for a deploy of that app.
+ * Known limit: a deploy that failed, or that a newer one replaced, still counts for a day, because the run is the commit
+ * that people approved.
+ */
 export function deployCovers(
   sql: SqlStorage,
   graph: Graph,

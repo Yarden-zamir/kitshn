@@ -26,7 +26,7 @@ import { addMemberEdge, putCard, putJob, putMember, putMeta, putRoom, putWire } 
 import { card } from "../src/v3/db/testkit.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
-import { saveRecipe } from "../src/v3/kernel/recipes.ts";
+import { recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
 import type { WorkflowRun } from "../src/v3/plugins/github-app.ts";
@@ -108,6 +108,7 @@ async function fixture(state: DurableObjectState) {
   };
   /** GitHub as kitshn meets it: the attempt of each run, whether it still goes on, and what kitshn started. */
   const github = {
+    configured: true,
     onResolve: undefined as (() => void) | undefined,
     attempts: new Map<string, number>(),
     running: new Set<string>(),
@@ -176,7 +177,10 @@ async function fixture(state: DurableObjectState) {
       bridge.connected = () => !sites.offline;
       if (sites.plugins)
         Object.assign(bridge, {
-          socketOf: () => ({ socket: { send() {} }, attachment: { plugins: sites.plugins } }),
+          socketOf: () => ({
+            socket: { send() {} },
+            attachment: { plugins: sites.plugins, protocol: V3_PROTOCOL },
+          }),
         });
       bridge.sendJob = (_place, _id, { kind }) => {
         sites.calls.push(kind);
@@ -197,6 +201,9 @@ async function fixture(state: DurableObjectState) {
         return { project: "app", release: sites.compose };
       };
       return bridge;
+    }
+    protected override startsWorkflows() {
+      return github.configured;
     }
     protected override dispatchWorkflow(repoId: string, branch: string | null, allowed?: () => void) {
       // As the real one does: it looks up the installation first.
@@ -231,6 +238,7 @@ async function fixture(state: DurableObjectState) {
       return this.deployBridge() as unknown as {
         sessions: { redeem(placeId: string, message: object, protocol: string): Promise<{ ok: boolean }> };
         jobReport(placeId: string, message: object): void;
+        jobResult(attachment: object, message: object): void;
       };
     }
     works(on: boolean) {
@@ -490,6 +498,11 @@ async function fixture(state: DurableObjectState) {
     deployApp,
     opens,
     report,
+    finishBackup: (id: string, ok: boolean) =>
+      machine.jobResult(
+        { placeId: "box" },
+        { type: "jobResult", id: Number(id), result: { ok, output: "done" } },
+      ),
     workerPlan,
     deployWorker,
     uploadWorker,
@@ -1942,6 +1955,39 @@ describe("the recipe of a deploy that people approved", () => {
   const stored = (f: Fixture) =>
     f.sql.exec("SELECT 1 FROM plugin_kv WHERE scope_key='777'").toArray().length > 0;
 
+  byRun("keeps the version before when the same recipe is stored again", async (f) => {
+    await both(f, (await f.run("1")).askId);
+    expect(await f.run("1")).toMatchObject({ ok: true });
+    expect(await save(f, "1")).toMatchObject({ ok: true });
+    const before = recipeByRepoId(f.sql, "777")!;
+    f.restart();
+    expect(await save(f, "1")).toMatchObject({ ok: true });
+    expect(recipeByRepoId(f.sql, "777")!.previous).toEqual(before.previous);
+  });
+
+  byRun("keeps the configuration of an app that this deploy left out", async (f) => {
+    const apps = {
+      app: { compose: { file: "compose.yml", hostname: "app.example.com" } },
+      sibling: { compose: { file: "sibling.yml", hostname: "sibling.example.com" } },
+    };
+    saveRecipe(f.storage, "777", "acme/shop", {
+      at: 1,
+      ...RECIPE,
+      apps,
+      cards: { app: "site", sibling: "api" },
+    });
+    await both(f, (await f.run("1")).askId);
+    expect(await f.run("1")).toMatchObject({ ok: true });
+    const changed = { ...apps, sibling: { ...apps.sibling, branch: "next" } };
+    const answer = await f.run("1", FILES, {
+      name: "deploy.recipe_save",
+      input: { ...RECIPE, apps: changed, cards: { app: "site" } },
+    });
+    const result = recipeByRepoId(f.sql, "777")!;
+    expect(result.current.cards.sibling).toBe("api");
+    expect(result.current.apps.sibling, JSON.stringify(answer)).toEqual(apps.sibling);
+  });
+
   for (const people of [TWO, [approval("owner")]])
     scenario(`is stored by the same run without another question (${people.length})`, async (f) => {
       const share = (more = {}) => f.share(people, { who: "shop", ...more });
@@ -2023,6 +2069,291 @@ describe("running apps under a share that needs two approvals", () => {
       createdAt: at,
       endedAt: at,
     });
+
+  scenario("asks nobody for a redeploy that needs GitHub when kitshn has no GitHub App", async (f) => {
+    const workload = { driver: "cf-worker", script: "api", repoId: "42" };
+    putCard(f.sql, card("api", { roomId: "garden", placeId: "place-edge", capabilities: { workload } }));
+    f.github.configured = false;
+    const send = (who: string) => f.op(who, "deploy.redeploy", { cardId: "api" });
+    expect(await send("owner")).toMatchObject({ ok: true, data: { mode: "cli-required" } });
+    const asked = await send("bot");
+    if (asked.askId) {
+      await both(f, asked.askId);
+      const done = await send("bot");
+      expect(asked.askId, JSON.stringify(done)).toBeUndefined();
+    }
+  });
+
+  scenario(
+    "rolls back after one approval to the named release, and lets the machine choose without one",
+    async (f) => {
+      running(f);
+      f.share([approval("owner")]);
+      const send = (who: string) => f.op(who, "compose.rollback", shop);
+      const asked = await send("bot");
+      expect(
+        await f.op("owner", "ask.answer", {
+          askId: asked.askId,
+          answer: "approve",
+          duration: "once",
+          targetScope: "card",
+          opScope: "op",
+        }),
+      ).toMatchObject({ ok: true });
+      expect(await send("bot")).toMatchObject({ ok: true });
+      expect(f.sites.inputs[0]).toMatchObject({ releaseTag: "20261220100000-aaaaaaa" });
+      expect(await send("bot")).toMatchObject(asks);
+      expect(await send("owner")).toMatchObject({ ok: true });
+      expect(f.sites.inputs[1]).not.toHaveProperty("releaseTag");
+    },
+  );
+
+  scenario("makes one backup when two calls come at once and a result comes twice", async (f) => {
+    running(f);
+    const send = () => f.op("bot", "backup.run", shop);
+    await both(f, (await send()).askId);
+    const attempts = await Promise.all([send(), send()]);
+    const done = attempts.filter((a) => a.ok);
+    expect(done).toHaveLength(1);
+    const id = done[0]!.data.jobId;
+    f.restart();
+    f.finishBackup(id, true);
+    f.finishBackup(id, false);
+    expect(f.sql.exec("SELECT state FROM jobs WHERE id=?", id).one().state).toBe("succeeded");
+    expect(f.sites.calls).toEqual(["backup"]);
+  });
+
+  scenario("stores the recipe of a service from source on the approval of its deploy", async (f) => {
+    running(f);
+    f.share([approval("owner")], { who: "shop" });
+    f.sites.plugins = [
+      {
+        plugin: "service",
+        version: "3.0.0",
+        external: false,
+        capability: { workload: ["service"] },
+        ops: [{ name: "service.publish", mode: "session", level: "control" }],
+      },
+    ];
+    const send = () =>
+      f.run("9", FILES, {
+        name: "service.publish",
+        input: {
+          cardId: "svc",
+          command: ["bot"],
+          key: "a".repeat(43),
+          files: { count: 1, digest: "a".repeat(64) },
+          envNames: [],
+        },
+      });
+    const ask = await send();
+    expect(ask).toMatchObject(asks);
+    expect(
+      await f.op("owner", "ask.answer", {
+        askId: ask.askId,
+        answer: "approve",
+        duration: "once",
+        targetScope: "card",
+        opScope: "op",
+      }),
+    ).toMatchObject({ ok: true });
+    const started = await send();
+    expect(started, "start " + JSON.stringify(started.error)).toMatchObject({ ok: true });
+    f.report(started.data.jobId, { kind: "start" });
+    f.report(started.data.jobId, { kind: "exit", code: 0, signal: null });
+    const apps = { app: { service: { command: ["bot"] } } };
+    const answer = await f.run("9", FILES, {
+      name: "deploy.recipe_save",
+      input: { ...RECIPE, apps, cards: { app: "svc" } },
+    });
+    expect(answer, "save " + JSON.stringify(answer)).toMatchObject({ ok: true });
+  });
+
+  scenario("asks again for a redeploy when its workflow would run on another branch", async (f) => {
+    const workload = { driver: "cf-worker", script: "api", repoId: "42", appKey: "app" };
+    putCard(f.sql, card("api", { roomId: "garden", placeId: "place-edge", capabilities: { workload } }));
+    const set = (branch: string) =>
+      saveRecipe(f.storage, "42", "acme/shop", {
+        ...RECIPE,
+        at: 1,
+        apps: { app: { branch } },
+        cards: { app: "api" },
+      });
+    set("main");
+    const send = () => f.op("bot", "deploy.redeploy", { cardId: "api" });
+    await both(f, (await send()).askId);
+    set("next");
+    const again = await send();
+    expect(f.github.started, JSON.stringify(again)).toEqual([]);
+    expect(again).toMatchObject(asks);
+  });
+
+  scenario("rolls back once, also over a restart and a repeated call", async (f) => {
+    running(f);
+    const send = async (id = crypto.randomUUID()) =>
+      (
+        await f.post("bot", "/op/compose.rollback", JSON.stringify(shop), { "x-kitshn-request-id": id })
+      ).json<Answer>();
+    const id = crypto.randomUUID();
+    await both(f, (await send(id)).askId);
+    f.restart();
+    expect(await send(id)).toMatchObject({ ok: true });
+    f.restart();
+    expect((await send(id)).ok).toBe(false);
+    expect(await send()).toMatchObject(asks);
+    expect(f.sites.calls).toEqual(["compose.rollback"]);
+    expect(f.sites.inputs[0]).toMatchObject({ releaseTag: "20261220100000-aaaaaaa" });
+  });
+
+  for (const people of [TWO, [approval("owner")]])
+    scenario(
+      `service.remove asks again when a newer version came from source (${people.length})`,
+      async (f) => {
+        running(f);
+        f.share(people);
+        const publish = (at: number) =>
+          putJob(f.sql, {
+            id: "publish-" + at,
+            cardId: "svc",
+            placeId: "box",
+            kind: "session",
+            caller: "owner",
+            state: "succeeded",
+            summary: "service.publish",
+            progress: {},
+            createdAt: at,
+            endedAt: at,
+          });
+        publish(10000);
+        const remove = () => f.op("bot", "service.remove", { cardId: "svc" });
+        const { askId } = await remove();
+        if (people.length === 2) await both(f, askId);
+        else
+          expect(
+            await f.op("owner", "ask.answer", {
+              askId,
+              answer: "approve",
+              duration: "once",
+              targetScope: "card",
+              opScope: "op",
+            }),
+          ).toMatchObject({ ok: true });
+        publish(20000);
+        const again = await remove();
+        expect(f.sites.calls, JSON.stringify(again)).toEqual([]);
+        expect(again).toMatchObject(asks);
+      },
+    );
+
+  scenario("names the release of a Site that is active, and asks again for another one", async (f) => {
+    running(f);
+    const release = (revision: string, activated: string | null, current: 0 | 1) =>
+      f.sql.exec(
+        `INSERT INTO site_releases (revision,card_id,caller,request_id,manifest,state,current,plan,activated)
+         VALUES (?,'pages','owner',?,'m',?,?,'{"placeId":"box"}',?)`,
+        revision,
+        revision,
+        activated ? "confirmed" : "staging",
+        current,
+        activated,
+      );
+    release("20261224100000123-aaaaaaa", "{}", 1);
+    const remove = () => f.op("bot", "site.remove", { cardId: "pages" });
+    const asked = await remove();
+    const names = "Removes the version from 24 Dec 2026, 10:00:00 UTC.";
+    expect((await f.view("jo", asked.askId!))!.effects).toContain(names);
+    // Files that only arrived change nothing.
+    release("20261224110000123-bbbbbbb", null, 0);
+    expect((await remove()).askId).toBe(asked.askId);
+    await both(f, asked.askId);
+    f.sql.exec("UPDATE site_releases SET current=0 WHERE card_id='pages'");
+    release("20261224120000123-ccccccc", "{}", 1);
+    const next = await remove();
+    expect(next).toMatchObject(asks);
+    expect(next.askId).not.toBe(asked.askId);
+    expect(f.sites.calls).toEqual([]);
+  });
+
+  scenario("does not name a version of a Site that never went live", async (f) => {
+    running(f);
+    const at = Date.UTC(2026, 11, 24, 10);
+    putJob(f.sql, {
+      id: "staged",
+      cardId: "pages",
+      placeId: "box",
+      kind: "deploy",
+      caller: "owner",
+      state: "succeeded",
+      summary: "site.deploy_bundle",
+      progress: {},
+      createdAt: at,
+      endedAt: at,
+    });
+    const ask = await f.op("bot", "site.remove", { cardId: "pages" });
+    expect((await f.view("jo", ask.askId!))!.effects).not.toContain(
+      "Removes the version from 24 Dec 2026, 10:00:00 UTC.",
+    );
+  });
+
+  scenario("asks again for a teardown when the Card runs another script", async (f) => {
+    const remove = () => f.op("bot", "cf-app.teardown", { cardId: "api" });
+    await both(f, (await remove()).askId);
+    f.workers.live("other");
+    const workload = { driver: "cf-worker", script: "other", hostnames: [] };
+    putCard(f.sql, card("api", { roomId: "garden", placeId: "place-edge", capabilities: { workload } }));
+    const again = await remove();
+    expect(f.workers.calls, JSON.stringify(again)).toEqual([]);
+    expect(again).toMatchObject(asks);
+  });
+
+  scenario("asks again for a restore when the app runs on another machine", async (f) => {
+    running(f);
+    ended(f, "backup", "succeeded");
+    const send = () => f.op("bot", "backup.restore", { ...shop, runId: "succeeded", paths: ["data"] });
+    await both(f, (await send()).askId);
+    putCard(f.sql, card("second", { roomId: "garden", capabilities: { place: { name: "second" } } }));
+    const workload = { driver: "compose", hostname: "shop.example.com" };
+    putCard(f.sql, card("shop", { roomId: "garden", placeId: "second", capabilities: { workload } }));
+    const again = await send();
+    expect(f.sites.calls, JSON.stringify(again)).toEqual([]);
+    expect(again).toMatchObject(asks);
+  });
+
+  scenario("restores once, also when the machine was away and kitshn started again", async (f) => {
+    running(f);
+    ended(f, "backup", "succeeded");
+    const input = { ...shop, runId: "succeeded", paths: ["data"] };
+    const send = async (id = crypto.randomUUID()) =>
+      (
+        await f.post("bot", "/op/backup.restore", JSON.stringify(input), { "x-kitshn-request-id": id })
+      ).json<Answer>();
+    await both(f, (await send()).askId);
+    f.restart();
+    f.sites.offline = true;
+    expect((await send()).error?.code).toBe("offline");
+    f.sites.offline = false;
+    const id = crypto.randomUUID();
+    const done = await send(id);
+    expect(done).toMatchObject({ ok: true });
+    f.restart();
+    expect((await send(id)).error?.message).toContain("committed");
+    expect(await send()).toMatchObject(asks);
+    expect(f.sites.calls).toEqual(["restore"]);
+  });
+
+  scenario("asks again for a redeploy when the app belongs to another repository", async (f) => {
+    const set = (repoId: string) => {
+      const workload = { driver: "cf-worker", script: "api", repoId };
+      putCard(f.sql, card("api", { roomId: "garden", placeId: "place-edge", capabilities: { workload } }));
+    };
+    set("42");
+    const send = () => f.op("bot", "deploy.redeploy", { cardId: "api" });
+    await both(f, (await send()).askId);
+    set("43");
+    const again = await send();
+    expect(f.github.started, JSON.stringify(again)).toEqual([]);
+    expect(again).toMatchObject(asks);
+  });
 
   for (const [name, input] of [
     ["service.remove", { cardId: "svc" }],
