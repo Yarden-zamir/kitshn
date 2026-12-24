@@ -1,6 +1,14 @@
 // What the page of a deploy said about each version that went live, so the next page can say what changes. It stands
 // beside the app and not in its card, because whoever sees a card does not see the names of its secrets.
-import { line, linesInForce, versionChanges, type AskLine, type CardId, type InputLine } from "@kitshn/core";
+import {
+  codeChangeText,
+  line,
+  linesInForce,
+  versionChanges,
+  type AskLine,
+  type CardId,
+  type InputLine,
+} from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
 
@@ -24,6 +32,9 @@ const Says = Schema.Struct({
   lines: Lines,
   content: Schema.String,
   values: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  commit: Schema.optionalKey(
+    Schema.Struct({ repoId: Schema.String, repo: Schema.String, sha: Schema.String }),
+  ),
 });
 export type Says = typeof Says.Type;
 const Versions = Schema.Array(Schema.Struct({ version: Schema.String, says: Says }));
@@ -73,7 +84,7 @@ export function changedLines(
   const same = before.content === now.content;
   const unseen = now.values === null;
   const changes = [
-    ...(same ? [] : [line.decides("The code or its files change. kitshn does not show how.")]),
+    ...(same ? [] : [line.decides(codeChangeText(before.commit, now.commit))]),
     ...(unseen || before.values === now.values
       ? []
       : [line.decides("Values of its variables or keys change.")]),
