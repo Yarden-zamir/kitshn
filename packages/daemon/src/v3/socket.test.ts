@@ -239,8 +239,10 @@ describe("the state of a plugin while kitshn is away", () => {
   });
 
   it("fails after its time, and keeps the order of a plugin", async () => {
-    const { writes, worker, link } = away();
+    const { writes, worker, link, lose } = away();
     await expect(setStateOverLink(worker, [...write("a")], Date.now())).rejects.toThrow("not connected");
+    // The older write goes out twice, and never after the newer one.
+    lose(1);
     const { path } = await setup(worker);
     const client = pluginClient(path);
     client.send(t3);
@@ -249,7 +251,7 @@ describe("the state of a plugin while kitshn is away", () => {
     await Bun.sleep(50);
     link.up = true;
     await Promise.all([client.reply("old"), client.reply("new")]);
-    expect(writes).toEqual(["old", "new"]);
+    expect(writes).toEqual(["old", "old", "new"]);
   });
 });
 
