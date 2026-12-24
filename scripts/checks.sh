@@ -9,13 +9,17 @@ home="$(cd "$HOME" && pwd -P)"
 cache="$home/Library/Caches/kitshn-checks"
 
 # People and agents work on this Mac, so it checks one commit at a time. Exit 75 gives the commit to the next Mac, and to
-# GitHub after the last one. `lockf` exits with it too, and says that the lock is taken.
+# GitHub after the last one. `lockf` exits with it too. kitshn shows what the file $KITSHN_WHY says.
+why="${KITSHN_WHY:-/dev/null}"
 if [ "${1:-}" != --locked ]; then
+  echo "This Mac checks another commit." >"$why"
   exec lockf -k -t 10 "$cache.lock" "$0" --locked "$@"
 fi
 shift
+: >"$why"
 not_here() {
   echo "$1"
+  echo "$1" >"$why"
   exit 75
 }
 remove() {
@@ -24,6 +28,9 @@ remove() {
 }
 cd "$(dirname "$0")/.."
 checkout="$(pwd -P)"
+processors="$(sysctl -n hw.logicalcpu)"
+load="$(LC_ALL=C sysctl -n vm.loadavg | awk '{ print int($2) }')"
+if [ "$load" -ge "$processors" ]; then not_here "This Mac is too busy (load $load, $processors processors)."; fi
 case "$(pmset -g batt)" in *"'Battery Power'"*) not_here "This Mac runs on its battery." ;; esac
 
 node=v24.24.0
@@ -75,14 +82,17 @@ profile='(version 1)
 (deny process-exec* (literal "/usr/bin/security") (literal "/bin/launchctl"))
 (deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))'
 
-# The checks give way to all other work. `env -i` drops all variables of the service of kitshn. Only the reasons above
-# give the commit back, so a failure in here is never 75.
+# The checks give way to all other work. `env -i` drops all variables of the service of kitshn. Only
+# checks.ts gives the commit back from in here, when the Mac was too busy for a failure to count.
+code=0
 nice -n 10 sandbox-exec -p "$profile" \
   -D HOME="$home" -D CACHE="$cache" -D PNPM="$cache/pnpm" -D BROWSERS="$cache/browsers" \
   -D CHECKOUT="$checkout" -D WORK="$work" -D GIT="$(git rev-parse --path-format=absolute --git-common-dir)" \
   env -i HOME="$work/home" TMPDIR="$work/tmp" PATH="$tools/bin:/usr/bin:/bin:/usr/sbin:/sbin" LANG=en_US.UTF-8 \
-  GITHUB_ACTIONS=true GITHUB_WORKSPACE="$checkout" KITSHN_MESH_PORT=off \
+  GITHUB_ACTIONS=true GITHUB_WORKSPACE="$checkout" KITSHN_MESH_PORT=off KITSHN_WHY="$work/why" \
   PLAYWRIGHT_BROWSERS_PATH="$cache/browsers" PNPM_CONFIG_STORE_DIR="$cache/pnpm" \
-  bash -c 'pnpm install --frozen-lockfile --reporter=append-only &&
-    pnpm --filter @kitshn/ui exec playwright install --only-shell chromium && node scripts/checks.ts "$@"' checks "$@" ||
-  exit 1
+  bash -c '{ pnpm install --frozen-lockfile --reporter=append-only &&
+    pnpm --filter @kitshn/ui exec playwright install --only-shell chromium; } || exit 1
+    exec node scripts/checks.ts "$@"' checks "$@" || code=$?
+if [ -f "$work/why" ]; then cat "$work/why" >"$why"; fi
+exit "$code"

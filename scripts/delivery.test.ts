@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { DAEMON_STAMP } from "../packages/edge/src/v3/daemon-version.ts";
 import { packRelease, stampRelease } from "../packages/edge/scripts/release.ts";
-import { parts } from "./checks.ts";
+import { parts, resultOf } from "./checks.ts";
 import { daemons as daemonFiles, fingerprint, select, verifiedRelease } from "./release.ts";
 
 // Each integration test can launch dozens of shell, jq and archive processes on a busy runner.
@@ -335,6 +335,40 @@ test("a commit gets the same checks from a Mac and from GitHub, and a Mac never 
   expect(only.length).toBeGreaterThan(0);
   expect(only.filter((file) => !linux.some((start) => file.startsWith(start)))).toEqual([]);
   expect(JSON.stringify(edge.jobs.linux)).toContain("pnpm --filter @kitshn/daemon run test");
+});
+
+test("a failure on an overloaded Mac gives the commit back, and any other failure is red", () => {
+  const run = (...loads: number[]) =>
+    resultOf(
+      loads.map((load, i) => ({ name: `part-${i + 1}`, load })),
+      18,
+    );
+  expect(run().code).toBe(0);
+  expect(run(36).code).toBe(1);
+  // One part failed while the Mac had time for it.
+  expect(run(113, 12)).toEqual({ code: 1, says: "These parts failed: part-1, part-2." });
+  expect(run(113.4)).toEqual({
+    code: 75,
+    says: "This Mac was too busy (load 113, 18 processors): part-1 failed, so the next machine checks this commit.",
+  });
+});
+
+test("a Mac that is busy or on its battery starts nothing and says why", () => {
+  sandbox("exit 1", (dir) => {
+    const program = (name: string, script: string) =>
+      writeFileSync(join(dir, name), "#!/bin/sh\n" + script, { mode: 0o755 });
+    program("sysctl", `case "$*" in *loadavg) echo "{ $LOAD 9.00 9.00 }" ;; *) echo 18 ;; esac`);
+    program("pmset", `echo "Now drawing from 'Battery Power'"`);
+    for (const [load, says] of [
+      ["18.02", "This Mac is too busy (load 18, 18 processors).\n"],
+      ["17.99", "This Mac runs on its battery.\n"],
+    ] as const) {
+      const why = join(dir, "why");
+      const env = { HOME: dir, LOAD: load, KITSHN_WHY: why };
+      expect(shell(dir, [join(root, "scripts/checks.sh"), "--locked"], env).status).toBe(75);
+      expect(readFileSync(why, "utf8")).toBe(says);
+    }
+  });
 });
 
 test("checks and releases use the Bun version that supplies the test and daemon types", () => {
