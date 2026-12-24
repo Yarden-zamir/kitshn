@@ -1,6 +1,6 @@
 // K-601: a restart of the daemon by its service manager.
 import { spawn, spawnSync } from "node:child_process";
-import { leave, replace, rest } from "./kept.ts";
+import { leave, replace, rest, stopsForGood } from "./kept.ts";
 import { type Platform, WINDOWS_TASKS } from "./service.ts";
 
 /**
@@ -70,6 +70,8 @@ export function restartSoon(
     } else log("the daemon task starts again once this run is over");
   }
   setTimeout(async () => {
+    // Whoever stops the daemon also ends the process, once its parts are closed.
+    if (stopsForGood()) return;
     try {
       if (platform !== "win32") {
         await rest(REST_MS);
@@ -81,15 +83,17 @@ export function restartSoon(
       if (!(await Promise.race([stopped, late])))
         log("the daemon did not close in time and starts again anyway");
     } finally {
-      if (platform !== "win32") {
-        try {
-          // In the compiled daemon, `argv` holds the runtime and the entry before the words of the command.
-          exec(process.execPath, process.argv.slice(2));
-        } catch (error) {
-          log(`the daemon could not start in place (${String(error)}); the service manager starts it`);
+      if (!stopsForGood()) {
+        if (platform !== "win32") {
+          try {
+            // In the compiled daemon, `argv` holds the runtime and the entry before the words of the command.
+            exec(process.execPath, process.argv.slice(2));
+          } catch (error) {
+            log(`the daemon could not start in place (${String(error)}); the service manager starts it`);
+          }
         }
+        process.exit(0);
       }
-      process.exit(0);
     }
   }, 500);
 }

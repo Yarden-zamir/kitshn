@@ -1,11 +1,11 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Agent, type RequestOptions, request } from "node:http";
 import { type AddressInfo, connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { restartSoon, windowsRestartArgs } from "./restart.ts";
 import type { Platform } from "./service.ts";
 import { until } from "./v3/testkit.ts";
@@ -255,4 +255,73 @@ describe.skipIf(process.platform === "win32")("a real update that crashes at its
       child,
     );
   }, 90_000);
+});
+
+describe.skipIf(process.platform === "win32")("a stop that somebody wants", () => {
+  let folder = "";
+  let binary = "";
+  beforeAll(() => {
+    folder = mkdtempSync(join(tmpdir(), "k3-"));
+    binary = join(folder, "daemon");
+    const from = (file: string) => JSON.stringify(join(import.meta.dirname, file));
+    writeFileSync(
+      join(folder, "daemon.ts"),
+      `import { createServer } from "node:net";
+      import { exitLog, updateGate } from ${from("boot.ts")};
+      import { adopt, listen } from ${from("kept.ts")};
+      import { restartSoon } from ${from("restart.ts")};
+      import { runDaemon } from ${from("v3/main.ts")};
+      const [folder, kind] = process.argv.slice(2);
+      const log = () => {};
+      console.log("starts");
+      adopt();
+      exitLog(process.platform, folder, "v2", log);
+      void runDaemon({}, {
+        gate: () => updateGate(process.platform, folder, "v2", log),
+        start: async () => {
+          const server = createServer();
+          await listen(server, { path: folder + "/s" });
+          console.log("serves");
+          const stop = async () => {
+            await Bun.sleep(400);
+            if (kind === "fails") throw new Error("a part does not stop");
+            server.close();
+          };
+          if (kind === "planned") restartSoon(process.platform, log, stop);
+          return stop;
+        },
+        onSignal: (signal, handler) => process.on(signal, handler),
+        exit: (code) => process.exit(code),
+        log,
+      });`,
+    );
+    execFileSync(process.execPath, ["build", "--compile", "daemon.ts", "--outfile", binary], {
+      stdio: "pipe",
+      cwd: folder,
+    });
+  }, 30_000);
+  afterAll(() => rmSync(folder, { recursive: true, force: true }));
+
+  it.each([
+    ["fails while an update waits for its confirmation", "fails", 50, 1],
+    ["comes before a planned restart", "planned", 100, 0],
+    ["comes while the daemon already leaves for its restart", "planned", 700, 0],
+  ])("is the end when it %s", async (_, kind, afterMs, code) => {
+    const data = join(folder, `${kind}${afterMs}`);
+    mkdirSync(data);
+    const marker = { jobId: 0, from: "v1", to: "v2", previous: binary, starts: 0, state: "pending" };
+    writeFileSync(join(data, "update.json"), JSON.stringify({ ...marker, deadline: Date.now() + 300_000 }));
+    const daemon = Bun.spawn([binary, data, kind], { stdout: "pipe", stderr: "ignore" });
+    onTestFinished(() => daemon.kill("SIGKILL"));
+    let said = "";
+    const reads = (async () => {
+      for await (const text of daemon.stdout.pipeThrough(new TextDecoderStream())) said += text;
+    })();
+    await until(() => said.includes("serves"), "the daemon", 10_000);
+    await Bun.sleep(afterMs);
+    daemon.kill("SIGTERM");
+    expect(await Promise.race([daemon.exited, Bun.sleep(5000)])).toBe(code);
+    await reads;
+    expect([said, existsSync(join(data, "s"))]).toEqual(["starts\nserves\n", kind === "fails"]);
+  });
 });

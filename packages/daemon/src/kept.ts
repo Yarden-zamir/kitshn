@@ -4,7 +4,7 @@
 // between two requests goes along too. Without `bun:ffi`, all of them close and the new version opens them again.
 import { dlopen, ptr } from "bun:ffi";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import {
   closeSync,
   existsSync,
@@ -12,15 +12,16 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
+  readdirSync,
   readSync,
   renameSync,
   rmSync,
   writeSync,
 } from "node:fs";
-import type { Server as HttpServer, ServerResponse } from "node:http";
+import type { Server as HttpServer } from "node:http";
 import { type Server, Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { OPENING_MS } from "./v3/opening.ts";
 
 export type Place = { readonly path: string } | { readonly port: number; readonly host: string };
@@ -102,13 +103,15 @@ const resting = new Map<string, Array<{ readonly fd: number; readonly sent: Buff
 
 interface Door {
   readonly key: string;
-  readonly requests: Requests | undefined;
+  readonly requests: Work | undefined;
 }
 const doors = new Map<Server, Door>();
 /** The connections that go along. Their owners must not close them. */
 const going = new Map<Socket, string>();
 /** The servers that take no new connection, while their last requests run. */
 let closing: readonly Door[] = [];
+/** Somebody stops the daemon (`stopForGood`). */
+let ending = false;
 let leaving: Array<readonly [string, number]> | null = null;
 
 /** Takes what the old version left. The first step of a start, before anything can start a child. */
@@ -158,41 +161,49 @@ export const holds = (place: Place) => listeners.has(keyOf(place));
 interface RequestState {
   /** The requests without a whole answer. */
   open: number;
-  /** Bytes came of a request that the server does not know yet. */
-  started: boolean;
   /** When the last one began. */
   since: number;
-  answer?: ServerResponse;
+  /** The bytes of a request that the server did not announce yet. The server read them, so it has to answer it. */
+  next: Buffer | null;
+  /** How much of a body is still to come. NaN: nobody can tell where it ends, so nobody can go on with the rest. */
+  body: number;
 }
 
-/** Follows the requests of an HTTP server, to tell a connection that rests from one that works. */
-export class Requests {
+/** What `leave` has to know of the work behind a server. */
+export interface Work {
+  /** How many requests run now, of those that ran for `ms` already. */
+  working(ms?: number): number;
+  /** Stops reading from each connection that rests, and gives it away. */
+  take(): Socket[];
+}
+
+/**
+ * Follows the requests of an HTTP server, to tell a connection that rests from one that works. A caller may send the
+ * next request before it has the answer, so the end of an answer does not mean that the connection rests.
+ */
+export class Requests implements Work {
   readonly #sockets = new Map<Socket, RequestState>();
 
   constructor(server: HttpServer) {
     server.on("connection", (socket: Socket) => {
-      const state: RequestState = {
-        open: 0,
-        started: false,
-        since: 0,
-      };
+      const state: RequestState = { open: 0, since: 0, next: null, body: 0 };
       this.#sockets.set(socket, state);
-      // Before the server reads them. They belong to the next request once the last answer is written, and that can be
-      // before it counts as closed.
-      socket.prependListener("data", () => {
-        if (state.started || (state.open > 0 && state.answer?.writableEnded !== true)) return;
-        state.started = true;
-        state.since = performance.now();
-      });
+      // Before the server reads them.
+      socket.prependListener("data", (chunk: Buffer) => this.#read(state, chunk));
       socket.once("close", () => this.#sockets.delete(socket));
     });
     server.on("request", (request, response) => {
       const state = this.#sockets.get(request.socket);
       if (state === undefined) return;
-      state.started = false;
       state.since = performance.now();
-      state.answer = response;
       state.open += 1;
+      const bytes = state.next ?? Buffer.alloc(0);
+      state.next = null;
+      const end = bytes.indexOf("\r\n\r\n");
+      // Without a length, only the server knows where the body ends.
+      const known = end >= 0 && request.headers["transfer-encoding"] === undefined;
+      state.body = known ? Number(request.headers["content-length"] ?? 0) : Number.NaN;
+      if (known) this.#read(state, bytes.subarray(end + 4));
       response.once("close", () => {
         state.open -= 1;
         // At once: the next request on this connection is for the next version.
@@ -202,22 +213,32 @@ export class Requests {
     server.on("upgrade", ({ socket }) => this.#sockets.delete(socket));
   }
 
-  /** How many requests run now, of those that ran for `ms` already. */
+  #read(state: RequestState, bytes: Buffer) {
+    if (Number.isNaN(state.body)) return;
+    const next = bytes.subarray(state.body);
+    state.body = Math.max(0, state.body - bytes.length);
+    if (next.length === 0) return;
+    if (state.next === null && state.open === 0) state.since = performance.now();
+    state.next = state.next === null ? next : Buffer.concat([state.next, next]);
+  }
+
   working(ms = 0) {
     const before = performance.now() - ms;
     return [...this.#sockets.values()].filter(
-      ({ open: count, started, since }) => (count > 0 || started) && since <= before,
+      ({ open, next, since }) => (open > 0 || next !== null) && since <= before,
     ).length;
   }
 
-  /** Stops reading from each connection that rests, and gives it away. */
   take(): Socket[] {
-    const taken = [...this.#sockets]
-      .filter(([socket, state]) => state.open === 0 && !state.started && !socket.destroyed)
-      .map(([socket]) => socket);
-    for (const socket of taken) {
-      socket.pause();
+    const taken: Socket[] = [];
+    for (const [socket, { open, next, body }] of this.#sockets) {
+      if (open > 0 || next !== null || socket.destroyed || socket.writableEnded) continue;
       this.#sockets.delete(socket);
+      if (body !== 0) socket.end();
+      else {
+        socket.pause();
+        taken.push(socket);
+      }
     }
     return taken;
   }
@@ -231,7 +252,7 @@ export const isLeaving = () => leaving !== null;
  * Listens at `place`: on the socket that the old version left, or on a new one. The file of a Unix socket goes when the
  * server closes, except when the next version takes it.
  */
-export async function listen(server: Server, place: Place, requests?: Requests): Promise<void> {
+export async function listen(server: Server, place: Place, requests?: Work): Promise<void> {
   // One caller that it cannot take, such as with too many open files, ends no server.
   server.on("error", () => {});
   const path = "path" in place ? place.path : null;
@@ -241,17 +262,14 @@ export async function listen(server: Server, place: Place, requests?: Requests):
   if (kept === false || !(await kept)) {
     if (path === null || process.platform === "win32") await bind(server, place, mask);
     else {
-      // Another name first, because the runtime deletes the name that it knows when it closes. The same socket always
-      // gets the same one, so a start clears what a crash left. It is short, because a path has little room (K-607).
-      const id = createHash("sha256").update(basename(path)).digest("hex").slice(0, 4);
-      const first = join(dirname(path), `.k${id}`);
-      rmSync(first, { force: true });
+      // Another name first, because the runtime deletes the name that it knows when it closes. It is short, because a
+      // path has little room (K-607). Known limit: a kill in this moment leaves a file that nobody uses.
+      const first = join(dirname(path), `.k${randomBytes(3).toString("hex")}`);
       await bind(server, { path: first }, mask);
       try {
         renameSync(first, path);
       } catch (error) {
         await new Promise((done) => server.close(done));
-        rmSync(first, { force: true });
         throw error;
       }
     }
@@ -265,7 +283,8 @@ export async function listen(server: Server, place: Place, requests?: Requests):
   const close = server.close.bind(server);
   server.close = (done) => {
     doors.delete(server);
-    if (path !== null && process.platform !== "win32" && leaving === null) rmSync(path, { force: true });
+    if (path !== null && process.platform !== "win32" && (leaving === null || ending))
+      rmSync(path, { force: true });
     return close(done);
   };
   for (const { fd, sent } of resting.get(key) ?? []) {
@@ -351,7 +370,7 @@ const work = (all: Iterable<Door>, ms = 0) =>
 
 /** Takes no new connection and lets the running requests end. After this only `replace` may follow. */
 export async function leave(): Promise<void> {
-  if (leaving !== null || libc() === null || !understands(process.execPath)) return;
+  if (ending || leaving !== null || libc() === null || !understands(process.execPath)) return;
   takeListeners();
   closing = [...doors.values()];
   for (const server of Array.from(doors.keys())) server.close();
@@ -360,8 +379,20 @@ export async function leave(): Promise<void> {
   while (work(closing) && performance.now() < end) await Bun.sleep(5);
 }
 
+/**
+ * Somebody wants the daemon to stop. From here on nothing starts it in this process, also when it already leaves for an
+ * update, or when the stop fails. Then the sockets that would have gone along lose their files, as after every stop.
+ */
+export function stopForGood(): void {
+  ending = true;
+  for (const [key] of leaving ?? [])
+    if (key.startsWith("unix:")) rmSync(key.slice("unix:".length), { force: true });
+}
+export const stopsForGood = () => ending;
+
 /** Runs `file` in this process, with the sockets. Returns only when it cannot run. */
 export function replace(file: string, args: readonly string[]): void {
+  if (ending) throw new Error("the daemon stops for good");
   const c = libc();
   if (c === null || (leaving === null && !understands(file))) {
     process.execve?.(file, [file, ...args], process.env);
@@ -418,9 +449,36 @@ function readAll(socket: Socket): Buffer {
 }
 
 function childrenOf(pid: number): number[] {
-  const { stdout } = spawnSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf8", timeout: 2000 });
-  return (stdout ?? "").split("\n").flatMap((line) => {
+  // A small Linux has no `ps`.
+  const lines =
+    process.platform === "linux"
+      ? readdirSync("/proc").flatMap((entry) => {
+          const stat = /^\d+$/.test(entry) ? textOf(`/proc/${entry}/stat`) : "";
+          // The name of the program is in brackets, and can hold brackets and spaces itself.
+          return stat === ""
+            ? []
+            : [
+                `${entry} ${
+                  stat
+                    .slice(stat.lastIndexOf(")") + 1)
+                    .trim()
+                    .split(" ")[1]
+                }`,
+              ];
+        })
+      : (spawnSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf8", timeout: 2000 }).stdout ?? "").split(
+          "\n",
+        );
+  return lines.flatMap((line) => {
     const [child, parent] = line.trim().split(/\s+/).map(Number);
     return parent === pid && child !== undefined ? [child] : [];
   });
+}
+/** Empty for a process that ended meanwhile. */
+function textOf(file: string): string {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return "";
+  }
 }

@@ -13,7 +13,7 @@ import { platform } from "node:os";
 import { posix, win32 } from "node:path";
 import { parseArgs } from "node:util";
 import { exitLog, isServed, updateGate } from "../boot.ts";
-import { adopt, holds } from "../kept.ts";
+import { adopt, holds, stopForGood } from "../kept.ts";
 import { type Platform, pathsFor, versionJson } from "../service.ts";
 import { defaultPluginSocket } from "./cli-shared.ts";
 
@@ -275,6 +275,7 @@ export async function runDaemon(config: DaemonConfig, runtime: Runtime): Promise
     runtime.onSignal(signal, async () => {
       if (stopping) return;
       stopping = true;
+      stopForGood();
       runtime.log(`${signal}: the daemon stops`);
       try {
         await stop();

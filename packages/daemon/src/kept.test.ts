@@ -1,6 +1,5 @@
 import { dlopen } from "bun:ffi";
 import { once } from "node:events";
-import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, openSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { createServer as createHttp } from "node:http";
 import { type Socket, connect, createServer } from "node:net";
@@ -90,15 +89,15 @@ describe.skipIf(process.platform === "win32")("a start that goes wrong", () => {
     expect([server.listening, readdirSync(folder)]).toEqual([false, ["app.sock"]]);
   });
 
-  it("clears what a crash left before the socket had its name", async () => {
+  it("touches no file of somebody else in the folder", async () => {
     const folder = tempFolder();
     const path = join(folder, "app.sock");
-    const id = createHash("sha256").update("app.sock").digest("hex").slice(0, 4);
-    writeFileSync(join(folder, `.k${id}`), "");
+    writeFileSync(join(folder, ".k0"), "not mine");
     const server = here();
     await listen(server, { path });
-    expect([readdirSync(folder), await answer(path)]).toEqual([["app.sock"], "here"]);
-    server.close();
+    expect(readdirSync(folder).sort()).toEqual([".k0", "app.sock"]);
+    await new Promise((resolve) => server.close(resolve));
+    expect(readdirSync(folder)).toEqual([".k0"]);
   });
 
   it("opens a new socket when the one from before does not work, as privately as the caller wants", async () => {
@@ -235,6 +234,71 @@ it("tells the requests of one connection apart, also when the next one comes at 
   await Bun.sleep(100);
   // Each of them is in the middle of a request, so none may go along as one that rests.
   expect([requests.working(), requests.take().length]).toEqual([callers.length, 0]);
+});
+
+describe("what goes along with a connection", () => {
+  const head = (more = "") => `POST /one HTTP/1.1\r\nHost: a\r\n${more}\r\n`;
+  const [half, rest] = ["GET /two HT", "TP/1.1\r\nHost: a\r\n\r\n"];
+
+  /** Sends the pieces, 30 ms apart. `/one` gets its answer after all of them. */
+  async function send(pieces: string[]) {
+    const paths: string[] = [];
+    let finish = () => {};
+    const server = createHttp((request, response) => {
+      paths.push(request.url!);
+      request.resume();
+      if (request.url === "/one") finish = () => void response.end("1");
+      else response.end("2");
+    });
+    const requests = new Requests(server);
+    const listener = createServer((socket) => void server.emit("connection", socket));
+    await listen(listener, { host: "127.0.0.1", port: 0 }, requests);
+    onTestFinished(() => void listener.close());
+    const client = connect((listener.address() as { port: number }).port, "127.0.0.1");
+    onTestFinished(() => void client.destroy());
+    const seen = { closed: false };
+    client.on("data", () => {}).on("close", () => (seen.closed = true));
+    await once(client, "connect");
+    for (const piece of pieces) {
+      client.write(piece);
+      await Bun.sleep(30);
+    }
+    finish();
+    await Bun.sleep(30);
+    return { requests, paths, client, seen };
+  }
+
+  it.each([
+    ["with the request before it", [head() + half]],
+    ["while the answer before it runs", [head(), half]],
+    ["at the end of a body", [head("Content-Length: 4\r\n"), "bo", `dy${half}`]],
+  ])("waits for a request that begins %s", async (_, pieces) => {
+    const { requests, paths, client } = await send(pieces);
+    // The server read those bytes, so no other version could answer.
+    expect([requests.working(), requests.take()]).toEqual([1, []]);
+    client.write(rest);
+    await until(() => paths.length === 2, "the second request");
+    await until(() => requests.working() === 0, "its answer");
+    expect([paths, requests.take().length]).toEqual([["/one", "/two"], 1]);
+  });
+
+  it.each([
+    ["without a body", [head()]],
+    ["with a body in the same piece", [`${head("Content-Length: 4\r\n")}body`]],
+    ["with a body in pieces", [head("Content-Length: 4\r\n"), "bo", "dy"]],
+    ["in pieces itself", ["POST /one HTTP/1.1\r\nHo", "st: a\r\n\r", "\n"]],
+    ["together with the next one", [head() + half + rest]],
+  ])("takes a connection after a request %s", async (_, pieces) => {
+    const { requests } = await send(pieces);
+    await until(() => requests.working() === 0, "the answers");
+    expect(requests.take()).toHaveLength(1);
+  });
+
+  it("closes a connection of which only the server knows where the last request ended", async () => {
+    const { requests, seen } = await send([head("Transfer-Encoding: chunked\r\n"), "4\r\nbody\r\n0\r\n\r\n"]);
+    expect([requests.working(), requests.take(), seen.closed]).toEqual([0, [], false]);
+    await until(() => seen.closed, "the end of the connection");
+  });
 });
 
 it("keeps nothing for a program that does not know this module, which starts as it always did", async () => {
