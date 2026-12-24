@@ -58,6 +58,7 @@ import { recoverReleases, setComposeContainment } from "./plugins/compose-releas
 import { sitePlugin } from "./plugins/site.ts";
 import { servicePlugin, serviceActionContext } from "./plugins/service.ts";
 import { METRICS_INTERVAL_MS, Metrics, readHost } from "./metrics.ts";
+import { holds } from "../kept.ts";
 import { opening } from "./opening.ts";
 import { beamPlugin, desktopNotify, inboxOf, sweepStaleParts } from "./plugins/beam.ts";
 import { copiesRoot, copyKeeper } from "./copies.ts";
@@ -225,6 +226,7 @@ export function shimLauncher(log: (text: string) => void): () => Promise<Argv> {
 export async function keptPort(data: string, name: "session-port" | "gate-port"): Promise<number> {
   const file = join(data, name);
   const kept = existsSync(file) ? Number(readFileSync(file, "utf8").trim()) : 0;
+  if (holds({ host: "127.0.0.1", port: kept })) return kept;
   const port =
     (Number.isInteger(kept) && kept > 0 && kept < 65536 ? await bindMetricsPort(kept) : null) ??
     (await bindMetricsPort(0));

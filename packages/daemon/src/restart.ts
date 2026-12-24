@@ -1,5 +1,6 @@
 // K-601: a restart of the daemon by its service manager.
 import { spawn, spawnSync } from "node:child_process";
+import { leave, replace } from "./kept.ts";
 import { type Platform, WINDOWS_TASKS } from "./service.ts";
 
 /**
@@ -32,13 +33,11 @@ const STOP_MS = 10_000;
 /** Replaces this process with the program at `file`. Returns only by throwing, when the program could not start. */
 export type Exec = (file: string, args: Array<string>) => void;
 
-const execInPlace: Exec = (file, args) => process.execve?.(file, [file, ...args], process.env);
-
 /**
  * K-601: ends this run so that the daemon starts again from the file at its path.
  *
  * - Linux and macOS: it runs the file in this same process, so the service manager sees no end and does not wait before
- *   the next start (systemd: `RestartSec`). A Mac with a service file from before the launcher (mac-launcher.ts) starts
+ *   the next start (systemd: `RestartSec`), and the sockets stay open (kept.ts). A Mac with a service file from before the launcher (mac-launcher.ts) starts
  *   the program itself, and launchd kills the first start of another one, which it does not do here. If the file cannot
  *   run, or ends, the service manager starts it.
  * - Windows (K-622): Task Scheduler does not start an action that ended, so a waiter outside the task starts it again
@@ -48,7 +47,7 @@ export function restartSoon(
   platform: Platform,
   log: (text: string) => void,
   beforeExit?: () => void | Promise<void>,
-  exec: Exec = execInPlace,
+  exec: Exec = replace,
 ) {
   if (platform === "win32") {
     const made = spawnSync("powershell.exe", windowsRestartArgs(), {
@@ -70,6 +69,7 @@ export function restartSoon(
   }
   setTimeout(async () => {
     try {
+      await leave();
       const stopped = Promise.resolve(beforeExit?.()).then(() => true);
       const late = new Promise<false>((resolve) => setTimeout(() => resolve(false), STOP_MS));
       // The sockets close first, so a part that never closes would leave a machine that nobody can reach.

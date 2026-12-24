@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from "nod
 import { connect } from "node:net";
 import { join } from "node:path";
 import { format } from "node:util";
+import { replace } from "./kept.ts";
 import { restartSoon } from "./restart.ts";
 import type { Platform } from "./service.ts";
 import { exitText, readMarker, runGate, writeMarker } from "./update.ts";
@@ -73,6 +74,13 @@ export function exitLog(os: Platform, data: string, version: string, log: (text:
       writeMarker(data, { ...marker, lastExit: exitText(code, reason) });
     } catch {
       // The gate then rolls back without the reason.
+    }
+    // The next start counts too, and the third one brings the version before back. Here the callers can wait for it.
+    if (os === "win32") return;
+    try {
+      replace(process.execPath, process.argv.slice(2));
+    } catch (error) {
+      append(`${String(error)}; the service manager starts it`);
     }
   });
 }

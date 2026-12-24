@@ -44,6 +44,7 @@ import { Schema } from "effect";
 import type { JWTVerifyGetKey } from "jose";
 import { chmodSync, chownSync, rmSync } from "node:fs";
 import { type Socket, createServer } from "node:net";
+import { listen } from "../kept.ts";
 import {
   type Connection,
   type ExposureOutcomes,
@@ -966,13 +967,11 @@ export function servePlugins(
     socket.on("close", () => sockets.delete(socket));
     new PluginSession(socket, deps);
   });
-  if (!isPipe(path)) rmSync(path, { force: true });
   return new Promise((resolve, reject) => {
-    server.once("error", reject);
     // Bind synchronously under umask 0077 and restore immediately so umask never spans async work.
     const prevUmask = !isPipe(path) && process.platform !== "win32" ? process.umask(0o077) : null;
     try {
-      server.listen(path, () => {
+      listen(server, { path }).then(() => {
         if (!isPipe(path)) {
           try {
             // Lock to 0600 first, assign the group, then open to 0660 when requested.
@@ -992,7 +991,7 @@ export function servePlugins(
             server.close();
           },
         });
-      });
+      }, reject);
     } finally {
       if (prevUmask !== null) process.umask(prevUmask);
     }

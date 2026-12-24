@@ -1,8 +1,9 @@
 // The managed tunnel points here. The service behind it can keep its loopback listener across a loss of authority.
 import { createServer, request, type IncomingMessage, type ServerResponse } from "node:http";
-import { connect, type Socket } from "node:net";
+import { connect, createServer as createListener, type Socket } from "node:net";
 import { jwtVerify } from "jose";
 import type { CardId } from "@kitshn/core/client";
+import { Requests, isLeaving, listen } from "../kept.ts";
 import { connectSafeUnixSocket, loopback, safeUnixAgent } from "./apphost.ts";
 import {
   type AccessTable,
@@ -276,11 +277,14 @@ export async function tunnelGate(
       })
       .catch(() => client.destroy());
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, "127.0.0.1", () => resolve());
+  // The HTTP server never listens itself, so an update can keep the socket (kept.ts).
+  const requests = new Requests(server);
+  const listener = createListener((socket) => {
+    socket.on("error", () => socket.destroy());
+    server.emit("connection", socket);
   });
-  const address = server.address();
+  await listen(listener, { host: "127.0.0.1", port }, requests);
+  const address = listener.address();
   if (!address || typeof address === "string") throw new Error("No port for tunnel access checks.");
   // A change here can take back the token itself, so the visitor has to prove it again.
   const offAccess = access.onChange((changed) => {
@@ -296,8 +300,9 @@ export async function tunnelGate(
       offAccess();
       off();
       for (const open of active) open.close();
+      listener.close();
       server.close();
-      server.closeAllConnections();
+      if (!isLeaving()) server.closeAllConnections();
     },
   };
 }

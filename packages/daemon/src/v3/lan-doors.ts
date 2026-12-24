@@ -5,6 +5,7 @@
 // lan place, `everyone` means everyone who reaches the LAN.
 import { type Server, type Socket, connect, createServer } from "node:net";
 import type { CardId } from "@kitshn/core/client";
+import { listen } from "../kept.ts";
 import { connectSafeUnixSocket } from "./apphost.ts";
 import type { Service } from "./protocol.ts";
 import { errorText } from "./run.ts";
@@ -105,18 +106,14 @@ export class LanDoors {
     });
     const door: Open = { port, server, clients, problem: null };
     this.#open.set(cardId, door);
-    return new Promise((resolve) => {
-      server.once("error", (error: NodeJS.ErrnoException) => {
+    return listen(server, { port, host: this.#options.host ?? "0.0.0.0" }).then(
+      () => this.#options.log(`the LAN door of ${cardId} listens on port ${port}`),
+      (error: NodeJS.ErrnoException) => {
         door.problem =
           error.code === "EADDRINUSE" ? `the port ${port} is in use on this machine` : errorText(error);
         this.#options.log(`the LAN door of ${cardId} is closed: ${door.problem}`);
-        resolve();
-      });
-      server.listen(port, this.#options.host ?? "0.0.0.0", () => {
-        this.#options.log(`the LAN door of ${cardId} listens on port ${port}`);
-        resolve();
-      });
-    });
+      },
+    );
   }
 
   #pipe(cardId: CardId, client: Socket): void {

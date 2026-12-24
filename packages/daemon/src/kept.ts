@@ -1,0 +1,291 @@
+// An update keeps the listening sockets of the daemon open (K-601). The old version stops taking connections, lets the
+// running requests end, and starts the new one in the same process (`replace`). The sockets go along, so a new caller
+// waits in the queue of the system until the new version listens on the same socket (`listen`). A connection that rests
+// between two requests goes along too. Without `bun:ffi`, all of them close and the new version opens them again.
+import { dlopen, ptr } from "bun:ffi";
+import { spawnSync } from "node:child_process";
+import {
+  closeSync,
+  fstatSync,
+  mkdtempSync,
+  openSync,
+  readSync,
+  renameSync,
+  rmSync,
+  writeSync,
+} from "node:fs";
+import type { Server as HttpServer } from "node:http";
+import { type Server, Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { OPENING_MS } from "./v3/opening.ts";
+
+export type Place = { readonly path: string } | { readonly port: number; readonly host: string };
+const keyOf = (place: Place) => ("path" in place ? `unix:${place.path}` : `tcp:${place.host}:${place.port}`);
+
+/** What the old version leaves for the new one. The numbers are open files of this process. */
+interface Parcel {
+  readonly listeners: ReadonlyArray<readonly [key: string, fd: number]>;
+  /** A resting connection, and what its caller sent after the old version stopped reading (base64). */
+  readonly resting: ReadonlyArray<readonly [key: string, fd: number, sent: string]>;
+  /** Children of the old version. Nobody else would take their end, and each would stay in the process table. */
+  readonly children: readonly number[];
+}
+/** Names the open file with the parcel. The parcel itself can hold the login of a caller, so no variable has it. */
+const VARIABLE = "KITSHN_KEPT";
+/** The running requests get this long to end once the daemon takes no new ones. */
+const LAST_REQUESTS_MS = 2000;
+const REAP_MS = 30_000;
+
+const symbols = {
+  dup: { args: ["i32"], returns: "i32" },
+  execve: { args: ["ptr", "ptr", "ptr"], returns: "i32" },
+  ioctl: { args: ["i32", "u64"], returns: "i32" },
+  waitpid: { args: ["i32", "ptr", "i32"], returns: "i32" },
+} as const;
+const mac = process.platform === "darwin";
+let loaded: ReturnType<typeof open> | null | undefined;
+const open = () => dlopen(mac ? "libSystem.dylib" : "libc.so.6", symbols).symbols;
+function libc() {
+  if (loaded === undefined)
+    try {
+      loaded = process.platform === "win32" ? null : open();
+    } catch {
+      loaded = null;
+    }
+  return loaded;
+}
+/** A copy of the file that survives `execve`: only a copy has no close-on-exec. */
+const copyOf = (socket: Server | Socket): number | null => {
+  const fd = (socket as unknown as { _handle?: { fd?: number } })._handle?.fd;
+  const copy = typeof fd === "number" && fd >= 0 ? (libc()?.dup(fd) ?? -1) : -1;
+  return copy < 0 ? null : copy;
+};
+/** Closes the file in every child, and in another `execve` (FIOCLEX). */
+const keepPrivate = (fd: number) => void libc()?.ioctl(fd, mac ? 0x20006601 : 0x5451);
+
+/** What came from the old version and nobody took yet. */
+const listeners = new Map<string, number>();
+const resting = new Map<string, Array<{ readonly fd: number; readonly sent: Buffer }>>();
+
+interface Door {
+  readonly key: string;
+  readonly requests: Requests | undefined;
+}
+const doors = new Map<Server, Door>();
+/** The connections that go along. Their owners must not close them. */
+const going = new Map<Socket, string>();
+let leaving: Array<readonly [string, number]> | null = null;
+let count = 0;
+
+/** Takes what the old version left. The first step of a start, before anything can start a child. */
+export function adopt(env: NodeJS.ProcessEnv = process.env): void {
+  const file = Number(env[VARIABLE] ?? Number.NaN);
+  delete env[VARIABLE];
+  if (!Number.isInteger(file) || libc() === null) return;
+  let parcel: Parcel;
+  try {
+    const bytes = Buffer.alloc(fstatSync(file).size);
+    readSync(file, bytes, 0, bytes.length, 0);
+    closeSync(file);
+    parcel = JSON.parse(bytes.toString()) as Parcel;
+  } catch {
+    return;
+  }
+  for (const [key, fd] of parcel.listeners) {
+    keepPrivate(fd);
+    listeners.set(key, fd);
+  }
+  for (const [key, fd, sent] of parcel.resting) {
+    keepPrivate(fd);
+    resting.set(key, [...(resting.get(key) ?? []), { fd, sent: Buffer.from(sent, "base64") }]);
+  }
+  reap(new Set(parcel.children));
+  // A caller must not wait at a door that this version does not have, or that its policy does not open.
+  setTimeout(() => {
+    for (const fd of [...listeners.values(), ...[...resting.values()].flat().map((each) => each.fd)])
+      closeSync(fd);
+    listeners.clear();
+    resting.clear();
+  }, OPENING_MS).unref();
+}
+
+function reap(children: Set<number>) {
+  const look = () => {
+    for (const pid of children) if (libc()!.waitpid(pid, new Int32Array(1), 1) !== 0) children.delete(pid);
+    if (children.size === 0) clearInterval(timer);
+  };
+  const timer = setInterval(look, REAP_MS);
+  timer.unref();
+}
+
+/** Whether the old version left this place open. */
+export const holds = (place: Place) => listeners.has(keyOf(place));
+
+/** Follows the requests of an HTTP server, to tell a connection that rests from one that works. */
+export class Requests {
+  readonly #sockets = new Map<Socket, { open: number; started: boolean }>();
+
+  constructor(server: HttpServer) {
+    server.on("connection", (socket: Socket) => {
+      const state = { open: 0, started: false };
+      this.#sockets.set(socket, state);
+      socket.on("data", () => (state.started = true));
+      socket.once("close", () => this.#sockets.delete(socket));
+    });
+    server.on("request", (request, response) => {
+      const state = this.#sockets.get(request.socket);
+      if (state === undefined) return;
+      state.open += 1;
+      response.once("close", () => {
+        state.open -= 1;
+        state.started = false;
+      });
+    });
+    server.on("upgrade", ({ socket }) => this.#sockets.delete(socket));
+  }
+
+  get working() {
+    return [...this.#sockets.values()].filter(({ open: count, started }) => count > 0 || started).length;
+  }
+
+  /** Stops reading from each connection that rests, and gives it away. */
+  take(): Socket[] {
+    const taken = [...this.#sockets]
+      .filter(([socket, state]) => state.open === 0 && !state.started && !socket.destroyed)
+      .map(([socket]) => socket);
+    for (const socket of taken) {
+      socket.pause();
+      this.#sockets.delete(socket);
+    }
+    return taken;
+  }
+}
+
+/** Whether this connection goes along to the next version, so its owner leaves it alone. */
+export const goes = (socket: Socket) => going.has(socket);
+export const isLeaving = () => leaving !== null;
+
+/**
+ * Listens at `place`: on the socket that the old version left, or on a new one. The file of a Unix socket goes when the
+ * server closes, except when the next version takes it.
+ */
+export function listen(server: Server, place: Place, requests?: Requests): Promise<void> {
+  const inherited = listeners.get(keyOf(place));
+  listeners.delete(keyOf(place));
+  const path = "path" in place ? place.path : null;
+  return new Promise((resolve, reject) => {
+    // It listens under another name first, because the runtime deletes the name that it knows when it closes.
+    const first = path === null || process.platform === "win32" ? null : join(dirname(path), `.k${count++}`);
+    const fail = (error: Error) => {
+      if (inherited === undefined) return reject(error);
+      closeSync(inherited);
+      resolve(listen(server, place, requests));
+    };
+    server.once("error", fail);
+    const up = () => {
+      server.off("error", fail);
+      if (first !== null && inherited === undefined) renameSync(first, path!);
+      const address = server.address();
+      const key =
+        path === null && typeof address === "object" && address !== null
+          ? keyOf({ host: (place as { host: string }).host, port: address.port })
+          : keyOf(place);
+      doors.set(server, { key, requests });
+      const close = server.close.bind(server);
+      server.close = (done) => {
+        doors.delete(server);
+        if (first !== null && leaving === null) rmSync(path!, { force: true });
+        return close(done);
+      };
+      for (const { fd, sent } of resting.get(key) ?? []) {
+        const socket = new Socket({ fd, readable: true, writable: true });
+        if (sent.length > 0) socket.unshift(sent);
+        server.emit("connection", socket);
+      }
+      resting.delete(key);
+      resolve();
+    };
+    if (inherited !== undefined) return void server.listen({ fd: inherited }, up);
+    if (first !== null) rmSync(first, { force: true });
+    server.listen(first === null ? place : { path: first }, up);
+  });
+}
+
+/** Waits for a moment without a running request, at most `ms`. A stream of another protocol does not count. */
+export async function rest(ms: number): Promise<void> {
+  const end = performance.now() + ms;
+  while (work(doors.values()) && performance.now() < end) await Bun.sleep(20);
+}
+
+function takeListeners() {
+  leaving ??= [];
+  // What the version before left and nobody took yet goes on. Its files close in the next version, so they are copied.
+  for (const [key, fd] of listeners) leaving.push([key, libc()!.dup(fd)]);
+  listeners.clear();
+  for (const [server, { key }] of doors) {
+    const fd = copyOf(server);
+    if (fd !== null) leaving.push([key, fd]);
+  }
+}
+const takeResting = (all: Iterable<Door>) => {
+  for (const { key, requests } of all) for (const socket of requests?.take() ?? []) going.set(socket, key);
+};
+const work = (all: Iterable<Door>) => [...all].some(({ requests }) => (requests?.working ?? 0) > 0);
+
+/** Takes no new connection and lets the running requests end. After this only `replace` may follow. */
+export async function leave(): Promise<void> {
+  if (libc() === null || leaving !== null) return;
+  takeListeners();
+  const all = [...doors.values()];
+  for (const server of [...doors.keys()]) server.close();
+  const end = performance.now() + LAST_REQUESTS_MS;
+  while (work(all) && performance.now() < end) await Bun.sleep(5);
+  takeResting(all);
+}
+
+/** Runs `file` in this process, with the sockets. Returns only when it cannot run. */
+export function replace(file: string, args: readonly string[]): void {
+  const c = libc();
+  if (c === null) return void process.execve?.(file, [file, ...args], process.env);
+  if (leaving === null) {
+    takeListeners();
+    takeResting(doors.values());
+  }
+  const parcel: Parcel = {
+    listeners: leaving!,
+    resting: [
+      ...[...resting].flatMap(([key, all]) =>
+        all.map(({ fd, sent }) => [key, c.dup(fd), sent.toString("base64")] as const),
+      ),
+      ...[...going].flatMap(([socket, key]) => {
+        const sent = (socket.read() as Buffer | null) ?? Buffer.alloc(0);
+        const fd = socket.destroyed ? null : copyOf(socket);
+        return fd === null ? [] : [[key, fd, sent.toString("base64")] as const];
+      }),
+    ],
+    children: childrenOf(process.pid),
+  };
+  const folder = mkdtempSync(join(tmpdir(), "k3-"));
+  const written = openSync(join(folder, "kept"), "w+", 0o600);
+  rmSync(folder, { recursive: true });
+  writeSync(written, JSON.stringify(parcel));
+  const env = { ...process.env, [VARIABLE]: String(c.dup(written)) };
+  const texts = (all: readonly string[]) => {
+    const held = all.map((text) => Buffer.from(`${text}\0`));
+    return { held, list: BigUint64Array.from([...held.map((text) => BigInt(ptr(text))), 0n]) };
+  };
+  const program = Buffer.from(`${file}\0`);
+  const argv = texts([file, ...args]);
+  const variables = texts(Object.entries(env).map(([name, value]) => `${name}=${value}`));
+  c.execve(program, argv.list, variables.list);
+  throw new Error(`${file} cannot run (${argv.held.length + variables.held.length} texts)`);
+}
+
+function childrenOf(pid: number): number[] {
+  const { stdout } = spawnSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf8", timeout: 2000 });
+  return (stdout ?? "").split("\n").flatMap((line) => {
+    const [child, parent] = line.trim().split(/\s+/).map(Number);
+    return parent === pid && child !== undefined ? [child] : [];
+  });
+}

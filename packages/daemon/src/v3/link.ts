@@ -19,6 +19,7 @@ import {
 } from "node:net";
 import { Readable, type Writable } from "node:stream";
 import { connect as connectTls } from "node:tls";
+import { Requests, goes, isLeaving, listen } from "../kept.ts";
 import { connectSafeUnixSocket, safeUnixAgent } from "./apphost.ts";
 import { HOSTNAME, type Peer } from "./protocol.ts";
 import type { Until } from "./opening.ts";
@@ -294,17 +295,15 @@ export function serveLinks(
   access: SocketAccess = OWNER_ONLY,
 ): Promise<{ readonly stop: () => void }> {
   const scheme = options.scheme ?? "https";
-  const { listener, stop } = linkListener(
+  const { listener, requests, stop } = linkListener(
     (request) => linkTarget(options.reach, requestUrl(request), scheme, options.zone?.() ?? null),
     options,
   );
-  if (!isPipe(path)) rmSync(path, { force: true });
   return new Promise((resolve, reject) => {
-    listener.once("error", reject);
     // Bind synchronously under umask 0077 and restore immediately so umask never spans async work.
     const prevUmask = !isPipe(path) && process.platform !== "win32" ? process.umask(0o077) : null;
     try {
-      listener.listen(path, () => {
+      listen(listener, { path }, requests).then(() => {
         if (!isPipe(path)) {
           try {
             chmodSync(path, 0o600);
@@ -318,7 +317,7 @@ export function serveLinks(
           }
         }
         resolve({ stop });
-      });
+      }, reject);
     } finally {
       if (prevUmask !== null) process.umask(prevUmask);
     }
@@ -351,7 +350,7 @@ export type LinkResolve = (
 export function linkListener(
   resolve: LinkResolve,
   options: LinkOptions,
-): { readonly listener: NetServer; readonly stop: () => void } {
+): { readonly listener: NetServer; readonly requests: Requests; readonly stop: () => void } {
   const refuse = (response: ServerResponse, status: number, error: string) => {
     response.writeHead(status, { "content-type": "application/json" });
     response.end(JSON.stringify({ error }));
@@ -517,6 +516,7 @@ export function linkListener(
     }
   };
   const server = createServer((request, response) => void forward(request, response));
+  const requests = new Requests(server);
   server.on("upgrade", async (request: IncomingMessage, client: Socket, head: Buffer) => {
     if (!(await opened(request))) return;
     let resolved: ReturnType<LinkResolve>;
@@ -644,13 +644,13 @@ export function linkListener(
   const stop = () => {
     offReach();
     offGrants?.();
-    for (const socket of clients) socket.destroy();
+    for (const socket of clients) if (!goes(socket)) socket.destroy();
     clients.clear();
-    server.closeAllConnections?.();
+    if (!isLeaving()) server.closeAllConnections?.();
     server.close();
     listener.close();
   };
-  return { listener, stop };
+  return { listener, requests, stop };
 }
 
 /** The answer head of an upgrade goes back without an Access session cookie; the bytes after it go on as they come. */
