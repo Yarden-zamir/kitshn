@@ -65,7 +65,7 @@ import type { JobOutput, JobSpec, WaitResult } from "../../../../daemon/src/v3/p
 import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { readAllNeed } from "../plugins/stores.ts";
-import { RequirementSchema, markUsed, requirementsText } from "./asks.ts";
+import { RequirementSchema, requirementsText } from "./asks.ts";
 import { decodeOr } from "./decode.ts";
 import { executionContext, jobAudience, type Broadcast } from "./events.ts";
 import { httpActionGrants, runHttpCheck, type HttpActionRuntime } from "./http-action.ts";
@@ -77,6 +77,7 @@ import {
   OpFailure,
   PAUSED_MESSAGE,
   gate,
+  type Allowed,
   pauseModeOf,
   refused,
   renderCardText,
@@ -455,7 +456,7 @@ export async function runExec(
   const graph = loadGraph(sql);
   const paused = pauseModeOf(sql) !== "off";
   if (paused && !plan.read && !plan.lowersAccess) throw new OpFailure("paused", PAUSED_MESSAGE);
-  let approval: store.Ask | null = null;
+  let gated: Allowed | null = null;
   // A call with no requirement skips `gate`, so a site button checks its scope here.
   if (plan.requirements.length === 0) {
     const scoped = siteButtonRefusal(graph, caller, null, now);
@@ -479,7 +480,7 @@ export async function runExec(
             passkey: caller.passkey,
             preview: caller.preview,
           };
-    const gated = gate(
+    const answer = gate(
       storage,
       graph,
       caller,
@@ -506,12 +507,13 @@ export async function runExec(
       // A private Session binds its per-call key in the Pass, outside the Ask.
       plan.session === null ? command : undefined,
     );
-    if (gated.kind === "ask") return gated.outcome;
-    approval = gated.approval;
+    if (answer.kind === "ask") return answer.outcome;
+    gated = answer;
   }
   plan.check();
+  const approval = gated?.approval ?? null;
   storage.transactionSync(() => {
-    if (approval !== null) markUsed(sql, approval.id as AskId, now);
+    gated?.use(now);
     command?.dispatch(approval?.id);
     plan.write(
       pass,

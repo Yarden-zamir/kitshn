@@ -235,7 +235,7 @@ import { bindsOf } from "./ask-binds.ts";
 import { keepApprovals } from "./ask-keep.ts";
 import type { DeployName } from "./operation-references.ts";
 import type { DeployRequests } from "./operation-requests.ts";
-import { chosenRelease, inputsOf, type Asked, type Inputs } from "./ask-names.ts";
+import { askNames, chosenRelease, inputsOf, type Asked, type Inputs } from "./ask-names.ts";
 import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { awaitRoutesAgain } from "./site-retention.ts";
 import { limitedShare } from "./limited-share.ts";
@@ -931,6 +931,7 @@ async function run(
     const described = {
       op: call.op,
       text,
+      spots,
       hash,
       requirements: kernelRequirements(known, call),
       after: afterOf<never>(after ?? UNSTATED, call.input as never),
@@ -1175,7 +1176,7 @@ async function run(
     : inputsOf(sql, graph, now, { shows: shows ?? {}, ask }, call.input, caller.memberId);
   const gated =
     caller.plugin !== null
-      ? ({ kind: "run", approval: null } as const)
+      ? allowed(sql, graph)
       : gate(
           storage,
           graph,
@@ -1329,7 +1330,7 @@ async function run(
       if (fresh.kind !== "run" || fresh.approval?.id !== used?.id)
         throw new OpFailure("refused", "Access changed. Review the restart again.");
       storage.transactionSync(() => {
-        if (used) markUsed(sql, used.id as AskId, at);
+        gated.use(at);
         plugins.command?.dispatch(used?.id);
       });
     });
@@ -1351,7 +1352,7 @@ async function run(
     if (image === null) throw new Error("Missing validated icon.");
     getCard(graph, call.input.cardId);
     const data = storage.transactionSync(() => {
-      if (used !== null) markUsed(sql, used.id as AskId, now);
+      gated.use(now);
       const result = stageIcon(sql, call.input, image, now);
       if (!result) throw invalid("Icon storage is full. Images in use or in History stay available.");
       plugins.command?.confirm(result, used?.id);
@@ -1362,7 +1363,7 @@ async function run(
   if (call.op === "machine.join") {
     if (joinCode === null) throw new Error("machine.join needs its code");
     const joined = storage.transactionSync(() => {
-      if (used !== null) markUsed(sql, used.id as AskId, now);
+      gated.use(now);
       const result = joinMachine(sql, graph, caller, call.input, joinCode, used !== null, now);
       plugins.command?.confirm(result.data, used?.id);
       return result;
@@ -1375,7 +1376,7 @@ async function run(
     } satisfies OpOutcome;
   }
   const data = storage.transactionSync(() => {
-    if (used !== null) markUsed(sql, used.id as AskId, now);
+    gated.use(now);
     const result = execute(
       sql,
       graph,
@@ -1562,6 +1563,25 @@ const personNeeded = (op: string) =>
   );
 
 /**
+ * What lets a call run now. `use` belongs into the transaction that writes, or that starts what cannot be taken back. It
+ * is the only way to use the approval of a gate up, so a second call never runs on it.
+ */
+export interface Allowed {
+  readonly kind: "run";
+  readonly approval: store.Ask | null;
+  readonly use: (at: number) => void;
+}
+const allowed = (sql: SqlStorage, graph: Graph, approval: store.Ask | null = null): Allowed => ({
+  kind: "run",
+  approval,
+  use(at) {
+    if (approval === null) return;
+    markUsed(sql, approval.id as AskId, at);
+    if (bindsOf(approval.shape).untilStart) bindPeople(sql, graph, approval.id as AskId, at);
+  },
+});
+
+/**
  * The one rule and the Ask lifecycle of a call: the Ask to answer with, or the approval that the run uses (null when
  * a Wire covers the call outright). A refusal throws.
  */
@@ -1609,7 +1629,7 @@ export function gate(
   paused: boolean,
   now: number,
   command?: Command,
-): { kind: "ask"; outcome: OpOutcome } | { kind: "run"; approval: store.Ask | null } {
+): { kind: "ask"; outcome: OpOutcome } | Allowed {
   if (call.oneTimeReview && caller.memberId === EVERYONE_MEMBER_ID)
     throw new OpFailure("refused", "Sign in first.");
   const scoped = siteButtonRefusal(graph, caller, call.requirements, now);
@@ -1713,10 +1733,10 @@ export function gate(
         action.started(approval.id);
       });
       // Dispatch must still require the Wire if the graph changes before a Job starts.
-      return { kind: "run", approval: null };
+      return allowed(storage.sql, graph);
     }
     caller.siteAction?.action.started();
-    return { kind: "run", approval: null };
+    return allowed(storage.sql, graph);
   }
   call.beforeAsk?.(true);
   if (call.requestedWire) validateRequestedWire(graph, call.requestedWire, now);
@@ -1747,7 +1767,7 @@ export function gate(
     const by = decodeSpec(approval.spec).answer;
     if (needsPerson && !(by?.passkey === true && isPerson(graph, by.by))) throw personNeeded(call.op);
     caller.siteAction?.action.started(approval.id);
-    return { kind: "run", approval };
+    return allowed(storage.sql, graph, approval);
   }
   if (caller.siteAction?.approval) throw new OpFailure("refused", "The button approval is no longer valid.");
   if (call.recheckOnly) throw new OpFailure("refused", "Site approval changed during validation.");
@@ -2012,7 +2032,7 @@ async function runPrepared(
   }
   const gated =
     unchecked || started
-      ? ({ kind: "run", approval: null } as const)
+      ? allowed(sql, graph)
       : gate(
           storage,
           graph,
@@ -2061,8 +2081,7 @@ async function runPrepared(
   if (used === null && found) started ??= { ...found, approval: null };
   if (!siteConfig && (used !== null || plugins.command || deploy))
     storage.transactionSync(() => {
-      if (used !== null) markUsed(sql, used.id as AskId, now);
-      if (used !== null && bindsOf(name).untilStart) bindPeople(sql, graph, used.id as AskId, now);
+      gated.use(now);
       if (deploy?.plan) started ??= begin(used?.id ?? null);
       plugins.command?.dispatch(used?.id ?? started?.approval ?? undefined);
     });
@@ -2116,7 +2135,7 @@ async function runPrepared(
             );
             if (fresh.kind !== "run" || fresh.approval?.id !== used?.id)
               throw new OpFailure("refused", "Site authority changed during validation.");
-            if (used) markUsed(sql, used.id as AskId, at);
+            gated.use(at);
             const changeId = commit();
             plugins.command?.confirm({ changeId }, used?.id);
             return changeId;
@@ -2562,6 +2581,16 @@ export function describeAsk(
   const headline = ask.headline ?? proposal.headline;
   const known = new Set(lines.map(({ text }) => text));
   const asked: Asked = new Map();
+  // The page of one approver puts the names in by itself. Several people get those that all of them may see.
+  const names = askNames(sql, graph, readers, now, caller.memberId, asked);
+  const text =
+    approver !== null
+      ? ask.text
+      : (ask.spots ?? []).reduceRight(
+          (all, { at, length, is }) =>
+            all.slice(0, at) + names[is](all.slice(at, at + length)).text + all.slice(at + length),
+          ask.text,
+        );
   const inputs = ask.inputs?.(readers, headline !== undefined, asked) ?? [];
   const review = classified([...lines, ...inputs.filter(({ text }) => !known.has(text))], {
     undo,
@@ -2570,6 +2599,7 @@ export function describeAsk(
   });
   return {
     ...base,
+    ...(approver === null ? { text, spots: [] } : {}),
     ...review,
     ...(asked.size
       ? { names: { asked: [...asked.keys()], heard: heardAs({ argsHash }, [...asked.values()]) } }

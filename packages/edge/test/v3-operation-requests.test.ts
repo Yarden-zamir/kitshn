@@ -304,6 +304,9 @@ test("Pause, stale effects, disabled routes and noAsk prevent writes", async ({
   });
   expect(count("request_parents")).toBe(0);
   const id = pending(await run("sam"));
+  const text = () =>
+    JSON.parse(sql.exec<{ frozen: string }>("SELECT frozen FROM request_parents").one().frozen).text;
+  expect(text()).toBe("rename the Room Garden to Orchard");
   approve(id);
   store.putMeta(sql, "pause_mode", "pause");
   expect(await run("sam")).toMatchObject({
@@ -319,7 +322,7 @@ test("Pause, stale effects, disabled routes and noAsk prevent writes", async ({
   expect(count("request_receipts")).toBe(0);
 });
 
-test("a verification cannot be discharged by caller.passkey and review stores no note or intent", async ({
+test("a verification cannot be discharged by caller.passkey, and people read the new notes and not the intent", async ({
   run,
   allow,
   hooks,
@@ -328,7 +331,7 @@ test("a verification cannot be discharged by caller.passkey and review stores no
 }) => {
   allow("sam", verification);
   const options = { identityRequest: { ...hooks, login: await login() } };
-  pending(
+  const id = pending(
     await run(
       "sam",
       options,
@@ -338,9 +341,9 @@ test("a verification cannot be discharged by caller.passkey and review stores no
     ),
   );
   for (const table of ["request_operation_refs", "request_parents", "prompts"])
-    expect(JSON.stringify(sql.exec(`SELECT * FROM ${table}`).toArray())).not.toMatch(
-      /private note|sensitive/,
-    );
+    expect(JSON.stringify(sql.exec(`SELECT * FROM ${table}`).toArray())).not.toContain("sensitive");
+  const frozen = sql.exec<{ frozen: string }>("SELECT frozen FROM request_parents WHERE id=?", id).one();
+  expect(JSON.parse(frozen.frozen).text).toBe('change the card Apple: notes "private note"');
 });
 test("a legacy plain approval retains its duration gate", async ({ sql, run, grant, count }) => {
   store.putWire(sql, { ...grant, id: "legacy", who: "sam", asks: "owner", needsPasskey: false });
