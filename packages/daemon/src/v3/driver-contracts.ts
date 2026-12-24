@@ -279,13 +279,15 @@ const composeShows: Shows<typeof DeployInput.Type> = {
   secretKeys: MASKS,
   ...rolloutShows,
 };
+const { commit, ...rolloutBesides } = rolloutShows;
 /** The `bundle` of `deploy.start`. Its source and its values go over the Session, which the request does not hold. */
 export const bundleShows: Shows<typeof ComposeBundleInput.Type> = {
   file: decides("Compose file"),
-  files: filesPlace,
   hostnames: leftOut("deploy.start names them."),
   port: decides("Port of the machine"),
-  ...rolloutShows,
+  files: filesPlace,
+  commit,
+  ...rolloutBesides,
 };
 const portShows: Shows<typeof SetInput.Type> = {
   port: decides(
