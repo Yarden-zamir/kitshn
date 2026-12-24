@@ -1,7 +1,10 @@
 import {
   INITIAL_CREDIT_BYTES,
+  KEEPALIVE_MS,
   SESSION_CLOSE,
+  STREAM_WINDOW_BYTES,
   STREAM_WINDOW_EXTRA,
+  STREAM_WINDOW_MAX_BYTES,
   type SessionGrant,
 } from "@kitshn/core/client";
 import { createHash, randomBytes } from "node:crypto";
@@ -25,7 +28,7 @@ import {
   tarCreate,
   tarExtract,
 } from "./remote.ts";
-import { Session, bridgeDial, dialOf, pumpJob, relayProblem, sessionKey } from "./session.ts";
+import { Session, bridgeDial, dialOf, StreamWindows, pumpJob, relayProblem, sessionKey } from "./session.ts";
 import { runSshShim, sshShimArgs } from "./ssh-shim.ts";
 import { NAMED_OPS } from "./named-ops.testkit.ts";
 import {
@@ -2201,6 +2204,119 @@ describe("Session", () => {
     session.off(1);
     await expect(writing).rejects.toThrow("the stream 1 of the Session ended");
     session.close();
+  });
+});
+
+describe("a machine that goes silent", () => {
+  const open = async () => {
+    const machine = fakeMachine(() => ({}));
+    const key = await sessionKey();
+    const reply = machine.grant({ input: { cardId: "place-1", key: key.thumbprint } } as unknown as Recorded);
+    const grant = (reply.json as { data: SessionGrant }).data;
+    const logs: string[] = [];
+    // The connection is dead: nothing answers the close either.
+    const dead: typeof machine.open = (...args) => ({ ...machine.open(...args), close: () => {} });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const session = await Session.open(grant, key, { kind: "direct", headers: {} }, dead, undefined, (line) =>
+      logs.push(line),
+    );
+    let ended: { code: number } | null = null;
+    void session.ended.then((end) => (ended = end));
+    const later = async (keepalives: number) => {
+      vi.advanceTimersByTime(keepalives * KEEPALIVE_MS);
+      await new Promise((resolve) => setImmediate(resolve));
+      return ended;
+    };
+    return { session, later, logs, peer: machine.sessions[0]! };
+  };
+
+  it("ends the Session after three keepalives with no frame, even when nobody answers its close", async () => {
+    const { session, later, logs } = await open();
+    const job = pumpJob(session, { stdout: () => {}, stderr: () => {}, stdin: null }).catch(
+      (error: unknown) => error,
+    );
+    expect(await later(3)).toBeNull();
+    expect(await later(1)).toMatchObject({ code: 1006 });
+    expect(await job).toMatchObject({ passing: true, message: expect.stringContaining("silent") });
+    expect(JSON.parse(logs[0]!)).toMatchObject({ closeCode: 1006 });
+    expect(logs).toHaveLength(1);
+  });
+
+  it("goes on when any frame comes in time, however slow the line is", async () => {
+    const { later, peer } = await open();
+    for (let i = 0; i < 4; i++) {
+      expect(await later(3)).toBeNull();
+      peer.send({ channel: i % 2 ? "keepalive" : "credit", stream: 0, bytes: 1 } as never);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(await later(4)).not.toBeNull();
+  });
+
+  it("writes its diagnostics when this side closes, before the socket says so", async () => {
+    const { session, logs } = await open();
+    session.close();
+    expect(JSON.parse(logs[0]!)).toMatchObject({ event: "session.close", closeCode: 1000, local: true });
+  });
+});
+
+describe("the window of a stream", () => {
+  let windows: StreamWindows;
+  beforeEach(() => void (windows = new StreamWindows()));
+  // All streams of a process share the places for wide ones.
+  afterEach(() => windows.closeAll());
+
+  /** A stream over a line of `speed` MB/s, on a clock of its own. Answers the speed and the window at the end. */
+  function line(stream: number) {
+    let now = 0;
+    let arrived = 0;
+    let open = INITIAL_CREDIT_BYTES + windows.open(stream);
+    const credits = [{ at: 0, bytes: open }];
+    return (megabytes: number, speed: number, rtt: number) => {
+      const start = now;
+      for (let left = megabytes * 1e6; left > 0;) {
+        const credit = credits[0]!;
+        const bytes = Math.min(64 * 1024, credit.bytes);
+        arrived = Math.max(arrived, credit.at + rtt / 2) + bytes / (speed * 1000);
+        now = arrived;
+        if ((credit.bytes -= bytes) === 0) credits.shift();
+        const back = windows.taken(stream, bytes, now);
+        open += back - bytes;
+        if (back > 0) credits.push({ at: now + rtt / 2, bytes: back });
+        left -= bytes;
+      }
+      return { speed: (megabytes * 1000) / (now - start), window: open };
+    };
+  }
+
+  it("gets wider on a long line, where that makes the stream faster", () => {
+    const send = line(0);
+    expect(send(3, 11, 300).speed).toBeLessThan(4);
+    send(30, 11, 300);
+    const { speed, window } = send(50, 11, 300);
+    expect(speed).toBeGreaterThan(8);
+    expect(window).toBe(STREAM_WINDOW_MAX_BYTES);
+  });
+
+  it("stays at 1 MiB on a line that is full already, so nothing waits behind it", () => {
+    const send = line(0);
+    send(30, 11, 78);
+    expect(send(20, 11, 78).window).toBe(STREAM_WINDOW_BYTES);
+  });
+
+  it("gets smaller again when the line gets shorter", () => {
+    const send = line(0);
+    expect(send(60, 11, 300).window).toBe(STREAM_WINDOW_MAX_BYTES);
+    send(500, 11, 40);
+    expect(send(1, 11, 40).window).toBeLessThanOrEqual(2 * STREAM_WINDOW_BYTES);
+  });
+
+  it("widens at most 16 streams of a process, and gives the place back at the end of one", () => {
+    const sizes = Array.from({ length: 20 }, (_, stream) => line(stream)(60, 11, 300).window);
+    expect(sizes.filter((size) => size > STREAM_WINDOW_BYTES)).toHaveLength(16);
+    expect(sizes.reduce((sum, size) => sum + size, 0)).toBe(68 * STREAM_WINDOW_BYTES);
+    windows.closeAll();
+    expect(line(1)(60, 11, 300).window).toBe(STREAM_WINDOW_MAX_BYTES);
   });
 });
 
