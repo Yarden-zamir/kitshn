@@ -28,6 +28,7 @@ import {
   type Said,
   type StartChange,
   type Target,
+  type UploadHandler,
 } from "@kitshn/core";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
@@ -217,14 +218,19 @@ function plainNames(
       ? null
       : { name: named(member.name, member.id, graph.members.values()), group: true };
   };
-  /** The handler as everybody who reads the request sees it in Events, or null (K-2111). */
-  const shown = (sub: Subscription) => {
+  /** The handler as everybody who reads the request sees it in Events (K-2111). Without a machine it names nothing. */
+  const shown = (sub: Subscription): UploadHandler => {
+    const { on, where } = sub.spec;
+    const hidden = { kind: "command", run: HIDDEN_RUN } as const;
     const owner = principalOf(graph, sub.owner).id;
-    return readers.every((reader) =>
-      sub.spec.handler.kind === "command"
-        ? principalOf(graph, reader).id === owner
-        : manages(graph, { memberId: reader, passkey: true }, sub, "subscriptions.list", now),
-    );
+    if (readers.every((reader) => principalOf(graph, reader).id === owner)) return sub.spec;
+    if (
+      !readers.every((reader) =>
+        manages(graph, { memberId: reader, passkey: true }, sub, "subscriptions.list", now),
+      )
+    )
+      return { on, where, handler: hidden };
+    return sub.spec.handler.kind === "command" ? { ...sub.spec, handler: hidden } : sub.spec;
   };
   return {
     card: (id) => card(id) ?? said`${id}`,
@@ -243,11 +249,7 @@ function plainNames(
     starts(json) {
       const change = JSON.parse(json) as StartChange;
       const inRoom = "grant" in change && change.grant.targetKind === "room";
-      const handlers = () =>
-        uploadHandlers(sql).map((sub) =>
-          shown(sub) ? sub.spec : { ...sub.spec, handler: { kind: "command" as const, run: HIDDEN_RUN } },
-        );
-      return strangersStart(graph, now, handlers, change).map((start) =>
+      return strangersStart(graph, now, () => uploadHandlers(sql).map(shown), change).map((start) =>
         startSaid(start, machineName, inRoom ? (card(start.cardId) ?? said`${start.cardId}`) : null),
       );
     },

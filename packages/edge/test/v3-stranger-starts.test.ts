@@ -20,6 +20,8 @@ const SIGNED_IN = `Anyone who signs in ${STARTS}.`;
 const INTERNET = `Anyone on the internet ${STARTS}.`;
 const UNSEEN =
   "Anyone who signs in can start something that you cannot see, with each file that they upload.";
+const HIDDEN =
+  "Anyone who signs in can start a command on studio that only its subscriber can read, with each file that they upload.";
 const ON = { enabled: true };
 
 /** ana owns kitshn, and the agent and the repo ask her. `site` is a Site in the Room Work. */
@@ -240,9 +242,9 @@ describe("the line", () => {
       putWire(sql, wire("w-agent", { targetId: "work", who: "agent", asks: "eli" }));
       putWire(sql, wire("w-eli-box", { targetKind: "card", targetId: "box", who: "eli", ops: ["exec.run"] }));
     });
-    // Only the subscriber reads a command, although eli sees the machine.
+    // Only the subscriber reads a command. eli controls the Site, so they read that there is one, and where.
     const other = await handle(object);
-    expect(await starts(object, await open(object, ANYONE), eli)).toEqual([UNSEEN]);
+    expect(await starts(object, await open(object, ANYONE), eli)).toEqual([HIDDEN]);
     expect((await op(object, ana, "subscriptions.delete", { subscriptionId: other })).ok).toBe(true);
     await handle(object, {}, eli);
     expect(await starts(object, await open(object, ANYONE), eli)).toEqual([SIGNED_IN]);

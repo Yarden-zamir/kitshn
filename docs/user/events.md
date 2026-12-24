@@ -145,7 +145,7 @@ kitshn op subscriptions.create '{"on":"site.uploaded","where":{"subject":"inbox"
 - **Everybody who may upload to the page can start this command,** also strangers if the page is open to everyone or to anyone who signs in. `concurrency` limits how many run at once. Before you open that to strangers, you read: "Anyone who signs in can start `sort-files` on studio, with each file that they upload."
   - The request of an agent says it on its first screen, whichever setting comes last: the Wire, uploads that it turns on or opens to `use`, or the first deploy of a recipe that brings both. If another handler comes in between, the request ends, and the agent has to ask again.
   - The map says it when you add the Wire or turn on uploads yourself, and beside the command under **Events**.
-  - Only the subscriber reads the command. Anybody else reads that an upload starts something that they cannot see.
+  - Only the subscriber reads the command. Whoever controls the page and sees the machine reads that there is a command, and on which machine. Anybody else reads that an upload starts something that they cannot see.
   - A handler that somebody adds later needs no request, because whoever controls the page may add one. Look under **Events**.
 - A Wire that is limited to `event:site.uploaded` gives the files too, also from a page where only `control` reads the uploads.
 - A photo or video comes without the place where it was taken, unless the Site sets [`keepLocation`](active-sites.md#4-media-gallery-or-drop-box).

@@ -105,7 +105,9 @@ describe("the form of a Wire", () => {
       },
     });
     await pick(KERNEL_SETS.signedIn.name);
-    expect((await screen.findByText(CAN)).textContent).toContain("something that you cannot see");
+    expect((await screen.findByText(CAN)).textContent).toContain(
+      "can start a command on studio that only its subscriber can read",
+    );
   });
 
   it.each([

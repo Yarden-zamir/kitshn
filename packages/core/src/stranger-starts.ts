@@ -164,7 +164,7 @@ export function strangersStart<H extends UploadHandler>(
   });
 }
 
-/** The command of a handler that only its subscriber reads (K-2111). */
+/** The command of a handler that only its subscriber reads (K-2111). Who controls the card still sees that it is one. */
 export const HIDDEN_RUN = "(only its subscriber reads the command)";
 
 /** A machine or a group of machines by its name. null: the reader may not see it. */
@@ -190,12 +190,16 @@ function machines(runOn: UploadHandler["runOn"], nameOf: MachineName): Said | nu
 
 function what({ handler, runOn, fallback }: UploadHandler, nameOf: MachineName): Said | null {
   if (handler.kind === "op") return said`the operation ${handler.op} in kitshn`;
-  if (handler.kind === "command" && handler.run === HIDDEN_RUN) return null;
   const where = machines(runOn, nameOf);
   if (where === null) return null;
-  const run = handler.kind === "command" ? said`${handler.run}` : said`the recipe function ${handler.export}`;
+  const run =
+    handler.kind === "recipe"
+      ? said`the recipe function ${handler.export} on ${where}`
+      : handler.run === HIDDEN_RUN
+        ? said`a command on ${where} that only its subscriber can read`
+        : said`${handler.run} on ${where}`;
   const offline = said`, or the operation ${fallback?.op ?? ""} in kitshn while no machine is online`;
-  return fallback?.when === "all-offline" ? said`${run} on ${where}${offline}` : said`${run} on ${where}`;
+  return fallback?.when === "all-offline" ? said`${run}${offline}` : run;
 }
 
 export const STRANGERS: Readonly<Record<Strangers, string>> = {

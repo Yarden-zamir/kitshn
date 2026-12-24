@@ -549,7 +549,7 @@ test("a share says which command strangers can start, and ends when another hand
   for (const quiet of [
     await to(KERNEL_SETS.signedIn.id, { level: "view" }),
     await to("bob"),
-    await to("bob", { requirements: [{ kind: "approval", memberId: "carol" }] }),
+    await to("bob", { requirements: [{ kind: "approval", memberId: "carol", self: true }] }),
   ])
     expect(starts(quiet)).toEqual([]);
   sql.exec("UPDATE event_subscriptions SET spec = replace(spec, ?, 'another')", RUN);
@@ -558,7 +558,7 @@ test("a share says which command strangers can start, and ends when another hand
   sql.exec("UPDATE event_subscriptions SET owner = 'bob'");
   for (const more of [
     { who: EVERYONE_MEMBER_ID, level: "view" },
-    { level: "control", requirements: [{ kind: "approval", memberId: "ana" }] },
+    { level: "control", requirements: [{ kind: "approval", memberId: "ana", self: true }] },
   ] as const) {
     const wires = [{ ...wire, id: crypto.randomUUID(), targetId: "site", ...more }];
     expect(api.commit(await api.review({ ...base(), wires })).state).toBe("committed");
@@ -570,6 +570,6 @@ test("a share says which command strangers can start, and ends when another hand
   });
   // Only its subscriber reads a command.
   expect(starts(await to(EVERYONE_MEMBER_ID))).toEqual([
-    "Anyone on the internet can start something that you cannot see, with each file that they upload.",
+    "Anyone on the internet can start a command on studio that only its subscriber can read, with each file that they upload.",
   ]);
 });

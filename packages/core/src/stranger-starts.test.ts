@@ -187,8 +187,13 @@ describe("the sentence", () => {
       "Anyone who signs in can start sort on studio, or the operation github.dispatch in kitshn while no machine is online, with each file that they upload.",
     );
   });
+  it("names the machine of a command that only its subscriber reads", () => {
+    expect(says({ kind: "command", run: HIDDEN_RUN }, "studio")).toBe(
+      "Anyone who signs in can start a command on studio that only its subscriber can read, with each file that they upload.",
+    );
+  });
   it("names neither the handler nor the machine when the reader may not see one of them", () => {
-    expect(says({ kind: "command", run: HIDDEN_RUN }, "studio")).toBe(UNSEEN);
+    expect(says({ kind: "command", run: HIDDEN_RUN })).toBe(UNSEEN);
     expect(says(command, "secret")).toBe(UNSEEN);
     expect(says(command, ["studio", "secret"])).toBe(UNSEEN);
   });

@@ -627,7 +627,7 @@ describe("two approvals of one person for one app", () => {
       expect(again.askId).not.toBe(askId);
       // Carl may answer too, and he is not the subscriber who reads the command.
       expect((await pageOf(site, again.askId)).first).toContain(
-        "Anyone who signs in can start something that you cannot see, with each file that they upload.",
+        "Anyone who signs in can start a command on studio that only its subscriber can read, with each file that they upload.",
       );
       await approve(site, again.askId);
       expect(await activate((await release(id)).data!.revision), name).toMatchObject({ ok: true });
