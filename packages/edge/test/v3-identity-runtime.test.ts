@@ -368,14 +368,12 @@ scenario(
 scenario("a review says what a share allows when only combined approvals can check it", async (f) => {
   const effects = async (requirements: unknown[]) =>
     ((await f.grant(requirements)).body as { effects: string[] }).effects.filter((effect) =>
-      effect.includes("allows only these changes"),
+      effect.includes("without asking anyone"),
     );
   expect(await effects([approval])).toEqual([]);
   expect(await effects([approval, verification])).toEqual([]);
   expect(await effects([second, approval])).toEqual([
-    expect.stringMatching(
-      /^With these requirements, this share allows only these changes: making, changing, .* such as running a command, /,
-    ),
+    expect.stringMatching(/^With these requirements, kitshn refuses this without asking anyone: commands, /),
   ]);
 });
 
@@ -397,9 +395,7 @@ scenario("a share with two approvals shares and removes a share, as its review s
   putWire(f.sql, { ...owner, id: "second", who: "jo" });
   const { body } = await f.grant([second, approval]);
   expect((body as { effects: string[] }).effects).toContainEqual(
-    expect.stringMatching(
-      /^With these requirements, .*, sharing, and removing a share\. kitshn refuses other/,
-    ),
+    expect.stringMatching(/^With these requirements, kitshn refuses this without asking anyone: commands/),
   );
   putMember(f.sql, { kind: "leaf", id: "kim", verifier: "person", externalId: "kim@example.com", body: {} });
   // A share names only people whom sam sees. Of the two approvers, the map shows sam only the first.
@@ -464,11 +460,10 @@ scenario("a limited owner may still change the default verification time", async
       };
       const review = await f.admin.post("sharing/review", proposal);
       expect(review.status).toBe(200);
-      const body = await review.json<{ effects: string[] }>();
-      expect(await (await f.admin.post("sharing/commit", body)).json()).toEqual({ state: "committed" });
-      return body.effects.some((effect) => effect.includes("changing the default verification time"));
+      const commit = await f.admin.post("sharing/commit", await review.json());
+      expect(await commit.json()).toEqual({ state: "committed" });
     };
-    const named = await edit([{ ...scope, id, who: "jo", requirements }]);
+    await edit([{ ...scope, id, who: "jo", requirements }]);
     const { status } = await browser.post("sharing/review", {
       viewer: "jo",
       revision: (await f.snapshot()).revision,
@@ -476,11 +471,11 @@ scenario("a limited owner may still change the default verification time", async
       trust: { defaultAgeMs: 3_600_000, providers: [] },
     });
     await edit([{ id, delete: true }]);
-    return [named, status];
+    return status;
   };
   const recent = { kind: "verification", methods: ["browser-webauthn"], maxAgeMs: 60_000 };
-  expect(await change([recent])).toEqual([true, 200]);
-  expect(await change([approval, recent])).toEqual([false, 409]);
+  expect(await change([recent])).toBe(200);
+  expect(await change([approval, recent])).toBe(409);
 });
 
 scenario("a review of the default says when it limits the shares that follow it", async (f) => {
@@ -627,21 +622,19 @@ scenario(
       askId: id,
     });
     expect((await run(crypto.randomUUID())).ok).toBe(false);
-    expect((await sam.op("room.rename", input, id, "elsewhere")).ok).toBe(false);
     expect((await sam.op("room.rename", { ...input, name: "Wrong" }, id)).ok).toBe(false);
     flags.fail = true;
     expect((await run(id)).ok).toBe(false);
     expect(room()).toBe("Garden");
     flags.fail = false;
-    expect(await (await run(id)).json()).toMatchObject({ ok: true, data: { changeId: expect.any(String) } });
+    const done = await (await run(id)).json<{ data: unknown }>();
+    expect(done).toMatchObject({ ok: true, data: { changeId: expect.any(String) } });
     expect(room()).toBe("Orchard");
-    expect(await (await run(id)).json()).toMatchObject({
-      ok: false,
-      receipt: { requestId: id, outcome: "confirmed" },
-    });
+    // A lost reply: the same command answers with the same result.
+    expect(await (await run(id)).json()).toEqual(done);
     expect(await (await sam.op("command.status", { requestId: "first" })).json()).toMatchObject({
       ok: true,
-      data: { outcome: "confirmed", result: null },
+      data: { outcome: "confirmed", result: done.data },
     });
     expect((await jo.op("command.status", { requestId: "first" })).ok).toBe(false);
     expect(await sam.inbox(id)).toMatchObject([{ state: "consumed" }]);

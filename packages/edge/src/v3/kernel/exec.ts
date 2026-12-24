@@ -178,7 +178,7 @@ function existingCard(graph: Graph, cardId: CardId): Card {
 function seenBy(sql: SqlStorage, graph: Graph, caller: Caller, call: Requirement, now: number): void {
   const cardId = call.targetId as CardId;
   if (seesCard(graph, caller.memberId, cardId, now)) return;
-  const limit = limitedShare(sql, graph, caller.memberId, [call], now);
+  const limit = limitedShare(sql, graph, caller.memberId, [call], now, call.op ?? "");
   throw new OpFailure("refused", `Refused: ${limit ?? `you hold no Wire on ${cardId}.`}`);
 }
 
