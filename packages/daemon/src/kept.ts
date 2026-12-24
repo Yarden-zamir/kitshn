@@ -188,8 +188,13 @@ export class Requests implements Work {
     server.on("connection", (socket: Socket) => {
       const state: RequestState = { open: 0, since: 0, next: null, body: 0 };
       this.#sockets.set(socket, state);
+      const read = (chunk: Buffer) => {
+        if (this.#sockets.has(socket)) this.#read(state, chunk);
+        // A stream now: it has no requests, and its bytes are not for here.
+        else socket.off("data", read);
+      };
       // Before the server reads them.
-      socket.prependListener("data", (chunk: Buffer) => this.#read(state, chunk));
+      socket.prependListener("data", read);
       socket.once("close", () => this.#sockets.delete(socket));
     });
     server.on("request", (request, response) => {

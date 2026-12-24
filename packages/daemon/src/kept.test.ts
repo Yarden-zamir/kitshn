@@ -294,6 +294,28 @@ describe("what goes along with a connection", () => {
     expect(requests.take()).toHaveLength(1);
   });
 
+  it("keeps no byte of a stream", async () => {
+    const server = createHttp();
+    const requests = new Requests(server);
+    let near: Socket | undefined;
+    server.on("upgrade", (_, socket: Socket) => {
+      near = socket;
+      socket.write("HTTP/1.1 101 Switching Protocols\r\n\r\n");
+      socket.on("data", () => {});
+    });
+    const listener = createServer((socket) => void server.emit("connection", socket));
+    await listen(listener, { host: "127.0.0.1", port: 0 }, requests);
+    onTestFinished(() => void listener.close());
+    const client = connect((listener.address() as { port: number }).port, "127.0.0.1");
+    onTestFinished(() => void client.destroy());
+    client.write("GET /live HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n");
+    await once(client, "data");
+    client.write("a stream");
+    await Bun.sleep(50);
+    // Only the listener of the stream itself is left.
+    expect([near!.listenerCount("data"), requests.working()]).toEqual([1, 0]);
+  });
+
   it("closes a connection of which only the server knows where the last request ended", async () => {
     const { requests, seen } = await send([head("Transfer-Encoding: chunked\r\n"), "4\r\nbody\r\n0\r\n\r\n"]);
     expect([requests.working(), requests.take(), seen.closed]).toEqual([0, [], false]);
