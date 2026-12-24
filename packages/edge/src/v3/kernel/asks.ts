@@ -73,6 +73,9 @@ import {
   type Refuse,
   type Requirement,
   type Run,
+  atLeast,
+  isFullGrant,
+  type Inherited,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
@@ -1707,11 +1710,21 @@ export const isOpen = (ordinary: Graph, id: RoomId, now: number) =>
     (grant) => grant.leafId === EVERYONE_MEMBER_ID,
   );
 
-function inheritedAccess(ordinary: Graph, id: RoomId, now: number) {
-  const graph = reviewGraph(ordinary);
-  return effectiveAudience(graph, roomTarget(id), now).grants.map(
-    (g) => `${showValue(nameOf(graph, g.leafId))} · ${source(graph, g)}`,
-  );
+/** Who gets into a new card of this Room, with the highest level of each. `isOpen` says it for everyone. */
+export function inheritedAccess(ordinary: Graph, id: RoomId, now: number): Inherited[] {
+  const people = new Map<MemberId, Inherited>();
+  for (const grant of effectiveAudience(reviewGraph(ordinary), roomTarget(id), now).grants) {
+    const { leafId, level } = grant;
+    const had = people.get(leafId);
+    const limited = !isFullGrant(grant);
+    // At the same level, a share without limits says more.
+    if (
+      leafId !== EVERYONE_MEMBER_ID &&
+      (!had || !atLeast(had.level, level) || (had.level === level && !limited))
+    )
+      people.set(leafId, { id: leafId, level, limited });
+  }
+  return [...people.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
 }
 
 /**

@@ -1575,7 +1575,9 @@ describe("a new app under a share that needs two approvals", () => {
     f.grant("shed", "kim");
     const asked = await ensure(f, "compose", more);
     expect(asked).toMatchObject(asks);
-    expect(await effects(f, asked)).toContain("Its containers may use of the machine: devices");
+    expect(await effects(f, asked)).toContain(
+      "Outside its containers: Direct access to a device of the machine (devices)",
+    );
     // The newer request took the place of the first one.
     expect(f.requests().filter((closed) => closed === null)).toHaveLength(1);
   });
@@ -1814,7 +1816,7 @@ describe("a new app under a share that needs two approvals", () => {
     const asked = await ensure(f, "compose", input);
     expect(asked).toMatchObject(asks);
     const page = await effects(f, asked);
-    expect(page).toContain("The person new@example.com may use it, and is new here.");
+    expect(page).toContain("The person new@example.com may use it. This makes a new Member.");
     expect(page).not.toContain("Left out");
     await both(f, asked.askId);
     expect(await ensure(f, "compose", input)).toMatchObject({
@@ -1942,19 +1944,27 @@ describe("a new app under a share that needs two approvals", () => {
       wire("Crowd", { needsPasskey: true }),
       wire("Crowd", { asks: "Guest" }),
     ];
+    // Kim may open all of it, but controls one operation only. The guest has to ask each time.
+    f.sql.exec("UPDATE members SET body=json_set(body,'$.name','Kim') WHERE id='kim'");
+    f.grant("garden", "kim", { level: "view" });
+    f.grant("garden", "guest", { level: "use", asks: "owner" });
+    f.shareAll([{ id: "kim-exec", who: "kim", targetId: "garden", ops: ["compose.exec"], requirements: [] }]);
     const asked = await ensure(f, "site", {
       suggest: { room: "Garden", wires },
       envSummary: [{ key: "TOKEN", kind: "secret", optional: true }],
     });
     expect(await opens(asked)).toEqual([
       "The person or group Everyone may open it. That includes anyone without a login.",
-      "The person or group Crowd may open it. That includes anyone without a login.",
+      // Another share has the same name.
+      "The person or group Crowd (crowd) may open it. That includes anyone without a login.",
     ]);
     const page = await effects(f, asked);
-    expect(page).toMatch(/Who can open it through its Room: .*Jo/);
+    expect(page).toMatch(/Who gets in through its Room: .*Jo \(control\)/);
+    expect(page).toContain("Kim (control, limited)");
+    expect(page).toContain("Guest (use, limited)");
     expect(page).toContain("with a passkey.");
     expect(page).toMatch(/Left out: the Wire for Crowd: The approver .*[^.]\.$/m);
-    expect(page).toContain("Gets the secret TOKEN, if it is set");
+    expect(page).toContain("Gets the secrets: TOKEN (if it is set)");
 
     // Jo cannot see the Room, so its people only count.
     machines(f, "box");
@@ -1968,8 +1978,10 @@ describe("a new app under a share that needs two approvals", () => {
     const app = await ensure(f, "compose", { cardId: "blog", suggest: { room: "den" }, proxies: ["proxy"] });
     expect(await opens(app)).toEqual(["Anyone can already call proxy and spend its key."]);
     const other = await effects(f, app);
-    expect(other).toContain("does not check Compose files");
-    expect(other).toMatch(/Who can open it through its Room: .*\d more\./);
+    expect(other).toContain(
+      "Outside its containers: Its machine does not confirm that it checks Compose files",
+    );
+    expect(other).toMatch(/Who gets in through its Room: .*\d more\./);
   });
 
   /** Several shares of the bot at once. `share` holds one. */
