@@ -107,7 +107,9 @@ export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknow
               (answer.identityRequest ? "" : "To wait here instead, add --wait-for-approval 120.\n")
             : name === "deploy.ensure_card" && answer.identityRequest
               ? "It only makes the app. The deploy can ask again, for the files.\n"
-              : "";
+              : name === "release.deploy" && !answer.identityRequest
+                ? "To wait here instead, add --wait-for-approval 120.\n"
+                : "";
     throw new AskedError(
       `${name} waits for approval. Approve it here: ${askLink(client.server, answer.askId)}${answer.identityRequest ? "?request=1" : ""}\n` +
         scope +

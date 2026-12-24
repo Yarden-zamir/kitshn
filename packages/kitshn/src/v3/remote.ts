@@ -550,7 +550,13 @@ export async function runJobSession(
   stdin: boolean | AsyncIterable<Uint8Array>,
   timeoutMs: number | null = null,
   shellHint?: string,
+  /** The Job that this Session started, which the machine stops when the Session ends. */
+  job?: { readonly cardId: string; readonly jobId: string },
 ): Promise<number> {
+  const check =
+    job === undefined
+      ? "Check the Job before retrying."
+      : `See how it ended before you run it again: kitshn jobs ${shellLine([job.cardId, job.jobId])}\nLong work goes on without this Session if you start it with --detach (not with --sync).`;
   let interrupts = 0;
   let timedOut = false;
   const timer =
@@ -575,12 +581,17 @@ export async function runJobSession(
     });
     return jobCode(io, exit, shellHint);
   } catch (error) {
-    if (timedOut && error instanceof SessionError)
+    if (!(error instanceof SessionError)) throw error;
+    if (timedOut)
       return fail(
-        `Command timed out after ${timeoutMs! / 1000} s. Closed the Session. Check the Job before retrying.`,
+        `Command timed out after ${timeoutMs! / 1000} s. ${job ? `This told the machine to stop Job ${job.jobId}.` : "Closed the Session."} ${check}`,
       );
-    if (interrupts > 1 && error instanceof SessionError) return INTERRUPTED;
-    throw error;
+    if (interrupts > 1) return INTERRUPTED;
+    if (job === undefined) throw error;
+    throw new SessionError(
+      `${error.message} The machine stops Job ${job.jobId} once it notices, but nobody confirmed that here. ${check}`,
+      error.passing,
+    );
   } finally {
     clearTimeout(timer);
     stop();
@@ -675,6 +686,7 @@ async function finishRun(
     flags.stdin,
     flags.timeoutMs,
     shellHint,
+    { cardId, jobId: grant.jobId },
   );
 }
 

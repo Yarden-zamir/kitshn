@@ -118,6 +118,7 @@ import {
   withHostnames,
 } from "@kitshn/core";
 import { ACCESS_WINDOW_MS, type CopiesForMachine } from "@kitshn/core/client";
+import { NOT_REGISTERED } from "@kitshn/core/discovery";
 import { ADDRESS_IN_USE } from "@kitshn/core/publish";
 import { DurableObject } from "cloudflare:workers";
 import {
@@ -5572,12 +5573,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const { labels, plugin } = resolved;
     if (resolved.memberId === null) {
       if (incomplete) return error(400, "invalid", "The op needs JSON input.");
-      if (passive)
-        return error(
-          403,
-          "refused",
-          "Run kitshn op state.read with this same identity to register it as a Member, then repeat your search. Discovery alone cannot register you.",
-        );
+      if (passive) return error(403, "refused", NOT_REGISTERED);
       // An attested subject with no leaf never called an op: it made no Ask, and it runs no MCP tool.
       if (path !== "/mcp") return error(404, "not-found", "No such Ask.");
       if (request.method !== "POST") return error(405, "invalid", "Send MCP messages with POST.");
