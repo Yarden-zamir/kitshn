@@ -319,6 +319,7 @@ import {
   proxyConfigOf,
   proxyPlugin,
   type IssueProxyToken,
+  type IssuerOf,
   type IssuedProxyToken,
   type ProxyConfig,
   type ProxyTokenView,
@@ -738,6 +739,15 @@ const NAMES_ADDRESS: ReadonlySet<string> = new Set([
   "deploy.preview_ensure",
   "release.deploy",
 ]);
+
+function checkIssuer(graph: Graph, { cardId, issuer, endsAt, now }: IssuerOf): void {
+  const call = { level: "use", ops: [PROXY_CALL_OP], needsPasskey: false, asks: null, endsAt } as const;
+  if (!holdsGrant(graph, issuer, false, { ...cardTarget(cardId), ...call }, now))
+    throw new PluginError(
+      "refused",
+      `A token calls ${cardId} as you do: you need use with ${PROXY_CALL_OP} on it with no Ask or passkey, until the token ends. Ask for a shorter expiresInDays, or for that Wire.`,
+    );
+}
 
 export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected identityBindings(): IdentityBindings | null {
@@ -3165,6 +3175,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         ? {}
         : {
             issueToken: (issue: IssueProxyToken) => this.issueProxyToken(issue),
+            checkIssuer: (issue: IssuerOf) => checkIssuer(loadGraph(sql), issue),
             revokeToken: (cardId: CardId, memberId: MemberId, caller: MemberId) =>
               this.revokeProxyToken(cardId, memberId, caller),
           }),
@@ -4689,25 +4700,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (card === undefined) throw new PluginError("not-found", `No card ${cardId}.`);
       if (proxyConfigOf(card) === null)
         throw new PluginError("invalid", `The proxy ${cardId} has no config: run proxy.configure first.`);
-      const passes = holdsGrant(
-        graph,
-        issuer,
-        false,
-        {
-          ...cardTarget(cardId),
-          level: "use",
-          ops: [PROXY_CALL_OP],
-          needsPasskey: false,
-          asks: null,
-          endsAt,
-        },
-        now,
-      );
-      if (!passes)
-        throw new PluginError(
-          "refused",
-          `A token calls ${cardId} as you do: you need use with ${PROXY_CALL_OP} on it with no Ask or passkey, until the token ends. Ask for a shorter expiresInDays, or for that Wire.`,
-        );
+      checkIssuer(graph, issue);
       const writer = new Writer(sql);
       writer.member(memberId, {
         member: {

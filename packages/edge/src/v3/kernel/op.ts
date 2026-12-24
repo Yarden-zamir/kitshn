@@ -702,7 +702,7 @@ const isPaused = (sql: SqlStorage) => pauseModeOf(sql) !== "off";
 const RESUME_HINT =
   "Resume with the Pause button in the top bar of the map, or call pause.set { paused: false }.";
 export const PAUSED_MESSAGE = `kitshn is paused. ${RESUME_HINT}`;
-const PAUSED_ASK_MESSAGE = `kitshn is paused, so it takes no new Asks. ${RESUME_HINT}`;
+export const PAUSED_ASK_MESSAGE = `kitshn is paused, so it takes no new Asks. ${RESUME_HINT}`;
 
 /**
  * K-1504: a pause lowers access only. Ops that raise access, and new Asks, wait for Resume. Reads and ops that only
@@ -2299,6 +2299,7 @@ async function runPrepared(
     const current = loadGraph(sql);
     const at = Date.now();
     if (started?.approval && !used) return holds(started, current, at);
+    if (gated.id !== null && !used) return plugins.combined?.()?.holds(gated.id) === true;
     if (!used)
       return (
         unchecked ||
@@ -2325,27 +2326,31 @@ async function runPrepared(
               return replay.data["changeId"];
             if (isPaused(sql)) throw new OpFailure("paused", PAUSED_MESSAGE);
             const at = Date.now();
-            const fresh = gate(
-              storage,
-              loadGraph(sql),
-              caller,
-              {
-                op: name,
-                text: reviewText,
-                hash,
-                requirements: call.requirements,
-                after,
-                inputs,
-                recheckOnly: true,
-              },
-              false,
-              at,
-            );
+            // `use` checks the approvals of several people again.
+            const fresh =
+              gated.id !== null && !used
+                ? gated
+                : gate(
+                    storage,
+                    loadGraph(sql),
+                    caller,
+                    {
+                      op: name,
+                      text: reviewText,
+                      hash,
+                      requirements: call.requirements,
+                      after,
+                      inputs,
+                      recheckOnly: true,
+                    },
+                    false,
+                    at,
+                  );
             if (fresh.kind !== "run" || fresh.approval?.id !== used?.id)
               throw new OpFailure("refused", "Site authority changed during validation.");
             gated.use(at);
             const changeId = commit();
-            plugins.command?.confirm({ changeId }, used?.id);
+            plugins.command?.confirm({ changeId }, gated.id ?? undefined);
             return changeId;
           },
         }

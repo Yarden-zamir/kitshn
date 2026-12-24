@@ -37,7 +37,7 @@ import { cfAppPlugin } from "../src/v3/plugins/cf-app.ts";
 import { sqlCards } from "../src/v3/plugins/sql.ts";
 import { FakeWorkers } from "../src/v3/plugins/workers.fixture.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
-import { manifestOf, type Files } from "./site.ts";
+import { manifestOf, sha256, type Files } from "./site.ts";
 
 const settings = {
   ...(env as unknown as V3Env),
@@ -1546,13 +1546,137 @@ describe("secrets and values under a share that needs two approvals", () => {
   });
 });
 
+describe("settings and Site data under a share that needs two approvals", () => {
+  /** The call asks both, runs once after them, and then asks again. */
+  const once = async (
+    f: Fixture,
+    name: string,
+    input: object,
+    page: RegExp,
+    more: { body?: string } = {},
+  ) => {
+    const send = () => f.op("bot", name, input, more.body);
+    const asked = await send();
+    expect(asked, name).toMatchObject({ ...asks, identityRequest: true });
+    const seen = await f.view("jo", asked.askId!);
+    expect([seen!.text, ...seen!.effects].join("\n"), name).toMatch(page);
+    await f.approve("owner", asked.askId);
+    expect((await send()).askId, name).toBe(asked.askId);
+    await f.approve("jo", asked.askId);
+    const done = await send();
+    expect(done, name + JSON.stringify(done)).toMatchObject({ ok: true });
+    const again = await send();
+    expect(again.ok && again.data, name).toBe(false);
+    expect(again.askId, name).not.toBe(asked.askId);
+    return done;
+  };
+  const cardId = "site";
+
+  scenario("changes the features and the data of a Site once each", async (f) => {
+    const active = { kv: true, state: true, collections: { items: { read: "view", write: "use" } } };
+    await once(f, "site.configure", { cardId, active }, /Active Site features/);
+    await once(f, "site.kv_set", { cardId, key: "score", value: { best: 4711 } }, /set the key score/);
+    await once(f, "site.kv_patch", { cardId, key: "score", patch: { best: 1 } }, /change the key score/);
+    await once(f, "site.kv_delete", { cardId, key: "score" }, /delete the key score/);
+    const row = { cardId, collection: "items", action: "create", id: "one", data: { name: "Pear" } };
+    await once(f, "site.rows_mutate", row, /collection items/);
+    await once(
+      f,
+      "site.import",
+      { cardId, snapshot: { version: 1, rows: [] } },
+      /every entry of the app with 0 others/,
+    );
+  });
+
+  scenario("takes one uploaded file, and lets a visitor back in", async (f) => {
+    const active = { uploads: { enabled: true, create: "use", read: "view" } };
+    expect(await f.op("owner", "site.configure", { cardId, active })).toMatchObject({ ok: true });
+    const body = "hello";
+    const file = {
+      cardId,
+      id: "a".repeat(32),
+      filename: "a.txt",
+      contentType: "text/plain",
+      sizeBytes: body.length,
+      sha256: await sha256(body),
+    };
+    await once(f, "site.upload_add", file, /Name of the file: a\.txt/, { body });
+    const visitorId = "visitor-" + "0".repeat(40);
+    await once(f, "site.block_visitor", { cardId, visitorId }, /block a visitor/);
+    await once(f, "site.unblock_visitor", { cardId, visitorId }, /let a blocked visitor back/);
+  });
+
+  scenario("sets Actions and a proxy once each", async (f) => {
+    const actions = {
+      ping: { kind: "http", title: "Ping", level: "use", url: "https://up.example.org/", method: "GET" },
+    };
+    await once(f, "actions.configure", { cardId: "api", actions }, /Ping/);
+    putCard(f.sql, card("weather", { roomId: "garden" }));
+    const proxy = { baseUrl: "https://api.example.org" };
+    await once(f, "proxy.configure", { cardId: "weather", proxy }, /api\.example\.org/);
+    expect(await f.op("owner", "proxy.configure", { cardId: "weather", proxy })).toMatchObject({ ok: true });
+  });
+
+  scenario("asks nobody for a setting that could not work after the approvals", async (f) => {
+    putCard(f.sql, card("weather", { roomId: "garden" }));
+    const command = { reboot: { title: "Reboot", level: "control", run: ["reboot"] } };
+    const refused = {
+      "actions.configure": [{ cardId: "app", actions: command }, "exec.run on the machine"],
+      "proxy.configure": [{ cardId: "weather", proxy: { baseUrl: "https://" + settings.KITSHN_HOST } }, ""],
+      "proxy.issue_token": [{ cardId: "weather", name: "laptop" }, "has no config"],
+    } as const;
+    for (const [name, [input, says]] of Object.entries(refused)) {
+      const { error, askId } = await f.op("bot", name, input);
+      expect(askId, name).toBeUndefined();
+      expect(error?.message, name).toContain(says);
+    }
+    const proxy = { baseUrl: "https://api.example.org" };
+    expect(await f.op("owner", "proxy.configure", { cardId: "weather", proxy })).toMatchObject({ ok: true });
+    const issued = await f.op("bot", "proxy.issue_token", { cardId: "weather", name: "laptop" });
+    expect(issued.error?.message).toContain("with no Ask or passkey");
+    expect(f.requests()).toEqual([]);
+  });
+
+  scenario(
+    "asks again when a part that the call works on changed, which its page does not show",
+    async (f) => {
+      const remove = () => f.op("bot", "files.delete", { cardId, path: "index.html" });
+      const asked = await remove();
+      const page = (await f.view("jo", asked.askId!))!.effects;
+      await both(f, asked.askId);
+      // The same files answer at an address now.
+      const workload = { driver: "site", hostnames: ["shop.example.com"] };
+      putCard(f.sql, card("site", { roomId: "garden", capabilities: { workload } }));
+      const next = await remove();
+      expect(next).toMatchObject(asks);
+      expect(next.askId).not.toBe(asked.askId);
+      expect((await f.view("jo", next.askId!))!.effects).toEqual(page);
+      await both(f, next.askId);
+      // Another version is live, whose files nobody read about, and the card itself is as before.
+      f.sql.exec("INSERT OR REPLACE INTO site_heads VALUES ('site','another')");
+      const last = await remove();
+      expect(last).toMatchObject(asks);
+      expect(last.askId).not.toBe(next.askId);
+    },
+  );
+
+  scenario("says that kitshn is paused instead of asking", async (f) => {
+    f.pause(true);
+    // It only takes access away, so with a share of its own it would run now.
+    const blocked = { cardId, visitorId: "visitor-" + "0".repeat(40) };
+    const { error } = await f.op("bot", "site.block_visitor", blocked);
+    expect(error).toMatchObject({ code: "paused", message: expect.stringContaining("no new Asks") });
+    expect(f.requests()).toEqual([]);
+  });
+});
+
 describe("a Worker under a share that needs two approvals", () => {
   scenario("asks nobody for what the list of refused kinds names", async (f) => {
     const cardId = "api";
     for (const [op, input] of [
-      ["site.kv_set", { cardId, key: "a", value: 1 }],
+      ["backup.run", { cardId }],
       ["cf-app.teardown", { cardId }],
-      ["files.delete", { cardId, path: "a" }],
+      ["cf-app.logs", { cardId, text: "", from: 0, to: 1 }],
     ] as const) {
       const { what, why } = notAsked(op)!;
       const { error } = await f.op("bot", op, input);

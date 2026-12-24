@@ -57,6 +57,7 @@ async function seed() {
   await inDb((sql) => {
     // The tests share one installation, and a caller has at most 10 open requests.
     sql.exec("DELETE FROM asks");
+    sql.exec("DELETE FROM wires WHERE id='reads'");
     const groceries = getCard(sql, "groceries")!;
     putRoom(sql, { id: "vaults", parentRoomId: null, name: "Vaults" });
     putCard(sql, {
@@ -313,15 +314,24 @@ it("does not run a call on an approval whose page said something else", async ()
 
 it("shows an approver the id of a card that they may not see, and its name to who may", async () => {
   const { daemon } = await seed();
-  const actions = { sync: { title: "Sync", level: "control", run: ["true"], secrets: ["vault-7"] } };
+  const actions = {
+    sync: { title: "Sync", level: "control", service: "web", run: ["true"], secrets: ["vault-7"] },
+  };
   const of = async () => {
     const asked = (await op("actions.configure", { cardId: "shop", actions }, PARTNER)) as { askId?: AskId };
     return inDb((sql) => getAsk(sql, asked.askId!)!);
   };
   try {
+    // An Action reads the store as the partner, so nobody is asked before they may read it.
+    const { askId, error } = await op("actions.configure", { cardId: "shop", actions }, PARTNER);
+    expect(askId).toBeUndefined();
+    expect(error?.message).toContain("injects the values of vault-7");
+    const reads = wire("reads", { targetId: "vault-7", ops: ["secrets.read.*"] });
+    await inDb((sql) => putWire(sql, reads));
     const forOwner = await of();
     expect(JSON.stringify(forOwner.spec)).toContain("Payroll keys");
-    // The partner who asks sees no card outside of Shop, and so learns no name from its own request.
+    // Then the partner sees no card outside of Shop again, and so learns no name from its own request.
+    await inDb((sql) => sql.exec("DELETE FROM wires WHERE id='reads'"));
     const headers = { "cf-access-jwt-assertion": await accessToken("admin-aud", { email: PARTNER }) };
     const own = await worker.fetch(
       new Request(`https://kit.example.com/api/asks/${forOwner.id}`, { headers }),
@@ -331,6 +341,7 @@ it("shows an approver the id of a card that they may not see, and its name to wh
     expect(await own.text()).not.toContain("Payroll keys");
     await inDb((sql) => {
       // Now the agent, who controls Shop and nothing else, answers.
+      putWire(sql, reads);
       putWire(sql, wire("agent", { who: "groceries-agent" }));
       putWire(sql, wire("asks", { asks: "groceries-agent" }));
     });
@@ -456,7 +467,12 @@ it("writes one row for a request, however many lines it has", async () => {
     // The first request of an installation also writes one row of `meta`.
     await ask("compose.rollback", { cardId: "shop", env: {} });
     const before = await rows();
-    const run = (at: number) => ({ title: `Part ${at}`, level: "control", run: ["true", String(at)] });
+    const run = (at: number) => ({
+      title: `Part ${at}`,
+      level: "control",
+      service: "web",
+      run: ["true", String(at)],
+    });
     const actions = Object.fromEntries(Array.from({ length: 10 }, (_, at) => [`part_${at}`, run(at)]));
     const asked = await ask("actions.configure", { cardId: "shop", actions });
     expect(texts(asked, "decides")).toHaveLength(10);

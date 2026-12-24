@@ -35,7 +35,7 @@ import {
 } from "./operation-references.ts";
 import { graphEntities, loadGraph, nameOf } from "./graph.ts";
 import { heardNow } from "./ask-names.ts";
-import { heardAs } from "./ask-state.ts";
+import { heardAs, versionChanged } from "./ask-state.ts";
 import { siteState } from "./release-store.ts";
 import { newerRun } from "./first-deploy.ts";
 import { bindsOf } from "./ask-binds.ts";
@@ -50,6 +50,7 @@ import {
   type Describing,
   type Caller,
   type Gated,
+  PAUSED_ASK_MESSAGE,
   refused,
 } from "./op.ts";
 
@@ -223,6 +224,8 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       const caller = origin.caller as MemberId;
       const may = lender(graph, caller, readers);
       if (!lent.every((need) => lends(may, graph, need, s.now()))) return null;
+      // It deletes files, and another version is live now.
+      if (!app && versionChanged(s.sql, spec)) return null;
       const { names } = spec;
       const heard = () => heardNow(s.sql, graph, readers, s.now(), caller, names!.asked);
       if (names && heardAs({ argsHash: op }, heard()) !== names.heard) return null;
@@ -303,6 +306,7 @@ export function gateSeveral(
     ? maintenance.readers(caller.memberId, call.requirements, s.now())
     : null;
   if (!readers) return null;
+  if (pauseModeOf(sql) !== "off") throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
   call.beforeAsk?.(true);
   const asks = app && repoRunOf(graph, caller);
   if (asks && newerAsks(sql, app.cardId, asks))

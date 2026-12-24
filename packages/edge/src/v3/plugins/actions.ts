@@ -63,6 +63,18 @@ const ScheduleViewSchema = Schema.Struct({
 });
 
 export function actionsPlugin(config: ActionsPluginConfig): Plugin {
+  /** The card, once these Actions may stand on it. */
+  const checked = (
+    { cardId, actions, append }: { cardId: CardId; actions?: Actions | null; append?: Actions },
+    caller: Parameters<typeof checkActions>[1],
+    now: number,
+  ) => {
+    const graph = config.graph();
+    const card = graph.cards.get(cardId);
+    if (card === undefined) throw new PluginError("not-found", `No card ${cardId}.`);
+    checkActions(graph, caller, card, append ?? actions ?? {}, now, config.reservedTargets());
+    return { graph, card };
+  };
   return {
     kind: "actions",
     ops: {
@@ -85,24 +97,17 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
         ask: { text: "set the Actions of {card}" },
         shows: { cardId: TARGET, actions: allActions, append: addedAction },
         after: BY_CALL,
+        // The caller must hold what an Action runs with, and no approval lends that. `run` knows their passkey.
+        beforeAsk: (input, memberId) => void checked(input, { memberId, passkey: true }, Date.now()),
         async run(context, input) {
           const { memberId, preview } = context.caller;
           // A scheduled run acts as `grantedBy`, so it must name one person or machine.
           if (memberId === EVERYONE_MEMBER_ID)
             throw new PluginError("refused", "Only a signed-in Member defines Actions.");
           if (preview) throw new PluginError("refused", "A pull request run defines no Actions.");
-          const graph = config.graph();
-          const card = graph.cards.get(input.cardId);
-          if (card === undefined) throw new PluginError("not-found", `No card ${input.cardId}.`);
           const actions = input.append ?? input.actions ?? {};
-          checkActions(
-            graph,
-            { memberId, passkey: context.caller.passkey ?? false, preview },
-            card,
-            actions,
-            context.now,
-            config.reservedTargets(),
-          );
+          const caller = { memberId, passkey: context.caller.passkey ?? false, preview };
+          const { graph, card } = checked(input, caller, context.now);
           if (input.append !== undefined) {
             // Read through the graph and commit synchronously before yielding. Preserve even blocked
             // schedules and their original authority. A name collision must never replace a definition.
