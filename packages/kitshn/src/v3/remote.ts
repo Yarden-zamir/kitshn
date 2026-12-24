@@ -55,6 +55,7 @@ import {
 } from "./common.ts";
 import { sessionLoginMessage, shellLine } from "./help.ts";
 import { linuxPackageManager, onPath, opensshClientMissing } from "./install-hint.ts";
+import { onOwnNetwork } from "./local-network.ts";
 import {
   ACCESS_TOKEN_HEADER,
   configDir,
@@ -485,8 +486,11 @@ export function openSession(
   key: SessionKey,
   route: SessionRoute,
 ): Promise<Session> {
+  const { local, ...tunnel } = grant;
+  const addresses =
+    local?.addresses.filter((address) => onOwnNetwork(address, remote.io.interfaces?.())) ?? [];
   return Session.open(
-    grant,
+    local && addresses.length > 0 ? { ...tunnel, local: { ...local, addresses } } : tunnel,
     key,
     route,
     remote.io.openSocket ?? webSocket,

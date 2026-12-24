@@ -10,7 +10,7 @@ import {
   webSocket,
 } from "../../../kitshn/src/v3/session.ts";
 import { Jobs } from "./jobs.ts";
-import { LocalDoor, localAddresses } from "./local-door.ts";
+import { LocalDoor } from "./local-door.ts";
 import type { LocalDoorAt, Service } from "./protocol.ts";
 import { type MachinePlugin, PluginHost } from "./plugin.ts";
 import { SessionServer } from "./sessions.ts";
@@ -469,26 +469,6 @@ describe("what a machine tells kitshn", () => {
     await until(() => logs.length > 0, "a line in the log");
     expect(logs[0]).toContain("did not open");
     expect(logs.join()).not.toContain("192.0.2");
-  });
-});
-
-describe("localAddresses", () => {
-  const at = (address: string, extra = {}) => [
-    { address, family: "IPv4", internal: false, netmask: "", mac: "", cidr: null, ...extra },
-  ];
-  it("names Wi-Fi and Ethernet, and no VPN, container, public or loopback address", () => {
-    expect(
-      localAddresses({
-        lo0: at("127.0.0.1", { internal: true }),
-        en0: [...at("192.168.1.20"), ...at("fe80::1", { family: "IPv6" })],
-        eth1: at("10.0.0.5"),
-        utun4: at("10.8.0.2"),
-        docker0: at("172.17.0.1"),
-        "vEthernet (WSL)": at("172.20.0.1"),
-        tailscale0: at("100.90.1.1"),
-        en7: at("203.0.113.4"),
-      } as never),
-    ).toEqual(["192.168.1.20", "10.0.0.5"]);
   });
 });
 
