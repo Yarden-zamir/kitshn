@@ -54,8 +54,8 @@ export function useHealth(props: HealthReadProps) {
   const usage = useLoad(when(admin, panels.usage), key, tick);
   // One failed night is no news, so this follows no event.
   const owner = admin && graph !== null && viewer !== null && ownsKitshn(graph, viewer, now);
-  const copies = useLoad(
-    when(owner, async () => (await panels.installation()).copies),
+  const installation = useLoad(
+    when(owner, panels.installation),
     `${viewer} ${owner} ${seen.opened} ${Math.floor((now - start) / DAY)}`,
   );
   // After Resume only: before it, the dialog holds the list.
@@ -75,7 +75,7 @@ export function useHealth(props: HealthReadProps) {
   const checks = [
     ["Machines and Cloudflare", diagnostics],
     ["Free plan", usage],
-    ["Copies", copies],
+    ["Copies and GitHub", installation],
     ["What is left after the return", returned],
     ["Failed jobs", failures],
     ["Waiting runs", runs],
@@ -91,7 +91,8 @@ export function useHealth(props: HealthReadProps) {
           now,
           diagnostics: admin ? dataOf(diagnostics.state) : null,
           usage: admin ? dataOf(usage.state) : null,
-          copies: owner ? dataOf(copies.state) : null,
+          copies: owner ? (dataOf(installation.state)?.copies ?? null) : null,
+          github: owner ? (dataOf(installation.state)?.github ?? null) : null,
           returned: left ? dataOf(returned.state) : null,
           failures: dataOf(failures.state) ?? [],
           waitingRuns: (dataOf(runs.state) ?? []).filter((run) => !allowed.has(run.runId)),

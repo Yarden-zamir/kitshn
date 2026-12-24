@@ -600,6 +600,7 @@ export function demoPanelsSource({
           at: good.find((job) => job.cardId === cardId)?.createdAt ?? null,
         })),
         copies: copies.status(),
+        github: [],
       };
     },
     copies: copies.source,

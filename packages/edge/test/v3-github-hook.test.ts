@@ -1,0 +1,596 @@
+// kitshn sets up the webhook of its GitHub App itself (K-2118): when it asks GitHub, what it sends, and what a person
+// reads while something is missing. The real calls of `github-app.ts` go to a stand-in for GitHub.
+import { runInDurableObject } from "cloudflare:test";
+import { exportPKCS8, generateKeyPair } from "jose";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  deleteMeta,
+  deleteWire,
+  getMeta,
+  GITHUB_HEARD_KEY,
+  putCard,
+  putMeta,
+  putRoom,
+  putWire,
+} from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
+import { LOOK_AGAIN_MS } from "../src/v3/kernel/github-hook.ts";
+import { githubWebhook } from "../src/v3/worker.ts";
+import { inDb, stub, wire } from "./kernel.ts";
+import { ana, bob, op, seed as seedMap, send } from "./new-app.ts";
+
+const HOUR = 60 * 60_000;
+const DAY = 24 * HOUR;
+const newKey = async () => exportPKCS8((await generateKeyPair("RS256", { extractable: true })).privateKey);
+const KEY = await newKey();
+
+const SETTINGS = "https://github.com/settings/apps/my-kitshn";
+const ACCEPT = "https://github.com/settings/installations/5";
+const ENOUGH = {
+  events: ["push", "pull_request"],
+  permissions: { contents: "write", pull_requests: "write", checks: "write", actions: "write" } as Record<
+    string,
+    string
+  >,
+};
+/** GitHub, as its API answers now. */
+class GitHub {
+  readonly calls: string[] = [];
+  hook: { url: string; secret: string; content_type: string; insecure_ssl: string } | null = null;
+  active = true;
+  down = false;
+  key = true;
+  /** Repos for which GitHub answers 502. */
+  readonly broken = new Set<string>();
+  owner = { login: "ann", type: "User" };
+  app = structuredClone(ENOUGH);
+  /** The installation that holds acme/shop. null: none does. */
+  held: (typeof ENOUGH & { suspended_at?: string }) | null = structuredClone(ENOUGH);
+
+  readonly fetch = async (input: string, init?: { method: string; body?: string }): Promise<Response> => {
+    const path = new URL(input).pathname;
+    this.calls.push(`${init?.method} ${path}`);
+    const missing = () => Response.json({ message: "Not Found" }, { status: 404 });
+    if (this.down) throw new Error("GitHub is down");
+    if (!this.key) return Response.json({ message: "Bad credentials" }, { status: 401 });
+    if (path === "/app")
+      return Response.json({
+        slug: "my-kitshn",
+        html_url: "https://github.com/apps/my-kitshn",
+        owner: this.owner,
+        ...this.app,
+      });
+    if (path === "/app/hook/config") {
+      if (!this.active) return missing();
+      this.hook = JSON.parse(init!.body!) as NonNullable<GitHub["hook"]>;
+      return Response.json({ ...this.hook, secret: "********" });
+    }
+    if (this.broken.has(path.slice("/repos/".length, -"/installation".length)))
+      return Response.json({ message: "Bad gateway" }, { status: 502 });
+    return this.held === null && path.startsWith("/repos/acme/")
+      ? missing()
+      : Response.json({
+          account: { login: "acme" },
+          html_url: ACCEPT,
+          suspended_at: null,
+          ...ENOUGH,
+          ...this.held,
+        });
+  };
+}
+
+let github: GitHub;
+let offset = 0;
+const passes = (ms: number) => void (offset += ms);
+beforeEach(() => {
+  github = new GitHub();
+  vi.stubGlobal("fetch", github.fetch);
+  offset = 0;
+  const clock = Date.now.bind(Date);
+  vi.spyOn(Date, "now").mockImplementation(() => clock() + offset);
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+async function seed() {
+  const object = await seedMap();
+  await runInDurableObject(stub(object), async (instance, { storage }) => {
+    putCard(
+      storage.sql,
+      card("shop", { roomId: "team", capabilities: { repo: { repo: "acme/shop", repoId: "777" } } }),
+    );
+    putCard(storage.sql, card("notes", { roomId: "team" }));
+    instance.app = { id: "1", key: KEY };
+    await instance.stopReconciler();
+  });
+  return object;
+}
+const pushes = {
+  on: "github.pushed",
+  where: { subject: "shop" },
+  handler: { kind: "op", op: "files.delete", input: { cardId: "notes", path: null } },
+};
+const pulls = { ...pushes, on: "github.pr_synced" };
+/** Subscribes, and answers what is still missing. */
+async function subscribe(object: string, spec: object = pushes, who = ana) {
+  const answer = await op(object, who, "subscriptions.create", spec);
+  expect(answer).toMatchObject({ ok: true });
+  return (answer.data?.["github"] ?? []) as string[];
+}
+/** What Health reads. */
+async function health(object: string) {
+  const response = await send(object, ana, "/api/installation");
+  expect(response.status).toBe(200);
+  const { github: gaps } = (await response.json()) as { github: { text: string; url: string | null }[] };
+  return gaps.map(({ text, url }) => (url === null ? text : `${text} ${url}.`));
+}
+/** What a list of the subscriptions says of GitHub. */
+const listed = async (object: string, who = ana) =>
+  (await op(object, who, "subscriptions.list", {})).data?.["github"] ?? [];
+const alarm = (object: string) => runInDurableObject(stub(object), (instance) => instance.alarm());
+
+async function sign(secret: string, body: string) {
+  const raw = new TextEncoder().encode(secret);
+  const key = await crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body)));
+  return `sha256=${[...mac].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+/** GitHub sends `event` to the Worker, signed with `secret`. */
+async function sends(object: string, secret: string, event = "push") {
+  const body = JSON.stringify({
+    ref: "refs/heads/main",
+    after: "a".repeat(40),
+    repository: { id: 777, full_name: "acme/shop", owner: { login: "acme" } },
+  });
+  const response = await githubWebhook(
+    new Request("https://kit.example.com/join/hooks/github", {
+      method: "POST",
+      body,
+      headers: {
+        "x-github-event": event,
+        "x-github-delivery": crypto.randomUUID(),
+        "x-hub-signature-256": await sign(secret, body),
+      },
+    }),
+    { GITHUB_APP_KEY: KEY },
+    stub(object),
+  );
+  return { status: response.status, body: await response.json() };
+}
+const TICK_PUSH = `GitHub does not tell kitshn about pushes yet. Tick Push on ${SETTINGS}/permissions.`;
+const NEVER_HEARD = `Everything looks right on the page of the GitHub App, but kitshn never heard from GitHub. Check Active under Webhook, and Recent Deliveries under Advanced, on ${SETTINGS}.`;
+
+describe("the first subscription to an event of GitHub", () => {
+  it("sets the address and a secret that the Worker takes, and no other secret", async () => {
+    const object = await seed();
+    expect(await subscribe(object)).toEqual([]);
+    expect(github.calls).toEqual(["GET /app", "PATCH /app/hook/config", "GET /repos/acme/shop/installation"]);
+    const { secret, ...rest } = github.hook!;
+    expect(rest).toEqual({
+      url: "https://kit.example.com/join/hooks/github",
+      content_type: "json",
+      insecure_ssl: "0",
+    });
+    expect(secret).toMatch(/^[0-9a-f]{64}$/);
+    expect(await sends(object, secret)).toEqual({
+      status: 202,
+      body: { ok: true, data: { cards: 1, deliveries: 1 } },
+    });
+    expect((await sends(object, `${secret}0`)).status).toBe(401);
+    // Nothing keeps the secret.
+    const kept = await inDb(object, (sql) =>
+      sql
+        .exec<{ value: string }>("SELECT value FROM meta")
+        .toArray()
+        .map((row) => row.value),
+    );
+    expect(kept.filter((value) => value.includes(secret))).toEqual([]);
+  });
+
+  it("goes on while GitHub is down, and the alarm repeats it after an hour", async () => {
+    const object = await seed();
+    github.down = true;
+    expect(await subscribe(object)).toEqual([
+      "GitHub did not answer, so kitshn could not check its webhook. It tries again in an hour.",
+    ]);
+    // It may repair itself, so Health is quiet.
+    expect(await health(object)).toEqual([]);
+    github.down = false;
+    await alarm(object);
+    expect(github.hook).toBeNull();
+    passes(HOUR);
+    await alarm(object);
+    expect(github.hook).not.toBeNull();
+  });
+
+  it("happens in the alarm when kitshn stopped before it asked GitHub", async () => {
+    const object = await seed();
+    await subscribe(object);
+    // The subscription is there, and what GitHub said is not.
+    await inDb(object, (sql) => deleteMeta(sql, "github_webhook"));
+    github.hook = null;
+    passes(HOUR);
+    await alarm(object);
+    expect(github.hook).not.toBeNull();
+  });
+});
+
+describe("the daily check", () => {
+  it("sets a changed address and the secret of a changed key on the next day", async () => {
+    const object = await seed();
+    await subscribe(object);
+    const { secret } = github.hook!;
+    const key = await newKey();
+    await runInDurableObject(stub(object), (instance) => {
+      instance.host = "new.example.com";
+      instance.app = { id: "1", key };
+    });
+    passes(DAY - 60_000);
+    await alarm(object);
+    expect(github.calls).toHaveLength(3);
+    passes(60_000);
+    // The check has its own wake, and the next one does the other work.
+    await alarm(object);
+    expect(github.hook!.url).toBe("https://new.example.com/join/hooks/github");
+    expect(github.hook!.secret).not.toBe(secret);
+    await alarm(object);
+    expect(github.calls).toHaveLength(6);
+    const due = await runInDurableObject(stub(object), (_, { storage }) => storage.getAlarm());
+    expect(due).toBeLessThanOrEqual(Date.now() + DAY);
+  });
+
+  it("wakes a quiet kitshn, in an hour after a failure", async () => {
+    // Away from midnight, when daily work of its own is due.
+    passes(DAY - (Date.now() % DAY) + 6 * HOUR);
+    const object = await seed();
+    github.down = true;
+    await subscribe(object);
+    const wake = (app: boolean) =>
+      runInDurableObject(stub(object), (instance, { storage }) => {
+        const { githubApp } = instance as unknown as { githubApp: () => unknown };
+        if (!app) Object.assign(instance, { githubApp: () => null });
+        const next = instance["nextAlarm"](storage.sql, Date.now(), null) ?? Infinity;
+        Object.assign(instance, { githubApp });
+        return next;
+      });
+    const { at } = JSON.parse((await inDb(object, (sql) => getMeta(sql, "github_webhook")))!) as {
+      at: number;
+    };
+    expect(await wake(true)).toBe(at + HOUR);
+    expect(await wake(false)).toBeGreaterThan(at + HOUR);
+  });
+
+  it("never happens without a subscription to an event of GitHub", async () => {
+    const object = await seed();
+    const other = { ...pushes, on: "job.ended", where: { subject: "notes" } };
+    expect(await subscribe(object, other)).toEqual([]);
+    passes(2 * DAY);
+    await alarm(object);
+    expect(await health(object)).toEqual([]);
+    expect(github.calls).toEqual([]);
+  });
+
+  it("ends with the last subscription, and so does the entry in Health", async () => {
+    const object = await seed();
+    github.app.events = [];
+    const created = await op(object, ana, "subscriptions.create", pushes);
+    expect(await health(object)).toEqual([TICK_PUSH]);
+    await op(object, ana, "subscriptions.delete", { subscriptionId: created.data?.["subscriptionId"] });
+    const calls = github.calls.length;
+    passes(2 * DAY);
+    await alarm(object);
+    expect(await health(object)).toEqual([]);
+    expect(github.calls).toHaveLength(calls);
+  });
+
+  it("waits for Resume in a kitshn that came back from a copy", async () => {
+    const object = await seed();
+    await subscribe(object);
+    const calls = github.calls.length;
+    await runInDurableObject(stub(object), (instance) => {
+      (instance as unknown as { returned: object | null }).returned = { resumedAt: null };
+    });
+    passes(2 * DAY);
+    await alarm(object);
+    expect(github.calls).toHaveLength(calls);
+  });
+});
+
+describe("what a person reads", () => {
+  it("names the box of the event that the subscription needs, until somebody ticks it", async () => {
+    const object = await seed();
+    github.app.events = [];
+    expect(await subscribe(object)).toEqual([TICK_PUSH]);
+    expect(await health(object)).toEqual([TICK_PUSH]);
+    github.app.events = ["push"];
+    passes(LOOK_AGAIN_MS);
+    expect(await health(object)).toEqual([]);
+  });
+
+  it("names each missing permission, and only those that a subscription needs", async () => {
+    const object = await seed();
+    github.app = { events: [], permissions: { contents: "read" } };
+    const dispatch = { op: "github.dispatch", input: { cardId: "shop", workflow: "pr.yml" } };
+    expect(await subscribe(object, { ...pulls, fallback: { when: "untrusted-fork", ...dispatch } })).toEqual([
+      `GitHub does not tell kitshn about pull requests yet. The GitHub App may not start workflows yet. Set Pull requests to Read-only, set Actions to Read and write and tick Pull request on ${SETTINGS}/permissions.`,
+    ]);
+    github.app = { ...ENOUGH, permissions: { ...ENOUGH.permissions, checks: "read" } };
+    const check = { op: "github.set_check_run", input: { cardId: "shop" } };
+    expect(await subscribe(object, { ...pushes, handler: { kind: "op", ...check } })).toEqual([
+      `The GitHub App may not write checks yet. Set Checks to Read and write on ${SETTINGS}/permissions.`,
+    ]);
+  });
+
+  it("sends the person to the installation for a permission that waits there", async () => {
+    const object = await seed();
+    github.held = { events: [], permissions: { metadata: "read" } };
+    const waits = `The new permissions of the GitHub App wait for acme. Accept them on ${ACCEPT}.`;
+    expect(await subscribe(object)).toEqual([waits]);
+    // As long as the page of the App lacks it, nobody can accept it.
+    github.app.events = [];
+    passes(LOOK_AGAIN_MS);
+    expect(await health(object)).toEqual([TICK_PUSH]);
+  });
+
+  it.each([
+    [
+      "no webhook at all",
+      () => (github.active = false),
+      `The webhook of the GitHub App is off. Tick Active and enter the Webhook URL https://kit.example.com/join/hooks/github on ${SETTINGS}.`,
+    ],
+    [
+      "no installation on the repo",
+      () => (github.held = null),
+      "The GitHub App has no access to acme/shop. Give it access on https://github.com/apps/my-kitshn/installations/new.",
+    ],
+    [
+      "a suspended installation",
+      () => (github.held!.suspended_at = "2026-12-01T00:00:00Z"),
+      `The GitHub App is suspended for acme. Change that on ${ACCEPT}.`,
+    ],
+    [
+      "a key that GitHub refuses",
+      () => (github.key = false),
+      "GitHub refuses the ID or the key of the GitHub App. Check both on https://github.com/settings/apps.",
+    ],
+    [
+      "an App of an organization",
+      () => {
+        github.owner = { login: "acme", type: "Organization" };
+        github.app.events = [];
+      },
+      "GitHub does not tell kitshn about pushes yet. Tick Push on https://github.com/organizations/acme/settings/apps/my-kitshn/permissions.",
+    ],
+  ])("says it for %s", async (_, breaks, text) => {
+    breaks();
+    const object = await seed();
+    expect(await subscribe(object)).toEqual([text]);
+    expect(await health(object)).toEqual([text]);
+  });
+
+  it("says in the deploy and in Health that kitshn has no GitHub App", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), (instance) => void (instance.app = null));
+    expect(await health(object)).toEqual([]);
+    const says = await subscribe(object);
+    expect(says).toEqual([expect.stringMatching(/^kitshn has no GitHub App.*KITSHN_GITHUB_APP_KEY\.$/)]);
+    expect(await health(object)).toEqual(says);
+    expect(github.calls).toEqual([]);
+  });
+
+  it("keeps what GitHub said when it gives no answer for one repo", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        card("two", { roomId: "team", capabilities: { repo: { repo: "acme/two", repoId: "778" } } }),
+      ),
+    );
+    github.app.events = [];
+    github.held = null;
+    github.broken.add("acme/shop");
+    const lost = (repo: string) =>
+      `The GitHub App has no access to ${repo}. Give it access on https://github.com/apps/my-kitshn/installations/new.`;
+    expect(await subscribe(object, { ...pushes, where: { subject: { room: "team" } } })).toEqual([
+      TICK_PUSH,
+      lost("acme/two"),
+    ]);
+    // An answer that it gave before stays until there is a newer one.
+    github.broken.clear();
+    passes(LOOK_AGAIN_MS);
+    const all = [TICK_PUSH, lost("acme/shop"), lost("acme/two")];
+    expect((await health(object)).toSorted()).toEqual(all.toSorted());
+    github.broken.add("acme/shop");
+    passes(LOOK_AGAIN_MS);
+    expect((await health(object)).toSorted()).toEqual(all.toSorted());
+  });
+
+  it("asks about every repo in turn when there are more than one check can ask about", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      for (let i = 0; i < 49; i++) {
+        const repo = { repo: `acme/r${i}`, repoId: String(1000 + i) };
+        putCard(sql, card(`r${i}`, { roomId: "team", capabilities: { repo } }));
+      }
+    });
+    const asked = () => github.calls.filter((call) => call.endsWith("/installation"));
+    await subscribe(object, { ...pushes, where: { subject: { room: "team" } } });
+    expect(new Set(asked()).size).toBe(40);
+    passes(DAY);
+    await alarm(object);
+    expect(asked()).toHaveLength(80);
+    expect(new Set(asked()).size).toBe(50);
+  });
+
+  it("answers a list too, and asks GitHub at most once a minute for it", async () => {
+    const object = await seed();
+    github.app.events = [];
+    await subscribe(object);
+    const calls = github.calls.length;
+    expect(await listed(object)).toEqual([TICK_PUSH]);
+    expect(github.calls).toHaveLength(calls);
+    // Somebody without a subscription of their own reads nothing of it.
+    expect(await listed(object, bob)).toEqual([]);
+    passes(LOOK_AGAIN_MS);
+    expect(await listed(object, bob)).toEqual([]);
+    expect(github.calls).toHaveLength(calls);
+    github.app.events = ["push"];
+    expect(await listed(object)).toEqual([]);
+    const repaired = github.calls.length;
+    expect(repaired).toBeGreaterThan(calls);
+    passes(LOOK_AGAIN_MS);
+    expect(await listed(object)).toEqual([]);
+    expect(github.calls).toHaveLength(repaired);
+  });
+
+  it("names no repo to a Member who may no longer see its card", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putCard(
+        sql,
+        card("two", { roomId: "team", capabilities: { repo: { repo: "acme/two", repoId: "778" } } }),
+      );
+      putWire(sql, wire("w-bob-team", { who: "bob", targetId: "team" }));
+    });
+    github.held = null;
+    const names = (lines: string[]) => new Set(lines.map((line) => /acme\/\w+/.exec(line)?.[0]));
+    expect(names(await subscribe(object, { ...pushes, where: { subject: { room: "team" } } }, bob))).toEqual(
+      new Set(["acme/shop", "acme/two"]),
+    );
+    await inDb(object, (sql) => {
+      deleteWire(sql, "w-bob-team");
+      putWire(sql, wire("w-bob-two", { who: "bob", targetKind: "card", targetId: "two", level: "view" }));
+    });
+    expect(names((await listed(object, bob)) as string[])).toEqual(new Set(["acme/two"]));
+    expect(names(await health(object))).toEqual(new Set(["acme/shop", "acme/two"]));
+  });
+
+  it("tries again in an hour after GitHub gave Health no answer", async () => {
+    // Away from midnight, when daily work of its own is due.
+    passes(DAY - (Date.now() % DAY) + 6 * HOUR);
+    const object = await seed();
+    github.app.events = [];
+    await subscribe(object);
+    // The first alarms of a new object do other work.
+    await runInDurableObject(stub(object), (_, { storage }) => storage.deleteAlarm());
+    passes(LOOK_AGAIN_MS);
+    github.down = true;
+    // What GitHub said before still counts.
+    expect(await health(object)).toEqual([TICK_PUSH]);
+    const { at } = JSON.parse((await inDb(object, (sql) => getMeta(sql, "github_webhook")))!) as {
+      at: number;
+    };
+    expect(await runInDurableObject(stub(object), (_, { storage }) => storage.getAlarm())).toBe(at + HOUR);
+  });
+
+  it("tells a Member only about their own subscriptions, and an owner about all", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putRoom(sql, { id: "bobs", parentRoomId: null, name: "Bobs" });
+      const repo = { repo: "bob/own", repoId: "888" };
+      putCard(sql, card("own", { roomId: "bobs", capabilities: { repo } }));
+      putWire(sql, wire("w-bob", { who: "bob", targetId: "bobs" }));
+    });
+    github.held = null;
+    const lost =
+      "The GitHub App has no access to acme/shop. Give it access on https://github.com/apps/my-kitshn/installations/new.";
+    expect(await subscribe(object)).toEqual([lost]);
+    const own = {
+      ...pushes,
+      where: { subject: "own" },
+      handler: { kind: "op", op: "files.delete", input: { cardId: "own", path: null } },
+    };
+    expect(await subscribe(object, own, bob)).toEqual([]);
+    expect(github.calls).toContain("GET /repos/bob/own/installation");
+    expect(await health(object)).toEqual([lost]);
+  });
+
+  it("repeats it in a deploy that changes nothing, and asks GitHub no more once all is there", async () => {
+    const object = await seed();
+    github.app.events = [];
+    const recipe = { repo: "shop", source: "acme/shop", name: "build" };
+    const replace = (expected: object[]) =>
+      op(object, ana, "subscriptions.replace", {
+        repo: "shop",
+        source: "acme/shop",
+        expected,
+        keep: [],
+        specs: [{ ...pushes, recipe }],
+      });
+    expect((await replace([])).data).toEqual({ changed: 1, github: [TICK_PUSH] });
+    expect((await replace([])).data).toEqual({ changed: 0, github: [TICK_PUSH] });
+    github.app.events = ["push"];
+    passes(LOOK_AGAIN_MS);
+    expect((await replace([])).data).toEqual({ changed: 0 });
+    const calls = github.calls.length;
+    expect((await replace([])).data).toEqual({ changed: 0 });
+    expect(github.calls).toHaveLength(calls);
+  });
+});
+
+describe("a message with a correct signature", () => {
+  it("ends the entry that says that nothing ever came", async () => {
+    const object = await seed();
+    await subscribe(object);
+    // Nobody pushed yet, so for a day it says nothing.
+    expect(await health(object)).toEqual([]);
+    passes(DAY);
+    expect(await health(object)).toEqual([NEVER_HEARD]);
+    expect((await sends(object, "a secret of somebody else", "ping")).status).toBe(401);
+    expect(await health(object)).toEqual([NEVER_HEARD]);
+    expect((await sends(object, github.hook!.secret, "ping")).status).toBe(200);
+    expect(await health(object)).toEqual([]);
+  });
+
+  it("counts only since the present address and secret are in place", async () => {
+    const object = await seed();
+    await subscribe(object);
+    await sends(object, github.hook!.secret);
+    await runInDurableObject(stub(object), (instance) => void (instance.host = "new.example.com"));
+    passes(DAY);
+    await alarm(object);
+    expect(github.hook!.url).toContain("new.example.com");
+    passes(DAY);
+    // The message of the first day went to the old address.
+    expect(await health(object)).toEqual([NEVER_HEARD]);
+    await sends(object, github.hook!.secret);
+    expect(await health(object)).toEqual([]);
+  });
+
+  it("counts for a new setup also on the day of the last message", async () => {
+    const object = await seed();
+    await subscribe(object);
+    passes(DAY - HOUR);
+    await sends(object, github.hook!.secret);
+    await runInDurableObject(stub(object), (instance) => void (instance.host = "new.example.com"));
+    passes(HOUR);
+    await alarm(object);
+    await sends(object, github.hook!.secret);
+    passes(DAY);
+    expect(await health(object)).toEqual([]);
+  });
+
+  it("writes the time at most once a day", async () => {
+    const object = await seed();
+    await subscribe(object);
+    const heard = () => inDb(object, (sql) => getMeta(sql, GITHUB_HEARD_KEY));
+    await sends(object, github.hook!.secret);
+    const first = await heard();
+    expect(Number(first)).toBeGreaterThan(0);
+    passes(DAY - 60_000);
+    await sends(object, github.hook!.secret, "issues");
+    expect(await heard()).toBe(first);
+    passes(60_000);
+    await sends(object, github.hook!.secret, "issues");
+    expect(Number(await heard())).toBeGreaterThanOrEqual(Number(first) + DAY);
+  });
+});
+
+it("reads a state that an unknown version wrote as none", async () => {
+  const object = await seed();
+  await inDb(object, (sql) => putMeta(sql, "github_webhook", '{"at":"soon"}'));
+  expect(await subscribe(object)).toEqual([]);
+  expect(github.hook).not.toBeNull();
+});

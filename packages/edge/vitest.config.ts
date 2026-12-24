@@ -19,6 +19,7 @@ const kernelTests = [
   "test/v3-own-requests.test.ts",
   "test/v3-run-restarts.test.ts",
   "test/v3-http-actions.test.ts",
+  "test/v3-github-hook.test.ts",
   "test/v3-key-expiry.test.ts",
   "test/v3-driver-move.test.ts",
   "test/v3-publish.test.ts",

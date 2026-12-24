@@ -106,7 +106,12 @@ describe("syncSubscriptions", () => {
     other: { service: { command: ["y"] }, subscriptions: { kept: spec("kept") } },
   } as unknown as Apps;
 
-  const fake = (repoCards: readonly string[], existing: readonly SubscriptionView[]) => {
+  const fake = (
+    repoCards: readonly string[],
+    existing: readonly SubscriptionView[],
+    replaced: object = { changed: 3 },
+    listed: object = {},
+  ) => {
     const calls: [string, unknown][] = [];
     const answers: Record<string, unknown> = {
       "state.read": {
@@ -118,8 +123,8 @@ describe("syncSubscriptions", () => {
           capabilities: { repo: { config: { repo: "O/App", repoId: "9" } } },
         })),
       },
-      "subscriptions.list": { subscriptions: existing },
-      "subscriptions.replace": { changed: 3 },
+      "subscriptions.list": { subscriptions: existing, ...listed },
+      "subscriptions.replace": replaced,
     };
     const client = {
       server: "https://k.example",
@@ -141,6 +146,38 @@ describe("syncSubscriptions", () => {
       },
     };
   };
+
+  it("says what GitHub still lacks in each deploy, and one that changes nothing only reads", async () => {
+    const line = "GitHub does not tell kitshn about pushes yet. Tick Push on https://github.com/x.";
+    const pushed = (on: string) =>
+      ({
+        app: {
+          service: { command: ["x"] },
+          subscriptions: { ci: { on, where: {}, runOn: "mac-1", handler: { kind: "command", run: "make" } } },
+        },
+      }) as unknown as Apps;
+    for (const [on, says] of [
+      ["github.pushed", [`kitshn: ${line}`]],
+      ["service.crashed", []],
+    ] as const) {
+      const github = { github: [line] };
+      const first = fake(["repo-1"], [], { changed: 1, ...github }, github);
+      const once = io();
+      await syncSubscriptions(first.client, once.io, pushed(on), { app: "app-card" }, APP, null);
+      expect(once.lines.err).toEqual(says);
+      const sent = first.calls.find(([name]) => name === "subscriptions.replace")?.[1] as {
+        specs: SubscriptionSpec[];
+      };
+      const again = fake(["repo-1"], [view("s-ci", "m-me", sent.specs[0]!)], { changed: 0 }, github);
+      const { lines, io: cliIo } = io();
+      expect(await syncSubscriptions(again.client, cliIo, pushed(on), { app: "app-card" }, APP, null)).toBe(
+        "ok",
+      );
+      expect(lines).toEqual({ out: [], err: says });
+      // A replacement checks every share again, so it could refuse a deploy that changes nothing.
+      expect(again.calls.map(([name]) => name)).toEqual(["state.read", "subscriptions.list"]);
+    }
+  });
 
   it("fills the subject, the repo card of a function and the recipe marker, and keeps skipped apps", async () => {
     const { client, calls } = fake(

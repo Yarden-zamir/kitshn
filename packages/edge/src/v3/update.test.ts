@@ -685,13 +685,12 @@ describe.concurrent("the one write of an update", { timeout: 60_000 }, () => {
       const cloud = cloudflare({ fresh: () => ({ files: false }), settingsOf });
       const before = cloud.secrets();
       const { status, out } = await update(cloud, {
-        env: { KITSHN_SET_TOKEN: "1", KITSHN_GITHUB_WEBHOOK_SECRET: "hook", KITSHN_V3_RECONCILE: "0" },
+        env: { KITSHN_SET_TOKEN: "1", KITSHN_V3_RECONCILE: "0" },
       });
       expect(status).toBe(3);
       expect(cloud.uploads()).toHaveLength(1);
       const changed = {
         CLOUDFLARE_API_TOKEN: TOKEN,
-        GITHUB_WEBHOOK_SECRET: "hook",
         KITSHN_V3_RECONCILE: "0",
         ACCESS_PASSKEY_AUD: expect.stringMatching(/^aud-/) as string,
       };
@@ -710,7 +709,7 @@ describe.concurrent("the one write of an update", { timeout: 60_000 }, () => {
       const next = await update(cloud);
       expect(next.status, next.err).toBe(0);
       expect(cloud.secrets()).toEqual({ ...before, ...changed });
-      expect(next.out).toContain("ok:      Worker secret GITHUB_WEBHOOK_SECRET");
+      expect(next.out).toContain("ok:      Worker secret CLOUDFLARE_API_TOKEN");
     },
   );
 
