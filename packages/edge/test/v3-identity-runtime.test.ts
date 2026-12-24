@@ -819,10 +819,15 @@ scenario(
   "disabled rollout preserves legacy operations and refuses identity routes",
   async ({ admin, flags, room }) => {
     flags.enabled = false;
-    expect((await admin.post("inbox")).status).toBe(404);
-    expect((await admin.op("room.rename", input)).status).toBe(403);
-    expect((await admin.legacy("/op/room.rename", input)).status).toBe(200);
+    const inbox = await admin.post("inbox");
+    expect([inbox.status, inbox.headers.get("Kitshn-Identity")]).toEqual([404, "off"]);
+    // The command line of somebody who signed in before goes on, without the request that it waited for.
+    expect((await admin.op("room.rename", input, crypto.randomUUID())).status).toBe(403);
+    expect(room()).toBe("Garden");
+    expect((await admin.op("room.rename", input)).status).toBe(200);
     expect(room()).toBe("Orchard");
+    expect(await (await admin.op("state.read", {})).json()).toMatchObject({ ok: true });
+    expect((await admin.legacy("/op/room.rename", { ...input, name: "Garden" })).status).toBe(200);
   },
 );
 

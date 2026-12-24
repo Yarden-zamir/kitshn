@@ -5366,17 +5366,21 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(400, "invalid", `Send a list of at most ${MAX_ENV_CHECK_CARDS} card IDs.`);
       checkIds = parsed.value.cardIds;
     }
+    // A command line keeps its login when an owner turns combined approvals off. Without them it is an ordinary call.
+    const plain = request.headers.has("Kitshn-Login") && parentId === undefined && !this.identityBindings();
     const mapRead =
+      !plain &&
       ((url.pathname === STATE_PATH && request.method === "GET") || checkIds !== undefined) &&
       request.headers.get("Kitshn-Identity") === "1";
     const identityDispatch =
-      (!mapRead && request.headers.has("Kitshn-Identity")) ||
-      (parentId !== undefined && !automated) ||
-      request.headers.has("Kitshn-Login") ||
-      (postOp &&
-        forwarded.value.verifier !== "person" &&
-        hasLoginCookie(request.headers) &&
-        !!this.identityBindings()?.runtime);
+      !plain &&
+      ((!mapRead && request.headers.has("Kitshn-Identity")) ||
+        (parentId !== undefined && !automated) ||
+        request.headers.has("Kitshn-Login") ||
+        (postOp &&
+          forwarded.value.verifier !== "person" &&
+          hasLoginCookie(request.headers) &&
+          !!this.identityBindings()?.runtime));
     if (identityDispatch && forwarded.value.verifier !== "person")
       return error(403, "refused", "Verified dispatch requires a person.");
     const mapRuntime = mapRead ? this.identityRuntime()?.bindings.runtime : undefined;
