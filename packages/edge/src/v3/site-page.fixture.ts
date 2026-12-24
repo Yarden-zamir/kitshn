@@ -110,19 +110,17 @@ export class SiteBrowser {
     return new SiteBrowser(cloudflare, await chromium.launch({ args }), () => server.close());
   }
 
-  /** What the page of the Site says to this person. */
+  /** What the page of the Site says to this person, or null while the Site does not let them in yet. */
   async visit(host: string, email: string) {
     const app = this.cloudflare.lists["apps"]!.find((each) => each["domain"] === host);
-    if (app === undefined) throw new Error(`Access knows no ${host}`);
+    if (app === undefined) return null;
     const context = await this.browser.newContext({ ignoreHTTPSErrors: true });
     const url = `https://${host}`;
     const value = await this.cloudflare.login({ email }, String(app["aud"]));
     await context.addCookies([{ name: "CF_Authorization", value, url, httpOnly: true, secure: true }]);
     try {
       const page = await context.newPage();
-      const answer = await page.goto(url);
-      if (answer?.status() !== 200)
-        throw new Error(`${url}: HTTP ${answer?.status()} ${await answer?.text()}`);
+      if ((await page.goto(url))?.status() !== 200) return null;
       // As text, because Vitest rewrites the `import()` of a function.
       await page.evaluate(`import("/_kitshn/sdk.js").then((sdk) => void (globalThis.kitshn = sdk.default))`);
       return await page.evaluate(visit, WEBHOOK_SECRET);
