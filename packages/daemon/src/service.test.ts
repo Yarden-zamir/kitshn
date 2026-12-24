@@ -241,32 +241,42 @@ describe("service logs and restart", () => {
   });
 
   it.skipIf(process.platform === "win32")(
-    "restarts the daemon of a Mac, and loads its service file again only when launchd does not run it",
+    "restarts the daemon of a Mac, and loads its service file again only when launchd refuses to run it",
     () => {
       const folder = tempFolder();
       const log = join(folder, "log");
-      const restart = (state: string) => {
+      const tool = (name: string, script: string) =>
+        writeFileSync(join(folder, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+      tool("sleep", "");
+      /** `state`: what launchd says after `kickstart`; null: the service is not loaded. */
+      const restart = (state: string | null, plutil = "exit 0") => {
         rmSync(log, { force: true });
-        const tool = (name: string, script: string) =>
-          writeFileSync(join(folder, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-        tool("sleep", "");
-        // `kickstart` says 0 also for a program that launchd refuses to start. `bootstrap` fails while the old one ends.
+        tool("plutil", plutil);
+        // `kickstart` says 0 also for a program that launchd refuses. `bootstrap` fails while the old one ends.
         tool(
           "launchctl",
-          `echo "$@" >> '${log}'\necho "state = ${state}"\n[ "$1" != bootstrap ] || [ "$(grep -c bootstrap '${log}')" -gt 2 ]`,
+          `echo "$@" >> '${log}'
+case $1 in
+  print) ${state === null ? "exit 113" : `echo "${state}"`} ;;
+  bootstrap) [ "$(grep -c bootstrap '${log}')" -gt 2 ] ;;
+esac`,
         );
         const steps = serviceRestart("darwin", "/a b.plist", 501);
         // The daemon ends the command that asked for its restart, so the step goes on without it.
         expect(steps).toEqual([{ argv: expect.anything(), mayFail: false, alone: true }]);
         const [program = "", ...args] = steps[0]!.argv;
-        expect(spawnSync(program, args, { env: { PATH: `${folder}:/usr/bin:/bin` } }).status).toBe(0);
-        return readFileSync(log, "utf8").trim().split("\n");
+        spawnSync(program, args, { env: { PATH: `${folder}:/usr/bin:/bin` } });
+        return readFileSync(log, "utf8").trim().split("\n").slice(2);
       };
-      const service = "gui/501/com.kitshn.daemon";
-      const asks = [`kickstart -k ${service}`, `print ${service}`];
-      expect(restart("running")).toEqual(asks);
       const load = "bootstrap gui/501 /a b.plist";
-      expect(restart("spawn scheduled")).toEqual([...asks, `bootout ${service}`, load, load, load]);
+      const again = ["bootout gui/501/com.kitshn.daemon", load, load, load];
+      const refused = "state = spawn scheduled; last exit code = 78: EX_CONFIG";
+      expect(restart(refused)).toEqual(again);
+      expect(restart(null)).toEqual(again);
+      // The program runs, or launchd starts it again by itself.
+      expect(restart("state = running; last exit code = 78: EX_CONFIG")).toEqual([]);
+      expect(restart("state = spawn scheduled; last exit code = 1")).toEqual([]);
+      expect(restart(refused, "exit 1")).toEqual([]);
     },
   );
 

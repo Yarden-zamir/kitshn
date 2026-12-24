@@ -440,13 +440,16 @@ export function serviceCommands(platform: Platform, file: string, uid: number, b
 }
 
 /**
- * Restarts the daemon of the domain `$0`. Once the plist `$1` differs from the definition that launchd holds, launchd
- * can refuse each start of the program, and `kickstart` still ends with 0. So when the program does not run, this loads
- * the file again. Not before: with a file that cannot load, `bootout` would end a daemon that runs for good.
+ * Restarts the daemon of the domain `$0`. After the plist `$1` changed, launchd can refuse each start of the program
+ * with 78 (EX_CONFIG), and `kickstart` still ends with 0. Only then, or when the service is not loaded, this loads the
+ * file again. After any other failure launchd starts the program again by itself, and with a file that cannot load,
+ * `bootout` would take the daemon away for good.
  */
 const MAC_RESTART = `launchctl kickstart -k "$0/com.kitshn.daemon"
 sleep 3
-launchctl print "$0/com.kitshn.daemon" | grep -q "state = running" && exit 0
+state=$(launchctl print "$0/com.kitshn.daemon" || echo "last exit code = 78")
+case $state in *"state = running"*) exit 0 ;; *"last exit code = 78"*) ;; *) exit 0 ;; esac
+plutil -lint -s "$1" || exit 1
 launchctl bootout "$0/com.kitshn.daemon"
 for try in 1 2 3 4 5 6 7 8 9 10; do
   launchctl bootstrap "$0" "$1" && exit 0
