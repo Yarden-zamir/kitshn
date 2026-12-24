@@ -121,7 +121,7 @@ function Readers({ machine: { name, readers } }: { readonly machine: MachineToCh
         <strong>{name} keeps the last 14 copies.</strong> Everybody who can run commands on {name} can read
         them{now.length > 0 && `: ${namesOf(now)}`}.
         {later.length > 0 && ` After an approval also ${namesOf(later)}.`} So can each program that runs there
-        under the account of kitshn, such as an agent.
+        under the account of kitshn, such as an agent, and whoever may deploy such an app.
       </p>
       <p>They see names, addresses, access and settings. The secrets stay locked without the recovery key.</p>
     </div>

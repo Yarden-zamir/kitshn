@@ -35,7 +35,7 @@ Each download and each look at the key asks for your passkey, and every owner ge
 
 ### Also keep the copies on a machine
 
-A machine can keep the copies for you, so you need not remember to save one. Under **Settings → Copies**, choose **Choose a machine**. The window names everybody who can run commands on that machine, because they can read the copies there. The secrets stay locked without the recovery key. Confirm with your passkey. History has an entry, and every owner gets a message.
+A machine can keep the copies for you, so you need not remember to save one. Under **Settings → Copies**, choose **Choose a machine**. The window names everybody who can run commands on that machine, because they can read the copies there. Each program under the same account can read them too, and so can whoever may deploy a `service` app there. The secrets stay locked without the recovery key. Confirm with your passkey. History has an entry, and every owner gets a message.
 
 - The machine keeps the newest 14 copies. It fetches each new one, and what it missed while it was offline.
 - kitshn never picks another machine by itself. If another computer takes the place of this one, choose it again.
