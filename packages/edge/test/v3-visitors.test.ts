@@ -412,6 +412,35 @@ describe("the list of visitors", () => {
   });
 });
 
+describe("the entries of a collection", () => {
+  it("say which of their authors are blocked, only to control and only beside an entry of a visitor", async () => {
+    const { cardId, idOf, add } = await open("visitors-rows", {
+      ...ACTIVE,
+      collections: { asks: { rules: { ...rules, read: "view" } } },
+    });
+    const [eve, fred] = [await idOf(EVE), await idOf(FRED)];
+    const [uses, member] = ["uses-rows@example.com", "member-rows@example.com"];
+    await wire(cardId, await person(uses), "view");
+    await wire(cardId, await person(member), "control");
+    const rows = async (email: string | null = null) =>
+      (await op("site.rows_list", { cardId, collection: "asks" }, email)).data as Record<string, any>;
+    await add(member);
+    expect(await rows()).not.toHaveProperty("blocked");
+    await add(EVE);
+    await add(FRED);
+    expect(await rows()).toMatchObject({ blocked: [] });
+    await block(cardId, eve);
+    // Blocked, and without an entry here.
+    await block(cardId, `visitor-${"0".repeat(40)}`);
+    expect((await rows())["rows"].map((row: { createdBy: string }) => row.createdBy)).toContain(fred);
+    expect(await rows()).toMatchObject({ blocked: [eve] });
+    expect(await rows(member)).toMatchObject({ blocked: [eve] });
+    const seen = await rows(uses);
+    expect(seen["rows"]).toHaveLength(3);
+    expect(seen).not.toHaveProperty("blocked");
+  });
+});
+
 describe("the share of the day", () => {
   const counts = (cardId: string) =>
     sqlOf(cardId, (sql) =>

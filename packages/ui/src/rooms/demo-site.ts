@@ -224,6 +224,18 @@ export function demoSites({
   const kv = (cardId: CardId): EntryView =>
     state.get(cardId) ?? { value: null, version: 0, updatedAt: null, updatedBy: null };
   const stored = (cardId: CardId) => state.get(cardId);
+  const { authors, blocked, ...visitors } = demoVisitors(wait, site, record);
+  rows.push(
+    ...authors.map((id, at) =>
+      row(
+        "guestbook",
+        `r-1${at}`,
+        { name: "???", note: "Buy cheap boots at boots.example" },
+        id,
+        50 * MINUTE,
+      ),
+    ),
+  );
 
   return {
     async configure(cardId, active) {
@@ -252,13 +264,16 @@ export function demoSites({
       await wait();
       site(cardId);
       const where = Object.entries(query.where ?? {});
+      const found = rows.filter(
+        (each) =>
+          each.collection === query.collection && where.every(([field, value]) => each.data[field] === value),
+      );
       return {
-        rows: rows.filter(
-          (each) =>
-            each.collection === query.collection &&
-            where.every(([field, value]) => each.data[field] === value),
-        ),
+        rows: found,
         cursor: null,
+        ...(found.some(({ createdBy }) => authors.includes(createdBy ?? "")) && {
+          blocked: blocked(),
+        }),
       };
     },
     async deleteRow(cardId, collection, id) {
@@ -301,7 +316,7 @@ export function demoSites({
       deliveries = [next, ...deliveries.filter((each) => each.id !== deliveryId)];
       return next;
     },
-    ...demoVisitors(wait, site, record),
+    ...visitors,
     async time() {
       await wait();
       return { unable: null, earliest: Date.now() - 30 * DAY, last: change?.last ?? null };

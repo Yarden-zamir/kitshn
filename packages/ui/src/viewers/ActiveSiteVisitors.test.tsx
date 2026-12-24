@@ -105,6 +105,65 @@ describe("the visitors of a Site", () => {
   });
 });
 
+describe("an entry in Data", () => {
+  const data = async (state: string, viewer?: string) => {
+    window.history.replaceState(null, "", `/?visitors=${state}`);
+    const calls = show(undefined, viewer);
+    await userEvent.click(
+      within(screen.getByRole("group", { name: "Active Site section" })).getByRole("button", {
+        name: "Data",
+      }),
+    );
+    const rows = await screen.findByRole("list", { name: "Rows of guestbook" });
+    return { ...calls, rows };
+  };
+  const words = (rows: HTMLElement) =>
+    within(rows)
+      .getAllByRole("listitem")
+      .map((item) =>
+        within(item)
+          .getAllByRole("button")
+          .map((button) => button.textContent),
+      );
+
+  it("offers Block for its author, and Unblock for a blocked one, with the result of Visitors", async () => {
+    const { rows, block, unblock, notice } = await data("some");
+    // Two of the entries are of Members.
+    expect(words(rows)).toEqual([["Delete"], ["Delete"], ["Delete", "Block"], ["Delete", "Unblock"]]);
+    const [button] = within(rows).getAllByRole("button", { name: /^Block visitor-/ });
+    const id = button!.getAttribute("aria-label")!.slice("Block ".length);
+    await userEvent.click(button!);
+    expect(block).toHaveBeenCalledWith(SITE, id);
+    expect(notice).toHaveBeenLastCalledWith("Blocked. The Site is closed for this visitor.");
+    const back = await within(rows).findByRole("button", { name: `Unblock ${id}` });
+    await userEvent.click(tab()!);
+    expect(await screen.findByRole("button", { name: `Unblock ${id}` })).toBeTruthy();
+    expect(back).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: `Unblock ${id}` }));
+    expect(unblock).toHaveBeenCalledWith(SITE, id);
+  });
+
+  it("keeps Block while the Site did not confirm it", async () => {
+    const { rows, notice } = await data("lost");
+    const button = within(rows).getByRole("button", { name: /^Block visitor-/ });
+    await userEvent.click(button);
+    await waitFor(() => expect(notice).toHaveBeenCalledWith(expect.stringContaining("Press Block again")));
+    expect(document.contains(button)).toBe(true);
+  });
+
+  it("offers neither without control of the Site", async () => {
+    // dana views the Room of the Site.
+    const { rows } = await data("some", "dana");
+    expect(within(rows).getAllByRole("listitem")).toHaveLength(4);
+    expect(within(rows).queryAllByRole("button", { name: /lock/ })).toEqual([]);
+  });
+
+  it("offers neither when kitshn does not say who is blocked", async () => {
+    const { rows } = await data("");
+    expect(words(rows)).toEqual([["Delete"], ["Delete"]]);
+  });
+});
+
 describe("the contact for a closed sign-in", () => {
   it("shows what a stranger reads, takes only an address, and goes with the whole config", async () => {
     const { configure } = show();

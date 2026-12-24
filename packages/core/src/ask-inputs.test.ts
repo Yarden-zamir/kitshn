@@ -35,6 +35,8 @@ const names: AskNames = {
   preview: () => false,
   proxies: () => [],
   previousRelease: () => null,
+  starts: () => [],
+  machine: () => null,
   backupTime: () => null,
 };
 const SECRET = "s3cret";

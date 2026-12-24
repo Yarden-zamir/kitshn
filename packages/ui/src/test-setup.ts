@@ -46,7 +46,10 @@ afterEach(() => {
   cleanup();
   resetReload();
   screenOf.shows = () => true;
-  // The map keeps its lens per tab in sessionStorage (rooms/lenses.ts): each test starts on a fresh tab.
-  // Files that run in plain Node (`@vitest-environment node`) have no sessionStorage on every Node version.
-  if (typeof window !== "undefined") window.sessionStorage.clear();
+  // Each test starts in a fresh browser. New storage and not `clear()`: happy-dom keeps a method on the storage from its
+  // first use on, so a later spy on `Storage.prototype` does nothing, and it never gives up a spy on the storage itself.
+  // Files that run in plain Node (`@vitest-environment node`) have no window.
+  if (typeof window !== "undefined")
+    for (const name of ["localStorage", "sessionStorage"] as const)
+      Object.defineProperty(window, name, { value: new Storage(), configurable: true });
 });

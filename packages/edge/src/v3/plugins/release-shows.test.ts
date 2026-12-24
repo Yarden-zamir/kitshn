@@ -27,6 +27,8 @@ const names = (features: ActiveConfig = {}, open = false): AskNames => ({
   preview: () => false,
   proxies: () => [],
   previousRelease: () => null,
+  starts: () => [],
+  machine: () => null,
   backupTime: () => null,
 });
 /** The page of `manifest` on a machine, after `before` or as the first version. */

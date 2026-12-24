@@ -1,0 +1,220 @@
+// `access/signed-in`: an upload to a Site can start a command on a machine (`site.uploaded`), and strangers can upload to
+// a Site that is open to them. One rule says who of them can start what, for the page of a request and for the map. Pure
+// and free of `effect`.
+import { uploadRulesOf } from "./active-features.ts";
+import type { UploadsConfig } from "./active-site.ts";
+import { joined, said, type Said } from "./ask-inputs.ts";
+import { effectiveAudience, isFullGrant } from "./audience.ts";
+import { KERNEL_SETS } from "./auto-sets.ts";
+import { capabilityConfig } from "./card.ts";
+import type { SubscriptionSpec } from "./event-ops.ts";
+import {
+  EVERYONE_MEMBER_ID,
+  atLeast,
+  cardTarget,
+  isMachineCard,
+  targetKey,
+  type Card,
+  type CardId,
+  type Graph,
+  type Level,
+  type Target,
+  type Wire,
+  type WireId,
+} from "./model.ts";
+import { resolveRunOnRef } from "./run-on.ts";
+import { signedInLevel, takesSignedIn } from "./signed-in.ts";
+
+/** `everyone` needs no login, so it covers `signed-in` too. */
+export type Strangers = "everyone" | "signed-in";
+
+/** What a handler runs, and where. */
+export interface UploadRun {
+  readonly handler:
+    | { readonly kind: "command"; readonly run: string }
+    | { readonly kind: "recipe"; readonly export: string }
+    | { readonly kind: "op"; readonly op: string };
+  readonly runOn?: SubscriptionSpec["runOn"] | undefined;
+  readonly fallback?: { readonly when: string; readonly op: string } | undefined;
+}
+/** What decides about a handler that stands on the map. */
+export interface UploadHandler extends UploadRun {
+  readonly on: SubscriptionSpec["on"];
+  readonly where: Pick<SubscriptionSpec["where"], "subject">;
+}
+
+/** A change of the map before somebody makes it. A grant has no limits: one with limits gives strangers no Site. */
+export type StartChange =
+  | {
+      readonly grant: {
+        readonly targetKind: Target["targetKind"];
+        readonly targetId: string;
+        readonly who: readonly string[];
+        readonly level: Level;
+      };
+    }
+  | { readonly uploads: { readonly cardId: string; readonly create: Level } };
+
+function after(graph: Graph, change: StartChange): Graph {
+  if ("uploads" in change) {
+    const card = graph.cards.get(change.uploads.cardId as CardId);
+    if (card === undefined) return graph;
+    const uploads = { enabled: true, create: change.uploads.create };
+    const data = { version: 1, config: { uploads }, grantedBy: null };
+    const next = { ...card, capabilities: { ...card.capabilities, data } };
+    return { ...graph, cards: new Map(graph.cards).set(card.id, next) };
+  }
+  const { targetKind, targetId, level } = change.grant;
+  const on = { targetKind, targetId } as Target;
+  const wires = change.grant.who
+    .filter((id) => graph.members.has(id as Wire["who"]))
+    .map((id): Wire => ({
+      ...on,
+      id: `(new) ${id}` as WireId,
+      who: id as Wire["who"],
+      level,
+      ops: null,
+      needsPasskey: false,
+      asks: null,
+      endsAt: null,
+    }));
+  const key = targetKey(on);
+  return {
+    ...graph,
+    wiresOn: new Map(graph.wiresOn).set(key, [...(graph.wiresOn.get(key) ?? []), ...wires]),
+  };
+}
+
+/** The Sites that strangers can upload to, with the widest group of them. Only kitshn itself sends `site.uploaded`. */
+function reached(graph: Graph, now: number): Map<CardId, Strangers> {
+  const sites = new Map<CardId, Strangers>();
+  for (const card of graph.cards.values()) {
+    const uploads = capabilityConfig(card, "data")?.["uploads"] as UploadsConfig | undefined;
+    if (uploads?.enabled !== true || !takesSignedIn(graph, cardTarget(card.id))) continue;
+    const { create } = uploadRulesOf(uploads);
+    const may = (level: Level | null) => level !== null && atLeast(level, create);
+    const { grants } = effectiveAudience(graph, cardTarget(card.id), now);
+    if (grants.some((each) => each.leafId === EVERYONE_MEMBER_ID && isFullGrant(each) && may(each.level)))
+      sites.set(card.id, "everyone");
+    else if (may(signedInLevel(graph, card.id, now))) sites.set(card.id, "signed-in");
+  }
+  return sites;
+}
+
+/** The Sites that strangers can upload to, or with `change` only the ones that it opens to more of them. */
+export function openUploads(graph: Graph, now: number, change?: StartChange): ReadonlyMap<CardId, Strangers> {
+  if (change === undefined) return reached(graph, now);
+  const before = reached(graph, now);
+  const sites = reached(after(graph, change), now);
+  for (const [id, who] of before) if (who === "everyone" || who === sites.get(id)) sites.delete(id);
+  return sites;
+}
+
+/** Whether a subject covers the card: the card itself, or its Room or the Room of its Folder. */
+export function coversCard(
+  graph: Graph,
+  { id, roomId }: Card,
+  subject: SubscriptionSpec["where"]["subject"],
+): boolean {
+  if (typeof subject === "string") return subject === id;
+  return roomId === subject.room || graph.rooms.get(roomId)?.parentRoomId === subject.room;
+}
+
+export interface StrangerStart<H> {
+  readonly cardId: CardId;
+  readonly who: Strangers;
+  readonly handler: H;
+}
+/** Who of the strangers can start what, or with `change` what it newly lets them start. */
+export function strangersStart<H extends UploadHandler>(
+  graph: Graph,
+  now: number,
+  /** Runs only when strangers can upload: it reads the database. */
+  handlers: () => readonly H[],
+  change?: StartChange,
+): readonly StrangerStart<H>[] {
+  const sites = openUploads(graph, now, change);
+  if (sites.size === 0) return [];
+  const uploads = handlers().filter(({ on }) => on === "site.uploaded");
+  return [...sites].flatMap(([cardId, who]) =>
+    uploads
+      .filter(({ where }) => coversCard(graph, graph.cards.get(cardId)!, where.subject))
+      .map((handler) => ({ cardId, who, handler })),
+  );
+}
+
+/** A command that this reader may not read (K-2111). Who controls the card still sees that it is one. */
+export const HIDDEN_RUN = "(a command that you cannot read)";
+
+/** A machine or a group of machines by its name. null: the reader may not see it. */
+export type MachineName = (ref: string) => { readonly name: Said; readonly group: boolean } | null;
+
+/**
+ * The names of the machines that `runOn` holds, found as a run finds them. Both functions answer null for what stays
+ * hidden. The map of a person can hold a machine without its Member, so its card counts first.
+ */
+export const machineNames =
+  (
+    graph: Graph,
+    cardName: (id: string) => Said | null,
+    groupName: (id: string) => Said | null,
+  ): MachineName =>
+  (ref) => {
+    const card = graph.cards.get(ref as CardId);
+    const found = resolveRunOnRef(graph, ref);
+    const member = "problem" in found ? undefined : graph.members.get(found.member);
+    let id = card && isMachineCard(card) ? card.id : null;
+    if (member?.kind === "leaf" && member.verifier === "place") id = member.externalId as CardId;
+    const name = id !== null ? cardName(id) : member ? groupName(member.id) : null;
+    return name && { name, group: id === null };
+  };
+
+function machines(runOn: UploadRun["runOn"], nameOf: MachineName): Said | null {
+  if (runOn === undefined) return null;
+  const all = typeof runOn === "object" && "allOf" in runOn;
+  const refs: readonly string[] =
+    typeof runOn === "string" ? [runOn] : all ? runOn.allOf : (runOn as string[]);
+  const names = refs.map(nameOf);
+  if (!names.every((each) => each !== null)) return null;
+  return all
+    ? said`a machine of ${joined(
+        names.map(({ name }) => name),
+        " and ",
+      )}`
+    : joined(
+        names.map(({ name, group }) => (group ? said`a machine of ${name}` : name)),
+        " or ",
+      );
+}
+
+function starts({ handler, runOn, fallback }: UploadRun, nameOf: MachineName): Said {
+  if (handler.kind === "op") return said`the operation ${handler.op} in kitshn`;
+  const where = machines(runOn, nameOf);
+  if (where === null) return said`something that you cannot see`;
+  const run =
+    handler.kind === "recipe"
+      ? said`the recipe function ${handler.export} on ${where}`
+      : handler.run === HIDDEN_RUN
+        ? said`a command on ${where} that you cannot read`
+        : said`${handler.run} on ${where}`;
+  const offline = said`, or the operation ${fallback?.op ?? ""} in kitshn while no machine is online`;
+  return fallback?.when === "all-offline" ? said`${run}${offline}` : run;
+}
+
+export const STRANGERS: Readonly<Record<Strangers, string>> = {
+  everyone: "Anyone on the internet",
+  "signed-in": KERNEL_SETS.signedIn.name,
+};
+
+/** One sentence, never shortened. `site`: its name, where the reader cannot tell which Site it is. */
+export function startSaid(
+  { who, handler }: Pick<StrangerStart<UploadRun>, "who" | "handler">,
+  nameOf: MachineName,
+  site: Said | null = null,
+): Said {
+  const people = who === "everyone" ? said`Anyone on the internet` : said`Anyone who signs in`;
+  return said`${people} can start ${starts(handler, nameOf)}, with a file that they upload${site === null ? said`` : said` to ${site}`}.`;
+}
+/** The same for a handler that a recipe brings, whoever may upload: its first deploy can still change who that is. */
+export const recipeStartSaid = (handler: UploadRun, nameOf: MachineName): Said =>
+  said`A file that somebody uploads to this Site can start ${starts(handler, nameOf)}.`;

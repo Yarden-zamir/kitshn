@@ -7,16 +7,18 @@ import { Refused } from "../src/v3/identity/session.ts";
 import { unattendedGraph } from "../src/v3/kernel/unattended.ts";
 import { generateVapidJwk, type PushTarget } from "../src/v3/kernel/push.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
-import { COMBINED_LIMIT, KITSHN_ROOM_ID, type RequestView } from "@kitshn/core";
+import { COMBINED_LIMIT, KERNEL_SETS, KITSHN_ROOM_ID, type AskId, type RequestView } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
 import { accessToken, stubAccessCerts } from "./access.ts";
+import { opensToStrangers, SAYS } from "./stranger-site.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import {
   addMemberEdge,
   deleteWire,
   removeMemberEdge,
+  getAsk,
   getRoom,
   getJob,
   putJob,
@@ -2327,3 +2329,19 @@ scenario(
     expect(sql.exec("SELECT 1 FROM wires WHERE id=?", id).toArray()).toEqual([]);
   },
 );
+
+scenario("an ordinary request says which command strangers can start too", async ({ sql, login }) => {
+  opensToStrangers(sql, "owner");
+  putWire(sql, { ...owner, id: "asks", who: "sam", asks: "owner" });
+  const sam = await login("sam");
+  const who = KERNEL_SETS.signedIn.id;
+  const grant = { targetKind: "card", targetId: "site", level: "use", ops: null, needsPasskey: false };
+  for (const [name, input] of [
+    ["wire.set", { ...grant, asks: null, endsAt: null, wireId: null, who }],
+    ["wire.share", { ...grant, asks: null, endsAt: null, who: [{ memberId: who }] }],
+  ] as const) {
+    const asked = await (await sam.legacy("/op/" + name, input)).json<{ askId: AskId }>();
+    expect(asked.askId, name).toBeTypeOf("string");
+    expect(JSON.stringify(getAsk(sql, asked.askId)!.spec), name).toContain(SAYS);
+  }
+});

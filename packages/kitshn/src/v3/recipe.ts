@@ -762,7 +762,7 @@ const { recipe: _recipe, handler: _handler, where: coreWhere, ...specFields } = 
  * One subscription as a recipe compiles it: `SubscriptionSpec` of the core without `recipe`, a `recipe` handler
  * without `repo` (the deploy sets both to the repo card), and a subject that defaults to the card of its app.
  */
-const RecipeSubscription = Schema.Struct({
+export const RecipeSubscription = Schema.Struct({
   ...specFields,
   where: Schema.Struct({
     subject: Schema.optionalKey(coreWhere.fields.subject),

@@ -2,15 +2,19 @@
 // what only the Worker knows: names, who may open an app, and which release or backup the call means.
 import {
   CardDeployStateSchema,
+  HIDDEN_RUN,
   capabilityConfig,
   cardTarget,
   effectiveAudience,
   everyoneViews,
   inputLines,
   leavesOf,
+  machineNames,
   previewOf,
   roomTarget,
   said,
+  startSaid,
+  strangersStart,
   type AnyShows,
   type AskLine,
   type AskNames,
@@ -21,7 +25,9 @@ import {
   type MemberId,
   type RoomId,
   type Said,
+  type StartChange,
   type Target,
+  type UploadHandler,
 } from "@kitshn/core";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
@@ -30,6 +36,7 @@ import * as store from "../db/store.ts";
 import { restorePoints } from "./backup.ts";
 import { authorOf, cardTitle, proxyLinks } from "./graph.ts";
 import { actionsOf } from "./exec.ts";
+import { manages, readsCommand, uploadHandlers, type Subscription } from "./pubsub.ts";
 import { definerHolds, stampActions } from "./schedules.ts";
 import { keptHostnames } from "../plugins/cf-app.ts";
 import { READ_MAP, holdsTopRoom, seesTarget, visibleGraph } from "./state.ts";
@@ -63,6 +70,8 @@ export function heardNow(
   const names = askNames(sql, graph, approver, now, caller, again);
   return asked.map((key) => {
     const [name, ...ids] = JSON.parse(key) as [keyof AskNames, ...string[]];
+    // A newer version asked this. Nobody can tell whether the answer is still the same, so it is another one.
+    if (!Object.hasOwn(names, name)) return { unknown: key };
     (names[name] as (...args: unknown[]) => unknown)(...ids, ...(name === "storedActions" ? [{}] : []));
     return again.get(key);
   });
@@ -192,13 +201,30 @@ function plainNames(
       .reduce((all, some) => new Set([...all].filter((each) => some.has(each))));
     return members.has(id);
   };
+  const card = (id: string) => {
+    const card = graph.cards.get(id as CardId);
+    return card === undefined || !sees(cardTarget(card.id))
+      ? null
+      : named(cardTitle(card), id, graph.cards.values());
+  };
+  const machine = machineNames(graph, card, (id) =>
+    seesMember(id) ? named(graph.members.get(id as MemberId)!.name, id, graph.members.values()) : null,
+  );
+  /** The handler as everybody who reads the request may read it (K-2111). Without a machine it names nothing. */
+  const shown = (sub: Subscription): UploadHandler => {
+    const { on, where } = sub.spec;
+    const hidden = { kind: "command", run: HIDDEN_RUN } as const;
+    if (readers.every((reader) => readsCommand(graph, reader, sub, now))) return sub.spec;
+    if (
+      !readers.every((reader) =>
+        manages(graph, { memberId: reader, passkey: true }, sub, "subscriptions.list", now),
+      )
+    )
+      return { on, where, handler: hidden };
+    return sub.spec.handler.kind === "command" ? { ...sub.spec, handler: hidden } : sub.spec;
+  };
   return {
-    card(id) {
-      const card = graph.cards.get(id as CardId);
-      return card === undefined || !sees(cardTarget(card.id))
-        ? said`${id}`
-        : named(cardTitle(card), id, graph.cards.values());
-    },
+    card: (id) => card(id) ?? said`${id}`,
     room(id) {
       const room = graph.rooms.get(id as RoomId);
       return room === undefined || !sees(roomTarget(room.id))
@@ -211,6 +237,14 @@ function plainNames(
         ? said`${id}`
         : named(member.name, id, graph.members.values());
     },
+    starts(json) {
+      const change = JSON.parse(json) as StartChange;
+      const inRoom = "grant" in change && change.grant.targetKind === "room";
+      return strangersStart(graph, now, () => uploadHandlers(sql).map(shown), change).map((start) =>
+        startSaid(start, machine, inRoom ? (card(start.cardId) ?? said`${start.cardId}`) : null),
+      );
+    },
+    machine,
     author: () => authorOf(graph, caller),
     caller: () => caller,
     storedActions<A extends object>(cardId: string, actions: Readonly<Record<string, A>>) {

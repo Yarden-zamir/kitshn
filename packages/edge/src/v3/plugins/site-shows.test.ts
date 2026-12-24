@@ -11,6 +11,7 @@ const first = (uploads: ActiveConfig["uploads"], before?: ActiveConfig["uploads"
     features: () => active(before),
     caller: () => "alice",
     open: () => false,
+    starts: () => [],
   } as unknown as AskNames;
   return siteFeatures
     .lines(active(uploads), { cardId: "site" } as never, names)

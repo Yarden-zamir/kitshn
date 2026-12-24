@@ -1,7 +1,7 @@
 // The Data and Deliveries sections of an Active Site. Data: the collections and named queries of the config, the
 // shared state document, the rows of each collection, a read-only SQL console, and Export / Import. Deliveries: the
 // queued hook calls, with Replay.
-import type { Card } from "@kitshn/core/client";
+import { VISITOR_ID, type Card } from "@kitshn/core/client";
 import { useEffect, useRef, useState } from "react";
 import { downloadFile } from "../lib/download.ts";
 import { BACKGROUND, type ReadCall } from "../lib/plugin-op.ts";
@@ -33,6 +33,7 @@ import {
 } from "./active-site.ts";
 import { ConfigSection, Pick, TextArea, listOf, textOf, type Save } from "./ActiveSiteParts.tsx";
 import type { SiteGates } from "./ActiveSitePanel.tsx";
+import { BlockButton, useBlock } from "./ActiveSiteVisitors.tsx";
 import { useDraftHold, useHold } from "../lib/reload.ts";
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -385,7 +386,13 @@ function RowsBrowser({
       .then(
         (next) => {
           if (reqId.current !== seq) return;
-          setPage(more && page !== null ? { rows: [...page.rows, ...next.rows], cursor: next.cursor } : next);
+          if (!more || page === null) return setPage(next);
+          const blocked = [...(page.blocked ?? []), ...(next.blocked ?? [])];
+          setPage({
+            rows: [...page.rows, ...next.rows],
+            cursor: next.cursor,
+            ...(page.blocked || next.blocked ? { blocked } : {}),
+          });
         },
         (error: unknown) => {
           if (reqId.current === seq) setProblem(message(error));
@@ -395,6 +402,17 @@ function RowsBrowser({
   useEffect(() => {
     if (gates.view.kind === "allow") load(current, false, BACKGROUND);
   }, [current]);
+
+  const { busy, change } = useBlock(sites, card.id, onNotice, (id, block) =>
+    setPage((old) => {
+      const others = old?.blocked?.filter((each) => each !== id) ?? [];
+      return old && { ...old, blocked: block ? [...others, id] : others };
+    }),
+  );
+  const blockOf = (id: string | null) =>
+    id !== null && VISITOR_ID.test(id) && page?.blocked !== undefined && gates.control.kind !== "deny" ? (
+      <BlockButton id={id} blocked={page.blocked.includes(id)} disabled={busy} change={change} />
+    ) : null;
 
   const remove = (id: string, ifVersion: string | number) =>
     sites.deleteRow(card.id, current, id, ifVersion).then(
@@ -462,28 +480,30 @@ function RowsBrowser({
                 </span>
               </div>
               <pre className="as-json mono">{pretty(row.data)}</pre>
-              {gates.use.kind !== "deny" &&
-                (deleting === row.id ? (
-                  <div className="as-row">
-                    <span>Delete {row.id}?</span>
-                    <Button
-                      size="sm"
-                      variant="danger"
-                      onClick={() => void remove(row.id, row.revision ?? row.version)}
-                    >
-                      Delete
-                    </Button>
-                    <Button size="sm" onClick={() => setDeleting(null)}>
-                      Cancel
-                    </Button>
-                  </div>
-                ) : (
-                  <div className="as-row">
+              {deleting === row.id ? (
+                <div className="as-row">
+                  <span>Delete {row.id}?</span>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    onClick={() => void remove(row.id, row.revision ?? row.version)}
+                  >
+                    Delete
+                  </Button>
+                  <Button size="sm" onClick={() => setDeleting(null)}>
+                    Cancel
+                  </Button>
+                </div>
+              ) : (
+                <div className="as-row">
+                  {gates.use.kind !== "deny" && (
                     <Button size="sm" aria-label={`Delete row ${row.id}`} onClick={() => setDeleting(row.id)}>
                       Delete
                     </Button>
-                  </div>
-                ))}
+                  )}
+                  {blockOf(row.createdBy)}
+                </div>
+              )}
             </li>
           ))}
         </ul>
