@@ -1169,6 +1169,8 @@ scenario(
     expect(await (await sam.legacy("/op/subscriptions.create", spec)).json()).toMatchObject({ ok: true });
     await grant([approval], "jo");
     const token = await accessToken("admin", { common_name: "machine.access" });
+    // Only the version of a connected daemon says that it runs a command, and none connects here.
+    vi.spyOn(map["bridge"]()!, "takesRuns").mockReturnValue(true);
     const call = (name: string, body = {}, assertion = token) =>
       admin.post("/op/" + name, body, { "cf-access-jwt-assertion": assertion }, false);
     expect((await call("subscriptions.create", spec)).status).toBe(403);
