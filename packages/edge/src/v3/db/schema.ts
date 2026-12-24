@@ -1071,10 +1071,6 @@ export const ADDITIONS: readonly Addition[] = [
   "CREATE INDEX IF NOT EXISTS pending_drops ON site_drops(caller,created DESC) WHERE draft IS NOT NULL",
   TABLES.run_restarts,
   "CREATE INDEX IF NOT EXISTS run_restarts_due ON run_restarts(due) WHERE due IS NOT NULL",
-  // They were a part of their Ask.
-  `INSERT OR IGNORE INTO run_restarts(request,run,restart)
-    SELECT id,json_extract(spec,'$.repoRun'),json_extract(spec,'$.restart') FROM asks
-    WHERE json_extract(spec,'$.restart.due') IS NOT NULL AND json_extract(spec,'$.repoRun') IS NOT NULL`,
   "DROP INDEX IF EXISTS asks_restart_due",
   // Exact receipts use UNIQUE(caller,card_id,request_id). Pending work uses site_visible.
   "DROP INDEX IF EXISTS caller_releases",

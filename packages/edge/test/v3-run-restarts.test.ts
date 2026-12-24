@@ -4,7 +4,6 @@ import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { nextRestart, RESTART_FOR_MS, runRestarts } from "../src/v3/kernel/run-restarts.ts";
 import { GitHubError } from "../src/v3/plugins/github-app.ts";
-import { ADDITIONS } from "../src/v3/db/schema.ts";
 import { inDb, stub } from "./kernel.ts";
 import {
   ana,
@@ -177,28 +176,6 @@ describe("the run that waits for an approval", () => {
     await onGitHub(object, (github) => github.running.clear());
     await later(object, MINUTE);
     expect(await reruns(object)).toEqual([]);
-  });
-
-  it("takes along a restart that an older kitshn kept in its Ask", async () => {
-    const { object, askId } = await approved((github) => github.running.add("1"));
-    const rows = await inDb(object, (sql) => {
-      const read = () =>
-        sql.exec<{ request: string; run: string; restart: string }>("SELECT * FROM run_restarts").toArray();
-      const now = read();
-      sql.exec(
-        "UPDATE asks SET spec=json_set(spec,'$.restart',(SELECT json(restart) FROM run_restarts)) WHERE id=?",
-        askId,
-      );
-      sql.exec("DELETE FROM run_restarts");
-      for (const each of ADDITIONS)
-        if (typeof each === "string" && each.includes("run_restarts")) sql.exec(each);
-      return [now, read()];
-    });
-    const [before, after] = rows.map((all) =>
-      all.map((row) => ({ ...row, run: JSON.parse(row.run) as unknown })),
-    );
-    expect(before).toHaveLength(1);
-    expect(after).toEqual(before);
   });
 
   it("waits through a Pause", async () => {
