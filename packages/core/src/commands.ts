@@ -2,11 +2,26 @@ import type { OpName } from "./ops.ts";
 import type { AskId } from "./model.ts";
 import { receiptOperations } from "./receipts.generated.ts";
 
+/** The changes of the map that can ask several people. */
 export const identityMapOperations = [
   "room.rename",
   "card.set_tags",
   "card.set_data",
   "card.stage_icon",
+  "card.create",
+  "card.move",
+  "card.delete",
+  "card.set_place",
+  "card.set_capability",
+  "card.remove_capability",
+  "place.set_ingress",
+  "place.set_mesh",
+  "room.create",
+  "room.move",
+  "room.turn_into_room",
+  "room.delete",
+  "organize.createRoomAndMove",
+  "change.undo",
 ] as const satisfies readonly OpName[];
 
 /** The deploys, whose approvals name the exact files, and the first step of a new app, which only makes it. */

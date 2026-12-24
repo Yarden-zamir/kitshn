@@ -5,7 +5,7 @@
 import { askPerson, isPerson } from "./person-gate.ts";
 import { awaitsResume, endReturn, isAccessEdit, takesAwayOnly, WAITS_MESSAGE } from "./closed.ts";
 import { dailyLimit } from "../plan-limit.ts";
-import { isLocalCall, supportsOperation, type LocalCall } from "./operation-references.ts";
+import { isDeploy, isLocalCall, supportsOperation, type LocalCall } from "./operation-references.ts";
 import { runOperationRequest, type OperationRequest } from "./operation-requests.ts";
 import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
 import { previewCardId } from "./deploy.ts";
@@ -247,6 +247,7 @@ import { digest } from "../identity/session.ts";
 import {
   cardTitle,
   combinedRequirements,
+  namedGraph,
   findLeaf,
   graphForProof,
   reviewGraph,
@@ -917,52 +918,13 @@ async function run(
     ),
     call.op === "machine.join" ? newJoinCode() : null,
     moves.length ? checkSiteMoves(storage.sql, plugins.checkSiteFiles, moves) : null,
+    isLocalCall(call) ? plugins.combined?.()?.prepare() : null,
   ]);
   const replay = plugins.command?.replay();
   if (replay && plugins.identityRequest?.parentId !== undefined)
     throw new OpFailure("refused", "This command already has a separate receipt.");
   if (replay) return replay;
   const sql = storage.sql;
-  if (plugins.identityRequest && isLocalCall(call)) {
-    const identity = plugins.identityRequest;
-    const { shows, ask, after } = kernelOps[call.op];
-    const known = loadGraph(sql);
-    const described = {
-      op: call.op,
-      text,
-      spots,
-      hash,
-      requirements: kernelRequirements(known, call),
-      after: afterOf<never>(after ?? UNSTATED, call.input as never),
-      inputs: inputsOf({ shows: shows ?? {}, ask }, call.input),
-      ...(call.op === "card.set_data" ? { fields: Object.keys(call.input) } : {}),
-      beforeAsk: () => checkMetadata(sql, call),
-    };
-    const outcome = runOperationRequest(identity, caller, described, plugins, () => {
-      const at = identity.sessions.now();
-      if (call.op === "card.stage_icon") {
-        if (!image) throw invalid("Invalid image.");
-        const data = stageIcon(sql, call.input, image, at);
-        if (!data) throw invalid("Icon storage is full. Images in use or in History stay available.");
-        return { result: { ok: true, data }, events: [] };
-      }
-      const writer = new Writer(sql);
-      // Only metadata rows can change here. The policy guard checked owner viability in this transaction.
-      const data = writeMetadata(sql, writer, call, (summary) => {
-        if (writer.patch.some((row) => row.table !== "cards" && row.table !== "rooms"))
-          throw new Error("Unexpected metadata patch");
-        if (!writer.patch.length) return NO_CHANGE;
-        return recordChange(sql, writer, caller.memberId, summary, at, null, null);
-      });
-      return {
-        result: { ok: true, data },
-        events: unchanged(data)
-          ? []
-          : [{ event: { type: "graph.changed", changeId: data.changeId }, to: "all" }],
-      };
-    });
-    if (outcome) return outcome;
-  }
   // Before Resume, a named owner takes away what the closed graph does not show (closed.ts).
   const graph = isAccessEdit(call) ? wholeGraph(sql) : loadGraph(sql);
   if (route && route.revision !== store.getMeta(sql, "graph_revision"))
@@ -1173,135 +1135,184 @@ async function run(
   const inputs: Inputs = pageDraft
     ? () => pageFiles(pageDraft.files)
     : inputsOf({ shows: shows ?? {}, ask }, call.input);
+  const request = {
+    op: call.op,
+    text,
+    hash,
+    requirements,
+    after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
+    inputs,
+    // Two requests for the notes and the icon of a card do not touch each other.
+    ...(call.op === "card.set_data" ? { fields: Object.keys(call.input) } : {}),
+    beforeAsk: () => checkMetadata(sql, call),
+    ...(spots.length > 0 ? { spots } : {}),
+    ...(call.op === "routes.configure" && route
+      ? {
+          onAsk: route.remember,
+          oneTimeReview: () => {
+            const lines = routeReview(sql, graph, call.input);
+            if (typeof lines === "string") throw invalid(lines);
+            return lines;
+          },
+        }
+      : {}),
+    ...(call.op === "change.undo"
+      ? undoReview(graph, readChange(sql, changeNumber(call.input.changeId))?.patch ?? [])
+      : {}),
+    ...(restart
+      ? { lines: [line.open("Pages shared with Everyone open to the internet again.")] }
+      : call.op === "pause.set" && pauseModeOf(sql) === "lockdown" && !call.input.lockdown
+        ? { lines: [line.open("Cards that Everyone may view open to the internet again.")] }
+        : {}),
+    ...(save && draft?.siteDrop
+      ? {
+          oneUse: true,
+          askable,
+          onAsk: (id: string) => save(null, id),
+          sameCall: sameDrop(plugins.askKey, { ...draft, siteDrop: draft.siteDrop }),
+          ...pageAsk(
+            graph,
+            caller.memberId,
+            {
+              name: draft.name,
+              cardId: null,
+              requestId: draft.siteDrop.requestId,
+              roomId: draft.roomId,
+              addresses: pageAddresses(address),
+              files: draft.siteDrop.files,
+            },
+            now,
+          ),
+        }
+      : call.op === "card.create"
+        ? {
+            lines: Object.keys(call.input.capabilities).map((key) =>
+              line.change("Add capability " + showValue(key)),
+            ),
+          }
+        : {}),
+    ...((call.op === "wire.set" || call.op === "wire.delete") && call.input.wireId
+      ? { wire: call.input.wireId }
+      : {}),
+    ...(call.op === "wire.set"
+      ? {
+          wireChange: call.input,
+          beforeAsk: () => {
+            checkSignedIn(graph, call.input);
+            checkApprover(graph, call.input.asks);
+          },
+        }
+      : {}),
+    ...(requestedWire ? { requestedWire, oneUse: true } : {}),
+    ...(share
+      ? {
+          share,
+          oneUse: true,
+          beforeAsk: () => checkShare(graph, share, now),
+        }
+      : {}),
+    ...(call.op === "member.set" || call.op === "member.delete" ? { memberChange: call.input } : {}),
+    ...(call.op === "machine.join" && call.input.placeId !== undefined
+      ? {
+          // One approval lets one computer in, never later ones.
+          oneUse: true,
+          lines: connectAgainLines(call.input.cutOff === true),
+          beforeAsk: () => knownMachine(graph, call.input.placeId as CardId),
+        }
+      : {}),
+  };
+  /** What no approval can grant. Before the write, and before several people are asked. */
+  const check = (approved: boolean) => {
+    const moveError = verifyMoves?.();
+    if (moveError) throw invalid(moveError);
+    if (call.op === "wire.set") {
+      checkSignedIn(graph, call.input);
+      checkApprover(graph, call.input.asks);
+    }
+    // An outright run, including a caller with only wire.set, has no approver to confer access.
+    if (requestedWire && !approved) capWire(graph, caller, requestedWire, now);
+    if (share) {
+      checkShare(graph, share, now);
+      if (!approved) capWire(graph, caller, shareGrant(share), now, "wire.share");
+    }
+    // After the rule, so a caller without control learns nothing of the zone settings or of other cards.
+    if (call.op === "card.delete") zoneCardStays(graph, call.input.cardId, plugins.zones ?? []);
+    // H6: `use` on a zone and `control` on a card never take or share a hostname that another card holds.
+    const claim = writtenClaim(call);
+    // Other capabilities may point to an external address. Only managed Sites need their zone checked here.
+    const workload =
+      call.op === "card.create"
+        ? call.input.capabilities.workload
+        : call.op === "card.set_capability" && call.input.capability === "workload"
+          ? call.input.config
+          : undefined;
+    const siteHosts = workload?.driver === "site" ? configHostnames(workload) : [];
+    const retained = siteHosts.length && claim?.cardId ? retainedSiteHosts(graph, claim.cardId) : [];
+    const siteCard = siteHosts.length && claim?.cardId ? graph.cards.get(claim.cardId) : undefined;
+    const localSite = siteCard !== undefined && workloadIngress(graph, siteCard) === "lan";
+    for (const host of claim?.hostnames ?? [])
+      plugins.validateCardHostname?.(host, siteHosts.includes(host) && !localSite, retained.includes(host));
+    const taken = claim === null ? null : takenHost(claimed, claim.cardId, claim.hostnames);
+    if (taken !== null) throw new OpFailure("refused", hostTakenText(graph, taken, caller.memberId, now));
+  };
+  /** Writes the change, in the transaction that uses its approvals up. */
+  const write = (used: store.Ask | null): OpOutcome => {
+    if (call.op === "card.stage_icon") {
+      if (image === null) throw new Error("Missing validated icon.");
+      getCard(graph, call.input.cardId);
+      const data = stageIcon(sql, call.input, image, now);
+      if (!data) throw invalid("Icon storage is full. Images in use or in History stay available.");
+      return { result: { ok: true, data }, events: [] };
+    }
+    const data = execute(
+      sql,
+      graph,
+      caller,
+      call,
+      now,
+      plugins.capabilityRules ?? rulesOf,
+      planned,
+      { host: plugins.host ?? null, key: plugins.askKey },
+      used?.id as AskId | undefined,
+    );
+    if (save && "cardId" in data) save(data.cardId, used?.id ?? null);
+    // Gateway consent is audited with an empty patch. Routes live outside the graph,
+    // so publish unknown impact to push the new bindings.
+    const changeId = "changeId" in data && call.op !== "routes.configure" ? data.changeId : null;
+    const events: Broadcast[] =
+      changeId === NO_CHANGE ? [] : [{ event: { type: "graph.changed", changeId }, to: "all" }];
+    // Approval consumption changes the Inbox even when the requested configuration already holds.
+    if (changeId === NO_CHANGE && used)
+      events.push({
+        event: { type: "ask.used", askId: used.id as AskId },
+        to: askAudience(graph, used, now),
+      });
+    return { result: { ok: true, data }, events };
+  };
+  // A page that brings its files has a gate of its own, and Undo that brings a share back is sharing.
+  if (
+    isLocalCall(call) &&
+    !draft &&
+    !(call.op === "change.undo" && bringsAccessBack(sql, call.input.changeId))
+  ) {
+    const outcome = asksSeveral(
+      graph,
+      caller,
+      requirements,
+      plugins,
+      now,
+    )?.(caller, { ...request, op: call.op }, plugins, () => {
+      check(true);
+      return write(null);
+    });
+    if (outcome) return outcome;
+  }
   const gated =
     caller.plugin !== null
       ? allowed(sql, graph)
-      : gate(
-          storage,
-          graph,
-          caller,
-          {
-            op: call.op,
-            text,
-            hash,
-            requirements,
-            after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
-            inputs,
-            // Two requests for the notes and the icon of a card do not touch each other.
-            ...(call.op === "card.set_data" ? { fields: Object.keys(call.input) } : {}),
-            ...(isLocalCall(call) ? { beforeAsk: () => checkMetadata(sql, call) } : {}),
-            ...(spots.length > 0 ? { spots } : {}),
-            ...(call.op === "routes.configure" && route
-              ? {
-                  onAsk: route.remember,
-                  oneTimeReview: () => {
-                    const lines = routeReview(sql, graph, call.input);
-                    if (typeof lines === "string") throw invalid(lines);
-                    return lines;
-                  },
-                }
-              : {}),
-            ...(call.op === "change.undo"
-              ? undoReview(graph, readChange(sql, changeNumber(call.input.changeId))?.patch ?? [])
-              : {}),
-            ...(restart
-              ? { lines: [line.open("Pages shared with Everyone open to the internet again.")] }
-              : call.op === "pause.set" && pauseModeOf(sql) === "lockdown" && !call.input.lockdown
-                ? { lines: [line.open("Cards that Everyone may view open to the internet again.")] }
-                : {}),
-            ...(save && draft?.siteDrop
-              ? {
-                  oneUse: true,
-                  askable,
-                  onAsk: (id: string) => save(null, id),
-                  sameCall: sameDrop(plugins.askKey, { ...draft, siteDrop: draft.siteDrop }),
-                  ...pageAsk(
-                    graph,
-                    caller.memberId,
-                    {
-                      name: draft.name,
-                      cardId: null,
-                      requestId: draft.siteDrop.requestId,
-                      roomId: draft.roomId,
-                      addresses: pageAddresses(address),
-                      files: draft.siteDrop.files,
-                    },
-                    now,
-                  ),
-                }
-              : call.op === "card.create"
-                ? {
-                    lines: Object.keys(call.input.capabilities).map((key) =>
-                      line.change("Add capability " + showValue(key)),
-                    ),
-                  }
-                : {}),
-            ...((call.op === "wire.set" || call.op === "wire.delete") && call.input.wireId
-              ? { wire: call.input.wireId }
-              : {}),
-            ...(call.op === "wire.set"
-              ? {
-                  wireChange: call.input,
-                  beforeAsk: () => {
-                    checkSignedIn(graph, call.input);
-                    checkApprover(graph, call.input.asks);
-                  },
-                }
-              : {}),
-            ...(requestedWire ? { requestedWire, oneUse: true } : {}),
-            ...(share
-              ? {
-                  share,
-                  oneUse: true,
-                  beforeAsk: () => checkShare(graph, share, now),
-                }
-              : {}),
-            ...(call.op === "member.set" || call.op === "member.delete" ? { memberChange: call.input } : {}),
-            ...(call.op === "machine.join" && call.input.placeId !== undefined
-              ? {
-                  // One approval lets one computer in, never later ones.
-                  oneUse: true,
-                  lines: connectAgainLines(call.input.cutOff === true),
-                  beforeAsk: () => knownMachine(graph, call.input.placeId as CardId),
-                }
-              : {}),
-          },
-          paused,
-          now,
-          plugins.command,
-        );
+      : gate(storage, graph, caller, request, paused, now, plugins.command);
   if (gated.kind === "ask") return gated.outcome;
-  const moveError = verifyMoves?.();
-  if (moveError) throw invalid(moveError);
-  if (call.op === "wire.set") {
-    checkSignedIn(graph, call.input);
-    checkApprover(graph, call.input.asks);
-  }
-  // An outright run, including a caller with only wire.set, has no approver to confer access.
-  if (requestedWire && !gated.approval) capWire(graph, caller, requestedWire, now);
-  if (share) {
-    checkShare(graph, share, now);
-    if (!gated.approval) capWire(graph, caller, shareGrant(share), now, "wire.share");
-  }
-  // After the rule, so a caller without control learns nothing of the zone settings or of other cards.
-  if (call.op === "card.delete") zoneCardStays(graph, call.input.cardId, plugins.zones ?? []);
-  // H6: `use` on a zone and `control` on a card never take or share a hostname that another card holds.
-  const claim = writtenClaim(call);
-  // Other capabilities may point to an external address. Only managed Sites need their zone checked here.
-  const workload =
-    call.op === "card.create"
-      ? call.input.capabilities.workload
-      : call.op === "card.set_capability" && call.input.capability === "workload"
-        ? call.input.config
-        : undefined;
-  const siteHosts = workload?.driver === "site" ? configHostnames(workload) : [];
-  const retained = siteHosts.length && claim?.cardId ? retainedSiteHosts(graph, claim.cardId) : [];
-  const siteCard = siteHosts.length && claim?.cardId ? graph.cards.get(claim.cardId) : undefined;
-  const localSite = siteCard !== undefined && workloadIngress(graph, siteCard) === "lan";
-  for (const host of claim?.hostnames ?? [])
-    plugins.validateCardHostname?.(host, siteHosts.includes(host) && !localSite, retained.includes(host));
-  const taken = claim === null ? null : takenHost(claimed, claim.cardId, claim.hostnames);
-  if (taken !== null) throw new OpFailure("refused", hostTakenText(graph, taken, caller.memberId, now));
+  check(gated.approval !== null);
   const used = gated.approval;
   if (restart && call.op === "pause.set") {
     if (!plugins.restartPages) throw new OpFailure("offline", "Site storage is unavailable.");
@@ -1347,18 +1358,6 @@ async function run(
       events: [{ event: { type: "graph.changed", changeId: null }, to: "all" }],
     } satisfies OpOutcome;
   }
-  if (call.op === "card.stage_icon") {
-    if (image === null) throw new Error("Missing validated icon.");
-    getCard(graph, call.input.cardId);
-    const data = storage.transactionSync(() => {
-      gated.use(now);
-      const result = stageIcon(sql, call.input, image, now);
-      if (!result) throw invalid("Icon storage is full. Images in use or in History stay available.");
-      plugins.command?.confirm(result, used?.id);
-      return result;
-    });
-    return { result: { ok: true, data }, events: [] } satisfies OpOutcome;
-  }
   if (call.op === "machine.join") {
     if (joinCode === null) throw new Error("machine.join needs its code");
     const joined = storage.transactionSync(() => {
@@ -1374,34 +1373,37 @@ async function run(
       events: changeId === null ? [] : [{ event: { type: "graph.changed", changeId }, to: "all" }],
     } satisfies OpOutcome;
   }
-  const data = storage.transactionSync(() => {
+  return storage.transactionSync(() => {
     gated.use(now);
-    const result = execute(
-      sql,
-      graph,
-      caller,
-      call,
-      now,
-      plugins.capabilityRules ?? rulesOf,
-      planned,
-      { host: plugins.host ?? null, key: plugins.askKey },
-      used?.id as AskId | undefined,
-    );
-    if (save && "cardId" in result) save(result.cardId, used?.id ?? null);
+    const outcome = write(used);
     if (used !== null) keepApprovals(sql, graph, used.id as AskId, plugins.askKey, now);
-    plugins.command?.confirm(result, used?.id);
-    return result;
+    if (outcome.result.ok) plugins.command?.confirm(outcome.result.data, used?.id);
+    return outcome;
   });
-  // Gateway consent is audited with an empty patch. Routes live outside the graph,
-  // so publish unknown impact to push the new bindings.
-  const changeId = "changeId" in data && call.op !== "routes.configure" ? data.changeId : null;
-  const events: Broadcast[] =
-    changeId === NO_CHANGE ? [] : [{ event: { type: "graph.changed", changeId }, to: "all" }];
-  // Approval consumption changes the Inbox even when the requested configuration already holds.
-  if (changeId === NO_CHANGE && used)
-    events.push({ event: { type: "ask.used", askId: used.id as AskId }, to: askAudience(graph, used, now) });
-  return { result: { ok: true, data }, events } satisfies OpOutcome;
 }
+
+/** How several people are asked for this call, or null when the ordinary rule decides it. */
+function asksSeveral(
+  graph: Graph,
+  caller: Caller,
+  requirements: readonly Requirement[],
+  { identityRequest: identity, combined }: PluginRun,
+  now: number,
+): DeployRequests["ask"] | null {
+  if (identity) return (...call) => runOperationRequest(identity, ...call);
+  if (caller.plugin !== null || caller.siteButton || caller.siteAction || caller.preview || caller.cause)
+    return null;
+  if (caller.memberId === EVERYONE_MEMBER_ID) return null;
+  const rule = evaluateRule(graph, { caller: caller.memberId, passkey: caller.passkey, requirements }, now);
+  if (rule.verdict !== "refuse" || rule.reason !== "missing" || rule.passkeyHelps) return null;
+  const requests = combined?.();
+  return requests?.readers(caller.memberId, requirements) ? requests.ask : null;
+}
+
+const bringsAccessBack = (sql: SqlStorage, changeId: ChangeId) =>
+  readChange(sql, changeNumber(changeId))?.patch.some(
+    ({ table }) => table !== "cards" && table !== "rooms" && table !== "card_capabilities",
+  ) === true;
 
 /** The capabilities that a kernel op writes a config of. */
 const writtenCapabilities = (call: AnyCall): CapabilityKey[] => {
@@ -2581,19 +2583,23 @@ export function describeAsk(
     ...(ask.deploy === undefined ? {} : { deploy: ask.deploy }),
     answer: null,
   };
-  // These lines name what one approver holds. Several people hold only their own part.
+  // The page of a deploy to several people says all of it itself. In any other, a name shows only to who may see it.
+  const known =
+    approver === null ? namedGraph(graph, askNames(sql, graph, readers, now, caller.memberId)) : graph;
   const proposal: Proposal =
     member ??
-    (approver === null ? { lines: [], gained: [] } : proposedEffects(graph, base, now, ask.wireChange));
+    (approver === null && isDeploy(op)
+      ? { lines: [], gained: [] }
+      : proposedEffects(known, base, now, ask.wireChange));
   const lines = [...(ask.lead ?? []), ...proposal.lines, ...(ask.lines ?? [])];
   const gained = [...proposal.gained, ...(ask.gained ?? [])];
   // A right to ask is no access that this approval gives, so it stays out of `gained`.
   if (createsRoom) lines.push(...creatorEffects(graph, caller, creator, now));
   const { undo, access } = ask.after;
   const headline = ask.headline ?? proposal.headline;
-  const known = new Set(lines.map(({ text }) => text));
+  const said = new Set(lines.map(({ text }) => text));
   const inputs = ask.inputs?.(names, headline !== undefined) ?? [];
-  const review = classified([...lines, ...inputs.filter(({ text }) => !known.has(text))], {
+  const review = classified([...lines, ...inputs.filter(({ text }) => !said.has(text))], {
     undo,
     access: access !== "graph" ? access : ask.gained === null ? null : accessOf(gained),
     headline,
@@ -4455,7 +4461,7 @@ function answersEveryOp(
 }
 
 /** What no approval of these calls can grant. Checked before anybody is asked, and again before the write. */
-function checkMetadata(sql: SqlStorage, call: LocalCall) {
+function checkMetadata(sql: SqlStorage, call: AnyCall) {
   if (call.op === "room.rename" && call.input.roomId === PRIVATE_ROOM_ID)
     throw invalid("The Private room keeps its name.");
   if (call.op !== "card.set_data") return;
@@ -4470,7 +4476,7 @@ function checkMetadata(sql: SqlStorage, call: LocalCall) {
 function writeMetadata(
   sql: SqlStorage,
   writer: Writer,
-  call: Exclude<LocalCall, { op: "card.stage_icon" }>,
+  call: Extract<LocalCall, { op: "card.set_data" | "card.set_tags" | "room.rename" }>,
   done: (summary: string) => ChangeId,
 ) {
   checkMetadata(sql, call);

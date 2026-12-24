@@ -15,6 +15,20 @@ const CHANGES = {
   "card.set_tags": { on: "card", text: "setting a Card's tags" },
   "card.set_data": { on: "card", text: "editing a Card's name, icon or notes" },
   "card.stage_icon": { on: "card", text: "uploading a Card's icon" },
+  "card.create": { on: "room", text: "making a Card" },
+  "card.move": { on: "card", text: "moving a Card" },
+  "card.delete": { on: "card", text: "deleting a Card" },
+  "card.set_place": { on: "card", text: "moving a Card to another machine" },
+  "card.set_capability": { on: "card", text: "changing what a Card can do" },
+  "card.remove_capability": { on: "card", text: "removing what a Card can do" },
+  "place.set_ingress": { on: "card", text: "changing how a machine is reached" },
+  "place.set_mesh": { on: "card", text: "changing the local network of a machine" },
+  "room.create": { on: "room", text: "making a Room" },
+  "room.move": { on: "room", text: "moving a Room" },
+  "room.turn_into_room": { on: "room", text: "turning a Folder into a Room" },
+  "room.delete": { on: "room", text: "deleting a Room" },
+  "organize.createRoomAndMove": { on: "room", text: "making a Room for Cards" },
+  "change.undo": { on: "card", text: "undoing a change" },
   "cf-app.deploy": { on: "card", text: "deploying to a Worker that exists already" },
   "deploy.start": { on: "card", text: "deploying to a Compose app that exists already" },
   "deploy.ensure_card": { on: "room", text: "making a new app" },
@@ -27,7 +41,7 @@ const CHANGES = {
   "identity.trust": { on: "installation", text: "changing the default verification time" },
 } satisfies Record<Change, { on: Wire["targetKind"] | "installation"; text: string }>;
 
-const REFUSES = "kitshn refuses other operations, such as making a Room, without asking anyone.";
+const REFUSES = "kitshn refuses other operations, such as running a command, without asking anyone.";
 
 /** Each change needs `control`. A Room also covers its Cards. */
 function allowsChange(scope: Scope, op: Change) {
