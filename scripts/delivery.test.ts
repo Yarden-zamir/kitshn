@@ -357,16 +357,29 @@ test("a Mac that is busy or on its battery starts nothing and says why", () => {
   sandbox("exit 1", (dir) => {
     const program = (name: string, script: string) =>
       writeFileSync(join(dir, name), "#!/bin/sh\n" + script, { mode: 0o755 });
-    program("sysctl", `case "$*" in *loadavg) echo "{ $LOAD 9.00 9.00 }" ;; *) echo 18 ;; esac`);
+    program(
+      "sysctl",
+      `case "$*" in *loadavg) echo "{ $(cat "$HOME/load") 9.00 9.00 }" ;; *) echo 18 ;; esac`,
+    );
+    // Each second takes `FALL` from the load.
+    program(
+      "sleep",
+      `cd "$HOME"; echo "$1" >> slept; awk -v s="$1" -v f="$FALL" '{ print $1 - s * f }' load > l; mv l load`,
+    );
     program("pmset", `echo "Now drawing from 'Battery Power'"`);
-    for (const [load, says] of [
-      ["18.02", "This Mac is too busy (load 18, 18 processors).\n"],
-      ["17.99", "This Mac runs on its battery.\n"],
+    for (const [load, fall, waits, says] of [
+      ["18.02", "0", 60, "This Mac is too busy (load 18, 18 processors).\n"],
+      ["22.10", "0.2", 25, "This Mac runs on its battery.\n"],
+      ["17.99", "0", 0, "This Mac runs on its battery.\n"],
     ] as const) {
+      writeFileSync(join(dir, "load"), load);
+      writeFileSync(join(dir, "slept"), "");
       const why = join(dir, "why");
-      const env = { HOME: dir, LOAD: load, KITSHN_WHY: why };
+      const env = { HOME: dir, FALL: fall, KITSHN_WHY: why };
       expect(shell(dir, [join(root, "scripts/checks.sh"), "--locked"], env).status).toBe(75);
       expect(readFileSync(why, "utf8")).toBe(says);
+      const slept = readFileSync(join(dir, "slept"), "utf8").split("\n");
+      expect(slept.reduce((sum, each) => sum + Number(each), 0)).toBe(waits);
     }
   });
 });

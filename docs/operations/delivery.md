@@ -9,7 +9,7 @@ The [release workflow](../../.github/workflows/edge.yml) runs on pull requests a
 
 kitshn runs no code of a fork, so a pull request from one never gets `kitshn / checks`. The owner merges it with the bypass of the rule, and only when `kitshn v3 checks` is green.
 
-A Mac gives the commit back while it is busy, runs on its battery or checks another commit. It also does so when a part fails while the load is above twice the number of its processors, because tests run out of time then. [`scripts/checks.sh`](../../scripts/checks.sh) gives the checks an empty home, and macOS keeps them out of the real one, because the real kitshn runs there too. So a test that needs the daemon, Docker, or thousands of processes belongs in the job `linux` of the release workflow.
+A Mac gives the commit back when it stays busy for a minute, runs on its battery or checks another commit. It also does so when a part fails while the load is above twice the number of its processors, because tests run out of time then. [`scripts/checks.sh`](../../scripts/checks.sh) gives the checks an empty home, and macOS keeps them out of the real one, because the real kitshn runs there too. So a test that needs the daemon, Docker, or thousands of processes belongs in the job `linux` of the release workflow.
 
 Use the Bun version in [`.bun-version`](../../.bun-version). Run `pnpm install --frozen-lockfile`, then `pnpm run check` or `bun run check` from the repository root. Both run the same workspace checks.
 

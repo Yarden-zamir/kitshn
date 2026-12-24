@@ -29,7 +29,12 @@ remove() {
 cd "$(dirname "$0")/.."
 checkout="$(pwd -P)"
 processors="$(sysctl -n hw.logicalcpu)"
-load="$(LC_ALL=C sysctl -n vm.loadavg | awk '{ print int($2) }')"
+# The last build leaves a high load for up to a minute, also one that a newer push stopped.
+for wait in 5 5 5 5 5 5 5 5 5 5 5 5 0; do
+  load="$(LC_ALL=C sysctl -n vm.loadavg | awk '{ print int($2) }')"
+  if [ "$load" -lt "$processors" ]; then break; fi
+  sleep "$wait"
+done
 if [ "$load" -ge "$processors" ]; then not_here "This Mac is too busy (load $load, $processors processors)."; fi
 case "$(pmset -g batt)" in *"'Battery Power'"*) not_here "This Mac runs on its battery." ;; esac
 
