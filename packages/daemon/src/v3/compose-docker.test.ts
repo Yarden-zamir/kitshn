@@ -11,14 +11,17 @@ import { bunRunner, must } from "./run.ts";
 import { C, deployApp, owner, tempFolder } from "./testkit.ts";
 
 const IMAGE = "kitshn-test:busybox";
-const FOLDERS = ["data", "state", "named"];
+const FOLDERS = ["data", "state", "named", "given"];
 const sh = (script: string) => must(bunRunner, script, ["sh", "-c", script]);
+/** The IDs of everything that Docker has now. */
+const everything = () =>
+  Promise.all(["ps -a", "volume ls", "network ls", "image ls"].map((kind) => sh(`docker ${kind} -q`)));
 
 describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("a Compose app on a real Docker", () => {
   // The app is an image of one static program, which needs no registry. The image that removes files of root does.
   beforeAll(async () => {
     await sh(`tar -C "$(dirname "$(command -v busybox)")" -ch busybox | docker import - ${IMAGE}`);
-    await sh(`for wait in 2 5 10; do docker pull -q ${HELPER_IMAGE} && exit; sleep $wait; done; exit 1`);
+    await sh(`for wait in 0 2 5 10; do sleep $wait; docker pull -q ${HELPER_IMAGE} && exit; done; exit 1`);
   }, 60_000);
 
   it.each([
@@ -27,8 +30,9 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("a Compose app on a real Doc
     { strategy: "blue-green", build: true },
     { strategy: "blue-green", build: false },
   ])(
-    "keeps its data over two deploys and a rollback ($strategy, build: $build)",
+    "keeps its data over deploys and a rollback, and leaves nothing behind ($strategy, build: $build)",
     async ({ strategy, build }) => {
+      const before = await everything();
       const data = tempFolder();
       const host = new PluginHost([composePlugin({ data, runner: bunRunner })]);
       const cardId = C(`kitshn-test-${strategy}-${build ? "build" : "image"}`);
@@ -47,8 +51,8 @@ services:
     init: true
     command: [/busybox, sh, -c, "for each in ${FOLDERS.join(" ")}; do /busybox mkdir -p /$$each/deep; echo ${release} >> /$$each/deep/log; done; exec /busybox httpd -f -p 80 -h /"]
     ports: ["127.0.0.1:\${KITSHN_PORT}:80"]
-    volumes: [./data:/data, ./state:/state, named:/named${build ? ", ./config:/config:ro" : ""}]
-volumes: { named: {} }
+    volumes: [./data:/data, ./state:/state, named:/named, given:/given, /anonymous${build ? ", ./config:/config:ro" : ""}]
+volumes: { named: {}, given: { name: given-${cardId} } }
 `,
             files: build ? { Dockerfile: `FROM ${IMAGE}\n`, "config/release": release } : {},
             env: {},
@@ -87,8 +91,7 @@ volumes: { named: {} }
       // Also what the other slot of a blue/green app made.
       await host.call("compose.remove", at({ volumes: true }));
       expect(existsSync(join(data, "apps", cardId))).toBe(false);
-      for (const kind of ["ps -a", "volume ls", "image ls", "network ls"])
-        expect(await sh(`docker ${kind} | grep ${cardId} || true`)).toBe("");
+      expect(await everything()).toEqual(before);
     },
     60_000,
   );

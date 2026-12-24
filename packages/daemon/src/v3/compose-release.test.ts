@@ -327,14 +327,97 @@ describe("compose releases", () => {
       const own = calls.slice(start);
       expect(touches(own, "shop-b")).toEqual([]);
       expect(commandsOf(own)).toContain("docker compose -p shop-g down --remove-orphans --timeout 15");
-      expect(commandsOf(own)).toContain("docker compose -p shop down --remove-orphans --volumes");
+      expect(commandsOf(own)).toContain("docker compose -p shop rm --stop --force --volumes");
+      expect(commandsOf(own)).toContain("docker compose -p shop down --remove-orphans");
       if (known === "record") {
         // The other app still deploys and goes with its own project.
         await deployApp(host, at("shop-b", deployInput));
         await host.call("compose.remove", at("shop-b", { volumes: true }));
-        expect(commandsOf(calls)).toContain("docker compose -p shop-b down --remove-orphans --volumes");
+        expect(commandsOf(calls)).toContain("docker compose -p shop-b rm --stop --force --volumes");
       }
     });
+
+    it("removes a volume or an image only if both its label and its name are of the app", async () => {
+      const data = tempFolder();
+      const fake = docker();
+      const runner: typeof fake.runner = {
+        ...fake.runner,
+        run: async (argv, options) => {
+          const ran = await fake.runner.run(argv, options);
+          const command = argv.join(" ");
+          if (command.includes(" config ")) {
+            const settings = JSON.parse(ran.stdout) as { volumes: object };
+            const volumes = {
+              ...settings.volumes,
+              given: { name: "orders" },
+              kept: { name: "shop-b_kept", external: true },
+            };
+            return { ...ran, stdout: JSON.stringify({ ...settings, volumes }) };
+          }
+          if (argv[2] !== "ls" || !command.endsWith("project=shop-b")) return ran;
+          // `shop_db` is the data of an app `shop` that ran in its slot b, and went without its data.
+          const [volumes, images] = [
+            ["shop_db", "shop-b_db", "shop-b_old", "shop-b_kept", "orders", "theirs"],
+            ["shop-b-web:latest", "shop-b-web:v2", "shop-b-registry.example.com/web:latest", "theirs:latest"],
+          ];
+          return { ...ran, stdout: (argv[1] === "volume" ? volumes : images).join("\n") };
+        },
+      };
+      const plugin = composePlugin({ data, runner });
+      const host = new PluginHost([plugin]);
+      await deployApp(host, at("shop-b", deployInput));
+      const own = ["shop-b_db", "shop-b_old", "orders"];
+      expect((await plugin.backup?.(C("shop-b")))?.paths).toEqual([
+        ...own.map((volume) => ({ name: `volume-${volume}`, volume })),
+        { name: "data", folder: join(data, "apps", "shop-b", "data") },
+      ]);
+      await host.call("compose.remove", at("shop-b", { volumes: true }));
+      const removed = (kind: string) =>
+        commandsOf(fake.calls).filter((command) => command.startsWith(`docker ${kind} rm`));
+      expect(removed("volume")).toEqual([`docker volume rm --force ${own.join(" ")}`]);
+      expect(removed("image")).toEqual(["docker image rm shop-b-web:latest"]);
+    });
+
+    it("keeps every volume when the person keeps the data", async () => {
+      const { runner, calls } = docker();
+      const host = new PluginHost([composePlugin({ data: tempFolder(), runner })]);
+      await deployApp(host, at("shop", deployInput));
+      await host.call("compose.remove", at("shop", { volumes: false }));
+      expect(commandsOf(calls).filter((command) => /volume (ls|rm)|--volumes/.test(command))).toEqual([]);
+    });
+
+    // Root may delete everything, so there is nothing to see.
+    it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+      "deletes files of root with a container, and a second try still names the release",
+      async () => {
+        const data = tempFolder();
+        const locked = join(data, "apps", "shop", "data", "pg");
+        const fake = docker();
+        let helper = 1;
+        const runner: typeof fake.runner = {
+          ...fake.runner,
+          run: async (argv, options) => {
+            if (argv[1] !== "run") return fake.runner.run(argv, options);
+            if (helper === 0) {
+              expect(argv).toContain(`${join(data, "apps", "shop", "data")}:/s`);
+              chmodSync(locked, 0o700);
+            }
+            return { code: helper, stdout: "", stderr: "no route to the registry" };
+          },
+        };
+        const host = new PluginHost([composePlugin({ data, runner })]);
+        const { deploy } = await deployApp(host, at("shop", deployInput));
+        mkdirSync(locked);
+        writeFileSync(join(locked, "rows"), "1");
+        chmodSync(locked, 0o500);
+        const remove = () => host.call("compose.remove", at("shop", { volumes: true }));
+        await expect(remove()).rejects.toThrow("no route to the registry");
+        expect(existsSync(join(locked, "rows"))).toBe(true);
+        helper = 0;
+        expect(await remove()).toEqual({ removedRelease: deploy.releaseTag });
+        expect(existsSync(join(data, "apps", "shop"))).toBe(false);
+      },
+    );
 
     it("backs up no volume of the other app", async () => {
       const data = tempFolder();

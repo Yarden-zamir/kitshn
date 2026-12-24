@@ -49,12 +49,10 @@ import {
   type Source,
   activeProjectOf,
   dropSources,
-  madeFor,
   keepReleases,
   pinVolumes,
   previousRelease,
   projectOf,
-  projectsOf,
   readRecord,
   recordFileOf,
   releaseFile,
@@ -63,6 +61,7 @@ import {
   removeReleases,
   stopProxy,
   rollout,
+  volumesOf,
   withCardLock,
 } from "./compose-release.ts";
 
@@ -669,13 +668,18 @@ export function composePlugin({
             await removeReleases(runner, data, cardId, volumes);
             onRemoved?.(cardId);
             await removeFolder(runner, socketFolder(cardId));
-            // The data folder stays unless the volumes go too.
-            if (volumes) await removeFolder(runner, appFolder(cardId));
-            else {
-              rmSync(recordFile(cardId), { force: true });
-              rmSync(join(appFolder(cardId), "compose.yaml"), { force: true });
+            // The data folder stays unless the volumes go too. The record goes last: after a failure the next try still
+            // says which release it removed.
+            const folder = appFolder(cardId);
+            if (volumes) {
+              for (const entry of existsSync(folder) ? readdirSync(folder) : [])
+                if (join(folder, entry) !== recordFile(cardId))
+                  await removeFolder(runner, join(folder, entry));
+            } else {
+              rmSync(join(folder, "compose.yaml"), { force: true });
               await dropSources(runner, data, cardId);
             }
+            rmSync(volumes ? folder : recordFile(cardId), { recursive: true, force: true });
             // The cgroup of a group goes with its last preview.
             if (
               preview !== undefined &&
@@ -688,16 +692,13 @@ export function composePlugin({
       },
     },
     /**
-     * K-1811: the named volumes of the app, its data folder and `mounts`; K-1816: pause only a running app. A volume carries the
-     * label of the project that made it, which can be any slot, so the list takes each project of the app.
+     * K-1811: the named volumes of the app, its data folder and `mounts`; K-1816: pause only a running app.
      */
     async backup(cardId): Promise<BackupHook | null> {
       const app = record(cardId);
       if (app === null) return null;
-      const names = new Set<string>();
-      for (const project of projectsOf(data, cardId))
-        for (const name of await madeFor(runner, project, "volume")) names.add(name);
-      const paths: BackupPath[] = [...names].map((volume) => ({ name: `volume-${volume}`, volume }));
+      const names = await volumesOf(runner, data, cardId);
+      const paths: BackupPath[] = names.map((volume) => ({ name: `volume-${volume}`, volume }));
       for (const name of ["data", "mounts"])
         if (existsSync(join(appFolder(cardId), name)))
           paths.push({ name, folder: join(appFolder(cardId), name) });
