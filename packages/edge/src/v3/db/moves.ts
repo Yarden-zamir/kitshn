@@ -181,6 +181,7 @@ export const KV_FATES = {
   "service-unconfirmed": "moves",
   "missing-app": "moves",
   "deploy-env-fp": "moves",
+  "deploy-says": "moves",
   "daemon-exposures": "moves",
   "deleted-sites": "moves",
   "machine-site-ids": "moves",

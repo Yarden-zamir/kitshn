@@ -36,6 +36,8 @@ import {
   type Json,
   type Card,
   type Wire,
+  patchCapabilityConfig,
+  getAsk,
 } from "../src/v3/db/store.ts";
 import {
   ConnectBridge,
@@ -6100,6 +6102,60 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         }
       });
 
+    scenario("says what changes against the version that runs, also after a rollback", async (f) => {
+      const effects = async (input: typeof plan) => {
+        const answer = await f.send("partner", input);
+        expect(answer.status).toBe(202);
+        const id = askIdOf(answer);
+        const spec = await inObject((sql) => getAsk(sql, id)!.spec as { effects: string[]; kinds: string[] });
+        return { id, first: spec.effects.filter((_, at) => spec.kinds[at] === "decides") };
+      };
+      const goesLive = async (input: typeof plan, tag: string) => {
+        await f.approved(input);
+        const grant = await f.started("partner", input);
+        await f.works(grant);
+        await f.report(grant.jobId, { kind: "exit", code: 0, signal: null, deploy: release(tag) });
+        await vi.waitUntil(() =>
+          inObject((sql) => JSON.stringify(getCard(sql, "app")).includes(`"activeRelease":"${tag}"`)),
+        );
+      };
+      await goesLive(plan, "r-2");
+      const next = { ...plan, hostnames: ["app.example.com"], digest: "b" };
+      const { first } = await effects(next);
+      expect(first).toContain("The code or its files change. kitshn does not show how.");
+      expect(first.join("\n")).toContain("Address: gone new.example.com");
+      expect(first.join("\n")).not.toContain("Variables");
+
+      await goesLive(next, "r-3");
+      expect((await effects(plan)).first.join("\n")).toContain("Address: new new.example.com");
+      // Back to r-2: the next deploy compares with that one again.
+      await inObject((sql) =>
+        patchCapabilityConfig(sql, "app", "workload", (config) => ({
+          ...config,
+          deploy: { ...(config["deploy"] as object), activeRelease: "r-2" },
+        })),
+      );
+      const back = (await effects({ ...plan, hostAccess: [] })).first.join("\n");
+      expect(back).toContain("containers may use of the machine");
+      expect(back).not.toMatch(/The code|example\.com/);
+
+      // The same Actions again, and the rights on the machine left out: nothing goes away.
+      const backup = { title: "Backup", level: "control", service: "db", run: ["pg_dump"] };
+      const acts = { ...plan, actions: { backup } };
+      await goesLive(acts, "r-4");
+      const { hostAccess: _left, ...rest } = acts;
+      for (const input of [acts, rest as typeof acts])
+        expect((await effects(input)).first).toEqual([
+          "Nothing that kitshn sees changes against the running version.",
+          "kitshn does not see the values of its variables, so they can change too.",
+        ]);
+      // Another machine took the rights away, so the same deploy gives them again.
+      await inObject((sql) =>
+        patchCapabilityConfig(sql, "app", "workload", ({ hostAccess: _gone, ...config }) => config),
+      );
+      expect((await effects(acts)).first.join("\n")).toContain("Its containers may use of the machine: ");
+    });
+
     scenario(
       "with one approval for its new address and its host access, also after a failed try",
       async (f) => {
@@ -6224,7 +6280,10 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         return {
           begin: tried(() => beginStart(sql, { ...row, plan: "other" }, Date.now())),
           attempt: tried(() =>
-            startHandle(sql, row, row.live).attempt({ job: "j", live: null, actions: null }, Date.now()),
+            startHandle(sql, row, row.live, undefined).attempt(
+              { job: "j", live: null, actions: null },
+              Date.now(),
+            ),
           ),
           row,
         };
