@@ -270,14 +270,18 @@ export function listen(server: Server, place: Place, lasting: Lasting = {}): Pro
   return new Promise((resolve, reject) => {
     // It listens under another name first, because the runtime deletes the name that it knows when it closes.
     const first = path === null || process.platform === "win32" ? null : join(dirname(path), `.k${count++}`);
+    let listens = false;
     const fail = (error: Error) => {
+      // One caller that it cannot take, such as with too many open files, ends no server.
+      if (listens) return;
+      server.off("error", fail);
       if (inherited === undefined) return reject(error);
       closeSync(inherited);
       resolve(listen(server, place, lasting));
     };
-    server.once("error", fail);
+    server.on("error", fail);
     const up = () => {
-      server.off("error", fail);
+      listens = true;
       if (first !== null && inherited === undefined) renameSync(first, path!);
       const address = server.address();
       const key =
