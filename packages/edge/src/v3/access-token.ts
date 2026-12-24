@@ -41,10 +41,10 @@ export async function accessClaims(
   }
 }
 
-/** The answer where a login decides and kitshn could not check it. A client tries again and keeps its login. */
+/** The answer where a login decides and kitshn could not check it. A client tries again. */
 export function uncheckedResponse(request: Request): Response {
   const message =
-    "kitshn could not check your login with Cloudflare. You are still signed in. Try again in a moment.";
+    "kitshn could not check your login with Cloudflare. Signing in again does not help. Try again in a moment.";
   const init = { status: 503, headers: { "cache-control": "no-store", "retry-after": "10" } };
   return request.headers.get("accept")?.includes("text/html")
     ? new Response(message, init)

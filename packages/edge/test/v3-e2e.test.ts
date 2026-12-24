@@ -3218,7 +3218,7 @@ describe("keys of Cloudflare Access that do not load", () => {
   const signed = (audience: string, claims: Parameters<typeof accessToken>[1]) =>
     accessToken(audience, claims, { issuer: `https://${TEAM}` });
   const owner = { email: "owner@example.com" };
-  const unchecked = "could not check your login with Cloudflare. You are still signed in.";
+  const unchecked = "could not check your login with Cloudflare. Signing in again does not help.";
 
   it("signs nobody out: each route that needs a login says that it could not check it", async () => {
     outage();
