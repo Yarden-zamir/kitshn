@@ -21,6 +21,7 @@
 // - `card-issue` reports the active issues of a card of the plugin (`accounts.*` or `<plugin>.<kind>`).
 import {
   INTENT_HEADER,
+  LOCAL_ROUTE_HEADER,
   NO_ASK_HEADER,
   REQUEST_HEADER,
   atLeast,
@@ -98,6 +99,7 @@ const FORWARD_HEADERS: ReadonlySet<string> = new Set([
   INTENT_HEADER,
   "x-kitshn-ask-duration",
   NO_ASK_HEADER,
+  LOCAL_ROUTE_HEADER,
 ]);
 
 /** The largest body of a `forward`: the request body limit of Cloudflare on the Free and Pro plans. */

@@ -2,6 +2,7 @@
 // CLI has exact agent parity and no route of its own. Type-only import of the core.
 import {
   INTENT_HEADER,
+  LOCAL_ROUTE_HEADER,
   NO_ASK_HEADER,
   REQUEST_HEADER,
   REQUEST_ID,
@@ -191,6 +192,8 @@ export function opClient(
         ...(personal ? { "Kitshn-Identity": "1" } : {}),
         [REQUEST_HEADER]: requestId,
         ...(options.noAsk ? { [NO_ASK_HEADER]: "1" } : {}),
+        // The WebSocket of Node takes no certificate (session.ts).
+        ...(process.versions.bun ? { [LOCAL_ROUTE_HEADER]: "1" } : {}),
         ...(options.intent === undefined ? {} : { [INTENT_HEADER]: encodeURIComponent(options.intent) }),
         ...(options.body === undefined
           ? { "content-type": "application/json" }

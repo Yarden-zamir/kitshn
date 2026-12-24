@@ -336,7 +336,7 @@ describe.skipIf(process.platform === "win32")("a stream while the daemon leaves"
       `import { once } from "node:events";
       import { createServer as createHttp } from "node:http";
       import { connect, createServer } from "node:net";
-      import { Requests, adopt, goes, leave, listen, replace, stream } from ${JSON.stringify(join(import.meta.dirname, "kept.ts"))};
+      import { Requests, adopt, goes, holds, leave, listen, replace, stream } from ${JSON.stringify(join(import.meta.dirname, "kept.ts"))};
       const bun = process.execPath, host = "127.0.0.1";
       // This file stands for the program that knows KITSHN_PARCEL.
       process.execPath = import.meta.path;
@@ -405,6 +405,43 @@ describe.skipIf(process.platform === "win32")("a stream while the daemon leaves"
     reader.resume();
     await until(() => end, "the last byte", 8000);
     expect(got).toBe(size + 1);
+  }, 30_000);
+
+  it("leaves the port of the direct route behind, open or not, while the others go along (#930)", async () => {
+    const { said } = program(
+      `const [version, kept, direct] = process.argv.slice(2).map(Number);
+      adopt();
+      const { LocalDoor } = await import(${JSON.stringify(new URL("./v3/local-door.ts", import.meta.url).pathname)});
+      const server = createServer((socket) => socket.end("v" + version));
+      const taken = holds({ host, port: kept });
+      await listen(server, { host, port: kept });
+      const reaches = (port) => new Promise((done) => {
+        const socket = connect(port, host, () => (socket.destroy(), done(true)));
+        socket.on("error", () => done(false));
+      });
+      if (version === 2) {
+        console.log("after", JSON.stringify([taken, await reaches(kept), holds({ host, port: direct }), await reaches(direct)]));
+        process.exit(0);
+      }
+      const free = createServer().listen(0, host);
+      await once(free, "listening");
+      const { port } = free.address();
+      await new Promise((done) => free.close(done));
+      const service = { kind: "port", port: 1 };
+      const door = new LocalDoor({ service, port, wanted: () => true, log: () => {}, addresses: () => [host] });
+      door.expect("a.local.invalid");
+      while (!(await reaches(port))) await Bun.sleep(5);
+      console.log("before", "open");
+      // A caller is still expected here, as when a version crashes and nobody closes the door.
+      const along = server.address().port;
+      await leave();
+      replace(bun, [import.meta.path, 2, along, port].map(String));`,
+      "1",
+      "0",
+      "0",
+    );
+    expect(await said("before")).toBe("open");
+    expect(JSON.parse(await said("after"))).toEqual([true, true, false, false]);
   }, 30_000);
 
   it("goes along when its upgrade ends in the last moment, costs no wait, and does not begin after that", async () => {

@@ -117,6 +117,8 @@ import {
   signedInOpen,
   previewOf,
   withHostnames,
+  isRecord,
+  LOCAL_ROUTE_HEADER,
 } from "@kitshn/core";
 import { ACCESS_WINDOW_MS, type CopiesForMachine } from "@kitshn/core/client";
 import { NOT_REGISTERED } from "@kitshn/core/discovery";
@@ -521,7 +523,7 @@ import { approveTakeover, takeoverHost, TakeoverInput } from "./takeover.ts";
 import { cardIcon } from "./card-icons.ts";
 import { GitHubHook, subscribesToGitHub } from "./github-hook.ts";
 import { lastBackups, newestVersion } from "./installation.ts";
-import type { InstallationRead } from "../shared/reads.ts";
+import type { InstallationRead, MachineInfo } from "../shared/reads.ts";
 import {
   cachedMeta,
   cardAddress,
@@ -5715,7 +5717,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               ...(parentId === undefined ? {} : { parentId }),
             },
           );
-          const response = publicOp ? anonymousAnswer(outcome) : answer(outcome);
+          const response = publicOp
+            ? anonymousAnswer(outcome)
+            : answer(this.withLocalRoutes(request, opName, outcome));
           response.headers.set("cache-control", "no-store");
           return response;
         } catch (cause) {
@@ -5748,7 +5752,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           this.checked.set(remember.key, { changes: remember.changes, until: remember.until, result });
         }
       }
-      return memberId === EVERYONE_MEMBER_ID ? anonymousAnswer(outcome) : answer(outcome);
+      if (memberId === EVERYONE_MEMBER_ID) return anonymousAnswer(outcome);
+      return answer(this.withLocalRoutes(request, opName, outcome));
     }
     if (path === "/mcp") {
       if (request.method !== "POST") return error(405, "invalid", "Send MCP messages with POST.");
@@ -6265,6 +6270,31 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (objects.length > 0 || place() !== prefix) return;
     reserveSite(sql, cardId);
     this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+  }
+
+  /**
+   * Adds the direct route to the answer of a call: where the machine is, beside a Pass for it, and in `state.read` only
+   * whether there is one. Here at the very end, after receipts and History, so nothing ever stores a local address.
+   */
+  private withLocalRoutes(request: Request, name: string, outcome: OpOutcome): OpOutcome {
+    const bridge = this.bridge();
+    const { result } = outcome;
+    if (bridge === null || !result.ok || !isRecord(result.data)) return outcome;
+    const { data } = result;
+    const ip = request.headers.get("cf-connecting-ip");
+    const place = (id: unknown) => loadGraph(this.ctx.storage.sql).cards.get(id as CardId);
+    if (data["kind"] === "session") {
+      if (!request.headers.has(LOCAL_ROUTE_HEADER)) return outcome;
+      const card = place(data["placeId"]);
+      const local = card && bridge.invite(card, ip);
+      return local ? { ...outcome, result: { ok: true, data: { ...data, local } } } : outcome;
+    }
+    if (name !== "state.read" || !Array.isArray(data["places"])) return outcome;
+    const places = (data["places"] as (typeof MachineInfo.Type)[]).map((machine) => {
+      const card = machine.checkAllowed ? place(machine.placeId) : null;
+      return card ? { ...machine, localRoute: bridge.localRoute(card, ip) } : machine;
+    });
+    return { ...outcome, result: { ok: true, data: { ...data, places } } };
   }
 
   /** `ui_layout` only: it never changes access, so it makes no Cloudflare call and no History entry. */
