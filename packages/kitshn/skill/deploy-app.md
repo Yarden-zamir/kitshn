@@ -231,6 +231,8 @@ kitshn deploy --app web --wait-for-approval 120
 
 Open the printed link, review the request and choose **Once**. Nothing is made or uploaded before that. The number is how many seconds the CLI waits, up to 86400. A dropped connection or temporary gateway error retries only the approval read within the same deadline. If the app changes while the request waits, that request ends, and the CLI sends the same call again and prints the new link.
 
+For an app that runs already, the request first says what changes against the running version: each new or removed variable, secret name, address and setting, with the value from before where there is one. What stays the same is in Details. kitshn never shows the value of a secret, and it says that the code or files change, but not how. The first deploy after an update of kitshn, or after somebody deployed the Worker without kitshn, has nothing to compare with, and the request says so.
+
 The approval covers exactly these files, this code and these settings. kitshn compares each file on its way to Cloudflare and refuses another one. The values of env keys can change until the Worker is live. A new key asks again.
 
 The deploy starts with the approval, and you have 24 hours to finish it. If it stops, run the same command again with the same files. It needs no new approval, and it sends only the files that Cloudflare does not have. The previous version stays live until the new one is complete. If somebody deployed another version meanwhile, kitshn asks again.
