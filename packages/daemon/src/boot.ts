@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from "nod
 import { connect } from "node:net";
 import { join } from "node:path";
 import { format } from "node:util";
+import { replace, stopsForGood } from "./kept.ts";
 import { restartSoon } from "./restart.ts";
 import type { Platform } from "./service.ts";
 import { exitText, readMarker, runGate, writeMarker } from "./update.ts";
@@ -10,7 +11,8 @@ import { exitText, readMarker, runGate, writeMarker } from "./update.ts";
 /**
  * K-601: whether a program serves this plugin socket. A second daemon would take the sockets and the ports of the
  * first, so it asks before it changes anything. A busy daemon answers late, so the connection alone counts. The file of
- * a daemon that crashed, and that of one that starts again in place, refuse it.
+ * a daemon that crashed refuses it. The socket that this daemon kept over its own update answers, so `holds` (kept.ts)
+ * comes first.
  */
 export const isServed = (socket: string) =>
   new Promise<boolean>((resolve) => {
@@ -73,6 +75,13 @@ export function exitLog(os: Platform, data: string, version: string, log: (text:
       writeMarker(data, { ...marker, lastExit: exitText(code, reason) });
     } catch {
       // The gate then rolls back without the reason.
+    }
+    // The next start counts too, and the third one brings the version before back. Here the callers can wait for it.
+    if (os === "win32" || stopsForGood()) return;
+    try {
+      replace(process.execPath, process.argv.slice(2));
+    } catch (error) {
+      append(`${String(error)}; the service manager starts it`);
     }
   });
 }

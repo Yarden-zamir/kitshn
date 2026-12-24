@@ -13,6 +13,7 @@ import { platform } from "node:os";
 import { posix, win32 } from "node:path";
 import { parseArgs } from "node:util";
 import { exitLog, isServed, updateGate } from "../boot.ts";
+import { adopt, holds, stopForGood } from "../kept.ts";
 import { type Platform, pathsFor, versionJson } from "../service.ts";
 import { defaultPluginSocket } from "./cli-shared.ts";
 
@@ -274,6 +275,7 @@ export async function runDaemon(config: DaemonConfig, runtime: Runtime): Promise
     runtime.onSignal(signal, async () => {
       if (stopping) return;
       stopping = true;
+      stopForGood();
       runtime.log(`${signal}: the daemon stops`);
       try {
         await stop();
@@ -349,7 +351,9 @@ async function main() {
     }
     case "run": {
       const { config } = command;
-      if (await isServed(config.pluginSocket)) {
+      adopt();
+      // A socket that this daemon kept over its update answers too.
+      if (!holds({ path: config.pluginSocket }) && (await isServed(config.pluginSocket))) {
         const { usageHint } = await import("kitshn/help");
         console.error(
           `kitshn: the kitshn service already runs on this machine. To restart it, run: kitshn service restart\n${usageHint("run", "daemon")}`,

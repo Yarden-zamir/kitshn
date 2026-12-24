@@ -15,6 +15,7 @@
 // preview gets none, K-830). A card with proxies gets its proxy bridge (mesh.ts) in its env: the `kitshn-mesh` sidecar
 // on Linux, the card's loopback port on Docker Desktop. Neither lands in the kept settings of the release.
 import { createSecretScrubber, type SecretScrubber } from "@kitshn/core";
+import { listen, stream } from "../../kept.ts";
 import {
   APP_SOCKET,
   MESH_CONTAINER_DIR,
@@ -464,6 +465,10 @@ interface Proxy {
   readonly server: Server;
   upstream: number;
 }
+/** What the next version needs to know of a stream (kept.ts). Its slot may be another one than that of new callers. */
+interface ProxyStream {
+  readonly cardId: CardId;
+}
 const proxies = new Map<string, Proxy>();
 const proxyKey = (data: string, cardId: CardId) => `${data}\0${cardId}`;
 
@@ -487,12 +492,14 @@ export async function bindProxy(data: string, cardId: CardId, port: number, upst
     };
     client.on("error", close).on("close", close);
     target.on("error", close).on("close", close);
-    client.pipe(target).pipe(client);
+    stream(proxy.server, { cardId } satisfies ProxyStream, client, target);
   });
-  await new Promise<void>((resolve, reject) => {
-    proxy.server.once("error", reject);
-    proxy.server.listen({ host: "127.0.0.1", port }, () => resolve());
-  });
+  // Who may use the port decides whoever connects to it. But it can belong to another card by now.
+  const resume = (info: ProxyStream, client: Socket, target: Socket) => {
+    if (info?.cardId === cardId) stream(proxy.server, info, client, target);
+    else client.destroy();
+  };
+  await listen(proxy.server, { host: "127.0.0.1", port }, { resume });
   proxies.set(key, proxy);
 }
 

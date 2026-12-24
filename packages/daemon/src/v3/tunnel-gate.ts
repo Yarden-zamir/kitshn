@@ -1,12 +1,15 @@
 // The managed tunnel points here. The service behind it can keep its loopback listener across a loss of authority.
 import { createServer, request, type IncomingMessage, type ServerResponse } from "node:http";
-import { connect, type Socket } from "node:net";
+import { connect, createServer as createListener, type Socket } from "node:net";
 import { jwtVerify } from "jose";
 import type { CardId } from "@kitshn/core/client";
+import { Requests, goes, isLeaving, stream, listen } from "../kept.ts";
 import { connectSafeUnixSocket, loopback, safeUnixAgent } from "./apphost.ts";
 import {
+  type AccessRules,
   type AccessTable,
   type GrantTable,
+  type Visitor,
   accessKeys,
   verifyVisitor,
   ACCESS_TOKEN_HEADER,
@@ -17,6 +20,15 @@ import { T3_MCP_POST_PATHS, type Exposure } from "./protocol.ts";
 
 type Route = Extract<Exposure, { kind: "tunnel" }> & { readonly plugin: string };
 type Routes = () => readonly Route[];
+
+/** Who got a stream, and through which address. The next version of the daemon checks it again (kept.ts). */
+interface GateStream {
+  readonly hostname: string;
+  readonly url: string;
+  readonly route: Route;
+  readonly visitor: Visitor | null;
+  readonly rules: AccessRules;
+}
 
 /**
  * The server on a port of this machine. Only a shared dev server (`httpHostHeader`) may be on the other loopback address,
@@ -104,6 +116,16 @@ export async function tunnelGate(
     const found = routeOf(req);
     return found?.route.plugin === "site" ? `https://${found.hostname}${req.url ?? "/"}` : null;
   };
+  const leadsTo = (hostname: string, route: Route) =>
+    grants.get(route.cardId)?.tunnelHosts?.includes(hostname) === true &&
+    routes().some((item) => JSON.stringify(item) === JSON.stringify(route));
+  const admits = ({ hostname, url, route: { cardId }, visitor }: Omit<GateStream, "rules">) =>
+    !pathRule(access, cardId, hostname, url) && grants.check(cardId, grants.resolve(visitor), "view").allowed;
+  const track = (cardId: CardId, allowed: () => boolean, client: Socket, done: ServerResponse | Socket) => {
+    const open = { cardId, allowed, close: () => void (goes(client) || client.destroy()) };
+    active.add(open);
+    done.once("close", () => active.delete(open));
+  };
   /** `done` is what closes when the request ends. */
   const authorize = async (req: IncomingMessage, done: ServerResponse | Socket) => {
     const found = routeOf(req);
@@ -111,7 +133,10 @@ export async function tunnelGate(
     const { hostname, accepted, route } = found;
     const { cardId } = route;
     const token = req.headers[ACCESS_TOKEN_HEADER];
-    const ruleNow = () => pathRule(access, cardId, hostname, req.url ?? "");
+    const url = req.url ?? "";
+    const rules = access.rulesOf(cardId);
+    let visitor: Visitor | null = null;
+    const ruleNow = () => pathRule(access, cardId, hostname, url);
     const rule = ruleNow();
     let admitted = () => JSON.stringify(ruleNow()) === JSON.stringify(rule);
     if (rule) {
@@ -153,26 +178,31 @@ export async function tunnelGate(
         if (team !== access.teamDomain) return null;
       }
     } else {
-      const visitor =
+      visitor =
         typeof token === "string"
           ? await verifyVisitor(access, cardId, { [ACCESS_TOKEN_HEADER]: token }, keys)
           : null;
-      admitted = () => !ruleNow() && grants.check(cardId, grants.resolve(visitor), "view").allowed;
+      admitted = () => admits({ hostname, url, route, visitor });
     }
-    const allowed = () =>
-      admitted() &&
-      grants.get(cardId)?.tunnelHosts?.includes(hostname) === true &&
-      routes().some((item) => JSON.stringify(item) === JSON.stringify(route));
+    const allowed = () => admitted() && leadsTo(hostname, route);
     if (!allowed() || req.socket.destroyed) return null;
-    const open = { cardId, allowed, close: () => void req.socket.destroy() };
-    active.add(open);
-    done.once("close", () => active.delete(open));
+    track(cardId, allowed, req.socket, done);
     if (route.httpHostHeader) {
       // The server needs the public name for its links, and to compare it with the origin of a request.
       req.headers["x-forwarded-host"] = hostname;
       req.headers.host = route.httpHostHeader;
     }
-    return route;
+    return { hostname, url, route, visitor, rules } satisfies GateStream;
+  };
+  /** A stream of the version before goes on if its visitor still has it. A login can end before its stream does. */
+  const resume = async (passed: GateStream, client: Socket, upstream: Socket) => {
+    const { hostname, route, rules } = passed;
+    const allowed = () => admits(passed) && leadsTo(hostname, route);
+    const ready = () => access.keeps(route.cardId, rules) && allowed();
+    await until?.(() => client.destroyed || ready());
+    if (!ready()) return client.destroy();
+    track(route.cardId, allowed, client, client);
+    stream(listener, passed, client, upstream);
   };
   const forward = async (req: IncomingMessage, res: ServerResponse) => {
     if (!(await opened(req))) return;
@@ -182,14 +212,15 @@ export async function tunnelGate(
       res.end();
       return;
     }
-    const route = await authorize(req, res);
-    if (!route) {
+    const passed = await authorize(req, res);
+    if (!passed) {
       // Without a word from kitshn nobody can be let in, but that is no refusal of this visitor.
       if (grants.authority()) res.writeHead(403);
       else res.writeHead(503, { "retry-after": "10" });
       res.end();
       return;
     }
+    const { route } = passed;
     const { service } = route;
     let unixSocket: Socket | null = null;
     if (service.kind === "unix") {
@@ -243,11 +274,12 @@ export async function tunnelGate(
       return;
     }
     void authorize(req, client)
-      .then(async (route) => {
-        if (!route || client.destroyed) {
+      .then(async (passed) => {
+        if (!passed || client.destroyed) {
           client.destroy();
           return;
         }
+        const { route } = passed;
         const { service } = route;
         let upstream: Socket;
         if (service.kind === "unix") {
@@ -272,15 +304,18 @@ export async function tunnelGate(
           for (const item of [value].flat()) lines.push(`${key}: ${item}`);
         upstream.write(lines.join("\r\n") + "\r\n\r\n");
         if (head.length) upstream.write(head);
-        client.pipe(upstream).pipe(client);
+        stream(listener, passed, client, upstream);
       })
       .catch(() => client.destroy());
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, "127.0.0.1", () => resolve());
+  // The HTTP server never listens itself, so an update can keep the socket (kept.ts).
+  const requests = new Requests(server);
+  const listener = createListener((socket) => {
+    socket.on("error", () => socket.destroy());
+    server.emit("connection", socket);
   });
-  const address = server.address();
+  await listen(listener, { host: "127.0.0.1", port }, { requests, resume });
+  const address = listener.address();
   if (!address || typeof address === "string") throw new Error("No port for tunnel access checks.");
   // A change here can take back the token itself, so the visitor has to prove it again.
   const offAccess = access.onChange((changed) => {
@@ -296,6 +331,8 @@ export async function tunnelGate(
       offAccess();
       off();
       for (const open of active) open.close();
+      listener.close();
+      if (isLeaving()) return;
       server.close();
       server.closeAllConnections();
     },

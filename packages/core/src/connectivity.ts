@@ -87,6 +87,8 @@ export interface CardWaits {
   readonly closed: Readonly<Record<string, SiteWait>>;
   /** Only a kitshn whose pages can live at `workers.dev` sends it. */
   readonly address?: Readonly<Record<string, AddressWait>>;
+  /** Sites whose new files start nothing, because a handler of their Room cannot get them (`missesFiles`). */
+  readonly files?: readonly CardId[];
 }
 
 const WORK_WORDS: Readonly<Record<OpenWork, readonly [state: string, name: string]>> = {

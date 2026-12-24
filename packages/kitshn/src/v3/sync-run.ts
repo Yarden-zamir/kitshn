@@ -380,7 +380,8 @@ export async function syncRun(
     });
     needsCleanup = keepScratch;
     if (signalled) return 130;
-    const session = await openSession(remote, grantOf("exec.run", data), key, route);
+    const grant = grantOf("exec.run", data);
+    const session = await openSession(remote, grant, key, route);
     if (signalled) {
       session.close();
       return 130;
@@ -391,7 +392,9 @@ export async function syncRun(
     packed.catch(() => {});
     let code: number;
     try {
-      code = await runJobSession(io, session, tar.stdout! as AsyncIterable<Uint8Array>, flags.timeoutMs);
+      const files = tar.stdout! as AsyncIterable<Uint8Array>;
+      const job = { cardId, jobId: grant.jobId };
+      code = await runJobSession(io, session, files, flags.timeoutMs, undefined, job);
     } finally {
       if (tar.exitCode === null) tar.kill();
     }

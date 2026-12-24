@@ -424,6 +424,20 @@ describe("what counts as Fix now", () => {
   });
 });
 
+describe("a Site whose new files start nothing", () => {
+  it("is one entry with what to do, and opens its card", () => {
+    const site = C("trek-site");
+    const waits = (files?: CardId[]) => ({ waits: { runs: [], closed: {}, ...(files && { files }) } });
+    const [found, ...more] = only("files_missed", healthIssues(input(waits([site]))));
+    expect(found).toMatchObject({ when: "later", cardId: site, fix: { kind: "card", cardId: site } });
+    expect(found!.text).toContain("New files start nothing");
+    expect(found!.detail).toContain("keeps its new files on a machine");
+    expect(found!.detail).toContain("where.subject names the Site, and runOn its machine");
+    expect(more).toEqual([]);
+    expect(only("files_missed", healthIssues(input(waits())))).toEqual([]);
+  });
+});
+
 describe("the GitHub App", () => {
   const url = "https://github.com/settings/apps/my-kitshn/permissions";
   const gap = { text: "GitHub does not tell kitshn about pushes yet. Tick Push on", url };

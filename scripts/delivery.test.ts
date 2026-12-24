@@ -288,7 +288,16 @@ test("the combined revision gets the same offline checks and only publication ca
 test("the required check rejects any failed, cancelled or skipped part", () => {
   const gate = edge.jobs.check!;
   expect(gate.if).toBe("always()");
-  expect(gate.needs).toEqual(["source", "static", "tests", "workers", "browser", "packaging", "plan"]);
+  expect(gate.needs).toEqual([
+    "source",
+    "static",
+    "tests",
+    "workers",
+    "browser",
+    "packaging",
+    "updates",
+    "plan",
+  ]);
   const results = Object.fromEntries((gate.needs as string[]).map((id) => [id, { result: "success" }]));
   const run = () => shell(root, ["-c", gate.steps[0]!.run!], { RESULTS: JSON.stringify(results) }).status;
   expect(run()).toBe(0);
@@ -320,6 +329,7 @@ test("checks and releases use the Bun version that supplies the test and daemon 
     "workers",
     "browser",
     "packaging",
+    "updates",
     "plan",
     "daemon",
     "windows-actions",

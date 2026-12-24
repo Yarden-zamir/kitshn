@@ -1156,7 +1156,7 @@ describe("the commands that call kitshn on a joined machine", () => {
     expect(m.err.at(-1)).toContain("which is empty");
     env["KITSHN_ATTEST_FILE"] = join(m.folder, "missing");
     expect(await runMachineCommand(m.app(["logs", "app", "--plugin", "compose"]), m.io)).toBe(1);
-    expect(m.err.at(-1)).toContain("cannot be read");
+    expect(m.err.at(-1)).toContain("the identity of this thread has ended");
     expect(m.calls).toEqual([]);
   });
 
@@ -1183,7 +1183,7 @@ describe("the commands that call kitshn on a joined machine", () => {
     expect(m.err.at(-1)).toContain("which is empty");
     env["KITSHN_ATTEST_FILE"] = join(m.folder, "missing");
     expect(await runMachineCommand(m.app(["op", "card.move", '{"cardId":"a"}']), m.io)).toBe(1);
-    expect(m.err.at(-1)).toContain("cannot be read");
+    expect(m.err.at(-1)).toContain("the identity of this thread has ended");
     // KITSHN_ATTEST wins over the file.
     env["KITSHN_ATTEST"] = "env.token";
     expect(await runMachineCommand(m.app(["op", "card.move", '{"cardId":"a"}']), m.io)).toBe(0);
@@ -1376,7 +1376,7 @@ describe("an agent user that cannot read machine.json (through the plugin socket
     expect(m.err.at(-1)).toContain("which is empty");
     m.env["KITSHN_ATTEST_FILE"] = join(m.folder, "missing-attest");
     expect(await runMachineCommand(m.command(["state"]), m.io)).toBe(1);
-    expect(m.err.at(-1)).toContain("which cannot be read");
+    expect(m.err.at(-1)).toContain("the identity of this thread has ended");
     expect(m.calls).toHaveLength(1);
     expect(m.sent).toEqual([]);
   });
@@ -1533,7 +1533,7 @@ describe.each(["direct", "daemon"])("a command that outlives its token (%s)", (w
     const m = await agent([state("approved")]);
     for (const [prepare, reason] of [
       [() => writeFileSync(m.file, "\n"), "is empty"],
-      [() => rmSync(m.file), "cannot be read"],
+      [() => rmSync(m.file), "the identity of this thread has ended"],
     ] as const) {
       prepare();
       expect(await m.run("asks", "wait", "a1")).toBe(3);

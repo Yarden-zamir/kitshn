@@ -19,6 +19,7 @@ import {
 } from "node:net";
 import { Readable, type Writable } from "node:stream";
 import { connect as connectTls } from "node:tls";
+import { type Lasting, Requests, goes, isLeaving, stream, listen } from "../kept.ts";
 import { connectSafeUnixSocket, safeUnixAgent } from "./apphost.ts";
 import { HOSTNAME, type Peer } from "./protocol.ts";
 import type { Until } from "./opening.ts";
@@ -298,17 +299,15 @@ export function serveLinks(
   access: SocketAccess = OWNER_ONLY,
 ): Promise<{ readonly stop: () => void }> {
   const scheme = options.scheme ?? "https";
-  const { listener, stop } = linkListener(
+  const { listener, lasting, stop } = linkListener(
     (request) => linkTarget(options.reach, requestUrl(request), scheme, options.zone?.() ?? null),
     options,
   );
-  if (!isPipe(path)) rmSync(path, { force: true });
   return new Promise((resolve, reject) => {
-    listener.once("error", reject);
     // Bind synchronously under umask 0077 and restore immediately so umask never spans async work.
     const prevUmask = !isPipe(path) && process.platform !== "win32" ? process.umask(0o077) : null;
     try {
-      listener.listen(path, () => {
+      listen(listener, { path }, lasting).then(() => {
         if (!isPipe(path)) {
           try {
             chmodSync(path, 0o600);
@@ -322,7 +321,7 @@ export function serveLinks(
           }
         }
         resolve({ stop });
-      });
+      }, reject);
     } finally {
       if (prevUmask !== null) process.umask(prevUmask);
     }
@@ -345,6 +344,35 @@ export type LinkResolve = (
   request: IncomingMessage,
 ) => LinkFound | LinkRefusal | LinkHandled | { readonly reply: unknown };
 
+/** What `resolve` reads of a request to find its way (mesh.ts `fromOtherSite`), and no login. */
+type RouteRequest = Pick<IncomingMessage, "method" | "url" | "headers">;
+const ROUTE_HEADERS = ["host", "origin", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest"] as const;
+interface LinkRoute {
+  readonly cardId: CardId | null;
+  readonly href: string;
+  readonly unix: string | null;
+}
+const routeOf = ({ cardId, target, local }: LinkFound): LinkRoute => ({
+  cardId,
+  href: target.href,
+  unix: local?.unix ?? null,
+});
+/** What the next version needs to know of a stream (kept.ts). */
+interface LinkStream {
+  readonly request: RouteRequest;
+  readonly route: LinkRoute;
+}
+const streamOf = ({ method, url, headers }: IncomingMessage, found: LinkFound): LinkStream => ({
+  request: {
+    method,
+    url,
+    headers: Object.fromEntries(
+      ROUTE_HEADERS.flatMap((name) => (headers[name] ? [[name, headers[name]]] : [])),
+    ),
+  },
+  route: routeOf(found),
+});
+
 /**
  * The listener of the link proxy: `serveLinks` and the loopback mesh (mesh.ts) differ only in where they listen and
  * how `resolve` finds the target. It forwards HTTP as streams both ways and a WebSocket upgrade as a byte tunnel,
@@ -355,7 +383,7 @@ export type LinkResolve = (
 export function linkListener(
   resolve: LinkResolve,
   options: LinkOptions,
-): { readonly listener: NetServer; readonly stop: () => void } {
+): { readonly listener: NetServer; readonly lasting: Lasting; readonly stop: () => void } {
   const refuse = (response: ServerResponse, status: number, error: string) => {
     response.writeHead(status, { "content-type": "application/json" });
     response.end(JSON.stringify({ error }));
@@ -374,21 +402,18 @@ export function linkListener(
     return !socket.destroyed;
   };
   const active = new Set<() => void>();
-  const watch = (request: IncomingMessage, found: LinkFound, close: () => void) => {
+  const leadsTo = (request: RouteRequest, route: LinkRoute) => {
+    try {
+      const next = resolve(request as IncomingMessage);
+      return "target" in next && JSON.stringify(routeOf(next)) === JSON.stringify(route);
+    } catch {
+      // The old route is no longer usable.
+      return false;
+    }
+  };
+  const watch = (request: RouteRequest, route: LinkRoute, close: () => void) => {
     const check = () => {
-      try {
-        const next = resolve(request);
-        if (
-          "target" in next &&
-          next.cardId === found.cardId &&
-          next.target.href === found.target.href &&
-          next.local?.unix === found.local?.unix
-        )
-          return;
-      } catch {
-        /* The old route is no longer usable. */
-      }
-      close();
+      if (!leadsTo(request, route)) close();
     };
     active.add(check);
     return () => active.delete(check);
@@ -431,7 +456,7 @@ export function linkListener(
     const cancel = () => {
       if (!response.writableFinished) controller.abort();
     };
-    const done = watch(request, found, () => {
+    const done = watch(request, routeOf(found), () => {
       controller.abort();
       response.destroy();
     });
@@ -529,6 +554,7 @@ export function linkListener(
     }
   };
   const server = createServer((request, response) => void forward(request, response));
+  const requests = new Requests(server);
   server.on("upgrade", async (request: IncomingMessage, client: Socket, head: Buffer) => {
     if (!(await opened(request))) return;
     let resolved: ReturnType<LinkResolve>;
@@ -597,7 +623,13 @@ export function linkListener(
         lines.push(`${header}: ${value}`);
       upstream.write(`${lines.join("\r\n")}\r\n\r\n`);
       if (head.length > 0) upstream.write(head);
-      tunnelAnswer(upstream, client);
+      tunnelAnswer(upstream, client, () => {
+        client.unpipe(upstream);
+        if (!tls) return stream(listener, streamOf(request, found), client, upstream);
+        // Its keys are in this process, so it ends with this version.
+        requests.streams(client);
+        client.pipe(upstream).pipe(client);
+      });
       client.pipe(upstream);
     };
     if (unix !== undefined) sendUpgrade();
@@ -606,7 +638,7 @@ export function linkListener(
       upstream.destroy();
       client.destroy();
     };
-    const done = watch(request, found, close);
+    const done = watch(request, routeOf(found), close);
     client.once("close", done);
     upstream.on("error", (error: Error) => {
       options.log(`link: ${target.host} failed: ${errorText(error)}`);
@@ -615,6 +647,18 @@ export function linkListener(
     client.on("error", close);
     client.on("close", () => upstream.destroy());
     upstream.on("close", () => client.destroy());
+  };
+  /** A stream of the version before goes on if its request still leads to the same place. */
+  const resume = async ({ request, route }: LinkStream, client: Socket, upstream: Socket) => {
+    clients.add(client);
+    client.once("close", () => clients.delete(client));
+    await options.until?.(() => client.destroyed || leadsTo(request, route));
+    if (!leadsTo(request, route)) return client.destroy();
+    client.once(
+      "close",
+      watch(request, route, () => client.destroy()),
+    );
+    stream(listener, { request, route }, client, upstream);
   };
   const clients = new Set<Socket>();
   const admit = (socket: Socket): string | null => {
@@ -656,17 +700,20 @@ export function linkListener(
   const stop = () => {
     offReach();
     offGrants?.();
-    for (const socket of clients) socket.destroy();
+    for (const socket of clients) if (!goes(socket)) socket.destroy();
     clients.clear();
-    server.closeAllConnections?.();
-    server.close();
+    if (!isLeaving()) {
+      server.closeAllConnections?.();
+      // It never listened, but it closes the connections that rest, also those that go along.
+      server.close();
+    }
     listener.close();
   };
-  return { listener, stop };
+  return { listener, lasting: { requests, resume }, stop };
 }
 
 /** The answer head of an upgrade goes back without an Access session cookie; the bytes after it go on as they come. */
-function tunnelAnswer(upstream: Socket, client: Socket) {
+function tunnelAnswer(upstream: Socket, client: Socket, open: () => void) {
   let head = Buffer.alloc(0);
   const onData = (chunk: Buffer) => {
     head = Buffer.concat([head, chunk]);
@@ -681,7 +728,7 @@ function tunnelAnswer(upstream: Socket, client: Socket) {
     client.write(Buffer.from(`${lines.join("\r\n")}\r\n\r\n`, "latin1"));
     const rest = head.subarray(end + 4);
     if (rest.length > 0) client.write(rest);
-    upstream.pipe(client);
+    open();
   };
   upstream.on("data", onData);
 }
