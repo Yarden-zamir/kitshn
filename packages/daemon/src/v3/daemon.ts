@@ -27,7 +27,6 @@ import {
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { publicAddresses } from "../doors.ts";
-import { installMacLauncher } from "../mac-launcher.ts";
 import { bindMetricsPort, isTunnelRemoved } from "../pin.ts";
 import { type Platform, capLogFile, macLogFile, ownUid, pathsFor } from "../service.ts";
 import { skillUpdates } from "../skill.ts";
@@ -804,6 +803,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
           const { pingMs } = checks;
           return {
             version: options.version,
+            pid: process.pid,
             protocol: V3_PROTOCOL,
             // A live check: a Worker that answers pings must answer this one.
             connected: accepted && (pingMs !== null || !health.pings),
@@ -1206,14 +1206,6 @@ export async function startMachine(
   );
   startChores(config.os, process.execPath, homedir(), log);
   const paths = pathsFor(config.os, process.env);
-  installMacLauncher({
-    job: process.env["XPC_SERVICE_NAME"],
-    home: homedir(),
-    plist: paths.service,
-    binary: process.execPath,
-    version,
-    log,
-  });
   // A development daemon with a copied config or a server override must not rewrite the user's guide.
   const skill =
     resolve(config.machineFile) === resolve(paths.config) && identity.server === fromFile("server")

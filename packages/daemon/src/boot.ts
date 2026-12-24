@@ -1,10 +1,28 @@
 // The first steps of a daemon start (`v3/main.ts`). K-629: they run before any other module of the daemon loads. Keep this file and its imports small.
 import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from "node:fs";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { format } from "node:util";
 import { restartSoon } from "./restart.ts";
 import type { Platform } from "./service.ts";
 import { exitText, readMarker, runGate, writeMarker } from "./update.ts";
+
+/**
+ * K-601: whether a program serves this plugin socket. A second daemon would take the sockets and the ports of the
+ * first, so it asks before it changes anything. A busy daemon answers late, so the connection alone counts. The file of
+ * a daemon that crashed, and that of one that starts again in place, refuse it.
+ */
+export const isServed = (socket: string) =>
+  new Promise<boolean>((resolve) => {
+    const client = connect(socket);
+    const done = (served: boolean) => {
+      client.destroy();
+      resolve(served);
+    };
+    client.on("connect", () => done(true));
+    client.on("error", () => done(false));
+    // Nothing here may stop a start.
+  }).catch(() => false);
 
 /** K-622: the daemon log on Windows keeps at most this much, and one older file. */
 const LOG_BYTES = 1024 * 1024;
