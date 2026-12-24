@@ -266,6 +266,7 @@ interface OpBase<I extends Schema.Top> {
    * A deploy that goes live some time after its approval. The approval binds `plan` instead of the whole input. The same
    * plan again goes on with the deploy that started, and needs no second approval. It refuses what no approval can
    * grant, and names the version that is live now. The kernel asks it only for a caller who can run the op or ask.
+   * `version`: the running version, as the kernel keeps it when it goes live, and `content`: what the page does not show of the new one.
    * `running`: the Job of a deploy that works on the card now, and since when. The call answers that and asks nobody.
    */
   starts?(
@@ -274,6 +275,8 @@ interface OpBase<I extends Schema.Top> {
   ): Promise<{
     readonly plan: unknown;
     readonly live: string | null;
+    readonly version: string | null;
+    readonly content: unknown;
     readonly running?: { readonly job: string; readonly since: number } | undefined;
   }>;
   /** The op with `starts` whose open deploy on this card the call belongs to. Whoever may start it may call this. */

@@ -85,13 +85,19 @@ async function deploymentOf(api: ReleaseAccount, script: string): Promise<Deploy
   }
 }
 
+/** The version that all visitors get, or null when there are several or none. */
+const onlyVersion = (deployment: Deployment | null) => {
+  const [only, ...others] = deployment?.versions ?? [];
+  return only && others.length === 0 && only.percentage === 100 ? only.version_id : null;
+};
+
 /** The live version, if all visitors get the one of this deploy. null: another one is live. Throws without an answer. */
 async function liveVersion(api: ReleaseAccount, script: string, tag: string) {
-  const [only, ...others] = (await deploymentOf(api, script))?.versions ?? [];
-  if (!only || others.length > 0 || only.percentage !== 100) return null;
-  const path = `/accounts/${api.accountId}/workers/workers/${script}/versions/${only.version_id}`;
+  const version = onlyVersion(await deploymentOf(api, script));
+  if (version === null) return null;
+  const path = `/accounts/${api.accountId}/workers/workers/${script}/versions/${version}`;
   const { annotations } = await api.call<{ annotations?: Record<string, string> }>("GET", path);
-  return annotations?.["workers/tag"] === tag ? only.version_id : null;
+  return annotations?.["workers/tag"] === tag ? version : null;
 }
 
 /** A script name that Cloudflare accepts. */
@@ -497,7 +503,10 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
             throw new PluginError("invalid", "The list of files names a path twice.");
           const kv = new Map((input.kv ?? []).map((name) => [name, ""]));
           metadataOf(input, { kv, access: { teamDomain: "", audiences: [] }, jwt: "" });
+          const running = await deploymentOf(cf(), script);
           return {
+            version: onlyVersion(running),
+            content: [input.module, files],
             plan: {
               ...rest,
               script,
@@ -506,7 +515,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
               vars: sorted(Object.keys(vars ?? {})),
               secrets: sorted(Object.keys(secrets ?? {})),
             },
-            live: await workerDeployment(cf(), script),
+            live: running?.id ?? null,
           };
         },
         shows: cfDeployShows,

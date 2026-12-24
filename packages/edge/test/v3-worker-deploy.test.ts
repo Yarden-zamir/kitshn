@@ -177,6 +177,63 @@ describe("one request for a Worker deploy", () => {
   });
 });
 
+describe("what a Worker deploy changes", () => {
+  const V1 = { vars: { MODE: "a", OLD: "x" }, secrets: { KEY: "s1" }, crons: ["0 * * * *"] };
+  const lines = async (at: Site, plan: object) => {
+    const { askId } = await deploy(at, agent, plan);
+    const page = await pageOf(at, askId);
+    return { askId, first: page.first, all: JSON.stringify(page) };
+  };
+
+  it("says what is new and gone against the running version, and never a value", async () => {
+    const at = await seed();
+    const unknown = await lines(at, await planOf(null, V1));
+    expect(unknown.first).toContain(
+      "kitshn does not know what the running version had, so it cannot say what changes.",
+    );
+    expect(await deploy(at, ana, await planOf(null, V1))).toMatchObject({ ok: true });
+    const next = await planOf(null, {
+      ...V1,
+      vars: { MODE: "b", NEW: "y" },
+      secrets: { KEY: "s2" },
+      compatibilityDate: "2026-12-01",
+    });
+    const { first, all } = await lines(at, next);
+    expect(first).toEqual(
+      expect.arrayContaining([
+        "Variables (values hidden): new NEW; gone OLD",
+        expect.stringMatching(/^Compatibility date: "?2026-12-01"? \(before: .*\)$/),
+      ]),
+    );
+    expect(first.join("\n")).not.toMatch(/Secrets|Starts by itself|The code/);
+    expect(all).toContain("Secrets (values hidden): KEY");
+    expect(all).not.toMatch(/s1|s2/);
+  });
+
+  it("says that the code changes, also when it keeps its size, and when nothing does", async () => {
+    const at = await seed();
+    const plan = await planOf(null, V1);
+    expect(await deploy(at, ana, plan)).toMatchObject({ ok: true });
+    expect((await lines(at, plan)).first).toContain("Nothing changes against the running version.");
+    const code = { ...plan, module: MODULE.replace("{}", "[]") };
+    const { first, askId } = await lines(at, code);
+    expect(first).toContain("The code or its files change. kitshn does not show how.");
+    // The approval still covers this deploy, and the next one compares with it.
+    expect(await approve(at, askId)).toMatchObject({ ok: true });
+    expect(await deploy(at, agent, code)).toMatchObject({ ok: true });
+    expect((await lines(at, plan)).first).toContain(
+      "The code or its files change. kitshn does not show how.",
+    );
+  });
+
+  it("says nothing about a version before the first one", async () => {
+    const at = await seed(false);
+    const { first } = await lines(at, await planOf(null, V1));
+    expect(first).toContain("Variables (values hidden): MODE, OLD");
+    expect(first.join("\n")).not.toMatch(/running version/);
+  });
+});
+
 describe("the files of a Worker", () => {
   it("lets no other bytes pass than the approved ones, whoever sends them", async () => {
     const at = await seed();

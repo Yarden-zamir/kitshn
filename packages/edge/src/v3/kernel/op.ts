@@ -123,6 +123,7 @@ import {
   askBinding,
   askText,
   askTextOf,
+  labeledLines,
   renderAsk,
   type AskSpot,
   type AskText,
@@ -240,6 +241,7 @@ import { limitedShare } from "./limited-share.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
 import { addMachineText, fittingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { oweRestart } from "./run-restarts.ts";
+import { changedLines, keepVersionLines, type Says } from "./version-lines.ts";
 import { beginStart, findStart, startHandle, startOf, stillOpen, type StartRow } from "./starts.ts";
 import { digest } from "../identity/session.ts";
 import {
@@ -1877,8 +1879,10 @@ async function runPlugin(
     await combined?.prepare();
     if (rule.verdict === "refuse" && !combined?.readers(caller.memberId, call.requirements))
       return runPrepared(storage, caller, call, rawInput, now, plugins, {});
-    const { plan, live, running } = await op.starts!(call.input, pluginCaller(caller));
-    const deploy = { plan: digest(canonicalJson(plan)), live, combined };
+    const { plan, live, version, content, running } = await op.starts!(call.input, pluginCaller(caller));
+    // Keyed, so nobody can test a guess of the code against it.
+    const hidden = await askBinding(plugins.askKey, name + ".content", content);
+    const deploy = { plan: digest(canonicalJson(plan)), live, version, content: hidden, combined };
     if (running !== undefined) {
       if (isPaused(storage.sql)) throw new OpFailure("paused", PAUSED_MESSAGE);
       // Another deploy can be the one of somebody else, so its Job stays unnamed.
@@ -1929,7 +1933,13 @@ async function runPrepared(
   now: number,
   plugins: PluginRun,
   /** The deploy of this call: what its approval covers and what is live now. {}: whichever its caller started. */
-  deploy: { plan?: string; live?: string | null; combined?: DeployRequests | null | undefined } | null,
+  deploy: {
+    plan?: string;
+    live?: string | null;
+    version?: string | null;
+    content?: string;
+    combined?: DeployRequests | null | undefined;
+  } | null,
 ): Promise<OpOutcome> {
   const { name } = call;
   const { text, spots } = pluginAskText(loadGraph(storage.sql), call, rawInput);
@@ -2009,7 +2019,25 @@ async function runPrepared(
   const { shows, input = call.input } = call.op.passesOn ?? {
     shows: (call.op.shows as AnyShows | undefined) ?? {},
   };
-  const inputs = inputsOf({ shows, ask: call.op.ask }, input);
+  const contract = { shows, ask: call.op.ask };
+  // Nobody reads these, so they hold ids: a Card can get another name between two versions.
+  const says: Says | undefined =
+    deploy?.content === undefined
+      ? undefined
+      : {
+          lines: labeledLines(contract, input, askNames(sql, graph, [], now, caller.memberId), false),
+          content: deploy.content,
+        };
+  const inputs: Inputs = says
+    ? (names) =>
+        changedLines(
+          sql,
+          same!.card_id,
+          deploy!.version ?? null,
+          says,
+          labeledLines(contract, input, names, false),
+        )
+    : inputsOf(contract, input);
   let started = goesOn ? found : null;
   const begin = (approval: string | null) =>
     beginStart(sql, { ...same!, plan: deploy!.plan!, live: deploy!.live ?? null, approval }, now);
@@ -2088,7 +2116,7 @@ async function runPrepared(
       if (deploy?.plan) started ??= begin(used?.id ?? null);
       plugins.command?.dispatch(used?.id ?? started?.approval ?? undefined);
     });
-  const start = started && startHandle(sql, started, deploy?.live ?? null);
+  const start = started && startHandle(sql, started, deploy?.live ?? null, says);
   const authorized = () => {
     if (caller.current?.() === false || (waitsForResume && isPaused(sql))) return false;
     const current = loadGraph(sql);
@@ -2158,6 +2186,7 @@ async function runPrepared(
   });
   // As for the receipt of the call (commands.ts): only a version that Cloudflare named confirms it.
   const live = isRecord(output) && typeof output["observedVersion"] === "string";
+  if (live && says) keepVersionLines(sql, same!.card_id, output["observedVersion"] as string, says);
   if (live && started?.approval && !store.getAsk(sql, started.approval))
     plugins.combined?.()?.confirm(started.approval);
   const outcome = pluginResult(call, output);

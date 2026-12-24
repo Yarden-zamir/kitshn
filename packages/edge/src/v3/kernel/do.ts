@@ -180,7 +180,7 @@ import { RegistryError, createRegistry, retiredOp, type Registry } from "../plug
 import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
 import { releasePlugin } from "./release.ts";
 import { activeSiteRevision, pendingSiteRoutes, reserveSite } from "./release-store.ts";
-import { COMPOSE_BUNDLE_OP, endOldStarts, endStart, startOf } from "./starts.ts";
+import { COMPOSE_BUNDLE_OP, endOldStarts, endStart, startOf, type Landing } from "./starts.ts";
 import { nextPrune, pruneSites } from "./site-prune.ts";
 import { askAudience, readsAsk, askUrl, askView, sha256Hex, decodeSpec } from "./asks.ts";
 import { answerableAsks, askState, callerAsks, endOf } from "./ask-state.ts";
@@ -1630,12 +1630,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const start =
         job.state === "succeeded" && job.summary === COMPOSE_BUNDLE_OP ? endStart(sql, job.id) : undefined;
       if (start?.approval) this.deployRequests()?.confirm(start.approval);
-      const { upload: actions } = start ?? {};
+      const { actions, says } = JSON.parse(start?.upload ?? "{}") as Partial<Landing>;
       const wrote = actions && writeActions(sql, start!.card_id, start!.caller, actions, Date.now());
       if (recordDeployment(this.ctx.storage.sql, job) === false || job.state !== "succeeded") return;
       if (job.kind === "teardown") removed(this.driftDeps(), job.cardId as CardId);
       else if (job.kind === "deploy" || job.kind === "rollback")
-        await deployed(this.driftDeps(), job.cardId as CardId, deployOf(job.progress));
+        await deployed(this.driftDeps(), job.cardId as CardId, deployOf(job.progress), says);
       if (wrote) await this.reconcileSoon();
     } catch (error) {
       console.error(`v3 deploy state of ${job.cardId} not saved`, error);
