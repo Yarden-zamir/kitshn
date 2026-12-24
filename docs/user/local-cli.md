@@ -182,15 +182,21 @@ To tell agents in a Git repo about kitshn, run `kitshn skill install --repo`. Co
 
 ## Tab completion
 
-Load the completion script of your shell once:
+Set it up once:
 
 ```sh
-# zsh, in ~/.zshrc after compinit
+kitshn completion install
+```
+
+It works in each new shell, and prints the line that turns it on in the open one. It takes your shell: zsh, bash, fish or PowerShell. Name another one after it, such as `kitshn completion install fish`. fish and bash-completion get a file of their own. Else it adds one marked block to the start file of your shell. It says which file it changed and how to take it out. Shells start as fast as before, and an update of kitshn needs nothing.
+
+To load it by hand, run the line of your shell, or put it in its start file:
+
+```sh
 eval "$(kitshn completion zsh)"
-# bash, in ~/.bashrc
 eval "$(kitshn completion bash)"
-# fish, in ~/.config/fish/config.fish
 kitshn completion fish | source
+kitshn completion powershell | Out-String | Invoke-Expression
 ```
 
 Tab offers what can come next: commands in groups, the flags that the line does not have yet, `--` before a command, and paths. After `--` your shell completes the command itself.

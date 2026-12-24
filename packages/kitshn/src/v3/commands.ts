@@ -154,7 +154,7 @@ export const AS_MACHINE_FLAG: FlagSpec = {
 
 export const HELP_FLAG: FlagSpec = { name: "help", short: "h", about: "show this help" };
 
-const SHELLS = ["zsh", "bash", "fish"] as const;
+const SHELLS = ["zsh", "bash", "fish", "powershell"] as const;
 
 /** The guides of `kitshn skill show`. No binary holds the folder, so help.test.ts compares them with it. */
 const SKILL_GUIDES = [
@@ -1503,18 +1503,20 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     name: "completion",
     scope: "app",
     group: "Shell",
-    summary: "print the shell completion script",
+    summary: "set up Tab completion, or print its script",
     server: false,
     arity: 1,
-    usage: ["completion zsh|bash|fish"],
+    usage: ["completion install [zsh|bash|fish|powershell]", "completion zsh|bash|fish|powershell"],
+    subcommands: [{ name: "install", arity: [0, 1], args: ["shell"], about: "turn it on in each new shell" }],
     args: ["shell"],
     flags: [],
     examples: [
-      'eval "$(kitshn completion zsh)"      # in ~/.zshrc, after compinit',
-      'eval "$(kitshn completion bash)"     # in ~/.bashrc',
-      "kitshn completion fish | source      # in ~/.config/fish/config.fish",
+      "kitshn completion install",
+      'eval "$(kitshn completion zsh)"      # by hand, for zsh or bash',
+      "kitshn completion fish | source",
     ],
     notes: [
+      "install takes your shell, says which file it changed and how to take it out. The shell reads the script at the first Tab, so it starts as fast as before and an update needs nothing.",
       "Tab offers what can come next, and once you are signed in names from kitshn. Type a part of a title or an ID.",
       "Names answer from a private file in your cache folder and are read again for the next Tab. It holds no value, key or Member.",
     ],

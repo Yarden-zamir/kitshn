@@ -2089,9 +2089,13 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     }
     if (command === "completion") {
       const shell = loose[1];
+      if (shell === "install") {
+        await (await import("./completion-install.ts")).installCompletion(loose[2], io);
+        return EXIT.ok;
+      }
       if (!isShell(shell) || loose.length > 2)
         return usage(
-          `completion takes zsh, bash or fish${shell === undefined ? "" : `, not ${loose.slice(1).join(" ")}`}.`,
+          `completion takes install, zsh, bash, fish or powershell${shell === undefined ? "" : `, not ${loose.slice(1).join(" ")}`}.`,
         );
       io.out(completionScript(shell));
       return EXIT.ok;

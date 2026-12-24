@@ -46,7 +46,7 @@ import {
 import { configDir, jwtClaims, systemStore, type LoginStore } from "./login.ts";
 import { remoteEndpoint } from "./syntax.ts";
 
-export type Shell = "zsh" | "bash" | "fish";
+export type Shell = "zsh" | "bash" | "fish" | "powershell";
 export const isShell = (value: string | undefined): value is Shell =>
   value !== undefined && COMPLETION_SHELLS.includes(value);
 
@@ -116,7 +116,9 @@ _kitshn() {
   [[ -n "$note" ]] && _message -r "\${note//\\%/%%}"
   return ret
 }
-if [[ "\${funcstack[1]}" == _kitshn ]]; then _kitshn "$@"; else compdef _kitshn kitshn; fi
+if [[ "\${funcstack[1]}" == _kitshn ]]; then _kitshn "$@"; return; fi
+(( $+functions[compdef] )) || { autoload -Uz compinit && compinit -i }
+compdef _kitshn kitshn
 `;
 
 const BASH = `# kitshn completion for bash. Load it in ~/.bashrc:
@@ -193,8 +195,44 @@ end
 complete -c kitshn -f -a '(__kitshn_complete)'
 `;
 
+const POWERSHELL = `# kitshn completion for PowerShell. Load it in $PROFILE:
+#   kitshn completion powershell | Out-String | Invoke-Expression
+$global:KitshnCompleter = {
+  param($word, $ast, $cursor)
+  $typed = @($ast.CommandElements | Where-Object { $_.Extent.StartOffset -lt $cursor })
+  $words = @($typed | Select-Object -Skip 1 | ForEach-Object {
+    if ($_ -is [System.Management.Automation.Language.StringConstantExpressionAst]) { $_.Value } else { $_.Extent.Text }
+  })
+  if ($typed[-1].Extent.EndOffset -lt $cursor) { $words += '' }
+  # Base64, because PowerShell drops an empty argument and changes quotes in one.
+  $line = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($words -join [char]0))
+  $encoding = [Console]::OutputEncoding
+  try {
+    [Console]::OutputEncoding = [Text.Encoding]::UTF8
+    $lines = @(& $typed[0].Extent.Text ${COMPLETE_COMMAND} --shell powershell -- $line 2>$null)
+  } finally { [Console]::OutputEncoding = $encoding }
+  if (-not $lines) { return }
+  $header = " $(($lines[0] -split [char]9)[0].Substring(1)) "
+  if ($header -like '* command *') {
+    $at = @($typed | Where-Object { $_.Extent.Text -eq '--' })[0].Extent.EndOffset
+    $rest = $ast.Extent.Text.PadRight($cursor - $ast.Extent.StartOffset).Substring($at - $ast.Extent.StartOffset, $cursor - $at).TrimStart()
+    return (TabExpansion2 $rest $rest.Length).CompletionMatches
+  }
+  foreach ($line in $lines | Select-Object -Skip 1) {
+    $value, $about = $line -split [char]9
+    # In quotes unless it is plain, so a name never runs or splits.
+    $text = if ($value -match '^[A-Za-z0-9_./:=+-]+$') { $value } else { "'" + [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($value) + "'" }
+    $tip = if ($about[0]) { $about[0] } else { $value }
+    [System.Management.Automation.CompletionResult]::new($text, $value, 'ParameterValue', $tip)
+  }
+  if ($header -match ' (files|dirs) ') { [System.Management.Automation.CompletionCompleters]::CompleteFilename($word) }
+}
+Register-ArgumentCompleter -Native -CommandName kitshn -ScriptBlock $global:KitshnCompleter
+`;
+
 /** The script of `kitshn completion <shell>`. */
-export const completionScript = (shell: Shell): string => ({ zsh: ZSH, bash: BASH, fish: FISH })[shell];
+export const completionScript = (shell: Shell): string =>
+  ({ zsh: ZSH, bash: BASH, fish: FISH, powershell: POWERSHELL })[shell];
 
 // ── what a Tab completes ────────────────────────────────────────────────────
 
@@ -940,6 +978,12 @@ export function tabOf(argv: readonly string[], scope: Scope): Tab | null {
   if (!isShell(shell)) return null;
   const tail = split < 0 ? [] : argv.slice(split + 1);
   const cur = flag("--cur");
+  if (shell === "powershell") {
+    const words = Buffer.from(tail[0] ?? "", "base64")
+      .toString("utf8")
+      .split("\0");
+    return { refresh: false, shell, plan: planCompletion(words, scope), held: "" };
+  }
   if (cur === null)
     return {
       refresh: false,
