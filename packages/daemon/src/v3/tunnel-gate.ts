@@ -155,7 +155,11 @@ export async function tunnelGate(
       socket.once("close", () => active.delete(socket));
     }
     active.get(socket)!.add(cardId);
-    if (route.httpHostHeader) req.headers.host = route.httpHostHeader;
+    if (route.httpHostHeader) {
+      // The server needs the public name for its links, and to compare it with the origin of a request.
+      req.headers["x-forwarded-host"] = hostname;
+      req.headers.host = route.httpHostHeader;
+    }
     return route;
   };
   const forward = async (req: IncomingMessage, res: ServerResponse) => {

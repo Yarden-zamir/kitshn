@@ -422,7 +422,7 @@ describe("machine policy", () => {
     const origin = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      fetch: (req) => new Response(req.headers.get("host")),
+      fetch: ({ headers }) => new Response(`${headers.get("host")} ${headers.get("x-forwarded-host")}`),
     });
     onTestFinished(() => void origin.stop(true));
     const gate = await tunnelGate(
@@ -444,7 +444,7 @@ describe("machine policy", () => {
     const request = () => fetch("http://127.0.0.1:" + gate.port, { keepalive: false });
     expect((await request()).status).toBe(403);
     await policy.apply(snapshot, initial);
-    expect(await (await request()).text()).toBe("localhost");
+    expect(await (await request()).text()).toBe("localhost 127.0.0.1");
     clock.now = snapshot.expiresAt;
     expect((await request()).status).toBe(403);
     expect((await fetch(origin.url)).status).toBe(200);
