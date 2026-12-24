@@ -56,7 +56,6 @@ import {
 } from "@kitshn/core";
 import { deliveryCause, deliveryExecutionId, jobCause, runOfJob, type ExecutionCause } from "./events.ts";
 import {
-  buildsCommit,
   concurrencyOf,
   deliveryTarget,
   type DeliveryTarget,
@@ -193,6 +192,8 @@ export const subjectTarget = (spec: SubscriptionSpec): Target =>
 // Trigger ids also fence reports queued by a machine on an earlier subscription version.
 const triggerId = (sub: Subscription) => (sub.version === 1 ? sub.id : `${sub.id}_v${sub.version}`);
 const runsOnMachine = (handler: Handler) => handler.kind === "command" || handler.kind === "recipe";
+/** Only a machine with Bun or Node takes this function. A build goes to each machine, and one without them gives it back. */
+const needsRuntime = (spec: SubscriptionSpec) => spec.handler.kind === "recipe" && !oneChance(spec);
 
 /** When a run that no machine started leaves the line: `startTimeout` counts from when it may first run. */
 const startBy = (spec: SubscriptionSpec, from: number): number | null => {
@@ -510,14 +511,14 @@ export function eventProblem(
   const requirements: Requirement[] = [
     { ...subject, level: eventLevel(graph, spec.on, subject.targetId), op: eventOpName(spec.on) },
   ];
-  const code = codeOf(spec);
-  if (code !== null && ownRepoId(graph, owner, code.targetId) === null)
-    // The files of a release need a token that writes.
-    requirements.push({
-      ...code,
-      level: spec.files === undefined ? "use" : "control",
-      op: "github.mint_token",
-    });
+  for (const code of codeOf(spec))
+    if (ownRepoId(graph, owner, code.targetId) === null)
+      // The files of a release need a token that writes.
+      requirements.push({
+        ...code,
+        level: spec.files !== undefined && code.targetId === subject.targetId ? "control" : "use",
+        op: "github.mint_token",
+      });
   // The workflow runs with the rights and the secrets of the repo.
   if (spec.fallback !== undefined && ownRepoId(graph, owner, subject.targetId) === null)
     requirements.push({ ...subject, level: "control", op: "github.dispatch" });
@@ -557,22 +558,21 @@ export function authorizedPlaces(
       };
 }
 
-/** The card whose repo gives the code of a machine handler, with a read token (`deliveries.credentials`), or null. */
-const codeOf = (spec: SubscriptionSpec): Target | null =>
-  spec.handler.kind === "recipe"
-    ? cardTarget(spec.handler.repo as CardId)
-    : oneChance(spec)
-      ? subjectTarget(spec)
-      : null;
+/** The cards whose repos a machine handler reads (`deliveries.credentials`): of its commit, and of its function. */
+const codeOf = (spec: SubscriptionSpec): Target[] => {
+  const commit = oneChance(spec) ? [subjectTarget(spec)] : [];
+  const own = spec.handler.kind === "recipe" ? (spec.handler.repo as CardId) : null;
+  return own === null || own === commit[0]?.targetId ? commit : [...commit, cardTarget(own)];
+};
 
 /** Why no token could read the code of a new subscription, so that no run of it could ever start. */
 export function codeProblem(graph: Graph, owner: MemberId, spec: SubscriptionSpec): string | null {
-  const card = graph.cards.get((codeOf(spec)?.targetId ?? "") as CardId);
-  return card === undefined ||
-    ownRepoId(graph, owner, card.id) !== null ||
-    capabilityConfig(card, "repo") !== null
-    ? null
-    : `The card ${card.id} names no GitHub repo. Deploy from its repository, or link the card first (github.link_repo).`;
+  for (const { targetId } of codeOf(spec)) {
+    const card = graph.cards.get(targetId as CardId);
+    if (card && ownRepoId(graph, owner, card.id) === null && capabilityConfig(card, "repo") === null)
+      return `The card ${card.id} names no GitHub repo. Deploy from its repository, or link the card first (github.link_repo).`;
+  }
+  return null;
 }
 
 /** Why a new `runOn` names no machine that anybody knows. A run leaves out what went away since (`authorizedPlaces`). */
@@ -677,10 +677,12 @@ type Attempt = Pick<
   readonly log?: "jobs.output";
   /** Set for a run with `files`: its exit is not its end. */
   readonly publishes?: true;
+  /** What the build said when it gave this machine up. */
+  readonly why?: string;
 };
 const attemptsOf = (row: DeliveryRow): Attempt[] => JSON.parse(row.attempts) as Attempt[];
 const executionOf = (row: DeliveryRow, attempt: Attempt): Execution => {
-  const { publishes: _publishes, ...shown } = attempt;
+  const { publishes: _publishes, why: _why, ...shown } = attempt;
   return {
     id: deliveryExecutionId(row.id, attempt.attempt),
     origin: "event",
@@ -692,11 +694,16 @@ const executionOf = (row: DeliveryRow, attempt: Attempt): Execution => {
   };
 };
 // Keep the complete automatic retry window (20 attempts and 50 snoozes), even with repeated manual replays.
-const finishAttempt = (row: DeliveryRow, state: Execution["state"], now: number) => {
+const finishAttempt = (row: DeliveryRow, state: Execution["state"], now: number, why?: string) => {
   const attempts = attemptsOf(row);
   const last = attempts.at(-1);
   if (last && last.endedAt === null)
-    attempts[attempts.length - 1] = { ...last, state, endedAt: state === "stopping" ? null : now };
+    attempts[attempts.length - 1] = {
+      ...last,
+      state,
+      endedAt: state === "stopping" ? null : now,
+      ...(why && { why }),
+    };
   return JSON.stringify(attempts);
 };
 
@@ -706,6 +713,7 @@ interface JobEnd {
   readonly signal?: string | null;
   readonly reason?: string;
   readonly notHere?: true;
+  readonly why?: string | undefined;
 }
 /**
  * The end of a delivery whose attempt may still run: its machine kills it when the lease would have ended (K-2117), also
@@ -797,7 +805,7 @@ function afterRun(row: DeliveryRow, spec: SubscriptionSpec, end: RunEnd, now: nu
         ...(exited.code === null && why !== null ? { reason: why } : {}),
       };
     const said = notHere
-      ? `gave it back (exit ${NOT_HERE_EXIT})`
+      ? `gave it back${exited?.why ? `: ${exited.why}` : ` (exit ${NOT_HERE_EXIT})`}`
       : `could not start it: ${why ?? "no reason"}`;
     return {
       state: "pending",
@@ -995,7 +1003,7 @@ export class EventEngine {
             ).rows,
       );
     }
-    return finishAttempt(row, state, now);
+    return finishAttempt(row, state, now, how.why);
   }
 
   /** Notes the end of a delivery when its subscription's `notify` (default `on-fail`) pushes it. */
@@ -1286,7 +1294,7 @@ export class EventEngine {
           now,
         ).rowsWritten > 0;
       if (!written) return null;
-      if (buildsCommit(spec))
+      if (oneChance(spec))
         oweCheck(
           exec,
           id,
@@ -1321,7 +1329,7 @@ export class EventEngine {
       if (authorized.places.some((place) => isOnline(place))) {
         // One of them takes it.
       } else if (spec.fallback !== undefined) target = "edge-fallback";
-      else if (buildsCommit(spec) && spec.catchUp !== true) nobody = true;
+      else if (oneChance(spec) && spec.catchUp !== true) nobody = true;
       else {
         // Every machine is offline. A run about one item waits for a machine, and every item gets its own. Any other
         // event is skipped, or keeps one run, of the newest event.
@@ -1329,7 +1337,7 @@ export class EventEngine {
         if (waits ? spec.catchUp === false : spec.catchUp !== true) return null;
         const [kept] = waits ? [] : open("target = 'machine' AND state = 'pending' AND attempt = 0");
         // Each commit shows its own run.
-        if (kept !== undefined && buildsCommit(spec))
+        if (kept !== undefined && oneChance(spec))
           exec(
             "UPDATE deliveries SET state = 'dropped', next_at = NULL, error = ?, updated_at = ? WHERE id = ?",
             `The newer event ${event.id} took its place.`,
@@ -1457,7 +1465,7 @@ export class EventEngine {
     const eligibleIds: string[] = [];
     for (const sub of this.allSubscriptions()) {
       if (!onEdge && !runsOnMachine(sub.spec.handler)) continue;
-      if (!onEdge && sub.spec.handler.kind === "recipe" && pinnedRecipes === false) continue;
+      if (!onEdge && needsRuntime(sub.spec) && pinnedRecipes === false) continue;
       // A machine handler has fallback rows only while it has a fallback; the alarm ends one that lost it.
       if (onEdge && runsOnMachine(sub.spec.handler) && sub.spec.fallback === undefined) continue;
       if (!onEdge) {
@@ -1471,12 +1479,7 @@ export class EventEngine {
           : onEdge
             ? { places: [PLACE_EDGE_ID] }
             : authorizedPlaces(graph, sub.owner, sub.spec, now);
-      if (
-        !onEdge &&
-        sub.spec.handler.kind === "recipe" &&
-        pinnedRecipes === "missing" &&
-        !("problem" in machines)
-      ) {
+      if (!onEdge && needsRuntime(sub.spec) && pinnedRecipes === "missing" && !("problem" in machines)) {
         if (!machines.places.includes(placeId)) continue;
         // Skip while another authorized machine is capable, unknown or offline; stop the delivery only when every
         // authorized machine is online and explicitly reported no recipe runtime.
@@ -1527,7 +1530,7 @@ export class EventEngine {
         continue;
       }
       if (row.place_id === null) {
-        const eligible = sub.spec.handler.kind === "recipe" ? canRunRecipes : isOnline;
+        const eligible = needsRuntime(sub.spec) ? canRunRecipes : isOnline;
         const online = machines.places.filter(
           (place) => place === placeId || (eligible(place) && takesRuns(place)),
         );
@@ -1569,7 +1572,7 @@ export class EventEngine {
         endedAt: null,
         state: "running",
         ...(target.kind === "edge-fallback" ||
-        (target.kind === "machine" && target.handler.kind === "command")
+        (target.kind === "machine" && (target.handler.kind === "command" || oneChance(sub.spec)))
           ? { log: "jobs.output" as const }
           : {}),
         ...(sub.spec.files === undefined ? {} : { publishes: true as const }),
@@ -1804,7 +1807,7 @@ export class EventEngine {
     )
       return "ok";
     if (row === null || row.attempt !== lease.attempt || row.place_id !== placeId) return "fenced";
-    const how: JobEnd = end._tag === "exited" ? { code: end.code, signal: end.signal } : {};
+    const how: JobEnd = end._tag === "exited" ? { code: end.code, signal: end.signal, why: end.why } : {};
     if (row.state !== "leased") {
       // A stop may have raced an ordinary exit, including an edge op that cannot be interrupted.
       // Record what the owner observed without accepting a checkpoint, scheduling a retry or changing the delivery.
@@ -2030,7 +2033,9 @@ export class EventEngine {
   /** GitHub Actions says how the run ended that it has. */
   endWorkflow(id: string, state: "succeeded" | "failed" | "canceled", error: string | null, now: number) {
     const row = this.#row(id);
-    if (row?.state === "leased" && row.target === "edge-fallback") this.#end(row, state, error, now, state);
+    if (row?.state !== "leased" || row.target !== "edge-fallback") return;
+    // Why no machine built it stays, also when the workflow passed.
+    this.#end(row, state, [row.error, error].filter((said) => said !== null).join(" ") || null, now, state);
   }
 
   // ── Offline triggers ───────────────────────────────────────────────────────
@@ -2305,7 +2310,7 @@ export class EventEngine {
                updated_at = ?
              WHERE id = ? AND state = 'pending' AND attempt = ?`,
             // A commit without its build is no success, also not by silence.
-            spec !== undefined && buildsCommit(spec) ? "failed" : "dropped",
+            spec !== undefined && oneChance(spec) ? "failed" : "dropped",
             now,
             row.id,
             row.attempt,

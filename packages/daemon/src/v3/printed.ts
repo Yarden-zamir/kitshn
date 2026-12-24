@@ -69,7 +69,7 @@ const formsOf = (folder: string) => {
   }
 };
 
-/** Reads the output of one command in the checkout `folder` as it comes, and keeps only its end. */
+/** Reads the output of one build in its checkouts as it comes, and keeps only its end. */
 export class PrintedLog {
   #log = "";
   /** The start of the log is not there any more. */
@@ -82,12 +82,12 @@ export class PrintedLog {
 
   readonly #values: readonly string[];
 
-  constructor(folder: string, maskValues: readonly string[], home = homedir()) {
+  constructor(folders: readonly string[], maskValues: readonly string[], home = homedir()) {
     this.#values = expandSecretVariants(maskValues);
     // A name that goes on is another folder.
     const end = "(?![A-Za-z0-9_-])";
     this.#paths = [
-      ...formsOf(folder).flatMap(
+      ...folders.flatMap(formsOf).flatMap(
         (each) =>
           [
             [folderPattern(each, "[\\\\/]+(?=[^\\s\\\\/])"), ""],

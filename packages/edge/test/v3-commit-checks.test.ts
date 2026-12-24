@@ -353,6 +353,18 @@ describe("the check of a commit", () => {
     expect(github.said.at(-1)).toBe(says);
   });
 
+  it("says why no machine built it, and names none", async () => {
+    const object = await seed();
+    await tag(object);
+    const lease = (await claim(object))!;
+    await complete(object, lease, { _tag: "exited", code: 75, signal: null, why: "on battery." });
+    expect(github.said.at(-1)).toBe("failure: No machine could run it");
+    expect(github.checks.at(-1)!.output.summary).toContain(
+      "Our machines gave it back: on battery. It has no fallback.",
+    );
+    expect(github.checks.at(-1)!.output.summary).not.toContain("m-a");
+  });
+
   it("links the release of its files, and is red when they are not in it", async () => {
     const object = await seed({ files: ["*.dmg"] });
     const url = "https://github.com/acme/shop/releases/tag/v1";

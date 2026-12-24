@@ -985,13 +985,14 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   void placeWatch.start().catch((error: unknown) => log(`the place events do not run: ${errorText(error)}`));
   const resolveRecipeRuntime = () => recipeRuntime(daemonEnv());
   const checkout = checkouts({ data, runner, log });
+  const functions = { runtime: resolveRecipeRuntime, zone: () => machine.get().zone };
   const deliveries = new DeliveryWorker({
     ops,
     handlers: {
-      command: commandHandler(jobs, checkout, releasePublisher()),
+      command: commandHandler(jobs, checkout, releasePublisher(), functions),
       recipe: recipeHandler({
         checkouts: checkout,
-        zone: () => machine.get().zone,
+        zone: functions.zone,
         child: spawnEventRun(undefined, resolveRecipeRuntime),
       }),
     },

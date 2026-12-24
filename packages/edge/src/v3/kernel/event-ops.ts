@@ -27,12 +27,7 @@ import {
   namesCommit,
   type Printed,
 } from "@kitshn/core";
-import {
-  buildsCommit,
-  oneChance,
-  recipeSubscriptions,
-  replacementPlan,
-} from "@kitshn/core/subscription-rules";
+import { oneChance, recipeSubscriptions, replacementPlan } from "@kitshn/core/subscription-rules";
 import { checkView } from "./commit-checks.ts";
 import { decodeOr } from "./decode.ts";
 import { repoRunOf } from "./asks.ts";
@@ -298,9 +293,7 @@ async function credentials(
     }
     for (const key of data.secretKeys) secretKeys.add(key);
   }
-  let repo: EventOpOutput<"deliveries.credentials">["repo"] = null;
-  if (spec.handler.kind === "recipe" || oneChance(spec)) {
-    const cardId = spec.handler.kind === "recipe" ? (spec.handler.repo as CardId) : event.subject;
+  const access = async (cardId: CardId) => {
     const token = (await asSubscriber(runAs, owner, "github.mint_token", {
       cardId,
       permission: lease.release === true ? "release" : "read",
@@ -311,14 +304,20 @@ async function credentials(
       readonly repo: string;
     };
     const { repo: fullName, expiresAt, defaultBranch } = token;
-    repo = { fullName, token: token.token, expiresAt, defaultBranch };
-  }
+    return { fullName, token: token.token, expiresAt, defaultBranch };
+  };
+  const own = spec.handler.kind === "recipe" ? (spec.handler.repo as CardId) : null;
+  const commit = oneChance(spec) ? event.subject : null;
+  const first = commit ?? own;
+  const repo = first === null ? null : await access(first);
+  const code =
+    commit === null || own === null || own === commit || lease.release === true ? null : await access(own);
   // The runs above awaited, so the lease may have ended meanwhile: its holder gets the credentials, nobody else.
   const at = Date.now();
   const still = engine.held(placeId, lease, at);
   if (still === null || pauseModeOf(sql) !== "off") throw fenced();
   mayRun(unattendedGraph(sql), still, at);
-  return { secrets, secretKeys: [...secretKeys], repo };
+  return { secrets, secretKeys: [...secretKeys], repo, ...(code && { code }) };
 }
 
 /** A subscription as `caller` sees it: without its command, unless they may read that. */
@@ -594,7 +593,7 @@ function run(
       const shows = (passkey: boolean) =>
         found !== null && showsEvent(graph, caller.memberId, found.view.event, now, passkey);
       // Whoever controls the repo card builds its commits again. Any other run belongs to its subscriber.
-      const shared = name === "deliveries.cancel" || (sub !== null && buildsCommit(sub.spec));
+      const shared = name === "deliveries.cancel" || (sub !== null && oneChance(sub.spec));
       if (found === null || sub === null || !manages(graph, caller, sub, name, now) || !shows(caller.passkey))
         // A subscriber needs no passkey here.
         throw unmanaged(

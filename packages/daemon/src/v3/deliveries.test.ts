@@ -1,4 +1,4 @@
-import type { JobId } from "@kitshn/core/client";
+import type { CardId, JobId } from "@kitshn/core/client";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -7,7 +7,7 @@ import { commandHandler } from "./event-command.ts";
 import type { Checkouts } from "./event-checkout.ts";
 import type { EventFiles } from "./event-file.ts";
 import { type MachineOps, OpRefused } from "./machine-ops.ts";
-import { SHIM, holdTimers, tempFolder, testJobs, noPublish } from "./testkit.ts";
+import { SHIM, holdTimers, tempFolder, testJobs, noFunctions, noPublish } from "./testkit.ts";
 
 const lease = (deliveryId: string, run: string, extra: Partial<Lease> = {}): Lease =>
   ({
@@ -97,7 +97,7 @@ describe("delivery worker", () => {
       const worker = new DeliveryWorker({
         ops,
         files: noFiles,
-        handlers: { command: commandHandler(jobs, noCheckout, noPublish), recipe: noRecipe },
+        handlers: { command: commandHandler(jobs, noCheckout, noPublish, noFunctions), recipe: noRecipe },
         log: (text) => logs.push(text),
       });
       worker.wake();
@@ -177,7 +177,10 @@ describe("delivery worker", () => {
         const worker = new DeliveryWorker({
           ops,
           files: noFiles,
-          handlers: { command: commandHandler(testJobs().jobs, noCheckout, noPublish), recipe: noRecipe },
+          handlers: {
+            command: commandHandler(testJobs().jobs, noCheckout, noPublish, noFunctions),
+            recipe: noRecipe,
+          },
           log: () => {},
           keepaliveMs: 50,
         });
@@ -226,6 +229,33 @@ describe("delivery worker", () => {
     expect(callsOf("deliveries.heartbeat")).toHaveLength(1);
     expect(callsOf("deliveries.complete")).toEqual([]);
     expect(logs.some((line) => line.includes("no heartbeat reached kitshn"))).toBe(true);
+  });
+
+  it("runs a function as a command when it builds a commit, and any other function as before", async () => {
+    const revision = "a".repeat(40);
+    const handler = { kind: "recipe", repo: "shop" as CardId, export: "x", revision } as const;
+    const of = (id: string, type: string) => {
+      const { event, execution } = lease(id, "x");
+      return lease(id, "x", {
+        handler,
+        event: { ...event, type } as Lease["event"],
+        execution: { ...execution, revision },
+      });
+    };
+    const { ops } = fakeOps([of("d1", "github.pushed"), of("d2", "job.ended")]);
+    const ran: string[] = [];
+    const as =
+      (kind: string): DeliveryHandler =>
+      async (run) => (ran.push(`${kind} ${run.lease.event.type}`), { _tag: "ack" });
+    const worker = new DeliveryWorker({
+      ops,
+      files: noFiles,
+      handlers: { command: as("command"), recipe: as("recipe") },
+      log: () => {},
+    });
+    worker.wake();
+    await worker.idle();
+    expect(ran.toSorted()).toEqual(["command github.pushed", "recipe job.ended"]);
   });
 
   it("stops the time of a command when it ended, and asks for the token of a release only then", async () => {

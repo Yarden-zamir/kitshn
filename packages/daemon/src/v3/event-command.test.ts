@@ -1,6 +1,6 @@
 // A command of an event with real git repositories and real job-shims: which commit it gets, who gets keys, and what
 // becomes of it when its daemon or its lease goes.
-import type { Printed } from "@kitshn/core";
+import { NO_RECIPE_RUNTIME, type Printed } from "@kitshn/core";
 import type { JobId } from "@kitshn/core/client";
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -8,12 +8,13 @@ import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import type { HandlerRun } from "./deliveries.ts";
 import { CommitRefused, checkouts } from "./event-checkout.ts";
-import { commandHandler } from "./event-command.ts";
+import { type Functions, commandHandler } from "./event-command.ts";
+import { isolatedEnv } from "./binary-fixture.ts";
 import { Jobs } from "./jobs.ts";
 import type { Publish } from "./release-files.ts";
 import { type Runner, bunRunner } from "./run.ts";
 import { selfCommand } from "./self.ts";
-import { SHIM, git, noPublish, tempFolder, testJobs, until } from "./testkit.ts";
+import { SHIM, git, noFunctions, noPublish, tempFolder, testJobs, until } from "./testkit.ts";
 
 /** `main` with one commit, `feature` with one more, an annotated tag on each, and the head of a fork's pull request. */
 function source() {
@@ -35,16 +36,26 @@ function source() {
   return { dir, main, feature, fork, tag: git(dir, "rev-parse", "v1") };
 }
 
-function world(remote: string, runner: Runner = bunRunner, publish: Publish = noPublish) {
+function world(
+  remote: string | ((fullName: string) => string),
+  runner: Runner = bunRunner,
+  publish: Publish = noPublish,
+  functions: Functions = noFunctions,
+) {
   const data = tempFolder();
   const { jobs, reports } = testJobs(data);
-  const checkout = checkouts({ data, runner, log: () => {}, remoteUrl: () => remote });
-  const handler = commandHandler(jobs, checkout, publish);
+  const checkout = checkouts({
+    data,
+    runner,
+    log: () => {},
+    remoteUrl: typeof remote === "string" ? () => remote : remote,
+  });
+  const handler = commandHandler(jobs, checkout, publish, functions);
   let runs = 0;
   const start = (
     type: string,
     event: object,
-    command: string,
+    command: string | { readonly export: string; readonly revision: string; readonly repo?: string },
     {
       secrets = {} as Record<string, string>,
       signal = new AbortController().signal,
@@ -64,7 +75,10 @@ function world(remote: string, runner: Runner = bunRunner, publish: Publish = no
         attempt: 1,
         execution: { id, target: "machine", attempt: 1, log: "jobs.output" },
         event: { id: "e1", type, subject: "shop", data: event },
-        handler: { kind: "command", run: command },
+        handler:
+          typeof command === "string"
+            ? { kind: "command", run: command }
+            : { kind: "recipe", repo: "shop", ...command },
         checkpoint: null,
         timeoutMs: 60_000,
         files,
@@ -75,6 +89,10 @@ function world(remote: string, runner: Runner = bunRunner, publish: Publish = no
         repo: type.startsWith("github.")
           ? { fullName: "acme/shop", token: "t0k", expiresAt: "x", defaultBranch }
           : null,
+        ...(typeof command === "object" &&
+          command.repo !== undefined && {
+            code: { fullName: "acme/tools", token: "t0k2", expiresAt: "x", defaultBranch: "main" },
+          }),
       },
       file: null,
       signal,
@@ -206,6 +224,13 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
       expect(await start("github.pushed", pushed(repo.main, "main"), "exit 75").end).toEqual({
         ...passed,
         code: 75,
+      });
+      // A command can say why too, as `notHere` of a function does.
+      const says = 'echo "not on this machine: on battery"; exit 75';
+      expect(await start("github.pushed", pushed(repo.main, "main"), says).end).toEqual({
+        ...passed,
+        code: 75,
+        why: "on battery",
       });
       const lease = new AbortController();
       const long = start("github.pushed", pushed(repo.main, "main"), "sleep 60 & echo $!; wait", {
@@ -400,4 +425,183 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
     },
     SHIM.timeout,
   );
+});
+
+const FUNCTIONS = `import { spawnSync, execFileSync } from "node:child_process";
+import { defineApp, notHere, retry, service, subscribe } from "kitshn";
+import { word } from "./lib.ts";
+const on = "github.tagged";
+const runOn = "mac";
+export default defineApp(({ repo }) => service({
+  command: ["x"],
+  subscriptions: {
+    build: subscribe({ on, runOn, files: ["*.zip"], run: async (event, ctx) => {
+      console.log(word, repo.slug, event.data.tag, process.env.KITSHN_TAG, process.env.KITSHN_SHA, Object.keys(ctx).join());
+      execFileSync("sh", ["build.sh"], { stdio: "inherit" });
+      setInterval(() => {}, 60_000);
+    } }),
+    throws: subscribe({ on, runOn, run: () => { throw new Error("no such key " + process.env.KEY); } }),
+    battery: subscribe({ on, runOn, run: () => notHere("on battery,\\n  and " + process.env.KEY) }),
+    again: subscribe({ on, runOn, run: (() => retry()) as never }),
+    never: subscribe({ on, runOn, run: () => new Promise(() => {}) }),
+    shell: subscribe({ on, runOn, run: async () => {
+      const { $ } = await import("bun");
+      await $\`echo in the shell of bun\`;
+    } }),
+    waits: subscribe({ on, runOn, run: () => void spawnSync("sh", ["-c", "sleep 60 & echo $!; wait"], { stdio: "inherit" }) }),
+  },
+}));
+`;
+
+/** A repo whose `v1` is on the commit after the deploy, and that commit has other code in its recipe. */
+function deployed() {
+  const dir = tempFolder();
+  const commit = (files: Record<string, string>) => {
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+    git(dir, "add", ".");
+    git(dir, "commit", "--quiet", "-m", "x");
+    return git(dir, "rev-parse", "HEAD");
+  };
+  git(dir, "init", "--quiet", "--initial-branch=main");
+  const revision = commit({
+    "kitshn.recipe.ts": FUNCTIONS,
+    "lib.ts": 'export const word: string = "deployed";\n',
+    "build.sh": "echo old",
+  });
+  const sha = commit({
+    "kitshn.recipe.ts": "throw new Error('the pushed code ran')",
+    "lib.ts": "",
+    "build.sh": 'cat; echo "$KEY in $(pwd)"; echo "::error file=$(pwd)/a.ts,line=3::broken"; touch app.zip',
+  });
+  git(dir, "tag", "v1");
+  return { dir, revision, sha };
+}
+
+describe.skipIf(process.platform === "win32")("a function that builds a commit", () => {
+  for (const kind of ["bun", "node"] as const) {
+    const path = Bun.which(kind, { PATH: isolatedEnv("").PATH! });
+    const functions: Functions = { runtime: () => ({ kind, path: path! }), zone: () => "example.com" };
+
+    it.skipIf(path === null)(
+      `runs with ${kind} as a command does: the deployed code, in the checkout of the commit`,
+      async () => {
+        const repo = deployed();
+        let published = "";
+        const { start, left } = world(
+          repo.dir,
+          bunRunner,
+          async ({ folder, files, tag }) => {
+            published = `${files.join()} ${tag} ${existsSync(join(folder, "app.zip"))}`;
+            return { url: "https://github.com/x", files: [] };
+          },
+          functions,
+        );
+        const run = (name: string) =>
+          start(
+            "github.tagged",
+            tagged(repo.sha, "v1"),
+            { export: name, revision: repo.revision },
+            {
+              secrets: { KEY: "s3cret-value" },
+              ...(name === "build" && { files: ["*.zip"] }),
+            },
+          );
+        const build = run("build");
+        expect(await build.end).toEqual({
+          ...passed,
+          release: { url: "https://github.com/x", files: [] },
+        });
+        const [first, second] = build.log().split("\n");
+        expect(first).toBe(`deployed shop v1 v1 ${repo.sha} attempt`);
+        expect(second).toContain("[secret] in ");
+        expect(published).toBe("*.zip v1 true");
+        expect(build.printed()).toEqual({
+          log: `${first}\n[secret] in .\n::error file=a.ts,line=3::broken`,
+          notes: [{ level: "failure", path: "a.ts", startLine: 3, endLine: 3, message: "broken" }],
+        });
+
+        const failed = { ...passed, code: 1 };
+        const throws = run("throws");
+        expect(await throws.end).toEqual(failed);
+        expect(throws.printed()!.log).toContain("no such key [secret]");
+        // Everybody reads the check: no folder of this machine, also of the code of the deploy.
+        expect(throws.printed()!.log).toContain("kitshn.recipe.ts");
+        expect(throws.printed()!.log).not.toContain("event-runs");
+        const battery = run("battery");
+        expect(await battery.end).toEqual({ ...passed, code: 75, why: "on battery, and [secret]" });
+        for (const [name, says] of [
+          ["again", "a build cannot retry"],
+          ["nope", "has no function nope"],
+        ] as const) {
+          const wrong = run(name);
+          expect(await wrong.end).toEqual(failed);
+          expect(wrong.printed()!.log).toContain(says);
+        }
+        // A promise that nothing settles is no pass.
+        expect(await run("never").end).toMatchObject({ code: 13 });
+        if (kind === "bun") {
+          const shell = run("shell");
+          expect(await shell.end).toEqual(passed);
+          expect(shell.log()).toBe("in the shell of bun\n");
+        }
+        expect(left()).toEqual([]);
+      },
+      SHIM.timeout,
+    );
+  }
+  const bun: Functions = {
+    runtime: () => ({ kind: "bun", path: process.execPath }),
+    zone: () => "example.com",
+  };
+
+  it(
+    "ends with every child when its lease goes",
+    async () => {
+      const repo = deployed();
+      const { start, left, jobs } = world(repo.dir, bunRunner, noPublish, bun);
+      const lease = new AbortController();
+      const run = start(
+        "github.tagged",
+        tagged(repo.sha, "v1"),
+        { export: "waits", revision: repo.revision },
+        { signal: lease.signal },
+      );
+      await until(() => jobs.get(run.id) !== null && /\d+\n/.test(run.log()), "the output", SHIM.waitMs);
+      const child = Number(run.log());
+      lease.abort();
+      expect(await run.end).toEqual({ _tag: "exited", code: null, signal: "KILL" });
+      await until(() => gone(child), "the end of the child", SHIM.waitMs);
+      expect(left()).toEqual([]);
+    },
+    SHIM.timeout,
+  );
+
+  it(
+    "builds a commit of another repo with its own code, and gives keys only to a commit on the default branch",
+    async () => {
+      const [tools, shop] = [deployed(), source()];
+      const { start } = world(
+        (name) => (name === "acme/tools" ? tools.dir : shop.dir),
+        bunRunner,
+        noPublish,
+        bun,
+      );
+      const handler = { export: "battery", revision: tools.revision, repo: "tools" };
+      const run = (sha: string) =>
+        start("github.tagged", tagged(sha, "v1"), handler, { secrets: { KEY: "s3cret-value" } }).end;
+      expect(await run(shop.main)).toMatchObject({ code: 75 });
+      await expect(run(shop.feature)).rejects.toThrow("only commits there get keys");
+    },
+    SHIM.timeout,
+  );
+
+  it("goes to the next machine without a checkout when this one has no Bun and no Node", async () => {
+    const { start, data } = world("/nowhere");
+    const run = start("github.tagged", tagged("a".repeat(40), "v1"), {
+      export: "build",
+      revision: "b".repeat(40),
+    });
+    await expect(run.end).rejects.toThrow(NO_RECIPE_RUNTIME);
+    expect(existsSync(join(data, "repos"))).toBe(false);
+  });
 });

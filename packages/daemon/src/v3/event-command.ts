@@ -3,6 +3,8 @@
 // process group.
 import {
   type EventPayload,
+  NOT_HERE_EXIT,
+  NO_RECIPE_RUNTIME,
   type RunEnd,
   SECRET_KEY_PATTERN,
   namesCommit,
@@ -11,8 +13,16 @@ import {
 import type { JobId } from "@kitshn/core/client";
 import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
+import {
+  BUILD_CHILD,
+  type RecipeRuntime,
+  recipeChildArgv,
+  recipeChildEnv,
+  runtimeModule,
+} from "kitshn/recipe-callback";
 import type { DeliveryHandler } from "./deliveries.ts";
 import { type Checkouts, CommitRefused } from "./event-checkout.ts";
+import { type BuildStart, callOf } from "./event-run.ts";
 import type { JobProcess, Jobs } from "./jobs.ts";
 import { PrintedLog } from "./printed.ts";
 import type { Publish } from "./release-files.ts";
@@ -126,9 +136,10 @@ export function eventVars(
   };
 }
 
+type Vars = Record<string, string>;
 /** The environment of the daemon itself, with no unset entry. */
-export function daemonEnv(): Record<string, string> {
-  const env: Record<string, string> = {};
+export function daemonEnv(): Vars {
+  const env: Vars = {};
   for (const [name, value] of Object.entries(process.env)) if (value !== undefined) env[name] = value;
   return env;
 }
@@ -162,97 +173,143 @@ function commitOf(data: unknown) {
   return { sha: sha ?? headSha, branch, tag, pr };
 }
 
+/** What a build prints to say why it is not for this machine, before exit 75. */
+const NOT_HERE = /^not on this machine: (.+)$/gm;
+
+/** What a Job of an event runs: a line of shell, or a function of the recipe, which gets `input` on its stdin. */
+interface Program extends Pick<JobProcess, "argv" | "env" | "verbatim"> {
+  readonly input?: BuildStart;
+}
+
+/** What a function of the recipe needs of this machine: its Bun or Node, and the zone of the last `accepted`. */
+export interface Functions {
+  readonly runtime: () => RecipeRuntime | null;
+  readonly zone: () => string | null;
+}
+
 /**
- * The `command` handler of a delivery: a Job (jobs.ts), so its output is a log that a person reads while it runs, with
- * the keys masked. A command of a GitHub event runs in a checkout of the commit of its event. With keys, that commit must
- * be on the default branch, because whoever writes the commit reads them. With `files`, a run that passed puts them into
- * the release of its tag before the checkout goes. Any other command runs in the home folder.
+ * The handler of a command, and of a function that builds a commit: a Job (jobs.ts), so its output is a log that a person
+ * reads while it runs, with the keys masked. A build runs in a checkout of the commit of its event. With keys, that commit
+ * must be on the default branch, because whoever writes the commit reads them. The code of a function comes from a second
+ * checkout, of the deploy. With `files`, a build that passed puts them into the release of its tag before the checkout
+ * goes. A command of any other event runs in the home folder.
  */
 export function commandHandler(
   jobs: Pick<Jobs, "start">,
   checkouts: Checkouts,
   publish: Publish,
+  functions: Functions,
 ): DeliveryHandler {
   return async (run) => {
     const { lease, file, signal } = run;
     const { secrets, secretKeys, repo } = run.credentials;
     const { handler, event, execution } = lease;
-    if (handler.kind !== "command") throw new Error(`the command runner got a ${handler.kind} handler`);
     const maskValues = secretValuesOf(secrets, secretKeys);
-    const start = async (cwd: string, commit: Commit, log?: PrintedLog): Promise<RunEnd> => {
+    const start = async (
+      { argv, env, input, ...program }: Program,
+      cwd: string,
+      commit: Commit,
+      log?: PrintedLog,
+    ): Promise<RunEnd> => {
       const vars = eventVars(secrets, { ...lease, file, commit });
       if (signal.aborted) throw new Error("the run stopped before its command started");
       const command: JobProcess = {
         // A Mac that nobody uses falls asleep in the middle of a build.
-        argv: [
-          ...(process.platform === "darwin" ? ["/usr/bin/caffeinate", "-i"] : []),
-          ...shellArgv(handler.run),
-        ] as [string, ...string[]],
+        argv: process.platform === "darwin" ? ["/usr/bin/caffeinate", "-i", ...argv] : argv,
         cwd,
-        env: { ...daemonEnv(), ...vars },
-        stdin: false,
+        env: { ...env, ...vars },
+        stdin: input !== undefined,
         maskValues,
         endsWithDaemon: true,
         // Its checkout goes, and the token for its files comes, only when nothing of it runs any more.
         ...(namesCommit(event.type) ? { leavesNothing: true } : {}),
-        ...(process.platform === "win32" ? { verbatim: true } : {}),
+        ...program,
       };
       const job = await jobs.start(execution.id as JobId, command, undefined, log?.take);
       const kill = () => void job.signal("KILL");
       if (signal.aborted) kill();
       signal.addEventListener("abort", kill, { once: true });
       try {
+        if (input !== undefined)
+          void job.stdin(new TextEncoder().encode(JSON.stringify(input))).then(() => job.endStdin());
         const { code, signal: by } = await job.ended;
-        if (log !== undefined) run.printed(log.end());
-        return { _tag: "exited", code, signal: by };
+        const printed = log?.end();
+        if (printed !== undefined) run.printed(printed);
+        const said = code === NOT_HERE_EXIT && [...(printed?.log ?? "").matchAll(NOT_HERE)].at(-1)?.[1];
+        return { _tag: "exited", code, signal: by, ...(said && { why: said.slice(0, 300) }) };
       } finally {
         signal.removeEventListener("abort", kill);
       }
     };
-    if (!namesCommit(event.type)) return start(homedir(), {});
+    const shell = (line: string): Program => ({
+      argv: shellArgv(line),
+      env: daemonEnv(),
+      ...(process.platform === "win32" ? { verbatim: true } : {}),
+    });
+    if (!namesCommit(event.type) && handler.kind === "command")
+      return start(shell(handler.run), homedir(), {});
     const { sha, ...named } = commitOf(event.data);
     if (repo === null || sha === undefined) throw new Error("kitshn gave no repo token for this commit");
     const keys = Object.keys(secrets).length > 0;
     if (keys && event.type === "github.pr_synced") throw new CommitRefused("a pull request gets no keys");
-    return checkouts(
-      { cardId: event.subject, repo, revision: sha, signal, ...(keys ? { branch: repo.defaultBranch } : {}) },
-      async (folder, commit) => {
-        // The fetch and the checkout take a while, and a newer commit can have canceled this run meanwhile.
-        if ((await run.heartbeat()) !== "ok") throw new Error("the run stopped before its command started");
-        const log = new PrintedLog(folder, maskValues);
-        const end = await start(folder, { ...named, sha: commit }, log);
-        const { files } = lease;
-        const { tag } = named;
-        if (files === undefined || tag === undefined || end._tag !== "exited" || end.code !== 0) return end;
-        run.commandEnded();
-        let awake: { kill(): void } | null = null;
-        try {
-          if (process.platform === "darwin")
-            awake = Bun.spawn(["/usr/bin/caffeinate", "-i", "-w", String(process.pid)], {
-              stdio: ["ignore", "ignore", "ignore"],
+    const build = (program: Program) =>
+      checkouts(
+        {
+          cardId: event.subject,
+          repo,
+          revision: sha,
+          signal,
+          ...(keys ? { branch: repo.defaultBranch } : {}),
+        },
+        async (folder, commit) => {
+          // The fetch and the checkout take a while, and a newer commit can have canceled this run meanwhile.
+          if ((await run.heartbeat()) !== "ok") throw new Error("the run stopped before its command started");
+          const log = new PrintedLog([folder, ...(program.input ? [program.input.folder] : [])], maskValues);
+          const end = await start(program, folder, { ...named, sha: commit }, log);
+          const { files } = lease;
+          const { tag } = named;
+          if (files === undefined || tag === undefined || end._tag !== "exited" || end.code !== 0) return end;
+          run.commandEnded();
+          let awake: { kill(): void } | null = null;
+          try {
+            if (process.platform === "darwin")
+              awake = Bun.spawn(["/usr/bin/caffeinate", "-i", "-w", String(process.pid)], {
+                stdio: ["ignore", "ignore", "ignore"],
+              });
+            const release = await publish({
+              folder,
+              files,
+              tag,
+              commit,
+              token: () => run.releaseToken(),
+              holds: async () => (await run.heartbeat()) === "ok",
+              signal,
             });
-          const release = await publish({
-            folder,
-            files,
-            tag,
-            commit,
-            token: () => run.releaseToken(),
-            holds: async () => (await run.heartbeat()) === "ok",
-            signal,
-          });
-          return {
-            ...end,
-            release: "problem" in release ? { problem: log.clean(release.problem) } : release,
-          };
-        } catch (error) {
-          if (signal.aborted) throw error;
-          // The build passed, so no other machine builds it again.
-          const problem = `The build passed, but kitshn could not publish it: ${errorText(error)}`;
-          return { ...end, release: { problem: log.clean(problem).slice(0, 1000) } };
-        } finally {
-          awake?.kill();
-        }
-      },
+            return {
+              ...end,
+              release: "problem" in release ? { problem: log.clean(release.problem) } : release,
+            };
+          } catch (error) {
+            if (signal.aborted) throw error;
+            // The build passed, so no other machine builds it again.
+            const problem = `The build passed, but kitshn could not publish it: ${errorText(error)}`;
+            return { ...end, release: { problem: log.clean(problem).slice(0, 1000) } };
+          } finally {
+            awake?.kill();
+          }
+        },
+      );
+    if (handler.kind === "command") return build(shell(handler.run));
+    const runtime = functions.runtime();
+    if (runtime === null) throw new Error(NO_RECIPE_RUNTIME);
+    const own = run.credentials.code ?? repo;
+    const call = callOf(handler.export, lease, own, functions.zone());
+    return checkouts({ cardId: handler.repo, repo: own, revision: handler.revision, signal }, (folder) =>
+      build({
+        argv: recipeChildArgv(runtime, BUILD_CHILD),
+        env: recipeChildEnv(daemonEnv()) as Vars,
+        input: { ...call, folder, runtime: runtimeModule() },
+      }),
     );
   };
 }

@@ -73,8 +73,10 @@ import { Schema } from "effect";
  *
  * Minor 4.16 takes the commit of an annotated tag as the `sha` of its event. Daemon 4.15 compares that with the object of
  * the tag, so it would publish none. It also sends the end of the log for the check of the commit (`printed`).
+ *
+ * Minor 4.17 builds a commit with a function of the recipe as it does with a command.
  */
-export const V3_PROTOCOL = "4.16.0";
+export const V3_PROTOCOL = "4.17.0";
 /** The `installation` of a machine that joined before its daemon named one. */
 export const FIRST_INSTALLATION = "first";
 /**
@@ -100,8 +102,8 @@ function atLeast(protocol: string, major: number, minor: number): boolean {
   );
 }
 
-/** Whether a daemon that named `protocol` runs the command of an event as a Job, and publishes its files, also of an annotated tag (4.16 or later). */
-export const speaksEventJobs = (protocol: string) => atLeast(protocol, 4, 16);
+/** Whether a daemon that named `protocol` runs a command or a build as a Job, and publishes its files (4.17 or later). */
+export const speaksEventJobs = (protocol: string) => atLeast(protocol, 4, 17);
 
 /** Whether a daemon that named `protocol` says that it has an `update` job (4.10 or later). */
 export const speaksUpdateReceipt = (protocol: string) => atLeast(protocol, 4, 10);

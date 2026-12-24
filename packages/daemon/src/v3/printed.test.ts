@@ -7,7 +7,7 @@ import { PrintedLog } from "./printed.ts";
 
 const FOLDER = "/Users/ann/Library/kitshn/event-runs/x1";
 const bytes = (text: string) => new TextEncoder().encode(text);
-const read = (text: string, log = new PrintedLog(FOLDER, [], "/Users/ann")) => {
+const read = (text: string, log = new PrintedLog([FOLDER], [], "/Users/ann")) => {
   log.take(bytes(text), "stdout");
   return log.end();
 };
@@ -35,7 +35,7 @@ describe("the log", () => {
       rmSync(link);
       rmSync(real, { recursive: true });
     });
-    expect(read(`${real}/a ${link}/b`, new PrintedLog(link, [], "/Users/ann")).log).toBe("a b");
+    expect(read(`${real}/a ${link}/b`, new PrintedLog([link], [], "/Users/ann")).log).toBe("a b");
   });
 
   it("keeps the end, starts at a line, and stays below what GitHub takes", () => {
@@ -46,7 +46,7 @@ describe("the log", () => {
     expect(log.endsWith("line 39999 é")).toBe(true);
     expect(log).toMatch(/^line \d+ é\n/);
     // One line with no end does not fill the memory.
-    const long = new PrintedLog(FOLDER, [], "/Users/ann");
+    const long = new PrintedLog([FOLDER], [], "/Users/ann");
     for (let at = 0; at < 100; at++) long.take(bytes("x".repeat(10_000)), "stdout");
     expect(long.end().log).toHaveLength(MAX_LOG_TAIL_BYTES);
     const wide = read(`readable\n${"é".repeat(MAX_LOG_TAIL_BYTES)}failed\n\n`).log;
@@ -58,7 +58,7 @@ describe("the log", () => {
 
   it("masks a value that comes together only when the text is clean", () => {
     const value = "example-value, 100%";
-    const log = new PrintedLog(FOLDER, [value], "/Users/ann");
+    const log = new PrintedLog([FOLDER], [value], "/Users/ann");
     // Each line passes the mask of the job-shim, because the value is not in it yet.
     log.take(bytes("a example-\u001b[0mvalue, 100%\nb exam\u0000ple-value, 100%\n"), "stdout");
     log.take(bytes("::error file=a.ts,title=example-value%2C 100%25::is example-value, 100%25\n"), "stdout");
@@ -69,7 +69,7 @@ describe("the log", () => {
   });
 
   it("puts whole lines of both streams in their order, also when a character comes in two parts", () => {
-    const log = new PrintedLog(FOLDER, [], "/Users/ann");
+    const log = new PrintedLog([FOLDER], [], "/Users/ann");
     const euro = bytes("€");
     log.take(bytes("out 1"), "stdout");
     log.take(bytes("err 1\n"), "stderr");

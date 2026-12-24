@@ -13,7 +13,7 @@ import {
   type MemberId,
   type SubscriptionSpec,
 } from "@kitshn/core";
-import { buildsCommit } from "@kitshn/core/subscription-rules";
+import { oneChance } from "@kitshn/core/subscription-rules";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
 import { AppAnswer, setUpWebhook, type GitHubApp, type Grants } from "../plugins/github-app.ts";
@@ -133,7 +133,7 @@ function wantedBy(
     const event = EVENT_NEEDS[spec.on];
     if (event) want(event, subjects);
     if (spec.files !== undefined) want(RELEASE, subjects);
-    if (buildsCommit(spec)) want(CHECKS, subjects);
+    if (oneChance(spec)) want(CHECKS, subjects);
     if (spec.fallback !== undefined) want(ACTIONS, subjects);
     const need = spec.handler.kind === "op" ? OP_NEEDS[spec.handler.op] : undefined;
     if (spec.handler.kind !== "op" || !need) continue;

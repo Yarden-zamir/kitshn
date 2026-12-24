@@ -182,6 +182,11 @@ function runChild(
         ? `${RECIPE_FILE} ran longer than ${EVAL_TIMEOUT_MS / 1000} s.`
         : `${RECIPE_FILE} did not run: ${result.error.message}`,
     );
+  // A deploy can run anywhere, also where no Bun is.
+  if (/Cannot find package 'bun'/.test(logs))
+    return fail(
+      `${RECIPE_FILE} imports "bun", and a deploy reads it with Node. Import it in your function: await import("bun").`,
+    );
   if (result.status !== 0) return fail(`${RECIPE_FILE} failed:\n${logs || `exit ${result.status}`}`);
   try {
     return JSON.parse(readFileSync(outputFile, "utf8"));

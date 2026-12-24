@@ -115,6 +115,10 @@ export default defineApp(site({ output: seen || "none" }));
     expect(() => evaluateRecipe(dir, inputs(), { PATH: process.env["PATH"] })).toThrow(
       "export default defineApp",
     );
+    writeFileSync(join(dir, "kitshn.recipe.ts"), `import { $ } from "bun";\nexport default $;\n`);
+    expect(() => evaluateRecipe(dir, inputs(), { PATH: process.env["PATH"] })).toThrow(
+      'imports "bun", and a deploy reads it with Node. Import it in your function: await import("bun").',
+    );
   });
 });
 

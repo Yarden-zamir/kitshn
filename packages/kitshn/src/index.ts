@@ -591,16 +591,11 @@ export const snooze = (delay: Duration): Outcome => ({ _tag: "snooze", delay: du
 /** Give up now: the delivery is dead and says `reason`. */
 export const term = (reason: string): Outcome => ({ _tag: "term", reason });
 
-/** What `notHere` returns. */
-export interface NotHere {
-  readonly _tag: "not-here";
-  readonly why: string;
-}
 /**
  * For a build: not on this machine, such as a Mac on battery. The next machine of `runOn` gets it, and after the last one
- * the `fallback`. A command says the same with exit 75.
+ * the `fallback`. The Events of the card and the check of the commit say why. A command says the same with exit 75.
  */
-export const notHere = (why: string): NotHere => ({ _tag: "not-here", why });
+export const notHere = (why: string) => ({ _tag: "not-here", why }) as const;
 
 /** What a callback gets besides the event. */
 export interface HandlerContext {
@@ -632,7 +627,7 @@ export type Callback<E extends EventType = EventType> = (
       : HandlerContext,
 ) => Promise<CallbackEnd<E> | void> | CallbackEnd<E> | void;
 type CallbackEnd<E extends EventType> = E extends `github.${string}`
-  ? NotHere | ReturnType<typeof ack>
+  ? ReturnType<typeof ack | typeof notHere>
   : Outcome;
 
 /** One op that kitshn runs as the subscriber, on the edge, with no machine. */
@@ -670,17 +665,17 @@ export interface SubscriptionOptions<E extends EventType> {
   readonly debounce?: { readonly key?: PayloadField<E>; readonly period: Duration };
   /** At most `limit` deliveries of the same key start per `period`; the rest drop. */
   readonly throttle?: { readonly key?: PayloadField<E>; readonly limit: number; readonly period: Duration };
-  /** Not for a command of a GitHub event: the same commit gives the same result. */
+  /** Not for a build of a commit: the same commit gives the same result. */
   readonly retry?: { readonly maxAttempts?: number };
   /**
-   * When a machine drops its run: wait for it (default), let another machine take it, or fail. Not for a command of a
-   * GitHub event: there each machine gets one chance.
+   * When a machine drops its run: wait for it (default), let another machine take it, or fail. Not for a build of a
+   * commit: there each machine gets one chance.
    */
   readonly onLost?: "wait-for-place" | "retry-elsewhere" | "fail";
   /**
    * When every machine of `runOn` is offline: `true` keeps one run for later, of the newest event, else the event is
-   * skipped. A `site.submitted` or `site.uploaded` always waits, each one, unless this is `false`. A command of a
-   * GitHub event ends as failed instead, or goes to its `fallback`.
+   * skipped. A `site.submitted` or `site.uploaded` always waits, each one, unless this is `false`. A build of a
+   * commit ends as failed instead, or goes to its `fallback`.
    */
   readonly catchUp?: boolean;
   /** Drop a delivery that no machine started in this time. */
@@ -690,20 +685,20 @@ export interface SubscriptionOptions<E extends EventType> {
   /** A command of a machine event also runs while the machine is offline, and kitshn hears of it later. */
   readonly offline?: E extends LocalEventType ? boolean : never;
   /**
-   * Cards whose keys the command or function gets as variables, or `true` for the keys of the app itself. A command of a
-   * GitHub event gets them only for a commit on the default branch, and a subscription to pull requests takes none.
+   * Cards whose keys the command or function gets as variables, or `true` for the keys of the app itself. A build of a
+   * commit gets them only for a commit on the default branch, and a subscription to pull requests takes none.
    */
   readonly secrets?: true | readonly string[];
   /**
-   * The files that go into the GitHub release of the tag after the command passed, in this order. Patterns relative to
-   * the checkout, such as `["release/*.dmg", "release/latest-mac.yml"]`. One that finds nothing fails the run. The
-   * command only builds: it must not make the release, and it gets no GitHub token.
+   * The files that go into the GitHub release of the tag after the build passed, in this order. Patterns relative to
+   * the checkout, such as `["release/*.dmg", "release/latest-mac.yml"]`. One that finds nothing fails the run. It
+   * only builds: it must not make the release, and it gets no GitHub token.
    */
   readonly files?: E extends "github.tagged" ? readonly string[] : never;
   /** When the subscriber hears of a delivery that ends; default `on-fail`. */
   readonly notify?: "on-fail" | "always" | "never";
   /**
-   * For a command of a GitHub event: the file in `.github/workflows` that GitHub Actions runs instead when no machine of
+   * For a build of a commit: the file in `.github/workflows` that GitHub Actions runs instead when no machine of
    * `runOn` is online, starts the run within five minutes or can run it, such as `"build.yml"`. It needs the trigger
    * `workflow_dispatch` with the inputs `sha` and `branch`, `tag` or `pr`.
    */
