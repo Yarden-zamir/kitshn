@@ -198,7 +198,6 @@ export const KV_FATES = {
   "device-invites": "never",
   push: "never",
   "issue-push-cooldown": "never",
-  "job-output": "never",
   "address-takeover": "never",
   /** It names a moment of the one database of an app. */
   "site-go-back": "never",

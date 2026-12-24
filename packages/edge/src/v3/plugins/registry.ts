@@ -31,6 +31,7 @@ const WORKER = "Update kitshn on this computer, then deploy again.";
 const RETIRED = new Map([
   ["files.publish", `files.publish is gone. ${PUBLISH}`],
   ["compose.deploy", `compose.deploy is gone. ${WORKER}`],
+  ["deploy.job_status", "deploy.job_status is gone. Use jobs.get and jobs.output."],
   ["cf-app.storage", `cf-app.storage is gone. ${WORKER}`],
   ["cf-app.assets_session", `cf-app.assets_session is gone. ${WORKER}`],
   ["state.file_destination", `state.file_destination is gone. ${PUBLISH}`],

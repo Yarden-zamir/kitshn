@@ -120,7 +120,6 @@ import { clientGrants } from "./client-grants.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { appKey, lanCardsOf } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, type Need, type Plugin } from "../plugins/contract.ts";
-import { appendJobOutput, readJobOutputState } from "./deploy.ts";
 import { RequirementSchema, sha256Hex } from "./asks.ts";
 import { hostAccessOf } from "./deploy.ts";
 import { passesOn } from "../plugins/machine-contracts.ts";
@@ -1582,12 +1581,8 @@ export class ConnectBridge {
   }
 
   private jobProgress(attachment: Attachment, message: Extract<DaemonV3Message, { type: "jobProgress" }>) {
-    const sql = this.ctx.storage.sql;
     if (message.updateVersion !== undefined)
-      return this.updateReceived(attachment.placeId, message.updateVersion, message.id);
-    const job = store.getJob(sql, String(message.id));
-    if (job === null || job.placeId !== attachment.placeId || job.state !== "running") return;
-    appendJobOutput(sql, job.id, message.chunk);
+      this.updateReceived(attachment.placeId, message.updateVersion, message.id);
   }
 
   /**
@@ -1661,15 +1656,8 @@ export class ConnectBridge {
     const sql = this.ctx.storage.sql;
     const job = store.getJob(sql, String(message.id));
     if (job === null || job.placeId !== attachment.placeId || job.state !== "running") return;
-    const { ok, output, backup, deploy } = message.result;
-    const progress =
-      backup === undefined && deploy === undefined
-        ? job.progress
-        : {
-            ...(isRecord(job.progress) ? job.progress : {}),
-            ...backup,
-            ...(deploy === undefined ? {} : { deploy: deploy as unknown as store.Json }),
-          };
+    const { ok, output, backup } = message.result;
+    const progress = backup ? { ...(isRecord(job.progress) ? job.progress : {}), ...backup } : job.progress;
     const next: store.Job = {
       ...job,
       state: ok ? "succeeded" : "failed",
@@ -1679,9 +1667,6 @@ export class ConnectBridge {
     };
     store.putJob(sql, next);
     this.jobDone(next);
-    if (!ok && output !== "" && readJobOutputState(sql, job.id).offset === 0) {
-      appendJobOutput(sql, job.id, output.slice(-JOB_SUMMARY_MAX_CHARS));
-    }
     const { id: jobId, state, cardId, kind } = next;
     this.publish([
       { event: { type: "job.updated", jobId, state, cardId, kind, progress: null }, to: jobAudience(next) },
