@@ -6,9 +6,10 @@
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/hosts.ts";
 import { resolveContent } from "../src/v3/kernel/content.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
-import { activeSiteRevision } from "../src/v3/kernel/release-store.ts";
+import { activeSiteRevision, openMoves } from "../src/v3/kernel/release-store.ts";
 import { nextPrune } from "../src/v3/kernel/site-prune.ts";
 import { claimSitePurge, SITE_RETENTION_MS } from "../src/v3/kernel/site-retention.ts";
+import { copiedRows } from "./copy.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { DEPLOY_SET_ID, DEPLOY_SET_NAME, KITSHN_ROOM_ID, PLACE_EDGE_ID } from "@kitshn/core";
@@ -1363,6 +1364,8 @@ describe("Site release recovery", () => {
     );
     const [move, , before, live] = refs;
     expect(left.map(({ revision }) => revision)).toEqual([move, before, live].map((ref) => ref!.revision));
+    const copied = await inDb(object, (sql) => copiedRows(sql).site_releases.map(({ revision }) => revision));
+    expect(copied).toContain(move!.revision);
     await runInDurableObject(stub(object), (kitshn) => kitshn.online.add("box"));
     expect(await finish(object, ana, live!)).toBe("confirmed");
     expect((await op(object, ana, "card.delete", { cardId: "api" })).body.ok).toBe(true);
@@ -1411,6 +1414,115 @@ describe("Site release recovery", () => {
       "confirmed",
     );
     expect(await deletes(object)).toHaveLength(2);
+  });
+
+  it("keeps the app from before until a version answers at an address", async () => {
+    const object = await seed();
+    const input = toSite("web", ["web.example.com"]);
+    await publish(object, ana, input);
+    const manifest = { ...toSite("web", []).manifest, active: { kv: true } };
+    const inside = await publish(object, ana, { cardId: "web", requestId: "inside", manifest });
+    expect(await finish(object, ana, inside)).toBe("confirmed");
+    expect(await deletes(object)).toEqual([]);
+    expect(await finish(object, ana, await publish(object, ana, { ...input, requestId: "next" }))).toBe(
+      "confirmed",
+    );
+    expect(await deletes(object)).toHaveLength(2);
+  });
+
+  it("removes the app from before when the Room of the move is gone", async () => {
+    const object = await seed();
+    const input = toSite("web", ["web.example.com"]);
+    await publish(object, ana, input);
+    for (const cardId of ["web", "api", "box"])
+      await op(object, ana, "card.move", { cardId, toRoomId: "elsewhere" });
+    expect((await op(object, ana, "room.delete", { roomId: "deployments" })).body.ok).toBe(true);
+    expect(await finish(object, ana, await publish(object, ana, { ...input, requestId: "next" }))).toBe(
+      "confirmed",
+    );
+    expect(await deletes(object)).toHaveLength(2);
+  });
+
+  it("does not wait for a deployer who may not finish the move", async () => {
+    const object = await seed();
+    const input = toSite("web", ["web.example.com"]);
+    await publish(object, ana, input);
+    const theirs = { ...input, requestId: "theirs", manifest: { ...input.manifest, move: false } };
+    const { revision } = await publish(object, other, theirs);
+    await inDb(object, (sql) => deleteWire(sql, "w-other-room"));
+    await routed(object, "web");
+    expect(
+      await inDb(object, (sql) =>
+        sql.exec("SELECT state FROM site_releases WHERE revision=?", revision as string).one(),
+      ),
+    ).toEqual({ state: "confirmed" });
+    expect(await inDb(object, (sql) => openMoves(sql, "web" as never))).toHaveLength(1);
+  });
+
+  it("asks for a new release when somebody else may open the Site before the move is finished", async () => {
+    const object = await seed();
+    const input = toSite("api", ["api.example.com"]);
+    await publish(object, ana, input);
+    const next = await publish(object, ana, { ...input, requestId: "next" });
+    expect(await finish(object, ana, next)).toBe("cleanup");
+    await inDb(object, (sql) => putWire(sql, wire("w-new", { who: "everyone", level: "view" })));
+    expect((await op(object, ana, "release.activate", next)).body.error?.message).toContain(
+      "Plan a new release",
+    );
+    expect((await op(object, ana, "release.inspect", { cardId: "api" })).body.data).toMatchObject([
+      { state: "changed" },
+    ]);
+  });
+
+  it("lets its deployer finish it alone after the approver of the move lost their share", async () => {
+    const object = await seed();
+    const jo = { verifier: "person", externalId: "jo@example.com" } as const;
+    await inDb(object, (sql) => {
+      putMember(sql, { id: "jo", kind: "leaf", ...jo, body: { name: "Jo" } });
+      putWire(sql, wire("w-jo", { who: "jo", targetId: "deployments", asks: "ana" }));
+    });
+    const input = toSite("web", ["web.example.com"]);
+    const { askId } = (await op(object, jo, "release.deploy", input)).body;
+    const yes = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+    expect((await op(object, ana, "ask.answer", { askId, ...yes })).body.ok).toBe(true);
+    await publish(object, jo, input);
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-jo", { who: "jo" }));
+      deleteWire(sql, "w-owner");
+    });
+    expect(await finish(object, jo, await publish(object, jo, { ...input, requestId: "next" }))).toBe(
+      "confirmed",
+    );
+    expect(await deletes(object)).toHaveLength(2);
+  });
+
+  it("removes each of two apps from before once", async () => {
+    const object = await seed();
+    const input = toSite("api", ["api.example.com"]);
+    await publish(object, ana, input);
+    const gone = await op(object, ana, "card.delete", { cardId: "box" });
+    const config = {
+      driver: "cf-worker",
+      script: "kitshn-api",
+      status: "online",
+      hostnames: input.manifest.hostnames,
+    };
+    await op(object, ana, "card.remove_capability", { cardId: "api", capability: "workload" });
+    await op(object, ana, "card.set_capability", { cardId: "api", capability: "workload", config });
+    await op(object, ana, "change.undo", { changeId: gone.body.data!["changeId"] });
+    const next = await publish(object, ana, { ...input, requestId: "next" });
+    expect(await inDb(object, (sql) => openMoves(sql, "api" as never))).toHaveLength(2);
+    await runInDurableObject(stub(object), (kitshn) => {
+      kitshn.online.add("box");
+      kitshn.account.fail = "/deployments";
+    });
+    expect(await finish(object, ana, next)).toBe("cleanup");
+    await runInDurableObject(stub(object), (kitshn) => {
+      kitshn.online.delete("box");
+      kitshn.account.fail = null;
+    });
+    expect(await finish(object, ana, next)).toBe("confirmed");
+    expect(await removals(object)).toBe(1);
   });
 
   it("publishes one file as a page while the app from before is still there", async () => {

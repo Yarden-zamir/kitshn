@@ -142,11 +142,12 @@ export function observeSiteRoutes(
   const current = currentProjection(sql);
   const fresh = current?.facts ?? loadGraph(sql);
   for (const row of pending) {
-    const { hostnames, retire, tunnelId, placeId, managesData } = JSON.parse(row.plan) as {
+    const { hostnames, retire, finishes, tunnelId, placeId, managesData } = JSON.parse(row.plan) as {
       hostnames: string[];
       placeId: CardId;
       managesData: boolean;
       retire: unknown;
+      finishes?: boolean;
       tunnelId: string | null;
     };
     const card = graph.cards.get(row.card_id);
@@ -184,8 +185,7 @@ export function observeSiteRoutes(
       evidence &&
       hostnames.length &&
       !retire &&
-      // Its deploy still removes what a move left.
-      !hasPendingRetirement(sql, row.card_id) &&
+      !finishes &&
       !managesData &&
       placeId === PLACE_EDGE_ID &&
       fresh.cards.get(row.card_id)?.placeId === PLACE_EDGE_ID &&
@@ -195,7 +195,7 @@ export function observeSiteRoutes(
         sql.exec(
           // A later Wire change is safe only after the current access plan was verified.
           // Keep the activation fence on workload, data, placement and ingress.
-          "UPDATE site_releases SET state='confirmed',routed_at=?,activated=? WHERE revision=? AND current=1 AND state IN ('routing','cleanup') AND json_remove(activated,'$.access')=json_remove(?,'$.access') AND (routed_at IS NULL OR routed_at<=?)",
+          "UPDATE site_releases SET state='confirmed',routed_at=?,activated=? WHERE revision=? AND current=1 AND state='routing' AND json_remove(activated,'$.access')=json_remove(?,'$.access') AND (routed_at IS NULL OR routed_at<=?)",
           now,
           evidence,
           row.revision,
