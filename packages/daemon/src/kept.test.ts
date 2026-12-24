@@ -41,6 +41,15 @@ describe.skipIf(process.platform === "win32")("listen", () => {
     expect(existsSync(path)).toBe(false);
   });
 
+  it("outlives a caller that it cannot take", async () => {
+    const server = createServer((socket) => socket.end("here"));
+    const path = join(tempFolder(), "app.sock");
+    await listen(server, { path });
+    onTestFinished(() => void server.close());
+    for (let at = 0; at < 2; at++) server.emit("error", new Error("EMFILE"));
+    expect(await answer(path)).toBe("here");
+  });
+
   it("says why a port does not open", async () => {
     const first = createServer();
     await listen(first, { host: "127.0.0.1", port: 0 });
