@@ -114,7 +114,7 @@ import {
   startEnds,
   routeEvidence,
   activeSiteRevision,
-  hasPendingRetirement,
+  openMoves,
   pruneAt,
   VIEW_MS,
   revisionPrefix,
@@ -383,13 +383,6 @@ export function releasePlugin(
 ): Plugin & { inspect: InspectRelease; goesOn: ReleaseGoesOn } {
   const { sql, storage, bridge, bucket } = config;
   const notify = () => config.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
-  function requireNoRetirement(id: CardId) {
-    if (hasPendingRetirement(sql, id))
-      throw new PluginError(
-        "refused",
-        "The move of this Site is not finished. Run the deploy that started it again first.",
-      );
-  }
   /** The tunnel that serves the card on `placeId`; null on the edge and for a `lan` card (`workloadIngress`). */
   function tunnelOf(graph: Graph, placeId: CardId, card: Card) {
     if (placeId === PLACE_EDGE_ID) return null;
@@ -460,16 +453,31 @@ export function releasePlugin(
           : [...graph.cards.values()].filter((each) => previewOf(each) === card.id).map((each) => each.id),
     });
   }
+  const started = (caller: PluginCaller, row: ReleaseRow, plan: Plan, graph: Graph) =>
+    row.caller === caller.memberId &&
+    (plan.principal === undefined ||
+      plan.principal === releasePrincipal(graph, caller.memberId, row.manifest)) &&
+    caller.preview === plan.preview &&
+    (caller.oidcRepoId ?? null) === plan.repoId;
+  /**
+   * Who may remove the app that a move left: who started the move, while its approval stands, and a person or an agent
+   * who may do all of it alone.
+   */
+  function mayRemove(caller: PluginCaller, move: ReleaseRow) {
+    const { graph } = getCard(caller, move.card_id);
+    const [plan, now] = [planOf(move), Date.now()];
+    if (started(caller, move, plan, graph))
+      return passes(() => approved(caller, { ...move, current: 1 }, plan, graph, now));
+    const { memberId, passkey = false } = caller;
+    const rule = evaluateRule(graph, { caller: memberId, passkey, requirements: plan.requirements }, now);
+    return callerRepo(graph, memberId) === null && rule.verdict === "run";
+  }
   function verify(caller: PluginCaller, row: ReleaseRow, inspectOnly = false) {
     const { graph, card } = getCard(caller, row.card_id);
     const plan = planOf(row);
     if (
       plan.cancelled ||
-      row.caller !== caller.memberId ||
-      (plan.principal !== undefined &&
-        plan.principal !== releasePrincipal(graph, caller.memberId, row.manifest)) ||
-      caller.preview !== plan.preview ||
-      (caller.oidcRepoId ?? null) !== plan.repoId ||
+      !started(caller, row, plan, graph) ||
       tunnelOf(graph, plan.placeId, card) !== plan.tunnelId ||
       (plan.runsOn !== undefined &&
         !matchingPlaces(graph, plan.runsOn, config.machineStatus).some(
@@ -480,9 +488,7 @@ export function releasePlugin(
       changed();
     const now = Date.now();
     if (!row.current && (plan.approvalId || plan.combinedId) && startEnds(row.revision) <= now) changed();
-    const needsProof = plan.combinedId
-      ? combinedStands(caller, row, plan, graph, now)
-      : ordinaryStands(caller, row, plan, graph, now, inspectOnly);
+    const needsProof = approved(caller, row, plan, graph, now, inspectOnly);
     if (row.current) {
       if (
         card.placeId !== plan.placeId ||
@@ -494,6 +500,17 @@ export function releasePlugin(
     }
     return { graph, card, plan, needsProof };
   }
+  const approved = (
+    caller: PluginCaller,
+    row: ReleaseRow,
+    plan: Plan,
+    graph: Graph,
+    now: number,
+    inspectOnly = false,
+  ) =>
+    plan.combinedId
+      ? combinedStands(caller, row, plan, graph, now)
+      : ordinaryStands(caller, row, plan, graph, now, inspectOnly);
   /** The last request that held: until the database changes or a share ends, so many files read the shares once. */
   let held: { readonly id: string; readonly changes: number; readonly until: number } | null = null;
   function holds(id: string) {
@@ -654,6 +671,15 @@ export function releasePlugin(
       throw error;
     }
   }
+  function passes(check: () => unknown) {
+    try {
+      check();
+      return true;
+    } catch (error) {
+      if (error instanceof PluginError) return false;
+      throw error;
+    }
+  }
   const owned = (caller: PluginCaller, input: Ref) => {
     const row = rowOf(input);
     verify(caller, row);
@@ -750,7 +776,6 @@ export function releasePlugin(
       )
         changed();
     }
-    requireNoRetirement(cardId);
     const placeId = target(config, graph, card, caller, manifest);
     if (placeId === PLACE_EDGE_ID && ownWorkloadIngress(card) === "lan")
       throw new PluginError("refused", "A LAN workload runs only on a machine. Add runsOn to its recipe.");
@@ -1030,7 +1055,6 @@ export function releasePlugin(
       const fresh = getCard(caller, cardId);
       if (manifest.active?.hooks) grants(cardId, manifest.active, caller.memberId, fresh.graph);
       if (snapshot(fresh.graph, fresh.card) !== before) changed();
-      requireNoRetirement(cardId);
       const at = Date.now();
       if (combinedId) plan.combinedId = combinedId;
       const requestId = id ?? (combinedId ? "local-" + combinedId : localId);
@@ -1142,7 +1166,6 @@ export function releasePlugin(
       const current = rowOf(input);
       if (current.state !== "staging" && current.state !== "activating") changed();
       const fresh = verify(caller, current);
-      requireNoRetirement(card.id);
       if (
         snapshot(fresh.graph, fresh.card) !== before ||
         target(config, fresh.graph, fresh.card, caller, manifest) !== placeId
@@ -1298,6 +1321,36 @@ export function releasePlugin(
     notify();
   }
 
+  /** Removes exactly the app that the approval of this move names. What somebody deployed again since then stays. */
+  async function removeApp(caller: PluginCaller, move: ReleaseRow, check: () => void) {
+    const old = planOf(move).retire!;
+    const still = () => {
+      check();
+      if (!mayRemove(caller, move)) changed();
+    };
+    if (old.kind === "cf-worker") {
+      const api = config.account();
+      if (!api) return changed();
+      const live = await workerDeployment(api, old.script);
+      if (live === null || live === old.deployment)
+        await retireApprovedWorker(api, sqlCfKv(sql), move.card_id, old, () => {
+          still();
+          validateWorkerScript(move.card_id, old.script, sqlWorkerScriptOwners(sql));
+        });
+    } else {
+      still();
+      const result = (await bridge?.machineCall(
+        old.placeId,
+        move.card_id,
+        "compose.retire_release",
+        caller.memberId,
+        { project: old.project, release: old.release },
+      )) as { retired?: unknown } | undefined;
+      if (result?.retired !== old.release) changed();
+    }
+    still();
+  }
+
   async function resume(caller: PluginCaller, input: Ref, manifest?: Manifest) {
     let row = owned(caller, input);
     if (row.state === "confirmed") {
@@ -1341,10 +1394,6 @@ export function releasePlugin(
       const { graph } = verify(caller, live);
       if (!live.current || !routed(live) || live.state === "confirmed") changed();
       validateDestination(graph, card, plan.placeId, plan.hostnames, caller.memberId);
-      if (plan.retire?.kind === "cf-worker") {
-        if (config.account()?.accountId !== plan.retire.accountId) changed();
-        validateWorkerScript(card.id, plan.retire.script, sqlWorkerScriptOwners(sql));
-      }
       if (live.socket && plan.tunnelId) {
         const endpoint = siteIngress(daemonTunnels(sql, graph), card.id, live.socket, plan.hostnames);
         if (!endpoint || endpoint !== planOf(live).routedService) changed();
@@ -1358,46 +1407,27 @@ export function releasePlugin(
         return { ...outcome(row), state: "routing" };
     }
     check();
-    if (plan.retire) {
-      if (
-        sql.exec(
-          "UPDATE site_releases SET state='cleanup' WHERE revision=? AND state='routing'",
-          row.revision,
-        ).rowsWritten
-      )
-        notify();
-      const old = plan.retire;
-      try {
-        if (old.kind === "cf-worker") {
-          const api = config.account();
-          if (!api) return outcome(rowOf(input));
-          await retireApprovedWorker(api, sqlCfKv(sql), card.id, old, check);
-        } else {
-          if (!bridge || !old.release) return outcome(rowOf(input));
-          check();
-          const result = (await bridge.machineCall(
-            old.placeId,
-            card.id,
-            "compose.retire_release",
-            caller.memberId,
-            { project: old.project, release: old.release },
-          )) as { retired?: unknown };
-          if (result?.retired !== old.release) return outcome(rowOf(input));
-          check();
-        }
-      } catch {
-        return outcome(rowOf(input));
-      }
-    }
-    if (
-      sql.exec(
-        "UPDATE site_releases SET state='confirmed' WHERE revision=? AND current=1 AND state IN ('routing','cleanup')",
-        row.revision,
-      ).rowsWritten
-    ) {
+    const moves = openMoves(sql, card.id).filter((move) => mayRemove(caller, move));
+    /** Its address answers from here on, so the files of older versions can go. */
+    const reach = (state: "cleanup" | "confirmed", rows: readonly ReleaseRow[]) => {
+      const { rowsWritten } = sql.exec(
+        `UPDATE site_releases SET state=?1 WHERE revision IN (SELECT value FROM json_each(?2))
+          AND state IN ('routing','cleanup') AND state!=?1`,
+        state,
+        JSON.stringify(rows.map(({ revision }) => revision)),
+      );
+      if (rowsWritten === 0) return;
       pruneAt(sql, card.id, Date.now() + VIEW_MS);
       notify();
+    };
+    if (moves.length > 0) reach("cleanup", [row]);
+    try {
+      for (const move of moves) await removeApp(caller, move, check);
+    } catch {
+      // The same deploy, or the next one, tries it again.
+      return outcome(rowOf(input));
     }
+    reach("confirmed", [row, ...moves]);
     return outcome(rowOf(input));
   }
 
@@ -1498,21 +1528,14 @@ export function releasePlugin(
       const { preview, repoId } = planOf(row);
       const card = store.getCard(sql, row.card_id);
       const pr = preview && card ? previewLink(card)?.config["pr"] : undefined;
-      try {
-        return stands(
-          {
-            memberId: row.caller as MemberId,
-            preview,
-            passkey,
-            ...(repoId ? { oidcRepoId: repoId } : {}),
-            ...(typeof pr === "number" ? { oidcPr: pr } : {}),
-          },
-          row,
-        );
-      } catch (error) {
-        if (error instanceof PluginError) return false;
-        throw error;
-      }
+      const caller = {
+        memberId: row.caller as MemberId,
+        preview,
+        passkey,
+        ...(repoId ? { oidcRepoId: repoId } : {}),
+        ...(typeof pr === "number" ? { oidcPr: pr } : {}),
+      };
+      return passes(() => verify(caller, row));
     },
     async inspect(caller, input) {
       const row = findRow(input.cardId, input.revision);
@@ -1521,7 +1544,6 @@ export function releasePlugin(
         // Reading the bound approval through the same verifier as resume never spends it.
         const { graph, card, plan, needsProof } = verify(caller, row, true);
         if (row.state === "staging" || row.state === "activating") {
-          requireNoRetirement(input.cardId);
           if ((await jobSpecHash(snapshot(graph, card))) !== plan.before) return { state: "changed" };
         } else if (!row.current) return { state: "changed" };
         if (inFlight.has(input.cardId)) return { state: "busy" };
@@ -1529,11 +1551,15 @@ export function releasePlugin(
           validateDestination(graph, card, plan.placeId, plan.hostnames, caller.memberId);
           if (plan.placeId !== PLACE_EDGE_ID && (!bridge || !config.machineStatus(plan.placeId).online))
             return { state: "disconnected", phase: row.state, routedAt: row.routed_at };
-          if (
-            (row.state === "routing" || row.state === "cleanup") &&
-            plan.retire?.kind === "compose" &&
-            (!bridge || !config.machineStatus(plan.retire.placeId).online)
-          )
+          const waits = (move: ReleaseRow) => {
+            const { retire } = planOf(move);
+            return (
+              retire?.kind === "compose" &&
+              mayRemove(caller, move) &&
+              (!bridge || !config.machineStatus(retire.placeId).online)
+            );
+          };
+          if (row.current && openMoves(sql, card.id).some(waits))
             return { state: "disconnected", phase: row.state, routedAt: row.routed_at };
           if (row.state === "staging" || row.state === "activating") {
             if (plan.placeId === PLACE_EDGE_ID && !bucket) return { state: "storage" };
@@ -1679,7 +1705,6 @@ export function releasePlugin(
           if (current.state !== "staging") changed();
           const fresh = verify(caller, current);
           if (snapshot(fresh.graph, fresh.card) !== snapshotBefore) changed();
-          requireNoRetirement(card.id);
           validateDestination(fresh.graph, fresh.card, placeId, hostnames, caller.memberId);
           const { spa, autoindex, headers, commit } = input.manifest;
           const op = "site.deploy_bundle";

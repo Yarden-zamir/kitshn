@@ -81,14 +81,20 @@ export const siteState = (sql: SqlStorage, card: Card) =>
     ]),
   );
 
-/** Only the current revision can resume its retirement. Keep it current until that work succeeds. */
-export const hasPendingRetirement = (sql: SqlStorage, cardId: string) =>
+/**
+ * The moves of a Card whose app from before is still there, also when a newer version is live. Each names what its own
+ * approval covers. A machine that left the map took its app along.
+ */
+export const openMoves = (sql: SqlStorage, cardId: string) =>
   sql
-    .exec(
-      "SELECT 1 FROM site_releases WHERE card_id=? AND current=1 AND state!='confirmed' AND json_extract(plan, '$.retire') IS NOT NULL",
+    .exec<ReleaseRow>(
+      `SELECT * FROM site_releases WHERE card_id=? AND state IN ('routing','cleanup')
+        AND json_extract(plan,'$.retire') IS NOT NULL
+        AND ifnull(json_extract(plan,'$.retire.placeId') IN (SELECT id FROM cards), 1) ORDER BY revision`,
       cardId,
     )
-    .toArray().length > 0;
+    .toArray();
+export const hasPendingRetirement = (sql: SqlStorage, cardId: string) => openMoves(sql, cardId).length > 0;
 
 /** Snapshot before the provider call. A late observation cannot confirm another release on the same hostname. */
 export function pendingSiteRoutes(sql: SqlStorage) {
@@ -178,6 +184,8 @@ export function observeSiteRoutes(
       evidence &&
       hostnames.length &&
       !retire &&
+      // Its deploy still removes what a move left.
+      !hasPendingRetirement(sql, row.card_id) &&
       !managesData &&
       placeId === PLACE_EDGE_ID &&
       fresh.cards.get(row.card_id)?.placeId === PLACE_EDGE_ID &&
@@ -187,7 +195,7 @@ export function observeSiteRoutes(
         sql.exec(
           // A later Wire change is safe only after the current access plan was verified.
           // Keep the activation fence on workload, data, placement and ingress.
-          "UPDATE site_releases SET state='confirmed',routed_at=?,activated=? WHERE revision=? AND current=1 AND state='routing' AND json_remove(activated,'$.access')=json_remove(?,'$.access') AND (routed_at IS NULL OR routed_at<=?)",
+          "UPDATE site_releases SET state='confirmed',routed_at=?,activated=? WHERE revision=? AND current=1 AND state IN ('routing','cleanup') AND json_remove(activated,'$.access')=json_remove(?,'$.access') AND (routed_at IS NULL OR routed_at<=?)",
           now,
           evidence,
           row.revision,
