@@ -937,7 +937,8 @@ describe.concurrent("the way back", { timeout: 60_000 }, () => {
     const cloud = cloudflare({
       ...(kind === "broken" && broken),
       intercept: (method, path, c) => {
-        if (method === "GET" && path.startsWith("/zones/") && c.uploadedAt !== null) c.deployed = [OTHER];
+        if (method === "GET" && path.includes("/workers/domains") && c.uploadedAt !== null)
+          c.deployed = [OTHER];
       },
     });
     const { status, err } = await update(cloud);
