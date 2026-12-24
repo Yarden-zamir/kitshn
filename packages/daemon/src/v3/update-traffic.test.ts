@@ -307,10 +307,12 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
       for (const out of [daemon.stdout, daemon.stderr]) out.on("data", (chunk) => (log += String(chunk)));
       const stop = new AbortController();
       const seesVersion = (version: string) => () => server.versions.at(-1) === version;
-      const wait = (check: () => boolean, what: string, ms = 60_000) =>
-        until(() => check() || daemon.exitCode !== null, what, ms).then(() => {
-          if (daemon.exitCode !== null) throw new Error(`the daemon ended before ${what}`);
-        });
+      const refused = () => server.results.find(({ ok }) => !ok)?.output;
+      const wait = async (check: () => boolean, what: string, ms = 60_000) => {
+        const over = () => daemon.exitCode !== null || refused() !== undefined;
+        await until(() => check() || over(), what, ms);
+        if (over()) throw new Error(`no ${what}: ${refused() ?? "the daemon ended"}`);
+      };
       try {
         await wait(seesVersion(FIRST), "the first daemon");
         const plugin = t3(app.port!, stop.signal);
@@ -378,7 +380,7 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
         const [code] = await once(daemon, "exit");
         expect([code, existsSync(pluginSocket)]).toEqual([0, false]);
       } catch (error) {
-        console.log(log);
+        console.log(log, JSON.stringify([server.versions, server.results]));
         throw error;
       } finally {
         stop.abort();

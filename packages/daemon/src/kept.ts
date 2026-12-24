@@ -86,6 +86,8 @@ interface Door {
 const doors = new Map<Server, Door>();
 /** The connections that go along. Their owners must not close them. */
 const going = new Map<Socket, string>();
+/** The servers that take no new connection, while their last requests run. */
+let closing: readonly Door[] = [];
 let leaving: Array<readonly [string, number]> | null = null;
 let count = 0;
 
@@ -156,6 +158,8 @@ export class Requests {
       response.once("close", () => {
         state.open -= 1;
         state.started = false;
+        // At once: the next request on this connection is for the next version.
+        takeResting(closing);
       });
     });
     server.on("upgrade", ({ socket }) => this.#sockets.delete(socket));
@@ -264,11 +268,11 @@ const work = (all: Iterable<Door>, ms = 0) =>
 export async function leave(): Promise<void> {
   if (leaving !== null || libc() === null || !understands(process.execPath)) return;
   takeListeners();
-  const all = [...doors.values()];
+  closing = [...doors.values()];
   for (const server of Array.from(doors.keys())) server.close();
+  takeResting(closing);
   const end = performance.now() + LAST_REQUESTS_MS;
-  while (work(all) && performance.now() < end) await Bun.sleep(5);
-  takeResting(all);
+  while (work(closing) && performance.now() < end) await Bun.sleep(5);
 }
 
 /** Runs `file` in this process, with the sockets. Returns only when it cannot run. */
@@ -290,7 +294,7 @@ export function replace(file: string, args: readonly string[]): void {
         all.map(({ fd, sent }) => [key, c.dup(fd), sent.toString("base64")] as const),
       ),
       ...[...going].flatMap(([socket, key]) => {
-        const sent = (socket.read() as Buffer | null) ?? Buffer.alloc(0);
+        const sent = readAll(socket);
         const fd = socket.destroyed ? null : copyOf(socket);
         return fd === null ? [] : [[key, fd, sent.toString("base64")] as const];
       }),
@@ -311,6 +315,13 @@ export function replace(file: string, args: readonly string[]): void {
   const variables = texts(Object.entries(env).map(([name, value]) => `${name}=${value}`));
   c.execve(program, argv.list, variables.list);
   throw new Error(`${file} cannot run (${argv.held.length + variables.held.length} texts)`);
+}
+
+/** What came from a connection since nobody reads it. One `read` gives only one piece of it. */
+function readAll(socket: Socket): Buffer {
+  const pieces: Buffer[] = [];
+  for (let piece; (piece = socket.read() as Buffer | null) !== null;) pieces.push(piece);
+  return Buffer.concat(pieces);
 }
 
 function childrenOf(pid: number): number[] {
