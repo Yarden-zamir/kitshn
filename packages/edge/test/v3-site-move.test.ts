@@ -491,8 +491,18 @@ describe("a move that does not finish", () => {
     const box = await home("mv-fails-box");
     const revision = await planned(site, box);
     const tries: Record<string, [string, Script]> = {
-      "off before the last rows": ["site.take", () => void box.off()],
-      "off during the last rows": ["site.take", ({ digest }) => void (digest && box.off())],
+      "off before the last rows": [
+        "site.take",
+        () => {
+          box.off();
+        },
+      ],
+      "off during the last rows": [
+        "site.take",
+        ({ digest }) => {
+          if (digest) box.off();
+        },
+      ],
       "a failed copy": [
         "site.take",
         ({ digest }) => {
@@ -500,7 +510,12 @@ describe("a move that does not finish", () => {
         },
       ],
       "another digest": ["site.take", ({ digest }) => (digest ? { digest: "0".repeat(64) } : undefined)],
-      "off after the last rows": ["site.activate_release", () => void box.off()],
+      "off after the last rows": [
+        "site.activate_release",
+        () => {
+          box.off();
+        },
+      ],
       "a failed switch": [
         "site.activate_release",
         () => {
