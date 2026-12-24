@@ -790,7 +790,11 @@ export async function runOp(
       plugins,
       plugins.requestId,
     );
-    const replay = command?.replay();
+    const deploys = plugins.registry.ops.get(name)?.op.starts && isRecord(rawInput) && rawInput["cardId"];
+    const start = { card_id: deploys as CardId, op: name, caller: caller.memberId };
+    const replay = command?.replay(
+      typeof deploys === "string" ? findStart(storage.sql, start, now)?.job : undefined,
+    );
     if (replay) return replay;
     if (identity?.parentId !== undefined) command?.goesOnWith(identity.parentId);
     if (identity) caller = { ...caller, passkey: false };
@@ -1724,6 +1728,7 @@ export function gate(
     tryOut?: (() => Graph) | undefined;
     /** The app of a deploy. */
     deploys?: SeveralCall["deploys"];
+    reads?: SeveralCall["reads"];
     /** The op's `joins` for this call. */
     joins?: () => readonly MemberId[];
     /** The op's `beforeAsk`: refuses what no approval of this call can grant, before any Ask or approval lookup. */
@@ -1897,6 +1902,7 @@ function askOne(
   const anonymous = caller.memberId === EVERYONE_MEMBER_ID;
   const retry = caller.ask.continuation;
   const hash = anonymous && retry ? fingerprint(call.hash, retry) : call.hash;
+  const sources = call.reads?.().sources;
   const approval =
     anonymous && !retry
       ? null
@@ -1909,6 +1915,7 @@ function askOne(
       callerProvedAt: caller.passkey ? now : 0,
     }) &&
     !versionChanged(storage.sql, decodeSpec(approval.spec)) &&
+    decodeSpec(approval.spec).sources === sources &&
     // The run compares all of such a page with what really happens (`OtherMap`).
     ((call.tryOut !== undefined && COMPARES_MAP.has(call.op)) ||
       saysTheSame(
@@ -1985,6 +1992,7 @@ function askOne(
         personAsks,
         pending,
         ...(repoRun === undefined ? {} : { repoRun }),
+        ...(sources === undefined ? {} : { sources }),
       },
       now,
       command,
@@ -2028,16 +2036,24 @@ async function runPlugin(
     call = { ...call, requirements: [] };
     caller = { ...caller, ownRepoId: repoId };
   }
-  if (!op.starts) return runPrepared(storage, caller, call, rawInput, now, plugins, op.continues ? {} : null);
-  const { cardId } = call.input as { readonly cardId: CardId };
-  return inTurn(plugins.turns, cardId, async () => {
+  /** The rule for this call now, and combined approvals where only they can check a share that it leaves out. */
+  const ruled = async () => {
     const asker = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
     const rule = evaluateRule(loadGraph(storage.sql), asker, now);
-    // The ordinary rule leaves out a share that needs several approvals.
     const left = rule.verdict === "refuse" && rule.reason === "missing" && !rule.passkeyHelps;
     const waits = left && !caller.preview && !caller.cause && !caller.siteAction;
     const combined = waits ? plugins.combined?.() : null;
+    // Until this ran, a share that needs a verification counts as not there.
     await combined?.prepare();
+    return { rule, combined };
+  };
+  if (!op.starts) {
+    if (call.requirements.length > 0 && !notAsked(name)) await ruled();
+    return runPrepared(storage, caller, call, rawInput, now, plugins, op.continues ? {} : null);
+  }
+  const { cardId } = call.input as { readonly cardId: CardId };
+  return inTurn(plugins.turns, cardId, async () => {
+    const { rule, combined } = await ruled();
     if (rule.verdict === "refuse" && !combined?.readers(caller.memberId, call.requirements))
       return runPrepared(storage, caller, call, rawInput, now, plugins, {});
     const { plan, live, version, content, values, running } = await op.starts!(
@@ -2060,7 +2076,7 @@ async function runPlugin(
     const goes = findStart(storage.sql, { card_id: cardId, op: name, caller: caller.memberId }, now);
     // Once this deploy itself went live, the version from before is gone, and its record says what the page said.
     const same = before ? before.values === hidden.values : goes?.plan === planOf(true);
-    const deploy = { plan: planOf(same), live, before, hidden, combined };
+    const deploy = { plan: planOf(same), live, before, hidden };
     if (running !== undefined) {
       if (isPaused(storage.sql)) throw new OpFailure("paused", PAUSED_MESSAGE);
       // Another deploy can be the one of somebody else, so its Job stays unnamed.
@@ -2126,11 +2142,10 @@ async function runPrepared(
     live?: string | null;
     before?: Says | null | undefined;
     hidden?: Omit<Says, "lines">;
-    combined?: DeployRequests | null | undefined;
   } | null,
 ): Promise<OpOutcome> {
   const { name } = call;
-  const { text, spots } = pluginAskText(loadGraph(storage.sql), call, rawInput);
+  const { text, spots, named } = pluginAskText(loadGraph(storage.sql), call, rawInput);
   // The existing request binding includes the module. Keep its lookup stable across upgrades.
   const reviewText =
     name === "cf-app.deploy" && isRecord(call.input) && typeof call.input["module"] === "string"
@@ -2161,7 +2176,15 @@ async function runPrepared(
     }
   }
   const graph = loadGraph(sql);
-  const replay = plugins.command?.replay();
+  // A deploy that started goes on with the approval that it used up. Without one, the rule decides again.
+  const same = deploy && {
+    card_id: (call.input as { readonly cardId: CardId }).cardId,
+    op: call.op.continues ?? name,
+    caller: caller.memberId,
+  };
+  // The plan took its time, and a start lives for a day.
+  const found = same && findStart(sql, { ...same, ...deploy }, Date.now());
+  const replay = plugins.command?.replay(found?.job);
   if (replay) return replay;
   const paused = isPaused(sql);
   // K-1504: during a pause only read ops, self-gated ops (which check Pause themselves), and ops that declare
@@ -2182,13 +2205,6 @@ async function runPrepared(
       if (caller.preview) throw new OpFailure("refused", "A pull request run cannot call this op.");
     }
   }
-  // A deploy that started goes on with the approval that it used up. Without one, the rule decides again.
-  const same = deploy && {
-    card_id: (call.input as { readonly cardId: CardId }).cardId,
-    op: call.op.continues ?? name,
-    caller: caller.memberId,
-  };
-  const found = same && findStart(sql, { ...same, ...deploy }, now);
   // A pull request run has the Member of the main run, and nobody approved its env values.
   const spent = caller.siteAction || caller.preview ? null : found?.approval;
   const holds = (start: StartRow, current: Graph, at: number) =>
@@ -2225,7 +2241,11 @@ async function runPrepared(
     : inputsOf(contract, input);
   let started = goesOn ? found : null;
   const begin = (approval: string | null) =>
-    beginStart(sql, { ...same!, plan: deploy!.plan!, live: deploy!.live ?? null, approval }, now);
+    beginStart(
+      sql,
+      { ...same!, plan: deploy!.plan!, live: deploy!.live ?? null, approval, job: plugins.command?.id },
+      now,
+    );
   const gated =
     unchecked || started
       ? allowed(sql, graph)
@@ -2237,11 +2257,20 @@ async function runPrepared(
             op: name,
             text: reviewText,
             ...(spots.length > 0 ? { spots } : {}),
+            ...(reviewText === text ? { named } : {}),
             hash,
             requirements: call.requirements,
             after,
             inputs,
             ...(sameCall ? { sameCall } : {}),
+            ...(call.op.readsValues
+              ? {
+                  reads: () => ({
+                    revision: store.getMeta(sql, store.STORES_REVISION_KEY) ?? "",
+                    sources: fingerprint(name, call.op.readsValues!(call.input, pluginCaller(caller))),
+                  }),
+                }
+              : {}),
             ...(deploy?.plan ? { deploys: { cardId: same!.card_id } } : {}),
             ...(call.op.oneTimeReview
               ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash, caller.memberId) }
@@ -2265,7 +2294,7 @@ async function runPrepared(
   if (previewProblem) throw invalid(previewProblem);
   const used = gated.approval;
   // The gate made this check for an approved call. A refusal here starts no Job, and no receipt says that it may have run.
-  if (used === null) call.op.beforeAsk?.(call.input, caller.memberId, false);
+  if (gated.id === null) call.op.beforeAsk?.(call.input, caller.memberId, false);
   // In the same turn as the check of the approval, and before the Job of this call exists: a rollback that runs hides
   // which release is live.
   const target = call.requirements.find((need) => need.targetKind === "card");
@@ -2277,11 +2306,11 @@ async function runPrepared(
   // Used before the first await, so a second re-send cannot run on the same approval.
   // Whoever needs no approval any more goes on by their own right.
   if (used === null && found) started ??= { ...found, approval: null };
-  if (!siteConfig && (used !== null || plugins.command || deploy))
+  if (!siteConfig && (gated.id !== null || plugins.command || deploy))
     storage.transactionSync(() => {
       gated.use(now);
       if (deploy?.plan) started ??= begin(gated.id);
-      plugins.command?.dispatch(used?.id ?? started?.approval ?? undefined);
+      plugins.command?.dispatch(gated.id ?? started?.approval ?? undefined);
     });
   const start = started && startHandle(sql, started, deploy?.live ?? null, says);
   const authorized = () => {
@@ -2683,6 +2712,8 @@ export interface Describing {
   again?: boolean;
   release?: AskSpec["release"];
   sameCall?: string;
+  /** A read of values: where they come from (`OpBase.readsValues`), as a digest. */
+  sources?: string;
   fields?: AskSpec["fields"];
   publish?: AskSpec["publish"];
   oneUse?: boolean;
@@ -2756,6 +2787,7 @@ export function describeAsk(
     ...(release ? { release } : {}),
     ...(ask.fields ? { fields: ask.fields } : {}),
     ...(ask.sameCall ? { sameCall: ask.sameCall } : {}),
+    ...(ask.sources ? { sources: ask.sources } : {}),
     ...(ask.publish ? { publish: ask.publish } : {}),
     ...(ask.wire ? { wire: ask.wire } : {}),
     ...(ask.requestedWire ? { requestedWire: ask.requestedWire } : {}),

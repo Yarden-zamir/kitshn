@@ -34,8 +34,8 @@ it("names only what the share covers", () => {
   expect(
     limit(TWO, { level: "control", ops: ["card.*", "room.rename", "release.deploy", "wire.*"] }),
   ).toBeNull();
-  expect(limit(TWO, { level: "control", ops: ["card.*", "secrets.read"] })).toBe(
-    "With these requirements, kitshn refuses this without asking anyone: secrets, values and accounts.",
+  expect(limit(TWO, { level: "control", ops: ["card.*", "secrets.read", "accounts.login"] })).toBe(
+    "With these requirements, kitshn refuses this without asking anyone: accounts.",
   );
   // A pattern that is wider or narrower than the one of the list.
   expect(limit(TWO, { level: "control", ops: ["site.*"] })).toContain(
@@ -72,8 +72,8 @@ it("shows a kind only when the level is enough for an operation that the share c
   expect(limit(TWO, { level: "use", ops: ["action.restart"] })).toContain(
     "commands, Actions and connections",
   );
-  expect(limit(TWO, { level: "use", ops: ["secrets.read.TOKEN"] })).toBeNull();
-  expect(limit(TWO, { level: "control", ops: ["secrets.read.TOKEN"] })).toContain("secrets, values");
+  // One key asks by itself.
+  expect(limit(TWO, { level: "control", ops: ["secrets.read.TOKEN"] })).toBeNull();
 });
 
 it("names operations and patterns that exist", () => {

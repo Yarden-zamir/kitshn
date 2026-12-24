@@ -1,4 +1,4 @@
-import { deployOperations, identityMapOperations, isJsonObject, mapOperations } from "@kitshn/core";
+import { deployOperations, identityMapOperations, isJsonObject, mapOperations, notAsked } from "@kitshn/core";
 import type { OpInput, OpName, CardId, MemberId, Requirement } from "@kitshn/core";
 import { getMember } from "../db/store.ts";
 import type { Identity } from "../requests/planning.ts";
@@ -28,10 +28,17 @@ export interface Described {
   place?: CardId;
 }
 /** `run`: the workflow run that asks, which kitshn starts again after the approvals. */
-export type Projection = { identity: Identity; review: Described; run?: Omit<Run, "attempt"> };
-/** The requests that this kernel keeps. `supportsOperation` names those that it also runs. */
+export type Projection = {
+  identity: Identity;
+  review: Described;
+  run?: Omit<Run, "attempt">;
+  /** Which stored values a read got: their version, and a digest of their sources (`OpBase.readsValues`). */
+  values?: string;
+};
 export const isDeploy = (name: string) => deployOperations.some((op) => op === name);
-export const keepsRequest = (name: string) => isMapOperation(name) || isDeploy(name);
+/** Whether this kernel keeps the requests of an operation. Sharing and the verification settings have a review of their own. */
+export const keepsRequest = (name: string) =>
+  !notAsked(name) && !["wire.set", "wire.delete", "identity.trust"].includes(name);
 
 export type Asker = Pick<
   Caller,

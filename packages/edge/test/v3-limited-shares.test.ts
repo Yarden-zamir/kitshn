@@ -74,6 +74,7 @@ const inputs: Record<string, object> = {
   "secrets.delete": { cardId: "c1", key: "TOKEN", preview: false },
   "values.set": { cardId: "c1", key: "PORT", value: "1", preview: false },
   "values.delete": { cardId: "c1", key: "PORT", preview: false },
+  "files.delete": { cardId: "c1", path: "a" },
   "files.drop_offline": { cardId: "c1", filename: "a.txt", size: 1, sha256: "0".repeat(64) },
   "site.configure": { cardId: "c1", active: {} },
   "site.upload_add": {
@@ -154,6 +155,14 @@ const WITHOUT_SHARE: Record<string, string> = {
   "copies.machines": IN_PERSON,
   "copies.keep_on": IN_PERSON,
 };
+
+/** The plugin operations that ask. `v3-site-two-approvals.test.ts` sends each of them to two people. */
+const PLUGIN_ASKS = [
+  ...["secrets", "values"].flatMap((kind) => [kind + ".read", kind + ".set", kind + ".delete"]),
+  "secrets.inject",
+  "stores.env",
+  "stores.set_bindings",
+];
 
 /** Its refusal must not answer "sharing" to a person who just tried to share. */
 const ASK_OWNER = `${HOLDS}, but it cannot add a person to kitshn. Ask an owner to share this.`;
@@ -273,7 +282,7 @@ inside("every operation asks, says why a limited share refuses it, or needs no s
   const { share } = setup(storage);
   share(TWO);
   const refusals = await everyRefusal(storage);
-  const asks = [...mapOperations, "wire.set", "wire.delete"];
+  const asks: readonly string[] = [...mapOperations, "wire.set", "wire.delete", ...PLUGIN_ASKS];
   const unexplained = [...refusals].filter(([name, message]) => {
     if (Object.hasOwn(WITHOUT_SHARE, name)) return message.includes(HOLDS);
     if (Object.hasOwn(OWN_REASON, name)) return !message.includes(OWN_REASON[name]!);
@@ -308,7 +317,7 @@ inside("the limit follows the requirements and the level of the share", async (s
   const refusal = async (
     requirements: readonly WireRequirement[],
     scope: object = {},
-    need = "secrets.delete",
+    need = "files.delete",
   ) => {
     share(requirements, scope);
     const message = reason(await call(storage, need, inputs[need] ?? { cardId: "c1" }));
@@ -323,7 +332,7 @@ inside("the limit follows the requirements and the level of the share", async (s
     [{ kind: "signed-check", predicate: "passed", subject: "build", issuers: ["ci"], parameters: {} }],
   ] as const)
     expect(await refusal(requirements), JSON.stringify(requirements)).toContain(
-      `Refused: needs control on card:c1. ${limitOf("secrets.delete")}`,
+      `Refused: needs control on card:c1. ${limitOf("files.delete")}`,
     );
   expect(await refusal(TWO, { level: "view" }, "backup.list")).not.toContain(HOLDS);
   expect(await refusal(TWO, { level: "view" }, "jobs.list")).toContain(limitOf("jobs.list"));

@@ -1374,7 +1374,9 @@ describe("state export", () => {
         expect(rows).not.toHaveProperty(table);
       expect(rows.site_releases).toEqual([]);
       // Still encrypted, or no secret at all.
-      expect(rows.values).toEqual([{ card_id: "store", key: "KEY", value: "plain", encrypted: 0 }]);
+      expect(rows.values).toEqual([
+        { card_id: "store", key: "KEY", value: "plain", encrypted: 0, set_at: expect.any(Number) },
+      ]);
       expect(getCard(sql, "store")).toEqual(card("store", "team"));
     }));
 });
@@ -2196,6 +2198,24 @@ describe("Identity reader and activation", () => {
       expect(JSON.stringify(copiedRows(sql))).not.toContain(restored);
       prepareIdentityRestore(storage, { confirmTrust: () => true, ownerViable: () => true });
       expect(memberGeneration(sql, "ana")).not.toBe(restored);
+    }));
+
+  it("knows no time for a value from before an update, and one for each value after it", () =>
+    withDb((sql, storage) => {
+      putRoom(sql, room("team"));
+      putCard(sql, card("app", "team"));
+      const value = { cardId: "app", key: "COLOR", value: "red", encrypted: false };
+      putValue(sql, value);
+      sql.exec('ALTER TABLE "values" DROP COLUMN set_at');
+      sql.exec("UPDATE meta SET value='older' WHERE key='v3_additions'");
+      migrateV3(storage);
+      const setAt = () => getValue(sql, "app", "COLOR")!.setAt;
+      expect(getValue(sql, "app", "COLOR")).toMatchObject({ ...value, setAt: null });
+      putValue(sql, value);
+      const first = setAt()!;
+      putValue(sql, value);
+      // Two writes in one moment are two values.
+      expect(setAt()).toBeGreaterThan(first);
     }));
 
   it("gives the logins of an earlier activation a name on the next start", () =>
