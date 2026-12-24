@@ -35,9 +35,13 @@ export interface Visitor {
 
 export type GrantsListener = (changed: readonly CardId[]) => void;
 
-function changedCards<T>(before: ReadonlyMap<CardId, T>, after: ReadonlyMap<CardId, T>, all: boolean) {
+function changedCards<T>(
+  before: ReadonlyMap<CardId, T>,
+  after: ReadonlyMap<CardId, T>,
+  also: (id: CardId) => boolean = () => false,
+) {
   return [...new Set([...before.keys(), ...after.keys()])].filter(
-    (id) => all || JSON.stringify(before.get(id)) !== JSON.stringify(after.get(id)),
+    (id) => also(id) || JSON.stringify(before.get(id)) !== JSON.stringify(after.get(id)),
   );
 }
 
@@ -86,12 +90,19 @@ export class GrantTable {
     this.validUntil = validUntil;
     this.policyIssuedAt = issuedAt;
     this.policyRevision = revision;
-    const before = JSON.stringify([...this.#places]);
+    const before = this.#places;
     this.#places = new Map(places.map((place) => [place.clientId, place.placeId]));
-    const remapped = before !== JSON.stringify([...this.#places]);
-    const changed = changedCards(this.#tables, next, remapped);
+    // Another machine with a new token changes only the cards that name one of the two.
+    const moved = new Set<string>(
+      [...before, ...this.#places].flatMap(([client, place]) =>
+        before.get(client) === this.#places.get(client) ? [] : [client, place],
+      ),
+    );
+    const changed = changedCards(this.#tables, next, (id) =>
+      Boolean(next.get(id)?.rows.some((row) => row.verifier !== "person" && moved.has(row.externalId))),
+    );
     // A client revocation must reach the plugin without closing unrelated visitor tunnels on this card.
-    const pluginChanges = [...new Set([...changed, ...changedCards(this.#clients, clients, false)])];
+    const pluginChanges = [...new Set([...changed, ...changedCards(this.#clients, clients)])];
     this.#tables = next;
     this.#clients = clients;
     this.#hash = hash;
@@ -305,7 +316,7 @@ export class AccessTable {
             ? { ...card, paths: card.paths.toSorted(accessPathOrder) }
             : card,
       );
-    const changed = changedCards(this.#cards, next, teamDomain !== this.teamDomain);
+    const changed = changedCards(this.#cards, next, () => teamDomain !== this.teamDomain);
     if (teamDomain === this.teamDomain && changed.length === 0) return;
     const removed = changed.filter((id) => {
       const before = this.#cards.get(id);

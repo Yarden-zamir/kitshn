@@ -56,6 +56,13 @@ The UI opens `verificationUrl` or `authUrl` only when it parses as `https:` with
 
 ## Plugin socket contract (`plugins.sock`)
 
+### Registering (`register`)
+
+- The answer names every machine that this one reaches (`peers`). After a start of the daemon it waits up to 10 seconds for kitshn, so give it a longer timeout. An empty list means that there is none.
+- If kitshn said nothing in that time, the answer is `ok: false` and the socket closes. Keep the last list and connect again.
+- The socket is there only while the daemon takes connections. After a crash of the daemon an old file can stay, and it refuses each connection at once.
+- `state-set` waits up to 10 seconds for kitshn too. If its answer got lost, a write with `expectedRev` fails, because kitshn may have it already: read the state again.
+
 ### Checking an attested caller (`check`)
 
 A calling plugin requests an audience-bound attestation from the daemon with `{"type":"attest","subject":"...","group":"...","aud":"accounts:<cardId>"}`. The manager plugin verifies it locally against the daemon's lease:

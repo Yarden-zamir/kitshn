@@ -814,7 +814,7 @@ async function serveDaemon(
     host: new PluginHost([]),
     grants: new GrantTable(),
     access: new AccessTable(),
-    reach: new ReachTable(),
+    reach: new ReachTable(() => true),
     states: new PluginStates(),
     exposures: new ExposureOutcomes(),
     machine: new MachineInfo("m1"),

@@ -89,7 +89,7 @@ async function fixture(offline = true, provider = "nginx") {
     {
       grants,
       access: new AccessTable(),
-      reach: new ReachTable(),
+      reach: new ReachTable(() => true),
       close: () => {},
       sync: async () => {},
       log: () => {},

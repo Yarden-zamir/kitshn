@@ -304,6 +304,24 @@ describe("a Site on a machine and its kitshn", () => {
     expect(await note(await token("laptop@x.io"))).toBe(201);
   });
 
+  it("ends a live page when somebody loses the Site, and not when only its address changes", async () => {
+    const site = await board();
+    const cookie = `CF_Authorization=${await token("laptop@x.io")}`;
+    const headers = { host: "board.example.com", origin: "http://board.example.com", cookie };
+    const live = new WebSocket(`ws+unix://${siteSocketOf(site.data, site.id)}:/_kitshn/live`, {
+      headers,
+    } as never);
+    let ended = false;
+    live.onclose = () => (ended = true);
+    await new Promise((resolve) => (live.onmessage = resolve));
+    const table = site.grants.get(site.id)!;
+    site.grants.replace([{ ...table, tunnelHosts: ["other.example.com"] }], "2");
+    await Bun.sleep(80);
+    expect(ended).toBe(false);
+    site.grants.replace([{ ...table, rows: [] }], "3");
+    await until(() => ended);
+  });
+
   it("shows a reader of a private Site the way to the passkey, and asks kitshn nothing for a Site without hooks", async () => {
     const site = await board();
     const table = site.grants.get(site.id)!;
