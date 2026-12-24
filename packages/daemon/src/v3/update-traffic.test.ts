@@ -16,7 +16,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { compileDaemon, releaseDefines } from "../../scripts/compile.ts";
 import { type Platform, releaseAsset } from "../service.ts";
 import { isolatedEnv } from "./binary-fixture.ts";
-import { V3_PROTOCOL, decodeDaemonMessage, decodeWorkerMessage } from "./protocol.ts";
+import {
+  CONNECT_PING,
+  CONNECT_PONG,
+  V3_PROTOCOL,
+  decodeDaemonMessage,
+  decodeWorkerMessage,
+} from "./protocol.ts";
 import { until } from "./testkit.ts";
 
 const [FIRST, BROKEN, SECOND] = ["111111111111", "bad000000bad", "222222222222"] as const;
@@ -111,7 +117,7 @@ async function kitshn() {
         send({ type: "challenge", challenge: `c${revision}`, fingerprint });
       },
       message(_ws, text) {
-        if (!String(text).startsWith("{")) return;
+        if (text === CONNECT_PING) return void socket?.send(CONNECT_PONG);
         const message = decodeDaemonMessage(JSON.parse(String(text)));
         if (message.type === "answer") {
           send({

@@ -50,7 +50,7 @@ describe.skipIf(process.platform === "win32")("listen", () => {
   });
 });
 
-it("waits for the running request, and not for a connection that rests", async () => {
+it("waits for a long request, and neither for a short one nor for a connection that rests", async () => {
   let finish = () => {};
   const server = createHttp((_, response) => (finish = () => void response.end("done")));
   const requests = new Requests(server);
@@ -64,17 +64,21 @@ it("waits for the running request, and not for a connection that rests", async (
   client.on("data", (data) => (got += String(data)));
   // Half a request counts too: its bytes are read already, so no other version could answer it.
   client.write("GET / HTTP/1.1\r\n");
-  await until(() => requests.working === 1);
+  await until(() => requests.working() === 1);
   expect(requests.take()).toEqual([]);
   client.write("Host: a\r\n\r\n");
+  // A short one ends while the daemon takes no new ones, so it holds up no update.
+  await rest(5000);
+  expect(requests.working()).toBe(1);
+  await until(() => requests.working(1000) === 1);
   let quiet = false;
   const resting = rest(5000).then(() => (quiet = true));
   await Bun.sleep(100);
-  expect([quiet, requests.working]).toEqual([false, 1]);
+  expect([quiet, requests.working()]).toEqual([false, 1]);
   finish();
   await resting;
   await until(() => got.includes("done"));
-  expect(requests.working).toBe(0);
+  expect(requests.working()).toBe(0);
   expect(requests.take()).toHaveLength(1);
 });
 

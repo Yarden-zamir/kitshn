@@ -29,7 +29,7 @@ export function windowsRestartArgs(task: string = WINDOWS_TASKS.daemon): Array<s
 
 /** How long the parts of the daemon have to close before a restart. A service app gets 5 s to end. */
 const STOP_MS = 10_000;
-/** A request that runs now gets this long to end, while new ones still go through. */
+/** A long request gets this long to end, while new ones still go through. */
 const REST_MS = 10_000;
 
 /** Replaces this process with the program at `file`. Returns only by throwing, when the program could not start. */

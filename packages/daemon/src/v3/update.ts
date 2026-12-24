@@ -30,7 +30,7 @@ import { readJson } from "./plugins/common.ts";
 import { isRelease } from "./protocol.ts";
 import { errorText } from "./run.ts";
 
-/** An update waits this long for a moment without a running request. */
+/** An update waits this long for a moment without a long request. */
 const REST_MS = 60_000;
 
 type Download =
@@ -44,7 +44,7 @@ export interface UpdateIo {
   /** Writes the new binary as an executable file, in place of a leftover one. */
   readonly writeBinary: (path: string, bytes: Uint8Array) => void;
   readonly files: InstallFiles;
-  /** Waits for a moment without a running request, for a while. */
+  /** Waits for a moment without a long request, for a while. */
   readonly rest?: () => Promise<void>;
   /** K-601: exits soon, so the service manager starts the new binary. */
   readonly restart: () => void;
