@@ -136,6 +136,7 @@ const streams = new Map<Socket, Stream>();
 const going = new Set<Socket>();
 /** Those of them that rest, with the key of their server, and the quiet streams. */
 const rested = new Map<Socket, string>();
+let streamsTaken = false;
 const quiet = new Map<Socket, Stream & { readonly key: string }>();
 /** The servers that take no new connection, while their last requests run. */
 let closing: ReadonlyMap<Server, Door> = new Map();
@@ -424,14 +425,18 @@ function hold(server: Server, info: unknown, near: Socket, far: Socket) {
  * go on: the next version starts with no memory of who got it.
  */
 export function stream(server: Server, info: unknown, near: Socket, far: Socket): void {
-  if (near.destroyed || far.destroyed) {
+  // It waited for the policy when the next update took it. The next version decides, and no byte moves before that.
+  if (quiet.has(near)) return;
+  // One that begins after the others were taken would end in the middle, so it does not begin.
+  if (near.destroyed || far.destroyed || streamsTaken) {
     near.destroy();
     far.destroy();
     return;
   }
   if (!streams.has(near)) hold(server, info, near, far);
   streams.set(near, { server, info, far, open: true });
-  doors.get(server)?.requests?.streams?.(near);
+  // Its server may be closed already, while the last requests run.
+  (doors.get(server) ?? closing.get(server))?.requests?.streams?.(near);
   near.pipe(far).pipe(near);
 }
 
@@ -502,6 +507,7 @@ export async function leave(): Promise<void> {
   const end = performance.now() + LAST_REQUESTS_MS;
   while (work(closing.values()) && performance.now() < end) await Bun.sleep(5);
   takeStreams(closing);
+  streamsTaken = true;
   await quieten();
 }
 

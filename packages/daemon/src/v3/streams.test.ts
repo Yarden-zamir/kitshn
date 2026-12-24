@@ -12,6 +12,7 @@ import { LanDoors } from "./lan-doors.ts";
 import { ReachTable } from "./link.ts";
 import { serveMesh } from "./mesh.ts";
 import { opening } from "./opening.ts";
+import { bindProxy, stopProxy } from "./plugins/compose-release.ts";
 import { C, tempFolder } from "./testkit.ts";
 import { tunnelGate } from "./tunnel-gate.ts";
 
@@ -134,53 +135,70 @@ describe.skipIf(process.platform === "win32")("a stream of the tunnel gate", () 
   });
 });
 
-describe.skipIf(process.platform === "win32")("a stream of the mesh and of a LAN door", () => {
-  const peer = { cardId: C("shop"), machineId: "m1", address: "shop", local: true as const };
+describe.skipIf(process.platform === "win32")(
+  "a stream of the mesh, of a LAN door and of a Compose app",
+  () => {
+    const peer = { cardId: C("shop"), machineId: "m1", address: "shop", local: true as const };
 
-  it.each([
-    ["goes on to the same app", [peer], 4000, ["first early ", true]],
-    ["ends with the Wire", [], 4000, ["", false]],
-    ["ends when the app moved", [peer], 4001, ["", false]],
-  ])("of the mesh %s", async (_, peers, appPort, expected) => {
-    const port = await freePort();
-    const reach = new ReachTable();
-    const host = `shop.kitshn.localhost:${port}`;
-    const stream = await handedOver(port, {
-      request: { method: "GET", url: "/live", headers: { host } },
-      route: { cardId: "shop", href: "http://127.0.0.1:4000/live", unix: null },
+    it.each([
+      ["goes on to the same app", [peer], 4000, ["first early ", true]],
+      ["ends with the Wire", [], 4000, ["", false]],
+      ["ends when the app moved", [peer], 4001, ["", false]],
+    ])("of the mesh %s", async (_, peers, appPort, expected) => {
+      const port = await freePort();
+      const reach = new ReachTable();
+      const host = `shop.kitshn.localhost:${port}`;
+      const stream = await handedOver(port, {
+        request: { method: "GET", url: "/live", headers: { host } },
+        route: { cardId: "shop", href: "http://127.0.0.1:4000/live", unix: null },
+      });
+      const mesh = await serveMesh(port, {
+        reach,
+        token: () => null,
+        log: () => {},
+        localTargets: () => ({ kind: "port", port: appPort }),
+        until: opening(600),
+      });
+      onTestFinished(() => mesh.stop());
+      await settled();
+      expect(state(stream)).toEqual(["", true]);
+      reach.authority = () => true;
+      reach.replace(peers);
+      await Bun.sleep(700);
+      expect(state(stream)).toEqual(expected);
     });
-    const mesh = await serveMesh(port, {
-      reach,
-      token: () => null,
-      log: () => {},
-      localTargets: () => ({ kind: "port", port: appPort }),
-      until: opening(600),
-    });
-    onTestFinished(() => mesh.stop());
-    await settled();
-    expect(state(stream)).toEqual(["", true]);
-    reach.authority = () => true;
-    reach.replace(peers);
-    await Bun.sleep(700);
-    expect(state(stream)).toEqual(expected);
-  });
 
-  it.each([
-    ["goes on through the door of its card", "web", ["first early ", true]],
-    ["ends when the port belongs to another card now", "db", ["", false]],
-  ])("of a LAN door %s", async (_, cardId, expected) => {
-    const port = await freePort();
-    const service = { kind: "port" as const, port: 4000 };
-    const stream = await handedOver(port, { cardId: "web", service });
-    const doors = new LanDoors({
-      host: "127.0.0.1",
-      log: () => {},
-      localService: () => service,
-      until: opening(300),
+    it.each([
+      ["goes on through the door of its card", "web", ["first early ", true]],
+      ["ends when the port belongs to another card now", "db", ["", false]],
+    ])("of a LAN door %s", async (_, cardId, expected) => {
+      const port = await freePort();
+      const service = { kind: "port" as const, port: 4000 };
+      const stream = await handedOver(port, { cardId: "web", service });
+      const doors = new LanDoors({
+        host: "127.0.0.1",
+        log: () => {},
+        localService: () => service,
+        until: opening(300),
+      });
+      onTestFinished(() => doors.stop());
+      await doors.sync(new Map([[C(cardId), port]]));
+      await Bun.sleep(500);
+      expect(state(stream)).toEqual(expected);
     });
-    onTestFinished(() => doors.stop());
-    await doors.sync(new Map([[C(cardId), port]]));
-    await Bun.sleep(500);
-    expect(state(stream)).toEqual(expected);
-  });
-});
+
+    it.each([
+      ["goes on for its card, on the slot that it had", "web", ["first early ", true]],
+      ["ends when the port belongs to another card now", "db", ["", false]],
+    ])("of a Compose app %s", async (_, card, expected) => {
+      const data = tempFolder();
+      const port = await freePort();
+      const stream = await handedOver(port, { cardId: "web" });
+      onTestFinished(() => stopProxy(data, C(card)));
+      // New callers go to another slot.
+      await bindProxy(data, C(card), port, await freePort());
+      await settled();
+      expect(state(stream)).toEqual(expected);
+    });
+  },
+);
