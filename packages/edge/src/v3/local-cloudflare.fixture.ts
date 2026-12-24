@@ -1,7 +1,7 @@
 // A Cloudflare account on this computer for the tests of a whole installation: `public/install` runs as it is with the
 // real curl, and the Worker that it uploads runs in workerd with its Durable Object and its bucket. Access is here only
 // the keys that sign a login, so nothing shows that Cloudflare itself lets somebody through.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+import { stampRelease } from "../../scripts/release.ts";
 import { HOST, ok } from "./install.fixture.ts";
 
 const TEAM = "team.cloudflareaccess.com";
@@ -56,6 +57,8 @@ export class LocalCloudflare {
   /** The next upload of the Worker is refused, and the answer repeats this text, as JSON or as the page of a proxy. */
   repeats: string | null = null;
   repeatsPlain = false;
+  /** The secret of each service token of Access, by its client ID. */
+  readonly serviceTokens = new Map<string, string>();
   /** No secret of the Worker can go. */
   keepsSecrets = false;
   /** Somebody else uploads another version right after the next one. */
@@ -178,16 +181,31 @@ export class LocalCloudflare {
     return this.running.dispatchFetch(`https://${HOST}${path}`, init) as unknown as Promise<Response>;
   }
 
+  /** What Access adds to a request that it lets through: the login of a person, or a service token. */
+  login(who: { email: string } | { common_name: string }, audience: string): Promise<string> {
+    return (
+      new SignJWT(who)
+        .setProtectedHeader({ alg: "RS256", kid: "local" })
+        .setIssuer(`https://${TEAM}`)
+        .setAudience(audience)
+        // A whole second after the return, which ends every earlier login.
+        .setIssuedAt(Math.floor(Date.now() / 1000) + 1)
+        .setExpirationTime("5m")
+        .sign(this.keys.privateKey)
+    );
+  }
+
+  /** Where the Worker listens on this computer. */
+  async address(): Promise<URL> {
+    return await this.running!.ready;
+  }
+
   /** A call of a person with the login that Access gives after their code, or after their passkey. */
   async as(email: string, path: string, input?: object, passkey = false) {
-    const token = await new SignJWT({ email })
-      .setProtectedHeader({ alg: "RS256", kid: "local" })
-      .setIssuer(`https://${TEAM}`)
-      .setAudience(this.variable(passkey ? "ACCESS_PASSKEY_AUD" : "ACCESS_ADMIN_AUD")!)
-      // A whole second after the return, which ends every earlier login.
-      .setIssuedAt(Math.floor(Date.now() / 1000) + 1)
-      .setExpirationTime("5m")
-      .sign(this.keys.privateKey);
+    const token = await this.login(
+      { email },
+      this.variable(passkey ? "ACCESS_PASSKEY_AUD" : "ACCESS_ADMIN_AUD")!,
+    );
     return await this.visit(path, {
       headers: { "cf-access-jwt-assertion": token, "content-type": "application/json" },
       ...(input === undefined ? {} : { method: "POST", body: JSON.stringify(input) }),
@@ -351,6 +369,13 @@ export class LocalCloudflare {
         });
       case `GET ${script}/kitshn/deployments`:
         return answer({ deployments: [{ versions: [{ version_id: this.versionId(), percentage: 100 }] }] });
+      case `POST /accounts/${this.account}/access/service_tokens`: {
+        const token = { id: crypto.randomUUID(), client_id: `${crypto.randomUUID()}.access` };
+        this.serviceTokens.set(token.client_id, crypto.randomUUID());
+        return answer({ ...token, client_secret: this.serviceTokens.get(token.client_id) });
+      }
+      case `POST /accounts/${this.account}/cfd_tunnel`:
+        return answer({ id: crypto.randomUUID() });
       case `POST ${script}/kitshn/assets-upload-session`:
         return answer({ jwt: "jwt", buckets: [] });
       case `GET /accounts/${this.account}/r2/buckets`:
@@ -358,6 +383,7 @@ export class LocalCloudflare {
       case `GET /accounts/${this.account}/r2/buckets/kitshn/lifecycle`:
         return answer({ rules: [{ id: "kitshn deploys" }] });
     }
+    if (/\/cfd_tunnel\/[^/]+\/token$/.test(path)) return answer("tunnel-token");
     // Everything else is a list of things that somebody makes, changes and deletes.
     const [, name, id] = /\/(apps|policies|dns_records|routes|domains)(?:\/([^/]+))?$/.exec(path) ?? [];
     if (name === undefined) return method === "GET" ? refuse(404, 7003, "not found") : answer({});
@@ -388,4 +414,17 @@ export function releaseFolder() {
   const dir = mkdtempSync(join(tmpdir(), "kitshn-release-"));
   mkdirSync(join(dir, "bundle"));
   return { dir, bundle: join(dir, "bundle"), tarball: join(dir, "release.tar.gz") };
+}
+
+/** The Worker of this source as a release. */
+export function buildRelease({ dir, bundle, tarball }: ReturnType<typeof releaseFolder>) {
+  const config = join(dir, "wrangler.json");
+  const worker = join(import.meta.dirname, "worker.ts");
+  const settings = { compatibility_date: "2026-10-20", compatibility_flags: ["nodejs_compat"] };
+  writeFileSync(config, JSON.stringify({ name: "kitshn", main: worker, ...settings }));
+  const args = ["exec", "wrangler", "deploy", "--dry-run", "--outdir", bundle, "-c", config];
+  const quiet = { WRANGLER_SEND_METRICS: "false", WRANGLER_HIDE_BANNER: "true" };
+  execFileSync("pnpm", args, { env: { ...process.env, ...quiet } });
+  writeFileSync(join(bundle, "assets.json"), "{}");
+  stampRelease(bundle, tarball, "bbbbbbbbbbbb", "aaaaaaaaaaaa");
 }

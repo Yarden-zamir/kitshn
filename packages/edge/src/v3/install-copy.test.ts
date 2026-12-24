@@ -1,9 +1,7 @@
-import { execFileSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { stampRelease } from "../../scripts/release.ts";
-import { LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
+import { buildRelease, LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
 import { COPIES_PATH, type ReturnedCopy } from "@kitshn/core/client";
 
 /** A copy comes back through the installer, from the file to Resume, with the real script, Worker and bucket. */
@@ -19,27 +17,7 @@ interface Daemon {
 }
 const release = releaseFolder();
 
-beforeAll(() => {
-  const config = join(release.dir, "wrangler.json");
-  writeFileSync(
-    config,
-    JSON.stringify({
-      name: "kitshn",
-      main: join(import.meta.dirname, "worker.ts"),
-      compatibility_date: "2026-10-20",
-      compatibility_flags: ["nodejs_compat"],
-    }),
-  );
-  execFileSync(
-    "pnpm",
-    ["exec", "wrangler", "deploy", "--dry-run", "--outdir", release.bundle, "-c", config],
-    {
-      env: { ...process.env, WRANGLER_SEND_METRICS: "false" },
-    },
-  );
-  writeFileSync(join(release.bundle, "assets.json"), "{}");
-  stampRelease(release.bundle, release.tarball, "bbbbbbbbbbbb", "aaaaaaaaaaaa");
-}, 120_000);
+beforeAll(() => buildRelease(release), 120_000);
 afterAll(() => rmSync(release.dir, { recursive: true, force: true }));
 
 let cloudflare: LocalCloudflare;

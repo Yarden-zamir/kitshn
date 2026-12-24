@@ -82,7 +82,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        of: [packages, edge]
+        of: [packages, edge, whole-way]
     needs: [source]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -112,6 +112,10 @@ jobs:
       - if: matrix.of == 'edge'
         run: pnpm --filter @kitshn/edge run test --project node --maxWorkers=2
         env: *oldest-jq
+      - if: matrix.of == 'whole-way'
+        run: pnpm --filter @kitshn/edge run test --project node src/v3/whole-way
+        env:
+          KITSHN_REAL_DOCKER: "1"
 
   workers:
     strategy:
