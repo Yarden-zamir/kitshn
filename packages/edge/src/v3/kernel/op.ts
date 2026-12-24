@@ -2566,22 +2566,26 @@ const sameCalls = (sql: SqlStorage, caller: MemberId, key: string, now: number):
     .map(store.ask);
 
 /** A refusal in the words of the one list (core/src/refusal.ts). */
-export const refused = (refusal: Refusal) => new OpFailure("refused", refusalSentence(refusal));
+export const refused = (refusal: Refusal, code: "refused" | "invalid" = "refused") =>
+  new OpFailure(code, refusalSentence(refusal));
 
 /** Why nobody can answer or cancel this request any more. */
-function closedRefusal({ state, spec }: Pick<store.Ask, "state" | "spec">): Refusal {
+function closed({ state, spec }: Pick<store.Ask, "state" | "spec">): OpFailure {
   const { answer, usedAt } = decodeSpec(spec);
-  if (state === "approved")
-    return usedAt === null ? { reason: "already-answered" } : { reason: "request-closed", state: "consumed" };
-  if (state === "denied")
-    return { reason: "request-closed", state: answer === null ? "cancelled" : "denied" };
-  return { reason: "request-closed", state: "expired" };
+  if (state === "approved" && usedAt === null) return refused({ reason: "already-answered" }, "invalid");
+  const how = {
+    approved: "consumed",
+    denied: answer === null ? "cancelled" : "denied",
+    expired: "expired",
+    pending: "expired",
+  } as const;
+  return refused({ reason: "request-closed", state: how[state] }, "invalid");
 }
 
 function pendingAsk(sql: SqlStorage, askId: AskId, now: number): store.Ask {
   const ask = store.getAsk(sql, askId);
   if (ask === null) throw new OpFailure("not-found", `No Ask ${askId}.`);
-  if (ask.state !== "pending" || ask.expiresAt <= now) throw refused(closedRefusal(ask));
+  if (ask.state !== "pending" || ask.expiresAt <= now) throw closed(ask);
   return ask;
 }
 
@@ -3158,7 +3162,7 @@ async function answer(
     });
   const asked = store.getAsk(sql, input.askId);
   if (asked && readsAsk(graph, asked, caller.memberId, now)) {
-    if (appExists(graph, asked)) throw refused({ reason: "app-exists" });
+    if (appExists(graph, asked)) throw refused({ reason: "app-exists" }, "invalid");
     if (
       asked.state === "pending" &&
       endOf(sql, graph, asked, decodeSpec(asked.spec), now, true) === "changed"
@@ -3184,8 +3188,7 @@ async function answer(
       });
     if (!readsAsk(graph, ask, caller.memberId, now)) throw refused({ reason: "not-an-approver" });
     storage.transactionSync(() => {
-      if (store.decideAsk(sql, askId, "denied") === null)
-        throw refused(closedRefusal(store.getAsk(sql, askId)!));
+      if (store.decideAsk(sql, askId, "denied") === null) throw closed(store.getAsk(sql, askId)!);
       closeClientAsk(sql, ask, "denied");
       recordAnswer(sql, askId, { by: caller.memberId, duration: null });
       keepRepoLine(sql, graph, ask);
@@ -3414,8 +3417,7 @@ async function answer(
   // One transaction: the Wires and the approval land together, or neither does. An approval that starts its Job is
   // used in the same transaction, so a re-send of the call cannot run it a second time.
   const { recorded, data } = storage.transactionSync(() => {
-    if (store.decideAsk(sql, askId, "approved") === null)
-      throw refused(closedRefusal(store.getAsk(sql, askId)!));
+    if (store.decideAsk(sql, askId, "approved") === null) throw closed(store.getAsk(sql, askId)!);
     if (run !== undefined || spec.client) markUsed(sql, askId, now);
     const writer = new Writer(sql);
     const existing = new Set<string>();
@@ -3563,8 +3565,8 @@ function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, no
   }
   // The page of a request that ended leads to the one that takes its place.
   if (ask.state === "pending" && askState(sql, graph, ask, now) === "expired")
-    throw refused({ reason: "request-closed", state: "stale" });
-  if (store.decideAsk(sql, askId, "denied") === null) throw refused(closedRefusal(ask));
+    throw refused({ reason: "request-closed", state: "stale" }, "invalid");
+  if (store.decideAsk(sql, askId, "denied") === null) throw closed(ask);
   closeClientAsk(sql, ask, "denied");
   const to = askAudience(graph, ask, now);
   return {
