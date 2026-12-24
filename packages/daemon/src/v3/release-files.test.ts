@@ -140,6 +140,7 @@ function world(
           fullName: "acme/shop",
           token: TOKEN,
           expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          defaultBranch: "main",
         };
       },
       holds: async () => true,

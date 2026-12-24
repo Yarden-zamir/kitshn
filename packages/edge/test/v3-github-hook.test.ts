@@ -17,7 +17,7 @@ import { card } from "../src/v3/db/testkit.ts";
 import { LOOK_AGAIN_MS } from "../src/v3/kernel/github-hook.ts";
 import { githubWebhook } from "../src/v3/worker.ts";
 import { inDb, stub, wire } from "./kernel.ts";
-import { ana, bob, op, seed as seedMap, send } from "./new-app.ts";
+import { addMachine, ana, bob, op, seed as seedMap, send } from "./new-app.ts";
 
 const HOUR = 60 * 60_000;
 const DAY = 24 * HOUR;
@@ -326,9 +326,7 @@ describe("what a person reads", () => {
   it("asks for the right to write a release only for a build with files", async () => {
     const object = await seed();
     github.app = { events: [], permissions: {} };
-    await inDb(object, (sql) => {
-      putCard(sql, card("mac", { roomId: "team", capabilities: { place: {} } }));
-    });
+    await addMachine(object, "mac");
     const tagged = {
       on: "github.tagged",
       where: { subject: "shop" },
