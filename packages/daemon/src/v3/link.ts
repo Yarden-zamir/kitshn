@@ -650,6 +650,7 @@ export function linkListener(
         client.pipe(upstream).pipe(client);
       });
       client.pipe(upstream);
+      upstream.resume();
     };
     if (unix !== undefined || helped) sendUpgrade();
     else upstream.once(tls ? "secureConnect" : "connect", sendUpgrade);

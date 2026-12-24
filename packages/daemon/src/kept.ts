@@ -25,14 +25,19 @@ import { OPENING_MS } from "./v3/opening.ts";
 export type Place = { readonly path: string } | { readonly port: number; readonly host: string };
 const keyOf = (place: Place) => ("path" in place ? `unix:${place.path}` : `tcp:${place.host}:${place.port}`);
 
-/** What the old version leaves for the new one. The numbers are open files of this process. */
+/**
+ * What the old version leaves for the new one. The numbers are open files of this process. Either version can be the
+ * younger one, so a new kind of file gets a field of its own, and `files` names it for a version that does not know it.
+ */
 interface Parcel {
+  /** Every open file of the parcel. */
+  readonly files: readonly number[];
   readonly listeners: ReadonlyArray<readonly [key: string, fd: number]>;
   /** A resting connection, and what its caller sent after the old version stopped reading (base64). */
   readonly resting: ReadonlyArray<readonly [key: string, fd: number, sent: string]>;
-  readonly streams: readonly HeldStream[];
+  readonly streams?: readonly HeldStream[];
   /** The daemon's own connections to a program that stays (`carry`). */
-  readonly own: ReadonlyArray<readonly [name: string, info: unknown, fd: number]>;
+  readonly own?: ReadonlyArray<readonly [name: string, info: unknown, fd: number]>;
   /** Children of the old version. Nobody else would take their end, and each would stay in the process table. */
   readonly children: readonly number[];
 }
@@ -81,18 +86,23 @@ function libc() {
 }
 /** A copy of the file that survives `execve`: only a copy has no close-on-exec. */
 const copyOf = (socket: Server | Socket): number | null => {
-  const fd = (socket as unknown as { _handle?: { fd?: number } })._handle?.fd;
-  const copy = typeof fd === "number" && fd >= 0 ? (libc()?.dup(fd) ?? -1) : -1;
+  const fd = fdOf(socket);
+  const copy = fd === undefined ? -1 : (libc()?.dup(fd) ?? -1);
   return copy < 0 ? null : copy;
+};
+const fdOf = (socket: Server | Socket): number | undefined => {
+  const fd = (socket as unknown as { _handle?: { fd?: number } })._handle?.fd;
+  return typeof fd === "number" && fd >= 0 ? fd : undefined;
 };
 /** Closes the file in every child, and in another `execve` (FIOCLEX). */
 const keepPrivate = (fd: number) => void libc()?.ioctl(fd, mac ? 0x20006601 : 0x5451);
 
-/** What came from the old version and nobody took yet. */
+/** What came from the old version and nobody took yet. `unused` also has what this version does not know. */
+const unused = new Set<number>();
 const listeners = new Map<string, number>();
 const resting = new Map<string, Array<{ readonly fd: number; readonly sent: Buffer }>>();
 let held: HeldStream[] = [];
-let own: Parcel["own"] = [];
+let own: NonNullable<Parcel["own"]> = [];
 
 /** What the owner of a server does for an update. */
 export interface Lasting {
@@ -139,28 +149,21 @@ export function adopt(env: NodeJS.ProcessEnv = process.env): void {
   } catch {
     return;
   }
-  for (const [key, fd] of parcel.listeners) {
+  for (const fd of parcel.files) {
     keepPrivate(fd);
-    listeners.set(key, fd);
+    unused.add(fd);
   }
-  for (const [key, fd, sent] of parcel.resting) {
-    keepPrivate(fd);
+  for (const [key, fd] of parcel.listeners) listeners.set(key, fd);
+  for (const [key, fd, sent] of parcel.resting)
     resting.set(key, [...(resting.get(key) ?? []), { fd, sent: Buffer.from(sent, "base64") }]);
-  }
-  for (const stream of parcel.streams) for (const [fd] of [stream.near, stream.far]) keepPrivate(fd);
-  held = [...parcel.streams];
-  own = parcel.own;
-  for (const [, , fd] of own) keepPrivate(fd);
+  // A version from before the streams names none.
+  held = [...(parcel.streams ?? [])];
+  own = [...(parcel.own ?? [])];
   reap(new Set(parcel.children));
   // A caller must not wait at a door that this version does not have, or that its policy does not open.
   setTimeout(() => {
-    const unused = [
-      ...listeners.values(),
-      ...[...resting.values()].flat().map((each) => each.fd),
-      ...held.flatMap(({ near, far }) => [near[0], far[0]]),
-      ...own.map(([, , fd]) => fd),
-    ];
     for (const fd of unused) closeSync(fd);
+    unused.clear();
     listeners.clear();
     resting.clear();
     held = [];
@@ -264,6 +267,7 @@ export const isLeaving = () => leaving !== null;
 export function listen(server: Server, place: Place, lasting: Lasting = {}): Promise<void> {
   const inherited = listeners.get(keyOf(place));
   listeners.delete(keyOf(place));
+  if (inherited !== undefined) unused.delete(inherited);
   const path = "path" in place ? place.path : null;
   return new Promise((resolve, reject) => {
     // It listens under another name first, because the runtime deletes the name that it knows when it closes.
@@ -314,6 +318,7 @@ export function listen(server: Server, place: Place, lasting: Lasting = {}): Pro
 }
 
 function opened(fd: number, sent: Buffer): Socket {
+  unused.delete(fd);
   const socket = new Socket({ fd, readable: true, writable: true });
   // A stream waits for the policy, and its end can come before that.
   socket.on("error", () => socket.destroy());
@@ -385,6 +390,7 @@ function takeListeners() {
   leaving ??= [];
   // What the version before left and nobody took yet goes on.
   leaving.push(...listeners);
+  for (const fd of listeners.values()) unused.delete(fd);
   listeners.clear();
   for (const [server, { key }] of doors) {
     const fd = copyOf(server);
@@ -431,33 +437,42 @@ export function replace(file: string, args: readonly string[]): void {
     takeStreams(doors, ({ open }) => !open);
   }
   const children = childrenOf(process.pid);
+  const files: number[] = [];
+  /** Only a copy survives (`copyOf`). */
+  const give = (fd: number) => {
+    const copy = c.dup(fd);
+    files.push(copy);
+    return copy;
+  };
   const parcel: Parcel = {
-    listeners: leaving!.map(([key, fd]) => [key, c.dup(fd)] as const),
+    files,
+    listeners: leaving!.map(([key, fd]) => [key, give(fd)] as const),
     resting: [
       ...[...resting].flatMap(([key, all]) =>
-        all.map(({ fd, sent }) => [key, c.dup(fd), sent.toString("base64")] as const),
+        all.map(({ fd, sent }) => [key, give(fd), sent.toString("base64")] as const),
       ),
       ...[...rested].flatMap(([socket, key]) => {
         const end = endOf(socket);
-        return end === null ? [] : [[key, ...end] as const];
+        return end === null ? [] : [[key, give(end[0]), end[1]] as const];
       }),
     ],
     streams: [
       ...held.map(({ near, far, ...stream }) => ({
         ...stream,
-        near: [c.dup(near[0]), near[1]] as const,
-        far: [c.dup(far[0]), far[1]] as const,
+        near: [give(near[0]), near[1]] as const,
+        far: [give(far[0]), far[1]] as const,
       })),
       ...[...quiet].flatMap(([socket, { key, info, far: other }]) => {
         const [near, far] = [endOf(socket), endOf(other)];
-        return near === null || far === null ? [] : [{ key, info, near, far }];
+        if (near === null || far === null) return [];
+        return [{ key, info, near: [give(near[0]), near[1]], far: [give(far[0]), far[1]] } as const];
       }),
     ],
     own: [
-      ...own.map(([name, info, fd]) => [name, info, c.dup(fd)] as const),
+      ...own.map(([name, info, fd]) => [name, info, give(fd)] as const),
       ...[...carrying].flatMap(([socket, { name, info }]) => {
-        const fd = copyOf(socket);
-        return fd === null ? [] : [[name, info, fd] as const];
+        const fd = socket.destroyed ? undefined : fdOf(socket);
+        return fd === undefined ? [] : [[name, info, give(fd)] as const];
       }),
     ],
     children,
@@ -483,8 +498,8 @@ function endOf(socket: Socket): readonly [fd: number, sent: string] | null {
   const pieces: Buffer[] = [];
   // One `read` gives only one piece of it.
   for (let piece; (piece = socket.read() as Buffer | null) !== null;) pieces.push(piece);
-  const fd = socket.destroyed ? null : copyOf(socket);
-  return fd === null ? null : [fd, Buffer.concat(pieces).toString("base64")];
+  const fd = socket.destroyed ? undefined : fdOf(socket);
+  return fd === undefined ? null : [fd, Buffer.concat(pieces).toString("base64")];
 }
 
 function childrenOf(pid: number): number[] {

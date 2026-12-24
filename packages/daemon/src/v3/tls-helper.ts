@@ -156,7 +156,9 @@ export class TlsHelper {
     return this.#all.size;
   }
 
-  /** A connection whose bytes go to `host` through TLS. Null: there is no helper. Throws when the host is not there. */
+  /**
+   * A paused connection whose bytes go to `host` through TLS. Null: there is no helper. Throws when the host is not there.
+   */
   async open(host: string, port: number): Promise<Socket | null> {
     const running = await (this.#current ??= this.#start());
     if (running === null) {
@@ -232,6 +234,7 @@ export class TlsHelper {
         stdin: new Blob([JSON.stringify({ path, secret })]),
         stdout: "pipe",
         stderr: "ignore",
+        env: process.env,
       });
       child.unref();
       const reader = child.stdout.getReader();
