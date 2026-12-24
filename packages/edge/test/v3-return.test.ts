@@ -621,11 +621,17 @@ describe("a copy that does not come back into an empty kitshn", () => {
     // It is no new kitshn: no table, no owner, and nobody gets an answer.
     expect(await inside(object, tablesOf)).toEqual([]);
     expect(await (await request(object, "ana", "/api/state")).text()).toContain("waits for its copy");
+    await inside(object, (_, { storage }) => storage.deleteAlarm());
     await runInDurableObject(stub(object), (instance) => instance.alarm());
     expect(await inside(object, tablesOf)).toEqual([]);
     await install(bytes);
     await evictDurableObject(stub(object));
     expect(await status(object)).toEqual(DONE);
+    // The alarm that fired while kitshn was shut is used up, and the start after it sets the next one.
+    await runInDurableObject(stub(object), async (instance, { storage }) => {
+      Object.assign(instance, { alarm: async () => {} });
+      expect(await storage.getAlarm()).not.toBeNull();
+    });
     await quiet(object);
     await resume(object);
     expect(await inside(object, (sql) => rights(sql))).toEqual(before);
@@ -1325,6 +1331,33 @@ it("deletes nothing for good before Resume", async () => {
     return spy.mock.calls.length;
   });
   expect(after).toBeGreaterThan(0);
+});
+
+it.each([
+  ["with combined approvals", true],
+  ["without them", false],
+])("ends a share that ran out before Resume, %s, and its alarm rests after that", async (_, identity) => {
+  const { bytes } = await fullCopy(identity, ORIGIN.account, (sql) =>
+    sql.exec("UPDATE wires SET ends_at = 1000 WHERE ends_at IS NOT NULL"),
+  );
+  await install(bytes);
+  const object = crypto.randomUUID();
+  expect(await status(object)).toEqual(DONE);
+  await quiet(object);
+  const timed = (sql: SqlStorage) =>
+    sql.exec("SELECT id FROM wires WHERE ends_at IS NOT NULL").toArray().length;
+  await runInDurableObject(stub(object), async (instance, { storage }) => {
+    expect(awaitsResume(storage.sql)).not.toBeNull();
+    const waits: number[] = [];
+    for (let run = 0; run < 4; run++) {
+      await storage.deleteAlarm();
+      await instance.alarm();
+      waits.push((await storage.getAlarm())! - Date.now());
+    }
+    // The end of a share changes the map, so one more run follows at once. After that, nothing is due.
+    expect(waits.at(-1)).toBeGreaterThan(1000);
+    expect(timed(storage.sql)).toBe(0);
+  });
 });
 
 it("an empty kitshn without a copy is a new one", async () => {
