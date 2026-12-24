@@ -55,6 +55,8 @@ const understands = (file: string) => {
 const LAST_REQUESTS_MS = 2000;
 /** What a stream already read has to be on its way in this time. A stream never goes on with a gap, so it closes else. */
 const QUIET_MS = 1000;
+/** A request that ran this long already may not end in that time, such as an answer of a language model. */
+const LONG_MS = 1000;
 const REAP_MS = 30_000;
 
 const symbols = {
@@ -170,13 +172,17 @@ export const holds = (place: Place) => listeners.has(keyOf(place));
 
 /** Follows the requests of an HTTP server, to tell a connection that rests from one that works. */
 export class Requests {
-  readonly #sockets = new Map<Socket, { open: number; started: boolean }>();
+  /** `since`: when the first byte of the request came. */
+  readonly #sockets = new Map<Socket, { open: number; started: boolean; since: number }>();
 
   constructor(server: HttpServer) {
     server.on("connection", (socket: Socket) => {
-      const state = { open: 0, started: false };
+      const state = { open: 0, started: false, since: 0 };
       this.#sockets.set(socket, state);
-      socket.on("data", () => (state.started = true));
+      socket.on("data", () => {
+        if (!state.started && state.open === 0) state.since = performance.now();
+        state.started = true;
+      });
       socket.once("close", () => this.#sockets.delete(socket));
     });
     server.on("request", (request, response) => {
@@ -200,8 +206,12 @@ export class Requests {
     this.#sockets.delete(socket);
   }
 
-  get working() {
-    return [...this.#sockets.values()].filter(({ open: count, started }) => count > 0 || started).length;
+  /** How many requests run now, of those that ran for `ms` already. */
+  working(ms = 0) {
+    const before = performance.now() - ms;
+    return [...this.#sockets.values()].filter(
+      ({ open: count, started, since }) => (count > 0 || started) && since <= before,
+    ).length;
   }
 
   /** Stops reading from each connection that rests, and gives it away. */
@@ -336,9 +346,13 @@ async function quieten() {
 }
 
 /** Waits for a moment without a running request, at most `ms`. A stream of another protocol does not count. */
+/**
+ * Waits for a moment without a long request, at most `ms`. A busy machine always has a short one, and those end while
+ * the daemon takes no new ones (`leave`). A stream of another protocol does not count.
+ */
 export async function rest(ms: number): Promise<void> {
   const end = performance.now() + ms;
-  while (work(doors.values()) && performance.now() < end) await Bun.sleep(20);
+  while (work(doors.values(), LONG_MS) && performance.now() < end) await Bun.sleep(20);
 }
 
 function takeListeners() {
@@ -361,7 +375,8 @@ const takeResting = (all: Iterable<Door>) => {
       going.add(socket);
     }
 };
-const work = (all: Iterable<Door>) => [...all].some(({ requests }) => (requests?.working ?? 0) > 0);
+const work = (all: Iterable<Door>, ms = 0) =>
+  [...all].some(({ requests }) => (requests?.working(ms) ?? 0) > 0);
 
 /** Takes no new connection and lets the running requests end. After this only `replace` may follow. */
 export async function leave(): Promise<void> {
