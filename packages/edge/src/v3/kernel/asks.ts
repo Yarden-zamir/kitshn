@@ -50,6 +50,7 @@ import {
   MissingError,
   RunOnTargetSchema,
   SIGNED_IN_LINE,
+  signedInLevel,
   canUsePasskey,
   callerLeaves,
   cardTarget,
@@ -108,20 +109,18 @@ export const askUrl = (host: string | null, askId: string) =>
   `${host === null ? "" : `https://${host}`}/ask/${encodeURIComponent(askId)}`;
 
 const requirementFields = { level: Schema.Literals(LEVELS), op: Schema.NullOr(Schema.String) };
-const targetSchema = <F extends Schema.Struct.Fields>(fields: F) =>
-  Schema.Union([
-    Schema.Struct({
-      targetKind: Schema.Literal("room"),
-      targetId: Schema.String.pipe(Schema.brand("RoomId")),
-      ...fields,
-    }),
-    Schema.Struct({
-      targetKind: Schema.Literal("card"),
-      targetId: Schema.String.pipe(Schema.brand("CardId")),
-      ...fields,
-    }),
-  ]);
-export const RequirementSchema = targetSchema(requirementFields);
+export const RequirementSchema = Schema.Union([
+  Schema.Struct({
+    targetKind: Schema.Literal("room"),
+    targetId: Schema.String.pipe(Schema.brand("RoomId")),
+    ...requirementFields,
+  }),
+  Schema.Struct({
+    targetKind: Schema.Literal("card"),
+    targetId: Schema.String.pipe(Schema.brand("CardId")),
+    ...requirementFields,
+  }),
+]);
 
 /** A card that `release.deploy` moves to a Site. */
 const TransitionSchema = Schema.Struct({
@@ -239,8 +238,6 @@ const AskSpec = Schema.Struct({
     }),
   ),
   subjects: Schema.optionalKey(Schema.Array(Schema.String)),
-  /** `Proposal.touched` */
-  touched: Schema.optionalKey(Schema.Array(targetSchema({}))),
   /** `room.create`: the Wire on the new Room that the approver reads about (`creatorWire`). The Room gets exactly it. */
   creatorWire: Schema.optionalKey(
     Schema.Struct({
@@ -1104,9 +1101,7 @@ const source = (graph: Graph, grant: Grant) =>
 
 const moves = new Set(["card.move", "room.move", "room.turn_into_room"]);
 export const affectedTargets = (graph: Graph, spec: AskSpec, requirements = spec.requirements) => {
-  const targets = new Map(
-    [...requirements, ...(spec.touched ?? [])].map((need) => [targetKey(need), asTarget(need)]),
-  );
+  const targets = new Map(requirements.map((need) => [targetKey(need), asTarget(need)]));
   // Private Ask bindings include descendants even when the caller sees only part of the Room.
   if (spec.op.startsWith("wire.")) {
     const rooms = new Set(requirements.filter((r) => r.targetKind === "room").map((r) => targetKey(r)));
@@ -1255,7 +1250,7 @@ export function reviewKey(
 ) {
   const graph = reviewGraph(ordinary);
   const binds = bindsOf(spec.op);
-  const audience = withAudience && (binds.audience !== "none" || spec.touched !== undefined);
+  const audience = withAudience && binds.audience !== "none";
   const fields = binds.untilStart && spec.usedAt !== null ? [] : spec.fields;
   const requirements = [...spec.requirements, ...(answer?.requirements ?? [])];
   const targets = affectedTargets(graph, spec, requirements).map((target) => {
@@ -1413,8 +1408,6 @@ export interface Proposal {
   readonly headline?: string;
   readonly lines: readonly AskLine[];
   readonly gained: readonly { readonly endsAt: number | null }[];
-  /** What was on the map before and has another place, another share or none at all after it. The page says who opens it. */
-  readonly touched?: readonly Target[];
 }
 
 /** The changes whose page compares the map before and after them. The others say what they do from their call. */
@@ -1460,9 +1453,9 @@ function mapEffects(before: Graph, after: Graph, op: string, now: number) {
   const changed = [...new Map(places.map((on) => [targetKey(on), on])).values()].filter(
     (on) => access(before, on) !== access(after, on),
   );
-  // A Wire that is new or gets other terms says all of itself below, once.
+  // A Wire that is new or gets other terms says all of itself below, once. One whose time is over gives nothing.
   const written = [...after.wires.values()].filter(
-    (wire) => terms(before, before.wires.get(wire.id)) !== terms(after, wire),
+    (wire) => isActive(wire, now) && terms(before, before.wires.get(wire.id)) !== terms(after, wire),
   );
   const saysItself = new Set(written.map(({ id }) => id));
   for (const on of changed) {
@@ -1507,6 +1500,11 @@ function mapEffects(before: Graph, after: Graph, op: string, now: number) {
         ),
       );
     }
+    // Whoever signs in has no Member, so no grant names them.
+    const signedIn = (graph: Graph) =>
+      on.targetKind === "card" ? signedInLevel(graph, on.targetId, now) : null;
+    const [had, has] = [signedIn(before), signedIn(after)];
+    if (had !== null && had !== has) add(`${KERNEL_SETS.signedIn.name} loses ${had} on ${name}`);
     if (moves && on.targetKind === "room")
       for (const card of after.cards.values())
         if (card.roomId === on.targetId) add(`Also affects ${showValue(cardTitle(card))}`);
@@ -1528,9 +1526,7 @@ function mapEffects(before: Graph, after: Graph, op: string, now: number) {
   }
   const gone = [...before.wires.values()].filter(({ id }) => !after.wires.has(id));
   if (gone.some(({ who }) => isOAuth(before.members.get(who)))) lines.push(OAUTH_STAYS_OUT);
-  const rooms = changed.flatMap((on) => roomOf(after, on) ?? []).map(roomTarget);
-  const touched = [...changed, ...rooms].filter((on) => isOnMap(before, on));
-  return { lines, gained, touched: [...new Map(touched.map((on) => [targetKey(on), on])).values()] };
+  return { lines, gained };
 }
 const OAUTH_STAYS_OUT = line.final("Undo cannot give a connected app its access back.");
 
@@ -1597,7 +1593,6 @@ export function proposedEffects(
     ...(headline === undefined ? {} : { headline }),
     lines,
     gained: map?.gained ?? [],
-    ...(map?.touched.length ? { touched: map.touched } : {}),
   };
 }
 

@@ -174,14 +174,24 @@ export function strangersStart<H extends UploadHandler>(
   handlers: () => readonly H[],
   change?: StartChange | Graph,
 ): readonly StrangerStart<H>[] {
-  const sites = openUploads(graph, now, change);
-  if (sites.size === 0) return [];
   const next = change ? after(graph, change) : graph;
+  const sites = reached(next, now, false);
+  if (sites.size === 0) return [];
   const uploads = handlers().filter(({ on }) => on === "site.uploaded");
-  return [...sites].flatMap(([cardId, who]) =>
-    uploads
-      .filter(({ where }) => coversCard(next, next.cards.get(cardId)!, where.subject))
-      .map((handler) => ({ cardId, who, handler })),
+  const starts = (map: Graph, open: ReadonlyMap<CardId, Strangers>) =>
+    [...open].flatMap(([cardId, who]) =>
+      uploads
+        .filter(({ where }) => coversCard(map, map.cards.get(cardId)!, where.subject))
+        .map((handler) => ({ cardId, who, handler })),
+    );
+  // A Site can also come to a Room whose handler it did not start before, with the same people.
+  const had = next === graph ? [] : starts(graph, reached(graph, now, false));
+  return starts(next, sites).filter(
+    (each) =>
+      !had.some(
+        ({ cardId, who, handler }) =>
+          cardId === each.cardId && handler === each.handler && (who === "everyone" || who === each.who),
+      ),
   );
 }
 

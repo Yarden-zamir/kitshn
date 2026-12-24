@@ -6,7 +6,13 @@ import { askPerson, isPerson } from "./person-gate.ts";
 import { awaitsResume, endReturn, isAccessEdit, takesAwayOnly, WAITS_MESSAGE } from "./closed.ts";
 import { dailyLimit } from "../plan-limit.ts";
 import { isDeploy, isLocalCall, supportsOperation, type LocalCall } from "./operation-references.ts";
-import { runOperationRequest, tryOut, type OperationRequest } from "./operation-requests.ts";
+import {
+  OtherMap,
+  saysOnPage,
+  runOperationRequest,
+  tryOut,
+  type OperationRequest,
+} from "./operation-requests.ts";
 import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
 import { previewCardId } from "./deploy.ts";
 import { teardownProblem, moveProblem, checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
@@ -1398,13 +1404,35 @@ async function run(
       events: changeId === null ? [] : [{ event: { type: "graph.changed", changeId }, to: "all" }],
     } satisfies OpOutcome;
   }
-  return storage.transactionSync(() => {
-    gated.use(now);
-    const outcome = write(used);
-    if (used !== null) keepApprovals(sql, graph, used.id as AskId, plugins.askKey, now);
-    if (outcome.result.ok) plugins.command?.confirm(outcome.result.data, used?.id);
-    return outcome;
-  });
+  try {
+    return storage.transactionSync(() => {
+      gated.use(now);
+      const outcome = write(used);
+      if (used !== null && compares) {
+        const approver = used.approver as MemberId;
+        const page = describeAsk(sql, graph, caller, request, approver, hash, now, loadGraph(sql));
+        // This throws inside the transaction, so nothing of it stays.
+        if (saysOnPage(page) !== saysOnPage(decodeSpec(used.spec))) throw new OtherMap(used.id);
+      }
+      if (used !== null) keepApprovals(sql, graph, used.id as AskId, plugins.askKey, now);
+      if (outcome.result.ok) plugins.command?.confirm(outcome.result.data, used?.id);
+      return outcome;
+    });
+  } catch (error) {
+    if (!(error instanceof OtherMap)) throw error;
+    plugins.command?.startAnew();
+    const again = gate(
+      storage,
+      graph,
+      caller,
+      { ...request, tryOut: compares, ended: error.id },
+      paused,
+      now,
+      plugins.command,
+    );
+    if (again.kind === "ask") return again.outcome;
+    throw refused({ reason: "request-closed", state: "stale" });
+  }
 }
 
 /** How several people are asked for this call, or null when the ordinary rule decides it. */
@@ -1635,6 +1663,8 @@ export function gate(
     oneTimeReview?: () => readonly AskLine[];
     /** The map as this call would leave it, for a page that compares both. Only a new request runs it. */
     tryOut?: (() => Graph) | undefined;
+    /** The approval whose page says something else than what the call would do now. */
+    ended?: string;
     /** The op's `joins` for this call. */
     joins?: () => readonly MemberId[];
     /** The op's `beforeAsk`: refuses what no approval of this call can grant, before any Ask or approval lookup. */
@@ -1782,17 +1812,20 @@ export function gate(
       : unusedApproval(storage.sql, { caller: caller.memberId, op: call.op, argsHash: hash }, now);
   if (
     approval &&
+    approval.id !== call.ended &&
     reusable(graph, approval, call.requirements, now, {
       requestedWire: call.requestedWire,
       callerProvedAt: caller.passkey ? now : 0,
     }) &&
     !versionChanged(storage.sql, decodeSpec(approval.spec)) &&
-    saysTheSame(
-      approval,
-      call.inputs,
-      askNames(storage.sql, graph, approval.approver as MemberId, now, caller.memberId),
-      allSee(graph, approval.approver as MemberId, now),
-    )
+    // The run compares all of the page with what really happens (`OtherMap`).
+    (call.tryOut !== undefined ||
+      saysTheSame(
+        approval,
+        call.inputs,
+        askNames(storage.sql, graph, approval.approver as MemberId, now, caller.memberId),
+        allSee(graph, approval.approver as MemberId, now),
+      ))
   ) {
     command?.requireExactAsk(approval.id);
     if (caller.siteAction?.approval && caller.siteAction.approval !== approval.id)
@@ -2699,13 +2732,12 @@ export function describeAsk(
   const inputs = ask.inputs?.(names, headline !== undefined, allSee(graph, readers, now)) ?? [];
   const review = classified([...lines, ...inputs.filter(({ text }) => !said.has(text))], {
     undo,
-    access: access !== "graph" ? access : ask.gained === null || unknown ? null : accessOf(gained),
+    access: unknown ? null : access !== "graph" ? access : ask.gained === null ? null : accessOf(gained),
     headline,
   });
   return {
     ...base,
     ...review,
-    ...(proposal.touched ? { touched: proposal.touched } : {}),
     ...(asked.size
       ? { names: { asked: [...asked.keys()], heard: heardAs({ argsHash }, [...asked.values()]) } }
       : {}),
@@ -2773,7 +2805,21 @@ export function createAsk(
   // The same call again, while its request is open, tries nothing out: the request ends when its map is another one.
   const open = ask.tryOut ? openRequest() : null;
   const stands = open !== null && endOf(storage.sql, graph, open, decodeSpec(open.spec), now, true) === null;
-  const finished = stands ? undefined : ask.tryOut?.();
+  if (open !== null && stands) {
+    const askId = open.id as AskId;
+    const recovery = storage.transactionSync(() => {
+      command?.requireExactAsk(askId);
+      ask.onAsk?.(askId);
+      caller.siteAction?.action.asked(askId);
+      return command?.associate(askId);
+    });
+    return {
+      result: { ok: false, askId },
+      events: [],
+      ...(recovery ? { storedAskReference: true } : {}),
+    };
+  }
+  const finished = ask.tryOut?.();
   const described = describeAsk(storage.sql, graph, caller, ask, approver, argsHash, now, finished);
   const base: AskSpec = {
     ...described,
@@ -2802,7 +2848,7 @@ export function createAsk(
         endOf(storage.sql, graph, each, old, now) !== null
       );
     };
-    const changed = prior !== null && !stands && over(prior);
+    const changed = prior !== null && over(prior);
     const same = prior && !changed ? prior.id : null;
     const id = same ?? crypto.randomUUID();
     // An older decision cannot revive if the graph later returns to its old shape. Its page leads to this request.

@@ -108,8 +108,18 @@ const everybodyReads = (caller: Asker): Caller => ({
 const exists = (graph: Pick<Graph, "cards" | "rooms">, need: Requirement) =>
   need.targetKind === "card" ? graph.cards.has(need.targetId) : graph.rooms.has(need.targetId);
 
+type Spec = Projection["review"]["spec"];
+interface Page {
+  readonly effects?: readonly string[] | undefined;
+  readonly kinds?: readonly string[] | undefined;
+  readonly headline?: unknown;
+  readonly access?: unknown;
+}
+/** What a page says, whatever the order of its lines: a new share gets another id with each try, and stands elsewhere. */
+export const saysOnPage = ({ effects = [], kinds = [], headline, access }: Page) =>
+  canonicalJson([headline ?? null, access ?? null, effects.map((text, at) => `${kinds[at]} ${text}`).sort()]);
 /** The run gave another map than the one that people approved. */
-class OtherMap extends Error {
+export class OtherMap extends Error {
   constructor(readonly id: string) {
     super("Another map than the approved one");
   }
@@ -254,7 +264,11 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
     },
     commit({ id, op, completion }) {
       if (start?.noAsk) throw new OpFailure("refused", NO_ASK_MESSAGE);
-      const approved = (projection: Projection) => canonicalJson(stored(id)) === canonicalJson(projection);
+      const without = ({ effects: _effects, kinds: _kinds, ...spec }: Spec) => spec;
+      const whole = ({ identity, review }: Projection) =>
+        canonicalJson([identity, { ...review, spec: without(review.spec) }, saysOnPage(review.spec)]);
+      const reserved = stored(id);
+      const approved = (projection: Projection) => !!reserved && whole(reserved) === whole(projection);
       if (
         !start ||
         result ||
@@ -583,7 +597,11 @@ function startRequest(
   } catch (error) {
     if (error instanceof LegacyApproval) return;
     if (error instanceof OtherMap) {
-      requestMaintenance(s, kernel).stale(error.id);
+      s.store.transactionSync(() => {
+        requestMaintenance(s, kernel).stale(error.id);
+        // Nothing of the call stayed, so the same request ID may start anew.
+        s.sql.exec("DELETE FROM command_receipts WHERE scope GLOB 'ask:*' AND id=?", error.id);
+      });
       throw new OpFailure("refused", refusalSentence({ reason: "request-closed", state: "stale" }));
     }
     if (error instanceof Refused) throw new OpFailure("refused", refusalSentence(error.refusal));

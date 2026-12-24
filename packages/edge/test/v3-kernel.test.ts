@@ -955,7 +955,7 @@ describe("Asks", () => {
       decision.lines.filter((each) => each.kind === kind).map(({ text }) => text);
     return { askId: askId!, says, access: decision.access };
   };
-  it("says who opens a Card again when somebody asks to undo a move, and ends when that is another one", async () => {
+  it("says who opens a Card again when somebody asks to undo a move, and asks anew when that is another one", async () => {
     const { object } = await prepareMove();
     await inDb(object, (sql) =>
       putWire(sql, wire("all", { targetId: "lab", who: "everyone", level: "view" })),
@@ -972,11 +972,16 @@ describe("Asks", () => {
       "forever",
       asked.says("public"),
     ]);
-    // Nobody can answer a page that names the wrong people.
+    // The page names the wrong people by now, so its approval runs nothing.
     await inDb(object, (sql) => deleteWire(sql, "all"));
-    const late = await op(object, "ana", "ask.answer", { askId: asked.askId, ...once });
-    expect(late.body.error?.message).toContain("decides on changed");
-    expect((await page(object, "change.undo", input)).says("public")).toEqual([]);
+    expect((await op(object, "ana", "ask.answer", { askId: asked.askId, ...once })).body.ok).toBe(true);
+    const next = await page(object, "change.undo", input);
+    expect(next.askId).not.toBe(asked.askId);
+    expect(next.says("public")).toEqual([]);
+    expect(await inDb(object, (sql) => getCard(sql, "site")?.roomId)).toBe("team");
+    expect((await op(object, "ana", "ask.answer", { askId: next.askId, ...once })).body.ok).toBe(true);
+    expect((await op(object, "agent", "change.undo", input)).body.ok).toBe(true);
+    expect(await inDb(object, (sql) => getCard(sql, "site")?.roomId)).toBe("lab");
   });
   it("says who opens a Card that Undo brings back, and who gets a share again", async () => {
     const { object } = await prepareMove();
