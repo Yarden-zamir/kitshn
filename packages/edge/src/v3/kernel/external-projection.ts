@@ -25,7 +25,11 @@ import { awaitsResume, closedRows, ownersLeft } from "./closed.ts";
 import { graphEntities, loadGraph, wholeGraph } from "./graph.ts";
 
 /** Use the same snapshot for preview and compilation, including inside changeIdentity's review. */
-export function projectIdentity(snapshot: ReturnType<typeof identitySnapshot>) {
+export function projectIdentity(
+  snapshot: ReturnType<typeof identitySnapshot>,
+  /** Every share in the database, which `snapshot` holds less of while kitshn waits for Resume. */
+  stored = snapshot.wires,
+) {
   const { wires, trust } = snapshot;
   const input = { ...graphEntities(snapshot), wires: wires.map(toPolicyWire) };
   const p = externalProjection(input, trust.defaultAgeMs);
@@ -45,7 +49,8 @@ export function projectIdentity(snapshot: ReturnType<typeof identitySnapshot>) {
   return {
     ...p,
     revision: snapshot.revision,
-    expired: (now: number) => wires.filter((wire) => wire.endsAt !== null && wire.endsAt <= now),
+    // The alarm wakes for each of them, so it has to end each of them.
+    expired: (now: number) => stored.filter((wire) => wire.endsAt !== null && wire.endsAt <= now),
     // The v2 library has separately configured login apps and no provider binding for new conditions.
     legacyLibraryAccess: (id: CardId, now: number) =>
       externalProjection(
@@ -87,6 +92,7 @@ export function currentProjection(sql: SqlStorage, draining = false) {
   const returned = awaitsResume(sql);
   const next = projectIdentity(
     returned === null ? snapshot : closedRows(snapshot, ownersLeft(returned, wholeGraph(sql), Date.now())),
+    snapshot.wires,
   );
   projections.set(storageKey(sql), next);
   return next;
