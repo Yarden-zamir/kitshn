@@ -14,8 +14,8 @@ An event is a fact about a card: a machine booted, a person logged in, a service
 | `github.pushed` | an app or a repo card | [`view`](events.md#github-events) | when commits are pushed to a branch |
 | `github.tagged` | an app or a repo card | [`view`](events.md#github-events) | when a tag is pushed |
 | `github.pr_synced` | an app or a repo card | [`view`](events.md#github-events) | when a pull request is opened, updated or reopened |
-| `site.submitted` | an edge Active Site | `use` | when a row is added |
-| `site.uploaded` | an edge Active Site | `use`, or `control` if only `control` reads the uploads | when a visitor finished an upload ([below](events.md#work-on-an-uploaded-file)) |
+| `site.submitted` | an Active Site | `use` | when a row is added |
+| `site.uploaded` | an Active Site | `use`, or `control` if only `control` reads the uploads | when a visitor finished an upload ([below](events.md#work-on-an-uploaded-file)) |
 | `app.event` | a Compose card | `view` | when its app sends a signal on its own mesh socket ([below](events.md#signals-from-a-compose-app)) |
 | `action.failed` | any card | `control` | when an Action that starts on its own starts failing: at once on `401` or `403` of an `http` Action, else after 2 failed runs in a row ([Actions](actions.md#health-failing-and-recovered)) |
 | `action.recovered` | any card | `control` | when such an Action passes again |

@@ -1,8 +1,15 @@
 // `access/signed-in`: a request that lets strangers start a command says which one, through the real request and its page.
-import { EVERYONE_MEMBER_ID, HIDDEN_RUN, KERNEL_SETS, kernelOps, type MemberId } from "@kitshn/core";
+import {
+  DEPLOY_SET_ID,
+  EVERYONE_MEMBER_ID,
+  HIDDEN_RUN,
+  KERNEL_SETS,
+  kernelOps,
+  type MemberId,
+} from "@kitshn/core";
 import { MACHINE_VISITORS } from "@kitshn/core/active-site";
 import { describe, expect, it } from "vitest";
-import { getCard, putCard, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
+import { addMemberEdge, getCard, putCard, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card as storeCard } from "../src/v3/db/testkit.ts";
 import { askNames, inputsOf } from "../src/v3/kernel/ask-names.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
@@ -410,6 +417,15 @@ describe("the first deploy of a recipe", () => {
     // A command for a whole Room gets no file of a Site on a machine.
     expect(await texts({ key: "room", runsOn: ["box"], uploads: uploads.slice(1) })).not.toContain(LINE);
     expect(await texts({ key: "edge" })).not.toContain(MACHINE_VISITORS);
+    // On the local network nobody has a login that the machine could use.
+    await inDb(object, (sql) => {
+      const place = { machine: { clientId: "box.access" } };
+      putCard(sql, storeCard("box", { roomId: "shed", name: "studio", capabilities: { place } }));
+      addMemberEdge(sql, DEPLOY_SET_ID, "box");
+    });
+    const lan = await texts({ key: "lan", runsOn: ["box"], ingress: "lan", suggest: null });
+    expect(lan).toContain(LINE);
+    expect(lan).not.toContain(MACHINE_VISITORS);
   });
 
   it("is bound by the approval, so another handler asks again", async () => {

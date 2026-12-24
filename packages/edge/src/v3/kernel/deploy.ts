@@ -1490,7 +1490,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   ...(suggestsSignedIn(suggestion.wires.filter(({ index }) => given.has(index)))
                     ? [SIGNED_IN_LINE]
                     : []),
-                  ...(input.driver === "site" && !onEdge ? [line.decides(MACHINE_VISITORS)] : []),
+                  ...(input.driver === "site" && !onEdge && !lan ? [line.decides(MACHINE_VISITORS)] : []),
                   ...uploadsSaid(made.wires)(names),
                 ],
               },
@@ -1541,7 +1541,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               askable: zoneNeeds,
               placeCriteria: criteria,
               ...suggestedUploads,
-              ...(input.driver === "site" ? { lines: [line.decides(MACHINE_VISITORS)] } : {}),
+              ...(input.driver === "site" && !lan ? { lines: [line.decides(MACHINE_VISITORS)] } : {}),
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
               first: {

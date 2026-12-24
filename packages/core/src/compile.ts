@@ -251,6 +251,8 @@ export interface ActiveSiteGrant {
   readonly everyoneLevel: Level | null;
   /** K-1504: kitshn is paused, so the site takes no runtime writes. */
   readonly paused: boolean;
+  /** Which logins of its own the Site has (`siteLogins`). Only the Worker adds them, in a leased policy. */
+  readonly logins?: { readonly plain: boolean; readonly passkey: boolean };
   /** Who stands behind each leaf of the rows. Missing from a kitshn that does not send it. */
   readonly people?: Readonly<Record<string, SitePerson>>;
 }

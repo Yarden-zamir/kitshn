@@ -85,5 +85,7 @@ it("says what the machine of a Site may do as its visitors, once and only where 
   expect(says(ops, {}, true)).toBe(true);
   expect(says(ops, {}, false)).toBe(false);
   expect(says(ops, ops, true)).toBe(false);
-  expect(says({ state: true }, {}, true)).toBe(false);
+  for (const nothing of [{ state: true }, { hooks: {} }, { notify: { enabled: false, recipients: [] } }])
+    expect(says(nothing, {}, true)).toBe(false);
+  expect(says({ notify: { enabled: true, recipients: [] } }, { hooks: {} }, true)).toBe(true);
 });

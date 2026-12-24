@@ -1,11 +1,11 @@
-import { SITE_ANSWER_HEADER, SITE_CALL_HEADER, type SiteCall } from "@kitshn/core/active-site";
+import { SITE_ANSWER_HEADER, SITE_CALL_HEADER, personalScope, type SiteCall } from "@kitshn/core/active-site";
 import { Database } from "bun:sqlite";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
 import { mkdirSync, readFileSync } from "node:fs";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { AccessTable, GrantTable, type PlacedGrants } from "./grants.ts";
 import { PluginHost } from "./plugin.ts";
-import { siteDataOf, visitOf } from "./plugins/site-active.ts";
+import { MachineSiteBackend, siteDataOf, visitOf } from "./plugins/site-active.ts";
 import { siteFolderOf, sitePlugin, siteSocketOf } from "./plugins/site.ts";
 import { publishSubmission, siteCalls } from "./site-calls.ts";
 import { machineOps } from "./machine-ops.ts";
@@ -29,6 +29,7 @@ const token = (email: string, aud = "aud") =>
 const CONFIG = {
   state: true,
   kv: true,
+  live: true,
   uploads: { enabled: true, create: "use" },
   hooks: { go: { target: { kind: "card", cardId: "app", path: "/in" } } },
   inbound: {
@@ -75,6 +76,7 @@ async function board(answer: Answer = () => new Response("down", { status: 502 }
             config: CONFIG,
             everyoneLevel: "view",
             paused: false,
+            logins: { plain: true, passkey: true },
             ...(people ? { people: { laptop: PERSON, phone: PERSON } } : {}),
           },
         } as unknown as PlacedGrants,
@@ -275,6 +277,78 @@ describe("a Site on a machine and its kitshn", () => {
     const asked = site.sent.length;
     expect(await send(false, "right")).toBe(403);
     expect(site.sent).toHaveLength(asked);
+  });
+
+  it("lets no login from before Sign out everywhere in, and ends its live page", async () => {
+    const site = await board();
+    const old = { plain: await token("laptop@x.io"), passkey: await token("laptop@x.io", "aud-passkey") };
+    const note = async (login: string) => (await site.post("data/notes", login, {})).status;
+    const origin = "http://board.example.com";
+    const headers = { host: "board.example.com", origin, cookie: `CF_Authorization=${old.plain}` };
+    const live = new WebSocket(`ws+unix://${siteSocketOf(site.data, site.id)}:/_kitshn/live`, {
+      headers,
+    } as never);
+    const ended = new Promise((resolve) => (live.onclose = () => resolve("ended")));
+    await new Promise((resolve) => (live.onmessage = resolve));
+    expect([await note(old.plain), await note(old.passkey)]).toEqual([201, 201]);
+    const signedOutAt = Math.floor(Date.now() / 1000) + 1;
+    const audiences = [
+      { aud: "aud", passkey: false, signedOutAt },
+      { aud: "aud-passkey", passkey: true, signedOutAt },
+    ];
+    site.access.replace(TEAM, [{ cardId: site.id, audiences }]);
+    expect(await ended).toBe("ended");
+    expect([await note(old.plain), await note(old.passkey)]).toEqual([401, 401]);
+    expect((await site.call("me", old.plain, { method: "GET" })).body["signedIn"]).toBe(false);
+    await until(() => Date.now() / 1000 >= signedOutAt);
+    expect(await note(await token("laptop@x.io"))).toBe(201);
+  });
+
+  it("shows a reader of a private Site the way to the passkey, and asks kitshn nothing for a Site without hooks", async () => {
+    const site = await board();
+    const table = site.grants.get(site.id)!;
+    const laptop = table.rows.filter(({ leafId }) => leafId === "laptop");
+    const rows = laptop.flatMap((row) => [
+      { ...row, level: "view" as const },
+      { ...row, needsPasskey: true },
+    ]);
+    const { hooks: _, ...config } = CONFIG;
+    const logins = { plain: false, passkey: true };
+    const activeSite = { ...table.activeSite!, config, everyoneLevel: null, logins };
+    site.grants.replace([{ ...table, public: false, rows, activeSite }], "private");
+    const refused = await site.post("data/notes", await token("laptop@x.io"), {});
+    expect(refused).toMatchObject({ status: 401, body: { error: { code: "passkey" } } });
+    expect(refused.body["login"]).toBe("/_kitshn/login/passkey");
+    expect((await site.post("data/notes", await token("laptop@x.io", "aud-passkey"), {})).status).toBe(201);
+    const before = site.sent.filter(({ path }) => path === "/connect/site").length;
+    for (const path of ["hook/go", "op/go", "notify", "delivery/x"]) await site.post(path, null, {});
+    expect(site.sent.filter(({ path }) => path === "/connect/site")).toHaveLength(before);
+  });
+
+  it("brings back no personal key that the person deleted", async () => {
+    const folder = tempFolder();
+    const put = (backend: MachineSiteBackend, id: string, value: string) =>
+      backend.write({
+        scope: personalScope(id),
+        key: "color",
+        change: { kind: "put", value },
+        ifMatch: null,
+        by: id,
+      });
+    const first = new MachineSiteBackend(folder, C("board"));
+    await put(first, "laptop", "blue");
+    await put(first, "phone", "red");
+    first.adopt("laptop", "ana");
+    first.adopt("phone", "ana");
+    expect(await first.read(personalScope("ana"), "color")).toMatchObject({ value: "blue" });
+    first.data.sql.all("DELETE FROM kv WHERE scope = ?", personalScope("ana"));
+    first.close();
+    // After a restart the daemon looks at each login again.
+    const second = new MachineSiteBackend(folder, C("board"));
+    onTestFinished(() => second.close());
+    second.adopt("phone", "ana");
+    expect((await second.read(personalScope("ana"), "color"))?.value ?? null).toBeNull();
+    expect(second.data.sql.all("SELECT value_json FROM kv")).toEqual([{ value_json: '"red"' }]);
   });
 
   it("gives a person what the login that they use wrote before", async () => {

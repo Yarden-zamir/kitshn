@@ -1176,6 +1176,10 @@ export const MACHINE_VISITORS =
 /** The features that kitshn itself runs, also for a Site on a machine (`SITE_CALLS_PATH`). */
 export const KITSHN_FEATURES = ["hooks", "ops", "inbound", "notify", "crons"] as const;
 
+/** Whether a visitor can make kitshn itself do something: a hook, an op button or a notification. */
+export const visitorsReachKitshn = ({ hooks = {}, ops = {}, notify }: ActiveConfig): boolean =>
+  Object.keys({ ...hooks, ...ops }).length > 0 || notify?.enabled === true;
+
 /** The cards that the hooks of a config call. */
 export const hookTargetCards = (config: ActiveConfig | null | undefined): CardId[] =>
   Object.values(config?.hooks ?? {}).flatMap((hook) =>
@@ -1377,6 +1381,8 @@ export interface HookEnqueue {
   readonly targetCard: string | null;
   readonly targetPlace: string | null;
   readonly createdBy: string | null;
+  /** As in `HookResolution`. Missing: the caller does not know it. */
+  readonly onMachine?: boolean;
 }
 
 /** Where an attempt goes, read fresh from the map each time. `headers` may hold the Access service token. */
@@ -2077,7 +2083,7 @@ export interface ActiveSiteBackend {
    * Queues a delivered, completed or failed call again with fresh attempts; null when no such call or it is still pending,
    * `full` when the queue holds its maximum.
    */
-  replay(id: string): Promise<HookDelivery | null | "full">;
+  replay(id: string, onMachine?: boolean): Promise<HookDelivery | null | "full">;
   getRow(collection: string, id: string): Promise<SiteRow | null>;
   listRows(query: RowListQuery): Promise<RowPage | { readonly problem: string }>;
   /** Checks the guard against the stored row, writes, and sends the `row` event, in one step. */

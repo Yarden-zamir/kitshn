@@ -18,6 +18,7 @@ import {
   startSaid,
   strangersStart,
   unlimitedSaid,
+  workloadIngress,
   type AnyShows,
   type AskLine,
   type AskNames,
@@ -311,7 +312,7 @@ function plainNames(
     },
     onMachine(cardId) {
       const card = graph.cards.get(cardId as CardId);
-      return card !== undefined && machinePlace(card) !== null;
+      return card !== undefined && machinePlace(card) !== null && workloadIngress(graph, card) !== "lan";
     },
     config(cardId, capability) {
       const card = graph.cards.get(cardId as CardId);

@@ -36,11 +36,12 @@ async function visit(secret: string) {
   const sync = await kitshn.hook("now", { a: 1 });
   const refused = await kitshn.hook("nothing", {}).catch((error: { status: number }) => error.status);
   // The live connection says when the queue has sent the call.
-  const live = new Promise<string>((resolve) =>
+  const live = new Promise<string[]>((resolve) => {
+    const steps: string[] = [];
     kitshn.onEvent((message: { type: string; delivery?: { status: string } }) => {
-      if (message.type === "hook" && message.delivery?.status !== "queued") resolve(message.delivery!.status);
-    }),
-  );
+      if (message.type === "hook" && steps.push(message.delivery!.status) === 2) resolve(steps);
+    });
+  });
   await new Promise<void>((resolve) => kitshn.onPresence(() => resolve()));
   const queued = await kitshn.hook("later", { a: 2 });
   const button = await kitshn.op("mark", { value: "pressed" });
@@ -75,7 +76,7 @@ export const EXPECTED: Awaited<ReturnType<typeof visit>> = {
   sync: ["delivered", "thanks"],
   refused: 404,
   queued: "queued",
-  live: "delivered",
+  live: ["queued", "delivered"],
   button: "ok",
   mark: "pressed",
   webhooks: [401, 201],

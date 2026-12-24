@@ -31,6 +31,7 @@ import {
   releaseHeaders,
   siteIndexes,
   INBOUND_ROUTE,
+  visitorsReachKitshn,
   type ShapeChange,
 } from "@kitshn/core/active-site";
 import { MACHINE_CALLS } from "@kitshn/edge/site-machine";
@@ -418,7 +419,8 @@ export function sitePlugin({
     if (config === null) return null;
     const visible = visitorRequest(request);
     // kitshn reads who calls. This machine neither checks the login nor its level for these.
-    if (calls && (await atKitshn(visible))) return calls.answer(cardId, visible);
+    if (calls && visitorsReachKitshn(config) && (await atKitshn(visible)))
+      return calls.answer(cardId, visible);
     const found = await visitOf(grants, access, cardId, config, visible, keys);
     if (found === null) return null;
     const backend = backendOf(cardId);
@@ -426,7 +428,7 @@ export function sitePlugin({
     const response = await serveActive(visible, found.visit, backend, found.login, calls).catch(
       (error: unknown) => {
         // Only a webhook asks kitshn in the middle of its call, and it wrote nothing yet.
-        if (!visible.url.includes(ACTIVE_PREFIX + INBOUND_ROUTE)) throw error;
+        if (!new URL(visible.url).pathname.startsWith(ACTIVE_PREFIX + INBOUND_ROUTE)) throw error;
         log(`a webhook of ${cardId} did not reach kitshn: ${errorText(error)}`);
         return siteAway();
       },

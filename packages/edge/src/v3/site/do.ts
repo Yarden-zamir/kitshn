@@ -236,6 +236,8 @@ export class SiteDO extends DurableObject {
   private publishing = false;
   /** The calls of schedules can be on their way. */
   private firing = false;
+  /** The Site runs on a machine, so its pages are there. The last call that knew it said so. */
+  private onMachine = false;
   /** The visitors blocked a moment ago, until no older answer of the kernel lets them in (`closeVisitor`). */
   private readonly shut = new Map<string, number>();
   /** The KV keys, rows, queries, uploads and live events of the site (`shared/site-data.ts`). */
@@ -541,6 +543,7 @@ export class SiteDO extends DurableObject {
   /** RPC: stores a queued call, due now, so the alarm tries it at once. Null when the queue is full. */
   async enqueue(call: HookEnqueue): Promise<DeliveryProgress | "invalid" | "recovery-limit" | null> {
     const sql = this.ctx.storage.sql;
+    this.onMachine = call.onMachine ?? this.onMachine;
     const id = crypto.randomUUID();
     const row = await this.ctx.storage.transaction(async () => {
       void this.data;
@@ -624,8 +627,9 @@ export class SiteDO extends DurableObject {
   }
 
   /** RPC: a delivered, completed or failed call goes back in the queue with fresh attempts, due now; null when it cannot. */
-  async replay(id: string): Promise<HookDelivery | null | "full"> {
+  async replay(id: string, onMachine = this.onMachine): Promise<HookDelivery | null | "full"> {
     void this.data;
+    this.onMachine = onMachine;
     const row = this.row(id);
     if (row === null || this.inflight.has(id) || (row.status !== "delivered" && row.status !== "failed"))
       return null;
@@ -887,10 +891,9 @@ export class SiteDO extends DurableObject {
     let outcome: Pick<DeliveryOutcome, "ok" | "retryable" | "status" | "error" | "completed">;
     let target = { card: row.target_card, place: row.target_place };
     let hold: number | null = null;
-    let onMachine = false;
     try {
       const resolution = await this.resolver().resolveHook(row.site_id, row.hook, false);
-      onMachine = resolution.onMachine === true;
+      this.onMachine = resolution.onMachine === true;
       if (this.time.closed) {
         // The app closed meanwhile. The call did not go out, so it counts as waiting.
         this.inflight.delete(row.id);
@@ -955,7 +958,7 @@ export class SiteDO extends DurableObject {
         );
         this.ctx.storage.sql.exec(PRUNE_FINISHED, KEEP_FINISHED);
         const expired = this.row(row.id);
-        if (expired !== null) this.broadcastHook(expired, onMachine);
+        if (expired !== null) this.broadcastHook(expired);
         return;
       }
       const attempts = row.attempts + 1;
@@ -980,21 +983,21 @@ export class SiteDO extends DurableObject {
       );
       if (status !== "retrying") this.ctx.storage.sql.exec(PRUNE_FINISHED, KEEP_FINISHED);
       const written = this.row(row.id);
-      if (written !== null) this.broadcastHook(written, onMachine);
+      if (written !== null) this.broadcastHook(written);
     } finally {
       this.inflight.delete(row.id);
     }
   }
 
   /** A caller can follow its own deliveries without learning another visitor's activity. */
-  private broadcastHook(row: Omit<DeliveryRow, "payload_json">, onMachine = false): void {
+  private broadcastHook(row: Omit<DeliveryRow, "payload_json">): void {
     const { id, hook, attempts, last_status: lastStatus, updated_at: updatedAt } = row;
     const { status } = deliveryOf(row);
     const message: HookMessage = {
       type: "hook",
       delivery: { id, hook, status, attempts, lastStatus, updatedAt },
     };
-    if (!onMachine) return this.store.broadcastHook(message, row.created_by);
+    if (!this.onMachine) return this.store.broadcastHook(message, row.created_by);
     // A page that hears nothing still reads the status itself.
     this.ctx.waitUntil(
       this.resolver()
@@ -1118,7 +1121,7 @@ export function cloudflareSiteBackend(
     delivery: (id) => stub.delivery(id),
     enqueue: (call) => (call.request ? stub.enqueueWithReceipt(call) : stub.enqueue(call)),
     deliveries: (filter) => stub.deliveries(filter),
-    replay: (id) => stub.replay(id),
+    replay: (id, onMachine) => stub.replay(id, onMachine),
     getRow: (collection, id) => stub.getRow(collection, id),
     listRows: (query) => stub.listRows(query),
     writeRow: (write, cause = null) =>

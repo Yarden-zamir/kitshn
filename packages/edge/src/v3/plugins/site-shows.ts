@@ -32,6 +32,7 @@ import {
   queryLevel,
   rulesOf,
   MACHINE_VISITORS,
+  visitorsReachKitshn,
   uploadLimitsOf,
   uploadRulesOf,
   type ActiveConfig,
@@ -543,8 +544,6 @@ const stored = (active: ActiveConfig, by: string): ActiveConfig => {
     ...(active.inbound && { inbound: stamped(active.inbound) }),
   };
 };
-/** What a visitor does at kitshn itself. */
-const VISITOR_FEATURES = ["hooks", "ops", "notify"] as const;
 /** What a call changes about the features of a Site. `undefined`: it names none, so all of them stay. */
 export function featureChanges(
   active: ActiveConfig | undefined,
@@ -563,7 +562,7 @@ export function featureChanges(
     lines.push(...newStarts({ uploads: { cardId, create, maxTotalBytes } }, names));
   }
   // The page of a first deploy says it too, before anybody knows the features.
-  if (VISITOR_FEATURES.some((key) => !before[key] && after[key]) && names.onMachine(cardId))
+  if (!visitorsReachKitshn(before) && visitorsReachKitshn(after) && names.onMachine(cardId))
     lines.push(line.decides(MACHINE_VISITORS));
   return {
     lines: lines.length === 0 ? [] : [...lines, ...openApp(cardId, names)],

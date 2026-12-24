@@ -108,7 +108,8 @@ import {
   AskPendingSignal,
   spendApproval,
 } from "./op.ts";
-import { DeployAppKey, deriveAppCardId, matchingPlaces } from "./placement.ts";
+import { DeployAppKey, deriveAppCardId, matchingPlaces, resolveRunOn } from "./placement.ts";
+import { moveProblem } from "./workload-placement.ts";
 import {
   siteIngress,
   startEnds,
@@ -272,16 +273,24 @@ function notReleasable(card: Card, from: ReturnType<typeof workloadDriver>, call
 }
 
 /** `runsOn` picks the machine of a new Site. The move of a live one comes later (#912). */
-const staysAtCloudflare = (cardId: CardId) =>
-  `${cardId} runs at Cloudflare, and kitshn cannot move a Site to a machine yet, because its data would stay behind. ` +
-  `Nothing changed. Remove runsOn from its recipe to release it where it is, or give the app a new key to start an empty Site on the machine.`;
+function staysWhereItIs(sql: SqlStorage, card: Card, placeId: CardId) {
+  const here = placeId === PLACE_EDGE_ID ? "at Cloudflare" : `on the machine ${placeId}`;
+  const free = moveProblem(sql, card, "another machine") === null;
+  return (
+    `${card.id} runs ${here}, and its runsOn names another place. A deploy cannot move a Site yet, so nothing changed. ` +
+    (free
+      ? `Nothing is published there, so you can choose its machine on the map and deploy again.`
+      : `Remove runsOn from its recipe to release it where it is, or give the app a new key to start an empty Site there.`)
+  );
+}
 
 function target(config: ReleaseConfig, graph: Graph, card: Card, caller: PluginCaller, manifest: Manifest) {
   const from = workloadDriver(card);
   if (from === "site" && (!siteFile(card) || isPage(manifest))) {
     const placeId = card.placeId ?? PLACE_EDGE_ID;
-    if (placeId === PLACE_EDGE_ID && manifest.runsOn !== undefined)
-      throw new PluginError("invalid", staysAtCloudflare(card.id));
+    const named = manifest.runsOn && resolveRunOn(graph, manifest.runsOn, null, "without");
+    if (named && !("places" in named && named.places.includes(placeId)))
+      throw new PluginError("invalid", staysWhereItIs(config.sql, card, placeId));
     return placeId;
   }
   if (!manifest.move || (from !== "compose" && from !== "cf-worker") || caller.preview)

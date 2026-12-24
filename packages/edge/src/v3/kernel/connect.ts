@@ -1,7 +1,5 @@
 import { dailyLimit } from "../plan-limit.ts";
 import { KITSHN_FEATURES, LOGIN_PASSKEY_PATH, type ActiveConfig } from "@kitshn/core/active-site";
-import { decodeJwt } from "jose";
-import type { ContentLogin } from "../shared/content-login.ts";
 import {
   currentProjection,
   externalFacts,
@@ -78,7 +76,6 @@ import {
   isRelease,
   speaksEventJobs,
   speaksSiteCalls,
-  provesPasskey,
   speaksUpdateReceipt,
   speaksIdentityProjection,
   speaksCopies,
@@ -119,7 +116,7 @@ import {
   type JsonSchema,
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
-import { signedOutAt } from "./content.ts";
+import { signedOutAt, siteLoginApps } from "./content.ts";
 import { MachineAccess } from "./machine-access.ts";
 import { clientGrants } from "./client-grants.ts";
 import { ACCESS_KIND } from "./kinds.ts";
@@ -2000,6 +1997,12 @@ export class ConnectBridge {
           ...(projection?.tables(placeId, at, mode) ?? placeGrantTable(graph, placeId, at, mode)).values(),
         ].map((table) => ({
           ...table,
+          ...(table.activeSite && {
+            activeSite: {
+              ...table.activeSite,
+              logins: siteLoginApps(graph, projection, table.cardId, at, mode),
+            },
+          }),
           ...(table.cardId === placeId && bindings.length
             ? {
                 gatewayRoutes: projection
@@ -2710,17 +2713,6 @@ export class ConnectBridge {
       );
   }
 
-  /** Whether this login proves a passkey for a card of the machine, by the rule that the machine itself uses. */
-  provesPasskey(placeId: CardId, cardId: CardId, login: ContentLogin, now: number): boolean {
-    const sql = this.ctx.storage.sql;
-    const projection = currentProjection(sql, true);
-    const graph = projection?.facts ?? loadGraph(sql);
-    const card = cardAccess(sql, graph, placeId, now, this.machineAccess, projection).find(
-      (each) => each.cardId === cardId,
-    );
-    return card !== undefined && provesPasskey(card.audiences, decodeJwt(login.token), login.email);
-  }
-
   /** Whether the connected daemon of the place runs the command of an event as a Job. */
   takesRuns(placeId: CardId): boolean {
     return speaksEventJobs(this.socketOf(placeId)?.attachment.protocol ?? "");
@@ -2960,12 +2952,13 @@ export function cardAccess(
     );
     if (!matches.length) continue;
     const audiences = [...new Set(matches.map((row) => row.aud))].sort().map((aud) => {
-      const plain = { aud, passkey: false };
+      const signedOut = (cutoff ??= Math.floor(signedOutAt(sql) / 1000));
+      const plain = { aud, passkey: false, ...(signedOut > 0 && { signedOutAt: signedOut }) };
       const row = matches.find((r) => r.aud === aud)!;
-      // K-415: the passkey login of a public Site is an application of its own. A shared AUD proves nothing.
+      // K-415: the passkey login of a Site is an application of its own. A shared AUD proves nothing.
       const login = row.domain.endsWith(LOGIN_PASSKEY_PATH);
       if (login && !store.identityEnabled(sql) && !rows.some((other) => other !== row && other.aud === aud))
-        return { aud, passkey: true };
+        return { ...plain, passkey: true };
       if (!proofs || !row.policies || !row.keys || rows.some((other) => other !== row && other.aud === aud))
         return plain;
       const interval = proofs.interval(
@@ -2977,7 +2970,7 @@ export function cardAccess(
       if (login) return { ...plain, passkeyAfter: interval.after, passkeyBefore: interval.before };
       const access = projection?.access(card.id, now, pauseModeOf(sql)) ?? compileAccess(graph, card.id, now);
       if (access.bypass || !access.allow.length) return plain;
-      const after = Math.max(interval.after, (cutoff ??= Math.floor(signedOutAt(sql) / 1000)));
+      const after = Math.max(interval.after, signedOut);
       const passkeyBefore = interval.before;
       if (interval.emails === null)
         return access.allow.every((entry) => entry.verifier === "person" && entry.needsPasskey)

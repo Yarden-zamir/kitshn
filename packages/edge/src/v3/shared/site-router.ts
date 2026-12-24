@@ -514,6 +514,7 @@ async function hook(
       targetCard: resolution.ok ? resolution.targetCard : (held?.targetCard ?? null),
       targetPlace: resolution.ok ? resolution.targetPlace : (held?.targetPlace ?? null),
       createdBy: caller.principalId,
+      onMachine: resolution.onMachine === true,
     });
     if (delivery === "invalid") return fail(409, "invalid", "Check the saved action before retrying.");
     if (delivery === "recovery-limit") return recoveryLimit();

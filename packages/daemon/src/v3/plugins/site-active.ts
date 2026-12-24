@@ -329,8 +329,6 @@ export async function visitOf(
           passkey: visitor.passkey,
           passkeyLevel: levelOf(true),
         };
-  const audiences = access.audiences(cardId);
-  const provesPasskey = (each: (typeof audiences)[number]) => each.passkey || each.passkeyAfter !== undefined;
   const visit: ActiveSiteVisit = {
     kind: "site",
     cardId,
@@ -338,11 +336,7 @@ export async function visitOf(
     paused: active.paused,
     everyoneUses: active.everyoneLevel !== null && atLeast(active.everyoneLevel, "use"),
     everyoneLevel: readClosed ? null : active.everyoneLevel,
-    logins: {
-      plain: audiences.some((each) => !provesPasskey(each)),
-      // Only a public Site has a login of its own for a passkey. A private one asks for it at its door.
-      passkey: active.everyoneLevel !== null && audiences.some(provesPasskey),
-    },
+    logins: active.logins ?? { plain: false, passkey: false },
     caller,
   };
   return { visit, login };

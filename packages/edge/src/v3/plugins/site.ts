@@ -382,7 +382,9 @@ export function sitePlugin(config: SiteConfig): Plugin {
         after: lost("The hook runs again. Undo cannot take back what it does."),
         async run(_context, input) {
           const backend = activeBackend(input.cardId);
-          const delivery = backend === null ? null : await backend.replay(input.deliveryId);
+          const { card } = readWorkload(config.cards, input.cardId, ["site"], Schema.Unknown);
+          const delivery =
+            backend === null ? null : await backend.replay(input.deliveryId, machinePlace(card) !== null);
           if (delivery === "full")
             throw new PluginError("invalid", `${input.cardId} has too many calls waiting; replay later.`);
           if (delivery === null)

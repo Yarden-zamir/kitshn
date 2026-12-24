@@ -73,8 +73,10 @@ A site that is only on the local network (`ingress: "lan"`) can use hooks and cr
 Known limits:
 
 - `card.set_place` cannot transfer a deployed release or Active Site data. Back up the data with `site.export` on `place-edge` or a machine backup. See [Places on the map](cards.md#places-on-the-map) for placement and recovery.
-- `site.kv_*`, `site.rows_list` and `site.rows_mutate` work on both. `site.sql`, `site.export`, `site.import` and the `site.upload_*` ops work on `place-edge` only. A backup of the machine holds all data of its sites.
+- `site.kv_*`, `site.rows_list`, `site.rows_mutate` and `site.uploads_stats` work on both. `site.sql`, `site.export`, `site.import`, `site.upload_add` and `site.upload_read` work on `place-edge` only. A backup of the machine holds all data of its sites.
 - A machine gets its update of kitshn before it can take these features. Until then a deploy that uses them says which machine it waits for, and changes nothing.
+- A deploy cannot move a published site. If its `runsOn` names other machines than the one where it runs, the deploy stops and changes nothing. Without `runsOn`, the site stays where it is.
+- A person is one person on a machine, with all of their logins. What a login wrote before your machine knew this belongs to the person from the next visit with that login. Until then their other logins do not see it as theirs.
 - Only Members sign in to a site on a machine. It cannot have a Wire to **Anyone who signs in**.
 
 ## Move an app to a site

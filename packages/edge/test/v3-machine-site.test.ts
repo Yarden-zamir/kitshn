@@ -1,18 +1,21 @@
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SITE_ANSWER_HEADER, SITE_CALL_HEADER, type SiteCall } from "@kitshn/core/active-site";
+import type { CardId } from "@kitshn/core/client";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
-import { putCard } from "../src/v3/db/store.ts";
+import { putCard, putCfObject, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { EVENT_ROWS_PER_DAY } from "../src/v3/kernel/pubsub.ts";
 import { secretsKey, writeSecret } from "../src/v3/kernel/secrets.ts";
+import { appKey } from "../src/v3/reconcile/plan.ts";
 import type { SiteDO } from "../src/v3/site/do.ts";
 import { putMeta } from "../src/v3/db/store.ts";
 import { accessToken, strangerKeys, stubAccessCerts } from "./access.ts";
 import { runAlarm } from "./alarm.ts";
 import { machine } from "./machine.ts";
-import { kernel, made, op, person, upstream, v3Env, wire } from "./worker.ts";
+import { wire as storeWire } from "./kernel.ts";
+import { dev, kernel, made, op, person, upstream, v3Env, wire } from "./worker.ts";
 
 /** `/connect/site`: what kitshn answers for a Site on a machine, through the production Worker and its kernel. */
 
@@ -231,5 +234,137 @@ describe("a Site on a machine", () => {
     expect(await claim(other.box)).toBeNull();
     expect(await claim(board.box)).toMatchObject({ event: { subject: "ms-file", data } });
     expect(await claim(board.box)).toBeNull();
+  });
+
+  it("tells the machine at once of Sign out everywhere, and which logins a private Site has", async () => {
+    const board = await site("ms-out", { state: true });
+    // As the reconciler leaves the application of its address.
+    await inKernel((sql) =>
+      putCfObject(sql, {
+        kind: "access_app",
+        key: appKey("ms-out" as CardId, board.host),
+        error: null,
+        retryAt: null,
+        desired: { domain: board.host },
+        applied: { id: "a", aud: "aud-ms-out", revoke: false, body: { domain: board.host } },
+      }),
+    );
+    const daemon = await board.box.daemon(V3_PROTOCOL);
+    const policy = async (ready: (policy: Record<string, any>) => boolean) => {
+      const last = () => daemon.messages.findLast(({ type }) => type === "grants") as Record<string, any>;
+      await vi.waitFor(() => expect(ready(last())).toBe(true));
+      return last();
+    };
+    const before = await policy((each) => each["policy"].cards.length > 0);
+    expect(before["policy"].cards[0].audiences).toEqual([{ aud: "aud-ms-out", passkey: false }]);
+    const now = Math.floor(Date.now() / 1000);
+    expect((await dev("/api/sessions/sign-out-all", { method: "POST" })).status).toBe(200);
+    const after = await policy((each) => each["policy"].cards[0]?.audiences[0].signedOutAt >= now);
+    expect(after["policy"].revision).toBeGreaterThan(before["policy"].revision);
+
+    // Ana reads with any login and writes with a passkey, so the private Site has a login for that.
+    const logins = (each: Record<string, any>) =>
+      each["tables"].find((table: any) => table.cardId === "ms-out")?.activeSite.logins;
+    expect(logins(after)).toEqual({ plain: true, passkey: false });
+    await inKernel((sql) => {
+      sql.exec("DELETE FROM wires WHERE target_id = 'ms-out'");
+      putWire(
+        sql,
+        storeWire("ms-out-view", { who: board.ana, targetKind: "card", targetId: "ms-out", level: "view" }),
+      );
+      putWire(
+        sql,
+        storeWire("ms-out-use", {
+          who: board.ana,
+          targetKind: "card",
+          targetId: "ms-out",
+          level: "use",
+          needsPasskey: true,
+        }),
+      );
+    });
+    await made("room.create", { name: "ms-out", parentRoomId: null }, "roomId");
+    expect(logins(await policy((each) => logins(each)?.passkey === true))).toEqual({
+      plain: false,
+      passkey: true,
+    });
+  });
+
+  it("tells the pages on the machine each step of a queued call, also when its hook is gone", async () => {
+    await app("ms-steps-app");
+    upstream(() => new Response("ok"));
+    const hooks = { later: calls("ms-steps-app", { delivery: "queue" }), other: calls("ms-steps-app") };
+    const board = await site("ms-steps", { hooks });
+    const daemon = await board.box.daemon(V3_PROTOCOL);
+    const ops = [{ name: "site.data", mode: "call", level: "control" }];
+    const plugin = {
+      plugin: "site",
+      version: "3.0.0",
+      external: false,
+      capability: { workload: ["site"] },
+      ops,
+    };
+    daemon.socket.send(JSON.stringify({ type: "status", version: "3.0.0", os: "linux", plugins: [plugin] }));
+    const steps = () =>
+      daemon.messages
+        .filter(({ type, op }) => type === "op" && op === "site.data")
+        .map(({ input }) => (input as { args: [{ delivery: { status: string } }, string] }).args)
+        .map(([{ delivery }, principal]) => [delivery.status, principal]);
+    const queue = async () =>
+      (await board.call("hook/later", await board.token(board.laptop))).body!["deliveryId"] as string;
+    await vi.waitFor(async () => {
+      const { machines } = (await (await dev("/api/plugins")).json()) as { machines: Record<string, any>[] };
+      const here = machines.find(({ placeId }) => placeId === board.box.id);
+      expect(JSON.stringify(here?.["plugins"])).toContain("site");
+    });
+    const deliveryId = await queue();
+    await runAlarm(object("ms-steps"));
+    await vi.waitFor(() =>
+      expect(steps()).toEqual([
+        ["queued", board.ana],
+        ["delivered", board.ana],
+      ]),
+    );
+    await inKernel((sql) => {
+      const workload = { driver: "site", hostname: board.host };
+      putCard(
+        sql,
+        card("ms-steps", {
+          placeId: board.box.id,
+          capabilities: { workload, data: { hooks: { other: hooks.other } } },
+        }),
+      );
+    });
+    expect((await op("site.replay", { cardId: "ms-steps", deliveryId })).ok).toBe(true);
+    await runAlarm(object("ms-steps"));
+    const all = ["queued", "delivered", "queued", "failed"].map((status) => [status, board.ana]);
+    await vi.waitFor(() => expect(steps()).toEqual(all));
+  });
+
+  it("releases a live Site only where it is, and says what works instead", async () => {
+    const board = await site("ms-stay", { state: true });
+    const other = await machine("ms-stay-other");
+    const release = async (cardId: string, runsOn?: string[]) => {
+      const file = { path: "index.html", contentType: "text/html", sha256: "a".repeat(64) };
+      const manifest = { key: "app", move: false, files: [file], ...(runsOn && { runsOn }) };
+      const answer = await op("release.deploy", { cardId, requestId: crypto.randomUUID(), manifest });
+      return answer.error?.message ?? "planned";
+    };
+    const refused = await release("ms-stay", [other.id]);
+    expect(refused).toContain("runs on the machine ms-stay-box, and its runsOn names another place");
+    expect(refused).toContain("Remove runsOn from its recipe");
+    for (const runsOn of [undefined, [board.box.id], [other.id, board.box.id]])
+      expect(await release("ms-stay", runsOn), String(runsOn)).not.toContain("names another place");
+    // At Cloudflare and with nothing published, the map moves it, and the same deploy goes on.
+    const create = {
+      name: "New",
+      roomId: "private",
+      placeId: null,
+      capabilities: { workload: { driver: "site" } },
+    };
+    const fresh = await made("card.create", create, "cardId");
+    expect(await release(fresh, [board.box.id])).toContain("choose its machine on the map");
+    expect(await op("card.set_place", { cardId: fresh, placeId: board.box.id })).toMatchObject({ ok: true });
+    expect(await release(fresh, [board.box.id])).not.toContain("names another place");
   });
 });

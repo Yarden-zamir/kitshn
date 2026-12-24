@@ -7,7 +7,6 @@ import {
   CARD_ISSUE_MAX_PER_CARD,
   TUNNEL_STATES,
   COMMIT_SHA,
-  EMAIL_PATTERN,
   COMPOSE_HOST_ACCESS_MAX,
   COPY_NAME,
   DAEMON_VERIFIERS,
@@ -42,7 +41,6 @@ import {
 } from "@kitshn/core";
 import { PLUGIN_NAME } from "@kitshn/core/attest";
 import { Schema } from "effect";
-import type { JWTPayload } from "jose";
 
 /**
  * The protocol that the daemon names in its `answer`. A Worker that sees another major, or a version before 4.8, uses the
@@ -273,6 +271,7 @@ export const CardGrants = Schema.Struct({
       config: Schema.JsonObject,
       everyoneLevel: Schema.NullOr(Level),
       paused: Schema.Boolean,
+      logins: Schema.optionalKey(Schema.Struct({ plain: Schema.Boolean, passkey: Schema.Boolean })),
       /** By leaf. A machine of an older kitshn knows a visitor as the login alone. */
       people: Schema.optionalKey(
         Schema.Record(
@@ -313,6 +312,8 @@ export const CardAccess = Schema.Struct({
     Schema.Struct({
       aud: Text,
       passkey: Schema.Boolean,
+      /** K-110: the UTC epoch second of the last "Sign out everywhere". No login of a person from before it counts. */
+      signedOutAt: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
       /** Only tokens issued after this UTC epoch second prove the application's exclusive MFA policy. */
       passkeyAfter: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
       /** Shared hosts prove a passkey only for these signed person identities. */
@@ -329,50 +330,6 @@ export const CardAccess = Schema.Struct({
   hookClientId: Schema.optionalKey(Text),
 });
 export type CardAccess = typeof CardAccess.Type;
-
-/** Only a login after this second can prove the passkey that this person needs here; undefined: none can. */
-export function passkeyCutoff(entry: CardAccess["audiences"][number], email: string) {
-  if (!entry.passkeyFor) return entry.passkeyAfter;
-  if (
-    entry.passkey ||
-    entry.passkeyAfter !== undefined ||
-    !entry.passkeyFor.emails.includes(email.toLowerCase())
-  )
-    return undefined;
-  return entry.passkeyFor.after;
-}
-
-/** Whether the token of a login proves a passkey for a card, as `cardAccess` of kitshn describes its applications. */
-export function provesPasskey(
-  audiences: CardAccess["audiences"],
-  payload: JWTPayload,
-  email: string,
-): boolean {
-  // jose accepts any overlap. Proof must identify one application and one rule for it.
-  const tags = typeof payload.aud === "string" ? [payload.aud] : (payload.aud ?? []);
-  if (tags.length !== 1) return false;
-  const matches = audiences.filter(({ aud }) => aud === tags[0]);
-  if (matches.length !== 1) return false;
-  const entry = matches[0]!;
-  const { passkeyBefore } = entry;
-  const passkeyAfter = passkeyCutoff(entry, email);
-  if (passkeyAfter === undefined) return entry.passkey && !entry.passkeyFor && passkeyBefore === undefined;
-  const { iat, exp } = payload;
-  const now = Math.floor(Date.now() / 1000);
-  return (
-    iat !== undefined &&
-    Number.isSafeInteger(iat) &&
-    iat > passkeyAfter &&
-    passkeyBefore !== undefined &&
-    iat < passkeyBefore &&
-    iat <= now &&
-    exp !== undefined &&
-    Number.isSafeInteger(exp) &&
-    exp > now &&
-    EMAIL_PATTERN.test(email) &&
-    (payload["common_name"] === undefined || payload["common_name"] === "")
-  );
-}
 
 /** The Access service token client id of a machine and its place. A client id is no secret. */
 export const PlaceClient = Schema.Struct({ placeId: CardId, clientId: Text });

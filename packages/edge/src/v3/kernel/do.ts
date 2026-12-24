@@ -668,6 +668,10 @@ function topRoomRefusal(
       );
 }
 
+/** The Site knows the person of a passkey login, and has no evidence yet that it was one (`withPasskeyEvidence`). */
+const unproven = (answer: ActiveSiteAnswer) =>
+  answer.kind === "site" && answer.caller.signedIn && !answer.caller.passkey;
+
 const statusOf = (result: AnyOpResult) =>
   result.ok ? 200 : "askId" in result ? 202 : STATUS[result.error.code];
 
@@ -3599,11 +3603,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     service: string | null = null,
   ): Promise<ActiveSiteAnswer> {
     return this.usage.run("activeSite", { host: hostname }, () =>
-      this.withPasskeyEvidence(
-        login,
-        () => this.activeSiteServed(hostname, login, service),
-        (answer) => answer.kind === "site" && answer.caller.signedIn && !answer.caller.passkey,
-      ),
+      this.withPasskeyEvidence(login, () => this.activeSiteServed(hostname, login, service), unproven),
     );
   }
 
@@ -3642,19 +3642,28 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     cardId: string,
     hostname: string,
     login: ContentLogin | null,
+  ): Promise<ActiveSiteAnswer> {
+    return this.usage.run("activeSite", { card: cardId }, () =>
+      this.withPasskeyEvidence(
+        login,
+        () => this.machineSiteServed(clientId, cardId, hostname, login),
+        unproven,
+      ),
+    );
+  }
+
+  private machineSiteServed(
+    clientId: string,
+    cardId: string,
+    hostname: string,
+    login: ContentLogin | null,
   ): ActiveSiteAnswer {
-    return this.usage.run("activeSite", { card: cardId }, () => {
-      const card = this.siteOfMachine(clientId, cardId);
-      if (card === null) return { kind: "none" };
-      const now = Date.now();
-      if (!cardHostnames(card).some((host) => host.toLowerCase() === hostname)) login = null;
-      if (login !== null) {
-        const passkey = this.bridge()?.provesPasskey(machinePlace(card)!, card.id, login, now) === true;
-        login = { ...login, passkey };
-      }
-      this.noteSignIn(login);
-      return siteVisit(this.ctx.storage.sql, card, { login, now });
-    });
+    const card = this.siteOfMachine(clientId, cardId);
+    if (card === null) return { kind: "none" };
+    if (!cardHostnames(card).some((host) => host.toLowerCase() === hostname)) login = null;
+    this.noteSignIn(login);
+    const proofs = login?.passkey ? this.bridge()?.machineAccess : undefined;
+    return siteVisit(this.ctx.storage.sql, card, hostname, { login, now: Date.now(), proofs });
   }
 
   /** RPC of the Worker: whether `token` is the secret of a webhook that the machine got. Null for another machine. */
@@ -3668,12 +3677,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /** RPC of `SiteDO`: the pages of a Site on a machine have their live sockets there. */
   async siteHookChanged(siteId: string, ...args: [message: HookMessage, principal: string | null]) {
-    const card = loadGraph(this.ctx.storage.sql).cards.get(siteId as CardId);
+    const graph = loadGraph(this.ctx.storage.sql);
+    const card = graph.cards.get(siteId as CardId);
     const placeId = card && machinePlace(card);
-    const grantedBy = activeConfigOf(card)?.hooks?.[args[0].delivery.hook]?.grantedBy as MemberId | undefined;
-    if (!placeId || grantedBy === undefined || !this.machineStatus(placeId).online) return;
+    // In the name of the machine itself, because the hook and whoever made it can be gone.
+    const machine = placeId ? findLeaf(graph, "place", placeId) : null;
+    if (!placeId || machine === null || !this.machineStatus(placeId).online) return;
     const input = { call: "hookChanged", args };
-    await this.deployBridge()?.machineCall(placeId, card.id, "site.data", grantedBy, input);
+    await this.deployBridge()?.machineCall(placeId, card.id, "site.data", machine, input);
   }
 
   /** The `active` config of a site card now, or null. */

@@ -122,7 +122,7 @@ export interface AskNames {
   icon(cardId: string, icon: string): string | null;
   /** The Active Site features of the card as kitshn stores them. */
   features(cardId: string): ActiveConfig;
-  /** Whether the card runs on a machine and not at kitshn itself. */
+  /** Whether a machine gets the logins of its visitors: it runs there, and not only for the local network. */
   onMachine(cardId: string): boolean;
   /** Whether people who did not sign in may open the card. */
   open(id: string): boolean;

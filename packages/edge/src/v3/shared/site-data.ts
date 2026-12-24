@@ -1186,13 +1186,16 @@ export class SiteData {
   /** Every KV key, row and upload (without bucket keys), or null when UTF-8 size exceeds `MAX_EXPORT_BYTES`. */
   /**
    * What the login `from` made here belongs from now on to `to`, the person behind it. A personal key that the person
-   * already has stays with them, and the one of the login stays in the database.
+   * already has stays with them. The one of the login goes to a scope that nobody reads, so a key that the person
+   * deletes does not come back.
    */
   adopt(from: string, to: string): void {
     this.sql.transaction(() => {
       for (const table of ["rows", "uploads"])
         this.sql.all(`UPDATE ${table} SET created_by=? WHERE created_by=?`, to, from);
       this.sql.all("UPDATE OR IGNORE kv SET scope=? WHERE scope=?", personalScope(to), personalScope(from));
+      const aside = `aside:${crypto.randomUUID()}:${from}`;
+      this.sql.all("UPDATE kv SET scope=? WHERE scope=?", aside, personalScope(from));
     });
   }
 
