@@ -237,8 +237,9 @@ describe("visitor check from the Access token", async () => {
     expect(await request("/guest", guest)).toEqual([403, ""]);
     expect(await request("/favicon.ico")).toEqual([403, ""]);
     current.replace(team, [{ cardId, audiences, paths }]);
+    // Without kitshn nobody can be let in for now, which is no refusal of this visitor.
     grants.authority = () => false;
-    expect(await request("/favicon.ico")).toEqual([403, ""]);
+    expect(await request("/favicon.ico")).toEqual([503, ""]);
   });
 
   it("forwards OAuth and MCP methods only on the paired T3 tunnel with explicit path evidence", async () => {
@@ -391,7 +392,7 @@ describe("visitor check from the Access token", async () => {
     expect((await send("/mcp")).status).toBe(403);
     current.replace(team, [policy]);
     grants.authority = () => false;
-    expect((await send("/mcp")).status).toBe(403);
+    expect((await send("/mcp")).status).toBe(503);
   });
 
   it("reads a person, a passkey login and a service token", async () => {

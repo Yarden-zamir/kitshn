@@ -5,7 +5,7 @@
 // daemon serves the same routes.
 import { dailyLimit } from "../plan-limit.ts";
 import { isSiteClosed } from "./site-closed.ts";
-import { atLeast, type CardId, type Level, type MemberId, type Verifier } from "@kitshn/core/client";
+import { atLeast, type CardId, type Level, type MemberId } from "@kitshn/core/client";
 import { canonicalJson, REQUEST_HEADER, REQUEST_ID, RECEIPT_TTL } from "@kitshn/core/client";
 import { createHash, type Hash } from "node:crypto";
 import { removePlace, type PlaceRemover } from "@kitshn/core/photo-place";
@@ -106,7 +106,7 @@ export interface SiteCaller {
    * `identity` for a leaf inside an identity, else the verifier of the leaf (`everyone` when anonymous). `visitor` is a
    * login that no Member stands behind (a Wire to `Anyone who signs in`): its ids name no Member, so it runs no op.
    */
-  readonly kind: "identity" | "visitor" | Verifier;
+  readonly kind: string;
   /** The set Members that hold the leaf. */
   readonly sets: readonly MemberId[];
   /** The highest full level on the site card, or null with none. */
@@ -390,13 +390,16 @@ export type SiteRuntime = {
   readonly bucket: UploadBucket | null;
   /** Keeps work running after the client disconnects. A process that never cancels a request omits it. */
   readonly waitUntil?: (work: Promise<unknown>) => void;
+  /** A machine: kitshn answers some requests of this Site (`atKitshn`), with these same routes. */
+  readonly behindKitshn?: boolean;
   /** The kernel: whether `token` is the secret of an inbound webhook (compared in constant time). */
   readonly inboundSecretMatches: (name: string, token: string) => Promise<boolean>;
 } & (
   SiteServices | { readonly unavailable: string; readonly localHooks?: ReadonlyMap<string, HookDispatch> }
 );
 
-interface SiteServices {
+export interface SiteServices {
+  readonly inboundSecretMatches: (name: string, token: string) => Promise<boolean>;
   /** The kernel: where a hook goes now, and its Turnstile secret when asked. */
   readonly resolveHook: (hook: string, withTurnstile: boolean) => Promise<HookResolution>;
   readonly fetch: Fetch;
@@ -511,6 +514,7 @@ async function hook(
       targetCard: resolution.ok ? resolution.targetCard : (held?.targetCard ?? null),
       targetPlace: resolution.ok ? resolution.targetPlace : (held?.targetPlace ?? null),
       createdBy: caller.principalId,
+      onMachine: resolution.onMachine === true,
     });
     if (delivery === "invalid") return fail(409, "invalid", "Check the saved action before retrying.");
     if (delivery === "recovery-limit") return recoveryLimit();
@@ -1652,6 +1656,22 @@ function logout(request: Request): Response {
   return new Response(null, { status: 302, headers });
 }
 
+const AT_KITSHN = /^(notify$|(op|ask|hook|delivery|recovery\/(op|hook))\/)/;
+
+/** Whether kitshn answers this request for a Site on a machine, because the hooks, their keys and their queue are there. */
+export async function atKitshn(request: Request): Promise<boolean> {
+  const path = new URL(request.url).pathname.slice(ACTIVE_PREFIX.length);
+  if (path !== "recovery/prepare" && path !== "recovery/check") return AT_KITSHN.test(path);
+  // Which action it recovers stands in the body.
+  const bytes = await readLimited(request.clone().body, 1024);
+  try {
+    const { action } = JSON.parse(new TextDecoder().decode(bytes ?? undefined)) as { action?: unknown };
+    return action === "hook" || action === "op";
+  } catch {
+    return false;
+  }
+}
+
 /** The route of a `/_kitshn/*` request on an Active Site. */
 export async function routeActiveSite(request: Request, site: Site, runtime: SiteRuntime): Promise<Response> {
   const { backend } = runtime;
@@ -1659,7 +1679,7 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
   const path = url.pathname.slice(ACTIVE_PREFIX.length);
   if (path === "me")
     return request.method === "GET"
-      ? me(site, url, !("unavailable" in runtime))
+      ? me(site, url, runtime.behindKitshn === true || !("unavailable" in runtime))
       : fail(405, "invalid", "Use GET.");
   if (path === SDK_PATH) return sdk(request);
   // Everybody else goes on in this turn: an upload must register its cleanup before its client can go away.

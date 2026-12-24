@@ -30,8 +30,11 @@ import {
   rowShapes,
   releaseHeaders,
   siteIndexes,
+  INBOUND_ROUTE,
+  visitorsReachKitshn,
   type ShapeChange,
 } from "@kitshn/core/active-site";
+import { MACHINE_CALLS } from "@kitshn/edge/site-machine";
 import { OLD_ASSET_MS, isHashedAsset, siteFallback, siteNavigation, type SiteSpa } from "@kitshn/core/paths";
 import type { BackupHook } from "../backup.ts";
 import type { ExitStatus, MachinePlugin, SessionIo } from "../plugin.ts";
@@ -40,6 +43,7 @@ import { errorText } from "../run.ts";
 import { Hostname, cardOf, decode, readJson, writeJson } from "./common.ts";
 import { SiteRollbackInput as RollbackInput } from "../driver-contracts.ts";
 import { newReleaseTag } from "./compose-release.ts";
+import { atKitshn } from "@kitshn/edge/site-router";
 import { unpackBundle } from "@kitshn/core/bundle";
 import { receiveBundle } from "./compose.ts";
 import { readFileSync } from "node:fs";
@@ -51,11 +55,14 @@ import {
   hasDatabase,
   serveActive,
   siteDataOf,
+  uploadPath,
   upgradeOf,
   visitOf,
   visitorRequest,
+  type SiteEvents,
   type SiteSocket,
 } from "./site-active.ts";
+import { siteAway, type SiteCalls } from "../site-calls.ts";
 import { escapeHtml } from "@kitshn/core/publish";
 
 /** How many releases a site keeps, the current one included, for `site.rollback`. */
@@ -308,9 +315,20 @@ export interface SitePluginOptions {
   readonly access: AccessTable;
   /** The signing keys of Access; tests pass their own. */
   readonly keys?: (teamDomain: string) => JWTVerifyGetKey;
+  /** What kitshn answers for these Sites. Missing: only their own data answers. */
+  readonly calls?: SiteCalls;
+  /** The way of new rows and files to their handlers. */
+  readonly events?: SiteEvents;
   readonly log?: (text: string) => void;
   /** A deploy or a rollback changed what a site serves, so the host reads its exposures again. */
   readonly onChanged?: () => void;
+}
+
+export interface SitePlugin extends MachinePlugin {
+  /** Sends the events that wait. The daemon calls it every minute, so also after a restart or without kitshn. */
+  drain(): void;
+  /** Where the bytes of an upload of a Site on this machine are, or null when no Site here has it. */
+  uploadFile(cardId: CardId, uploadId: string): string | null;
 }
 
 /** Refuses a header that changes the transport or the cookies of a visitor. */
@@ -324,9 +342,11 @@ export function sitePlugin({
   grants,
   access,
   keys,
+  calls,
+  events,
   log = () => {},
   onChanged = () => {},
-}: SitePluginOptions): MachinePlugin {
+}: SitePluginOptions): SitePlugin {
   const servers = new Map<
     CardId,
     ReturnType<typeof Bun.serve<{ readonly viewer: SiteSocket["data"]["viewer"] }>>
@@ -348,7 +368,7 @@ export function sitePlugin({
   const backendOf = (cardId: CardId) => {
     let backend = backends.get(cardId);
     if (backend === undefined) {
-      backend = new MachineSiteBackend(siteDataOf(siteFolderOf(data, cardId)), cardId);
+      backend = new MachineSiteBackend(siteDataOf(siteFolderOf(data, cardId)), cardId, events);
       try {
         const pending = pendingEmpty(cardId);
         if (pending) {
@@ -393,14 +413,26 @@ export function sitePlugin({
     request: Request,
     server: { upgrade(request: Request, options: { data: SiteSocket["data"] }): boolean },
   ): Promise<Response | undefined | null> {
+    // Without a word from kitshn for two minutes this machine cannot know who still has access.
+    if (!grants.authority()) return siteAway();
     const config = activeConfigOfGrants(grants, cardId);
     if (config === null) return null;
     const visible = visitorRequest(request);
-    const visit = await visitOf(grants, access, cardId, config, visible, keys);
-    if (visit === null) return null;
+    // kitshn reads who calls. This machine neither checks the login nor its level for these.
+    if (calls && visitorsReachKitshn(config) && (await atKitshn(visible)))
+      return calls.answer(cardId, visible);
+    const found = await visitOf(grants, access, cardId, config, visible, keys);
+    if (found === null) return null;
     const backend = backendOf(cardId);
     if (backend.data.pendingShapes) settle(cardId, backend, false);
-    const response = await serveActive(visible, visit, backend);
+    const response = await serveActive(visible, found.visit, backend, found.login, calls).catch(
+      (error: unknown) => {
+        // Only a webhook asks kitshn in the middle of its call, and it wrote nothing yet.
+        if (!new URL(visible.url).pathname.startsWith(ACTIVE_PREFIX + INBOUND_ROUTE)) throw error;
+        log(`a webhook of ${cardId} did not reach kitshn: ${errorText(error)}`);
+        return siteAway();
+      },
+    );
     const viewer = upgradeOf(response);
     if (viewer === undefined) return response;
     return server.upgrade(request, { data: { viewer } })
@@ -570,6 +602,16 @@ export function sitePlugin({
   }
 
   return {
+    drain() {
+      for (const { cardId } of records())
+        if (activeConfigOfGrants(grants, cardId) && hasDatabase(siteDataOf(siteFolderOf(data, cardId))))
+          void backendOf(cardId).drain();
+    },
+    uploadFile(cardId, uploadId) {
+      const folder = siteDataOf(siteFolderOf(data, cardId));
+      const upload = hasDatabase(folder) ? backendOf(cardId).data.getUpload(uploadId) : null;
+      return upload && uploadPath(join(folder, "uploads"), cardId, upload.r2Key);
+    },
     name: "site",
     capability: { workload: ["site"] },
     version: "3.0.0",
@@ -675,6 +717,19 @@ export function sitePlugin({
           } finally {
             if (!existing) closeBackend(cardId);
           }
+        },
+      },
+      "site.data": {
+        mode: "call",
+        level: "control",
+        async run(context) {
+          const cardId = cardOf(context, "site.data");
+          if (activeConfigOfGrants(grants, cardId) === null) throw new Error("This Site keeps no data here.");
+          const { call, args } = decode(
+            Schema.Struct({ call: Schema.Literals(MACHINE_CALLS), args: Schema.Array(Schema.Unknown) }),
+            context.input,
+          );
+          return (backendOf(cardId)[call] as (...args: readonly unknown[]) => Promise<unknown>)(...args);
         },
       },
       "site.release_ready": {

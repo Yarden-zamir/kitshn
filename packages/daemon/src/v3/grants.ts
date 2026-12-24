@@ -249,6 +249,7 @@ function preservesAccess(before: CardAccess["audiences"], after: CardAccess["aud
         return (
           old.aud === next.aud &&
           old.passkey === next.passkey &&
+          old.signedOutAt === next.signedOutAt &&
           old.passkeyAfter === next.passkeyAfter &&
           JSON.stringify(old.passkeyFor) === JSON.stringify(next.passkeyFor) &&
           (old.passkeyBefore ?? 0) <= (next.passkeyBefore ?? 0)
@@ -415,6 +416,7 @@ export async function verifyVisitor(
   if (!stillValid()) return null;
   const email = payload["email"];
   if (typeof email === "string" && email !== "") {
+    if (audiences.some(({ signedOutAt = 0 }) => (payload.iat ?? 0) < signedOutAt)) return null;
     const tags = typeof payload.aud === "string" ? [payload.aud] : payload.aud;
     const observed = () =>
       tags?.length === 1 ? access.audiences(cardId).find((a) => a.aud === tags[0]) : undefined;

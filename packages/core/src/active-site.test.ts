@@ -727,9 +727,9 @@ describe("op buttons, inbound webhooks, notify and crons", () => {
 });
 
 describe("machineDataProblem", () => {
-  it("refuses the features of the kernel and any WITH query on a machine site, and takes the rest", () => {
+  it("refuses any WITH query on a machine site, and takes the rest", () => {
     expect(machineDataProblem({ kv: true, queries: { open: { sql: "SELECT * FROM rows" } } })).toBeNull();
-    expect(machineDataProblem({ crons: {} })).toContain("crons");
+    expect(machineDataProblem({ crons: {}, hooks: {}, ops: {}, inbound: {} })).toBeNull();
     const loop = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n";
     expect(machineDataProblem({ queries: { loop: { sql: loop } } })).toContain("uses WITH");
     // SQLite allows recursive CTEs without the RECURSIVE keyword too.

@@ -117,7 +117,7 @@ export class Outbox {
  * of the batch, which `flushOutbox` finds and drops.
  */
 const keepsRuns = (error: unknown) =>
-  isTransient(error) || (error instanceof OpRefused && error.message.includes("event rows of today"));
+  isTransient(error) || (error instanceof OpRefused && error.code === "budget");
 
 /**
  * Reports the entries of `source` in batches of `MAX_REPORTED_RUNS`. kitshn answers each run `recorded`, `duplicate`
