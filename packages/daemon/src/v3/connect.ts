@@ -965,13 +965,12 @@ export function showPublicAddresses({ server, clientId, clientSecret }: MachineI
   const url = new URL("/connect", server);
   if (url.protocol !== "https:") return;
   const headers = { "CF-Access-Client-Id": clientId, "CF-Access-Client-Secret": clientSecret };
-  for (const family of [4, 6])
-    request(url, { family, headers, timeout: HANDSHAKE_MS }, (response) => response.resume())
-      .on("timeout", function () {
-        this.destroy();
-      })
+  for (const family of [4, 6]) {
+    const signal = AbortSignal.timeout(HANDSHAKE_MS);
+    request(url, { family, headers, signal }, (response) => response.resume())
       .on("error", () => {})
       .end();
+  }
 }
 
 /** Opens `/connect` with the machine's Access service token, and resolves when it closes. */

@@ -18,6 +18,7 @@ import {
   placeIngress,
   ownWorkloadIngress,
   workloadIngress,
+  localNetworkOf,
   placeMesh,
   placementProblem,
   siteFile,
@@ -33,6 +34,7 @@ import {
   type MemberId,
   type PlaceIngress,
   type PlaceLive,
+  type LocalNetworkMode,
   type PlaceMeshMode,
 } from "@kitshn/core/client";
 import { useState } from "react";
@@ -79,6 +81,11 @@ const MESH_OPTIONS = [
   { value: "loopback", label: "Loopback" },
   { value: "off", label: "Off" },
 ] as const satisfies readonly { value: PlaceMeshMode; label: string }[];
+
+const LOCAL_NETWORK_OPTIONS = [
+  { value: "direct", label: "Direct" },
+  { value: "off", label: "Off" },
+] as const satisfies readonly { value: LocalNetworkMode; label: string }[];
 
 /** The honest words of the OS user check of a loopback mesh. */
 export const UID_CHECK_LABEL = {
@@ -402,6 +409,25 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
                     )}
                     <span className="muted capability-sum" role="status">
                       {mesh.note}
+                    </span>
+                  </div>
+                )}
+                {key === "place" && machine && (
+                  <div className="capability-head">
+                    <span className="muted">Local network</span>
+                    <Segmented
+                      label={`Local network of ${cardFace(card).title}`}
+                      options={LOCAL_NETWORK_OPTIONS}
+                      value={localNetworkOf(card)}
+                      disabled={!allowed("place.set_local_network")}
+                      onChange={(localNetwork) =>
+                        void store.run("place.set_local_network", { placeId: card.id, localNetwork })
+                      }
+                    />
+                    <span className="muted capability-sum">
+                      {localNetworkOf(card) === "off"
+                        ? "Copies and commands from the same network go through the tunnel."
+                        : "Copies and commands from the same network go straight to this machine."}
                     </span>
                   </div>
                 )}

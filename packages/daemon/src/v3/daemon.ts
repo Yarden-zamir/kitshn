@@ -44,6 +44,7 @@ import {
   FAST_RETRY_WINDOW_MS,
   connectLoop,
   redeemOverLink,
+  showPublicAddresses,
 } from "./connect.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { LanDoors, wantedDoors } from "./lan-doors.ts";

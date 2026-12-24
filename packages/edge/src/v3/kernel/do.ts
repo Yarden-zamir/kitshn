@@ -116,6 +116,7 @@ import {
   signedInOpen,
   previewOf,
   withHostnames,
+  isRecord,
 } from "@kitshn/core";
 import { ACCESS_WINDOW_MS, type CopiesForMachine } from "@kitshn/core/client";
 import { NOT_REGISTERED } from "@kitshn/core/discovery";

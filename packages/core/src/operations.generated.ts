@@ -159,6 +159,12 @@ export type AdapterOperations = {
       readonly expiresAt: number;
       readonly direct: string;
       readonly relay: string;
+      readonly local?: {
+        readonly addresses: globalThis.ReadonlyArray<string>;
+        readonly port: number;
+        readonly name: string;
+        readonly certificate: string;
+      };
     };
   };
   readonly "cf-app.assets_upload": {
@@ -270,6 +276,12 @@ export type AdapterOperations = {
       readonly expiresAt: number;
       readonly direct: string;
       readonly relay: string;
+      readonly local?: {
+        readonly addresses: globalThis.ReadonlyArray<string>;
+        readonly port: number;
+        readonly name: string;
+        readonly certificate: string;
+      };
     };
   };
   readonly "compose.remove": {
@@ -630,6 +642,12 @@ export type AdapterOperations = {
           readonly expiresAt: number;
           readonly direct: string;
           readonly relay: string;
+          readonly local?: {
+            readonly addresses: globalThis.ReadonlyArray<string>;
+            readonly port: number;
+            readonly name: string;
+            readonly certificate: string;
+          };
           readonly machine: string;
         }
       | { readonly running: { readonly since: number; readonly jobId?: string } };
@@ -860,6 +878,7 @@ export type AdapterOperations = {
           }>;
           readonly machine: {
             readonly checkAllowed?: boolean;
+            readonly localRoute?: "ready" | "off" | "old" | "none" | "elsewhere" | "families";
             readonly connection?: {
               readonly agent: "connected" | "legacy" | "disconnected";
               readonly generation: string | null;
@@ -945,6 +964,7 @@ export type AdapterOperations = {
             }>;
             readonly machines: globalThis.ReadonlyArray<{
               readonly checkAllowed?: boolean;
+              readonly localRoute?: "ready" | "off" | "old" | "none" | "elsewhere" | "families";
               readonly connection?: {
                 readonly agent: "connected" | "legacy" | "disconnected";
                 readonly generation: string | null;
@@ -1220,6 +1240,7 @@ export type AdapterOperations = {
       }>;
       readonly machines: globalThis.ReadonlyArray<{
         readonly checkAllowed?: boolean;
+        readonly localRoute?: "ready" | "off" | "old" | "none" | "elsewhere" | "families";
         readonly connection?: {
           readonly agent: "connected" | "legacy" | "disconnected";
           readonly generation: string | null;
@@ -1903,6 +1924,12 @@ export type AdapterOperations = {
       readonly expiresAt: number;
       readonly direct: string;
       readonly relay: string;
+      readonly local?: {
+        readonly addresses: globalThis.ReadonlyArray<string>;
+        readonly port: number;
+        readonly name: string;
+        readonly certificate: string;
+      };
     };
   };
   readonly "service.remove": { readonly input: { readonly cardId: string }; readonly output: {} };
@@ -3547,6 +3574,7 @@ export type AdapterOperations = {
       }>;
       readonly places: globalThis.ReadonlyArray<{
         readonly checkAllowed?: boolean;
+        readonly localRoute?: "ready" | "off" | "old" | "none" | "elsewhere" | "families";
         readonly connection?: {
           readonly agent: "connected" | "legacy" | "disconnected";
           readonly generation: string | null;

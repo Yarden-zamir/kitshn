@@ -13,6 +13,8 @@ import {
   askResubmits,
   sessionHostname,
   storageText,
+  LOCAL_ROUTE_STATES,
+  type LocalRouteState,
 } from "@kitshn/core/client";
 import { wordsFor } from "@kitshn/core/discovery";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -156,6 +158,8 @@ export function githubMasked(client: OpClient, io: CliIo): OpClient {
 export interface Place {
   readonly connection?: import("@kitshn/core/client").MachineConnection;
   readonly checkAllowed?: boolean;
+  /** Whether a Session from here goes straight to the machine, or why not. An older kitshn sends none. */
+  readonly localRoute?: LocalRouteState;
   readonly placeId: string;
   readonly name: string;
   readonly connected: boolean;
@@ -263,6 +267,9 @@ export async function readState(
             checkAllowed: place["checkAllowed"] === true,
           }
         : {}),
+      ...LOCAL_ROUTE_STATES.filter((state) => state === place["localRoute"]).map((localRoute) => ({
+        localRoute,
+      }))[0],
       protocol: text(place["protocol"]),
       os: typeof place["os"] === "string" ? place["os"] : null,
     })),
@@ -1263,6 +1270,8 @@ async function copyOnce(remote: Remote, source: CpEnd, sink: CpEnd, route: Sessi
     abort.signal.throwIfAborted();
     const session = await openSession(remote, grant, key, route);
     sessions.push(session);
+    session.watchClosely();
+    file.ways.add(wayOf(session, route));
     if (sessions.length === (source.kind === sink.kind ? 2 : 1)) file.started = true;
     abort.signal.throwIfAborted();
     const exit = await pumpJob(session, { stdin, stdout, stderr: stderrOf(remote.io) });
@@ -1331,6 +1340,8 @@ async function copyOnce(remote: Remote, source: CpEnd, sink: CpEnd, route: Sessi
 /** What the tries of one copy know of each other. */
 class FileCopy {
   readonly places = new Map<string, Place>();
+  /** The routes that carried a part of it. */
+  readonly ways = new Set<string>();
   size = 0;
   /** The bytes that this copy sent, over all its tries. */
   sent = 0;
@@ -1370,15 +1381,22 @@ async function copyRegular(remote: Remote, source: CpEnd, sink: CpEnd): Promise<
 }
 
 /** What the last line of `kitshn cp` says about the bytes. */
-function copiedText(size: number, sent: number, ms: number, route: SessionRoute) {
+function copiedText(size: number, sent: number, ms: number, ways: ReadonlySet<string>) {
   const seconds = Math.max(ms, 1) / 1000;
   return [
     `${storageText(size)} in ${seconds < 100 ? `${seconds.toFixed(1)} s` : `${Math.round(seconds / 60)} min`}`,
     ...(sent < size ? [`${storageText(size - sent)} of it was there already`] : []),
     ...(sent > 0 ? [`${storageText(Math.round(sent / seconds))}/s`] : []),
-    route.kind === "relay" ? "through the relay of kitshn" : "through the tunnel",
+    [...ways].join(" and "),
   ].join(", ");
 }
+
+const wayOf = (session: Session, route: SessionRoute) =>
+  session.local
+    ? "directly on your local network"
+    : route.kind === "relay"
+      ? "through the relay of kitshn"
+      : "through the tunnel";
 
 /**
  * `kitshn cp <from> <to>`: copies a verified file, or falls back to tar for a folder or link. Each tar side is one
@@ -1393,13 +1411,13 @@ export async function cp(remote: Remote, from: string, to: string) {
     return usage("kitshn cp copies to or from a machine: name one side as <machine>:<path>.");
   const began = performance.now();
   const route = await sessionRoute(remote);
-  const done = (size: number, sent: number) => {
-    const facts = copiedText(size, sent, performance.now() - began, route);
+  const done = (size: number, sent: number, ways: ReadonlySet<string>) => {
+    const facts = copiedText(size, sent, performance.now() - began, ways);
     remote.io.out(`Copied ${safeText(from)} -> ${safeText(to)} (${facts})`);
     return EXIT.ok;
   };
   const file = await copyRegular(remote, source, sink);
-  if (file !== null) return done(file.size, file.sent);
+  if (file !== null) return done(file.size, file.sent, file.ways);
   // Both calls first, so an Ask of either opens no Session; both Passes then open within their 60 s.
   const start = async (end: Extract<CpEnd, { kind: "remote" }>, stdin: boolean) => {
     const place = await machineOf(remote.client, end.target);
@@ -1477,7 +1495,8 @@ export async function cp(remote: Remote, from: string, to: string) {
     // The side that packs stopped because the side that unpacks ended first, so only the side that unpacks counts.
     if (cut) return valueOf(written);
     const code = valueOf(read) || valueOf(written);
-    return code === EXIT.ok ? done(bytes.size, bytes.size) : code;
+    const ways = new Set(sessions.map((session) => wayOf(session, route)));
+    return code === EXIT.ok ? done(bytes.size, bytes.size, ways) : code;
   } finally {
     for (const session of sessions) session.close();
   }

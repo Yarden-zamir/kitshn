@@ -516,7 +516,9 @@ export class Session {
             if (phase === "open") session!.#receive(bytes);
             else refuse("sent a frame before ready");
           },
-          heard: () => session?.#heard(),
+          heard: () => {
+            if (session !== null) session.#silent = 0;
+          },
           failed: (message) => {
             failure = message;
             if (session?.diagnostics) session.diagnostics.socketError = true;
@@ -649,10 +651,6 @@ export class Session {
     if (!this.local || this.#socket.ping === undefined) return;
     clearInterval(this.#keepalive);
     this.#start(LOCAL_PING_MS);
-  }
-
-  #heard() {
-    this.#silent = 0;
   }
 
   #start(every = KEEPALIVE_MS) {

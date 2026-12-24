@@ -9,6 +9,7 @@ import {
   routeText,
   sessionHostname,
   tunnelText,
+  type LocalRouteState,
   type RouteScope,
   type RouteResult,
 } from "@kitshn/core/client";
@@ -67,6 +68,16 @@ async function check(remote: Remote, route: SessionRoute, scope: RouteScope): Pr
     scope.generation,
   );
 }
+
+const localText: Readonly<Record<LocalRouteState, string>> = {
+  ready: "shared with this machine, so a Session goes straight there if it answers",
+  off: "switched off for this machine",
+  old: "not used until this machine has its update",
+  none: "not used, because this machine names no local address or switched it off itself",
+  elsewhere: "not shared: kitshn sees this computer and the machine at different public addresses",
+  families:
+    "unknown: kitshn sees one of the two over IPv4 and the other over IPv6, so it cannot tell whether they share one",
+};
 
 export async function connection(remote: Remote, name: string, json: boolean) {
   const state = await readState(remote.client, { _passive: true });
@@ -136,6 +147,7 @@ export async function connection(remote: Remote, name: string, json: boolean) {
           agent,
           lastSeen: info?.lastSeen ?? null,
           tunnel,
+          localRoute: machine.localRoute ?? null,
           route: kind,
           operation: "session",
           attemptedAt,
@@ -159,6 +171,7 @@ export async function connection(remote: Remote, name: string, json: boolean) {
             label +
             (result.http ? " · HTTP " + result.http : "") +
             (attemptedAt ? " · " + at(attemptedAt) : ""),
+          ...(machine.localRoute ? ["Local network " + localText[machine.localRoute]] : []),
           ...(hint ? [hint] : []),
         ].join("\n"),
   );
