@@ -72,6 +72,7 @@ const cardCapabilitiesTable = (name: string) =>
 
 /** Each table of section 5 with its definition. `TABLE_FATES` (moves.ts) says what a copy of kitshn takes along. */
 export const TABLES = {
+  // Approval is independent of card state. Copy and Undo can never recreate it.
   gateway_routes: `CREATE TABLE IF NOT EXISTS gateway_routes (
         gateway_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
         card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
@@ -81,19 +82,19 @@ export const TABLES = {
         PRIMARY KEY(gateway_id,card_id)
       ) STRICT`,
   ...OAUTH_TABLES,
-  client_connections: `CREATE TABLE client_connections (
+  client_connections: `CREATE TABLE IF NOT EXISTS client_connections (
     id TEXT PRIMARY KEY, entry TEXT NOT NULL, initiator TEXT NOT NULL,
     expires_at INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('pending','waiting','approved','denied','revoked')),
     body TEXT NOT NULL CHECK(json_valid(body))
   )`,
   // The same shape as the v2 `meta`, so both schemas can share it during the in-place import.
   meta: "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-  rooms: `CREATE TABLE rooms (
+  rooms: `CREATE TABLE IF NOT EXISTS rooms (
     id TEXT PRIMARY KEY,
     parent_room_id TEXT REFERENCES rooms (id) ON DELETE RESTRICT CHECK (parent_room_id != id),
     name TEXT NOT NULL
   ) STRICT`,
-  cards: `CREATE TABLE cards (
+  cards: `CREATE TABLE IF NOT EXISTS cards (
     id TEXT PRIMARY KEY,
     place_id TEXT REFERENCES cards (id) ON DELETE RESTRICT,
     room_id TEXT NOT NULL DEFAULT '${PRIVATE_ROOM_ID}' REFERENCES rooms (id) ON DELETE RESTRICT,
@@ -102,7 +103,7 @@ export const TABLES = {
     icon TEXT
   ) STRICT`,
   // Undo can restore a deleted card. Its images must outlive the card row.
-  card_icons: `CREATE TABLE card_icons (
+  card_icons: `CREATE TABLE IF NOT EXISTS card_icons (
     id TEXT PRIMARY KEY,
     card_id TEXT NOT NULL,
     staged_at INTEGER NOT NULL,
@@ -137,7 +138,7 @@ export const TABLES = {
     generation TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (card_id, capability)
   ) STRICT`,
-  members: `CREATE TABLE members (
+  members: `CREATE TABLE IF NOT EXISTS members (
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL CHECK (kind IN (${sqlList(MEMBER_KINDS)})),
     verifier TEXT,
@@ -149,13 +150,13 @@ export const TABLES = {
       OR (kind = 'set' AND verifier IS NULL AND external_id IS NULL)),
     UNIQUE (verifier, external_id)
   ) STRICT`,
-  member_edges: `CREATE TABLE member_edges (
+  member_edges: `CREATE TABLE IF NOT EXISTS member_edges (
     set_id TEXT NOT NULL REFERENCES members (id) ON DELETE CASCADE,
     member_id TEXT NOT NULL REFERENCES members (id) ON DELETE CASCADE,
     PRIMARY KEY (set_id, member_id),
     CHECK (set_id != member_id)
   ) STRICT`,
-  wires: `CREATE TABLE wires (
+  wires: `CREATE TABLE IF NOT EXISTS wires (
     id TEXT PRIMARY KEY,
     target_kind TEXT NOT NULL CHECK (target_kind IN (${sqlList(TARGET_KINDS)})),
     target_id TEXT NOT NULL,
@@ -167,8 +168,8 @@ export const TABLES = {
     asks TEXT REFERENCES members (id) ON DELETE CASCADE,
     ends_at INTEGER
   ) STRICT`,
-  ui_layout: `CREATE TABLE ui_layout (scope TEXT PRIMARY KEY, ${json("body")}) STRICT`,
-  changes: `CREATE TABLE changes (
+  ui_layout: `CREATE TABLE IF NOT EXISTS ui_layout (scope TEXT PRIMARY KEY, ${json("body")}) STRICT`,
+  changes: `CREATE TABLE IF NOT EXISTS changes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     at INTEGER NOT NULL,
     member TEXT NOT NULL,
@@ -179,7 +180,7 @@ export const TABLES = {
   ) STRICT`,
   // `exit_code` and `signal`: how its process ended (`exit_code` is null when a signal ended it). `notify`: push the
   // caller at its end.
-  jobs: `CREATE TABLE jobs (
+  jobs: `CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY,
     place_id TEXT REFERENCES cards (id) ON DELETE SET NULL,
     card_id TEXT REFERENCES cards (id) ON DELETE SET NULL,
@@ -194,7 +195,7 @@ export const TABLES = {
     ended_at INTEGER,
     ${bool("notify")}
   ) STRICT`,
-  asks: `CREATE TABLE asks (
+  asks: `CREATE TABLE IF NOT EXISTS asks (
     id TEXT PRIMARY KEY,
     caller TEXT NOT NULL REFERENCES members (id) ON DELETE CASCADE,
     shape TEXT NOT NULL,
@@ -206,7 +207,7 @@ export const TABLES = {
     created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL
   ) STRICT`,
-  cf_objects: `CREATE TABLE cf_objects (
+  cf_objects: `CREATE TABLE IF NOT EXISTS cf_objects (
     kind TEXT NOT NULL,
     key TEXT NOT NULL,
     desired TEXT CHECK (desired IS NULL OR json_valid(desired)),
@@ -215,20 +216,20 @@ export const TABLES = {
     retry_at INTEGER,
     PRIMARY KEY (kind, key)
   ) STRICT`,
-  values: `CREATE TABLE "values" (
+  values: `CREATE TABLE IF NOT EXISTS "values" (
     card_id TEXT NOT NULL REFERENCES cards (id) ON DELETE CASCADE,
     key TEXT NOT NULL,
     value TEXT NOT NULL,
     ${bool("encrypted")},
     PRIMARY KEY (card_id, key)
   ) STRICT`,
-  plugin_kv: `CREATE TABLE plugin_kv (
+  plugin_kv: `CREATE TABLE IF NOT EXISTS plugin_kv (
     plugin_kind TEXT NOT NULL,
     scope_key TEXT NOT NULL,
     blob BLOB NOT NULL,
     PRIMARY KEY (plugin_kind, scope_key)
   ) STRICT`,
-  blobs: `CREATE TABLE blobs (
+  blobs: `CREATE TABLE IF NOT EXISTS blobs (
     id TEXT PRIMARY KEY,
     content_type TEXT NOT NULL CHECK (content_type IN (${sqlList(ICON_TYPES)})),
     bytes BLOB NOT NULL CHECK (length(bytes) <= ${ICON_LIMIT})
@@ -237,7 +238,7 @@ export const TABLES = {
   // stored. `spec` is the job spec with store references and no store values; it can hold the caller's own `env`, so
   // the table stays out of every copy. `context`: what the redeem checks again. `used_nonce`: the nonce of the
   // redeem that used it, so the same redeem gets its answer again when the first answer was lost.
-  passes: `CREATE TABLE passes (
+  passes: `CREATE TABLE IF NOT EXISTS passes (
     hash TEXT PRIMARY KEY,
     job_id TEXT NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
     place_id TEXT NOT NULL REFERENCES cards (id) ON DELETE CASCADE,
@@ -252,7 +253,7 @@ export const TABLES = {
   ) STRICT`,
   // Kernel-only secrets (SSH CA key and session relay token, sealed with KITSHN_STORES_KEY) plus short-lived unsealed
   // `passkey-cli:*` handoff rows (swept on expiry and deleted on redeem).
-  secrets: "CREATE TABLE secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT",
+  secrets: "CREATE TABLE IF NOT EXISTS secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT",
   // `files.drop_offline` (plugins/drops.ts): one row per file that waits in R2 under `_drops/<place_id>/<id>` for the
   // daemon of its machine. No foreign key: the alarm deletes the rows of a deleted place card with their R2 objects.
   // `uploading` holds a quota slot while the bytes stream in; only `ready` reaches the daemon.
@@ -271,7 +272,7 @@ export const TABLES = {
   // `trigger`, or both, and the built-in daily backup (`BACKUP_SCHEDULE`). `last_*` is what the last such run did, for
   // `concurrency` and the map, and `consecutive_failures` its health. The kernel rebuilds the rows from the cards after
   // every graph change, so no foreign key, and a run never bumps a capability version or lands in History.
-  action_schedules: `CREATE TABLE action_schedules (
+  action_schedules: `CREATE TABLE IF NOT EXISTS action_schedules (
     card_id TEXT NOT NULL,
     action_name TEXT NOT NULL,
     schedule TEXT,
@@ -688,7 +689,8 @@ export const OLDEST_SCHEMA_VERSION = 19;
 
 /**
  * A new database, then each later version as its statements. Append a version; never edit a shipped one. The first entry
- * runs only for a new database, so an older one gets a change of its tables from a version of its own or `ADDITIONS`.
+ * runs only for a new database. `ADDITIONS` brings each new table to an older one too, but a new column, index or trigger
+ * needs a version of its own or a line there.
  * The key `v3_schema_version` differs from the v2 `schema_version`, so both can live in one Durable Object.
  */
 const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => void)>> = [
@@ -834,14 +836,11 @@ export type Addition =
  * name or drop it first.
  */
 export const ADDITIONS: readonly Addition[] = [
+  ...Object.values(TABLES),
   `INSERT OR IGNORE INTO members (id, kind, verifier, external_id, identity, body, managed_by)
     VALUES ('${KERNEL_SETS.signedIn.id}', 'set', NULL, NULL, 0, '${JSON.stringify({ name: KERNEL_SETS.signedIn.name })}',
       '${JSON.stringify(KERNEL_SETS.signedIn.managedBy)}')`,
-  TABLES.site_drops,
-  TABLES.site_file_publications,
   "CREATE INDEX IF NOT EXISTS pending_drops ON site_drops(caller,created DESC) WHERE draft IS NOT NULL",
-  TABLES.run_restarts,
-  TABLES.deploy_starts,
   "CREATE INDEX IF NOT EXISTS run_restarts_due ON run_restarts(due) WHERE due IS NOT NULL",
   "DROP INDEX IF EXISTS asks_restart_due",
   // Exact receipts use UNIQUE(caller,card_id,request_id). Pending work uses site_visible.
@@ -876,7 +875,6 @@ export const ADDITIONS: readonly Addition[] = [
     BEGIN UPDATE commit_checks SET due = 0 WHERE run = OLD.id; END`,
   // Only a subscription with `startTimeout` or a fallback writes here.
   "CREATE INDEX IF NOT EXISTS deliveries_start_by ON deliveries (start_by) WHERE state = 'pending' AND start_by IS NOT NULL",
-  ...Object.values(OAUTH_TABLES),
   ...OAUTH_INDEXES,
   `CREATE TRIGGER IF NOT EXISTS member_edges_no_oauth BEFORE INSERT ON member_edges
     WHEN (SELECT verifier FROM members WHERE id = NEW.member_id) = 'oauth'
@@ -915,8 +913,6 @@ export const ADDITIONS: readonly Addition[] = [
       ),
     ],
   },
-  // Approval is independent of card state. Copy and Undo can never recreate it.
-  TABLES.gateway_routes,
   // Earlier preview databases have route cleanup triggers without review invalidation.
   // Replace them once, in the same transaction that installs the new guards.
   {
@@ -995,7 +991,6 @@ export const ADDITIONS: readonly Addition[] = [
       WHEN NEW.place_id IS '${PLACE_EDGE_ID}' AND ${ownLan("NEW.id")}
       BEGIN ${fail("a LAN workload runs only on a machine")}; END`,
   { sql: "INSERT OR IGNORE INTO meta(key,value) VALUES ('history_retention_due',?)", inMs: 86_400_000 },
-  TABLES.public_pages,
   "CREATE INDEX IF NOT EXISTS page_alarm ON public_pages(due) WHERE due IS NOT NULL",
   // The event after a commit can be lost. Include cascading graph edits and file activation.
   ...["meta", "site_heads", "site_file_publications"].flatMap((table) =>

@@ -97,6 +97,13 @@ const withEmpty = <R>(body: (sql: SqlStorage, storage: DurableObjectStorage) => 
     body(state.storage.sql, state.storage),
   );
 
+/** The schema of a release each, which an update has to bring to the schema of today. */
+const olderDatabases = import.meta.glob<string>("./databases/*.sql", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
+
 const leaf = (id: string): Member => ({ id, kind: "leaf", verifier: "cf-access", externalId: id, body: {} });
 const set = (id: string): Member => ({ id, kind: "set", body: {} });
 const room = (id: string, parentRoomId: string | null = null) => ({
@@ -635,6 +642,31 @@ describe("migrateV3", () => {
       expect(sql.exec("SELECT 1 FROM worker_storage").toArray()).toHaveLength(6);
     }));
 
+  // A new database gets `TABLES`, `TRIGGERS` and `INDEXES`, and an older one only `ADDITIONS`.
+  it.each(Object.keys(olderDatabases))("turns %s into the database of a new kitshn", async (file) => {
+    const objectsOf = (sql: SqlStorage) =>
+      sql
+        .exec<{ name: string; sql: string }>(
+          "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT GLOB '_cf_*' ORDER BY name",
+        )
+        .toArray()
+        // A column that came later stands at the end, so only the words count.
+        .map(
+          (each) =>
+            `${each.name}: ${each.sql
+              .split(/[\s,()]+/)
+              .toSorted()
+              .join(" ")}`,
+        );
+    const fresh = await withDb(objectsOf);
+    await withEmpty((sql, storage) => {
+      sql.exec(olderDatabases[file]!);
+      store.putMeta(sql, "v3_schema_version", String(V3_BASE_SCHEMA_VERSION));
+      migrateV3(storage);
+      expect(objectsOf(sql)).toEqual(fresh);
+    });
+  });
+
   it("gives every other list of additions another stamp", () => {
     const [first, second, ...rest] = ADDITIONS;
     const at = ADDITIONS.findIndex((each) => typeof each === "object" && "run" in each);
@@ -662,7 +694,6 @@ describe("migrateV3", () => {
       expect(writes.length).toBeGreaterThan(50);
       // A statement here runs in `migrateV3` beside `ADDITIONS`, so no stamp would tell older stores to run it.
       expect(writes.filter((statement) => !listed.has(statement))).toEqual([
-        expect.stringMatching(/^CREATE TABLE IF NOT EXISTS meta/),
         "INSERT OR REPLACE INTO meta (key,value) VALUES ('v3_additions',?)",
       ]);
     }));
