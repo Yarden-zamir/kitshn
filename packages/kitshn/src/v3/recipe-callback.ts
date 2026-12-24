@@ -45,11 +45,16 @@ let text = "";
 for await (const part of process.stdin.setEncoding("utf8")) text += part;
 const start = JSON.parse(text);
 let code = 1;
+// The daemon reads this line (WHY of event-command.ts).
+const say = (what, why) => console.log(what + ": " + String(why).replace(/\s+/g, " "));
 const notHere = (why) => {
-  // The daemon reads this line (NOT_HERE of event-command.ts).
-  console.log("not on this machine: " + String(why).replace(/\s+/g, " "));
+  say("not on this machine", why);
   code = 75;
 };
+// Bun and Node end with 13 when nothing is left that could settle the promise of the function.
+process.on("exit", (code) => {
+  if (code === 13) say("the build failed", "the function never came to an end. It waits for something that nothing will answer.");
+});
 try {
   const callback = await load(start, start.folder);
   if (callback === undefined) throw new Error("The deployed recipe has no function " + start.name + ".");
@@ -63,6 +68,7 @@ try {
   }
 } catch (error) {
   console.error(error);
+  say("the build failed", error?.message ?? error);
 }
 for (const stream of [process.stdout, process.stderr]) await new Promise((done) => stream.write("", done));
 // A leftover timer in the recipe must not keep the build open.

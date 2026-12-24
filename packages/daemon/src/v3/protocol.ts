@@ -102,7 +102,7 @@ function atLeast(protocol: string, major: number, minor: number): boolean {
   );
 }
 
-/** Whether a daemon that named `protocol` runs a command or a build as a Job, and publishes its files (4.17 or later). */
+/** Whether a daemon that named `protocol` runs a command or a build as a Job, and publishes its files. */
 export const speaksEventJobs = (protocol: string) => atLeast(protocol, 4, 17);
 
 /** Whether a daemon that named `protocol` says that it has an `update` job (4.10 or later). */

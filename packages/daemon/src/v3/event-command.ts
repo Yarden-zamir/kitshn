@@ -173,8 +173,8 @@ function commitOf(data: unknown) {
   return { sha: sha ?? headSha, branch, tag, pr };
 }
 
-/** What a build prints to say why it is not for this machine, before exit 75. */
-const NOT_HERE = /^not on this machine: (.+)$/gm;
+/** What a build prints last to say why: before exit 75, and before any other that is no pass. */
+const WHY = { notHere: /^not on this machine: (.+)$/gm, failed: /^the build failed: (.+)$/gm };
 
 /** What a Job of an event runs: a line of shell, or a function of the recipe, which gets `input` on its stdin. */
 interface Program extends Pick<JobProcess, "argv" | "env" | "verbatim"> {
@@ -235,7 +235,8 @@ export function commandHandler(
         const { code, signal: by } = await job.ended;
         const printed = log?.end();
         if (printed !== undefined) run.printed(printed);
-        const said = code === NOT_HERE_EXIT && [...(printed?.log ?? "").matchAll(NOT_HERE)].at(-1)?.[1];
+        const why = code === NOT_HERE_EXIT ? WHY.notHere : WHY.failed;
+        const said = code !== 0 && [...(printed?.log ?? "").matchAll(why)].at(-1)?.[1];
         return { _tag: "exited", code, signal: by, ...(said && { why: said.slice(0, 300) }) };
       } finally {
         signal.removeEventListener("abort", kill);

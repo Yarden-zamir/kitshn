@@ -135,7 +135,7 @@ export default defineApp(
 It gets all that a command gets: the checkout, the variables such as `process.env.KITSHN_SHA`, the log, the check, `files` and `fallback`.
 
 - **After you change the function, deploy.** The function itself comes from your last deploy, and so do the files that the recipe imports. It works in the folder of the commit, so `scripts/build.sh` comes from the commit. A push alone never changes the function that gets the keys.
-- **It returns, and the build passed. It throws, and the build failed,** with the message in the log.
+- **It returns, and the build passed. It throws, and the build failed,** with the message in the log and in the Events section. A function that waits for something that never comes fails too, and the log says so.
 - **`return notHere("on battery")`** gives the build to the next machine, as exit 75 of a command does. Everybody who sees the commit may read the reason.
 - `ctx` has only `attempt`. `retry()`, `snooze()` and `term()` fail the build, because the same commit gives the same result.
 - **The machine needs Bun, or Node 24 or later.** One without them gives the build to the next machine.

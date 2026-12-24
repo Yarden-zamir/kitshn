@@ -273,7 +273,7 @@ const Exited = Schema.Struct({
   code: Schema.NullOr(Schema.Int),
   signal: Schema.NullOr(Schema.String.check(Schema.isMaxLength(20))),
   timedOut: Schema.optionalKey(Schema.Literal(true)),
-  /** Why a build is not for this machine, in its own words (`NOT_HERE_EXIT`). */
+  /** Why a build is not for this machine (`NOT_HERE_EXIT`) or failed, in its own words. */
   why: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(300))),
   /** What became of the `files` of the subscription after exit 0. A `problem` is a whole sentence. */
   release: Schema.optionalKey(

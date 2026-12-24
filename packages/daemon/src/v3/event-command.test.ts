@@ -522,7 +522,7 @@ describe.skipIf(process.platform === "win32")("a function that builds a commit",
 
         const failed = { ...passed, code: 1 };
         const throws = run("throws");
-        expect(await throws.end).toEqual(failed);
+        expect(await throws.end).toEqual({ ...failed, why: "no such key [secret]" });
         expect(throws.printed()!.log).toContain("no such key [secret]");
         // Everybody reads the check: no folder of this machine, also of the code of the deploy.
         expect(throws.printed()!.log).toContain("kitshn.recipe.ts");
@@ -534,11 +534,15 @@ describe.skipIf(process.platform === "win32")("a function that builds a commit",
           ["nope", "has no function nope"],
         ] as const) {
           const wrong = run(name);
-          expect(await wrong.end).toEqual(failed);
-          expect(wrong.printed()!.log).toContain(says);
+          expect(await wrong.end).toEqual({ ...failed, why: expect.stringContaining(says) });
         }
         // A promise that nothing settles is no pass.
-        expect(await run("never").end).toMatchObject({ code: 13 });
+        const never = run("never");
+        expect(await never.end).toMatchObject({
+          code: 13,
+          why: "the function never came to an end. It waits for something that nothing will answer.",
+        });
+        expect(never.log()).toContain("the function never came to an end");
         if (kind === "bun") {
           const shell = run("shell");
           expect(await shell.end).toEqual(passed);

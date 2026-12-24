@@ -2357,8 +2357,11 @@ describe("a run that no machine takes", () => {
       world.engine.complete(MAC, leaseOf(mac), { _tag: "not-started", reason: "No Bun." }, NOW);
       expect(claim(world, MAC)).toBeNull();
       const pi = claim(world, PI)!;
-      world.engine.complete(PI, leaseOf(pi), { _tag: "exited", code: 1, signal: null }, NOW);
-      expect(only(world)).toMatchObject({ state: "failed", error: "The command ended with exit code 1." });
+      const threw = { _tag: "exited", code: 1, signal: null, why: "no Xcode" } as const;
+      world.engine.complete(PI, leaseOf(pi), threw, NOW);
+      expect(only(world)).toMatchObject({ state: "failed", error: "The build failed: no Xcode" });
+      // The check says only what a commit may show to everybody.
+      expect(told(world, pi.row.id)).toBe("Failed with exit code 1");
       const spec = { ...world.engine.allSubscriptions()[0]!.spec, fallback: "build.yml" };
       expect(specProblem(spec)).toBeNull();
       expect(specProblem({ ...spec, retry: { maxAttempts: 2 } })).toContain("takes no retry");

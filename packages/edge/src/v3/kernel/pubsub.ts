@@ -677,7 +677,7 @@ type Attempt = Pick<
   readonly log?: "jobs.output";
   /** Set for a run with `files`: its exit is not its end. */
   readonly publishes?: true;
-  /** What the build said when it gave this machine up. */
+  /** What the build said when it gave this machine up, or failed. */
   readonly why?: string;
 };
 const attemptsOf = (row: DeliveryRow): Attempt[] => JSON.parse(row.attempts) as Attempt[];
@@ -795,7 +795,9 @@ function afterRun(row: DeliveryRow, spec: SubscriptionSpec, end: RunEnd, now: nu
             ? exited.signal === null
               ? "The machine lost the process of the command."
               : `The command ended by the signal ${exited.signal}.`
-            : `The command ended with exit code ${exited.code}.`;
+            : exited.why
+              ? `The build failed: ${exited.why}`
+              : `The command ended with exit code ${exited.code}.`;
   if (oneChance(spec)) {
     if (exited !== null && !notHere)
       return {
