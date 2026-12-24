@@ -32,7 +32,7 @@ export type Projection = {
   identity: Identity;
   review: Described;
   run?: Omit<Run, "attempt">;
-  /** The version of all stored values that a read got (`OpBase.readsValues`). */
+  /** Which stored values a read got: their version and their sources, as a digest (`OpBase.readsValues`). */
   values?: string;
 };
 export const isDeploy = (name: string) => deployOperations.some((op) => op === name);

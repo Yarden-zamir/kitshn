@@ -161,6 +161,8 @@ export class Command {
   readonly id = crypto.randomUUID();
   private dispatched = false;
   private linkedAsk: string | undefined;
+  /** The same call goes on with the deploy that it started, so its receipt starts again too. */
+  private goesOn = false;
   constructor(
     private readonly sql: SqlStorage,
     private readonly scope: string,
@@ -168,12 +170,13 @@ export class Command {
     private readonly binding: string,
     private readonly now: number,
     private readonly askRecovery: "no-id" | "eligible" | "unavailable",
-    /** The same call again goes on with what started (`OpBase.starts`), so a lost answer comes again. */
-    private readonly goesOn = false,
   ) {}
 
-  // Check before planning and again after an async gate. The first call may have removed its own targets.
-  replay(): OpOutcome | undefined {
+  /**
+   * Check before planning and again after an async gate. The first call may have removed its own targets.
+   * `started`: a deploy of this caller is still on its way (`findStart`). Without one, the call may already have run.
+   */
+  replay(started = false): OpOutcome | undefined {
     const row = read(this.sql, this.scope);
     const record = row ?? read(this.sql, askScope(this.scope));
     if (!record) return;
@@ -183,7 +186,8 @@ export class Command {
       this.linkedAsk = record.id;
       return;
     }
-    if (row.result === null && this.goesOn) return;
+    this.goesOn = row.result === null && started;
+    if (this.goesOn) return;
     if (row.result === null)
       throw new CommandError(
         "refused",
@@ -372,7 +376,7 @@ export async function prepareCommand(
     !op?.unbound?.length &&
     plugins.body === null;
   const recovery = !hasId ? "no-id" : recoverAsk ? "eligible" : "unavailable";
-  return new Command(sql, scope, name, binding, now, recovery, op?.starts !== undefined);
+  return new Command(sql, scope, name, binding, now, recovery);
 }
 
 const DAY = 86_400_000;

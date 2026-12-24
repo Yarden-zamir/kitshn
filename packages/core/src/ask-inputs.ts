@@ -150,6 +150,8 @@ export interface AskNames {
    * know.
    */
   held(cardId: string, key: string, use: "app" | "previews"): "secret" | "value" | null | undefined;
+  /** When that one was set. null: there is none, nobody knows when, or not everybody may know. */
+  setAt(cardId: string, key: string, use: "app" | "previews"): number | null;
   /** When a backup run started, or null when kitshn keeps no such run. */
   backupTime(cardId: string, runId: string): number | null;
 }

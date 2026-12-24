@@ -1424,26 +1424,39 @@ export interface StoreValue {
   readonly value: string;
   readonly encrypted: boolean;
 }
-type ValueRow = { card_id: string; key: string; value: string; encrypted: number };
+type ValueRow = { card_id: string; key: string; value: string; encrypted: number; set_at: number | null };
 
 export const putValue = (sql: SqlStorage, value: StoreValue): void => {
   sql.exec(
-    `INSERT INTO "values" (card_id, key, value, encrypted) VALUES (?, ?, ?, ?)
-     ON CONFLICT (card_id, key) DO UPDATE SET value = excluded.value, encrypted = excluded.encrypted`,
+    // Two writes in one moment are two values, so the time always moves on.
+    `INSERT INTO "values" (card_id, key, value, encrypted, set_at) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (card_id, key) DO UPDATE SET value = excluded.value, encrypted = excluded.encrypted,
+       set_at = max(excluded.set_at, coalesce("values".set_at, 0) + 1)`,
     value.cardId,
     value.key,
     value.value,
     Number(value.encrypted),
+    Date.now(),
   );
 };
 
-export const getValue = (sql: SqlStorage, cardId: string, key: string): StoreValue | null => {
+export const getValue = (
+  sql: SqlStorage,
+  cardId: string,
+  key: string,
+): (StoreValue & { readonly setAt: number | null }) | null => {
   const row = first(
     sql.exec<ValueRow>(`SELECT * FROM "values" WHERE card_id = ? AND key = ?`, cardId, key).toArray(),
   );
   return row === null
     ? null
-    : { cardId: row.card_id, key: row.key, value: row.value, encrypted: bool(row.encrypted) };
+    : {
+        cardId: row.card_id,
+        key: row.key,
+        value: row.value,
+        encrypted: bool(row.encrypted),
+        setAt: row.set_at,
+      };
 };
 
 /** Both kinds and their preview overrides. Validation needs the stored bytes as well as key presence. */

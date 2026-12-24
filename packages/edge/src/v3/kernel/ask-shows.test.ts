@@ -61,6 +61,7 @@ const NAMES: AskNames = {
   starts: () => [],
   machine: () => null,
   held: () => undefined,
+  setAt: () => null,
   backupTime: () => Date.UTC(2026, 11, 21, 10),
 };
 
