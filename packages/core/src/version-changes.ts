@@ -41,6 +41,6 @@ export function versionChanges(
   });
   const twins = new Set(now.map(twin));
   for (const each of before)
-    if (!next.has(each.text) && !twins.has(each)) changes.push(line.decides(`Gone · ${each.text}`));
+    if (!next.has(each.text) && !twins.has(each)) changes.push(line.decides(`No longer · ${each.text}`));
   return [...changes, ...details];
 }

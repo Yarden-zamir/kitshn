@@ -32,16 +32,21 @@ export function keepVersionLines(sql: SqlStorage, cardId: CardId, version: strin
 }
 export const dropVersionLines = (sql: SqlStorage, cardId: CardId) => store.deletePluginKv(sql, KIND, cardId);
 
-/** `live`: the version that runs now, or null for the first one. `shown`: the lines of `now` for whoever reads them. */
-export function changedLines(
+/** What the page said about the version that runs now. null: this is the first one. undefined: kitshn does not know. */
+export const linesOfVersion = (
   sql: SqlStorage,
   cardId: CardId,
   live: string | null,
+): Says | null | undefined =>
+  live === null ? null : versionsOf(sql, cardId).find(({ version }) => version === live)?.says;
+
+/** `shown`: the lines of `now` for whoever reads them. */
+export function changedLines(
+  before: Says | null | undefined,
   now: Says,
   shown: readonly (AskLine & VersionLine)[],
 ): readonly AskLine[] {
-  if (live === null) return shown;
-  const before = versionsOf(sql, cardId).find(({ version }) => version === live)?.says;
+  if (before === null) return shown;
   if (before === undefined)
     return [
       line.decides("kitshn does not know what the running version had, so it cannot say what changes."),

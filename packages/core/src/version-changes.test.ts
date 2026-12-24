@@ -56,7 +56,7 @@ it("says the value from before", () => {
 });
 it("says which of several lines with the same words come and go", () => {
   expect(first({ crons: ["5 * * * *", "0 0 * * *"] })).toEqual(['New · Starts by itself: "0 0 * * *"']);
-  expect(first({ crons: [] })).toEqual(['Gone · Starts by itself: "5 * * * *"']);
+  expect(first({ crons: [] })).toEqual(['No longer · Starts by itself: "5 * * * *"']);
 });
 it("names what is new only as the readers may see it, and what is gone by its id", () => {
   expect(first({ proxies: ["ai", "vault"] })).toEqual(["Calls outside APIs through: new vault"]);

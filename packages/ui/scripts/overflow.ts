@@ -150,6 +150,8 @@ const CALLS = [
   "ask-release-files",
   "ask-release-shares",
   "ask-release-one",
+  "ask-worker-changes",
+  "ask-worker-same",
 ];
 /** Answered requests: the first screen shows what happens with the run that waits. */
 const ANSWERED = [

@@ -241,7 +241,7 @@ import { limitedShare } from "./limited-share.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
 import { addMachineText, fittingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { oweRestart } from "./run-restarts.ts";
-import { changedLines, keepVersionLines, type Says } from "./version-lines.ts";
+import { changedLines, keepVersionLines, linesOfVersion, type Says } from "./version-lines.ts";
 import { beginStart, findStart, startHandle, startOf, stillOpen, type StartRow } from "./starts.ts";
 import { digest } from "../identity/session.ts";
 import {
@@ -2031,9 +2031,7 @@ async function runPrepared(
   const inputs: Inputs = says
     ? (names) =>
         changedLines(
-          sql,
-          same!.card_id,
-          deploy!.version ?? null,
+          linesOfVersion(sql, same!.card_id, deploy!.version ?? null),
           says,
           labeledLines(contract, input, names, false),
         )

@@ -18,6 +18,7 @@ import { accessText, changesOf, merged, mustsOf, revisionOf, sentenceOf, undoabl
 import { demoCallAsks } from "./demo-calls.ts";
 import { demoDeployAsks } from "./demo-deploy.ts";
 import { demoReleaseAsks } from "./demo-releases.ts";
+import { demoChangeAsks } from "./demo-changes.ts";
 import { makeAsk, NOW } from "./fixture.ts";
 import { initialChoice, type AskView } from "./model.ts";
 import { toAskView } from "./source.ts";
@@ -229,7 +230,7 @@ it("counts a machine that lost its guard as another request", () => {
 });
 
 it("says the name of the app alone in the title of each demo request", () => {
-  for (const ask of [...demoCallAsks(NOW), ...demoReleaseAsks(NOW)])
+  for (const ask of [...demoCallAsks(NOW), ...demoReleaseAsks(NOW), ...demoChangeAsks(NOW)])
     expect(sentenceOf(ask).text, ask.id).not.toContain(`(${ask.card!.id})`);
   // The title of a release is its whole text, so it names no ID and no checksum.
   expect(sentenceOf(demoReleaseAsks(NOW)[0]!)).toEqual({

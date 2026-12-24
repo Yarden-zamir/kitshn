@@ -243,10 +243,11 @@ function placed(at: "decides" | "details") {
         value === undefined
           ? []
           : [
-              {
-                text: `${label} (kitshn does not show its content): ${sizeText(new TextEncoder().encode(value).length).text}`,
+              inputLine(
                 kind,
-              },
+                `${label} (kitshn does not show its content): `,
+                sizeText(new TextEncoder().encode(value).length),
+              ),
             ],
     }),
   });
