@@ -1,6 +1,15 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type { BuiltinInput, BuiltinOutput, Card, Member, Room } from "./client.ts";
-import { choicesFor, describeTarget, findTargets, type DiscoveryParam, type VisibleState } from "./client.ts";
+import {
+  choicesFor,
+  describeTarget,
+  findTargets,
+  named,
+  slugOf,
+  wordsFor,
+  type DiscoveryParam,
+  type VisibleState,
+} from "./client.ts";
 
 const params = {
   item: { type: "enum", values: ["apples", "pears"] },
@@ -212,6 +221,52 @@ describe("caller-scoped discovery", () => {
     expect(
       JSON.stringify(describeTarget(withParam({ ...params.count, secret: "private" }), ref)),
     ).not.toContain("private");
+  });
+});
+
+describe("a name as a word", () => {
+  const things = [
+    "Café",
+    "רשימת קניות app",
+    "日記 2",
+    "Straße",
+    "🚀 Launch Pad",
+    "Photo Library!",
+    "Version ½",
+  ].map((label, index) => ({ id: `id-${index}`, label }));
+
+  it("never loses a letter or a digit, so a part of a name names nothing", () => {
+    for (const part of ["caf", "cafe", "app", "2", "stra-e", "version"])
+      expect(named(things, part), part).toEqual([]);
+    expect(things.map(({ label }) => slugOf(label))).toEqual([
+      "",
+      "",
+      "",
+      "",
+      "launch-pad",
+      "photo-library",
+      "",
+    ]);
+    // An accent of its own, as macOS writes file names, and a Hebrew point are letters too. A keycap emoji is none.
+    expect(["Cafe\u0301", "x\u0302 axis", "İstanbul", "שָׁלוֹם a"].map(slugOf)).toEqual(["", "", "", ""]);
+    expect(["1\ufe0f\u20e3 First", "❤️ Likes", "Team 👩‍💻"].map(slugOf)).toEqual(["1-first", "likes", "team"]);
+  });
+
+  it("finds each by its whole name in any case, and by the word that stands for it", () => {
+    const words = wordsFor(things);
+    for (const thing of things)
+      for (const word of [thing.label, thing.label.toLowerCase(), words.get(thing)!, thing.id])
+        expect(named(things, word), word).toEqual([thing]);
+    expect(named(things, "CAFE\u0301")).toEqual([things[0]]);
+    expect([...words.values()]).toEqual([
+      "Café",
+      "רשימת קניות app",
+      "日記 2",
+      "Straße",
+      "launch-pad",
+      "photo-library",
+      "Version ½",
+    ]);
   });
 });
 

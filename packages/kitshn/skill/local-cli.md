@@ -182,18 +182,30 @@ To tell agents in a Git repo about kitshn, run `kitshn skill install --repo`. Co
 
 ## Tab completion
 
-Load the completion script of your shell once:
+Set it up once:
 
 ```sh
-# zsh, in ~/.zshrc after compinit
-eval "$(kitshn completion zsh)"
-# bash, in ~/.bashrc
-eval "$(kitshn completion bash)"
-# fish, in ~/.config/fish/config.fish
-kitshn completion fish | source
+kitshn completion install
 ```
 
-Tab completes commands and flags with no network. Once you are signed in (or have `KITSHN_TOKEN`, or `--as-machine` on the line on a joined machine), it also completes names from kitshn: machines for `run`, `ssh`, `cp`, `send` and `--to`, cards for `logs` and `stats`, the Actions of a card for `do`, stores and their key names for `vault`, ops for `op` and `tool call`, and Rooms for `--room`. A Tab waits up to 1.5 seconds. It checks for passive read support, then reuses eligible names and Action parameter definitions for up to 15 seconds while the server confirms the same caller and map. Tab checks key names directly on each request. If the server lacks passive key lookup, type the key yourself. Tab never reads store values or creates or consumes an Ask. If support is unavailable, enter the exact ID.
+It works in each new shell, and prints the line that turns it on in the open one. It takes your shell: zsh, bash, fish or PowerShell. Name another one after it, such as `kitshn completion install fish`. fish and bash-completion get a file of their own. Else it adds one marked block to the start file of your shell. It says which file it changed and how to take it out. Shells start as fast as before, and an update of kitshn needs nothing.
+
+To load it by hand, run the line of your shell, or put it in its start file:
+
+```sh
+eval "$(kitshn completion zsh)"
+eval "$(kitshn completion bash)"
+kitshn completion fish | source
+kitshn completion powershell | Out-String | Invoke-Expression
+```
+
+Tab offers what can come next: commands in groups, the flags that the line does not have yet, `--` before a command, and paths. After `--` your shell completes the command itself.
+
+Once you are signed in, Tab also knows your machines, cards, Actions, Rooms, stores and operations. Type a part of the title or the ID, in any case: `kitshn logs climb` finds the card Climbing Log and writes `climbing-log`. Where Tab writes a name, the command takes it, the title or the ID. If two have the same name, Tab writes their IDs, and a command stops and names both. A name costs a command two more calls to kitshn, so give scripts the ID. `kitshn op` and recipes take only IDs.
+
+The first Tab asks kitshn. If that takes longer than 1.5 seconds, it says so and the names are there for a later Tab. After that, Tab answers from a private file in your cache folder, and a second process reads the names again for the next one. So a new card shows up one Tab later. The file holds names, kinds and the declared inputs of Actions. Members, key names, Jobs, Wires and requests are never kept, so each of those Tabs asks kitshn, for at most 1.5 seconds. After another login, another server or a logout, the old names are gone. Tab reads no secret, opens no request and asks for no login.
+
+If there is nothing to offer, zsh says why: you are not signed in, kitshn does not answer, or you may not read the names.
 
 ## Keep secrets off your disk: `kitshn vault`
 

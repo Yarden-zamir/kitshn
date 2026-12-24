@@ -25,14 +25,13 @@ import {
   PLACE_EDGE_ID,
   type SiteRelease,
   COMMIT_SHA,
-  NO_ASK_HEADER,
   type BuiltinOutput,
   type RunOnTarget,
   ASK_RECOVERY_LIMIT,
 } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
-import { sendWorkerFiles, workerFiles } from "../assets.ts";
+import { type WorkerFile, sendWorkerFiles, workerFiles } from "../assets.ts";
 import { bundleWorker, insideRepo, moduleThatFits, runBuild, workerNeedsBundle } from "../build.ts";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { contentType } from "@kitshn/core/media";
@@ -48,7 +47,6 @@ import {
   opClient,
   stripAmbientCredentials,
   type CallOptions,
-  type Fetch,
   type OpClient,
 } from "./client.ts";
 import {
@@ -124,15 +122,15 @@ import { commandHelp, overview, unknownCommand, usageHint } from "./help.ts";
 import { commandFirst, COMMAND_SPECS, specsNamed, type Scope } from "./commands.ts";
 import {
   COMPLETE_COMMAND,
-  COMPLETION_INTENT,
-  REMOTE_TIMEOUT_MS,
-  cacheDir,
-  completeLines,
+  answerTab,
+  callerOf,
   completionScript,
-  identityKey,
   isShell,
-  remoteSource,
+  keptNames,
+  tabOf,
+  type Caller,
 } from "./completion.ts";
+import { liveNames, refreshNames, type Source } from "./completion-names.ts";
 
 export { EXIT, isLocalSshAgent, type CliIo };
 
@@ -1011,7 +1009,7 @@ const waitForApproval =
 /** The deploy of a Worker: the same call again goes on, after its approval and after each upload. */
 async function deployWorker(
   target: remote.Remote,
-  payload: { readonly cardId: string; readonly [field: string]: unknown },
+  payload: { readonly cardId: string; readonly assets?: { readonly files: readonly WorkerFile[] } },
   { folder, approvalMs, label }: { folder: string; approvalMs: number | null; label: string },
 ): Promise<unknown> {
   const { client, io } = target;
@@ -1033,7 +1031,7 @@ async function deployWorker(
       });
     const data = dataOf(client, name, answer) as { readonly upload?: readonly (readonly string[])[] };
     if (!data.upload) return data;
-    await sendWorkerFiles(client, payload.cardId, folder, data.upload, {
+    await sendWorkerFiles(client, payload.cardId, folder, payload.assets?.files ?? [], data.upload, {
       ...(io.sleep ? { sleep: io.sleep } : {}),
       note: (line) => io.err(`kitshn: ${label}${line}`),
     });
@@ -1696,7 +1694,7 @@ async function logs(target: remote.Remote, cardId: string, kind: string, live: b
  * the recipe in `dir`. Only the last runs repo code, so it warns first about a repo whose owner kitshn does not trust.
  */
 async function kindOfCard(
-  client: OpClient,
+  client: remote.NamedClient,
   io: CliIo,
   dir: string,
   cardId: string,
@@ -1711,7 +1709,7 @@ async function kindOfCard(
   const stored = answer.ok ? Schema.decodeUnknownOption(StoredRecipe)(answer.data) : Option.none();
   if (Option.isSome(stored)) {
     const { cards, apps } = stored.value.current;
-    const key = Object.keys(cards).find((each) => cards[each] === cardId);
+    const key = Object.keys(cards).find((each) => cards[each] === client.card());
     const app = key === undefined ? undefined : apps[key];
     if (key !== undefined) {
       const kind = storedPluginKind(key, app);
@@ -1722,7 +1720,7 @@ async function kindOfCard(
     return usage(`Name the plugin of ${cardId} with --plugin, such as --plugin compose.`);
   await warnUntrusted(dir, io, await deployContext(client));
   const apps = loadRecipe(dir, io, offlineZones(io.env)).apps;
-  const entry = Object.entries(apps).find(([key, app]) => cardOf(key, app) === cardId);
+  const entry = Object.entries(apps).find(([key, app]) => cardOf(key, app) === client.card());
   if (entry === undefined)
     return usage(`No app of ${RECIPE_FILE} deploys to ${cardId}. Name it with --plugin.`);
   return pluginKindOf(entry[1]);
@@ -1745,27 +1743,32 @@ async function restart(client: OpClient, io: CliIo, cardId: string, service: str
  * Starts a release that the machine keeps. With the recipe of the app in `dir`, the CLI reads its env as a deploy does
  * (stores, then `KITSHN_<KEY>` params); else kitshn reads it from the stores that the caller may use.
  */
-async function rollback(
-  client: OpClient,
-  io: CliIo,
-  dir: string,
-  cardId: string,
-  release: string | undefined,
-) {
-  let env: AppEnv | undefined;
+async function rollback(client: OpClient, io: CliIo, dir: string, word: string, release: string | undefined) {
+  let envOfCard = async (_cardId: string): Promise<AppEnv | undefined> => undefined;
   if (existsSync(join(dir, RECIPE_FILE))) {
     const deployParams = readDeployParams(io);
     const loaded = loadRecipe(dir, io, contextZones(await deployContext(client), io), deployParams.secrets);
-    const app = Object.entries(loaded.apps).find(([key, each]) => cardOf(key, each) === cardId)?.[1];
-    if (app !== undefined) env = await appEnv(client, io, app, cardId, false, deployParams);
+    envOfCard = async (cardId) => {
+      const app = Object.entries(loaded.apps).find(([key, each]) => cardOf(key, each) === cardId)?.[1];
+      return app && appEnv(client, io, app, cardId, false, deployParams);
+    };
   }
-  const data = (await callData(client, "compose.rollback", {
-    cardId,
-    ...(release === undefined ? {} : { releaseTag: release }),
-    ...(env === undefined ? {} : { env: env.values, secretKeys: [...env.secretKeys] }),
-  })) as BuiltinOutput<"compose.rollback">;
+  // The env of the app follows from the id, so a name has to become one before the call goes out again.
+  const names = remote.byName(client, word);
+  const send = async () => {
+    const cardId = names.card()!;
+    const env = await envOfCard(cardId);
+    return client.call("compose.rollback", {
+      cardId,
+      ...(release === undefined ? {} : { releaseTag: release }),
+      ...(env === undefined ? {} : { env: env.values, secretKeys: [...env.secretKeys] }),
+    });
+  };
+  let answer = await send();
+  if (!answer.ok && "error" in answer && (await names.again(answer.error))) answer = await send();
+  const data = dataOf(client, "compose.rollback", answer) as BuiltinOutput<"compose.rollback">;
   io.out(
-    `kitshn: ${cardId} runs release ${data.releaseTag}${data.commit === null ? "" : ` (commit ${data.commit.slice(0, 7)})`}, after ${data.previousReleaseTag ?? "none"}. Kept: ${data.retainedReleases.join(", ")}.`,
+    `kitshn: ${names.card()} runs release ${data.releaseTag}${data.commit === null ? "" : ` (commit ${data.commit.slice(0, 7)})`}, after ${data.previousReleaseTag ?? "none"}. Kept: ${data.retainedReleases.join(", ")}.`,
   );
   return EXIT.ok;
 }
@@ -1911,6 +1914,8 @@ export const SERVER_COMMANDS: ReadonlySet<string> = new Set(
 export const COMMANDS: ReadonlySet<string> = new Set(
   COMMAND_SPECS.filter((spec) => spec.scope === "app").map((spec) => spec.name),
 );
+/** The commands whose first word is a card. `access`, `ready`, `connect` and `publish --to` read the map themselves. */
+const CARD_FIRST: ReadonlySet<string> = new Set(["restart", "redeploy", "logs", "jobs", "do", "stats"]);
 /** The commands that exit with the code of a remote command, as `jobs logs --follow` does: a failure of kitshn exits 255. */
 const REMOTE_EXIT: ReadonlySet<string> = new Set(["run", "ssh", "cp"]);
 
@@ -1978,41 +1983,44 @@ function help(name: string | undefined, io: CliIo, scope: Scope): number {
 }
 
 /**
- * `kitshn __complete --shell <shell> -- <words...>`: the answer to one Tab (completion.ts). The names from kitshn use
- * the credentials of `io` and `--server` of the line, within `REMOTE_TIMEOUT_MS`; it never prints an error.
+ * `kitshn __complete`: one Tab, or with `--refresh` the read of the names for the next one (completion.ts). It uses the
+ * credentials of `io` for the server of the line only, and it never prints an error.
  */
-async function complete(own: readonly string[], words: readonly string[], io: CliIo): Promise<number> {
-  const flag = own.indexOf("--shell");
-  const shell = flag < 0 ? undefined : own[flag + 1];
-  if (!isShell(shell)) return EXIT.usage;
-  const lines = await completeLines(words, shell, io.scope ?? "app", (parsed) => {
+async function complete(argv: readonly string[], io: CliIo): Promise<number> {
+  const tab = tabOf(argv, io.scope ?? "app");
+  if (tab === null) return EXIT.usage;
+  const caller = () => (io.caller === undefined ? callerOf(tab.plan, io.env, null) : io.caller);
+  const login = io.login ?? systemStore(io.env);
+  const source = (whose: Caller): Source => {
     const ambient = io.env["KITSHN_SERVER"] ?? "";
-    const server = parsed.server ?? ambient;
-    if (!URL.canParse(server)) return null;
-    // On Tab, ambient env credentials go only to the ambient server's origin, never to an arbitrary `--server`.
-    const sameAmbient = URL.canParse(ambient) && new URL(ambient).origin === new URL(server).origin;
-    const env = parsed.server === null || sameAmbient ? io.env : stripAmbientCredentials(io.env);
-    const base = io.fetch ?? fetch;
-    const signal = AbortSignal.timeout(REMOTE_TIMEOUT_MS);
-    // A Tab never makes an Ask or spends one (NO_ASK_HEADER); the intent tells the approver of an older kitshn why.
-    const fetcher: Fetch = (url, init) =>
-      base(url, {
-        ...init,
-        headers: { ...Object.fromEntries(new Headers(init.headers)), [NO_ASK_HEADER]: "1" },
-        signal,
-      });
-    const auth = io.credentials ?? credentials(server, env, fetcher, io.login ?? systemStore(env));
-    const client = opClient(server, auth, fetcher, { intent: COMPLETION_INTENT });
-    return remoteSource(
-      client,
-      { server, credentials: auth, fetch: fetcher },
-      {
-        dir: join(cacheDir(io.env), "complete"),
-        key: identityKey(server, env, parsed.asMachine),
-      },
-    );
+    const same = URL.canParse(ambient) && new URL(ambient).origin === new URL(whose.server).origin;
+    const env = tab.plan.server === null || same ? io.env : stripAmbientCredentials(io.env);
+    const fetcher = io.fetch ?? fetch;
+    return {
+      caller: whose,
+      login,
+      fetch: fetcher,
+      credentials: () => io.credentials ?? credentials(whose.server, env, fetcher, login),
+    };
+  };
+  if (tab.refresh) {
+    const whose = caller();
+    if (whose !== null) await refreshNames(source(whose));
+    return EXIT.ok;
+  }
+  const lines = await answerTab(tab, {
+    names: async (waitMs) => {
+      const whose = caller();
+      return whose === null
+        ? "no-server"
+        : keptNames(whose, login, () => refreshNames(source(whose)), waitMs);
+    },
+    live: async (wants, names, waitMs) => {
+      const whose = caller();
+      return whose === null ? "no-server" : liveNames(source(whose), wants, names, waitMs);
+    },
   });
-  for (const line of lines) io.out(line);
+  for (const line of lines ?? []) io.out(line);
   return EXIT.ok;
 }
 
@@ -2022,7 +2030,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
   const split = argv.indexOf("--");
   const own = commandFirst(split < 0 ? argv : argv.slice(0, split));
   const tail = split < 0 ? [] : argv.slice(split + 1);
-  if (own[0] === COMPLETE_COMMAND) return complete(own, tail, io);
+  if (own[0] === COMPLETE_COMMAND) return complete(argv, io);
   const scope = io.scope ?? "app";
   let command: string | undefined;
   let sub: string | undefined;
@@ -2053,9 +2061,13 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     }
     if (command === "completion") {
       const shell = loose[1];
+      if (shell === "install") {
+        await (await import("./completion-install.ts")).installCompletion(loose[2], io);
+        return EXIT.ok;
+      }
       if (!isShell(shell) || loose.length > 2)
         return usage(
-          `completion takes zsh, bash or fish${shell === undefined ? "" : `, not ${loose.slice(1).join(" ")}`}.`,
+          `completion takes install, zsh, bash, fish or powershell${shell === undefined ? "" : `, not ${loose.slice(1).join(" ")}`}.`,
         );
       io.out(completionScript(shell));
       return EXIT.ok;
@@ -2126,8 +2138,18 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       passkey: values.passkey ?? false,
       ...(values.intent === undefined ? {} : { intent: values.intent }),
     };
-    const { server, fetcher, store, auth, target, identity } = serverOf(values.server, io, call);
-    const client = target.client;
+    const { server, fetcher, store, auth, target: direct, identity } = serverOf(values.server, io, call);
+    const secrets = (values.secrets ?? [])
+      .flatMap((value) => value.split(","))
+      .filter((value) => value !== "");
+    // The words of the line that name a card. A card that a recipe names is always an id.
+    const word = !CARD_FIRST.has(command)
+      ? undefined
+      : command === "jobs" && remote.isJobCommand(rest[0])
+        ? rest[1]
+        : rest[0];
+    const client = remote.byName(direct.client, word ?? values.card, secrets);
+    const target = { ...direct, client };
     if (command === "login")
       return await remote.login(
         server,
@@ -2146,7 +2168,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     const flags: remote.RunFlags = {
       cwd: values.cwd ?? null,
       env: envOf(values.env ?? []),
-      secrets: (values.secrets ?? []).flatMap((value) => value.split(",")).filter((value) => value !== ""),
+      secrets,
       stdin: command === "do" ? (values.stdin ?? false) : !(values["no-stdin"] ?? false),
       detach: values.detach ?? false,
       notify: values.notify ?? false,
@@ -2211,21 +2233,27 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       case "apply":
         return await apply(target, dir, values.app ?? null, values.machine);
       case "restart":
-        return await restart(client, io, rest[0] ?? usage("restart needs a card id."), values.service);
+        return await restart(client, io, rest[0] ?? usage("restart needs a card."), values.service);
       case "rollback":
-        return await rollback(client, io, dir, rest[0] ?? usage("rollback needs a card id."), values.release);
+        return await rollback(
+          direct.client,
+          io,
+          dir,
+          rest[0] ?? usage("rollback needs a card."),
+          values.release,
+        );
       case "redeploy":
         return await redeploy(
           client,
           io,
-          rest[0] ?? usage("redeploy needs a card id."),
+          rest[0] ?? usage("redeploy needs a card."),
           values.rebuild ?? false,
         );
       case "logs": {
-        const cardId = rest[0] ?? usage("logs needs a card id.");
         const tail = Number(values.tail ?? "200");
         if (!Number.isInteger(tail) || tail < 1 || tail > 5000)
           return usage("--tail takes a number from 1 to 5000.");
+        const cardId = rest[0] ?? usage("logs needs a card.");
         const kind = await kindOfCard(client, io, dir, cardId, values.plugin);
         if (values.tail !== undefined && kind !== "compose" && kind !== "service")
           return usage(logLimitError(kind));
@@ -2299,7 +2327,8 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       case "mcp":
         return await mcpStdio(mcp, io);
       case "run":
-        if (values.sync === true)
+        // With no command, `remote.run` says what the line lacks, before anything is sent.
+        if (values.sync === true && (values.sh !== undefined || rest.length + tail.length > 1))
           return await syncRun(
             target,
             rest[0] ?? usage("run needs a machine."),

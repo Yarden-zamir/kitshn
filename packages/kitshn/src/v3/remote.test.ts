@@ -27,6 +27,7 @@ import {
 } from "./remote.ts";
 import { Session, bridgeDial, dialOf, pumpJob, relayProblem, sessionKey } from "./session.ts";
 import { runSshShim, sshShimArgs } from "./ssh-shim.ts";
+import { NAMED_OPS } from "./named-ops.testkit.ts";
 import {
   ask,
   echoJob,
@@ -87,7 +88,8 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const op = (name: string) => server?.calls.find((call) => call.path === `/op/${name}`);
+/** The last call of an op: a name goes out once before its id does. */
+const op = (name: string) => server?.calls.findLast((call) => call.path === `/op/${name}`);
 
 async function* chunks(...parts: Uint8Array[]) {
   for (const part of parts) yield part;
@@ -117,6 +119,19 @@ function localSignal() {
   };
 }
 
+/** What kitshn answers when the input names a card that is not on the map: a name is no id. */
+function unknownCard({ path, input }: Recorded): Reply | null {
+  const { cardId, secrets = [] } = (input ?? {}) as { cardId?: string; secrets?: string[] };
+  const { cards = [], places = [] } = state as { cards?: { id: string }[]; places?: { placeId: string }[] };
+  const ids = new Set([...cards.map(({ id }) => id), ...places.map(({ placeId }) => placeId), "a", "b"]);
+  const wrong = [...(cardId === undefined ? [] : [cardId]), ...secrets].find((id) => !ids.has(id));
+  if (wrong === undefined) return null;
+  const name = path.replace(/^\/op\//, "");
+  return /^[\w-]+$/.test(wrong)
+    ? refuse(NAMED_OPS[name]?.[1](name, wrong) ?? `No card ${wrong}.`, "not-found")
+    : refuse("Invalid input.", "invalid");
+}
+
 /** Runs the CLI against a fake kitshn whose `state.read` holds two machines, and a fake machine. */
 async function cli(
   argv: readonly string[],
@@ -124,7 +139,9 @@ async function cli(
   machine: FakeMachine | null,
   extra: Partial<CliIo> = {},
 ) {
-  server = await fakeKitshn((call) => (call.path === "/op/state.read" ? run(state) : answer(call)));
+  server = await fakeKitshn((call) =>
+    call.path === "/op/state.read" ? run(state) : (unknownCard(call) ?? answer(call)),
+  );
   const { env, ...rest } = extra;
   return runCli(argv, {
     env: { KITSHN_SERVER: server.url, KITSHN_TOKEN: "id:secret", ...env },
@@ -354,6 +371,221 @@ describe("kitshn run", () => {
     expect(exitCodeOf({ code: 3, signal: null })).toBe(3);
     expect(exitCodeOf({ code: null, signal: "KILL" })).toBe(137);
     expect(exitCodeOf({ code: null, signal: null })).toBe(EXIT.remote);
+  });
+});
+
+describe("names on a command line", () => {
+  const twin = (id: string, name: string, roomId: string) => ({ id, name, look: "compose", roomId });
+  beforeEach(() => {
+    state = {
+      ...STATE,
+      rooms: [
+        { id: "r-home", name: "Home" },
+        { id: "r-team", name: "Team" },
+      ],
+      cards: [
+        twin("x7fk2p", "Climbing Log", "r-home"),
+        twin("q1w2e3", "Web", "r-home"),
+        twin("z9y8x7", "web", "r-team"),
+        // Its name is the id of another card.
+        twin("other", "q1w2e3", "r-team"),
+      ],
+    };
+  });
+  it.each([
+    [["restart"], "compose.restart"],
+    [["rollback"], "compose.rollback"],
+    [["redeploy"], "deploy.redeploy"],
+    [["jobs"], "jobs.list"],
+    [["logs", "--plugin", "compose"], "compose.logs"],
+    [["clip", "--clear", "--card"], "clipboard.clear"],
+    [["share", "localhost:3000", "--hostname", "h.example.com", "--card"], "localhost.share"],
+  ])("%s takes the name of a card, and an id makes no other call", async ([command, ...flags], name) => {
+    const line = (word: string) =>
+      flags.at(-1) === "--card" ? [command!, ...flags, word] : [command!, word, ...flags];
+    const done = () =>
+      run({ mode: "machine", jobs: [], retainedReleases: [], releaseTag: "r", commit: null });
+    const paths = () => server!.calls.map((call) => call.path);
+    for (const word of ["climbing-log", "CLIMBING LOG"]) {
+      expect(await cli(line(word), done, null), word).toBe(EXIT.ok);
+      expect(op(name)?.input, word).toMatchObject({ cardId: "x7fk2p" });
+      expect(paths()).toEqual([`/op/${name}`, "/op/state.read", `/op/${name}`]);
+      // The map is asked without a request for approval.
+      expect(op("state.read")?.headers["x-kitshn-no-ask"]).toBe("1");
+      await server!.close();
+    }
+    // The name of another card is this id, and the id wins.
+    expect(await cli(line("q1w2e3"), done, null)).toBe(EXIT.ok);
+    expect(paths()).toEqual([`/op/${name}`]);
+    await server!.close();
+    expect(await cli(line("web"), done, null)).toBe(EXIT.usage);
+    expect(lines.at(-1)).toContain("2 cards are named web: name one by id (q1w2e3 in Home, z9y8x7 in Team).");
+    expect(paths()).toEqual([`/op/${name}`, "/op/state.read"]);
+    await server!.close();
+    expect(await cli(line("climbng"), done, null)).toBe(EXIT.failed);
+    expect(lines.at(-1)).toBe("kitshn: No card that you see has the ID or the name climbng.");
+    expect(paths()).toEqual([`/op/${name}`, "/op/state.read"]);
+    // The first answer stands when the map cannot be read for any reason.
+    for (const map of [
+      refuse("no"),
+      ask("a1"),
+      { json: null, drop: true as const },
+      { json: "?", status: 500 },
+    ]) {
+      await server!.close();
+      server = await fakeKitshn((call) =>
+        call.path === "/op/state.read" ? map : (unknownCard(call) ?? done()),
+      );
+      const env = { KITSHN_SERVER: server.url, KITSHN_TOKEN: "id:secret" };
+      const io = { env, cwd: dir, out: () => {}, err: (text: string) => lines.push(text), write: () => {} };
+      expect(await runCli(line("climbing-log"), io)).toBe(EXIT.failed);
+      expect(lines.at(-1)).toContain(`${NAMED_OPS[name]![1](name, "climbing-log")} (not-found)`);
+    }
+  });
+
+  it("keeps the first answer for an id, after one read of the map", async () => {
+    for (const [argv, message] of [
+      [["jobs", "x7fk2p", "j-9"], "Card x7fk2p has no Job j-9."],
+      [["do", "x7fk2p", "nope", "--json"], "Card x7fk2p has no Action nope."],
+      [["restart", "x7fk2p"], "No op compose.restart."],
+    ] as const) {
+      expect(await cli(argv, () => refuse(message, "not-found"), null)).toBe(EXIT.failed);
+      expect(lines.at(-1)).toContain(message);
+      expect(server!.calls.filter(({ path }) => path === "/op/state.read")).toHaveLength(1);
+      expect(server!.calls).toHaveLength(2);
+      await server!.close();
+    }
+    // Two calls that miss something still read it once.
+    await cli(
+      ["logs", "x7fk2p", "--plugin", "compose"],
+      () => refuse("No stored recipe.", "not-found"),
+      null,
+    );
+    await server!.close();
+    await cli(["jobs", "logs", "x7fk2p", "j-9", "--follow"], () => refuse("No Job.", "not-found"), null);
+    expect(server!.calls.filter(({ path }) => path === "/op/state.read")).toHaveLength(1);
+    await server!.close();
+    // Another refusal says nothing about the word.
+    await cli(["restart", "climbing-log"], () => refuse("Refused."), null);
+  });
+
+  it("tells a card from a store of the same name", async () => {
+    const vault = { ...twin("v1", "Climbing Log", "r-home"), capabilities: { values_meta: { config: {} } } };
+    state = { ...state, cards: [twin("c1", "Web Shop", "r-home"), { ...vault, name: "web-shop" }] };
+    const line = ["do", "c1", "go", "--json", "--secrets", "web-shop"];
+    expect(await cli(line, () => run({ kind: "started", jobId: "j" }), null), lines.join("\n")).toBe(EXIT.ok);
+    expect(op("action.go")?.input).toMatchObject({ cardId: "c1", secrets: ["v1"] });
+  });
+
+  it("changes nothing of the input of kitshn op", async () => {
+    const input = { cardId: "climbing-log", secrets: [{ id: "one" }], argv: ["ls"] };
+    await cli(["op", "exec.run", JSON.stringify(input)], () => run({}), null);
+    expect(server!.calls.map(({ path, input: sent }) => [path, sent])).toEqual([["/op/exec.run", input]]);
+  });
+
+  it("finds the env of an app by the name of its card, from one read of the recipe", async () => {
+    writeFileSync(
+      join(dir, "kitshn.recipe.ts"),
+      `import { appendFileSync } from "node:fs";
+import { compose, defineApps } from "kitshn";
+appendFileSync(${JSON.stringify(join(dir, "read"))}, "x");
+export default defineApps({ web: compose({ card: "x7fk2p", file: "compose.yml", env: { MODE: "live" } }) });\n`,
+    );
+    writeFileSync(join(dir, "compose.yml"), "services: { web: { image: a } }\n");
+    const answer = (call: Recorded) =>
+      call.path === "/op/deploy.context"
+        ? run({
+            zone: "example.com",
+            zones: ["example.com"],
+            rooms: [],
+            members: [],
+            stores: {},
+            plugins: {},
+            trustedOwners: [],
+          })
+        : call.path === "/op/stores.env"
+          ? run({ values: { MODE: "live" }, missing: [] })
+          : run({ releaseTag: "r", retainedReleases: [], commit: null });
+    expect(await cli(["rollback", "climbing-log"], answer, null), lines.join("\n")).toBe(EXIT.ok);
+    expect(op("compose.rollback")?.input).toMatchObject({ cardId: "x7fk2p", env: { MODE: "live" } });
+    expect(readFileSync(join(dir, "read"), "utf8")).toBe("x");
+    await server!.close();
+    expect(await cli(["rollback", "x7fk2p"], answer, null)).toBe(EXIT.ok);
+    expect(server!.calls.map((call) => call.path)).not.toContain("/op/state.read");
+    expect(op("compose.rollback")?.input).toMatchObject({ cardId: "x7fk2p", env: { MODE: "live" } });
+  });
+
+  it("says what a run with no command lacks to who cannot read the map", async () => {
+    server = await fakeKitshn(() => refuse("no"));
+    const env = { KITSHN_SERVER: server.url, KITSHN_TOKEN: "id:secret" };
+    const io = { env, cwd: dir, out: () => {}, err: (line: string) => lines.push(line), write: () => {} };
+    expect(await runCli(["run", "ls"], io)).toBe(EXIT.usage);
+    expect(lines.at(-1)).toContain("such as:\n  kitshn run <machine> -- ls");
+  });
+
+  it("restarts no card by the Latin rest of its name", async () => {
+    state = { ...state, cards: [twin("h1", "רשימת קניות app", "r-home"), twin("c1", "Café", "r-home")] };
+    for (const [word, id] of [
+      ["app", undefined],
+      ["caf", undefined],
+      ["רשימת קניות app", "h1"],
+      ["CAFÉ", "c1"],
+    ]) {
+      await cli(["restart", word!], () => run({ releaseTag: null }), null);
+      if (id === undefined) expect(lines.at(-1)).toContain(`has the ID or the name ${word}.`);
+      else expect(op("compose.restart")?.input, word).toEqual({ cardId: id });
+      await server!.close();
+    }
+  });
+
+  it("picks neither of a machine and a card with one name", async () => {
+    state = { ...state, cards: [twin("b1", "Box", "r-home")] };
+    for (const argv of [
+      ["jobs", "box"],
+      ["restart", "box"],
+      ["stats", "box"],
+    ]) {
+      expect(await cli(argv, () => run({ jobs: [] }), null), argv[0]).toBe(EXIT.usage);
+      expect(lines.at(-1)).toContain("2 cards are named box: name one by id (place-1, b1 in Home).");
+      await server!.close();
+    }
+    // Only a machine can run a command, so there the name is clear.
+    expect(
+      await cli(["run", "box", "--detach", "--", "ls"], () => run({ kind: "started", jobId: "j" }), null),
+    ).toBe(EXIT.ok);
+    expect(op("exec.run")?.input).toMatchObject({ cardId: "place-1" });
+  });
+
+  it("runs an Action by the name of its card, and reads no map for an id", async () => {
+    const done = { kind: "done", exitCode: 0, signal: null, stdout: "", stderr: "" };
+    expect(await cli(["do", "climbing-log", "go", "--json"], () => run(done), null)).toBe(EXIT.ok);
+    expect(op("action.go")?.input).toMatchObject({ cardId: "x7fk2p" });
+    await server!.close();
+    expect(await cli(["do", "x7fk2p", "go", "--json"], () => run(done), null)).toBe(EXIT.ok);
+    expect(op("state.read")).toBeUndefined();
+    await server!.close();
+    expect(await cli(["do", "web", "go", "--json"], () => run(done), null)).toBe(EXIT.usage);
+    expect(lines.at(-1)).toContain("2 cards are named web");
+  });
+
+  it("says that ls is no machine, names the machines and shows a line that works", async () => {
+    for (const [argv, line] of [
+      [["run", "ls"], "kitshn run box -- ls"],
+      [["run", "ls", "--", "-la"], "kitshn run box -- ls -la"],
+    ] as const) {
+      lines = [];
+      expect(await cli(argv, () => run({}), null)).toBe(EXIT.usage);
+      const said = lines.join("\n");
+      expect(said).toContain("No machine is named ls. The machines that you reach: box (place-1), ");
+      expect(said).toContain(`To run ls on box:\n  ${line}`);
+      expect(op("exec.run")).toBeUndefined();
+      await server!.close();
+    }
+    lines = [];
+    expect(await cli(["run", "box"], () => run({}), null)).toBe(EXIT.usage);
+    expect(lines.join("\n")).toContain("run needs a command after --, such as:\n  kitshn run box -- df -h");
+    // A line that runs nothing asks for no approval.
+    expect(op("state.read")?.headers["x-kitshn-no-ask"]).toBe("1");
   });
 });
 
@@ -1187,7 +1419,7 @@ describe("kitshn jobs and asks", () => {
       { out: "b", err: "e", next: { out: 2, err: 1 }, done: true },
     ];
     let page = 0;
-    expect(await cli(["jobs", "logs", "box", "j1"], () => run(pages[page++]), null)).toBe(EXIT.ok);
+    expect(await cli(["jobs", "logs", "place-1", "j1"], () => run(pages[page++]), null)).toBe(EXIT.ok);
     const reads = server!.calls.filter((call) => call.path === "/op/jobs.output").map((call) => call.input);
     expect(reads).toEqual([
       { cardId: "place-1", jobId: "j1", from: { out: 0, err: 0 } },
@@ -1289,7 +1521,7 @@ describe("kitshn jobs and asks", () => {
             : jobs[0]!
           : (outputs.shift() ?? refuse("no answer left"));
       const io = { sleep: async (ms: number) => void sleeps.push(ms), ...extra };
-      const code = await cli(["jobs", "logs", "box", "j1", "--follow", ...flags], answer, null, io);
+      const code = await cli(["jobs", "logs", "place-1", "j1", "--follow", ...flags], answer, null, io);
       return { code, sleeps };
     };
     const reads = (name: string) => server!.calls.filter((call) => call.path === `/op/${name}`);

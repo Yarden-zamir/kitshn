@@ -85,9 +85,10 @@ export class FakeWorkers implements CloudflareApi {
 
   readonly uploadAssets: CloudflareApi["uploadAssets"] = (path, jwt, contentType, body) =>
     this.answer(`POST ${path}`, async () => {
-      const text = await new Response(body).text();
+      // Cloudflare answers 500 to a body that breaks off or misses its last line, and keeps none of its files.
+      const text = await new Response(body).text().catch(() => "");
       const boundary = /boundary=(.+)$/.exec(contentType)![1]!;
-      if (!text.endsWith(`--${boundary}--\r\n`)) throw new CloudflareError(400, "The body is cut off.");
+      if (!text.endsWith(`--${boundary}--\r\n`)) throw new CloudflareError(500, "The body is cut off.");
       for (const part of text.split(`--${boundary}\r\n`).slice(1)) {
         const [head, data] = part.split("\r\n\r\n") as [string, string];
         const bytes = Uint8Array.from(atob(data.split("\r\n")[0]!), (char) => char.charCodeAt(0));

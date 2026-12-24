@@ -44,7 +44,17 @@ import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { approvals, stoppedText } from "./approval.ts";
 import { HttpAnswerError, askLink, type OpAnswer } from "./client.ts";
-import { EXIT, askStaysOpen, dataOf, isRecord, nameWithId, safeText, usage, type CliIo } from "./common.ts";
+import {
+  EXIT,
+  askStaysOpen,
+  dataOf,
+  isRecord,
+  nameWithId,
+  pickNamed,
+  safeText,
+  usage,
+  type CliIo,
+} from "./common.ts";
 import { readState, type CardRef, type Remote } from "./remote.ts";
 import { roomOf, zoneOf } from "./share.ts";
 import { siteOutputProblem, edgeSiteRulesProblem } from "./site-output.ts";
@@ -252,18 +262,15 @@ function nextHost(name: string, zone: string, server: string, current: string | 
 function pageOf(all: readonly CardRef[], wanted: string): CardRef {
   const cards = all.filter((card) => card.look === "site" || card.look === "file");
   const host = URL.canParse(wanted) ? new URL(wanted).hostname : wanted.toLowerCase();
-  const found =
-    cards.find((card) => card.id === wanted) ??
-    cards.find((card) => configHostnames(card.configs["workload"]).includes(host));
-  if (found) return found;
-  const named = cards.filter((card) => card.title.toLowerCase() === wanted.toLowerCase());
-  if (named.length > 1)
+  const byId = cards.find((card) => card.id === wanted);
+  if (byId) return byId;
+  const there = cards.find((card) => configHostnames(card.configs["workload"]).includes(host));
+  const page = pickNamed(cards, wanted, "cards", ({ id, title: label }) => ({ id, label }));
+  if (there && page && there !== page)
     return usage(
-      `${named.length} cards are named ${wanted}: name one by id (${named.map((card) => card.id).join(", ")}).`,
+      `${wanted} is the address of one page and the title of another: name one by id (${there.id}, ${page.id}).`,
     );
-  const [page] = named;
-  if (page) return page;
-  return usage(`No page has the id, address or name ${wanted}.`);
+  return there ?? page ?? usage(`No page has the id, address or name ${wanted}.`);
 }
 
 /** The Room of a new page. `--public` only chooses among Rooms that everyone can open already. */

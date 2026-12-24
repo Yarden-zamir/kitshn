@@ -1739,32 +1739,48 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       expect(out).toContain("kitshn: deployed web: Worker worker");
     });
 
-    it("sends a group again after a short failure, and stops at a file that changed", async () => {
-      const deployed = (call: { path: string }) =>
-        call.path === "/op/cf-app.deploy"
-          ? run({
-              script: "worker",
-              ...(calls("cf-app.deploy").length === 1 ? { upload: [["/index.html"]] } : {}),
-            })
-          : null;
+    const needsPage = (call: { path: string }) =>
+      call.path === "/op/cf-app.deploy"
+        ? run({
+            script: "worker",
+            ...(calls("cf-app.deploy").length === 1 ? { upload: [["/index.html"]] } : {}),
+          })
+        : null;
+
+    it("sends a group again after a short failure", async () => {
       let failures = 1;
       const code = await cli(["deploy"], (call) => {
         if (call.path === "/op/cf-app.assets_upload")
           return failures-- > 0 ? refuse("Cloudflare is busy", "offline") : run({ done: true });
-        return deployed(call) ?? answer(call);
+        return needsPage(call) ?? answer(call);
       });
       expect(code, err.join("\n")).toBe(EXIT.ok);
       expect(calls("cf-app.assets_upload")).toHaveLength(2);
-      await server.close();
-      const stopped = await cli(["deploy"], (call) =>
-        call.path === "/op/cf-app.assets_upload"
-          ? refuse("A file is not the one")
-          : (deployed(call) ?? answer(call)),
-      );
-      expect(stopped).toBe(EXIT.failed);
-      expect(calls("cf-app.assets_upload")).toHaveLength(1);
-      expect(calls("cf-app.deploy")).toHaveLength(1);
     });
+
+    it.each(["HELLO", "hello, longer", "h"])(
+      "stops when a file changes after the plan (%s)",
+      async (changed) => {
+        const code = await cli(["deploy"], (call) => {
+          if (call.path === "/op/cf-app.deploy") files({ "dist/index.html": changed });
+          if (call.path !== "/op/cf-app.assets_upload") return needsPage(call) ?? answer(call);
+          // As kitshn does it: the line has to be true for the bytes after it.
+          const [line, bytes] = String(call.body).split("\n") as [string, string];
+          const { sha256, size } = JSON.parse(line) as { sha256: string; size: number };
+          const same = bytes.length === size && createHash("sha256").update(bytes).digest("hex") === sha256;
+          return same
+            ? run({ done: true })
+            : refuse("A file is not the one that this deploy covers", "invalid");
+        });
+        expect(code).toBe(EXIT.failed);
+        expect(err.join("\n")).toContain("A file is not the one that this deploy covers");
+        const [sent, ...more] = calls("cf-app.assets_upload");
+        expect(more).toEqual([]);
+        expect(calls("cf-app.deploy")).toHaveLength(1);
+        const { assets } = op("cf-app.deploy")!.input as { assets: { files: { sha256: string }[] } };
+        expect(String(sent!.body)).toContain(assets.files[0]!.sha256);
+      },
+    );
 
     it.each([true, false])(
       "does not replay an approved Worker upload after losing its success response (observed %s)",

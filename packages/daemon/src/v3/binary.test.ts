@@ -143,7 +143,8 @@ describe("the compiled daemon", () => {
     expect(vault.stdout).toContain("kitshn vault - read and set the keys of your stores");
     const tab = run("__complete", "--shell", "bash", "--", "sta");
     expect(tab.status, tab.stderr).toBe(0);
-    expect(tab.stdout).toBe(":\nstats\nstate\nstatus\n");
+    const values = tab.stdout.split("\n").map((line) => line.split("\t")[0]);
+    expect(values).toEqual([":", "state", "stats", "status", ""]);
     expect(tab.stderr).toBe("");
   });
 
@@ -187,7 +188,7 @@ describe.each([
       "offline",
     );
     expect(result.code).toBe(0);
-    expect(result.stdout.split("\n")).toContain("ssh-agent");
+    expect(result.stdout).toContain("\nssh-agent\t");
     expect(result.calls).toEqual([]);
   });
 

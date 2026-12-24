@@ -21,12 +21,18 @@ export {
   type OpAnswer,
   type OpClient,
 } from "./client.ts";
-export { askStaysOpen, nameWithId, safeText } from "./common.ts";
+export { askStaysOpen, nameWithId, OpFailedError, safeText } from "./common.ts";
 export { runCli, COMMANDS, EXIT, SERVER_COMMANDS, USAGE, isLocalSshAgent, type CliIo } from "./cli.ts";
 export { OPS_REQUEST, opLine } from "./tool.ts";
 export { runSshShim } from "./ssh-shim.ts";
-export { COMPLETE_COMMAND, planCompletion } from "./completion.ts";
 export { WINDOWS_DAEMON_CLOUDFLARED, findCloudflared, machineDataDir } from "./cloudflared.ts";
-export { SSH_PROXY_FLAG, UID_CHECK_LABELS, containmentLines, type ContainmentStatus } from "./remote.ts";
+export {
+  SSH_PROXY_FLAG,
+  UID_CHECK_LABELS,
+  containmentLines,
+  byName,
+  noCommand,
+  type ContainmentStatus,
+} from "./remote.ts";
 export { liveToken, systemStore, type LoginStore, type LoginTokens } from "./login.ts";
 export { cacheIdentity, refreshVaultCache, type KeychainStore } from "./vault-cache.ts";

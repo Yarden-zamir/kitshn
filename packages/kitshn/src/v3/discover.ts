@@ -1,16 +1,11 @@
-import {
-  choicesFor,
-  describeTarget,
-  findTargets,
-  type DiscoveryTarget,
-  type DiscoveryParam,
-} from "@kitshn/core/discovery";
+import { describeTarget, findTargets, type DiscoveryTarget } from "@kitshn/core/discovery";
 import { HIDDEN_PLACE_ID, parseDoDraft } from "@kitshn/core/client";
 import { NO_FILE, howToPublish } from "@kitshn/core/publish";
 import { fail, usage } from "../cli-error.ts";
 import { isOidc, type OpClient } from "./client.ts";
 import { EXIT, isRecord, nameWithId, safeText, type CliIo } from "./common.ts";
-import { readState } from "./remote.ts";
+import { paramHint } from "./completion.ts";
+import { findCard, readState } from "./remote.ts";
 import { toolDescriptors, type McpTarget } from "./tool.ts";
 
 export function supportsPassive(
@@ -54,20 +49,6 @@ export function passiveState(client: OpClient, catalog: Awaited<ReturnType<typeo
   return readState(client, { _passive: true });
 }
 
-export function paramHint(param: DiscoveryParam) {
-  const choice = choicesFor(param, {}, null);
-  switch (choice.kind) {
-    case "enum":
-      return choice.values.join(" | ");
-    case "int":
-      return "integer " + choice.min + "…" + choice.max;
-    case "string":
-      return "text up to " + choice.maxLength + " characters matching " + choice.pattern;
-    default:
-      return "unavailable";
-  }
-}
-
 /** The time that the name of a Site version starts with. */
 const deployedAt = (release: string) => {
   const time = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)/.exec(release);
@@ -98,7 +79,8 @@ export async function discover(
   const json = (value: unknown) => io.out(JSON.stringify(value, null, 2));
   if (command === "draft") {
     // The grammar requires --detach and rejects all execution options before this passive read.
-    const result = parseDoDraft(["do", ...args, "--detach"], client.server, state);
+    const card = findCard(state, args[0]!)?.id ?? args[0]!;
+    const result = parseDoDraft(["do", card, ...args.slice(1), "--detach"], client.server, state);
     if (!result.ok) return usage(result.error);
     const map = result.draft.server + "/#card/" + encodeURIComponent(result.draft.cardId);
     if (flags.json) json({ map, command: result.command, draft: result.draft });

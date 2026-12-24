@@ -184,9 +184,9 @@ const coverage: Record<string, Coverage> = {
     "Showing the guide installs no files.",
   ],
   "app:completion": [
-    "Prints a shell completion script.",
-    "Load it in the matching shell and check Tab completion.",
-    "Printing the script leaves shell startup files unchanged.",
+    "Sets up Tab completion for your shell, or prints its script.",
+    "Open a new shell and check Tab completion.",
+    "Only install writes, to one file that it names. A second run changes nothing.",
   ],
   "app:help": [
     "Prints the installed command reference offline.",
@@ -194,7 +194,7 @@ const coverage: Record<string, Coverage> = {
     "Help cannot determine current access.",
   ],
   "app:__complete": [
-    "Returns shell suggestions and can cache authorized names.",
+    "Returns shell suggestions, and keeps authorized names for the next Tab.",
     "Check the candidates returned to the shell.",
     "Internal shell interface. No standalone user example.",
   ],

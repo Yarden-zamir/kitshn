@@ -1,7 +1,8 @@
 // What the commands of the CLI share: its errors and exit codes, and how an op answer becomes data.
-import { CliError, UsageError } from "../cli-error.ts";
+import { CliError, UsageError, usage } from "../cli-error.ts";
 import { shellQuote } from "./help.ts";
 import { ASK_RECOVERY_LIMIT, isRecord, type OpError, type SignalName } from "@kitshn/core/client";
+import { named } from "@kitshn/core/discovery";
 import {
   askLink,
   type CallOptions,
@@ -12,6 +13,7 @@ import {
 } from "./client.ts";
 import type { LocalClipboard } from "./clip.ts";
 import type { Scope } from "./commands.ts";
+import type { Caller } from "./completion.ts";
 import type { LoginStore } from "./login.ts";
 import type { OpenSocket, Sink } from "./session.ts";
 import type { TryDeps } from "./try.ts";
@@ -32,7 +34,34 @@ export function nameWithId(name: string | undefined, id: string): string {
   return safeText(title && title !== id ? `${title} (${id})` : id);
 }
 
-export { UsageError, usage } from "../cli-error.ts";
+/** What a word can name where a command takes a card: every machine, by the name that `run` takes, and every other card. */
+export const cardsAndMachines = <M extends object, C extends { readonly look: string }>(
+  machines: readonly M[],
+  cards: readonly C[],
+): readonly (M | C)[] => [...machines, ...cards.filter((card) => card.look !== "place")];
+
+/**
+ * The one thing that `word` names, by its id or its name (`named`), or null. A name of several never picks one: the
+ * command stops and lists them. `of` reads a thing; its `where` tells two of the same name apart.
+ */
+export function pickNamed<T>(
+  things: readonly T[],
+  word: string,
+  what: string,
+  of: (thing: T) => { readonly id: string; readonly label: string; readonly where?: string | undefined },
+): T | null {
+  const found = named(
+    things.map((thing) => ({ ...of(thing), thing })),
+    word,
+  );
+  if (found.length > 1)
+    return usage(
+      `${found.length} ${what} are named ${safeText(word)}: name one by id (${found.map(({ id, where }) => safeText(where ? `${id} in ${where}` : id)).join(", ")}).`,
+    );
+  return found[0]?.thing ?? null;
+}
+
+export { UsageError, usage };
 /** A missing setting, such as the server: exit 2 like bad arguments, with no synopsis, which would not help. */
 export const missing = (text: string): never => {
   throw new UsageError(text, false);
@@ -102,6 +131,8 @@ export interface CliIo {
   readonly env: Readonly<Record<string, string | undefined>>;
   /** Whether `out` is a terminal that takes ANSI colors (`wantsColor` of help.ts), for the help text. */
   readonly color?: boolean;
+  /** Whose names a Tab asks for, when the daemon binary knows it already; null: nobody's. */
+  readonly caller?: Caller | null;
   /** The commands of this binary, for help and completion: the daemon binary sets `daemon`; `app` by default. */
   readonly scope?: Scope;
   readonly cwd: string;

@@ -146,6 +146,7 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
     if (token.value === "") return `--${token.name} needs a value.`;
     if (
       typeof flag.completes === "object" &&
+      "values" in flag.completes &&
       token.value !== undefined &&
       !flag.completes.values.includes(token.value)
     )
@@ -267,7 +268,8 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
   if (name === "run" || label === "vault run") {
     if (has("sh") && (operands.length !== 1 || at >= 0))
       return "Use kitshn run <machine> --sh '<line>' alone or pass a command after --.";
-    if (!has("sh") && operands.length === 1 && !tail.length) return `${label} needs a command after --.`;
+    // `run` names the machines itself (`run` of remote.ts): `kitshn run ls` forgot one, not the command.
+    if (name !== "run" && operands.length === 1 && !tail.length) return `${label} needs a command after --.`;
     if (has("sync") && (has("json") || has("detach")))
       return "run --sync streams the command in a Session. Omit --json and --detach.";
     if (has("sync") && has("no-stdin")) return "run --sync uses stdin to send the folder. Omit --no-stdin.";
