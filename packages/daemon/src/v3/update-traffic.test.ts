@@ -299,11 +299,11 @@ async function talk(
     last = performance.now();
     if (String(text) !== answer(seen.got++)) seen.wrong.push(String(text).slice(0, 200));
   };
-  await until(
-    () => socket.readyState === WebSocket.OPEN || seen.closed !== null,
-    `${name}: ${seen.closed}`,
-    10_000,
-  );
+  // One line and its answer, so nothing is counted that never worked.
+  await until(() => socket.readyState === WebSocket.OPEN || seen.closed !== null, name, 10_000);
+  if (seen.closed === null) socket.send(line(seen.sent++));
+  await until(() => seen.got === 1 || seen.closed !== null, `the first answer of ${name}`, 10_000);
+  if (seen.closed !== null) throw new Error(`${name} closed at once: ${seen.closed}`);
   last = performance.now();
   const timer = setInterval(() => socket.send(line(seen.sent++)), 10);
   return {
@@ -466,7 +466,8 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
               ticket().then((value) =>
                 talk(
                   `T3, ${way}`,
-                  `ws://${at}/ws?wsTicket=${value}`,
+                  // Its clients name the protocol of its release.
+                  `ws://${at}/ws?orchestrationProtocol=2&wsTicket=${value}`,
                   hostOf("t3"),
                   () => JSON.stringify({ _tag: "Ping" }),
                   () => pong,
