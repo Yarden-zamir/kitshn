@@ -310,7 +310,7 @@ describe("nobody is asked", () => {
     for (const secret of ["m-a", "gone"])
       await nobody(
         await sync(object, run(2), [build({ secrets: [secret] })]),
-        refused(`secrets: ${secret} is no vault card here.`),
+        refused(`secrets: ${secret} holds no keys here.`),
       );
   });
   it("for a function from another repository", async () => {
@@ -381,6 +381,38 @@ it("a deploy leaves what the same person applied on two machines alone", async (
   expect(data!["subscriptions"]).toHaveLength(3);
 });
 
+/** What the machine gets for the build that it claims now. */
+async function credentials(object: string, externalId: string) {
+  const box = { verifier: "place", externalId };
+  const { delivery } = (await op(object, box, "deliveries.claim", { pinnedRecipes: true })).data as {
+    delivery: { deliveryId: string; attempt: number };
+  };
+  const { deliveryId, attempt } = delivery;
+  return op(object, box, "deliveries.credentials", { deliveryId, attempt });
+}
+
+it("takes the keys that an app holds itself, and an empty vault", async () => {
+  const api = { workload: { driver: "cf-worker" } };
+  await inDb(object, (sql) => putCard(sql, card("api", { roomId: "team", capabilities: api })));
+  const specs = [build({ secrets: ["api", "mac-signing"] })];
+  // The app itself holds no key yet.
+  expect(await sync(object, run(2), specs)).toMatchObject(refused("secrets: api holds no keys here."));
+  const key = { cardId: "api", key: "TOKEN", value: "s3cret", preview: false };
+  expect(await op(object, ana, "secrets.set", key)).toMatchObject({ ok: true });
+  const askId = await asks(object, run(2), specs);
+  const { effects } = (await view(object, askId))!;
+  expect(effects).toContain("Gets all keys of: api and mac-signing");
+  expect(effects.join()).not.toContain("s3cret");
+  await yes(object, askId);
+  expect(await sync(object, run(2, 2), specs)).toMatchObject({ ok: true });
+  await runInDurableObject(stub(object), (instance) => instance.online.add("m-a"));
+  expect(await stub(object).githubWebhook("d-key", tag("777"))).toMatchObject({ deliveries: 1 });
+  expect(await credentials(object, "m-a")).toMatchObject({
+    ok: true,
+    data: { secrets: { TOKEN: "s3cret" }, secretKeys: ["TOKEN"] },
+  });
+});
+
 describe("its own repository", () => {
   it("sends a tag to the card of its app with no link", async () => {
     await yes(object, await asks(object));
@@ -388,12 +420,7 @@ describe("its own repository", () => {
     await runInDurableObject(stub(object), (instance) => instance.online.add("m-b"));
     expect(await stub(object).githubWebhook("d-1", tag("777"))).toMatchObject({ cards: 1, deliveries: 1 });
     // The machine gets the code of the repository, by its number, although the card names none.
-    const box = { verifier: "place", externalId: "m-b" };
-    const { delivery } = (await op(object, box, "deliveries.claim", { pinnedRecipes: true })).data as {
-      delivery: { deliveryId: string; attempt: number };
-    };
-    const { deliveryId, attempt } = delivery;
-    expect(await op(object, box, "deliveries.credentials", { deliveryId, attempt })).toMatchObject({
+    expect(await credentials(object, "m-b")).toMatchObject({
       ok: true,
       data: { repo: { fullName: "acme/shop", token: "t", defaultBranch: "main" } },
     });

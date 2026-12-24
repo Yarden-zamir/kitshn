@@ -99,7 +99,14 @@ export async function askForBuilds(
   const { memberId } = caller;
   const builds = specs.filter((spec) => isBuild(graph, memberId, spec));
   for (const spec of specs)
-    validate(graph, memberId, spec, now, builds.includes(spec) ? eventProblem : subscriberProblem);
+    validate(
+      storage.sql,
+      graph,
+      memberId,
+      spec,
+      now,
+      builds.includes(spec) ? eventProblem : subscriberProblem,
+    );
 
   const needs: Requirement[] = [];
   /** One person must be able to say yes to everything. Adds the need, or says why it does not fit. */

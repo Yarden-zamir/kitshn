@@ -32,6 +32,7 @@ import { askForBuilds, buildsThatLack } from "./builds.ts";
 import { executionContext } from "./events.ts";
 import { unattendedGraph } from "./unattended.ts";
 import { loadGraph } from "./graph.ts";
+import { valueKeys } from "../db/store.ts";
 import { Writer } from "./changes.ts";
 import {
   NO_ASK_HINT,
@@ -322,6 +323,7 @@ const summaryOf = (op: string, id: string, spec: SubscriptionSpec) => {
 
 /** Refuses a subscription that nobody may store. `rule`: `eventProblem` leaves the machines to a request (builds.ts). */
 export function validate(
+  sql: SqlStorage,
   graph: Graph,
   owner: MemberId,
   spec: SubscriptionSpec,
@@ -330,12 +332,14 @@ export function validate(
 ) {
   const problem = specProblem(spec);
   if (problem !== null) throw invalid(problem);
-  const vault = spec.secrets?.find((id) => {
+  // Every card may hold its own keys. A vault can be empty, because its keys may come later.
+  const keyless = spec.secrets?.find((id) => {
     const card = graph.cards.get(id);
-    return card === undefined || capabilityConfig(card, "values_meta") === null;
+    if (card === undefined) return true;
+    return capabilityConfig(card, "values_meta") === null && valueKeys(sql, id).length === 0;
   });
   const lacks =
-    (vault === undefined ? null : `secrets: ${vault} is no vault card here.`) ??
+    (keyless === undefined ? null : `secrets: ${keyless} holds no keys here.`) ??
     runOnProblem(graph, spec) ??
     rule(graph, owner, spec, now) ??
     keySubscriptionProblem(graph, owner, spec, now) ??
@@ -414,7 +418,7 @@ function run(
         if (!marker || marker.repo !== input.repo || marker.source !== input.source || names.has(marker.name))
           throw invalid("Each desired subscription needs a unique name in this recipe.");
         names.add(marker.name);
-        validate(graph, caller.memberId, spec, now);
+        validate(storage.sql, graph, caller.memberId, spec, now);
       }
       if (own.length - mine.length + names.size > MAX_SUBSCRIPTIONS_PER_MEMBER)
         throw refused(`A Member holds at most ${MAX_SUBSCRIPTIONS_PER_MEMBER} subscriptions.`);
@@ -471,7 +475,7 @@ function run(
         throw invalid(
           "A subscription keeps its event and subject. Subscribe again for another, and delete this one.",
         );
-      validate(graph, caller.memberId, spec, now);
+      validate(storage.sql, graph, caller.memberId, spec, now);
       if (
         old === null &&
         engine.allSubscriptions().filter((sub) => sub.owner === caller.memberId).length >=
