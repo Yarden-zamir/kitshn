@@ -35,6 +35,7 @@ import {
   type Graph,
   type JsonObject,
   type MemberId,
+  refusalSentence,
   type Requirement,
   type SiteRelease,
   type SiteArtifactFile,
@@ -77,7 +78,7 @@ import {
 } from "../plugins/release-shows.ts";
 import { CHANGES_TIME } from "../plugins/site-time.ts";
 import { sqlCards, sqlCfKv, sqlWorkerScriptOwners } from "../plugins/sql.ts";
-import { approvalEnds, askAudience, callerRepo, decodeSpec, repoRunOf } from "./asks.ts";
+import { approvalEnds, askAudience, callerRepo, decodeSpec, markUsed, repoRunOf } from "./asks.ts";
 import { askNames, type Asked } from "./ask-names.ts";
 import { setCapability } from "./capability-hooks.ts";
 import { Writer } from "./changes.ts";
@@ -476,7 +477,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     const now = Date.now();
     if (!row.current && (plan.approvalId || plan.combinedId) && startEnds(row.revision) <= now) changed();
     const needsProof = plan.combinedId
-      ? combinedStands(caller, row, plan)
+      ? combinedStands(caller, row, plan, graph, now)
       : ordinaryStands(caller, row, plan, graph, now, inspectOnly);
     if (row.current) {
       if (
@@ -501,14 +502,13 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     held = { id, changes, until: until ?? Infinity };
     return true;
   }
-  /** Until it goes live, both approvals must hold. After that, the caller still needs a share that covers a deploy. */
-  function combinedStands(caller: PluginCaller, row: ReleaseRow, plan: Plan) {
-    if (
-      row.current
-        ? !config.combined?.()?.readers(caller.memberId, plan.requirements)
-        : !holds(plan.combinedId!)
-    )
-      changed();
+  /** Until it goes live, both approvals must hold. After that, the caller still needs any share that covers a deploy. */
+  function combinedStands(caller: PluginCaller, row: ReleaseRow, plan: Plan, graph: Graph, now: number) {
+    const asker = { caller: caller.memberId, passkey: caller.passkey ?? false };
+    const covered = () =>
+      askableVerdict(graph, asker, plan.requirements, plan.askable ?? [], now).verdict !== "refuse" ||
+      !!config.combined?.()?.readers(caller.memberId, plan.requirements);
+    if (!(row.current ? covered() : holds(plan.combinedId!))) changed();
     return false;
   }
   /** The ordinary rule. true: only an inspection may go on, because the caller has to confirm with a passkey. */
@@ -754,7 +754,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     );
     const hostnames = [...new Set(manifest.hostnames ?? present)];
     const moving = workloadDriver(card) !== "site";
-    if (combined && (placeId !== PLACE_EDGE_ID || moving || drop)) changed();
+    if (combined && (placeId !== PLACE_EDGE_ID || moving || drop))
+      throw new PluginError("refused", refusalSentence({ reason: "site-deploys-only" }));
     if ((moving || placeId !== PLACE_EDGE_ID) && !hostnames.length)
       throw new PluginError("invalid", "Give the replacement Site a hostname.");
     validateDestination(graph, card, placeId, hostnames, caller.memberId);
@@ -780,9 +781,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     const beforeDigest = await jobSpecHash(before);
     /**
      * The release that this deploy started already, also from another client. Its start used the approval up, so it must
-     * not ask again. One that can never go live makes room for the next.
+     * not ask again. One that can never go live makes room for the next. `found`: the predecessor as it is now, which
+     * can change outside of the graph.
      */
-    const startedRow = () => {
+    const startedRow = (found?: Pick<Plan, "retire" | "previousMachineSite">) => {
       const row = sql
         .exec<ReleaseRow>(
           `SELECT * FROM site_releases WHERE caller=? AND card_id=? AND manifest=? AND state IN ('staging','activating')
@@ -796,8 +798,14 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         .toArray()[0];
       // A lost machine reply can leave the daemon ahead of the graph. Resume the dispatched
       // revision before asking the daemon for a new predecessor.
-      if (row?.state === "activating") verify(caller, row);
-      return row && (row.state === "activating" || stands(caller, row)) ? outcome(row) : null;
+      if (!row) return null;
+      if (row.state === "activating") {
+        verify(caller, row);
+        return outcome(row);
+      }
+      const { retire, previousMachineSite } = planOf(row);
+      const same = found && canonicalJson({ retire, previousMachineSite }) === canonicalJson(found);
+      return same && stands(caller, row) ? outcome(row) : null;
     };
     const begun = startedRow();
     if (begun) return begun;
@@ -841,6 +849,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     const previousMachineSite =
       placeId === PLACE_EDGE_ID ? null : ((await machineSite(placeId, cardId, caller)).current ?? null);
     // A rollback on the machine changes no row here.
+    const started = startedRow({ retire, previousMachineSite });
+    if (started) return started;
     const liveRelease = previousMachineSite ?? head;
     const live = liveRelease ? findRow(cardId, liveRelease) : undefined;
     const now = !moving && (head !== "" || previousMachineSite !== null) ? servedBy(live) : null;
@@ -946,7 +956,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
               now: Date.now(),
               deferUse: true,
               onAsk: (ask: string) => {
-                const data = startedRow();
+                const data = startedRow({ retire, previousMachineSite });
                 if (data) throw new AskPendingSignal({ result: { ok: true, data }, events: [] });
                 if (!reference) return;
                 sql.exec(
@@ -1053,7 +1063,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         names: { readers, asked: [...asked.keys()], heard },
       };
       const binding = await askBinding(key, text, { deploy, digest, requestId: id ?? null });
-      const other = startedRow();
+      const other = startedRow({ retire, previousMachineSite });
       if (other) return other;
       const answer = combined.start(caller, deploy, binding, (combinedId) => ({
         result: { ok: true, data: begin(combinedId) },
@@ -1191,8 +1201,11 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         changed();
       socket = reply["socket"];
     } else await prepareShapes();
+    if (plan.combinedId) await config.combined?.()?.prepare();
     storage.transactionSync(() => {
       if (Date.now() >= deadline) changed();
+      // The passkey settings of the account are no change of the database.
+      held = null;
       const { card: fresh, active } = check();
       const old = capabilityConfig(fresh, "workload") ?? {};
       const kept = plan.retire ? {} : old;
@@ -1210,9 +1223,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       // A page of one file becomes a release. Its old address still answers with the new file.
       delete next["file"];
       const now = Date.now();
-      // A release from before kitshn used its approval up at the start.
+      // A release from before kitshn used its approval up at the start. `check` verified it.
       if (plan.approvalId && decodeSpec(store.getAsk(sql, plan.approvalId)!.spec).usedAt === null)
-        spendApproval(sql, plan.approvalId, now);
+        markUsed(sql, plan.approvalId, now);
       const writer = new Writer(sql);
       if (placeId !== fresh.placeId) writer.cardRow(card.id, { ...fresh, placeId });
       writer.capability(card.id, "workload", {

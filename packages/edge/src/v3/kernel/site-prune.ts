@@ -162,6 +162,8 @@ function pageEnds(
     .map(({ id }) => store.getAsk(sql, id)!);
   if (!asks.some((ask) => ask.shape === "card.create")) return null;
   return Math.max(
+    // A deploy that started can go on for a day, also after its request ended.
+    ...drafts.map(({ ends }) => ends),
     ...asks.map((ask) => {
       const { revoked, superseded, answer } = decodeSpec(ask.spec);
       return ask.state === "denied" || revoked || superseded

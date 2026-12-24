@@ -2057,7 +2057,9 @@ function selfCheckedRefusal(
   const id = isRecord(call.input) ? call.input["cardId"] : undefined;
   const graph = loadGraph(sql);
   if (typeof id !== "string" || !graph.cards.has(id as CardId)) return error;
-  const need: Requirement = { ...cardTarget(id as CardId), level: call.op.level, op: call.name };
+  // Each step of a release needs what its start needed.
+  const op = call.name.startsWith("release.") ? "release.deploy" : call.name;
+  const need: Requirement = { ...cardTarget(id as CardId), level: call.op.level, op };
   const verdict = evaluateRule(
     graph,
     { caller: caller.memberId, passkey: caller.passkey, requirements: [need] },

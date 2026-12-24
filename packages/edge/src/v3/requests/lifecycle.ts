@@ -374,6 +374,24 @@ export class Requests {
       if (this.authority.visible(review, actor) !== true) return null;
       const actions: RequestAction[] = ["approve", "deny", "verify", "attest"];
       const mine = actor.leaf === review.origin.caller;
+      const rows = review.rows.map((row) => {
+        const choices = closed ? [] : actions.filter((a) => this.allowed(review, row, actor, a));
+        return {
+          id: row.id,
+          kind: row.kind,
+          label: row.label,
+          answered: complete(row),
+          validUntil: row.answer?.validUntil ?? null,
+          actions: choices,
+          nonce: choices.length ? row.nonce : null,
+        };
+      });
+      // The lines are for whoever decides. The caller of an ordinary request does not read them either.
+      const decides =
+        !mine ||
+        rows.some((row) => row.actions.length > 0) ||
+        review.rows.some((row) => verifies(row) || row.answer?.leaf === actor.leaf);
+      const decision = review.decision;
       return {
         id,
         installation: review.origin.installation,
@@ -383,22 +401,13 @@ export class Requests {
         op: review.op,
         target: review.target,
         text: review.text,
-        effects: review.effects,
-        ...(review.decision ? { decision: review.decision } : {}),
+        effects: decides ? review.effects : [],
+        ...(decision
+          ? { decision: decides ? decision : { ...decision, headline: null, lines: [], access: null } }
+          : {}),
         expiresAt: review.expiresAt,
         state: state(snapshot),
-        rows: review.rows.map((row) => {
-          const choices = closed ? [] : actions.filter((a) => this.allowed(review, row, actor, a));
-          return {
-            id: row.id,
-            kind: row.kind,
-            label: row.label,
-            answered: complete(row),
-            validUntil: row.answer?.validUntil ?? null,
-            actions: choices,
-            nonce: choices.length ? row.nonce : null,
-          };
-        }),
+        rows,
       };
     });
   }

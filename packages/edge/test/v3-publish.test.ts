@@ -880,6 +880,26 @@ describe("what R2 keeps of a Site", () => {
     },
   );
 
+  it("keeps an empty page while a deploy that started can still bring its files", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), (instance) => instance.stopReconciler());
+    const input = await draft({ "index.html": "one" });
+    await approve(object, (await op(object, agent, "card.create", input)).askId);
+    const { cardId } = (await op(object, agent, "card.create", input)).data;
+    expect((await op(object, agent, "release.cancel", { requestId: input.siteDrop.requestId })).ok).toBe(
+      true,
+    );
+    const update = await next(object, agent, cardId, { "index.html": "two" });
+    await approve(object, update.reply.askId);
+    const { data } = await update.deploy();
+    await inDb(object, (sql) => {
+      sql.exec("UPDATE asks SET expires_at=1");
+      pruneAt(sql, cardId, 0);
+    });
+    await prune(object, Date.now());
+    expect(await update.finish(data)).toMatchObject({ ok: true });
+  });
+
   it("gives an upload that a newer version overtook a day, and never cuts one off", async () => {
     const { object, cardId } = await start();
     const old = (await next(object, ana, cardId, site("old"))).reply.data;
