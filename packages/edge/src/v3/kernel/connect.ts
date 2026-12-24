@@ -1,4 +1,7 @@
 import { dailyLimit } from "../plan-limit.ts";
+import { KITSHN_FEATURES, LOGIN_PASSKEY_PATH, type ActiveConfig } from "@kitshn/core/active-site";
+import { decodeJwt } from "jose";
+import type { ContentLogin } from "../shared/content-login.ts";
 import {
   currentProjection,
   externalFacts,
@@ -37,6 +40,7 @@ import {
   ownerPlace,
   placeGrantTable,
   runsOn,
+  type JsonObject,
   type Card,
   type CardId,
   type CardIssue,
@@ -74,6 +78,8 @@ import {
   V3_PROTOCOL,
   isRelease,
   speaksEventJobs,
+  speaksSiteCalls,
+  provesPasskey,
   speaksUpdateReceipt,
   speaksIdentityProjection,
   speaksCopies,
@@ -1989,6 +1995,9 @@ export class ConnectBridge {
           ...(projection?.tables(placeId, at, mode) ?? placeGrantTable(graph, placeId, at, mode)).values(),
         ].map((table) => ({
           ...table,
+          ...(table.activeSite && !speaksSiteCalls(attachment.protocol ?? "")
+            ? { activeSite: { ...table.activeSite, config: withoutSiteCalls(table.activeSite.config) } }
+            : {}),
           ...(table.cardId === placeId && bindings.length
             ? {
                 gatewayRoutes: projection
@@ -2688,6 +2697,28 @@ export class ConnectBridge {
     return true;
   }
 
+  /** A machine that waits for its update cannot serve these features of a Site. An offline one gets them once it has it. */
+  requireSiteCalls(placeId: CardId, active: ActiveConfig): void {
+    const socket = this.socketOf(placeId);
+    const asked = KITSHN_FEATURES.filter((feature) => active[feature] !== undefined);
+    if (asked.length > 0 && socket !== null && !speaksSiteCalls(socket.attachment.protocol ?? ""))
+      throw new PluginError(
+        "invalid",
+        `The machine ${placeId} cannot run ${asked.join(", ")} for a Site yet. Its next update of kitshn brings them. Then deploy again.`,
+      );
+  }
+
+  /** Whether this login proves a passkey for a card of the machine, by the rule that the machine itself uses. */
+  provesPasskey(placeId: CardId, cardId: CardId, login: ContentLogin, now: number): boolean {
+    const sql = this.ctx.storage.sql;
+    const projection = currentProjection(sql, true);
+    const graph = projection?.facts ?? loadGraph(sql);
+    const card = cardAccess(sql, graph, placeId, now, this.machineAccess, projection).find(
+      (each) => each.cardId === cardId,
+    );
+    return card !== undefined && provesPasskey(card.audiences, decodeJwt(login.token), login.email);
+  }
+
   /** Whether the connected daemon of the place runs the command of an event as a Job. */
   takesRuns(placeId: CardId): boolean {
     return speaksEventJobs(this.socketOf(placeId)?.attachment.protocol ?? "");
@@ -2902,6 +2933,12 @@ function accessRows(sql: SqlStorage) {
   return rows;
 }
 
+/** What an older daemon can serve of a Site, so that its state, rows and files go on. */
+const withoutSiteCalls = (config: JsonObject): JsonObject =>
+  Object.fromEntries(
+    Object.entries(config).filter(([key]) => !(KITSHN_FEATURES as readonly string[]).includes(key)),
+  );
+
 /** Only a reconciled binding can grant card access. A stale row can still conflict with a path. */
 export function cardAccess(
   sql: SqlStorage,
@@ -2929,6 +2966,10 @@ export function cardAccess(
     const audiences = [...new Set(matches.map((row) => row.aud))].sort().map((aud) => {
       const plain = { aud, passkey: false };
       const row = matches.find((r) => r.aud === aud)!;
+      // K-415: the passkey login of a public Site is an application of its own. A shared AUD proves nothing.
+      const login = row.domain.endsWith(LOGIN_PASSKEY_PATH);
+      if (login && !store.identityEnabled(sql) && !rows.some((other) => other !== row && other.aud === aud))
+        return { aud, passkey: true };
       if (!proofs || !row.policies || !row.keys || rows.some((other) => other !== row && other.aud === aud))
         return plain;
       const interval = proofs.interval(
@@ -2937,6 +2978,7 @@ export function cardAccess(
         !!projection,
       );
       if (!interval) return plain;
+      if (login) return { ...plain, passkeyAfter: interval.after, passkeyBefore: interval.before };
       const access = projection?.access(card.id, now, pauseModeOf(sql)) ?? compileAccess(graph, card.id, now);
       if (access.bypass || !access.allow.length) return plain;
       const after = Math.max(interval.after, (cutoff ??= Math.floor(signedOutAt(sql) / 1000)));

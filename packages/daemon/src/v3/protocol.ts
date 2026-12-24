@@ -7,6 +7,7 @@ import {
   CARD_ISSUE_MAX_PER_CARD,
   TUNNEL_STATES,
   COMMIT_SHA,
+  EMAIL_PATTERN,
   COMPOSE_HOST_ACCESS_MAX,
   COPY_NAME,
   DAEMON_VERIFIERS,
@@ -41,6 +42,7 @@ import {
 } from "@kitshn/core";
 import { PLUGIN_NAME } from "@kitshn/core/attest";
 import { Schema } from "effect";
+import type { JWTPayload } from "jose";
 
 /**
  * The protocol that the daemon names in its `answer`. A Worker that sees another major, or a version before 4.8, uses the
@@ -68,8 +70,12 @@ import { Schema } from "effect";
  *
  * Minor 4.14 runs the command of an event as a Job, for a GitHub event in a checkout of its commit. An older daemon gets
  * no run of an event until it has its update (`speaksEventJobs`): it would run the command in the home folder.
+ *
+ * Minor 4.16 passes the calls of hooks, op buttons and notifications of its Sites on to kitshn, and writes the rows of
+ * their inbound webhooks. An older daemon would serve no data at all for a Site with such a feature, so it never gets to
+ * see one (`speaksSiteCalls`). 4.15 belongs to the files of a release.
  */
-export const V3_PROTOCOL = "4.14.0";
+export const V3_PROTOCOL = "4.16.0";
 /** The `installation` of a machine that joined before its daemon named one. */
 export const FIRST_INSTALLATION = "first";
 /**
@@ -97,6 +103,9 @@ function atLeast(protocol: string, major: number, minor: number): boolean {
 
 /** Whether a daemon that named `protocol` runs the command of an event as a Job (4.14 or later). */
 export const speaksEventJobs = (protocol: string) => atLeast(protocol, 4, 14);
+
+/** Whether a daemon that named `protocol` serves a Site with hooks, op buttons, webhooks, notifications or crons (4.16). */
+export const speaksSiteCalls = (protocol: string) => atLeast(protocol, 4, 16);
 
 /** Whether a daemon that named `protocol` says that it has an `update` job (4.10 or later). */
 export const speaksUpdateReceipt = (protocol: string) => atLeast(protocol, 4, 10);
@@ -260,6 +269,18 @@ export const CardGrants = Schema.Struct({
       config: Schema.JsonObject,
       everyoneLevel: Schema.NullOr(Level),
       paused: Schema.Boolean,
+      /** By leaf. A machine of an older kitshn knows a visitor as the login alone. */
+      people: Schema.optionalKey(
+        Schema.Record(
+          StoredId,
+          Schema.Struct({
+            principalId: MemberId,
+            name: Schema.String,
+            kind: Text,
+            sets: Schema.Array(MemberId),
+          }),
+        ),
+      ),
     }),
   ),
 });
@@ -304,6 +325,50 @@ export const CardAccess = Schema.Struct({
   hookClientId: Schema.optionalKey(Text),
 });
 export type CardAccess = typeof CardAccess.Type;
+
+/** Only a login after this second can prove the passkey that this person needs here; undefined: none can. */
+export function passkeyCutoff(entry: CardAccess["audiences"][number], email: string) {
+  if (!entry.passkeyFor) return entry.passkeyAfter;
+  if (
+    entry.passkey ||
+    entry.passkeyAfter !== undefined ||
+    !entry.passkeyFor.emails.includes(email.toLowerCase())
+  )
+    return undefined;
+  return entry.passkeyFor.after;
+}
+
+/** Whether the token of a login proves a passkey for a card, as `cardAccess` of kitshn describes its applications. */
+export function provesPasskey(
+  audiences: CardAccess["audiences"],
+  payload: JWTPayload,
+  email: string,
+): boolean {
+  // jose accepts any overlap. Proof must identify one application and one rule for it.
+  const tags = typeof payload.aud === "string" ? [payload.aud] : (payload.aud ?? []);
+  if (tags.length !== 1) return false;
+  const matches = audiences.filter(({ aud }) => aud === tags[0]);
+  if (matches.length !== 1) return false;
+  const entry = matches[0]!;
+  const { passkeyBefore } = entry;
+  const passkeyAfter = passkeyCutoff(entry, email);
+  if (passkeyAfter === undefined) return entry.passkey && !entry.passkeyFor && passkeyBefore === undefined;
+  const { iat, exp } = payload;
+  const now = Math.floor(Date.now() / 1000);
+  return (
+    iat !== undefined &&
+    Number.isSafeInteger(iat) &&
+    iat > passkeyAfter &&
+    passkeyBefore !== undefined &&
+    iat < passkeyBefore &&
+    iat <= now &&
+    exp !== undefined &&
+    Number.isSafeInteger(exp) &&
+    exp > now &&
+    EMAIL_PATTERN.test(email) &&
+    (payload["common_name"] === undefined || payload["common_name"] === "")
+  );
+}
 
 /** The Access service token client id of a machine and its place. A client id is no secret. */
 export const PlaceClient = Schema.Struct({ placeId: CardId, clientId: Text });

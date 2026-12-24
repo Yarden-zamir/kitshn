@@ -2,7 +2,6 @@
 // `check` for its plugins from it, so no plugin parses an Access token or evaluates a Wire. Only full-level, no-ask
 // grants of persons, tokens and places reach `check`. Client permissions stay separate from visitor access.
 import {
-  EMAIL_PATTERN,
   ACCOUNT_SLOT_ID,
   accessPathOrder,
   atLeast,
@@ -19,8 +18,8 @@ import {
 } from "@kitshn/core/client";
 import { createHash } from "node:crypto";
 import { type AttestPayload, attestedExternalId, attestedGroupName } from "@kitshn/core/attest";
-import { type JWTPayload, type JWTVerifyGetKey, createRemoteJWKSet, jwtVerify } from "jose";
-import type { CardAccess, Checked, PlaceClient } from "./protocol.ts";
+import { type JWTVerifyGetKey, createRemoteJWKSet, jwtVerify } from "jose";
+import { type CardAccess, type Checked, type PlaceClient, passkeyCutoff, provesPasskey } from "./protocol.ts";
 
 /** One concrete slot op: `accounts.use.<slotId>`, never the `accounts.use.*` pattern of a Wire. */
 export const ACCOUNT_USE_OP = new RegExp(`^accounts\\.use\\.${ACCOUNT_SLOT_ID.source.slice(1, -1)}$`);
@@ -350,44 +349,6 @@ export const accessKeys = (teamDomain: string): JWTVerifyGetKey => {
 
 export const ACCESS_TOKEN_HEADER = "cf-access-jwt-assertion";
 
-function cutoff(entry: CardAccess["audiences"][number], email: string) {
-  if (!entry.passkeyFor) return entry.passkeyAfter;
-  if (
-    entry.passkey ||
-    entry.passkeyAfter !== undefined ||
-    !entry.passkeyFor.emails.includes(email.toLowerCase())
-  )
-    return undefined;
-  return entry.passkeyFor.after;
-}
-
-function provesPasskey(audiences: CardAccess["audiences"], payload: JWTPayload, email: string): boolean {
-  // jose accepts any overlap. Proof must identify one application and one rule for it.
-  const tags = typeof payload.aud === "string" ? [payload.aud] : (payload.aud ?? []);
-  if (tags.length !== 1) return false;
-  const matches = audiences.filter(({ aud }) => aud === tags[0]);
-  if (matches.length !== 1) return false;
-  const entry = matches[0]!;
-  const { passkeyBefore } = entry;
-  const passkeyAfter = cutoff(entry, email);
-  if (passkeyAfter === undefined) return entry.passkey && !entry.passkeyFor && passkeyBefore === undefined;
-  const { iat, exp } = payload;
-  const now = Math.floor(Date.now() / 1000);
-  return (
-    iat !== undefined &&
-    Number.isSafeInteger(iat) &&
-    iat > passkeyAfter &&
-    passkeyBefore !== undefined &&
-    iat < passkeyBefore &&
-    iat <= now &&
-    exp !== undefined &&
-    Number.isSafeInteger(exp) &&
-    exp > now &&
-    EMAIL_PATTERN.test(email) &&
-    (payload["common_name"] === undefined || payload["common_name"] === "")
-  );
-}
-
 /**
  * Verifies the Access token of a request to a card. A person token has an `email`; a service token has the client
  * id as `common_name` and no email. Returns null for a missing or invalid token.
@@ -419,7 +380,7 @@ export async function verifyVisitor(
     const observed = () =>
       tags?.length === 1 ? access.audiences(cardId).find((a) => a.aud === tags[0]) : undefined;
     const entry = observed();
-    const after = entry && cutoff(entry, email);
+    const after = entry && passkeyCutoff(entry, email);
     if (
       entry?.passkeyBefore !== undefined &&
       after !== undefined &&

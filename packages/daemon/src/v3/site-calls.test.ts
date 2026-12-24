@@ -1,0 +1,303 @@
+import { SITE_ANSWER_HEADER, SITE_CALL_HEADER, type SiteCall } from "@kitshn/core/active-site";
+import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
+import { mkdirSync, readFileSync } from "node:fs";
+import { describe, expect, it, onTestFinished } from "vitest";
+import type { SiteSubmission } from "../../../edge/src/v3/site/submissions.ts";
+import { AccessTable, GrantTable, type PlacedGrants } from "./grants.ts";
+import { PluginHost } from "./plugin.ts";
+import { siteDataOf, visitOf } from "./plugins/site-active.ts";
+import { siteFolderOf, sitePlugin, siteSocketOf } from "./plugins/site.ts";
+import { siteCalls } from "./site-calls.ts";
+import { C, owner, tempFolder, until } from "./testkit.ts";
+
+/** A Site on this machine and the kitshn behind it: what stays here, what goes there, and what a visitor gets without it. */
+
+const TEAM = "team.example.com";
+const { publicKey, privateKey } = await generateKeyPair("RS256");
+const jwks = createLocalJWKSet({ keys: [{ ...(await exportJWK(publicKey)), kid: "k", alg: "RS256" }] });
+const token = (email: string, aud = "aud") =>
+  new SignJWT({ email })
+    .setProtectedHeader({ alg: "RS256", kid: "k" })
+    .setIssuer(`https://${TEAM}`)
+    .setAudience(aud)
+    .setIssuedAt()
+    .setExpirationTime("5m")
+    .sign(privateKey);
+
+const CONFIG = {
+  state: true,
+  kv: true,
+  uploads: { enabled: true, create: "use" },
+  hooks: { go: { target: { kind: "card", cardId: "app", path: "/in" } } },
+  inbound: {
+    in: {
+      auth: { secretStore: { storeId: "vault", key: "K" } },
+      target: { kind: "collection", collection: "notes" },
+    },
+  },
+  collections: { notes: { rules: { read: "view", create: "use", update: "author", delete: "author" } } },
+};
+const PERSON = { principalId: "ana", name: "Ana", kind: "identity", sets: ["all:people"] };
+
+type Answer = (path: string, request: Request) => Response | Promise<Response>;
+
+async function board(answer: Answer = () => new Response("down", { status: 502 })) {
+  const data = tempFolder();
+  const id = C("board");
+  const grants = new GrantTable();
+  const access = new AccessTable();
+  access.replace(TEAM, [
+    {
+      cardId: id,
+      audiences: [
+        { aud: "aud", passkey: false },
+        { aud: "aud-passkey", passkey: true },
+      ],
+    },
+  ]);
+  /** `people`: whether kitshn says yet who stands behind the logins. */
+  const grant = (people: boolean) =>
+    grants.replace(
+      [
+        {
+          cardId: id,
+          public: true,
+          rows: ["laptop", "phone"].map((name) => ({
+            leafId: name,
+            verifier: "person",
+            externalId: `${name}@x.io`,
+            level: "use",
+            needsPasskey: false,
+          })),
+          activeSite: {
+            config: CONFIG,
+            everyoneLevel: "view",
+            paused: false,
+            ...(people ? { people: { laptop: PERSON, phone: PERSON } } : {}),
+          },
+        } as unknown as PlacedGrants,
+      ],
+      people ? "with" : "without",
+    );
+  grant(true);
+  const sent: { path: string; request: Request; text: string }[] = [];
+  const fetcher = (async (input: URL, init: RequestInit) => {
+    const request = new Request(input.href, init);
+    sent.push({ path: input.pathname, request, text: await request.clone().text() });
+    return answer(input.pathname, request);
+  }) as unknown as typeof fetch;
+  const events = { takes: true as boolean | null };
+  const plugin = sitePlugin({
+    data,
+    grants,
+    access,
+    keys: () => jwks,
+    calls: siteCalls(
+      { server: "https://kit.example.com", clientId: "m", clientSecret: "s" },
+      () => {},
+      fetcher,
+    ),
+    takes: () => events.takes,
+  });
+  const host = new PluginHost([plugin]);
+  onTestFinished(() => void host.call("site.remove", { cardId: id, caller: owner, input: {} }));
+  // A release folder is all that a Site needs to serve.
+  const folder = tempFolder();
+  mkdirSync(`${folder}/x`);
+  const tar = Bun.spawn(["tar", "-czf", "-", "-C", folder, "."], { stdout: "pipe" });
+  const bytes = new Uint8Array(await new Response(tar.stdout).arrayBuffer());
+  const route = host.session("site.deploy_bundle");
+  if (route.kind !== "builtIn") throw new Error("no built-in Session op");
+  const done = await route.open(
+    { cardId: id, caller: owner, input: { hostnames: ["board.example.com"] } },
+    {
+      write: async () => {},
+      stdin: (async function* () {
+        yield new TextEncoder().encode('{"env":{}}\n');
+        yield bytes;
+      })(),
+      signal: new AbortController().signal,
+    },
+  );
+  expect(done.code).toBe(0);
+  const call = async (path: string, login: string | null, init: RequestInit = {}) => {
+    const response = await fetch(`http://site/_kitshn/${path}`, {
+      method: "POST",
+      redirect: "manual",
+      ...init,
+      headers: {
+        host: "board.example.com",
+        "x-forwarded-proto": "https",
+        origin: "https://board.example.com",
+        "x-kitshn-requested": "1",
+        "content-type": "application/json",
+        cookie: `theme=dark${login === null ? "" : `; CF_Authorization=${login}`}`,
+        ...(init.headers as Record<string, string>),
+      },
+      unix: siteSocketOf(data, id),
+    } as RequestInit);
+    const text = await response.text();
+    const body = text.startsWith("{") ? (JSON.parse(text) as Record<string, any>) : text;
+    return { status: response.status, headers: response.headers, body: body as Record<string, any> };
+  };
+  const post = (path: string, login: string | null, value: unknown, headers = {}) =>
+    call(path, login, { body: JSON.stringify(value), headers });
+  return { data, id, grants, access, grant, sent, events, plugin, host, call, post };
+}
+
+const answered = (value: unknown, status = 200, headers = {}) =>
+  Response.json(value, { status, headers: { [SITE_ANSWER_HEADER]: "1", ...headers } });
+
+describe("a Site on a machine and its kitshn", () => {
+  it("passes on a hook with the login alone, and keeps rows, keys and cookies here", async () => {
+    const site = await board(() =>
+      answered({ status: "delivered" }, 200, {
+        "set-cookie": "CF_Authorization=of-the-machine; Path=/",
+        "x-other": "1",
+      }),
+    );
+    const login = await token("laptop@x.io");
+    expect((await site.post("data/notes", login, { text: "private" })).status).toBe(201);
+    expect((await site.call("state", null, { method: "GET" })).status).toBe(200);
+    site.events.takes = false;
+    expect(site.sent.filter(({ path }) => path === "/connect/site")).toEqual([]);
+
+    const hook = await site.post("hook/go", login, { a: 1 });
+    expect([hook.status, hook.body]).toEqual([200, { status: "delivered" }]);
+    expect([hook.headers.get("set-cookie"), hook.headers.get("x-other")]).toEqual([null, null]);
+    const { request, text } = site.sent.at(-1)!;
+    expect(text).toBe('{"a":1}');
+    expect(request.headers.get("cf-access-client-id")).toBe("m");
+    const passed = JSON.parse(atob(request.headers.get(SITE_CALL_HEADER)!)) as SiteCall;
+    expect(passed).toMatchObject({
+      cardId: "board",
+      url: "https://board.example.com/_kitshn/hook/go",
+      method: "POST",
+      headers: { cookie: `CF_Authorization=${login}`, origin: "https://board.example.com" },
+    });
+    expect(JSON.stringify(passed)).not.toContain("theme");
+    // Which recovery it is decides where it goes.
+    await site.post("recovery/prepare", login, { action: "hook", name: "go" });
+    expect(site.sent.at(-1)!.text).toBe('{"action":"hook","name":"go"}');
+    const before = site.sent.length;
+    const row = await site.post("recovery/prepare", login, { action: "create", name: "notes" });
+    expect([row.status, site.sent.length]).toEqual([200, before]);
+    expect((await site.call("me", login, { method: "GET" })).body).toMatchObject({
+      ...PERSON,
+      leafId: "laptop",
+      recovery: { actions: expect.arrayContaining(["row.create"]) },
+    });
+  });
+
+  it("says that nothing happened while kitshn is away, and then that nobody can be let in", async () => {
+    const site = await board();
+    const login = await token("laptop@x.io");
+    const hook = await site.post("hook/go", login, {});
+    expect([hook.status, hook.body["error"].code, hook.headers.get("retry-after")]).toEqual([
+      503,
+      "kitshn-away",
+      "10",
+    ]);
+    expect((await site.post("data/notes", login, {})).status).toBe(201);
+    site.grants.authority = () => false;
+    const state = await site.call("state", login, { method: "GET" });
+    expect([state.status, state.body["error"].code]).toEqual([503, "kitshn-away"]);
+  });
+
+  it("writes the row of a webhook here once kitshn knows its secret, and nothing without an answer", async () => {
+    let up = true;
+    const site = await board(async (_path, request) =>
+      up
+        ? Response.json({ matches: ((await request.json()) as { token: string }).token === "right" })
+        : new Response("<html>limit</html>", { status: 429 }),
+    );
+    site.events.takes = false;
+    const send = (secret: string) =>
+      site.post("in/in", null, { text: "private" }, { authorization: `Bearer ${secret}` });
+    expect((await send("right")).status).toBe(201);
+    expect((await send("wrong")).status).toBe(401);
+    expect(site.sent.map(({ path }) => path)).toEqual(["/connect/site/secret", "/connect/site/secret"]);
+    expect(site.sent.map(({ text }) => text).join()).not.toContain("private");
+    up = false;
+    expect((await send("right")).status).toBe(503);
+    const { body } = await site.call("data/notes", null, { method: "GET" });
+    expect(body["rows"]).toHaveLength(1);
+  });
+
+  it("gives a person what the login that they use wrote before", async () => {
+    const site = await board();
+    site.events.takes = false;
+    site.grant(false);
+    const laptop = await token("laptop@x.io");
+    const phone = await token("phone@x.io");
+    const made = await site.post("data/notes?id=old", laptop, { text: "mine" });
+    expect(made.body).toMatchObject({ createdBy: "laptop" });
+    const put = { method: "PUT", body: '"blue"' };
+    expect((await site.call("kv/me/color", laptop, put)).status).toBe(200);
+    site.grant(true);
+    const edit = { method: "PATCH", body: '{"text":"still mine"}' };
+    expect((await site.call("data/notes/old", phone, edit)).status).toBe(403);
+    expect(await site.call("data/notes/old", laptop, edit)).toMatchObject({
+      status: 200,
+      body: { createdBy: "ana" },
+    });
+    // From now on it belongs to the person, on each login.
+    expect((await site.call("data/notes/old", phone, edit)).status).toBe(200);
+    expect((await site.call("kv/me/color", phone, { method: "GET" })).body).toMatchObject({ value: "blue" });
+  });
+
+  it("reports a new row or file only while somebody wants it, and again until kitshn has it", async () => {
+    let reply: Response | null = null;
+    const site = await board(() => reply?.clone() ?? new Response("down", { status: 502 }));
+    const login = await token("laptop@x.io");
+    const events = () =>
+      site.sent
+        .filter(({ path }) => path === "/connect/site/event")
+        .map(({ text }) => JSON.parse(text) as SiteSubmission);
+    site.events.takes = false;
+    await site.post("data/notes?id=unwanted", login, {});
+    // Without kitshn it waits, also over a restart of the daemon.
+    site.events.takes = null;
+    await site.post("data/notes?id=one", login, {});
+    expect(events()).toEqual([]);
+    site.events.takes = true;
+    site.plugin.wake();
+    await until(() => events().length === 1);
+    expect(events()[0]).toMatchObject({ siteId: "board", collection: "notes", rowId: "one", cause: null });
+    // The answer got lost, so the same event goes again later. A new one waits behind it.
+    reply = Response.json({ reply: "ack" });
+    const file = await site.call("uploads?filename=scan.pdf", login, {
+      body: "%PDF",
+      headers: { "content-type": "application/pdf", "content-length": "4" },
+    });
+    expect(file.status).toBe(201);
+    const { id } = file.body as unknown as { id: string };
+    const path = site.plugin.uploadFile(site.id, id)!;
+    expect(readFileSync(path, "utf8")).toBe("%PDF");
+    expect(path.startsWith(siteDataOf(siteFolderOf(site.data, site.id)))).toBe(true);
+    expect(site.plugin.uploadFile(site.id, "gone")).toBeNull();
+    expect(events()).toHaveLength(1);
+  });
+
+  it("takes the passkey login of a public Site, and answers the calls of kitshn itself", async () => {
+    const site = await board();
+    const login = await token("laptop@x.io", "aud-passkey");
+    const back = await site.call("login/passkey?next=/a", login, { method: "GET" });
+    expect([back.status, back.headers.get("location")]).toEqual([302, "/a"]);
+    expect(back.headers.get("set-cookie")).toContain(`__Host-kitshn-passkey-token=${login}`);
+    const request = new Request("https://board.example.com/_kitshn/me", {
+      headers: { cookie: `__Host-kitshn-passkey-token=${login}` },
+    });
+    const config = { state: true };
+    const found = await visitOf(site.grants, site.access, site.id, config, request, () => jwks);
+    expect(found!.visit.caller).toMatchObject({ passkey: true, principalId: "ana" });
+    expect(found!.visit.logins).toEqual({ plain: true, passkey: true });
+
+    const data = (call: string, ...args: unknown[]) =>
+      site.host.call("site.data", { cardId: site.id, caller: owner, input: { call, args } });
+    const key = { scope: "shared", key: "k", change: { kind: "put", value: 1 }, ifMatch: null, by: "ana" };
+    expect(await data("write", key)).toMatchObject({ ok: true });
+    expect(await data("read", "shared", "k")).toMatchObject({ value: 1 });
+    await expect(data("runQuery", "SELECT 1", {})).rejects.toThrow();
+  });
+});

@@ -26,8 +26,11 @@
   },
   "exports": {
     "./reads": "./src/v3/shared/reads.ts",
+    "./content-login": "./src/v3/shared/content-login.ts",
     "./site-data": "./src/v3/shared/site-data.ts",
+    "./site-machine": "./src/v3/site/machine.ts",
     "./site-router": "./src/v3/shared/site-router.ts",
+    "./site-submissions": "./src/v3/site/submissions.ts",
     "./store-env": "./src/v3/shared/store-env.ts"
   },
   "version": "0.0.0"

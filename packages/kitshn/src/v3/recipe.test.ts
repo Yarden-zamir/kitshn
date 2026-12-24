@@ -188,12 +188,12 @@ describe("validateRecipe", () => {
     expect(validateRecipe({})).toHaveLength(1);
   });
 
-  it("gives a site on a machine data, but none of the features that run on place-edge only", () => {
+  it("gives a site on a machine every feature, but no query that could hold up its daemon", () => {
     const site = (active: unknown) => withApp({ site: { output: "dist", runsOn: ["home"], active } });
     expect(issuesOf(site({ kv: true, live: true, uploads: { enabled: true } }))).toEqual([]);
-    expect(issuesOf(site({ kv: true, notify: { enabled: true, recipients: ["family"] } }))).toEqual([
-      "app.site.active",
-    ]);
+    expect(issuesOf(site({ kv: true, notify: { enabled: true, recipients: ["family"] } }))).toEqual([]);
+    const sql = "WITH n AS (SELECT 1) SELECT * FROM n";
+    expect(issuesOf(site({ kv: true, queries: { loop: { sql } } }))).toEqual(["app.site.active"]);
   });
 
   it("needs exactly one plugin field", () => {

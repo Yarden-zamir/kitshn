@@ -271,9 +271,19 @@ function notReleasable(card: Card, from: ReturnType<typeof workloadDriver>, call
   return `${card.id} runs ${from}, and kitshn moves only Compose and Worker apps to a Site. ${siteCard}`;
 }
 
+/** `runsOn` picks the machine of a new Site. The move of a live one comes later (#912). */
+const staysAtCloudflare = (cardId: CardId) =>
+  `${cardId} runs at Cloudflare, and kitshn cannot move a Site to a machine yet, because its data would stay behind. ` +
+  `Nothing changed. Remove runsOn from its recipe to release it where it is, or give the app a new key to start an empty Site on the machine.`;
+
 function target(config: ReleaseConfig, graph: Graph, card: Card, caller: PluginCaller, manifest: Manifest) {
   const from = workloadDriver(card);
-  if (from === "site" && (!siteFile(card) || isPage(manifest))) return card.placeId ?? PLACE_EDGE_ID;
+  if (from === "site" && (!siteFile(card) || isPage(manifest))) {
+    const placeId = card.placeId ?? PLACE_EDGE_ID;
+    if (placeId === PLACE_EDGE_ID && manifest.runsOn !== undefined)
+      throw new PluginError("invalid", staysAtCloudflare(card.id));
+    return placeId;
+  }
   if (!manifest.move || (from !== "compose" && from !== "cf-worker") || caller.preview)
     throw new PluginError("invalid", notReleasable(card, from, caller));
   const repo = callerRepo(graph, caller.memberId);
@@ -814,6 +824,7 @@ export function releasePlugin(
     if (manifest.active) {
       const problem = placeId === PLACE_EDGE_ID ? null : machineDataProblem(manifest.active);
       if (problem) throw new PluginError("invalid", problem);
+      if (placeId !== PLACE_EDGE_ID) bridge?.requireSiteCalls(placeId, manifest.active);
       requirements.push(
         ...configureNeeds({ cardId, active: manifest.active }).map((n) => ({
           ...n,

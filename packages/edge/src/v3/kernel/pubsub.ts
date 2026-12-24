@@ -232,6 +232,10 @@ export const deliveryProblem = (
   place: CardId,
 ): string | null =>
   privateProblem(graph, sub.owner, JSON.parse(row.event) as EventEnvelope, now) ??
+  (row.target === "machine" &&
+  whereFileIs(graph, JSON.parse(row.event) as EventEnvelope, [place]).length === 0
+    ? FILE_ELSEWHERE
+    : null) ??
   (row.target !== "machine"
     ? eventProblem(graph, sub.owner, sub.spec, now)
     : subscriberProblem(graph, sub.owner, sub.spec, now, place));
@@ -276,8 +280,6 @@ const uploadNeed = (graph: Graph, cardId: CardId): Requirement => ({
  */
 function uploadProblem(graph: Graph, owner: MemberId, cardId: CardId, now: number): string | null {
   const card = graph.cards.get(cardId);
-  if (card !== undefined && machinePlace(card) !== null)
-    return "The page runs on a machine. Only a page that kitshn hosts itself sends site.uploaded.";
   if (activeConfigOf(card)?.uploads?.enabled !== true)
     return "The page takes no uploads. Turn on uploads in its site config first.";
   const need = uploadNeed(graph, cardId);
@@ -287,16 +289,35 @@ function uploadProblem(graph: Graph, owner: MemberId, cardId: CardId, now: numbe
     : lacks;
 }
 
+const FILE_ELSEWHERE =
+  "The page keeps its files on its own machine, so only a handler there gets them. Set runOn to that machine.";
+/** The machines that can get the file of this event: a page on a machine keeps its files there. */
+const whereFileIs = (
+  graph: Graph,
+  { type, subject }: Pick<EventEnvelope, "type" | "subject">,
+  places: readonly CardId[],
+): readonly CardId[] => {
+  const card = namesUpload(type) ? graph.cards.get(subject as CardId) : undefined;
+  const home = card && machinePlace(card);
+  return home ? places.filter((place) => place === home) : places;
+};
+
 /** A subscription on a page that can never send the event is refused at once. A Room can get such a page later. */
 export const uploadSubscriptionProblem = (
   graph: Graph,
   member: MemberId,
   spec: SubscriptionSpec,
   now: number,
-): string | null =>
-  namesUpload(spec.on) && typeof spec.where.subject === "string"
-    ? uploadProblem(graph, member, spec.where.subject as CardId, now)
-    : null;
+): string | null => {
+  const { subject } = spec.where;
+  if (!namesUpload(spec.on) || typeof subject !== "string") return null;
+  const resolved = runsOnMachine(spec.handler) ? resolveRunOn(graph, spec.runOn, null, "without") : null;
+  return resolved !== null &&
+    "places" in resolved &&
+    whereFileIs(graph, { type: spec.on, subject: subject as CardId }, resolved.places).length === 0
+    ? FILE_ELSEWHERE
+    : uploadProblem(graph, member, subject as CardId, now);
+};
 
 /** Whether `member` may see this event in a list: it can hold the name of a key or of a visitor's file. */
 export const showsEvent = (
@@ -1178,6 +1199,12 @@ export class EventEngine {
     // A subscriber that lost the event, or that may not learn what it names, gets nothing and costs no row.
     if (eventProblem(graph, sub.owner, spec, now) !== null) return false;
     if (privateProblem(graph, sub.owner, event, now) !== null) return false;
+    if (
+      runsOnMachine(spec.handler) &&
+      uploadSubscriptionProblem(graph, sub.owner, { ...spec, where: { subject: event.subject } }, now) !==
+        null
+    )
+      return false;
     let target: ExecutionTarget = runsOnMachine(spec.handler) ? "machine" : "edge-op";
     const untrusted = untrustedPullRequest(spec, event);
     const debounceKey = policyKey(spec.debounce, event.data, untrusted);
@@ -1395,6 +1422,12 @@ export class EventEngine {
           : onEdge
             ? { places: [PLACE_EDGE_ID] }
             : authorizedPlaces(graph, sub.owner, sub.spec, now);
+      const { subject } = sub.spec.where;
+      const elsewhere =
+        !onEdge &&
+        typeof subject === "string" &&
+        whereFileIs(graph, { type: sub.spec.on, subject: subject as CardId }, [placeId]).length === 0;
+      if (elsewhere) continue;
       if (
         !onEdge &&
         sub.spec.handler.kind === "recipe" &&
@@ -1450,10 +1483,11 @@ export class EventEngine {
         this.#end(row, "dead", hidden, now);
         continue;
       }
+      if (!onEdge && whereFileIs(graph, rowEvent, [placeId]).length === 0) continue;
       const rowUntrusted = untrustedPullRequest(sub.spec, rowEvent);
       if (row.place_id === null) {
         const eligible = sub.spec.handler.kind === "recipe" ? canRunRecipes : isOnline;
-        const online = machines.places.filter(
+        const online = whereFileIs(graph, rowEvent, machines.places).filter(
           (place) => place === placeId || (eligible(place) && takesRuns(place)),
         );
         const once = oneChance(sub.spec);

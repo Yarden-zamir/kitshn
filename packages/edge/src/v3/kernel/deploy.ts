@@ -424,7 +424,7 @@ export interface DeployPluginConfig {
   readonly machineStatus: (placeId: CardId) => PlaceRuntimeInfo;
   readonly bridge: Pick<
     ConnectBridge,
-    "connected" | "sendJob" | "sessionOp" | "machineCall" | "requireFiles"
+    "connected" | "sendJob" | "sessionOp" | "machineCall" | "requireFiles" | "requireSiteCalls"
   > | null;
   readonly publish: (events: readonly Broadcast[]) => void;
   /** Schedules Cloudflare reconciliation after a card/wire mutation. */

@@ -287,6 +287,7 @@ export class TestKitshnV3 extends KitshnV3 {
       connected: (placeId) => this.online.has(placeId),
       sendJob: (...args) => real!.sendJob(...args),
       requireFiles: (...args) => real!.requireFiles(...args),
+      requireSiteCalls: (...args) => real!.requireSiteCalls(...args),
       sessionOp: async (...args) => {
         if (!this.sessionGrant) return real!.sessionOp(...args);
         args[4].withPass?.(this.sessionGrant.jobId);

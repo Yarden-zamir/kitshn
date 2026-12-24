@@ -1,0 +1,193 @@
+import { runInDurableObject } from "cloudflare:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SITE_ANSWER_HEADER, SITE_CALL_HEADER, type SiteCall } from "@kitshn/core/active-site";
+import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
+import { putCard } from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
+import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
+import { secretsKey, writeSecret } from "../src/v3/kernel/secrets.ts";
+import type { SiteDO } from "../src/v3/site/do.ts";
+import { putMeta } from "../src/v3/db/store.ts";
+import { accessToken, strangerKeys, stubAccessCerts } from "./access.ts";
+import { runAlarm } from "./alarm.ts";
+import { machine } from "./machine.ts";
+import { kernel, made, op, person, upstream, v3Env, wire } from "./worker.ts";
+
+/** `/connect/site`: what kitshn answers for a Site on a machine, through the production Worker and its kernel. */
+
+beforeEach(() => stubAccessCerts());
+afterEach(() => vi.restoreAllMocks());
+
+const object = (cardId: string) => v3Env.SITE_DO!.getByName(cardId) as unknown as DurableObjectStub<SiteDO>;
+const inKernel = (change: (sql: SqlStorage) => unknown) =>
+  runInDurableObject(kernel(), async (_, state) => void (await change(state.storage.sql)));
+
+/** A private app that a hook may call, with the token that only kitshn holds. */
+async function app(id: string) {
+  await inKernel(async (sql) => {
+    const workload = { driver: "compose", hostname: `${id}.example.com` };
+    putCard(sql, card(id, { capabilities: { workload } }));
+    const token = { id: `st-${id}`, clientId: `${id}.hooks`, clientSecret: `${id}-secret` };
+    const key = await secretsKey(String(v3Env.KITSHN_STORES_KEY));
+    await writeSecret(sql, key, `site-hook-token:${id}`, JSON.stringify(token));
+  });
+}
+const calls = (cardId: string, more: object = {}) => ({
+  target: { kind: "card", cardId, path: "/in" },
+  ...more,
+});
+
+/** A Site on a machine that everybody may open, and Ana, who has two logins and may use it. */
+async function site(name: string, active: object) {
+  const box = await machine(`${name}-box`);
+  const host = `${name}.example.com`;
+  await inKernel((sql) => {
+    const workload = { driver: "site", hostname: host };
+    putCard(sql, card(name, { placeId: box.id, capabilities: { workload } }));
+    sql.exec(
+      "INSERT OR IGNORE INTO cf_objects (kind, key, desired, applied) VALUES ('access_app', ?, NULL, ?)",
+      `host-app:${host}`,
+      JSON.stringify({ id: `app-${host}`, aud: `aud-${host}` }),
+    );
+  });
+  const laptop = `laptop-${name}@example.com`;
+  const phone = `phone-${name}@example.com`;
+  const leafIds = [await person(laptop), await person(phone)];
+  const ana = await made(
+    "member.set",
+    { memberId: null, name: "Ana", kind: "identity", leafIds },
+    "memberId",
+  );
+  await wire(name, "everyone", "view");
+  await wire(name, ana, "use");
+  const configured = await op("site.configure", { cardId: name, active });
+  expect(configured, JSON.stringify(configured)).toMatchObject({ ok: true });
+  const token = (email: string, aud = `aud-${host}`, changes = {}) => accessToken(aud, { email }, changes);
+  /** A visitor of the Site, as the daemon of `from` passes them on. */
+  const call = async (
+    path: string,
+    login: string | null,
+    body: unknown = {},
+    { from = box, method = "POST", cardId = name } = {},
+  ) => {
+    const headers: Record<string, string> = {
+      origin: `https://${host}`,
+      "x-kitshn-requested": "1",
+      "content-type": "application/json",
+      ...(login === null ? {} : { cookie: `CF_Authorization=${login}` }),
+    };
+    const passed: SiteCall = { cardId, url: `https://${host}/_kitshn/${path}`, method, headers };
+    const response = await from.send("/connect/site", {
+      method: "POST",
+      headers: { [SITE_CALL_HEADER]: btoa(JSON.stringify(passed)) },
+      body: JSON.stringify(body),
+    });
+    const text = await response.text();
+    return {
+      status: response.status,
+      answered: response.headers.has(SITE_ANSWER_HEADER),
+      text,
+      body: (text.startsWith("{") ? JSON.parse(text) : null) as Record<string, any> | null,
+    };
+  };
+  return { box, host, ana, laptop, phone, token, call };
+}
+
+describe("a Site on a machine", () => {
+  it("sends its hooks from kitshn, in the name of the person, and gives the machine no key", async () => {
+    await app("ms-app");
+    const seen = upstream(() => new Response("ok"));
+    const board = await site("ms-hooks", {
+      hooks: { now: calls("ms-app"), later: calls("ms-app", { delivery: "queue" }) },
+      crons: { tick: { schedule: "*/5 * * * *", hook: "later" } },
+    });
+    const now = await board.call("hook/now", await board.token(board.phone), { a: 1 });
+    expect(now).toMatchObject({ status: 200, answered: true, body: { status: "delivered" } });
+    expect(seen[0]!.headers.get("cf-access-client-secret")).toBe("ms-app-secret");
+    expect(await seen[0]!.json()).toMatchObject({
+      actor: { principalId: board.ana, name: "Ana", kind: "identity" },
+      cardId: "ms-hooks",
+      payload: { a: 1 },
+    });
+    expect(await board.call("hook/now", null)).toMatchObject({ status: 401, answered: true });
+
+    const queued = await board.call("hook/later", await board.token(board.laptop));
+    expect(queued.status).toBe(202);
+    await runAlarm(object("ms-hooks"));
+    // The same person on another login follows the call.
+    const status = await board.call(
+      `delivery/${queued.body!["deliveryId"]}`,
+      await board.token(board.phone),
+      undefined,
+      { method: "GET" },
+    );
+    expect(status.body).toMatchObject({ hook: "later", status: "delivered" });
+    expect([now, queued, status].map(({ text }) => text).join()).not.toContain("secret");
+
+    // The schedule is at kitshn too, so it runs while the machine is off.
+    await runInDurableObject(object("ms-hooks"), (_: SiteDO, state) =>
+      state.storage.sql.exec("UPDATE cron_state SET next_run_at = 1"),
+    );
+    const before = seen.length;
+    await runAlarm(object("ms-hooks"));
+    await runAlarm(object("ms-hooks"));
+    expect(seen).toHaveLength(before + 1);
+  });
+
+  it("gives nothing to the machine of another Site, a forged login or one that ended", async () => {
+    await app("ms-lock-app");
+    const seen = upstream(() => new Response("ok"));
+    const board = await site("ms-lock", {
+      hooks: { now: calls("ms-lock-app") },
+      inbound: { in: { auth: "wire", target: { kind: "kv", key: "k" } } },
+      kv: true,
+    });
+    const other = await site("ms-lock-other", { kv: true });
+    const good = await board.token(board.laptop);
+    const refused = { status: 403, answered: false, text: "No Site of this machine." };
+    expect(await board.call("hook/now", good, {}, { from: other.box })).toMatchObject(refused);
+    for (const [path, body] of [
+      ["secret", { cardId: "ms-lock", name: "in", token: "x" }],
+      ["event", { id: "e", time: 1, siteId: "ms-lock", cause: null, collection: "c", rowId: "r" }],
+    ] as const) {
+      const init = { method: "POST", body: JSON.stringify(body) };
+      expect((await other.box.send(`/connect/site/${path}`, init)).status, path).toBe(403);
+      expect((await board.box.send(`/connect/site/${path}`, init)).status, path).toBe(200);
+    }
+    const nobody = { status: 401, answered: true, body: { error: { code: "sign-in" } } };
+    for (const [why, login] of Object.entries({
+      forged: await board.token(board.laptop, undefined, { key: strangerKeys.privateKey }),
+      "of another Site": await other.token(board.laptop),
+      "of the map": await accessToken("admin-aud", { email: board.laptop }),
+      expired: await board.token(board.laptop, undefined, { expiresAt: Math.floor(Date.now() / 1000) - 60 }),
+    }))
+      expect(await board.call("hook/now", login), why).toMatchObject(nobody);
+    expect((await board.call("hook/now", good)).status).toBe(200);
+    await inKernel((sql) => putMeta(sql, SIGNED_OUT_KEY, String(Date.now() + 1000)));
+    expect(await board.call("hook/now", good), "after Sign out everywhere").toMatchObject(nobody);
+    await inKernel((sql) => putMeta(sql, SIGNED_OUT_KEY, "0"));
+    expect(seen).toHaveLength(1);
+  });
+
+  it("leaves an older machine what it can do, and says what waits for its update", async () => {
+    await app("ms-old-app");
+    const board = await site("ms-old", { state: true });
+    const grants = async (protocol: string) => {
+      const daemon = await board.box.daemon(protocol);
+      const { tables } = (await daemon.until("grants")) as unknown as {
+        tables: { cardId: string; activeSite?: { config: object } }[];
+      };
+      return { daemon, config: tables.find(({ cardId }) => cardId === "ms-old")?.activeSite?.config };
+    };
+    const old = await grants("4.14.0");
+    const active = { state: true, hooks: { now: calls("ms-old-app") } };
+    const refused = await op("site.configure", { cardId: "ms-old", active });
+    expect(refused.error?.message).toContain("cannot run hooks for a Site yet");
+    old.daemon.socket.close();
+    await vi.waitFor(async () =>
+      expect(await op("site.configure", { cardId: "ms-old", active })).toMatchObject({ ok: true }),
+    );
+    expect((await grants("4.14.0")).config).toEqual({ state: true });
+    expect((await grants(V3_PROTOCOL)).config).toMatchObject({ hooks: { now: {} } });
+  });
+});

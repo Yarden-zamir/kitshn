@@ -462,6 +462,8 @@ export const machineOps = {
 export const RELEASE_CALLS: ReadonlySet<string> = new Set([
   "site.release_ready",
   "site.check_shapes",
+  "site.data",
+  "site.hook_changed",
   "site.activate_release",
   "compose.release_identity",
   "compose.retire_release",

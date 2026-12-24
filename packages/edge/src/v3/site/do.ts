@@ -40,6 +40,7 @@ import {
   type SqlParam,
   type UploadDeleteResult,
   type HookEnvelope,
+  type HookMessage,
 } from "@kitshn/core/active-site";
 import type { JobCause } from "../db/store.ts";
 import {
@@ -166,6 +167,8 @@ interface HookResolver {
   publishSiteSubmission(event: SiteSubmission): Promise<SubmissionReply>;
   resolveHook(siteId: string, hook: string, withTurnstile: boolean): Promise<HookResolution>;
   resolveCron(siteId: string, name: string, scheduledAt: number): Promise<CronFire | "paused" | null>;
+  /** Tells the pages of a Site on a machine what became of a call. */
+  siteHookChanged(siteId: string, message: HookMessage, principal: string | null): Promise<void>;
 }
 
 /** A socket attachment stays far below the 16 KiB limit: V8 may keep a string at 2 bytes per UTF-16 unit. */
@@ -884,8 +887,10 @@ export class SiteDO extends DurableObject {
     let outcome: Pick<DeliveryOutcome, "ok" | "retryable" | "status" | "error" | "completed">;
     let target = { card: row.target_card, place: row.target_place };
     let hold: number | null = null;
+    let onMachine = false;
     try {
       const resolution = await this.resolver().resolveHook(row.site_id, row.hook, false);
+      onMachine = resolution.onMachine === true;
       if (this.time.closed) {
         // The app closed meanwhile. The call did not go out, so it counts as waiting.
         this.inflight.delete(row.id);
@@ -950,7 +955,7 @@ export class SiteDO extends DurableObject {
         );
         this.ctx.storage.sql.exec(PRUNE_FINISHED, KEEP_FINISHED);
         const expired = this.row(row.id);
-        if (expired !== null) this.broadcastHook(expired);
+        if (expired !== null) this.broadcastHook(expired, onMachine);
         return;
       }
       const attempts = row.attempts + 1;
@@ -975,27 +980,26 @@ export class SiteDO extends DurableObject {
       );
       if (status !== "retrying") this.ctx.storage.sql.exec(PRUNE_FINISHED, KEEP_FINISHED);
       const written = this.row(row.id);
-      if (written !== null) this.broadcastHook(written);
+      if (written !== null) this.broadcastHook(written, onMachine);
     } finally {
       this.inflight.delete(row.id);
     }
   }
 
   /** A caller can follow its own deliveries without learning another visitor's activity. */
-  private broadcastHook(row: Omit<DeliveryRow, "payload_json">): void {
-    this.store.broadcastHook(
-      {
-        type: "hook",
-        delivery: {
-          id: row.id,
-          hook: row.hook,
-          status: deliveryOf(row).status,
-          attempts: row.attempts,
-          lastStatus: row.last_status,
-          updatedAt: row.updated_at,
-        },
-      },
-      row.created_by,
+  private broadcastHook(row: Omit<DeliveryRow, "payload_json">, onMachine = false): void {
+    const { id, hook, attempts, last_status: lastStatus, updated_at: updatedAt } = row;
+    const { status } = deliveryOf(row);
+    const message: HookMessage = {
+      type: "hook",
+      delivery: { id, hook, status, attempts, lastStatus, updatedAt },
+    };
+    if (!onMachine) return this.store.broadcastHook(message, row.created_by);
+    // A page that hears nothing still reads the status itself.
+    this.ctx.waitUntil(
+      this.resolver()
+        .siteHookChanged(row.site_id, message, row.created_by)
+        .catch((error: unknown) => console.error(`v3 site hook ${hook} not told to its machine`, error)),
     );
   }
 

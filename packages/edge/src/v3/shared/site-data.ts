@@ -13,6 +13,7 @@ import {
   importProblem,
   meets,
   mergePatch,
+  personalScope,
   receives,
   rowData,
   rowShapeProblem,
@@ -23,9 +24,11 @@ import {
   viewOf,
   type ActiveSiteBackend,
   type Json,
+  type JobCause,
   type KvEntry,
   type KvWrite,
   type KvWriteResult,
+  type HookMessage,
   type LiveMessage,
   type LiveViewer,
   type QueryResult,
@@ -1181,6 +1184,18 @@ export class SiteData {
   // ── Export and import ──────────────────────────────────────────────────────
 
   /** Every KV key, row and upload (without bucket keys), or null when UTF-8 size exceeds `MAX_EXPORT_BYTES`. */
+  /**
+   * What the login `from` made here belongs from now on to `to`, the person behind it. A personal key that the person
+   * already has stays with them, and the one of the login stays in the database.
+   */
+  adopt(from: string, to: string): void {
+    this.sql.transaction(() => {
+      for (const table of ["rows", "uploads"])
+        this.sql.all(`UPDATE ${table} SET created_by=? WHERE created_by=?`, to, from);
+      this.sql.all("UPDATE OR IGNORE kv SET scope=? WHERE scope=?", personalScope(to), personalScope(from));
+    });
+  }
+
   exportSite(): SiteSnapshot | null {
     const [size] = this.sql.all<{ total: number }>(
       `SELECT (SELECT COALESCE(SUM(length(CAST(value_json AS BLOB)) + length(CAST(key AS BLOB)) + 128), 0) FROM kv) +
@@ -1468,7 +1483,7 @@ export class SiteData {
     for (const socket of targets) send(socket, text);
   }
 
-  broadcastHook(message: Extract<LiveMessage, { type: "hook" }>, principal: string | null): void {
+  broadcastHook(message: HookMessage, principal: string | null): void {
     const sockets = this.sockets();
     if (sockets.length === 0) return;
     const text = JSON.stringify(message);
@@ -1517,7 +1532,7 @@ export abstract class DiskSiteBackend implements ActiveSiteBackend {
   stageUpload: ActiveSiteBackend["stageUpload"] = async (request, upload, maxBytes) =>
     this.data.stageUpload(request, upload, maxBytes);
   finishUpload: ActiveSiteBackend["finishUpload"] = async (request, upload, digest, maxBytes) =>
-    this.data.finishUpload(request, upload, digest, maxBytes);
+    this.data.finishUpload(request, upload, digest, maxBytes, () => this.noteUpload(upload));
   retireUploads: ActiveSiteBackend["retireUploads"] = async (removed) => this.data.retireUploads(removed);
   abandonUpload: ActiveSiteBackend["abandonUpload"] = async (object, absent) =>
     this.data.abandonUpload(object, absent);
@@ -1538,25 +1553,34 @@ export abstract class DiskSiteBackend implements ActiveSiteBackend {
     this.data.rateLimit(buckets, windowSec);
   getRow: ActiveSiteBackend["getRow"] = async (collection, id) => this.data.getRow(collection, id);
   listRows: ActiveSiteBackend["listRows"] = async (query) => this.data.listRows(query);
-  writeRow: ActiveSiteBackend["writeRow"] = async (write) => {
-    if (!write.request || write.change.kind !== "create") return this.data.writeRow(write);
+  /** Notes a new row or a finished file for its event, in the transaction that writes it. */
+  protected noteRow(_row: SiteRow, _cause: JobCause | null): void {}
+  protected noteUpload(_upload: SiteUpload): void {}
+  writeRow = async (write: RowWrite, cause: JobCause | null = null): Promise<RowWriteResult> => {
+    if (write.change.kind !== "create") return this.data.writeRow(write);
     let result!: RowWriteResult;
     this.data.sql.transaction(() => {
-      result = this.data.writeRow(write, () => {});
+      result = this.data.writeRow(write, (row) => this.noteRow(row, cause));
     });
     if (result.ok && result.row) this.data.rowCreated(result.row, write.guard.read);
     return result;
   };
   runQuery: ActiveSiteBackend["runQuery"] = async (sql, params) => this.data.runQuery(sql, params);
-  recordUpload: ActiveSiteBackend["recordUpload"] = async (upload, maxTotalBytes, quota) =>
-    this.data.recordUpload(upload, maxTotalBytes, quota);
+  recordUpload: ActiveSiteBackend["recordUpload"] = async (upload, maxTotalBytes, quota) => {
+    let result!: "ok" | "quota";
+    this.data.sql.transaction(() => {
+      result = this.data.recordUpload(upload, maxTotalBytes, quota);
+      if (result === "ok") this.noteUpload(upload);
+    });
+    return result;
+  };
   getUpload: ActiveSiteBackend["getUpload"] = async (id) => this.data.getUpload(id);
   deleteUpload: ActiveSiteBackend["deleteUpload"] = async (id, rule, caller) =>
     this.data.deleteUpload(id, rule, caller);
   uploadStats: ActiveSiteBackend["uploadStats"] = async () => this.data.uploadStats();
   exportSite: ActiveSiteBackend["exportSite"] = async () => this.data.exportSite();
   importSite: ActiveSiteBackend["importSite"] = async (snapshot) => this.data.importSite(snapshot);
-  // Disk backends have no hook delivery service.
+  // kitshn queues the hooks of a Site on a disk, or nobody does.
   delivery: ActiveSiteBackend["delivery"] = async () => null;
   enqueue: ActiveSiteBackend["enqueue"] = async () => null;
   deliveries: ActiveSiteBackend["deliveries"] = async () => [];

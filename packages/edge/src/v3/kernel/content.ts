@@ -13,10 +13,9 @@ import {
   compileAccess,
   effectiveAudience,
   evaluateRule,
-  getLeaf,
   higherLevel,
   isFullGrant,
-  principalOf,
+  sitePerson,
   signedInLevel,
   type Card,
   type CardId,
@@ -506,7 +505,12 @@ export function resolveContent(
  * very host's Active Site (`siteLogins`, K-415), the one app that never holds a plain policy, and only by its exact
  * key. An AUD that any other row also holds stays plain.
  */
-export function accessAudiences(sql: SqlStorage, hostname: string): ContentAudiences {
+export function accessAudiences(
+  sql: SqlStorage,
+  hostname: string,
+  /** The card of the host. Missing: the one that kitshn itself serves there. */
+  card: ReturnType<typeof cardOfHost> = cardOfHost(sql, hostname),
+): ContentAudiences {
   const host = hostname.toLowerCase();
   const rows = sql
     .exec<{ kind: string; key: string; aud: string }>(
@@ -516,7 +520,6 @@ export function accessAudiences(sql: SqlStorage, hostname: string): ContentAudie
     )
     .toArray();
   if (!rows.length) return { login: [], passkey: [] };
-  const card = cardOfHost(sql, hostname);
   const site =
     card !== null &&
     !("broken" in card) &&
@@ -636,6 +639,16 @@ export function resolveActiveSite(
   const card = cardOfHost(sql, hostname);
   if (card !== null && "broken" in card) return { kind: "broken", reason: card.broken };
   if (card === null || workloadDriver(card) !== "site") return { kind: "none" };
+  return siteVisit(sql, card, observedViewer(sql, card, hostname, viewer), service);
+}
+
+/** Who calls the Active Site of a card, wherever it runs. The caller proved the login for this card. */
+export function siteVisit(
+  sql: SqlStorage,
+  card: Card,
+  viewer: ContentViewer,
+  service: string | null = null,
+): ActiveSiteAnswer {
   const config = activeConfigOf(card);
   if (!hasActiveFeatures(config)) return { kind: "none" };
   const projection = currentProjection(sql);
@@ -644,7 +657,6 @@ export function resolveActiveSite(
   if (!graph.cards.has(cardId)) return { kind: "none" };
   const pauseMode = pauseModeOf(sql);
   const lockdown = pauseMode === "lockdown";
-  viewer = observedViewer(sql, card, hostname, viewer);
   const level = (leaf: MemberId | null, passkey: boolean) =>
     projection
       ? projection.siteLevel(cardId, leaf, passkey, viewer.now, pauseMode)
@@ -703,21 +715,10 @@ export function resolveActiveSite(
             passkeyLevel: readClosed ? null : publicLevel,
           }
         : (() => {
-            const principal = principalOf(graph, leafId);
-            const leaf = getLeaf(graph, leafId);
-            const sets = [...graph.members.values()]
-              .filter(
-                (member) => member.kind === "set" && graph.leavesOf.get(member.id)?.has(leafId) === true,
-              )
-              .map((member) => member.id)
-              .sort();
             return {
+              ...sitePerson(graph, leafId),
               signedIn: true,
-              principalId: principal.id,
               leafId,
-              name: principal.name,
-              kind: principal.kind === "identity" ? "identity" : leaf.verifier,
-              sets,
               level: readClosed ? null : memberLevel(leafId, login?.passkey === true),
               passkey: login?.passkey === true,
               passkeyLevel: readClosed ? null : memberLevel(leafId, true),
