@@ -171,7 +171,9 @@ export async function tunnelGate(
     }
     const route = await authorize(req);
     if (!route) {
-      res.writeHead(403);
+      // Without a word from kitshn nobody can be let in, but that is no refusal of this visitor.
+      if (grants.authority()) res.writeHead(403);
+      else res.writeHead(503, { "retry-after": "10" });
       res.end();
       return;
     }
@@ -216,6 +218,9 @@ export async function tunnelGate(
     req.pipe(upstream);
   };
   const server = createServer((req, res) => void forward(req, res).catch(() => res.destroy()));
+  // `cloudflared` uses an idle connection again for up to 90 s. With the default of 5 s, a request that
+  // arrives while this end closes fails with 502.
+  server.keepAliveTimeout = 120_000;
   server.on("upgrade", (req: IncomingMessage, client: Socket, head: Buffer) => {
     client.on("error", () => client.destroy());
     const location = secureAddress(req);

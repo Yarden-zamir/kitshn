@@ -3,12 +3,12 @@ import type { EventPayload } from "@kitshn/core";
 import {
   uploadCard,
   type ActiveSiteBackend,
+  type JobCause,
   type RowWrite,
   type RowWriteResult,
   type SiteRow,
   type SiteUpload,
 } from "@kitshn/core/active-site";
-import type { JobCause } from "../db/store.ts";
 import type { SiteData, SiteVisitors } from "../shared/site-data.ts";
 
 export interface EdgeSiteBackend extends ActiveSiteBackend {
@@ -48,20 +48,23 @@ export const OUTBOX_SCHEMA = `CREATE TABLE IF NOT EXISTS site_outbox (
   due INTEGER NOT NULL
 )`;
 
+/** What the queue needs of a database: a Durable Object has it, and a machine wraps `bun:sqlite` in it. */
+export interface OutboxSql {
+  exec<T extends Record<string, string | number | null>>(
+    text: string,
+    ...params: (string | number)[]
+  ): { toArray(): T[] };
+}
+
 type Pending = { position: number; event: string; due: number };
 
-export function recordSubmission(
-  sql: SqlStorage,
-  siteId: string,
-  row: SiteRow,
-  cause: JobCause | null,
-): void {
+export function recordSubmission(sql: OutboxSql, siteId: string, row: SiteRow, cause: JobCause | null): void {
   const { createdAt: time, collection, id: rowId } = row;
   add(sql, { id: crypto.randomUUID(), time, siteId, collection, rowId, cause });
 }
 
 /** The key of the file names the site, so an older Worker that finishes an upload needs to send nothing new. */
-export function recordUploadEvent(sql: SqlStorage, file: SiteUpload): void {
+export function recordUploadEvent(sql: OutboxSql, file: SiteUpload): void {
   const { id: uploadId, filename, contentType, sizeBytes } = file;
   add(sql, {
     id: crypto.randomUUID(),
@@ -73,23 +76,23 @@ export function recordUploadEvent(sql: SqlStorage, file: SiteUpload): void {
   });
 }
 
-function add(sql: SqlStorage, event: SiteSubmission): void {
+function add(sql: OutboxSql, event: SiteSubmission): void {
   // The row of a burst can be dated slightly ahead of the clock. Its event is still due now.
   sql.exec("INSERT INTO site_outbox (event, due) VALUES (?, ?)", JSON.stringify(event), Date.now());
 }
 
-function first(sql: SqlStorage): Pending | undefined {
+function first(sql: OutboxSql): Pending | undefined {
   return sql.exec<Pending>("SELECT * FROM site_outbox ORDER BY position LIMIT 1").toArray()[0];
 }
 
-export const nextSubmission = (sql: SqlStorage): number | null => first(sql)?.due ?? null;
+export const nextSubmission = (sql: OutboxSql): number | null => first(sql)?.due ?? null;
 
 const DAY = 86_400_000;
 const RETRY = 60_000;
 
 /** Keep the entry through a lost response. Fence stale replies after purge, which can reuse a position. */
 export async function drainSubmissions(
-  sql: SqlStorage,
+  sql: OutboxSql,
   publish: (event: SiteSubmission) => Promise<SubmissionReply>,
   limit: number,
   stopped = () => false,

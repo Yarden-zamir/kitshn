@@ -418,6 +418,34 @@ it("takes the keys that an app holds itself, and an empty vault", async () => {
   });
 });
 
+it("gives a function the code of its deploy and the commit of its event, with one token for each repository", async () => {
+  const linked = (repo: string, repoId: string) => ({ repo: { repo, repoId } });
+  await inDb(object, (sql) => {
+    putCard(sql, card("code", { roomId: "team", capabilities: linked("acme/shop", "777") }));
+    putCard(sql, card("tools", { roomId: "team", capabilities: linked("acme/tools", "778") }));
+  });
+  await runInDurableObject(stub(object), (instance) => instance.online.add("m-a"));
+  const calls = () => runInDurableObject(stub(object), (instance) => instance.githubCalls.splice(0));
+  for (const [repo, code, asked] of [
+    ["code", undefined, ["777 token read"]],
+    ["tools", { token: "t" }, ["777 token read", "778 token read"]],
+  ] as const) {
+    const handler = { kind: "recipe", repo, export: "build", revision: "d".repeat(40) };
+    const spec = build({ handler, secrets: undefined, where: { subject: "code" }, runOn: "m-a" });
+    const { recipe: _, ...own } = spec as Record<string, unknown>;
+    const made = await op(object, ana, "subscriptions.create", own);
+    expect(made).toMatchObject({ ok: true });
+    await calls();
+    await stub(object).githubWebhook(`d-${repo}`, tag("777"));
+    const { data } = await credentials(object, "m-a");
+    expect(data!["repo"]).toMatchObject({ token: "t" });
+    if (code === undefined) expect(data).not.toHaveProperty("code");
+    else expect(data!["code"]).toMatchObject(code);
+    expect(await calls()).toEqual(asked);
+    await op(object, ana, "subscriptions.delete", { subscriptionId: made.data!["subscriptionId"] });
+  }
+});
+
 describe("its own repository", () => {
   it("is known again with the next deploy of an app that does not say whose it is", async () => {
     const other = { ...run(3), externalId: "acme/tools", oidcRepoId: "778" };

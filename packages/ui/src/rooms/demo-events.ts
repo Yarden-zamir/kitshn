@@ -152,7 +152,11 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
     } as DeliveryView;
   };
   const pushed = { repo: "example/riffle", repoId: "101", ref: "refs/heads/main", branch: "main", sha: SHA };
-  const onGitHub = { fallback: true, placeId: "place-edge" as CardId } as const;
+  const onGitHub = {
+    fallback: true,
+    placeId: "place-edge" as CardId,
+    error: "studio gave it back: on battery.",
+  } as const;
   const run = "https://github.com/example/riffle/actions/runs/1862";
   const pr = (number: number, trusted: boolean) => ({
     repo: "example/riffle",

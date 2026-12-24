@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import {
   ack,
   defineApps,
+  notHere,
   retry,
   service,
   snooze,
@@ -83,8 +84,7 @@ const recipe = defineApps({
         timeout: "20m",
         secrets: ["v-1"],
         run: async (event, context) => {
-          await context.heartbeat({ sha: event.data.sha });
-          return context.attempt > 1 ? ack() : snooze("1m");
+          return context.attempt > 1 ? ack() : notHere(`no room for ${event.data.sha}`);
         },
       }),
       ping: subscribe({
@@ -150,22 +150,21 @@ describe("subscribe (section 1.6)", () => {
 
   it("keeps each function reachable by its subscription name, for the machine that runs it", async () => {
     const build = callbackOf(recipe, "build")!;
-    const beats: unknown[] = [];
     const context = (attempt: number) => ({
       attempt,
       checkpoint: null,
-      heartbeat: async (checkpoint?: unknown) => (beats.push(checkpoint), "ok" as const),
+      heartbeat: async () => "ok" as const,
     });
     const event = { data: { sha: "abc1234" } } as EventEnvelope<"github.pushed">;
-    expect(await build(event, context(1))).toEqual({ _tag: "snooze", delay: 60_000 });
+    expect(await build(event, context(1))).toEqual({ _tag: "not-here", why: "no room for abc1234" });
     expect(await build(event, context(2))).toEqual({ _tag: "ack" });
-    expect(beats).toEqual([{ sha: "abc1234" }, { sha: "abc1234" }]);
     expect(callbackOf(recipe, "mail")).toBeNull();
     expect(callbackOf(recipe, "nope")).toBeNull();
   });
 
   it("makes outcomes, and refuses a duration with no unit", () => {
-    expect([retry(), retry("2m"), term("bad input")]).toEqual([
+    expect([snooze("1m"), retry(), retry("2m"), term("bad input")]).toEqual([
+      { _tag: "snooze", delay: 60_000 },
       { _tag: "retry" },
       { _tag: "retry", delay: 120_000 },
       { _tag: "term", reason: "bad input" },
@@ -185,5 +184,17 @@ describe("subscribe (section 1.6)", () => {
       offline: true,
       run: "true",
     });
+    // A function builds the commit of a GitHub event: it returns or throws, or says `notHere`.
+    const on = "github.tagged";
+    subscribe({ on, files: ["a"], fallback: "b.yml", run: ({ data }) => (data.tag ? notHere("x") : ack()) });
+    // @ts-expect-error: the same commit gives the same result.
+    subscribe({ on, run: async () => retry() });
+    // @ts-expect-error: a build does not wait.
+    subscribe({ on, run: () => snooze("10s") });
+    // @ts-expect-error: a build starts from nothing on each machine.
+    subscribe({ on, run: async (_event, context) => void (await context.heartbeat({ step: 1 })) });
+    // @ts-expect-error: only a build has a next machine to go to.
+    subscribe({ on: "job.ended", run: () => notHere("x") });
+    subscribe({ on: "job.ended", run: async (_event, { heartbeat }) => void (await heartbeat({ step: 1 })) });
   });
 });

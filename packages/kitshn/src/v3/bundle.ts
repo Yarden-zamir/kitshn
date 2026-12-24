@@ -6,6 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { errorText, fail } from "../cli-error.ts";
 
+interface Pack {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly input?: string;
+}
 /** How each deploy packs its files. A service takes only what is committed. */
 const PACK = {
   // `.git` differs between two checkouts of one commit, and in a workflow it can hold the token of the run. A named
@@ -24,10 +29,12 @@ const PACK = {
       ...(paths ?? ["."]),
     ],
   }),
-  // GNU tar would match a named `./file` with the pattern of a site too, and pack nothing.
-  site: (folder: string, paths?: readonly string[]) => ({
+  // Exactly the approved files. An `--exclude` for hidden ones leaves out every `./file` with GNU tar. The names go in on
+  // stdin, because a site can have more of them than fit on a command line, and `./` keeps one from being an option.
+  site: (folder: string, paths: readonly string[] = []) => ({
     command: "tar",
-    args: ["-czf", "-", ...(paths ? ["-C", folder, ...paths] : ["--exclude=.?*", "-C", folder, "."])],
+    args: ["-czf", "-", "-C", folder, "--null", "-T", "-"],
+    input: paths.map((path) => "./" + path + "\0").join(""),
   }),
   service: (folder: string) => ({
     command: "git",
@@ -61,10 +68,11 @@ export async function withBundle<T>(
   try {
     const archive = join(work, "bundle.tar.gz");
     const out = openSync(archive, "wx", 0o600);
-    const { command, args } = PACK[kind](folder, paths);
+    const { command, args, input }: Pack = PACK[kind](folder, paths);
     try {
       execFileSync(command, args, {
-        stdio: ["ignore", out, "inherit"],
+        stdio: ["pipe", out, "inherit"],
+        input: input ?? "",
         // Else the tar of a Mac packs a second file for each one with extended attributes.
         env: { ...process.env, COPYFILE_DISABLE: "1" },
       });

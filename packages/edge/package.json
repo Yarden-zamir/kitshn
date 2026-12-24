@@ -21,13 +21,17 @@
     "@cloudflare/workers-types": "5.20261217.1",
     "@types/node": "24.19.5",
     "miniflare": "5.20261216.0",
+    "playwright": "1.66.1",
     "vitest": "5.1.2",
     "wrangler": "4.176.0"
   },
   "exports": {
     "./reads": "./src/v3/shared/reads.ts",
+    "./content-login": "./src/v3/shared/content-login.ts",
     "./site-data": "./src/v3/shared/site-data.ts",
+    "./site-machine": "./src/v3/site/machine.ts",
     "./site-router": "./src/v3/shared/site-router.ts",
+    "./site-submissions": "./src/v3/site/submissions.ts",
     "./store-env": "./src/v3/shared/store-env.ts"
   },
   "version": "0.0.0"

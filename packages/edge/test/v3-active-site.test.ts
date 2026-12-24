@@ -1389,26 +1389,6 @@ describe("an Active Site hook", () => {
       expect(deleted.ok, JSON.stringify(deleted)).toBe(true);
       return op("change.undo", { changeId: deleted.data?.["changeId"] });
     };
-    // A site on a machine keeps its data in its site.db, without the features that run in the kernel.
-    await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, state) => {
-      putCard(state.storage.sql, storeCard("box", { capabilities: { place: {} } }));
-      putCard(
-        state.storage.sql,
-        storeCard("box-site", { placeId: "box", capabilities: { workload: { driver: "site" } } }),
-      );
-    });
-    expect((await op("site.configure", { cardId: "box-site", active: { state: true } })).ok).toBe(true);
-    const refused = await op("site.configure", {
-      cardId: "box-site",
-      active: { state: true, hooks: { x: toApp("app-undo") } },
-    });
-    expect([refused.ok, refused.error?.message]).toEqual([
-      false,
-      "A site on a machine has no hooks: they run on place-edge only.",
-    ]);
-    // Its data is not in a SiteDO, so the data ops of place-edge refuse it.
-    const read = await op("site.kv_get", { cardId: "box-site", key: "state" });
-    expect([read.ok, read.error?.message]).toEqual([false, expect.stringContaining("runs on a machine")]);
     // Plain site data names no Member, so the whole card comes back.
     const { cardId: plain } = await board("undo-plain", null);
     expect((await op("site.configure", { cardId: plain, active: { state: true } })).ok).toBe(true);

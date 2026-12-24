@@ -1,6 +1,6 @@
 // One compare-and-replace per recipe. A skipped app keeps its subscriptions at the versions we read.
 import { CALLBACK_REVISION, eventOps, type SubscriptionSpec } from "@kitshn/core";
-import { recipeSubscriptions, replacementPlan } from "@kitshn/core/subscription-rules";
+import { oneChance, recipeSubscriptions, replacementPlan } from "@kitshn/core/subscription-rules";
 import { Option, Schema } from "effect";
 import { CliError, fail } from "../cli-error.ts";
 import { askLink, type OpClient } from "./client.ts";
@@ -100,6 +100,16 @@ async function sync(
   listed ??= await listSubscriptions(client);
   const scope = { ...(machine === null ? {} : { repo: machine }), source: recipe.source };
   const mine = recipeSubscriptions(listed.subscriptions, state.viewerId, scope);
+  // GitHub shows only the newest check of a name, so a red build could hide behind a green one of another recipe here.
+  const [repo] = recipe.source.split(":");
+  for (const { spec } of listed.subscriptions) {
+    const { source = "", name = "" } = spec.recipe ?? {};
+    if (source === recipe.source || source.split(":")[0] !== repo || repo === "local") continue;
+    if ([spec, ...specs].filter((each) => each.recipe!.name === name && oneChance(each)).length > 1)
+      io.err(
+        `kitshn: warning: the recipe ${source} also has a build ${name}. GitHub shows both as one check, kitshn / ${name}. Give one of them another name.`,
+      );
+  }
   const keep = mine
     .filter((sub) => held.has(sub.spec.recipe!.name) && !deployed.has(sub.spec.recipe!.name))
     .map((sub) => sub.id);

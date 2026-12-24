@@ -237,8 +237,9 @@ describe("visitor check from the Access token", async () => {
     expect(await request("/guest", guest)).toEqual([403, ""]);
     expect(await request("/favicon.ico")).toEqual([403, ""]);
     current.replace(team, [{ cardId, audiences, paths }]);
+    // Without kitshn nobody can be let in for now, which is no refusal of this visitor.
     grants.authority = () => false;
-    expect(await request("/favicon.ico")).toEqual([403, ""]);
+    expect(await request("/favicon.ico")).toEqual([503, ""]);
   });
 
   it("forwards OAuth and MCP methods only on the paired T3 tunnel with explicit path evidence", async () => {
@@ -391,7 +392,7 @@ describe("visitor check from the Access token", async () => {
     expect((await send("/mcp")).status).toBe(403);
     current.replace(team, [policy]);
     grants.authority = () => false;
-    expect((await send("/mcp")).status).toBe(403);
+    expect((await send("/mcp")).status).toBe(503);
   });
 
   it("reads a person, a passkey login and a service token", async () => {
@@ -599,6 +600,9 @@ describe("visitor check from the Access token", async () => {
     onTestFinished(() => gate.stop());
     const host = "127.0.0.1:" + gate.port;
     const headers = { [ACCESS_TOKEN_HEADER]: await sign(fresh, mfa.aud) };
+    // Longer than the 90 s that `cloudflared` keeps an idle connection.
+    const idle = (await fetch("http://" + host)).headers.get("keep-alive");
+    expect(Number(/^timeout=(\d+)/.exec(idle ?? "")?.[1])).toBeGreaterThan(90);
     const request = (token = headers[ACCESS_TOKEN_HEADER]) =>
       fetch("http://" + host, { headers: { [ACCESS_TOKEN_HEADER]: token }, keepalive: false });
     const [header, payload] = headers[ACCESS_TOKEN_HEADER].split(".");
