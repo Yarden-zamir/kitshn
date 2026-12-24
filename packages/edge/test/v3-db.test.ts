@@ -31,6 +31,7 @@ import { cardAccess } from "../src/v3/kernel/connect.ts";
 import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { MachineAccess } from "../src/v3/kernel/machine-access.ts";
 import { visibleReleases } from "../src/v3/kernel/state.ts";
+import { sqlCfKv } from "../src/v3/plugins/sql.ts";
 import {
   ADDITIONS,
   IDENTITY_SCHEMA_VERSION,
@@ -609,6 +610,29 @@ describe("migrateV3", () => {
       expect(wake(sql, storage).cost.rowsWritten).toBe(0);
       sql.exec("DROP TABLE request_prompts");
       expect(() => wake(sql, storage)).toThrow("incomplete");
+    }));
+
+  it("moves the KV namespaces that kitshn 2 kept for the cards that exist, once", () =>
+    withDb((sql, storage) => {
+      sql.exec(
+        "CREATE TABLE worker_storage (card_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, cf_id TEXT NOT NULL)",
+      );
+      sql.exec(`INSERT INTO worker_storage VALUES ('app', 'kv', 'CACHE', 'old-cache'), ('app', 'kv', 'CACHE', 'second'),
+        ('app', 'kv', 'STATE', 'old-state'), ('app', 'kv', 'EMPTY', ''), ('app', 'd1', 'DB', 'db'),
+        ('gone', 'kv', 'CACHE', 'of-no-card')`);
+      putCard(sql, fixture("app", {}));
+      const kv = sqlCfKv(sql);
+      kv.put("app" as CardId, "STATE", "new-state");
+      sql.exec("DELETE FROM meta WHERE key='v3_additions'");
+      expect(wake(sql, storage).cost.rowsWritten).toBeGreaterThan(0);
+      expect(kv.list("app" as CardId)).toEqual([
+        { name: "CACHE", namespaceId: "old-cache" },
+        { name: "STATE", namespaceId: "new-state" },
+      ]);
+      expect(kv.get("app" as CardId, "CACHE")).toBe("old-cache");
+      expect(kv.list("gone" as CardId)).toEqual([]);
+      expect(wake(sql, storage).cost.rowsWritten).toBe(0);
+      expect(sql.exec("SELECT 1 FROM worker_storage").toArray()).toHaveLength(6);
     }));
 
   it("gives every other list of additions another stamp", () => {

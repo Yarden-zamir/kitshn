@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { createHash } from "node:crypto";
 import type { CardId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
-import { fateOfKind, fateOfMeta, isCopied, TABLE_FATES } from "../src/v3/db/moves.ts";
+import { fateOfKind, fateOfMeta, isCopied, LEFT_TABLES, TABLE_FATES } from "../src/v3/db/moves.ts";
 import { IDENTITY_SCHEMA_VERSION, migrateV3, V3_BASE_SCHEMA_VERSION } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
 import { identityEnabled } from "../src/v3/db/store.ts";
@@ -363,14 +363,12 @@ it("takes along the tables of kitshn 2 that kitshn still reads", async () => {
       "CREATE TABLE library (id TEXT PRIMARY KEY, kind TEXT, file_name TEXT, size INTEGER, content_type TEXT, current_slot INTEGER)",
     );
     sql.exec("CREATE TABLE library_addresses (kind TEXT, name TEXT, item_id TEXT)");
-    sql.exec("CREATE TABLE tunnel_objects (machine_id TEXT PRIMARY KEY, applied TEXT)");
     sql.exec("INSERT INTO library VALUES ('page', 'page', NULL, 1, 'text/html', 1)");
     // kitshn reads this table together with the one before, also while it has no row.
     withoutAddress = await copyOf(sql);
     sql.exec(
       "INSERT INTO library_addresses VALUES ('page', 'z-first', 'page'), ('page', 'a-newest', 'page')",
     );
-    sql.exec("INSERT INTO tunnel_objects VALUES ('box', ?)", OLD);
     return copyOf(sql);
   });
   await inEmpty(async (storage) => {
@@ -384,16 +382,11 @@ it("takes along the tables of kitshn 2 that kitshn still reads", async () => {
     expect(sql.exec("SELECT name FROM library_addresses ORDER BY rowid DESC LIMIT 1").one()).toEqual({
       name: "a-newest",
     });
-    expect(sql.exec("SELECT applied FROM tunnel_objects").one()).toEqual({ applied: OLD });
   });
   await inEmpty(async (storage) => {
     await returnInto(storage, copy, "account-two");
     expect(store.hasTable(storage.sql, "library")).toBe(true);
-    expect(sql(storage)).toEqual([]);
   });
-  function sql({ sql }: DurableObjectStorage) {
-    return store.hasTable(sql, "tunnel_objects") ? sql.exec("SELECT * FROM tunnel_objects").toArray() : [];
-  }
 });
 
 it("refuses a copy from before the oldest version that this code reads", async () => {
@@ -458,7 +451,10 @@ describe("a stored copy", () => {
       // Nothing of it was lost on the way.
       const before = rowsOf(stored[file]!);
       const after = copiedRows(sql) as Record<string, unknown[]>;
-      for (const [table, rows] of Object.entries(before))
+      // It says nothing of the tables that kitshn 2 had for itself.
+      for (const table of LEFT_TABLES) expect(store.hasTable(sql, table), table).toBe(false);
+      expect(LEFT_TABLES.every((table) => table in before)).toBe(file.includes("kitshn-2"));
+      for (const [table, rows] of Object.entries(before).filter(([table]) => !LEFT_TABLES.includes(table)))
         expect(after[table]!.length, table).toBeGreaterThanOrEqual(rows.length);
     }),
   );

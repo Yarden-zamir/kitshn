@@ -73,7 +73,6 @@ describe("card address", () => {
       "https://d.example.com/x",
     );
     expect(address({ address: "e.example.com", url: "https://d.example.com" })).toBe("e.example.com");
-    expect(address({ v2: { addresses: ["f.example.com"] } })).toBe("f.example.com");
     expect(address({ hostname: "", hostnames: [], title: "none" })).toBeNull();
   });
 });

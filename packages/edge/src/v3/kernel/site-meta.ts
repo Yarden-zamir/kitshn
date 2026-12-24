@@ -28,7 +28,6 @@ const AddressBody = Schema.Struct({
   url: Schema.optionalKey(Schema.Unknown),
   hostname: Schema.optionalKey(Schema.Unknown),
   hostnames: Schema.optionalKey(Schema.Unknown),
-  v2: Schema.optionalKey(Schema.Struct({ addresses: Schema.optionalKey(Schema.Unknown) })),
 });
 
 const firstText = (value: unknown): string | null => {
@@ -37,8 +36,8 @@ const firstText = (value: unknown): string | null => {
 };
 
 /**
- * The web address of a card, from the fields that plugins write: `address` (imported v2 cards), `url`, `hostname`,
- * `hostnames[0]`, then the v2 copy `v2.addresses[0]`. A bare hostname means https.
+ * The web address of a card, from the fields that plugins write: `address`, `url`, `hostname`, then `hostnames[0]`. A
+ * bare hostname means https.
  */
 export function cardAddress(card: Card): { readonly url: URL; readonly allowHttp: boolean } | string {
   const addressOf = (config: unknown) => {
@@ -48,8 +47,7 @@ export function cardAddress(card: Card): { readonly url: URL; readonly allowHttp
       : (firstText(body.address) ??
           firstText(body.url) ??
           firstText(body.hostname) ??
-          firstText(body.hostnames) ??
-          firstText(body.v2?.addresses));
+          firstText(body.hostnames));
   };
   const raw =
     addressConfigs(card)

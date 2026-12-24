@@ -43,6 +43,7 @@ import {
   maskEnv,
   runMachineCommand,
   linkLine,
+  statusContainmentLines,
 } from "./machine-cli.ts";
 import { type DaemonConfig, type Runtime, parseCommand, runDaemon } from "./main.ts";
 import { PluginHost } from "./plugin.ts";
@@ -904,6 +905,24 @@ describe("kitshn status (no kitshn 2 socket)", () => {
     const link = { lastHeardAt: 1_000_000, pingMs: null };
     const daemon = { connected: false, link } as Parameters<typeof linkLine>[0];
     expect(linkLine(daemon, link.lastHeardAt + age)).toBe(`not connected (last answer ${text})`);
+  });
+
+  it("labels the peer-UID check honestly and shows the effective mesh mode and the Compose guard (K-701, K-818)", () => {
+    const mesh = { port: 1, routes: [] };
+    const enforced = statusContainmentLines({
+      mesh: { ...mesh, mode: "loopback", uidCheck: "enforced" },
+      composeGuard: true,
+    });
+    expect(enforced[0]).toBe("mesh map loopback");
+    expect(enforced[1]).toContain("Blocks other OS users. Processes of this OS user");
+    expect(enforced[2]).toMatch(/^compose {2}guarded/);
+    const open = statusContainmentLines({ mesh: { ...mesh, mode: "off", uidCheck: "unsupported" } });
+    expect(open[0]).toMatch(/^mesh map off/);
+    expect(open[1]).toContain("Other OS users not checked");
+    expect(open).toHaveLength(2);
+    expect(statusContainmentLines({ composeGuard: false })).toEqual([
+      "compose  unguarded: this daemon runs any Compose file that a deploy sends",
+    ]);
   });
 
   it("pings kitshn and probes sshd at the same time, so the daemon answers within the wait of the CLI", async () => {
