@@ -252,7 +252,7 @@ test("says in plain words who gets what, and never an internal id", async ({ api
   expect(api.commit(second).state).toBe("committed");
   const gone = await api.review({ ...base(), wires: [{ id: share.id, delete: true }] });
   expect(gone.effects).toContain('Kim loses control on Room Garden, "Old shed".');
-  expect(gone.effects).toContain('Kim also has control through another share on "Trip planner".');
+  expect(gone.effects).toContain('Kim keeps control through another share on "Trip planner".');
   expect(gone.effects.join()).not.toContain("opens no address");
 });
 test("checks recipient capability again and reports lost external routes", async ({

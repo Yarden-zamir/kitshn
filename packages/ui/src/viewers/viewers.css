@@ -211,10 +211,18 @@
   bottom: 16px;
   width: min(24rem, calc(100vw - 32px));
 }
+/* It lies over the end of an open panel. With this room below it, the last button there scrolls free. */
+body:has(.ask-toasts) .overlay > .panel-body,
+body:has(.ask-toasts) .matrix:not(.panel-body .matrix) {
+  padding-bottom: 6rem;
+}
 @media (max-width: 720px) {
   .ask-toasts {
     right: 16px;
     bottom: 76px;
+  }
+  body:has(.ask-toasts) .overlay > .panel-body {
+    padding-bottom: 9rem;
   }
 }
 
