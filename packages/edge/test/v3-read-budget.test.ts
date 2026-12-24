@@ -29,7 +29,7 @@ import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { commit } from "../src/v3/kernel/op.ts";
 import { Copies } from "../src/v3/kernel/copies.ts";
 import { MachinePolicy } from "../../daemon/src/v3/policy.ts";
-import { decodeWorkerMessage } from "../../daemon/src/v3/protocol.ts";
+import { V3_PROTOCOL, decodeWorkerMessage } from "../../daemon/src/v3/protocol.ts";
 import { projectionImpact } from "../src/v3/kernel/projections.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
 import { publishSeed } from "./kernel.ts";
@@ -173,10 +173,9 @@ function socketFixture(placeId = "m0") {
   let attachment = {
     phase: "v3",
     placeId,
-    protocol: "4.6.0",
+    protocol: V3_PROTOCOL,
     plugins: [],
     challenge: "",
-    grantsHash: null,
     version: null,
     updateSent: false,
     revision: undefined as number | undefined,

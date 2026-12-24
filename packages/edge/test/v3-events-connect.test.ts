@@ -1,6 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { NO_RECIPE_RUNTIME } from "@kitshn/core";
 import { beforeEach, describe, expect, it } from "vitest";
+import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { putCard } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { stubAccessCerts } from "./access.ts";
@@ -22,19 +23,13 @@ const login = (placeId: string, offline: boolean) => ({
   ...(offline ? { offline: true } : {}),
 });
 
-describe("events on /connect (protocol 4.3)", () => {
-  it("pushes events only to a daemon of 4.3, again after each change and Pause, and wakes it for a due delivery", async () => {
+describe("events on /connect", () => {
+  it("pushes events again after each change and Pause, and wakes it for a due delivery", async () => {
     const box = await machine("events-box");
-    const old = await box.daemon("4.2.0");
     const created = await op("subscriptions.create", login(box.id, true));
     expect(created.ok, JSON.stringify(created)).toBe(true);
     const subscriptionId = created.data?.["subscriptionId"];
-    // A round trip, so the push of the change went out.
-    await op("subscriptions.list", {});
-    expect(old.messages.map((message) => message.type)).not.toContain("events");
-    old.socket.close(1000);
-
-    const daemon = await box.daemon("4.3.0");
+    const daemon = await box.daemon(V3_PROTOCOL);
     const trigger = { subscriptionId, on: "place.login", subjects: [box.id], run: "echo hi", maxAttempts: 4 };
     expect(await daemon.until("events")).toMatchObject({ subscribed: ["place.login"], triggers: [trigger] });
     // A Pause halts every delivery, offline ones too; the Resume gives them back.
@@ -71,8 +66,8 @@ describe("events on /connect (protocol 4.3)", () => {
         }),
       );
     });
-    const d1 = await first.daemon("4.3.0");
-    const d2 = await second.daemon("4.3.0");
+    const d1 = await first.daemon(V3_PROTOCOL);
+    const d2 = await second.daemon(V3_PROTOCOL);
     const handler = { kind: "recipe", repo: "recipe-repo", export: "onLogin", revision: "a".repeat(40) };
     const created = await op("subscriptions.create", {
       on: "place.login",

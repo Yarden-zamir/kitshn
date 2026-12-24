@@ -70,12 +70,12 @@ function seed(storage: DurableObjectStorage) {
   );
   return loadGraph(sql);
 }
-it("interrupts split sends at the fence and rechecks resumed and refresh sockets", async () => {
+it("rechecks resumed and refresh sockets after the fence", async () => {
   await runInDurableObject(db(), async (_, { storage }) => {
     const graph = seed(storage);
     const { sql } = storage;
     const now = Date.now();
-    let attachment = { phase: "v3", placeId: place, protocol: "4.3.0", plugins: [], version: "dev" };
+    let attachment = { phase: "v3", placeId: place, protocol: "4.8.0", plugins: [], version: "dev" };
     const sent: WorkerMessage[] = [];
     const socket = {
       readyState: WebSocket.OPEN,
@@ -89,24 +89,14 @@ it("interrupts split sends at the fence and rechecks resumed and refresh sockets
         { hosts: [], release: "local", teamDomain: "example.com" },
         () => {},
       );
-    await bridge().pushGrants(graph, now);
-    expect(sent.map((f) => f.type)).toEqual(["grants", "access", "reach"]);
-    sent.length = 0;
     markCapabilityDesired(sql, place, "place", 1);
     const pendingPlace = () => pendingCapabilitySync(sql).filter((row) => row.cardId === place);
-    attachment = { ...attachment, protocol: "4.8.0" };
     const beforeDrain = bridge();
     await beforeDrain.pushGrants(graph, now);
     const old = sent[0]!;
     if (old.type !== "grants") throw Error("missing legacy lease");
-    const oldAttachment = attachment;
     sent.length = 0;
-    attachment = { phase: "v3", placeId: place, protocol: "4.3.0", plugins: [], version: "dev" };
-    const pending = bridge().pushGrants(graph, now);
     beginProjectionDrain(sql, now - LEASE_MS - 5001, true);
-    await pending;
-    expect(sent).toEqual([]);
-    attachment = oldAttachment;
     await beforeDrain.message(
       socket,
       JSON.stringify({ type: "policy-applied", revision: old.policy!.revision }),

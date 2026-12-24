@@ -1,7 +1,7 @@
 // `/connect`: the one WebSocket from the daemon to the Worker (docs/v3/architecture.md sections 1 and 3).
 // 1. The Worker sends `challenge`; the daemon signs `connectText` with its machine key (K-1704) and names V3_PROTOCOL.
-// 2. After `accepted`, the daemon sends `status` and `exposures`, and the Worker pushes `grants`, `access`, `reach`
-//    and plugin `state`. Ops arrive as `op` and get a JSON `result`. No bytes cross this link: they flow in Sessions,
+// 2. After `accepted`, the daemon sends `status` and `exposures`, and the Worker pushes `grants` and
+//    plugin `state`. Ops arrive as `op` and get a JSON `result`. No bytes cross this link: they flow in Sessions,
 //    whose Passes the daemon redeems here (`session-redeem`), and Jobs report their life here (`job-report`).
 // 3. The daemon sends `CONNECT_PING` every `KEEPALIVE_MS` to a Worker of protocol 4. A ping with no answer by the next
 //    one means a dead link, such as the half-open socket that a Worker deploy can leave: the daemon drops the socket
@@ -9,15 +9,7 @@
 // The daemon reads no other message before `accepted`. A message that does not decode closes the connection.
 import { PLAN_LIMIT_CLOSE, parseReset, planMessage, planReset } from "@kitshn/core/usage";
 import { connectText, fingerprintOf, signText, type MachinePrivateKey } from "@kitshn/core/machine";
-import type {
-  CardHealth,
-  CardId,
-  CardIssue,
-  DaemonGrants,
-  JobId,
-  PlaceMeshMode,
-  UidCheckMode,
-} from "@kitshn/core/client";
+import type { CardHealth, CardId, CardIssue, JobId, PlaceMeshMode, UidCheckMode } from "@kitshn/core/client";
 import type { MachinePolicy } from "./policy.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
@@ -35,8 +27,7 @@ import type {
 } from "./protocol.ts";
 import type { JobEvent } from "./jobs.ts";
 import type { RedeemRequest } from "./sessions.ts";
-import type { AccessTable, GrantTable } from "./grants.ts";
-import type { ReachTable } from "./link.ts";
+import type { AccessTable } from "./grants.ts";
 import type { PluginHost } from "./plugin.ts";
 import {
   SESSION_EXPOSURE_PLUGIN,
@@ -47,13 +38,6 @@ import {
   type JobCommand,
   type StateScope,
   V3_PROTOCOL,
-  speaksContainment,
-  speaksDrops,
-  speaksEvents,
-  speaksIdentityProjection,
-  speaksPolicy,
-  speaksStats,
-  speaksTunnel,
   type WorkerMessage,
   decodeDaemonMessage,
   decodeWorkerMessage,
@@ -243,12 +227,10 @@ export interface ConnectionDeps {
   /** K-638: the OS user that the daemon runs as, the only principal of `exec.ssh`; missing when the OS names none. */
   readonly user?: string;
   readonly host: PluginHost;
-  readonly grants: GrantTable;
-  readonly policy?: MachinePolicy;
+  readonly policy: MachinePolicy;
   readonly tunnelPort?: number;
   readonly acknowledge?: (id: JobId) => void;
   readonly access: AccessTable;
-  readonly reach: ReachTable;
   readonly states: PluginStates;
   /** Missing: the daemon keeps no `exposure-result` (tests of other parts). */
   readonly exposures?: ExposureOutcomes;
@@ -262,24 +244,22 @@ export interface ConnectionDeps {
   readonly keepaliveMs?: number;
   /** How long the handshake may take; `HANDSHAKE_MS` when missing. */
   readonly handshakeMs?: number;
-  /** Why direct Sessions to this machine do not work, for `status`. */
-  readonly sessionProblem?: () => string | null;
   /** Why `exec.ssh` does not work yet, for the map's join dialog; null when it does, undefined before the first check. */
   readonly sshProblem?: () => string | null | undefined;
-  /** Protocol 4.1: the metrics of this machine (metrics.ts). Missing: `stats` fails and no health goes out. */
+  /** The metrics of this machine (metrics.ts). Missing: `stats` fails and no health goes out. */
   readonly metrics?: {
     stats(target: StatsTarget, windowMs: number, maxPoints: number): unknown;
     /** Every card with a problem, for `card-health-sync`. */
     health(): Record<CardId, CardHealth>;
   };
-  /** Protocol 4.2: pulls the offline drops of this machine (drops.ts). Missing: the daemon pulls none. */
+  /** Pulls the offline drops of this machine (drops.ts). Missing: the daemon pulls none. */
   readonly drops?: { ready(): void };
   /** Protocol 4.11: looks for new copies of kitshn (copies.ts). Missing: the daemon keeps none. */
   readonly copies?: { ready(): void };
-  /** Protocol 4.6: active plugin-reported card issues for `card-issue-sync` on reconnect; null skips syncing during startup grace. */
+  /** Active plugin-reported card issues for `card-issue-sync` on reconnect; null skips syncing during startup grace. */
   readonly cardIssues?: () => Readonly<Record<CardId, readonly CardIssue[]>> | null;
   /**
-   * Protocol 4.6: the effective containment of this machine for `status`: the loopback mesh after `KITSHN_MESH_PORT`,
+   * The effective containment of this machine for `status`: the loopback mesh after `KITSHN_MESH_PORT`,
    * its OS-user check (K-701), and whether Compose deploys run the guard (K-818). Missing: `status` names none.
    */
   readonly containment?: () => {
@@ -289,9 +269,9 @@ export interface ConnectionDeps {
   };
   /** The `docker` and `gpu` facts for `status`; null before the first probe ends, so `status` names none. */
   readonly facts?: () => { readonly docker: boolean; readonly gpu: boolean } | null;
-  /** Protocol 4.3: the `events` message (subscribed types and offline triggers). Missing: the daemon ignores it. */
+  /** The `events` message (subscribed types and offline triggers). Missing: the daemon ignores it. */
   readonly events?: (message: EventsMessage) => void;
-  /** Protocol 4.3: claims deliveries (deliveries.ts) on `deliveries.wake`, and on each accept after a heartbeat. */
+  /** Claims deliveries (deliveries.ts) on `deliveries.wake`, and on each accept after a heartbeat. */
   readonly deliveries?: { wake(): void; accepted(): void };
   /** `/connect` was refused with this status (`refusedUpgrade`): kitshn or Access refuses this machine itself. */
   readonly refused?: (status: number) => void;
@@ -310,7 +290,7 @@ export interface ConnectionDeps {
 
 /** The target of a `stats` request of the Worker. */
 export type StatsTarget = Extract<WorkerMessage, { type: "stats" }>["target"];
-/** The `events` message of a Worker of protocol 4.3. */
+/** The `events` message. */
 export type EventsMessage = Extract<WorkerMessage, { type: "events" }>;
 
 type Place = Pick<MachineIdentity, "server" | "machineId">;
@@ -460,9 +440,8 @@ export const PROTOCOL_ERROR = 4400;
 
 export class Connection {
   readonly generation = crypto.randomUUID();
-  #reportsTunnel = false;
   reportTunnel(health: Omit<Extract<DaemonV3Message, { type: "session-health" }>, "type">) {
-    if (this.accepted && this.#reportsTunnel) this.#send({ type: "session-health", ...health });
+    if (this.accepted) this.#send({ type: "session-health", ...health });
   }
   #phase: "challenged" | "answered" | "accepted" | "closed" = "challenged";
   /** kitshn has no key for this machine: it sent its challenge and waits for nothing more (K-1708). */
@@ -475,14 +454,8 @@ export class Connection {
   readonly #pongWaiters = new Set<(answered: boolean) => void>();
   /** The Worker of this connection answers `CONNECT_PING`. */
   #workerPings = false;
-  #leased = false;
-  #identityProjection = false;
   #refreshAt = 0;
   #retryReportsAt = 0;
-  /** The Worker of this connection reads `card-health` (protocol 4.1). */
-  #workerStats = false;
-  /** The Worker of this connection reads `card-issue` / `card-issue-sync` (protocol 4.6). */
-  #workerContainment = false;
   /** A keepalive ping went out and nothing came back since. */
   #awaitingPong = false;
   readonly #unsubscribe: () => void;
@@ -531,19 +504,16 @@ export class Connection {
       os: this.deps.os,
       bootId: this.deps.bootId,
       ...(this.deps.installation === undefined ? {} : { installation: this.deps.installation }),
-      ...(this.#reportsTunnel ? { generation: this.generation } : {}),
+      generation: this.generation,
       plugins: this.deps.host.report(),
       ...(this.deps.user === undefined ? {} : { user: this.deps.user }),
-      ...(this.#reportsTunnel || this.deps.sessionProblem === undefined
-        ? {}
-        : { sessionProblem: this.deps.sessionProblem() }),
       ...(sshProblem === undefined ? {} : { sshProblem }),
       ...(facts === null ? {} : { facts: { docker: facts.docker, gpu: facts.gpu } }),
       ...(this.deps.containment === undefined ? {} : this.deps.containment()),
     });
   }
 
-  /** Sends `status` again, after `sessionProblem`, `sshProblem`, a fact or the containment changed. */
+  /** Sends `status` again, after `sshProblem`, a fact or the containment changed. */
   refreshStatus() {
     if (this.#phase === "accepted") this.#sendStatus();
   }
@@ -596,11 +566,6 @@ export class Connection {
         return this.#refuse("the Worker accepted a connection that did not answer");
       this.#phase = "accepted";
       this.#workerPings = Number(message.protocol.split(".")[0]) >= 4;
-      this.#reportsTunnel = speaksTunnel(message.protocol);
-      this.#workerStats = speaksStats(message.protocol);
-      this.#workerContainment = speaksContainment(message.protocol);
-      this.#leased = speaksPolicy(message.protocol);
-      this.#identityProjection = speaksIdentityProjection(message.protocol);
       this.#refreshAt = Date.now() + POLICY_REFRESH_MS;
       this.#retryReportsAt = this.#refreshAt;
       if (this.deps.health) this.deps.health.pings = this.#workerPings;
@@ -615,17 +580,15 @@ export class Connection {
       this.#sendStatus();
       this.#sendExposures(true);
       // Healthy cards are left out, so a reconnect of a healthy machine sends an empty map and the Worker writes nothing.
-      if (this.#workerStats && this.deps.metrics !== undefined)
+      if (this.deps.metrics !== undefined)
         this.#send({ type: "card-health-sync", cards: this.deps.metrics.health() });
-      // Protocol 4.6: sync active plugin-reported card issues; identical syncs cost 0 DO writes.
-      if (this.#workerContainment && this.deps.cardIssues !== undefined) {
+      // Sync active plugin-reported card issues; identical syncs cost 0 DO writes.
+      if (this.deps.cardIssues !== undefined) {
         const cards = this.deps.cardIssues();
         if (cards !== null) this.#send({ type: "card-issue-sync", cards });
       }
-      // An older Worker serves no `/connect/drops`, so the daemon asks only a Worker of 4.2.
-      if (speaksDrops(message.protocol)) this.deps.drops?.ready();
-      // A Worker before 4.3 has no deliveries.
-      if (speaksEvents(message.protocol)) this.deps.deliveries?.accepted();
+      this.deps.drops?.ready();
+      this.deps.deliveries?.accepted();
       return;
     }
     if (this.#phase !== "accepted") return this.#refuse(`the Worker sent ${message.type} before accepted`);
@@ -677,7 +640,6 @@ export class Connection {
         this.#jobHub.acknowledge(message.id);
         return;
       case "policy-lease":
-        if (!this.#leased || !deps.policy) return;
         if (deps.policy.extend(message.revision, message.expiresAt))
           this.#refreshAt = Math.min(Date.now() + POLICY_REFRESH_MS, message.expiresAt - KEEPALIVE_MS);
         else {
@@ -685,36 +647,19 @@ export class Connection {
           if (current === undefined || current === message.revision) this.#send({ type: "policy-refresh" });
         }
         return;
-      case "grants":
-        if (
-          message.policy?.identityProjection &&
-          (!this.#identityProjection || !deps.policy || !message.places)
-        )
-          return this.#refuse("Identity grants require a negotiated policy lease.");
-        if (deps.policy) {
-          const { policy, tables, places } = message;
-          if (!policy || !places || !this.#leased) return;
-          deps.access.requestCheck = () => this.#send({ type: "policy-refresh", checkAccess: true });
-          this.#refreshAt = Math.min(Date.now() + POLICY_REFRESH_MS, policy.expiresAt - KEEPALIVE_MS);
-          void deps.policy
-            .apply(policy, { tables, places, peers: policy.peers, revoked: policy.revoked })
-            .then((applied) => {
-              if (applied)
-                this.#send({ type: "policy-applied", revision: policy.revision, supportsLeaseExtend: true });
-            })
-            .catch(() => this.#refuse("Machine policy did not apply."));
-          return;
-        }
-        deps.grants.replace(message.tables satisfies readonly DaemonGrants[], message.hash, message.places);
+      case "grants": {
+        const { policy, tables, places } = message;
+        deps.access.requestCheck = () => this.#send({ type: "policy-refresh", checkAccess: true });
+        this.#refreshAt = Math.min(Date.now() + POLICY_REFRESH_MS, policy.expiresAt - KEEPALIVE_MS);
+        void deps.policy
+          .apply(policy, { tables, places, peers: policy.peers, revoked: policy.revoked })
+          .then((applied) => {
+            if (applied)
+              this.#send({ type: "policy-applied", revision: policy.revision, supportsLeaseExtend: true });
+          })
+          .catch(() => this.#refuse("Machine policy did not apply."));
         return;
-      case "access":
-        if (deps.policy) return;
-        deps.access.replace(message.teamDomain, message.cards);
-        return;
-      case "reach":
-        if (deps.policy) return;
-        deps.reach.replace(message.peers);
-        return;
+      }
       case "state":
         deps.states.set(message.plugin, message.scope ?? "machine", message.blob, message.rev);
         return;
@@ -780,7 +725,7 @@ export class Connection {
         return;
       }
       case "sessions-close":
-        if (message.jobIds === null) deps.policy?.clear();
+        if (message.jobIds === null) deps.policy.clear();
         deps.exec?.closeSessions(message.jobIds, message.reason);
         return;
       case "pong":
@@ -810,12 +755,12 @@ export class Connection {
   keepalive(): boolean {
     if (this.#phase !== "accepted" || !this.#workerPings) return true;
     if (this.#awaitingPong) return false;
-    if (this.#leased && this.deps.policy && Date.now() >= this.#refreshAt) {
+    if (Date.now() >= this.#refreshAt) {
       this.#refreshAt = Date.now() + POLICY_REFRESH_MS;
       const revision = this.deps.policy.appliedRevision();
       this.#send({ type: "policy-refresh", ...(revision === undefined ? {} : { revision }) });
     }
-    if (this.#leased && Date.now() >= this.#retryReportsAt) {
+    if (Date.now() >= this.#retryReportsAt) {
       this.#retryReportsAt = Date.now() + POLICY_REFRESH_MS;
       this.deps.exec?.accepted();
       this.#jobHub.attach(this);
@@ -917,21 +862,21 @@ export class Connection {
    */
   linkAudit(_cardId: CardId, _name: string, _status: number) {}
 
-  /** Protocol 4.1: a change of the health of a card. A Worker before 4.1 gets nothing. */
+  /** A change of the health of a card. */
   cardHealth(cardId: CardId, health: CardHealth | null) {
-    if (this.#phase !== "accepted" || !this.#workerStats) return;
+    if (this.#phase !== "accepted") return;
     this.#send({ type: "card-health", cardId, health });
   }
 
-  /** Protocol 4.6: active issues of a card changed (empty clears). A Worker before 4.6 gets nothing. */
+  /** Active issues of a card changed (empty clears). */
   cardIssue(cardId: CardId, issues: readonly CardIssue[]) {
-    if (this.#phase !== "accepted" || !this.#workerContainment) return;
+    if (this.#phase !== "accepted") return;
     this.#send({ type: "card-issue", cardId, issues });
   }
 
-  /** Protocol 4.6: sync every card's active issues (used after the startup grace window elapses). */
+  /** Sync every card's active issues (used after the startup grace window elapses). */
   cardIssueSync(cards: Readonly<Record<CardId, readonly CardIssue[]>>) {
-    if (this.#phase !== "accepted" || !this.#workerContainment) return;
+    if (this.#phase !== "accepted") return;
     this.#send({ type: "card-issue-sync", cards });
   }
 

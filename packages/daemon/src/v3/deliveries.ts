@@ -1,5 +1,5 @@
 // The delivery worker (docs/v3/architecture.md section 1.6, K-2104): on `deliveries.wake` and on each accepted
-// connection to a Worker of 4.3, the daemon claims deliveries until kitshn has none, and runs up to `MAX_RUNNING` at
+// connection, the daemon claims deliveries until kitshn has none, and runs up to `MAX_RUNNING` at
 // once. A run heartbeats its lease every `KEEPALIVE_MS`. It is killed (its whole process group) and never completes
 // when kitshn answers `fenced` or `canceled`, and when `LEASE_MS` passes with no heartbeat that kitshn took: by then
 // kitshn may have given the delivery to another machine. A run longer than its `timeoutMs` is killed and retried.

@@ -30,7 +30,7 @@ import {
   stopProxy,
   withMeshMount,
 } from "./plugins/compose-release.ts";
-import type { CardId, MeshProxyTarget } from "@kitshn/core/client";
+import type { MeshProxyTarget } from "@kitshn/core/client";
 import type { BridgeInfo } from "./mesh.ts";
 import type { Caller } from "./protocol.ts";
 import { C, fakeRunner, owner, tempFolder, until, type Call } from "./testkit.ts";
@@ -77,7 +77,7 @@ function containment(
   data: string,
   options: {
     readonly hostAccess?: readonly string[];
-    readonly proxies?: readonly (CardId | MeshProxyTarget)[];
+    readonly proxies?: readonly MeshProxyTarget[];
     readonly bridge?: BridgeInfo | null;
     readonly platform?: NodeJS.Platform;
     /** The cards that kitshn places here. */
@@ -1006,7 +1006,7 @@ describe("compose containment (K-818)", () => {
       platform: "linux",
       proxies: [
         { cardId: C("claude-1"), slug: "claude", address: "kit.example.com/proxy/claude-1" },
-        C("openai"),
+        { cardId: C("openai"), slug: null, address: "kit.example.com/proxy/openai" },
       ],
     });
     const host = new PluginHost([composePlugin({ data, runner })]);

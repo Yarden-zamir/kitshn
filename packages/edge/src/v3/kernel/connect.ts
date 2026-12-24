@@ -7,11 +7,10 @@ import {
 } from "./external-projection.ts";
 // `/connect`: the Worker side of the one WebSocket of each daemon (docs/v3/architecture.md sections 1.2, 3 and 7).
 // 1. The Durable Object sends `challenge`; the daemon signs `connectText` with its machine key (K-1704).
-// 2. A daemon of this major protocol (`V3_PROTOCOL`) gets `accepted`, then `grants`, `access` and `reach` on accept
-//    and after each graph or reconciler change (K-706), its stored plugin `state`, and the machine plugin ops that
-//    passed the one rule. A daemon of another major gets the upgrade subset only (`UpgradeDaemonMessage`): `accepted`
-//    and one `update` job to the selected daemon release, so no machine is stranded (K-627, K-724).
-// 3. A daemon of this major on another daemon release gets one `update` job per release too (K-627).
+// 2. A daemon of protocol 4.8 or later gets `accepted`, then `grants` on accept and after each graph or reconciler
+//    change (K-706), its stored plugin `state`, and the machine plugin ops that passed the one rule. An older daemon, or
+//    one of another major, gets no rights, plugin state or ops until it has its update (`UpgradeDaemonMessage`, K-724).
+// 3. Each daemon on another daemon release gets one `update` job per release, so no machine is stranded (K-627).
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
 import { machineOps, RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
 import {
@@ -77,18 +76,12 @@ import {
   V3_PROTOCOL,
   composeEnvProblem,
   isRelease,
-  speaksDrops,
   speaksEventFiles,
   speaksUpdateReceipt,
-  speaksEvents,
   speaksIdentityProjection,
-  speaksPolicy,
-  speaksContainment,
   speaksCopies,
   speaksBundleFiles,
-  speaksServiceActions,
   type PolicyView,
-  speaksStats,
   decodeDaemonMessage,
   decodeUpgradeMessage,
   FIRST_INSTALLATION,
@@ -155,7 +148,6 @@ import type { MachineLive, MachineSays } from "./machine-copies.ts";
 import type { MachineUpdate } from "./waits.ts";
 import { machineZoneRefusal, pauseModeOf } from "./op.ts";
 import {
-  SERVICE_ACTION_UPDATE,
   dropRevokedGates,
   preparePass,
   revokedJobs,
@@ -501,7 +493,6 @@ interface Attachment {
   readonly uidCheck?: UidCheckMode;
   readonly composeGuard?: boolean;
   readonly plugins: readonly PluginReport[];
-  readonly grantsHash: string | null;
   readonly revision?: number;
   readonly expiresAt?: number;
   readonly applied?: number;
@@ -511,12 +502,8 @@ interface Attachment {
   readonly nextTransitionAt?: number | null;
   readonly observeAccess?: boolean;
   readonly accessEvidence?: string | null;
-  /**
-   * The hashes of the last `access`, `reach` and `events` pushes. Missing on a socket that hibernated before they came.
-   */
-  readonly accessHash?: string | null;
-  readonly reachHash?: string | null;
-  readonly eventsHash?: string | null;
+  /** The hash of the last `events` push. */
+  readonly eventsHash?: string;
   /** Whether the daemon reported a local runtime for pinned recipe functions on `deliveries.claim`. */
   readonly pinnedRecipes?: boolean;
   /**
@@ -529,7 +516,7 @@ interface Attachment {
 }
 
 /**
- * K-627: the `meta` key of the last `update` job that a place's v3 daemon has (`{ release, id }`). Written once the
+ * K-627: the `meta` key of the last `update` job that a place's daemon has (`{ release, id }`). Written once the
  * daemon says so, or on send for an older daemon, which cannot say it. So a lost `jobResult` after a roll-back (K-629)
  * stops instead of looping, and a job that went into a dead connection goes out again. Matched by place, so a result
  * arriving after a reconnect still clears the row on failure.
@@ -610,9 +597,6 @@ const AnswerMessage = Schema.Struct({
   protocol: Schema.optionalKey(Schema.String),
 });
 const decodeAnswer = Schema.decodeUnknownOption(AnswerMessage);
-
-const majorOf = (protocol: string) => protocol.split(".")[0];
-const V3_MAJOR = majorOf(V3_PROTOCOL);
 
 const parse = (text: string): unknown => {
   try {
@@ -775,9 +759,9 @@ export class ConnectBridge {
     private readonly cameOnline: (placeId: CardId) => void = () => {},
     /** A daemon of the place reported a boot id that kitshn has not heard: its daemon started (a boot or a login). */
     private readonly startedDaemon: (placeId: CardId) => void = () => {},
-    /** The event engine, for the `events` push of protocol 4.3; null pushes none. */
+    /** The event engine, for the `events` push; null pushes none. */
     private readonly events: EventEngine | null = null,
-    /** Protocol 4.6: newly shown card issues that should trigger lock-screen-safe Web Push (`notifyCardIssues`). */
+    /** Newly shown card issues that should trigger lock-screen-safe Web Push (`notifyCardIssues`). */
     private readonly onCardIssues: (
       entries: readonly { readonly cardId: CardId; readonly added: readonly CardIssue[] }[],
     ) => void = () => {},
@@ -1024,7 +1008,6 @@ export class ConnectBridge {
       phase: place.key === null ? "keyless" : "challenged",
       version: null,
       plugins: [],
-      grantsHash: null,
       updateSent: false,
     };
     server.serializeAttachment(attachment);
@@ -1096,7 +1079,7 @@ export class ConnectBridge {
     const protocol = answer.protocol ?? "2.0.0";
     const accepted: Attachment = {
       ...attachment,
-      phase: majorOf(protocol) === V3_MAJOR ? "v3" : "legacy",
+      phase: speaksIdentityProjection(protocol) ? "v3" : "legacy",
       protocol,
     };
     socket.serializeAttachment(accepted);
@@ -1142,35 +1125,22 @@ export class ConnectBridge {
     ]);
   }
 
-  /** K-724: a daemon of another protocol, or one with no key, only reports its version and takes its update. */
+  /**
+   * K-724: kitshn reads only the version of a daemon from before protocol 4.8, or of one with no key, and the result of
+   * its update. It sends the update to the first one only (K-1708).
+   */
   private legacy(socket: WebSocket, attachment: Attachment, json: unknown) {
-    const message = decodeUpgradeMessage(json);
-    if (Option.isNone(message)) return;
-    if (message.value.type === "jobResult") {
-      const { ok, output } = message.value.result;
-      console.log(
-        `v3 legacy update of ${attachment.placeId}: ${ok ? "ok" : "failed"} ${output.slice(0, 200)}`,
-      );
+    const message = Option.getOrNull(decodeUpgradeMessage(json));
+    if (message === null) return;
+    if (message.type === "jobResult") {
+      const attempt = readUpdateAttempt(this.ctx.storage.sql, attachment.placeId);
+      if (attachment.phase === "legacy" && attempt?.id === message.id)
+        this.updateResult(socket, attachment, attempt.release, message.result);
       return;
     }
-    const version = "status" in message.value ? message.value.status.version : message.value.version;
-    // K-1708: a machine with no key gets no job. One `update` job per release and socket.
-    const update =
-      this.config.upgradeLegacy !== false &&
-      attachment.phase === "legacy" &&
-      attachment.updateSent !== this.config.release &&
-      version !== this.config.release;
-    socket.serializeAttachment({
-      ...attachment,
-      version,
-      updateSent: update ? this.config.release : attachment.updateSent,
-    });
-    if (update)
-      send(socket, {
-        type: "job",
-        id: Date.now(),
-        command: { kind: "update", version: this.config.release },
-      });
+    const version = "status" in message ? message.status.version : message.version;
+    socket.serializeAttachment({ ...attachment, version });
+    this.sendUpdate(socket);
   }
 
   private heardBy = () => (this.config.kernel === undefined ? {} : { kernel: this.config.kernel });
@@ -1267,7 +1237,7 @@ export class ConnectBridge {
                 os: message.os,
                 plugins: message.plugins.map((plugin) => plugin.plugin),
                 sshReady,
-                // Protocol 4.6: the effective containment states, as the daemon reports them (never the desired ones).
+                // The effective containment states, as the daemon reports them (never the desired ones).
                 ...(attachment.protocol === undefined ? {} : { protocol: attachment.protocol }),
                 ...(message.mesh === undefined ? {} : { mesh: message.mesh }),
                 ...(message.uidCheck === undefined ? {} : { uidCheck: message.uidCheck }),
@@ -1277,7 +1247,7 @@ export class ConnectBridge {
             to: { card: attachment.placeId },
           },
         ]);
-        return this.updateV3(socket);
+        return this.sendUpdate(socket);
       }
       case "result": {
         const pending = this.calls.get(message.id);
@@ -1370,7 +1340,6 @@ export class ConnectBridge {
         // Known limit: machine state has no table yet (K-1108). Revisit with WP3 machine state.
         return;
       case "policy-refresh": {
-        if (!speaksPolicy(attachment.protocol ?? "")) return;
         const now = Date.now();
         const facts = () => currentProjection(this.ctx.storage.sql)?.facts ?? graph();
         if (!message.checkAccess && (await this.extend(socket, attachment, message.revision, now))) return;
@@ -1446,7 +1415,7 @@ export class ConnectBridge {
     if (socket.readyState !== WebSocket.OPEN) return;
     const attached = attachmentOf(socket);
     if (!attached || this.withheld(attached)) return;
-    if (result.ok && speaksPolicy(attachmentOf(socket)?.protocol ?? "")) {
+    if (result.ok) {
       // Include the new gate before the daemon starts the Session. A timed Wire can end while offline.
       const current = attachmentOf(socket)!;
       this.sendPolicy(socket, current, externalFacts(this.ctx.storage.sql), Date.now());
@@ -1498,7 +1467,6 @@ export class ConnectBridge {
 
   /** Duplicate completions acknowledge the durable winner without replaying its effects. */
   private async acknowledge(socket: WebSocket, attachment: Attachment, id: number | JobId) {
-    if (!speaksPolicy(attachment.protocol ?? "")) return;
     const row = store.getJob(this.ctx.storage.sql, String(id));
     if (
       !row ||
@@ -1634,23 +1602,24 @@ export class ConnectBridge {
   }
 
   /**
-   * K-627: sends the `update` job to each v3 daemon on another release. A hibernated socket can outlive a Worker
+   * K-627: sends the `update` job to each daemon on another release. A hibernated socket can outlive a Worker
    * deploy with no new `status`, so the Durable Object calls this once per wake.
    */
   updateDaemons(): void {
-    for (const socket of this.ctx.getWebSockets(DAEMON_TAG)) this.updateV3(socket);
+    for (const socket of this.ctx.getWebSockets(DAEMON_TAG)) this.sendUpdate(socket);
   }
 
   /**
-   * K-627: one `update` job per release to a signed v3 daemon that reports another release. Pause does not stop it, as
-   * for a legacy daemon: the update changes no map state. A daemon from source (`dev`) cannot swap its binary, and a
+   * K-627: one `update` job per release to a signed daemon of any protocol that reports another release. Pause does not
+   * stop it, because the update changes no map state. A daemon from source (`dev`) cannot swap its binary, and a
    * Worker with no release (`local`, a test) names nothing to download, so neither starts a job.
    */
-  private updateV3(socket: WebSocket): void {
+  private sendUpdate(socket: WebSocket): void {
     const attachment = attachmentOf(socket);
-    if (attachment?.phase !== "v3" || socket.readyState !== WebSocket.OPEN) return;
+    if (attachment === null || socket.readyState !== WebSocket.OPEN) return;
+    const { phase, version, placeId } = attachment;
+    if (phase !== "v3" && phase !== "legacy") return;
     const { release } = this.config;
-    const { version, placeId } = attachment;
     if (this.config.upgradeLegacy === false || !isRelease(release)) return;
     if (version === null || version === "dev" || version === release) return;
     if (attachment.updateSent === release) return;
@@ -1659,7 +1628,9 @@ export class ConnectBridge {
     // failure or the next release rather than looping on reconnect.
     if (readUpdateAttempt(sql, placeId)?.release === release) return;
     const id = Date.now();
-    if (!speaksUpdateReceipt(attachment.protocol ?? "")) this.updateReceived(placeId, release, id);
+    // kitshn reads no receipt from another major either.
+    if (phase === "legacy" || !speaksUpdateReceipt(attachment.protocol ?? ""))
+      this.updateReceived(placeId, release, id);
     const { updateFailed: _failed, ...rest } = attachment;
     keep(socket, { ...rest, updateSent: release });
     send(socket, { type: "job", id, command: { kind: "update", version: release } });
@@ -1673,7 +1644,7 @@ export class ConnectBridge {
   }
 
   /**
-   * The end of the `update` job of `updateV3`. A failure clears the guard, so the next connection gets the update again.
+   * The end of the `update` job of `sendUpdate`. A failure clears the guard, so the next connection gets the update again.
    * That is this one when the job went out on an earlier one.
    */
   private updateResult(
@@ -1683,14 +1654,14 @@ export class ConnectBridge {
     result: { readonly ok: boolean; readonly output: string },
   ) {
     console.log(
-      `v3 daemon update of ${attachment.placeId} to ${release}: ${result.ok ? "installed" : "failed"} ${result.output.slice(0, 200)}`,
+      `v3 update of ${attachment.placeId} to ${release}: ${result.ok ? "installed" : "failed"} ${result.output.slice(0, 200)}`,
     );
     if (result.ok) return;
     store.deleteMeta(this.ctx.storage.sql, installedKey(attachment.placeId));
     // Nothing waits any more, so from here on nobody closes their work for it.
     const { update: _ended, ...rest } = attachment;
     this.publishConnection(keep(socket, { ...rest, updateFailed: release }));
-    this.updateV3(socket);
+    this.sendUpdate(socket);
   }
 
   /**
@@ -1841,7 +1812,6 @@ export class ConnectBridge {
         if (lockdown) send(socket, { type: "sessions-close", jobIds: null, reason: LOCKDOWN_REASON });
         else if (jobIds.length > 0) {
           send(socket, { type: "sessions-close", jobIds, reason: REVOKED_REASON });
-          if (!speaksPolicy(attachment.protocol ?? "")) dropRevokedGates(sql, graph, now, jobIds);
         }
       } catch (sendError) {
         console.warn(
@@ -1856,55 +1826,8 @@ export class ConnectBridge {
     const attachment = attachmentOf(socket);
     if (attachment?.phase !== "v3" || socket.readyState !== WebSocket.OPEN) return;
     if (this.withheld(attachment)) return;
-    const { placeId } = attachment;
-    if (speaksPolicy(attachment.protocol ?? "")) {
-      const projection = this.sendPolicy(socket, attachment, graph, now);
-      return this.pushEvents(socket, graph, now, attachment, projection);
-    }
-    // Upgrade path for a daemon that still reads the three separate projections.
-    // A place card that went away leaves an empty table, so the daemon closes every card of it.
-    const pauseMode = pauseModeOf(this.ctx.storage.sql);
-    const tables = graph.cards.has(placeId)
-      ? [...placeGrantTable(graph, placeId, now, pauseMode).values()]
-      : [];
-    const places = placeClients(graph, tables);
-    const adminHost = this.config.hosts[0]?.toLowerCase() ?? null;
-    const meshed = withMeshProxies(graph, placeId, tables, now, adminHost, pauseMode, false);
-    await this.pushOnce(socket, "grantsHash", { tables: meshed, places }, (hash) => ({
-      type: "grants",
-      tables: meshed,
-      places,
-      hash,
-    }));
-    const teamDomain = this.config.teamDomain ?? "";
-    if (teamDomain !== "") {
-      const cards = this.policyCards(graph, placeId, now).map(({ cardId, audiences, hookClientId }) => ({
-        cardId,
-        // Older protocols cannot expire observations. Send only ordinary reconciled audiences.
-        audiences: audiences
-          .filter(({ aud }) => !this.machineAccess?.needsObservation(aud))
-          .map(({ aud }) => ({ aud, passkey: false })),
-        // An older daemon ignores the key.
-        ...(hookClientId === undefined ? {} : { hookClientId }),
-      }));
-      await this.pushOnce(socket, "accessHash", { teamDomain, cards }, (hash) => ({
-        type: "access",
-        teamDomain,
-        cards,
-        hash,
-      }));
-    }
-    const sql = this.ctx.storage.sql;
-    const tunnels = new Map(daemonTunnels(sql, graph).map((tunnel) => [tunnel.cardId, tunnel.hostname]));
-    const peers = reachOf(graph, placeId, now, tunnels, {
-      zone: this.config.zone?.toLowerCase() || null,
-      extraZones: this.config.extraZones ?? [],
-      reserved: this.reservedHosts(),
-      claimed: claimedHostnames(sql, graph),
-      adminHost,
-    });
-    await this.pushOnce(socket, "reachHash", peers, (hash) => ({ type: "reach", peers, hash }));
-    return this.pushEvents(socket, graph, now, attachment);
+    const projection = this.sendPolicy(socket, attachment, graph, now);
+    return this.pushEvents(socket, graph, now, attachment, projection);
   }
 
   private policyCards(
@@ -2066,10 +1989,9 @@ export class ConnectBridge {
         if (this.machineAccess?.needsObservation(audience.aud))
           deadline = Math.min(deadline, this.machineAccess.expiresAt);
       }
-    const containment = speaksContainment(attachment.protocol ?? "");
     const placeCard = graph.cards.get(placeId);
-    // Protocol 4.5: the desired loopback mesh of the machine; its local KITSHN_MESH_PORT=off still wins.
-    const mesh = containment && placeCard !== undefined ? { mesh: placeMesh(placeCard) } : {};
+    // The desired loopback mesh of the machine; its local KITSHN_MESH_PORT=off still wins.
+    const mesh = placeCard !== undefined ? { mesh: placeMesh(placeCard) } : {};
     const bindings = readRoutes(sql, placeId);
     const view = (at: number): PolicyView => {
       if (!graph.cards.has(placeId)) return { tables: [], places: [], peers: [], revoked: null, ...mesh };
@@ -2110,7 +2032,6 @@ export class ConnectBridge {
         at,
         adminHost,
         mode,
-        containment,
         projection,
       );
       return {
@@ -2235,8 +2156,7 @@ export class ConnectBridge {
   ) {
     const { placeId } = attachment;
     const pauseMode = pauseModeOf(this.ctx.storage.sql);
-    // Protocol 4.3. A daemon before it refuses a message that it cannot read, which would drop its link.
-    if (this.events !== null && speaksEvents(attachment.protocol ?? "3.0.0")) {
+    if (this.events !== null) {
       const events = this.events;
       const subscribed = events.subscribedEvents(projection?.facts ?? graph, placeId);
       // K-1504: a Pause halts every delivery, so a machine runs no offline trigger during one either.
@@ -2253,7 +2173,6 @@ export class ConnectBridge {
             : compile(graph);
       await this.pushOnce(
         socket,
-        "eventsHash",
         { subscribed, triggers },
         (hash) => ({
           type: "events",
@@ -2269,7 +2188,6 @@ export class ConnectBridge {
   /** Sends `message` unless the socket got the same content last time. */
   private async pushOnce(
     socket: WebSocket,
-    field: "grantsHash" | "accessHash" | "reachHash" | "eventsHash",
     content: unknown,
     message: (hash: string) => WorkerMessage,
     projection?: Projection,
@@ -2278,7 +2196,7 @@ export class ConnectBridge {
     const hash = await sha256Hex(JSON.stringify(content));
     // Read again after the await: another push may have sent this content meanwhile.
     const current = attachmentOf(socket);
-    if (current === null || current[field] === hash || socket.readyState !== WebSocket.OPEN) return;
+    if (current === null || current.eventsHash === hash || socket.readyState !== WebSocket.OPEN) return;
     const sql = this.ctx.storage.sql;
     if (
       machineProjectionMode(sql, current.protocol ?? "", Date.now()) !== (projection ? "identity" : "legacy")
@@ -2292,7 +2210,7 @@ export class ConnectBridge {
         (frame.type === "events" && frame.triggers.length && pauseModeOf(sql) !== "off"))
     )
       return;
-    socket.serializeAttachment({ ...current, [field]: hash });
+    socket.serializeAttachment({ ...current, eventsHash: hash });
     send(socket, frame);
   }
 
@@ -2866,10 +2784,6 @@ export class ConnectBridge {
       );
   }
 
-  serviceActions(placeId: CardId): boolean {
-    return speaksServiceActions(this.socketOf(placeId)?.attachment.protocol ?? "");
-  }
-
   /** `job-start`: starts a Job with no Session. Resolves with the `result` data: `{}`, or `WaitResult` with `wait`. */
   startJob(
     placeId: CardId,
@@ -2899,8 +2813,6 @@ export class ConnectBridge {
       )
         return Promise.reject(new PluginError("refused", "This Job has no current offline authority."));
     }
-    if (spec.kind === "action" && spec.supervised && !this.serviceActions(placeId))
-      throw new PluginError("invalid", SERVICE_ACTION_UPDATE);
     // `wait` ends before the Worker stops waiting: the daemon answers by `timeoutMs`, and a minute more covers the trip.
     const timeout = wait === null ? (startTimeoutMs ?? MACHINE_CALL_TIMEOUT_MS) : wait.timeoutMs + 60_000;
     return this.request(
@@ -2916,19 +2828,12 @@ export class ConnectBridge {
     return this.request(placeId, (id) => ({ type: "job-stop", id, jobId, signal: "TERM" }), "job-stop");
   }
 
-  /** Whether a daemon of protocol 4.1 or later (`stats`) of the place is connected now. */
-  speaksStats(placeId: CardId): boolean {
-    const connected = this.socketOf(placeId);
-    return connected !== null && speaksStats(connected.attachment.protocol ?? "3.0.0");
-  }
-
   /**
-   * Protocol 4.2: tells the daemon of a place that offline drops wait for it. False when it is not connected, or is
-   * older and pulls them only on its next connection to a Worker of 4.2.
+   * Tells the daemon of a place that offline drops wait for it. False when it is not connected.
    */
   wakeDrops(placeId: CardId): boolean {
     const connected = this.socketOf(placeId);
-    if (connected === null || !speaksDrops(connected.attachment.protocol ?? "3.0.0")) return false;
+    if (connected === null) return false;
     send(connected.socket, { type: "drops.ready" });
     return true;
   }
@@ -2953,12 +2858,11 @@ export class ConnectBridge {
   }
 
   /**
-   * Protocol 4.3: tells the daemon of a place that a delivery that it may run is due, so it claims now. False when it is
-   * not connected, or is older and claims nothing.
+   * Tells the daemon of a place that a delivery that it may run is due, so it claims now. False when it is not connected.
    */
   wakeDeliveries(placeId: CardId): boolean {
     const connected = this.socketOf(placeId);
-    if (connected === null || !speaksEvents(connected.attachment.protocol ?? "3.0.0")) return false;
+    if (connected === null) return false;
     send(connected.socket, { type: "deliveries.wake" });
     return true;
   }
@@ -3369,7 +3273,7 @@ const callsProxy = (graph: Graph, caller: MemberId, proxyId: CardId, now: number
       ).verdict === "run";
 
 /**
- * Signed card delegation (protocol 4.5): whether the Compose `card` on `placeId` calls the proxy `proxyId` through its
+ * Signed card delegation: whether the Compose `card` on `placeId` calls the proxy `proxyId` through its
  * own `uses` link, with no Wire of the machine on the proxy. The link must name the Member who granted it
  * (`grantedBy`, which a deploy records), and that Member must still call the proxy with no Ask or passkey. That Member
  * must also control the machine, or the machine itself must call the proxy, so the operator of a machine that someone
@@ -3405,11 +3309,9 @@ export function linkedProxyCalls(
 }
 
 /**
- * The proxies of each Compose card of the place (`meshProxies`), and from protocol 4.5 (`containment`) its approved
- * host access (`hostAccess`, K-818). A daemon of 4.5 gets `{ cardId, slug, address }` for each proxy that the card
- * calls by signed delegation (`linkedProxyCalls`), so the machine needs no Wire on the proxy. An older daemon forwards
- * with the machine's token, so it gets the ids of the proxies that the card links with `uses` and that the place leaf
- * calls, as `proxyPeer` decides for the reach list. A Pause or a Lockdown leaves every list empty.
+ * The proxies of each Compose card of the place (`meshProxies`), and its approved host access (`hostAccess`, K-818). The
+ * daemon gets `{ cardId, slug, address }` for each proxy that the card calls by signed delegation (`linkedProxyCalls`),
+ * so the machine needs no Wire on the proxy. A Pause or a Lockdown leaves every list empty.
  */
 export function withMeshProxies(
   graph: Graph,
@@ -3418,7 +3320,6 @@ export function withMeshProxies(
   now: number,
   adminHost: string | null,
   pauseMode: PauseMode,
-  containment = false,
   projection?: Projection,
 ): DaemonGrants[] {
   const leaf = findLeaf(graph, "place", placeId);
@@ -3438,39 +3339,22 @@ export function withMeshProxies(
       ),
     ].sort();
     const off = leaf === null || adminHost === null || pauseMode !== "off";
-    if (containment) {
-      const meshProxies: MeshProxyTarget[] = off
-        ? []
-        : proxyIds
-            .filter((proxyId) => linkedProxyCalls(graph, card, proxyId, placeId, leaf, now, projection))
-            .map((proxyId) => {
-              const proxy = graph.cards.get(proxyId)!;
-              const link = linksOf(card, "uses").find((each) => each.toCardId === proxyId);
-              const alias = typeof link?.config["alias"] === "string" ? link.config["alias"] : undefined;
-              return {
-                cardId: proxyId,
-                slug: proxySlug(proxy.id, proxy.name),
-                address: `${adminHost}${proxyPath(proxyId)}`,
-                ...(alias === undefined ? {} : { alias }),
-              };
-            });
-      return { ...table, meshProxies, hostAccess: previewOf(card) === null ? hostAccessOf(card) : [] };
-    }
-    const meshProxies = off
+    const meshProxies: MeshProxyTarget[] = off
       ? []
-      : proxyIds.filter((proxyId) => {
-          const proxy = graph.cards.get(proxyId)!;
-          if (proxyPeer(graph, proxy, leaf, adminHost, now, projection) === null) return false;
-          // If `grantedBy` is recorded on the link, the Member who linked it must also still call the proxy.
-          const grantedBy = linksOf(card, "uses").find((link) => link.toCardId === proxyId)?.config[
-            "grantedBy"
-          ];
-          return (
-            typeof grantedBy !== "string" ||
-            callsProxy(graph, grantedBy as MemberId, proxyId, now, projection)
-          );
-        });
-    return { ...table, meshProxies };
+      : proxyIds
+          .filter((proxyId) => linkedProxyCalls(graph, card, proxyId, placeId, leaf, now, projection))
+          .map((proxyId) => {
+            const proxy = graph.cards.get(proxyId)!;
+            const link = linksOf(card, "uses").find((each) => each.toCardId === proxyId);
+            const alias = typeof link?.config["alias"] === "string" ? link.config["alias"] : undefined;
+            return {
+              cardId: proxyId,
+              slug: proxySlug(proxy.id, proxy.name),
+              address: `${adminHost}${proxyPath(proxyId)}`,
+              ...(alias === undefined ? {} : { alias }),
+            };
+          });
+    return { ...table, meshProxies, hostAccess: previewOf(card) === null ? hostAccessOf(card) : [] };
   });
 }
 

@@ -3,7 +3,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { signAttestation, signCardCall } from "@kitshn/core/attest";
 import { fingerprintOf, newMachineKey } from "@kitshn/core/machine";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
-import type { CardId, DaemonGrants, MeshProxyTarget, MemberId } from "@kitshn/core";
+import type { CardId, DaemonGrants, MeshProxyTarget, MemberId, PauseMode } from "@kitshn/core";
 import { beforeEach, describe, expect, it } from "vitest";
 import { getCard, getWire, putCard, putMember, putWire, type Card } from "../src/v3/db/store.ts";
 import { attestedGroupId } from "../src/v3/kernel/do.ts";
@@ -744,44 +744,21 @@ describe("signed card delegation and attested callers on /proxy", () => {
     const tables = ["app-mesh", "app-mesh-nogrant", "app-mesh-preview"].map(
       (id) => ({ cardId: id, public: false, rows: [] }) as unknown as DaemonGrants,
     );
-    const project = (containment: boolean) =>
+    const project = (pauseMode: PauseMode = "off") =>
       inDurable((sql) =>
-        withMeshProxies(
-          loadGraph(sql),
-          placeId as CardId,
-          tables,
-          Date.now(),
-          "kit.example.com",
-          "off",
-          containment,
-        ),
+        withMeshProxies(loadGraph(sql), placeId as CardId, tables, Date.now(), "kit.example.com", pauseMode),
       );
     const target: MeshProxyTarget = {
       cardId: cardId as CardId,
       slug: expect.stringMatching(/^mesh-/) as unknown as string,
       address: `kit.example.com/proxy/${cardId}`,
     };
-    expect((await project(true)).map((table) => [table.meshProxies, table.hostAccess])).toEqual([
+    expect((await project()).map((table) => [table.meshProxies, table.hostAccess])).toEqual([
       [[target], ["devices"]],
       [[], []],
       [[], []],
     ]);
-    // An older daemon forwards with the machine's token, so it needs the machine's own Wire.
-    expect((await project(false)).map((table) => table.meshProxies)).toEqual([[], [], []]);
-    await directWire("w-mac-mesh-proxy", cardId, placeId, ["proxy.call"]);
-    expect((await project(false)).map((table) => table.meshProxies)).toEqual([[cardId], [cardId], [cardId]]);
-    const paused = await inDurable((sql) =>
-      withMeshProxies(
-        loadGraph(sql),
-        placeId as CardId,
-        tables,
-        Date.now(),
-        "kit.example.com",
-        "pause",
-        true,
-      ),
-    );
-    expect(paused.map((table) => table.meshProxies)).toEqual([[], [], []]);
+    expect((await project("pause")).map((table) => table.meshProxies)).toEqual([[], [], []]);
   });
 });
 

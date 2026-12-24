@@ -19,7 +19,6 @@ import { Option, Schema } from "effect";
 import {
   actionEnvProblem,
   speaksBundleFiles,
-  speaksServiceActions,
   type JobSpec,
   type Redeemed,
 } from "../../../../daemon/src/v3/protocol.ts";
@@ -246,9 +245,6 @@ export function storePass(
 export const BUNDLE_FILES_UPDATE =
   "This machine cannot check yet that the approved files arrive. Update kitshn on it, then deploy again.";
 
-export const SERVICE_ACTION_UPDATE =
-  "Update the machine daemon to protocol 4.7 or later to run supervised service Actions.";
-
 /** What the redeem needs besides the store: the store values of a caller, through `secrets.inject`. */
 export interface RedeemDeps {
   readonly inject: (
@@ -293,8 +289,6 @@ export async function redeemPass(
   if ((await jobSpecHash(pass.spec)) !== pass.specHash) return refuse("The job spec of the Pass changed.");
   const context = Schema.decodeUnknownSync(PassContext)(pass.context);
   const spec = pass.spec as JobSpec;
-  if (spec.kind === "action" && spec.supervised && !speaksServiceActions(protocol))
-    return refuse(SERVICE_ACTION_UPDATE);
   if (
     context.approval !== undefined &&
     spec.kind === "op" &&

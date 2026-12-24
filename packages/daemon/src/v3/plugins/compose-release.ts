@@ -154,7 +154,7 @@ export interface ComposeContainment {
   /** The exact risk strings that the owner approved for the card (`grants.get(cardId)?.hostAccess ?? []`). */
   readonly hostAccess: (cardId: CardId) => readonly string[];
   /** The proxies of the card (`meshProxies` of its grant table), for `KITSHN_MESH_PROXY_<ALIAS>`. */
-  readonly meshProxies: (cardId: CardId) => readonly (CardId | MeshProxyTarget)[];
+  readonly meshProxies: (cardId: CardId) => readonly MeshProxyTarget[];
   /** How the containers of the card reach its proxies (`CardMeshSockets.bridgeInfo`). */
   readonly bridge: (cardId: CardId) => BridgeInfo | null;
   /** Whether kitshn places a card with this id on this machine, also one with no record here (`projectHolder`). */
@@ -189,22 +189,14 @@ export const proxyAlias = (slugOrId: string) => slugOrId.toUpperCase().replace(/
  * The env of a card's proxy bridge: `KITSHN_MESH_URL` and one `KITSHN_MESH_PROXY_<ALIAS>` per proxy, below `base`. Two
  * proxies whose alias collides get their card ids in place of their slugs; one that still collides gets none.
  */
-export function meshProxyEnv(
-  base: string,
-  proxies: readonly (CardId | MeshProxyTarget)[],
-): Record<string, string> {
+export function meshProxyEnv(base: string, proxies: readonly MeshProxyTarget[]): Record<string, string> {
   const env: Record<string, string> = { KITSHN_MESH_URL: base };
-  const entries = proxies.map((entry) =>
-    typeof entry === "string"
-      ? { cardId: entry, slug: null, alias: undefined }
-      : { cardId: entry.cardId, slug: entry.slug, alias: entry.alias },
-  );
   const byName = new Map<string, number>();
-  for (const { cardId, slug, alias } of entries) {
+  for (const { cardId, slug, alias } of proxies) {
     const preferred = proxyAlias(alias ?? slug ?? cardId);
     byName.set(preferred, (byName.get(preferred) ?? 0) + 1);
   }
-  for (const { cardId, slug, alias } of entries) {
+  for (const { cardId, slug, alias } of proxies) {
     const preferred = proxyAlias(alias ?? slug ?? cardId);
     const resolved = (byName.get(preferred) ?? 0) > 1 ? proxyAlias(cardId) : preferred;
     const name = `KITSHN_MESH_PROXY_${resolved}`;

@@ -202,7 +202,7 @@ async function dial(
       ...(bootId === undefined ? {} : { bootId }),
     }),
   );
-  expect(await next("grants")).toBeDefined();
+  if (protocol === V3_PROTOCOL) expect(await next("grants")).toBeDefined();
   return { messages, socket };
 }
 
@@ -341,22 +341,18 @@ describe("scheduled Actions", () => {
     return { ...box, ...daemon };
   }
 
-  it("refuses supervised Actions on older daemons before issuing a Pass or sending a Job", async () => {
-    const box = await serviceMachine("old-service", "4.6.0");
+  it("runs no Action on a daemon that waits for its update", async () => {
+    const box = await serviceMachine("old-service", "4.7.0");
     const input = { cardId: box.app, action: "backup" };
     for (const options of [{ key: "a".repeat(43) }, { detach: true }, { wait: true }])
-      expect((await op("action.run", { ...input, ...options })).error?.message).toContain(
-        "Update the machine daemon",
-      );
+      expect((await op("action.run", { ...input, ...options })).error?.code).toBe("offline");
     await runSchedules(Date.now() + 3 * HOUR);
-    expect(await scheduleRow(box.app)).toMatchObject({ lastOutcome: "skipped:update-daemon" });
+    expect(await scheduleRow(box.app)).toMatchObject({ lastOutcome: "skipped:offline" });
     expect(jobStarts(box.messages)).toHaveLength(0);
-    expect((await op("actions.configure", { cardId: box.id, actions: { backup } })).ok).toBe(true);
-    expect((await op("action.run", { ...input, cardId: box.id, detach: true })).ok).toBe(true);
   });
 
-  it("rechecks the redeeming daemon and keeps a used Pass reserved until its exit", async () => {
-    const box = await serviceMachine("downgrade");
+  it("keeps a used Pass reserved until its exit", async () => {
+    const box = await serviceMachine("redeem");
     const pair = await newSessionKey();
     const input = { cardId: box.app, action: "backup" };
     const grant = await op("action.run", {
@@ -367,32 +363,21 @@ describe("scheduled Actions", () => {
     const jobId = String(grant.data?.["jobId"]);
     const nonce = "redeem";
     const proof = await proveSession(pair, { passId, jobId, placeId: box.id, nonce });
-    async function redeem(protocol: string) {
-      const daemon = await dial(box.id, box.key, undefined, atOnce, protocol);
-      daemon.socket.send(
-        JSON.stringify({ type: "session-redeem", requestId: crypto.randomUUID(), passId, nonce, proof }),
-      );
-      return vi.waitFor(() => {
-        const reply = daemon.messages.find((message) => message.type === "session-redeemed");
-        expect(reply).toBeDefined();
-        return { reply, daemon };
-      });
-    }
-    box.socket.close();
-    const old = await redeem("4.6.0");
-    expect(old.reply).toMatchObject({
-      ok: false,
-      error: expect.stringContaining("Update the machine daemon"),
-    });
-    old.daemon.socket.close();
-    const current = await redeem(V3_PROTOCOL);
-    expect(current.reply).toMatchObject({ ok: true, job: { spec: { supervised: true } } });
+    box.socket.send(
+      JSON.stringify({ type: "session-redeem", requestId: crypto.randomUUID(), passId, nonce, proof }),
+    );
+    await vi.waitFor(() =>
+      expect(box.messages.find((message) => message.type === "session-redeemed")).toMatchObject({
+        ok: true,
+        job: { spec: { supervised: true } },
+      }),
+    );
     await inDb((sql) => {
       sql.exec("UPDATE passes SET expires_at = ? WHERE job_id = ?", Date.now() - 1, jobId);
     });
     const run = () => op("action.run", { ...input, detach: true });
     expect((await run()).error?.message).toContain("already running");
-    current.daemon.socket.send(
+    box.socket.send(
       JSON.stringify({ type: "job-report", jobId, event: { kind: "exit", code: null, signal: null } }),
     );
     await vi.waitFor(async () => expect((await inDb((sql) => getJob(sql, jobId)))?.state).toBe("failed"));
