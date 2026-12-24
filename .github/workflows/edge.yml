@@ -44,9 +44,9 @@ jobs:
           persist-credentials: false
 
   # For a pull request of this repository a Mac of the owner runs these, as `kitshn / checks` (kitshn.recipe.ts).
-  # kitshn runs no code of a fork.
+  # kitshn runs no code of a fork. A deleted fork has no name here, so it counts as one.
   checks:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     needs: [source]
     uses: ./.github/workflows/checks.yml
     with:
@@ -198,7 +198,7 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
           # Then `checks` is skipped here, and `kitshn / checks` is a required check of its own.
-          ON_A_MAC: ${{ github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork }}
+          ON_A_MAC: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           jq -e --argjson mac "$ON_A_MAC" '
             if $mac then del(.checks) else . end | length > 0 and all(.[]; .result == "success")' <<< "$RESULTS"

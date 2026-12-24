@@ -585,7 +585,11 @@ export class Requests {
       op,
       target,
     );
-    for (const { id } of open.toArray()) this.close(this.load(id, now).review, "stale");
+    for (const { id } of open.toArray()) this.stale(id, now);
+  }
+  /** Its call would do something else now than what people read about. */
+  stale(id: string, now: number) {
+    this.storage.transactionSync(() => this.close(this.load(id, now).review, "stale"));
   }
 
   /** Whether a request that ran still says what is true, of people who can still approve it. */

@@ -317,10 +317,10 @@ test("a commit gets the same checks from a Mac and from GitHub, and a Mac never 
   expect(checks.jobs.part!.steps.at(-1)!.run).toBe("node scripts/checks.ts ${{ matrix.part }}");
   expect(Object.keys((checks.on.workflow_dispatch as { inputs: object }).inputs)).toEqual(["sha", "pr"]);
   // One of the two always checks a pull request.
-  const fork = "github.event.pull_request.head.repo.fork";
-  expect(edge.jobs.checks!.if).toBe(`github.event_name != 'pull_request' || ${fork}`);
+  const head = "github.event.pull_request.head.repo.full_name";
+  expect(edge.jobs.checks!.if).toBe(`github.event_name != 'pull_request' || ${head} != github.repository`);
   expect(edge.jobs.check!.steps[0]!.env!.ON_A_MAC).toBe(
-    `\${{ github.event_name == 'pull_request' && !${fork} }}`,
+    `\${{ github.event_name == 'pull_request' && ${head} == github.repository }}`,
   );
   expect(parts.packages!.run).toContain("--filter '!@kitshn/daemon'");
   expect(JSON.stringify(edge.jobs.linux)).toContain("pnpm --filter @kitshn/daemon run test");

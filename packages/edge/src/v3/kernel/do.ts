@@ -404,7 +404,6 @@ import { awaitsCall, nextRestart, restartOf, runRestarts } from "./run-restarts.
 import { awaitsRetry } from "../requests/lifecycle.ts";
 import {
   dispatchWorkflow,
-  dispatchedRuns,
   findCheckRun,
   type GitHubApp,
   type Tokens,
@@ -1603,7 +1602,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             findCheck: (repoId, sha, name, id) => findCheckRun(app, repoId, sha, name, id, tokens),
             start: async (repoId, { file, ref, inputs }, before) =>
               (await dispatchWorkflow(app, repoId, ref, file, inputs, tokens, before)).run,
-            started: (repoId, file, ref, since) => dispatchedRuns(app, repoId, file, ref, since, tokens),
             run: (repoId, id) => workflowRun(app, repoId, String(id), tokens),
           },
           paused: () => pauseModeOf(sql) !== "off",

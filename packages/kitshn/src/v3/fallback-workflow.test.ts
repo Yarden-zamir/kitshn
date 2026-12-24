@@ -30,8 +30,6 @@ describe("workflowLacks", () => {
       "github.pr_synced",
       "the trigger pull_request, which checks the pull requests of strangers",
     ],
-    // The workflow for pull requests calls it for strangers.
-    [GUIDE.replace("  pull_request:", "  workflow_call:"), "github.pr_synced", null],
     [
       GUIDE.replace(
         "type: string\n  pull",
@@ -40,6 +38,8 @@ describe("workflowLacks", () => {
       "github.tagged",
       "the input tag and a default for pr, which it requires and kitshn does not send",
     ],
+    // The workflow for pull requests calls it for strangers.
+    [GUIDE.replace("  pull_request:", "  workflow_call:"), "github.pr_synced", null],
     ["on: push\n", "github.pushed", "the trigger workflow_dispatch with the inputs sha and branch"],
     ["on: [push, workflow_dispatch]", "github.tagged", "the inputs sha and tag"],
     ["on:\n- push\n- workflow_dispatch\n", "github.tagged", "the inputs sha and tag"],

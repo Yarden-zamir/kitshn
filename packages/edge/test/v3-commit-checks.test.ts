@@ -32,7 +32,6 @@ interface Run {
   readonly file: string;
   readonly ref: string;
   readonly inputs: Record<string, string>;
-  readonly created: number;
   status: string;
   conclusion: string | null;
 }
@@ -48,7 +47,7 @@ class GitHub {
   loses: RegExp | null = null;
   /** GitHub refuses each call to such a path. */
   refuses: { readonly path: RegExp; readonly status: number; readonly message: string } | null = null;
-  /** GitHub before 2026-03-10 names no run in the answer of a dispatch. */
+  /** Without the version 2026-03-10 of the API, GitHub names no run in the answer of a dispatch. */
   namesRun = true;
   #ids = 100;
 
@@ -58,7 +57,6 @@ class GitHub {
       file,
       ref,
       inputs,
-      created: Date.now(),
       status: "queued",
       conclusion: null,
     };
@@ -122,14 +120,6 @@ class GitHub {
       return this.namesRun
         ? Response.json({ workflow_run_id: run.id, html_url: ran(run).html_url })
         : new Response(null, { status: 204 });
-    }
-    const listed = /^GET \/repos\/acme\/shop\/actions\/workflows\/(.+)\/runs$/.exec(path)?.[1];
-    if (listed !== undefined) {
-      const since = Date.parse(query.get("created")!.slice(2));
-      const found = this.runs.filter(
-        (run) => run.file === listed && run.ref === query.get("branch") && run.created >= since,
-      );
-      return Response.json({ workflow_runs: found.map(ran) });
     }
     const [, runId, cancel] = /^\w+ \/repos\/acme\/shop\/actions\/runs\/(\d+)(\/cancel)?$/.exec(path) ?? [];
     const run = this.runs.find(({ id }) => id === Number(runId));
@@ -847,7 +837,7 @@ describe("the fallback on GitHub Actions", () => {
     expect(github.runs).toMatchObject([{ ref: "work", inputs: { sha: SHA, branch: "work" } }]);
   });
 
-  it("starts once and follows it to its end when the object stops between any two calls", async () => {
+  it("follows one workflow to its end when the object stops between any two calls", async () => {
     // The first try counts the calls, and each later one stops the object after one more of them.
     for (let stopsAfter = 0; stopsAfter < 40; stopsAfter++) {
       github = new GitHub();
@@ -869,10 +859,12 @@ describe("the fallback on GitHub Actions", () => {
       };
       await life(() => tag(object));
       for (let step = 0; step < 3; step++) await life(() => passes(object, 6 * MINUTE));
-      expect(github.runs, `stopped after call ${stopsAfter + 1}`).toHaveLength(1);
+      // Nobody heard which run it started, so kitshn starts one more and follows that.
+      const runs = github.calls[stopsAfter]?.endsWith("/dispatches") ? 2 : 1;
+      expect(github.runs, `stopped after call ${stopsAfter + 1}`).toHaveLength(runs);
       github.end("success");
       for (let step = 0; step < 3; step++) await life(() => passes(object, 60 * MINUTE));
-      expect(github.runs).toHaveLength(1);
+      expect(github.runs).toHaveLength(runs);
       expect(github.checks).toHaveLength(1);
       expect(github.said.at(-1)).toBe("success: Passed on GitHub Actions");
       expect(await deliveries(object)).toMatchObject([{ state: "succeeded" }]);
@@ -881,42 +873,33 @@ describe("the fallback on GitHub Actions", () => {
     throw new Error("The fallback never came to its end.");
   });
 
-  it("starts it again only when GitHub shows no run of a lost start", async () => {
+  it("starts it again after a lost answer, and believes only the run that GitHub named", async () => {
     const object = await seed(FALLBACK, false);
-    // Somebody else started the same workflow long before.
-    github.start("build.yml", "main", {}).created -= 60 * MINUTE;
+    // The start of the first build never reached GitHub. The one of the second did, and its answer got lost.
     github.refuses = { path: /dispatches/, status: 502, message: "Bad gateway" };
     await tag(object);
-    expect(github.runs).toHaveLength(1);
     github.refuses = null;
-    // A run shows up a moment after the call, so one look is not enough.
-    await passes(object, 31_000);
-    expect(github.runs).toHaveLength(1);
-    await passes(object, 5 * MINUTE);
-    expect(github.runs).toHaveLength(2);
-  });
-
-  it("never takes the run of another commit for its own after a lost answer", async () => {
-    const object = await seed(FALLBACK, false);
-    await tag(object);
     github.loses = /dispatches/;
-    await tag(object);
-    await passes(object, MINUTE);
-    const [first, second, ...more] = github.runs;
-    expect(more).toEqual([]);
-    github.end("success", first);
-    github.end("failure", second);
+    await tag(object, "v2", "c".repeat(40));
+    github.end("success");
+    await passes(object, 31_000);
+    const started = (name: string) => github.runs.filter(({ inputs }) => inputs["tag"] === name).length;
+    expect([started("v1"), started("v2")]).toEqual([1, 2]);
+    for (const run of github.runs.slice(1)) github.end("failure", run);
     await passes(object, 60 * MINUTE);
-    expect(github.checks.map(({ conclusion }) => conclusion)).toEqual(["success", "failure"]);
+    expect(github.runs).toHaveLength(3);
+    expect(github.checks.map(({ conclusion }) => conclusion)).toEqual(["failure", "failure"]);
+    expect(github.said.join()).not.toContain("success");
   });
 
-  it("finds the run of a GitHub that names none in its answer", async () => {
+  it("ends red when GitHub does not name the run that it started, and starts no second one", async () => {
     github.namesRun = false;
     const object = await seed(FALLBACK, false);
     await tag(object);
-    await passes(object, MINUTE);
+    await passes(object, 60 * MINUTE);
     expect(github.runs).toHaveLength(1);
-    expect(github.said.at(-1)).toBe("in_progress: Runs on GitHub Actions");
+    expect(github.said.at(-1)).toBe("failure: GitHub started it, but did not say which run it is");
+    expect(await deliveries(object)).toMatchObject([{ state: "failed" }]);
   });
 
   it("says why GitHub starts nothing", async () => {
@@ -1047,7 +1030,7 @@ describe("the fallback on GitHub Actions", () => {
     expect(github.said.at(-1)).toBe("cancelled: Cancelled");
   });
 
-  it("stops a workflow that starts in the same moment, and needs no search for it", async () => {
+  it("stops a workflow that starts in the same moment", async () => {
     const object = await seed(FALLBACK, false);
     const stopped = meanwhile(
       (path) => path.endsWith("/dispatches"),
@@ -1059,7 +1042,24 @@ describe("the fallback on GitHub Actions", () => {
     await tag(object);
     expect(stopped()).toBe(true);
     expect(github.runs).toMatchObject([{ conclusion: "cancelled" }]);
-    expect(github.count(/GET .*workflows/)).toBe(0);
+  });
+
+  it.each(["refuses it", "names no run"])("ends a stop during a start when GitHub %s", async (how) => {
+    const object = await seed(FALLBACK, false);
+    github.namesRun = how !== "names no run";
+    meanwhile(
+      (path) => path.endsWith("/dispatches"),
+      async () => {
+        const [run] = await deliveries(object);
+        await op(object, ana, "deliveries.cancel", { deliveryId: run!.id });
+        if (how === "refuses it") github.refuses = { path: /dispatches/, status: 422, message: "no" };
+      },
+    );
+    await tag(object);
+    // Else it would hold its tag until the lease ends.
+    expect(await jobs(object)).toMatchObject([{ state: "canceled" }]);
+    expect(github.said.at(-1)).toBe("cancelled: Cancelled");
+    expect(await checksDue(object)).toEqual([null]);
   });
 
   it("starts nothing when somebody pauses kitshn while the token comes, and starts after the Pause", async () => {
@@ -1077,20 +1077,16 @@ describe("the fallback on GitHub Actions", () => {
     expect(github.runs).toHaveLength(1);
   });
 
-  it("starts nothing for a run that somebody stops while kitshn looks for a lost start", async () => {
+  it("ends at once when somebody stops it before kitshn knows a run", async () => {
     const object = await seed(FALLBACK, false);
-    github.refuses = { path: /dispatches/, status: 502, message: "unavailable" };
+    github.loses = /dispatches/;
     await tag(object);
-    github.refuses = null;
-    const [run] = await deliveries(object);
-    const stopped = meanwhile(
-      (path) => path.includes("build.yml/runs"),
-      () => op(object, ana, "deliveries.cancel", { deliveryId: run!.id }),
-    );
-    await passes(object, 6 * MINUTE);
-    expect(stopped()).toBe(true);
-    await passes(object, 6 * MINUTE);
-    expect(github.runs).toEqual([]);
+    await stop(object, (await deliveries(object))[0]!.id);
+    expect(github.said.at(-1)).toBe("cancelled: Cancelled");
+    expect(await jobs(object)).toMatchObject([{ state: "canceled" }]);
+    await passes(object, 60 * MINUTE);
+    expect(github.runs).toHaveLength(1);
+    expect(await checksDue(object)).toEqual([null]);
   });
 
   it.each([
@@ -1116,23 +1112,6 @@ describe("the fallback on GitHub Actions", () => {
     await passes(object, 6 * MINUTE);
     expect(github.runs).toEqual([]);
     expect(await deliveries(object)).toMatchObject([{ state: "dead" }]);
-  });
-
-  it("stops a workflow that shows up only after the stop", async () => {
-    const object = await seed(FALLBACK, false);
-    github.loses = /dispatches/;
-    await tag(object);
-    const late = github.runs.pop()!;
-    await stop(object, (await deliveries(object))[0]!.id);
-    // It takes GitHub some minutes, as long as `#follow` looks for it.
-    await passes(object, 2 * MINUTE);
-    github.runs.push(late);
-    await passes(object, 2 * MINUTE);
-    await passes(object, 5 * MINUTE);
-    expect(late).toMatchObject({ status: "completed", conclusion: "cancelled" });
-    expect(github.said.at(-1)).toBe("cancelled: Cancelled");
-    expect(await jobs(object)).toMatchObject([{ state: "canceled" }]);
-    expect(await checksDue(object)).toEqual([null]);
   });
 
   it.each([409, 403, 404, 500])("follows a workflow to its end after a %i for its stop", async (status) => {
@@ -1200,39 +1179,6 @@ describe("the fallback on GitHub Actions", () => {
     expect(github.runs).toEqual([]);
   });
 
-  it("never takes the result of a run that somebody else may have started", async () => {
-    const object = await seed(FALLBACK, false);
-    github.end("success", github.start("build.yml", "main", { sha: "b".repeat(40), tag: "v0" }));
-    github.loses = /dispatches/;
-    await tag(object);
-    github.end("failure");
-    for (let looks = 0; looks < 4; looks++) await passes(object, MINUTE);
-    expect(await deliveries(object)).toMatchObject([{ state: "leased" }]);
-    // It cannot know which one is its own, so it starts one that it knows.
-    await passes(object, 2 * MINUTE);
-    expect(github.runs).toHaveLength(3);
-    github.end("failure");
-    await passes(object, 60 * MINUTE);
-    expect(github.said.at(-1)).toBe("failure: Failed on GitHub Actions");
-  });
-
-  it("never takes the run of another start that looks for its own", async () => {
-    const object = await seed(FALLBACK, false);
-    // This one never reached GitHub, and the next one did.
-    github.refuses = { path: /dispatches/, status: 502, message: "unavailable" };
-    await tag(object);
-    github.refuses = null;
-    github.loses = /dispatches/;
-    await tag(object, "v2", "c".repeat(40));
-    expect(github.runs.map(({ inputs }) => inputs["tag"])).toEqual(["v2"]);
-    github.end("success");
-    for (let looks = 0; looks < 3; looks++) await passes(object, MINUTE);
-    expect(github.said.join()).not.toContain("success");
-    // The first commit gets a run of its own.
-    await passes(object, 6 * MINUTE);
-    expect(github.runs.filter(({ inputs }) => inputs["sha"] === SHA)).toHaveLength(1);
-  });
-
   it("gives the run that a person starts a workflow of its own, and stops the newer one", async () => {
     const object = await seed({ ...FALLBACK, concurrency: { mode: "cancel-previous" } }, false);
     await tag(object);
@@ -1249,26 +1195,6 @@ describe("the fallback on GitHub Actions", () => {
     ]);
   });
 
-  it("never gives its workflow to a run that somebody starts again", async () => {
-    const object = await seed(FALLBACK, false);
-    await tag(object);
-    const [first] = await deliveries(object);
-    offset += 1000;
-    github.loses = /dispatches/;
-    await tag(object, "v2", "c".repeat(40));
-    github.end("success", github.runs[0]);
-    github.end("failure", github.runs[1]);
-    github.refuses = { path: /build.yml\/runs/, status: 502, message: "temporarily down" };
-    await passes(object, 31_000);
-    expect(github.checks[0]?.conclusion).toBe("success");
-    await again(object, first!.id);
-    expect(github.runs).toHaveLength(3);
-    github.refuses = null;
-    await passes(object, 2 * MINUTE);
-    await passes(object, MINUTE);
-    expect(github.checks.find((each) => each.head_sha === "c".repeat(40))?.conclusion).toBe("failure");
-  });
-
   it("does not start while the run waits for its room in the queue", async () => {
     const object = await seed({ ...FALLBACK, concurrency: { mode: "queue" } });
     await tag(object);
@@ -1281,18 +1207,5 @@ describe("the fallback on GitHub Actions", () => {
     await complete(object, first, 0);
     expect(await claim(object)).not.toBeNull();
     expect(github.runs).toEqual([]);
-  });
-
-  it("starts once when the answer got lost and the run shows up minutes later", async () => {
-    const object = await seed(FALLBACK, false);
-    github.loses = /dispatches/;
-    await tag(object);
-    const late = github.runs.pop()!;
-    for (let looks = 0; looks < 4; looks++) await passes(object, MINUTE);
-    expect(github.runs).toEqual([]);
-    github.runs.push(late);
-    await passes(object, 2 * MINUTE);
-    expect(github.runs).toHaveLength(1);
-    expect(github.said.at(-1)).toBe("in_progress: Runs on GitHub Actions");
   });
 });
