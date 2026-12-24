@@ -426,15 +426,17 @@ describe("a machine that keeps the copies of kitshn", () => {
     await vi.waitFor(async () =>
       expect(await settings()).toMatchObject({ looked: true, folder, lacksSince: null, problem: null }),
     );
-    const writes = () => inSql((sql) => sql.exec<{ n: number }>("SELECT total_changes() AS n").one().n);
-    const before = await writes();
+    // The same row with other spaces: a report that writes it again takes them away.
+    const seen = () => inSql((sql) => store.getMeta(sql, "copies_machine_seen"));
+    const spaced = JSON.stringify(JSON.parse((await seen())!), null, 1);
+    await inSql((sql) => store.putMeta(sql, "copies_machine_seen", spaced));
     for (let i = 0; i < 3; i++) await box.daemonNow.says({ newest: copies[0]!.name, folder, problem: null });
     // Also when it looked again and found the same.
     await runInDurableObject(kernel(), (instance) => {
       instance["copies"].wakeMachine();
     });
     await box.daemonNow.says({ newest: copies[0]!.name, folder, problem: null });
-    expect(await writes()).toBe(before);
+    expect(await seen()).toBe(spaced);
 
     // The next copies do not arrive. The first of them counts.
     const first = Number((await owner("copies.make")).data!["at"]);

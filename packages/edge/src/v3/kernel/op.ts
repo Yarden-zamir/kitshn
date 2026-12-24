@@ -1595,7 +1595,7 @@ export function gate(
     /** The op's `joins` for this call. */
     joins?: () => readonly MemberId[];
     /** The op's `beforeAsk`: refuses what no approval of this call can grant, before any Ask or approval lookup. */
-    beforeAsk?: () => void;
+    beforeAsk?: (asks: boolean) => void;
     oneUse?: boolean;
     /** The op's `personPasskey` for this call. */
     personPasskey?: boolean | "asks";
@@ -1672,7 +1672,7 @@ export function gate(
   if (rule.verdict === "direct-upload") throw refused({ reason: "upload-not-covered" });
   if (rule.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
-    if (rule.reason === "missing" && rule.passkeyHelps) call.beforeAsk?.();
+    if (rule.reason === "missing" && rule.passkeyHelps) call.beforeAsk?.(false);
     throw refusal(storage.sql, graph, caller.memberId, rule, call.op, now, call.share);
   }
   // A refused caller cannot learn which identities are managed. An Ask must still describe a possible change.
@@ -1723,7 +1723,7 @@ export function gate(
     caller.siteAction?.action.started();
     return { kind: "run", approval: null };
   }
-  call.beforeAsk?.();
+  call.beforeAsk?.(true);
   if (call.requestedWire) validateRequestedWire(graph, call.requestedWire, now);
   if (call.op === "organize.createRoomAndMove" && !organizeApprover(verdict.pending))
     throw new OpFailure("refused", "No approver covers every part of this change.");
@@ -1917,7 +1917,9 @@ async function runPlugin(
           ...(call.op.joins ? { joins: () => call.op.joins!(call.input, caller.memberId) } : {}),
           ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
           ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
-          ...(call.op.beforeAsk ? { beforeAsk: () => call.op.beforeAsk!(call.input, caller.memberId) } : {}),
+          ...(call.op.beforeAsk
+            ? { beforeAsk: (asks: boolean) => call.op.beforeAsk!(call.input, caller.memberId, asks) }
+            : {}),
         },
         paused,
         now,
@@ -1928,7 +1930,7 @@ async function runPlugin(
   if (previewProblem) throw invalid(previewProblem);
   const used = gated.approval;
   // The gate made this check for an approved call. A refusal here starts no Job, and no receipt says that it may have run.
-  if (used === null) call.op.beforeAsk?.(call.input, caller.memberId);
+  if (used === null) call.op.beforeAsk?.(call.input, caller.memberId, false);
   // In the same turn as the check of the approval, and before the Job of this call exists: a rollback that runs hides
   // which release is live.
   const target = call.requirements.find((need) => need.targetKind === "card");

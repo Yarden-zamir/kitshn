@@ -584,7 +584,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       onRemoved: (cardId) => metrics.remove(cardId),
     }),
     localhost,
-    sitePlugin({ data, runner, grants, access, log, onChanged: () => host.refreshExposures() }),
+    sitePlugin({ data, grants, access, log, onChanged: () => host.refreshExposures() }),
     service,
     ports,
     execPlugin(placeId, machine, () => sessionService),

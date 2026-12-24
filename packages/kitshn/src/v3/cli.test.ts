@@ -856,17 +856,28 @@ describe("kitshn deploy", () => {
       "kitshn.recipe.ts":
         'import { defineApps, service, secret } from "kitshn"; export default defineApps({ web: service({ source:true, command:["web"], env:{TOKEN:secret.string()} }) });',
     });
-    expect(
-      await cli(["deploy"], (call) =>
+    const deploy = () =>
+      cli(["deploy"], (call) =>
         call.path === "/op/stores.env"
           ? run({ values: { TOKEN: "fixture" }, missing: [], problems: [] })
           : run({}),
-      ),
-    ).not.toBe(EXIT.ok);
+      );
+    // Without a commit there is nothing to send, so nobody is asked.
+    expect(await deploy()).not.toBe(EXIT.ok);
+    expect(op("service.publish")).toBeUndefined();
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+    for (const args of [
+      ["init", "-q"],
+      ["add", "."],
+      ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "one"],
+    ])
+      execFileSync("git", args, { cwd: dir, env });
+    expect(await deploy()).not.toBe(EXIT.ok);
     expect(op("service.publish")?.input).toMatchObject({
       cardId: "web",
       command: ["web"],
       hostnames: [],
+      files: { count: 1, digest: expect.any(String) },
       key: expect.any(String),
     });
     expect(op("service.publish")?.input).not.toHaveProperty("env");
