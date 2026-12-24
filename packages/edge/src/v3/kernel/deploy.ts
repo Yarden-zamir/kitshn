@@ -130,6 +130,7 @@ import {
   suggestShows,
 } from "../plugins/deploy-shows.ts";
 import { holdsTopRoom, onTopRoom } from "./state.ts";
+import { refuseIncluded } from "./hosts.ts";
 import type { HostClaim, HostClaimant } from "./zones.ts";
 import {
   CardIdSchema,
@@ -1065,6 +1066,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               "invalid",
               "A LAN workload runs only on a machine. Give the app runsOn and a Compose, service or site driver.",
             );
+          if (!lan) refuseIncluded(input.hostnames, onEdgeFirst && input.driver === "site");
           config.validateHostnames?.(cardId, input.hostnames, undefined, lan, caller.memberId);
           // A suggested Room that does not exist yet never fails the deploy: the Ask offers to create it, and the gate
           // runs on the default Room meanwhile.

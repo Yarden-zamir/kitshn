@@ -36,6 +36,8 @@ interface CardWaitsProps {
   readonly nav?: EntityNav | undefined;
 }
 
+const TAGS: Readonly<Record<string, string>> = { closed: "Closed for now", address: "Address" };
+
 export function CardWaits(props: CardWaitsProps) {
   const waits = waitsOf(props.graph, props.snapshot, props.card, props.now);
   if (waits.length === 0) return null;
@@ -43,7 +45,7 @@ export function CardWaits(props: CardWaitsProps) {
     <ul className="card-waits" aria-label="Waits for">
       {waits.map((wait) => (
         <li key={wait.id}>
-          <Tag tone="warning">{wait.id === "closed" ? "Closed for now" : "Waits"}</Tag>
+          <Tag tone="warning">{TAGS[wait.id] ?? "Waits"}</Tag>
           <p>{wait.text}</p>
           <Helps {...props} wait={wait} />
         </li>
@@ -75,6 +77,12 @@ function Helps(props: CardWaitsProps & { readonly wait: Wait }) {
           <code>{action.command}</code>
           <CopyButton text={action.command} label="Copy the command" />
         </span>
+      );
+    case "link":
+      return (
+        <a href={action.href} target="_blank" rel="noreferrer">
+          Open the setting at Cloudflare ↗
+        </a>
       );
     case "open": {
       const target = graph.cards.get(action.cardId);

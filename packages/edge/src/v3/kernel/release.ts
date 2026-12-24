@@ -85,7 +85,7 @@ import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
 import { askState, replacedBy } from "./ask-state.ts";
 import { loadGraph, daemonCaller } from "./graph.ts";
-import { configHostnames, daemonTunnels } from "./hosts.ts";
+import { configHostnames, daemonTunnels, refuseIncluded } from "./hosts.ts";
 import {
   audienceOf,
   loginOfMember,
@@ -411,6 +411,7 @@ export function releasePlugin(
     viewer: MemberId,
   ) {
     const lan = placeId !== PLACE_EDGE_ID && workloadIngress(graph, { ...card, placeId }) === "lan";
+    if (!lan) refuseIncluded(hostnames, placeId === PLACE_EDGE_ID);
     config.validateHostnames?.(card.id, hostnames, undefined, lan, viewer);
   }
   const grants = siteGrants({

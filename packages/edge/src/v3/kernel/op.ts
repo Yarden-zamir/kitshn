@@ -638,7 +638,12 @@ export interface PluginRun {
   /** The DNS zones of this kitshn (`KITSHN_ZONE`, `KITSHN_ZONES`), whose zone cards stay. */
   readonly zones?: readonly string[];
   /** Check the same reserved names and managed zones as a deploy before writing an address. */
-  readonly validateCardHostname?: (host: string, managed: boolean, retainedSite: boolean) => void;
+  readonly validateCardHostname?: (
+    host: string,
+    managed: boolean,
+    retainedSite: boolean,
+    page?: { readonly edge: boolean; readonly target: Target | null },
+  ) => void;
   /** The rules of a capability, with what the plugin of an external capability declared (`PluginReport`). */
   readonly capabilityRules?: (key: CapabilityKey) => CapabilityRules;
 }
@@ -1068,7 +1073,7 @@ async function run(
     }
     const own = { caller: caller.memberId, requestId: draft.siteDrop.requestId };
     for (const host of address) {
-      plugins.validateCardHostname?.(host, true, false);
+      plugins.validateCardHostname?.(host, true, false, { edge: true, target: roomTarget(draft.roomId) });
       if (claimed.has(host) || reservedAddress(sql, host, own, now))
         throw new OpFailure("refused", ADDRESS_IN_USE);
     }
@@ -1254,8 +1259,18 @@ async function run(
     const retained = siteHosts.length && claim?.cardId ? retainedSiteHosts(graph, claim.cardId) : [];
     const siteCard = siteHosts.length && claim?.cardId ? graph.cards.get(claim.cardId) : undefined;
     const localSite = siteCard !== undefined && workloadIngress(graph, siteCard) === "lan";
+    const created = call.op === "card.create" ? call.input : null;
+    const page = {
+      edge: ((siteCard ?? created)?.placeId ?? PLACE_EDGE_ID) === PLACE_EDGE_ID,
+      target: siteCard ? cardTarget(siteCard.id) : created && roomTarget(created.roomId),
+    };
     for (const host of claim?.hostnames ?? [])
-      plugins.validateCardHostname?.(host, siteHosts.includes(host) && !localSite, retained.includes(host));
+      plugins.validateCardHostname?.(
+        host,
+        siteHosts.includes(host) && !localSite,
+        retained.includes(host),
+        page,
+      );
     const taken = claim === null ? null : takenHost(claimed, claim.cardId, claim.hostnames);
     if (taken !== null) throw new OpFailure("refused", hostTakenText(graph, taken, caller.memberId, now));
   };

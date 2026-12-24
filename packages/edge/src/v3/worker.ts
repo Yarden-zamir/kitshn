@@ -84,7 +84,7 @@ import {
   type ShapeChange,
   type SiteIndex,
 } from "@kitshn/core/active-site";
-import { EVERYONE_MEMBER_ID, type CardId, type MemberId } from "@kitshn/core";
+import { EVERYONE_MEMBER_ID, includedDomain, isIncluded, type CardId, type MemberId } from "@kitshn/core";
 import {
   deployRepositories,
   githubAppClient,
@@ -583,6 +583,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return env.KITSHN_ZONE ? [env.KITSHN_ZONE.toLowerCase(), ...extra] : extra;
   }
 
+  protected override includedDomain(): string | null {
+    return includedDomain(this.env.KITSHN_HOST);
+  }
+
   protected override deployment(): Deployment {
     return {
       version: this.env.KITSHN_VERSION,
@@ -600,7 +604,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     const extraZones = parseExtraZones(env.KITSHN_ZONE, env.KITSHN_ZONES);
     if (!env.KITSHN_ZONE || !env.CLOUDFLARE_ZONE_ID) {
       if (
-        !/^kitshn\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$/i.test(env.KITSHN_HOST) ||
+        includedDomain(env.KITSHN_HOST) === null ||
         env.KITSHN_ZONE !== "" ||
         env.CLOUDFLARE_ZONE_ID !== "" ||
         extraZones.length > 0 ||
@@ -621,6 +625,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
         [...adminHosts(env), ...libraryHosts(env.KITSHN_ZONE)].map((host) => host.toLowerCase()),
       ),
       adminHost: env.KITSHN_HOST.toLowerCase() || null,
+      privatePages: PRIVATE_PAGES,
     };
   }
 
@@ -1181,6 +1186,12 @@ const siteClosed = () =>
     { status: 503, headers: { "retry-after": "5", "cache-control": "no-store" } },
   );
 
+/**
+ * Whether a page that only some people may open can have an address at `workers.dev`. false: kitshn refuses such an
+ * address and says that the page needs a domain.
+ */
+const PRIVATE_PAGES = true;
+
 const toHttps = (request: Request) => Response.redirect(request.url.replace(/^http:/, "https:"), 308);
 
 /**
@@ -1389,6 +1400,8 @@ function noFile(how: string | null) {
 }
 
 async function serveOrigin(request: Request, hostname: string, env: V3Env) {
+  // The Worker of a page sent the visit here, so nothing else answers at this address.
+  if (isIncluded(hostname)) return text("There is no page here.", 404);
   const origin = await fetch(request).catch(() => null);
   if (origin !== null && !ORIGIN_DOWN.has(origin.status)) return origin;
   await origin?.body?.cancel();

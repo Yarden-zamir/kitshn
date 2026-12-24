@@ -260,6 +260,11 @@ export class FakeCloudflare implements CfApiClient {
     this.policyLists += 1;
     return this.accessPolicies;
   }
+  /** The Workers of the account by name, beside those that this client made. */
+  readonly workers = new Map<string, { readonly id: string; readonly ours: boolean }>();
+  async pageWorker(script: string) {
+    return this.workers.get(script) ?? null;
+  }
   /** The calls since the last `take`, as short labels such as `put access_app`. */
   take(): string[] {
     const labels = this.calls.map((call) => (call.op === "revoke" ? "revoke" : `${call.op} ${call.kind}`));

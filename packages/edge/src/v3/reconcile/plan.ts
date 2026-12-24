@@ -7,6 +7,7 @@ import {
   accessPathOrder,
   CONTENT_MFA_MS,
   hasFullControl,
+  isIncluded,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   atLeast,
@@ -96,6 +97,8 @@ export interface PlanInput {
    * `hookTokenCards` names the card: a hook calls it, the configurer still uses it, and kitshn is not paused.
    */
   readonly hookTokenIds?: ReadonlyMap<string, string>;
+  /** false: an address in the included domain opens only while everyone may open its page. */
+  readonly privatePages?: boolean;
 }
 
 /**
@@ -249,6 +252,8 @@ export type IngressBody = {
   readonly ingress: readonly IngressRule[];
 };
 export type RouteBody = { readonly zoneId: string; readonly pattern: string; readonly script: string };
+/** The Worker behind one address of the included domain (`isIncluded`). It hands each visit to `service`. */
+export type PageWorkerBody = { readonly script: string; readonly service: string };
 
 export type AccessRule =
   | { readonly email: { readonly email: string } }
@@ -289,6 +294,7 @@ interface Bodies {
   readonly tunnel_ingress: IngressBody;
   readonly dns: DnsBody;
   readonly worker_route: RouteBody;
+  readonly page_worker: PageWorkerBody;
 }
 export type CfKind = keyof Bodies;
 export type DesiredCfObject = {
@@ -302,6 +308,7 @@ export const PHASE: Record<CfKind, number> = {
   tunnel_ingress: 2,
   dns: 3,
   worker_route: 4,
+  page_worker: 5,
 };
 export const CF_KINDS = (Object.keys(PHASE) as CfKind[]).sort((a, b) => PHASE[a] - PHASE[b]);
 
@@ -678,6 +685,7 @@ function planCloudflare(
     sessions = null,
     adminHost = null,
     hookTokenIds = new Map(),
+    privatePages = true,
   }: Omit<PlanInput, "exposures">,
   exposures: readonly Exposure[],
 ): Plan {
@@ -868,7 +876,13 @@ function planCloudflare(
         objects.push(dns("AAAA", "100::"), route(target.script));
         break;
       case "r2":
-        objects.push(dns("AAAA", "100::"), route(edgeScript));
+        if (!isIncluded(hostname)) objects.push(dns("AAAA", "100::"), route(edgeScript));
+        else if (privatePages || access?.bypass)
+          objects.push({
+            kind: "page_worker",
+            key: hostname,
+            body: { script: hostname.split(".")[0]!, service: edgeScript },
+          });
         break;
     }
   }
@@ -994,6 +1008,10 @@ export function routesSite(
       (item) => item.kind === "access_app" && item.key === appKey(cardId, host) && item.body.domain === host,
     );
     if (!access) return false;
+    if (isIncluded(host))
+      return (
+        endpoint === null && plan.objects.some((item) => item.kind === "page_worker" && item.key === host)
+      );
     const route = plan.objects.find((item) => item.kind === "worker_route" && item.key === host);
     const dns = plan.objects.find((item) => item.kind === "dns" && item.key === host);
     if (dns?.kind !== "dns" || !dns.body.proxied) return false;

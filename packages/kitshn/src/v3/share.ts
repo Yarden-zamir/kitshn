@@ -1,7 +1,7 @@
 // `kitshn share <port>` with no --card: shares a local port for as long as the command runs. It makes a `local-port`
 // card on the machine, starts its exposure (`localhost.share`), and deletes the card on Ctrl-C, SIGTERM or at the end
 // of --ttl. With --public, a Wire of `everyone` that ends at the same time lets anyone open it.
-import { HOSTNAME, zoneCardId, zoneOfCard, type CardId } from "@kitshn/core/client";
+import { HOSTNAME, isIncluded, zoneCardId, zoneOfCard, type CardId } from "@kitshn/core/client";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -135,7 +135,9 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
   if (hostname === undefined) {
     const zone = zoneOf(state);
     if (zone === null)
-      return usage("kitshn shows no valid zone for the address. Supply a name with --hostname.");
+      return usage(
+        "Sharing something from a machine needs a domain of your own, and kitshn shows none. Add one on the map, or name one with --hostname.",
+      );
     hostname = `${share.port}-${labelOf(machine.name) || "machine"}.${zone}`;
   }
   if (!HOSTNAME.test(hostname)) return usage("Use a lowercase DNS name such as --hostname app.example.com.");
@@ -264,9 +266,13 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
   }
 }
 
-/** The domain of a new address, or null when kitshn shows none. */
+/** The domain of a new address, or null when kitshn shows none. The included one is only for pages (`includedDomain`). */
 export function zoneOf({ cards, zone }: Pick<Awaited<ReturnType<typeof readState>>, "cards" | "zone">) {
-  const card = cards.find((each) => each.look === "zone" || Object.hasOwn(each.configs, "zone"));
+  const card = cards.find(
+    (each) =>
+      (each.look === "zone" || Object.hasOwn(each.configs, "zone")) &&
+      !isIncluded(zoneOfCard(each.id as CardId)),
+  );
   if (!card) return zone;
   const found = zoneOfCard(card.id as CardId);
   return found !== null && zoneCardId(found) === card.id ? found : null;
