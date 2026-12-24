@@ -10,6 +10,7 @@
 // rollback (compose-release.ts), and checks the bind and file sources again right before `up`.
 import { isRecord } from "@kitshn/core/client";
 import { lstatSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { Parser, parseAllDocuments, visit } from "yaml";
 
@@ -112,7 +113,7 @@ const labelNames = (labels: unknown): Array<string> =>
 /** Compose finds the containers, networks and volumes of a project by these labels. */
 const composeLabel = (labels: unknown) =>
   labelNames(labels).some((name) => name.startsWith("com.docker.compose."));
-const under = (path: string, root: string) => path === root || path.startsWith(`${root}/`);
+export const under = (path: string, root: string) => path === root || path.startsWith(`${root}/`);
 
 /** The app's own folders: first its source, then data, logs and sockets. Build inputs and env files stay in the source. */
 export type Roots = readonly [source: string, ...others: Array<string>];
@@ -222,7 +223,7 @@ export function realpathOnDisk(path: string): string {
 }
 
 /** `${NAME}` and `$NAME` of the kitshn variables only; any other `$` stays, so the path is refused. */
-function withKitshnVars(path: string, vars: Readonly<Record<string, string>>): string {
+export function withKitshnVars(path: string, vars: Readonly<Record<string, string>>): string {
   return path.replace(
     /\$\{([A-Z0-9_]+)\}|\$([A-Z0-9_]+)/g,
     (whole, braced: string | undefined, bare: string | undefined) => {
@@ -234,7 +235,8 @@ function withKitshnVars(path: string, vars: Readonly<Record<string, string>>): s
 
 /**
  * K-818: the env and label files of `docker compose config --format json --no-interpolate`, which names them without
- * reading them. Each must be in the source after symlinks, or be one of `allowedFiles` (the params file of the app).
+ * reading them, or of the Compose file itself, whose relative paths start at `from`. Each must be in the source after
+ * symlinks, or be one of `allowedFiles` (the params file of the app).
  * Only kitshn's own variables (`kitshnVars`) fill a `$` in a path: a store value never moves an env file.
  */
 export function envFileRisks(
@@ -244,9 +246,18 @@ export function envFileRisks(
   options: {
     readonly kitshnVars?: Readonly<Record<string, string>>;
     readonly allowedFiles?: readonly string[];
+    readonly from?: string;
+    /** What a running release of the app can write to. */
+    readonly extraWritable?: readonly string[];
   } = {},
 ): Array<string> {
-  const source = real(roots[0]);
+  const from = options.from ?? roots[0];
+  // The app can write to some folders in its source, and it could change a file there after this check.
+  const [source, ...writable] = [...roots, ...(options.extraWritable ?? [])].map(real) as [
+    string,
+    ...string[],
+  ];
+  const inSource = (path: string) => under(path, source) && !writable.some((each) => under(path, each));
   const allowed = new Set((options.allowedFiles ?? []).map(real));
   const risks = new Set<string>();
   for (const service of Object.values(record(record(uninterpolated)["services"]))) {
@@ -259,14 +270,16 @@ export function envFileRisks(
           risks.add(`${key}:${String(raw)}`);
           continue;
         }
-        const path = withKitshnVars(raw, options.kitshnVars ?? {});
+        const path = withKitshnVars(raw, options.kitshnVars ?? {}).replace(/^~/, homedir);
         if (path.includes("$")) {
           risks.add(`${key}:${raw}`);
           continue;
         }
-        const resolved = real(isAbsolute(path) ? path : join(roots[0], path));
-        if (!under(resolved, source) && !allowed.has(resolved))
-          risks.add(`${key}:${resolve(roots[0], path)}`);
+        const resolved = real(resolve(from, path));
+        // `..` after a link leads somewhere else than the text says, and only a relative path is cleaned before.
+        const climbs = isAbsolute(path) && path.includes("/../");
+        if (climbs || (!inSource(resolved) && !allowed.has(resolved)))
+          risks.add(`${key}:${resolve(from, path)}`);
       }
     }
   }

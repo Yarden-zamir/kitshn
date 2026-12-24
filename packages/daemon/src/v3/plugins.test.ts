@@ -1,11 +1,24 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { createServer } from "node:http";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { AccessTable, GrantTable } from "./grants.ts";
+import { appSocketFolder } from "./apphost.ts";
 import { PluginHost } from "./plugin.ts";
 import { gzipSync } from "node:zlib";
 import { bundleFiles, OTHER_FILES, readTarGz } from "@kitshn/core/bundle";
 import { execFileSync } from "node:child_process";
+import { setComposeContainment } from "./plugins/compose-release.ts";
 import { composePlugin, deployComposeSession, receiveBundle } from "./plugins/compose.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { DOOR_SECONDS } from "./driver-contracts.ts";
@@ -794,5 +807,492 @@ describe("compose.deploy_bundle", () => {
       out: expect.stringContaining("no bundle"),
     });
     expect((await run(text("not json\nxx"))).status.code).toBe(1);
+  });
+});
+
+describe("the data and the source of a Compose app (#868)", () => {
+  /**
+   * Answers `docker compose config` as Compose 5.8 does: paths from the folder of the file, and with
+   * `--no-interpolate` a short `${DIR}:/x` as a named volume and a long `${DIR}` joined to that folder.
+   */
+  function config(call: Call): Partial<Ran> {
+    const { argv, options } = call;
+    const plain = argv.includes("--no-interpolate");
+    const file = resolve(options?.cwd ?? "", argv[argv.indexOf("-f") + 1]!);
+    const from = dirname(realpathSync(file));
+    const fill = (text: string) =>
+      plain
+        ? text
+        : text.replaceAll(
+            /\$\{(\w+)(?::-([^}]*))?\}/g,
+            (_, name: string, other = "") => options?.env?.[name] ?? other,
+          );
+    const at = (path: string) => (path.startsWith("/") ? path : join(from, path));
+    const model = Bun.YAML.parse(fill(readFileSync(file, "utf8"))) as {
+      services: Record<
+        string,
+        { volumes?: unknown[]; env_file?: string | Array<{ path: string }>; label_file?: string | string[] }
+      >;
+      configs?: Record<string, { file: string }>;
+    };
+    for (const each of Object.values(model.configs ?? {})) each.file = at(each.file);
+    for (const service of Object.values(model.services)) {
+      service.volumes = (service.volumes ?? []).map((volume) => {
+        if (typeof volume !== "string") {
+          const long = volume as { type: string; source: string };
+          return long.type === "bind" ? { ...long, source: at(long.source) } : long;
+        }
+        const [source, target, mode] = volume.match(/(\$\{[^}]*\}|[^:])+/g) as [string, string, string?];
+        const ro = mode === "ro" ? { read_only: true } : {};
+        return /^[./]/.test(source)
+          ? { type: "bind", source: at(source), target, bind: { create_host_path: true }, ...ro }
+          : { type: "volume", source, target, volume: {}, ...ro };
+      });
+      // The last volume of a target wins, but only when the variables are filled.
+      const byTarget = (service.volumes as Mount[]).map((volume) => [volume.target, volume] as const);
+      if (!plain) service.volumes = [...new Map(byTarget).values()];
+      const files = typeof service.env_file === "string" ? [{ path: service.env_file }] : service.env_file;
+      if (files !== undefined) service.env_file = files.map(({ path }) => ({ path: at(path) }));
+      if (typeof service.label_file === "string") service.label_file = [at(service.label_file)];
+      if (plain) continue;
+      delete service.env_file;
+      for (const { path } of files ?? [])
+        if (!existsSync(at(path))) return { code: 1, stderr: `env file ${path} not found` };
+      for (const volume of service.volumes as Array<{ type: string; source: string }>)
+        if (volume.type === "volume" && volume.source.startsWith("/"))
+          return { code: 1, stderr: `service refers to undefined volume ${volume.source}` };
+    }
+    return { stdout: JSON.stringify(model) };
+  }
+
+  interface Mount {
+    readonly type: string;
+    readonly source: string;
+    readonly target: string;
+  }
+
+  function app(
+    cardId = "shop",
+    strategy: "recreate" | "blue-green" = "recreate",
+    env: Record<string, string> = {},
+  ) {
+    const data = tempFolder();
+    const folder = join(data, "apps", cardId);
+    let mounts: Record<string, string> = {};
+    let up: Partial<Ran> = {};
+    let list = () => {};
+    const { runner } = fakeRunner((command, call) => {
+      if (command.includes(" config ") && command.endsWith("--format json")) return config(call);
+      // The rollout lists the containers after it chose the folders, and before the guard.
+      if (command.startsWith("docker ps ")) list();
+      if (!command.includes(" up ")) return undefined;
+      const settings = JSON.parse(call.options?.stdin ?? "") as {
+        services: Record<string, { volumes?: Mount[] }>;
+      };
+      const binds = Object.values(settings.services).flatMap(({ volumes = [] }) => volumes);
+      mounts = Object.fromEntries(binds.map(({ source, target }) => [target, source]));
+      // Docker makes the folder of a bind that does not exist.
+      for (const { type, source } of binds) if (type === "bind") mkdirIfMissing(source);
+      if (strategy === "blue-green") {
+        const server = createServer((_request, response) => response.end("ok"));
+        const socket = call.options!.env!["KITSHN_DEFAULT_SOCKET"]!;
+        rmSync(socket, { force: true });
+        server.listen(socket);
+        onTestFinished(() => void server.close());
+      }
+      return up;
+    });
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    const deploy = async (files: Record<string, string>, file = "compose.yml", links: string[][] = []) => {
+      const out: string[] = [];
+      const entries = Object.entries(files).map(([name, body]) => ({ name, body }));
+      const linked = links.map(([name, link]) => ({ name: name!, type: "2", link: link! }));
+      const { code } = await deployComposeSession(
+        { data, runner },
+        C(cardId),
+        {
+          file,
+          hostnames: ["a.example.com"],
+          port: null,
+          environment: "prod",
+          recipeKey: "app",
+          dump: null,
+          strategy,
+          ...(cardId === "shop" ? {} : { previewGroup: C("shop") }),
+        },
+        {
+          write: async (bytes) => void out.push(new TextDecoder().decode(bytes)),
+          stdin: (async function* () {
+            yield new TextEncoder().encode(`${JSON.stringify({ env })}\n`);
+            yield makeTarGz([...entries, ...linked]);
+          })(),
+          signal: new AbortController().signal,
+        },
+      );
+      return { code, out: out.join("") };
+    };
+    return {
+      data,
+      folder,
+      host,
+      deploy,
+      /** The host path that the container has at `target`. */
+      mount: (target: string) => mounts[target]!,
+      mounts: () => mounts,
+      back: () => host.call("compose.rollback", at(cardId, { env })),
+      failUp: (ran: Partial<Ran>) => (up = ran),
+      onList: (run: () => void) => {
+        list = () => {
+          list = () => {};
+          run();
+        };
+      },
+      sources: () => readdirSync(folder).filter((entry) => entry.startsWith("src-")),
+      releases: () =>
+        (JSON.parse(readFileSync(join(folder, "kitshn.json"), "utf8")) as { releases: string[] }).releases,
+    };
+  }
+  const mkdirIfMissing = (path: string) => existsSync(path) || mkdirSync(path, { recursive: true });
+  const web = (...volumes: string[]) =>
+    `services:\n  web:\n    image: nginx\n    volumes: ${JSON.stringify(volumes)}\n`;
+  const input = { env: {}, hostname: "a.example.com", port: null, dump: null };
+
+  for (const cardId of ["shop", "shop-pr-1"])
+    it(`keeps what ${cardId} wrote into a relative folder over the next deploy`, async () => {
+      const { deploy, folder, mount } = app(cardId);
+      const files = { "deploy/compose.yml": web("./data:/data") };
+      expect(await deploy(files, "deploy/compose.yml")).toMatchObject({ code: 0 });
+      writeFileSync(join(mount("/data"), "db.sqlite"), "rows");
+      expect(await deploy(files, "deploy/compose.yml")).toMatchObject({ code: 0 });
+      expect(mount("/data")).toBe(realpathSync(join(folder, "data")).replace(realpathSync(folder), folder));
+      expect(readFileSync(join(mount("/data"), "db.sqlite"), "utf8")).toBe("rows");
+
+      const others = { "compose.yml": web("./uploads:/u", "./jellyfin/config:/c", "../media/x:/m") };
+      expect((await deploy(others)).out).toContain("bind:");
+      const own = { "compose.yml": web("./uploads:/u", "./jellyfin/config:/c") };
+      expect(await deploy(own)).toMatchObject({ code: 0, out: expect.not.stringContaining("warning") });
+      expect(mount("/u")).toBe(join(folder, "mounts", "uploads"));
+      expect(mount("/c")).toBe(join(folder, "mounts", "jellyfin", "config"));
+
+      // Git keeps no empty folder, so such a file only holds its place.
+      const held = {
+        "compose.yml": web("./data:/data", "./db:/db"),
+        "data/.gitkeep": "",
+        "db/.gitignore": "*",
+      };
+      expect(await deploy(held)).toMatchObject({ code: 0, out: expect.not.stringContaining("warning") });
+      expect(readFileSync(join(mount("/data"), "db.sqlite"), "utf8")).toBe("rows");
+      expect(mount("/db")).toBe(join(folder, "mounts", "db"));
+      expect(await deploy({ ...held, "db/init.sql": "" })).toMatchObject({
+        code: 0,
+        out: expect.stringContaining("web can write to ./db"),
+      });
+    });
+
+  it("keeps the folders of an app without a build where they are, and puts a new one in mounts", async () => {
+    const { host, folder, mount } = app();
+    const compose = web("./data:/data:ro", "./logs/web:/logs", "./uploads:/u");
+    await host.call("compose.deploy", at("shop", { ...input, compose }));
+    const paths = ["/data", "/logs", "/u"].map((target) => realpathSync(mount(target)));
+    expect(paths).toEqual(
+      ["data", "logs/web", "mounts/uploads"].map((path) => realpathSync(join(folder, path))),
+    );
+    // What kitshn itself has there needs an approval, and `./mounts` is a folder like any other name.
+    for (const own of ["./releases", "./kitshn.json", "./compose.yaml", "."])
+      await expect(
+        host.call("compose.deploy", at("shop", { ...input, compose: web(`${own}:/r`) })),
+        own,
+      ).rejects.toThrow("bind:");
+    await host.call("compose.deploy", at("shop", { ...input, compose: web("./mounts:/m", "./sockets:/s") }));
+    expect(mount("/m")).toBe(join(folder, "mounts", "mounts"));
+    expect(mount("/s")).toBe(join(folder, "mounts", "sockets"));
+  });
+
+  it("mounts ./data beside other folders, gives two services one folder, and backs all of them up", async () => {
+    const { deploy, folder, host, mount } = app();
+    const compose = `${web("./data:/data", "./data-2:/two", "./uploads:/u", "./db:/db")}  worker:
+    image: nginx
+    volumes: ["./uploads:/worker", "../data:/up"]
+`;
+    for (let count = 0; count < 2; count++)
+      expect(await deploy({ "deploy/compose.yml": compose }, "deploy/compose.yml")).toMatchObject({
+        code: 0,
+      });
+    expect(["/data", "/two", "/u", "/db", "/worker", "/up"].map(mount)).toEqual(
+      [
+        "data",
+        "mounts/deploy/data-2",
+        "mounts/deploy/uploads",
+        "mounts/deploy/db",
+        "mounts/deploy/uploads",
+        "mounts/data",
+      ].map((path) => join(folder, path)),
+    );
+    expect((await host.backupHook(C("shop"))).paths).toEqual([
+      { name: "data", folder: join(folder, "data") },
+      { name: "mounts", folder: join(folder, "mounts") },
+    ]);
+    await host.call("compose.remove", at("shop", { volumes: false }));
+    expect(existsSync(join(folder, "mounts", "deploy", "uploads"))).toBe(true);
+    await deploy({ "compose.yml": compose });
+    await host.call("compose.remove", at("shop", { volumes: true }));
+    expect(existsSync(folder)).toBe(false);
+  });
+
+  it("refuses a link in mounts, also one that comes during the deploy", async () => {
+    const { deploy, folder, mount, onList } = app();
+    const files = { "compose.yml": web("./uploads:/u") };
+    await deploy(files);
+    const swap = () => {
+      rmSync(join(folder, "mounts", "uploads"), { recursive: true });
+      symlinkSync(join(folder, "releases"), join(folder, "mounts", "uploads"));
+    };
+    onList(swap);
+    expect(await deploy(files)).toMatchObject({ code: 1, out: expect.stringContaining("bind:") });
+    expect(await deploy(files)).toMatchObject({ code: 1, out: expect.stringContaining("bind:") });
+    expect(mount("/u")).toBe(join(folder, "mounts", "uploads"));
+  });
+
+  it("goes back to a release that reads files of its source, with the values of now", async () => {
+    const { deploy, host, folder, mount, releases, sources } = app();
+    const compose = `services:
+  web:
+    image: nginx
+    env_file: conf/app.env
+    configs: [extra]
+    volumes:
+      - ./conf/app.conf:/etc/app.conf:ro
+      - ./uploads-\${KITSHN_RECIPE}:/u
+      - \${KITSHN_LOG_DIR}:/logs
+      - { type: bind, source: "\${KITSHN_SOCKET_DIR}/long", target: /long, read_only: true }
+configs: { extra: { file: conf/app.conf } }
+`;
+    for (const conf of ["one", "two"])
+      expect(
+        await deploy({ "compose.yml": compose, "conf/app.conf": conf, "conf/app.env": "A=1" }),
+      ).toMatchObject({ code: 0 });
+    expect(sources()).toHaveLength(2);
+    expect(readFileSync(mount("/etc/app.conf"), "utf8")).toBe("two");
+    const before = ["/u", "/logs", "/long"].map(mount);
+    expect(before.slice(0, 2)).toEqual([join(folder, "mounts", "uploads-app"), join(folder, "logs")]);
+
+    await host.call("compose.rollback", at("shop", {}));
+    expect(readFileSync(mount("/etc/app.conf"), "utf8")).toBe("one");
+    expect(["/u", "/logs", "/long"].map(mount)).toEqual(before);
+    expect(sources()).toHaveLength(2);
+    // The variables stay in the release: another slot has another socket folder.
+    const kept = readFileSync(join(folder, "releases", releases()[0]!, "compose.yaml"), "utf8");
+    expect(kept).toContain('"source": "${KITSHN_LOG_DIR}"');
+    expect(kept).toContain('"source": "${KITSHN_SOCKET_DIR}/long"');
+  });
+
+  for (const volumes of [
+    ["./${DIR}:/dst"],
+    ["${UNSET:-./x}:/dst", "${UNSET:-./logs}:/logs"],
+    ["./aa:${TGT}", "./bb:/data", "./cc:/z"],
+    ["./$$cache:/a", "./with space:/b", "${KITSHN_DATA_DIR}/state:/c", "./logs:/d:ro", "./logs-2:/e"],
+  ])
+    it(`goes back to the same folders for ${volumes.join(" ")}`, async () => {
+      const { back, deploy, folder, mounts, releases } = app("shop", "recreate", {
+        DIR: "data",
+        TGT: "/data",
+      });
+      expect(await deploy({ "compose.yml": web(...volumes) })).toMatchObject({ code: 0 });
+      const first = mounts();
+      await deploy({ "compose.yml": web("./other:/other") });
+      await back();
+      const sources = (each: Record<string, string>) =>
+        Object.entries(each).filter(([target]) => target !== "/run/kitshn");
+      expect(sources(mounts())).toEqual(sources(first));
+      for (const [, source] of sources(first))
+        expect(source).toMatch(/\/apps\/shop\/(data|logs|mounts)(\/|$)/);
+      const kept = readFileSync(join(folder, "releases", releases()[1]!, "compose.yaml"), "utf8");
+      expect(kept).not.toContain("UNSET");
+    });
+
+  it("goes back in the other slot, with the socket folder of that slot", async () => {
+    const { back, data, deploy, folder, mounts } = app("shop", "blue-green");
+    const same = "${KITSHN_SOCKET_DIR}:${KITSHN_SOCKET_DIR}";
+    const files = { "compose.yml": web(same, "./conf:/conf:ro", "./logs:/logs", "./db:/db") };
+    const slot = () =>
+      (JSON.parse(readFileSync(join(folder, "kitshn.json"), "utf8")) as { activeSlot: string }).activeSlot;
+    for (const run of [
+      () => deploy({ ...files, "conf/a": "a" }),
+      () => deploy({ ...files, "conf/a": "b" }),
+      back,
+    ]) {
+      const before = existsSync(join(folder, "kitshn.json")) ? slot() : null;
+      await run();
+      expect(slot()).not.toBe(before);
+      const sockets = join(appSocketFolder(data, C("shop")), slot());
+      expect(mounts()).toMatchObject({
+        [sockets]: sockets,
+        "/logs": join(folder, "logs"),
+        "/db": join(folder, "mounts", "db"),
+      });
+    }
+    expect(readFileSync(join(mounts()["/conf"]!, "a"), "utf8")).toBe("a");
+  });
+
+  it("keeps the deploy and its source when the clean-up after it fails", async () => {
+    const { deploy, folder, mount, releases } = app();
+    const files = { "compose.yml": web("./conf:/conf:ro"), "conf/a": "a" };
+    await deploy(files);
+    writeFileSync(join(folder, "releases", releases()[0]!, "meta.json"), "{");
+    process.env["KITSHN_KEEP_RELEASES"] = "1";
+    try {
+      expect(await deploy(files)).toMatchObject({
+        code: 0,
+        out: expect.stringContaining("clean-up after its deploy failed"),
+      });
+    } finally {
+      delete process.env["KITSHN_KEEP_RELEASES"];
+    }
+    expect(readFileSync(join(mount("/conf"), "a"), "utf8")).toBe("a");
+  });
+
+  it("keeps the data of a release from before, which lies in its source folder, as long as the release", async () => {
+    const { deploy, host, folder, mount, releases, sources } = app();
+    const files = { "compose.yml": web("./data:/data") };
+    await deploy(files);
+    // The state that the daemon left before this change.
+    const [old] = sources();
+    mkdirSync(join(folder, old!, "data"));
+    writeFileSync(join(folder, old!, "data", "db.sqlite"), "rows");
+    const file = join(folder, "releases", releases()[0]!, "compose.yaml");
+    const kept = readFileSync(file, "utf8");
+    writeFileSync(file, kept.replace("${KITSHN_DATA_DIR}", join(folder, old!, "data")));
+    await deploy(files);
+    expect(readdirSync(mount("/data"))).toEqual([]);
+    await host.call("compose.rollback", at("shop", {}));
+    expect(readFileSync(join(mount("/data"), "db.sqlite"), "utf8")).toBe("rows");
+  });
+
+  it("starts and goes back with an env file outside of the source only with its exact approval", async () => {
+    const { data, deploy, folder, host, releases, sources } = app();
+    const compose = (envFile: string, labelFile: string) =>
+      `services:\n  web:\n    image: nginx\n    env_file: ${envFile}\n    label_file: ${labelFile}\n    configs: [c]\nconfigs: { c: { file: "\${KITSHN_DATA_DIR}/c.conf" } }\n`;
+    const names = ["app.env", "web.labels", "c.conf"];
+    mkdirSync(join(folder, "data"), { recursive: true });
+    for (const name of names) writeFileSync(join(folder, "data", name), "A=1");
+    const own = compose("${KITSHN_ENVIRONMENT}.env", "../web.labels");
+    const files = { "deploy/prod.env": "A=1", "web.labels": "a=1" };
+    const start = (text: string) => deploy({ ...files, "deploy/compose.yml": text }, "deploy/compose.yml");
+    const back = () => host.call("compose.rollback", at("shop", { releaseTag: releases()[1] }));
+    // Both files in the source.
+    for (let count = 0; count < 2; count++) expect((await start(own)).out).toContain("runs release");
+    await back();
+
+    const risks = [
+      `env_file:${join(folder, "data", "app.env")}`,
+      `label_file:${join(folder, "data", "web.labels")}`,
+    ];
+    const outside = compose("${KITSHN_DATA_DIR}/app.env", "${KITSHN_DATA_DIR}/web.labels");
+    const refused = `(K-818): ${risks.join(", ")}.`;
+    expect(await start(outside)).toMatchObject({ code: 1, out: expect.stringContaining(refused) });
+    const climbing = compose("${KITSHN_DATA_DIR}/../data/app.env", "../web.labels");
+    expect(await start(climbing)).toMatchObject({ code: 1, out: expect.stringContaining(`: ${risks[0]}.`) });
+    expect(sources()).toHaveLength(2);
+
+    const allow = (hostAccess: readonly string[]) =>
+      setComposeContainment(data, {
+        hostAccess: () => hostAccess,
+        meshProxies: () => [],
+        bridge: () => null,
+        places: () => false,
+      });
+    const drop = allow(risks);
+    for (let count = 0; count < 2; count++) expect(await start(outside)).toMatchObject({ code: 0 });
+    await back();
+    drop();
+    await expect(back()).rejects.toThrow(refused);
+
+    // Without a build, the data folder lies in the folder of the Compose file.
+    const plain = (text: string) => host.call("compose.deploy", at("shop", { ...input, compose: text }));
+    await expect(plain(outside)).rejects.toThrow(refused);
+    await expect(plain(compose("./data/app.env", "data/web.labels"))).rejects.toThrow("env_file:");
+  });
+
+  it("opens to a rollback only the source of its own release", async () => {
+    const { deploy, host, folder, releases } = app();
+    const files = { "compose.yml": web("./conf:/conf:ro"), "conf/a": "a" };
+    await deploy(files);
+    await deploy(files);
+    const file = join(folder, "releases", releases()[1]!, "compose.yaml");
+    const kept = readFileSync(file, "utf8");
+    const [own] = /src-\w+/.exec(kept)!;
+    const other = /src-\w+/.exec(
+      readFileSync(join(folder, "releases", releases()[0]!, "compose.yaml"), "utf8"),
+    )![0];
+    const back = () => host.call("compose.rollback", at("shop", { releaseTag: releases()[1] }));
+    for (const path of [`${other}/conf`, "kitshn.json", "releases", "."]) {
+      // Also a release that names a second source folder gets none of the two.
+      const settings = JSON.parse(kept.replace(`${own}/conf`, path)) as object;
+      writeFileSync(file, JSON.stringify({ ...settings, "x-own": own }));
+      await expect(back(), path).rejects.toThrow("bind:");
+    }
+    // A link that the app put into its source.
+    writeFileSync(file, kept);
+    rmSync(join(folder, own, "conf"), { recursive: true });
+    symlinkSync(join(folder, "releases"), join(folder, own, "conf"));
+    await expect(back()).rejects.toThrow("bind:");
+  });
+
+  it("deletes a source folder with the last release that uses it, and leaves none behind", async () => {
+    const { deploy, failUp, folder, host, releases, sources } = app();
+    const files = { "compose.yml": web("./conf:/conf:ro"), "conf/a": "a" };
+    // A deploy that a restart of the daemon interrupted.
+    mkdirSync(join(folder, "src-gone00"), { recursive: true });
+    for (let count = 0; count < 6; count++) await deploy(files);
+    expect(releases()).toHaveLength(5);
+    expect(sources()).toHaveLength(5);
+    expect(sources()).not.toContain("src-gone00");
+    failUp({ code: 1 });
+    const before = sources();
+    expect((await deploy(files)).code).toBe(1);
+    expect(sources()).toEqual(before);
+    failUp({});
+    // A release that reads nothing of its source needs its folder only while it runs.
+    await deploy({ "compose.yml": web("./data:/data") });
+    expect(sources()).toHaveLength(5);
+    await deploy({ "compose.yml": web("./data:/data") });
+    expect(sources()).toHaveLength(4);
+    await host.call("compose.remove", at("shop", { volumes: false }));
+    expect(sources()).toEqual([]);
+    expect(existsSync(join(folder, "data"))).toBe(true);
+
+    await deploy(files);
+    const identity = await host.call("compose.release_identity", at("shop", {}));
+    await host.call("compose.retire_release", at("shop", identity));
+    expect(sources()).toEqual([]);
+  });
+
+  it("warns about a writable folder of the source, and leaves a missing file as it is", async () => {
+    const { deploy, folder, mount } = app();
+    const { code, out } = await deploy({
+      "compose.yml": web(
+        "./conf:/conf",
+        "./ro:/ro:ro",
+        "./app.conf:/app.conf",
+        "./.env:/.env",
+        "./gone.conf:/gone",
+      ),
+      "conf/a": "a",
+      "ro/a": "a",
+      "app.conf": "a",
+    });
+    expect(code).toBe(0);
+    expect(out.match(/warning: .*/g)).toEqual([
+      "warning: web can write to ./conf, which comes with the source, so the next deploy does not get those changes. Add :ro, or mount a folder that the source does not have.",
+    ]);
+    for (const target of ["/.env", "/gone"]) expect(mount(target)).toContain("/src-");
+    expect(existsSync(join(folder, "mounts"))).toBe(false);
+  });
+
+  it("follows no link of the source out of it", async () => {
+    const { deploy } = app();
+    const files = { "compose.yml": web("./link/new:/x"), "conf/a": "a" };
+    expect((await deploy(files, "compose.yml", [["link", "conf"]])).code).toBe(0);
+    expect((await deploy(files, "compose.yml", [["link", "gone"]])).out).toContain("target is missing");
   });
 });
