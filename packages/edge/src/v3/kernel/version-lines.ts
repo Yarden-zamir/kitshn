@@ -1,6 +1,13 @@
 // What the page of a deploy said about each version that went live, so the next page can say what changes. It stands
 // beside the app and not in its card, because whoever sees a card does not see the names of its secrets.
-import { line, versionChanges, type AskLine, type CardId, type VersionLine } from "@kitshn/core";
+import {
+  codeChangeText,
+  line,
+  versionChanges,
+  type AskLine,
+  type CardId,
+  type VersionLine,
+} from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
 
@@ -15,7 +22,13 @@ const Lines = Schema.Array(
   }),
 );
 /** `content`: a keyed hash of the code and files, which no line shows. */
-const Says = Schema.Struct({ lines: Lines, content: Schema.String });
+const Says = Schema.Struct({
+  lines: Lines,
+  content: Schema.String,
+  commit: Schema.optionalKey(
+    Schema.Struct({ repoId: Schema.String, repo: Schema.String, sha: Schema.String }),
+  ),
+});
 export type Says = typeof Says.Type;
 const Versions = Schema.Array(Schema.Struct({ version: Schema.String, says: Says }));
 const decode = Schema.decodeUnknownOption(Versions);
@@ -58,7 +71,7 @@ export function changedLines(
     ...(same && !changes.some(({ kind }) => kind === "decides")
       ? [line.decides("Nothing changes against the running version.")]
       : []),
-    ...(same ? [] : [line.decides("The code or its files change. kitshn does not show how.")]),
+    ...(same ? [] : [line.decides(codeChangeText(before.commit, now.commit))]),
     ...changes,
     ...(same ? [line.detail("The code and its files stay the same.")] : []),
   ];

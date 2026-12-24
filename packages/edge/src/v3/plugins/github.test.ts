@@ -101,6 +101,14 @@ describe("github OIDC verifier", () => {
     expect(await run(claims({ ref, environment: "preview" }))).toMatchObject({ verdict: "invalid" });
   });
 
+  it("passes on the commit of the run, and nothing that is no commit", async () => {
+    const { run } = await setup();
+    const sha = "a".repeat(40);
+    expect(await run(claims({ sha }))).toMatchObject({ identity: { oidcSha: sha } });
+    for (const other of [{}, { sha: "main" }, { sha: `${sha}/../..` }])
+      expect(await run(claims(other))).toMatchObject({ identity: { oidcSha: null } });
+  });
+
   it("rejects malformed deployment grants as a unit", () => {
     for (const raw of [
       "{",

@@ -394,6 +394,7 @@ const SHOP = {
   secrets: hidden(["MAIL_PASSWORD", "PAYMENT_KEY", "SESSION_KEY"]),
   kv: ["CARTS"],
 };
+const NEXT_COMMIT = "b81d3c5e0f2a49675d1e8c3b7a90f4d26e5c1b08";
 /** What each deploy sends besides what runs. */
 const CHANGES: Readonly<Record<string, object>> = {
   "ask-worker-changes": {
@@ -416,6 +417,11 @@ describe("the demo deploys to an app that runs", () => {
       return {
         lines: labeledLines(op, input, names, false),
         content: JSON.stringify({ ...SHOP, ...more }.module),
+        commit: {
+          repoId: "7",
+          repo: "example/shop",
+          sha: more === CHANGES["ask-worker-changes"] ? NEXT_COMMIT : COMMIT,
+        },
       };
     };
     const now = says(CHANGES[ask.id]!);

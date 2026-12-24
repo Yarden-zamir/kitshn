@@ -182,6 +182,7 @@ import {
   grantOrigin,
   grantStatus,
   accessOf,
+  callerRepo,
   classified,
   type Classified,
   proposedEffects,
@@ -359,6 +360,8 @@ export interface Caller {
   readonly oidcRunId?: string | null;
   /** Which attempt of that run this is: "1", and one more each time that somebody starts the run again. */
   readonly oidcRunAttempt?: string | null;
+  /** The commit that GitHub started the run for, from OIDC, when present. */
+  readonly oidcSha?: string | null;
   /** What a new Ask of this request tells the approver. */
   readonly ask: AskHint;
   /** A bare plugin call (`PLUGIN_HEADER`): the plugin and its machine. null for every other caller. */
@@ -2043,6 +2046,7 @@ async function runPrepared(
     shows: (call.op.shows as AnyShows | undefined) ?? {},
   };
   const contract = { shows, ask: call.op.ask };
+  const repo = callerRepo(graph, caller.memberId);
   // Nobody reads these, so they hold ids: a Card can get another name between two versions.
   const says: Says | undefined =
     deploy?.content === undefined
@@ -2050,6 +2054,9 @@ async function runPrepared(
       : {
           lines: labeledLines(contract, input, askNames(sql, graph, [], now, caller.memberId), false),
           content: deploy.content,
+          ...(repo && caller.oidcRepoId && caller.oidcSha
+            ? { commit: { repoId: caller.oidcRepoId, repo, sha: caller.oidcSha } }
+            : {}),
         };
   const inputs: Inputs = says
     ? (names) =>
