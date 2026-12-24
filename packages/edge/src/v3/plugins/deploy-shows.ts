@@ -106,15 +106,47 @@ export const suggestShows: Shows<Suggest> = {
 /** A new app whose share needs several approvals. An ordinary approver chooses these on a screen of its own. */
 export interface NewApp {
   readonly placeId: string;
+  /** Whether its machine is awake and does not check Compose files. */
+  readonly unguarded: boolean;
+  readonly roomId: string;
+  /** Whether anyone on the internet opens what is in the Room. */
+  readonly openRoom: boolean;
+  /** Who else opens it. */
+  readonly viewers: readonly string[];
   readonly hostAccess: readonly string[];
-  readonly proxies: readonly string[];
+  /** `open`: anyone can call it already. */
+  readonly proxies: readonly { readonly id: string; readonly open: boolean }[];
   readonly hostnames: readonly string[];
-  readonly env: readonly { readonly key: string; readonly kind: "secret" | "value" | "literal" }[];
-  readonly wires: readonly SuggestedWire[];
+  readonly env: readonly {
+    readonly key: string;
+    readonly kind: "secret" | "value" | "literal";
+    readonly optional?: boolean;
+  }[];
+  /** `open`: it reaches everyone, also through a group. `isNew`: nobody has this address yet. */
+  readonly wires: readonly (SuggestedWire & { readonly open: boolean; readonly isNew: boolean })[];
   readonly skipped: readonly string[];
   readonly lan: boolean;
   /** Whether a deploy to the new app needs an approval. */
   readonly asksAgain: boolean;
+}
+const VIEWERS_SHOWN = 20;
+/** Who opens the new app through its Room. Whom somebody who reads this may not see only counts. */
+function viewerLines({ roomId, openRoom, viewers }: NewApp, names: AskNames): readonly AskLine[] {
+  if (openRoom)
+    return [line.open(said`Anyone on the internet can open what is in the Room ${names.room(roomId)}.`.text)];
+  const known = viewers.slice(0, VIEWERS_SHOWN).flatMap((id) => {
+    const name = names.member(id);
+    return name.text === id ? [] : [name];
+  });
+  const more = viewers.length - known.length;
+  return viewers.length === 0
+    ? []
+    : [
+        line.change(
+          said`Who can open it through its Room: ${[...known, ...(more > 0 ? [said`${more} more`] : [])]}.`
+            .text,
+        ),
+      ];
 }
 export const newAppLines = (app: NewApp, names: AskNames): readonly AskLine[] => [
   line.decides(
@@ -128,14 +160,29 @@ export const newAppLines = (app: NewApp, names: AskNames): readonly AskLine[] =>
   ...(app.hostAccess.length > 0
     ? [line.decides(said`Its containers may use of the machine: ${app.hostAccess}`.text)]
     : []),
-  ...(app.proxies.length > 0
-    ? [line.decides(said`Calls outside APIs through: ${app.proxies.map((id) => names.card(id))}`.text)]
+  ...(app.unguarded
+    ? [
+        line.change(
+          "This machine runs an older kitshn that does not check Compose files. The app could use anything on it.",
+        ),
+      ]
     : []),
-  ...app.wires.map((wire) =>
-    (wire.who.kind === "everyone" ? line.open : line.decides)(mayText(wire, said`it`).text + "."),
+  ...(app.proxies.length > 0
+    ? [line.decides(said`Calls outside APIs through: ${app.proxies.map(({ id }) => names.card(id))}`.text)]
+    : []),
+  ...app.proxies.flatMap(({ id, open }) =>
+    open ? [line.open(said`Anyone can already call ${names.card(id)} and spend its key.`.text)] : [],
   ),
-  ...app.skipped.map((what) => line.change(`Left out: ${what}.`)),
-  ...app.env.map(({ key, kind }) => line.detail(said`Gets the ${said`${kind}`} ${key}`.text)),
+  ...viewerLines(app, names),
+  ...app.wires.map((wire) => {
+    const may = mayText(wire, said`it`).text + (wire.isNew ? ", and is new here." : ".");
+    if (!wire.open) return line.decides(may);
+    return line.open(wire.who.kind === "everyone" ? may : `${may} That includes anyone without a login.`);
+  }),
+  ...app.skipped.map((what) => line.change(`Left out: ${what.replace(/\.$/, "")}.`)),
+  ...app.env.map(({ key, kind, optional }) =>
+    line.detail(said`Gets the ${said`${kind}`} ${key}`.text + (optional ? ", if it is set" : "")),
+  ),
   ...(app.asksAgain
     ? [
         line.change("This makes the app without files. Its first deploy asks again, for the files."),

@@ -215,14 +215,13 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       const { review } = projection;
       if (!scope.checkK105(s.now()).ok) return null;
       if (deploys(review)) {
-        const { cardId, before, text, lines, requirements, own = [], lent = [], after, names } = review.input;
+        const { cardId, before, text, lines, requirements, lent = [], subjects, after, names } = review.input;
         const { untilStart } = bindsOf(op);
         if (appState(s.sql, scope.cards.get(cardId)) !== before && !(untilStart && hasStart(s.sql, id)))
           return null;
         const graph = loadGraph(s.sql);
         const caller = origin.caller as MemberId;
         const may = lender(graph, caller, names.readers);
-        if (!own.every((need) => runs(graph, caller, false, need, s.now()))) return null;
         if (!lent.every((need) => lends(may, graph, need, s.now()))) return null;
         const answers = heardNow(s.sql, graph, names.readers, s.now(), caller, names.asked);
         if (heardAs({ argsHash: before }, answers) !== names.heard) return null;
@@ -231,9 +230,11 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
           replaces: true,
           completion: "retry",
           revision: "site-v1",
+          lent,
           spec: {
             op,
             text,
+            ...(subjects ? { subjects } : {}),
             // `before` compares the parts of the card, and only until the deploy starts.
             ...(untilStart ? { fields: [] } : {}),
             ...classified(lines, after ?? BY_CALL),
@@ -376,33 +377,26 @@ export function deployRequests(hooks: OperationHooks) {
      */
     async start(
       caller: Asker & { noAsk?: boolean; oidcRunAttempt?: string | null },
-      deploy: Pick<Deploy, "op"> & Omit<Deploy["input"], "before" | "lines" | "names" | "own">,
+      deploy: Pick<Deploy, "op"> & Omit<Deploy["input"], "before" | "text" | "lines" | "names">,
       /** What the approvals bind besides the page. */
       bind: { readonly key: Uint8Array<ArrayBuffer>; readonly [part: string]: unknown },
-      linesOf: (names: AskNames) => readonly AskLine[],
+      /** The page. It names only what everybody who reads it may see. */
+      pageOf: (names: AskNames) => Pick<Deploy["input"], "text" | "lines">,
       execute: Execute,
       started = () => false,
     ) {
       const { sql } = sessions;
-      const { op, ...rest } = deploy;
-      const { cardId, text } = rest;
+      const { op, ...plan } = deploy;
       const graph = loadGraph(sql);
-      // An approver has to hold all that a request needs. What the caller holds alone is none of their business.
-      const holds = (need: Requirement) => runs(graph, caller.memberId, false, need, sessions.now());
-      const plan = {
-        ...rest,
-        own: rest.requirements.filter(holds),
-        requirements: rest.requirements.filter((need) => !holds(need)),
-      };
-      const before = appState(sql, graph.cards.get(cardId));
+      const before = appState(sql, graph.cards.get(plan.cardId));
       const readers = readersOf(caller.memberId, plan.requirements);
       if ((before === "new") !== (op === MAKES_APP) || !readers) return;
       const asked: Asked = new Map();
-      const lines = linesOf(askNames(sql, graph, readers, sessions.now(), caller.memberId, asked));
+      const page = pageOf(askNames(sql, graph, readers, sessions.now(), caller.memberId, asked));
       const heard = heardAs({ argsHash: before }, [...asked.values()]);
-      const input = { ...plan, before, lines, names: { readers, asked: [...asked.keys()], heard } };
+      const input = { ...plan, ...page, before, names: { readers, asked: [...asked.keys()], heard } };
       const { key, ...more } = bind;
-      const argsHash = await askBinding(key, text, { deploy: input, ...more });
+      const argsHash = await askBinding(key, page.text, { deploy: input, ...more });
       if (started()) return;
       const asks = repoRunOf(loadGraph(sessions.sql), caller);
       if (asks && newerAsks(sessions.sql, input.cardId, asks))
@@ -430,8 +424,9 @@ export function deployRequests(hooks: OperationHooks) {
         .exec<{ place: CardId }>(
           `SELECT json_extract(projection,'$.review.input.place') AS place
             FROM request_operation_refs JOIN request_parents ON id=parent
-            WHERE closed IS NULL AND json_extract(projection,'$.review.op')=?
+            WHERE closed IS NULL AND expires_at>? AND json_extract(projection,'$.review.op')=?
               AND json_extract(projection,'$.review.input.cardId')=? AND json_extract(projection,'$.identity.memberId')=?`,
+          sessions.now(),
           MAKES_APP,
           cardId,
           caller,

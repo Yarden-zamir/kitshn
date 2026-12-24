@@ -94,7 +94,7 @@ import { KERNEL_NAMESPACES } from "@kitshn/core";
 import { sqlValues, sqlWorkerScriptOwners } from "../plugins/sql.ts";
 import { Writer } from "./changes.ts";
 import { writeDeployedCapability } from "./capability-hooks.ts";
-import { commit, spendApproval, recordApprovalGrants } from "./op.ts";
+import { askableVerdict, commit, pickApprover, spendApproval, recordApprovalGrants } from "./op.ts";
 import {
   checkRecipeSize,
   recipeByCard,
@@ -104,6 +104,7 @@ import {
   RECIPE_KIND,
 } from "./recipes.ts";
 import {
+  approvedWireProblem,
   cardRooms,
   defaultWires,
   resolveSuggest,
@@ -114,7 +115,8 @@ import {
   writeWires,
 } from "./suggest.ts";
 import { askNames, type Asked } from "./ask-names.ts";
-import type { AskSpec } from "./asks.ts";
+import { isOpen, spendsOpenly, type AskSpec } from "./asks.ts";
+import { viewersOf } from "./page.ts";
 import { digest } from "../identity/session.ts";
 import { computerOf } from "./ask-binds.ts";
 import { COMPOSE_BUNDLE_OP, openedDeploy } from "./starts.ts";
@@ -127,7 +129,7 @@ import {
   newAppLines,
   suggestShows,
 } from "../plugins/deploy-shows.ts";
-import { holdsTopRoom } from "./state.ts";
+import { holdsTopRoom, onTopRoom } from "./state.ts";
 import type { HostClaim, HostClaimant } from "./zones.ts";
 import {
   CardIdSchema,
@@ -666,7 +668,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     passkey: caller.passkey ?? false,
     ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),
   });
-  const runs = (graph: Graph, caller: PluginCaller, requirement: Requirement, now: number) =>
+  const runs = (
+    graph: Graph,
+    caller: Pick<PluginCaller, "memberId" | "passkey">,
+    requirement: Requirement,
+    now: number,
+  ) =>
     evaluateRule(
       graph,
       { caller: caller.memberId, passkey: caller.passkey ?? false, requirements: [requirement] },
@@ -1135,22 +1142,30 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const unknown = suggestion.wires.flatMap((wire) =>
             wire.skipped === null ? [] : [`the Wire for ${wire.label}: ${wire.skipped}`],
           );
+          const owns = (
+            current: Graph,
+            who: Pick<PluginCaller, "memberId" | "passkey">,
+            op: string,
+            at: number,
+          ) => runs(current, who, onTopRoom(op), at).verdict === "run";
           /** The suggested Wires that `may` can give, by their place in the recipe. `skipped` gets the reason for each other one. */
           const wiresOf = (current: Graph, may: May, landsIn: Target, at: number, skipped: string[]) => {
-            const createsMember = may((member) => holdsTopRoom(current, member, "member.set", at));
+            const createsMember = may((memberId, passkey) =>
+              owns(current, { memberId, passkey }, "member.set", at),
+            );
             return suggestion.wires.flatMap((view) => {
               const [wire] = suggestedWires([view]);
               if (!wire) return [];
-              if ("create" in wire.who && !createsMember) {
-                skipped.push(`the Wire for ${view.label}: a new Member needs control on kitshn`);
-                return [];
-              }
               const grant = wireGrant(landsIn, wire, at);
-              if (!may((member, proved) => holdsGrant(current, member, proved, grant, at))) {
-                skipped.push(`the Wire for ${view.label}: it gives more than the deploy holds there`);
-                return [];
-              }
-              return [{ wire, index: view.index }];
+              const problem =
+                approvedWireProblem(current, wire) ??
+                ("create" in wire.who && !createsMember ? "a new Member needs control on kitshn" : null) ??
+                (may((member, proved) => holdsGrant(current, member, proved, grant, at))
+                  ? null
+                  : "it gives more than the deploy holds there");
+              if (problem === null) return [{ wire, index: view.index }];
+              skipped.push(`the Wire for ${view.label}: ${problem}`);
+              return [];
             });
           };
           const hint = app
@@ -1171,9 +1186,40 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             hostAccess.length > 0
               ? { ...cardTarget(id), level: "control", op: null }
               : control(cardTarget(id));
-          // The machine counts only when the ordinary rule opens none that fits.
           const machines = candidates.map(({ id }) => placeNeed(id));
-          const combined = severalFor([roomNeed, ...zoneNeeds, ...(machines.every(refused) ? machines : [])]);
+          const verdictOn = (place: PlaceCandidate) => runs(graph, caller, placeNeed(place.id), now).verdict;
+          const runnable = candidates.filter((place) => verdictOn(place) === "run");
+          const direct = runnable.find((place) => place.online) ?? runnable[0] ?? null;
+          // The caller already holds the Room: the Ask goes to the approver of a machine, or the call is refused.
+          const askedPlace =
+            onEdge || direct !== null || runs(graph, caller, roomNeed, now).verdict !== "run"
+              ? null
+              : (candidates.find((place) => verdictOn(place) === "ask") ?? candidates[0] ?? null);
+          const requirements: readonly Requirement[] = [
+            roomNeed,
+            ...zoneNeeds,
+            ...(askedPlace === null ? [] : [placeNeed(askedPlace.id)]),
+          ];
+          /** Whether the ordinary rule covers all of it, with the zones and the machine that its one approver gives. */
+          const oneIsEnough = () => {
+            const { memberId, passkey = false } = caller;
+            const rule = askableVerdict(graph, { caller: memberId, passkey }, requirements, zoneNeeds, now);
+            if (rule.verdict === "refuse") return rule.reason !== "missing" || rule.passkeyHelps;
+            if (rule.verdict === "run") return true;
+            const approver = pickApprover(rule.pending);
+            const picks = onEdge || direct !== null || askedPlace !== null || machines.length === 0;
+            return (
+              approver !== null &&
+              [...leavesOf(graph, approver)].some((leaf) => {
+                const holds = (need: Requirement) =>
+                  runs(graph, { memberId: leaf, passkey: true }, need, now).verdict === "run";
+                return requirements.every(holds) && (picks || machines.some(holds));
+              })
+            );
+          };
+          const combined = oneIsEnough()
+            ? null
+            : severalFor([...requirements, ...(direct === null ? machines : [])]);
           const noMachine = () =>
             new PluginError(
               "invalid",
@@ -1289,14 +1335,17 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             };
           };
           if (combined) {
-            const covered = (need: Requirement) => !!combined.readers(caller.memberId, [need]);
-            /** The people who must say yes to these can lend what the caller lacks. */
+            /** Whether a share covers it. One that nobody can approve counts only when nobody can lend it. */
+            const covered = (need: Requirement) =>
+              runs(graph, caller, need, now).verdict === "run" ||
+              !!combined.readers(caller.memberId, [need])?.length;
+            /** The people who must say yes to the rest can lend what the caller lacks. */
             const mayGive = (needs: readonly Requirement[]) =>
-              lender(graph, caller.memberId, combined.readers(caller.memberId, needs) ?? []);
+              lender(graph, caller.memberId, combined.readers(caller.memberId, needs.filter(covered)) ?? []);
             const needs = [roomNeed, ...zoneNeeds];
             let placeId: CardId = PLACE_EDGE_ID;
             if (!onEdge) {
-              const may = mayGive(needs.filter(covered));
+              const may = mayGive(needs);
               const allowed = candidates.filter(
                 ({ id }) => covered(placeNeed(id)) || lends(may, graph, placeNeed(id), now),
               );
@@ -1304,6 +1353,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               const asked = combined.askedPlace(caller.memberId, cardId);
               const place =
                 allowed.find(({ id }) => id === asked) ??
+                direct ??
                 allowed.find(({ online }) => online) ??
                 allowed[0] ??
                 candidates[0];
@@ -1311,10 +1361,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               placeId = place.id;
               needs.push(placeNeed(placeId));
             }
-            const requirements = needs.filter(covered);
-            const may = mayGive(requirements);
-            const lent = needs.filter((need) => !covered(need));
-            const missing = lent.filter((need) => !lends(may, graph, need, now));
+            const may = mayGive(needs);
+            const lent = needs.filter((need) => !covered(need) && lends(may, graph, need, now));
+            const requirements = needs.filter((need) => !lent.includes(need));
+            const missing = requirements.filter((need) => !combined.readers(caller.memberId, [need]));
             const key = await config.askKey();
             const changed = () => new PluginError("refused", refusalSentence({ reason: "interrupted" }));
             if (missing.length > 0) {
@@ -1330,9 +1380,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             }
             const skipped = [...unknown];
             if (suggestion.missingRoom !== null)
-              skipped.push(
-                `the new Room "${suggestion.missingRoom}": several approvals make no Room, so the app goes into ${roomName}`,
-              );
+              skipped.push(`the new Room "${suggestion.missingRoom}": several approvals make no Room`);
             const wires = wiresOf(
               graph,
               (test) => test(caller.memberId, false) || may(test),
@@ -1342,39 +1390,67 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             );
             const given = new Set(wires.map(({ index }) => index));
             const made = { placeId, room: null, wires: wires.map(({ wire }) => wire), skipped, key };
+            const place = candidates.find(({ id }) => id === placeId);
             const answer = await combined.start(
               caller,
               {
                 op: ENSURE_OP,
                 cardId,
-                text: `Create ${what} "${input.key}" in the Room ${roomName}`,
                 requirements,
                 lent,
+                subjects: made.wires.flatMap(({ who, asks }) => [
+                  ...("memberId" in who ? [who.memberId] : []),
+                  ...(asks === null ? [] : [asks]),
+                ]),
                 place: placeId,
                 after: { undo: "call", access: wires.length > 0 ? "forever" : "none" },
               },
               { key, recipe, wires: made.wires },
-              (names) => [
-                ...newAppLines(
-                  {
-                    placeId,
-                    hostnames,
-                    hostAccess,
-                    proxies,
-                    env: input.envSummary ?? [],
-                    wires: (input.suggest?.wires ?? []).filter((_wire, index) => given.has(index)),
-                    skipped,
-                    lan,
-                    // With control of the Room by the ordinary rule, the deployer also controls the new app.
-                    asksAgain: runs(graph, caller, { ...roomNeed, op: deployOp }, now).verdict !== "run",
-                  },
-                  names,
-                ),
-                ...(suggestsSignedIn(suggestion.wires.filter(({ index }) => given.has(index)))
-                  ? [SIGNED_IN_LINE]
-                  : []),
-                ...startsSaid(names),
-              ],
+              (names) => ({
+                text: `Create ${what} "${input.key}" in the Room ${said`${names.room(roomId)}`.text}`,
+                lines: [
+                  ...newAppLines(
+                    {
+                      placeId,
+                      // A machine that sleeps says nothing about itself.
+                      unguarded:
+                        input.driver === "compose" && place?.online === true && place.composeGuard !== true,
+                      roomId,
+                      openRoom: isOpen(graph, roomId, now),
+                      viewers: [...viewersOf(graph, roomTarget(roomId), now).values()].sort(),
+                      hostnames,
+                      hostAccess,
+                      proxies: proxies.map((id) => ({ id, open: spendsOpenly(graph, id, now) })),
+                      env: input.envSummary ?? [],
+                      wires: (input.suggest?.wires ?? []).flatMap((wire, index) => {
+                        const { who, needsPasskey } = wires.find((each) => each.index === index)?.wire ?? {};
+                        return who === undefined
+                          ? []
+                          : [
+                              {
+                                ...wire,
+                                isNew: "create" in who,
+                                // A visitor without a login has no passkey.
+                                open:
+                                  !needsPasskey &&
+                                  "memberId" in who &&
+                                  leavesOf(graph, who.memberId).has(EVERYONE_MEMBER_ID),
+                              },
+                            ];
+                      }),
+                      skipped,
+                      lan,
+                      // With control of the Room by the ordinary rule, the deployer also controls the new app.
+                      asksAgain: runs(graph, caller, { ...roomNeed, op: deployOp }, now).verdict !== "run",
+                    },
+                    names,
+                  ),
+                  ...(suggestsSignedIn(suggestion.wires.filter(({ index }) => given.has(index)))
+                    ? [SIGNED_IN_LINE]
+                    : []),
+                  ...startsSaid(names),
+                ],
+              }),
               () => {
                 // The needs, the machine and the Wires come from this map.
                 if (store.getMeta(sql, "graph_revision") !== revision) throw changed();
@@ -1390,7 +1466,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               askKey: await config.askKey(),
               op: ENSURE_OP,
               text,
-              requirements: [roomNeed, ...zoneNeeds],
+              requirements,
               after: FIRST_DEPLOY,
               askable: zoneNeeds,
               ...(repoRun === undefined ? {} : { repoRun }),
@@ -1410,19 +1486,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             approvalId = gated.approvalId;
             placeId = PLACE_EDGE_ID;
           } else {
-            const verdictOn = (place: PlaceCandidate) =>
-              runs(graph, caller, placeNeed(place.id), now).verdict;
-            const runnable = candidates.filter((place) => verdictOn(place) === "run");
-            const direct = runnable.find((place) => place.online) ?? runnable[0] ?? null;
-            const roomRuns = runs(graph, caller, roomNeed, now).verdict === "run";
-            const requirements: Requirement[] = [roomNeed, ...zoneNeeds];
-            // The caller already holds the Room: the Ask goes to the approver of a machine, or the call is refused.
-            let askedPlace: PlaceCandidate | null = null;
-            if (roomRuns && direct === null) {
-              askedPlace = candidates.find((place) => verdictOn(place) === "ask") ?? candidates[0] ?? null;
-              if (askedPlace === null) throw noMachine();
-              requirements.push(placeNeed(askedPlace.id));
-            }
+            if (candidates.length === 0 && runs(graph, caller, roomNeed, now).verdict === "run")
+              throw noMachine();
             // Always through the gate: an unused approval with the approver's machine choice wins over `direct`.
             const gated = await gateDeployEnsure(storage, gateCaller(caller), {
               askKey: await config.askKey(),
@@ -1493,8 +1558,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             wires = answer.wires ?? defaultWires(suggestion.wires);
           } else {
             room =
-              suggestion.missingRoom !== null &&
-              holdsTopRoom(current, caller.memberId, "room.create", writeTime)
+              suggestion.missingRoom !== null && owns(current, caller, "room.create", writeTime)
                 ? { create: suggestion.missingRoom }
                 : null;
             if (suggestion.missingRoom !== null && room === null)

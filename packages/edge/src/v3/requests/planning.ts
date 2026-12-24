@@ -61,6 +61,8 @@ export type Operation = {
   target: string;
   completion: FrozenAsk["completion"];
   requestedWire?: PolicyGrant;
+  /** What the operation needs besides `spec.requirements`, and checks itself. The request is bound to it too. */
+  lent?: readonly PolicyRequirement[];
   /** Operation-specific versions including affected extended grants, trust and owner simulation. */
   revision: string;
   /** A new request of the same caller for the same target ends the open one. */
@@ -233,7 +235,7 @@ export function index(source: Source, trustVersion: string) {
     const review = reviewKey(
       graph,
       { caller, argsHash: origin.argsHash, approver: canonicalJson(eligible) },
-      spec,
+      operation.lent ? { ...spec, requirements: [...spec.requirements, ...operation.lent] } : spec,
       now,
     );
     const scopeDigest = fingerprint(origin.argsHash, [
