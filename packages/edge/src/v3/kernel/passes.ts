@@ -257,7 +257,10 @@ export interface RedeemDeps {
     stores: readonly CardId[],
   ) => Promise<StoreEnv>;
   /** For the Pass of a deploy that started: whether it still goes on, asked again right before the Session opens. */
-  readonly goesOn: (jobId: string, approved: boolean) => Promise<() => boolean>;
+  readonly goesOn: (
+    jobId: string,
+    deploy: { readonly start: boolean; readonly passkey: boolean },
+  ) => Promise<() => boolean>;
 }
 
 export type RedeemResult =
@@ -304,7 +307,8 @@ export async function redeemPass(
     !speaksBundleFiles(protocol)
   )
     return refuse(BUNDLE_FILES_UPDATE);
-  const goesOn = context.start === undefined ? () => true : await deps.goesOn(pass.jobId, context.start);
+  const { start, passkey } = context;
+  const goesOn = start === undefined ? () => true : await deps.goesOn(pass.jobId, { start, passkey });
   /** The Job of the Pass while the Pause, the rule and the state of the Job let the Session open, else why not. */
   const check = (graph: Graph): store.Job | string => {
     if (pauseModeOf(sql) !== "off") return "kitshn is paused, so it opens no Session.";

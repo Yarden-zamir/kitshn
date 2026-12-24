@@ -100,7 +100,12 @@ async function fixture(state: DurableObjectState) {
   const github = { attempts: new Map<string, number>(), running: new Set<string>(), started: [] as string[] };
   const workers = new FakeWorkers();
   workers.live("api");
+  /** The machine of the Sites: the version that it serves, the release of its Compose app, and what kitshn called. */
+  const sites = { current: null as string | null, compose: null as string | null, calls: [] as string[] };
   class Integrated extends ProductionKitshnV3 {
+    protected override accountApi() {
+      return { accountId: "acct", call: workers.call };
+    }
     /** Whether the machine of the app works on it. */
     private busy = false;
     protected override createPlugins(sql: SqlStorage) {
@@ -116,9 +121,14 @@ async function fixture(state: DurableObjectState) {
     protected override deployBridge() {
       const bridge = super.deployBridge() as ConnectBridge;
       bridge.connected = () => true;
-      bridge.machineCall = async () => {
+      bridge.machineCall = async (_place, _card, name, _member, input) => {
+        sites.calls.push(name);
+        if (name === "site.releases") return { staging: true, current: sites.current };
+        if (name === "site.release_ready") return { ready: (input as { revision: string }).revision };
+        if (name === "site.activate_release") return { ...(input as object), socket: "/site.sock" };
+        if (name === "compose.retire_release") return { retired: (input as { release: string }).release };
         if (this.busy) throw new PluginError("internal", "box: invalid: an op on app " + CARD_BUSY);
-        return { project: "app", release: null };
+        return { project: "app", release: sites.compose };
       };
       return bridge;
     }
@@ -248,6 +258,25 @@ async function fixture(state: DurableObjectState) {
   };
   const activate = async (revision: string, files = FILES, who = "bot") =>
     op(who, "release.activate", { cardId: "site", revision, manifest: await manifest(files) });
+  /** The steps of a release to any card, on the edge or on the machine. */
+  const releaseOf = (cardId: string, more: object, files = FILES) => {
+    const input = async () => ({ cardId, manifest: await manifestOf(files, { hostnames: [], ...more }) });
+    return {
+      deploy: async () => op("bot", "release.deploy", await input()),
+      bundle: async (revision: string) =>
+        op("bot", "release.bundle", { ...(await input()), revision, key: thumbprint }),
+      upload: async (revision: string) => {
+        for (const [path, text] of Object.entries(files))
+          expect(await op("bot", "release.upload", { cardId, revision, path }, text)).toMatchObject({
+            ok: true,
+          });
+      },
+      activate: async (revision: string) => op("bot", "release.activate", { ...(await input()), revision }),
+      /** kitshn sees that the address answers with the new version. */
+      route: () =>
+        sql.exec("UPDATE site_releases SET routed_at=? WHERE card_id=? AND current=1", Date.now(), cardId),
+    };
+  };
   const workerPlan = async (files = FILES, more: object = {}) => ({
     cardId: "api",
     module: "export default {}",
@@ -340,6 +369,8 @@ async function fixture(state: DurableObjectState) {
     sql,
     flags,
     workers,
+    sites,
+    releaseOf,
     deployApp,
     opens,
     report,
@@ -623,17 +654,6 @@ scenario("without a share, a Card that exists and one that does not read the sam
     expect(await call("site", more)).toEqual(unknown);
 });
 
-scenario("a move or a deploy to a machine says what such a share can do", async (f) => {
-  const manifest = await manifestOf(FILES, { hostnames: ["site.example.com"], runsOn: "box" });
-  putCard(
-    f.sql,
-    card("site", { roomId: "garden", placeId: "box", capabilities: { workload: { driver: "site" } } }),
-  );
-  expect((await f.op("bot", "release.deploy", { cardId: "site", manifest })).error?.message).toContain(
-    "only ask for when the Site exists already and kitshn hosts it",
-  );
-});
-
 scenario("a release from before the update uses its approval up when it goes live", async (f) => {
   f.share([approval("owner")]);
   const askId = await f.approved();
@@ -875,6 +895,109 @@ const outcomes = (f: Fixture) =>
     .exec("SELECT outcome FROM request_receipts ORDER BY rowid")
     .toArray()
     .map((row) => row["outcome"]);
+
+describe("a Site on a machine under a share that needs two approvals", () => {
+  const onMachine = (f: Fixture) => {
+    const capabilities = { workload: { driver: "site", hostnames: ["site.example.com"] } };
+    putCard(f.sql, card("site", { roomId: "garden", placeId: "box", capabilities }));
+    return f.releaseOf("site", { hostnames: ["site.example.com"] });
+  };
+
+  scenario("asks both once, and the machine switches once", async (f) => {
+    const site = onMachine(f);
+    const asked = await site.deploy();
+    expect(asked).toMatchObject(asks);
+    expect((await f.view("jo", asked.askId!))!.effects.join("\n")).toContain("the machine");
+    await both(f, asked.askId);
+    const { revision } = (await site.deploy()).data;
+    const first = (await site.bundle(revision)).data;
+    const second = (await site.bundle(revision)).data;
+    expect(await f.opens(first)).toMatchObject({ ok: false });
+    expect(await f.opens(second)).toMatchObject({ ok: true });
+    expect(await site.activate(revision)).toMatchObject({ ok: true, data: { state: "routing" } });
+    expect(f.sites.calls.filter((name) => name === "site.activate_release")).toHaveLength(1);
+    expect(f.live()).toBe(revision);
+    expect(f.requests()).toEqual(["consumed"]);
+  });
+
+  for (const [name, change] of [
+    ["the share goes", (f: Fixture) => f.unshare()],
+    ["an approver leaves", (f: Fixture) => f.dropOwner()],
+    ["kitshn pauses", (f: Fixture) => f.pause(true)],
+    ["somebody cancels it", (f: Fixture) => f.sql.exec("DELETE FROM site_releases")],
+  ] as const)
+    scenario(`gives its machine nothing after ${name}`, async (f) => {
+      const site = onMachine(f);
+      await both(f, (await site.deploy()).askId);
+      const { revision } = (await site.deploy()).data;
+      const { data } = await site.bundle(revision);
+      change(f);
+      expect(await f.opens(data)).toMatchObject({ ok: false });
+      expect((await site.activate(revision)).ok).toBe(false);
+      expect(f.sites.calls).not.toContain("site.activate_release");
+    });
+
+  scenario("asks again after a rollback on the machine", async (f) => {
+    const site = onMachine(f);
+    const asked = await site.deploy();
+    await both(f, asked.askId);
+    f.sites.current = "20261224100000-abc1234-1a2b";
+    const again = await site.deploy();
+    expect(again).toMatchObject(asks);
+    expect(again.askId).not.toBe(asked.askId);
+  });
+});
+
+describe("an app that turns into a Site under a share that needs two approvals", () => {
+  const hostnames = ["api.example.com"];
+  const mover = (f: Fixture) => {
+    const capabilities = { workload: { driver: "cf-worker", script: "api", hostnames } };
+    putCard(f.sql, card("api", { roomId: "garden", placeId: "place-edge", capabilities }));
+    return f.releaseOf("api", { move: true, hostnames });
+  };
+
+  scenario("names what goes for good, and removes it once the Site answers", async (f) => {
+    const input = { cardId: "api", key: "app", hostnames: [], driver: "site" };
+    expect(await f.op("bot", "deploy.ensure_card", input)).toMatchObject({
+      ok: true,
+      data: { created: false },
+    });
+    const site = mover(f);
+    const asked = await site.deploy();
+    expect(asked).toMatchObject(asks);
+    const seen = (await f.view("jo", asked.askId!))!;
+    expect(seen.effects.join("\n")).toMatch(/cf-worker → site on kitshn itself.*\nRetire Worker script api/);
+    expect(seen.effects).toContain("Permanently delete any Durable Object data of the Worker");
+    await both(f, asked.askId);
+    const { revision } = (await site.deploy()).data;
+    await site.upload(revision);
+    expect(await site.activate(revision)).toMatchObject({ ok: true, data: { state: "routing" } });
+    expect(f.workers.scripts.has("api")).toBe(true);
+    // The app is another one now than its approvals saw, and the clean-up still goes on.
+    site.route();
+    expect(await site.activate(revision)).toMatchObject({ ok: true, data: { state: "confirmed" } });
+    expect(f.workers.scripts.has("api")).toBe(false);
+    expect(f.requests()).toEqual(["consumed"]);
+  });
+
+  scenario("asks again when the app from before is another one", async (f) => {
+    const site = mover(f);
+    const asked = await site.deploy();
+    await both(f, asked.askId);
+    f.workers.live("api", "somebody-else");
+    const again = await site.deploy();
+    expect(again).toMatchObject(asks);
+    expect(again.askId).not.toBe(asked.askId);
+  });
+
+  scenario("needs the Room too, and says so", async (f) => {
+    f.share(TWO, { targetKind: "card", targetId: "api" });
+    const refused = await mover(f).deploy();
+    expect(refused.error?.message).toContain("needs control on room:garden");
+    expect(refused.error?.message).not.toContain("card:api");
+    expect(f.requests()).toEqual([]);
+  });
+});
 
 describe("a Compose app under a share that needs two approvals", () => {
   const deploy = { releaseTag: "r-2", previousReleaseTag: null, commit: null, imageDigest: null };

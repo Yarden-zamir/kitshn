@@ -935,8 +935,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             (from === "cf-worker" || from === "compose")
           ) {
             // Discovery only. release.deploy binds the actual artifact, configuration and predecessor.
-            const decision = runs(graph, caller, control(cardTarget(cardId)), now);
-            if (decision.verdict === "refuse" || (caller.preview && decision.verdict !== "run"))
+            const need = control(cardTarget(cardId));
+            const decision = runs(graph, caller, need, now);
+            const covered =
+              decision.verdict !== "refuse" || !!config.combined?.()?.readers(caller.memberId, [need]);
+            if (!covered || (caller.preview && decision.verdict !== "run"))
               throw new PluginError("refused", "A move needs control of the original card.");
             if (input.ingress === "lan" && ownWorkloadIngress(existing) !== "lan")
               throw new PluginError(

@@ -1985,7 +1985,12 @@ async function runPrepared(
     call.op.beforeAsk?.(call.input, caller.memberId, true);
     const answer = await deploy.combined.start(
       pluginCaller(caller),
-      { op: name as Deploy["op"], cardId: same!.card_id, text: reviewText, requirements: call.requirements },
+      {
+        op: name as Deploy["op"],
+        cardId: same!.card_id,
+        text: reviewText,
+        requirements: call.requirements,
+      },
       { key: plugins.askKey, plan: deploy.plan, live: deploy.live },
       (names) => inputLines({ shows, ask: call.op.ask }, input, names, false),
       (id) => {

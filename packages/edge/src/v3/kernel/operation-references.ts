@@ -1,5 +1,5 @@
 import { deployOperations, identityMapOperations as localNames, isJsonObject } from "@kitshn/core";
-import type { OpInput, OpName, CardId, AskLine, MemberId, Requirement } from "@kitshn/core";
+import type { lost, OpInput, OpName, CardId, AskLine, MemberId, Requirement } from "@kitshn/core";
 import { getMember } from "../db/store.ts";
 import type { Identity } from "../requests/planning.ts";
 import type { Caller } from "./op.ts";
@@ -17,6 +17,8 @@ interface DeployInput {
   text: string;
   lines: readonly AskLine[];
   requirements: readonly Requirement[];
+  /** Missing: the same call again goes back. */
+  after?: ReturnType<typeof lost>;
   /** Who reads the lines, what the lines read by name, and the answers (`heardAs`). */
   names: { readers: readonly MemberId[]; asked: readonly string[]; heard: string };
 }

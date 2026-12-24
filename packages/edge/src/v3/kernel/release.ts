@@ -41,6 +41,7 @@ import {
   type SiteArtifactFile,
   BY_CALL,
   lost,
+  said,
   withHostnames,
 } from "@kitshn/core";
 import {
@@ -78,7 +79,7 @@ import {
 } from "../plugins/release-shows.ts";
 import { CHANGES_TIME } from "../plugins/site-time.ts";
 import { sqlCards, sqlCfKv, sqlWorkerScriptOwners } from "../plugins/sql.ts";
-import { approvalEnds, askAudience, callerRepo, decodeSpec, markUsed, repoRunOf } from "./asks.ts";
+import { moveLines, approvalEnds, askAudience, callerRepo, decodeSpec, markUsed, repoRunOf } from "./asks.ts";
 import { askNames, type Asked } from "./ask-names.ts";
 import { setCapability } from "./capability-hooks.ts";
 import { Writer } from "./changes.ts";
@@ -173,6 +174,8 @@ interface Plan {
   artifactDigest: string;
   managesData: boolean;
   previousMachineSite: string | null;
+  /** The Job of the Session that sends its bundle to the machine. */
+  job?: string;
   before: string;
   retire: Retirement | null;
   requirements: Requirement[];
@@ -372,7 +375,12 @@ export type InspectRelease = (
   | { state: "disconnected"; phase: ReleaseRow["state"]; routedAt: number | null }
 >;
 
-export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: InspectRelease } {
+/** Whether the release whose bundle this Job sends still goes on (`RedeemDeps.goesOn`). */
+type ReleaseGoesOn = (job: string, passkey: boolean) => boolean;
+
+export function releasePlugin(
+  config: ReleaseConfig,
+): Plugin & { inspect: InspectRelease; goesOn: ReleaseGoesOn } {
   const { sql, storage, bridge, bucket } = config;
   const notify = () => config.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
   function requireNoRetirement(id: CardId) {
@@ -750,8 +758,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     );
     const hostnames = [...new Set(manifest.hostnames ?? present)];
     const moving = workloadDriver(card) !== "site";
-    if (combined && (placeId !== PLACE_EDGE_ID || moving || drop))
-      throw new PluginError("refused", refusalSentence({ reason: "site-deploys-only" }));
+    if (combined && drop) changed();
     if ((moving || placeId !== PLACE_EDGE_ID) && !hostnames.length)
       throw new PluginError("invalid", "Give the replacement Site a hostname.");
     validateDestination(graph, card, placeId, hostnames, caller.memberId);
@@ -815,6 +822,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     const artifactDigest = await jobSpecHash(
       manifest.files.map(({ path, sha256 }): SiteArtifactFile => ({ path, sha256 })),
     );
+    // Such a share must cover all of it. The gate says what is missing.
+    const missing = combined ? requirements.filter((each) => !combined.readers(caller.memberId, [each])) : [];
     const page = placeId === PLACE_EDGE_ID && !retire && isPage(manifest);
     const library = page ? libraryAddress(sql, cardId, config.context?.().zone ?? null) : null;
     if (library && manifest.files.length > 1)
@@ -934,8 +943,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         ? consentOf(graph, caller, { card_id: cardId, request_id: id }, plan)
         : null;
     if (consentId) plan.consentId = consentId;
+    const bind = { plan, digest, requestId: id ?? null };
+    const after = retire && lost("Undo cannot restore a retired workload.");
     const gateResult: { approvalId?: AskId } =
-      consentId || combined
+      consentId || (combined && !missing.length)
         ? {}
         : await gateDeployEnsure(
             storage,
@@ -947,8 +958,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
             {
               op: OP,
               askKey: key,
-              requirements,
-              after: retire ? lost("Undo cannot restore a retired workload.") : BY_CALL,
+              requirements: missing.length ? missing : requirements,
+              after: after ?? BY_CALL,
               now: Date.now(),
               deferUse: true,
               onAsk: (ask: string) => {
@@ -972,7 +983,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
                 );
               },
               text: page ? pageText(card.name, addresses, !!head) : text,
-              bind: { plan, digest, requestId: id ?? null },
+              bind,
               release: { cardId, live: head },
               // `plan` holds the state before the release, so the same call later has another binding.
               sameCall: await askBinding(key, "release.same", { cardId, digest, repo: plan.repoId }),
@@ -1047,9 +1058,17 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       let other: SiteRelease | null = null;
       const answer = await combined.start(
         caller,
-        { op: OP, cardId, text, requirements },
-        { key, digest, requestId: id ?? null },
-        (names) => releaseLines(view, names),
+        { op: OP, cardId, text, requirements, ...(after ? { after } : {}) },
+        { key, ...bind },
+        (names) => [
+          ...(transition
+            ? moveLines(
+                transition,
+                placeId === PLACE_EDGE_ID ? "kitshn itself" : said`${names.card(placeId)}`.text,
+              )
+            : []),
+          ...releaseLines(view, names),
+        ],
         (combinedId) => ({ result: { ok: true, data: begin(combinedId) }, events: [] }),
         () => (other = startedRow({ retire, previousMachineSite })) !== null,
       );
@@ -1459,6 +1478,33 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
   const inFlight = new Set<CardId>();
   return {
     kind: "release",
+    goesOn(job, passkey) {
+      const row = sql
+        .exec<ReleaseRow>(
+          "SELECT * FROM site_releases WHERE state='staging' AND json_extract(plan,'$.job')=?",
+          job,
+        )
+        .toArray()[0];
+      if (!row) return false;
+      const { preview, repoId } = planOf(row);
+      const card = store.getCard(sql, row.card_id);
+      const pr = preview && card ? previewLink(card)?.config["pr"] : undefined;
+      try {
+        return stands(
+          {
+            memberId: row.caller as MemberId,
+            preview,
+            passkey,
+            ...(repoId ? { oidcRepoId: repoId } : {}),
+            ...(typeof pr === "number" ? { oidcPr: pr } : {}),
+          },
+          row,
+        );
+      } catch (error) {
+        if (error instanceof PluginError) return false;
+        throw error;
+      }
+    },
     async inspect(caller, input) {
       const row = findRow(input.cardId, input.revision);
       if (!row || row.caller !== caller.memberId) return { state: "unavailable" };
@@ -1613,7 +1659,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         async run({ caller }, input) {
           const digest = await jobSpecHash(input.manifest);
           const row = stage(caller, input);
-          const { placeId, hostnames, requirements, previousMachineSite, approvalId, before } = planOf(row);
+          const plan = planOf(row);
+          const { placeId, hostnames, requirements, previousMachineSite, before } = plan;
           if (!bridge || placeId === PLACE_EDGE_ID || digest !== row.manifest) changed();
           if ((await machineSite(placeId, input.cardId, caller)).current !== previousMachineSite) changed();
           const { graph, card } = getCard(caller, input.cardId);
@@ -1638,7 +1685,13 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
               passkey: caller.passkey ?? false,
               preview: caller.preview,
               jobKind: "deploy",
-              ...(approvalId ? { approvalId } : {}),
+              approved: !!(plan.approvalId ?? plan.combinedId),
+              withPass: (job) =>
+                void sql.exec(
+                  "UPDATE site_releases SET plan=json_set(plan,'$.job',?) WHERE revision=?",
+                  job,
+                  row.revision,
+                ),
               requirements,
               spec: {
                 kind: "op",
