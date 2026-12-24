@@ -7,6 +7,7 @@ import type { JobId } from "@kitshn/core/client";
 import { createHash } from "node:crypto";
 import {
   type Stats,
+  appendFileSync,
   closeSync,
   existsSync,
   mkdirSync,
@@ -23,6 +24,7 @@ import { join } from "node:path";
 import { type SignalName } from "@kitshn/core/client";
 import {
   JOB_FILES,
+  SPOOL_MAX_BYTES,
   type ShimExit,
   type ShimInfo,
   type ShimSpec,
@@ -478,7 +480,18 @@ export class Jobs {
     this.options.report(jobId, { kind: "start" });
   }
 
-  /** A Session with no process closed. */
+  /** Keeps output of an op that runs in the daemon, as the job-shim does for a process: the start of each stream. */
+  spool(jobId: JobId, output: "stdout" | "stderr", bytes: Uint8Array) {
+    const file = join(this.folder(jobId), output === "stdout" ? JOB_FILES.out : JOB_FILES.err);
+    try {
+      const room = SPOOL_MAX_BYTES - (statSync(file, { throwIfNoEntry: false })?.size ?? 0);
+      if (room > 0) appendFileSync(file, bytes.subarray(0, room), { mode: 0o600 });
+    } catch (error) {
+      this.options.log(`the Job ${jobId} could not keep its output: ${errorText(error)}`);
+    }
+  }
+
+  /** A Session with no process, or the op in it, ended. */
   closeSession(jobId: JobId, status: ExitStatus) {
     const folder = this.folder(jobId);
     if (!existsSync(folder) || existsSync(join(folder, JOB_FILES.exit))) return;
@@ -500,9 +513,9 @@ export class Jobs {
   /** `jobs.output`: the spool from byte offsets, at most `maxBytes` of stdout and stderr together. */
   output(jobId: JobId, from: { readonly out: number; readonly err: number }, maxBytes: number): JobOutput {
     const folder = this.folder(jobId);
-    if (!existsSync(join(folder, JOB_FILES.info)))
+    if (!existsSync(join(folder, JOB_FILES.info)) && !existsSync(join(folder, JOB_FILES.out)))
       throw new Error(
-        `the Job ${jobId} has no output on this machine (it ran no process, or its folder expired)`,
+        `the Job ${jobId} has no output on this machine (it keeps none, or its folder expired)`,
       );
     const files = { out: join(folder, JOB_FILES.out), err: join(folder, JOB_FILES.err) };
     const size = (file: string) => (existsSync(file) ? statSync(file).size : 0);

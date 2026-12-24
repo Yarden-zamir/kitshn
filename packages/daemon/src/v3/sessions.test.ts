@@ -24,7 +24,7 @@ import { UpdateHub } from "./update.ts";
 import { type Connection, recoveryFiles } from "./connect.ts";
 import { selfCommand } from "./self.ts";
 import { type JobEvent, type JobHandle, Jobs } from "./jobs.ts";
-import { type MachinePlugin, PluginHost } from "./plugin.ts";
+import { type ExitStatus, type MachinePlugin, PluginHost } from "./plugin.ts";
 import { beamPlugin } from "./plugins/beam.ts";
 import { type JobCommand, type JobSpec, type Redeemed, UPDATE_REASON } from "./protocol.ts";
 import { type RedeemRequest, Session, SessionServer, execPort, processOf } from "./sessions.ts";
@@ -1202,6 +1202,80 @@ describe("the session endpoint", () => {
     await until(() => c.closed() !== null, "the end");
     expect(c.text("stdout")).toBe(`${size}\n`);
     expect(c.frames.at(-1)).toEqual({ channel: "exit", stream: 0, code: 0, signal: null });
+  });
+
+  /** An op that takes its input, then works until the test says how it ends. */
+  function slowOp(live?: true) {
+    const release = Promise.withResolvers<ExitStatus>();
+    const host = new PluginHost([
+      {
+        name: "slow",
+        version: "1.0.0",
+        capability: { targets: ["place"] },
+        ops: {
+          "slow.deploy": {
+            mode: "session",
+            level: "control",
+            ...(live && { live }),
+            async open(_context, io) {
+              const say = (text: string) => io.write(new TextEncoder().encode(text), "stdout");
+              for await (const _ of io.stdin);
+              await say("received\n");
+              const status = await release.promise;
+              await say("built\n");
+              return status;
+            },
+          },
+        },
+      },
+    ]);
+    const spec: JobSpec = { kind: "op", op: "slow.deploy", cardId: C("app"), caller: owner, input: {} };
+    return { ...endpoint(() => ({ jobId: J("slow"), spec }), host), release };
+  }
+  const read = (jobs: Jobs) => jobs.output(J("slow"), { out: 0, err: 0 }, 1024);
+
+  it("ends the Job of an op with the op, also when its client left, and an update waits for it", async () => {
+    const { port, server, jobs, reports, release } = slowOp();
+    const c = await client(port);
+    await c.ready();
+    c.send({ channel: "close", stream: 0 });
+    await until(() => c.text("stdout") === "received\n", "the input");
+    c.ws.close();
+    await c.ended;
+    // Time for the server to see the close.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(reports).toEqual([{ jobId: "slow", event: { kind: "start" } }]);
+    expect(server.open()).toEqual({ count: 1, open: [{ jobId: "slow" }] });
+    expect(server.reserveUpdate()).toBe(false);
+    expect(read(jobs)).toMatchObject({ out: "received\n", done: false });
+    const deploy = { releaseTag: "r2" } as unknown as NonNullable<ExitStatus["deploy"]>;
+    release.resolve({ code: 1, signal: null, deploy });
+    await until(() => reports.length === 2, "the end of the op");
+    expect(reports[1]!.event).toEqual({ kind: "exit", code: 1, signal: null, deploy });
+    expect(read(jobs)).toMatchObject({ out: "received\nbuilt\n", done: true });
+    expect(server.reserveUpdate()).toBe(true);
+  });
+
+  it("ends the Job of an op whose client left in the middle of the input, and keeps the reason", async () => {
+    const { port, jobs, reports } = slowOp();
+    const c = await client(port);
+    await c.ready();
+    c.ws.close();
+    await until(() => reports.length === 2, "the end of the op");
+    expect(reports[1]!.event).toEqual({ kind: "exit", code: null, signal: null });
+    expect(read(jobs)).toMatchObject({ err: "the Session closed before the end of the input\n", done: true });
+  });
+
+  it("ends the Job of a live op with its viewer, and keeps none of its output", async () => {
+    const { port, server, jobs, reports } = slowOp(true);
+    const c = await client(port);
+    await c.ready();
+    c.send({ channel: "close", stream: 0 });
+    await until(() => c.text("stdout") === "received\n", "the output");
+    c.ws.close();
+    await until(() => server.size === 0, "the Session to go");
+    expect(reports[1]!.event).toEqual({ kind: "exit", code: 0, signal: null });
+    expect(() => read(jobs)).toThrow("no output on this machine");
   });
 
   it("beams a file through a Session into the inbox (beam.send)", async () => {

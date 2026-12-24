@@ -178,6 +178,8 @@ export class Session {
   passthrough = false;
   /** The end of a Session with no process, for its Job (`Jobs.closeSession`); null for a process Session. */
   ownStatus: ExitStatus | null = null;
+  /** A built-in op that goes on after its client left: until it ends, its Job runs and an update waits for it. */
+  working = false;
   readonly #abort = new AbortController();
   #kind: SessionKind | null = null;
   readonly #sendCredit = new Map<number, number>();
@@ -343,7 +345,7 @@ export class Session {
       case "op":
         deps.jobs.openSession(jobId);
         this.ownStatus = { code: 0, signal: null };
-        return opSession(this, deps.host, spec);
+        return opSession(this, deps, jobId, spec);
     }
   }
 
@@ -446,6 +448,17 @@ export class Session {
     this.#waiters.wakeAll();
     this.diagnostics?.close(code, local);
     this.#kind?.closed();
+    if (!this.working) this.#settle();
+  }
+
+  /** The built-in op of the Session ended. */
+  opEnded() {
+    this.working = false;
+    if (this.isClosed) this.#settle();
+    else this.close(SESSION_CLOSE.ended, "the op ended");
+  }
+
+  #settle() {
     if (this.jobId !== null && this.ownStatus !== null)
       this.deps.jobs.closeSession(this.jobId, this.ownStatus);
     this.onClose(this);
@@ -737,7 +750,7 @@ function builtinSession(
         session.send({ channel: "exit", stream: 0, code: null, signal: null, error: errorText(error) });
       },
     )
-    .finally(() => session.close(SESSION_CLOSE.ended, "the op ended"));
+    .finally(() => session.opEnded());
   return {
     frame(frame) {
       if (frame.stream !== 0)
@@ -751,7 +764,12 @@ function builtinSession(
 }
 
 /** A plugin op of `mode: "session"`. A built-in plugin writes stream 0; an external one speaks the frames itself. */
-function opSession(session: Session, host: PluginHost, spec: Extract<JobSpec, { kind: "op" }>): SessionKind {
+function opSession(
+  session: Session,
+  { host, jobs }: SessionDeps,
+  jobId: JobId,
+  spec: Extract<JobSpec, { kind: "op" }>,
+): SessionKind {
   const route = host.session(spec.op);
   const context: OpContext = {
     cardId: spec.cardId,
@@ -759,14 +777,28 @@ function opSession(session: Session, host: PluginHost, spec: Extract<JobSpec, { 
     input: spec.input,
     signal: session.signal,
   };
-  if (route.kind === "builtIn")
-    return builtinSession(session, (input) =>
-      route.open(context, {
-        write: (bytes, output) => session.write(0, output, bytes),
-        stdin: input,
-        signal: session.signal,
-      }),
-    );
+  if (route.kind === "builtIn") {
+    const keep = (output: "stdout" | "stderr", bytes: Uint8Array) => {
+      if (!route.live) jobs.spool(jobId, output, bytes);
+    };
+    keep("stdout", new Uint8Array(0));
+    session.working = !route.live;
+    return builtinSession(session, async (input) => {
+      try {
+        return await route.open(context, {
+          write(bytes, output) {
+            keep(output, bytes);
+            return session.write(0, output, bytes);
+          },
+          stdin: input,
+          signal: session.signal,
+        });
+      } catch (error) {
+        keep("stderr", new TextEncoder().encode(`${errorText(error)}\n`));
+        throw error;
+      }
+    });
+  }
   session.passthrough = true;
   const plugin = route.open(context, {
     send(frame) {

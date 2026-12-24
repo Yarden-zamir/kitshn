@@ -258,6 +258,31 @@ describe("ConnectBridge requests", () => {
     }
   });
 
+  it.each([
+    { kind: "deploy", code: 0, state: "lost" },
+    { kind: "deploy", code: 1, state: "failed" },
+    { kind: "exec.run", code: 0, state: "succeeded" },
+  ] as const)("calls a $kind Job with exit $code and no release $state", async ({ kind, code, state }) => {
+    let job = { id: "job", placeId: "vps", state: "running", kind, progress: null } as unknown as store.Job;
+    const read = vi.spyOn(store, "getJob").mockImplementation(() => job);
+    const write = vi.spyOn(store, "putJob").mockImplementation((_, next) => void (job = next));
+    try {
+      const ctx = { storage: { sql, sync: async () => {} } } as unknown as DurableObjectState;
+      const bridge = new ConnectBridge(ctx, { hosts: [], release: "dev" }, vi.fn());
+      const socket = {
+        readyState: WebSocket.OPEN,
+        deserializeAttachment: () => ({ placeId: "vps", phase: "v3", protocol: "4.12.0" }),
+        send: vi.fn(),
+      } as unknown as WebSocket;
+      const event = { kind: "exit", code, signal: null };
+      await bridge.message(socket, JSON.stringify({ type: "job-report", jobId: "job", event }), () => graph);
+      expect(job.state).toBe(state);
+    } finally {
+      read.mockRestore();
+      write.mockRestore();
+    }
+  });
+
   it("ignores a replaced socket's late close and keeps the successor's independent evidence", () => {
     const placeId = id("vps");
     const socket = (generation: string, readyState: number) =>

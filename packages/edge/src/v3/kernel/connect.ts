@@ -1533,7 +1533,10 @@ export class ConnectBridge {
         : endJob(
             sql,
             job.id,
-            event.kind === "lost" ? "lost" : { code: event.code, signal: event.signal },
+            // An older daemon reports exit 0 when the client leaves, while the deploy goes on.
+            event.kind === "lost" || (job.kind === "deploy" && event.code === 0 && event.deploy === undefined)
+              ? "lost"
+              : { code: event.code, signal: event.signal },
             Date.now(),
           );
     if (next !== null) this.publish([jobEvent(next)]);
