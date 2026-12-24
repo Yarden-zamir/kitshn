@@ -587,9 +587,13 @@ async function callKitshn(
   if (response.ok && body !== null) return body;
   const reset = planReset(response, isRecord(body) ? body["error"] : null);
   if (reset !== null) throw new CliError(planMessage(reset));
-  const error = isRecord(body) && isRecord(body["error"]) ? body["error"]["message"] : undefined;
-  throw new CliError(
-    `${path}: kitshn answered HTTP ${response.status}${typeof error === "string" ? `: ${error}` : "."}`,
+  const error = isRecord(body) && isRecord(body["error"]) ? body["error"] : null;
+  const said = `${path}: kitshn answered HTTP ${response.status}`;
+  if (typeof error?.["message"] !== "string") throw new CliError(`${said}.`);
+  const { OpFailedError } = await import("kitshn/v3");
+  throw new OpFailedError(
+    `${said}: ${error["message"]}`,
+    error as unknown as ConstructorParameters<typeof OpFailedError>[1],
   );
 }
 
@@ -657,23 +661,21 @@ async function read(command: ReadCall, io: MachineIo): Promise<number> {
       print(await readOp(command, io, "plugins.list", {}, PluginsList), text.pluginsText);
       return 0;
     case "inspect": {
-      const { cardId } = command;
-      const find = (id: string | null, to: MachineIo) =>
-        readOp(command, to, "diagnostics.read", id === null ? {} : { cardId: id }, Diagnostics);
-      const found = await find(cardId, io).catch(async (error: unknown) => {
-        if (cardId === null || !(error instanceof CliError)) throw error;
-        const { idBehind } = await import("kitshn/v3");
-        // The first read said already who it acts as.
-        const quiet = { ...io, err: () => {} };
-        const call = (name: string, input: unknown) =>
-          callKitshn(command, quiet, `/op/${name}`, {
-            method: "POST",
-            body: JSON.stringify(input),
-            headers: { [NO_ASK_HEADER]: "1" },
-          });
-        const id = await idBehind({ server: "", call } as unknown as OpClient, cardId, error.message);
-        if (id === null) throw error;
-        return find(id, quiet);
+      const { byName, OpFailedError } = await import("kitshn/v3");
+      // The first read said already who it acts as.
+      const quiet = { ...io, err: () => {} };
+      const call = (name: string, input: unknown) =>
+        callKitshn(command, quiet, `/op/${name}`, {
+          method: "POST",
+          body: JSON.stringify(input),
+          headers: { [NO_ASK_HEADER]: "1" },
+        });
+      const names = byName({ server: "", call } as unknown as OpClient, command.cardId ?? undefined);
+      const find = (to: MachineIo) =>
+        readOp(command, to, "diagnostics.read", { cardId: names.card() }, Diagnostics);
+      const found = await find(io).catch(async (error: unknown) => {
+        if (!(error instanceof OpFailedError) || !(await names.again(error.error))) throw error;
+        return find(quiet);
       });
       print(found, text.diagnosticsText);
       return 0;

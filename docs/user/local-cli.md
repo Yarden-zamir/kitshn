@@ -195,9 +195,9 @@ kitshn completion fish | source
 
 Tab offers what can come next: commands in groups, the flags that the line does not have yet, `--` before a command, and paths. After `--` your shell completes the command itself.
 
-Once you are signed in, Tab also knows your machines, cards, Actions, Rooms, stores and operations. Type a part of the title or the ID, in any case: `kitshn logs climb` finds the card Climbing Log and writes `climbing-log`. Every command that takes a card, a machine or a Room takes that name, its title or its ID. If two have the same name, Tab writes their IDs, and a command stops and names both.
+Once you are signed in, Tab also knows your machines, cards, Actions, Rooms, stores and operations. Type a part of the title or the ID, in any case: `kitshn logs climb` finds the card Climbing Log and writes `climbing-log`. Where Tab writes a name, the command takes it, the title or the ID. If two have the same name, Tab writes their IDs, and a command stops and names both. A name costs a command two more calls to kitshn, so give scripts the ID. `kitshn op` and recipes take only IDs.
 
-The first Tab waits up to 1.5 seconds for kitshn. Later ones answer from a private file in your cache folder, and a second process reads the names again for the next Tab. So a new card shows up one Tab later. The file holds names, kinds and the declared inputs of Actions. Members, key names, Jobs, Wires and requests are read live and never kept. After another login, another server or a logout, the old names are gone. Tab reads no secret, opens no request and asks for no login.
+The first Tab asks kitshn. If that takes longer than 1.5 seconds, it says so and the names are there for a later Tab. After that, Tab answers from a private file in your cache folder, and a second process reads the names again for the next one. So a new card shows up one Tab later. The file holds names, kinds and the declared inputs of Actions. Members, key names, Jobs, Wires and requests are never kept, so each of those Tabs asks kitshn, for at most 1.5 seconds. After another login, another server or a logout, the old names are gone. Tab reads no secret, opens no request and asks for no login.
 
 If there is nothing to offer, zsh says why: you are not signed in, kitshn does not answer, or you may not read the names.
 

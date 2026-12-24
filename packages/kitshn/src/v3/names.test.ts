@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { runCli } from "./cli.ts";
 import { flagsFor, specsOf, type Completes } from "./commands.ts";
+import { NAMED_OPS } from "./named-ops.testkit.ts";
 import { ask, fakeKitshn, refuse, run, type FakeKitshn } from "./testkit.ts";
 
 const card = (id: string, name: string, look: string, capabilities: object = {}) => ({
@@ -150,6 +151,12 @@ const MORE = [
   "stats @ --kind compose",
   "run p-1 --json --secrets y-1,@ -- ls",
   "logs @ --plugin compose --live",
+  "logs @ --plugin service",
+  "logs @ --plugin service --live",
+  "logs @",
+  "stats @ --kind place",
+  "jobs @ j-1",
+  "clip --clear --card @",
 ];
 
 const places = specsOf("app")
@@ -172,6 +179,8 @@ const places = specsOf("app")
 
 let dir: string;
 let server: FakeKitshn;
+/** The ops that got a name. */
+const named = new Set<string>();
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "kitshn-names-"));
   writeFileSync(join(dir, "page.html"), "<p>hello</p>");
@@ -209,8 +218,16 @@ beforeEach(async () => {
         observedAt: null,
         unconfirmed: [],
       });
-    // A name is no id. The first call with the right one waits for an approval, so nothing goes on after it.
-    return name === undefined ? ask("a1") : refuse(`No card ${name}.`, "not-found");
+    // The first call with an id waits for an approval, so nothing goes on after it.
+    if (name === undefined) return ask("a1");
+    const op = path.replace(/^\/op\//, "");
+    named.add(op);
+    const message = NAMED_OPS[op]?.[1] ?? (() => `${op} is missing in NAMED_OPS`);
+    // A store of a run is looked up after its machine, so only that text is another one.
+    return refuse(
+      (input as { cardId?: string }).cardId === name ? message(op, name) : `No card ${name}.`,
+      "not-found",
+    );
   });
 });
 afterEach(async () => {
@@ -249,7 +266,11 @@ it.each([
   ...places.map(({ place, kind }) => ({ line: LINES[place] ?? "", kind })),
   ...MORE.map((line) => ({
     line,
-    kind: line.includes("--secrets") ? ("store" as const) : ("card" as const),
+    kind: line.includes("--secrets")
+      ? ("store" as const)
+      : /^clip|place$/.test(line)
+        ? ("machine" as const)
+        : ("card" as const),
   })),
 ])("takes the word that Tab writes: $line", async ({ line, kind }) => {
   const [word, id] = WORDS[kind];
@@ -278,4 +299,9 @@ it.each([
   expect(local ? said.join("\n") : JSON.stringify(sent.map(({ input }) => input)), said.join("\n")).toContain(
     local ? id : `"${id}"`,
   );
+});
+
+it("sends a name only to ops whose answer the edge proves", () => {
+  // `diagnostics.read` belongs to `inspect` of the daemon.
+  expect([...named, "diagnostics.read"].sort()).toEqual(Object.keys(NAMED_OPS).sort());
 });

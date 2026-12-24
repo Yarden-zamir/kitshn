@@ -21,7 +21,7 @@ export {
   type OpAnswer,
   type OpClient,
 } from "./client.ts";
-export { askStaysOpen, nameWithId, safeText } from "./common.ts";
+export { askStaysOpen, nameWithId, OpFailedError, safeText } from "./common.ts";
 export { runCli, COMMANDS, EXIT, SERVER_COMMANDS, USAGE, isLocalSshAgent, type CliIo } from "./cli.ts";
 export { OPS_REQUEST, opLine } from "./tool.ts";
 export { runSshShim } from "./ssh-shim.ts";
@@ -30,7 +30,7 @@ export {
   SSH_PROXY_FLAG,
   UID_CHECK_LABELS,
   containmentLines,
-  idBehind,
+  byName,
   noCommand,
   type ContainmentStatus,
 } from "./remote.ts";

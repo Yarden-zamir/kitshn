@@ -1820,6 +1820,26 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
     expect(text.split("\n")).toContain("  pi  offline");
   });
 
+  it("kitshn inspect takes the name of a card, once kitshn knows no such id", async () => {
+    const m = joined({ KITSHN_TOKEN: "a:b" }, answers);
+    const fetch: MachineIo["fetch"] = async (url, init) => {
+      const answer = await m.io.fetch!(url, init);
+      const { cardId } = JSON.parse(init.body as string) as { cardId?: string };
+      if (cardId === undefined || cardId === "groceries") return answer;
+      const error = { code: "not-found", message: `No card ${cardId}` };
+      return Response.json({ ok: false, error }, { status: 404 });
+    };
+    expect(await runMachineCommand(m.command(["inspect", "GROCERIES"]), { ...m.io, fetch })).toBe(0);
+    expect(m.calls.map((call) => new URL(call.url).pathname)).toEqual([
+      "/op/diagnostics.read",
+      "/op/state.read",
+      "/op/diagnostics.read",
+    ]);
+    expect(m.calls.at(-1)?.body).toBe(JSON.stringify({ cardId: "groceries" }));
+    expect(await runMachineCommand(m.command(["inspect", "grocries"]), { ...m.io, fetch })).toBe(1);
+    expect(m.err.at(-1)).toBe("kitshn: No card that you see has the ID or the name grocries.");
+  });
+
   it("kitshn inspect sends the card, and refuses an Ask or an answer that it does not know", async () => {
     const m = joined({ KITSHN_TOKEN: "a:b" }, answers);
     expect(await runMachineCommand(m.command(["inspect", "groceries"]), m.io)).toBe(0);

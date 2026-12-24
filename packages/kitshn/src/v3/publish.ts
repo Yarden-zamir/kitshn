@@ -262,12 +262,15 @@ function nextHost(name: string, zone: string, server: string, current: string | 
 function pageOf(all: readonly CardRef[], wanted: string): CardRef {
   const cards = all.filter((card) => card.look === "site" || card.look === "file");
   const host = URL.canParse(wanted) ? new URL(wanted).hostname : wanted.toLowerCase();
-  const found =
-    cards.find((card) => card.id === wanted) ??
-    cards.find((card) => configHostnames(card.configs["workload"]).includes(host));
-  if (found) return found;
+  const byId = cards.find((card) => card.id === wanted);
+  if (byId) return byId;
+  const there = cards.find((card) => configHostnames(card.configs["workload"]).includes(host));
   const page = pickNamed(cards, wanted, "cards", ({ id, title: label }) => ({ id, label }));
-  return page ?? usage(`No page has the id, address or name ${wanted}.`);
+  if (there && page && there !== page)
+    return usage(
+      `${wanted} is the address of one page and the title of another: name one by id (${there.id}, ${page.id}).`,
+    );
+  return there ?? page ?? usage(`No page has the id, address or name ${wanted}.`);
 }
 
 /** The Room of a new page. `--public` only chooses among Rooms that everyone can open already. */
