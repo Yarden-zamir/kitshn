@@ -914,14 +914,17 @@ export const STATE_WAIT_MS = 10_000;
 
 /**
  * Writes the state of a plugin on the current connection, or on the next one until `end`. A write that names its
- * revision and lost its answer is not sent again: kitshn could have it, and would refuse the second one.
+ * revision and lost its answer is not sent again: kitshn could have it, and would refuse the second one. Nor is one
+ * whose plugin is `gone`: it had no answer, so it writes again when it is back, and the old one must not come later.
  */
 export async function setStateOverLink(
   link: () => Pick<Connection, "accepted" | "setState"> | null,
   write: Parameters<Connection["setState"]>,
   end: number,
+  gone: () => boolean = () => false,
 ): Promise<void> {
   for (;;) {
+    if (gone()) throw new Error("the plugin closed its socket");
     const connection = link();
     if (connection?.accepted)
       try {

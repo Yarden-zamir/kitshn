@@ -115,11 +115,13 @@ export class AppEvents {
     // kitshn takes an id once, so a call whose answer got lost can go out again.
     const id = `app-${randomUUID()}`;
     const input = { id, type: "app.event", subject: cardId, data: payload } as const;
+    let lost = false;
     const publish = async (): Promise<Answer> => {
       try {
         const { deliveries } = await this.options.ops("events.publish", input);
         return { status: 202, body: { id, deliveries } };
       } catch (error) {
+        if (!(error instanceof OpRefused)) lost = true;
         const away = !(error instanceof OpRefused) || error.status >= 500;
         if (away && (await again())) return publish();
         throw error;
@@ -129,7 +131,8 @@ export class AppEvents {
       return await publish();
     } catch (error) {
       this.options.log(`app.event ${payload.name} of ${cardId} not published: ${errorText(error)}`);
-      if (isTransient(error)) return refusal(503, `kitshn did not take it now: ${errorText(error)}`);
+      const what = lost ? "kitshn did not answer, and may have it already" : "kitshn did not take it now";
+      if (isTransient(error)) return refusal(503, `${what}: ${errorText(error)}`);
       return refusal(error instanceof OpRefused ? error.status : 500, errorText(error));
     }
   }

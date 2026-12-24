@@ -288,7 +288,11 @@ export function localPeerTarget(
 ): LinkFound | LinkRefusal {
   const service = localTargets(peer.cardId);
   if (service === null)
-    return { error: `the card ${peer.cardId} runs on this machine but serves nothing yet.`, status: 502 };
+    return {
+      error: `the card ${peer.cardId} runs on this machine but serves nothing yet.`,
+      status: 502,
+      early: true,
+    };
   const host = service.kind === "port" ? `127.0.0.1:${service.port}` : "localhost";
   let target: URL;
   try {
@@ -812,11 +816,15 @@ export class CardMeshSockets {
       if (this.#bridges.has(cardId)) continue;
       try {
         const bridge = await this.#serveBridge(cardId);
-        if (this.#stopped) bridge.stop();
-        else {
-          this.#bridges.set(cardId, bridge);
+        if (this.#stopped) return bridge.stop();
+        try {
+          // First on disk: a bridge that the next start cannot open again does not count, and the next sync opens one.
           this.#keep({ ...this.#kept, [cardId]: { port: bridge.port, secret: bridge.secret } });
+        } catch (error) {
+          bridge.stop();
+          throw error;
         }
+        this.#bridges.set(cardId, bridge);
       } catch (error) {
         log(`the proxy bridge of ${cardId} is off: ${errorText(error)}`);
       }

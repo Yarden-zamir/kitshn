@@ -96,8 +96,9 @@ async function setup(
     machine,
     grants: new GrantTable(),
     access: new AccessTable(),
-    reach: new ReachTable(),
-    ...(options.openingMs === undefined ? {} : { until: opening(options.openingMs) }),
+    ...(options.openingMs === undefined
+      ? { reach: new ReachTable(() => true) }
+      : { reach: new ReachTable(), until: opening(options.openingMs) }),
     states: new PluginStates(),
     exposures: new ExposureOutcomes(),
     worker: typeof worker === "function" ? worker : () => worker,
@@ -1170,7 +1171,7 @@ describe("the link proxy (K-1609)", () => {
       },
     });
     onTestFinished(() => void peer.stop(true));
-    const reach = new ReachTable();
+    const reach = new ReachTable(() => true);
     reach.replace([{ cardId: C("peer"), machineId: "m2", address: `127.0.0.1:${peer.port}` }]);
     const audits: unknown[] = [];
     const socket = join(folder, "link.sock");
@@ -1258,7 +1259,7 @@ describe("the link proxy (K-1609)", () => {
       fetch: () => new Response("ok-group-link"),
     });
     onTestFinished(() => void peer.stop(true));
-    const reach = new ReachTable();
+    const reach = new ReachTable(() => true);
     reach.replace([{ cardId: C("peer"), machineId: "m2", address: `127.0.0.1:${peer.port}` }]);
     const links = await serveLinks(
       socket,
@@ -1566,5 +1567,106 @@ describe("plugin socket: Sessions of a session op", () => {
     plugin.close();
     await until(() => ends.length === 2, "the end of the second Session");
     expect(ends[1]).toContain("closed its socket");
+  });
+});
+
+describe("startup and plugin handover", () => {
+  it("waits when plugins.sock opens before the policy constructor runs", async () => {
+    const { path, reach, host, grants, access } = await setup(null, { openingMs: 2000 });
+    const client = pluginClient(path);
+    client.send(t3);
+    await Bun.sleep(100);
+    const early = client.received.length;
+    const policy = new MachinePolicy({
+      grants,
+      access,
+      reach,
+      sync: async () => {},
+      log: () => {},
+      close: () => {},
+    });
+    onTestFinished(() => policy.clear());
+    policy.clear();
+    const peers = [{ cardId: C("shop"), machineId: "two", address: "shop.example.com" }];
+    const now = Date.now();
+    await policy.apply(
+      {
+        revision: 1,
+        issuedAt: now,
+        expiresAt: now + 60_000,
+        teamDomain: null,
+        cards: [],
+        peers,
+        revoked: [],
+        transitions: [],
+      },
+      { tables: [], places: [], peers, revoked: [] },
+    );
+    expect(early).toBe(0);
+    expect(await client.reply("1")).toMatchObject({ ok: true, data: { peers } });
+    expect(host.report()).toHaveLength(1);
+  });
+
+  it("accepts register and the following state-set in one write", async () => {
+    const writes: unknown[] = [];
+    const worker = {
+      accepted: true,
+      async setState(_: string, blob: unknown) {
+        writes.push(blob);
+      },
+    };
+    const { path, reach } = await setup(worker as unknown as Connection, { openingMs: 2000 });
+    let ready = false;
+    reach.authority = () => ready;
+    const socket = connectSocket(path);
+    onTestFinished(() => void socket.destroy());
+    const next = { type: "state-set", id: "s", blob: "first" };
+    socket.write(JSON.stringify(t3) + "\n" + JSON.stringify(next) + "\n");
+    await Bun.sleep(100);
+    ready = true;
+    reach.replace([]);
+    await until(() => writes.length > 0 || socket.destroyed, "write or close");
+    expect(writes).toEqual(["first"]);
+  });
+
+  it("tells a plugin why it is refused, whatever it sent with its registration", async () => {
+    const { path } = await setup(null, { allowedPlugins: ["other"] });
+    const client = pluginClient(path);
+    client.send(t3);
+    client.send({ type: "state-set", id: "s", blob: "first" });
+    expect(await client.reply("1")).toMatchObject({ ok: false });
+    await client.closed;
+    expect(client.received).toHaveLength(1);
+  });
+
+  it("keeps writes in order across a plugin reconnect", async () => {
+    const writes: unknown[] = [];
+    const worker = {
+      accepted: true,
+      async setState(_: string, blob: unknown) {
+        writes.push(blob);
+      },
+    };
+    let up = false;
+    let tried = false;
+    const { path, host } = await setup(() => {
+      tried = true;
+      return up ? (worker as unknown as Connection) : null;
+    });
+    const a = pluginClient(path);
+    a.send(t3);
+    await a.reply("1");
+    a.send({ type: "state-set", id: "a", blob: "old" });
+    await until(() => tried, "old write waiting");
+    a.close();
+    await until(() => host.report().length === 0, "unregister");
+    const b = pluginClient(path);
+    b.send(t3);
+    await b.reply("1");
+    up = true;
+    b.send({ type: "state-set", id: "b", blob: "new" });
+    await b.reply("b");
+    await Bun.sleep(350);
+    expect(writes.at(-1)).toBe("new");
   });
 });

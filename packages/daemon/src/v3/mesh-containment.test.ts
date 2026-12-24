@@ -4,7 +4,7 @@ import { CARD_CALL_HEADER, verifyCardCall } from "@kitshn/core/attest";
 import type { MeshProxyTarget } from "@kitshn/core/client";
 import { newMachineKey, type MachinePrivateKey } from "@kitshn/core/machine";
 import { once } from "node:events";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { createServer } from "node:net";
 import { join } from "node:path";
@@ -190,7 +190,7 @@ const get = (port: number, host: string, path = "/") =>
 
 describe("serveMesh with the OS-user check", () => {
   const options = (procNet: ProcNet) => ({
-    reach: new ReachTable(),
+    reach: new ReachTable(() => true),
     token: () => ({ clientId: "id", clientSecret: "secret" }),
     log: () => {},
     scheme: "http" as const,
@@ -224,7 +224,7 @@ describe("serveMesh with the OS-user check", () => {
     "lets this test's own OS user through the real /proc/net/tcp",
     async () => {
       const mesh = await serveMesh(0, {
-        reach: new ReachTable(),
+        reach: new ReachTable(() => true),
         token: () => null,
         log: () => {},
         scheme: "http",
@@ -339,7 +339,7 @@ async function world(platform: NodeJS.Platform, log: string[] = []) {
     const sockets = new CardMeshSockets({
       data,
       grants,
-      reach: new ReachTable(),
+      reach: new ReachTable(() => true),
       token: () => ({ clientId: "machine-id", clientSecret: "machine-secret" }),
       log: (text) => log.push(text),
       scheme: "http",
@@ -480,5 +480,19 @@ describe("CardMeshSockets proxy bridges", () => {
     expect(sockets.cards()).toEqual([]);
     expect(existsSync(proxySocketOf(data, C("app")))).toBe(false);
     expect(sockets.bridgeInfo(C("app"))?.mode).toBe("loopback");
+  });
+
+  it("counts a bridge only once its port and secret are on the disk, and opens it with the next sync", async () => {
+    const { grants, sockets, data, proxies } = await world("win32");
+    const file = join(data, BRIDGES_FILE);
+    const blocked = `${file}.${process.pid}.tmp`;
+    mkdirSync(blocked);
+    grants.replace([table("app", proxies), table("shop", proxies)], "h2");
+    await sockets.sync();
+    expect([sockets.bridges(), sockets.bridgeInfo(C("shop"))]).toEqual([["app"], null]);
+    rmdirSync(blocked);
+    await sockets.sync();
+    expect(sockets.bridges()).toEqual(["app", "shop"]);
+    expect(Object.keys(JSON.parse(readFileSync(file, "utf8")))).toEqual(["app", "shop"]);
   });
 });

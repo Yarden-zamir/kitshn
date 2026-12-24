@@ -320,12 +320,14 @@ class PluginSession {
   #data(chunk: string) {
     this.#buffer += chunk;
     let newline: number;
-    while ((newline = this.#buffer.indexOf("\n")) >= 0) {
+    // What a plugin sends with its registration stays here until that is done.
+    while (!this.#registering && (newline = this.#buffer.indexOf("\n")) >= 0) {
       const line = this.#buffer.slice(0, newline);
       this.#buffer = this.#buffer.slice(newline + 1);
       if (line.trim() !== "") void this.#line(line);
     }
-    if (Buffer.byteLength(this.#buffer) > MAX_LINE_BYTES) this.#drop("sent a line longer than 1 MiB");
+    const lastLine = this.#buffer.slice(this.#buffer.lastIndexOf("\n") + 1);
+    if (Buffer.byteLength(lastLine) > MAX_LINE_BYTES) this.#drop("sent a line longer than 1 MiB");
   }
 
   #drop(reason: string) {
@@ -384,7 +386,12 @@ class PluginSession {
           const end = Date.now() + STATE_WAIT_MS;
           // One after the other, so a write that waits for kitshn never replaces a newer one.
           const write = this.#states.then(() =>
-            setStateOverLink(this.deps.worker, [name, blob, expectedRev, scope], end),
+            setStateOverLink(
+              this.deps.worker,
+              [name, blob, expectedRev, scope],
+              end,
+              () => this.socket.destroyed,
+            ),
           );
           this.#states = write.catch(() => {});
           await write;
@@ -452,7 +459,9 @@ class PluginSession {
   }
 
   async #register(message: Extract<PluginMessage, { type: "register" }>) {
-    if (this.#name !== null || this.#registering) return this.#drop("registered twice");
+    if (this.#name !== null) return this.#drop("registered twice");
+    // After a refusal it stays so: the socket ends, and nothing more counts.
+    this.#registering = true;
     if (!this.deps.allowedPlugins.has(message.plugin)) {
       this.#reply(message.id, {
         ok: false,
@@ -460,7 +469,6 @@ class PluginSession {
       });
       return this.socket.end();
     }
-    this.#registering = true;
     const { reach, until } = this.deps;
     await until?.(() => this.socket.destroyed || reach.authority());
     if (this.socket.destroyed) return;
@@ -542,6 +550,8 @@ class PluginSession {
     // The exposures of a plugin outlive its socket, so a plugin that connects again hears what kitshn did with them.
     const outcome = this.deps.exposures.get(name);
     if (outcome !== null) this.#send({ type: "exposures-changed", ...outcome });
+    this.#registering = false;
+    this.#data("");
   }
 
   async #check(plugin: string, message: Extract<PluginMessage, { type: "check" }>): Promise<Checked> {

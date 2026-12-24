@@ -4,7 +4,9 @@ import { MachinePolicy } from "./policy.ts";
 import { ACCESS_TOKEN_HEADER, GrantTable, AccessTable } from "./grants.ts";
 import { ReachTable, linkTarget } from "./link.ts";
 import type { Policy, PolicyView } from "./protocol.ts";
-import { C, fakeRunner, owner, tempFolder } from "./testkit.ts";
+import { C, fakeRunner, owner, tempFolder, until } from "./testkit.ts";
+import { once } from "node:events";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { writeJsonFile } from "./job-shim.ts";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
@@ -35,7 +37,7 @@ function setup(sync = async () => {}, renewDoors = async () => {}) {
   const clock = { now: Date.now(), elapsed: 0 };
   const grants = new GrantTable(),
     access = new AccessTable(),
-    reach = new ReachTable();
+    reach = new ReachTable(() => true);
   const closed: (readonly JobId[] | null)[] = [];
   const policy = new MachinePolicy(
     { grants, access, reach, sync, renewDoors, log: () => {}, close: (ids) => closed.push(ids) },
@@ -665,4 +667,49 @@ it("ends an upgraded tunnel stream at the local deadline", async () => {
   clock.now = snapshot.expiresAt;
   expect(policy.fresh()).toBe(false);
   await closed;
+});
+
+it("keeps a second response open after the first request on the connection finished", async () => {
+  const grants = new GrantTable();
+  const first = { cardId: C("one"), public: true, tunnelHosts: ["one.example.com"], rows: [] };
+  const second = { cardId: C("two"), public: true, tunnelHosts: ["two.example.com"], rows: [] };
+  grants.replace([first, second], "1");
+  const origin = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      if (new URL(req.url).pathname === "/first") return new Response("complete");
+      return new Response(
+        new ReadableStream({
+          start(c) {
+            c.enqueue(new TextEncoder().encode("ongoing"));
+          },
+        }),
+      );
+    },
+  });
+  onTestFinished(() => void origin.stop(true));
+  const routes = [first, second].map(({ cardId, tunnelHosts }) => ({
+    kind: "tunnel" as const,
+    cardId,
+    hostname: tunnelHosts[0]!,
+    plugin: "app",
+    service: { kind: "port" as const, port: origin.port! },
+  }));
+  const gate = await tunnelGate(grants, new AccessTable(), () => routes, 0);
+  onTestFinished(() => gate.stop());
+  const client = connect(gate.port, "127.0.0.1");
+  onTestFinished(() => void client.destroy());
+  let data = "";
+  client.on("data", (bytes) => {
+    data += bytes.toString();
+  });
+  await once(client, "connect");
+  client.write("GET /first HTTP/1.1\r\nHost: one.example.com\r\nConnection: keep-alive\r\n\r\n");
+  await until(() => data.includes("complete"));
+  client.write("GET /second HTTP/1.1\r\nHost: two.example.com\r\nConnection: keep-alive\r\n\r\n");
+  await until(() => data.includes("ongoing"));
+  grants.replace([second], "2");
+  await Bun.sleep(100);
+  expect(client.destroyed).toBe(false);
 });
