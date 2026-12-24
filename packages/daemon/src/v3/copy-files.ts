@@ -1,7 +1,8 @@
 // The files of the copies of kitshn on this machine: `<root>/<installation>/<time>-<reason>.json`. This part knows only
 // a folder and bytes. A copy is whole or not there, and an older one goes only after a newer one is complete.
 import { COPIES_ON_MACHINE, COPY_NAME, INSTALLATION_ID } from "@kitshn/core/client";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { chmod, lstat, mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { BEAM_CLOSE_WAIT_MS, BEAM_IDLE_TIMEOUT_MS, receive } from "./plugins/beam.ts";
@@ -58,7 +59,20 @@ export async function copiesIn(folder: string): Promise<{ readonly name: string;
   return found.sort((a, b) => (a.name < b.name ? 1 : -1));
 }
 
-/** Which copies to load, the newest first: only those that stay, also beside newer ones that are here already. */
+async function isWhole(path: string, sha256: string): Promise<boolean> {
+  const hash = createHash("sha256");
+  try {
+    for await (const chunk of createReadStream(path)) hash.update(chunk);
+  } catch {
+    return false;
+  }
+  return hash.digest("hex") === sha256;
+}
+
+/**
+ * Which copies to load, the newest first: only those that stay, also beside newer ones that are here already. A file that
+ * somebody damaged comes again.
+ */
 export async function missingCopies(folder: string, offered: readonly OfferedCopy[]): Promise<OfferedCopy[]> {
   const here = new Map((await copiesIn(folder)).map(({ name, bytes }) => [name, bytes]));
   const stay = new Set(
@@ -67,9 +81,15 @@ export async function missingCopies(folder: string, offered: readonly OfferedCop
       .reverse()
       .slice(0, COPIES_ON_MACHINE),
   );
-  return offered
-    .filter(({ name, bytes }) => COPY_NAME.test(name) && stay.has(name) && here.get(name) !== bytes)
-    .sort((a, b) => (a.name < b.name ? 1 : -1));
+  const missing: OfferedCopy[] = [];
+  for (const copy of offered)
+    if (
+      COPY_NAME.test(copy.name) &&
+      stay.has(copy.name) &&
+      (here.get(copy.name) !== copy.bytes || !(await isWhole(join(folder, copy.name), copy.sha256)))
+    )
+      missing.push(copy);
+  return missing.sort((a, b) => (a.name < b.name ? 1 : -1));
 }
 
 /**

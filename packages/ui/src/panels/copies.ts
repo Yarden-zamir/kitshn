@@ -136,7 +136,8 @@ export function machineBehind(
   { machine }: Copies,
   now: number,
 ): { readonly name: string | null; readonly since: number | null; readonly text: string } | null {
-  if (machine === null) return null;
+  // An older server leaves it out.
+  if (!machine) return null;
   const { online, looked, lacksSince, problem } = machine;
   // Without a problem and a look it looks at this moment.
   const behind = online && lacksSince !== null && now - lacksSince > DAY && (problem !== null || looked);

@@ -278,8 +278,8 @@ function Copies({
             )}
           </Row>
         )}
-        {/* Without copies there is nothing to keep, but a chosen machine can always stop. */}
-        {(missing === null || copies.machine !== null) && (
+        {/* Without copies there is nothing to keep, but a chosen machine can always stop. An older server says nothing. */}
+        {copies.machine !== undefined && (missing === null || copies.machine !== null) && (
           <CopiesMachineRow source={source} machine={copies.machine} onReload={onReload} now={now} />
         )}
       </ul>

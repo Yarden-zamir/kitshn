@@ -35,6 +35,8 @@ const STATE_KEY = "installation_copy";
 export const RECOVERY_KEY_SEEN = "recovery_key_seen";
 /** With each file in the bucket, so that the machine can check what arrived. */
 const SHA256 = "sha256";
+/** Which kitshn made the file. After a return, the bucket also holds the state of another one that was there before. */
+const MADE_BY = "installation";
 
 export type CopyBucket = Pick<R2Bucket, "put" | "get" | "list" | "delete">;
 
@@ -84,6 +86,8 @@ const State = Schema.Struct({
   ),
 });
 type State = typeof State.Type;
+/** A copy of this kitshn, with the ID that stands in it. */
+type OwnCopy = Captured & { readonly installation: string };
 const decodeState = Schema.decodeUnknownOption(Schema.fromJsonString(State));
 
 const MachineToChoose = Schema.Struct({
@@ -181,16 +185,16 @@ export class Copies {
     this.write({ ...state, problem: { at, since, beforeUpdate, message } });
   }
 
-  private capture(): Captured {
+  private capture(): OwnCopy {
     const sql = this.source.sql();
     // Before the read, so that the copy holds it.
-    installationId(sql);
-    return captureCopy(sql, this.source.origin());
+    const installation = installationId(sql);
+    return { ...captureCopy(sql, this.source.origin()), installation };
   }
 
   /** Seals and stores a captured copy. A write that ends after the wait still counts. */
   private async keep(
-    captured: Captured,
+    captured: OwnCopy,
     reason: Reason,
     at: number,
     waitMs = COPY_WAIT_MS,
@@ -207,7 +211,7 @@ export class Copies {
     const stored = needs.bucket
       .put(COPIES_PREFIX + copy.name, body, {
         httpMetadata: { contentType: "application/json" },
-        customMetadata: { [SHA256]: sha256.digest("hex") },
+        customMetadata: { [SHA256]: sha256.digest("hex"), [MADE_BY]: captured.installation },
       })
       .then(() => {
         // One that took long can end after a newer one, or after a newer one failed.
@@ -304,10 +308,11 @@ export class Copies {
   }
 
   /** The copies in the bucket, the newest first. */
-  private async stored(
-    bucket: CopyBucket,
-  ): Promise<(StoredCopy & { readonly sha256: string | undefined })[]> {
-    const found: (StoredCopy & { readonly sha256: string | undefined })[] = [];
+  private async stored(bucket: CopyBucket) {
+    const found: (StoredCopy & {
+      readonly sha256: string | undefined;
+      readonly installation: string | undefined;
+    })[] = [];
     let cursor: string | undefined;
     do {
       const page = await bucket.list({
@@ -318,7 +323,14 @@ export class Copies {
       for (const { key, size, customMetadata } of page.objects) {
         const name = key.slice(COPIES_PREFIX.length);
         const by = made(name);
-        if (by !== null) found.push({ name, bytes: size, ...by, sha256: customMetadata?.[SHA256] });
+        if (by !== null)
+          found.push({
+            name,
+            bytes: size,
+            ...by,
+            sha256: customMetadata?.[SHA256],
+            installation: customMetadata?.[MADE_BY],
+          });
       }
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor !== undefined);
@@ -399,15 +411,14 @@ export class Copies {
   async forMachine(clientId: string): Promise<CopiesForMachine | null> {
     const bucket = this.source.bucket();
     if (bucket === null || !this.servesMachine(clientId)) return null;
-    const copies = (await within(this.stored(bucket))).flatMap(({ name, bytes, sha256 }) =>
-      // The machine takes no file that it cannot check. A copy from before this rule has no sum.
-      sha256 === undefined ? [] : [{ name, bytes, sha256 }],
-    );
+    const stored = await within(this.stored(bucket));
     if (!this.servesMachine(clientId)) return null;
-    return {
-      installation: installationId(this.source.sql()),
-      copies: copies.slice(0, COPIES_ON_MACHINE),
-    };
+    const installation = installationId(this.source.sql());
+    const copies = stored.flatMap(({ name, bytes, sha256, installation: madeBy }) =>
+      // The machine takes no file that it cannot check. A copy from before this rule has no sum.
+      sha256 === undefined || madeBy !== installation ? [] : [{ name, bytes, sha256 }],
+    );
+    return { installation, copies: copies.slice(0, COPIES_ON_MACHINE) };
   }
 
   /** The file of a `copies.read` that ran. */

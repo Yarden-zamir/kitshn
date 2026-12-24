@@ -235,6 +235,29 @@ describe("the look for copies", () => {
     expect(names(kitshn.folder)).toEqual([nameOf(1), nameOf(2)]);
   });
 
+  it("loads a damaged copy again, calls it missing until then, and tries again for an older one too", async () => {
+    const kitshn = fakeKitshn([1, 2].map((day) => offer(nameOf(day))));
+    await kitshn.look();
+    const whole = readFileSync(join(kitshn.folder, nameOf(2)), "utf8");
+    writeFileSync(join(kitshn.folder, nameOf(2)), whole.replace("copy", "c0py"));
+    kitshn.state.fail.set(nameOf(2), () => new Response("no", { status: 503 }));
+    await kitshn.look();
+    expect(kitshn.keeper.report()).toMatchObject({ newest: nameOf(1), problem: "download" });
+    kitshn.state.fail.clear();
+    await kitshn.look();
+    expect(readFileSync(join(kitshn.folder, nameOf(2)), "utf8")).toBe(whole);
+    expect(kitshn.keeper.report()).toMatchObject({ newest: nameOf(2), problem: null });
+
+    writeFileSync(join(kitshn.folder, nameOf(1)), "half");
+    kitshn.state.fail.set(nameOf(1), () => new Response("no", { status: 503 }));
+    await kitshn.look();
+    expect(kitshn.keeper.report()).toMatchObject({ newest: nameOf(2), problem: null });
+    kitshn.state.fail.clear();
+    while ((await copiesIn(kitshn.folder)).some(({ bytes }) => bytes === 4))
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    kitshn.state.chosen = false;
+  });
+
   it("names a full disk and a folder that it cannot use", async () => {
     const full = fakeKitshn([1, 2].map((day) => offer(nameOf(day))));
     full.state.fail.set(nameOf(2), () => {

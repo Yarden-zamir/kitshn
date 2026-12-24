@@ -96,15 +96,18 @@ export function copyKeeper(options: {
     }
   }
 
-  /** Loads what is missing, the newest first. One damaged copy does not hold back the others. */
-  async function look(): Promise<CopiesReport> {
+  /** Loads what is missing, the newest first. One damaged copy does not hold back the others. `lacks`: one is missing. */
+  async function look(): Promise<{ readonly report: CopiesReport; readonly lacks: boolean }> {
     const answer = await get(COPIES_PATH, AbortSignal.timeout(CONTROL_TIMEOUT_MS));
     const { installation, copies } = decodeOffer(await answer.json());
     const folder = await copyFolder(root, installation, options.protect);
+    const missing = await missingCopies(folder, copies);
+    const lacks = new Set(missing.map(({ name }) => name));
     const failed = new Map<string, ReturnType<typeof problemOf>>();
-    for (const copy of await missingCopies(folder, copies)) {
+    for (const copy of missing) {
       try {
         await load(folder, copy);
+        lacks.delete(copy.name);
       } catch (error) {
         if (error instanceof NotChosen) throw error;
         const problem = problemOf(error);
@@ -116,11 +119,13 @@ export function copyKeeper(options: {
     }
     const newest = copies.map(({ name }) => name).reduce((a, b) => (a > b ? a : b), "");
     const shown = folder.startsWith(homedir() + sep) ? `~${folder.slice(homedir().length)}` : folder;
-    return {
-      newest: (await copiesIn(folder))[0]?.name ?? null,
+    const report: CopiesReport = {
+      // A damaged file that did not come again is no copy.
+      newest: (await copiesIn(folder)).find(({ name }) => !lacks.has(name))?.name ?? null,
       ...(shown.length > MAX_COPIES_FOLDER ? {} : { folder: shown }),
       problem: failed.get(newest) ?? null,
     };
+    return { report, lacks: lacks.size > 0 };
   }
 
   let running: Promise<void> | null = null;
@@ -131,16 +136,18 @@ export function copyKeeper(options: {
       again = false;
       clearTimeout(retry);
       report = undefined;
+      let lacks = false;
       try {
-        report = await look();
+        ({ report, lacks } = await look());
       } catch (error) {
         if (error instanceof NotChosen) log(error.message);
         else {
           log(`could not look for copies of kitshn: ${errorText(error)}`);
           report = { problem: problemOf(error) };
+          lacks = true;
         }
       }
-      if (report?.problem) {
+      if (lacks) {
         retry = setTimeout(ready, options.retryMs ?? RETRY_MS);
         retry.unref?.();
       }

@@ -471,7 +471,7 @@ describe("the machine that also keeps the copies", () => {
     lacksSince: NOW - DAYS - 1,
     problem: "disk-full",
   } as const;
-  const found = (over: object) =>
+  const found = (over: object | undefined) =>
     only(
       "copies_machine",
       healthIssues(
@@ -481,7 +481,7 @@ describe("the machine that also keeps the copies", () => {
             last: { at: NOW, bytes: 1, unknown: [] },
             problem: null,
             keySeen: true,
-            machine: { ...machine, ...over },
+            machine: over === undefined ? undefined! : { ...machine, ...over },
           },
         }),
       ),
@@ -515,6 +515,7 @@ describe("the machine that also keeps the copies", () => {
     ["a copy that is younger", { lacksSince: NOW - DAYS }],
     ["nothing missing", { lacksSince: null, problem: null }],
     ["it looks at this moment", { looked: false, problem: null }],
+    ["an older server, which says nothing about a machine", undefined],
   ])("is no entry: %s", (_, over) => {
     expect(found(over)).toEqual([]);
   });

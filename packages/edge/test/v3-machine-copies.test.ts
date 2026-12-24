@@ -5,6 +5,7 @@ import * as store from "../src/v3/db/store.ts";
 import { COPIES_PREFIX } from "../src/v3/kernel/copies.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { cutOffComputer } from "../src/v3/kernel/join.ts";
+import { installationId } from "../src/v3/kernel/machine-copies.ts";
 import type { InstallationRead } from "../src/v3/shared/reads.ts";
 import worker from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
@@ -186,22 +187,25 @@ describe("a machine that keeps the copies of kitshn", () => {
     expect(wakes(daemon)).toBe(0);
   });
 
-  it("hears only of the newest 14, and of none that it cannot check", async () => {
+  it("hears only of the newest 14 of this kitshn, and of none that it cannot check", async () => {
     const box = await connected("list-a");
     await keepOn("list-a");
     await vi.waitFor(() => expect(wakes(box.daemonNow)).toBe(2));
     const bucket = v3Env.BUCKET!;
     const name = (day: number) => `2030-01-${String(day).padStart(2, "0")}T03-00-00-000Z-daily.json`;
-    for (let day = 1; day <= 16; day++)
-      // The last is a copy from before kitshn kept the sums.
+    const sums = { sha256: "a".repeat(64), installation: await inSql(installationId) };
+    for (let day = 1; day <= 17; day++)
+      // The last ones: a copy from before kitshn kept the sums, and one of a kitshn that was here before a return.
       await bucket.put(
         COPIES_PREFIX + name(day),
         "x",
-        day === 16 ? {} : { customMetadata: { sha256: "a".repeat(64) } },
+        day === 16
+          ? {}
+          : { customMetadata: day === 17 ? { ...sums, installation: crypto.randomUUID() } : sums },
       );
     const { copies } = (await offered(box)) as CopiesForMachine;
     expect(copies.map((copy) => copy.name)).toEqual(Array.from({ length: 14 }, (_, i) => name(15 - i)));
-    for (let day = 1; day <= 16; day++) await bucket.delete(COPIES_PREFIX + name(day));
+    for (let day = 1; day <= 17; day++) await bucket.delete(COPIES_PREFIX + name(day));
   });
 
   it("is the only one that learns a name or gets a file, and only while it is chosen", async () => {
