@@ -5,6 +5,7 @@ import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PLACE_EDGE_ID, dropManifest, type SiteDrop } from "@kitshn/core";
 import { ADDRESS_IN_USE } from "@kitshn/core/publish";
+import { NAME_TAKEN, NO_ROOM } from "../src/v3/reconcile/client.ts";
 import * as store from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { INPUT_HEADER } from "../src/v3/kernel/do.ts";
@@ -38,8 +39,8 @@ class MapObject extends ProductionKitshnV3 {
   override accountApi() {
     return null;
   }
-  validate(hosts: string[], cardId = "new", siteRelease = false) {
-    this.validateDeployHostnames(cardId as never, hosts, undefined, siteRelease);
+  validate(hosts: string[], cardId = "new", edge?: boolean) {
+    this.validateDeployHostnames(cardId as never, hosts, undefined, false, undefined, undefined, edge);
   }
 }
 
@@ -197,14 +198,35 @@ describe("a page without an own domain", () => {
       expect(await meta()).toMatchObject({ title: null, frameReason: expect.stringMatching(/Access login/) });
     }));
 
+  it("reads the page of another account at its own address", () =>
+    fixture(async ({ request, sql }) => {
+      const inner = vi.mocked(fetch).getMockImplementation()!;
+      vi.mocked(fetch).mockImplementation(async (input, init) =>
+        (input instanceof Request ? input.url : input.toString()).startsWith(
+          "https://docs.other-team.workers.dev",
+        )
+          ? new Response("<title>Docs</title>", { headers: { "content-type": "text/html" } })
+          : inner(input, init),
+      );
+      const link = { workload: { driver: "external", address: "https://docs.other-team.workers.dev/" } };
+      store.putCard(sql, card("docs", { capabilities: link }));
+      const meta = await (await request("/api/cards/docs/meta?refresh=1")).json();
+      expect(meta).toMatchObject({ title: "Docs", frameReason: null });
+    }));
+
   it("refuses a name that another Worker has before anybody approves it, and asks nothing for other calls", () =>
     fixture(async ({ map, create, op }) => {
       map.cf.workers.set("report", { id: "w1", ours: false });
       expect((await create("open")).answer.error?.message).toBe(ADDRESS_IN_USE);
       expect((await create("open", `report-2.${DOMAIN}`)).answer).toMatchObject({ ok: true });
+      const look = vi.spyOn(map.cf, "pageWorker");
+      const workload = { driver: "site", hostname: `Report.${DOMAIN.toUpperCase()}` };
+      await op("card.create", { name: "x", roomId: "open", placeId: null, capabilities: { workload } });
+      expect(look.mock.calls).toEqual([["report"]]);
+      look.mockClear();
       map.cf.workers.delete("report");
       expect((await create("open")).answer).toMatchObject({ ok: true });
-      const look = vi.spyOn(map.cf, "pageWorker");
+      look.mockClear();
       await op("room.create", { name: `report.${DOMAIN}`, parentRoomId: null });
       expect(look).not.toHaveBeenCalled();
       // Without an answer the call goes on, because the create refuses a taken name too.
@@ -230,12 +252,58 @@ describe("a page without an own domain", () => {
       expect(() => map.validate([HOST], "edge")).not.toThrow();
     }));
 
+  it("moves no page between Cloudflare and a machine with such an address, and plans none that slipped in", () =>
+    fixture(async ({ map, op, sql }) => {
+      const site = (hostname: string) => ({ workload: { driver: "site", hostname } });
+      store.putCard(sql, card("attic", { roomId: "team", capabilities: { place: { ingress: "lan" } } }));
+      store.putCard(sql, card("here", { roomId: "team", placeId: PLACE_EDGE_ID, capabilities: site(HOST) }));
+      store.putCard(
+        sql,
+        card("there", { roomId: "team", placeId: "attic", capabilities: site(`a.b.${DOMAIN}`) }),
+      );
+      const move = async (cardId: string, placeId: string) =>
+        (await op("card.set_place", { cardId, placeId })).error?.message;
+      expect(await move("here", "attic")).toMatch(/needs a domain of yours/);
+      expect(await move("there", PLACE_EDGE_ID)).toMatch(/Use one name before/);
+      for (const [id, host] of [
+        ["deep", `a.c.${DOMAIN}`],
+        ["own", `kitshn-x.${DOMAIN}`],
+        ["bare", DOMAIN],
+      ] as const)
+        store.putCard(sql, card(id, { roomId: "team", placeId: PLACE_EDGE_ID, capabilities: site(host) }));
+      await map.alarm();
+      expect(store.cfObjectsOfKind(sql, "page_worker").map(({ key }) => key)).toEqual([HOST]);
+    }));
+
+  it("refuses a preview of an app, and takes one of a page", () =>
+    fixture(async ({ op, sql }) => {
+      store.putCard(
+        sql,
+        card("shop", { roomId: "team", capabilities: { workload: { driver: "cf-worker" } } }),
+      );
+      store.putCard(
+        sql,
+        card("blog", {
+          roomId: "team",
+          placeId: PLACE_EDGE_ID,
+          capabilities: { workload: { driver: "site" } },
+        }),
+      );
+      const preview = (cardId: string, hostname: string) =>
+        op("deploy.preview_ensure", { cardId, pr: 1, hostname });
+      expect((await preview("shop", `pr-1-shop.${DOMAIN}`)).error?.message).toMatch(
+        /needs a domain of yours/,
+      );
+      expect(await preview("blog", `pr-1-blog.${DOMAIN}`)).toMatchObject({ ok: true });
+    }));
+
   it("says on the card what keeps the address closed", () =>
     fixture(async ({ map, publish, stateOf, sql }) => {
       map.cf.accessApps = [
         {
           id: "all",
           name: "Everything",
+          // The client puts this where Cloudflare sends none (client.test.ts).
           domain: "",
           aud: "x",
           destinations: [{ type: "all_workers" }],
@@ -246,12 +314,20 @@ describe("a page without an own domain", () => {
       const address = (await stateOf()).waits.address?.[cardId];
       expect(address?.text).toMatch(/can ask for a login: Access protects all Workers/);
       expect(address?.link).toMatch(/^https:\/\/dash\.cloudflare\.com\//);
+      // In a lockdown nobody may open it, so the note would be wrong.
+      store.putMeta(sql, "pause_mode", "lockdown");
+      expect((await stateOf()).waits.address).toEqual({});
+      store.deleteMeta(sql, "pause_mode");
       const row = store.getCfObject(sql, "page_worker", HOST)!;
-      store.putCfObject(sql, {
-        ...row,
-        error: JSON.stringify({ message: "No room.", attempts: 1, refused: true }),
-      });
-      expect((await stateOf()).waits.address).toEqual({ [cardId]: { text: "No room." } });
+      const refuse = (message: string) =>
+        store.putCfObject(sql, { ...row, error: JSON.stringify({ message, attempts: 1, refused: true }) });
+      for (const text of [NO_ROOM, NAME_TAKEN]) {
+        refuse(text);
+        expect((await stateOf()).waits.address).toEqual({ [cardId]: { text } });
+      }
+      // The words of Cloudflare name the account. Only Health has them, for owners.
+      refuse("POST /accounts/0123/workers/workers failed (403): 10000: Authentication error");
+      expect(JSON.stringify((await stateOf()).waits)).not.toContain("0123");
     }));
 
   it("keeps the domain while a page uses it, also when the map has another address", () =>

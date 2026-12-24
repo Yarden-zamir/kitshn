@@ -41,7 +41,7 @@ function dnsFailure(
   throw new CfApiError(error.status, message + " " + reason, soon ? "soon" : "normal", holder);
 }
 
-/** Marks a Worker that kitshn made for a page. kitshn changes and deletes no other Worker for an address. */
+/** For a person who looks at the account. `tagOf` says which kitshn made the Worker. */
 const PAGE_TAG = "kitshn-page";
 export const NAME_TAKEN =
   "Another Worker of your Cloudflare account has this name. Give the page another address.";
@@ -58,7 +58,14 @@ const text = (body: Json | null, name: string): string => {
   return value;
 };
 
-export function cloudflareClient(api: Api, accountId: string): CfApiClient {
+export function cloudflareClient(
+  api: Api,
+  accountId: string,
+  /** The ID of this kitshn. Another one in the same account has its own pages. */
+  installation: () => string = () => "",
+): CfApiClient {
+  /** kitshn changes and deletes a Worker for an address only with this tag. */
+  const tagOf = () => `kitshn-${installation()}`;
   const account = `/accounts/${accountId}`;
   const upsert = async (path: string, id: string | null, body: unknown) => {
     const result = await api<{ id: string; aud?: string }>(
@@ -72,7 +79,7 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
   const pageWorker = async (script: string) => {
     try {
       const { id, tags } = await api<{ id: string; tags?: readonly string[] }>("GET", `${workers}/${script}`);
-      return { id, ours: tags?.includes(PAGE_TAG) === true };
+      return { id, ours: tags?.includes(tagOf()) === true };
     } catch (error) {
       if (error instanceof CfApiError && error.status === 404) return null;
       throw error;
@@ -82,7 +89,9 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
   const createPageWorker = async (script: string) => {
     const subdomain = { enabled: true, previews_enabled: false };
     try {
-      return (await api<{ id: string }>("POST", workers, { name: script, tags: [PAGE_TAG], subdomain })).id;
+      return (
+        await api<{ id: string }>("POST", workers, { name: script, tags: [PAGE_TAG, tagOf()], subdomain })
+      ).id;
     } catch (error) {
       if (!(error instanceof CfApiError)) throw error;
       // The API description also names a 403 for a limit, without a code.
@@ -297,7 +306,12 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
       await api("POST", `${account}/access/apps/${appId}/revoke_tokens`);
     },
     // Known limit: one page of 1000 applications, as kitshn 2 read them. Revisit if the account holds more.
-    listAccessApps: () => api<readonly AccessAppListing[]>("GET", `${account}/access/apps?per_page=1000`),
+    // An application for all Workers of the account has no domain.
+    listAccessApps: async () =>
+      (await api<readonly AccessAppListing[]>("GET", `${account}/access/apps?per_page=1000`)).map((app) => ({
+        ...app,
+        domain: app.domain ?? "",
+      })),
     // Known limit: one page of 1000 policies, as the bootstrap script reads them. Revisit if the account holds more.
     listAccessPolicies: () =>
       api<readonly AccessPolicyListing[]>("GET", `${account}/access/policies?per_page=1000`),

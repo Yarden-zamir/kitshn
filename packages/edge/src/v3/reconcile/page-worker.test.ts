@@ -1,4 +1,5 @@
 // The Worker behind the address of a page without an own domain (#911): the real client and engine on an account in memory.
+import type { CardId } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
 import { NAME_TAKEN, NO_ROOM, cloudflareClient, type Api } from "./client.ts";
 import { CfApiError, reconcile } from "./engine.ts";
@@ -14,7 +15,7 @@ interface Worker {
 }
 
 /** One account. `lose`: the call works, and its answer gets lost. `refuse`: the call does nothing. */
-function account() {
+function account(installation = "one") {
   const workers = new Map<string, Worker>();
   const access = new Map<string, unknown>();
   const log: string[] = [];
@@ -28,6 +29,8 @@ function account() {
     return worker;
   };
   const run = (method: string, path: string, body: Record<string, unknown>): unknown => {
+    // The records and routes of an own domain.
+    if (path.startsWith("/zones/")) return { id: `zone-object-${++next}` };
     const [, kind, key, versions] = /\/(workers\/workers|access\/\w+)(?:\/([^/?]+))?(\/versions)?/.exec(
       path,
     )!;
@@ -37,8 +40,13 @@ function account() {
           result: [{ id: "pin", type: "onetimepin" }],
           result_info: { page: 1, per_page: 50, count: 1, total_count: 1 },
         };
+      if (path.endsWith("/revoke_tokens")) return {};
       if (method === "GET") return access.get(key!);
       if (method === "DELETE") return access.delete(key!);
+      const twin = [...access.values()].some(
+        (each) => "domain" in body && (each as { domain?: unknown }).domain === body["domain"],
+      );
+      if (key === undefined && twin) throw new CfApiError(400, "application_already_exists");
       const id = key ?? `access-${++next}`;
       const object = { ...body, id, aud: "aud-" + id };
       access.set(id, object);
@@ -72,7 +80,8 @@ function account() {
     lose: (match: RegExp) => faults.push({ match, status: 0, done: true }),
     refuse: (match: RegExp, status: number) => faults.push({ match, status, done: false }),
     heal: () => (faults = []),
-    client: cloudflareClient(api, "acct"),
+    clientOf: (id: string) => cloudflareClient(api, "acct", () => id),
+    client: cloudflareClient(api, "acct", () => installation),
   };
 }
 
@@ -106,7 +115,7 @@ describe("the Worker of a page", () => {
     const create = cf.log.indexOf("POST workers/workers");
     expect(cf.log.findIndex((call) => call === "POST access/apps")).toBeLessThan(create);
     expect(cf.named("report")).toMatchObject({
-      tags: ["kitshn-page"],
+      tags: ["kitshn-page", "kitshn-one"],
       live: { bindings: [{ type: "service", name: "KITSHN", service: "kitshn" }] },
     });
     cf.log.length = 0;
@@ -147,6 +156,15 @@ describe("the Worker of a page", () => {
     cf.heal();
     await run({ at: 64, there: false });
     expect([cf.workers.size, cf.access.size]).toEqual([0, 0]);
+  });
+
+  it("is not the page of another kitshn in the same account", async () => {
+    const { cf, run } = setup();
+    await run();
+    expect(await cf.client.pageWorker("report")).toMatchObject({ ours: true });
+    expect(await cf.clientOf("two").pageWorker("report")).toMatchObject({ ours: false });
+    const page = { kind: "page_worker", key: HOST, body: { script: "report", service: "kitshn" } } as const;
+    await expect(cf.clientOf("two").put(page, null)).rejects.toMatchObject({ message: NAME_TAKEN });
   });
 
   it.each([
@@ -212,6 +230,7 @@ describe("the Worker of a page", () => {
     const { cf, run, error } = setup();
     const other = cf.add("report", ["my-shop"]);
     other.live = "mine";
+    expect(await cf.client.pageWorker("report")).toEqual({ id: other.id, ours: false });
     await run();
     expect(error()?.message).toBe(NAME_TAKEN);
     await run({ at: 1, there: false });
@@ -255,6 +274,46 @@ describe("the Worker of a page", () => {
       full.put({ kind: "page_worker", key: HOST, body: { script: "report", service: "kitshn" } }, null),
     ).rejects.toMatchObject({ status: 403, message: NO_ROOM });
   });
+});
+
+it.each([
+  ["included", HOST],
+  ["own", "report.example.com"],
+])("gives a reused address in the %s domain the login of its new card at once", async (_, host) => {
+  const cf = account();
+  const store = new MemoryStore();
+  const site = { workload: { driver: "site", hostname: host } };
+  const run = (cardId: "site" | "next", at: number, there = true) => {
+    const graph = world([wire("b", { card: "next" }, "bob")], {
+      publicSite: true,
+      site: site,
+      cards: [{ id: "next", capabilities: site }],
+    });
+    const page = { ...exposure({ kind: "r2" }, host), cardId: cardId as CardId };
+    return reconcile({
+      desired: plan(graph, there ? [page] : [], T0).objects,
+      store,
+      client: cf.client,
+      now: T0 + at * MINUTE,
+    });
+  };
+  await run("site", 0);
+  const before = store.get("access_app", `site:${host}`)!.applied as { id: string; aud: string };
+  cf.log.length = 0;
+  // The first card went and the second one took its address before kitshn told Cloudflare.
+  expect((await run("next", 1)).settled).toBe(true);
+  expect(store.get("access_app", `site:${host}`)).toBeNull();
+  // The same application, so the address never stands without one, and nobody keeps a login from before.
+  expect(store.get("access_app", `next:${host}`)?.applied).toMatchObject({
+    ...before,
+    body: { domain: host },
+  });
+  expect(cf.log).toContain(`POST access/apps/${before.id}/revoke_tokens`);
+  const bob = [...cf.access].find(([, each]) => JSON.stringify(each).includes("bob@example.com"))!;
+  expect(cf.access.get(before.id)).toMatchObject({ policies: [{ id: bob[0] }] });
+  expect(cf.access.size).toBe(2);
+  await run("next", 2, false);
+  expect([cf.access.size, store.rows.size]).toEqual([0, 0]);
 });
 
 it("leaves the plan of an own domain as it was", () => {

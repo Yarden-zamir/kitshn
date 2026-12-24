@@ -23,6 +23,7 @@ import type { AccountApi, CloudflareConfig } from "./kernel/cloudflare.ts";
 import { DEVICE_JOIN_PATH, routeJoin } from "./kernel/join.ts";
 import { placeMachines, type ConnectConfig } from "./kernel/connect.ts";
 import { parseExtraZones } from "./kernel/hosts.ts";
+import { installationId } from "./kernel/machine-copies.ts";
 import type { Fetcher as SiteFetcher } from "./kernel/site-meta.ts";
 import { ACCESS_KIND } from "./kernel/kinds.ts";
 import { appKey } from "./reconcile/plan.ts";
@@ -592,7 +593,8 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   /** Cloudflare lets no Worker fetch another `workers.dev` address of its account, so kitshn reads its own pages here. */
   protected override siteFetch(): SiteFetcher {
     return async (input, init) => {
-      if (!isIncluded(new URL(input).hostname)) return fetch(input, init);
+      const own = this.includedName();
+      if (!own || !new URL(input).hostname.endsWith(`.${own}`)) return fetch(input, init);
       const response = await serveHost(new Request(input, init), this.env, this.env.KITSHN.get(this.ctx.id));
       // A visitor meets the login of Access before this answer. The reader stops there and never opens it.
       return response.status === 403 ? Response.redirect("https://login.cloudflareaccess.com/") : response;
@@ -626,7 +628,9 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     }
     const machines = () => placeMachines(externalFacts(this.ctx.storage.sql));
     return {
-      client: cloudflareClient(tokenApi(env.CLOUDFLARE_API_TOKEN), env.CLOUDFLARE_ACCOUNT_ID),
+      client: cloudflareClient(tokenApi(env.CLOUDFLARE_API_TOKEN), env.CLOUDFLARE_ACCOUNT_ID, () =>
+        installationId(this.ctx.storage.sql),
+      ),
       zoneId: env.CLOUDFLARE_ZONE_ID,
       extraZones,
       edgeScript: EDGE_SCRIPT,

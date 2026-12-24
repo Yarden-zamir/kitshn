@@ -188,6 +188,7 @@ export interface AccessAppListing {
   readonly domain: string;
   readonly aud: string;
   readonly self_hosted_domains?: readonly string[];
+  readonly destinations?: { type: string; uri: string }[];
   /** The API lists the id and precedence of each policy too; the K-1623 cache keeps the decision only. */
   readonly policies?: ReadonlyArray<{
     readonly decision: string;

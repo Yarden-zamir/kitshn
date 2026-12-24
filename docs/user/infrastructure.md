@@ -8,9 +8,9 @@ An owner with permanent control of the top Room can make changes with a fresh pa
 
 If your map is at `kitshn.<account>.workers.dev`, you need no domain for a page. Drop it or run `kitshn publish`, and it gets an address such as `report.<account>.workers.dev`. It opens for the people who can open the page. Site storage must be on, as for every page.
 
-- **Only pages:** a Site or a file at Cloudflare. An app, a Worker of your own and anything on a machine need a domain.
+- **Only pages:** a Site or a file at Cloudflare. An app, a Worker of your own and anything on a machine need a domain. To move a page to a machine, give it another address first.
 - **How many:** each address uses one Worker of your Cloudflare account. The free plan has [100 for everything](https://developers.cloudflare.com/workers/platform/limits/#number-of-workers), and kitshn is one of them. A preview with its own address counts too. If there is no room, the card says so.
-- **Names:** one name before the domain, with letters, digits and dashes. A name that another Worker of your account has counts as taken. kitshn never changes that Worker, so do not give a Worker of your own the tag `kitshn-page`. Names that start with `kitshn-` are for kitshn itself.
+- **Names:** one name before the domain, with letters, digits and dashes. A name that another Worker of your account has counts as taken. kitshn never changes that Worker. Names that start with `kitshn-` are for kitshn itself.
 - **Time:** a new address can take two minutes to answer.
 - **A script that opens the page** must send a `User-Agent` of its own. Cloudflare [refuses some defaults](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/#browser-integrity-check-on-workersdev), such as the one of Python.
 

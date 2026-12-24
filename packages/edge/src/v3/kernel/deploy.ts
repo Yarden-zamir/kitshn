@@ -131,7 +131,6 @@ import {
   suggestShows,
 } from "../plugins/deploy-shows.ts";
 import { holdsTopRoom, onTopRoom } from "./state.ts";
-import { refuseIncluded } from "./hosts.ts";
 import type { HostClaim, HostClaimant } from "./zones.ts";
 import {
   CardIdSchema,
@@ -443,6 +442,8 @@ export interface DeployPluginConfig {
     lan?: boolean,
     /** Who reads the refusal, which names the card that holds a hostname only to them. Missing: the claimant. */
     viewer?: MemberId,
+    /** kitshn will serve it itself, as a page. Missing: as the card is. */
+    edge?: boolean,
   ) => void;
   /** `use` on the zone card of each hostname that the card does not hold yet, for the gate of a first deploy. */
   readonly zoneRequirements?: (claim: HostClaim, op: string) => Requirement[];
@@ -1080,8 +1081,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               "invalid",
               "A LAN workload runs only on a machine. Give the app runsOn and a Compose, service or site driver.",
             );
-          if (!lan) refuseIncluded(input.hostnames, onEdgeFirst && input.driver === "site");
-          config.validateHostnames?.(cardId, input.hostnames, undefined, lan, caller.memberId);
+          const edge = onEdgeFirst && input.driver === "site";
+          config.validateHostnames?.(cardId, input.hostnames, undefined, lan, caller.memberId, edge);
           // A suggested Room that does not exist yet never fails the deploy: the Ask offers to create it, and the gate
           // runs on the default Room meanwhile.
           const suggestion = resolveSuggest(graph, input.suggest, onEdgeFirst && input.driver === "site");
@@ -1304,7 +1305,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const chosen = placeId === null ? undefined : current.cards.get(placeId);
             if (placeId !== null && (chosen === undefined || !isPlaceCard(chosen)))
               throw new PluginError("invalid", `The chosen machine ${placeId} is not a machine.`);
-            config.validateHostnames?.(cardId, hostnames, undefined, lan, caller.memberId);
+            config.validateHostnames?.(cardId, hostnames, undefined, lan, caller.memberId, edge);
             const script = input.driver === "cf-worker" ? defaultScriptName(cardId) : null;
             if (script !== null) validateWorkerScript(cardId, script, sqlWorkerScriptOwners(sql));
             const repoName = repo === null ? null : (repo.split("/")[1] ?? repo);
@@ -1660,13 +1661,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (existingParent !== input.cardId)
               throw new PluginError("refused", `${previewId} is not a preview of ${input.cardId}.`);
           }
-          config.validateHostnames?.(previewId, [input.hostname], {
+          const claimant = {
             memberId: context.caller.memberId,
             passkey: context.caller.passkey ?? false,
             op: `${DEPLOY_PLUGIN}.preview_ensure`,
             now: context.now,
             previewOf: input.cardId,
-          });
+          };
+          const edge = driver === "site" && (parent.placeId ?? PLACE_EDGE_ID) === PLACE_EDGE_ID;
+          const { memberId } = claimant;
+          config.validateHostnames?.(previewId, [input.hostname], claimant, undefined, memberId, edge);
           if (existing && existing.placeId !== parent.placeId) {
             const problem = moveProblem(sql, existing, parent.placeId);
             if (problem) throw new PluginError("refused", problem);

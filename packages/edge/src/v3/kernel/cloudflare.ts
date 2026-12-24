@@ -24,7 +24,7 @@ import type { CloudflareApi } from "../plugins/cf-app.ts";
 import { sqlWorkerScriptOwners } from "../plugins/sql.ts";
 import type { Registry } from "../plugins/registry.ts";
 import { partitionMcpStore } from "../reconcile/mcp-oauth.ts";
-import { sqlCfObjectStore } from "../reconcile/client.ts";
+import { NAME_TAKEN, NO_ROOM, sqlCfObjectStore } from "../reconcile/client.ts";
 import {
   BACKOFF_BASE_MS,
   CALLS_PER_RUN,
@@ -64,6 +64,7 @@ import {
   ingressOf,
   cardHostnames,
   daemonTunnels,
+  includedRefusal,
   zoneIdForHost,
   type DaemonTunnel,
   type Zone,
@@ -99,12 +100,16 @@ export function addressWaits(sql: SqlStorage, graph: Graph, config: CloudflareCo
   if (!config?.extraZones?.some(({ name }) => isIncluded(name))) return null;
   const waits = new Map<string, AddressWait>();
   const text = store.getMeta(sql, ACCESS_APPS_KEY);
-  const guarded = text !== null && Option.getOrNull(decodeAppsCache(text))?.allWorkers === true;
+  const guarded =
+    pauseModeOf(sql) !== "lockdown" &&
+    text !== null &&
+    Option.getOrNull(decodeAppsCache(text))?.allWorkers === true;
   for (const card of graph.cards.values())
     for (const host of cardHostnames(card).filter(isIncluded)) {
       const row = store.getCfObject(sql, "page_worker", host.toLowerCase());
       const error = decodeError(row?.error ?? null);
-      if (error?.refused) waits.set(card.id, { text: error.message });
+      // Any other refusal has the words of Cloudflare, which name the account. Health shows it to owners.
+      if (error && [NAME_TAKEN, NO_ROOM].includes(error.message)) waits.set(card.id, { text: error.message });
       else if (guarded && row?.applied && everyoneViews(effectiveAudience(graph, cardTarget(card.id), now)))
         waits.set(card.id, ALL_WORKERS);
     }
@@ -195,7 +200,7 @@ function declaredExposures(graph: Graph, registry: Registry, config: CloudflareC
       }
       // Only the daemon of a machine holds its session host (K-637).
       if (isSessionHost(lower)) return [];
-      if (target.kind !== "r2" && isIncluded(lower)) return [];
+      if (includedRefusal(lower, target.kind === "r2") !== null) return [];
       if (target.kind === "worker" || target.kind === "tunnel" || target.kind === "r2") {
         if (config.reservedHosts.has(lower)) return [];
         // Older Sites could claim the primary apex. Keep reconciling their R2 objects while
@@ -438,7 +443,6 @@ const AccessApp = Schema.Struct({
   ...CachedApp.fields,
   self_hosted_domains: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
   policies: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.Struct({ decision: Schema.String })))),
-  destinations: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.Struct({ type: Schema.String })))),
 });
 const decodeApp = Schema.decodeUnknownOption(
   Schema.Struct({ ...AccessApp.fields, id: Schema.optionalKey(Schema.String) }),
@@ -486,7 +490,8 @@ export async function listedAccessApps(
   });
   if (cached !== null && cached.at + ACCESS_APPS_MS > now) return lists(cached);
   try {
-    const all = (await client.listAccessApps()).flatMap((app) => Option.toArray(decodeApp(app)));
+    const listed = await client.listAccessApps();
+    const all = listed.flatMap((app) => Option.toArray(decodeApp(app)));
     const kitshn = all.flatMap(({ id, aud, name, domain }) =>
       id !== undefined && name.startsWith(ACCESS_NAME_PREFIX) ? [{ id, aud, name, domain }] : [],
     );
@@ -503,7 +508,7 @@ export async function listedAccessApps(
         ...(self_hosted_domains == null ? {} : { self_hosted_domains }),
         ...(policies == null ? {} : { policies: policies.map(({ decision }) => ({ decision })) }),
       }));
-    const allWorkers = all.some((app) => app.destinations?.some(({ type }) => type === "all_workers"));
+    const allWorkers = listed.some((app) => app.destinations?.some(({ type }) => type === "all_workers"));
     store.putMeta(
       sql,
       ACCESS_APPS_KEY,

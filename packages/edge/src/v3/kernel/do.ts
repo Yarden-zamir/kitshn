@@ -2297,6 +2297,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (refusal !== null) throw new PluginError("refused", refusal);
   }
 
+  /** The included domain, when pages of this kitshn can live there. */
+  protected includedName(): string | undefined {
+    return this.cloudflare()?.extraZones?.find(({ name }) => isIncluded(name))?.name;
+  }
+
   /** New addresses in the included domain whose name another Worker of the account has. */
   private readonly takenNames = new Set<string>();
   /**
@@ -2306,12 +2311,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async lookUpNames(caller: Caller, name: string, input: unknown): Promise<void> {
     if (!NAMES_ADDRESS.has(name) || caller.memberId === EVERYONE_MEMBER_ID) return;
     const config = this.cloudflare();
-    const zone = config?.extraZones?.find((each) => isIncluded(each.name));
+    const zone = this.includedName();
     if (!config || !zone) return;
     const sql = this.ctx.storage.sql;
     const claimed = claimedHostnames(sql, loadGraph(sql));
-    const named = JSON.stringify(input ?? null).match(/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.workers\.dev/g) ?? [];
-    const hosts = [...new Set(named)].filter((host) => host.endsWith("." + zone.name) && !claimed.has(host));
+    const named = JSON.stringify(input ?? null).toLowerCase();
+    const hosts = [...new Set(named.match(/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.workers\.dev/g))].filter(
+      (host) => host.endsWith("." + zone) && !claimed.has(host),
+    );
     for (const host of hosts.slice(0, 5)) {
       if (includedRefusal(host, true) !== null) continue;
       const found = await config.client.pageWorker(host.split(".")[0]!).catch(() => null);
@@ -2332,6 +2339,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     siteRelease = false,
     lan?: boolean,
     viewer: MemberId | undefined = claimant?.memberId,
+    /** kitshn will serve it itself, as a page. Missing: as the card is. */
+    edge?: boolean,
   ): void {
     const sql = this.ctx.storage.sql;
     const graph = loadGraph(sql);
@@ -2340,14 +2349,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // A `lan` card makes no Cloudflare object, so its hostnames may live outside the zones, with DNS and TLS elsewhere.
     const existing = graph.cards.get(cardId);
     const external = lan ?? (existing !== undefined && workloadIngress(graph, existing) === "lan");
-    // A release checks its own destination (`includedRefusal`), because the card can still be elsewhere.
-    const edge =
-      siteRelease ||
-      existing === undefined ||
-      (workloadDriver(existing) === "site" && machinePlace(existing) === null);
+    const page =
+      edge ??
+      (existing === undefined || (workloadDriver(existing) === "site" && machinePlace(existing) === null));
     for (const raw of hostnames) {
       const host = raw.toLowerCase();
-      this.validateCardHostname(host, !external, retained.includes(host), edge);
+      this.validateCardHostname(host, !external, retained.includes(host), page);
       const owner = claimed.get(host);
       if (owner !== undefined && owner !== cardId)
         throw new PluginError("refused", hostTakenText(graph, { host, holder: owner }, viewer, Date.now()));
@@ -2986,8 +2993,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       bridge: this.deployBridge(),
       publish,
       scheduleReconcile: () => this.reconcileSoon(),
-      validateHostnames: (cardId, hostnames, claimant, lan, viewer) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant, false, lan, viewer),
+      validateHostnames: (cardId, hostnames, claimant, lan, viewer, edge) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, false, lan, viewer, edge),
       zoneRequirements: (claim, op) => this.deployZoneRequirements(claim, op),
       context: () => {
         const zone = this.deployment()?.zone ?? null;
@@ -3013,8 +3020,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const deploy = deployPlugin(deployConfig);
     const release = (this.release = releasePlugin({
       ...deployConfig,
-      validateHostnames: (cardId, hostnames, claimant, lan, viewer) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant, true, lan, viewer),
+      validateHostnames: (cardId, hostnames, claimant, lan, viewer, edge) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, true, lan, viewer, edge),
       tunnelOf: (placeId) => this.cloudflare()?.tunnelOf(placeId) ?? null,
       account: () => this.accountApi(),
       bucket: this.releaseBucket(),

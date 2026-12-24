@@ -11,7 +11,7 @@ import { PLACEMENT_JOBS, RUNNING_SERVICE } from "../db/schema.ts";
 import type { Graph, SiteReleaseState } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { loadGraph } from "./graph.ts";
-import { daemonTunnels } from "./hosts.ts";
+import { cardHostnames, daemonTunnels, includedRefusal } from "./hosts.ts";
 import { readFingerprint, removed } from "./drift.ts";
 
 // Jobs expire after 30 days. Keep the successful machine separately from editable workload config.
@@ -348,6 +348,12 @@ export async function checkSiteMoves(
 
 export function moveProblem(sql: SqlStorage, card: WorkloadCard, target: string | null) {
   if (card.placeId === target) return null;
+  const edge = (target ?? PLACE_EDGE_ID) === PLACE_EDGE_ID;
+  if (edge !== ((card.placeId ?? PLACE_EDGE_ID) === PLACE_EDGE_ID))
+    for (const host of cardHostnames(card)) {
+      const refusal = includedRefusal(host.toLowerCase(), edge && workloadDriver(card) === "site");
+      if (refusal !== null) return refusal;
+    }
   if (ownWorkloadIngress(card) === "lan" && (target === null || target === PLACE_EDGE_ID))
     return "A LAN workload runs only on a machine. Choose a machine.";
   if (card.capabilities.data)

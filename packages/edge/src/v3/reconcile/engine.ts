@@ -391,6 +391,24 @@ export async function reconcile({
       throw new Error(`The plan holds ${object.kind} ${object.key} and wants it too`);
     row.desired = object;
   }
+  // Another card took the address before the application of the first one went. Cloudflare refuses a second application for
+  // it, and the first one would stay as long as the address is there. So the new card gets it, without its old sessions.
+  for (const row of rows.values()) {
+    if (row.kind !== "access_app" || !row.desired || row.applied || row.broken) continue;
+    const domain = field(asJson(row.desired.body), "domain");
+    const old = [...rows.values()].find(
+      (each) =>
+        each.kind === "access_app" && !each.desired && field(each.applied?.body ?? null, "domain") === domain,
+    );
+    if (!old) continue;
+    Object.assign(row, {
+      applied: { ...old.applied, revoke: true },
+      error: null,
+      retryAt: null,
+      dirty: true,
+    });
+    Object.assign(old, { applied: null, error: null, retryAt: null, dirty: true });
+  }
   // Self-heal any access_app row whose stored AUD drifted from the live Access app of the same id (for example after
   // a 404 recreation prior to the AUD fix), so the tunnel_ingress phase updates audTag in the same run.
   if (kitshnApps.length > 0) {
