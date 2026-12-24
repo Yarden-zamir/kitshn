@@ -51,6 +51,7 @@ export const TABLE_FATES = {
   changes: "never",
   jobs: "never",
   job_causes: "never",
+  commit_checks: "never",
   asks: "never",
   run_restarts: "never",
   deploy_starts: "never",

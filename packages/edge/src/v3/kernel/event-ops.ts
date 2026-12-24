@@ -25,8 +25,16 @@ import {
   type MemberId,
   type Outcome,
   type SubscriptionView,
+  namesCommit,
+  type Printed,
 } from "@kitshn/core";
-import { oneChance, recipeSubscriptions, replacementPlan } from "@kitshn/core/subscription-rules";
+import {
+  buildsCommit,
+  oneChance,
+  recipeSubscriptions,
+  replacementPlan,
+} from "@kitshn/core/subscription-rules";
+import { checkView } from "./commit-checks.ts";
 import { decodeOr } from "./decode.ts";
 import { repoRunOf } from "./asks.ts";
 import { askForBuilds, buildsThatLack } from "./builds.ts";
@@ -79,6 +87,8 @@ export interface EventRuntime {
   readonly takesRuns?: IsOnline;
   /** Records whether a claiming machine reported a local recipe runtime (`pinnedRecipes: true | false`). */
   readonly onRecipeCapability?: (placeId: CardId, pinnedRecipes: boolean) => void;
+  /** What a run printed, for the check of its commit. No table holds it. */
+  readonly onPrinted?: (deliveryId: string, printed: Printed) => void;
   /** Runs one op as another Member (`subscriberCaller`), for `deliveries.credentials`. Without it, that op refuses. */
   readonly runAs?: (memberId: MemberId, op: string, input: unknown) => Promise<OpOutcome>;
 }
@@ -364,7 +374,7 @@ export function validate(
 function run(
   storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
   graph: Graph,
-  { engine, isOnline, canRunRecipes, takesRuns = isOnline, onRecipeCapability }: EventRuntime,
+  { engine, isOnline, canRunRecipes, takesRuns = isOnline, onRecipeCapability, onPrinted }: EventRuntime,
   caller: Caller,
   name: EventOpName,
   rawInput: EventOpInput<EventOpName>,
@@ -577,7 +587,12 @@ function run(
             const sub = engine.subscription(delivery.subscriptionId);
             const waits =
               sub === null ? null : waitsForMachine(graph, sub, delivery, now, isOnline, takesRuns);
-            return waits === null ? delivery : { ...delivery, error: waits };
+            const check = namesCommit(delivery.event.type) ? checkView(storage.sql, delivery.id) : null;
+            return {
+              ...delivery,
+              ...(waits === null ? {} : { error: waits }),
+              ...(check === null ? {} : { check }),
+            };
           }),
       });
     }
@@ -589,29 +604,28 @@ function run(
       // A delivery that `deliveries.list` hides is unknown here too.
       const shows = (passkey: boolean) =>
         found !== null && showsEvent(graph, caller.memberId, found.view.event, now, passkey);
+      // Whoever controls the repo card builds its commits again. Any other run belongs to its subscriber.
+      const shared = name === "deliveries.cancel" || (sub !== null && buildsCommit(sub.spec));
       if (found === null || sub === null || !manages(graph, caller, sub, name, now) || !shows(caller.passkey))
-        // Only the subscriber replays, and a subscriber needs no passkey here: one helps only with a cancel.
+        // A subscriber needs no passkey here.
         throw unmanaged(
           graph,
           caller,
-          name === "deliveries.cancel" && shows(true) ? sub : null,
+          shared && shows(true) ? sub : null,
           name,
           now,
           `delivery ${input.deliveryId}`,
         );
       // A replay runs the subscriber's handler again under its Wires: only the subscriber starts that.
-      if (name === "deliveries.replay" && sub.owner !== caller.memberId)
+      if (!shared && sub.owner !== caller.memberId)
         throw refused("Only its subscriber replays a delivery; a controller of the subject may cancel it.");
-      const changed =
+      const problem =
         name === "deliveries.replay"
-          ? engine.replay(input.deliveryId, now)
-          : engine.cancel(input.deliveryId, now, `Canceled by ${caller.memberId}.`);
-      if (!changed)
-        throw invalid(
-          name === "deliveries.replay"
-            ? `Delivery ${input.deliveryId} is ${found.row.state}; only one that failed, died, was canceled or dropped runs again.`
-            : `Delivery ${input.deliveryId} is ${found.row.state}; only an open one cancels.`,
-        );
+          ? engine.replay(graph, input.deliveryId, now, isOnline)
+          : engine.cancel(input.deliveryId, now, `Canceled by ${caller.memberId}.`)
+            ? null
+            : `Delivery ${input.deliveryId} is ${found.row.state}; only an open one cancels.`;
+      if (problem !== null) throw invalid(problem);
       return plain({});
     }
     case "deliveries.claim": {
@@ -661,9 +675,9 @@ function run(
     }
     case "deliveries.complete": {
       const input = rawInput as EventOpInput<"deliveries.complete">;
-      return plain({
-        status: engine.complete(mustBeMachine(graph, caller, name), input, input.outcome, now),
-      });
+      const status = engine.complete(mustBeMachine(graph, caller, name), input, input.outcome, now);
+      if (status === "ok" && input.printed !== undefined) onPrinted?.(input.deliveryId, input.printed);
+      return plain({ status });
     }
   }
 }

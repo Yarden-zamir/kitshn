@@ -354,6 +354,12 @@ export const TABLES = {
     delivery_id TEXT NOT NULL,
     depth INTEGER NOT NULL CHECK (depth >= 0)
   ) STRICT, WITHOUT ROWID`,
+  // What GitHub shows for a run (kernel/commit-checks.ts). No foreign key: the check of a run whose card went still ends.
+  commit_checks: `CREATE TABLE IF NOT EXISTS commit_checks (
+    run TEXT PRIMARY KEY,
+    record TEXT NOT NULL CHECK (json_valid(record)),
+    due INTEGER
+  ) STRICT, WITHOUT ROWID`,
   // One row per accepted mutation. Do not persist the raw input, credentials or arbitrary driver output.
   // The active pointer survives Card deletion for Undo until the Site purge.
   site_drops: `CREATE TABLE IF NOT EXISTS site_drops (
@@ -861,7 +867,14 @@ export const ADDITIONS: readonly Addition[] = [
   `CREATE TRIGGER IF NOT EXISTS deliveries_job_delete AFTER DELETE ON deliveries WHEN OLD.attempt > 0
     BEGIN UPDATE jobs SET state = 'canceled', ended_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
       WHERE id = OLD.id || '_' || OLD.attempt AND state = 'running'; END`,
-  // Only a subscription with `startTimeout` writes here.
+  "CREATE INDEX IF NOT EXISTS commit_checks_due ON commit_checks (due) WHERE due IS NOT NULL",
+  // In the transaction of the change, so nothing that changes a run can forget its commit.
+  `CREATE TRIGGER IF NOT EXISTS commit_checks_change AFTER UPDATE OF state, target ON deliveries
+    WHEN OLD.state != NEW.state OR OLD.target != NEW.target
+    BEGIN UPDATE commit_checks SET due = 0 WHERE run = NEW.id; END`,
+  `CREATE TRIGGER IF NOT EXISTS commit_checks_delete AFTER DELETE ON deliveries
+    BEGIN UPDATE commit_checks SET due = 0 WHERE run = OLD.id; END`,
+  // Only a subscription with `startTimeout` or a fallback writes here.
   "CREATE INDEX IF NOT EXISTS deliveries_start_by ON deliveries (start_by) WHERE state = 'pending' AND start_by IS NOT NULL",
   ...Object.values(OAUTH_TABLES),
   ...OAUTH_INDEXES,

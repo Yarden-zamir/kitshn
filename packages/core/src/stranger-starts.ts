@@ -36,7 +36,6 @@ export interface UploadRun {
     | { readonly kind: "recipe"; readonly export: string }
     | { readonly kind: "op"; readonly op: string };
   readonly runOn?: SubscriptionSpec["runOn"] | undefined;
-  readonly fallback?: { readonly when: string; readonly op: string } | undefined;
 }
 /** What decides about a handler that stands on the map. */
 export interface UploadHandler extends UploadRun {
@@ -226,18 +225,15 @@ function machines(runOn: UploadRun["runOn"], nameOf: MachineName): Said | null {
       );
 }
 
-function starts({ handler, runOn, fallback }: UploadRun, nameOf: MachineName): Said {
+function starts({ handler, runOn }: UploadRun, nameOf: MachineName): Said {
   if (handler.kind === "op") return said`the operation ${handler.op} in kitshn`;
   const where = machines(runOn, nameOf);
   if (where === null) return said`something that you cannot see`;
-  const run =
-    handler.kind === "recipe"
-      ? said`the recipe function ${handler.export} on ${where}`
-      : handler.run === HIDDEN_RUN
-        ? said`a command on ${where} that you cannot read`
-        : said`${handler.run} on ${where}`;
-  const offline = said`, or the operation ${fallback?.op ?? ""} in kitshn while no machine is online`;
-  return fallback?.when === "all-offline" ? said`${run}${offline}` : run;
+  return handler.kind === "recipe"
+    ? said`the recipe function ${handler.export} on ${where}`
+    : handler.run === HIDDEN_RUN
+      ? said`a command on ${where} that you cannot read`
+      : said`${handler.run} on ${where}`;
 }
 
 export const STRANGERS: Readonly<Record<Strangers, string>> = {

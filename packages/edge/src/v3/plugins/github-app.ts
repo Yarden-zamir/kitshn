@@ -30,6 +30,7 @@ export function pkcs8Pem(pem: string): string {
 }
 
 const API = "https://api.github.com";
+const CALL_MS = 30_000;
 
 /** A GitHub answer that is not 2xx, with its status, so a caller can tell a refusal from a fault. */
 export class GitHubError extends Error {
@@ -52,6 +53,17 @@ function messageOf(text: string): string | null {
   }
 }
 
+/** Ends the calls of `work` after `ms`. The timer goes with them, because one that waits on keeps the object awake. */
+async function within<T>(ms: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const slow = new AbortController();
+  const timer = setTimeout(() => slow.abort(new Error("GitHub took too long.")), ms);
+  try {
+    return await work(slow.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function call(
   token: string,
   method: string,
@@ -59,10 +71,13 @@ async function call(
   body?: object,
   signal?: AbortSignal,
 ): Promise<unknown> {
+  if (signal === undefined) return within(CALL_MS, (limit) => call(token, method, path, body, limit));
   const response = await fetch(`${API}${path}`, {
     method,
-    ...(signal && { signal }),
+    signal,
     headers: {
+      // Since this version, a dispatch answers which run it started.
+      ...(path.endsWith("/dispatches") ? { "x-github-api-version": "2026-03-10" } : {}),
       authorization: `Bearer ${token}`,
       accept: "application/vnd.github+json",
       "user-agent": "kitshn",
@@ -155,14 +170,21 @@ const on =
  * (id and `owner/name`) may do. GitHub answers 404 for the webhook of an App that never had an active one. "refused":
  * GitHub takes neither the id nor the key.
  */
-export async function setUpWebhook(
+export const setUpWebhook = (
   app: GitHubApp,
   url: string,
   secret: string,
   repos: readonly (readonly [id: string, name: string])[],
+): Promise<AppAnswer | "refused"> => within(SET_UP_MS, (signal) => setUp(app, url, secret, repos, signal));
+
+async function setUp(
+  app: GitHubApp,
+  url: string,
+  secret: string,
+  repos: readonly (readonly [id: string, name: string])[],
+  signal: AbortSignal,
 ): Promise<AppAnswer | "refused"> {
   const jwt = await appJwt(app);
-  const signal = AbortSignal.timeout(SET_UP_MS);
   const self = await call(jwt, "GET", "/app", undefined, signal).catch(on(401, null));
   if (self === null) return "refused";
   const { slug, owner, html_url: publicPage, ...said } = record(self);
@@ -214,30 +236,44 @@ export async function rerunWorkflowRun(app: GitHubApp, repoId: string, runId: st
 
 /** One workflow run that an approval starts again. */
 export interface WorkflowRun {
-  /** Its newest attempt, and whether that ended. */
+  /** Its newest attempt, and whether and how that ended. */
   readonly read: () => Promise<{
     readonly attempt: number;
     readonly ended: boolean;
     readonly succeeded: boolean;
+    readonly conclusion: string | null;
   }>;
+  readonly cancel: () => Promise<void>;
   /** Starts the next attempt. false: GitHub refuses because the run still goes on. */
   readonly start: () => Promise<boolean>;
 }
 
-/** The run of the repo with this id. Both calls use one token of Actions: write. */
-export function workflowRun(app: GitHubApp, repoId: string, runId: string): WorkflowRun {
-  let access: ReturnType<typeof repoIdToken> | undefined;
+/** The run of the repo with this id. All calls use one token of Actions: write. */
+export function workflowRun(
+  app: GitHubApp,
+  repoId: string,
+  runId: string,
+  tokens: Tokens = new Map(),
+): WorkflowRun {
   const send = async (method: string, path = "") => {
     if (!/^[0-9]+$/.test(runId)) throw new Error(`${runId} is not a workflow run id.`);
-    access ??= repoIdToken(app, repoId, ACTIONS);
-    const { token, name } = await access;
-    return await call(token, method, `/repos/${name}/actions/runs/${runId}${path}`);
+    return await withRepo(app, repoId, ACTIONS, tokens, ({ token, name }) =>
+      call(token, method, `/repos/${name}/actions/runs/${runId}${path}`),
+    );
   };
   return {
     async read() {
       const { run_attempt: attempt, status, conclusion } = record(await send("GET"));
       if (typeof attempt !== "number") throw new Error("GitHub sent a workflow run without an attempt.");
-      return { attempt, ended: status === "completed", succeeded: conclusion === "success" };
+      return {
+        attempt,
+        ended: status === "completed",
+        succeeded: conclusion === "success",
+        conclusion: typeof conclusion === "string" ? conclusion : null,
+      };
+    },
+    async cancel() {
+      await send("POST", "/cancel");
     },
     async start() {
       try {
@@ -274,16 +310,53 @@ export async function dispatchWorkflow(
   branch: string | null,
   workflow = "kitshn.yml",
   inputs?: Readonly<Record<string, string>>,
+  tokens: Tokens = new Map(),
 ) {
-  const { token, name, defaultBranch } = await repoIdToken(app, repoId, ACTIONS);
-  const ref = branch ?? defaultBranch;
-  const file = encodeURIComponent(workflow);
-  await call(token, "POST", `/repos/${name}/actions/workflows/${file}/dispatches`, {
-    ref,
-    ...(inputs === undefined ? {} : { inputs }),
+  return withRepo(app, repoId, ACTIONS, tokens, async ({ token, name, defaultBranch }) => {
+    const ref = branch ?? defaultBranch;
+    const file = encodeURIComponent(workflow);
+    const answer = await call(token, "POST", `/repos/${name}/actions/workflows/${file}/dispatches`, {
+      ref,
+      ...(inputs === undefined ? {} : { inputs }),
+    });
+    const url = `https://github.com/${name}/actions/workflows/${file}`;
+    return { repo: name, branch: ref, url, run: isRecord(answer) ? startedRun(answer) : null };
   });
-  return { repo: name, branch: ref, url: `https://github.com/${name}/actions/workflows/${file}` };
 }
+
+/** A run that a dispatch started. */
+export interface StartedRun {
+  readonly id: number;
+  readonly url: string;
+}
+const startedRun = (answer: Record<string, unknown>): StartedRun | null => {
+  const { workflow_run_id: id, html_url: url } = answer;
+  return typeof id === "number" && typeof url === "string" ? { id, url } : null;
+};
+
+/** The runs of a workflow that a dispatch started since then (ms), oldest first. `branch` null: the default branch. */
+export const dispatchedRuns = (
+  app: GitHubApp,
+  repoId: string,
+  workflow: string,
+  branch: string | null,
+  since: number,
+  tokens: Tokens,
+): Promise<StartedRun[]> =>
+  withRepo(app, repoId, ACTIONS, tokens, async ({ token, name, defaultBranch }) => {
+    const query = new URLSearchParams({
+      event: "workflow_dispatch",
+      branch: branch ?? defaultBranch,
+      created: `>=${new Date(since).toISOString().slice(0, 19)}Z`,
+      per_page: "100",
+    });
+    const path = `/repos/${name}/actions/workflows/${encodeURIComponent(workflow)}/runs?${query.toString()}`;
+    const { workflow_runs: runs } = record(await call(token, "GET", path));
+    return (Array.isArray(runs) ? runs : [])
+      .map(record)
+      .flatMap((run) => startedRun({ ...run, workflow_run_id: run["id"] }) ?? [])
+      .toSorted((a, b) => a.id - b.id);
+  });
 
 /** One line of a Check Run that GitHub shows on the diff of a pull request. */
 export interface CheckAnnotation {
@@ -300,6 +373,8 @@ export interface CheckRunRequest {
   readonly checkRunId: number | null;
   readonly name: string;
   readonly headSha: string | null;
+  /** The id of the caller, which GitHub keeps and sends back with "Re-run". */
+  readonly externalId?: string;
   readonly status: "queued" | "in_progress" | "completed";
   readonly conclusion?: string;
   readonly detailsUrl: string | null;
@@ -312,12 +387,17 @@ export interface CheckRunRequest {
 }
 
 /** Creates or changes a Check Run on the repo with this id, with a token that holds only Checks: write. */
-export async function writeCheckRun(app: GitHubApp, repoId: string, request: CheckRunRequest) {
-  const { token, name } = await repoIdToken(app, repoId, { checks: "write" });
+export async function writeCheckRun(
+  app: GitHubApp,
+  repoId: string,
+  request: CheckRunRequest,
+  tokens: Tokens = new Map(),
+) {
   const body = {
     name: request.name,
     status: request.status,
     ...(request.checkRunId === null && request.headSha !== null ? { head_sha: request.headSha } : {}),
+    ...(request.externalId === undefined ? {} : { external_id: request.externalId }),
     ...(request.conclusion === undefined ? {} : { conclusion: request.conclusion }),
     ...(request.detailsUrl === null ? {} : { details_url: request.detailsUrl }),
     ...(request.output === null
@@ -343,9 +423,11 @@ export async function writeCheckRun(app: GitHubApp, repoId: string, request: Che
         }),
   };
   const answer = record(
-    request.checkRunId === null
-      ? await call(token, "POST", `/repos/${name}/check-runs`, body)
-      : await call(token, "PATCH", `/repos/${name}/check-runs/${request.checkRunId}`, body),
+    await withRepo(app, repoId, CHECKS, tokens, ({ token, name }) =>
+      request.checkRunId === null
+        ? call(token, "POST", `/repos/${name}/check-runs`, body)
+        : call(token, "PATCH", `/repos/${name}/check-runs/${request.checkRunId}`, body),
+    ),
   );
   const id = answer["id"];
   const url = answer["html_url"];
@@ -354,8 +436,64 @@ export async function writeCheckRun(app: GitHubApp, repoId: string, request: Che
   return { checkRunId: id, url };
 }
 
+/** The Check Run of this commit that holds `externalId`, or null. */
+export const findCheckRun = (
+  app: GitHubApp,
+  repoId: string,
+  sha: string,
+  check: string,
+  externalId: string,
+  tokens: Tokens,
+) =>
+  withRepo(app, repoId, CHECKS, tokens, async ({ token, name }) => {
+    const query = new URLSearchParams({ check_name: check, filter: "all", per_page: "100" });
+    const { check_runs: runs } = record(
+      await call(token, "GET", `/repos/${name}/commits/${sha}/check-runs?${query.toString()}`),
+    );
+    const found = (Array.isArray(runs) ? runs : [])
+      .map(record)
+      .find((run) => run["external_id"] === externalId && typeof run["id"] === "number");
+    if (found === undefined) return null;
+    const title = isRecord(found["output"]) ? found["output"]["title"] : null;
+    return {
+      id: found["id"] as number,
+      status: String(found["status"]),
+      title: typeof title === "string" ? title : null,
+    };
+  });
+
 /** The permissions of a token that starts or reruns a workflow, or deletes the logs of a run. */
 const ACTIONS = { actions: "write" } as const;
+const CHECKS = { checks: "write" } as const;
+
+type RepoAccess = Awaited<ReturnType<typeof repoIdToken>>;
+/** The tokens that one object keeps in memory while they are valid, because one wake may make only 50 calls. */
+export type Tokens = Map<string, { readonly access: RepoAccess; readonly until: number }>;
+/** A token goes this long before its end, so no call starts with one that ends on the way. */
+const TOKEN_MARGIN_MS = 5 * 60_000;
+
+/** Calls GitHub with a token of the repo, from `tokens` or a new one. One that GitHub refuses is not used again. */
+async function withRepo<T>(
+  app: GitHubApp,
+  repoId: string,
+  permissions: Readonly<Record<string, string>>,
+  tokens: Tokens,
+  use: (access: RepoAccess) => Promise<T>,
+): Promise<T> {
+  const key = JSON.stringify([app.id, repoId, permissions]);
+  let held = tokens.get(key);
+  if (held === undefined || held.until <= Date.now()) {
+    const access = await repoIdToken(app, repoId, permissions);
+    held = { access, until: (Date.parse(access.expiresAt) || 0) - TOKEN_MARGIN_MS };
+    tokens.set(key, held);
+  }
+  try {
+    return await use(held.access);
+  } catch (error) {
+    if (error instanceof GitHubError && [401, 404].includes(error.status)) tokens.delete(key);
+    throw error;
+  }
+}
 
 /**
  * K-718, K-819: a token for the repo with this id and only `permissions`, and the repo's current full name from that

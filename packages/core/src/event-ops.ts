@@ -13,9 +13,9 @@ const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const MINUTE = 60_000;
 /** A duration in milliseconds, from 1 second to 7 days. */
 const Duration = Schema.Int.check(Schema.isBetween({ minimum: 1000, maximum: 7 * 24 * 60 * MINUTE }));
-/** How long one run of a machine handler may take before its machine kills it: by default 15 minutes, at most 1 hour. */
+/** How long one run of a machine handler may take before its machine kills it: by default 15 minutes, at most 6 hours, as GitHub gives a job. */
 export const DEFAULT_HANDLER_TIMEOUT_MS = 15 * MINUTE;
-export const MAX_HANDLER_TIMEOUT_MS = 60 * MINUTE;
+export const MAX_HANDLER_TIMEOUT_MS = 6 * 60 * MINUTE;
 const HandlerTimeout = Schema.Int.check(Schema.isBetween({ minimum: 1000, maximum: MAX_HANDLER_TIMEOUT_MS }));
 
 /** The states of a delivery (`deliveries.state`). `pending` and `leased` are open; the rest are final. */
@@ -74,19 +74,8 @@ export const HandlerSchema = Schema.Union([
 ]);
 export type Handler = typeof HandlerSchema.Type;
 
-/**
- * When a subscription runs its `fallback` op instead of its handler: `all-offline` when no machine of `runOn` that may
- * run it is online, `untrusted-fork` for a `github.pr_synced` whose author the repo card does not trust.
- */
-export const FALLBACK_WHEN = ["all-offline", "untrusted-fork"] as const;
-export type FallbackWhen = (typeof FALLBACK_WHEN)[number];
-/** One kitshn op that the kernel runs as the subscriber in place of the handler, under the rules of an `op` handler. */
-export const FallbackSchema = Schema.Struct({
-  when: Schema.Literals(FALLBACK_WHEN),
-  op: OpName,
-  input: OpInput,
-});
-export type Fallback = typeof FallbackSchema.Type;
+/** The file of a workflow in `.github/workflows` of the repo of the event, with a `workflow_dispatch` trigger. */
+const FallbackWorkflow = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,95}\.ya?ml$/));
 
 /** A scalar that `where.match` compares one payload field with. */
 const MatchValue = Schema.Union([Schema.String, Schema.Number, Schema.Boolean, Schema.Null]);
@@ -107,7 +96,7 @@ export const SubscriptionSpecSchema = Schema.Struct({
   on: EventTypeSchema,
   where: Schema.Struct({
     subject: SubjectSchema,
-    /** Each named payload field must equal its value. */
+    /** Each named payload field must equal its value. In the name of a branch or a tag, `*` stands for any text. */
     match: Schema.optionalKey(Match),
   }),
   /** The machines that may run a `command` or `recipe` handler; an `op` handler takes none. */
@@ -171,13 +160,8 @@ export const SubscriptionSpecSchema = Schema.Struct({
   ),
   /** Who hears of the end of a delivery; default `on-fail`. */
   notify: Schema.optionalKey(Schema.Literals(SUBSCRIPTION_NOTIFY)),
-  /**
-   * For `github.pr_synced`: skip a pull request whose author the repo card does not trust (default `true`). Only an
-   * `op` handler may say `false`: code of an untrusted pull request never runs on a machine.
-   */
-  trustedAuthorsOnly: Schema.optionalKey(Schema.Boolean),
-  /** One op that the kernel runs instead of the handler when `when` holds, such as `github.dispatch`. */
-  fallback: Schema.optionalKey(FallbackSchema),
+  /** GitHub Actions runs this workflow instead when no machine of `runOn` can: for a run that builds a commit. */
+  fallback: Schema.optionalKey(FallbackWorkflow),
   /**
    * The recipe that declared it: `kitshn deploy` keeps the subscription `name` in step, and so does `kitshn apply` on
    * the machine `repo`.
@@ -255,8 +239,10 @@ const DeliveryView = Schema.Struct({
   error: Schema.NullOr(Schema.String),
   /** The release that has the files of this run. */
   release: Schema.optionalKey(ReleaseSchema),
-  /** It runs the subscription's `fallback` op in kitshn, not its handler. */
+  /** GitHub Actions has it, because no machine could run it. */
   fallback: Schema.Boolean,
+  /** What the commit shows on GitHub, in the same words, for a run that builds one. `url`: the run on GitHub Actions. */
+  check: Schema.optionalKey(Schema.Struct({ title: Schema.String, url: Schema.optionalKey(Schema.String) })),
   createdAt: Time,
   updatedAt: Time,
 });
@@ -305,6 +291,25 @@ export type RunEnd = typeof RunEndSchema.Type;
 export const DELIVERY_FILES_PATH = "/connect/deliveries";
 export const deliveryFilePath = (lease: { readonly deliveryId: string; readonly attempt: number }) =>
   `${DELIVERY_FILES_PATH}/${lease.deliveryId}/${lease.attempt}/file`;
+
+/** The most of a log and the most notes that a machine sends at the end of a run, for the check on the commit. */
+export const MAX_LOG_TAIL_BYTES = 60_000;
+export const MAX_NOTES = 50;
+/** One line of `::error file=…,line=…::…` that a command printed, as GitHub shows it on the diff. */
+const Note = Schema.Struct({
+  level: Schema.Literals(["notice", "warning", "failure"]),
+  path: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
+  startLine: Schema.Int.check(Schema.isGreaterThan(0)),
+  endLine: Schema.Int.check(Schema.isGreaterThan(0)),
+  message: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000)),
+  title: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(255))),
+});
+/** What a run printed, masked. GitHub can show it to everybody, and kitshn keeps it only in memory until GitHub has it. */
+const Printed = Schema.Struct({
+  log: Schema.String.check(Schema.isMaxLength(MAX_LOG_TAIL_BYTES)),
+  notes: Schema.Array(Note).check(Schema.isMaxLength(MAX_NOTES)),
+});
+export type Printed = typeof Printed.Type;
 
 /** A checkpoint that a handler keeps across attempts: one small JSON value. */
 const Checkpoint = Schema.Json.check(
@@ -457,7 +462,7 @@ export const eventOps = {
     input: Schema.Struct({ deliveryId: Id }),
     output: Schema.Struct({}),
     description:
-      "Run a delivery that ended (failed, dead, canceled or dropped) once more, with fresh attempts.",
+      "Run a delivery that ended (failed, dead, canceled or dropped) once more, with fresh attempts. A run that builds a commit starts again for whoever controls the card, also after it passed.",
   }),
   "deliveries.cancel": defineEventOp({
     input: Schema.Struct({ deliveryId: Id }),
@@ -548,6 +553,7 @@ export const eventOps = {
     input: Schema.Struct({
       ...Lease.fields,
       outcome: RunEndSchema,
+      printed: Schema.optionalKey(Printed),
       checkpoint: Schema.optionalKey(Checkpoint),
     }),
     output: Schema.Struct({ status: Schema.Literals(["ok", "fenced"]) }),

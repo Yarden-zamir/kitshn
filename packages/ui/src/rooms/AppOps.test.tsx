@@ -14,7 +14,7 @@ import {
 } from "@kitshn/core/client";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { App } from "../app/App.tsx";
 import { BACKGROUND, PluginOpRefused } from "../lib/plugin-op.ts";
 import type { SessionTransport } from "../lib/stream.ts";
@@ -92,6 +92,11 @@ const idleSessions: SessionTransport = { thumbprint: async () => "key-1", open: 
 function fakeJobs(rows: readonly JobView[] = []) {
   return {
     list: vi.fn<JobsSource["list"]>(async () => ({ ok: true, data: { jobs: rows } })),
+    get: vi.fn<JobsSource["get"]>(async () => ({
+      ok: true,
+      data: job("old", { kind: "exec.run", state: "failed", exitCode: 1 }),
+    })),
+    ofRun: vi.fn<JobsSource["ofRun"]>(),
     output: vi.fn<JobsSource["output"]>(async () => ({
       ok: true,
       data: { out: "", err: "", next: { out: 0, err: 0 }, done: true },
@@ -179,6 +184,42 @@ describe("CardOps", () => {
     expect(within(deployments).getByRole("listitem", { name: "deploy succeeded" })).toBeTruthy();
     expect(within(deployments).queryByRole("button", { name: "Output" })).toBeNull();
     expect(within(list).queryByRole("button", { name: /^(Attach|Stop)/ })).toBeNull();
+  });
+
+  it("shows the log of the run that a link names, also of one that the list left out", async () => {
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return new DOMRect(0, this.className === "job-output" ? 300 : 20, 0, 0);
+    });
+    onTestFinished(() => void vi.restoreAllMocks());
+    document.body.className = "panel-body";
+    onTestFinished(() => void (document.body.className = ""));
+    const jobs = fakeJobs([job("j1", { kind: "deploy", state: "succeeded" })]);
+    renderOps({ jobs, linked: "old" as JobId });
+    await waitFor(() =>
+      expect(jobs.output).toHaveBeenCalledWith("riffle", "old", { out: 0, err: 0 }, expect.anything()),
+    );
+    expect(jobs.get).toHaveBeenCalledWith("riffle", "old", expect.anything());
+    expect(jobs.attach).not.toHaveBeenCalled();
+    // The panel moves to the output, and nothing around it.
+    expect(document.body.scrollTop).toBe(280);
+  });
+
+  it("reads and stops a run on GitHub Actions, which nothing attaches to", async () => {
+    const jobs = fakeJobs([
+      job("g1", { kind: "exec.run", state: "running", placeId: "place-edge" as CardId }),
+      job("h1", { kind: "action", state: "running", placeId: "place-edge" as CardId }),
+    ]);
+    jobs.output.mockResolvedValue({
+      ok: true,
+      data: { out: "Runs on GitHub Actions\n", err: "", next: { out: 23, err: 0 }, done: false },
+    });
+    renderOps({ jobs });
+    // Only one of the two: the call of an Action ran in kitshn itself.
+    await userEvent.click(await screen.findByRole("button", { name: "Output" }));
+    expect(await screen.findByText(/GitHub Actions keeps the log of this run/)).toBeTruthy();
+    expect(jobs.attach).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(jobs.stop).toHaveBeenCalledWith("riffle", "g1", expect.anything());
   });
 
   it("attaches to a running Job of the viewer and stops it, with no gate", async () => {

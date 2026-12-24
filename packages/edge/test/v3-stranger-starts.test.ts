@@ -166,7 +166,7 @@ describe("the page of a request says which command strangers can start", () => {
     expect(await starts(object, asked)).toEqual([INTERNET.replace("upload.", "upload to Trip.")]);
   });
 
-  it("with the function, the operation, each machine and what runs while they are offline", async () => {
+  it("with the function, the operation and each machine", async () => {
     const object = await seed();
     await handle(object, {
       handler: { kind: "op", op: "github.dispatch", input: {} },
@@ -178,11 +178,10 @@ describe("the page of a request says which command strangers can start", () => {
     await handle(object, {
       runOn: ["box", "fast"],
       handler: { kind: "command", run: "sort" },
-      fallback: { when: "all-offline", op: "github.dispatch", input: {} },
     });
     expect(await starts(object, await open(object, ANYONE))).toEqual([
       "Anyone who signs in can start the operation github.dispatch in kitshn, with a file that they upload.",
-      "Anyone who signs in can start sort on studio or a machine of Fast, or the operation github.dispatch in kitshn while no machine is online, with a file that they upload.",
+      "Anyone who signs in can start sort on studio or a machine of Fast, with a file that they upload.",
     ]);
   });
 });

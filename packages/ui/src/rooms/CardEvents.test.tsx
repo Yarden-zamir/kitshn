@@ -93,11 +93,10 @@ describe("the events of a card", () => {
     expect(subscriptions[3]!.textContent).toContain(
       "Into the release: release/*.dmg, release/latest-mac.yml",
     );
-    expect(subscriptions[0]!.textContent).toContain("recipe function ci");
-    expect(subscriptions[0]!.textContent).toContain("fallback all-offline");
+    expect(subscriptions[0]!.textContent).toContain("bun run build");
+    expect(subscriptions[0]!.textContent).toContain("Without a machine: build.yml on GitHub Actions");
     expect(subscriptions[0]!.textContent).toContain("on Docker · by you");
     expect(subscriptions[1]!.textContent).toContain("bun install && bun test");
-    expect(subscriptions[1]!.textContent).toContain("fallback untrusted-fork");
     expect(subscriptions[2]!.textContent).toContain("op github.set_check_run");
     expect(subscriptions[2]!.textContent).toContain("on kitshn · by dana");
     const rows = await deliveryRows();
@@ -105,7 +104,7 @@ describe("the events of a card", () => {
       "github.pushed running",
       "github.tagged succeeded",
       "github.pr_synced pending",
-      "github.pr_synced succeeded",
+      "github.pr_synced running",
       "github.pr_synced succeeded",
       "github.pushed failed",
       "github.pushed succeeded",
@@ -116,11 +115,11 @@ describe("the events of a card", () => {
     expect(within(rows[1]!).getByRole("link").getAttribute("href")).toBe(
       "https://github.com/example/riffle/releases/tag/v1.4.0",
     );
-    expect(rows[3]!.textContent).toContain("fallback");
-    // The machine of a delivery shows by its title on the map, as every card does.
-    expect(rows[3]!.textContent).toContain("on Cloudflare edge");
-    expect(rows[5]!.textContent).toContain("4 attempts · 2 snoozes");
-    expect(rows[5]!.textContent).toContain("Failed after 4 attempts.");
+    // The words of the check on the commit, and no machine of ours.
+    expect(rows[3]!.textContent).toContain("Runs on GitHub Actions");
+    expect(rows[3]!.textContent).not.toContain("Cloudflare edge");
+    expect(within(rows[3]!).getByRole("link").getAttribute("href")).toContain("/actions/runs/1862");
+    expect(rows[5]!.textContent).toContain("Failed with exit code 2");
   });
 
   it("shows each uploaded file with the state of its run, and why one waits", async () => {
@@ -145,11 +144,13 @@ describe("the events of a card", () => {
   it("replays a delivery that ended for its subscriber only, and cancels an open one", async () => {
     const source = setup("riffle-gh");
     const rows = await deliveryRows();
-    // Running and pending cancel; a final one of yours replays; one that succeeded does neither.
+    // Running and pending cancel, and a build that ended runs again, also one that passed.
     expect(within(rows[0]!).getByRole("button", { name: "Cancel" })).toBeTruthy();
-    expect(within(rows[0]!).queryByRole("button", { name: "Replay" })).toBeNull();
-    expect(within(rows[3]!).queryByRole("button")).toBeNull();
-    await userEvent.click(within(rows[5]!).getByRole("button", { name: "Replay" }));
+    expect(within(rows[0]!).queryByRole("button", { name: "Run again" })).toBeNull();
+    // The op of dana passed.
+    expect(within(rows[4]!).queryByRole("button")).toBeNull();
+    expect(within(rows[6]!).getByRole("button", { name: "Run again" })).toBeTruthy();
+    await userEvent.click(within(rows[5]!).getByRole("button", { name: "Run again" }));
     expect(source.replay).toHaveBeenCalledWith("dl-6");
     expect(await screen.findByRole("status")).toHaveProperty("textContent", "The delivery runs again.");
     const replayed = await deliveryRows();
@@ -195,9 +196,9 @@ describe("the events of a card", () => {
       error: { code: "refused", message: "Only its subscriber replays." },
     });
     const failed = (await deliveryRows()).find((row) =>
-      within(row).queryByRole("button", { name: "Replay" }),
+      within(row).queryByRole("button", { name: "Run again" }),
     );
-    await userEvent.click(within(failed!).getByRole("button", { name: "Replay" }));
+    await userEvent.click(within(failed!).getByRole("button", { name: "Run again" }));
     expect(await screen.findByText("Only its subscriber replays.")).toBeTruthy();
   });
 

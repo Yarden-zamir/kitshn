@@ -232,6 +232,26 @@ function demoJobRows(cardId: CardId, now: number, started: readonly JobView[]): 
         endedAt: now - 12 * MINUTE,
       }),
     ];
+  if (cardId === "riffle-gh")
+    return [
+      ...mine,
+      job("dl-1", { kind: "exec.run", state: "running", summary: "build", createdAt: now - 3 * MINUTE }),
+      job("dl-3", {
+        kind: "exec.run",
+        state: "running",
+        summary: "check on GitHub Actions",
+        placeId: PLACE_EDGE_ID,
+        createdAt: now - 26 * MINUTE,
+      }),
+      job("dl-5", {
+        kind: "exec.run",
+        state: "failed",
+        summary: "build",
+        exitCode: 2,
+        createdAt: now - 55 * MINUTE,
+        endedAt: now - 51 * MINUTE,
+      }),
+    ];
   if (cardId === "jellyfin")
     return [
       ...mine,
@@ -323,6 +343,14 @@ function demoJobRows(cardId: CardId, now: number, started: readonly JobView[]): 
 }
 
 const SPOOL: Readonly<Record<string, { readonly out: string; readonly err: string }>> = {
+  "riffle-gh-dl-3": {
+    out: "Runs on GitHub Actions\nhttps://github.com/example/riffle/actions/runs/1862\n",
+    err: "",
+  },
+  "riffle-gh-dl-5": {
+    out: "bun install v1.5.0\n412 packages installed\n",
+    err: "::error file=src/feed.ts,line=31::Property 'title' does not exist on type 'Entry'\n",
+  },
   "studio-df": {
     out: "Filesystem      Size  Used Avail Use% Mounted on\n/dev/nvme0n1p2  916G  861G   55G  94% /srv\n",
     err: "",
@@ -437,6 +465,14 @@ export function demoJobs(
           : job,
       );
       return ok({ jobs });
+    },
+    async get(cardId, jobId) {
+      await wait();
+      return ok(demoJobRows(cardId, Date.now(), started).find((job) => job.jobId === jobId)!);
+    },
+    async ofRun(run) {
+      await wait();
+      return { cardId: "riffle-gh" as CardId, jobId: `riffle-gh-${run}` as JobId };
     },
     async output(_cardId, jobId) {
       await wait();

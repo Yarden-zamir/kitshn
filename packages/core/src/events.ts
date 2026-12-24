@@ -87,6 +87,12 @@ export const BUILT_IN_EVENTS = {
       state: Text,
       exitCode: Schema.NullOr(Schema.Int),
       placeId: Schema.NullOr(CardId),
+      /** Only for the build of a commit: the name of its subscription, and the commit with what named it. */
+      name: Schema.optionalKey(Text),
+      sha: Schema.optionalKey(Text),
+      tag: Schema.optionalKey(Text),
+      branch: Schema.optionalKey(Text),
+      pr: Schema.optionalKey(Schema.Int),
     }),
     level: "view",
     version: 1,
@@ -129,8 +135,7 @@ export const BUILT_IN_EVENTS = {
       author: Text,
       /**
        * The author passes the trust rules of the repo card (`previewTrust`, `trustedActors`, `blockedActors`): a pull
-       * request of a fork from an author whom they do not trust is `false`. A subscription skips it unless it says
-       * `trustedAuthorsOnly: false` or has a `fallback` for `untrusted-fork`.
+       * request of a fork from an author whom they do not trust is `false`, and it starts nothing.
        */
       trusted: Schema.Boolean,
     }),

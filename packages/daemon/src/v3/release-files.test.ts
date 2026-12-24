@@ -70,7 +70,10 @@ function gitHub(tls?: { readonly key: string; readonly cert: string }) {
         });
       const tag = path.replace(/^\/(git\/ref\/tags|releases\/tags)\//, "");
       if (path.startsWith("/git/ref/tags/"))
-        return hub.tags[tag] ? Response.json({ object: { sha: hub.tags[tag] } }) : said(404, "Not Found");
+        return hub.tags[tag]
+          ? Response.json({ object: { sha: hub.tags[tag], type: hub.tags[tag] === SHA ? "tag" : "commit" } })
+          : said(404, "Not Found");
+      if (path === `/git/tags/${SHA}`) return Response.json({ object: { sha: COMMIT, type: "commit" } });
       if (path.startsWith("/releases/tags/")) {
         const found = hub.releases.find((each) => each.tag_name === tag);
         return found ? view(found) : said(404, "Not Found");
@@ -141,7 +144,6 @@ function world(
       folder,
       files,
       tag: "v1",
-      sha: SHA,
       commit: COMMIT,
       token: async () => {
         tokens.push(Date.now());
@@ -440,6 +442,12 @@ describe("the files of a run", () => {
     expect(await run(["app.dmg"])).toEqual({
       problem: "The build passed, but GitHub did not take app.dmg: nothing moved for 0.05 s.",
     });
+  });
+
+  it("go into the release of a tag that names the commit itself", async () => {
+    const { hub, run } = world({ "app.dmg": "dmg" });
+    hub.tags["v1"] = COMMIT;
+    expect(await run(["app.dmg"])).toMatchObject({ url });
   });
 
   it("never go into the release of a tag that is gone or names another commit", async () => {

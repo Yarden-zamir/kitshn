@@ -12,6 +12,7 @@ import {
   type MemberId,
   type SubscriptionSpec,
 } from "@kitshn/core";
+import { buildsCommit } from "@kitshn/core/subscription-rules";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
 import { AppAnswer, setUpWebhook, type GitHubApp, type Grants } from "../plugins/github-app.ts";
@@ -79,6 +80,8 @@ const OP_NEEDS: Readonly<Record<string, Need>> = {
   "github.set_check_run": { permission: "checks", label: "Checks", write: true, may: "write checks" },
   "github.dispatch": { permission: "actions", label: "Actions", write: true, may: "start workflows" },
 };
+const CHECKS = OP_NEEDS["github.set_check_run"]!;
+const ACTIONS = OP_NEEDS["github.dispatch"]!;
 
 /** For the `files` of a build. */
 const RELEASE: Need = { permission: "contents", label: "Contents", write: true, may: "write releases" };
@@ -110,12 +113,12 @@ function wantedBy(
     const event = EVENT_NEEDS[spec.on];
     if (event) want(event, subjects);
     if (spec.files !== undefined) want(RELEASE, subjects);
-    for (const each of [spec.handler, spec.fallback]) {
-      const need = each && "op" in each ? OP_NEEDS[each.op] : undefined;
-      if (!each || !("op" in each) || !need) continue;
-      const { cardId } = each.input as { readonly cardId?: unknown };
-      want(need, graph.cards.has(cardId as CardId) ? cards.filter(({ id }) => id === cardId) : subjects);
-    }
+    if (buildsCommit(spec)) want(CHECKS, subjects);
+    if (spec.fallback !== undefined) want(ACTIONS, subjects);
+    const need = spec.handler.kind === "op" ? OP_NEEDS[spec.handler.op] : undefined;
+    if (spec.handler.kind !== "op" || !need) continue;
+    const { cardId } = spec.handler.input as { readonly cardId?: unknown };
+    want(need, graph.cards.has(cardId as CardId) ? cards.filter(({ id }) => id === cardId) : subjects);
   }
   return wanted;
 }

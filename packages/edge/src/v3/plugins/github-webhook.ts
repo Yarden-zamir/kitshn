@@ -74,6 +74,8 @@ export type WebhookFact =
       readonly pusher: string;
     })
   | (FactRepo & { readonly kind: "tagged"; readonly tag: string; readonly sha: string })
+  /** "Re-run" of one check of kitshn. Without `check`: "Re-run all" of the commit. */
+  | (FactRepo & { readonly kind: "again"; readonly check: string | null; readonly sha: string })
   | (FactRepo & {
       readonly kind: "pr_synced";
       readonly pr: number;
@@ -95,6 +97,10 @@ const ZERO_SHA = /^0+$/;
 
 const record = (value: unknown): Record<string, unknown> | null => (isRecord(value) ? value : null);
 const text = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
+const shaOf = (value: unknown): string | null => {
+  const sha = text(value);
+  return sha !== null && SHA.test(sha) && !ZERO_SHA.test(sha) ? sha : null;
+};
 const numericId = (value: unknown): string | null =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? String(value) : null;
 
@@ -119,14 +125,17 @@ export function webhookFact(event: string, body: unknown): WebhookFact | null {
   if (repo === null) return null;
   if (event === "push") {
     const ref = text(payload["ref"]);
-    const sha = text(payload["after"]);
-    if (ref === null || sha === null || !SHA.test(sha) || ZERO_SHA.test(sha) || payload["deleted"] === true)
-      return null;
-    const beforeText = text(payload["before"]);
-    const before =
-      beforeText !== null && SHA.test(beforeText) && !ZERO_SHA.test(beforeText) ? beforeText : null;
+    const sha = shaOf(payload["after"]);
+    if (ref === null || sha === null || payload["deleted"] === true) return null;
+    const before = shaOf(payload["before"]);
     if (ref.startsWith("refs/tags/") && ref.length > "refs/tags/".length)
-      return { ...repo, kind: "tagged", tag: ref.slice("refs/tags/".length), sha };
+      return {
+        ...repo,
+        kind: "tagged",
+        tag: ref.slice("refs/tags/".length),
+        // An annotated tag is an object of its own, and `after` names that. `head_commit` is the commit behind it.
+        sha: shaOf(record(payload["head_commit"])?.["id"]) ?? sha,
+      };
     if (!ref.startsWith("refs/heads/") || ref.length === "refs/heads/".length) return null;
     const pusher = record(payload["pusher"]);
     return {
@@ -138,6 +147,13 @@ export function webhookFact(event: string, body: unknown): WebhookFact | null {
       before,
       pusher: text(pusher?.["name"]) ?? text(record(payload["sender"])?.["login"]) ?? "unknown",
     };
+  }
+  if ((event === "check_run" || event === "check_suite") && payload["action"] === "rerequested") {
+    const about = record(payload[event]);
+    const sha = shaOf(about?.["head_sha"]);
+    const check = text(about?.["external_id"]);
+    if (sha === null || (event === "check_run" && check === null)) return null;
+    return { ...repo, kind: "again", check: event === "check_run" ? check : null, sha };
   }
   if (event === "pull_request") {
     const action = text(payload["action"]);

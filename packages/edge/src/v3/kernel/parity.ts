@@ -120,6 +120,7 @@ export async function parityRoute(request: Request, path: string, context: Parit
       reach: reachableCards(context).map((card) => card.id),
     });
   if (path === "/api/jobs" && method === "GET") return jobs(request, context);
+  if (path.startsWith(RUN_PREFIX) && method === "GET") return runOf(path.slice(RUN_PREFIX.length), context);
   if (path === "/api/notifications" && method === "GET") return notifications(context);
   if (path === "/api/notifications/mute" && method === "POST") return mute(request, context);
   if (path === "/api/push" && method === "GET") return pushDevices(context);
@@ -241,6 +242,21 @@ function jobs(request: Request, context: ParityContext): Response {
       return job === null ? [] : [{ ...job, callerName: nameOf(context.graph, job.caller) }];
     }),
   });
+}
+
+const RUN_PREFIX = "/api/jobs/run/";
+/** Where the link of a check goes (events/commit-check): the card of a run, and the Job of its newest attempt. */
+function runOf(run: string, context: ParityContext): Response {
+  const [found] = context.sql
+    .exec<{ card: string; job: string | null }>(
+      `SELECT json_extract(d.event, '$.subject') AS card, j.id AS job
+       FROM deliveries d LEFT JOIN jobs j ON j.id = d.id || '_' || d.attempt WHERE d.id = ?`,
+      run,
+    )
+    .toArray();
+  return found === undefined || !reachableCards(context).some(({ id }) => id === found.card)
+    ? error(404, "not-found", "There is no such run, or you may not see it. kitshn keeps a run for a week.")
+    : Response.json({ cardId: found.card, jobId: found.job });
 }
 
 // ── Notifications ───────────────────────────────────────────────────────────

@@ -116,7 +116,7 @@ const pulls = { ...pushes, on: "github.pr_synced" };
 /** Subscribes, and answers what is still missing. */
 async function subscribe(object: string, spec: object = pushes, who = ana) {
   const answer = await op(object, who, "subscriptions.create", spec);
-  expect(answer).toMatchObject({ ok: true });
+  expect(answer.error?.message).toBeUndefined();
   return (answer.data?.["github"] ?? []) as string[];
 }
 /** What Health reads. */
@@ -312,9 +312,15 @@ describe("what a person reads", () => {
   it("names each missing permission, and only those that a subscription needs", async () => {
     const object = await seed();
     github.app = { events: [], permissions: { contents: "read" } };
-    const dispatch = { op: "github.dispatch", input: { cardId: "shop", workflow: "pr.yml" } };
-    expect(await subscribe(object, { ...pulls, fallback: { when: "untrusted-fork", ...dispatch } })).toEqual([
-      `GitHub does not tell kitshn about pull requests yet. The GitHub App may not start workflows yet. Set Pull requests to Read-only, set Actions to Read and write and tick Pull request on ${SETTINGS}/permissions.`,
+    await addMachine(object, "mac");
+    const command = { ...pulls, runOn: "mac", handler: { kind: "command", run: "make" } };
+    expect(await subscribe(object, { ...command, fallback: "pr.yml" })).toEqual([
+      `GitHub does not tell kitshn about pull requests yet. The GitHub App may not write checks and start workflows yet. Set Pull requests to Read-only, set Checks to Read and write, set Actions to Read and write and tick Pull request on ${SETTINGS}/permissions.`,
+    ]);
+    github.app.permissions = { pull_requests: "read", checks: "write" };
+    github.app.events = ["pull_request"];
+    expect(await subscribe(object, command)).toEqual([
+      `The GitHub App may not start workflows yet. Set Actions to Read and write on ${SETTINGS}/permissions.`,
     ]);
     github.app = { ...ENOUGH, permissions: { ...ENOUGH.permissions, checks: "read" } };
     const check = { op: "github.set_check_run", input: { cardId: "shop" } };
@@ -325,7 +331,7 @@ describe("what a person reads", () => {
 
   it("asks for the right to write a release only for a build with files", async () => {
     const object = await seed();
-    github.app = { events: [], permissions: {} };
+    github.app = { events: [], permissions: { checks: "write" } };
     await addMachine(object, "mac");
     const tagged = {
       on: "github.tagged",

@@ -11,3 +11,9 @@
 .card-events .ops-item {
   flex-wrap: wrap;
 }
+.card-events .ops-item a {
+  color: var(--ink);
+  font-weight: 700;
+  white-space: nowrap;
+  text-underline-offset: 3px;
+}

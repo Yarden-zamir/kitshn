@@ -90,8 +90,6 @@ export type {
   EventOpInput,
   EventOpName,
   EventOpOutput,
-  Fallback,
-  FallbackWhen,
   Handler,
   OfflineTrigger,
   Outcome,
