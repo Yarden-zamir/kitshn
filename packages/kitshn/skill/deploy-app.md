@@ -62,7 +62,7 @@ Use `runsOn` for the first deploy from GitHub Actions. It selects a machine from
 
 With `source: true`, commit the files first. The CLI streams a Git archive of the recipe directory at HEAD, excluding `.env` and `.env.*`. Keep secrets out of tracked files. The machine needs the runtime and dependencies. Symlinks are refused. Each upload gets a fresh directory. Older directories stay on disk so existing Jobs can finish. Use `KITSHN_DATA_DIR` for data that survives redeployment. Without `source`, the command uses files already on the machine and defaults to the data directory.
 
-The CLI configures Actions after starting the service. If configuration fails, the service can already be running with the previous Actions. Set `actions: {}` to clear them. Omitting the field leaves them alone. Run `kitshn do <card> sync` between ticks. Check Jobs for command output and `kitshn logs <card> --plugin service --tail 50` for the supervised process. A successful start confirms process launch. Check the app endpoint separately. After a daemon restart, redeploy services that report `needs-env`.
+The CLI configures Actions after starting the service. If configuration fails, the service can already be running with the previous Actions. Set `actions: {}` to clear them. Omitting the field leaves them alone. Run `kitshn do <card> sync` between ticks. Check Jobs for command output and `kitshn logs <card> --plugin service --tail 50` for the supervised process. A successful start confirms process launch. Check the app endpoint separately. An update of kitshn does not touch a running service. After a reboot, a crash or a manual restart of the daemon, redeploy services that report `needs-env`.
 
 ## Serve an app only on the LAN
 
