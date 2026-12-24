@@ -1014,6 +1014,42 @@ describe("the data and the source of a Compose app (#868)", () => {
     expect(mount("/m")).toBe(join(folder, "mounts", "media"));
   });
 
+  it("keeps the data of before also when its name looks like a file", async () => {
+    const { data, host, folder, mount } = app();
+    const start = (...volumes: string[]) =>
+      deployApp(host, at("shop", { ...input, compose: web(...volumes) }));
+    mkdirSync(join(folder, "data", "index.v1"), { recursive: true });
+    writeFileSync(join(folder, "data", "pg.db"), "rows");
+    mkdirSync(join(folder, "mounts", "cache.v2"), { recursive: true });
+    await start(
+      "./data/pg.db:/db",
+      "./data/index.v1:/i",
+      "./logs/new.log:/l",
+      "./cache.v2:/c",
+      "./app.conf:/f",
+    );
+    expect(readFileSync(mount("/db"), "utf8")).toBe("rows");
+    expect(["/db", "/i", "/l", "/c"].map(mount)).toEqual(
+      ["data/pg.db", "data/index.v1", "logs/new.log", "mounts/cache.v2"].map((path) => join(folder, path)),
+    );
+    // Nobody knows whether this one is a file or a folder.
+    expect(mount("/f")).toContain("/src-");
+
+    // An approval can name the folder by its real path, and only that spelling passes the guard.
+    const media = join(folder, "media.v1");
+    mkdirSync(media);
+    onTestFinished(
+      setComposeContainment(data, {
+        hostAccess: () => [`bind:${realpathSync(media)}`],
+        meshProxies: () => [],
+        bridge: () => null,
+        places: () => false,
+      }),
+    );
+    await start("./media.v1:/m");
+    expect(mount("/m")).toBe(realpathSync(media));
+  });
+
   it("mounts ./data beside other folders, gives two services one folder, and backs all of them up", async () => {
     const { deploy, folder, host, mount } = app();
     const compose = `${web("./data:/data", "./data-2:/two", "./uploads:/u", "./db:/db")}  worker:

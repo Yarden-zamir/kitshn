@@ -704,8 +704,8 @@ export function releaseSettings(
  * A relative folder that the source of a deploy does not have is data of the app: `./data` becomes its data folder,
  * `./logs` its log folder, and `./uploads` becomes `mounts/uploads` beside them, because no folder that the app can
  * write to may hold another mount. Git keeps no empty folder, so one with only a `.gitkeep` counts as missing too.
- * Changes the settings of `up`. A missing path that is named like a file stays: Compose does not say which of the two
- * it is.
+ * Changes the settings of `up`. A missing path that is named like a file stays, unless it lies in `./data` or `./logs`
+ * or the app has it already: Compose does not say which of the two it is.
  */
 function placeFolders(
   settings: unknown,
@@ -715,13 +715,15 @@ function placeFolders(
   emit: (text: string) => void,
 ): void {
   const [root, from] = [realpathOnDisk(source.cwd), realpathOnDisk(source.projectDir)];
-  const mounts = join(appFolder, "mounts");
+  const isOwn = (path: string) => ["data", "logs"].some((name) => under(path, join(from, name)));
   const place = (path: string) => {
     // Before every deploy sent a bundle, an app without a build had its folders right here, each with an approval.
     const before = join(appFolder, relative(root, path));
-    if ([before, realpathOnDisk(before)].some((each) => allowed.includes(`bind:${each}`))) return before;
-    const own = ["data", "logs"].some((name) => under(path, join(from, name)));
-    return own ? join(appFolder, relative(from, path)) : join(mounts, relative(root, path));
+    const approved = [before, realpathOnDisk(before)].find((each) => allowed.includes(`bind:${each}`));
+    if (approved !== undefined) return approved;
+    return isOwn(path)
+      ? join(appFolder, relative(from, path))
+      : join(appFolder, "mounts", relative(root, path));
   };
   for (const [name, service] of Object.entries(recordOf(recordOf(settings)["services"])))
     for (const volume of ((recordOf(service)["volumes"] ?? []) as unknown[]).map(recordOf)) {
@@ -733,10 +735,9 @@ function placeFolders(
         source.build &&
         found?.isDirectory() === true &&
         readdirSync(path).every((entry) => /^\.(git)?(keep|ignore)$/.test(entry));
-      const taken = found === undefined ? /\/(\.env[^/]*|[^/]+\.[^/.]+)$/.test(path) : !empty;
-      // Without a build, the source is the folder of the app: `./mounts` in it gets a folder like any other name.
-      if (!taken || under(path, realpathOnDisk(mounts)))
-        volume["source"] = place(path).replaceAll("$", "$$$$");
+      const looksLikeFile = /\/(\.env[^/]*|[^/]+\.[^/.]+)$/.test(path);
+      const taken = found ? !empty : looksLikeFile && !isOwn(path) && !existsSync(place(path));
+      if (!taken) volume["source"] = place(path).replaceAll("$", "$$$$");
       else if (source.build && volume["read_only"] !== true && found?.isDirectory())
         emit(
           `kitshn: warning: ${name} can write to ./${relative(from, path)}, which comes with the source, so the next deploy does not get those changes. Add :ro, or mount a folder that the source does not have.\n`,
@@ -1118,7 +1119,7 @@ async function rolloutIn(
     [
       ...compose(project, "--project-directory", source.projectDir, "-f", "-", "up", "-d"),
       ...(blueGreen ? ["--wait", "--wait-timeout", String(timeoutSeconds)] : []),
-      ...(source.build ? ["--build"] : []),
+      source.build ? "--build" : "--no-build",
       "--remove-orphans",
     ],
     (chunk) => emit(decoder.decode(chunk, { stream: true })),

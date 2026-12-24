@@ -114,7 +114,7 @@ import { askNames, type Asked } from "./ask-names.ts";
 import type { AskSpec } from "./asks.ts";
 import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
-import { bundlePlace, deployExtras, hostAccessIn, suggestShows } from "../plugins/deploy-shows.ts";
+import { bundleOf, bundlePlace, deployExtras, hostAccessIn, suggestShows } from "../plugins/deploy-shows.ts";
 import { holdsTopRoom } from "./state.ts";
 import type { HostClaim, HostClaimant } from "./zones.ts";
 import {
@@ -351,7 +351,7 @@ export function syncProxyLinks(
       sql,
       writer,
       caller.memberId,
-      `compose.deploy ${cardId}: proxies ${wanted.join(", ") || "none"}`,
+      `deploy.start ${cardId}: proxies ${wanted.join(", ") || "none"}`,
       now,
       null,
     );
@@ -404,9 +404,6 @@ export function withHostAccess(config: JsonObject, next: readonly string[] | und
   const { hostAccess: _old, ...rest } = config;
   return next.length === 0 ? rest : { ...rest, hostAccess: [...next] };
 }
-
-/** The `actions` of a deploy input: missing keeps the Actions of the card, `{}` removes them. */
-export const DeployActions = Schema.Struct({ actions: Schema.optionalKey(RecipeActions) });
 
 /**
  * K-906: the preview fields of a Compose deploy. Production is never limited: a card that is no preview gets neither
@@ -1634,8 +1631,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             );
           }
           const op = "compose.deploy_bundle";
-          // The preview fields come from the card alone (`previewDeployOf`), never from the caller's bundle.
-          const { previewGroup: _group, previewLimits: _limits, ...bundle } = input.bundle;
           // Opens the Session first, so an offline machine fails before anything changes on the card.
           const grant = await bridge.sessionOp(
             placeId,
@@ -1655,8 +1650,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 cardId: input.cardId,
                 caller: daemonCaller(loadGraph(sql), caller.memberId),
                 input: {
-                  ...bundle,
-                  hostnames: [...input.hostnames],
+                  ...bundleOf(input),
                   ...previewDeployOf(card, input.previewLimits),
                 },
               },

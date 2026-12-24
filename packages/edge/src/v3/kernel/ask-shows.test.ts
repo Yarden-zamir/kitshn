@@ -588,6 +588,9 @@ const ROWS: readonly (readonly [name: string, input: object, says: readonly stri
         recipeKey: "app",
         dump: null,
         envNames: ["LOG", "TOKEN"],
+        // The machine never gets these two from a caller, so a wrong value cannot hide the rest.
+        previewGroup: 7,
+        previewLimits: "none",
       },
     },
     ["Compose file: compose.yaml", "Variables: LOG, TOKEN"],

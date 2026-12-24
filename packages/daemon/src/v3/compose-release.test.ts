@@ -532,7 +532,7 @@ describe("compose releases", () => {
     >;
     expect(back).toMatchObject({ releaseTag: tags[1], previousReleaseTag: tags[2], commit: "abcdef1234567" });
     const up = upOf(calls).at(-1);
-    expect(up?.argv).not.toContain("--build");
+    expect(up?.argv).toContain("--no-build");
     const file = join(data, "apps", "shop", "releases", tags[1]!, "compose.yaml");
     expect(commandsOf(calls)).toContain(`docker compose -p shop -f ${file} config --format json`);
     expect(up?.options?.env?.["TOKEN"]).toBe("s3cret");
