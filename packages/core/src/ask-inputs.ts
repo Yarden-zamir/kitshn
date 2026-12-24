@@ -150,6 +150,8 @@ export interface AskNames {
    * know.
    */
   held(cardId: string, key: string, use: "app" | "previews"): "secret" | "value" | null | undefined;
+  /** When the version that runs now came, or null when kitshn does not know. */
+  versionAt(cardId: string): number | null;
   /** Whether kitshn keeps a backup of the card. */
   backedUp(cardId: string): boolean;
   /** When that one was set. null: there is none, nobody knows when, or not everybody may know. */
@@ -401,10 +403,19 @@ export const addresses = parts(
     return [deciding(said`Address: ${list}`), ...(list.length > 0 ? openApp(targetOf(input), names) : [])];
   },
 );
-/** The place of `cardId` for a call that stops or removes the app: where it answers now, and then no more. */
-export const STOPS = parts((cardId: string, _input: unknown, names) => {
+const stopsAnswering = (cardId: string, names: AskNames): Lines => {
   const hosts = names.hostnames(cardId);
   return hosts.length === 0 ? [] : [deciding(said`It stops answering at: ${hosts}`)];
+};
+/** The place of `cardId` for a call that stops the app: where it answers now, and then no more. */
+export const STOPS = parts((cardId: string, _input: unknown, names) => stopsAnswering(cardId, names));
+/** The same for a call that removes it. The time of the version makes a newer one ask again. */
+export const REMOVES = parts((cardId: string, _input: unknown, names) => {
+  const at = names.versionAt(cardId);
+  return [
+    ...(at === null ? [] : [deciding(said`Removes the version from ${timeText(at)}.`)]),
+    ...stopsAnswering(cardId, names),
+  ];
 });
 /** The same for a deploy that keeps the addresses of the app when it names none. */
 export const keptAddresses = parts((hosts: readonly string[] | undefined, input: unknown, names) =>

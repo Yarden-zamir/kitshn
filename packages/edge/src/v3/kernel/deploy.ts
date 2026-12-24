@@ -138,6 +138,7 @@ import {
   PluginError,
   callOp,
   onCard,
+  stillAllowed,
   type Plugin,
   type PluginCaller,
   type Need,
@@ -2081,8 +2082,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               `kitshn cannot redeploy ${input.cardId} by itself. Run in its repo: ${way.command}`,
             );
         },
-        async run({ caller }, input) {
+        async run(context, input) {
+          const { caller } = context;
           const way = await redeployWay(input, caller);
+          stillAllowed(context);
           if (way.release !== null) {
             const { memberId, passkey = false, commandId, cause } = caller;
             const started = await way.machine(

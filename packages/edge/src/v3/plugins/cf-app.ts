@@ -12,7 +12,7 @@ import {
   READS,
   lost,
   type Shows,
-  STOPS,
+  REMOVES,
   TARGET,
   decides,
   deciding,
@@ -611,8 +611,9 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         ...onCard("control"),
         job: "teardown",
         lowersAccess: true,
-        shows: { cardId: STOPS },
+        shows: { cardId: REMOVES },
         after: lost("The Worker script and its KV namespaces go for good."),
+        beforeAsk: ({ cardId }) => void scriptOf(cardId),
         async run(_context, input) {
           await retireWorker(
             config.api,

@@ -118,6 +118,7 @@ import {
 import * as store from "../db/store.ts";
 import { signedOutAt, siteLoginApps } from "./content.ts";
 import { MachineAccess } from "./machine-access.ts";
+import { noSuchRelease } from "./ask-names.ts";
 import { clientGrants } from "./client-grants.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { appKey, lanCardsOf } from "../reconcile/plan.ts";
@@ -125,6 +126,7 @@ import {
   CardIdSchema,
   PluginError,
   callOp,
+  stillAllowed,
   type Need,
   type Plugin,
   type PluginCaller,
@@ -2417,6 +2419,11 @@ export class ConnectBridge {
         // The page could not say what it does, and the machine would refuse it.
         if (asks && sent.wrong) throw new PluginError("invalid", sent.wrong);
         if (asks) checkPlace();
+        if (asks && name === COMPOSE_ROLLBACK_OP && !plugin.external) {
+          const { releaseTag } = rawInput as { readonly releaseTag?: unknown };
+          const problem = noSuchRelease(this.ctx.storage.sql, graph, cardId, releaseTag);
+          if (problem) throw new PluginError("invalid", problem);
+        }
         if (asks && name === SERVICE_PUBLISH_OP) this.requireFiles(placeId, rawInput);
       },
       ...(HOST_COMMAND_OPS.has(name) ? { requirementOps: ["exec.run"] } : {}),
@@ -2474,6 +2481,7 @@ export class ConnectBridge {
               const chosen = plugin.external ? {} : (context.chosenRelease ?? {});
               if (takesEnv) {
                 const env = await storedEnv(context.caller);
+                stillAllowed(context);
                 return this.call(placeId, {
                   ...message(context.caller.memberId),
                   input: { ...rawInput, ...chosen, env: env.values, secretKeys: env.secretKeys },

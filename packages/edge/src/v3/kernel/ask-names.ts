@@ -121,6 +121,19 @@ export function previousRelease(sql: SqlStorage, graph: Graph, cardId: CardId): 
   return live.find((each) => each.revision !== current)?.revision ?? null;
 }
 
+/** Why this rollback of a Compose app starts nothing, as far as kitshn knows its releases, or null. */
+export function noSuchRelease(sql: SqlStorage, graph: Graph, cardId: CardId, tag: unknown): string | null {
+  const card = graph.cards.get(cardId);
+  const known = card && Option.getOrNull(deployState(capabilityConfig(card, "workload")?.["deploy"]));
+  if (!known) return null;
+  const kept = known.retainedReleases;
+  const found =
+    tag === undefined ? previousRelease(sql, graph, cardId) !== null : kept.some((each) => each === tag);
+  return found
+    ? null
+    : `${cardId} keeps no release ${tag === undefined ? "before the current one" : String(tag)}. Kept: ${kept.join(", ") || "none"}.`;
+}
+
 const RELEASE_FIELDS: Readonly<Record<string, string>> = {
   "compose.rollback": "releaseTag",
   "site.rollback": "release",
@@ -352,6 +365,12 @@ function plainNames(
     held(cardId, key, use) {
       const row = valueRow(cardId, key, use);
       return row && (row.encrypted ? "secret" : "value");
+    },
+    versionAt(cardId) {
+      const came = store
+        .jobsOfCard(sql, cardId, ["deploy", "rollback"])
+        .find((job) => job.state === "succeeded");
+      return came === undefined ? null : (came.endedAt ?? came.createdAt);
     },
     backedUp: (cardId) => restorePoints(sql, cardId as CardId).some(({ state }) => state === "succeeded"),
     setAt: (cardId, key, use) => valueRow(cardId, key, use)?.setAt ?? null,

@@ -1969,6 +1969,63 @@ describe("running apps under a share that needs two approvals", () => {
     saveRecipe(f.storage, "42", "acme/shop", { at: 1, ...RECIPE });
   };
   const shop = { cardId: "shop" };
+  const ended = (
+    f: Fixture,
+    kind: "backup" | "deploy",
+    state: "failed" | "succeeded",
+    cardId = "shop",
+    at = Date.now(),
+  ) =>
+    putJob(f.sql, {
+      id: [cardId, kind, state, at].join(),
+      placeId: "box",
+      cardId,
+      kind,
+      caller: "owner",
+      state,
+      progress: { runId: state },
+      summary: null,
+      createdAt: at,
+      endedAt: at,
+    });
+
+  for (const [name, input] of [
+    ["service.remove", { cardId: "svc" }],
+    ["site.remove", { cardId: "pages" }],
+    ["compose.remove", { ...shop, volumes: false }],
+    ["cf-app.teardown", { cardId: "api" }],
+  ] as const)
+    scenario(`${name} asks again when a newer version runs since the approvals`, async (f) => {
+      running(f);
+      ended(f, "deploy", "succeeded", input.cardId, Date.UTC(2026, 11, 24, 10));
+      const remove = () => f.op("bot", name, input);
+      const asked = await remove();
+      expect((await f.view("jo", asked.askId!))!.effects).toContain(
+        "Removes the version from 24 Dec 2026, 10:00:00 UTC.",
+      );
+      await both(f, asked.askId);
+      ended(f, "deploy", "succeeded", input.cardId, Date.UTC(2026, 11, 24, 11));
+      const next = await remove();
+      expect(next).toMatchObject(asks);
+      expect(next.askId).not.toBe(asked.askId);
+    });
+
+  for (const [name, input] of [
+    ["compose.rollback", shop],
+    ["deploy.redeploy", shop],
+    ["backup.run", shop],
+    ["backup.restore", { ...shop, runId: "run-1", paths: ["data"] }],
+  ] as const)
+    scenario(`${name} does nothing when the access ends while it prepares`, async (f) => {
+      running(f);
+      const send = () => f.op("bot", name, input);
+      await both(f, (await send()).askId);
+      // The approvals are used up first, and only then it reads keys.
+      f.sql.exec(`CREATE TRIGGER pauses AFTER UPDATE OF closed ON request_parents
+        BEGIN INSERT OR REPLACE INTO meta (key, value) VALUES ('${PAUSE_MODE_KEY}', 'pause'); END`);
+      expect((await send()).error?.message).toContain("before it was done");
+      expect(f.sites.calls).toEqual([]);
+    });
 
   scenario("restarts, rolls back and removes an app once each", async (f) => {
     running(f);
@@ -2005,6 +2062,9 @@ describe("running apps under a share that needs two approvals", () => {
       expect(error?.message, name).toContain(says);
     };
     await refused("compose.remove", shop, "volumes");
+    await refused("compose.rollback", { ...shop, releaseTag: "20200101000000-ccccccc" }, "keeps no release");
+    ended(f, "backup", "failed");
+    await refused("backup.restore", { ...shop, runId: "failed", paths: ["data"] }, "did not succeed");
     f.sites.offline = true;
     await refused("backup.run", shop, "is not connected");
     f.sql.exec("DELETE FROM plugin_kv");
@@ -2025,23 +2085,10 @@ describe("running apps under a share that needs two approvals", () => {
       "Deletes the volumes.",
       "kitshn keeps no backup of this app.",
     ]);
-    const ended = (state: "failed" | "succeeded") =>
-      putJob(f.sql, {
-        id: state,
-        placeId: "box",
-        cardId: "shop",
-        kind: "backup",
-        caller: "owner",
-        state,
-        progress: { runId: state },
-        summary: null,
-        createdAt: Date.now(),
-        endedAt: Date.now(),
-      });
-    ended("failed");
+    ended(f, "backup", "failed");
     expect((await remove()).askId).toBe(asked.askId);
     await both(f, asked.askId);
-    ended("succeeded");
+    ended(f, "backup", "succeeded");
     const next = await remove();
     expect(next).toMatchObject(asks);
     expect(next.askId).not.toBe(asked.askId);

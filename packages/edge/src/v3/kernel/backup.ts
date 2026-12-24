@@ -19,7 +19,15 @@ import { Option, Schema } from "effect";
 import type { JobCommand } from "../../../../daemon/src/v3/protocol.ts";
 import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
-import { CardIdSchema, PluginError, callOp, onCard, type Plugin } from "../plugins/contract.ts";
+import {
+  CardIdSchema,
+  PluginError,
+  callOp,
+  onCard,
+  stillAllowed,
+  type OpContext,
+  type Plugin,
+} from "../plugins/contract.ts";
 import { placeOfClient, type ConnectBridge } from "./connect.ts";
 import { executionContext, jobAudience, type Broadcast } from "./events.ts";
 import { pauseModeOf } from "./op.ts";
@@ -268,8 +276,10 @@ export function backups(config: BackupConfig): Backups {
     kind: "backup" | "restore",
     runs: { readonly [key: string]: string },
     command: (password: string) => JobCommand,
+    context?: OpContext,
   ): Promise<string> {
     const password = await backupPassword(config.key, cardId);
+    if (context) stillAllowed(context);
     // From here on synchronous: the row exists before any `jobResult` of the daemon can arrive.
     // K-1504: checked again after the await, so a pause that came meanwhile still stops the job.
     if (pauseModeOf(sql) !== "off") throw new PluginError("paused", "kitshn is paused.");
@@ -316,21 +326,32 @@ export function backups(config: BackupConfig): Backups {
     now: number,
     cardId: CardId,
     commandId?: string,
+    context?: OpContext,
   ) {
     const runId = crypto.randomUUID() as CardId;
-    const jobId = await dispatch(caller, cause, commandId, now, cardId, "backup", { runId }, (password) => ({
-      kind: "backup",
+    const jobId = await dispatch(
+      caller,
+      cause,
+      commandId,
+      now,
       cardId,
-      runId,
-      password,
-      // K-1818: the daemon refuses at 8 GB, from the size that the last daily measure found. The files of visitors do
-      // not count, so strangers who fill a Site cannot stop the backups of every app.
-      bucketBytes:
-        Number(store.getMeta(sql, BUCKET_BYTES_KEY) ?? 0) -
-        ((JSON.parse(store.getMeta(sql, BUCKET_PARTS_KEY) ?? "{}") as Partial<StorageParts>).uploads ?? 0),
-      // K-1817: prune once a week, on Sundays (UTC).
-      prune: new Date(now).getUTCDay() === 0,
-    }));
+      "backup",
+      { runId },
+      (password) => ({
+        kind: "backup",
+        cardId,
+        runId,
+        password,
+        // K-1818: the daemon refuses at 8 GB, from the size that the last daily measure found. The files of visitors do
+        // not count, so strangers who fill a Site cannot stop the backups of every app.
+        bucketBytes:
+          Number(store.getMeta(sql, BUCKET_BYTES_KEY) ?? 0) -
+          ((JSON.parse(store.getMeta(sql, BUCKET_PARTS_KEY) ?? "{}") as Partial<StorageParts>).uploads ?? 0),
+        // K-1817: prune once a week, on Sundays (UTC).
+        prune: new Date(now).getUTCDay() === 0,
+      }),
+      context,
+    );
     return { jobId, runId };
   }
 
@@ -370,6 +391,7 @@ export function backups(config: BackupConfig): Backups {
             context.now,
             input.cardId,
             context.caller.commandId,
+            context,
           ),
       }),
       restore: callOp({
@@ -396,7 +418,15 @@ export function backups(config: BackupConfig): Backups {
           ]),
         },
         after: BY_CALL,
-        beforeAsk,
+        beforeAsk(input, memberId, asks) {
+          beforeAsk(input, memberId, asks);
+          const point = restorePoints(sql, input.cardId).find(({ runId }) => runId === input.runId);
+          if (asks && point && point.state !== "succeeded")
+            throw new PluginError(
+              "invalid",
+              `The backup ${input.runId} did not succeed, so it restores nothing.`,
+            );
+        },
         async run(context, input) {
           // K-1820: the daemon first keeps the current state as this run, so the restore can be undone.
           const beforeRunId = crypto.randomUUID() as CardId;
@@ -417,6 +447,7 @@ export function backups(config: BackupConfig): Backups {
               password,
               paths: input.paths,
             }),
+            context,
           );
           return { jobId, runId: beforeRunId };
         },

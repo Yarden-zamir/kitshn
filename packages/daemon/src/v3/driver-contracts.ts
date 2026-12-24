@@ -12,6 +12,7 @@ import {
   type Aftermath,
   MASKS,
   PLUMBING,
+  REMOVES,
   STOPS,
   TARGET,
   addressText,
@@ -294,7 +295,7 @@ export const machineOps = {
     Schema.Null,
     "Remove a Compose app and optionally its volumes.",
     {
-      cardId: STOPS,
+      cardId: REMOVES,
       volumes: parts((volumes: boolean | undefined, input: unknown, names) =>
         volumes !== true
           ? [deciding(said`Keeps the volumes.`)]
@@ -345,7 +346,7 @@ export const machineOps = {
     empty,
     empty,
     "Remove a service.",
-    { cardId: STOPS },
+    { cardId: REMOVES },
     lost("Undo in History does not bring the service back."),
     true,
   ),
@@ -394,7 +395,7 @@ export const machineOps = {
     empty,
     empty,
     "Remove a Site from a machine.",
-    { cardId: STOPS },
+    { cardId: REMOVES },
     lost("Undo in History does not bring the files of the Site back."),
     true,
   ),
