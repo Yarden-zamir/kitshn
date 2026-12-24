@@ -73,9 +73,9 @@ export async function runTlsHelper(): Promise<void> {
       near.write(reply({ ok: true }));
       near.pipe(far).pipe(near);
     });
-    far.on("error", (error: Error) => {
+    far.on("error", (error: NodeJS.ErrnoException) => {
       if (far.authorized) near.destroy();
-      else near.end(reply({ ok: false, error: errorText(error) }));
+      else near.end(reply({ ok: false, error: error.message || (error.code ?? "no connection") }));
     });
     far.on("close", () => near.destroySoon());
     near.on("close", () => {

@@ -19,7 +19,7 @@ import { Agent, type RequestOptions, createServer as createHttp, request } from 
 import { createServer as createHttps } from "node:https";
 import { createServer as createTls } from "node:tls";
 import { type AddressInfo, type Server, connect } from "node:net";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { compileDaemon, releaseDefines } from "../../scripts/compile.ts";
@@ -476,6 +476,17 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
             ];
           }),
         );
+        const helpers = () =>
+          spawnSync("ps", ["-axo", "pid=,ppid=,stat=,comm="], { encoding: "utf8" })
+            .stdout.split("\n")
+            .map((line) => line.trim().split(/\s+/))
+            .filter(([, parent, stat, name]) => {
+              return Number(parent) === daemon.pid && !stat!.startsWith("Z") && basename(name!) === "kitshn";
+            })
+            .map(([pid]) => Number(pid));
+        const helper = helpers();
+        expect(helper).toHaveLength(1);
+
         const refusedBefore = plugin.refused.length;
         const asked = PACES.flatMap((pace) => [
           ask("mesh", pace, get({ ...mesh, agent: false }), stop.signal),
@@ -504,9 +515,9 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
           expect([name, closed, wrong, got]).toEqual([name, null, [], sent]);
           expect(sent).toBeGreaterThan(200);
         }
-        // One helper had all streams to the other machine, over every version.
-        const helpers = readdirSync(data).filter((name) => name.startsWith("h."));
-        expect(helpers).toHaveLength(1);
+        // One process had all streams to the other machine, over every version, and it is still the first one.
+        expect(helpers()).toEqual(helper);
+        expect(readdirSync(data).filter((name) => name.startsWith("h."))).toHaveLength(1);
         stop.abort();
         const seen = await Promise.all(asked);
         console.log(JSON.stringify(seen, null, 1), plugin.lists.length, "registrations");

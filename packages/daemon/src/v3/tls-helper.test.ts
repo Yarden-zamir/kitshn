@@ -87,6 +87,8 @@ describe.skipIf(process.platform === "win32")("the TLS helper", () => {
     const { helper } = helperFor(far.cert);
     await expect(helper.open("localhost", far.port)).rejects.toThrow(/altname|ERR_TLS|identity/i);
     expect(far.seen.text).toBe("");
+    // Where nobody listens, the log needs the reason too.
+    await expect(helper.open("localhost", 9)).rejects.toThrow("ECONNREFUSED");
   });
 
   it("serves nobody but the daemon, and only the address that the daemon named, once", async () => {
