@@ -109,7 +109,7 @@ import { mcpStdio } from "./mcp-stdio.ts";
 import { syncRun } from "./sync-run.ts";
 import { fallbackProblems } from "./fallback-workflow.ts";
 import { syncSubscriptions } from "./subscription-sync.ts";
-import { toolArguments, toolCall, toolList, type McpTarget } from "./tool.ts";
+import { toolArguments, toolCall, toolDescriptors, toolList, type McpTarget } from "./tool.ts";
 import { send } from "./send.ts";
 import { clip, paste, systemClipboard } from "./clip.ts";
 import { isLocalSshAgent, sshAgentCommand } from "./ssh-agent.ts";
@@ -119,7 +119,7 @@ import { listReadiness, ready } from "./ready.ts";
 import { discover, registering } from "./discover.ts";
 import { logLimitError, validateCommand, SHARE_FILE } from "./grammar.ts";
 import { publish } from "./publish.ts";
-import { commandHelp, overview, unknownCommand, usageHint } from "./help.ts";
+import { commandHelp, overview, unknownCommand, unknownOp, usageHint } from "./help.ts";
 import { commandFirst, COMMAND_SPECS, specsNamed, type Scope } from "./commands.ts";
 import {
   COMPLETE_COMMAND,
@@ -1868,7 +1868,14 @@ async function inputText(io: CliIo, from: string): Promise<string> {
   return io.stdin();
 }
 
-async function op(client: OpClient, io: CliIo, name: string, json: string | undefined, options: CallOptions) {
+async function op(
+  client: OpClient,
+  mcp: McpTarget,
+  io: CliIo,
+  name: string,
+  json: string | undefined,
+  options: CallOptions,
+) {
   let input: unknown = {};
   if (json !== undefined) {
     try {
@@ -1878,7 +1885,17 @@ async function op(client: OpClient, io: CliIo, name: string, json: string | unde
       return usage(`The input of ${name} is not JSON: ${shown}`);
     }
   }
-  io.out(JSON.stringify(dataOf(client, name, await client.call(name, input, options)), null, 2));
+  const answer = await client.call(name, input, options);
+  if (!answer.ok && "error" in answer && answer.error.message === `No op ${name}.`) {
+    const { tools } = await toolDescriptors(mcp).catch(() => ({ tools: [] }));
+    return fail(
+      unknownOp(
+        name,
+        tools.map((tool) => tool.name),
+      ),
+    );
+  }
+  io.out(JSON.stringify(dataOf(client, name, answer), null, 2));
   return EXIT.ok;
 }
 
@@ -2478,7 +2495,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
           return usage("--input - reads stdin, so --body - cannot: give --body a file path.");
         const json = values.input === undefined ? rest[1] : await inputText(io, values.input);
         const body = values.body === undefined ? undefined : await openAsBlob(resolve(io.cwd, values.body));
-        return await op(client, io, name, json, body === undefined ? {} : { body });
+        return await op(client, mcp, io, name, json, body === undefined ? {} : { body });
       }
     }
   } catch (error) {
