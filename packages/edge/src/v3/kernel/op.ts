@@ -124,6 +124,7 @@ import {
   askBinding,
   askText,
   askTextOf,
+  labeledLines,
   renderAsk,
   type AskSpot,
   type AskText,
@@ -235,13 +236,21 @@ import { bindsOf } from "./ask-binds.ts";
 import { keepApprovals } from "./ask-keep.ts";
 import type { DeployName } from "./operation-references.ts";
 import type { DeployRequests } from "./operation-requests.ts";
-import { askNames, chosenRelease, inputsOf, type Asked, type Inputs } from "./ask-names.ts";
+import { allSee, askNames, chosenRelease, inputsOf, type Asked, type Inputs } from "./ask-names.ts";
 import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { awaitRoutesAgain } from "./site-retention.ts";
 import { limitedShare } from "./limited-share.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
 import { addMachineText, fittingPlaces, ownRepoId, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { oweRestart } from "./run-restarts.ts";
+import {
+  NOT_COMPARED,
+  changedLines,
+  keepVersionLines,
+  linesOfVersion,
+  saysOf,
+  type Says,
+} from "./version-lines.ts";
 import { beginStart, findStart, startHandle, startOf, stillOpen, type StartRow } from "./starts.ts";
 import { digest } from "../identity/session.ts";
 import {
@@ -1770,6 +1779,7 @@ export function gate(
       approval,
       call.inputs,
       askNames(storage.sql, graph, approval.approver as MemberId, now, caller.memberId),
+      allSee(graph, approval.approver as MemberId, now),
     )
   ) {
     command?.requireExactAsk(approval.id);
@@ -1891,8 +1901,23 @@ async function runPlugin(
     await combined?.prepare();
     if (rule.verdict === "refuse" && !combined?.readers(caller.memberId, call.requirements))
       return runPrepared(storage, caller, call, rawInput, now, plugins, {});
-    const { plan, live, running } = await op.starts!(call.input, pluginCaller(caller));
-    const deploy = { plan: digest(canonicalJson(plan)), live, combined };
+    const { plan, live, version, content, values, running } = await op.starts!(
+      call.input,
+      pluginCaller(caller),
+    );
+    // Keyed, so nobody can test a guess against them.
+    const keyed = (what: string, value: unknown) => askBinding(plugins.askKey, `${name}.${what}`, value);
+    const before = linesOfVersion(storage.sql, cardId, version);
+    const hidden = {
+      content: await keyed("content", content),
+      ...(values === undefined ? {} : { values: values === null ? null : await keyed("values", values) }),
+    };
+    // The page says whether a value changes, so the approval covers that. Which value it gets can still change.
+    const planOf = (same: boolean) => digest(canonicalJson(values == null ? plan : [plan, same]));
+    const goes = findStart(storage.sql, { card_id: cardId, op: name, caller: caller.memberId }, now);
+    // Once this deploy itself went live, the version from before is gone, and its record says what the page said.
+    const same = before ? before.values === hidden.values : goes?.plan === planOf(true);
+    const deploy = { plan: planOf(same), live, before, hidden, combined };
     if (running !== undefined) {
       if (isPaused(storage.sql)) throw new OpFailure("paused", PAUSED_MESSAGE);
       // Another deploy can be the one of somebody else, so its Job stays unnamed.
@@ -1953,7 +1978,13 @@ async function runPrepared(
   now: number,
   plugins: PluginRun,
   /** The deploy of this call: what its approval covers and what is live now. {}: whichever its caller started. */
-  deploy: { plan?: string; live?: string | null; combined?: DeployRequests | null | undefined } | null,
+  deploy: {
+    plan?: string;
+    live?: string | null;
+    before?: Says | null | undefined;
+    hidden?: Omit<Says, "lines">;
+    combined?: DeployRequests | null | undefined;
+  } | null,
 ): Promise<OpOutcome> {
   const { name } = call;
   const { text, spots } = pluginAskText(loadGraph(storage.sql), call, rawInput);
@@ -2033,7 +2064,22 @@ async function runPrepared(
   const { shows, input = call.input } = call.op.passesOn ?? {
     shows: (call.op.shows as AnyShows | undefined) ?? {},
   };
-  const inputs = inputsOf({ shows, ask: call.op.ask }, input);
+  const contract = { shows, ask: call.op.ask };
+  // Nobody reads these, so they hold ids: a Card can get another name between two versions.
+  const own = deploy?.hidden && {
+    ...deploy.hidden,
+    lines: labeledLines(contract, input, askNames(sql, graph, [], now, caller.memberId), false),
+  };
+  const says = own && saysOf(deploy.before, own.lines, deploy.hidden!);
+  const inputs: Inputs = own
+    ? (names, _titled, sees) => {
+        const shown = labeledLines(contract, input, names, false);
+        // The version from before can name an address of an app that one of the readers does not see.
+        return sees(cardTarget(same!.card_id))
+          ? changedLines(deploy.before, own, shown)
+          : [line.decides(NOT_COMPARED), ...shown];
+      }
+    : inputsOf(contract, input);
   let started = goesOn ? found : null;
   const begin = (approval: string | null) =>
     beginStart(sql, { ...same!, plan: deploy!.plan!, live: deploy!.live ?? null, approval }, now);
@@ -2112,7 +2158,7 @@ async function runPrepared(
       if (deploy?.plan) started ??= begin(used?.id ?? null);
       plugins.command?.dispatch(used?.id ?? started?.approval ?? undefined);
     });
-  const start = started && startHandle(sql, started, deploy?.live ?? null);
+  const start = started && startHandle(sql, started, deploy?.live ?? null, says);
   const authorized = () => {
     if (caller.current?.() === false || (waitsForResume && isPaused(sql))) return false;
     const current = loadGraph(sql);
@@ -2182,6 +2228,7 @@ async function runPrepared(
   });
   // As for the receipt of the call (commands.ts): only a version that Cloudflare named confirms it.
   const live = isRecord(output) && typeof output["observedVersion"] === "string";
+  if (live && says) keepVersionLines(sql, same!.card_id, output["observedVersion"] as string, says);
   if (live && started?.approval && !store.getAsk(sql, started.approval))
     plugins.combined?.()?.confirm(started.approval);
   const outcome = pluginResult(call, output);
@@ -2621,7 +2668,7 @@ export function describeAsk(
   const { undo, access } = ask.after;
   const headline = ask.headline ?? proposal.headline;
   const said = new Set(lines.map(({ text }) => text));
-  const inputs = ask.inputs?.(names, headline !== undefined) ?? [];
+  const inputs = ask.inputs?.(names, headline !== undefined, allSee(graph, readers, now)) ?? [];
   const review = classified([...lines, ...inputs.filter(({ text }) => !said.has(text))], {
     undo,
     access: access !== "graph" ? access : ask.gained === null ? null : accessOf(gained),
@@ -3170,11 +3217,16 @@ export function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, n
  * something else before it runs: a rollback to the release before this one after another deploy, or an address of an app
  * that everybody can open since. A request from before this rule holds no such lines (`spec.inputs`).
  */
-function saysTheSame(approval: store.Ask, inputs: Inputs, names: AskNames): boolean {
+function saysTheSame(
+  approval: store.Ask,
+  inputs: Inputs,
+  names: AskNames,
+  sees: Parameters<Inputs>[2],
+): boolean {
   const spec = decodeSpec(approval.spec);
   if (spec.inputs !== true) return true;
   const { effects = [], kinds = [], headline } = spec;
-  const now = new Set(inputs(names, headline !== undefined).map(({ text }) => text));
+  const now = new Set(inputs(names, headline !== undefined, sees).map(({ text }) => text));
   // `createAsk` leaves out an input that another line says already.
   return (
     effects.every((text, at) => !isInputLine(kinds[at]) || now.has(text)) &&

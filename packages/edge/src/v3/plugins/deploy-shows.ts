@@ -4,6 +4,8 @@ import {
   PRIVATE_ROOM_ID,
   addresses,
   decides,
+  deciding,
+  detail,
   details,
   hostAccessText,
   inside,
@@ -15,9 +17,11 @@ import {
   wireText,
   type AskLine,
   type AskNames,
+  type InputLine,
   type NewApp,
   type NewAppWire,
   type Place,
+  type Said,
   type Shows,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
@@ -47,34 +51,73 @@ interface DeployExtras {
   readonly hostAccess?: readonly string[];
 }
 
+/**
+ * A setting that stands on the card, so the card says what is in force now. More than a deploy changes it: another
+ * machine takes the rights on the old one away, for example. `now`: undefined when the call leaves it out.
+ */
+const onTheCard = (
+  now: readonly Said[] | undefined,
+  before: readonly Said[],
+  words: Readonly<Record<"now" | "keeps" | "none", Said>>,
+): readonly InputLine[] => {
+  const after = now ?? before;
+  const same = [after, before].map((all) =>
+    all
+      .map(({ text }) => text)
+      .sort()
+      .join("\n"),
+  );
+  if (same[0] === same[1])
+    return after.length === 0 && now === undefined
+      ? []
+      : [
+          {
+            ...deciding(
+              after.length === 0 ? said`${words.now}: ${words.none}` : said`${words.keeps}: ${after}`,
+            ),
+            compared: "same",
+          },
+        ];
+  const was = before.length === 0 ? said`` : said` (before: ${before})`;
+  return [
+    { ...deciding(said`${words.now}: ${after.length === 0 ? words.none : after}${was}`), compared: "change" },
+  ];
+};
+
 export const deployExtras: {
   readonly [K in keyof DeployExtras]-?: Place<DeployExtras[K] | undefined, unknown>;
 } = {
   actions: allActions,
-  hostAccess: decides.line((settings: readonly string[] | undefined, input: unknown, names: AskNames) => {
-    if (settings !== undefined)
-      return said`Its containers may use of the machine: ${settings.length === 0 ? said`nothing more than usual` : settings.map(hostAccessText)}`;
-    const kept = hostAccessIn(names.config(targetOf(input), "workload"));
-    return kept.length === 0
-      ? null
-      : said`Its containers keep what they may use of the machine: ${kept.map(hostAccessText)}`;
-  }),
-  proxies: decides.line((ids: readonly string[] | undefined, input: unknown, names: AskNames) => {
+  hostAccess: parts((settings: readonly string[] | undefined, input: unknown, names) =>
+    onTheCard(
+      settings?.map(hostAccessText),
+      hostAccessIn(names.config(targetOf(input), "workload")).map(hostAccessText),
+      {
+        now: said`Its containers may use of the machine`,
+        keeps: said`Its containers keep what they may use of the machine`,
+        none: said`nothing more than usual`,
+      },
+    ),
+  ),
+  proxies: parts((ids: readonly string[] | undefined, input: unknown, names) => {
     // It runs the code of a pull request, so `syncProxyLinks` gives it none.
     if (names.preview(targetOf(input)))
       return ids === undefined || ids.length === 0
-        ? null
-        : said`It is a preview, so it gets none of the proxies of the app.`;
-    const cards = (ids ?? names.proxies(targetOf(input))).map((id) => names.card(id));
-    if (ids !== undefined) return said`Calls outside APIs through: ${cards}`;
-    return cards.length === 0 ? null : said`Keeps calling outside APIs through: ${cards}`;
+        ? []
+        : [deciding(said`It is a preview, so it gets none of the proxies of the app.`)];
+    const called = (all: readonly string[]) => all.map((id) => names.card(id));
+    return onTheCard(ids && called(ids), called(names.proxies(targetOf(input))), {
+      now: said`Calls outside APIs through`,
+      keeps: said`Keeps calling outside APIs through`,
+      none: said`(none)`,
+    });
   }),
-  proxyAliases: details(
-    "Name for a proxy",
-    (aliases: DeployExtras["proxyAliases"], _input: unknown, names: AskNames) =>
-      Object.keys(aliases ?? {})
-        .sort()
-        .map((alias) => said`${alias} for ${names.card(aliases![alias]!)}`),
+  proxyAliases: parts((aliases: DeployExtras["proxyAliases"], input: unknown, names) =>
+    (input as DeployExtras).proxies === undefined && names.proxies(targetOf(input)).length > 0
+      ? [{ ...detail(said`The names for its proxies stay the same.`), keeps: true }]
+      : Object.keys(aliases ?? {})
+          .sort()
+          .map((alias) => detail(said`Name for a proxy: ${alias} for ${names.card(aliases![alias]!)}`)),
   ),
   previewLimits: details("Limits of its previews", (limits: RecipePreviewLimits | undefined) =>
     limits === undefined
