@@ -341,6 +341,7 @@ function plainNames(
       const row = store.getValue(sql, cardId, use === "app" ? key : overrideKey(key));
       return row && (row.encrypted ? "secret" : "value");
     },
+    backedUp: (cardId) => restorePoints(sql, cardId as CardId).some(({ state }) => state === "succeeded"),
     backupTime: (cardId, runId) =>
       restorePoints(sql, cardId as CardId).find((point) => point.runId === runId)?.at ?? null,
   };

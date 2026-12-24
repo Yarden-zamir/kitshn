@@ -27,6 +27,7 @@ function page(op: string, actions: Actions | null | undefined, before: Actions =
     starts: () => [],
     machine: () => null,
     held: () => undefined,
+    backedUp: () => false,
     backupTime: () => null,
   };
   const { shows } = all[op]!;

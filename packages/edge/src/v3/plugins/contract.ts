@@ -310,6 +310,8 @@ interface OpBase<I extends Schema.Top> {
    * the refused call starts no Job. `asks`: the call needs an approval, a new one or one that it already has.
    */
   beforeAsk?(input: I["Type"], memberId: MemberId, asks: boolean): void;
+  /** The same for what takes time to find out. It throws, and only a caller who would ask reads why. */
+  ready?(input: I["Type"], caller: PluginCaller): Promise<unknown>;
   /**
    * After authorization and before any run or Ask, check readiness and return redacted effects for one-time consent.
    * `memberId` is the caller.

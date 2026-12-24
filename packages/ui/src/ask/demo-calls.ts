@@ -125,7 +125,7 @@ const CALLS: readonly Call[] = [
     "compose.remove control on card:old-forum",
     {
       headline: null,
-      lines: [line.decides("Deletes the volumes.")],
+      lines: [line.decides("Deletes the volumes."), line.decides("kitshn keeps no backup of this app.")],
       undo: { lost: "The app and the data in its volumes go for good." },
       access: "none",
     },

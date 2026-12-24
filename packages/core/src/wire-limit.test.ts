@@ -38,7 +38,9 @@ it("names only what the share covers", () => {
     "With these requirements, kitshn refuses this without asking anyone: accounts.",
   );
   // A pattern that is wider or narrower than the one of the list.
-  expect(limit(TWO, { level: "control", ops: ["site.*"] })).toContain("starting, stopping and removing apps");
+  expect(limit(TWO, { level: "control", ops: ["site.*"] })).toContain(
+    "going back in time with the data of a Site",
+  );
   expect(limit(TWO, { level: "view", ops: null })).toBe(
     "With these requirements, kitshn refuses this without asking anyone: schedules, events and webhooks; reading logs and data.",
   );

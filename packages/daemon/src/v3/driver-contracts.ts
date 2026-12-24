@@ -12,11 +12,13 @@ import {
   type Aftermath,
   MASKS,
   PLUMBING,
+  STOPS,
   TARGET,
   addressText,
   addresses,
   command,
   decides,
+  deciding,
   details,
   inside,
   keptAddresses,
@@ -27,6 +29,7 @@ import {
   sizeText,
   spanText,
   targetOf,
+  type Place,
   type Shows,
 } from "@kitshn/core";
 import { BEAM_OP, MAX_BEAM_BYTES } from "kitshn/beam";
@@ -138,7 +141,7 @@ const call = <F extends Schema.Struct.Fields, O extends Schema.Top>(
   output: O,
   description: string,
   /** Where each input stands on the page of the request. A machine never sends it. */
-  shows: Shows<Schema.Struct<F>["Type"]>,
+  shows: Shows<Schema.Struct<F>["Type"]> & { readonly cardId?: Place<string, unknown> },
   /** What an approval of a call leaves behind, which the Worker shows. A machine never sends it. */
   after: After<Schema.Struct<F>["Type"]>,
   lowersAccess = false,
@@ -290,7 +293,19 @@ export const machineOps = {
     RemoveInput,
     Schema.Null,
     "Remove a Compose app and optionally its volumes.",
-    { volumes: decides.when("Deletes the volumes.", "Keeps the volumes.") },
+    {
+      cardId: STOPS,
+      volumes: parts((volumes: boolean | undefined, input: unknown, names) =>
+        volumes !== true
+          ? [deciding(said`Keeps the volumes.`)]
+          : [
+              deciding(said`Deletes the volumes.`),
+              ...(names.backedUp(targetOf(input))
+                ? []
+                : [deciding(said`kitshn keeps no backup of this app.`)]),
+            ],
+      ),
+    },
     ({ volumes }) =>
       lost(
         volumes === true
@@ -324,13 +339,13 @@ export const machineOps = {
     BY_CALL,
   ),
   "service.start": call("control", empty, serviceChange, "Start a service.", {}, BY_CALL),
-  "service.stop": call("control", empty, serviceChange, "Stop a service.", {}, BY_CALL, true),
+  "service.stop": call("control", empty, serviceChange, "Stop a service.", { cardId: STOPS }, BY_CALL, true),
   "service.remove": call(
     "control",
     empty,
     empty,
     "Remove a service.",
-    {},
+    { cardId: STOPS },
     lost("Undo in History does not bring the service back."),
     true,
   ),
@@ -379,7 +394,7 @@ export const machineOps = {
     empty,
     empty,
     "Remove a Site from a machine.",
-    {},
+    { cardId: STOPS },
     lost("Undo in History does not bring the files of the Site back."),
     true,
   ),

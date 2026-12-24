@@ -150,6 +150,8 @@ export interface AskNames {
    * know.
    */
   held(cardId: string, key: string, use: "app" | "previews"): "secret" | "value" | null | undefined;
+  /** Whether kitshn keeps a backup of the card. */
+  backedUp(cardId: string): boolean;
   /** When a backup run started, or null when kitshn keeps no such run. */
   backupTime(cardId: string, runId: string): number | null;
 }
@@ -397,6 +399,11 @@ export const addresses = parts(
     return [deciding(said`Address: ${list}`), ...(list.length > 0 ? openApp(targetOf(input), names) : [])];
   },
 );
+/** The place of `cardId` for a call that stops or removes the app: where it answers now, and then no more. */
+export const STOPS = parts((cardId: string, _input: unknown, names) => {
+  const hosts = names.hostnames(cardId);
+  return hosts.length === 0 ? [] : [deciding(said`It stops answering at: ${hosts}`)];
+});
 /** The same for a deploy that keeps the addresses of the app when it names none. */
 export const keptAddresses = parts((hosts: readonly string[] | undefined, input: unknown, names) =>
   addresses.lines(hosts ?? names.hostnames(targetOf(input)), input, names),

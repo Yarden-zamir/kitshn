@@ -95,7 +95,7 @@ export interface BackupConfig {
   /** K-1815: the Worker secret `KITSHN_BACKUP_KEY`, from which each card's repository password comes. */
   readonly key: string;
   readonly sql: SqlStorage;
-  readonly bridge: Pick<ConnectBridge, "sendJob">;
+  readonly bridge: Pick<ConnectBridge, "sendJob" | "connected">;
   readonly publish: (events: readonly Broadcast[]) => void;
 }
 
@@ -241,6 +241,20 @@ export interface Backups {
 export function backups(config: BackupConfig): Backups {
   const { sql, bridge, publish } = config;
 
+  const offline = (cardId: CardId) =>
+    new PluginError("offline", `The machine of ${cardId} is not connected. Try again when it is online.`);
+  function placeFor(cardId: CardId): CardId {
+    const card = store.getCard(sql, cardId);
+    if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
+    const placeId = machinePlace(card);
+    if (placeId === null) throw new PluginError("invalid", `Card ${cardId} runs on no machine.`);
+    return placeId;
+  }
+  /** Nobody is asked for a Job that no machine takes now. */
+  const beforeAsk = ({ cardId }: { readonly cardId: CardId }, _member: string, asks: boolean) => {
+    if (asks && !bridge.connected(placeFor(cardId))) throw offline(cardId);
+  };
+
   /**
    * Sends one job to the place of `cardId` and records its row, with the run ids in `progress` so a later restore
    * finds them. Nothing is written when the machine is offline or kitshn is paused.
@@ -259,16 +273,9 @@ export function backups(config: BackupConfig): Backups {
     // From here on synchronous: the row exists before any `jobResult` of the daemon can arrive.
     // K-1504: checked again after the await, so a pause that came meanwhile still stops the job.
     if (pauseModeOf(sql) !== "off") throw new PluginError("paused", "kitshn is paused.");
-    const card = store.getCard(sql, cardId);
-    if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
-    const placeId = machinePlace(card);
-    if (placeId === null) throw new PluginError("invalid", `Card ${cardId} runs on no machine.`);
+    const placeId = placeFor(cardId);
     const id = newJobNumber();
-    if (!bridge.sendJob(placeId, id, command(password)))
-      throw new PluginError(
-        "offline",
-        `The machine of ${cardId} is not connected. Try again when it is online.`,
-      );
+    if (!bridge.sendJob(placeId, id, command(password))) throw offline(cardId);
     const job: store.Job = {
       id: String(id),
       // The machine itself for a machine card, whose own `placeId` is null.
@@ -355,6 +362,7 @@ export function backups(config: BackupConfig): Backups {
         ...onCard("control"),
         shows: { cardId: TARGET },
         after: BY_CALL,
+        beforeAsk,
         run: (context, input) =>
           backup(
             context.caller.memberId,
@@ -382,9 +390,13 @@ export function backups(config: BackupConfig): Backups {
               ? said`a time that kitshn does not know (${id})`
               : said`${timeText(at)} (${id})`;
           }),
-          paths: decides("Replaces what is there now at"),
+          paths: decides.line((paths: readonly string[]) => [
+            said`Replaces what is there now at: ${paths}`,
+            said`First kitshn keeps what is there now as another backup.`,
+          ]),
         },
         after: BY_CALL,
+        beforeAsk,
         async run(context, input) {
           // K-1820: the daemon first keeps the current state as this run, so the restore can be undone.
           const beforeRunId = crypto.randomUUID() as CardId;

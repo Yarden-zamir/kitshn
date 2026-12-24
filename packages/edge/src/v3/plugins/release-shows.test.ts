@@ -33,6 +33,7 @@ const names = (features: ActiveConfig = {}, open = false): AskNames => ({
   starts: () => [],
   machine: () => null,
   held: () => undefined,
+  backedUp: () => false,
   backupTime: () => null,
 });
 /** The page of `manifest` on a machine, after `before` or as the first version. */

@@ -10,6 +10,7 @@ import {
   notAsked,
   openUploads,
   proveSession,
+  type JsonObject,
   type MemberId,
   type RequestView,
   type WireRequirement,
@@ -21,10 +22,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
-import { addMemberEdge, putCard, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
+import { addMemberEdge, putCard, putJob, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
+import { saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
 import type { WorkflowRun } from "../src/v3/plugins/github-app.ts";
@@ -116,6 +118,8 @@ async function fixture(state: DurableObjectState) {
     current: null as string | null,
     compose: null as string | null,
     calls: [] as string[],
+    offline: false,
+    inputs: [] as unknown[],
     plugins: null as object[] | null,
   };
   class Integrated extends ProductionKitshnV3 {
@@ -145,13 +149,18 @@ async function fixture(state: DurableObjectState) {
     }
     protected override deployBridge() {
       const bridge = super.deployBridge() as ConnectBridge;
-      bridge.connected = () => true;
+      bridge.connected = () => !sites.offline;
       if (sites.plugins)
         Object.assign(bridge, {
           socketOf: () => ({ socket: { send() {} }, attachment: { plugins: sites.plugins } }),
         });
-      bridge.call = async (_place, { op }) => {
+      bridge.sendJob = (_place, _id, { kind }) => {
+        sites.calls.push(kind);
+        return true;
+      };
+      bridge.call = async (_place, { op, input }) => {
         sites.calls.push(op);
+        sites.inputs.push(input);
         return { records: [] };
       };
       bridge.machineCall = async (_place, _card, name, _member, input) => {
@@ -436,6 +445,7 @@ async function fixture(state: DurableObjectState) {
     flags,
     workers,
     sites,
+    storage: state.storage,
     awake,
     unguarded,
     shareAll,
@@ -1560,30 +1570,25 @@ describe("secrets and values under a share that needs two approvals", () => {
   });
 });
 
+/** The call asks both, runs once after them, and then asks again. */
+const once = async (f: Fixture, name: string, input: object, page: RegExp, more: { body?: string } = {}) => {
+  const send = () => f.op("bot", name, input, more.body);
+  const asked = await send();
+  expect(asked, name).toMatchObject({ ...asks, identityRequest: true });
+  const seen = await f.view("jo", asked.askId!);
+  expect([seen!.text, ...seen!.effects].join("\n"), name).toMatch(page);
+  await f.approve("owner", asked.askId);
+  expect((await send()).askId, name).toBe(asked.askId);
+  await f.approve("jo", asked.askId);
+  const done = await send();
+  expect(done, name + JSON.stringify(done)).toMatchObject({ ok: true });
+  const again = await send();
+  expect(again.ok && again.data, name).toBe(false);
+  expect(again.askId, name).not.toBe(asked.askId);
+  return done;
+};
+
 describe("settings and Site data under a share that needs two approvals", () => {
-  /** The call asks both, runs once after them, and then asks again. */
-  const once = async (
-    f: Fixture,
-    name: string,
-    input: object,
-    page: RegExp,
-    more: { body?: string } = {},
-  ) => {
-    const send = () => f.op("bot", name, input, more.body);
-    const asked = await send();
-    expect(asked, name).toMatchObject({ ...asks, identityRequest: true });
-    const seen = await f.view("jo", asked.askId!);
-    expect([seen!.text, ...seen!.effects].join("\n"), name).toMatch(page);
-    await f.approve("owner", asked.askId);
-    expect((await send()).askId, name).toBe(asked.askId);
-    await f.approve("jo", asked.askId);
-    const done = await send();
-    expect(done, name + JSON.stringify(done)).toMatchObject({ ok: true });
-    const again = await send();
-    expect(again.ok && again.data, name).toBe(false);
-    expect(again.askId, name).not.toBe(asked.askId);
-    return done;
-  };
   const cardId = "site";
 
   scenario("changes the features and the data of a Site once each", async (f) => {
@@ -1716,12 +1721,135 @@ describe("settings and Site data under a share that needs two approvals", () => 
   });
 });
 
+const RECIPE = {
+  source: { commit: "abc1234", sha256: "f".repeat(64) },
+  inputs: {
+    zone: "example.com",
+    zones: ["example.com"],
+    repo: { owner: "acme", name: "shop", slug: "shop" },
+  },
+  apps: { app: { env: {} } },
+  cards: { app: "shop" },
+};
+describe("running apps under a share that needs two approvals", () => {
+  /** An app of each kind on the machine box. */
+  const running = (f: Fixture) => {
+    const place = { id: "box", roomId: "garden", capabilities: { place: { name: "box" } } };
+    putCard(f.sql, card("box", place));
+    const on = (id: string, workload: JsonObject) =>
+      putCard(f.sql, card(id, { roomId: "garden", placeId: "box", capabilities: { workload } }));
+    const deploy = {
+      activeRelease: "20261221100000-bbbbbbb",
+      retainedReleases: ["20261221100000-bbbbbbb", "20261220100000-aaaaaaa"],
+      strategy: "recreate",
+      commit: null,
+      at: 1,
+    };
+    on("shop", { driver: "compose", hostname: "shop.example.com", deploy });
+    on("svc", { driver: "service", hostnames: ["svc.example.com"] });
+    on("pages", { driver: "site", hostnames: ["pages.example.com"] });
+    const call = (plugin: string, names: string[], workload: string[]) => ({
+      plugin,
+      version: "3.0.0",
+      external: false,
+      capability: { workload },
+      ops: names.map((name) => ({ name: plugin + "." + name, mode: "call", level: "control" })),
+    });
+    f.sites.plugins = [
+      call("compose", ["restart", "rollback", "remove"], ["compose"]),
+      call("service", ["start", "stop", "remove"], ["service"]),
+      call("site", ["rollback", "remove"], ["site"]),
+    ];
+    saveRecipe(f.storage, "42", "acme/shop", { at: 1, ...RECIPE });
+  };
+  const shop = { cardId: "shop" };
+
+  scenario("restarts, rolls back and removes an app once each", async (f) => {
+    running(f);
+    await once(f, "compose.restart", shop, /every service of the app/);
+    await once(f, "compose.rollback", shop, /Starts the release of: 20 Dec 2026/);
+    // The machine gets the release that the page named.
+    expect(f.sites.inputs.at(-1)).toMatchObject({ releaseTag: "20261220100000-aaaaaaa" });
+    await once(f, "deploy.redeploy", shop, /Starts the release that runs now again/);
+    await once(f, "compose.remove", { ...shop, volumes: true }, /stops answering at: shop\.example\.com/);
+  });
+
+  scenario("starts, stops and removes a service and a Site on a machine once each", async (f) => {
+    running(f);
+    await once(f, "service.start", { cardId: "svc" }, /svc/);
+    await once(f, "service.stop", { cardId: "svc" }, /stops answering at: svc\.example\.com/);
+    await once(f, "service.remove", { cardId: "svc" }, /stops answering at: svc\.example\.com/);
+    await once(f, "site.rollback", { cardId: "pages" }, /does not know which one/);
+    await once(f, "site.remove", { cardId: "pages" }, /stops answering at: pages\.example\.com/);
+  });
+
+  scenario("backs up and restores an app, and takes a Worker down", async (f) => {
+    running(f);
+    await once(f, "backup.run", shop, /shop/);
+    const restore = { ...shop, runId: crypto.randomUUID(), paths: ["data"] };
+    await once(f, "backup.restore", restore, /keeps what is there now as another backup/);
+    await once(f, "cf-app.teardown", { cardId: "api" }, /api/);
+  });
+
+  scenario("asks nobody for what could not work after the approvals", async (f) => {
+    running(f);
+    const refused = async (name: string, input: object, says: string) => {
+      const { error, askId } = await f.op("bot", name, input);
+      expect(askId, name).toBeUndefined();
+      expect(error?.message, name).toContain(says);
+    };
+    await refused("compose.remove", shop, "volumes");
+    f.sites.offline = true;
+    await refused("backup.run", shop, "is not connected");
+    f.sql.exec("DELETE FROM plugin_kv");
+    await refused("compose.rollback", shop, "holds no stored recipe");
+    await refused("deploy.redeploy", shop, "Run in its repo");
+    expect(f.requests()).toEqual([]);
+    // Whoever may not ask learns none of this.
+    const { error } = await f.op("kim", "compose.rollback", shop);
+    expect(error?.message).not.toContain("recipe");
+  });
+
+  scenario("asks again when the app changed since it said what gets lost", async (f) => {
+    running(f);
+    const remove = () => f.op("bot", "compose.remove", { ...shop, volumes: true });
+    const asked = await remove();
+    expect((await f.view("jo", asked.askId!))!.effects).toEqual([
+      "It stops answering at: shop.example.com",
+      "Deletes the volumes.",
+      "kitshn keeps no backup of this app.",
+    ]);
+    const ended = (state: "failed" | "succeeded") =>
+      putJob(f.sql, {
+        id: state,
+        placeId: "box",
+        cardId: "shop",
+        kind: "backup",
+        caller: "owner",
+        state,
+        progress: { runId: state },
+        summary: null,
+        createdAt: Date.now(),
+        endedAt: Date.now(),
+      });
+    ended("failed");
+    expect((await remove()).askId).toBe(asked.askId);
+    await both(f, asked.askId);
+    ended("succeeded");
+    const next = await remove();
+    expect(next).toMatchObject(asks);
+    expect(next.askId).not.toBe(asked.askId);
+    expect((await f.view("jo", next.askId!))!.effects).toHaveLength(2);
+    expect(f.sites.calls).toEqual([]);
+  });
+});
+
 describe("a Worker under a share that needs two approvals", () => {
   scenario("asks nobody for what the list of refused kinds names", async (f) => {
     const cardId = "api";
     for (const [op, input] of [
-      ["backup.run", { cardId }],
-      ["cf-app.teardown", { cardId }],
+      ["site.go_back", { cardId, to: "2026-12-01T10:00:00Z" }],
+      ["deploy.recipe_save", { ...RECIPE, cards: { app: cardId } }],
       ["cf-app.logs", { cardId, text: "", from: 0, to: 1 }],
     ] as const) {
       const { what, why } = notAsked(op)!;

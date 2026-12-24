@@ -2168,6 +2168,10 @@ async function runPrepared(
       };
     }
   }
+  const unready = await call.op.ready?.(call.input, pluginCaller(caller)).then(
+    () => null,
+    (error: unknown) => ({ error }),
+  );
   const graph = loadGraph(sql);
   const replay = plugins.command?.replay();
   if (replay) return replay;
@@ -2259,9 +2263,10 @@ async function runPrepared(
             ...(call.op.joins ? { joins: () => call.op.joins!(call.input, caller.memberId) } : {}),
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
-            ...(call.op.beforeAsk
-              ? { beforeAsk: (asks: boolean) => call.op.beforeAsk!(call.input, caller.memberId, asks) }
-              : {}),
+            beforeAsk(asks) {
+              call.op.beforeAsk?.(call.input, caller.memberId, asks);
+              if (asks && unready) throw unready.error;
+            },
           },
           paused,
           now,
@@ -2280,7 +2285,7 @@ async function runPrepared(
   // which release is live.
   const target = call.requirements.find((need) => need.targetKind === "card");
   const chosen =
-    used === null || target?.targetKind !== "card"
+    (used === null && gated.id === null) || target?.targetKind !== "card"
       ? {}
       : chosenRelease(sql, graph, target.targetId, name, rawInput);
   const siteConfig = name === "site.configure";
