@@ -51,6 +51,7 @@ import {
   workloadIngress,
   workloadDriver,
   capabilityConfig,
+  deployingRepo,
   previewOf,
   recipeStartSaid,
   externalCapability,
@@ -1031,6 +1032,17 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 ...(caller.noAsk ? { noAsk: true } : {}),
                 now,
               });
+            }
+            // An app from before kitshn wrote this down does not say whose it is, but kitshn made its ID from that.
+            if (
+              !caller.preview &&
+              caller.oidcRepoId &&
+              repo !== null &&
+              deployingRepo(existing) === null &&
+              cardId === deriveAppCardId(caller.oidcRepoId, repo, input.key)
+            ) {
+              const whose = { repoId: caller.oidcRepoId, appKey: input.key };
+              store.patchCapabilityConfig(sql, cardId, "workload", (config) => ({ ...config, ...whose }));
             }
             return {
               cardId,
