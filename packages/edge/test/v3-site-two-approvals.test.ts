@@ -1602,7 +1602,7 @@ describe("settings and Site data under a share that needs two approvals", () => 
     );
   });
 
-  scenario("takes one uploaded file, and lets a visitor back in", async (f) => {
+  scenario("takes one uploaded file, lets a visitor back in, and deletes the files", async (f) => {
     const active = { uploads: { enabled: true, create: "use", read: "view" } };
     expect(await f.op("owner", "site.configure", { cardId, active })).toMatchObject({ ok: true });
     const body = "hello";
@@ -1618,6 +1618,7 @@ describe("settings and Site data under a share that needs two approvals", () => 
     const visitorId = "visitor-" + "0".repeat(40);
     await once(f, "site.block_visitor", { cardId, visitorId }, /block a visitor/);
     await once(f, "site.unblock_visitor", { cardId, visitorId }, /let a blocked visitor back/);
+    await once(f, "files.delete", { cardId, path: null }, /Deletes every file of the app/);
   });
 
   scenario("sets Actions and a proxy once each", async (f) => {
