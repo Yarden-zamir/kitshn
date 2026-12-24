@@ -1094,6 +1094,14 @@ describe("the bootstrap input check", () => {
 const joinPath = join(import.meta.dirname, "../../public/join");
 
 describe("the install and join scripts", () => {
+  it("asks for the same token permissions on the setup page and in the script (K-1202)", () => {
+    const link = (file: string) =>
+      /https:\/\/dash\.cloudflare\.com\/\?to=\/:account\/api-tokens[^"']+/
+        .exec(readFileSync(join(import.meta.dirname, file), "utf8"))![0]
+        .replaceAll("&amp;", "&");
+    expect(link("../../../../site/install/index.html")).toBe(link("../../public/install"));
+  });
+
   it.each([installPath, joinPath])("are POSIX sh: %s", (script) => {
     expect(spawnSync("sh", ["-n", script], { encoding: "utf8" }).status).toBe(0);
   });
