@@ -19,10 +19,6 @@ export const memoryText = (bytes: number) => inUnits(bytes, 1024, ["B", "KiB", "
 
 /** The largest upload to an Active Site. Cloudflare refuses a request body that is not much larger. */
 export const MAX_UPLOAD_BYTES = 100_000_000;
-/** All uploads of a site together, when `uploads.maxTotalBytes` is omitted. */
-export const DEFAULT_MAX_TOTAL_UPLOAD_BYTES = 250 * 1024 * 1024;
-/** All uploads of a site together, at most. */
-export const MAX_TOTAL_UPLOAD_BYTES = 1024 * 1024 * 1024;
 
 /** The largest gzipped source bundle of a deploy that a machine takes. */
 export const MAX_BUNDLE_BYTES = 256 * 1024 * 1024;

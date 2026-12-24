@@ -72,6 +72,41 @@ async function page(name: string, active: ActiveConfig = UPLOADS) {
   return { cardId, handle, upload, download };
 }
 
+describe("all uploads of a Site together", () => {
+  /** The Site holds this many files and bytes already. */
+  const holds = (cardId: string, items: number, bytes: number) =>
+    sqlOf(cardId, (sql) =>
+      sql.exec("INSERT OR REPLACE INTO site_usage (scope, items, bytes) VALUES ('', ?, ?)", items, bytes),
+    );
+  const GB = 1_000_000_000;
+
+  it("have no limit when the recipe sets none", async () => {
+    const { cardId, handle, upload } = await page("sum-none");
+    await holds(cardId, 10_000, 20 * GB);
+    expect((await upload("abc", 3)).status).toBe(201);
+    expect((await upload("abc", 3, await handle(), "recovery/upload")).status).toBe(201);
+    expect((await add(file(cardId, "abc"), "abc")).ok).toBe(true);
+    expect((await op("site.uploads_stats", { cardId })).data).toEqual({
+      count: 10_003,
+      totalBytes: 20 * GB + 9,
+    });
+  });
+
+  it.each([
+    ["more than an older version took", 2 * GB],
+    ["the most that an older version took", 1024 ** 3],
+  ])("keep the limit of the recipe, %s", async (_, maxTotalBytes) => {
+    const { cardId, upload } = await page(`sum-${maxTotalBytes}`, {
+      uploads: { enabled: true, maxTotalBytes },
+    });
+    await holds(cardId, 10_000, maxTotalBytes - 3);
+    expect((await upload("abcd", 4)).status).toBe(413);
+    expect((await upload("abc", 3)).status).toBe(201);
+    expect((await upload("a", 1)).status).toBe(413);
+    expect(await objects(cardId)).toHaveLength(1);
+  });
+});
+
 describe("a photo or video of a visitor", () => {
   it("comes back without its place, with the same length and every other byte, in each format", async () => {
     const { upload, download } = await page("place-gone");

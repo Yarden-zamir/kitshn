@@ -15,6 +15,7 @@ import {
   said,
   startSaid,
   strangersStart,
+  unlimitedSaid,
   type AnyShows,
   type AskLine,
   type AskNames,
@@ -236,9 +237,16 @@ function plainNames(
     starts(json) {
       const change = JSON.parse(json) as StartChange;
       const inRoom = "grant" in change && change.grant.targetKind === "room";
-      return strangersStart(graph, now, () => uploadHandlers(sql).map(shown), change).map((start) =>
-        startSaid(start, machine, inRoom ? (card(start.cardId) ?? said`${start.cardId}`) : null),
-      );
+      const siteOf = (id: CardId) => (inRoom ? (card(id) ?? said`${id}`) : null);
+      return [
+        // The page of a new app says itself what its uploads start (`recipeStartSaid`).
+        ...("newSite" in change
+          ? []
+          : strangersStart(graph, now, () => uploadHandlers(sql).map(shown), change).map((start) =>
+              startSaid(start, machine, siteOf(start.cardId)),
+            )),
+        ...unlimitedSaid(graph, now, change, siteOf),
+      ];
     },
     machine,
     author: () => authorOf(graph, caller),

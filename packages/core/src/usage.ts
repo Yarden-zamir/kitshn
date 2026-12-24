@@ -144,6 +144,8 @@ export function causeLabel(id: string): string {
 export interface StorageParts {
   readonly kinds: Readonly<Partial<Record<StorageKind, number>>>;
   readonly cards: readonly { readonly id: string; readonly bytes: number }[];
+  /** The part of `files` that visitors uploaded. Absent in a measure of an older version. */
+  readonly uploads?: number;
 }
 export type StorageKind = "sites" | "files" | "backups" | "other";
 

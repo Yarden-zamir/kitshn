@@ -23,7 +23,7 @@ import { EVENT_OP_NAMESPACES } from "./event-ops.ts";
 import { kernelOps } from "./ops.ts";
 import { Schema } from "effect";
 import { validFallback } from "./paths.ts";
-import { DEFAULT_MAX_TOTAL_UPLOAD_BYTES, MAX_TOTAL_UPLOAD_BYTES, MAX_UPLOAD_BYTES } from "./size.ts";
+import { MAX_UPLOAD_BYTES } from "./size.ts";
 import { capabilityConfig, secretReadOp, workloadDriver, type CardCapabilities } from "./card.ts";
 import { capabilityWrittenBy, rulesOf as capabilityRules } from "./capability-rules.ts";
 
@@ -276,7 +276,7 @@ export const MAX_LIST_LIMIT = 200;
 /** A page boundary also has to fit the site.rows_list input and an ordinary URL. */
 export const MAX_ROW_CURSOR_LENGTH = 200;
 export const DEFAULT_LIST_LIMIT = 50;
-export { DEFAULT_MAX_TOTAL_UPLOAD_BYTES, MAX_TOTAL_UPLOAD_BYTES, MAX_UPLOAD_BYTES };
+export { MAX_UPLOAD_BYTES };
 /** Maximum UTF-8 byte size for `site.export` and `site.import` snapshots. */
 export const MAX_EXPORT_BYTES = 16 * 1024 * 1024;
 /** The R2 folder of the uploads of a site card, below its own prefix `files/<cardId>/`. Static uploads may not use it. */
@@ -557,10 +557,10 @@ export const queryLevel = (query: QueryConfig) => query.level ?? "view";
  */
 export const UploadsConfigSchema = Schema.Struct({
   enabled: Schema.Boolean,
-  /** No cap of kitshn's own when missing; Cloudflare still caps a request at `MAX_UPLOAD_BYTES`. */
+  /** `MAX_UPLOAD_BYTES` when missing, about what Cloudflare takes in one request. */
   maxBytes: Schema.optionalKey(Count(100 * 1024 ** 2)),
-  /** Total R2 bytes across all uploads of this site. Defaults to `DEFAULT_MAX_TOTAL_UPLOAD_BYTES`. */
-  maxTotalBytes: Schema.optionalKey(Count(MAX_TOTAL_UPLOAD_BYTES)),
+  /** All uploads of this site together. No limit when missing. */
+  maxTotalBytes: Schema.optionalKey(Count(Number.MAX_SAFE_INTEGER)),
   read: Schema.optionalKey(Schema.Literals(["view", "use", "control"])),
   create: Schema.optionalKey(Schema.Literals(["use", "control"])),
   delete: Schema.optionalKey(Schema.Literals(["author", "author | control", "control"])),
@@ -572,7 +572,7 @@ export type UploadsConfig = typeof UploadsConfigSchema.Type;
 /** The bytes that one upload and all uploads together may hold. */
 export const uploadLimitsOf = (uploads: UploadsConfig) => ({
   file: Math.min(uploads.maxBytes ?? MAX_UPLOAD_BYTES, MAX_UPLOAD_BYTES),
-  total: Math.min(uploads.maxTotalBytes ?? DEFAULT_MAX_TOTAL_UPLOAD_BYTES, MAX_TOTAL_UPLOAD_BYTES),
+  total: uploads.maxTotalBytes ?? Infinity,
 });
 
 const SlugNames = (noun: string) =>
@@ -1712,7 +1712,7 @@ export interface SiteUpload {
   readonly createdAt: number;
 }
 
-export type UploadCommit = SiteUpload | "count" | "quota" | "invalid" | "removed";
+export type UploadCommit = SiteUpload | "quota" | "invalid" | "removed";
 export type UploadStage = "full" | "busy" | "invalid" | "ready" | "replay" | "recovery-limit";
 export type UploadDeleteResult =
   | { readonly ok: true; readonly upload: SiteUpload }
@@ -2069,8 +2069,8 @@ export interface ActiveSiteBackend {
     sql: string,
     params: Readonly<Record<string, SqlParam>>,
   ): Promise<QueryResult | { readonly problem: string }>;
-  /** Records an upload; returns `"count"` or `"quota"` when the site hits its count or byte cap. */
-  recordUpload(upload: SiteUpload, maxTotalBytes?: number, quota?: string): Promise<"ok" | "count" | "quota">;
+  /** Records an upload, or answers `"quota"` when all uploads together would pass `maxTotalBytes`. */
+  recordUpload(upload: SiteUpload, maxTotalBytes?: number, quota?: string): Promise<"ok" | "quota">;
   getUpload(id: string): Promise<SiteUpload | null>;
   /** Checks the rule against the stored upload and removes its row; the caller deletes the R2 object. */
   deleteUpload(id: string, rule: RowRule, caller: RuleCaller): Promise<UploadDeleteResult>;

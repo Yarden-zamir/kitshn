@@ -13,6 +13,7 @@ import {
   type CardId,
   type Graph,
 } from "@kitshn/core";
+import { UPLOADS_DIR } from "@kitshn/core/active-site";
 import type { StorageKind, StorageParts } from "@kitshn/core/usage";
 import { Option, Schema } from "effect";
 import type { JobCommand } from "../../../../daemon/src/v3/protocol.ts";
@@ -188,6 +189,7 @@ export async function measureBucket(
   bucket: BucketLister,
 ): Promise<StorageParts & { readonly bytes: number }> {
   let bytes = 0;
+  let uploads = 0;
   const kinds: Partial<Record<StorageKind, number>> = {};
   const cards = new Map<string, number>();
   let cursor: string | undefined;
@@ -195,7 +197,8 @@ export async function measureBucket(
     const page = await bucket.list(cursor === undefined ? {} : { cursor });
     for (const { key, size } of page.objects) {
       bytes += size;
-      const [prefix = "", cardId] = key.split("/");
+      const [prefix = "", cardId, folder] = key.split("/");
+      if (prefix === "files" && `${folder}/` === UPLOADS_DIR) uploads += size;
       const kind = Object.hasOwn(STORAGE_KINDS, prefix) ? STORAGE_KINDS[prefix]! : "other";
       kinds[kind] = (kinds[kind] ?? 0) + size;
       if (kind !== "other" && cardId) cards.set(cardId, (cards.get(cardId) ?? 0) + size);
@@ -203,7 +206,7 @@ export async function measureBucket(
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor !== undefined);
   const largest = [...cards].sort((a, b) => b[1] - a[1]).slice(0, STORED_CARDS);
-  return { bytes, kinds, cards: largest.map(([id, size]) => ({ id, bytes: size })) };
+  return { bytes, uploads, kinds, cards: largest.map(([id, size]) => ({ id, bytes: size })) };
 }
 
 /**
@@ -313,8 +316,11 @@ export function backups(config: BackupConfig): Backups {
       cardId,
       runId,
       password,
-      // K-1818: the daemon refuses at 8 GB, from the size that the last daily measure found.
-      bucketBytes: Number(store.getMeta(sql, BUCKET_BYTES_KEY) ?? 0),
+      // K-1818: the daemon refuses at 8 GB, from the size that the last daily measure found. The files of visitors do
+      // not count, so strangers who fill a Site cannot stop the backups of every app.
+      bucketBytes:
+        Number(store.getMeta(sql, BUCKET_BYTES_KEY) ?? 0) -
+        ((JSON.parse(store.getMeta(sql, BUCKET_PARTS_KEY) ?? "{}") as Partial<StorageParts>).uploads ?? 0),
       // K-1817: prune once a week, on Sundays (UTC).
       prune: new Date(now).getUTCDay() === 0,
     }));

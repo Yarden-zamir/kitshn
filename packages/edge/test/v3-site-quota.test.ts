@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
 import { drainSubmissions } from "../src/v3/site/submissions.ts";
 import { MAX_ROWS_PER_COLLECTION, type RowWrite, type SiteUpload } from "@kitshn/core/active-site";
-import { MAX_UPLOADS, SiteData } from "../src/v3/shared/site-data.ts";
+import { SiteData } from "../src/v3/shared/site-data.ts";
 import { removeUsageSchema, removeRevisions, checkCompoundIndexes } from "./site-conformance.ts";
 
 const caller = { level: "use", principalId: "writer" } as const;
@@ -77,26 +77,43 @@ it("fills a collection with linear total work and recovers one slot on deletion"
   });
 }, 30000);
 
-it("bounds the count and byte checks for a full upload directory", async () => {
+it("bounds the byte check for many uploads", async () => {
+  const FILES = 10_000;
   await runInDurableObject(env.SITE_DO!.getByName("file-cost"), (_, { storage }) => {
     const { data, cost, clear } = measured(storage);
     clear();
-    for (let i = 0; i < MAX_UPLOADS; i++) {
+    for (let i = 0; i < FILES; i++) {
       if (data.recordUpload(upload(String(i))) !== "ok") throw new Error("early upload refusal");
     }
-    expect(cost().reads).toBeLessThanOrEqual(4 * MAX_UPLOADS);
-    expect(cost().writes).toBeLessThanOrEqual(3 * MAX_UPLOADS + 1);
-    expect(data.recordUpload(upload("extra"))).toBe("count");
+    expect(cost().reads).toBeLessThanOrEqual(4 * FILES);
+    expect(cost().writes).toBeLessThanOrEqual(3 * FILES + 1);
     expect(data.deleteUpload("0", "author", caller).ok).toBe(true);
-    expect(data.recordUpload(upload("extra", 2), MAX_UPLOADS)).toBe("quota");
-    expect(data.recordUpload(upload("extra", 2), MAX_UPLOADS + 1)).toBe("quota");
+    expect(data.recordUpload(upload("extra", 2), FILES)).toBe("quota");
+    expect(data.recordUpload(upload("extra", 2), FILES + 1)).toBe("quota");
     data.retireUploads(["0"]);
-    expect(data.recordUpload(upload("extra", 2), MAX_UPLOADS + 1)).toBe("ok");
+    expect(data.recordUpload(upload("extra", 2), FILES + 1)).toBe("ok");
     const reopened = measured(storage);
     reopened.clear();
-    expect(reopened.data.uploadStats()).toEqual({ count: MAX_UPLOADS, totalBytes: MAX_UPLOADS + 1 });
+    expect(reopened.data.uploadStats()).toEqual({ count: FILES, totalBytes: FILES + 1 });
     expect(reopened.cost().reads).toBeLessThan(5);
     expect(reopened.cost().writes).toBe(0);
+  });
+}, 30000);
+
+it("refuses an export whose list of uploads alone is too large for one answer", async () => {
+  await runInDurableObject(env.SITE_DO!.getByName("long-list"), (_, { storage }) => {
+    const { data } = measured(storage);
+    const add = (from: number, to: number) =>
+      storage.sql.exec(
+        `WITH RECURSIVE ids(i) AS (SELECT ?1 UNION ALL SELECT i+1 FROM ids WHERE i < ?2)
+        INSERT INTO uploads SELECT 'f'||i, 'k'||i, printf('%0200d', i), 'text/plain', 1, NULL, 1 FROM ids`,
+        from,
+        to,
+      );
+    add(1, 100);
+    expect(data.exportSite()?.uploads).toHaveLength(100);
+    add(101, 50_000);
+    expect(data.exportSite()).toBeNull();
   });
 }, 30000);
 

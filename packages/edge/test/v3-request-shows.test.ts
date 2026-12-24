@@ -466,6 +466,35 @@ it("writes one row for a request, however many lines it has", async () => {
   }
 });
 
+it("says that strangers can fill a Site, once a setting or a Wire opens it without a limit", async () => {
+  const { daemon } = await seed();
+  try {
+    const { cardId } = await site("fills-settings");
+    await inDb((sql) => putWire(sql, wire("asks-site", { targetId: cardId, asks: "owner" })));
+    const configure = (uploads: object) => op("site.configure", { cardId, active: { uploads } });
+    const fills = async (uploads: object) =>
+      texts(await ask("site.configure", { cardId, active: { uploads } }), "public").filter((text) =>
+        text.includes("can upload"),
+      );
+    const SAYS =
+      "Anyone who signs in can upload files, with no limit on all of them together. Cloudflare charges for storage above 10 GB.";
+    const limited = { enabled: true, maxTotalBytes: 5_000_000_000 };
+    await configure({ enabled: false });
+    expect(await fills({ enabled: true })).toEqual([]);
+    await share(cardId, KERNEL_SETS.signedIn.id, "use");
+    expect(await fills({ enabled: true })).toEqual([SAYS]);
+    expect(await fills({ enabled: true, create: "control" })).toEqual([]);
+    expect(await fills(limited)).toEqual([]);
+    // The limit goes while the Site is open.
+    expect((await configure(limited)).ok).toBe(true);
+    expect(await fills({ enabled: true })).toEqual([SAYS]);
+    expect((await configure({ enabled: true })).ok).toBe(true);
+    expect(await fills({ enabled: true, read: "control" })).toEqual([]);
+  } finally {
+    daemon.socket.close(1000);
+  }
+});
+
 it("says which command strangers can start once new settings of a Site let them upload", async () => {
   const { daemon } = await seed();
   try {

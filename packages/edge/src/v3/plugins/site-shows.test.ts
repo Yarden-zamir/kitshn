@@ -58,3 +58,9 @@ it("says which contact strangers read, and that they read none any more", () => 
     "Changes nothing: the features of the app stay as they are.",
   ]);
 });
+
+it("says what limits all uploads together, and that nothing does", () => {
+  const limited = { enabled: true, maxTotalBytes: 5_000_000_000 };
+  expect(first({ enabled: true }, limited)).toEqual(["Uploads: all files at most: no limit (before: 5 GB)"]);
+  expect(first(limited, { enabled: true })).toEqual(["Uploads: all files at most: 5 GB (before: no limit)"]);
+});

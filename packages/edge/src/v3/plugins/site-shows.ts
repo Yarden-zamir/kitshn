@@ -430,7 +430,14 @@ const uploads: Kind<UploadsConfig> = {
       },
     ],
     maxBytes: size(said`File at most`, (config) => uploadLimitsOf(config).file),
-    maxTotalBytes: size(said`All files at most`, (config) => uploadLimitsOf(config).total),
+    maxTotalBytes: [
+      part(
+        "detail",
+        ({ maxTotalBytes = null }) => maxTotalBytes,
+        (bytes) => (bytes === null ? said`no limit` : sizeText(bytes)),
+        said`All files at most`,
+      ),
+    ],
   },
 };
 
@@ -534,8 +541,6 @@ const stored = (active: ActiveConfig, by: string): ActiveConfig => {
     ...(active.inbound && { inbound: stamped(active.inbound) }),
   };
 };
-const uploadsBy = ({ uploads }: ActiveConfig) =>
-  uploads?.enabled === true ? uploadRulesOf(uploads).create : null;
 /** What a call changes about the features of a Site. `undefined`: it names none, so all of them stay. */
 export function featureChanges(
   active: ActiveConfig | undefined,
@@ -548,9 +553,11 @@ export function featureChanges(
     (FEATURES[key] as Feature<never>)(before[key] as never, after[key] as never, names),
   );
   const lines = all.flatMap(({ lines }) => lines);
-  const create = uploadsBy(after);
-  if (create !== null && create !== uploadsBy(before))
-    lines.push(...newStarts({ uploads: { cardId, create } }, names));
+  if (after.uploads?.enabled === true) {
+    const { maxTotalBytes } = after.uploads;
+    const { create } = uploadRulesOf(after.uploads);
+    lines.push(...newStarts({ uploads: { cardId, create, maxTotalBytes } }, names));
+  }
   return {
     lines: lines.length === 0 ? [] : [...lines, ...openApp(cardId, names)],
     same: all.flatMap(({ same }) => same),

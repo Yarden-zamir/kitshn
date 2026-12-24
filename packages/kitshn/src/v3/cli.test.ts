@@ -667,6 +667,25 @@ describe("kitshn deploy", () => {
     expect(await sent()).not.toHaveProperty("uploads");
   });
 
+  it("tells the first deploy that whoever may use the Site can fill it", async () => {
+    const sent = async (uploads: string) => {
+      files({
+        "kitshn.recipe.ts": `import { defineApps, site } from "kitshn"; export default defineApps({ web: site({ output: "dist", ${uploads} }) });`,
+        "dist/index.html": "<h1>hi</h1>",
+      });
+      await cli(["deploy"], answer);
+      return op("deploy.ensure_card")?.input;
+    };
+    expect(await sent("uploads: { enabled: true }")).toMatchObject({ unlimitedUploads: true });
+    for (const other of [
+      "uploads: { enabled: true, maxTotalBytes: 5 }",
+      'uploads: { enabled: true, create: "control" }',
+      "uploads: { enabled: false }",
+      "live: true",
+    ])
+      expect(await sent(other), other).not.toHaveProperty("unlimitedUploads");
+  });
+
   describe("LAN ingress", () => {
     /** `state.read` with the card `placed` on the machine `box`, whose ingress is `ingress`. */
     const stateWith = (ingress: string, placeId = "box", workload?: string) =>
