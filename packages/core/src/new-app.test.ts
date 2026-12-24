@@ -31,9 +31,11 @@ describe("the page of a new app", () => {
     expect(page({})).toEqual({ opens: [], reaches: [], gets: [] });
   });
   it("names who gets in through the Room with their level, and counts whom it may not name", () => {
-    const people = (ids: string[]) => ids.map((id) => ({ id: M(id), level: "view" }) as const);
+    const people = (ids: string[]) =>
+      ids.map((id) => ({ id: M(id), level: "view", limited: id === "rob" }) as const);
     const text = (ids: string[]) => page({ inherited: people(ids) }).gets.map((each) => each.text);
     expect(text(["jo", "kim"])).toEqual(["Who gets in through its Room: JO (view), 1 more."]);
+    expect(text(["rob"])).toEqual(["Who gets in through its Room: ROB (view, limited)."]);
     const many = text(Array.from({ length: 25 }, (_, at) => `p${at}`))[0]!;
     expect(many).toContain("P19 (view), 5 more.");
     expect(many).not.toContain("P20");
