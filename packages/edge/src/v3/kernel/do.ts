@@ -394,7 +394,7 @@ import {
 import { newerRequest } from "./first-deploy.ts";
 import { awaitsCall, nextRestart, restartOf, runRestarts } from "./run-restarts.ts";
 import { awaitsRetry } from "../requests/lifecycle.ts";
-import type { WorkflowRun } from "../plugins/github-app.ts";
+import type { GitHubApp, WorkflowRun } from "../plugins/github-app.ts";
 import type { PlaceRuntimeInfo } from "./placement.ts";
 import { discoveryScope, handleMcp, mcpCall, mcpTools, rawBodyTools } from "./mcp.ts";
 import {
@@ -492,6 +492,7 @@ import {
 } from "./router.ts";
 import { approveTakeover, takeoverHost, TakeoverInput } from "./takeover.ts";
 import { cardIcon } from "./card-icons.ts";
+import { GitHubHook, subscribesToGitHub } from "./github-hook.ts";
 import { lastBackups, newestVersion } from "./installation.ts";
 import type { InstallationRead } from "../shared/reads.ts";
 import {
@@ -849,6 +850,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     live: (cardId) => this.bridge()?.copiesLive(cardId) ?? null,
     wake: (cardId) => this.bridge()?.wakeCopies(cardId),
   });
+  private readonly githubHook = new GitHubHook({
+    sql: () => this.ctx.storage.sql,
+    app: () => this.githubApp(),
+    host: () => this.deployment()?.host ?? null,
+    subscriptions: () => this.events().allSubscriptions(),
+    graph: () => loadGraph(this.ctx.storage.sql),
+    ready: () => this.returned === null,
+    plan: () => this.scheduleAlarm(null),
+  });
   /** A copy of kitshn that comes back (return.ts). */
   private readonly returns = new Returns({
     storage: () => this.ctx.storage,
@@ -1104,6 +1114,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
   }
 
+  /** RPC of the Worker: GitHub sent a message with a correct signature that says nothing about a repo. */
+  githubHeard(): void {
+    this.githubHook.heard(Date.now());
+  }
+
   /**
    * RPC of the Worker: one GitHub webhook delivery that the Worker proved with its signature (K-2118). It publishes the
    * fact as a typed event about each `repo` card whose `repoId` is the repo of the delivery: by the numeric id only, so
@@ -1115,6 +1130,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     deliveryId: string,
     fact: WebhookFact,
   ): { readonly cards: number; readonly deliveries: number; readonly budget: boolean } {
+    this.githubHeard();
     const type =
       fact.kind === "pushed"
         ? "github.pushed"
@@ -2265,6 +2281,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const { memberId, passkey, op, now } = claimant;
     const refused = zoneClaimRefusal(graph, claimed, [{ memberId, passkey }], claim, op, now);
     if (refused !== null) throw new PluginError("refused", `Refused: ${refused}.`);
+  }
+
+  /** The GitHub App of this kitshn, or null. */
+  protected githubApp(): GitHubApp | null {
+    return null;
   }
 
   /**
@@ -5504,6 +5525,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               version: this.deployment()?.version ?? null,
               backups: lastBackups(sql),
               copies: this.copies.status(),
+              github: await this.githubHook.missing(),
               newest: await this.newestVersion(now),
             } satisfies InstallationRead);
       const response = Response.json(read);
@@ -6086,6 +6108,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // A code that ends unused leaves this token for the alarm.
       await this.scheduleAlarm(null);
     }
+    if (outcome.result.ok && subscribesToGitHub(name, input)) {
+      // After the commit. The alarm repeats what gets lost here.
+      const data = outcome.result.data as { readonly changed?: number };
+      const github = await this.githubHook.subscribed(caller.memberId, data.changed !== 0);
+      if (github.length > 0) return { ...outcome, result: { ok: true, data: { ...data, github } } };
+    }
+    if (outcome.result.ok && name === "subscriptions.list") {
+      const github = await this.githubHook.listed(caller.memberId);
+      const data = outcome.result.data as object;
+      if (github.length > 0) return { ...outcome, result: { ok: true, data: { ...data, github } } };
+    }
     return outcome;
   }
 
@@ -6519,6 +6552,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const sessionDue = identity?.sessions.nextExpiry() ?? null;
     const syncPending = identity && store.getMeta(sql, SHARING_SYNC_KEY) !== null;
     const requestDue = identity?.requests?.nextDue() ?? null;
+    const github = this.githubHook.nextDue();
     const promptDue =
       identity?.requests?.deliveries && identity.bindings.runtime?.enabled() ? nextPromptDue(sql) : null;
     const times = [
@@ -6533,6 +6567,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       action === null || action > now ? action : late,
       keys === null || keys > now ? keys : late,
       measure === null || measure > now ? measure : late,
+      github === null || github > now ? github : late,
       drop === null || drop > now ? drop : late,
       purge === null || purge > now ? purge : late,
       goBack === null || goBack > now ? goBack : late,
@@ -6711,6 +6746,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     try {
       const now = Date.now();
       this.promiseAlarm(now);
+      // A wake of its own, because the reconciler needs most of the 50 calls that the free plan allows for one.
+      if ((this.githubHook.nextDue() ?? Infinity) <= now) {
+        await this.githubHook.check();
+        await this.scheduleAlarm(now);
+        return;
+      }
       try {
         await this.syncPages();
       } catch (error) {

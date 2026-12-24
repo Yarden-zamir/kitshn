@@ -16,7 +16,7 @@ Passkeys survive the move, because they belong to the Access team domain. During
 2. Check: open `https://kitshn.<zone>` once, decode its Access token (`CF_Authorization`), and check that its `aud` is in the new `ACCESS_ADMIN_AUD` list. The Worker takes both lists during the move, so a mismatch is a bug to fix, not a reason to stop.
 3. Worker: add the custom domain `kitshn.<zone>`.
 4. Daemons: on each joined machine, change the server address in `machine.json` and restart the daemon. Check that each card shows a signed connection.
-5. GitHub App: change the homepage, callback and webhook addresses.
+5. GitHub App: change the homepage and callback addresses. kitshn changes the webhook address itself within a day, or at once when you deploy an app with a changed subscription to a `github.*` event.
 6. Text and config in this repo: `.github/workflows/kitshn-deploy.yml` (its default `server`, which app repos call with `@main`), `packages/edge/public/install`, `site/apps.js`, `site/index.html`, `site/install/index.html`, `packages/kitshn/skill/SKILL.md`, `AGENTS.md`, and every `kit.<zone>` in `docs/`.
 7. Change every link and badge that names the old host, in each of these places:
    - every app repo (`kitshn.recipe.ts` comments, `kitshn.md`, README badges and links, workflow files);
