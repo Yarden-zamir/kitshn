@@ -29,6 +29,8 @@ mkdir -p "$cache/pnpm" "$cache/browsers"
 # Sockets of the tests need a short path.
 work="$(mktemp -d /private/tmp/kitshn-checks.XXXXXX)"
 trap 'rm -rf "$work"' EXIT
+# A build that kitshn stops at once leaves its folder.
+find /private/tmp -maxdepth 1 -name 'kitshn-checks.*' -mmin +120 -exec rm -rf {} +
 mkdir "$work/home" "$work/tmp" "$work/tools"
 
 if [ ! -d "$tools" ]; then
