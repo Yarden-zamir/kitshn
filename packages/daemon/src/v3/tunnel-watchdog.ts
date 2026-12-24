@@ -121,11 +121,13 @@ export async function dropPin(
   const file = join(data, "tunnel-pin.json");
   try {
     if (!existsSync(file)) return;
-    const pinned = readFileSync(file, "utf8").includes('"edges"');
-    if (pinned && existsSync(tunnelService) && !isTunnelRemoved(data)) {
-      // K-622: the task file of Windows is UTF-16.
-      const encoding = platform === "win32" ? "utf16le" : "utf8";
-      const text = readFileSync(tunnelService, encoding).replace(PIN_FLAGS, "");
+    // K-622: the task file of Windows is UTF-16.
+    const encoding = platform === "win32" ? "utf16le" : "utf8";
+    const service = existsSync(tunnelService) ? readFileSync(tunnelService, encoding) : "";
+    const text = service.replace(PIN_FLAGS, "");
+    // kitshn 2 wrote its pin file first, so a stop between the two leaves a pin in the service alone.
+    const pinned = text !== service || readFileSync(file, "utf8").includes('"edges"');
+    if (pinned && service !== "" && !isTunnelRemoved(data)) {
       replaceFile(realpathSync(tunnelService), Buffer.from(text, encoding), 0o644);
       const steps = tunnelCommands(platform, tunnelService, uid).restart;
       const { ok, output } = await runRestart(runner, { steps, fallback: [] });

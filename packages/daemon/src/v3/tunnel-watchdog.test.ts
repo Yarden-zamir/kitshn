@@ -161,6 +161,14 @@ describe("the edge pin that kitshn 2 left (K-632)", () => {
     },
   );
 
+  it("takes out a pin that only the service has", async () => {
+    const { drop, service, file, restart } = machine("linux", [...METRICS, ...PIN], '{"pin":null}');
+    const fake = fakeRunner();
+    await drop(fake);
+    expect(service()).toBe(file(METRICS));
+    expect(fake.commands()).toEqual(restart);
+  });
+
   it("restarts again at the next start when a restart failed", async () => {
     const { drop, service, file, hasPinFile, restart, lines } = machine(
       "linux",
