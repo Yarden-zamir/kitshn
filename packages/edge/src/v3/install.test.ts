@@ -1,9 +1,8 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
-import { stampRelease } from "../../scripts/release.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   HOST,
@@ -20,6 +19,7 @@ import {
   MIGRATED_SECRETS,
   migratedRoutes,
 } from "./install.fixture.ts";
+import { buildRelease, releaseFolder } from "./local-cloudflare.fixture.ts";
 
 const installPath = join(import.meta.dirname, "../../public/install");
 
@@ -820,27 +820,12 @@ describe("the bootstrap on a new account (K-1201)", () => {
 });
 
 it("an installer that only binds the Worker version keeps a reused daemon current", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "kitshn-upgrade-"));
+  const release = releaseFolder();
+  const { dir, tarball } = release;
   try {
     const version = "bbbbbbbbbbbb";
     const daemon = "aaaaaaaaaaaa";
-    const bundle = join(dir, "bundle");
-    const tarball = join(dir, "release.tar.gz");
-    const config = join(dir, "wrangler.json");
-    writeFileSync(
-      config,
-      JSON.stringify({
-        name: "kitshn",
-        main: join(import.meta.dirname, "worker.ts"),
-        compatibility_date: "2026-10-20",
-        compatibility_flags: ["nodejs_compat"],
-      }),
-    );
-    execFileSync("pnpm", ["exec", "wrangler", "deploy", "--dry-run", "--outdir", bundle, "-c", config], {
-      env: { ...process.env, WRANGLER_SEND_METRICS: "false" },
-    });
-    writeFileSync(join(bundle, "assets.json"), "{}");
-    stampRelease(bundle, tarball, version, daemon);
+    buildRelease(release);
     const made = "00000000-0000-4000-8000-000000000001";
     const routes = {
       ...migratedRoutes,
