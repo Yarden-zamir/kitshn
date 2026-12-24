@@ -555,7 +555,7 @@ describe("names from kitshn", () => {
       "climbing-log\tClimbing Log · compose",
     ]);
     // Only the id of that very card may stand for it, never its title: two cards are named so.
-    expect((await tab(["logs", "we"], {}, noLogin, "fish")).names).toEqual(["q1w2e3r4", "z9y8x7w6"]);
+    expect((await tab(["redeploy", "we"], {}, noLogin, "fish")).names).toEqual(["q1w2e3r4", "z9y8x7w6"]);
     expect((await tab(["access", "revoke", "sam"], {}, noLogin, "fish")).names).toEqual(["wire-1"]);
     expect((await tab(["logs", "climb"])).found).toEqual(["climbing-log\tClimbing Log · compose\tCards\t"]);
     expect((await tab(["logs", "nothing"])).note).toBe("No match for nothing.");
@@ -563,10 +563,18 @@ describe("names from kitshn", () => {
 
   it("gives two cards of one name by id, and says so for a line that names both", async () => {
     await kitshn();
-    expect((await tab(["logs", "web"])).names).toEqual(["q1w2e3r4", "z9y8x7w6"]);
-    expect((await tab(["logs", "web"])).found[0]).toBe("q1w2e3r4\tWeb · site in Home\tCards\t");
+    expect((await tab(["redeploy", "web"])).names).toEqual(["q1w2e3r4", "z9y8x7w6"]);
+    // A Site has no logs.
+    expect((await tab(["logs", "web"])).names).toEqual(["z9y8x7w6"]);
+    expect((await tab(["redeploy", "web"])).found[0]).toBe("q1w2e3r4\tWeb · site in Home\tCards\t");
     expect((await tab(["do", "web", ""])).note).toBe("2 cards are named web: use q1w2e3r4 or z9y8x7w6.");
     expect((await tab(["run", ""])).names).toEqual(["box", "p-pi", "p-pi2"]);
+  });
+
+  it("offers names in the order that a person looks through", async () => {
+    const cards = ["Log 10", "Zoo", "log 9", "apple"].map((title, at) => card(`c${at}`, title, "compose"));
+    await kitshn((path) => (path === "/op/state.read" ? run({ ...STATE, cards }) : undefined));
+    expect((await tab(["restart", ""])).names).toEqual(["apple", "log-9", "log-10", "Zoo"]);
   });
 
   it("completes each kind of name", async () => {
@@ -933,7 +941,7 @@ describe("the kept names", () => {
     expect(server!.calls.length).toBe(calls);
     sam = true;
     signedIn(token("sam@example.com"));
-    expect((await tab(["logs", ""], env, store)).names).toEqual(["box", "p-pi", "p-pi2", "sailing-trip"]);
+    expect((await tab(["stats", ""], env, store)).names).toEqual(["box", "p-pi", "p-pi2", "sailing-trip"]);
     signedIn(null);
     expect(await tab(["logs", ""], env, store)).toMatchObject({
       names: [],
