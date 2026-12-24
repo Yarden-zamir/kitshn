@@ -48,11 +48,11 @@ describe("the event registry", () => {
   });
 
   it("decodes a payload and refuses one of the wrong shape", () => {
-    const tagged = { repo: "o/r", repoId: "42", tag: "v1", sha: "abcdef1" };
+    const tagged = { repo: "o/r", repoId: "42", tag: "v1", sha: "abcdef1", defaultBranch: "main" };
     expect(decodeEventPayload("github.tagged", tagged)).toEqual(tagged);
     expect(() => decodeEventPayload("github.tagged", { repo: "o/r", tag: "v1", sha: "abcdef1" })).toThrow();
     expect(() => decodeEventPayload("github.tagged", { ...tagged, repoId: "o/r" })).toThrow();
-    expect(eventFields("github.tagged")).toEqual(["repo", "repoId", "tag", "sha"]);
+    expect(eventFields("github.tagged")).toEqual(["repo", "repoId", "tag", "sha", "defaultBranch"]);
   });
 
   it("takes an app.event of a short name and a small JSON object only", () => {

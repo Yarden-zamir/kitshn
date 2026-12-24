@@ -38,6 +38,7 @@ import { type Socket, connect as connectTcp } from "node:net";
 import { loopback } from "./apphost.ts";
 import type { ExecPort, MachineInfo } from "./connect.ts";
 import type { ShimExit } from "./job-shim.ts";
+import type { OpenRun } from "./deliveries.ts";
 import { type JobHandle, type JobProcess, type JobSink, type Jobs, utf8Prefix } from "./jobs.ts";
 import type { ExitStatus, MachinePlugin, OpContext, PluginHost } from "./plugin.ts";
 import { projectOf } from "./plugins/compose.ts";
@@ -835,6 +836,8 @@ export type SessionListen = { readonly unix: string } | { readonly port: number 
 
 export class SessionServer {
   readonly #sessions = new Set<Session>();
+  /** The runs of events, which an update waits for as for a Session. A run without a Job yet only counts. */
+  readonly #runs = new Map<OpenRun, { jobId: JobId | null; stop: () => void }>();
   #updating = false;
   #stopped = false;
   readonly #idle = new Set<() => void>();
@@ -863,6 +866,20 @@ export class SessionServer {
       this.#idle.add(finish);
       signal?.addEventListener("abort", finish, { once: true });
     });
+  }
+
+  /** Holds a place for one run of an event. Null while an update replaces this daemon. */
+  openRun(): OpenRun | null {
+    if (this.#stopped || this.#updating) return null;
+    const run: OpenRun = {
+      started: (jobId, stop) => void this.#runs.set(run, { jobId, stop }),
+      ended: () => {
+        this.#runs.delete(run);
+        if (this.size === 0) this.#wakeIdle();
+      },
+    };
+    run.started(null, () => {});
+    return run;
   }
 
   #wakeIdle() {
@@ -967,11 +984,17 @@ export class SessionServer {
       session.close(code, reason);
       closed += 1;
     }
+    // kitshn canceled the run already, and its own check ends it.
+    for (const { jobId, stop } of this.#runs.values()) {
+      if (jobId === null || jobIds?.includes(jobId) !== true) continue;
+      stop();
+      closed += 1;
+    }
     return closed;
   }
 
   get size() {
-    return this.#sessions.size;
+    return this.#sessions.size + this.#runs.size;
   }
 
   /** What is open, one entry for each Job. A Session that has no Job yet only counts. */
@@ -982,6 +1005,10 @@ export class SessionServer {
       if (jobId === null) unnamed += 1;
       else if (target === null) jobs.set(jobId, { jobId });
       else if (!jobs.has(jobId)) jobs.set(jobId, { jobId, follows: true });
+    }
+    for (const { jobId } of this.#runs.values()) {
+      if (jobId === null) unnamed += 1;
+      else jobs.set(jobId, { jobId });
     }
     return { count: jobs.size + unnamed, open: [...jobs.values()].slice(0, OPEN_MAX) };
   }

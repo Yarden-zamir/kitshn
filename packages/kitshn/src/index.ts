@@ -317,6 +317,7 @@ export type EventPayloads = {
     readonly sha: string;
     readonly before: string | null;
     readonly pusher: string;
+    readonly defaultBranch: string;
   };
   readonly "github.pr_synced": {
     readonly repo: string;
@@ -335,6 +336,7 @@ export type EventPayloads = {
     readonly repoId: string;
     readonly tag: string;
     readonly sha: string;
+    readonly defaultBranch: string;
   };
   readonly "site.submitted": { readonly collection: string; readonly rowId: string };
   readonly "site.uploaded": {

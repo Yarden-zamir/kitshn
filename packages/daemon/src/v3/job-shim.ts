@@ -76,6 +76,10 @@ export interface ShimSpec {
   readonly timeoutMs?: number;
   /** Values masked as `[secret]` in stdout and stderr before the spool and the daemon get them (`maskValues`). */
   readonly maskValues?: readonly string[];
+  /** Kill the program when the daemon goes, or never comes. Any other program outlives it. */
+  readonly endsWithDaemon?: true;
+  /** `windowsVerbatimArguments` of the program. */
+  readonly verbatim?: true;
 }
 
 /** `shim.json`: written once the program runs. */
@@ -261,6 +265,7 @@ export async function runJobShim(folder: string): Promise<void> {
       stderr: "pipe",
       detached: posix,
       windowsHide: true,
+      windowsVerbatimArguments: spec.verbatim === true,
     });
     known.child = child;
     const info: ShimInfo = {
@@ -279,11 +284,17 @@ export async function runJobShim(folder: string): Promise<void> {
 
   let current: Socket | null = null;
   let ended: ShimExit | null = null;
+  const alone = () => {
+    if (spec.endsWithDaemon === true && current === null && ended === null) signalGroup(child.pid, "KILL");
+  };
   let firstConnection = () => {};
   /** The daemon connects right after `ready`; until then the output waits, so its Session sees all of it. */
   const connected = new Promise<void>((resolve) => {
     firstConnection = resolve;
-    setTimeout(resolve, FIRST_CONNECTION_MS);
+    setTimeout(() => {
+      resolve();
+      alone();
+    }, FIRST_CONNECTION_MS);
   });
   const exitFrame = (exit: ShimExit) =>
     wireFrame({ channel: "exit", stream: 0, code: exit.code, signal: exit.signal });
@@ -344,7 +355,9 @@ export async function runJobShim(folder: string): Promise<void> {
     firstConnection();
     socket.on("error", () => socket.destroy());
     socket.on("close", () => {
-      if (current === socket) current = null;
+      if (current !== socket) return;
+      current = null;
+      alone();
     });
     if (ended !== null) {
       socket.end(exitFrame(ended));

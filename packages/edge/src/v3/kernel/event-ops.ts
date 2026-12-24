@@ -25,7 +25,7 @@ import {
   type Outcome,
   type SubscriptionView,
 } from "@kitshn/core";
-import { recipeSubscriptions, replacementPlan } from "@kitshn/core/subscription-rules";
+import { oneChance, recipeSubscriptions, replacementPlan } from "@kitshn/core/subscription-rules";
 import { decodeOr } from "./decode.ts";
 import { executionContext } from "./events.ts";
 import { unattendedGraph } from "./unattended.ts";
@@ -68,8 +68,8 @@ export interface EventRuntime {
   readonly isOnline: IsOnline;
   /** Online machines that have not declined pinned recipe deliveries (defaults to `isOnline`). */
   readonly canRunRecipes?: IsOnline;
-  /** Online machines whose version of kitshn downloads the file of a run (defaults to `isOnline`). */
-  readonly takesFiles?: IsOnline;
+  /** Online machines whose version of kitshn runs a command as a Job (defaults to `isOnline`). */
+  readonly takesRuns?: IsOnline;
   /** Records whether a claiming machine reported a local recipe runtime (`pinnedRecipes: true | false`). */
   readonly onRecipeCapability?: (placeId: CardId, pinnedRecipes: boolean) => void;
   /** Runs one op as another Member (`subscriberCaller`), for `deliveries.credentials`. Without it, that op refuses. */
@@ -270,8 +270,11 @@ async function credentials(
     for (const key of data.secretKeys) secretKeys.add(key);
   }
   let repo: EventOpOutput<"deliveries.credentials">["repo"] = null;
-  if (spec.handler.kind === "recipe") {
-    const cardId = spec.handler.repo as CardId;
+  if (spec.handler.kind === "recipe" || oneChance(spec)) {
+    const cardId =
+      spec.handler.kind === "recipe"
+        ? (spec.handler.repo as CardId)
+        : (JSON.parse(held.row.event) as EventEnvelope).subject;
     const token = (await asSubscriber(runAs, owner, "github.mint_token", { cardId, permission: "read" })) as {
       readonly token: string;
       readonly expiresAt: string;
@@ -308,7 +311,7 @@ const summaryOf = (op: string, id: string, spec: SubscriptionSpec) => {
 function run(
   storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
   graph: Graph,
-  { engine, isOnline, canRunRecipes, takesFiles = isOnline, onRecipeCapability }: EventRuntime,
+  { engine, isOnline, canRunRecipes, takesRuns = isOnline, onRecipeCapability }: EventRuntime,
   caller: Caller,
   name: EventOpName,
   rawInput: EventOpInput<EventOpName>,
@@ -526,7 +529,7 @@ function run(
           .map((delivery) => {
             const sub = engine.subscription(delivery.subscriptionId);
             const waits =
-              sub === null ? null : waitsForMachine(graph, sub, delivery, now, isOnline, takesFiles);
+              sub === null ? null : waitsForMachine(graph, sub, delivery, now, isOnline, takesRuns);
             return waits === null ? delivery : { ...delivery, error: waits };
           }),
       });
@@ -569,7 +572,7 @@ function run(
       const input = rawInput as EventOpInput<"deliveries.claim">;
       if (typeof input.pinnedRecipes === "boolean") onRecipeCapability?.(placeId, input.pinnedRecipes);
       const mode = input.pinnedRecipes === true ? true : input.pinnedRecipes === false ? "missing" : false;
-      const leased = engine.claim(graph, placeId, now, isOnline, mode, canRunRecipes ?? isOnline, takesFiles);
+      const leased = engine.claim(graph, placeId, now, isOnline, mode, canRunRecipes ?? isOnline, takesRuns);
       if (leased === null || leased.target.kind !== "machine") return plain({ delivery: null });
       return plain({
         delivery: {
@@ -580,7 +583,10 @@ function run(
           handler: leased.target.handler,
           execution: leased.execution,
           checkpoint: leased.row.checkpoint === null ? null : (JSON.parse(leased.row.checkpoint) as never),
-          credentials: (leased.sub.spec.secrets?.length ?? 0) > 0 || leased.target.handler.kind === "recipe",
+          credentials:
+            (leased.sub.spec.secrets?.length ?? 0) > 0 ||
+            leased.target.handler.kind === "recipe" ||
+            oneChance(leased.sub.spec),
           timeoutMs: leased.sub.spec.timeout ?? DEFAULT_HANDLER_TIMEOUT_MS,
         },
       });

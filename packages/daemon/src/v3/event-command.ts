@@ -1,11 +1,19 @@
-// The processes of event handlers: a `command` handler and an offline trigger run their command line through the
-// shell, and a `recipe` handler runs the callback with the machine's Bun or Node. A fence or cancellation kills the
-// whole process group. Their output is never read or logged, as it
-// may hold the secrets of the subscription.
-import { SECRET_KEY_PATTERN } from "@kitshn/core";
+// The processes of event handlers. A `command` handler is a Job, which keeps its output. An offline trigger and the
+// callback of a `recipe` handler run here, and their output is never read. A fence or cancellation kills the whole
+// process group.
+import {
+  type EventPayload,
+  type RunEnd,
+  SECRET_KEY_PATTERN,
+  namesCommit,
+  secretValuesOf,
+} from "@kitshn/core";
+import type { JobId } from "@kitshn/core/client";
 import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import type { DeliveryHandler } from "./deliveries.ts";
+import { type Checkouts, CommitRefused } from "./event-checkout.ts";
+import type { Jobs } from "./jobs.ts";
 import type { Argv } from "./run.ts";
 
 export interface Spawned {
@@ -72,6 +80,14 @@ export const spawnGroup: Spawn = (argv, options) => {
 export const shellArgv = (run: string, platform: NodeJS.Platform = process.platform): Argv =>
   platform === "win32" ? ["cmd.exe", "/d", "/s", "/c", `"${run}"`] : ["sh", "-c", run];
 
+/** What a command learns of its commit. Each variable is empty when the event names none. */
+interface Commit {
+  readonly sha?: string | undefined;
+  readonly branch?: string | undefined;
+  readonly tag?: string | undefined;
+  readonly pr?: number | undefined;
+}
+
 /**
  * The variables of one handler run: the secrets of its subscription, then the event (`KITSHN_EVENT_JSON`, the
  * delivery, the attempt, the checkpoint as JSON and the path of its file, each empty when none). A secret never replaces a `KITSHN_*` variable.
@@ -85,11 +101,13 @@ export function eventVars(
     readonly attempt: number;
     readonly checkpoint: unknown;
     readonly file?: string | null;
+    readonly commit?: Commit;
   },
 ): Record<string, string> {
   for (const key of Object.keys(secrets))
     if (!SECRET_KEY_PATTERN.test(key))
       throw new Error(`kitshn sent a secret whose key ${key} is no variable name`);
+  const { sha = "", branch = "", tag = "", pr = "" } = run.commit ?? {};
   return {
     ...secrets,
     KITSHN_EVENT_JSON: JSON.stringify(run.event),
@@ -99,6 +117,10 @@ export function eventVars(
       run.checkpoint === null || run.checkpoint === undefined ? "" : JSON.stringify(run.checkpoint),
     // A visitor named the file. The command gets the path only as this variable, never as text inside the command.
     KITSHN_FILE: run.file ?? "",
+    KITSHN_SHA: sha,
+    KITSHN_BRANCH: branch,
+    KITSHN_TAG: tag,
+    KITSHN_PR: String(pr),
   };
 }
 
@@ -130,20 +152,58 @@ export async function runCommandLine(
   }
 }
 
-/** The `command` handler of a delivery: exit 0 acks, any other end retries. Only the exit reaches the log. */
-export function commandHandler(log: (text: string) => void, spawn: Spawn = spawnGroup): DeliveryHandler {
-  return async ({ lease, credentials, file, signal }) => {
-    if (lease.handler.kind !== "command")
-      throw new Error(`the command runner got a ${lease.handler.kind} handler`);
-    const vars = eventVars(credentials.secrets, {
-      event: lease.event,
-      deliveryId: lease.deliveryId,
-      attempt: lease.attempt,
-      checkpoint: lease.checkpoint,
-      file,
-    });
-    const code = await runCommandLine(lease.handler.run, vars, signal, spawn);
-    log(`delivery ${lease.deliveryId} (attempt ${lease.attempt}): exit ${code ?? "by a signal"}`);
-    return code === 0 ? { _tag: "ack" } : { _tag: "retry" };
+/** The commit of a GitHub event, and what names it for the command. */
+function commitOf(data: unknown) {
+  const { sha, headSha, branch, tag, pr, defaultBranch } = data as Partial<
+    EventPayload<"github.pushed"> & EventPayload<"github.tagged"> & EventPayload<"github.pr_synced">
+  >;
+  return { sha: sha ?? headSha, branch, tag, pr, defaultBranch };
+}
+
+/**
+ * The `command` handler of a delivery: a Job (jobs.ts), so its output is a log that a person reads while it runs, with
+ * the keys masked. A command of a GitHub event runs in a checkout of the commit of its event. With keys, that commit must
+ * be on the default branch, because whoever writes the commit reads them. Any other command runs in the home folder.
+ */
+export function commandHandler(jobs: Pick<Jobs, "start">, checkouts: Checkouts): DeliveryHandler {
+  return async ({ lease, credentials: { secrets, secretKeys, repo }, file, signal }) => {
+    const { handler, event, execution } = lease;
+    if (handler.kind !== "command") throw new Error(`the command runner got a ${handler.kind} handler`);
+    const start = async (cwd: string, commit: Commit): Promise<RunEnd> => {
+      const vars = eventVars(secrets, { ...lease, file, commit });
+      if (signal.aborted) throw new Error("the run stopped before its command started");
+      const job = await jobs.start(execution.id as JobId, {
+        // A Mac that nobody uses falls asleep in the middle of a build.
+        argv: [
+          ...(process.platform === "darwin" ? ["/usr/bin/caffeinate", "-i"] : []),
+          ...shellArgv(handler.run),
+        ] as [string, ...string[]],
+        cwd,
+        env: { ...daemonEnv(), ...vars },
+        stdin: false,
+        maskValues: secretValuesOf(secrets, secretKeys),
+        endsWithDaemon: true,
+        ...(process.platform === "win32" ? { verbatim: true } : {}),
+      });
+      const kill = () => void job.signal("KILL");
+      if (signal.aborted) kill();
+      signal.addEventListener("abort", kill, { once: true });
+      try {
+        const { code, signal: by } = await job.ended;
+        return { _tag: "exited", code, signal: by };
+      } finally {
+        signal.removeEventListener("abort", kill);
+      }
+    };
+    if (!namesCommit(event.type)) return start(homedir(), {});
+    const { sha, defaultBranch, ...named } = commitOf(event.data);
+    if (repo === null || sha === undefined) throw new Error("kitshn gave no repo token for this commit");
+    const keys = Object.keys(secrets).length > 0;
+    // Only an event of a push says which branch gets keys.
+    if (keys && defaultBranch === undefined) throw new CommitRefused(`${event.type} gets no keys`);
+    return checkouts(
+      { cardId: event.subject, repo, revision: sha, signal, ...(keys ? { branch: defaultBranch } : {}) },
+      (folder, commit) => start(folder, { ...named, sha: commit }),
+    );
   };
 }

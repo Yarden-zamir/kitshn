@@ -81,6 +81,11 @@ const NAMESPACE_SUFFIX = ".*";
 export const EVENT_PREFIX = "event:";
 /** The `ops` entry that covers every event, and no op. */
 export const EVERY_EVENT = `${EVENT_PREFIX}*`;
+/**
+ * The right on a machine that lets subscriptions run their commands and functions there. It is no operation, so nobody
+ * calls it. Whoever holds it chooses the command, but only an event starts it.
+ */
+export const EVENTS_RUN = "events.run";
 
 /**
  * Whether one entry of a Wire `ops` list covers `op`: the same name, `*`, the `<namespace>.*` of the op, or for an

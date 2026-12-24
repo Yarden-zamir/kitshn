@@ -4,11 +4,13 @@
 // when kitshn answers `fenced` or `canceled`, and when `LEASE_MS` passes with no heartbeat that kitshn took: by then
 // kitshn may have given the delivery to another machine. A run longer than its `timeoutMs` is killed and retried.
 // An event with a file gets a copy of it first (event-file.ts), which goes again before the run ends.
+// The daemon does not update itself while a run goes on (`OpenRun`).
 // Otherwise it ends with `deliveries.complete`; a complete that fails a few times is left, so the lease runs out and
 // `onLost` decides on the Worker (K-2105).
-import type { EventOpInput, EventOpOutput, Outcome } from "@kitshn/core";
+import type { EventOpInput, EventOpOutput, RunEnd } from "@kitshn/core";
 import { namesUpload } from "@kitshn/core";
-import { KEEPALIVE_MS, LEASE_MS } from "@kitshn/core/client";
+import { KEEPALIVE_MS, LEASE_MS, type JobId } from "@kitshn/core/client";
+import { CommitRefused } from "./event-checkout.ts";
 import type { EventFile, EventFiles } from "./event-file.ts";
 import { type MachineOps, OpRefused, isTransient } from "./machine-ops.ts";
 import { errorText } from "./run.ts";
@@ -31,7 +33,14 @@ export interface HandlerRun {
   heartbeat(checkpoint?: unknown): Promise<HeartbeatStatus>;
 }
 
-export type DeliveryHandler = (run: HandlerRun) => Promise<Outcome>;
+export type DeliveryHandler = (run: HandlerRun) => Promise<RunEnd>;
+
+/** The place of one run in the work that an update of the daemon waits for (`SessionServer.openRun`). */
+export interface OpenRun {
+  /** The run has its lease. `stop` asks kitshn at once whether it still goes on. */
+  started(jobId: JobId | null, stop: () => void): void;
+  ended(): void;
+}
 
 /** How many deliveries one machine runs at once. */
 export const MAX_RUNNING = 2;
@@ -54,6 +63,8 @@ export interface DeliveryWorkerOptions {
   readonly claimRetryMs?: readonly number[];
   /** Whether this machine can run recipe-function deliveries (defaults to true). */
   readonly canRunRecipes?: () => boolean;
+  /** Null while the daemon replaces itself: then it claims nothing. Missing: no update waits for a run. */
+  readonly openRun?: () => OpenRun | null;
   readonly now?: () => number;
 }
 
@@ -65,6 +76,11 @@ interface Running {
   /** One heartbeat now; never throws. */
   readonly beat: () => Promise<void>;
 }
+
+const notStarted = (error: unknown): RunEnd => ({
+  _tag: "not-started",
+  reason: errorText(error).slice(0, 1000),
+});
 
 export class DeliveryWorker {
   readonly #running = new Set<Running>();
@@ -123,20 +139,27 @@ export class DeliveryWorker {
         await this.#beatFirst;
         this.#again = false;
         while (!this.#stopped && this.#running.size < MAX_RUNNING) {
+          const open = this.options.openRun?.();
+          if (open === null) return this.#claimLater("an update of kitshn runs");
           const sentAt = this.#now;
           let lease: Lease | null;
           try {
             const pinnedRecipes = this.options.canRunRecipes?.() ?? true;
             lease = (await this.options.ops("deliveries.claim", { pinnedRecipes })).delivery;
           } catch (error) {
+            open?.ended();
             this.#claimFailed(error);
             return;
           }
           this.#claimFailures = 0;
-          if (lease === null) break;
-          const run = this.#run(lease, sentAt);
+          if (lease === null) {
+            open?.ended();
+            break;
+          }
+          const run = this.#run(lease, sentAt, open);
           this.#runs.add(run);
           void run.finally(() => {
+            open?.ended();
             this.#runs.delete(run);
             this.wake();
           });
@@ -156,13 +179,17 @@ export class DeliveryWorker {
       this.options.log(`no delivery claimed, the next wake tries again: ${errorText(error)}`);
       return;
     }
-    this.options.log(`no delivery claimed, trying again in ${wait / 1000} s: ${errorText(error)}`);
+    this.#claimLater(errorText(error), wait);
+  }
+
+  #claimLater(why: string, wait: number = CLAIM_RETRY_MS[1]) {
+    this.options.log(`no delivery claimed, trying again in ${wait / 1000} s: ${why}`);
     clearTimeout(this.#claimRetry);
     this.#claimRetry = setTimeout(() => this.wake(), wait);
     this.#claimRetry.unref?.();
   }
 
-  async #run(lease: Lease, claimedAt: number): Promise<void> {
+  async #run(lease: Lease, claimedAt: number, open?: OpenRun): Promise<void> {
     const { ops, log } = this.options;
     const name = `delivery ${lease.deliveryId} (attempt ${lease.attempt})`;
     const controller = new AbortController();
@@ -221,12 +248,16 @@ export class DeliveryWorker {
       );
     const running: Running = { controller, beat };
     this.#running.add(running);
+    open?.started(
+      lease.execution.log === "jobs.output" ? (lease.execution.id as JobId) : null,
+      () => void beat(),
+    );
     const ticker = setInterval(() => void beat(), this.options.keepaliveMs ?? KEEPALIVE_MS);
     const timeout = setTimeout(
       () => stop("timeout", `it ran longer than ${lease.timeoutMs / 1000} s`),
       lease.timeoutMs,
     );
-    let outcome: Outcome;
+    let outcome: RunEnd;
     try {
       outcome = await this.#outcome(lease, controller.signal, heartbeat);
     } finally {
@@ -240,8 +271,12 @@ export class DeliveryWorker {
       await this.#complete(name, fence);
       return;
     }
-    if (state.stopped === "timeout") outcome = { _tag: "retry" };
-    else if (state.stopped !== null) return;
+    if (state.stopped === "timeout") {
+      // A command that ended by itself in time keeps its end, also when the removal of its checkout took too long.
+      if (outcome._tag === "not-started") outcome = notStarted("getting ready took longer than the timeout");
+      else if (outcome._tag !== "exited") outcome = { _tag: "retry" };
+      else if (outcome.code === null) outcome = { ...outcome, timedOut: true };
+    } else if (state.stopped !== null) return;
     await this.#complete(name, {
       ...fence,
       outcome,
@@ -249,7 +284,7 @@ export class DeliveryWorker {
     });
   }
 
-  async #outcome(lease: Lease, signal: AbortSignal, heartbeat: HandlerRun["heartbeat"]): Promise<Outcome> {
+  async #outcome(lease: Lease, signal: AbortSignal, heartbeat: HandlerRun["heartbeat"]): Promise<RunEnd> {
     const { handler } = lease;
     if (
       lease.execution?.target !== "machine" ||
@@ -271,7 +306,7 @@ export class DeliveryWorker {
         if (error instanceof OpRefused && (error.code === "refused" || error.code === "not-found"))
           return { _tag: "term", reason: errorText(error).slice(0, 1000) };
         this.options.log(`delivery ${lease.deliveryId}: no credentials: ${errorText(error)}`);
-        return { _tag: "retry" };
+        return notStarted(error);
       }
     let file: EventFile | null = null;
     try {
@@ -286,7 +321,7 @@ export class DeliveryWorker {
     } catch (error) {
       // A message of our own code (a spawn, git or kitshn call), never output of the handler.
       this.options.log(`delivery ${lease.deliveryId} failed: ${errorText(error)}`);
-      return { _tag: "retry" };
+      return error instanceof CommitRefused ? { _tag: "term", reason: error.message } : notStarted(error);
     } finally {
       // Before the run completes, so that no copy outlives it.
       await file?.release();

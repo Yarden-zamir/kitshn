@@ -718,6 +718,35 @@ describe("the session endpoint", () => {
     expect(third.sent).toEqual([]);
   });
 
+  it("an update waits for the run of an event, and names its Job", async () => {
+    const { server } = endpoint(() => new Error("unused"));
+    const files = recoveryFiles(tempFolder(), { server: "https://example.com", machineId: "test" });
+    const hub = new UpdateHub(files, () => {}, server);
+    const run = server.openRun()!;
+    let asked = 0;
+    run.started(J("d1:1"), () => asked++);
+    const reserved = Promise.withResolvers<boolean>();
+    const update = {
+      run: async () => {
+        reserved.resolve(hub.admission().reserveUpdate());
+        return { ok: true, output: "" };
+      },
+    };
+    hub.enqueue(update, 7, { kind: "update", version: "aaaaaaaaaaaa" });
+    expect(hub.waits()).toMatchObject({ count: 1, open: [{ jobId: "d1:1" }] });
+    expect(server.reserveUpdate()).toBe(false);
+    // "Update now" makes the run ask kitshn, which canceled it. Closing the Sessions of somebody else leaves it alone.
+    expect(server.close(["other"], 1000, "x")).toBe(0);
+    expect(server.close(["d1:1"], 1000, "x")).toBe(1);
+    expect(asked).toBe(1);
+    run.ended();
+    expect(await reserved.promise).toBe(true);
+    // From here on the daemon starts no new run, until the update fails.
+    expect(server.openRun()).toBeNull();
+    server.releaseUpdate();
+    expect(server.openRun()).not.toBeNull();
+  });
+
   it("a superseded download cannot reserve the idle server or erase its replacement", async () => {
     const { server } = endpoint(() => new Error("unused"));
     const files = recoveryFiles(tempFolder(), { server: "https://example.com", machineId: "test" });

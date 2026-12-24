@@ -1,22 +1,15 @@
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { HandlerRun, Lease } from "./deliveries.ts";
 import { isolatedEnv } from "./binary-fixture.ts";
+import { CommitRefused, checkouts } from "./event-checkout.ts";
 import { spawnGroup } from "./event-command.ts";
 import type { ChildStart } from "./event-run.ts";
 import { NO_RECIPE_RUNTIME } from "kitshn/recipe-callback";
 import { recipeHandler, spawnEventRun } from "./recipe-handler.ts";
 import { bunRunner } from "./run.ts";
-import { tempFolder } from "./testkit.ts";
-
-/** git with no config of this user or system, so their hooks never run. */
-const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-const git = (cwd: string, ...args: string[]) =>
-  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, env: GIT_ENV })
-    .toString()
-    .trim();
+import { git, tempFolder } from "./testkit.ts";
 
 /** A repo with one commit on `main`, and one commit that only `refs/pull/1/head` holds, as a fork's PR head. */
 function source() {
@@ -69,11 +62,8 @@ describe.skipIf(process.platform === "win32")("recipe handler", () => {
     const seen: { start: ChildStart; env: Record<string, string>; file: string }[] = [];
     let failure: string | undefined;
     const handler = recipeHandler({
-      data,
-      runner: bunRunner,
+      checkouts: checkouts({ data, runner: bunRunner, log: () => {}, remoteUrl: () => repo.dir }),
       zone: () => "example.com",
-      log: () => {},
-      remoteUrl: () => repo.dir,
       baseEnv: async () => ({ PATH: process.env["PATH"] ?? "" }),
       child: async (folder, start, env) => {
         seen.push({ start, env: { ...env }, file: readFileSync(join(folder, "kitshn.recipe.ts"), "utf8") });
@@ -114,8 +104,9 @@ describe.skipIf(process.platform === "win32")("recipe handler", () => {
       author: "eve",
       trusted: true,
     };
-    const refused = await handler(run(repo.fork, { type: "github.pr_synced", data: pr }));
-    expect(refused).toMatchObject({ _tag: "term", reason: expect.stringContaining("on no branch") });
+    const refused = handler(run(repo.fork, { type: "github.pr_synced", data: pr }));
+    await expect(refused).rejects.toThrow(CommitRefused);
+    await expect(refused).rejects.toThrow("on no branch");
     expect(seen).toHaveLength(1);
 
     // Both a new push and a retry of an unrelated event still execute the deployed revision.
@@ -232,11 +223,8 @@ export default defineApp(service({
     git(repo.dir, "commit", "-qm", "callback");
     const data = tempFolder();
     const handler = recipeHandler({
-      data,
-      runner: bunRunner,
+      checkouts: checkouts({ data, runner: bunRunner, log: () => {}, remoteUrl: () => repo.dir }),
       zone: () => "example.com",
-      log: () => {},
-      remoteUrl: () => repo.dir,
     });
     const controller = new AbortController();
     const outcome = await handler({

@@ -13,7 +13,7 @@ import { type DeliveryHandler, DeliveryWorker, type HandlerRun, type Lease } fro
 import { commandHandler } from "./event-command.ts";
 import { type EventFileOptions, copyName, eventFiles } from "./event-file.ts";
 import type { MachineOps } from "./machine-ops.ts";
-import { tempFolder, until } from "./testkit.ts";
+import { tempFolder, testJobs, until } from "./testkit.ts";
 
 const posix = process.platform !== "win32";
 const text = (value: string) => new TextEncoder().encode(value);
@@ -25,7 +25,7 @@ const lease = (
 ) =>
   ({
     deliveryId,
-    execution: { target: "machine", attempt: extra.attempt ?? 1 },
+    execution: { id: `${deliveryId}:${extra.attempt ?? 1}`, target: "machine", attempt: extra.attempt ?? 1 },
     attempt: extra.attempt ?? 1,
     leaseUntil: Date.now() + 120_000,
     event: {
@@ -50,6 +50,9 @@ const lease = (
     credentials: false,
     timeoutMs: 60_000,
   }) as unknown as Lease;
+
+const DONE = { _tag: "exited", code: 0, signal: null };
+const NOT_STARTED = { _tag: "not-started", reason: expect.any(String) };
 
 type Answer = (path: string, request: Request) => Response | Promise<Response>;
 
@@ -83,7 +86,11 @@ function world(leases: Lease[], answer: Answer, options: Partial<EventFileOption
     log,
     ...options,
   });
-  const run = async (command: DeliveryHandler = commandHandler(log)) => {
+  const run = async (
+    command: DeliveryHandler = commandHandler(testJobs().jobs, async () =>
+      Promise.reject(new Error("no repo")),
+    ),
+  ) => {
     const worker = new DeliveryWorker({
       ops,
       files,
@@ -134,7 +141,7 @@ describe("the file of an event", () => {
         hello,
       );
       await kitshn.run();
-      expect(kitshn.outcomes()).toEqual([{ _tag: "ack" }]);
+      expect(kitshn.outcomes()).toEqual([DONE]);
       expect(readFileSync(join(kept, "scan.pdf"), "utf8")).toBe("hello");
       const path = readFileSync(join(kept, "path"), "utf8").trim();
       expect(dirname(dirname(path))).toBe(kitshn.folder);
@@ -160,7 +167,7 @@ describe("the file of an event", () => {
         hello,
       );
       await kitshn.run();
-      expect(kitshn.outcomes()).toEqual([{ _tag: "ack" }]);
+      expect(kitshn.outcomes()).toEqual([DONE]);
       expect(readdirSync(kept).toSorted()).toEqual(["bytes", "path"]);
       expect(dirname(dirname(readFileSync(join(kept, "path"), "utf8")))).toBe(kitshn.folder);
       expect(readdirSync(kitshn.data)).toEqual(["event-files"]);
@@ -263,7 +270,7 @@ describe("the file of an event", () => {
         return { _tag: "ack" };
       });
       expect(started).toBe(false);
-      expect(kitshn.outcomes()).toEqual([{ _tag: "retry" }]);
+      expect(kitshn.outcomes()).toEqual([NOT_STARTED]);
       expect(kitshn.requests).toHaveLength(1);
       expect(kitshn.left()).toEqual([]);
     });
@@ -277,14 +284,14 @@ describe("the file of an event", () => {
     );
     kitshn.cut();
     await run;
-    expect(kitshn.outcomes()).toEqual([{ _tag: "retry" }]);
+    expect(kitshn.outcomes()).toEqual([NOT_STARTED]);
     expect(kitshn.left()).toEqual([]);
   });
 
   it("gives up a download that stalls", async () => {
     const kitshn = world([lease("d1", "")], () => stalled("he").response, { idleTimeoutMs: 50 });
     await kitshn.run(async () => ({ _tag: "ack" }));
-    expect(kitshn.outcomes()).toEqual([{ _tag: "retry" }]);
+    expect(kitshn.outcomes()).toEqual([NOT_STARTED]);
     expect(kitshn.left()).toEqual([]);
   });
 
@@ -293,7 +300,7 @@ describe("the file of an event", () => {
     writeFileSync(join(data, "event-files"), "in the way");
     const kitshn = world([lease("d1", "")], hello, { data });
     await kitshn.run(async () => ({ _tag: "ack" }));
-    expect(kitshn.outcomes()).toEqual([{ _tag: "retry" }]);
+    expect(kitshn.outcomes()).toEqual([NOT_STARTED]);
     expect(kitshn.requests).toEqual([]);
     expect(kitshn.logs.join("\n")).toContain("EEXIST");
     expect(kitshn.logs.join("\n")).not.toContain("scan.pdf");

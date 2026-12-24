@@ -109,6 +109,7 @@ export const BUILT_IN_EVENTS = {
       sha: Sha,
       before: Schema.NullOr(Sha),
       pusher: Text,
+      defaultBranch: Text,
     }),
     level: "view",
     version: 1,
@@ -141,7 +142,7 @@ export const BUILT_IN_EVENTS = {
     publishedBy: "kernel",
   }),
   "github.tagged": defineEvent({
-    payload: Schema.Struct({ repo: Repo, repoId: RepoId, tag: Text, sha: Sha }),
+    payload: Schema.Struct({ repo: Repo, repoId: RepoId, tag: Text, sha: Sha, defaultBranch: Text }),
     level: "view",
     version: 1,
     description: "A tag was pushed to the repo card (from the GitHub App webhook).",
@@ -269,6 +270,9 @@ export const eventOpName = (type: EventType) => `${EVENT_PREFIX}${type}`;
 
 /** Whether an event names an upload, so that a handler on a machine gets its file. */
 export const namesUpload = (type: EventType): boolean => EventRegistry[type].namesUpload === true;
+
+/** Whether an event is about a commit of a GitHub repo, so that a command gets a checkout of it. */
+export const namesCommit = (type: EventType): boolean => type.startsWith("github.");
 
 /** Whether an event is about one item, so that each one gets its run also after every machine was offline. */
 export const namesItem = (type: EventType): boolean => EventRegistry[type].namesItem === true;

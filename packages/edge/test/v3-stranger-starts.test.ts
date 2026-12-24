@@ -206,7 +206,10 @@ describe("the line", () => {
     await inDb(object, (sql) => {
       putWire(sql, wire("w-eli", { targetId: "work", who: "eli" }));
       putWire(sql, wire("w-agent", { targetId: "work", who: "agent", asks: "eli" }));
-      putWire(sql, wire("w-eli-box", { targetKind: "card", targetId: "box", who: "eli", ops: ["exec.run"] }));
+      putWire(
+        sql,
+        wire("w-eli-box", { targetKind: "card", targetId: "box", who: "eli", ops: ["events.run"] }),
+      );
     });
     await handle(object, {}, eli);
     expect(await starts(object, await open(object, ANYONE), eli)).toEqual([SIGNED_IN]);

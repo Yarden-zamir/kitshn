@@ -765,7 +765,7 @@ describe("offline triggers, reports, the edge runner and notify (events PR B)", 
       );
       expect(subscriberProblem(loadGraph(world.sql), ANA, recipe, NOW)).toBeNull();
       // view on the repo card shows it, but reads no code.
-      const eve = member(world, "eve", { ops: ["event:job.ended", "exec.run"] });
+      const eve = member(world, "eve", { ops: ["event:job.ended", "events.run"] });
       store.putWire(world.sql, {
         id: "w-eve-repo",
         targetKind: "card",
@@ -850,7 +850,7 @@ const leaseOf = (claimed: NonNullable<ReturnType<typeof claim>>) => ({
 });
 
 describe("the review fixes of the engine", () => {
-  it("runs a handler only on the machines where the subscriber holds exec.run, and dead-letters when none is left", () =>
+  it("runs a handler only on the machines where the subscriber holds events.run, and dead-letters when none is left", () =>
     withWorld((world) => {
       onlyMac(world);
       world.subscribe({ runOn: ["pi", "mac"] });
@@ -862,7 +862,7 @@ describe("the review fixes of the engine", () => {
       store.deleteWire(world.sql, "w-mac");
       expect(world.publish({}).deliveries).toBe(1);
       expect(world.rows()[1]).toMatchObject({ state: "dead" });
-      expect(world.rows()[1]!.error).toContain("exec.run on no machine");
+      expect(world.rows()[1]!.error).toContain("events.run on no machine");
     }));
 
   it("tells a subscriber with only a passkey Wire that deliveries need one with none", () =>
@@ -1075,20 +1075,20 @@ describe("the review fixes of the engine", () => {
       expect(world.row(first.row.id)).toMatchObject({ state: "pending", snoozes: 1 });
     }));
 
-  it("dead-letters pending rows when pinned machine loses exec.run or unpinned runOn empties", () =>
+  it("dead-letters pending rows when pinned machine loses events.run or unpinned runOn empties", () =>
     withWorld((world) => {
-      // Pinned to mac, then subscriber loses exec.run on mac (while keeping pi).
+      // Pinned to mac, then subscriber loses events.run on mac (while keeping pi).
       world.subscribe({ runOn: ["mac", "pi"] }, "pinned");
       world.publish({ id: "p1" });
       claim(world, MAC);
       world.engine.tick(NOW + LEASE_MS, () => loadGraph(world.sql));
       expect(world.rows()[0]).toMatchObject({ state: "pending", place_id: MAC });
-      // Remove the room wire on team and grant event:job.ended on app + exec.run on pi only.
+      // Remove the room wire on team and grant event:job.ended on app + events.run on pi only.
       store.deleteWire(world.sql, "w-ana");
       world.sql.exec(
         `INSERT INTO wires (id, target_kind, target_id, who, level, ops, needs_passkey, asks, ends_at)
          VALUES ('w-app', 'card', 'app', 'ana', 'view', '["event:job.ended"]', 0, NULL, NULL),
-                ('w-pi', 'card', ?, 'ana', 'control', '["exec.run"]', 0, NULL, NULL)`,
+                ('w-pi', 'card', ?, 'ana', 'control', '["events.run"]', 0, NULL, NULL)`,
         PI,
       );
       const swept1 = world.engine.tick(NOW + LEASE_MS + 1, () => loadGraph(world.sql));
@@ -1912,7 +1912,7 @@ const withReader = (ops: readonly string[]) => (world: World) => {
 
 describe("events that name a key (K-2119)", () => {
   /** erin may run handlers on mac and get `value.expiring` of app, and reads API_TOKEN there until a test takes it. */
-  const READS = ["event:value.expiring", "exec.run", "secrets.read.API_TOKEN"];
+  const READS = ["event:value.expiring", "events.run", "secrets.read.API_TOKEN"];
   const expiring = {
     type: "value.expiring" as EventType,
     data: { cardId: "app", key: "API_TOKEN", expiresAt: NOW + 86_400_000, daysLeft: 1 },
@@ -1927,7 +1927,7 @@ describe("events that name a key (K-2119)", () => {
       const leased = claim(world, MAC)!;
       expect(leased.sub.id).toBe("erin-sub");
       // erin loses the read of API_TOKEN: the lease ends at its next heartbeat, and the pending row at its claim.
-      withReader(["event:value.expiring", "exec.run"])(world);
+      withReader(["event:value.expiring", "events.run"])(world);
       expect(world.engine.heartbeat(loadGraph(world.sql), MAC, leaseOf(leased), NOW + 1000)).toBe("canceled");
       expect(claim(world, MAC, NOW + 2000)).toBeNull();
       expect(world.rows().map((row) => [row["state"], row["error"]])).toEqual([
@@ -1963,7 +1963,7 @@ describe("subscription versions and executions", () => {
       operations(world);
       store.putWire(world.sql, { ...store.getWire(world.sql, "w-owner")!, needsPasskey: true });
       store.putWire(world.sql, { ...store.getWire(world.sql, "w-ana")!, needsPasskey: true });
-      withReader(["event:job.ended", "exec.run"])(world);
+      withReader(["event:job.ended", "events.run"])(world);
       world.subscribe({}, "erin-sub", "erin" as MemberId);
       const run = async (name: EventOpName, input: unknown, passkey: boolean, who: MemberId = ANA) => {
         const { result } = await runEventOp(
