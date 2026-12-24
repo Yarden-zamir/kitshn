@@ -63,21 +63,18 @@ function allowsChange(scope: Scope, op: Change) {
 
 /** What combined approvals can ask for within these scopes together. */
 function allows(scopes: readonly Scope[]): string {
-  const asked = combinedOperations.filter((op) => scopes.some((scope) => allowsChange(scope, op)));
-  // One phrase for a share that covers every change of its Room or its Card.
   const isMap = (op: Change) => mapOperations.some((each) => each === op);
-  const whole = (["room", "card"] as const).find((kind) =>
-    scopes.some(
-      (scope) =>
-        scope.targetKind === kind &&
-        mapOperations.every(
-          (op) => (kind === "card" && CHANGES[op].on === "room") || allowsChange(scope, op),
-        ),
-    ),
-  );
+  // One phrase for a share that covers every change of its Room or its Card. Any other share names its changes.
+  const isWhole = (scope: Scope) =>
+    mapOperations.every(
+      (op) => (scope.targetKind === "card" && CHANGES[op].on === "room") || allowsChange(scope, op),
+    );
+  const rest = scopes.filter((scope) => !isWhole(scope));
   const names = [
-    ...(whole === undefined ? [] : [WHOLE[whole]]),
-    ...asked.filter((op) => whole === undefined || !isMap(op)).map((op) => CHANGES[op].text),
+    ...new Set(scopes.filter(isWhole).map(({ targetKind }) => WHOLE[targetKind])),
+    ...combinedOperations
+      .filter((op) => (isMap(op) ? rest : scopes).some((scope) => allowsChange(scope, op)))
+      .map((op) => CHANGES[op].text),
   ];
   if (names.length === 0) return "no changes";
   return `only these changes: ${new Intl.ListFormat("en", { type: "conjunction" }).format(names)}`;
