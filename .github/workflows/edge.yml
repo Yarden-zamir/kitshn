@@ -101,7 +101,7 @@ jobs:
         env: &oldest-jq
           KITSHN_OLDEST_JQ: ${{ runner.temp }}/oldest-jq
       - if: matrix.of == 'installer'
-        run: pnpm --filter @kitshn/edge run test --project node --maxWorkers=2 src/v3/install.test.ts src/v3/update.test.ts
+        run: pnpm --filter @kitshn/edge run test --project node --maxWorkers=2 src/v3/install src/v3/update.test.ts
         env: *oldest-jq
       - if: matrix.of == 'installer'
         run: bun test ./scripts/delivery.test.ts

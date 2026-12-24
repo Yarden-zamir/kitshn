@@ -36,7 +36,7 @@ export const parts: Readonly<Record<string, Part>> = {
   edge: {
     takes: 2,
     run: `pnpm --filter @kitshn/edge run test --project node --maxWorkers=2 \\
-      --exclude '**/install.test.ts' --exclude '**/update.test.ts'`,
+      --exclude '**/install*.test.ts' --exclude '**/update.test.ts' --exclude '**/whole-way*'`,
   },
   ...Object.fromEntries([
     ...shards("workers", 5, 1, (shard) => `KITSHN_WORKER_SHARD=${shard} pnpm --filter @kitshn/edge run test`),
