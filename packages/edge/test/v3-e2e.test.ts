@@ -4922,10 +4922,10 @@ describe("exec ops, Passes and Sessions (#401)", () => {
   type Reply = (message: Message) => unknown;
 
   /** A daemon of protocol 4 on `vps-1` that answers each job and op message with `reply` (an Error fails it). */
-  async function execDaemon(plugins: unknown[] = [], user = "kitshn") {
+  async function execDaemon(plugins: unknown[] = [], user = "kitshn", protocol: string = V3_PROTOCOL) {
     const key = await seedWithMachine();
     const daemon = await connect();
-    const accepted = await answer(daemon, key, V3_PROTOCOL);
+    const accepted = await answer(daemon, key, protocol);
     let reply: Reply = () => ({});
     daemon.socket.addEventListener("message", (event) => {
       if (typeof event.data !== "string") return;
@@ -5875,6 +5875,130 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     }
   });
 
+  describe("the files that a deploy names (#728)", () => {
+    const files = { count: 12, digest: "a".repeat(64), executable: "b".repeat(64) };
+    /** One deploy of each kind that sends its files later. The owner approves what partner asks for. */
+    async function sender(protocol?: string) {
+      const daemon = await execDaemon(
+        [
+          {
+            plugin: "service",
+            version: "3.0.0",
+            external: false,
+            capability: { workload: ["service"] },
+            ops: [{ name: "service.publish", mode: "session", level: "control" }],
+          },
+        ],
+        "kitshn",
+        protocol,
+      );
+      await waitDaemonStatus("vps-1");
+      await inObject((sql) => {
+        putCard(sql, {
+          ...legacyCard({ id: "bot", kind: "site", placeId: "vps-1", roomId: PRIVATE_ROOM_ID, body: {} }),
+          capabilities: { workload: { version: 1, config: { driver: "service" }, grantedBy: null } },
+        });
+        for (const targetId of ["groceries", "bot", "vps-1"])
+          putWire(sql, {
+            ...shareWire(targetId),
+            id: `files-${targetId}`,
+            who: "partner",
+            level: "control",
+            asks: "owner",
+          });
+      });
+      const { thumbprint: key } = await sessionKey();
+      const bundle = {
+        file: "compose.yaml",
+        port: null,
+        environment: "production",
+        recipeKey: "groceries",
+        dump: null,
+      };
+      const hostnames = ["groceries.example.com"];
+      return {
+        send: {
+          "deploy.start": (who: Who, named?: object) =>
+            op(who, "deploy.start", {
+              cardId: "groceries",
+              key,
+              hostnames,
+              bundle: { ...bundle, ...(named && { files: named }) },
+            }),
+          "service.publish": (who: Who, named?: object) =>
+            op(who, "service.publish", {
+              cardId: "bot",
+              key,
+              command: ["bot"],
+              ...(named && { files: named }),
+            }),
+        },
+        close: async () => {
+          await inObject((sql) => {
+            sql.exec("DELETE FROM wires WHERE id LIKE 'files-%'");
+            sql.exec("DELETE FROM cards WHERE id='bot'");
+          });
+          await dropWires();
+          daemon.socket.close();
+        },
+      };
+    }
+    const asked = () => inObject((sql) => sql.exec("SELECT count(*) AS n FROM asks").one()["n"]);
+    const said = (answer: { body: unknown }) =>
+      (answer.body as { error?: { message: string } }).error?.message ?? "";
+
+    it.each(["deploy.start", "service.publish"] as const)(
+      "are what an approval of %s covers, and another file asks again",
+      async (name) => {
+        const { send: deploys, close } = await sender();
+        try {
+          const before = await asked();
+          const unnamed = await deploys[name]("partner");
+          expect([unnamed.status, said(unnamed)]).toEqual([
+            400,
+            expect.stringContaining("Update the kitshn CLI"),
+          ]);
+          expect(await asked()).toBe(before);
+
+          const first = await deploys[name]("partner", files);
+          expect(first.status).toBe(202);
+          const { askId } = first.body as unknown as { askId: string };
+          const page = (await (await send("owner", `/api/asks/${askId}`)).json()) as { effects: string[] };
+          expect(page.effects.join("\n")).toContain("Files that it covers: 12");
+          expect(page.effects.join("\n")).not.toContain("does not know");
+          expect((await approveOnce(askId)).status).toBe(200);
+          const other = await deploys[name]("partner", { ...files, digest: "c".repeat(64) });
+          expect(other.status).toBe(202);
+          expect((other.body as unknown as { askId: string }).askId).not.toBe(askId);
+          expect((await deploys[name]("partner", files)).status).toBe(200);
+
+          // Whoever needs no approval deploys as before.
+          expect((await deploys[name]("owner")).status).toBe(200);
+        } finally {
+          await close();
+        }
+      },
+    );
+
+    it("ask nobody while the machine cannot compare them", async () => {
+      const { send: deploys, close } = await sender("4.10.0");
+      try {
+        const before = await asked();
+        for (const deploy of Object.values(deploys)) {
+          const refused = await deploy("partner", files);
+          expect([refused.status, said(refused)]).toEqual([
+            400,
+            expect.stringContaining("Update kitshn on it"),
+          ]);
+          expect((await deploy("owner", files)).status).toBe(200);
+        }
+        expect(await asked()).toBe(before);
+      } finally {
+        await close();
+      }
+    });
+  });
+
   it("keeps the Actions of a deploy in the card body, and runs one from its params only", async () => {
     const daemon = await execDaemon();
     daemon.onRequest((message) =>
@@ -6118,7 +6242,8 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         "service.apply": (who: Who, hostnames?: string[], cardId = "svc", requestId?: string) =>
           op(who, "service.apply", { cardId, command, ...(hostnames && { hostnames }) }, requestId),
         "service.publish": (who: Who, hostnames?: string[], cardId = "svc", requestId?: string) => {
-          const input = { cardId, command, key: thumbprint, ...(hostnames && { hostnames }) };
+          const files = { count: 1, digest: "a".repeat(64), executable: "b".repeat(64) };
+          const input = { cardId, command, files, key: thumbprint, ...(hostnames && { hostnames }) };
           return op(who, "service.publish", input, requestId);
         },
       };

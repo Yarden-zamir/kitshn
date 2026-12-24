@@ -2448,9 +2448,9 @@ export class ConnectBridge {
         }),
       ],
       beforeAsk: (_input: unknown, memberId: MemberId, asks: boolean) => {
-        if (asks && name === SERVICE_PUBLISH_OP) this.requireFiles(placeId, rawInput);
         // No approval gives an address that the card may not hold, so such a call never asks.
         if (addresses !== null) validateAddresses(memberId);
+        if (asks && name === SERVICE_PUBLISH_OP) this.requireFiles(placeId, rawInput);
       },
       ...(HOST_COMMAND_OPS.has(name) ? { requirementOps: ["exec.run"] } : {}),
       description: `The op ${short} of the ${kind} plugin on the machine ${placeId}.`,

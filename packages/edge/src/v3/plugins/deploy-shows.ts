@@ -99,9 +99,16 @@ export const suggestShows: Shows<Suggest> = {
 
 const decodeBundle = Schema.decodeUnknownOption(ComposeBundleInput);
 /** The machine decodes the bundle, so here it can hold anything. What kitshn does not know shows by its name. */
-export const bundlePlace = parts((bundle: Readonly<Record<string, unknown>>, _input: unknown, names) => {
-  const known = Option.getOrNull(decodeBundle(bundle));
-  return known === null
-    ? inside(null, {}, bundle, names)
-    : inside(null, bundleShows, { ...bundle, ...known }, names);
-});
+export const bundlePlace = parts(
+  (
+    bundle: Readonly<Record<string, unknown>>,
+    { hostnames }: { readonly hostnames: readonly string[] },
+    names,
+  ) => {
+    // The addresses come beside the bundle, and the machine gets them in it.
+    const known = Option.getOrNull(decodeBundle({ ...bundle, hostnames }));
+    return known === null
+      ? inside(null, {}, bundle, names)
+      : inside(null, bundleShows, { ...bundle, ...known }, names);
+  },
+);
