@@ -14,7 +14,7 @@ kitshn jobs stop box job-123
 
 `run` streams stdin and output. Use `-n` for no stdin or `--json` for bounded output without stdin. With streaming, `--timeout 60` closes the Session after 60 seconds. This also works with `--sync` and `kitshn do`. With `--json` the machine enforces the timeout. Use `--secrets build-keys` to inject a store. Avoid secrets in arguments.
 
-`run --detach` returns a Job ID. The command keeps running after the client disconnects and has no kitshn time limit. Omit `--timeout`. `jobs logs --follow` prints the output until the Job ends, says how it ended and exits as `run` does: with the code of the command, 255 if kitshn failed or cannot tell, or 3 for an approval link.
+`run --detach` returns a Job ID. The command keeps running after the client disconnects and has no kitshn time limit. Omit `--timeout`. `jobs logs --follow` prints the output until the Job ends and exits with the code of the command. It waits while the machine or the connection is away. 255 means that kitshn refused or cannot tell the end, and 3 that it needs an approval.
 
 A Job is `queued`, `running`, `succeeded`, `failed`, `canceled` or `lost`. `lost` means that the machine restarted and found the process gone. The command may have finished, so check before you repeat it.
 

@@ -14,7 +14,7 @@ import {
 } from "@kitshn/core/client";
 import { planMessage, planReset } from "@kitshn/core/usage";
 import { attestOf } from "../attest-source.ts";
-import { CliError, fail } from "../cli-error.ts";
+import { CliError, SignedOutError, fail } from "../cli-error.ts";
 import { ACCESS_TOKEN_HEADER, loginTokens, liveToken, type LoginStore, type LoginTokens } from "./login.ts";
 
 /** The answer of one op: its output, an Ask to wait on, or an error. Bytes flow in Sessions (session.ts). */
@@ -365,11 +365,10 @@ export function credentials(
 
 export function personalHeaders(tokens: LoginTokens, passkey?: boolean) {
   // The passkey route has its own Access app: without its token, Access sends the call to a login page.
-  const token = passkey
-    ? (liveToken(tokens.passkey) ??
-      fail(
-        "this call needs a fresh passkey sign-in. Sign in with your passkey, then run the command again:\n  kitshn login --passkey",
-      ))
-    : tokens.kitshn;
+  const token = passkey ? liveToken(tokens.passkey) : tokens.kitshn;
+  if (token === null)
+    throw new SignedOutError(
+      "this call needs a fresh passkey sign-in. Sign in with your passkey, then run the command again:\n  kitshn login --passkey",
+    );
   return { [ACCESS_TOKEN_HEADER]: token };
 }

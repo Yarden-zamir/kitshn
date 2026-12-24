@@ -20,7 +20,7 @@ import { createServer, type Server, type Socket } from "node:net";
 import { constants, tmpdir } from "node:os";
 import { dirname, join, posix, resolve, win32 } from "node:path";
 import type { Writable } from "node:stream";
-import { CliError, RefusedError, UsageError, errorText, fail } from "../cli-error.ts";
+import { CliError, RefusedError, SignedOutError, UsageError, errorText, fail } from "../cli-error.ts";
 import {
   HttpAnswerError,
   askLink,
@@ -34,8 +34,11 @@ import {
 } from "./client.ts";
 import {
   EXIT,
+  AskedError,
+  OpFailedError,
   askStaysOpen,
   callData,
+  couldNotRead,
   dataOf,
   isRecord,
   nameWithId,
@@ -1299,8 +1302,45 @@ export const isJobCommand = (value: string | undefined): value is JobCommand =>
 
 const wait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
-/** How often `jobs logs --follow` and `asks wait` read again. */
+/** How often `jobs logs --follow` and `asks wait` read again. After a failure they wait longer each time, up to the most. */
 const POLL_MS = 2000;
+const POLL_MOST_MS = 10_000;
+/** One of their reads gives up after this long, so a dead connection never holds the wait. */
+const READ_MS = 30_000;
+
+/** The op errors that another read can get past. */
+const PASSING: ReadonlySet<OpError["code"]> = new Set(["internal", "paused", "offline"]);
+
+const isRedirect = (error: unknown) =>
+  error instanceof TypeError &&
+  (Reflect.get(error, "code") === "UnexpectedRedirect" ||
+    (error.cause instanceof Error && error.cause.message === "unexpected redirect"));
+
+/** Why a read (`callData`) failed, and whether another read can get past that. */
+function readProblem(io: CliIo, error: unknown): { readonly problem: string; readonly again: boolean } {
+  const failed = (problem: string, again: boolean) => {
+    // An attestation that ended: only a plugin that writes a file can renew it.
+    if (!/attestation is not valid/i.test(problem)) return { problem, again };
+    return io.env["KITSHN_ATTEST"]
+      ? {
+          problem: `${problem} KITSHN_ATTEST holds the token itself, so it cannot be renewed: set a new one, or name its file in KITSHN_ATTEST_FILE.`,
+          again: false,
+        }
+      : { problem, again: true };
+  };
+  if (error instanceof OpFailedError) {
+    const { code, message } = error.error;
+    return failed(`${message} (${code})`, PASSING.has(code));
+  }
+  if (error instanceof AskedError) return failed("this read needs an approval of its own.", false);
+  if (isRedirect(error))
+    return failed("kitshn sent this call to a sign-in page. Check your login or token.", false);
+  if (!(error instanceof CliError)) return failed(errorText(error), true);
+  const status = error instanceof HttpAnswerError ? (error.status ?? 0) : 0;
+  const refused =
+    error instanceof RefusedError || (status >= 400 && status < 500 && status !== 408 && status !== 429);
+  return failed(error.message, !refused);
+}
 
 /** How many quiet reads of `jobs logs --follow` pass before it asks whether the Job is over: a lost Job never says so. */
 const QUIET_READS = 5;
@@ -1387,22 +1427,50 @@ export async function jobs(
       const stderr = stderrOf(io);
       const sleep = io.sleep ?? wait;
       let from = { out: 0, err: 0 };
+      const read = (name: string, input: object) =>
+        callData(client, name, input, flags.follow ? { signal: AbortSignal.timeout(READ_MS) } : {});
       /** The Job once it is over; null while it waits or runs. */
       const ended = async () => {
-        const job = await callData(client, "jobs.get", { cardId, jobId });
+        const job = await read("jobs.get", { cardId, jobId });
         if (!isRecord(job)) return fail("jobs.get answered no Job.");
         return job["state"] === "queued" || job["state"] === "running" ? null : job;
       };
       let over = null as Record<string, unknown> | null;
       let quiet = 0;
+      let failures = 0;
+      let pause = POLL_MS;
+      const worked = () => {
+        failures = 0;
+        pause = POLL_MS;
+      };
+      /** Waits after a read that another one can get past, and throws any other error. */
+      const again = async (error: unknown) => {
+        const { problem, again } = readProblem(io, error);
+        if (!again || error instanceof SignedOutError)
+          throw error instanceof CliError ? error : new CliError(problem);
+        if (failures++ === 0) io.err(`kitshn: ${couldNotRead(`Job ${jobId}`, problem)} Still trying.`);
+        await sleep(pause);
+        pause = Math.min(pause * 2, POLL_MOST_MS);
+        return null;
+      };
       for (;;) {
-        const data = await callData(client, "jobs.output", { cardId, jobId, from }).catch(async (error) => {
-          // A Job that never started, or that its machine lost, has no output to read.
-          const job = flags.follow && error instanceof CliError ? await ended().catch(() => null) : null;
-          if (job === null) throw error;
-          over = job;
-          return { out: "", err: "", next: from, done: true };
-        });
+        let data: unknown;
+        try {
+          data = await read("jobs.output", { cardId, jobId, from });
+        } catch (error) {
+          if (!flags.follow) throw error;
+          if (over !== null) {
+            // A Job that never started has none.
+            const { problem, again } = readProblem(io, error);
+            if (again) io.err(`kitshn: ${couldNotRead(`the last output of Job ${jobId}`, problem)}`);
+            return jobEnd(io, jobId, over);
+          }
+          if (failures % QUIET_READS === 0) over = await ended().catch(() => null);
+          // Its machine can be back since the read failed, with the last output.
+          if (over === null) await again(error);
+          continue;
+        }
+        worked();
         if (!isRecord(data) || !isRecord(data["next"])) return fail("jobs.output answered no output.");
         const out = text(data["out"]);
         const err = text(data["err"]);
@@ -1413,8 +1481,17 @@ export async function jobs(
         if (data["done"] === true || (idle && (!flags.follow || over !== null))) {
           if (!flags.follow) return EXIT.ok;
           // The machine tells kitshn the end a moment after it writes the last output.
-          while ((over ??= await ended()) === null) await sleep(POLL_MS);
-          return jobEnd(io, jobId, over);
+          for (;;) {
+            try {
+              over ??= await ended();
+            } catch (error) {
+              await again(error);
+              continue;
+            }
+            if (over !== null) return jobEnd(io, jobId, over);
+            worked();
+            await sleep(POLL_MS);
+          }
         }
         if (!idle) quiet = 0;
         else {
@@ -1506,56 +1583,24 @@ class NoSuchAsk extends CliError {}
 
 /** An Ask stays open for at most a day, so a wait without `--timeout` that never hears of it ends then too. */
 const ASK_LIFE_MS = 24 * 60 * 60_000;
-/** One read of an Ask gives up after this long, so a dead connection never holds the wait. */
-const ASK_READ_MS = 30_000;
 /** The last read before `--timeout` still gets this long. */
 const LAST_READ_MS = 3000;
-
-/** The op errors that another read can get past. */
-const PASSING: ReadonlySet<OpError["code"]> = new Set(["internal", "paused", "offline"]);
-
-const isRedirect = (error: unknown) =>
-  error instanceof TypeError &&
-  (Reflect.get(error, "code") === "UnexpectedRedirect" ||
-    (error.cause instanceof Error && error.cause.message === "unexpected redirect"));
 
 /** One read of an Ask: its data, or why there is none and whether another read can help. */
 async function readAsk(
   { client, io }: Remote,
   askId: string,
   signal: AbortSignal,
-): Promise<
-  { readonly data: Record<string, unknown> } | { readonly problem: string; readonly again: boolean }
-> {
-  const failed = (problem: string, again: boolean) => {
-    // An attestation that ended: only a plugin that writes a file can renew it.
-    if (!/attestation is not valid/i.test(problem)) return { problem, again };
-    return io.env["KITSHN_ATTEST"]
-      ? {
-          problem: `${problem} KITSHN_ATTEST holds the token itself, so it cannot be renewed: set a new one, or name its file in KITSHN_ATTEST_FILE.`,
-          again: false,
-        }
-      : { problem, again: true };
-  };
+): Promise<{ readonly data: Record<string, unknown> } | ReturnType<typeof readProblem>> {
   try {
-    const answer = await client.call("ask.read", { askId }, { signal });
-    if (answer.ok)
-      return isRecord(answer.data) && text(answer.data["state"]) !== ""
-        ? { data: answer.data }
-        : failed("ask.read answered no state.", true);
-    if ("askId" in answer) return failed("ask.read needs an approval of its own.", false);
-    const { code, message } = answer.error;
-    if (code === "not-found") throw new NoSuchAsk(message);
-    return failed(`${message} (${code})`, PASSING.has(code));
+    const data = await callData(client, "ask.read", { askId }, { signal });
+    return isRecord(data) && text(data["state"]) !== ""
+      ? { data }
+      : { problem: "ask.read answered no state.", again: true };
   } catch (error) {
-    if (error instanceof NoSuchAsk) throw error;
-    if (isRedirect(error))
-      return failed("kitshn sent this call to a sign-in page. Check your login or token.", false);
-    if (!(error instanceof CliError)) return failed(errorText(error), true);
-    const status = error instanceof HttpAnswerError ? (error.status ?? 0) : 0;
-    const refused =
-      error instanceof RefusedError || (status >= 400 && status < 500 && status !== 408 && status !== 429);
-    return failed(error.message, !refused);
+    if (error instanceof OpFailedError && error.error.code === "not-found")
+      throw new NoSuchAsk(error.error.message);
+    return readProblem(io, error);
   }
 }
 
@@ -1584,7 +1629,7 @@ export async function pollAsk(
   let waited = false;
   for (;;) {
     if (signal?.aborted) return { state: "aborted", data: null, waited };
-    const limit = AbortSignal.timeout(Math.min(ASK_READ_MS, Math.max(LAST_READ_MS, until - Date.now())));
+    const limit = AbortSignal.timeout(Math.min(READ_MS, Math.max(LAST_READ_MS, until - Date.now())));
     const read = await readAsk(remote, askId, signal ? AbortSignal.any([signal, limit]) : limit);
     if (signal?.aborted) return { state: "aborted", data: null, waited };
     const over = Date.now() >= until;
@@ -1600,7 +1645,7 @@ export async function pollAsk(
       failing = true;
     }
     const delay = Math.min(interval, Math.max(0, until - Date.now()));
-    interval = Math.min(interval * 2, 10_000);
+    interval = Math.min(interval * 2, POLL_MOST_MS);
     if (signal === undefined) {
       await sleep(delay);
     } else {

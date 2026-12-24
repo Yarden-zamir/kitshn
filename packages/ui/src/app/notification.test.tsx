@@ -94,6 +94,9 @@ describe("the map", () => {
     expect(window.location.hash).toBe("#card/riffle");
     expect(await tap("/")).toBe(true);
     expect(window.location.hash).toBe("");
+    expect(await tap("/#card/riffle")).toBe(true);
+    expect(await tap("/#card/riffle?add=STRIPE_KEY")).toBe(true);
+    expect(await screen.findByDisplayValue("STRIPE_KEY")).toBeTruthy();
   });
 
   it("keeps a draft: another window opens the request, and the map itself needs none", async () => {

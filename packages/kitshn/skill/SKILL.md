@@ -24,7 +24,7 @@ Show setup progress as a short checklist. In HTML chat, use Kitshn cards with wa
 
 For a named Action, inspect its inputs and use `kitshn do <card> <action>`. Find machines with `kitshn ls --kind machine`. Commands run as the daemon’s OS user and require `control` for `exec.run`. Pass literal arguments after `--` as in `kitshn run box --timeout 60 -- df -h`. A timeout closes only the Session, so check the Job before retrying. On Linux or macOS, use `kitshn run box --sh 'id -un; pwd'` to check the account and working directory.
 
-- For long work use `kitshn run box --detach -- make build`, then `kitshn jobs logs box <job> --follow`. It exits with the code of the command. After 255, check `kitshn jobs box <job>` before you start another. Add `--notify` only if the person asked to be told.
+- For long work use `kitshn run box --detach -- make build`, then `kitshn jobs logs box <job> --follow`. It waits while the machine is away and exits with the code of the command. After 255, check `kitshn jobs box <job>` before you start another. Add `--notify` only if the person asked to be told.
 - For route trouble, use `kitshn connection <machine> --json` from the intended client. Stale results are unknown. A connected daemon proves only the control link.
 - To define a reusable command use `kitshn skill show actions`. To trigger it from an event use `kitshn skill show events`.
 - For file transfer, SSH or remote builds use `kitshn skill show remote`. For joining or recovering a machine use `kitshn skill show machines`.
