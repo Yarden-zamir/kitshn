@@ -1,12 +1,13 @@
 import {
   canonicalJson,
   normalizeWireRequirements,
+  refusalIn,
   type PolicyWire,
   type Wire,
   type WireId,
   isRecord,
 } from "@kitshn/core/client";
-import { check, type Identity, reasonIn, Refusal, SignedOut } from "../ask/identity.ts";
+import { check, type Identity, Refusal, SignedOut } from "../ask/identity.ts";
 import {
   matchesSource,
   type IdentityReview,
@@ -219,7 +220,7 @@ export class SharingClient {
       const result = await this.send("commit", review);
       const state = await this.apply(id, result);
       this.client.invalidate();
-      const reason = reasonIn(result);
+      const reason = refusalIn(result);
       if (state === "stale" && reason !== null) throw new Refusal(reason);
       return state;
     } catch (error) {

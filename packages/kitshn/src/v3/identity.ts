@@ -1,5 +1,5 @@
 import { RequestView, type RequestResponse } from "../../../core/src/request-contract.ts";
-import { REQUEST_ID } from "@kitshn/core/client";
+import { REQUEST_ID, refusalIn } from "@kitshn/core/client";
 import { hostname } from "node:os";
 import { Schema } from "effect";
 import { expiredLoginMessage } from "./help.ts";
@@ -59,11 +59,6 @@ export const loginHeaders = (token: string, login?: IdentityLogin) => ({
 
 /** kitshn said no and why, and changed nothing. */
 class IdentityRefusal extends RefusedError {}
-function refusalIn(data: unknown) {
-  const error = isRecord(data) ? data["error"] : null;
-  if (!isRecord(error) || typeof error["message"] !== "string") return null;
-  return safeText(error["message"] + (typeof error["next"] === "string" ? " " + error["next"] : ""));
-}
 
 async function post(
   fetcher: Fetch,
@@ -86,7 +81,7 @@ async function post(
   if (response.status === 403 || response.status === 409) {
     const data: unknown = await response.json().catch(() => null);
     const refused = refusalIn(data);
-    if (refused !== null) throw new IdentityRefusal(refused);
+    if (refused !== null) throw new IdentityRefusal(safeText(refused));
   }
   if (response.status !== 200 || !response.headers.get("content-type")?.startsWith("application/json"))
     return fail(`Kitshn identity ${route} failed (HTTP ${response.status}). Check your login and request.`);
@@ -215,7 +210,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
       try {
         const data = await sharing("commit", review);
         const refused = refusalIn(data);
-        if (refused !== null) throw new IdentityRefusal(refused);
+        if (refused !== null) throw new IdentityRefusal(safeText(refused));
         return receipt(data);
       } catch (error) {
         if (error instanceof IdentityRefusal) throw error;

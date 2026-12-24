@@ -45,7 +45,7 @@ type Closed = "denied" | "cancelled" | "stale" | "expired" | "consumed";
 const CLOSED: Record<Closed, string> = {
   denied: "Somebody denied this request.",
   cancelled: "This request was cancelled.",
-  stale: "What this request would change is no longer the same.",
+  stale: "Something that this request decides on changed, so nobody can approve it any more.",
   expired: "This request expired.",
   consumed: "This request already ran.",
 };
@@ -99,6 +99,31 @@ const REASONS = {
     next: state === "consumed" || state === "denied" ? null : "Send it again if you still need it.",
   })),
   "already-answered": says("Somebody already answered this part.", "Look at the request again."),
+  "app-exists": says("This app exists already, so there is nothing left to decide.", null),
+  "person-only": says(
+    "Only a person can approve this request.",
+    "Open it in a browser where you are signed in.",
+  ),
+  "not-your-request": says(
+    "Only who sent this request can cancel it.",
+    "If it waits for you, you can deny it.",
+  ),
+  "not-your-approval": says(
+    "Only the person who approved this can take it back.",
+    "Remove the share on the map instead.",
+  ),
+  "revoke-lacks-level": says(
+    "You no longer have all the access that you gave with this approval.",
+    "Ask an owner to remove the share on the map.",
+  ),
+  "asker-lost-access": says(
+    "Whoever asked for this no longer has the access that it needs.",
+    "They can send it again once they have it.",
+  ),
+  "upload-not-covered": says(
+    "An approval for one time can't cover an upload, because kitshn can't check its files.",
+    "Ask for access to this Card instead.",
+  ),
   "app-cannot-approve": says(
     "A request of your own needs you, not this app.",
     "Open it in a browser where you are signed in.",
@@ -115,9 +140,17 @@ const REASONS = {
     "You can't approve more than your own access allows.",
     "Ask an owner for more access, or to change who approves this.",
   ),
-  "grant-above-approver": says(
-    "This approval would give more access than you have.",
-    "Approve it once, or ask an owner.",
+  /** `share`: who gets the share of a new app that is too wide. Without it, the answer lasts too long. */
+  "grant-above-approver": own<{ readonly share?: string }>(({ share }) =>
+    share === undefined
+      ? {
+          message: "This approval would give more access than you have.",
+          next: "Approve it once, or ask an owner.",
+        }
+      : {
+          message: `The share for ${share} would give more access than you have.`,
+          next: "Take it out of this approval, or ask an owner.",
+        },
   ),
   "not-an-approver": says("This request doesn't need your answer.", null),
   "approvals-first": says(
@@ -261,5 +294,11 @@ export function refusalText(refusal: Refusal, name: (id: MemberId) => string | n
 export const REFUSAL_REASONS = Object.keys(REASONS) as RefusalReason[];
 /** One text for a place that shows no separate next step. */
 export const refusalLine = ({ message, next }: Text) => (next === null ? message : `${message} ${next}`);
+/** The same from the answer of a kitshn, or null when it refused nothing. The CLI and the map both read it here. */
+export function refusalIn(body: unknown): string | null {
+  const { error } = (body ?? {}) as { readonly error?: Partial<Text> };
+  if (typeof error?.message !== "string") return null;
+  return refusalLine({ message: error.message, next: typeof error.next === "string" ? error.next : null });
+}
 /** The same for a refusal that names no Member. */
 export const refusalSentence = (refusal: Refusal) => refusalLine(refusalText(refusal, () => null));
