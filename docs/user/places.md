@@ -62,7 +62,7 @@ While the machine cannot reach kitshn:
 | What | A visitor gets | Afterwards |
 | --- | --- | --- |
 | Hook, op button, notification, status of a queued call | An error at once: `kitshn-away` when nothing happened, `unconfirmed` when the call can have arrived | Nothing is made up. The visitor tries again. |
-| Webhook | 503 | Its sender tries again, as most services do. |
+| Webhook with a secret | 503 | Its sender tries again, as most services do. |
 | State, keys, rows, queries, files | They work for up to 2 minutes, then 503. Without kitshn the machine cannot know who lost access. | They work again. |
 | Event of a new row or file | The visitor sees nothing of it | It waits in `site.db` and goes out within a minute. |
 
