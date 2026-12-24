@@ -2557,7 +2557,7 @@ describe("a Compose deploy that goes on at its machine (#728)", () => {
     const { code, said, waits } = await deploy(Array.from({ length: 400 }, () => other));
     expect([code, waits]).toEqual([EXIT.failed, 360]);
     expect(said).toContain("another deploy of web still runs, since 2026-12-24T10:00:00.000Z");
-    expect(said).toContain("kitshn service restart");
+    expect(said).toContain("Run the same command again when it is over.");
     expect(bundles).toEqual([]);
   });
 

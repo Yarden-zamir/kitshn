@@ -286,8 +286,11 @@ export class TestKitshnV3 extends KitshnV3 {
       connected: (placeId) => this.online.has(placeId),
       sendJob: (...args) => real!.sendJob(...args),
       requireFiles: (...args) => real!.requireFiles(...args),
-      sessionOp: (...args) =>
-        this.sessionGrant ? Promise.resolve(this.sessionGrant) : real!.sessionOp(...args),
+      sessionOp: async (...args) => {
+        if (!this.sessionGrant) return real!.sessionOp(...args);
+        args[4].withPass?.(this.sessionGrant.jobId);
+        return this.sessionGrant;
+      },
       machineCall: async (placeId, cardId, op, _memberId, input) => {
         this.machineCalls.push(`${placeId} ${cardId} ${op} ${JSON.stringify(input)}`);
         this.duringMachineCall?.();

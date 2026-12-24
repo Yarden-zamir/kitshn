@@ -578,7 +578,6 @@ async function deployComposeBundle(
   commit: string | undefined,
   wait: DeployWait,
 ): Promise<string[]> {
-  const { client } = target;
   const builds = composeNeedsBuild(compose, readRepoFile(dir, compose.file));
   const [folder, paths] = builds
     ? [dir, undefined]
@@ -619,7 +618,7 @@ async function deployComposeBundle(
         );
       if (tries * AFTER_ANOTHER_MS >= AFTER_ANOTHER_MOST_MS)
         fail(
-          `another deploy of ${cardId} still runs, since ${since}, so this one did not start. Run the same command again when it is over. If it hangs, run kitshn service restart on the machine of the app.`,
+          `another deploy of ${cardId} still runs, since ${since}, so this one did not start. Run the same command again when it is over. A deploy that hangs ends by itself after an hour.`,
         );
       await (target.io.sleep ?? remote.wait)(AFTER_ANOTHER_MS);
     }
