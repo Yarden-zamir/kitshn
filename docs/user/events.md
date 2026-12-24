@@ -201,7 +201,7 @@ Health also says when kitshn has no GitHub App at all, and when everything looks
 
 ## Kernel events
 
-kitshn publishes `job.ended` when a Job of a card ends, but never to the subscription whose own run that Job was, and `site.submitted` when a visitor, an inbound webhook or `site.rows_mutate` adds a row to an Active Site on the edge. When an op handler starts a Job or adds a row, the event counts one step deeper, so a chain of handlers stops at depth 4.
+kitshn publishes `job.ended` when a Job of a card ends, but never to the subscription whose own run that Job was, and `site.submitted` when a visitor, an inbound webhook or `site.rows_mutate` adds a row to an Active Site. When an op handler starts a Job or adds a row, the event counts one step deeper, so a chain of handlers stops at depth 4.
 
 For each new row on `inbox`, run the daemon user’s script on `box`.
 
@@ -231,7 +231,8 @@ kitshn op subscriptions.create '{"on":"site.uploaded","where":{"subject":"inbox"
 - `debounce` keeps only the newest waiting file and **skips the others**. Leave it out to get every file.
 - If every machine of `runOn` is offline when a file comes, **its run waits until one is back**, and the Events section says so. `catchUp: false` skips the file instead. The upload stays on the page either way.
 - An op handler gets no copy. Its input can name `{event.uploadId}`.
-- The page must run on the edge and take `uploads`. An import of data emits no event. If the upload is deleted before the run starts, the delivery ends as `dropped`.
+- A page on a machine keeps its files there. Its handler runs on that machine, so `runOn` names it. A command for a whole Room gets no files of such a page.
+- The page must take `uploads`. An import of data emits no event. If the upload is deleted before the run starts, the delivery ends as `dropped`.
 - The download counts toward `timeout`.
 
 ## Signals from a Compose app
