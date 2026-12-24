@@ -215,6 +215,13 @@ describe("a crafted bundle", () => {
     expect(readFileSync(join(root, "shown.bin"), "latin1")).toBe(hidden);
   });
 
+  it("is refused with a link that leads out only on Windows, and with a path that no disk takes", async () => {
+    for (const link of ["..\\..\\evil", "C:/evil", "c:evil"])
+      await expect(unpack(crafted(entry("x", "", { type: "2", link })))).rejects.toThrow("unsafe symlink");
+    const long = entry("././@LongLink", "a/".repeat(2_500) + "b\0", { type: "L" });
+    await expect(unpack(crafted(long, entry("short", "x")))).rejects.toThrow("too long");
+  });
+
   it("is refused with an entry of a kind that the digest does not know", async () => {
     for (const type of ["1", "3", "4", "6", "7", "S"])
       await expect(unpack(crafted(entry("x", "", { type })))).rejects.toThrow("disallowed tar entry type");

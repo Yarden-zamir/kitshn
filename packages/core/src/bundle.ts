@@ -198,6 +198,8 @@ export function readTarGz(
     nextPath = null;
     nextLink = null;
 
+    // No disk takes a longer one, and each folder in it costs memory before the disk says so.
+    if (entryPath.length > 4096) throw new Error("source bundle contains a path that is too long.");
     if (entryPath.includes("\0") || entryPath.includes("\\") || entryPath.startsWith("/")) {
       throw new Error(`source bundle contains unsafe path '${entryPath}'.`);
     }
@@ -220,7 +222,8 @@ export function readTarGz(
       }
       if (typeFlag === "2") {
         if (!allowSymlinks) throw new Error(`source bundle contains a symlink '${entryPath}'.`);
-        if (linkTarget === "" || linkTarget.includes("\0") || linkTarget.startsWith("/")) {
+        // Windows also takes a backslash between folders, and `C:` starts a path of its own there.
+        if (linkTarget === "" || linkTarget.startsWith("/") || /[\0\\]|^[A-Za-z]:/.test(linkTarget)) {
           throw new Error(`source bundle contains unsafe symlink '${entryPath}' -> '${linkTarget}'.`);
         }
         const targetSegments = linkTarget.split("/").filter((seg) => seg !== "" && seg !== ".");
