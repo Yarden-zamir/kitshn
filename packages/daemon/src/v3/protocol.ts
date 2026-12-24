@@ -1383,6 +1383,8 @@ export type PluginMessage = typeof PluginMessage.Type;
 /** The answer of the daemon to a `status` message on the plugin socket. */
 export interface LocalStatus {
   readonly version: string;
+  /** The process of the daemon. `kitshn service restart` tells the new daemon from the old one by it. */
+  readonly pid?: number;
   readonly protocol: typeof V3_PROTOCOL;
   /**
    * Whether kitshn accepted the current `/connect` connection and, when the Worker answers pings, answered the ping of

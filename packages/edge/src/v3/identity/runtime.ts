@@ -4,7 +4,7 @@ import { stagePrompts, claimPrompts } from "../requests/notifications.ts";
 import { identityEnabled, putMeta, addChange } from "../db/store.ts";
 import { trustSettings } from "../db/identity-store.ts";
 import { encodePatch, sharingPatch } from "../kernel/changes.ts";
-import { supportsOperation } from "../kernel/operation-references.ts";
+import { keepsRequest } from "../kernel/operation-references.ts";
 import {
   operationKernel,
   operationSource,
@@ -126,7 +126,7 @@ export function runtimeRequests(
   // Both kernels read the same graph, pins and methods. Only their frozen references differ.
   // The response path never reserves or commits an originating operation.
   const owner = (op: string) => {
-    if (supportsOperation(op)) return local;
+    if (keepsRequest(op)) return local;
     steady(op === "wire.set" || op === "wire.delete" || op === "identity.trust");
     return edits;
   };

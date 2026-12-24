@@ -390,11 +390,21 @@ it("finds only the exact open resend without a client ID, never a completed call
   const f = fixture();
   f.requests.create(ask, [approval], null, 0);
   expect(() => f.requests.create({ ...ask, id: "other" }, [approval], null, 0)).toThrow();
-  expect(f.requests.pending("deploy", { ...origin, identity: "another verifier" })).toBeNull();
-  expect(f.requests.pending("other", origin)).toBeNull();
-  expect(f.requests.pending("deploy", origin)).toBe("ask");
+  expect(f.requests.pending("deploy", { ...origin, identity: "another verifier" }, 2)).toBeNull();
+  expect(f.requests.pending("other", origin, 2)).toBeNull();
+  expect(f.requests.pending("deploy", origin, 2)).toBe("ask");
   f.requests.answer(f.response(), approver, proof, 1);
-  expect(f.restart().pending("deploy", origin)).toBe("ask");
+  expect(f.restart().pending("deploy", origin, 2)).toBe("ask");
   f.requests.retry("ask", origin, null, 2);
-  expect(f.requests.pending("deploy", origin)).toBeNull();
+  expect(f.requests.pending("deploy", origin, 2)).toBeNull();
+});
+
+it("makes room for the same call once its time is over", () => {
+  const f = fixture();
+  f.requests.create(ask, [approval], null, 0);
+  expect(f.requests.pending("deploy", origin, ask.expiresAt - 1)).toBe("ask");
+  expect(f.requests.pending("deploy", origin, ask.expiresAt)).toBeNull();
+  const next = { ...ask, id: "next", expiresAt: ask.expiresAt + 1 };
+  f.requests.create(next, [approval], null, ask.expiresAt);
+  expect(f.requests.pending("deploy", origin, ask.expiresAt)).toBe("next");
 });

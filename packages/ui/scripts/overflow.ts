@@ -856,6 +856,18 @@ const CHECKS: readonly Check[] = [
     },
   })),
   {
+    // The link of a deploy that lacks two keys.
+    name: "missing-keys",
+    path: "?demo=1#card/wiki?add=STRIPE_KEY,SITE_URL:plain",
+    async open(page) {
+      const form = page.getByRole("form", { name: "Add a key" });
+      await form.waitFor();
+      await page.waitForFunction(
+        () => document.activeElement?.closest("form")?.querySelector("input")?.value === "STRIPE_KEY",
+      );
+    },
+  },
+  {
     name: "visitors-data",
     path: "?demo=1&visitors=some",
     async open(page) {

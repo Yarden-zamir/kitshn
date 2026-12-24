@@ -1,7 +1,7 @@
 // What the commands of the CLI share: its errors and exit codes, and how an op answer becomes data.
-import { CliError, UsageError, fail, usage } from "../cli-error.ts";
+import { CliError, UsageError, usage } from "../cli-error.ts";
 import { shellQuote } from "./help.ts";
-import { ASK_RECOVERY_LIMIT, isRecord, type SignalName } from "@kitshn/core/client";
+import { ASK_RECOVERY_LIMIT, isRecord, type OpError, type SignalName } from "@kitshn/core/client";
 import { named } from "@kitshn/core/discovery";
 import {
   askLink,
@@ -68,9 +68,22 @@ export class AskedError extends CliError {
   }
 }
 
-/** Why the CLI cannot read an Ask, in one line. That is no answer, so nobody may take it for a denial. */
+/** An op that kitshn answered with an error. */
+export class OpFailedError extends CliError {
+  readonly error: OpError;
+  constructor(message: string, error: OpError) {
+    super(message);
+    this.error = error;
+  }
+}
+
+/** Why the CLI could not read `what`, in one line. */
+export const couldNotRead = (what: string, reason: string) =>
+  `Could not read ${what}: ${safeText(reason.replace(/\s+/g, " ").trim()).replace(/\.$/, "")}.`;
+
+/** A failed read of an Ask is no answer, so nobody may take it for a denial. */
 export const askStaysOpen = (reason: string) =>
-  `Could not read the request: ${safeText(reason.replace(/\s+/g, " ").trim()).replace(/\.$/, "")}. It stays open until somebody answers it or it expires.`;
+  `${couldNotRead("the request", reason)} It stays open until somebody answers it or it expires.`;
 
 export { isRecord };
 
@@ -84,12 +97,8 @@ export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknow
         : name === "member.set"
           ? "Finish this change before another change of the same people. Their access is part of what this request shows.\n"
           : "";
-    if (answer.identityRequest)
-      throw new AskedError(
-        `${name} waits for approval. Review the request at ${askLink(client.server, answer.askId)}?request=1\n${scope}Check the decision before repeating the call.`,
-      );
     throw new AskedError(
-      `${name} waits for approval. Approve it here: ${askLink(client.server, answer.askId)}\n` +
+      `${name} waits for approval. Approve it here: ${askLink(client.server, answer.askId)}${answer.identityRequest ? "?request=1" : ""}\n` +
         scope +
         (answer.requestRecovery === "unavailable" ? ASK_RECOVERY_LIMIT + "\n" : "") +
         `Check the decision before repeating the call. Approval can start a Job.`,
@@ -100,7 +109,7 @@ export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknow
     answer.error.code === "passkey"
       ? "\nSign in with your passkey, then run the same command again with --passkey:\n  kitshn login --passkey"
       : "";
-  return fail(`${name}: ${answer.error.message} (${answer.error.code}).${hint}`);
+  throw new OpFailedError(`${name}: ${answer.error.message} (${answer.error.code}).${hint}`, answer.error);
 }
 
 export async function callData(client: OpClient, name: string, input: unknown, options?: CallOptions) {

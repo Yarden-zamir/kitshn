@@ -84,7 +84,7 @@ If you may only ask, one request covers exactly these files. Select **Check appr
 
 Open **Activity → Problems** or the Site Card with the same login. Kitshn keeps the file list and checksums on the server. The browser keeps a request reference until the first reply. If Card creation is unconfirmed, check the Room before dropping again.
 
-- **Check approval** follows the existing Ask. After approval, continue with the original login. If approval expires before activation, request fresh approval.
+- **Check approval** follows the existing Ask. After approval, continue with the original login. An approval starts the deploy, and the upload then has a day to finish. After that, request a new approval.
 - **Continue** checks the upload and activates the Site if all files are present. If files are missing, choose the original HTML file, Markdown document or folder, including either `dist/` or its parent for a built Site. Kitshn compares the paths and contents locally and sends only missing files. Review changed files before starting a new revision on the same Card.
 - A Site without a link finishes at activation. **Routing unconfirmed** means the revision switched and Kitshn is checking the address. The map offers the link once the route is confirmed. Use **Check routing** to retry after an interruption. If cleanup is pending, retry cleanup before another deployment.
 - **Cancel deployment** stops a pending drop. The Card and staged files remain. The Card accepts only releases. A new drop creates another Card. After activation, check the active revision before making another change.
@@ -165,7 +165,7 @@ kitshn op card.remove_capability '{"cardId":"<cardId>","capability":"values_meta
 
 ## Secrets and values
 
-Every card has a **Secrets & values** section. On a vault (a card with `values_meta`) it is open. On any other card it stays closed until you click **Secrets & values**, so opening a card never lists its keys. Open, it lists the keys that you may read (`secrets.list`): a secret by name only, a plain value with its value. Each key is one or the other, and the add form has a **Secret** switch for a new key. Setting and reading keys needs `control` on the card; a Wire with `ops: ["secrets.read.<KEY>"]` gives one key only. From a terminal, use `kitshn vault` (see [Keep secrets off your disk](local-cli.md#keep-secrets-off-your-disk-kitshn-vault)).
+Every card has a **Secrets & values** section. On a vault (a card with `values_meta`) it is open. On any other card it stays closed until you click **Secrets & values** or follow the link of a deploy that lacks keys (`#card/shop?add=STRIPE_KEY,SITE_URL:plain`), so opening a card never lists its keys. Open, it lists the keys that you may read (`secrets.list`): a secret by name only, a plain value with its value. Each key is one or the other, and the add form has a **Secret** switch for a new key. Setting and reading keys needs `control` on the card; a Wire with `ops: ["secrets.read.<KEY>"]` gives one key only. From a terminal, use `kitshn vault` (see [Keep secrets off your disk](local-cli.md#keep-secrets-off-your-disk-kitshn-vault)).
 
 ### Key details, expiry and tests
 

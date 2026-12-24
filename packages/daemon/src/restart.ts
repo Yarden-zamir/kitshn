@@ -26,6 +26,9 @@ export function windowsRestartArgs(task: string = WINDOWS_TASKS.daemon): Array<s
   return ["-NoProfile", "-NonInteractive", "-Command", launcher];
 }
 
+/** How long the parts of the daemon have to close before a restart. A service app gets 5 s to end. */
+const STOP_MS = 10_000;
+
 /** Replaces this process with the program at `file`. Returns only by throwing, when the program could not start. */
 export type Exec = (file: string, args: Array<string>) => void;
 
@@ -35,9 +38,9 @@ const execInPlace: Exec = (file, args) => process.execve?.(file, [file, ...args]
  * K-601: ends this run so that the daemon starts again from the file at its path.
  *
  * - Linux: it exits, and systemd starts it.
- * - macOS: it runs the file in this same process. An installed Mac starts the launcher (mac-launcher.ts) only from its
- *   next login. Until then launchd still pins the program itself and kills the first start of another one, which it
- *   does not do here. If the file cannot run, the daemon exits and launchd starts it.
+ * - macOS: it runs the file in this same process. A Mac with a service file from before the launcher (mac-launcher.ts)
+ *   starts the program itself, and launchd kills the first start of another one, which it does not do here. If the file
+ *   cannot run, the daemon exits and launchd starts it.
  * - Windows (K-622): Task Scheduler does not start an action that ended, so a waiter outside the task starts it again
  *   once this run is over.
  */
@@ -67,7 +70,11 @@ export function restartSoon(
   }
   setTimeout(async () => {
     try {
-      await beforeExit?.();
+      const stopped = Promise.resolve(beforeExit?.()).then(() => true);
+      const late = new Promise<false>((resolve) => setTimeout(() => resolve(false), STOP_MS));
+      // The sockets close first, so a part that never closes would leave a machine that nobody can reach.
+      if (!(await Promise.race([stopped, late])))
+        log("the daemon did not close in time and starts again anyway");
     } finally {
       if (platform === "darwin") {
         try {

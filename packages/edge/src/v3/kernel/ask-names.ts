@@ -61,7 +61,7 @@ export const inputsOf =
 export function heardNow(
   sql: SqlStorage,
   graph: Graph,
-  approver: MemberId,
+  approver: MemberId | readonly MemberId[],
   now: number,
   caller: MemberId,
   asked: readonly string[],
@@ -142,7 +142,7 @@ export function chosenRelease(
 export function askNames(
   sql: SqlStorage,
   graph: Graph,
-  approver: MemberId,
+  approver: MemberId | readonly MemberId[],
   now: number,
   caller: MemberId,
   asked?: Asked,
@@ -179,11 +179,11 @@ export function askNames(
 function plainNames(
   sql: SqlStorage,
   graph: Graph,
-  approver: MemberId,
+  approver: MemberId | readonly MemberId[],
   now: number,
   caller: MemberId,
 ): AskNames {
-  const readers = [...leavesOf(graph, approver)];
+  const readers = [approver].flat().flatMap((each) => [...leavesOf(graph, each)]);
   const sees = (target: Target) => readers.every((leaf) => seesTarget(graph, leaf, target, now));
   const named = (name: string, id: string, all: Iterable<{ readonly name: string }>): Said => {
     let same = 0;

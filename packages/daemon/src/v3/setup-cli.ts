@@ -7,7 +7,7 @@ import {
   type JoinSecrets,
   type MachinePrivateKey,
 } from "@kitshn/core/machine";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -50,6 +50,7 @@ import { overview } from "kitshn/help";
 import { fetchSkill, showSkill } from "kitshn/skill";
 import { checkSkill, globalSkillPaths, installGlobalSkill, installRepoSkill } from "../skill.ts";
 import { onlyForThisUser } from "../winpipe.ts";
+import { defaultPluginSocket } from "./cli-shared.ts";
 import { restartRevisions } from "./connect.ts";
 import { copiesRoot } from "./copies.ts";
 import type { SetupCommand } from "./main.ts";
@@ -220,23 +221,29 @@ function removeTunnel() {
   rmSync(join(paths.data, "tunnel-token"), { force: true });
 }
 
+/** How long the new daemon has to answer: launchd gives the old one 5 s to end, and may need a second try. */
+const RESTART_MS = 30_000;
+
 /** `kitshn service restart [--tunnel]`: restarts the daemon (or the tunnel) service. */
-function restartService(tunnelToo: boolean) {
+async function restartService(tunnelToo: boolean) {
   if (tunnelToo) {
     for (const step of tunnel.restart) run(step.argv, step.mayFail);
     return console.log("Restarted the kitshn tunnel.");
   }
-  const { steps, fallback } = serviceRestart(platform, paths.service, ownUid());
   if (!existsSync(paths.service))
     fail("the daemon is not installed as a service. Run: kitshn service install");
-  const [first, ...rest] = steps;
-  // macOS: `kickstart` fails for an agent that is not loaded, which `bootstrap` loads and starts.
-  if (first !== undefined && fallback.length > 0) {
-    const [program = "", ...args] = first.argv;
-    if (spawnSync(program, args, { stdio: "ignore" }).status !== 0)
-      for (const step of fallback) run(step.argv, step.mayFail);
-  } else if (first !== undefined) run(first.argv, first.mayFail);
-  for (const step of rest) run(step.argv, step.mayFail);
+  const named = process.env["KITSHN_PLUGINS_SOCKET"];
+  const { daemonSocketOf, daemonStatus, newDaemonAnswers } = await import("./machine-cli.ts");
+  const socket = daemonSocketOf({
+    pluginSocket: named || defaultPluginSocket(platform, paths.data),
+    pluginSocketNamed: Boolean(named),
+  });
+  const old = await daemonStatus(socket);
+  for (const { argv, mayFail, alone } of serviceRestart(platform, paths.service, ownUid()))
+    if (alone) spawn(argv[0]!, argv.slice(1), { detached: true, stdio: "ignore" }).unref();
+    else run(argv, mayFail);
+  if (!(await newDaemonAnswers(socket, old, RESTART_MS)))
+    fail("no new daemon answers yet. Look again with: kitshn status. To see why, run: kitshn service logs");
   console.log("Restarted the kitshn daemon.");
 }
 
@@ -299,7 +306,7 @@ async function serviceCommand(action: string | undefined, args: ReadonlyArray<st
     const copies = copiesRoot(paths.data);
     if (existsSync(copies))
       console.log(`The copies of kitshn in ${copies} stay too. Somebody may need them to bring kitshn back.`);
-  } else if (action === "restart") restartService(args.includes("--tunnel"));
+  } else if (action === "restart") await restartService(args.includes("--tunnel"));
   else if (action === "logs") showLogs(args, lines);
   else
     usage(

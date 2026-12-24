@@ -41,10 +41,12 @@ export function keepApprovals(
   const others = sql
     .exec<store.AskRow>(
       // Each half has an index of its own, so the approvals that ran cost nothing. An approval of new versions of a page
-      // goes on for a day after the answer.
+      // goes on for a day after the answer. A release that has not gone live yet still needs the approval that it used.
       `SELECT * FROM asks INDEXED BY asks_waiting WHERE ${WAITING_APPROVALS} AND expires_at>?1 AND id<>?2 AND shape IN (${SAYS_WHO_OPENS})
        UNION ALL SELECT * FROM asks INDEXED BY asks_versions WHERE ${VERSION_APPROVALS} AND ${APPROVED_UNTIL}>?1 AND id<>?2
-         AND NOT (${WAITING_APPROVALS} AND expires_at>?1)`,
+         AND NOT (${WAITING_APPROVALS} AND expires_at>?1)
+       UNION SELECT * FROM asks WHERE id<>?2 AND id IN (SELECT json_extract(plan,'$.approvalId') FROM site_releases
+         INDEXED BY site_visible WHERE state IN ('staging','activating'))`,
       now,
       askId,
     )
@@ -77,7 +79,10 @@ function keep(
   const answer = spec.answer!;
   const key = (graph: Graph, audience: boolean) => reviewKey(graph, ask, spec, now, answer, audience);
   // Only the audience may differ. Another name, Room or version needs a new look.
-  if (!approvalLapsed(before, ask, spec, now) && key(before, false) === key(after, false)) {
+  if (
+    !approvalLapsed(before, ask, spec, now, spec.usedAt !== null) &&
+    key(before, false) === key(after, false)
+  ) {
     const review = key(after, true);
     if (review !== answer.review)
       sql.exec("UPDATE asks SET spec=json_set(spec,'$.answer.review',?) WHERE id=?", review, ask.id);

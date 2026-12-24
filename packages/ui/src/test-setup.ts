@@ -36,6 +36,17 @@ globalThis.IntersectionObserver = class {
   }
 } as unknown as typeof IntersectionObserver;
 
+// Current browsers answer the scroll methods with a promise, happy-dom does not. React calls what an effect returns when
+// the effect ends, so an effect that passes the promise on breaks the page.
+if (typeof Element !== "undefined")
+  for (const name of ["scroll", "scrollBy", "scrollIntoView", "scrollTo"] as const) {
+    const scroll = Element.prototype[name] as (...args: unknown[]) => void;
+    const answers = async function (this: Element, ...args: unknown[]) {
+      scroll.apply(this, args);
+    };
+    Element.prototype[name] = answers as never;
+  }
+
 // `bun test --parallel=4` shares the CPU across four workers, so the first map render can take over 1 s on a busy CI
 // runner. The library's default `asyncUtilTimeout` (1 s) then fails `findBy*` and `waitFor` that would pass a moment
 // later. A passing assertion still resolves as soon as it holds; only the deadline moves. The per-test `--timeout` in

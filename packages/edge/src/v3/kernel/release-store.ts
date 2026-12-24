@@ -3,11 +3,13 @@ import {
   canonicalJson,
   compileAccess,
   workloadIngress,
+  type Card,
   type CardId,
   type Graph,
   type SiteReleaseState,
 } from "@kitshn/core";
 import type { KvKind } from "../db/moves.ts";
+import { digest } from "../identity/session.ts";
 import { currentProjection, type Projection } from "./external-projection.ts";
 import { loadGraph } from "./graph.ts";
 import { ingressOf, type daemonTunnels } from "./hosts.ts";
@@ -41,6 +43,13 @@ export type ReleaseRow = {
   data_ready: number;
 };
 
+const REVISION = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(\d{3})-[0-9a-f]{22}$/;
+/** The time in a revision. NaN for a name that kitshn did not make. */
+export const stagedAt = (revision: string) =>
+  REVISION.test(revision) ? Date.parse(revision.replace(REVISION, "$1-$2-$3T$4:$5:$6.$7Z")) : NaN;
+/** Until when a release that started on an approval can go live. The same call goes on until then. */
+export const startEnds = (revision: string) => stagedAt(revision) + 24 * 60 * 60 * 1000;
+
 export const revisionPrefix = (cardId: string, revision: string) => `site-releases/${cardId}/${revision}/`;
 
 export const PRUNE_KIND = "site-prune" satisfies KvKind;
@@ -59,6 +68,18 @@ export const pruneAt = (sql: SqlStorage, cardId: string, at: number) =>
 export const activeSiteRevision = (sql: SqlStorage, cardId: string) =>
   sql.exec<{ revision: string }>("SELECT revision FROM site_heads WHERE card_id=?", cardId).toArray()[0]
     ?.revision ?? null;
+
+/** What a deploy to a Site that kitshn hosts replaces. */
+export const siteState = (sql: SqlStorage, card: Card) =>
+  digest(
+    canonicalJson([
+      card.placeId,
+      card.roomId,
+      card.capabilities.workload ?? null,
+      card.capabilities.data ?? null,
+      activeSiteRevision(sql, card.id),
+    ]),
+  );
 
 /** Only the current revision can resume its retirement. Keep it current until that work succeeds. */
 export const hasPendingRetirement = (sql: SqlStorage, cardId: string) =>

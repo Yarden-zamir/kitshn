@@ -307,7 +307,7 @@ describe("a request for a release", () => {
     await live(site, { ...PAGE, "index.html": "from ana" });
     expect(await read(site, askId)).toMatchObject({
       state: "approved",
-      nextAction: { kind: "verify", reason: "unconfirmed" },
+      nextAction: { kind: "verify", reason: "consumed" },
     });
     // Another request for the same files changes nothing about that.
     const next = await deploy(site, agent, manifest, "again");
@@ -321,7 +321,7 @@ describe("a request for a release", () => {
     );
     expect(await read(site, askId)).toMatchObject({
       state: "approved",
-      nextAction: { kind: "verify", reason: "unconfirmed" },
+      nextAction: { kind: "verify", reason: "consumed" },
     });
     expect(await page(site, askId)).toMatchObject({ state: "approved", changed: false });
   });

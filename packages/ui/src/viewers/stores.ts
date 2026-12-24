@@ -45,6 +45,12 @@ export const canCheckEnv = (graph: Graph, viewer: MemberId, cardId: CardId, now:
 /** A store key is an environment variable name, because `secrets.inject` hands keys to workloads as variables. */
 export const STORE_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 
+/** A key that a deploy misses, as its link names it. */
+export interface MissingKey {
+  readonly key: string;
+  readonly secret: boolean;
+}
+
 export interface StoreKey {
   readonly key: string;
   /** A sealed secret; else a plain value. */

@@ -27,6 +27,7 @@ import {
   isLive,
   keep,
   keptNames,
+  matching,
   namedCandidates,
   planCompletion,
   quickTab,
@@ -692,6 +693,15 @@ describe("names from kitshn", () => {
     expect(namedCandidates({ kind: "action", before: ["box"] }, both).note).toContain(
       "2 cards are named box",
     );
+  });
+
+  it("writes the whole name of a card when a short one would lose letters", () => {
+    const labels = ["רשימת קניות app", "Café", "🚀 Launch Pad"];
+    const cards = labels.map((label, index) => ({ id: `c${index}`, label, look: "compose", room: "Home" }));
+    const found = namedCandidates({ kind: "card", before: [] }, { machines: [], cards, rooms: [], ops: [] });
+    expect(values(found)).toEqual(["רשימת קניות app", "Café", "launch-pad"]);
+    expect(matching(found.candidates, "app").map(({ value }) => value)).toEqual(["רשימת קניות app"]);
+    expect(matching(found.candidates, "קני").map(({ value }) => value)).toEqual(["רשימת קניות app"]);
   });
 
   it("sends no control character of a name to the terminal", async () => {

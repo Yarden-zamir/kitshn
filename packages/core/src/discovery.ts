@@ -79,17 +79,24 @@ type CardDescription = CardMatch & {
 export type TargetDescription =
   CardDescription | ActionDescription | (Label & { readonly kind: "room" | "member" });
 
-/** A name as one plain word, such as `climbing-log`. Empty for a name with no Latin letter and no digit. */
-export const slugOf = (text: string) =>
-  text
-    .toLowerCase()
+const folded = (text: string) => text.normalize("NFC").toLowerCase();
+
+/**
+ * A name as one plain word, such as `climbing-log`. Separators, punctuation and emoji may go. Empty for a name with a
+ * letter or a digit that would be lost, so `caf` never stands for Café: such a name goes by its whole text or its id.
+ */
+export function slugOf(text: string): string {
+  const lower = folded(text);
+  if (/(?![a-z0-9])[\p{L}\p{N}]|(?<=[a-z0-9])(?!\p{Variation_Selector})\p{M}/u.test(lower)) return "";
+  return lower
     .split(/[^a-z0-9]+/)
     .filter((part) => part !== "")
     .join("-");
+}
 
 /** Whether `word` is the name `label`, in any case or as one plain word. */
 const isName = (label: string, word: string) =>
-  label.toLowerCase() === word.toLowerCase() || (slugOf(word) !== "" && slugOf(label) === slugOf(word));
+  folded(label) === folded(word) || (slugOf(word) !== "" && slugOf(label) === slugOf(word));
 
 /** What `word` names among `things`: the one with that id, else each one with that name. Several are no answer. */
 export function named<T extends Label>(things: readonly T[], word: string): readonly T[] {
@@ -101,7 +108,7 @@ export function named<T extends Label>(things: readonly T[], word: string): read
 export function wordsFor<T extends Label>(things: readonly T[]): ReadonlyMap<T, string> {
   const ids = new Set(things.map((thing) => thing.id));
   const count = new Map<string, number>();
-  const keys = (thing: T) => new Set([thing.label.toLowerCase(), slugOf(thing.label)]);
+  const keys = (thing: T) => new Set([folded(thing.label), slugOf(thing.label)]);
   for (const thing of things) for (const key of keys(thing)) count.set(key, (count.get(key) ?? 0) + 1);
   return new Map(
     things.map((thing) => {

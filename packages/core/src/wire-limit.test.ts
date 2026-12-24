@@ -22,13 +22,13 @@ const held = (...scopes: Scope[]) => heldWireLimit(scopes.map((scope) => ({ ...s
 
 it("names every change that combined approvals can ask for, and nothing else", () => {
   expect(limit(TWO)).toBe(
-    "With these requirements, this share allows only these changes: renaming a Room, setting a Card's tags, editing a Card's name, icon or notes, uploading a Card's icon, sharing, and removing a share. kitshn refuses other operations, such as a deploy, without asking anyone.",
+    "With these requirements, this share allows only these changes: renaming a Room, setting a Card's tags, editing a Card's name, icon or notes, uploading a Card's icon, deploying to a Site that exists already and that kitshn hosts, sharing, and removing a share. kitshn refuses other operations, such as the first deploy of an app, without asking anyone.",
   );
   expect(limit([approval("a")])).toBeNull();
   expect(limit([])).toBeNull();
   for (const scope of [
     { ...full, level: "use" },
-    { ...full, ops: ["release.deploy"] },
+    { ...full, ops: ["deploy.start"] },
     { ...full, ops: ["room.rename"], targetKind: "card" },
   ] as const) {
     expect(limit(TWO, scope)).toContain("this share allows no changes.");
@@ -39,7 +39,7 @@ it("names every change that combined approvals can ask for, and nothing else", (
 it("names no change of a Room for the share of a Card", () => {
   const onCard = { ...full, targetKind: "card" } as const;
   const changes =
-    "only these changes: setting a Card's tags, editing a Card's name, icon or notes, uploading a Card's icon, sharing, and removing a share.";
+    "only these changes: setting a Card's tags, editing a Card's name, icon or notes, uploading a Card's icon, deploying to a Site that exists already and that kitshn hosts, sharing, and removing a share.";
   expect(limit(TWO, onCard)).toContain(changes);
   expect(held(onCard)).toContain(changes);
 });
@@ -72,8 +72,8 @@ it("names the default verification time only for the share of an owner", () => {
     expect(limit(rows, scope)).toMatch(/^(?!.*verification time).*sharing/);
 });
 
-it("may still call a deploy refused", () => {
-  expect(combinedOperations.filter((op) => /deploy/.test(op))).toEqual([]);
+it("may still call a first deploy refused", () => {
+  expect(combinedOperations.filter((op) => op.startsWith("deploy"))).toEqual([]);
 });
 
 it("lists the same changes in the guide", () => {

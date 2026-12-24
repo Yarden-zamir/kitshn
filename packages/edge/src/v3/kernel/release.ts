@@ -35,6 +35,7 @@ import {
   type Graph,
   type JsonObject,
   type MemberId,
+  refusalSentence,
   type Requirement,
   type SiteRelease,
   type SiteArtifactFile,
@@ -77,12 +78,12 @@ import {
 } from "../plugins/release-shows.ts";
 import { CHANGES_TIME } from "../plugins/site-time.ts";
 import { sqlCards, sqlCfKv, sqlWorkerScriptOwners } from "../plugins/sql.ts";
-import { approvalEnds, askAudience, callerRepo, decodeSpec, repoRunOf } from "./asks.ts";
+import { approvalEnds, askAudience, callerRepo, decodeSpec, markUsed, repoRunOf } from "./asks.ts";
 import { askNames, type Asked } from "./ask-names.ts";
 import { setCapability } from "./capability-hooks.ts";
 import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
-import { askState, replacedBy } from "./ask-state.ts";
+import { askState, heardAs, replacedBy } from "./ask-state.ts";
 import { loadGraph, daemonCaller } from "./graph.ts";
 import { configHostnames, daemonTunnels } from "./hosts.ts";
 import {
@@ -95,6 +96,7 @@ import {
   pageText,
 } from "./page.ts";
 import { libraryAddress } from "./library.ts";
+import type { SiteRequests } from "./operation-requests.ts";
 import {
   askableVerdict,
   cardLabel,
@@ -103,11 +105,14 @@ import {
   PAUSED_MESSAGE,
   pauseModeOf,
   approvalLapsed,
+  AskPendingSignal,
   spendApproval,
 } from "./op.ts";
 import { DeployAppKey, deriveAppCardId, matchingPlaces } from "./placement.ts";
 import {
   siteIngress,
+  siteState,
+  startEnds,
   routeEvidence,
   activeSiteRevision,
   hasPendingRetirement,
@@ -173,11 +178,15 @@ interface Plan {
   before: string;
   retire: Retirement | null;
   requirements: Requirement[];
+  /** What it started on: an ordinary approval, or a request through combined approvals. The start used it up. */
   approvalId: AskId | null;
+  combinedId?: string;
   preview: boolean;
   repoId: string | null;
 }
 interface ReleaseConfig extends DeployPluginConfig {
+  /** null while combined approvals are off, or no share of this kitshn needs them. */
+  readonly combined?: () => SiteRequests | null;
   readonly tunnelOf: (placeId: CardId) => string | null;
   readonly account: () => ReleaseAccount | null;
   readonly bucket: Pick<R2Bucket, "put" | "list" | "get"> | null;
@@ -466,6 +475,51 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     )
       changed();
     const now = Date.now();
+    if (!row.current && (plan.approvalId || plan.combinedId) && startEnds(row.revision) <= now) changed();
+    const needsProof = plan.combinedId
+      ? combinedStands(caller, row, plan, graph, now)
+      : ordinaryStands(caller, row, plan, graph, now, inspectOnly);
+    if (row.current) {
+      if (
+        card.placeId !== plan.placeId ||
+        workloadDriver(card) !== "site" ||
+        activeSiteRevision(sql, card.id) !== row.revision ||
+        routeEvidence(graph, card.id, now) !== row.activated
+      )
+        changed();
+    }
+    return { graph, card, plan, needsProof };
+  }
+  /** The last request that held: until the database changes or a share ends, so many files read the shares once. */
+  let held: { readonly id: string; readonly changes: number; readonly until: number } | null = null;
+  function holds(id: string) {
+    const [changes, now] = [store.totalChanges(sql), Date.now()];
+    if (held?.id === id && held.changes === changes && now < held.until) return true;
+    if (config.combined?.()?.holds(id) !== true) return false;
+    const { until } = sql
+      .exec<{ until: number | null }>("SELECT min(ends_at) AS until FROM wires WHERE ends_at>?", now)
+      .one();
+    held = { id, changes, until: until ?? Infinity };
+    return true;
+  }
+  /** Until it goes live, both approvals must hold. After that, the caller still needs any share that covers a deploy. */
+  function combinedStands(caller: PluginCaller, row: ReleaseRow, plan: Plan, graph: Graph, now: number) {
+    const asker = { caller: caller.memberId, passkey: caller.passkey ?? false };
+    const covered = () =>
+      askableVerdict(graph, asker, plan.requirements, plan.askable ?? [], now).verdict !== "refuse" ||
+      !!config.combined?.()?.readers(caller.memberId, plan.requirements);
+    if (!(row.current ? covered() : holds(plan.combinedId!))) changed();
+    return false;
+  }
+  /** The ordinary rule. true: only an inspection may go on, because the caller has to confirm with a passkey. */
+  function ordinaryStands(
+    caller: PluginCaller,
+    row: ReleaseRow,
+    plan: Plan,
+    graph: Graph,
+    now: number,
+    inspectOnly: boolean,
+  ) {
     const policy = (passkey: boolean) =>
       askableVerdict(graph, { caller: caller.memberId, passkey }, plan.requirements, plan.askable ?? [], now);
     const actual = policy(caller.passkey ?? false);
@@ -481,7 +535,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     // A draft ends with the approval that it started from, also for a caller who needs none any more: the clean-up may
     // have its files by then. The caller stages again.
     const ask = approvalOf(plan);
-    if (!row.current && ask !== undefined && draftEnds(row, plan, ask) <= now) changed();
+    if (!row.current && plan.consentId && approvalEnds(ask ?? null, row.request_id) <= now) changed();
     // A live version needs no consent any more. Until then each step checks who can open the page now.
     const live = plan.page && row.current;
     if (
@@ -491,7 +545,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       !consentOf(graph, { ...caller, ...(needsProof ? { passkey: true } : {}) }, row, plan, now, ask)
     )
       changed();
-    if (plan.approvalId && !live) {
+    // A move also needs its approval until the workload from before is gone.
+    if (plan.approvalId && (!row.current || plan.retire)) {
       if (ask?.state !== "approved") changed();
       const spec = decodeSpec(ask.spec);
       if (
@@ -500,7 +555,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         spec.revoked ||
         spec.superseded ||
         // What the approval says about the app, such as who can open it, is no part of `before`.
-        (!row.current && spec.usedAt === null && approvalLapsed(graph, ask, spec, now)) ||
+        (!row.current && approvalLapsed(graph, ask, spec, now, true)) ||
         (verdict.verdict === "ask" &&
           verdict.pending.some((p) => !p.approvers.includes(ask.approver as MemberId))) ||
         evaluateAnswer(
@@ -521,24 +576,13 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       )
         changed();
     }
-    if (row.current) {
-      if (
-        card.placeId !== plan.placeId ||
-        workloadDriver(card) !== "site" ||
-        activeSiteRevision(sql, card.id) !== row.revision ||
-        routeEvidence(graph, card.id, now) !== row.activated
-      )
-        changed();
-    }
-    return { graph, card, plan, needsProof };
+    return needsProof;
   }
   /** The approval that a release started from. undefined: it needed none. */
   const approvalOf = ({ approvalId, consentId }: Plan) => {
     const id = approvalId ?? consentId;
     return id ? store.getAsk(sql, id) : undefined;
   };
-  const draftEnds = (row: Pick<ReleaseRow, "request_id">, plan: Plan, ask: store.Ask | null) =>
-    approvalEnds(ask, plan.approvalId ? null : row.request_id);
   const consentOf = (
     graph: Graph,
     caller: PluginCaller,
@@ -588,14 +632,19 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
    * a change of the card, its access or its machine the same files are a new release, with its own approval.
    */
   async function unchanged(caller: PluginCaller, row: ReleaseRow) {
+    if (!stands(caller, row)) return false;
+    const { placeId } = planOf(row);
+    // `site.rollback` switches the files on the machine and tells the graph nothing.
+    return (
+      row.state !== "confirmed" ||
+      placeId === PLACE_EDGE_ID ||
+      (await machineSite(placeId, row.card_id, caller)).current === row.revision
+    );
+  }
+  function stands(caller: PluginCaller, row: ReleaseRow) {
     try {
-      const { plan } = verify(caller, row);
-      // `site.rollback` switches the files on the machine and tells the graph nothing.
-      return (
-        row.state !== "confirmed" ||
-        plan.placeId === PLACE_EDGE_ID ||
-        (await machineSite(plan.placeId, row.card_id, caller)).current === row.revision
-      );
+      verify(caller, row);
+      return true;
     } catch (error) {
       if (error instanceof PluginError && error.message === RELEASE_CHANGED) return false;
       throw error;
@@ -670,11 +719,11 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       { caller: caller.memberId, passkey: caller.passkey ?? false, requirements: [need] },
       Date.now(),
     );
-    if (control.verdict === "refuse") {
-      if (control.reason === "missing" && control.passkeyHelps)
-        throw new PluginError("passkey", "Confirm with your passkey.");
-      changed();
-    }
+    if (control.verdict === "refuse" && control.reason === "missing" && control.passkeyHelps)
+      throw new PluginError("passkey", "Confirm with your passkey.");
+    // The ordinary rule leaves out a share that needs several approvals.
+    const combined = (control.verdict === "refuse" && !caller.cause && config.combined?.()) || null;
+    if (control.verdict === "refuse" && !combined?.readers(caller.memberId, [need])) changed();
     const drop = id ? findDrop(sql, caller.memberId, id) : undefined;
     if (drop) {
       if (
@@ -705,6 +754,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     );
     const hostnames = [...new Set(manifest.hostnames ?? present)];
     const moving = workloadDriver(card) !== "site";
+    if (combined && (placeId !== PLACE_EDGE_ID || moving || drop))
+      throw new PluginError("refused", refusalSentence({ reason: "site-deploys-only" }));
     if ((moving || placeId !== PLACE_EDGE_ID) && !hostnames.length)
       throw new PluginError("invalid", "Give the replacement Site a hostname.");
     validateDestination(graph, card, placeId, hostnames, caller.memberId);
@@ -728,23 +779,36 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     const known = seen === null && !!current && !findRow(cardId, current) ? null : current || null;
     if (seen !== undefined && seen !== known) throw new PluginError("refused", VERSION_REPLACED);
     const beforeDigest = await jobSpecHash(before);
-    // A lost machine reply can leave the daemon ahead of the graph. Resume the dispatched
-    // revision before asking the daemon for a new predecessor.
-    if (!id && placeId !== PLACE_EDGE_ID) {
-      const dispatched = sql
+    /**
+     * The release that this deploy started already, also from another client. Its start used the approval up, so it must
+     * not ask again. One that can never go live makes room for the next. `found`: the predecessor as it is now, which
+     * can change outside of the graph.
+     */
+    const startedRow = (found?: Pick<Plan, "retire" | "previousMachineSite">) => {
+      const row = sql
         .exec<ReleaseRow>(
-          "SELECT * FROM site_releases WHERE caller=? AND card_id=? AND manifest=? AND state='activating' AND request_id LIKE 'local-%' AND json_extract(plan, '$.before')=?",
+          `SELECT * FROM site_releases WHERE caller=? AND card_id=? AND manifest=? AND state IN ('staging','activating')
+             AND ${id ? "request_id=?" : "request_id LIKE 'local-%' AND json_extract(plan, '$.before')=?"}
+           ORDER BY revision DESC LIMIT 1`,
           caller.memberId,
           cardId,
           digest,
-          beforeDigest,
+          id ?? beforeDigest,
         )
         .toArray()[0];
-      if (dispatched) {
-        verify(caller, dispatched);
-        return outcome(dispatched);
+      // A lost machine reply can leave the daemon ahead of the graph. Resume the dispatched
+      // revision before asking the daemon for a new predecessor.
+      if (!row) return null;
+      if (row.state === "activating") {
+        verify(caller, row);
+        return outcome(row);
       }
-    }
+      const { retire, previousMachineSite } = planOf(row);
+      const same = found && canonicalJson({ retire, previousMachineSite }) === canonicalJson(found);
+      return same && stands(caller, row) ? outcome(row) : null;
+    };
+    const begun = startedRow();
+    if (begun) return begun;
     const retire = await predecessor(config, card, caller);
     if (retire) {
       requirements.push(
@@ -765,6 +829,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     // The approval of a page covers its files. The addresses that somebody gave it stay as they are.
     if (
       page &&
+      !combined &&
       !drop &&
       present.length &&
       canonicalJson(hostnames.toSorted()) !== canonicalJson([...new Set(present)].sort()) &&
@@ -784,6 +849,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     const previousMachineSite =
       placeId === PLACE_EDGE_ID ? null : ((await machineSite(placeId, cardId, caller)).current ?? null);
     // A rollback on the machine changes no row here.
+    const started = startedRow({ retire, previousMachineSite });
+    if (started) return started;
     const liveRelease = previousMachineSite ?? head;
     const live = liveRelease ? findRow(cardId, liveRelease) : undefined;
     const now = !moving && (head !== "" || previousMachineSite !== null) ? servedBy(live) : null;
@@ -867,90 +934,93 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     const render = (name: string) => releaseTitle(view, name);
     const { text, spots } = askText(render(shown), [{ shown, is: "card", render }]);
     const consentId =
-      page && id && !caller.noAsk
+      page && id && !caller.noAsk && !combined
         ? consentOf(graph, caller, { card_id: cardId, request_id: id }, plan)
         : null;
     if (consentId) plan.consentId = consentId;
-    const gateResult: { approvalId?: AskId } = consentId
-      ? {}
-      : await gateDeployEnsure(
-          storage,
-          {
-            memberId: caller.memberId,
-            passkey: caller.passkey ?? false,
-            ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),
-          },
-          {
-            op: OP,
-            askKey: key,
-            requirements,
-            after: retire ? lost("Undo cannot restore a retired workload.") : BY_CALL,
-            now: Date.now(),
-            deferUse: true,
-            ...(reference
-              ? {
-                  onAsk: (ask: string) => {
-                    sql.exec(
-                      "UPDATE asks SET spec=json_set(spec,'$.releaseRequest',?) WHERE id=? AND json_extract(spec,'$.releaseRequest') IS NULL",
-                      reference,
-                      ask,
-                    );
-                    if (!drop) return;
-                    const now = findDrop(sql, caller.memberId, drop.request_id);
-                    if (
-                      !now?.draft ||
-                      (now.ask_id && now.ask_id !== ask && !replacedBy(sql, now.ask_id, ask))
-                    )
-                      changed();
-                    sql.exec(
-                      "UPDATE site_drops SET ask_id=? WHERE caller=? AND request_id=?",
-                      ask,
-                      caller.memberId,
-                      drop.request_id,
-                    );
-                  },
-                }
-              : {}),
-            text: page ? pageText(card.name, addresses, !!head) : text,
-            bind: { plan, digest, requestId: id ?? null },
-            release: { cardId, live: head },
-            // `plan` holds the state before the release, so the same call later has another binding.
-            sameCall: await askBinding(key, "release.same", { cardId, digest, repo: plan.repoId }),
-            ...(page
-              ? {
-                  askable,
-                  page: pageAsk(graph, caller.memberId, pageRequest, Date.now()),
-                  inputs: () => pageFiles(manifest.files),
-                }
-              : {
-                  spots,
-                  inputs: (approver: MemberId, _titled: boolean, asked?: Asked) =>
-                    releaseLines(view, askNames(sql, graph, approver, Date.now(), caller.memberId, asked)),
-                }),
-            ...(repoRun ? { repoRun } : {}),
-            ...(caller.noAsk ? { noAsk: true } : {}),
-            ...(transition
-              ? { deploy: { roomId: card.roomId, missingRoom: null, wires: [], envSummary: [], transition } }
-              : {}),
-          },
-        );
+    const gateResult: { approvalId?: AskId } =
+      consentId || combined
+        ? {}
+        : await gateDeployEnsure(
+            storage,
+            {
+              memberId: caller.memberId,
+              passkey: caller.passkey ?? false,
+              ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),
+            },
+            {
+              op: OP,
+              askKey: key,
+              requirements,
+              after: retire ? lost("Undo cannot restore a retired workload.") : BY_CALL,
+              now: Date.now(),
+              deferUse: true,
+              onAsk: (ask: string) => {
+                const data = startedRow({ retire, previousMachineSite });
+                if (data) throw new AskPendingSignal({ result: { ok: true, data }, events: [] });
+                if (!reference) return;
+                sql.exec(
+                  "UPDATE asks SET spec=json_set(spec,'$.releaseRequest',?) WHERE id=? AND json_extract(spec,'$.releaseRequest') IS NULL",
+                  reference,
+                  ask,
+                );
+                if (!drop) return;
+                const now = findDrop(sql, caller.memberId, drop.request_id);
+                if (!now?.draft || (now.ask_id && now.ask_id !== ask && !replacedBy(sql, now.ask_id, ask)))
+                  changed();
+                sql.exec(
+                  "UPDATE site_drops SET ask_id=? WHERE caller=? AND request_id=?",
+                  ask,
+                  caller.memberId,
+                  drop.request_id,
+                );
+              },
+              text: page ? pageText(card.name, addresses, !!head) : text,
+              bind: { plan, digest, requestId: id ?? null },
+              release: { cardId, live: head },
+              // `plan` holds the state before the release, so the same call later has another binding.
+              sameCall: await askBinding(key, "release.same", { cardId, digest, repo: plan.repoId }),
+              ...(page
+                ? {
+                    askable,
+                    page: pageAsk(graph, caller.memberId, pageRequest, Date.now()),
+                    inputs: () => pageFiles(manifest.files),
+                  }
+                : {
+                    spots,
+                    inputs: (approver: MemberId, _titled: boolean, asked?: Asked) =>
+                      releaseLines(view, askNames(sql, graph, approver, Date.now(), caller.memberId, asked)),
+                  }),
+              ...(repoRun ? { repoRun } : {}),
+              ...(caller.noAsk ? { noAsk: true } : {}),
+              ...(transition
+                ? {
+                    deploy: { roomId: card.roomId, missingRoom: null, wires: [], envSummary: [], transition },
+                  }
+                : {}),
+            },
+          );
     // A new approval after expiry must not resume the old approval's staging row.
     plan.approvalId = gateResult.approvalId ?? null;
     if (drop) {
       const current = findDrop(sql, caller.memberId, drop.request_id);
       if (!current?.draft || (current.ask_id && current.ask_id !== plan.approvalId)) changed();
     }
-    const requestId = id ?? "local-" + (await jobSpecHash({ digest, plan }));
-    const fresh = getCard(caller, cardId);
-    if (manifest.active?.hooks) grants(cardId, manifest.active, caller.memberId, fresh.graph);
-    if (snapshot(fresh.graph, fresh.card) !== before) changed();
-    requireNoRetirement(cardId);
+    const localId = id ?? "local-" + (await jobSpecHash({ digest, plan }));
+    if (drop) plan.mapDrop = true;
     const revision =
       new Date().toISOString().replaceAll(/[^0-9]/g, "") +
       "-" +
       crypto.randomUUID().replaceAll("-", "").slice(0, 22);
-    if (drop) plan.mapDrop = true;
-    const staged = storage.transactionSync(() => {
+    /** Writes the start of the release, and uses its approval up in the same transaction. */
+    const begin = (combinedId?: string) => {
+      const fresh = getCard(caller, cardId);
+      if (manifest.active?.hooks) grants(cardId, manifest.active, caller.memberId, fresh.graph);
+      if (snapshot(fresh.graph, fresh.card) !== before) changed();
+      requireNoRetirement(cardId);
+      const at = Date.now();
+      if (combinedId) plan.combinedId = combinedId;
+      const requestId = id ?? (combinedId ? "local-" + combinedId : localId);
       sql.exec(
         "INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,plan,files) VALUES (?,?,?,?,?,'staging',?,?) ON CONFLICT(caller,card_id,request_id) DO NOTHING",
         revision,
@@ -970,15 +1040,49 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         )
         .one();
       if (row.manifest !== digest) changed();
-      verify(caller, row);
-      return outcome(row);
-    });
+      if (row.revision === revision && plan.approvalId) spendApproval(sql, plan.approvalId, at);
+      // Combined approvals checked everything in this transaction.
+      if (!combinedId) verify(caller, row);
+      return row;
+    };
+    let staged: ReleaseRow;
+    if (combined) {
+      await combined.prepare();
+      const state = siteState(sql, getCard(caller, cardId).card);
+      const readers = combined.readers(caller.memberId, requirements) ?? changed();
+      const asked: Asked = new Map();
+      const names = askNames(sql, loadGraph(sql), readers, Date.now(), caller.memberId, asked);
+      const lines = releaseLines(view, names);
+      const heard = heardAs({ argsHash: state }, [...asked.values()]);
+      const deploy = {
+        cardId,
+        before: state,
+        text,
+        lines,
+        requirements,
+        names: { readers, asked: [...asked.keys()], heard },
+      };
+      const binding = await askBinding(key, text, { deploy, digest, requestId: id ?? null });
+      const other = startedRow({ retire, previousMachineSite });
+      if (other) return other;
+      const answer = combined.start(caller, deploy, binding, (combinedId) => ({
+        result: { ok: true, data: begin(combinedId) },
+        events: [],
+      }));
+      if (!answer.result.ok) throw new AskPendingSignal(answer);
+      staged = answer.result.data as ReleaseRow;
+    } else staged = storage.transactionSync(() => begin());
     if (staged.revision === revision) {
-      const ask = approvalOf(plan);
-      if (ask !== undefined) pruneAt(sql, cardId, draftEnds({ request_id: requestId }, plan, ask));
+      const ends =
+        plan.approvalId || plan.combinedId
+          ? startEnds(revision)
+          : plan.consentId
+            ? approvalEnds(approvalOf(plan) ?? null, staged.request_id)
+            : null;
+      if (ends !== null) pruneAt(sql, cardId, ends);
       notify();
     }
-    return staged;
+    return outcome(staged);
   }
 
   async function outstanding(row: ReleaseRow, files: Manifest["files"]) {
@@ -1097,8 +1201,11 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         changed();
       socket = reply["socket"];
     } else await prepareShapes();
+    if (plan.combinedId) await config.combined?.()?.prepare();
     storage.transactionSync(() => {
       if (Date.now() >= deadline) changed();
+      // The passkey settings of the account are no change of the database.
+      held = null;
       const { card: fresh, active } = check();
       const old = capabilityConfig(fresh, "workload") ?? {};
       const kept = plan.retire ? {} : old;
@@ -1116,7 +1223,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       // A page of one file becomes a release. Its old address still answers with the new file.
       delete next["file"];
       const now = Date.now();
-      if (plan.approvalId) spendApproval(sql, plan.approvalId, now);
+      // A release from before kitshn used its approval up at the start. `check` verified it.
+      if (plan.approvalId && decodeSpec(store.getAsk(sql, plan.approvalId)!.spec).usedAt === null)
+        markUsed(sql, plan.approvalId, now);
       const writer = new Writer(sql);
       if (placeId !== fresh.placeId) writer.cardRow(card.id, { ...fresh, placeId });
       writer.capability(card.id, "workload", {
@@ -1171,6 +1280,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         row.revision,
       );
       if (hostlessStatic(plan)) pruneAt(sql, card.id, now + VIEW_MS);
+      if (plan.combinedId) config.combined?.()?.confirm(plan.combinedId);
     });
     notify();
   }

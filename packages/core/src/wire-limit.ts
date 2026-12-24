@@ -17,10 +17,11 @@ const CHANGES = {
   "card.stage_icon": { on: "card", text: "uploading a Card's icon" },
   "wire.set": { on: "card", text: "sharing" },
   "wire.delete": { on: "card", text: "removing a share" },
+  "release.deploy": { on: "card", text: "deploying to a Site that exists already and that kitshn hosts" },
   "identity.trust": { on: "installation", text: "changing the default verification time" },
 } satisfies Record<Change, { on: Wire["targetKind"] | "installation"; text: string }>;
 
-const REFUSES = "kitshn refuses other operations, such as a deploy, without asking anyone.";
+const REFUSES = "kitshn refuses other operations, such as the first deploy of an app, without asking anyone.";
 
 /** Each change needs `control`. A Room also covers its Cards. */
 function allowsChange(scope: Scope, op: Change) {

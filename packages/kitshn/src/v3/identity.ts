@@ -3,7 +3,7 @@ import { REQUEST_ID, refusalIn } from "@kitshn/core/client";
 import { hostname } from "node:os";
 import { Schema } from "effect";
 import { expiredLoginMessage } from "./help.ts";
-import { RefusedError, fail } from "../cli-error.ts";
+import { RefusedError, SignedOutError, fail } from "../cli-error.ts";
 import {
   askLink,
   checkPlan,
@@ -124,7 +124,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     if (pinned.kitshn !== tokens.kitshn || pinned.identity?.handle !== tokens.identity?.handle) invalid();
     if (!pinned.identity) return undefined;
     const login = checkedLogin(origin, pinned.identity);
-    if (login.expiresAt <= Date.now()) return fail(expiredLoginMessage(origin));
+    if (login.expiresAt <= Date.now()) throw new SignedOutError(expiredLoginMessage(origin));
     if (!samePerson(login.person, tokens.identity?.person)) invalid();
     return { login, headers: loginHeaders(pinned.kitshn, login) };
   }
@@ -140,7 +140,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     if (!same) throw new RefusedError("Another person signed in here. Sign in again as the one who asked.");
     if (!tokens.identity) return personalHeaders(tokens);
     const login = checkedLogin(origin, tokens.identity);
-    if (login.expiresAt <= Date.now()) return fail(expiredLoginMessage(origin));
+    if (login.expiresAt <= Date.now()) throw new SignedOutError(expiredLoginMessage(origin));
     return loginHeaders(tokens.kitshn, login);
   }
   const credentials: Credentials = async (options) => {

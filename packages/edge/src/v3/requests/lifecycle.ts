@@ -89,9 +89,12 @@ export class Requests {
     );
   }
 
-  /** Exact resends without a client request ID. Never infer a closed receipt from matching input. */
-  pending(op: string, origin: Origin): string | null {
-    return (
+  /**
+   * Exact resends without a client request ID. Never infer a closed receipt from matching input. One whose time is over
+   * makes room for the next.
+   */
+  pending(op: string, origin: Origin, now: number): string | null {
+    const id =
       this.sql
         .exec<{ id: string }>(
           `SELECT id FROM request_parents WHERE closed IS NULL AND caller=?
@@ -100,8 +103,11 @@ export class Requests {
           op,
           JSON.stringify(exactOrigin(origin)),
         )
-        .toArray()[0]?.id ?? null
-    );
+        .toArray()[0]?.id ?? null;
+    const found = id === null ? null : this.load(id, now);
+    if (!found || now < found.review.expiresAt) return id;
+    this.refresh(found);
+    return null;
   }
 
   create(ask: FrozenAsk, requirements: readonly Requirement[], login: Login | null, now: number) {
@@ -368,6 +374,24 @@ export class Requests {
       if (this.authority.visible(review, actor) !== true) return null;
       const actions: RequestAction[] = ["approve", "deny", "verify", "attest"];
       const mine = actor.leaf === review.origin.caller;
+      const rows = review.rows.map((row) => {
+        const choices = closed ? [] : actions.filter((a) => this.allowed(review, row, actor, a));
+        return {
+          id: row.id,
+          kind: row.kind,
+          label: row.label,
+          answered: complete(row),
+          validUntil: row.answer?.validUntil ?? null,
+          actions: choices,
+          nonce: choices.length ? row.nonce : null,
+        };
+      });
+      // The lines are for whoever decides. The caller of an ordinary request does not read them either.
+      const decides =
+        !mine ||
+        rows.some((row) => row.actions.length > 0) ||
+        review.rows.some((row) => verifies(row) || row.answer?.leaf === actor.leaf);
+      const decision = review.decision;
       return {
         id,
         installation: review.origin.installation,
@@ -377,22 +401,13 @@ export class Requests {
         op: review.op,
         target: review.target,
         text: review.text,
-        effects: review.effects,
-        ...(review.decision ? { decision: review.decision } : {}),
+        effects: decides ? review.effects : [],
+        ...(decision
+          ? { decision: decides ? decision : { ...decision, headline: null, lines: [], access: null } }
+          : {}),
         expiresAt: review.expiresAt,
         state: state(snapshot),
-        rows: review.rows.map((row) => {
-          const choices = closed ? [] : actions.filter((a) => this.allowed(review, row, actor, a));
-          return {
-            id: row.id,
-            kind: row.kind,
-            label: row.label,
-            answered: complete(row),
-            validUntil: row.answer?.validUntil ?? null,
-            actions: choices,
-            nonce: choices.length ? row.nonce : null,
-          };
-        }),
+        rows,
       };
     });
   }
@@ -547,6 +562,18 @@ export class Requests {
       this.close(review, "cancelled");
       return { value: review.startedBy ?? null };
     });
+  }
+
+  /** Whether a request that ran still says what is true, of people who can still approve it. */
+  holds(id: string, now: number) {
+    if (!this.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length) return false;
+    const { review, closed } = this.load(id, now);
+    return (
+      closed === "consumed" &&
+      this.authority.origin(review) === true &&
+      this.authority.current(review) === true &&
+      this.authority.feasible(review) === true
+    );
   }
 
   /** Called by the owning reconciler after it observes the effect of the persisted intent. */

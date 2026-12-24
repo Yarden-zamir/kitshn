@@ -1,0 +1,565 @@
+// A deploy to a Site that exists already, under a share that needs two approvals: both read one request, the start uses
+// it up, and the release goes live once.
+import {
+  approvalDecision,
+  KERNEL_SETS,
+  KITSHN_ROOM_ID,
+  type MemberId,
+  type RequestView,
+  type WireRequirement,
+} from "@kitshn/core";
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { RELEASE_CHANGED } from "@kitshn/core/publish";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
+import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { migrateV3 } from "../src/v3/db/schema.ts";
+import { putCard, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
+import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
+import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
+import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
+import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
+import { accessToken, stubAccessCerts } from "./access.ts";
+import { manifestOf, type Files } from "./site.ts";
+
+const settings = {
+  ...(env as unknown as V3Env),
+  KITSHN_HOST: "home.example.com",
+  ACCESS_ADMIN_AUD: "admin",
+  ACCESS_TEAM_DOMAIN: "team.example.com",
+  ACCESS_PASSKEY_AUD: "step",
+};
+const origin = "https://" + settings.KITSHN_HOST;
+const approval = (id: string) => ({ kind: "approval", memberId: id as MemberId, self: true }) as const;
+const TWO = [approval("owner"), approval("jo")];
+const FILES: Files = { "index.html": "one", "about.html": "who" };
+
+type Answer = {
+  ok: boolean;
+  // oxlint-disable-next-line typescript/no-explicit-any
+  data?: any;
+  askId?: string;
+  identityRequest?: true;
+  error?: { code: string; message: string };
+};
+
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+async function fixture(state: DurableObjectState) {
+  stubAccessCerts();
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  let offset = 0;
+  const clock = Date.now.bind(Date);
+  vi.spyOn(Date, "now").mockImplementation(() => clock() + offset);
+  migrateV3(state.storage, "activate-identity");
+  const { sql } = state.storage;
+  beginProjectionDrain(sql, 0, true);
+  putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
+  for (const id of ["owner", "jo", "kim"])
+    putMember(sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
+  putMember(sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "bot-client", body: {} });
+  putRoom(sql, { id: "garden", name: "Garden", parentRoomId: null });
+  putRoom(sql, { id: "shed", name: "Shed", parentRoomId: null });
+  putCard(sql, card("box", { roomId: "shed", capabilities: { place: { name: "studio" } } }));
+  putCard(sql, card("site", { roomId: "garden", capabilities: { workload: { driver: "site" } } }));
+  const full = { targetKind: "room", level: "control", ops: null, endsAt: null } as const;
+  const plain = { ...full, asks: null, needsPasskey: false };
+  putWire(sql, { ...plain, id: "admin", targetId: KITSHN_ROOM_ID, who: "owner" });
+  putWire(sql, { ...plain, id: "jo", targetId: "garden", who: "jo" });
+  const flags = { enabled: true, passkeys: true };
+  const runtime: RuntimePolicy = {
+    enabled: () => flags.enabled,
+    stage: () => undefined,
+    sharing: { extendedWrites: () => true, changed: () => undefined },
+  };
+  class Integrated extends ProductionKitshnV3 {
+    protected override identityActivation() {
+      return {
+        installation: "home",
+        passkeyPolicyPossible: () => flags.passkeys,
+        passkeyPolicyConfirmed: () => true,
+        preparePolicy: async () => {},
+        runtime,
+      };
+    }
+  }
+  const map = new Integrated(state, settings);
+  const bindings = { ...settings, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
+  const post = async (who: string, path: string, body: BodyInit, headers: Record<string, string> = {}) =>
+    worker.fetch(
+      new Request(origin + path, {
+        method: "POST",
+        body,
+        headers: {
+          "content-type": "application/json",
+          "cf-access-jwt-assertion": await accessToken(
+            "admin",
+            who === "bot" ? { common_name: "bot-client" } : { email: who + "@example.com" },
+            {
+              issuedAt: Math.floor(Date.now() / 1000),
+              expiresAt: Math.floor(Date.now() / 1000) + 300,
+            },
+          ),
+          ...headers,
+        },
+      }),
+      bindings,
+    );
+  const op = async (who: string, name: string, input: unknown, body?: string) =>
+    (
+      await post(
+        who,
+        "/op/" + name,
+        body ?? JSON.stringify(input),
+        body === undefined
+          ? {}
+          : { "x-kitshn-input": JSON.stringify(input), "content-length": String(body.length) },
+      )
+    ).json<Answer>();
+  const share = (requirements: readonly WireRequirement[], more: object = {}) =>
+    changeIdentity(
+      state.storage,
+      {
+        revision: identitySnapshot(sql).revision,
+        wires: [{ ...full, id: "share", targetId: "garden", who: "bot", ...more, requirements }],
+      },
+      { extendedWrites: true, supported: () => true, authorize: () => true },
+    );
+  share(TWO);
+  const logins = new Map<string, Record<string, string>>();
+  async function identity<T>(who: string, path: string, body: unknown) {
+    if (!logins.has(who)) {
+      const login = await post(who, "/api/identity/capabilities", JSON.stringify({ version: 1 }));
+      logins.set(who, { "Kitshn-Login": (await login.json<{ handle: string }>()).handle });
+    }
+    const response = await post(who, "/api/identity/" + path, JSON.stringify(body), logins.get(who));
+    return response.json<T>();
+  }
+  const view = async (who: string, id: string) =>
+    (await identity<{ requests: RequestView[] }>(who, "inbox", { opened: id })).requests.find(
+      (each) => each.id === id,
+    );
+  async function approve(who: string, id: string | undefined) {
+    const seen = (await view(who, id!))!;
+    const row = seen.rows.find((each) => each.actions.includes("approve"))!;
+    const response = { requestId: id, rowId: row.id, nonce: row.nonce, action: "approve" };
+    return identity(who, "respond", { response });
+  }
+  const manifest = (files = FILES) => manifestOf(files, { hostnames: [] });
+  const deploy = async (files = FILES, requestId?: string, who = "bot") =>
+    op(who, "release.deploy", {
+      cardId: "site",
+      manifest: await manifest(files),
+      ...(requestId === undefined ? {} : { requestId }),
+    });
+  const upload = async (revision: string, files = FILES, who = "bot") => {
+    const answers: Answer[] = [];
+    for (const [path, text] of Object.entries(files))
+      answers.push(await op(who, "release.upload", { cardId: "site", revision, path }, text));
+    return answers;
+  };
+  const activate = async (revision: string, files = FILES, who = "bot") =>
+    op(who, "release.activate", { cardId: "site", revision, manifest: await manifest(files) });
+  return {
+    sql,
+    flags,
+    share,
+    unshare: () =>
+      changeIdentity(
+        state.storage,
+        { revision: identitySnapshot(sql).revision, wires: [{ id: "share", delete: true }] },
+        { extendedWrites: true, supported: () => true, authorize: () => true },
+      ),
+    shareWith: (who: string, more: object = {}) =>
+      putWire(sql, {
+        ...plain,
+        id: "to-" + who,
+        targetKind: "card",
+        targetId: "site",
+        who,
+        level: "use",
+        ...more,
+      }),
+    /** kim owns kitshn instead of the owner. */
+    dropOwner: () => putWire(sql, { ...plain, id: "admin", targetId: KITSHN_ROOM_ID, who: "kim" }),
+    pause: (on: boolean) => putMeta(sql, PAUSE_MODE_KEY, on ? "pause" : "off"),
+    op,
+    view,
+    approve,
+    deploy,
+    upload,
+    activate,
+    /** Asks, and everybody approves at the same moment. */
+    approved: async (files = FILES, requestId?: string) => {
+      const { askId, identityRequest } = await deploy(files, requestId);
+      if (identityRequest) await Promise.all(["owner", "jo"].map((who) => approve(who, askId)));
+      else
+        expect(
+          await op("owner", "ask.answer", {
+            askId,
+            answer: "approve",
+            duration: "once",
+            targetScope: "card",
+            opScope: "op",
+          }),
+        ).toMatchObject({ ok: true });
+      return askId!;
+    },
+    rows: () => sql.exec("SELECT revision FROM site_releases WHERE caller='bot'").toArray().length,
+    live: () =>
+      sql.exec("SELECT revision FROM site_heads WHERE card_id='site'").toArray()[0]?.["revision"] ?? null,
+    requests: () =>
+      sql
+        .exec("SELECT closed FROM request_parents")
+        .toArray()
+        .map((row) => row["closed"]),
+    advance: (ms: number) => {
+      offset += ms;
+    },
+  };
+}
+afterEach(() => vi.restoreAllMocks());
+const scenario = (name: string, test: (f: Fixture) => Promise<void>) =>
+  it(name, () =>
+    runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (object, state) => {
+      Object.assign(object, { alarm: async () => {} });
+      await test(await fixture(state));
+    }),
+  );
+
+scenario("both approvers read one request, and the deploy goes live once", async (f) => {
+  const asked = await f.deploy();
+  expect(asked).toMatchObject({ ok: false, identityRequest: true, askId: expect.any(String) });
+  // The same call finds the same request.
+  expect((await f.deploy()).askId).toBe(asked.askId);
+  const status = async () => (await f.op("bot", "ask.read", { askId: asked.askId })).data;
+  const decides = async () => approvalDecision(await status(), asked.askId!, "release.deploy");
+  expect(await status()).toMatchObject({ state: "pending", nextAction: { kind: "wait" } });
+  expect((await f.op("kim", "ask.read", { askId: asked.askId })).error?.code).toBe("not-found");
+  await f.approve("owner", asked.askId);
+  expect(await decides()).toBe("pending");
+  // As on an ordinary request, the lines are for the approvers. The caller reads its own words.
+  expect(await status()).toMatchObject({ text: expect.stringContaining("site"), effects: [] });
+  expect((await f.op("jo", "ask.read", { askId: asked.askId })).data.effects.join()).toContain("about.html");
+  expect((await f.deploy()).askId).toBe(asked.askId);
+  const seen = await f.view("jo", asked.askId!);
+  expect(seen).toMatchObject({ op: "release.deploy", state: "pending" });
+  expect(seen!.effects.join("\n")).toContain("about.html");
+  await f.approve("jo", asked.askId);
+  expect(await decides()).toBe("retryExact");
+  const started = await f.deploy();
+  expect(await decides()).toBe("verify");
+  expect(started).toMatchObject({ ok: true, data: { state: "staging" } });
+  const { revision } = started.data;
+  expect(f.requests()).toEqual(["consumed"]);
+  // A lost reply: the same call goes on.
+  expect((await f.deploy()).data.revision).toBe(revision);
+  expect((await f.upload(revision)).every(({ ok }) => ok)).toBe(true);
+  expect(await f.activate(revision)).toMatchObject({ ok: true, data: { state: "confirmed" } });
+  expect(f.live()).toBe(revision);
+  expect((await f.deploy()).data.revision).toBe(revision);
+  expect(f.requests()).toEqual(["consumed"]);
+  // Other files are another request.
+  expect(await f.deploy({ "index.html": "two" })).toMatchObject({ ok: false, identityRequest: true });
+});
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+const CHANGED = { ok: false, error: { code: "refused", message: RELEASE_CHANGED } };
+const asks = { ok: false, askId: expect.any(String) };
+
+// The table "What happens after an interruption" of #728, for a Site that kitshn hosts.
+describe.each([
+  ["one approval", [approval("owner")]],
+  ["two approvals", TWO],
+] as const)("a deploy on %s that stops", (_, requirements) => {
+  const stops = (name: string, test: (f: Fixture) => Promise<void>) =>
+    scenario(name, async (f) => {
+      f.share(requirements);
+      await test(f);
+    });
+
+  stops("before its approval shows the same request, for a day", async (f) => {
+    const { askId } = await f.deploy();
+    f.advance(DAY - 60_000);
+    expect(await f.deploy()).toMatchObject({ ok: false, askId });
+    f.advance(60_001);
+    const again = await f.deploy();
+    expect(again).toMatchObject(asks);
+    expect(again.askId).not.toBe(askId);
+  });
+
+  stops("after its approval starts within that day, and then asks again", async (f) => {
+    const askId = await f.approved();
+    const other = await f.approved({ "index.html": "two" });
+    f.advance(DAY - 60_000);
+    expect(await f.deploy()).toMatchObject({ ok: true });
+    f.advance(60_001);
+    const again = await f.deploy({ "index.html": "two" });
+    expect(again).toMatchObject(asks);
+    expect([askId, other]).not.toContain(again.askId);
+  });
+
+  for (const requestId of ["run-1", undefined])
+    stops(
+      `starts once for two clients at the same moment, ${requestId ? "with" : "without"} a request ID`,
+      async (f) => {
+        await f.approved(FILES, requestId);
+        const all = await Promise.all([1, 2, 3].map(() => f.deploy(FILES, requestId)));
+        expect(new Set(all.map(({ data }) => data?.revision)).size).toBe(1);
+        expect(f.rows()).toBe(1);
+        expect((await f.deploy(FILES, requestId)).data.revision).toBe(all[0]!.data.revision);
+      },
+    );
+
+  stops("during the upload sends only what is missing, for a day after its start", async (f) => {
+    await f.approved();
+    const { revision } = (await f.deploy()).data;
+    await f.upload(revision, { "index.html": "one" });
+    f.advance(DAY - 60_000);
+    // The approval ended long ago. The start used it up.
+    expect((await f.deploy()).data.revision).toBe(revision);
+    const missing = await f.op("bot", "release.missing", { cardId: "site", revision });
+    expect(missing.data).toMatchObject({ count: 1, files: [{ path: "about.html" }] });
+    expect(await f.activate(revision)).toMatchObject({ ok: false });
+    expect(f.live()).toBeNull();
+    await f.upload(revision, { "about.html": "who" });
+    f.advance(60_001);
+    expect(await f.activate(revision)).toMatchObject(CHANGED);
+    expect(await f.deploy()).toMatchObject(asks);
+    expect(f.live()).toBeNull();
+  });
+
+  stops("and comes back with other files is refused, and a new request ID asks", async (f) => {
+    await f.approved(FILES, "run-1");
+    const { revision } = (await f.deploy(FILES, "run-1")).data;
+    const other = { ...FILES, "index.html": "two" };
+    expect(await f.deploy(other, "run-1")).toMatchObject({ ok: false, error: { code: "invalid" } });
+    expect((await f.upload(revision, other)).map(({ ok }) => ok)).toEqual([false, true]);
+    expect(await f.activate(revision, other)).toMatchObject(CHANGED);
+    expect(await f.deploy(other, "run-2")).toMatchObject(asks);
+  });
+
+  /** What happens, and whether the same call can ask again after it. */
+  const meanwhile: Record<string, (f: Fixture) => Promise<unknown>> = {
+    "the clean-up ended it": async (f) =>
+      f.sql.exec("UPDATE site_releases SET plan=json_set(plan,'$.cancelled','ended'), files=NULL"),
+    "somebody else got a share": async (f) => f.shareWith("kim"),
+    "a share of somebody else ended": async (f) => f.advance(HOUR),
+    "another version went live": async (f) => {
+      const { revision } = (await f.deploy({ "index.html": "owner" }, undefined, "owner")).data;
+      await f.upload(revision, { "index.html": "owner" }, "owner");
+      expect(await f.activate(revision, { "index.html": "owner" }, "owner")).toMatchObject({ ok: true });
+    },
+    "the Site moved to another Room": (f) => f.op("owner", "card.move", { cardId: "site", toRoomId: "shed" }),
+    "the share was removed": async (f) => f.unshare(),
+    "an approver lost their access": async (f) => f.dropOwner(),
+  };
+  for (const [what, happens] of Object.entries(meanwhile))
+    stops(`while ${what} never goes live`, async (f) => {
+      if (what === "a share of somebody else ended") f.shareWith("kim", { endsAt: Date.now() + HOUR });
+      await f.approved();
+      const { revision } = (await f.deploy()).data;
+      await f.upload(revision);
+      await happens(f);
+      const before = f.live();
+      // Exactly this text makes `kitshn publish` start a new request.
+      expect((await f.upload(revision, { "index.html": "one" }))[0]).toMatchObject({
+        ok: false,
+        error: { message: RELEASE_CHANGED },
+      });
+      expect(await f.activate(revision)).toMatchObject({ ok: false, error: { code: "refused" } });
+      const again = await f.deploy();
+      if (["the Site moved to another Room", "the share was removed"].includes(what))
+        expect(again).toMatchObject({ ok: false, error: { code: "refused" } });
+      else if (what !== "an approver lost their access") expect(again).toMatchObject(asks);
+      else expect(again.ok).toBe(false);
+      expect(f.live()).toBe(before);
+    });
+
+  stops("on its route is not confirmed on another one", async (f) => {
+    await f.approved();
+    const { revision } = (await f.deploy()).data;
+    await f.upload(revision);
+    expect(await f.activate(revision)).toMatchObject({ ok: true });
+    f.sql.exec("UPDATE site_releases SET state='routing', activated='another route' WHERE current=1");
+    expect(await f.activate(revision)).toMatchObject(CHANGED);
+  });
+
+  stops("during a Pause goes on after it", async (f) => {
+    await f.approved(FILES, "run-1");
+    const { revision } = (await f.deploy(FILES, "run-1")).data;
+    const state = async () =>
+      (await f.op("bot", "release.inspect", { cardId: "site", requestId: "run-1" })).data[0]?.state;
+    expect(await state()).toBe("staging");
+    await f.upload(revision);
+    f.pause(true);
+    expect(await f.activate(revision)).toMatchObject({ ok: false, error: { code: "paused" } });
+    f.pause(false);
+    expect(await f.activate(revision)).toMatchObject({ ok: true });
+    // An approver no longer matters once it is live.
+    f.dropOwner();
+    expect(f.live()).toBe(revision);
+    // The caller still needs a share that covers a deploy to read about it.
+    f.unshare();
+    const inspected = await f.op("bot", "release.inspect", { cardId: "site", requestId: "run-1" });
+    expect(inspected.data).toEqual([]);
+    for (const answer of [await f.deploy(FILES, "run-1"), await f.activate(revision)])
+      expect(answer).toMatchObject(CHANGED);
+  });
+});
+
+scenario("a call that cannot verify says so, and nobody is asked", async (f) => {
+  const verify = { kind: "verification", methods: ["access-passkey"], maxAgeMs: 600_000 } as const;
+  f.share([...TWO, verify], { who: "kim" });
+  expect(await f.deploy(FILES, undefined, "kim")).toMatchObject({
+    ok: false,
+    error: { code: "refused", message: expect.stringContaining("this call can't do that") },
+  });
+  expect(f.requests()).toEqual([]);
+});
+
+scenario("without a share, a Card that exists and one that does not read the same", async (f) => {
+  const call = async (cardId: string, more: object = {}) =>
+    f.op("kim", "release.deploy", { cardId, manifest: await manifestOf(FILES, { hostnames: [], ...more }) });
+  const unknown = await call("nothing");
+  expect(unknown).toMatchObject({ error: { message: RELEASE_CHANGED } });
+  for (const more of [{}, { runsOn: ["studio"] }, { spa: true }])
+    expect(await call("site", more)).toEqual(unknown);
+});
+
+scenario("a move or a deploy to a machine says what such a share can do", async (f) => {
+  const manifest = await manifestOf(FILES, { hostnames: ["site.example.com"], runsOn: "box" });
+  putCard(
+    f.sql,
+    card("site", { roomId: "garden", placeId: "box", capabilities: { workload: { driver: "site" } } }),
+  );
+  expect((await f.op("bot", "release.deploy", { cardId: "site", manifest })).error?.message).toContain(
+    "only ask for when the Site exists already and kitshn hosts it",
+  );
+});
+
+scenario("a release from before the update uses its approval up when it goes live", async (f) => {
+  f.share([approval("owner")]);
+  const askId = await f.approved();
+  const { revision } = (await f.deploy()).data;
+  // Its request ended while the files arrived.
+  f.sql.exec("UPDATE asks SET expires_at=1, spec=json_set(spec,'$.usedAt',NULL) WHERE id=?", askId);
+  await f.upload(revision);
+  expect(await f.activate(revision)).toMatchObject({ ok: true });
+  expect(f.sql.exec("SELECT json_extract(spec,'$.usedAt') AS at FROM asks").one()["at"]).not.toBeNull();
+});
+
+scenario("a release outlives its request, and never goes live without it", async (f) => {
+  await f.approved(FILES, "run-1");
+  const { revision } = (await f.deploy(FILES, "run-1")).data;
+  await f.upload(revision);
+  f.sql.exec("DELETE FROM request_parents");
+  expect(await f.op("bot", "release.inspect", { cardId: "site", requestId: "run-1" })).toMatchObject({
+    ok: true,
+  });
+  expect(await f.activate(revision)).toMatchObject(CHANGED);
+});
+
+// "Anyone who signs in" may open the Site, and a new upload starts a command on a machine.
+const RUN = "~/bin/sort-files --all";
+function withMachine(f: Fixture) {
+  const data = { uploads: { enabled: true, create: "control" } };
+  putCard(f.sql, card("site", { roomId: "garden", capabilities: { workload: { driver: "site" }, data } }));
+  putMember(f.sql, { kind: "leaf", id: "box", verifier: "place", externalId: "box", body: {} });
+  putCard(f.sql, card("box", { roomId: "shed", capabilities: { place: { name: "studio" } } }));
+  f.shareWith(KERNEL_SETS.signedIn.id);
+}
+const handler = (f: Fixture) =>
+  f.op("owner", "subscriptions.create", {
+    on: "site.uploaded",
+    where: { subject: "site" },
+    runOn: "box",
+    handler: { kind: "command", run: RUN },
+  });
+const opens = async (f: Fixture) =>
+  f.op("bot", "release.deploy", {
+    cardId: "site",
+    manifest: await manifestOf(FILES, { hostnames: [], active: { uploads: { enabled: true } } }),
+  });
+const reads = async (f: Fixture, who: string) => {
+  const { askId } = await opens(f);
+  return (await f.view(who, askId!))!.effects.join("\n");
+};
+
+scenario("the lines name only what everybody who can answer may see", async (f) => {
+  withMachine(f);
+  expect(await handler(f)).toMatchObject({ ok: true });
+  // The caller may see the machine and its command. jo may not.
+  for (const cardId of ["box", "site"])
+    f.shareWith("bot", { id: "bot-" + cardId, targetId: cardId, level: "control", ops: ["exec.run"] });
+  for (const who of ["owner", "jo"]) {
+    const text = await reads(f, who);
+    expect(text).toContain("can start");
+    expect(text).not.toContain(RUN);
+  }
+  f.share([approval("owner"), approval("kim")]);
+  f.shareWith("kim", { targetKind: "room", targetId: KITSHN_ROOM_ID, level: "control" });
+  expect(await reads(f, "owner")).toContain(RUN);
+});
+
+scenario("a request ends when its lines say something else, before anybody answers in vain", async (f) => {
+  withMachine(f);
+  const { askId } = await opens(f);
+  expect(await handler(f)).toMatchObject({ ok: true });
+  expect(await f.view("jo", askId!)).toBeUndefined();
+  expect(f.requests()).toEqual(["stale"]);
+  const again = await opens(f);
+  expect(again).toMatchObject(asks);
+  expect(again.askId).not.toBe(askId);
+});
+
+scenario("a person who only asks does not read the lines for the approvers", async (f) => {
+  f.share(TWO, { who: "kim" });
+  const asked = await f.deploy(FILES, undefined, "kim");
+  expect(await f.view("kim", asked.askId!)).toMatchObject({ effects: [], decision: { lines: [] } });
+  expect((await f.view("jo", asked.askId!))!.effects.join()).toContain("about.html");
+});
+
+scenario("a live release goes on when its caller got an ordinary share instead", async (f) => {
+  f.shareWith("bot", { level: "view" });
+  await f.approved(FILES, "run-1");
+  const { revision } = (await f.deploy(FILES, "run-1")).data;
+  await f.upload(revision);
+  expect(await f.activate(revision)).toMatchObject({ ok: true });
+  f.unshare();
+  f.shareWith("bot", { level: "control" });
+  for (const answer of [await f.deploy(FILES, "run-1"), await f.activate(revision)])
+    expect(answer).toMatchObject({ ok: true, data: { revision, state: "confirmed" } });
+});
+
+scenario("a passkey setting that changed during the upload stops the last step", async (f) => {
+  f.shareWith("jo", { level: "control", needsPasskey: true });
+  await f.approved();
+  const { revision } = (await f.deploy()).data;
+  await f.upload(revision);
+  f.flags.passkeys = false;
+  expect(await f.activate(revision)).toMatchObject(CHANGED);
+  expect(f.live()).toBeNull();
+});
+
+scenario("a page goes the same way, and a share during its upload asks again", async (f) => {
+  const manifest = await manifestOf(FILES, { key: "site", hostnames: [] });
+  const page = (requestId: string) => f.op("bot", "release.deploy", { cardId: "site", requestId, manifest });
+  const publish = async (requestId: string) => {
+    const { askId } = await page(requestId);
+    for (const who of ["owner", "jo"]) await f.approve(who, askId);
+    const { revision } = (await page(requestId)).data;
+    await f.upload(revision);
+    return revision as string;
+  };
+  await publish("one");
+  f.shareWith("kim");
+  expect(await page("one")).toMatchObject(CHANGED);
+  const revision = await publish("two");
+  expect(await f.op("bot", "release.activate", { cardId: "site", revision, manifest })).toMatchObject({
+    ok: true,
+  });
+  expect(await page("two")).toMatchObject({ data: { page: { version: 1 } } });
+});

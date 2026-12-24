@@ -1,4 +1,5 @@
 import {
+  BY_CALL,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
@@ -7,6 +8,7 @@ import {
   targetKey,
   showValue,
   parseCardIcon,
+  type Requirement,
   suppliedIcon,
   type AskId,
   type MemberId,
@@ -14,23 +16,30 @@ import {
   line,
   type AskLine,
   refusalSentence,
+  type OpOutput,
+  type RequestView,
 } from "@kitshn/core";
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { identityEnabled } from "../db/store.ts";
 import { Refused, type Sessions } from "../identity/session.ts";
-import { classified } from "./asks.ts";
-import { requestAdapter, type Authenticated, type Kernel } from "../requests/adapter.ts";
+import { ASK_TTL_MS, askUrl, classified } from "./asks.ts";
+import { requestAdapter, requestMaintenance, type Authenticated, type Kernel } from "../requests/adapter.ts";
 import { methods } from "../requests/evidence.ts";
 import { decisionReasons, LegacyApproval, type Source } from "../requests/planning.ts";
 import {
+  type Asker,
   currentIdentity,
   operationReference,
+  type SiteDeploy,
   projectIdentity,
   type Projection,
   type LocalCall,
 } from "./operation-references.ts";
-import { graphEntities } from "./graph.ts";
+import { graphEntities, loadGraph, nameOf } from "./graph.ts";
+import { heardNow } from "./ask-names.ts";
+import { heardAs } from "./ask-state.ts";
 import { hasCardIcon } from "./card-icons.ts";
+import { siteState } from "./release-store.ts";
 import {
   NO_ASK_MESSAGE,
   OpFailure,
@@ -56,7 +65,9 @@ export interface OperationRequest extends OperationHooks {
   parentId?: string;
 }
 
-type Start = { projection: Projection; execute: () => OpOutcome; noAsk: boolean };
+/** `id`: the request that it runs on. */
+type Execute = (id?: string) => OpOutcome;
+type Start = { projection: Projection; execute: Execute; noAsk: boolean };
 
 // Project each field explicitly. No Caller, Ask hints, credentials, note contents or uploaded bytes.
 function project(caller: Caller, call: LocalCall): Projection {
@@ -159,6 +170,37 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         return null;
       const { review } = projection;
       if (!scope.checkK105(s.now()).ok) return null;
+      if (review.op === "release.deploy") {
+        const { cardId, before, text, lines, requirements, names } = review.input;
+        const card = scope.cards.get(cardId);
+        if (!card || siteState(s.sql, card) !== before) return null;
+        const answers = heardNow(
+          s.sql,
+          loadGraph(s.sql),
+          names.readers,
+          s.now(),
+          origin.caller as MemberId,
+          names.asked,
+        );
+        if (heardAs({ argsHash: before }, answers) !== names.heard) return null;
+        return {
+          target: targetKey(requirements[0]!),
+          completion: "retry",
+          revision: "site-v1",
+          spec: {
+            op,
+            text,
+            ...classified(lines, BY_CALL),
+            requirements: [...requirements],
+            pending: [],
+            usedAt: null,
+            answer: null,
+            intent: null,
+            requestedDuration: "once",
+            oneUse: true,
+          },
+        };
+      }
       const lines: AskLine[] = [];
       const add = (text: string) => lines.push(line.change(text));
       if (review.op === "room.rename") {
@@ -226,9 +268,10 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         canonicalJson(stored(id)) !== canonicalJson(start.projection)
       )
         throw new OpFailure("refused", "Retry the exact original operation.");
-      result = start.execute();
+      result = start.execute(id);
       if (!result.result.ok) throw new Error("Operation failed before confirmation");
-      return "confirmed";
+      // A deploy only starts here. It confirms once it is live.
+      return op === "release.deploy" ? "committed" : "confirmed";
     },
   };
   return { kernel, result: () => result };
@@ -249,11 +292,6 @@ export function runOperationRequest(
   plugins: PluginRun,
   execute: () => OpOutcome,
 ): OpOutcome | undefined {
-  const s = hooks.sessions;
-  const projection = project(caller, call);
-  const { kernel, result } = operationKernelFor(hooks, { projection, execute, noAsk: caller.ask.noAsk });
-  if (!kernel.enabled() || !currentIdentity(s.sql, projection.identity))
-    throw new OpFailure("refused", "Identity operations are unavailable.");
   const command = plugins.command?.requestReference();
   if (plugins.requestId !== undefined && caller.memberId !== EVERYONE_MEMBER_ID && !command)
     throw new OpFailure("refused", "This command cannot reserve an identity request.");
@@ -265,24 +303,133 @@ export function runOperationRequest(
       throw new OpFailure("refused", "This command already has a legacy Ask.");
     return;
   }
+  return startRequest(
+    hooks,
+    { projection: project(caller, call), execute, noAsk: caller.ask.noAsk },
+    {
+      argsHash: hash,
+      ...(command ? { command } : {}),
+      ...(caller.ask.continuation ? { continuation: caller.ask.continuation } : {}),
+    },
+    (data) => plugins.command?.confirm(data),
+  );
+}
+
+/** The deploys that ask through combined approvals. */
+export function siteRequests(hooks: OperationHooks) {
+  const { sessions } = hooks;
+  const requests = () => requestMaintenance(sessions, operationKernel(hooks));
+  return {
+    prepare: () => sessions.preparePlanning(),
+    /** Asks, or runs `execute` once everybody approved, in the transaction that uses the approvals up. */
+    start: (
+      caller: Asker & { noAsk?: boolean },
+      input: SiteDeploy["input"],
+      argsHash: string,
+      execute: Execute,
+    ) =>
+      startRequest(
+        { ...hooks, login: null },
+        {
+          projection: { identity: projectIdentity(caller), review: { op: "release.deploy", input } },
+          execute,
+          noAsk: caller.noAsk === true,
+        },
+        { argsHash },
+      )!,
+    readers: (caller: MemberId, requirements: readonly Requirement[]) =>
+      requests().readers(caller, requirements, sessions.now()),
+    /** Whether a deploy that started on this request may still go live. */
+    holds: (id: string) => requests().holds(id),
+    confirm: (id: string) => requests().confirm(id),
+  };
+}
+export type SiteRequests = ReturnType<typeof siteRequests>;
+
+/** A request through combined approvals for `ask.read`, in the words of an ordinary one. null: none that they see. */
+export async function requestStatus(
+  hooks: OperationHooks,
+  viewer: MemberId,
+  id: string,
+  host: string | null,
+): Promise<OpOutput<"ask.read"> | null> {
+  const { sessions } = hooks;
+  if (!hooks.enabled() || !operationReference(sessions.sql, id)) return null;
+  await sessions.preparePlanning();
+  const identity = { memberId: viewer, plugin: null, preview: false };
+  const view = requestAdapter(sessions, operationKernel(hooks), { identity, login: null }).promptView(id);
+  if (!view) return null;
+  const { op, text, effects, expiresAt } = view;
+  const graph = loadGraph(sessions.sql);
+  const [state, next, nextAction] = STATUS[view.state];
+  const byName = view.rows.map(({ label }) => label).join(" and ");
+  return {
+    askId: id as AskId,
+    state,
+    askUrl: askUrl(host, id) + "?request=1",
+    op,
+    text,
+    intent: null,
+    callerName: nameOf(graph, view.caller),
+    approverName: byName,
+    requestedDuration: "once",
+    createdAt: expiresAt - ASK_TTL_MS,
+    expiresAt,
+    answer: state === "approved" ? { byName, duration: "once" } : null,
+    effects,
+    review: null,
+    grants: null,
+    job: null,
+    used: view.state === "consumed",
+    next,
+    nextAction: viewer === view.caller || state === "pending" ? nextAction : { kind: "returnToClient" },
+  };
+}
+type Status = OpOutput<"ask.read">;
+const closed = (state: "denied" | "cancelled" | "stale" | "expired" | "consumed") =>
+  refusalSentence({ reason: "request-closed", state });
+const STATUS: Record<
+  RequestView["state"],
+  readonly [Status["state"], string, NonNullable<Status["nextAction"]>]
+> = {
+  pending: [
+    "pending",
+    "Waiting for approval. Share askUrl with the approvers, then read this request again.",
+    { kind: "wait", onApproval: "returnToClient" },
+  ],
+  ready: [
+    "approved",
+    "Everybody approved. Send the exact same call again: it runs once.",
+    { kind: "retryExact" },
+  ],
+  consumed: ["approved", closed("consumed"), { kind: "verify", reason: "consumed" }],
+  denied: ["denied", closed("denied"), { kind: "stop", reason: "denied" }],
+  cancelled: ["denied", closed("cancelled"), { kind: "stop", reason: "cancelled" }],
+  stale: ["expired", closed("stale"), { kind: "resubmit", reason: "changed" }],
+  expired: ["expired", closed("expired"), { kind: "stop", reason: "expired" }],
+};
+
+function startRequest(
+  hooks: OperationRequest,
+  start: Start,
+  call: Omit<Parameters<ReturnType<typeof requestAdapter>["start"]>[0], "op">,
+  confirmed?: (data: unknown) => void,
+): OpOutcome | undefined {
+  const s = hooks.sessions;
+  const { projection, execute, noAsk } = start;
+  const { kernel, result } = operationKernelFor(hooks, start);
+  if (!kernel.enabled() || !currentIdentity(s.sql, projection.identity))
+    throw new OpFailure("refused", "Identity operations are unavailable.");
   try {
     return s.store.transactionSync(() => {
       const adapter = requestAdapter(s, kernel, { identity: projection.identity, login: hooks.login });
-      const outcome = adapter.start(
-        {
-          op: call.op,
-          argsHash: hash,
-          ...(command ? { command } : {}),
-          ...(caller.ask.continuation ? { continuation: caller.ask.continuation } : {}),
-        },
-        hooks.parentId,
-      );
+      const outcome = adapter.start({ ...call, op: projection.review.op }, hooks.parentId);
       if (outcome.state === "direct") {
         const direct = execute();
-        if (direct.result.ok) plugins.command?.confirm(direct.result.data);
+        if (direct.result.ok) confirmed?.(direct.result.data);
         return direct;
       }
-      if (caller.ask.noAsk) throw new OpFailure("refused", NO_ASK_MESSAGE);
+      if (noAsk) throw new OpFailure("refused", NO_ASK_MESSAGE);
       if (outcome.state === "pending" || outcome.state === "ready")
         return {
           storedAskReference: true,

@@ -133,6 +133,26 @@ describe("kitshn vault list", () => {
     expect(ops()[0]?.input).toEqual({ cardId: "s-shared" });
   });
 
+  it("finds a store by its whole name when a short one would lose letters", async () => {
+    const vault = (id: string, name: string) => ({
+      ...STATE.cards.find((card) => card.id === "s-shared")!,
+      id,
+      name,
+    });
+    state = run({ ...STATE, cards: [vault("s-he", "סודות app"), vault("s-key", "🔑 Family Keys")] });
+    for (const [name, id] of [
+      ["סודות app", "s-he"],
+      ["family-keys", "s-key"],
+      ["🔑 family keys", "s-key"],
+    ]) {
+      expect(await cli(["vault", "list", name!], () => run({ keys: [] })), name).toBe(EXIT.ok);
+      expect(ops()[0]?.input, name).toEqual({ cardId: id });
+      await server?.close();
+    }
+    expect(await cli(["vault", "list", "app"], () => run({ keys: [] }))).toBe(EXIT.usage);
+    expect(ops()).toEqual([]);
+  });
+
   it("fails on a name that two stores match, naming each card and Room, and calls no store op", async () => {
     state = run({
       ...STATE,

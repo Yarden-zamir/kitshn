@@ -420,6 +420,20 @@ describe("names on a command line", () => {
     expect(lines.at(-1)).toContain("such as:\n  kitshn run <machine> -- ls");
   });
 
+  it("restarts no card by the Latin rest of its name", async () => {
+    state = { ...state, cards: [twin("h1", "רשימת קניות app", "r-home"), twin("c1", "Café", "r-home")] };
+    for (const [word, id] of [
+      ["app", "app"],
+      ["caf", "caf"],
+      ["רשימת קניות app", "h1"],
+      ["CAFÉ", "c1"],
+    ]) {
+      await cli(["restart", word!], () => run({ releaseTag: null }), null);
+      expect(op("compose.restart")?.input, word).toEqual({ cardId: id });
+      await server!.close();
+    }
+  });
+
   it("picks neither of a machine and a card with one name", async () => {
     state = { ...state, cards: [twin("b1", "Box", "r-home")] };
     for (const argv of [
@@ -1356,7 +1370,7 @@ describe("kitshn jobs and asks", () => {
     expect(lines).toEqual([`kitshn: Job j1 ${says}`]);
   });
 
-  it("ends for a Job whose output never ends or that has none, and fails when kitshn cannot tell the end", async () => {
+  it("ends for a Job whose output never ends or that has none", async () => {
     // The machine lost the process, so its spool never says that it is complete.
     const lost = (call: Recorded) =>
       call.path === "/op/jobs.get" ? run({ state: "lost" }) : run({ ...nothing, done: false });
@@ -1365,21 +1379,152 @@ describe("kitshn jobs and asks", () => {
     );
     expect(lines.join()).toContain("is lost");
     lines = [];
+    // The answer of a machine always has the code `internal`.
     const never = (call: Recorded) =>
       call.path === "/op/jobs.get"
         ? run({ state: "failed", exitCode: null, summary: "The machine is offline." })
-        : refuse("the Job j1 has no output on this machine");
+        : refuse("box: the Job j1 has no output on this machine", "internal");
     expect(await cli(["jobs", "logs", "box", "j1", "--follow"], never, null, { sleep: async () => {} })).toBe(
       EXIT.remote,
     );
-    expect(lines).toEqual(["kitshn: Job j1 failed: The machine is offline."]);
-    lines = [];
-    const running = (call: Recorded) =>
-      call.path === "/op/jobs.get" ? run({ state: "running" }) : refuse("box is offline");
-    expect(
-      await cli(["jobs", "logs", "box", "j1", "--follow"], running, null, { sleep: async () => {} }),
-    ).toBe(EXIT.remote);
-    expect(lines.join()).toContain("box is offline");
+    expect(lines).toEqual([
+      "kitshn: Could not read the last output of Job j1: box: the Job j1 has no output on this machine (internal).",
+      "kitshn: Job j1 failed: The machine is offline.",
+    ]);
+  });
+
+  const unavailable = (headers = {}): Reply => ({ json: {}, status: 503, headers });
+  const lost: Reply = { json: null, drop: true };
+  /** Failures that another read can get past, and refusals that it cannot. */
+  const PASSING: readonly (readonly [string, Reply, RegExp])[] = [
+    ["a machine that is away", refuse("The machine box is not connected.", "offline"), /not connected/],
+    ["a lost connection", lost, /./],
+    ["a server error", unavailable(), /503/],
+    [
+      "the daily limit of Cloudflare",
+      unavailable({ "x-kitshn-plan-reset": "2027-01-01T00:00:00.000Z" }),
+      /daily free-plan limit/,
+    ],
+    ["an op that failed inside kitshn", refuse("storage", "internal"), /storage/],
+    ["a pause", refuse("kitshn is paused", "paused"), /paused/],
+  ];
+  const REFUSALS: readonly (readonly [string, Reply])[] = [
+    ["an op refusal", refuse("no Wire")],
+    ["a refusal in front of kitshn", { json: {}, status: 403 }],
+    ["a sign-in page", { json: {}, status: 302, headers: { location: "/login" } }],
+  ];
+
+  describe("--follow while reads fail", () => {
+    const page = (out: string, at: number, done = false) =>
+      run({ out, err: "", next: { out: at, err: 0 }, done });
+    const running = run({ state: "running" });
+    /** `jobs logs --follow` against these answers of each read, in order. The last one of `jobs.get` stays. */
+    const follow = async (
+      outputs: Reply[],
+      jobs: Reply[],
+      extra: Partial<CliIo> = {},
+      ...flags: string[]
+    ) => {
+      const sleeps: number[] = [];
+      const answer = (call: Recorded) =>
+        call.path === "/op/jobs.get"
+          ? jobs.length > 1
+            ? jobs.shift()!
+            : jobs[0]!
+          : (outputs.shift() ?? refuse("no answer left"));
+      const io = { sleep: async (ms: number) => void sleeps.push(ms), ...extra };
+      const code = await cli(["jobs", "logs", "box", "j1", "--follow", ...flags], answer, null, io);
+      return { code, sleeps };
+    };
+    const reads = (name: string) => server!.calls.filter((call) => call.path === `/op/${name}`);
+
+    it.each(PASSING)("goes on after %s from its offsets, and says it once", async (_, failure, reason) => {
+      const outputs = [page("a", 1), failure, failure, page("b", 2), failure, page("c", 3, true)];
+      const { code } = await follow(outputs, [running, running, run({ state: "failed", exitCode: 7 })]);
+      expect(code).toBe(7);
+      expect(Buffer.concat(stdout).toString()).toBe("abc");
+      expect(reads("jobs.output").map(({ input }) => (input as { from: { out: number } }).from.out)).toEqual([
+        0, 1, 1, 1, 2, 2,
+      ]);
+      // Once for the two failures in a row, and again for the one after a read that worked.
+      expect(lines).toHaveLength(3);
+      for (const line of lines.slice(0, 2)) {
+        expect(line).toMatch(reason);
+        expect(line).toMatch(/^kitshn: Could not read Job j1: .*Still trying\.$/);
+      }
+    });
+
+    it("has no time limit, asks more slowly, and ends once kitshn knows that the Job is over", async () => {
+      const away = refuse("The machine box is not connected.", "offline");
+      const jobs = [...Array<Reply>(100).fill(running), run({ state: "lost" })];
+      const { code, sleeps } = await follow(Array<Reply>(1000).fill(away), jobs);
+      expect(code).toBe(EXIT.remote);
+      expect(sleeps.slice(0, 5)).toEqual([2000, 4000, 8000, 10_000, 10_000]);
+      expect(sleeps.length).toBeGreaterThan(400);
+      expect(reads("jobs.get")).toHaveLength(101);
+      expect(lines[0]).toContain("Still trying.");
+      expect(lines.slice(1)).toEqual([
+        "kitshn: Could not read the last output of Job j1: The machine box is not connected. (offline).",
+        expect.stringContaining("is lost"),
+      ]);
+    });
+
+    it("prints the last output of a Job that ended while its machine was away", async () => {
+      const away = refuse("The machine box is not connected.", "offline");
+      const end = run({ state: "succeeded", exitCode: 0 });
+      expect((await follow([away, page("last", 4, true)], [end])).code).toBe(EXIT.ok);
+      expect(Buffer.concat(stdout).toString()).toBe("last");
+      expect(lines).toEqual(["kitshn: Job j1 succeeded."]);
+    });
+
+    it("goes on when the question how the Job ended fails", async () => {
+      const jobs = [lost, unavailable(), run({ state: "succeeded", exitCode: 0 })];
+      expect((await follow([page("a", 1, true)], jobs)).code).toBe(EXIT.ok);
+      expect(lines).toEqual([expect.stringContaining("Still trying."), "kitshn: Job j1 succeeded."]);
+    });
+
+    it.each([
+      ...REFUSALS,
+      ["an unknown Job", refuse("Card place-1 has no Job j1.", "not-found")] as const,
+      ["invalid input", refuse("The Job j1 runs on no machine.", "invalid")] as const,
+      ["a read that needs an approval", ask("a1")] as const,
+    ])("ends at once on %s", async (_, refusal) => {
+      const failure = refuse("The machine box is not connected.", "offline");
+      const { code, sleeps } = await follow([failure, refusal], [running]);
+      expect(code).toBe("askId" in (refusal.json as object) ? EXIT.asked : EXIT.remote);
+      expect(sleeps).toEqual([2000]);
+      expect(reads("jobs.output")).toHaveLength(2);
+    });
+
+    it("ends at once when the login ended", async () => {
+      const token = (exp: number) => `h.${Buffer.from(JSON.stringify({ exp })).toString("base64url")}.s`;
+      const now = Math.floor(Date.now() / 1000);
+      let kitshn = token(now + 3600);
+      const login: LoginStore = {
+        read: async () => ({ kitshn }) as LoginTokens,
+        write: async () => "memory",
+      };
+      const sleeps: number[] = [];
+      const sleep = async (ms: number) => {
+        sleeps.push(ms);
+        kitshn = token(now - 1);
+      };
+      const { code } = await follow([page("", 0), page("", 0)], [running], {
+        env: { KITSHN_TOKEN: undefined },
+        login,
+        sleep,
+      });
+      expect(code).toBe(EXIT.remote);
+      expect(sleeps).toHaveLength(1);
+      expect(lines.join()).toContain("kitshn login");
+    });
+
+    it("changes nothing without --follow", async () => {
+      const away = () => refuse("The machine box is not connected.", "offline");
+      expect(await cli(["jobs", "logs", "box", "j1"], away, null)).toBe(EXIT.failed);
+      expect(lines).toEqual(["kitshn: jobs.output: The machine box is not connected. (offline)."]);
+      expect(reads("jobs.get")).toEqual([]);
+    });
   });
 
   it("says when --notify reaches nobody, and only then", async () => {
@@ -1429,8 +1574,6 @@ describe("kitshn jobs and asks", () => {
     expect(sleeps).toEqual([2000, 4000]);
   });
 
-  const unavailable = (headers = {}): Reply => ({ json: {}, status: 503, headers });
-  const lost: Reply = { json: null, drop: true };
   const answered = (state: string) => run({ askId: "a1", state, next: "" });
   /** `asks wait` against these answers in order, with no real pause. */
   const waitFor = (answers: Reply[], ...flags: string[]) =>
@@ -1438,17 +1581,7 @@ describe("kitshn jobs and asks", () => {
       sleep: async () => {},
     });
 
-  it.each([
-    ["a lost connection", lost, /./],
-    ["a server error", unavailable(), /503/],
-    [
-      "the daily limit of Cloudflare",
-      unavailable({ "x-kitshn-plan-reset": "2027-01-01T00:00:00.000Z" }),
-      /daily free-plan limit/,
-    ],
-    ["an op that failed inside kitshn", refuse("storage", "internal"), /storage/],
-    ["a pause", refuse("kitshn is paused", "paused"), /paused/],
-  ])("goes on after %s, and says it once", async (_, failure, reason) => {
+  it.each(PASSING)("goes on after %s, and says it once", async (_, failure, reason) => {
     expect(await waitFor([answered("pending"), failure, failure, failure, answered("approved")])).toBe(
       EXIT.ok,
     );
@@ -1487,11 +1620,7 @@ describe("kitshn jobs and asks", () => {
     expect(lines).toEqual(["kitshn: No Ask a1."]);
   });
 
-  it.each([
-    ["an op refusal", refuse("no Wire")],
-    ["a refusal in front of kitshn", { json: {}, status: 403 }],
-    ["a sign-in page", { json: {}, status: 302, headers: { location: "/login" } }],
-  ])("ends with 3 on %s, after one read", async (_, refusal) => {
+  it.each(REFUSALS)("ends with 3 on %s, after one read", async (_, refusal) => {
     expect(await waitFor([refusal], "--json")).toBe(EXIT.asked);
     expect(server!.calls).toHaveLength(1);
     expect(lines[0]).toMatch(/Could not read the request: .*It stays open.*Run the same command again/);

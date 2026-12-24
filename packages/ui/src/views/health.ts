@@ -23,6 +23,7 @@ import {
   issueMuteKey,
   linksOf,
   openText,
+  PROXY_CALL_OP,
   opPatternCovers,
   parseIssueMuteKey,
   roomTarget,
@@ -768,16 +769,13 @@ function containmentIssues(input: HealthInput): Issue[] {
   });
 }
 
-/** `PROXY_CALL_OP` of the proxy plugin. */
-const PROXY_CALL = "proxy.call";
-
 /** An active Wire of everyone that lets anyone call the proxy with no approval: it spends the key of the proxy. */
 const spendsPublicly = (wire: Wire, now: number) =>
   wire.who === EVERYONE_MEMBER_ID &&
   isActive(wire, now) &&
   wire.asks === null &&
   (wire.level === "use" || wire.level === "control") &&
-  (wire.ops === null || wire.ops.some((pattern) => opPatternCovers(pattern, PROXY_CALL)));
+  (wire.ops === null || wire.ops.some((pattern) => opPatternCovers(pattern, PROXY_CALL_OP)));
 
 /** The secret headers of a proxy config: `auth` as one header or a list of them. */
 function proxyKeys(card: Card): string[] {
