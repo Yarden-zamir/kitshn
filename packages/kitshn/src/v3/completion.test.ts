@@ -38,7 +38,7 @@ import {
   type Shell,
   type Why,
 } from "./completion.ts";
-import type { LoginStore, LoginTokens } from "./login.ts";
+import { systemStore, type LoginStore, type LoginTokens } from "./login.ts";
 import { fakeKitshn, refuse, run, type FakeKitshn, type Reply } from "./testkit.ts";
 
 let dir: string;
@@ -838,6 +838,31 @@ describe("the kept names", () => {
       note: "Not signed in, so there are no names. Run kitshn login.",
     });
     expect(cached().every(({ text }) => !text.includes("Sailing"))).toBe(true);
+  });
+
+  it("see a login that went to a keychain", async () => {
+    const env = {
+      XDG_CONFIG_HOME: join(dir, "config"),
+      XDG_CACHE_HOME: dir,
+      KITSHN_SERVER: "https://a.example",
+    };
+    const stamp = () => callerOf({ server: null, asMachine: false }, env, null)!.stamp;
+    const keychain = { name: "a keychain", get: async () => null, set: async () => true };
+    const before = stamp();
+    await systemStore(env, keychain).write("https://a.example", {
+      kitshn: "a",
+      sessions: null,
+      passkey: null,
+    });
+    expect(stamp()).not.toBe(before);
+    utimesSync(join(dir, "config", "kitshn"), 1, 1);
+    const old = stamp();
+    await systemStore(env, keychain).write("https://a.example", {
+      kitshn: "b",
+      sessions: null,
+      passkey: null,
+    });
+    expect(stamp()).not.toBe(old);
   });
 
   it("end with the login that read them", async () => {

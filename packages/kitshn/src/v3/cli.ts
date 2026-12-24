@@ -2324,7 +2324,8 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       case "mcp":
         return await mcpStdio(mcp, io);
       case "run":
-        if (values.sync === true)
+        // With no command, `remote.run` says what the line lacks, before anything is sent.
+        if (values.sync === true && (values.sh !== undefined || rest.length + tail.length > 1))
           return await syncRun(
             target,
             rest[0] ?? usage("run needs a machine."),
