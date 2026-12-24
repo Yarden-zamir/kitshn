@@ -7,7 +7,7 @@ import { rmSync } from "node:fs";
 import { type Socket, connect, createServer } from "node:net";
 import { join } from "node:path";
 import { connect as connectTls } from "node:tls";
-import { carried, carry, isLeaving, peerEnded } from "../kept.ts";
+import { carried, carry, isLeaving } from "../kept.ts";
 import { errorText } from "./run.ts";
 
 /** What the daemon and the helper say to each other, and the runtime with the TLS code. Another one gets a new helper. */
@@ -18,8 +18,8 @@ const ANSWER_MS = 2000;
 const START_MS = 10_000;
 /** The daemon ends each stream with its access. The helper only does it for one that hangs, so it can wait a moment. */
 const GRACE_MS = 500;
-/** What the helper already has of a side that is gone has to move on in this time. */
-const STUCK_MS = 800;
+/** What the daemon sent before it closed a stream gets this long to go out. */
+const REST_MS = 800;
 const LOOK_MS = 200;
 const BEAT_MS = 5000;
 
@@ -27,6 +27,11 @@ const BEAT_MS = 5000;
 type Order =
   /** The next connection with this first line goes to this address. */
   | { readonly id: string; readonly host: string; readonly port: number }
+  /**
+   * The daemon closed this stream. The helper does not see it by itself while the other machine takes no data, and one
+   * that only finished sending still waits for its answer.
+   */
+  | { readonly closed: string }
   /** Without a later one, every stream ends then. */
   | { readonly until: number }
   /** Whether another helper takes the new streams, so this one ends with its last. */
@@ -56,8 +61,9 @@ function readLines(socket: Socket, line: (text: string) => boolean | void) {
 export async function runTlsHelper(): Promise<void> {
   const { path, secret } = JSON.parse(await Bun.stdin.text()) as { path: string; secret: string };
   const targets = new Map<string, { readonly host: string; readonly port: number; readonly end: number }>();
-  /** The far end of each stream, and when its bytes last moved. */
-  const streams = new Map<Socket, { readonly far: Socket; moved: string; at: number }>();
+  /** Both ends of each stream by its id. */
+  const streams = new Map<string, readonly [near: Socket, far: Socket]>();
+  const destroy = (id: string) => streams.get(id)?.forEach((socket) => socket.destroy());
   let daemon: Socket | null = null;
   let until = Date.now() + BEAT_MS * 2;
   let last = false;
@@ -68,31 +74,41 @@ export async function runTlsHelper(): Promise<void> {
   const obey = (order: Order) => {
     if ("until" in order) until = order.until;
     else if ("last" in order) last = order.last;
+    else if ("closed" in order) setTimeout(destroy, REST_MS, order.closed);
     else {
       targets.set(order.id, { ...order, end: Date.now() + ANSWER_MS });
       daemon?.write(`${order.id}\n`);
     }
   };
-  const open = (near: Socket, { host, port }: { readonly host: string; readonly port: number }) => {
+  const open = (
+    id: string,
+    near: Socket,
+    { host, port }: { readonly host: string; readonly port: number },
+  ) => {
     const reply = (text: Reply) => `${JSON.stringify(text)}\n`;
-    const far = connectTls({ host, port, servername: host });
-    streams.set(near, { far, moved: "", at: Date.now() });
+    // A side that finished sending still gets everything from the other one.
+    const far = connectTls({ host, port, servername: host, allowHalfOpen: true });
+    streams.set(id, [near, far]);
     far.once("secureConnect", () => {
       near.write(reply({ ok: true }));
       near.pipe(far).pipe(near);
     });
     far.on("error", (error: NodeJS.ErrnoException) => {
-      if (far.authorized) near.destroy();
-      else near.end(reply({ ok: false, error: error.message || (error.code ?? "no connection") }));
+      // Later, the daemon still gets what came before it.
+      if (!far.authorized)
+        near.end(reply({ ok: false, error: error.message || (error.code ?? "no connection") }));
     });
     far.on("close", () => near.destroySoon());
     near.on("close", () => {
-      streams.delete(near);
+      streams.delete(id);
       far.destroy();
     });
   };
-  const server = createServer((near) => {
+  const server = createServer({ allowHalfOpen: true }, (near) => {
     near.on("error", () => near.destroy());
+    let id: string | null = null;
+    // Only a stream has a use for one half.
+    near.on("end", () => id ?? near.destroy());
     readLines(near, (text) => {
       if (daemon === near) return obey(JSON.parse(text) as Order);
       if (daemon === null && text === secret) {
@@ -104,7 +120,7 @@ export async function runTlsHelper(): Promise<void> {
       const target = targets.get(text);
       targets.delete(text);
       if (target === undefined) near.destroy();
-      else open(near, target);
+      else open((id = text), near, target);
       return true;
     });
   });
@@ -112,17 +128,7 @@ export async function runTlsHelper(): Promise<void> {
   server.listen(path, () => console.log("ready"));
   setInterval(() => {
     const now = Date.now();
-    for (const [near, stream] of streams) {
-      const { far } = stream;
-      const waiting = [near.writableLength, far.writableLength];
-      const moved = [near.bytesRead, far.bytesRead, ...waiting].join();
-      const stuck = waiting.some((bytes) => bytes > 0) && (peerEnded(near) || peerEnded(far));
-      if (moved !== stream.moved || !stuck) Object.assign(stream, { moved, at: now });
-      if (now > until + GRACE_MS || now - stream.at >= STUCK_MS) {
-        far.destroy();
-        near.destroy();
-      }
-    }
+    if (now > until + GRACE_MS) for (const id of streams.keys()) destroy(id);
     for (const [id, target] of targets) if (now > target.end) targets.delete(id);
     if ((last && streams.size === 0) || (daemon === null && now > until)) end();
   }, LOOK_MS);
@@ -157,6 +163,7 @@ type Starting = { readonly child: Bun.Subprocess; readonly path: string } | null
 export class TlsHelper {
   readonly #all = new Set<Running>();
   #current: Promise<Running | null> | null = null;
+  readonly #ids = new WeakMap<Socket, string>();
   /** A helper that does not serve yet, so nothing else would end it. */
   #starting: Starting = null;
   #stopped = false;
@@ -211,6 +218,20 @@ export class TlsHelper {
     return null;
   }
 
+  /** What names a stream of `open` to its helper, also in the next version of the daemon (`goesOn`). */
+  idOf(socket: Socket): string | undefined {
+    return this.#ids.get(socket);
+  }
+
+  /** Tells the helper when the daemon closes this stream. */
+  goesOn(id: string, socket: Socket) {
+    this.#ids.set(socket, id);
+    // Only the helper that has it knows the id.
+    const tell = () => this.#all.forEach((running) => this.#tell(running, { closed: id }));
+    if (socket.destroyed) tell();
+    else socket.once("close", tell);
+  }
+
   async #ask(host: string, port: number, over: AbortSignal): Promise<Socket | null> {
     const starting = (this.#current ??= this.#start());
     const running = await starting;
@@ -226,6 +247,7 @@ export class TlsHelper {
     running.waiting.delete(id);
     if (!known) return null;
     const socket = connect(running.path);
+    this.goesOn(id, socket);
     over.addEventListener("abort", () => socket.destroy());
     return new Promise((resolve, reject) => {
       const away = () => (socket.destroy(), resolve(null));
@@ -234,8 +256,9 @@ export class TlsHelper {
       readLines(socket, (text) => {
         const reply = JSON.parse(text) as Reply;
         socket.off("error", away).off("close", away);
-        if (reply.ok) resolve(socket);
-        else {
+        if (reply.ok) {
+          resolve(socket);
+        } else {
           socket.on("error", () => {}).destroy();
           reject(new Error(reply.error));
         }
