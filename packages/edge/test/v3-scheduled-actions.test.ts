@@ -202,7 +202,7 @@ async function dial(
       ...(bootId === undefined ? {} : { bootId }),
     }),
   );
-  expect(await next(protocol === V3_PROTOCOL ? "grants" : "job")).toBeDefined();
+  if (protocol === V3_PROTOCOL) expect(await next("grants")).toBeDefined();
   return { messages, socket };
 }
 

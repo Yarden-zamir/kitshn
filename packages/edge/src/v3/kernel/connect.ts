@@ -9,9 +9,8 @@ import {
 // 1. The Durable Object sends `challenge`; the daemon signs `connectText` with its machine key (K-1704).
 // 2. A daemon of protocol 4.8 or later gets `accepted`, then `grants` on accept and after each graph or reconciler
 //    change (K-706), its stored plugin `state`, and the machine plugin ops that passed the one rule. An older daemon, or
-//    one of another major, gets the upgrade subset only (`UpgradeDaemonMessage`): `accepted` and one `update` job to the
-//    selected daemon release, so no machine is stranded (K-627, K-724).
-// 3. A daemon of 4.8 or later on another daemon release gets one `update` job per release too (K-627).
+//    one of another major, gets no rights, plugin state or ops until it has its update (`UpgradeDaemonMessage`, K-724).
+// 3. Each daemon on another daemon release gets one `update` job per release, so no machine is stranded (K-627).
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
 import { machineOps, RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
 import {
@@ -517,7 +516,7 @@ interface Attachment {
 }
 
 /**
- * K-627: the `meta` key of the last `update` job that a place's v3 daemon has (`{ release, id }`). Written once the
+ * K-627: the `meta` key of the last `update` job that a place's daemon has (`{ release, id }`). Written once the
  * daemon says so, or on send for an older daemon, which cannot say it. So a lost `jobResult` after a roll-back (K-629)
  * stops instead of looping, and a job that went into a dead connection goes out again. Matched by place, so a result
  * arriving after a reconnect still clears the row on failure.
@@ -1126,35 +1125,22 @@ export class ConnectBridge {
     ]);
   }
 
-  /** K-724: a daemon from before protocol 4.8, or one with no key, only reports its version and takes its update. */
+  /**
+   * K-724: kitshn reads only the version of a daemon from before protocol 4.8, or of one with no key, and the result of
+   * its update. It sends the update to the first one only (K-1708).
+   */
   private legacy(socket: WebSocket, attachment: Attachment, json: unknown) {
-    const message = decodeUpgradeMessage(json);
-    if (Option.isNone(message)) return;
-    if (message.value.type === "jobResult") {
-      const { ok, output } = message.value.result;
-      console.log(
-        `v3 legacy update of ${attachment.placeId}: ${ok ? "ok" : "failed"} ${output.slice(0, 200)}`,
-      );
+    const message = Option.getOrNull(decodeUpgradeMessage(json));
+    if (message === null) return;
+    if (message.type === "jobResult") {
+      const attempt = readUpdateAttempt(this.ctx.storage.sql, attachment.placeId);
+      if (attachment.phase === "legacy" && attempt?.id === message.id)
+        this.updateResult(socket, attachment, attempt.release, message.result);
       return;
     }
-    const version = "status" in message.value ? message.value.status.version : message.value.version;
-    // K-1708: a machine with no key gets no job. One `update` job per release and socket.
-    const update =
-      this.config.upgradeLegacy !== false &&
-      attachment.phase === "legacy" &&
-      attachment.updateSent !== this.config.release &&
-      version !== this.config.release;
-    socket.serializeAttachment({
-      ...attachment,
-      version,
-      updateSent: update ? this.config.release : attachment.updateSent,
-    });
-    if (update)
-      send(socket, {
-        type: "job",
-        id: Date.now(),
-        command: { kind: "update", version: this.config.release },
-      });
+    const version = "status" in message ? message.status.version : message.version;
+    socket.serializeAttachment({ ...attachment, version });
+    this.sendUpdate(socket);
   }
 
   private heardBy = () => (this.config.kernel === undefined ? {} : { kernel: this.config.kernel });
@@ -1261,7 +1247,7 @@ export class ConnectBridge {
             to: { card: attachment.placeId },
           },
         ]);
-        return this.updateV3(socket);
+        return this.sendUpdate(socket);
       }
       case "result": {
         const pending = this.calls.get(message.id);
@@ -1608,23 +1594,24 @@ export class ConnectBridge {
   }
 
   /**
-   * K-627: sends the `update` job to each v3 daemon on another release. A hibernated socket can outlive a Worker
+   * K-627: sends the `update` job to each daemon on another release. A hibernated socket can outlive a Worker
    * deploy with no new `status`, so the Durable Object calls this once per wake.
    */
   updateDaemons(): void {
-    for (const socket of this.ctx.getWebSockets(DAEMON_TAG)) this.updateV3(socket);
+    for (const socket of this.ctx.getWebSockets(DAEMON_TAG)) this.sendUpdate(socket);
   }
 
   /**
-   * K-627: one `update` job per release to a signed v3 daemon that reports another release. Pause does not stop it, as
-   * for a legacy daemon: the update changes no map state. A daemon from source (`dev`) cannot swap its binary, and a
+   * K-627: one `update` job per release to a signed daemon of any protocol that reports another release. Pause does not
+   * stop it, because the update changes no map state. A daemon from source (`dev`) cannot swap its binary, and a
    * Worker with no release (`local`, a test) names nothing to download, so neither starts a job.
    */
-  private updateV3(socket: WebSocket): void {
+  private sendUpdate(socket: WebSocket): void {
     const attachment = attachmentOf(socket);
-    if (attachment?.phase !== "v3" || socket.readyState !== WebSocket.OPEN) return;
+    if (attachment === null || socket.readyState !== WebSocket.OPEN) return;
+    const { phase, version, placeId } = attachment;
+    if (phase !== "v3" && phase !== "legacy") return;
     const { release } = this.config;
-    const { version, placeId } = attachment;
     if (this.config.upgradeLegacy === false || !isRelease(release)) return;
     if (version === null || version === "dev" || version === release) return;
     if (attachment.updateSent === release) return;
@@ -1633,7 +1620,9 @@ export class ConnectBridge {
     // failure or the next release rather than looping on reconnect.
     if (readUpdateAttempt(sql, placeId)?.release === release) return;
     const id = Date.now();
-    if (!speaksUpdateReceipt(attachment.protocol ?? "")) this.updateReceived(placeId, release, id);
+    // kitshn reads no receipt from another major either.
+    if (phase === "legacy" || !speaksUpdateReceipt(attachment.protocol ?? ""))
+      this.updateReceived(placeId, release, id);
     const { updateFailed: _failed, ...rest } = attachment;
     keep(socket, { ...rest, updateSent: release });
     send(socket, { type: "job", id, command: { kind: "update", version: release } });
@@ -1647,7 +1636,7 @@ export class ConnectBridge {
   }
 
   /**
-   * The end of the `update` job of `updateV3`. A failure clears the guard, so the next connection gets the update again.
+   * The end of the `update` job of `sendUpdate`. A failure clears the guard, so the next connection gets the update again.
    * That is this one when the job went out on an earlier one.
    */
   private updateResult(
@@ -1657,14 +1646,14 @@ export class ConnectBridge {
     result: { readonly ok: boolean; readonly output: string },
   ) {
     console.log(
-      `v3 daemon update of ${attachment.placeId} to ${release}: ${result.ok ? "installed" : "failed"} ${result.output.slice(0, 200)}`,
+      `v3 update of ${attachment.placeId} to ${release}: ${result.ok ? "installed" : "failed"} ${result.output.slice(0, 200)}`,
     );
     if (result.ok) return;
     store.deleteMeta(this.ctx.storage.sql, installedKey(attachment.placeId));
     // Nothing waits any more, so from here on nobody closes their work for it.
     const { update: _ended, ...rest } = attachment;
     this.publishConnection(keep(socket, { ...rest, updateFailed: release }));
-    this.updateV3(socket);
+    this.sendUpdate(socket);
   }
 
   /**

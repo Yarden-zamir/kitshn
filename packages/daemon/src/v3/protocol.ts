@@ -48,7 +48,8 @@ import { Schema } from "effect";
  * binary frames and adds Sessions, Jobs and the keepalive.
  *
  * Version skew: a daemon of protocol 3, or of 4.0 to 4.7, still upgrades. The Worker accepts it, reads only the
- * `version` of its `status` (`UpgradeDaemonMessage`, which reads the status of protocol 2 and 3) and sends one `update` job to its own release.
+ * `version` of its `status` and the result of its update (`UpgradeDaemonMessage`), and sends it one `update` job per
+ * release. Over HTTP the old daemon can still fetch files and events that wait for it: kitshn checks each call.
  * The `challenge`, `accepted` and `job` `update` shapes stay as protocol 2 and 3 read them (`LegacyWorkerMessage`),
  * so the old daemon decodes them and swaps its binary. Until then it gets no grants, ops or Sessions, and the machine's
  * own sshd stays as it is. A new daemon on an old Worker is the other way round: the old Worker sends it an `update`
@@ -72,7 +73,7 @@ export const V3_PROTOCOL = "4.12.0";
 export const FIRST_INSTALLATION = "first";
 /**
  * 4.8 validates the identity projection across the entire lease, including future views. It came on 21 December 2026. A
- * daemon that names less gets its update and nothing else.
+ * daemon that names less gets no rights, ops, Sessions or settings until it has its update.
  */
 export const speaksIdentityProjection = (protocol: string) =>
   /^4\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(protocol) && atLeast(protocol, 4, 8);
