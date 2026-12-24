@@ -337,16 +337,16 @@ describe.each([
   });
 
   it.each([
-    ["restart box --service api", "/op/compose.restart", { cardId: "box", service: "api" }],
-    ["rollback box --release r-41", "/op/compose.rollback", { cardId: "box", releaseTag: "r-41" }],
+    ["restart box --service api", "/op/compose.restart", { cardId: "place-1", service: "api" }],
+    ["rollback box --release r-41", "/op/compose.rollback", { cardId: "place-1", releaseTag: "r-41" }],
     ["op state.read --passkey", "/op/passkey/state.read", {}],
-    ["logs box --plugin compose --tail 1", "/op/compose.logs", { cardId: "box", tail: 1 }],
+    ["logs box --plugin compose --tail 1", "/op/compose.logs", { cardId: "place-1", tail: 1 }],
   ] as const)("preserves the requested arguments for %s", async (command, path, input) => {
     const result = await invoke(executable, command);
     expect(result.code, result.stderr).toBe(3);
-    expect(result.calls.filter((call) => call.path !== "/op/deploy.context")).toMatchObject([
-      { path, input },
-    ]);
+    // The map says which card the name box means, before the call.
+    const reads = ["/op/deploy.context", "/op/state.read"];
+    expect(result.calls.filter((call) => !reads.includes(call.path))).toMatchObject([{ path, input }]);
   });
 
   it("keeps repeated tool arguments", async () => {

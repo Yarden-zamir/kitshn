@@ -1057,6 +1057,8 @@ describe("the commands that call kitshn on a joined machine", () => {
     );
     expect(m.calls.map((call) => call.url)).toEqual([
       "https://kit.example/op/card.move",
+      // The map says which card a name means.
+      "https://kit.example/op/state.read",
       "https://kit.example/op/compose.logs",
     ]);
     for (const call of m.calls) expect(call.headers).toMatchObject(token);
@@ -1223,6 +1225,7 @@ describe("an agent user that cannot read machine.json (through the plugin socket
       expect(m.out.at(-1)).toBe("line 1\nline 2");
       expect(m.sent.map(({ url, body }) => ({ url, body }))).toEqual([
         { url: "https://kit.example/op/card.move", body: '{"cardId":"a"}' },
+        { url: "https://kit.example/op/state.read", body: "{}" },
         { url: "https://kit.example/op/compose.logs", body: '{"cardId":"app","tail":30}' },
       ]);
       for (const request of m.sent) {
