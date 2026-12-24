@@ -582,7 +582,7 @@ const durationMs = (text: Duration, path: string): number => {
 };
 
 /** Done. A callback that returns nothing acks too. */
-export const ack = (): Outcome => ({ _tag: "ack" });
+export const ack = (): Extract<Outcome, { _tag: "ack" }> => ({ _tag: "ack" });
 /** Run again later, which spends an attempt: after `delay`, else after the backoff of kitshn. */
 export const retry = (delay?: Duration): Outcome =>
   delay === undefined ? { _tag: "retry" } : { _tag: "retry", delay: durationMs(delay, "retry") };
@@ -590,6 +590,17 @@ export const retry = (delay?: Duration): Outcome =>
 export const snooze = (delay: Duration): Outcome => ({ _tag: "snooze", delay: durationMs(delay, "snooze") });
 /** Give up now: the delivery is dead and says `reason`. */
 export const term = (reason: string): Outcome => ({ _tag: "term", reason });
+
+/** What `notHere` returns. */
+export interface NotHere {
+  readonly _tag: "not-here";
+  readonly why: string;
+}
+/**
+ * For a build: not on this machine, such as a Mac on battery. The next machine of `runOn` gets it, and after the last one
+ * the `fallback`. A command says the same with exit 75.
+ */
+export const notHere = (why: string): NotHere => ({ _tag: "not-here", why });
 
 /** What a callback gets besides the event. */
 export interface HandlerContext {
@@ -607,11 +618,22 @@ export interface HandlerContext {
 export interface FileContext {
   readonly file: { readonly path: string };
 }
-/** A callback of a recipe, which a machine of `runOn` runs from a checkout of the repo. */
+/**
+ * A callback of a recipe, which a machine of `runOn` runs from a checkout of the repo. For a GitHub event it is a build of
+ * its commit: it passed when it returns, and failed when it throws. The same commit gives the same result, so it can
+ * neither retry nor snooze, and keeps no checkpoint.
+ */
 export type Callback<E extends EventType = EventType> = (
   event: EventEnvelope<E>,
-  context: E extends "site.uploaded" ? HandlerContext & FileContext : HandlerContext,
-) => Promise<Outcome | void> | Outcome | void;
+  context: E extends `github.${string}`
+    ? Pick<HandlerContext, "attempt">
+    : E extends "site.uploaded"
+      ? HandlerContext & FileContext
+      : HandlerContext,
+) => Promise<CallbackEnd<E> | void> | CallbackEnd<E> | void;
+type CallbackEnd<E extends EventType> = E extends `github.${string}`
+  ? NotHere | ReturnType<typeof ack>
+  : Outcome;
 
 /** One op that kitshn runs as the subscriber, on the edge, with no machine. */
 export interface OpRun {
