@@ -763,14 +763,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (!combined) return null;
     const { runtime, hooks } = combined;
     const requests = deployRequests(hooks);
+    const push = () => {
+      invalidate(this.ctx, runtime);
+      this.pushLater("identity request", () => this.pushRequests(runtime));
+    };
     return {
       ...requests,
-      start: async (...call) => {
+      start: (...call) => requests.start(...call).finally(push),
+      ask: (...call) => {
         try {
-          return await requests.start(...call);
+          return requests.ask(...call);
         } finally {
-          invalidate(this.ctx, runtime);
-          this.pushLater("identity request", () => this.pushRequests(runtime));
+          push();
         }
       },
     };

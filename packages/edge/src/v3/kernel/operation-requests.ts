@@ -114,8 +114,8 @@ type Start = {
   projection: Projection;
   execute: Execute;
   noAsk: boolean;
-  /** Throws what no approval can grant. A request that is there already ends by itself. */
-  beforeAsk?: () => void;
+  /** Runs it once before anybody is asked, and takes it back. */
+  tryOut?: boolean;
 };
 
 export function operationSource(hooks: OperationHooks): Source {
@@ -154,6 +154,21 @@ export function operationSource(hooks: OperationHooks): Source {
         .sort((a, b) => (a.id < b.id ? -1 : 1));
     },
   };
+}
+
+type Tail<T extends unknown[]> = T extends [unknown, ...infer Rest] ? Rest : never;
+
+/** Throws why this cannot work now, so that nobody is asked for it. */
+function tryOut(store: OperationHooks["sessions"]["store"], execute: Execute) {
+  const done = new Error("Taken back");
+  try {
+    store.transactionSync(() => {
+      execute();
+      throw done;
+    });
+  } catch (error) {
+    if (error !== done) throw error;
+  }
 }
 
 function operationKernelFor(hooks: OperationHooks, start?: Start) {
@@ -216,7 +231,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
     },
     reserve({ id }) {
       if (!start || start.noAsk) throw new OpFailure("refused", NO_ASK_MESSAGE);
-      start.beforeAsk?.();
+      if (start.tryOut) tryOut(s.store, start.execute);
       s.sql.exec(
         "INSERT INTO request_operation_refs(parent,projection) VALUES(?,?)",
         id,
@@ -254,7 +269,7 @@ export function operationKernel(hooks: OperationHooks): Kernel {
 export function runOperationRequest(
   hooks: OperationRequest,
   caller: Caller,
-  call: Describing & Pick<LocalCall, "op"> & { readonly beforeAsk: () => void },
+  call: Describing & Pick<LocalCall, "op">,
   plugins: PluginRun,
   execute: () => OpOutcome,
 ): OpOutcome | undefined {
@@ -293,7 +308,7 @@ export function runOperationRequest(
       projection: { identity: projectIdentity(caller), review: { op, spec, readers: readers ?? [] } },
       execute,
       noAsk: caller.ask.noAsk,
-      beforeAsk: call.beforeAsk,
+      tryOut: true,
     },
     {
       argsHash: call.hash,
@@ -372,6 +387,9 @@ export function deployRequests(hooks: OperationHooks) {
       )!;
     },
     readers: readersOf,
+    /** A change of the map, for a call without a login that could verify. */
+    ask: (...call: Tail<Parameters<typeof runOperationRequest>>) =>
+      runOperationRequest({ ...hooks, login: null }, ...call),
     /** Where the open request of this caller puts the new app. */
     askedPlace: (caller: MemberId, cardId: CardId) =>
       sessions.sql

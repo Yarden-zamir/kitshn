@@ -18,6 +18,7 @@ import {
   type Verifier,
   type Wire,
   type WireId,
+  type AskNames,
 } from "@kitshn/core";
 import { ACCESS_WINDOW_MS, type WireRequirement } from "@kitshn/core/client";
 import { sampleSql, storageKey } from "../db/cost.ts";
@@ -224,6 +225,27 @@ export function reviewGraph(graph: Graph): Graph {
   recordings.set(review, recorded);
   reviews.set(graph, review);
   return review;
+}
+
+/**
+ * `reviewGraph` for lines that several people read: `seen` gives each name, or the id where one of them may not see it.
+ * Like that one, it never decides.
+ */
+export function namedGraph(graph: Graph, seen: Pick<AskNames, "card" | "room" | "member">): Graph {
+  const review = reviewGraph(graph);
+  const name = <K extends string, T extends { readonly name: string }>(
+    all: ReadonlyMap<K, T>,
+    is: keyof typeof seen,
+  ) => new Map([...all].map(([id, each]) => [id, { ...each, name: seen[is](id).text }]));
+  const named = {
+    ...review,
+    cards: name(review.cards, "card"),
+    rooms: name(review.rooms, "room"),
+    members: name(review.members, "member"),
+  };
+  const recorded = recordings.get(review);
+  if (recorded) recordings.set(named, recorded);
+  return named;
 }
 
 /**

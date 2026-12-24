@@ -204,6 +204,10 @@ const REASONS = {
     "You hold a share here, but this call cannot ask for its approvals.",
     "Make this change in the map.",
   ),
+  "ask-owner-to-change": says(
+    "You hold a share here, but this call cannot ask for its approvals.",
+    "Ask an owner to do this.",
+  ),
   "ask-owner-to-share": says(
     "You hold a share here, but this call cannot ask for its approvals.",
     "Ask an owner to share this.",

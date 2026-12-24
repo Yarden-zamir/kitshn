@@ -19,7 +19,7 @@ import {
   currentIdentity,
   operationReference,
   projectIdentity,
-  supportsOperation,
+  isMapOperation,
 } from "./operation-references.ts";
 import type { Caller, OpOutcome, PluginRun } from "./op.ts";
 
@@ -98,7 +98,7 @@ export async function commandStatus(
         )
         .toArray()[0];
       if (request) {
-        if (supportsOperation(link.op)) {
+        if (isMapOperation(link.op)) {
           const reference = operationReference(sql, link.id);
           if (
             !reference ||

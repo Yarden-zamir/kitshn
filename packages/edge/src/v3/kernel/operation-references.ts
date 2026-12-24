@@ -1,4 +1,4 @@
-import { deployOperations, identityMapOperations as localNames, isJsonObject } from "@kitshn/core";
+import { deployOperations, identityMapOperations, isJsonObject, mapOperations } from "@kitshn/core";
 import type { OpInput, OpName, CardId, MemberId, Requirement } from "@kitshn/core";
 import { getMember } from "../db/store.ts";
 import type { Identity } from "../requests/planning.ts";
@@ -6,11 +6,12 @@ import type { AskSpec, Classified } from "./asks.ts";
 import type { Caller } from "./op.ts";
 import type { Run } from "./run-restarts.ts";
 
-type LocalName = (typeof localNames)[number];
+type LocalName = (typeof mapOperations)[number];
 export type DeployName = (typeof deployOperations)[number];
-export const supportsOperation = (name: string) => localNames.some((op) => op === name);
+export const supportsOperation = (name: string) => identityMapOperations.some((op) => op === name);
+export const isMapOperation = (name: string) => mapOperations.some((op) => op === name);
 export const isLocalCall = (call: { op: OpName; input: unknown }): call is LocalCall =>
-  supportsOperation(call.op);
+  isMapOperation(call.op);
 export type LocalCall = { [K in LocalName]: { op: K; input: OpInput<K> } }[LocalName];
 /** What a request says and rests on, for everybody whom it asks. */
 export interface Described {
@@ -30,7 +31,7 @@ export interface Described {
 export type Projection = { identity: Identity; review: Described; run?: Omit<Run, "attempt"> };
 /** The requests that this kernel keeps. `supportsOperation` names those that it also runs. */
 export const isDeploy = (name: string) => deployOperations.some((op) => op === name);
-export const keepsRequest = (name: string) => supportsOperation(name) || isDeploy(name);
+export const keepsRequest = (name: string) => isMapOperation(name) || isDeploy(name);
 
 export type Asker = Pick<
   Caller,

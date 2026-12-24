@@ -591,6 +591,27 @@ it("retries a ready map operation once with the exact parent, body and command i
   expect(headers.get("x-kitshn-request-id")).toBe(new Headers(first.headers).get("x-kitshn-request-id"));
 });
 
+it("sends another ready change of the map again as it was", async () => {
+  const { watchMapRequests } = await import("./map-requests.ts");
+  const fetch = mockFetch({ ok: false, identityRequest: true, askId: "two" });
+  vi.stubGlobal("location", { protocol: "https:" });
+  vi.stubGlobal("document", { querySelector: () => ({ getAttribute: () => "1" }) });
+  const finish = vi.fn();
+  const watcher = watchMapRequests("sam", vi.fn(), finish);
+  onTestFinished(() => watcher.close());
+  await callOp("card.move", { cardId: "app" as CardId, toRoomId: "shed" as RoomId });
+  fetch.mockImplementationOnce(async () => Response.json({ ok: true, data: {} }));
+  const view = { id: "two", op: "card.move", caller: "sam", state: "ready", expiresAt: Date.now() + 60_000 };
+  watcher.update([view as import("@kitshn/core/client").RequestView]);
+  await vi.waitFor(() => expect(finish).toHaveBeenCalledWith("Change applied."));
+  const [first, last] = fetch.mock.calls.map(([, init]) => ({
+    ...init,
+    headers: [...new Headers(init.headers)],
+  }));
+  expect(last).toEqual(first);
+  expect(last!.headers.map(([name]) => name)).not.toContain("kitshn-identity");
+});
+
 it("drops pending map edits after an account switch or mismatched request", async () => {
   const { watchMapRequests, mapRequestWatcher } = await import("./map-requests.ts");
   const finish = vi.fn(),

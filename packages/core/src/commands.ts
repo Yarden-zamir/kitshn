@@ -2,11 +2,31 @@ import type { OpName } from "./ops.ts";
 import type { AskId } from "./model.ts";
 import { receiptOperations } from "./receipts.generated.ts";
 
+/** The changes of the map that a page sends with its verified login, so they can ask for a verification too. */
 export const identityMapOperations = [
   "room.rename",
   "card.set_tags",
   "card.set_data",
   "card.stage_icon",
+] as const satisfies readonly OpName[];
+
+/** The changes of the map that can ask several people. */
+export const mapOperations = [
+  ...identityMapOperations,
+  "card.create",
+  "card.move",
+  "card.delete",
+  "card.set_place",
+  "card.set_capability",
+  "card.remove_capability",
+  "place.set_ingress",
+  "place.set_mesh",
+  "room.create",
+  "room.move",
+  "room.turn_into_room",
+  "room.delete",
+  "organize.createRoomAndMove",
+  "change.undo",
 ] as const satisfies readonly OpName[];
 
 /** The deploys, whose approvals name the exact files, and the first step of a new app, which only makes it. */
@@ -19,7 +39,7 @@ export const deployOperations = [
 
 /** Every operation that can ask for combined approvals. Sharing and the verification settings have a review of their own. */
 export const combinedOperations = [
-  ...identityMapOperations,
+  ...mapOperations,
   ...deployOperations,
   "wire.set",
   "wire.delete",

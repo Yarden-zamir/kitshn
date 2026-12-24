@@ -15,6 +15,7 @@ import {
   type Requirement,
   type WireId,
 } from "@kitshn/core";
+import { keepsRequest } from "./operation-references.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
 import { combinedRequirements, reviewGraph } from "./graph.ts";
@@ -52,7 +53,10 @@ export function limitedShare(
   // A deploy asks by itself, so this share is not why it was refused.
   if (needs.every(({ op }) => deployOperations.some((each) => each === op))) return null;
   if (needs.every(({ op }) => combinedOperations.some((each) => each === op)))
-    return refusalSentence({ reason: "ask-in-map" });
+    return refusalSentence({
+      // The map asks for these by itself, except for a page that comes with files, a new Room with shares, and Undo that brings a share back.
+      reason: needs.some(({ op }) => keepsRequest(op ?? "")) ? "ask-owner-to-change" : "ask-in-map",
+    });
   const limit = heldWireLimit(
     [...review.wires.values()]
       .filter(({ id }) => held.has(id))

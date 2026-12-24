@@ -994,7 +994,7 @@ scenario("with two approvals, a deploy to a Site asks, and a new page says why n
   const capabilities = { workload: { driver: "site", hostname: null, name: "New" } };
   const page = { name: "New", roomId: "garden", placeId: null, capabilities, siteDrop };
   const limit = expect.stringMatching(
-    /You hold a share here, but its requirements allow only these changes: renaming a Room, .* Nobody was asked\.$/,
+    /You hold a share here, but this call cannot ask for its approvals\. Ask an owner to do this\.$/,
   );
 
   f.share(combined(["owner", "sam"], { level: "control" }));

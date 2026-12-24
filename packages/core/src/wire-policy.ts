@@ -242,8 +242,8 @@ export function buildWirePolicy(
       frozen ? choices.filter((path) => path.wireId === frozen[i]) : choices,
     );
     if (candidates.some((list) => !list.length)) return { verdict: "refuse", reason: "missing" };
-    // Prune impossible assignments before expanding unrelated later targets.
-    for (const [need, list] of alternatives.entries()) {
+    // Prune impossible assignments before expanding unrelated later targets. An open request keeps its own shares.
+    for (const [need, list] of frozen ? [] : alternatives.entries()) {
       for (let i = list.length - 1; i >= 0; i--) if (!decide([list[i]!], true, need)) list.splice(i, 1);
     }
     const selected: WirePath[] = [];

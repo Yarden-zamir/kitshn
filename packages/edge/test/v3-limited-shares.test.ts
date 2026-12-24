@@ -5,7 +5,7 @@ import {
   combinedOperations,
   deployOperations,
   DEPLOY_SET_ID,
-  identityMapOperations,
+  mapOperations,
   KITSHN_ROOM_ID,
   type MemberId,
   type WireRequirement,
@@ -27,8 +27,9 @@ import type { V3Env } from "../src/v3/worker.ts";
 
 const now = Date.now();
 const HOLDS = "You hold a share here";
-const LIMIT = `${HOLDS}, but its requirements allow only these changes: renaming a Room`;
-const ASKS = `${HOLDS}, but this call cannot ask for its approvals. Make this change in the map.`;
+const LIMIT = `${HOLDS}, but its requirements allow only these changes: making, changing, moving or deleting its Rooms and Cards`;
+const CANNOT_ASK = `${HOLDS}, but this call cannot ask for its approvals.`;
+const ASKS = `${CANNOT_ASK} Make this change in the map.`;
 const approval = (id: string) => ({ kind: "approval", memberId: id as MemberId, self: true }) as const;
 const verification = (maxAgeMs: number | null, ...methods: string[]) =>
   ({ kind: "verification", methods, maxAgeMs }) as const;
@@ -275,7 +276,9 @@ inside("every operation asks, says why a limited share refuses it, or needs no s
     // A deploy asks by itself, so no step of it blames the share.
     if (name.startsWith("release.") || deployOperations.some((op) => op === name))
       return message.includes(HOLDS);
-    return combinedOperations.some((op) => op === name) ? !message.includes(ASKS) : !message.includes(LIMIT);
+    return combinedOperations.some((op) => op === name)
+      ? !message.includes(CANNOT_ASK)
+      : !message.includes(LIMIT);
   });
   expect(unexplained).toEqual([]);
   expect(Object.keys(WITHOUT_SHARE).filter((name) => !refusals.has(name))).toEqual([]);
@@ -301,7 +304,7 @@ inside("the limit follows the requirements, the level and the operations of the 
   const refusal = async (
     requirements: readonly WireRequirement[],
     scope: object = {},
-    need = "card.delete",
+    need = "secrets.delete",
   ) => {
     share(requirements, scope);
     const message = reason(await call(storage, need, inputs[need] ?? { cardId: "c1" }));
@@ -309,7 +312,7 @@ inside("the limit follows the requirements, the level and the operations of the 
     return message;
   };
   const some =
-    "renaming a Room, setting a Card's tags, editing a Card's name, icon or notes, uploading a Card's icon, deploying to a Site that exists already, or turning another app into one, deploying to a Worker that exists already, deploying to a Compose app that exists already, making a new app, sharing";
+    "making, changing, moving or deleting its Rooms and Cards, deploying to a Site that exists already, or turning another app into one, deploying to a Worker that exists already, deploying to a Compose app that exists already, making a new app, sharing";
   const forMost = `${some}, and removing a share`;
   const forOwner = `${some}, removing a share, and changing the default verification time`;
   for (const requirements of [
@@ -322,10 +325,10 @@ inside("the limit follows the requirements, the level and the operations of the 
     expect(await refusal(requirements), JSON.stringify(requirements)).toBe(
       `Refused: needs control on card:c1. ${HOLDS}, but its requirements allow only these changes: ${requirements[0].kind === "verification" ? forOwner : forMost}. Nobody was asked.`,
     );
-  expect(await refusal(TWO, { ops: ["card.delete", "card.set_tags"] })).toContain(
+  expect(await refusal(TWO, { ops: ["secrets.delete", "card.set_tags"] })).toContain(
     "allow only these changes: setting a Card's tags. Nobody",
   );
-  expect(await refusal(TWO, { ops: ["card.delete"] })).toContain("allow no changes. Nobody");
+  expect(await refusal(TWO, { ops: ["secrets.delete"] })).toContain("allow no changes. Nobody");
   expect(await refusal(TWO, { level: "view" }, "backup.list")).not.toContain(HOLDS);
   expect(await refusal(TWO, { level: "view" }, "jobs.list")).toContain("allow no changes. Nobody");
   // Without its requirements, this share would refuse these calls too.
@@ -339,11 +342,18 @@ inside("a share of a Card names exactly the changes that it can ask for", async 
   const { share } = setup(storage);
   share(TWO, { targetKind: "card", targetId: "c1" });
   const asked: string[] = [];
-  for (const op of identityMapOperations)
-    if (reason(await call(storage, op, inputs[op] ?? { cardId: "c1" })).includes(ASKS)) asked.push(op);
-  expect(asked).toEqual(["card.set_tags", "card.set_data", "card.stage_icon"]);
-  expect(reason(await call(storage, "card.delete", { cardId: "c1" }))).toContain(
-    "allow only these changes: setting a Card's tags, editing a Card's name, icon or notes, uploading a Card's icon, deploying to a Site that exists already, or turning another app into one, deploying to a Worker that exists already, deploying to a Compose app that exists already, sharing, and removing a share. Nobody",
+  for (const op of mapOperations)
+    if (reason(await call(storage, op, inputs[op] ?? { cardId: "c1" })).includes(CANNOT_ASK)) asked.push(op);
+  expect(asked).toEqual([
+    "card.set_tags",
+    "card.set_data",
+    "card.stage_icon",
+    "card.delete",
+    "card.set_capability",
+    "card.remove_capability",
+  ]);
+  expect(reason(await call(storage, "secrets.delete", inputs["secrets.delete"]))).toContain(
+    "allow only these changes: changing, moving or deleting the Card, deploying to a Site that exists already, or turning another app into one, deploying to a Worker that exists already, deploying to a Compose app that exists already, sharing, and removing a share. Nobody",
   );
 });
 
@@ -376,15 +386,15 @@ inside("a refused share says what works instead, and only when it works for this
 
 inside("several limited shares of one Card say what they allow together, in any order", async (storage) => {
   const { share } = setup(storage);
-  const none = { targetKind: "card", targetId: "c1", ops: ["card.delete"] };
-  const tags = { ...none, ops: ["card.delete", "card.set_tags"] };
+  const none = { targetKind: "card", targetId: "c1", ops: ["secrets.delete"] };
+  const tags = { ...none, ops: ["secrets.delete", "card.set_tags"] };
   for (const [first, second] of [
     [none, tags],
     [tags, none],
   ]) {
     share(TWO, { ...first, id: "share" });
     share(TWO, { ...second, id: "share2" });
-    expect(reason(await call(storage, "card.delete", { cardId: "c1" }))).toContain(
+    expect(reason(await call(storage, "secrets.delete", inputs["secrets.delete"]))).toContain(
       "You hold shares here, but their requirements allow only these changes: setting a Card's tags. Nobody",
     );
   }
