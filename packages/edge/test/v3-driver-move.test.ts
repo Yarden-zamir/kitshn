@@ -1997,7 +1997,6 @@ describe("the same deploy again after a break (release.deploy)", () => {
 
   it.each([
     ["access", "confirmed"],
-    ["access", "activated"],
     ["address", "confirmed"],
     ["version", "confirmed"],
   ] as const)(
@@ -2035,6 +2034,23 @@ describe("the same deploy again after a break (release.deploy)", () => {
       expect(await releases(object)).toBe(before + 1);
     },
   );
+
+  it("goes on after a share while the address of the live version is not confirmed yet", async () => {
+    const object = await seedDocs();
+    await approve(object, (await deploy(object, bob)).askId);
+    const { data } = await deploy(object, bob, "activated");
+    const revision = data!["revision"];
+    expect(data).toMatchObject({ state: "routing" });
+    await inDb(object, (sql) =>
+      putWire(sql, wire("reader", { targetKind: "card", targetId: "docs", who: "everyone", level: "view" })),
+    );
+    // Whether the alarm confirmed it by now or not.
+    expect((await op(object, bob, "release.activate", { cardId: "docs", revision })).body).toMatchObject({
+      ok: true,
+    });
+    expect((await deploy(object, bob)).data).toMatchObject({ revision, state: "confirmed" });
+    expect([await asks(object), await releases(object)]).toEqual([1, 1]);
+  });
 
   it("finishes the clean-up of a move when the same workflow run runs again, with one approval", async () => {
     const object = await seed();

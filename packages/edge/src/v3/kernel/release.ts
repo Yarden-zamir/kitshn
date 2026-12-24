@@ -121,6 +121,7 @@ import { moveProblem } from "./workload-placement.ts";
 import {
   siteIngress,
   startEnds,
+  keepsRoute,
   routeEvidence,
   activeSiteRevision,
   openMoves,
@@ -640,7 +641,7 @@ export function releasePlugin(
         card.placeId !== plan.placeId ||
         workloadDriver(card) !== "site" ||
         activeSiteRevision(sql, card.id) !== row.revision ||
-        routeEvidence(graph, card.id, now) !== row.activated
+        !keepsRoute(sql, graph, row, now)
       )
         changed();
     }
