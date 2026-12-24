@@ -1,4 +1,4 @@
-// K-1811 to K-1822: backups of Compose cards and of the Durable Object. Shared by the Worker, the map and the daemon.
+// K-1811 to K-1820: backups of Compose cards. Shared by the Worker, the map and the daemon.
 
 export const BACKUP_LIMIT_BYTES = 8 * 1000 ** 3;
 /** K-1817 */

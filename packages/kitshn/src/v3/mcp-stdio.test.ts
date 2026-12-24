@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
 import type { CliIo, LocalSignal } from "./common.ts";
 import { LOCAL_TOOLS, PARSE_ERROR, SERVER_ERROR, isAttested, localRouteOf } from "./mcp-stdio.ts";
-import { UID_CHECK_LABELS, containmentLines } from "./remote.ts";
 import { fakeKitshn, type FakeKitshn, type Recorded, type Reply } from "./testkit.ts";
 
 let server: FakeKitshn | undefined;
@@ -375,38 +374,5 @@ describe("the containment of the local tools (K-701)", () => {
       port: 5000,
     });
     expect(localRouteOf({ env: { KITSHN_MESH_PORT: "off" }, linkSocket: NO_LINK })).toBeNull();
-  });
-});
-
-describe("the containment lines of kitshn status (K-701, K-818)", () => {
-  it("labels the peer-UID check honestly and shows the effective mesh mode and the Compose guard", () => {
-    expect(UID_CHECK_LABELS).toEqual({
-      enforced: "Blocks other OS users",
-      unsupported: "Other OS users not checked",
-      off: "Mesh off",
-    });
-    const enforced = containmentLines({
-      protocol: "4.6.0",
-      mesh: { mode: "loopback", uidCheck: "enforced" },
-      composeGuard: true,
-    });
-    expect(enforced[0]).toBe("mesh map loopback");
-    expect(enforced[1]).toContain("Blocks other OS users. Processes of this OS user");
-    expect(enforced[1]).toContain("K-1702");
-    expect(enforced[2]).toMatch(/^compose {2}guarded/);
-    const open = containmentLines({ protocol: "4.6.0", mesh: { mode: "off", uidCheck: "unsupported" } });
-    expect(open[0]).toMatch(/^mesh map off/);
-    expect(open[1]).toContain("Other OS users not checked");
-    expect(open).toHaveLength(2);
-    expect(containmentLines({ protocol: "4.6.0", composeGuard: false })).toEqual([
-      "compose  unguarded: this daemon runs any Compose file that a deploy sends",
-    ]);
-  });
-
-  it("shows a daemon before protocol 4.6 as unguarded", () => {
-    expect(containmentLines({ protocol: "4.5.0" })).toEqual([
-      "compose  unguarded: daemon protocol 4.5.0 runs any Compose file that a deploy sends. Update the daemon.",
-    ]);
-    expect(containmentLines({ protocol: "5.0.0" })).toEqual([]);
   });
 });

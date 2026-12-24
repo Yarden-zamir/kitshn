@@ -4488,7 +4488,7 @@ describe("tunnel rules of placed cards (#348)", () => {
     reservedHosts: new Set(["kit.example.com"]),
   };
 
-  it("reads the hostnames of placed cards of any kind, and the rules of kitshn 2 that the reconciler did not write", async () => {
+  it("reads the hostnames of placed cards of any kind, and the rules that the reconciler wrote", async () => {
     const sites = await inDurable((sql) => {
       const card = (id: string, placeId: string | null, capability: string, config: JsonObject) =>
         putCard(sql, storeCard(id, { placeId, capabilities: { [capability]: config } }));
@@ -4497,11 +4497,7 @@ describe("tunnel rules of placed cards (#348)", () => {
       card("money", "vps-1", "workload", {
         driver: "compose",
         address: "money.example.com",
-        v2: {
-          addresses: ["money.example.com", "money-old.example.com", "money-eu.example.com"],
-          // K-824: the instance on vps-2 serves its own address there.
-          instances: [{ machine: "vps-2", address: "money-eu.example.com" }],
-        },
+        hostnames: ["money.example.com", "money-old.example.com"],
       });
       card("atuin", "vps-1", "external:kitshn2", { type: "site.live", address: "atuin.example.com" });
       card("t3", "vps-1", "external:t3", { type: "t3-app", hostname: "t3-vps.example.com" });
@@ -4531,27 +4527,6 @@ describe("tunnel rules of placed cards (#348)", () => {
         error: null,
         retryAt: null,
       });
-      sql.exec(
-        "CREATE TABLE IF NOT EXISTS tunnel_objects (machine_id TEXT PRIMARY KEY, body TEXT, applied TEXT, error TEXT, retry_at INTEGER)",
-      );
-      const v2 = {
-        config: {
-          ingress: [
-            rule("money.example.com", "unix:/v2"),
-            {
-              ...rule("atuin.example.com", "http://localhost:8888"),
-              originRequest: { access: { required: true, teamName: "team", audTag: ["aud-atuin"] } },
-            },
-            { service: "http_status:404" },
-          ],
-        },
-      };
-      sql.exec(
-        "INSERT OR REPLACE INTO tunnel_objects (machine_id, body, applied, error, retry_at) VALUES (?, ?, ?, NULL, 0)",
-        "vps-1",
-        JSON.stringify(v2),
-        JSON.stringify(v2),
-      );
       return placedTunnels(sql, loadGraph(sql), config);
     });
     expect([...sites.keys()].sort()).toEqual(["tun-1", "tun-3"]);
@@ -4564,14 +4539,7 @@ describe("tunnel rules of placed cards (#348)", () => {
       "money.example.com": "money",
       "t3-vps.example.com": "t3",
     });
-    expect(tunnel.applied).toEqual([
-      { hostname: "money.example.com", service: "unix:/v3" },
-      {
-        hostname: "atuin.example.com",
-        service: "http://localhost:8888",
-        originRequest: { access: { required: true, teamName: "team", audTag: ["aud-atuin"] } },
-      },
-    ]);
+    expect(tunnel.applied).toEqual([{ hostname: "money.example.com", service: "unix:/v3" }]);
   });
 
   it("reads the Access applications at most every 10 minutes: path applications of others, and kitshn's own", async () => {
@@ -4726,7 +4694,7 @@ describe("tunnel rules of placed cards (#348)", () => {
             workload: {
               driver: "compose",
               address: "climbing.example.com",
-              v2: { addresses: ["climbing.example.com", "onion-climbers.com", "taken.onion-climbers.com"] },
+              hostnames: ["climbing.example.com", "onion-climbers.com", "taken.onion-climbers.com"],
             },
           },
         }),
@@ -6130,7 +6098,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
           capabilities: {
             workload: {
               version: 1,
-              config: { driver, hostname: host, address: host, v2: { addresses: [host] }, ...config },
+              config: { driver, hostname: host, address: host, ...config },
               grantedBy: null,
             },
           },

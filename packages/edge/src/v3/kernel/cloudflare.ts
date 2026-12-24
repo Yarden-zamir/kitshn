@@ -53,7 +53,7 @@ import {
 } from "../reconcile/plan.ts";
 import { isSessionHost, placeMachines, tunnelHostProblem } from "./connect.ts";
 import { seatsUsed } from "./seats.ts";
-import { sessionHostname, runtimeConfig } from "@kitshn/core";
+import { sessionHostname } from "@kitshn/core";
 import {
   ingressOf,
   cardHostnames,
@@ -207,31 +207,14 @@ function declaredExposures(graph: Graph, registry: Registry, config: CloudflareC
   });
 }
 
-/** K-824: the instances of a v2 Compose card; an instance on another machine serves its own address there. */
-const V2Instances = Schema.Struct({
-  v2: Schema.Struct({
-    instances: Schema.Array(Schema.Struct({ machine: Schema.String, address: Schema.String })),
-  }),
-});
-const decodeInstances = Schema.decodeUnknownOption(V2Instances);
-
-const instancesOf = (card: Card) =>
-  Option.match(decodeInstances(runtimeConfig(card)), {
-    onNone: () => [],
-    onSome: (config) => config.v2.instances,
-  });
-
 /**
  * The hostnames that the tunnel of a place serves for a card: those of its body that a daemon exposure could claim too
  * (`tunnelHostProblem`), so no outside URL or host of kitshn gets an Access application.
  */
-function placedHostnames(card: Card, config: CloudflareConfig, placeId = card.placeId): string[] {
-  const machineOf = new Map(instancesOf(card).map((each) => [each.address.toLowerCase(), each.machine]));
+function placedHostnames(card: Card, config: CloudflareConfig): string[] {
   const extraZoneNames = (config.extraZones ?? []).map((zone) => zone.name);
   return cardHostnames(card).filter(
-    (hostname) =>
-      (machineOf.get(hostname) ?? card.placeId) === placeId &&
-      tunnelHostProblem(hostname, config.zone, config.reservedHosts, extraZoneNames) === null,
+    (hostname) => tunnelHostProblem(hostname, config.zone, config.reservedHosts, extraZoneNames) === null,
   );
 }
 
@@ -318,23 +301,6 @@ function dropCarried(sql: SqlStorage) {
   }
 }
 
-/**
- * The ingress that kitshn 2 last wrote to the tunnel of a machine, from the v2 `tunnel_objects` table that the import
- * keeps. Known limit: it can be older than the tunnel. Revisit when the v2 tables go.
- */
-function v2Rules(sql: SqlStorage, machineId: string): CloudflaredRule[] | null {
-  if (!store.hasTable(sql, "tunnel_objects")) return null;
-  const [row] = sql
-    .exec<{ applied: string }>("SELECT applied FROM tunnel_objects WHERE machine_id = ?", machineId)
-    .toArray();
-  if (row === undefined || row.applied === "") return null;
-  try {
-    return rulesOf(fieldOf(fieldOf(JSON.parse(row.applied), "config"), "ingress"));
-  } catch {
-    return null;
-  }
-}
-
 interface KnownTunnel extends PlacedTunnel {
   /** The part of `applied` that the reconciler wrote, or took along from the tunnel before (`carryIngress`). */
   readonly written: readonly CloudflaredRule[];
@@ -342,45 +308,37 @@ interface KnownTunnel extends PlacedTunnel {
 
 /**
  * #348: per tunnel, the hostnames of every card that its place holds, of any kind (a site, a T3 app, a plugin card),
- * and the rules that it holds now: those that the reconciler wrote, then the kitshn 2 rules of hostnames that it did
- * not write. A place with no card besides its place card gets no entry. A hostname that two cards name stays with the
- * first card in graph order, as in `claimedHostnames`.
+ * and the rules that the reconciler wrote. A place with no card besides its place card gets no entry. A hostname that
+ * two cards name stays with the first card in graph order, as in `claimedHostnames`.
  */
 export function placedTunnels(
   sql: SqlStorage,
   graph: Graph,
   config: CloudflareConfig,
 ): Map<string, KnownTunnel> {
-  const placed = new Map<string, { placeId: CardId; hosts: Map<string, CardId> }>();
+  const placed = new Map<string, Map<string, CardId>>();
   const claimed = new Set<string>();
   for (const card of graph.cards.values()) {
-    if (machinePlace(card) === null || card.placeId === null || card.placeId === card.id) continue;
-    const machines = new Set([card.placeId, ...instancesOf(card).map((each) => each.machine as CardId)]);
-    for (const placeId of machines) {
-      // A lan place routes nothing through its tunnel, and a LAN workload nothing through its shared machine's (section 2.2).
-      if (!graph.cards.has(placeId) || workloadIngress(graph, { ...card, placeId }) === "lan") continue;
-      const tunnelId = config.tunnelOf(placeId);
-      if (tunnelId === null) continue;
-      const entry = placed.get(tunnelId) ?? { placeId, hosts: new Map<string, CardId>() };
-      for (const hostname of placedHostnames(card, config, placeId))
-        if (!claimed.has(hostname)) {
-          claimed.add(hostname);
-          entry.hosts.set(hostname, card.id);
-        }
-      placed.set(tunnelId, entry);
-    }
+    const { placeId } = card;
+    if (machinePlace(card) === null || placeId === null || placeId === card.id) continue;
+    // A lan place routes nothing through its tunnel, and a LAN workload nothing through its shared machine's (section 2.2).
+    if (!graph.cards.has(placeId) || workloadIngress(graph, card) === "lan") continue;
+    const tunnelId = config.tunnelOf(placeId);
+    if (tunnelId === null) continue;
+    const hosts = placed.get(tunnelId) ?? new Map<string, CardId>();
+    for (const hostname of placedHostnames(card, config))
+      if (!claimed.has(hostname)) {
+        claimed.add(hostname);
+        hosts.set(hostname, card.id);
+      }
+    placed.set(tunnelId, hosts);
   }
   const tunnels = new Map<string, KnownTunnel>();
-  for (const [tunnelId, { placeId, hosts }] of placed) {
+  for (const [tunnelId, hosts] of placed) {
     const own = writtenRules(sql, tunnelId);
     const blob = own === null ? store.getPluginKv(sql, CARRIED_INGRESS_KIND, tunnelId) : null;
     const written = own ?? (blob === null ? null : carriedIngress(blob).rules);
-    const older = v2Rules(sql, placeId);
-    tunnels.set(tunnelId, {
-      placed: hosts,
-      written: written ?? [],
-      applied: written === null && older === null ? null : filled(written ?? [], older ?? []),
-    });
+    tunnels.set(tunnelId, { placed: hosts, written: written ?? [], applied: written });
   }
   return tunnels;
 }

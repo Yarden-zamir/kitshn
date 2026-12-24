@@ -7141,7 +7141,6 @@ describe("deploy previews and OIDC isolation", () => {
           hostname: "app.example.com",
           file: "app.txt",
           envBindings: { stores: ["vault"] },
-          v2: { addresses: ["old.example.com"] },
         }),
       ),
     );

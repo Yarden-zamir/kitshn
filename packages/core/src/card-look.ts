@@ -80,11 +80,10 @@ export const cardHostnames = (card: HasCapabilities): string[] => [
   ...new Set(addressConfigs(card).flatMap(configHostnames)),
 ];
 
-/** The hostnames that one config names: `hostname`, `hostnames`, `address` and the kitshn 2 copy `v2.addresses`. */
+/** The hostnames that one config names: `hostname`, `hostnames` and `address`. */
 export function configHostnames(body: unknown): string[] {
   if (!isRecord(body)) return [];
-  const v2 = isRecord(body["v2"]) ? body["v2"]["addresses"] : undefined;
-  const all = [body["hostname"], body["hostnames"], body["address"], v2].flatMap(texts);
+  const all = [body["hostname"], body["hostnames"], body["address"]].flatMap(texts);
   return [...new Set(all.flatMap((text) => hostOf(text) ?? []))];
 }
 
@@ -98,9 +97,6 @@ export function withHostnames(config: JsonObject, hostnames: readonly string[]):
   delete next["hostname"];
   if (hostnames[0] === undefined) delete next["address"];
   else next["address"] = hostnames[0];
-  const v2 = config["v2"];
-  if (isRecord(v2))
-    next["v2"] = Object.fromEntries(Object.entries(v2).filter(([key]) => key !== "addresses"));
   return next;
 }
 

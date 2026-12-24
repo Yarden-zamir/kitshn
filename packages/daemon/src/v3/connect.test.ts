@@ -662,12 +662,11 @@ describe("/connect after accepted", () => {
 });
 
 describe("/connect keepalive", () => {
-  it("pings a Worker of protocol 4, and drops a link whose ping gets no answer", async () => {
+  it("pings kitshn, and drops a link whose ping gets no answer", async () => {
     const tick = holdTimers(40);
     const health = new LinkHealth();
     const { worker, closed } = await setup({ extra: { health, keepaliveMs: 40 } });
     await handshake(worker);
-    expect(health.pings).toBe(true);
     for (let ping = 1; ping <= 3; ping++) {
       health.lastHeardAt = null;
       tick.fire();
@@ -682,20 +681,6 @@ describe("/connect keepalive", () => {
     tick.fire();
     expect(await closed).toBe(DEAD_LINK);
     expect(health.lastHeardAt).toBe(heard);
-  });
-
-  it("does not ping a Worker of protocol 3, which answers no ping", async () => {
-    const tick = holdTimers(20);
-    const { worker } = await setup({ extra: { keepaliveMs: 20 } });
-    worker.send({ type: "challenge", challenge: "c-123", fingerprint: "fp" });
-    await worker.next("answer");
-    worker.send({ type: "accepted", fingerprint: "fp", protocol: "3.1.0" });
-    await worker.next("exposures");
-    for (let ticks = 0; ticks < 3; ticks++) tick.fire();
-    // The answer of an op comes after any ping that the ticks sent, and shows that the link lives.
-    worker.send({ type: "op", id: "o1", op: "demo.echo", cardId: "app", caller: owner, input: null });
-    await worker.next("result");
-    expect(worker.pongs.pings).toBe(0);
   });
 
   it("measures a ping for kitshn status, and answers null when kitshn is silent", async () => {

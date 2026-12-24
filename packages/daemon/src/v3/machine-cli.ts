@@ -377,13 +377,8 @@ export function meshLine(mesh: NonNullable<LocalStatus["mesh"]>): string {
   return `http://<card>.kitshn.localhost:${mesh.port} (${count} ${count === 1 ? "card" : "cards"}; kitshn mesh lists them)`;
 }
 
-/** Lightweight zero-effect containment lines for `kitshn status` and `kitshn mesh` (matches remote.ts). */
-function statusContainmentLines(daemon: Pick<LocalStatus, "protocol" | "mesh" | "composeGuard">): string[] {
-  const [major = 0, minor = 0] = daemon.protocol.split(".").map(Number);
-  if (!(major > 4 || (major === 4 && minor >= 6)))
-    return [
-      `compose  unguarded: daemon protocol ${daemon.protocol} runs any Compose file that a deploy sends. Update the daemon.`,
-    ];
+/** The containment lines of `kitshn status` and `kitshn mesh`. */
+export function statusContainmentLines(daemon: Pick<LocalStatus, "mesh" | "composeGuard">): string[] {
   const lines: string[] = [];
   const mode = daemon.mesh?.mode;
   if (mode !== undefined)

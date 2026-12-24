@@ -62,7 +62,7 @@ describe("cloudflareClient", () => {
     const calls: Array<[string, string, unknown]> = [];
     let existing: Array<{ id: string; type: string; comment?: string | null }> = [
       { id: "mx-1", type: "MX", comment: null },
-      { id: "dns-v2", type: "CNAME", comment: "kitshn live site (K-1104)" },
+      { id: "dns-v2", type: "CNAME", comment: "kitshn live site" },
     ];
     const api: Api = async <T>(method: string, path: string, body?: unknown) => {
       calls.push([method, path, body]);

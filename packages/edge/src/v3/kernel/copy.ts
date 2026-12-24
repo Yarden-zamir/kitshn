@@ -13,6 +13,7 @@ import {
   fateOfMeta,
   isCopied,
   KV_FATES,
+  LEFT_TABLES,
   OLD_TABLE_FATES,
   TABLE_FATES,
   type Fate,
@@ -107,8 +108,6 @@ const ORDER: Record<CopiedTable, string> = {
   library: "id",
   // The newest address of a file is the one with the last row.
   library_addresses: "rowid",
-  tunnel_objects: "machine_id",
-  worker_storage: "rowid",
 };
 const TABLES = Object.keys(ORDER) as readonly CopiedTable[];
 
@@ -467,7 +466,7 @@ export function bringBack(
     for (const { name } of triggers) sql.exec(`DROP TRIGGER "${name}"`);
     for (const table of SEEDED) if (Object.hasOwn(copy.tables, table)) sql.exec(`DELETE FROM "${table}"`);
     for (const [table, { columns, rows }] of Object.entries(copy.tables))
-      insertRows(sql, table, columns, rows, sameAccount);
+      if (!LEFT_TABLES.includes(table)) insertRows(sql, table, columns, rows, sameAccount);
     for (const trigger of triggers) sql.exec(trigger.sql);
     if (current) {
       sql.exec("UPDATE meta SET value = ? WHERE key = ?", String(copy.schema), V3_VERSION_KEY);

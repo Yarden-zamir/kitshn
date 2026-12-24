@@ -166,13 +166,11 @@ export class ExposureOutcomes {
 }
 
 /**
- * What the daemon knows of its link to kitshn across connections: when kitshn last sent anything, and whether the
- * current Worker answers `CONNECT_PING`. Only `kitshn status` reads it. A pong never renews authority.
+ * What the daemon knows of its link to kitshn across connections: when kitshn last sent anything. Only `kitshn status`
+ * reads it. A pong never renews authority.
  */
 export class LinkHealth {
   lastHeardAt: number | null = null;
-  /** The Worker of the last `accepted` answers pings (protocol 4 or later). */
-  pings = false;
 
   heard(now = Date.now()) {
     this.lastHeardAt = now;
@@ -452,8 +450,6 @@ export class Connection {
   readonly #sentExposures = new Map<string, string>();
   readonly #redeems = new Map<string, { resolve: (job: Redeemed) => void; reject: (error: Error) => void }>();
   readonly #pongWaiters = new Set<(answered: boolean) => void>();
-  /** The Worker of this connection answers `CONNECT_PING`. */
-  #workerPings = false;
   #refreshAt = 0;
   #retryReportsAt = 0;
   /** A keepalive ping went out and nothing came back since. */
@@ -565,10 +561,8 @@ export class Connection {
       if (this.#phase !== "answered")
         return this.#refuse("the Worker accepted a connection that did not answer");
       this.#phase = "accepted";
-      this.#workerPings = Number(message.protocol.split(".")[0]) >= 4;
       this.#refreshAt = Date.now() + POLICY_REFRESH_MS;
       this.#retryReportsAt = this.#refreshAt;
-      if (this.deps.health) this.deps.health.pings = this.#workerPings;
       this.deps.onAccepted?.({
         machineName: message.machineName ?? null,
         zone: message.zone ?? null,
@@ -749,11 +743,10 @@ export class Connection {
   }
 
   /**
-   * One keepalive tick: sends `CONNECT_PING` to a Worker that answers it. False when the ping of the last tick got
-   * no answer, so the link is dead.
+   * One keepalive tick: sends `CONNECT_PING`. False when the ping of the last tick got no answer, so the link is dead.
    */
   keepalive(): boolean {
-    if (this.#phase !== "accepted" || !this.#workerPings) return true;
+    if (this.#phase !== "accepted") return true;
     if (this.#awaitingPong) return false;
     if (Date.now() >= this.#refreshAt) {
       this.#refreshAt = Date.now() + POLICY_REFRESH_MS;
@@ -772,7 +765,7 @@ export class Connection {
 
   /** The round trip of one ping in ms, for `kitshn status`; null with no answer in `timeoutMs` or no ping. */
   ping(timeoutMs: number): Promise<number | null> {
-    if (this.#phase !== "accepted" || !this.#workerPings) return Promise.resolve(null);
+    if (this.#phase !== "accepted") return Promise.resolve(null);
     const sent = Date.now();
     return new Promise((resolve) => {
       const answered = (ok: boolean) => {

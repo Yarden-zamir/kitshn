@@ -26,13 +26,6 @@ export { runCli, COMMANDS, EXIT, SERVER_COMMANDS, USAGE, isLocalSshAgent, type C
 export { OPS_REQUEST, opLine } from "./tool.ts";
 export { runSshShim } from "./ssh-shim.ts";
 export { WINDOWS_DAEMON_CLOUDFLARED, findCloudflared, machineDataDir } from "./cloudflared.ts";
-export {
-  SSH_PROXY_FLAG,
-  UID_CHECK_LABELS,
-  containmentLines,
-  byName,
-  noCommand,
-  type ContainmentStatus,
-} from "./remote.ts";
+export { SSH_PROXY_FLAG, byName, noCommand } from "./remote.ts";
 export { liveToken, systemStore, type LoginStore, type LoginTokens } from "./login.ts";
 export { cacheIdentity, refreshVaultCache, type KeychainStore } from "./vault-cache.ts";

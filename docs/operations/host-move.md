@@ -2,7 +2,7 @@
 
 The move has no redirect at all: `kit.<zone>` stops fully (the owner decided on 2026-10-29). So everything that names the old host changes to the new one during the move, and a script proves that nothing is left before the old host goes. Run it after the section 17 pull request deploys: that release takes the old host and the audience tags of both hosts while `KITSHN_OLD_HOST` is set.
 
-Passkeys survive the move, because they belong to the Access team domain (K-113). During the move, the count of Access applications doubles (K-1303).
+Passkeys survive the move, because they belong to the Access team domain. During the move, the count of Access applications doubles (K-1303).
 
 ## Before
 
