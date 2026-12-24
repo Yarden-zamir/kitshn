@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { isIncluded } from "@kitshn/core/client";
 import type { Infrastructure as Inventory, StorageState } from "@kitshn/edge/reads";
 import { fetchWithAuthRedirect, isRedirectResponse, promptPasskeyLogin } from "../lib/op.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -427,7 +428,9 @@ function ZoneItem({ zone, disabled, onDetach }: { zone: Zone; disabled: boolean;
       <div className="infra-zone-head">
         <span className="infra-zone-line">
           <strong className="infra-zone-name">{zone.name}</strong>
-          <Tag tone={zone.installed ? "info" : "plain"}>{zone.installed ? "Installed" : "Attached"}</Tag>
+          <Tag tone={zone.installed ? "info" : "plain"}>
+            {isIncluded(zone.name) ? "Included" : zone.installed ? "Installed" : "Attached"}
+          </Tag>
           {zone.observed !== true && (
             <Tag tone="warning">{zone.observed === null ? "Unconfirmed" : "Not active"}</Tag>
           )}
@@ -443,6 +446,12 @@ function ZoneItem({ zone, disabled, onDetach }: { zone: Zone; disabled: boolean;
           !reasons.length && <span className="muted infra-count">Unused</span>
         )}
       </div>
+      {isIncluded(zone.name) && (
+        <p className="muted infra-meta">
+          Your Cloudflare account has this domain already. It is only for pages, and each page uses one of the
+          100 Workers of the free plan. For anything else, add a domain of yours.
+        </p>
+      )}
       {zone.observed === null && <p className="muted infra-meta">Active status unconfirmed.</p>}
       {zone.observed === false && (
         <p className="muted infra-meta">

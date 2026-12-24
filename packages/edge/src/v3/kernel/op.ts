@@ -650,7 +650,12 @@ export interface PluginRun {
   /** The DNS zones of this kitshn (`KITSHN_ZONE`, `KITSHN_ZONES`), whose zone cards stay. */
   readonly zones?: readonly string[];
   /** Check the same reserved names and managed zones as a deploy before writing an address. */
-  readonly validateCardHostname?: (host: string, managed: boolean, retainedSite: boolean) => void;
+  readonly validateCardHostname?: (
+    host: string,
+    managed: boolean,
+    retainedSite: boolean,
+    edge?: boolean,
+  ) => void;
   /** The rules of a capability, with what the plugin of an external capability declared (`PluginReport`). */
   readonly capabilityRules?: (key: CapabilityKey) => CapabilityRules;
 }
@@ -1266,8 +1271,15 @@ async function run(
     const retained = siteHosts.length && claim?.cardId ? retainedSiteHosts(graph, claim.cardId) : [];
     const siteCard = siteHosts.length && claim?.cardId ? graph.cards.get(claim.cardId) : undefined;
     const localSite = siteCard !== undefined && workloadIngress(graph, siteCard) === "lan";
+    const placeId = siteCard ? siteCard.placeId : call.op === "card.create" ? call.input.placeId : null;
+    const edge = (placeId ?? PLACE_EDGE_ID) === PLACE_EDGE_ID;
     for (const host of claim?.hostnames ?? [])
-      plugins.validateCardHostname?.(host, siteHosts.includes(host) && !localSite, retained.includes(host));
+      plugins.validateCardHostname?.(
+        host,
+        siteHosts.includes(host) && !localSite,
+        retained.includes(host),
+        edge,
+      );
     const taken = claim === null ? null : takenHost(claimed, claim.cardId, claim.hostnames);
     if (taken !== null) throw new OpFailure("refused", hostTakenText(graph, taken, caller.memberId, now));
   };

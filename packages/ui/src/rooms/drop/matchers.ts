@@ -3,7 +3,7 @@
 // plugins (`PluginReport.accepts`) become choices too.
 import { SESSION_HOST_PREFIX, type CardId, type RoomId } from "@kitshn/core/client";
 import { acceptProblem } from "@kitshn/core/attest";
-import { isPublished, markdownPage, slug } from "@kitshn/core/publish";
+import { isPublished, markdownPage, pageLabel } from "@kitshn/core/publish";
 import { SECRET_STORE, VALUE_STORE } from "../../viewers/stores.ts";
 import type { PluginsList } from "@kitshn/edge/reads";
 import {
@@ -79,7 +79,7 @@ const isEnvFile = (path: string) => {
 
 function hostnameFor(title: string, ctx: MatchContext, domain = ctx.zones[0]) {
   const zone = domain?.toLowerCase();
-  const label = slug(title);
+  const label = pageLabel(title, zone ?? "");
   if (!zone || ["kitshn", "pages", "files"].includes(label) || label.startsWith(SESSION_HOST_PREFIX))
     return undefined;
   const host = label + "." + zone;

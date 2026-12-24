@@ -186,6 +186,32 @@ describe("Health", () => {
   });
 });
 
+describe("the address of a page", () => {
+  const show = (address: { text: string; link?: string }) =>
+    render(
+      <CardWaits
+        card={machine("trek-site")}
+        graph={graph}
+        snapshot={
+          { viewer: "you", waits: { runs: [], closed: {}, address: { "trek-site": address } } } as never
+        }
+        now={NOW}
+        source={{} as RoomsSource}
+        gateOptions={{ complete: true, pauseMode: "off" }}
+      />,
+    );
+
+  it("says why it does not open, and links a setting only when there is one", () => {
+    const { unmount } = show({ text: "No room for another Worker." });
+    expect(screen.getByText("No room for another Worker.")).toBeTruthy();
+    expect(screen.getByText("Address")).toBeTruthy();
+    expect(screen.queryByRole("link")).toBeNull();
+    unmount();
+    show({ text: "It can ask for a login.", link: "https://dash.cloudflare.com/" });
+    expect(screen.getByRole("link").getAttribute("href")).toBe("https://dash.cloudflare.com/");
+  });
+});
+
 describe("Update now", () => {
   function show(
     viewer: string,

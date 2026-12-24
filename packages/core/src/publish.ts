@@ -1,5 +1,6 @@
 // What turns a file or folder into a page: the rules that the map and `kitshn publish` share. Pure, with no `effect`.
 import type { SiteDrop, SiteRelease } from "./deploys.ts";
+import { isIncluded } from "./model.ts";
 import { isHiddenName } from "./paths.ts";
 
 /** Folders and files that a page never takes: VCS data, dependencies, caches and OS litter. */
@@ -35,6 +36,14 @@ export function slug(title: string): string {
     .split(" ")
     .filter((word) => word !== "");
   return words.join("-").slice(0, 63).replace(/-+$/, "") || "app";
+}
+
+/** The name of a page in a domain. In the included one, names that start with `kitshn-` are for kitshn's own Workers. */
+export function pageLabel(title: string, domain: string): string {
+  const label = slug(title);
+  return isIncluded(domain) && label.startsWith("kitshn")
+    ? `page-${label}`.slice(0, 63).replace(/-+$/, "")
+    : label;
 }
 
 /** Text for HTML that kitshn writes itself: element content and double-quoted attributes. */
