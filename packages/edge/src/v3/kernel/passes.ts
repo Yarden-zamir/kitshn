@@ -48,6 +48,11 @@ const SessionGate = Schema.Struct({
   requirements: Schema.Array(RequirementSchema),
   passkey: Schema.Boolean,
   /**
+   * A deploy that goes on with an approval that it used up. It holds when the Session opens (`RedeemDeps.holds`). From
+   * then on the deploy goes on, whatever becomes of a share: a stop could leave the app half replaced.
+   */
+  start: Schema.optionalKey(Schema.Boolean),
+  /**
    * The client id that the machine of the caller had: the caller is this machine, or an agent that it attests. So
    * nothing that a computer opened stays open after another one takes its place, or after it was cut off (`machines/one-computer`).
    */
@@ -251,6 +256,8 @@ export interface RedeemDeps {
     caller: { readonly memberId: MemberId; readonly preview: boolean },
     stores: readonly CardId[],
   ) => Promise<StoreEnv>;
+  /** For a Pass of a started deploy: whether its approval still holds, asked again right before the Session opens. */
+  readonly holds: (jobId: string) => Promise<() => boolean>;
 }
 
 export type RedeemResult =
@@ -290,17 +297,18 @@ export async function redeemPass(
   const context = Schema.decodeUnknownSync(PassContext)(pass.context);
   const spec = pass.spec as JobSpec;
   if (
-    context.approval !== undefined &&
+    (context.approval !== undefined || context.start === true) &&
     spec.kind === "op" &&
     isRecord(spec.input) &&
     spec.input["files"] !== undefined &&
     !speaksBundleFiles(protocol)
   )
     return refuse(BUNDLE_FILES_UPDATE);
+  const holds = context.start === true ? await deps.holds(pass.jobId) : () => true;
   /** The Job of the Pass while the Pause, the rule and the state of the Job let the Session open, else why not. */
   const check = (graph: Graph): store.Job | string => {
     if (pauseModeOf(sql) !== "off") return "kitshn is paused, so it opens no Session.";
-    if (!gatePasses(graph, context, now)) return "The Wire of this Session is gone.";
+    if (!gatePasses(graph, context, now) || !holds()) return "The Wire of this Session is gone.";
     const job = store.getJob(sql, pass.jobId);
     if (job === null || !(ACTIVE_JOB_STATES as readonly string[]).includes(job.state))
       return "The Job of this Pass is not running.";
@@ -333,6 +341,7 @@ export async function redeemPass(
       caller: context.caller,
       requirements: context.requirements,
       passkey: context.passkey,
+      ...(context.start ? { start: true } : {}),
       ...(context.machineClient === undefined ? {} : { machineClient: context.machineClient }),
       ...(context.approval ? { approval: context.approval } : {}),
     };
@@ -365,7 +374,7 @@ export function gatePasses(graph: Graph, gate: SessionGate, now: number): boolea
   if (!graph.members.has(gate.caller as MemberId)) return false;
   if (gate.machineClient !== undefined && gate.machineClient !== machineClientOf(graph, gate.caller))
     return false;
-  if (gate.requirements.length === 0) return true;
+  if (gate.requirements.length === 0 || gate.start) return true;
   try {
     const request = {
       caller: gate.caller as MemberId,

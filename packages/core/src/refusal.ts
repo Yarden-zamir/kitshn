@@ -130,6 +130,10 @@ const REASONS = {
     "The deploy stopped while it went live, and Cloudflare doesn't say now which version is live.",
     "Run the same deploy again in a minute.",
   ),
+  "deploy-offline": says(
+    "The machine is offline, and a deploy of this app may still go on there.",
+    "Run the same command again when the machine is back.",
+  ),
   "deploy-unconfirmed": says(
     "The deploy stopped while it went live, and another version is live now. It may be older or newer than this one.",
     "Check the app before you deploy again.",

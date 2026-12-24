@@ -1843,8 +1843,12 @@ async function runPlugin(
     await combined?.prepare();
     if (rule.verdict === "refuse" && !combined?.readers(caller.memberId, call.requirements))
       return runPrepared(storage, caller, call, rawInput, now, plugins, {});
-    const { plan, live } = await op.starts!(call.input, pluginCaller(caller));
+    const { plan, live, running } = await op.starts!(call.input, pluginCaller(caller));
     const deploy = { plan: digest(canonicalJson(plan)), live, combined };
+    if (running !== undefined) {
+      const own = { card_id: cardId, op: name, caller: caller.memberId, ...deploy };
+      return pluginResult(call, { running, same: findStart(storage.sql, own, now)?.job === running });
+    }
     return runPrepared(storage, caller, call, rawInput, now, plugins, deploy);
   });
 }
@@ -1950,12 +1954,8 @@ async function runPrepared(
   const found = same && findStart(sql, { ...same, ...deploy }, now);
   // A pull request run has the Member of the main run, and nobody approved its env values.
   const spent = caller.siteAction || caller.preview ? null : found?.approval;
-  const holds = (id: string, current: Graph, at: number) => {
-    const ask = store.getAsk(sql, id);
-    return ask
-      ? !approvalLapsed(current, ask, decodeSpec(ask.spec), at, true)
-      : plugins.combined?.()?.holds(id) === true;
-  };
+  const holds = (id: string, current: Graph, at: number) =>
+    startHolds(sql, id, current, at, () => plugins.combined?.() ?? null);
   const goesOn = !!spent && holds(spent, graph, now);
   if (call.op.continues && !goesOn) {
     const rule = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
@@ -2121,6 +2121,18 @@ async function runPrepared(
       events: [{ event: { type: "ask.used", askId: used.id as AskId }, to: askAudience(graph, used, now) }],
     };
   return outcome;
+}
+
+/** Whether the approval that a deploy used up still says what is true, of people who can still approve it. */
+export function startHolds(
+  sql: SqlStorage,
+  id: string,
+  graph: Graph,
+  now: number,
+  combined: () => Pick<DeployRequests, "holds"> | null,
+) {
+  const ask = store.getAsk(sql, id);
+  return ask ? !approvalLapsed(graph, ask, decodeSpec(ask.spec), now, true) : combined()?.holds(id) === true;
 }
 
 /** A handler that checks its card itself refuses in its own words. The caller's limited Wire only adds its reason. */
@@ -3084,7 +3096,8 @@ export function reusable(
   )
     return false;
   if (answer.duration !== "once" && !spec.deploy && answer.until === undefined) return false;
-  if (answer.review !== reviewKey(graph, ask, spec, now, answer)) return false;
+  if (!(started && bindsOf(spec.op).untilStart) && answer.review !== reviewKey(graph, ask, spec, now, answer))
+    return false;
   if (
     (answer.duration === "once" || answer.until !== undefined) &&
     (canonicalJson(requirements) !== canonicalJson(spec.requirements) ||

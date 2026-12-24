@@ -180,7 +180,7 @@ import { RegistryError, createRegistry, retiredOp, type Registry } from "../plug
 import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
 import { releasePlugin } from "./release.ts";
 import { activeSiteRevision, pendingSiteRoutes, reserveSite } from "./release-store.ts";
-import { endOldStarts } from "./starts.ts";
+import { approvalOf, COMPOSE_BUNDLE_OP, endOldStarts, endStart } from "./starts.ts";
 import { nextPrune, pruneSites } from "./site-prune.ts";
 import { askAudience, readsAsk, askUrl, askView, sha256Hex, decodeSpec } from "./asks.ts";
 import { answerableAsks, askState, callerAsks, endOf } from "./ask-state.ts";
@@ -414,6 +414,7 @@ import {
   OpFailure,
   type OpOutcome,
   type PluginCaller,
+  startHolds,
 } from "./op.ts";
 import { deviceMachines, devicePlugin, exchangeDevice, type DeviceMachine } from "./devices.ts";
 import {
@@ -1617,6 +1618,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   protected async jobDone(job: store.Job): Promise<void> {
     if (job.cardId === null) return;
+    if (job.state === "succeeded" && job.summary === COMPOSE_BUNDLE_OP) {
+      const approval = approvalOf(this.ctx.storage.sql, job.id);
+      if (approval !== null) this.deployRequests()?.confirm(approval);
+      endStart(this.ctx.storage.sql, job.id);
+    }
     try {
       if (recordDeployment(this.ctx.storage.sql, job) === false || job.state !== "succeeded") return;
       if (job.kind === "teardown") removed(this.driftDeps(), job.cardId as CardId);
@@ -3159,6 +3165,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                     Date.now(),
                     {
                       inject: (caller, stores) => this.injectStores(caller, stores),
+                      holds: async (job) => {
+                        const { sql } = this.ctx.storage;
+                        const requests = this.deployRequests();
+                        await requests?.prepare();
+                        return () => {
+                          const approval = approvalOf(sql, job);
+                          const at = Date.now();
+                          return (
+                            approval !== null && startHolds(sql, approval, loadGraph(sql), at, () => requests)
+                          );
+                        };
+                      },
                     },
                     protocol,
                   ),

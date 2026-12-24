@@ -283,6 +283,7 @@ export class TestKitshnV3 extends KitshnV3 {
   protected override deployBridge(): DeployPluginConfig["bridge"] {
     const real = super.deployBridge();
     return {
+      connected: (placeId) => this.online.has(placeId),
       sendJob: (...args) => real!.sendJob(...args),
       requireFiles: (...args) => real!.requireFiles(...args),
       sessionOp: (...args) =>

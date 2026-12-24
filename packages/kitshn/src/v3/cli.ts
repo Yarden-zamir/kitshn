@@ -81,7 +81,7 @@ import {
 } from "./recipe-cli.ts";
 import * as remote from "./remote.ts";
 import { runApproved, stoppedText } from "./approval.ts";
-import { sessionKey as newSessionKey } from "./session.ts";
+import { SessionError, sessionKey as newSessionKey } from "./session.ts";
 import { uploadSiteFiles } from "./site-upload.ts";
 import { stats, windowOf } from "./stats.ts";
 import {
@@ -584,7 +584,7 @@ async function deployComposeBundle(
     : [dirname(join(dir, compose.file)), [basename(compose.file)]];
   await withBundle("compose", folder, paths, async (bundle) => {
     const sessionKey = await newSessionKey();
-    const started = (await callData(client, "deploy.start", {
+    const input = {
       cardId,
       key: sessionKey.thumbprint,
       hostnames: [...hostnames],
@@ -602,8 +602,18 @@ async function deployComposeBundle(
       actions,
       ...composeAccessFields(compose),
       ...previewLimits,
-    })) as { machine?: unknown };
-    await openBundleSession(target, cardId, bundle, started, sessionKey, env);
+    };
+    for (let told = false; ; told = true) {
+      const started = await callData(client, "deploy.start", input);
+      if (!isRecord(started) || typeof started["running"] !== "string")
+        return openBundleSession(target, cardId, bundle, started, sessionKey, env);
+      if (started["same"] === true) {
+        target.io.err(`kitshn: this deploy of ${cardId} runs already. Its output from the start:`);
+        return followDeploy(target, cardId, started["running"]);
+      }
+      if (!told) target.io.err(`kitshn: another deploy of ${cardId} runs. This one starts after it.`);
+      await (target.io.sleep ?? remote.wait)(AFTER_ANOTHER_MS);
+    }
   });
   return hostnames.map((h) => `https://${h}`);
 }
@@ -866,8 +876,33 @@ async function openBundleSession(
     );
     yield* createReadStream(archive) as AsyncIterable<Uint8Array>;
   }
-  const code = await remote.runJobSession(target.io, session, stdin());
-  if (code !== 0) fail(`the deploy of ${cardId} failed (exit ${code}).`);
+  let code: number;
+  try {
+    code = await remote.runJobSession(target.io, session, stdin());
+  } catch (error) {
+    // A `service.publish` ends with its client.
+    if (op !== "deploy.start" || !(error instanceof SessionError)) throw error;
+    target.io.err(
+      `kitshn: ${error.message} A deploy that has all its files goes on at the machine. Its output from the start:`,
+    );
+    return followDeploy(target, cardId, grant.jobId);
+  }
+  if (code !== 0)
+    fail(`the deploy of ${cardId} failed (exit ${code}).${op === "deploy.start" ? TRY_AGAIN : ""}`);
+}
+
+const TRY_AGAIN = " Run the same command again to try it once more: it needs no new approval for 24 hours.";
+/** How long a deploy waits before it asks again whether another one of the same app is over. */
+const AFTER_ANOTHER_MS = 10_000;
+
+/** Prints the output of a deploy that goes on at its machine, until it ends. */
+async function followDeploy(target: remote.Remote, cardId: string, jobId: string) {
+  const code = await remote.jobs(target, "logs", [cardId, jobId], {
+    json: false,
+    follow: true,
+    stdin: false,
+  });
+  if (code !== 0) fail(`the deploy of ${cardId} did not succeed.${TRY_AGAIN}`);
 }
 
 /**

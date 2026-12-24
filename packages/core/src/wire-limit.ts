@@ -16,6 +16,7 @@ const CHANGES = {
   "card.set_data": { on: "card", text: "editing a Card's name, icon or notes" },
   "card.stage_icon": { on: "card", text: "uploading a Card's icon" },
   "cf-app.deploy": { on: "card", text: "deploying to a Worker that exists already" },
+  "deploy.start": { on: "card", text: "deploying to a Compose app that exists already" },
   "wire.set": { on: "card", text: "sharing" },
   "wire.delete": { on: "card", text: "removing a share" },
   "release.deploy": { on: "card", text: "deploying to a Site that exists already and that kitshn hosts" },

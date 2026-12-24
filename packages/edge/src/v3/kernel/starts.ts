@@ -1,9 +1,12 @@
 // A deploy that goes live some time after its approval: first its files have to arrive. The approval is used up when the
 // deploy starts, and from then on this record carries it. One card has one record, so a newer deploy ends the older one.
+// The Job of a Worker is the record's own. A machine reports the Job of a Compose app, and each new try has another one.
 import type { CardId, MemberId } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import type { Start } from "../plugins/contract.ts";
 
+/** The op of the machine that deploys a Compose app, which names its Job. */
+export const COMPOSE_BUNDLE_OP = "compose.deploy_bundle";
 const DAY = 24 * 60 * 60 * 1000;
 /** Cloudflare takes the token of an upload for an hour. */
 const UPLOAD_MS = 55 * 60 * 1000;
@@ -42,7 +45,9 @@ export function findStart(sql: SqlStorage, same: Same, now: number): StartRow | 
 const endJobs = (sql: SqlStorage, jobs: readonly { job: string }[], summary: string, now: number) => {
   for (const { job: id } of jobs) {
     const job = store.getJob(sql, id);
-    if (job?.state === "running") store.putJob(sql, { ...job, state: "failed", summary, endedAt: now });
+    // A deploy that runs on a machine ends there. Nobody can use the Pass of one that waits any more.
+    if (job?.state === "queued" || (job?.state === "running" && job.summary !== COMPOSE_BUNDLE_OP))
+      store.putJob(sql, { ...job, state: "failed", summary, endedAt: now });
   }
 };
 
@@ -79,12 +84,40 @@ export function endOldStarts(sql: SqlStorage, now: number) {
   endJobs(sql, old, "This deploy did not finish within 24 hours. Deploy again.", now);
 }
 
+/** The Job of a Compose deploy that its machine works on, or that opened its Session a moment ago. */
+export const runningDeploy = (sql: SqlStorage, cardId: CardId) =>
+  sql
+    .exec<{ id: string; place: CardId }>(
+      `SELECT id, place_id AS place FROM jobs WHERE card_id=? AND summary=? AND (state='running' OR
+        (state='queued' AND EXISTS(SELECT 1 FROM passes WHERE job_id=jobs.id AND used_nonce IS NOT NULL)))`,
+      cardId,
+      COMPOSE_BUNDLE_OP,
+    )
+    .toArray()[0];
+
+/** Whether a deploy goes on with this approval. */
+export const hasStart = (sql: SqlStorage, approval: string) =>
+  sql.exec("SELECT 1 FROM deploy_starts WHERE approval=?", approval).toArray().length > 0;
+
+/** The approval that the deploy of this Job goes on with. null: it has none, or it is over. */
+export const approvalOf = (sql: SqlStorage, job: string) =>
+  sql.exec<Pick<StartRow, "approval">>("SELECT approval FROM deploy_starts WHERE job=?", job).toArray()[0]
+    ?.approval ?? null;
+
+export const endStart = (sql: SqlStorage, job: string) =>
+  void sql.exec("DELETE FROM deploy_starts WHERE job=?", job);
+
 /** What the handler of the deploy sees. Each write names the Job, so a call that a newer deploy replaced changes nothing. */
-export function startHandle(sql: SqlStorage, { job, live, state }: StartRow, seen: string | null): Start {
+export function startHandle(sql: SqlStorage, row: StartRow, seen: string | null): Start {
+  const { live, state, approval } = row;
+  let { job } = row;
   const write = (set: string, ...values: (string | number | null)[]) =>
     sql.exec(`UPDATE deploy_starts SET ${set} WHERE job=?`, ...values, job).rowsWritten > 0;
   return {
-    job,
+    get job() {
+      return job;
+    },
+    approved: approval !== null,
     live,
     seen,
     stopped: state === "activating",
@@ -103,6 +136,12 @@ export function startHandle(sql: SqlStorage, { job, live, state }: StartRow, see
       void write("upload=?, uploaded=?, upload_ends=?", token, Number(done), Date.now() + UPLOAD_MS),
     activate: () => write("state='activating'"),
     back: () => void write("state='staging', upload=NULL"),
-    end: () => void sql.exec("DELETE FROM deploy_starts WHERE job=?", job),
+    again(now) {
+      const next = crypto.randomUUID();
+      endJobs(sql, [{ job }], "The same deploy started again.", now);
+      if (!write("job=?", next)) return null;
+      return (job = next);
+    },
+    end: () => endStart(sql, job),
   };
 }

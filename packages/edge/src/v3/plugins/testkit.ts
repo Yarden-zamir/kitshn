@@ -47,6 +47,7 @@ export function memoryStart(live: string | null = null): Start {
   let open = true;
   return {
     job: "job-1",
+    approved: false,
     live,
     seen: live,
     stopped: false,
@@ -55,6 +56,7 @@ export function memoryStart(live: string | null = null): Start {
     keepUpload: (token, done) => void (upload = { token, done }),
     activate: () => open,
     back: () => void (upload = null),
+    again: () => null,
     end: () => void (open = false),
   };
 }
