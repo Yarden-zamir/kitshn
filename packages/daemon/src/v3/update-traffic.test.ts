@@ -318,17 +318,32 @@ async function talk(
   };
 }
 
-/**
- * What `kitshn status` asks for, on a connection of its own. The daemon closes the open ones at the switch, and then
- * each client connects again. That must work at once.
- */
-const status = (again = true): Promise<string> =>
-  new Promise((resolve) => {
+/** What `kitshn status` asks for, on a connection of its own. The daemon answers every open one before the switch. */
+const status = () =>
+  new Promise<string>((resolve) => {
     const client = connect(pluginSocket);
     client.on("connect", () => client.write(`${JSON.stringify({ type: "status", id: "s" })}\n`));
-    client.once("data", () => (resolve("200 here"), client.destroy()));
+    let text = "";
+    client.on("data", (chunk) => {
+      text += String(chunk);
+      if (!text.endsWith("\n")) return;
+      const {
+        type,
+        id,
+        ok,
+        data: facts,
+      } = JSON.parse(text) as {
+        type: string;
+        id: string;
+        ok: boolean;
+        data?: { machineId: string };
+      };
+      const right = type === "reply" && id === "s" && ok && facts?.machineId === "m1";
+      resolve(right ? "200 here" : text);
+      client.destroy();
+    });
     client.on("error", (error) => resolve(String(error)));
-    client.on("close", () => resolve(again ? status(false) : "closed without an answer"));
+    client.on("close", () => resolve(`closed without an answer: ${text}`));
   });
 
 describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
@@ -494,7 +509,7 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
           ask("tunnel gate", pace, get({ ...gate, agent: false }), stop.signal),
           ask("tunnel gate, one connection", pace, get({ ...gate, agent: agent() }), stop.signal),
         ]);
-        asked.push(ask("plugin socket", 200, () => status(), stop.signal));
+        asked.push(ask("plugin socket", 200, status, stop.signal));
         // Some of these always run, so the switch finds no quiet moment.
         for (const [name, way] of Object.entries({ mesh, gate }))
           for (const pace of [0, 30, 70])

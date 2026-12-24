@@ -5,18 +5,21 @@
 // all of them close and the new version opens the listening ones again.
 import { dlopen, ptr } from "bun:ffi";
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
   closeSync,
+  existsSync,
   fstatSync,
   mkdtempSync,
   openSync,
   readFileSync,
+  readdirSync,
   readSync,
   renameSync,
   rmSync,
   writeSync,
 } from "node:fs";
-import type { Server as HttpServer, ServerResponse } from "node:http";
+import type { Server as HttpServer } from "node:http";
 import { type Server, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -97,6 +100,15 @@ const fdOf = (socket: Server | Socket): number | undefined => {
 /** Closes the file in every child, and in another `execve` (FIOCLEX). */
 const keepPrivate = (fd: number) => void libc()?.ioctl(fd, mac ? 0x20006601 : 0x5451);
 
+/** A file that is closed already must not end the daemon. */
+const drop = (fd: number) => {
+  try {
+    closeSync(fd);
+  } catch {
+    // Nothing is left to do.
+  }
+};
+
 /** What came from the old version and nobody took yet. `unused` also has what this version does not know. */
 const unused = new Set<number>();
 const listeners = new Map<string, number>();
@@ -106,7 +118,7 @@ let own: NonNullable<Parcel["own"]> = [];
 
 /** What the owner of a server does for an update. */
 export interface Lasting {
-  readonly requests?: Requests;
+  readonly requests?: Work;
   /** Goes on with a stream of the old version (`stream`), once this version knows that it may. Else it closes both ends. */
   readonly resume?: (info: never, near: Socket, far: Socket) => void;
 }
@@ -132,8 +144,9 @@ const rested = new Map<Socket, string>();
 const quiet = new Map<Socket, Stream & { readonly key: string }>();
 /** The servers that take no new connection, while their last requests run. */
 let closing: ReadonlyMap<Server, Door> = new Map();
+/** Somebody stops the daemon (`stopForGood`). */
+let ending = false;
 let leaving: Array<readonly [string, number]> | null = null;
-let count = 0;
 
 /** Takes what the old version left. The first step of a start, before anything can start a child. */
 export function adopt(env: NodeJS.ProcessEnv = process.env): void {
@@ -162,7 +175,7 @@ export function adopt(env: NodeJS.ProcessEnv = process.env): void {
   reap(new Set(parcel.children));
   // A caller must not wait at a door that this version does not have, or that its policy does not open.
   setTimeout(() => {
-    for (const fd of unused) closeSync(fd);
+    for (const fd of unused) drop(fd);
     unused.clear();
     listeners.clear();
     resting.clear();
@@ -187,41 +200,56 @@ export const holds = (place: Place) => listeners.has(keyOf(place));
 interface RequestState {
   /** The requests without a whole answer. */
   open: number;
-  /** Bytes came of a request that the server does not know yet. */
-  started: boolean;
   /** When the last one began. */
   since: number;
-  answer?: ServerResponse;
+  /** The bytes of a request that the server did not announce yet. The server read them, so it has to answer it. */
+  next: Buffer | null;
+  /** How much of a body is still to come. NaN: nobody can tell where it ends, so nobody can go on with the rest. */
+  body: number;
 }
 
-/** Follows the requests of an HTTP server, to tell a connection that rests from one that works. */
-export class Requests {
+/** What `leave` has to know of the work behind a server. */
+export interface Work {
+  /** How many requests run now, of those that ran for `ms` already. */
+  working(ms?: number): number;
+  /** Stops reading from each connection that rests, and gives it away. */
+  take(): Socket[];
+  /** From here on the connection is a stream, and no request that ends. */
+  streams?(socket: Socket): void;
+}
+
+/**
+ * Follows the requests of an HTTP server, to tell a connection that rests from one that works. A caller may send the
+ * next request before it has the answer, so the end of an answer does not mean that the connection rests.
+ */
+export class Requests implements Work {
   readonly #sockets = new Map<Socket, RequestState>();
 
   constructor(server: HttpServer) {
     server.on("connection", (socket: Socket) => {
-      const state: RequestState = {
-        open: 0,
-        started: false,
-        since: 0,
-      };
+      const state: RequestState = { open: 0, since: 0, next: null, body: 0 };
       this.#sockets.set(socket, state);
-      // Before the server reads them. They belong to the next request once the last answer is written, and that can be
-      // before it counts as closed.
-      socket.prependListener("data", () => {
-        if (state.started || (state.open > 0 && state.answer?.writableEnded !== true)) return;
-        state.started = true;
-        state.since = performance.now();
-      });
+      const read = (chunk: Buffer) => {
+        if (this.#sockets.has(socket)) this.#read(state, chunk);
+        // A stream now: it has no requests, and its bytes are not for here.
+        else socket.off("data", read);
+      };
+      // Before the server reads them.
+      socket.prependListener("data", read);
       socket.once("close", () => this.#sockets.delete(socket));
     });
     server.on("request", (request, response) => {
       const state = this.#sockets.get(request.socket);
       if (state === undefined) return;
-      state.started = false;
       state.since = performance.now();
-      state.answer = response;
       state.open += 1;
+      const bytes = state.next ?? Buffer.alloc(0);
+      state.next = null;
+      const end = bytes.indexOf("\r\n\r\n");
+      // Without a length, only the server knows where the body ends.
+      const known = end >= 0 && request.headers["transfer-encoding"] === undefined;
+      state.body = known ? Number(request.headers["content-length"] ?? 0) : Number.NaN;
+      if (known) this.#read(state, bytes.subarray(end + 4));
       response.once("close", () => {
         state.open -= 1;
         // At once: the next request on this connection is for the next version.
@@ -235,27 +263,36 @@ export class Requests {
     });
   }
 
-  /** From here on the connection is a stream, and no request that ends. */
   streams(socket: Socket) {
     this.#sockets.delete(socket);
   }
 
-  /** How many requests run now, of those that ran for `ms` already. */
+  #read(state: RequestState, bytes: Buffer) {
+    if (Number.isNaN(state.body)) return;
+    const next = bytes.subarray(state.body);
+    state.body = Math.max(0, state.body - bytes.length);
+    if (next.length === 0) return;
+    if (state.next === null && state.open === 0) state.since = performance.now();
+    state.next = state.next === null ? next : Buffer.concat([state.next, next]);
+  }
+
   working(ms = 0) {
     const before = performance.now() - ms;
     return [...this.#sockets.values()].filter(
-      ({ open: count, started, since }) => (count > 0 || started) && since <= before,
+      ({ open, next, since }) => (open > 0 || next !== null) && since <= before,
     ).length;
   }
 
-  /** Stops reading from each connection that rests, and gives it away. */
   take(): Socket[] {
-    const taken = [...this.#sockets]
-      .filter(([socket, state]) => state.open === 0 && !state.started && !socket.destroyed)
-      .map(([socket]) => socket);
-    for (const socket of taken) {
-      socket.pause();
+    const taken: Socket[] = [];
+    for (const [socket, { open, next, body }] of this.#sockets) {
+      if (open > 0 || next !== null || socket.destroyed || socket.writableEnded) continue;
       this.#sockets.delete(socket);
+      if (body !== 0) socket.end();
+      else {
+        socket.pause();
+        taken.push(socket);
+      }
     }
     return taken;
   }
@@ -271,7 +308,10 @@ export function carry(name: string, info: unknown, socket: Socket): void {
 export function carried(name: string): Array<{ readonly info: unknown; readonly socket: Socket }> {
   const mine = own.filter(([each]) => each === name);
   own = own.filter(([each]) => each !== name);
-  return mine.map(([, info, fd]) => ({ info, socket: opened(fd, Buffer.alloc(0)) }));
+  return mine.flatMap(([, info, fd]) => {
+    const socket = opened(fd, Buffer.alloc(0));
+    return socket === null ? [] : [{ info, socket }];
+  });
 }
 
 /** Whether this connection goes along to the next version, so its owner leaves it alone. */
@@ -282,70 +322,114 @@ export const isLeaving = () => leaving !== null;
  * Listens at `place`: on the socket that the old version left, or on a new one. The file of a Unix socket goes when the
  * server closes, except when the next version takes it.
  */
-export function listen(server: Server, place: Place, lasting: Lasting = {}): Promise<void> {
-  const inherited = listeners.get(keyOf(place));
-  listeners.delete(keyOf(place));
-  if (inherited !== undefined) unused.delete(inherited);
+export async function listen(server: Server, place: Place, lasting: Lasting = {}): Promise<void> {
+  // One caller that it cannot take, such as with too many open files, ends no server.
+  server.on("error", () => {});
   const path = "path" in place ? place.path : null;
-  return new Promise((resolve, reject) => {
-    // It listens under another name first, because the runtime deletes the name that it knows when it closes.
-    const first = path === null || process.platform === "win32" ? null : join(dirname(path), `.k${count++}`);
-    let listens = false;
-    const fail = (error: Error) => {
-      // One caller that it cannot take, such as with too many open files, ends no server.
-      if (listens) return;
-      server.off("error", fail);
-      if (inherited === undefined) return reject(error);
-      closeSync(inherited);
-      resolve(listen(server, place, lasting));
-    };
-    server.on("error", fail);
-    const up = () => {
-      listens = true;
-      if (first !== null && inherited === undefined) renameSync(first, path!);
-      const address = server.address();
-      const key =
-        path === null && typeof address === "object" && address !== null
-          ? keyOf({ host: (place as { host: string }).host, port: address.port })
-          : keyOf(place);
-      doors.set(server, { key, ...lasting });
-      const close = server.close.bind(server);
-      server.close = (done) => {
-        doors.delete(server);
-        if (first !== null && leaving === null) rmSync(path!, { force: true });
-        return close(done);
-      };
-      for (const { fd, sent } of resting.get(key) ?? []) server.emit("connection", opened(fd, sent));
-      resting.delete(key);
-      const { resume } = lasting;
-      if (resume !== undefined) {
-        const mine = held.filter((stream) => stream.key === key);
-        held = held.filter((stream) => stream.key !== key);
-        for (const { info, near, far } of mine) {
-          const [one, other] = [near, far].map(([fd, sent]) => opened(fd, Buffer.from(sent, "base64"))) as [
-            Socket,
-            Socket,
-          ];
-          // It belongs to this version now, and can still go to another one before anybody lets it go on.
-          hold(server, info, one, other);
-          resume(info as never, one, other);
-        }
+  const mask = process.umask();
+  const kept = inherit(server, place);
+  // No `await` without one: the caller sets its umask only for this call.
+  if (kept === false || !(await kept)) {
+    if (path === null || process.platform === "win32") await bind(server, place, mask);
+    else {
+      // Another name first, because the runtime deletes the name that it knows when it closes. It is short, because a
+      // path has little room (K-607). Known limit: a kill in this moment leaves a file that nobody uses.
+      const first = join(dirname(path), `.k${randomBytes(3).toString("hex")}`);
+      await bind(server, { path: first }, mask);
+      try {
+        renameSync(first, path);
+      } catch (error) {
+        await new Promise((done) => server.close(done));
+        throw error;
       }
-      resolve();
-    };
-    if (inherited !== undefined) return void server.listen({ fd: inherited }, up);
-    if (first !== null) rmSync(first, { force: true });
-    server.listen(first === null ? place : { path: first }, up);
+    }
+  }
+  const address = server.address();
+  const key =
+    "host" in place && typeof address === "object" && address !== null
+      ? keyOf({ host: place.host, port: address.port })
+      : keyOf(place);
+  doors.set(server, { key, ...lasting });
+  const close = server.close.bind(server);
+  server.close = (done) => {
+    doors.delete(server);
+    if (path !== null && process.platform !== "win32" && (leaving === null || ending))
+      rmSync(path, { force: true });
+    return close(done);
+  };
+  for (const { fd, sent } of resting.get(key) ?? []) {
+    const socket = opened(fd, sent);
+    try {
+      if (socket !== null) server.emit("connection", socket);
+    } catch {
+      // It costs this caller its connection, and nobody else theirs.
+      socket?.destroy();
+    }
+  }
+  resting.delete(key);
+  const { resume } = lasting;
+  if (resume === undefined) return;
+  const mine = held.filter((stream) => stream.key === key);
+  held = held.filter((stream) => stream.key !== key);
+  for (const { info, near, far } of mine) {
+    const [one, other] = [near, far].map(([fd, sent]) => opened(fd, Buffer.from(sent, "base64")));
+    if (one && other) {
+      // It belongs to this version now, and can still go to another one before anybody lets it go on.
+      hold(server, info, one, other);
+      resume(info as never, one, other);
+    } else (one ?? other)?.destroy();
+  }
+}
+
+/** Listens in this call, so the umask of the caller counts. Later, when `inherit` failed, it is `mask`. */
+function bind(server: Server, at: Place | { readonly fd: number }, mask: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    const now = process.umask(mask);
+    try {
+      server.listen(at, () => {
+        server.off("error", reject);
+        resolve();
+      });
+    } finally {
+      process.umask(now);
+    }
   });
 }
 
-function opened(fd: number, sent: Buffer): Socket {
+/** Goes on with the socket of the old version. False: there is none that works, so the caller opens a new one. */
+function inherit(server: Server, place: Place): Promise<boolean> | false {
+  const fd = listeners.get(keyOf(place));
+  if (fd === undefined) return false;
+  listeners.delete(keyOf(place));
   unused.delete(fd);
-  const socket = new Socket({ fd, readable: true, writable: true });
-  // A stream waits for the policy, and its end can come before that.
-  socket.on("error", () => socket.destroy());
-  if (sent.length > 0) socket.unshift(sent);
-  return socket;
+  // Nobody finds a Unix socket without its file.
+  if ("path" in place && !existsSync(place.path)) {
+    drop(fd);
+    return false;
+  }
+  return bind(server, { fd }, process.umask()).then(
+    () => true,
+    () => {
+      drop(fd);
+      return false;
+    },
+  );
+}
+
+/** The connection of an open file. Null: it is none, so it closes. */
+function opened(fd: number, sent: Buffer): Socket | null {
+  unused.delete(fd);
+  try {
+    const socket = new Socket({ fd, readable: true, writable: true });
+    // A stream waits for the policy, and its end can come before that.
+    socket.on("error", () => socket.destroy());
+    if (sent.length > 0) socket.unshift(sent);
+    return socket;
+  } catch {
+    drop(fd);
+    return null;
+  }
 }
 
 /** Both ends close together, and only streams that both ends still have go along. */
@@ -370,7 +454,7 @@ export function stream(server: Server, info: unknown, near: Socket, far: Socket)
   }
   if (!streams.has(near)) hold(server, info, near, far);
   streams.set(near, { server, info, far, open: true });
-  doors.get(server)?.requests?.streams(near);
+  doors.get(server)?.requests?.streams?.(near);
   near.pipe(far).pipe(near);
 }
 
@@ -398,7 +482,6 @@ async function quieten() {
     if (busy(near, far) || near.readableEnded || far.readableEnded) near.destroy();
 }
 
-/** Waits for a moment without a running request, at most `ms`. A stream of another protocol does not count. */
 /**
  * Waits for a moment without a long request, at most `ms`. A busy machine always has a short one, and those end while
  * the daemon takes no new ones (`leave`). A stream of another protocol does not count.
@@ -434,7 +517,7 @@ const work = (all: Iterable<Door>, ms = 0) =>
 
 /** Takes no new connection and lets the running requests end. After this only `replace` may follow. */
 export async function leave(): Promise<void> {
-  if (leaving !== null || libc() === null || !understands(process.execPath)) return;
+  if (ending || leaving !== null || libc() === null || !understands(process.execPath)) return;
   takeListeners();
   closing = new Map(doors);
   for (const server of closing.keys()) server.close();
@@ -445,8 +528,20 @@ export async function leave(): Promise<void> {
   await quieten();
 }
 
+/**
+ * Somebody wants the daemon to stop. From here on nothing starts it in this process, also when it already leaves for an
+ * update, or when the stop fails. Then the sockets that would have gone along lose their files, as after every stop.
+ */
+export function stopForGood(): void {
+  ending = true;
+  for (const [key] of leaving ?? [])
+    if (key.startsWith("unix:")) rmSync(key.slice("unix:".length), { force: true });
+}
+export const stopsForGood = () => ending;
+
 /** Runs `file` in this process, with the sockets. Returns only when it cannot run. */
 export function replace(file: string, args: readonly string[]): void {
+  if (ending) throw new Error("the daemon stops for good");
   const c = libc();
   if (c === null || (leaving === null && !understands(file))) {
     process.execve?.(file, [file, ...args], process.env);
@@ -525,9 +620,36 @@ function endOf(socket: Socket): readonly [fd: number, sent: string] | null {
 }
 
 function childrenOf(pid: number): number[] {
-  const { stdout } = spawnSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf8", timeout: 2000 });
-  return (stdout ?? "").split("\n").flatMap((line) => {
+  // A small Linux has no `ps`.
+  const lines =
+    process.platform === "linux"
+      ? readdirSync("/proc").flatMap((entry) => {
+          const stat = /^\d+$/.test(entry) ? textOf(`/proc/${entry}/stat`) : "";
+          // The name of the program is in brackets, and can hold brackets and spaces itself.
+          return stat === ""
+            ? []
+            : [
+                `${entry} ${
+                  stat
+                    .slice(stat.lastIndexOf(")") + 1)
+                    .trim()
+                    .split(" ")[1]
+                }`,
+              ];
+        })
+      : (spawnSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf8", timeout: 2000 }).stdout ?? "").split(
+          "\n",
+        );
+  return lines.flatMap((line) => {
     const [child, parent] = line.trim().split(/\s+/).map(Number);
     return parent === pid && child !== undefined ? [child] : [];
   });
+}
+/** Empty for a process that ended meanwhile. */
+function textOf(file: string): string {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return "";
+  }
 }
