@@ -25,6 +25,7 @@ import { HOSTNAME, type Peer } from "./protocol.ts";
 import type { Until } from "./opening.ts";
 import { errorText } from "./run.ts";
 import { OWNER_ONLY, type SocketAccess } from "./socket.ts";
+import type { TlsHelper } from "./tls-helper.ts";
 
 /** The peer cards that this machine reaches, as the Worker pushed them. */
 export class ReachTable {
@@ -283,6 +284,8 @@ export interface LinkOptions {
   readonly admit?: (socket: Socket) => string | null;
   /** Lets a request wait for the first policy and for a local app after a start (opening.ts). */
   readonly until?: Until;
+  /** Holds the TLS of a stream to another machine, so that it goes on over an update. */
+  readonly helper?: Pick<TlsHelper, "open">;
 }
 
 const isPipe = (path: string) => path.startsWith("\\\\.\\pipe\\");
@@ -593,6 +596,7 @@ export function linkListener(
     const port = Number(target.port || (tls ? 443 : 80));
     const unix = found.local?.unix;
     let upstream: Socket;
+    let helped = false;
     if (unix !== undefined) {
       try {
         upstream = await connectSafeUnixSocket(unix);
@@ -606,9 +610,24 @@ export function linkListener(
         return;
       }
     } else {
-      upstream = tls
-        ? connectTls({ host: target.hostname, port, servername: target.hostname })
-        : connectTcp({ host: target.hostname, port });
+      let through: Socket | null = null;
+      try {
+        if (tls) through = (await options.helper?.open(target.hostname, port)) ?? null;
+      } catch (error) {
+        options.log(`link: ${target.host} failed: ${errorText(error)}`);
+        client.destroy();
+        return;
+      }
+      if (client.destroyed) {
+        through?.destroy();
+        return;
+      }
+      helped = through !== null;
+      upstream =
+        through ??
+        (tls
+          ? connectTls({ host: target.hostname, port, servername: target.hostname })
+          : connectTcp({ host: target.hostname, port }));
     }
     const sendUpgrade = () => {
       const lines = [
@@ -625,14 +644,14 @@ export function linkListener(
       if (head.length > 0) upstream.write(head);
       tunnelAnswer(upstream, client, () => {
         client.unpipe(upstream);
-        if (!tls) return stream(listener, streamOf(request, found), client, upstream);
+        if (!tls || helped) return stream(listener, streamOf(request, found), client, upstream);
         // Its keys are in this process, so it ends with this version.
         requests.streams(client);
         client.pipe(upstream).pipe(client);
       });
       client.pipe(upstream);
     };
-    if (unix !== undefined) sendUpgrade();
+    if (unix !== undefined || helped) sendUpgrade();
     else upstream.once(tls ? "secureConnect" : "connect", sendUpgrade);
     const close = () => {
       upstream.destroy();

@@ -86,6 +86,8 @@ export type Command =
   | { readonly kind: "setup"; readonly name: SetupCommand; readonly args: ReadonlyArray<string> }
   /** The job-shim of one Job (job-shim.ts): the daemon starts it, never a person. */
   | { readonly kind: "job-shim"; readonly folder: string }
+  /** The TLS of the streams to other machines (tls-helper.ts): the daemon starts it, never a person. */
+  | { readonly kind: "tls-helper" }
   /**
    * `kitshn ssh-shim`: the `kitshn-ssh` of the app CLI in this binary, for `GIT_SSH_COMMAND`, `rsync -e` and the
    * ProxyCommand of `kitshn ssh`.
@@ -151,6 +153,7 @@ export function parseCommand(
     const target = rest.find((word) => !word.startsWith("-"));
     return { kind: "help", command: target ?? (isHelp(rest) ? "help" : null) };
   }
+  if (name === "tls-helper" && rest.length === 0) return { kind: "tls-helper" };
   if (name === "job-shim")
     return rest.length === 1 && rest[0] !== ""
       ? { kind: "job-shim", folder: rest[0]! }
@@ -339,6 +342,8 @@ async function main() {
       await (await import("./job-shim.ts")).runJobShim(command.folder);
       process.exit(0);
       return;
+    case "tls-helper":
+      return (await import("./tls-helper.ts")).runTlsHelper();
     case "usage": {
       // C6 of the UX audit: bad arguments exit 2, with the synopsis of the command as the next step.
       const { usageHint } = await import("kitshn/help");
