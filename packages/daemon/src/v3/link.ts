@@ -28,9 +28,11 @@ import { OWNER_ONLY, type SocketAccess } from "./socket.ts";
 
 /** The peer cards that this machine reaches, as the Worker pushed them. */
 export class ReachTable {
-  authority = () => true;
   #peers = new Map<CardId, Peer>();
   readonly #listeners = new Set<(peers: readonly Peer[]) => void>();
+
+  /** Nobody knows the peers before the first policy (policy.ts), and an empty list would read like the truth. */
+  constructor(public authority: () => boolean = () => false) {}
 
   /** Replaces the list and tells the listeners when it changed. */
   replace(peers: readonly Peer[]) {
@@ -107,6 +109,8 @@ const extraHeadersOf = async (extra: ExtraHeaders | undefined): Promise<Readonly
 export interface LinkRefusal {
   readonly error: string;
   readonly status: number;
+  /** An app of this machine named no address yet. After a start it still does, so a request waits for that. */
+  readonly early?: true;
 }
 
 /**
@@ -277,7 +281,7 @@ export interface LinkOptions {
    * closes before any byte of it is read (the loopback mesh checks the OS user of the caller on Linux).
    */
   readonly admit?: (socket: Socket) => string | null;
-  /** Lets a request wait for the first policy after a start (opening.ts). */
+  /** Lets a request wait for the first policy and for a local app after a start (opening.ts). */
   readonly until?: Until;
 }
 
@@ -355,9 +359,17 @@ export function linkListener(
     response.writeHead(status, { "content-type": "application/json" });
     response.end(JSON.stringify({ error }));
   };
-  /** Waits for the first policy. False: the caller left meanwhile. */
-  const opened = async ({ socket }: IncomingMessage) => {
-    await options.until?.(() => socket.destroyed || options.reach.authority());
+  const isEarly = (request: IncomingMessage) => {
+    try {
+      return "early" in resolve(request);
+    } catch {
+      return false;
+    }
+  };
+  /** Waits for the first policy, and for the app behind it, as the tunnel gate does. False: the caller left. */
+  const opened = async (request: IncomingMessage) => {
+    const { socket } = request;
+    await options.until?.(() => socket.destroyed || (options.reach.authority() && !isEarly(request)));
     return !socket.destroyed;
   };
   const active = new Set<() => void>();

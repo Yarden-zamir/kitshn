@@ -97,7 +97,7 @@ async function setup() {
     machine,
     grants,
     access: new AccessTable(),
-    reach: new ReachTable(),
+    reach: new ReachTable(() => true),
     states: new PluginStates(),
     exposures: new ExposureOutcomes(),
     worker: () => null,

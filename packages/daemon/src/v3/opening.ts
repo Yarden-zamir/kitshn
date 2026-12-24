@@ -17,7 +17,7 @@ export function opening(ms = OPENING_MS): Until {
     if (waiting >= MAX_WAITING) return;
     waiting += 1;
     try {
-      while (!ready() && performance.now() < end) await Bun.sleep(LOOK_MS);
+      while (performance.now() < end && !ready()) await Bun.sleep(LOOK_MS);
     } finally {
       waiting -= 1;
     }
