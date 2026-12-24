@@ -429,6 +429,8 @@ export class Connection {
   readonly #calls = new Set<AbortController>();
   readonly #requests = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
   readonly #sentExposures = new Map<string, string>();
+  /** The cards of this machine, as kitshn last said. */
+  #cards = "";
   readonly #redeems = new Map<string, { resolve: (job: Redeemed) => void; reject: (error: Error) => void }>();
   readonly #pongWaiters = new Set<(answered: boolean) => void>();
   #refreshAt = 0;
@@ -629,8 +631,12 @@ export class Connection {
         void deps.policy
           .apply(policy, { tables, places, peers: policy.peers, revoked: policy.revoked })
           .then((applied) => {
-            if (applied)
-              this.#send({ type: "policy-applied", revision: policy.revision, supportsLeaseExtend: true });
+            if (!applied) return;
+            this.#send({ type: "policy-applied", revision: policy.revision, supportsLeaseExtend: true });
+            // kitshn drops an address whose card is not here yet, as for a Site that moves to this machine.
+            const cards = tables.map(({ cardId }) => cardId).join();
+            if (cards !== this.#cards) this.#sendExposures(false);
+            this.#cards = cards;
           })
           .catch(() => this.#refuse("Machine policy did not apply."));
         return;
@@ -652,7 +658,8 @@ export class Connection {
         return;
       case "exposure-result":
         // The Worker checks a list only when it gets it. So a bucket with a dropped hostname goes out again with the
-        // next exposure change of any plugin, and on each `expose` of its plugin (`PluginHost.recheckExposures`).
+        // next exposure change of any plugin, when a card comes here, and on each `expose` of its plugin
+        // (`PluginHost.recheckExposures`).
         // Known limit: a hostname that another machine frees stays dropped until then or until the next connection;
         // revisit when the Worker stores dropped exposures and checks them again itself.
         if (message.dropped.length > 0) this.#sentExposures.delete(message.plugin);

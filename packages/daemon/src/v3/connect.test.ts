@@ -500,6 +500,24 @@ describe("/connect after accepted", () => {
     expect(sent("t3")).toBe(2);
   });
 
+  it("reports an address again when its card comes to this machine, and only then", async () => {
+    const { worker } = await setup();
+    await handshake(worker);
+    const sent = () => worker.texts.filter(({ type }) => type === "exposures").length;
+    const applied = () => worker.texts.filter(({ type }) => type === "policy-applied").length;
+    worker.send(snapshot([]));
+    await until(() => applied() === 1);
+    // A Site that moves here serves before kitshn switches its place, so its first report comes too early.
+    const early = { cardId: "app", hostname: "app.example.com", reason: "app is not placed here" };
+    worker.send({ type: "exposure-result", plugin: "demo", accepted: [], dropped: [early] });
+    // A renewed lease changes no card.
+    worker.send(snapshot([], 2));
+    await until(() => applied() === 2);
+    expect(sent()).toBe(1);
+    worker.send(snapshot([{ cardId: "app", public: true, rows: [] }], 3));
+    await until(() => sent() === 2);
+  });
+
   it("re-emits an external plugin's exposures if it disconnected while offline and reconnected after accepted", async () => {
     const host = new PluginHost([demo]);
     const external = {
