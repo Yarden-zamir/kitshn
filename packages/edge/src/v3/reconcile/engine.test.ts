@@ -342,23 +342,23 @@ describe("revokeSessionsForExpiredWires (K-409)", () => {
   });
 });
 
-describe("reconcile tunnel ingress (K-603, K-1105, #348)", () => {
+describe("reconcile tunnel ingress (K-603, #348)", () => {
   const graph = world([wire("a", { room: "work" }, "alice")], {
     cards: [
       { id: "money", capabilities: { workload: { driver: "compose" } } },
       { id: "tick3d", public: true, capabilities: { workload: { driver: "compose" } } },
     ],
   });
-  const at = (cardId: string, hostname: string, more: { httpHostHeader?: "localhost" } = {}): Exposure => ({
+  const at = (cardId: string, hostname: string): Exposure => ({
     cardId: cardId as CardId,
     hostname,
     zoneId: ZONE,
-    target: { kind: "tunnel", tunnelId: "tun-1", service: `unix:/s/${cardId}.sock`, offline: false, ...more },
+    target: { kind: "tunnel", tunnelId: "tun-1", service: `unix:/s/${cardId}.sock`, offline: false },
   });
   const exposures = [
     at("money", "money.example.com"),
     at("tick3d", "tick3d.example.com"),
-    at("site", "dev.example.com", { httpHostHeader: "localhost" }),
+    at("site", "dev.example.com"),
   ];
   const putIngress = (cf: FakeCloudflare) =>
     cf.calls.flatMap((call) => (call.op === "put" && call.kind === "tunnel_ingress" ? [call.body] : []));
@@ -377,7 +377,7 @@ describe("reconcile tunnel ingress (K-603, K-1105, #348)", () => {
           {
             hostname: "dev.example.com",
             service: "unix:/s/site.sock",
-            originRequest: { httpHostHeader: "localhost", ...check("site:dev.example.com") },
+            originRequest: check("site:dev.example.com"),
           },
           {
             hostname: "money.example.com",
@@ -401,7 +401,7 @@ describe("reconcile tunnel ingress (K-603, K-1105, #348)", () => {
     await reconcile({ desired, store: new MemoryStore(), client: cf, now: T0 });
     expect(putIngress(cf)[0]).toMatchObject({
       ingress: [
-        { hostname: "dev.example.com", originRequest: { httpHostHeader: "localhost" } },
+        { hostname: "dev.example.com" },
         { hostname: "money.example.com" },
         { hostname: "tick3d.example.com" },
       ],

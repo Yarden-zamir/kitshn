@@ -35,6 +35,7 @@ import { COPY_COMMAND, copyEndpoint } from "../../../kitshn/src/v3/send.ts";
 import type { ServerWebSocket } from "bun";
 import { chmodSync, rmSync } from "node:fs";
 import { type Socket, connect as connectTcp } from "node:net";
+import { loopback } from "./apphost.ts";
 import type { ExecPort, MachineInfo } from "./connect.ts";
 import type { ShimExit } from "./job-shim.ts";
 import { type JobHandle, type JobProcess, type JobSink, type Jobs, utf8Prefix } from "./jobs.ts";
@@ -593,7 +594,7 @@ function dialSession(session: Session, ports: readonly number[]): SessionKind {
           if (streams.size >= MAX_STREAMS)
             return fail(stream, `a Session opens at most ${MAX_STREAMS} streams`);
           // Half-open: the end of one direction leaves the other one open.
-          const socket = connectTcp({ host: "127.0.0.1", port, allowHalfOpen: true });
+          const socket = connectTcp({ ...loopback(port), allowHalfOpen: true });
           const entry: DialStream = {
             socket,
             chain: Promise.resolve(),
@@ -627,7 +628,7 @@ function dialSession(session: Session, ports: readonly number[]): SessionKind {
                 stream,
                 code: null,
                 signal: null,
-                error: `127.0.0.1:${port}: ${errorText(error)}`,
+                error: `localhost:${port}: ${errorText(error)}`,
               });
               if (!entry.sentClose) session.send({ channel: "close", stream });
               entry.sentClose = true;

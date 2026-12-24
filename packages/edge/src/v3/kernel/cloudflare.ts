@@ -111,7 +111,7 @@ export function exposuresOf(
   });
   const reported: Exposure[] = [];
   const cardTarget = new Map<CardId, Exposure["target"]>();
-  for (const { placeId, cardId, hostname, service, httpHostHeader } of daemon) {
+  for (const { placeId, cardId, hostname, service } of daemon) {
     if (!zoneIdForHost(hostname, config.zoneId, config.extraZones)) continue;
     if (claimed.has(hostname.toLowerCase())) {
       console.warn(`v3 daemon exposure ${hostname} of ${cardId} is claimed already; it stays out`);
@@ -120,13 +120,7 @@ export function exposuresOf(
     const tunnelId = config.tunnelOf(placeId);
     if (tunnelId === null) continue;
     claimed.add(hostname.toLowerCase());
-    const target = {
-      kind: "tunnel",
-      tunnelId,
-      service: ingressOf(service),
-      offline: false,
-      ...(httpHostHeader === undefined ? {} : { httpHostHeader }),
-    } as const;
+    const target = { kind: "tunnel", tunnelId, service: ingressOf(service), offline: false } as const;
     if (!cardTarget.has(cardId)) cardTarget.set(cardId, target);
     reported.push({
       cardId,

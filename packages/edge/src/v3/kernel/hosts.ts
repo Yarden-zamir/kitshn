@@ -72,8 +72,6 @@ const DaemonTunnel = Schema.Struct({
   hostname: Schema.String,
   service: Service,
   siteSocket: Schema.optionalKey(Schema.String),
-  /** K-1105: a dev server gets the Host header `localhost`. */
-  httpHostHeader: Schema.optionalKey(Schema.Literal("localhost")),
 });
 export type DaemonTunnel = typeof DaemonTunnel.Type;
 export const ingressOf = (service: Service) =>

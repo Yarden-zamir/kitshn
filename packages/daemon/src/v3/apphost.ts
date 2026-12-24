@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { Agent } from "node:http";
-import { connect, type Socket } from "node:net";
+import { type LookupFunction, connect, type Socket } from "node:net";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import type { AccessTable } from "./grants.ts";
 import { composeEnvProblem } from "./protocol.ts";
@@ -230,6 +230,25 @@ export async function connectSafeUnixSocket(socketPath: string): Promise<Socket>
     });
   });
 }
+
+const lookup: LookupFunction = (_host, _options, done) =>
+  done(null, [
+    { address: "127.0.0.1", family: 4 },
+    { address: "::1", family: 6 },
+  ]);
+/**
+ * How to connect to a port that a person names. A dev server can listen on the IPv6 loopback address alone, as Vite does
+ * on macOS. 127.0.0.1 always comes first: else another user of the machine could take the place of a server there by
+ * listening on the other address. The long time keeps a busy server from losing its connection to that address.
+ */
+export const loopback = (port: number) =>
+  ({
+    host: "localhost",
+    port,
+    lookup,
+    autoSelectFamily: true,
+    autoSelectFamilyAttemptTimeout: 30_000,
+  }) as const;
 
 /** One-shot `http.Agent` that hands `http.request` an already-connected, verified Unix socket. */
 export function safeUnixAgent(socket: Socket): Agent {
