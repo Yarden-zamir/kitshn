@@ -252,7 +252,7 @@ describe("the Worker of a page", () => {
     // A missing permission is something else.
     expect(error()?.message).toBe("fault 403");
     const full = cloudflareClient(async () => {
-      throw new CfApiError(403, "POST x failed (403): 10037: You have exceeded the limit of 100 Workers");
+      throw new CfApiError(400, "POST x failed (400): 10037: too many Workers");
     }, "acct");
     await expect(
       full.put({ kind: "page_worker", key: HOST, body: { script: "report", service: "kitshn" } }, null),

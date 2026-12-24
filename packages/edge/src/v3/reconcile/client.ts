@@ -85,7 +85,9 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
       return (await api<{ id: string }>("POST", workers, { name: script, tags: [PAGE_TAG], subdomain })).id;
     } catch (error) {
       if (!(error instanceof CfApiError)) throw error;
-      if (error.status === 403 && /\b10037:|limit/i.test(error.message)) throw new CfApiError(403, NO_ROOM);
+      // The API description also names a 403 for a limit, without a code.
+      if (/\b10037:/.test(error.message) || (error.status === 403 && /limit/i.test(error.message)))
+        throw new CfApiError(403, NO_ROOM);
       if (error.status !== 409) throw error;
       return null;
     }
