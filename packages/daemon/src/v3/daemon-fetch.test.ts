@@ -2,6 +2,8 @@ import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { daemonFetch } from "./daemon-fetch.ts";
+import { newDaemonAnswers } from "./machine-cli.ts";
+import type { LocalStatus } from "./protocol.ts";
 import { tempFolder } from "./testkit.ts";
 
 /** A fake daemon on a socket in a temporary folder: `onLine` sees each line that the CLI sends. */
@@ -69,5 +71,33 @@ describe("the fetch of the CLI through the daemon (forward)", () => {
       call(new URL("https://kit.example/op/state.read"), post(undefined, AbortSignal.abort())),
     ).rejects.toThrow("aborted");
     expect(lines).toEqual([]);
+  });
+});
+
+describe("the wait for the daemon after a restart (K-601)", () => {
+  const status = (pid?: number) =>
+    ({
+      version: "3",
+      machineId: "m1",
+      connected: false,
+      server: "",
+      plugins: [],
+      grantsCount: 0,
+      pid,
+    }) as unknown as LocalStatus;
+
+  it("ends when another process answers, not while the old one still does", async () => {
+    let pid = 7;
+    const path = await fakeDaemon((_line, socket) => reply(socket, { ok: true, data: status(pid) }));
+    expect(await newDaemonAnswers(path, status(7), 300)).toBe(false);
+    setTimeout(() => (pid = 8), 300);
+    expect(await newDaemonAnswers(path, status(7), 5000)).toBe(true);
+  });
+
+  it("takes any daemon when none answered before, or when the old one does not name its process", async () => {
+    const path = await fakeDaemon((_line, socket) => reply(socket, { ok: true, data: status(7) }));
+    expect(await newDaemonAnswers(path, null, 300)).toBe(true);
+    expect(await newDaemonAnswers(path, status(), 300)).toBe(true);
+    expect(await newDaemonAnswers(join(tempFolder(), "none.sock"), null, 300)).toBe(false);
   });
 });

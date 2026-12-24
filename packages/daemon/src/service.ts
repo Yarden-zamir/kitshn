@@ -206,21 +206,6 @@ export const macLauncher = (home: string) =>
 export const macLauncherText = (binary: string) =>
   `#!/bin/sh\nexec '${binary.replaceAll("'", "'\\''")}' "$@"\n`;
 
-const macProgram = (program: string) =>
-  `<key>ProgramArguments</key><array><string>${xml(program)}</string><string>run</string></array>`;
-
-/**
- * K-601: the daemon plist of an installed Mac with the launcher as its program, or null when it does not start `binary`
- * itself. Everything else in the file stays.
- */
-export function withMacLauncher(plist: string, binary: string, home: string): string | null {
-  const [before, after, ...more] = plist.split(macProgram(binary));
-  // launchd starts a `Program` in place of the first argument.
-  if (before === undefined || after === undefined || more.length > 0 || plist.includes("<key>Program</key>"))
-    return null;
-  return `${before}${macProgram(macLauncher(home))}${after}`;
-}
-
 /**
  * K-601: a user service. systemd restarts the daemon after a crash and after `restart` (exit 0); launchd
  * does the same with KeepAlive. A user service needs no root; on Linux it runs without a login only with
@@ -239,7 +224,7 @@ export function serviceFile(
 <plist version="1.0">
 <dict>
   <key>Label</key><string>com.kitshn.daemon</string>
-  ${macProgram(macLauncher(home))}
+  <key>ProgramArguments</key><array><string>${xml(macLauncher(home))}</string><string>run</string></array>
   <key>StandardOutPath</key><string>${xml(macLogFile(home, "daemon"))}</string>
   <key>StandardErrorPath</key><string>${xml(macLogFile(home, "daemon"))}</string>
   <key>RunAtLoad</key><true/>
@@ -322,6 +307,8 @@ WantedBy=default.target
 export interface Step {
   readonly argv: ReadonlyArray<string>;
   readonly mayFail: boolean;
+  /** It goes on without its caller: a command that runs in a Session of the daemon ends with the daemon. */
+  readonly alone?: true;
 }
 
 /** A restart of a running service: `steps`, or `fallback` when a step fails (macOS: an agent that is not loaded). */
@@ -453,35 +440,41 @@ export function serviceCommands(platform: Platform, file: string, uid: number, b
 }
 
 /**
- * `kitshn service restart`: restarts the daemon service. On macOS `kickstart -k` restarts a loaded agent; an agent
- * that is not loaded (after a `bootout`, or a failed start) needs `bootstrap`, which is `fallback`.
+ * Restarts the daemon of the domain `$0`. After the plist `$1` changed, launchd can refuse each start of the program
+ * with 78 (EX_CONFIG), and `kickstart` still ends with 0. Only then, or when the service is not loaded, this loads the
+ * file again. After any other failure launchd starts the program again by itself, and with a file that cannot load,
+ * `bootout` would take the daemon away for good.
  */
+const MAC_RESTART = `launchctl kickstart -k "$0/com.kitshn.daemon"
+sleep 3
+state=$(launchctl print "$0/com.kitshn.daemon" || echo "last exit code = 78")
+case $state in *"state = running"*) exit 0 ;; *"last exit code = 78"*) ;; *) exit 0 ;; esac
+plutil -lint -s "$1" || exit 1
+launchctl bootout "$0/com.kitshn.daemon"
+for try in 1 2 3 4 5 6 7 8 9 10; do
+  launchctl bootstrap "$0" "$1" && exit 0
+  sleep 1
+done
+exit 1`;
+
+/** `kitshn service restart`: the steps that restart the daemon service. */
 export function serviceRestart(
   platform: Platform,
   file: string,
   uid: number,
   binary = process.execPath,
-): Restart {
+): ReadonlyArray<Step> {
   if (platform === "win32") {
     const name = WINDOWS_TASKS.daemon;
-    return {
-      steps: [
-        { argv: ["schtasks", "/End", "/TN", name], mayFail: true },
-        { argv: stopByPath(win32.basename(binary), [binary], "run"), mayFail: true },
-        { argv: ["schtasks", "/Run", "/TN", name], mayFail: false },
-      ],
-      fallback: [],
-    };
+    return [
+      { argv: ["schtasks", "/End", "/TN", name], mayFail: true },
+      { argv: stopByPath(win32.basename(binary), [binary], "run"), mayFail: true },
+      { argv: ["schtasks", "/Run", "/TN", name], mayFail: false },
+    ];
   }
   if (platform === "darwin")
-    return {
-      steps: [{ argv: ["launchctl", "kickstart", "-k", `gui/${uid}/com.kitshn.daemon`], mayFail: false }],
-      fallback: [{ argv: ["launchctl", "bootstrap", `gui/${uid}`, file], mayFail: false }],
-    };
-  return {
-    steps: [{ argv: ["systemctl", "--user", "restart", "kitshn.service"], mayFail: false }],
-    fallback: [],
-  };
+    return [{ argv: ["/bin/sh", "-c", MAC_RESTART, `gui/${uid}`, file], mayFail: false, alone: true }];
+  return [{ argv: ["systemctl", "--user", "restart", "kitshn.service"], mayFail: false }];
 }
 
 export interface LogOptions {
