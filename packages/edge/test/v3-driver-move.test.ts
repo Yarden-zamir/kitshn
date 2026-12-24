@@ -1496,6 +1496,70 @@ describe("Site release recovery", () => {
     expect(await deletes(object)).toHaveLength(2);
   });
 
+  it("deploys after the person who approved the move left, and removes the app when somebody may", async () => {
+    const object = await seed();
+    const jo = { verifier: "person", externalId: "jo@example.com" } as const;
+    const share = { targetId: "deployments", who: "repo:acme/shop" } as const;
+    await inDb(object, (sql) => {
+      putMember(sql, { id: "jo", kind: "leaf", ...jo, body: { name: "Jo" } });
+      putWire(sql, wire("w-jo", { who: "jo" }));
+      putMember(sql, { id: "admins", kind: "set", body: { name: "Admins" } });
+      for (const id of ["ana", "jo"]) addMemberEdge(sql, "admins", id);
+      putWire(sql, wire("w-shop-room", { ...share, asks: "admins" }));
+    });
+    const input = toSite("web", ["web.example.com"]);
+    const { askId } = (await op(object, shop, "release.deploy", input)).body;
+    const yes = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+    expect((await op(object, jo, "ask.answer", { askId, ...yes })).body.ok).toBe(true);
+    await publish(object, shop, input);
+    expect((await op(object, ana, "member.delete", { memberId: "jo" })).body.ok).toBe(true);
+    const next = await publish(object, shop, { ...input, requestId: "next" });
+    expect(await finish(object, shop, next)).toBe("confirmed");
+    expect(await deletes(object)).toEqual([]);
+    await inDb(object, (sql) => putWire(sql, wire("w-shop-room", share)));
+    expect(await finish(object, shop, await publish(object, shop, { ...input, requestId: "third" }))).toBe(
+      "confirmed",
+    );
+    expect(await deletes(object)).toHaveLength(2);
+  });
+
+  it("removes the app from before with the same files again, once its deployer may", async () => {
+    const object = await seed();
+    const jo = { verifier: "person", externalId: "jo@example.com" } as const;
+    const may = (...ops: string[]) =>
+      inDb(object, (sql) => putWire(sql, wire("w-jo", { who: "jo", ops: ["release.deploy", ...ops] })));
+    await inDb(object, (sql) => putMember(sql, { id: "jo", kind: "leaf", ...jo, body: { name: "Jo" } }));
+    await may();
+    const input = toSite("web", ["web.example.com"]);
+    await publish(object, ana, input);
+    const local = { cardId: "web", manifest: { ...input.manifest, move: false } } as typeof input;
+    const first = await publish(object, jo, local);
+    expect(await finish(object, jo, first)).toBe("confirmed");
+    expect((await op(object, jo, "release.deploy", local)).body.data?.["revision"]).toBe(first.revision);
+    await may("cf-app.teardown");
+    expect(await finish(object, jo, await publish(object, jo, local))).toBe("confirmed");
+    expect(await deletes(object)).toHaveLength(2);
+  });
+
+  it("removes the app from before once, also when a share changes at that moment", async () => {
+    const object = await seed();
+    const input = toSite("api", ["api.example.com"]);
+    await publish(object, ana, input);
+    const next = await publish(object, ana, { ...input, requestId: "next" });
+    await runInDurableObject(stub(object), (kitshn, state) => {
+      kitshn.online.add("box");
+      kitshn.duringMachineCall = () => {
+        kitshn.duringMachineCall = null;
+        putWire(state.storage.sql, wire("w-new", { who: "everyone", level: "view" }));
+      };
+    });
+    await finish(object, ana, next);
+    expect(await finish(object, ana, await publish(object, ana, { ...input, requestId: "third" }))).toBe(
+      "confirmed",
+    );
+    expect(await removals(object)).toBe(1);
+  });
+
   it("removes each of two apps from before once", async () => {
     const object = await seed();
     const input = toSite("api", ["api.example.com"]);

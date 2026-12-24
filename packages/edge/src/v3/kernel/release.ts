@@ -486,6 +486,9 @@ export function releasePlugin(
     const rule = evaluateRule(graph, { caller: memberId, passkey, requirements: plan.requirements }, now);
     return (own || callerRepo(graph, memberId) === null) && rule.verdict === "run";
   }
+  /** The moves that this caller may finish, oldest first. */
+  const movesOf = (caller: PluginCaller, cardId: CardId) =>
+    openMoves(sql, cardId).filter((move) => mayRemove(caller, move));
   function verify(caller: PluginCaller, row: ReleaseRow, inspectOnly = false) {
     const { graph, card } = getCard(caller, row.card_id);
     const plan = planOf(row);
@@ -586,6 +589,8 @@ export function releasePlugin(
       const spec = decodeSpec(ask.spec);
       if (
         !spec.answer ||
+        // Who approved it, or their group, is gone.
+        ![spec.answer.by, ask.approver].every((id) => graph.members.has(id as MemberId)) ||
         (spec.publish && spec.answer.login !== loginOfMember(graph, spec.answer.by as MemberId)) ||
         spec.revoked ||
         spec.superseded ||
@@ -726,6 +731,8 @@ export function releasePlugin(
         active.caller === caller.memberId &&
         active.request_id.startsWith("local-") &&
         active.manifest === digest &&
+        // It went live without finishing a move, and this caller may do that now.
+        !(active.state === "confirmed" && movesOf(caller, cardId).length > 0) &&
         (await unchanged(caller, active))
       )
         return outcome(active);
@@ -1313,7 +1320,7 @@ export function releasePlugin(
       const finishes =
         hostnames.length > 0 &&
         (placeId === PLACE_EDGE_ID || plan.tunnelId !== null) &&
-        openMoves(sql, card.id).some((move) => mayRemove(caller, move));
+        movesOf(caller, card.id).length > 0;
       // A version from before pages had numbers counts as the first.
       const version = plan.page ? (live ? (planOf(live).version ?? 1) + 1 : 1) : undefined;
       sql.exec("INSERT OR REPLACE INTO site_heads(card_id,revision) VALUES (?,?)", card.id, row.revision);
@@ -1368,7 +1375,6 @@ export function releasePlugin(
       )) as { retired?: unknown } | undefined;
       if (result?.retired !== old.release) changed();
     }
-    still();
   }
 
   async function resume(caller: PluginCaller, input: Ref, manifest?: Manifest) {
@@ -1427,9 +1433,7 @@ export function releasePlugin(
         return { ...outcome(row), state: "routing" };
     }
     check();
-    // Oldest first, so its own move is the last one.
-    const moves =
-      plan.retire || plan.finishes ? openMoves(sql, card.id).filter((move) => mayRemove(caller, move)) : [];
+    const moves = plan.retire || plan.finishes ? movesOf(caller, card.id) : [];
     /** Its address answers from here on, so the files of older versions can go. */
     const reach = (state: "cleanup" | "confirmed", { revision }: ReleaseRow) => {
       const { rowsWritten } = sql.exec(
@@ -1445,11 +1449,13 @@ export function releasePlugin(
     for (const move of moves) {
       try {
         await removeApp(caller, move, check);
+        // That app is gone, whatever changed meanwhile.
+        reach("confirmed", move);
+        if (move.revision !== row.revision) check();
       } catch {
         // The same deploy, or the next one, tries it again.
         return outcome(rowOf(input));
       }
-      reach("confirmed", move);
     }
     reach("confirmed", row);
     return outcome(rowOf(input));
