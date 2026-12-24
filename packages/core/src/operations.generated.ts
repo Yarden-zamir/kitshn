@@ -460,7 +460,6 @@ export type AdapterOperations = {
         readonly startTimeout?: number;
         readonly timeout?: number;
         readonly offline?: boolean;
-        readonly secrets?: globalThis.ReadonlyArray<string>;
         readonly files?: globalThis.ReadonlyArray<string>;
         readonly notify?: "on-fail" | "always" | "never";
         readonly trustedAuthorsOnly?: boolean;
@@ -469,6 +468,7 @@ export type AdapterOperations = {
           readonly op: string;
           readonly input: { readonly [x: string]: Schema.Json };
         };
+        readonly secrets?: true | globalThis.ReadonlyArray<string>;
         readonly where: {
           readonly subject?: string | { readonly room: string };
           readonly match?: { readonly [x: string]: string | number | boolean | null };

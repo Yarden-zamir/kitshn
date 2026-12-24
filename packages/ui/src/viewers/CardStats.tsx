@@ -76,7 +76,7 @@ function CardStatsRead({ cardId, title, stats, health, read }: CardStatsProps) {
             <>
               {limits && (
                 <div className="stats-banner" role="note">
-                  <Tag tone="info">PREVIEW CAP</Tag>
+                  <Tag tone="info">PREVIEW LIMIT</Tag>
                   <span>
                     All previews of <span className="mono">{limits.group}</span> share{" "}
                     {[
@@ -105,8 +105,8 @@ function CardStatsRead({ cardId, title, stats, health, read }: CardStatsProps) {
                     {oomAtCap && limits?.memoryBytes != null && (
                       <>
                         {" "}
-                        It hit the shared memory cap of the previews ({memoryText(limits.memoryBytes)}): raise{" "}
-                        <span className="mono">previews.limits.memory</span>, or close older previews.
+                        It hit the shared memory limit of the previews ({memoryText(limits.memoryBytes)}):
+                        raise <span className="mono">previews.limits.memory</span>, or close older previews.
                       </>
                     )}
                   </span>
@@ -123,7 +123,7 @@ function CardStatsRead({ cardId, title, stats, health, read }: CardStatsProps) {
                 cap={
                   cpuCap === null
                     ? null
-                    : { value: cpuCap * 100, label: `Cap ${cpusText(cpuCap)} (100% is one core)` }
+                    : { value: cpuCap * 100, label: `Limit ${cpusText(cpuCap)} (100% is one core)` }
                 }
                 markers={markers}
               />
@@ -135,7 +135,7 @@ function CardStatsRead({ cardId, title, stats, health, read }: CardStatsProps) {
                 max={memCap ?? 0}
                 tone="violet"
                 format={memoryText}
-                cap={memCap === null ? null : { value: memCap, label: `Cap ${memoryText(memCap)}` }}
+                cap={memCap === null ? null : { value: memCap, label: `Limit ${memoryText(memCap)}` }}
                 markers={markers}
               />
               {data.containers.length > 0 && (

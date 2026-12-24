@@ -656,14 +656,14 @@ export interface SubscriptionOptions<E extends EventType> {
   /** A command of a machine event also runs while the machine is offline, and kitshn hears of it later. */
   readonly offline?: E extends LocalEventType ? boolean : never;
   /**
-   * Vault cards whose keys the command or function gets as variables. A command of a GitHub event gets them only for a
-   * commit on the default branch, and a subscription to pull requests takes none.
+   * Cards whose keys the command or function gets as variables, or `true` for the keys of the app itself. A command of a
+   * GitHub event gets them only for a commit on the default branch, and a subscription to pull requests takes none.
    */
-  readonly secrets?: readonly string[];
+  readonly secrets?: true | readonly string[];
   /**
    * The files that go into the GitHub release of the tag after the command passed, in this order. Patterns relative to
-   * the checkout, such as `["release/*.dmg", "release/latest-mac.yml"]`. One that finds nothing fails the run. The command only builds: it must not
-   * make the release, and it gets no GitHub token.
+   * the checkout, such as `["release/*.dmg", "release/latest-mac.yml"]`. One that finds nothing fails the run. The
+   * command only builds: it must not make the release, and it gets no GitHub token.
    */
   readonly files?: E extends "github.tagged" ? readonly string[] : never;
   /** When the subscriber hears of a delivery that ends; default `on-fail`. */
@@ -798,7 +798,7 @@ interface Previews {
 export type MemorySize = `${number}${"k" | "m" | "g"}`;
 
 /**
- * K-906: one cap for all the previews of a Compose app together. Production is never limited. Set `cpus`, `memory`,
+ * K-906: one limit for all the previews of a Compose app together. Production is never limited. Set `cpus`, `memory`,
  * or both. On a machine with no writable cgroup v2, each preview gets an even share instead, and the deploy says so.
  */
 export interface PreviewLimits {

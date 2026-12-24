@@ -161,7 +161,7 @@ export const statsOps = {
     level: "view",
     target: "compose",
     description:
-      "Read the CPU and memory of a Compose app over 1h, 6h or 24h (default 6h), its containers, its health, its preview cap and its deploys in the window.",
+      "Read the CPU and memory of a Compose app over 1h, 6h or 24h (default 6h), its containers, its health, the limit of its previews and its deploys in the window.",
     read: true,
     shows: STATS_SHOWS,
   }),

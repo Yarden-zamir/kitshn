@@ -34,7 +34,7 @@ You need the event's level on the card, or a Wire that names `event:<type>` (`ev
 - **A function of your recipe** on a machine: `async (event, ctx) => ...` in `kitshn.recipe.ts`. The CLI pins the function to the full Git revision of the deploy. Each attempt runs in a separate process. The machine uses Bun if installed, then falls back to Node 24 or later, searching the daemon's service `PATH` and standard install folders (`~/.bun/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, or `C:\Program Files\nodejs` on Windows). For Node, avoid Bun APIs and use only TypeScript that Node can strip. Machines without Bun or Node 24+ skip claiming recipe-function deliveries so another machine in `runOn` can take them; if every authorized machine in `runOn` is online without a supported runtime (or a claimed attempt finds none), the delivery stops until you install one and replay it. A later push changes the event data only. Deploy again to change the function. If no branch or tag of the repo holds the revision, the callback stops. Return `ack()`, `retry("1m")`, `snooze("10m")` (wait without spending an attempt) or `term("reason")`; returning nothing is `ack()`. Call `ctx.heartbeat(checkpoint)` in long work: it keeps a small JSON checkpoint for the next attempt (`ctx.checkpoint`), and answers `fenced` or `canceled` when you must stop. It needs a deploy from the GitHub repository, not `kitshn apply`.
 - **An op**, with no machine: kitshn runs `{ op, input }` as you. It may not be an op that grants access, edits the map or reads secrets (the same list as an Active Site op button). An op that needs an approval does not run.
 
-A command or a function runs on a machine of `runOn` where you hold `events.run` with `control`. That right starts nothing by itself: you cannot open a terminal or run a command with it. But whoever holds it writes the command that an event starts, so give it like the right to run commands. `secrets` names cards whose keys it gets as variables, read under your Wires each time it runs and never written to disk.
+A command or a function runs on a machine of `runOn` where you hold `events.run` with `control`. That right starts nothing by itself: you cannot open a terminal or run a command with it. But whoever holds it writes the command that an event starts, so give it like the right to run commands. `secrets` names cards whose keys it gets as variables, read under your Wires each time it runs and never written to disk. `secrets: true` in a recipe means the keys that you set on the app itself.
 
 ## In a recipe
 
@@ -92,7 +92,7 @@ build: subscribe({
   on: "github.tagged",
   runOn: ["mac-1", "mac-2"],
   run: 'scripts/build.sh "$KITSHN_SHA" "$KITSHN_TAG"',
-  secrets: ["signing"],
+  secrets: true, // The keys on the card of this app. Or name vault cards: ["signing"].
 }),
 ```
 
