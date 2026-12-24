@@ -233,6 +233,27 @@ describe("the daily check", () => {
     expect(due).toBeLessThanOrEqual(Date.now() + DAY);
   });
 
+  it("wakes a quiet kitshn, in an hour after a failure", async () => {
+    // Away from midnight, when daily work of its own is due.
+    passes(DAY - (Date.now() % DAY) + 6 * HOUR);
+    const object = await seed();
+    github.down = true;
+    await subscribe(object);
+    const wake = (app: boolean) =>
+      runInDurableObject(stub(object), (instance, { storage }) => {
+        const { githubApp } = instance as unknown as { githubApp: () => unknown };
+        if (!app) Object.assign(instance, { githubApp: () => null });
+        const next = instance["nextAlarm"](storage.sql, Date.now(), null) ?? Infinity;
+        Object.assign(instance, { githubApp });
+        return next;
+      });
+    const { at } = JSON.parse((await inDb(object, (sql) => getMeta(sql, "github_webhook")))!) as {
+      at: number;
+    };
+    expect(await wake(true)).toBe(at + HOUR);
+    expect(await wake(false)).toBeGreaterThan(at + HOUR);
+  });
+
   it("never happens without a subscription to an event of GitHub", async () => {
     const object = await seed();
     const other = { ...pushes, on: "job.ended", where: { subject: "notes" } };

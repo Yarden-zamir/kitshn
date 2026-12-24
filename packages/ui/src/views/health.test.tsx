@@ -424,6 +424,26 @@ describe("what counts as Fix now", () => {
   });
 });
 
+describe("the GitHub App", () => {
+  const url = "https://github.com/settings/apps/my-kitshn/permissions";
+  const gap = { text: "GitHub does not tell kitshn about pushes yet. Tick Push on", url };
+  const found = (github: HealthInput["github"]) =>
+    only("github_webhook", healthIssues(input({ github: github ?? null })));
+
+  it("is one entry for each page of GitHub, with a link to it", () => {
+    expect(found([gap, { ...gap, url: `${url}/2` }])).toMatchObject([
+      {
+        when: "later",
+        text: "GitHub does not tell kitshn about pushes yet. Tick Push on GitHub.",
+        fix: { kind: "link", label: "Open GitHub", href: url },
+      },
+      { fix: { href: `${url}/2` } },
+    ]);
+    expect(found([])).toEqual([]);
+    expect(found(null)).toEqual([]);
+  });
+});
+
 describe("the copies of kitshn", () => {
   const DAYS = 24 * HOUR;
   const last = (at: number) => ({ at, bytes: 1, unknown: [] });

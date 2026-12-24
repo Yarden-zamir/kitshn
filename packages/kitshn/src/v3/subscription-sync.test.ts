@@ -106,7 +106,11 @@ describe("syncSubscriptions", () => {
     other: { service: { command: ["y"] }, subscriptions: { kept: spec("kept") } },
   } as unknown as Apps;
 
-  const fake = (repoCards: readonly string[], existing: readonly SubscriptionView[]) => {
+  const fake = (
+    repoCards: readonly string[],
+    existing: readonly SubscriptionView[],
+    replaced: object = { changed: 3 },
+  ) => {
     const calls: [string, unknown][] = [];
     const answers: Record<string, unknown> = {
       "state.read": {
@@ -119,7 +123,7 @@ describe("syncSubscriptions", () => {
         })),
       },
       "subscriptions.list": { subscriptions: existing },
-      "subscriptions.replace": { changed: 3 },
+      "subscriptions.replace": replaced,
     };
     const client = {
       server: "https://k.example",
@@ -141,6 +145,33 @@ describe("syncSubscriptions", () => {
       },
     };
   };
+
+  it("says what GitHub still lacks in each deploy, also in one that changes nothing", async () => {
+    const line = "GitHub does not tell kitshn about pushes yet. Tick Push on https://github.com/x.";
+    const pushed = (on: string) =>
+      ({
+        app: {
+          service: { command: ["x"] },
+          subscriptions: { ci: { on, where: {}, runOn: "mac-1", handler: { kind: "command", run: "make" } } },
+        },
+      }) as unknown as Apps;
+    for (const [on, says] of [
+      ["github.pushed", [`kitshn: ${line}`]],
+      ["service.crashed", []],
+    ] as const) {
+      const first = fake(["repo-1"], []);
+      await syncSubscriptions(first.client, io().io, pushed(on), { app: "app-card" }, APP, null);
+      const sent = first.calls.find(([name]) => name === "subscriptions.replace")?.[1] as {
+        specs: SubscriptionSpec[];
+      };
+      const again = fake(["repo-1"], [view("s-ci", "m-me", sent.specs[0]!)], { changed: 0, github: [line] });
+      const { lines, io: cliIo } = io();
+      expect(await syncSubscriptions(again.client, cliIo, pushed(on), { app: "app-card" }, APP, null)).toBe(
+        "ok",
+      );
+      expect(lines).toEqual({ out: [], err: says });
+    }
+  });
 
   it("fills the subject, the repo card of a function and the recipe marker, and keeps skipped apps", async () => {
     const { client, calls } = fake(
