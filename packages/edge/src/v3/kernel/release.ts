@@ -489,13 +489,24 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     }
     return { graph, card, plan, needsProof };
   }
+  /** The last request that held: until the database changes or a share ends, so many files read the shares once. */
+  let held: { readonly id: string; readonly changes: number; readonly until: number } | null = null;
+  function holds(id: string) {
+    const [changes, now] = [store.totalChanges(sql), Date.now()];
+    if (held?.id === id && held.changes === changes && now < held.until) return true;
+    if (config.combined?.()?.holds(id) !== true) return false;
+    const { until } = sql
+      .exec<{ until: number | null }>("SELECT min(ends_at) AS until FROM wires WHERE ends_at>?", now)
+      .one();
+    held = { id, changes, until: until ?? Infinity };
+    return true;
+  }
   /** Until it goes live, both approvals must hold. After that, the caller still needs a share that covers a deploy. */
   function combinedStands(caller: PluginCaller, row: ReleaseRow, plan: Plan) {
-    const requests = config.combined?.();
     if (
-      !(row.current
-        ? requests?.readers(caller.memberId, plan.requirements)
-        : requests?.holds(plan.combinedId!))
+      row.current
+        ? !config.combined?.()?.readers(caller.memberId, plan.requirements)
+        : !holds(plan.combinedId!)
     )
       changed();
     return false;

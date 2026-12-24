@@ -253,7 +253,8 @@ scenario("both approvers read one request, and the deploy goes live once", async
   expect(await f.deploy({ "index.html": "two" })).toMatchObject({ ok: false, identityRequest: true });
 });
 
-const DAY = 24 * 60 * 60 * 1000;
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
 const CHANGED = { ok: false, error: { code: "refused", message: expect.stringContaining(RELEASE_CHANGED) } };
 const asks = { ok: false, askId: expect.any(String) };
 
@@ -334,6 +335,7 @@ describe.each([
     "the clean-up ended it": async (f) =>
       f.sql.exec("UPDATE site_releases SET plan=json_set(plan,'$.cancelled','ended'), files=NULL"),
     "somebody else got a share": async (f) => f.shareWith("kim"),
+    "a share of somebody else ended": async (f) => f.advance(HOUR),
     "another version went live": async (f) => {
       const { revision } = (await f.deploy({ "index.html": "owner" }, undefined, "owner")).data;
       await f.upload(revision, { "index.html": "owner" }, "owner");
@@ -345,6 +347,7 @@ describe.each([
   };
   for (const [what, happens] of Object.entries(meanwhile))
     stops(`while ${what} never goes live`, async (f) => {
+      if (what === "a share of somebody else ended") f.shareWith("kim", { endsAt: Date.now() + HOUR });
       await f.approved();
       const { revision } = (await f.deploy()).data;
       await f.upload(revision);
