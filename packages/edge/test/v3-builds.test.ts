@@ -135,20 +135,19 @@ describe("one request", () => {
   });
 
   it("names every start, a filter and the workflow of the fallback", async () => {
-    const dispatch = { cardId: CARD, workflow: "mac-build.yml" };
     const askId = await asks(object, run(2), [
       build({ secrets: undefined, where: { subject: CARD, match: { tag: "v1" } } }),
       build({
         on: "github.pushed",
         secrets: undefined,
-        fallback: { when: "all-offline", op: "github.dispatch", input: dispatch },
+        fallback: "mac-build.yml",
         recipe: { source: SOURCE, name: "main" },
       }),
     ]);
     const { effects } = (await view(object, askId))!;
     expect(effects).toContain("Starts when somebody pushes a tag to acme/shop, only if tag is v1.");
     expect(effects).toContain("Starts when somebody pushes to acme/shop.");
-    expect(effects).toContain("GitHub runs the workflow mac-build.yml while no machine is online.");
+    expect(effects).toContain("GitHub runs the workflow mac-build.yml when no machine can.");
     expect(effects.join()).not.toContain("keys");
   });
 
@@ -183,7 +182,12 @@ describe("one request", () => {
     expect([await lacks(object), await lacks(object, ana)]).toEqual([true, false]);
     // Until somebody says yes, it is passed over like a machine that is gone.
     await online("m-c" as CardId);
-    expect(await stub(object).githubWebhook("d-c", tag("777"))).toMatchObject({ deliveries: 0 });
+    expect(await stub(object).githubWebhook("d-c", tag("777"))).toMatchObject({ deliveries: 1 });
+    expect(
+      await inDb(object, (sql) =>
+        sql.exec("SELECT state, error FROM deliveries WHERE event_id = 'd-c'").one(),
+      ),
+    ).toEqual({ state: "failed", error: "No machine is online that can run it." });
     await online("m-a" as CardId);
     expect(await stub(object).githubWebhook("d-a", tag("777"))).toMatchObject({ deliveries: 1 });
     // The change goes live at once, and the answer carries the request.
@@ -512,7 +516,6 @@ describe("its own repository", () => {
     const any = build({
       on: "github.pr_synced",
       handler: { kind: "op", op: "github.dispatch", input: { cardId: CARD, workflow: "ci.yml" } },
-      trustedAuthorsOnly: false,
       runOn: undefined,
       secrets: undefined,
     });
@@ -522,7 +525,8 @@ describe("its own repository", () => {
       const repo = { repo: "acme/shop", repoId: "777", blockedActors: ["eve"] };
       putCard(sql, card("code", { roomId: "team", capabilities: { repo } }));
     });
-    expect((await trusted("d-6")).filter((each) => !each)).toHaveLength(1);
+    // One that is not trusted starts nothing.
+    expect(await trusted("d-6")).toEqual([true]);
   });
 
   it("lets only a deploy say which repository an app belongs to", async () => {

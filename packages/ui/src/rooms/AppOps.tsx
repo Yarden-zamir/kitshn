@@ -66,19 +66,24 @@ export interface CardOpsProps {
   /** Changes when a job of the card moves, so the jobs load again. */
   readonly refreshKey: string;
   readonly onRemoved: (cardId: CardId) => void;
+  /** The Job of the run that a link names. */
+  readonly linked?: JobId | null;
 }
 
 /** Problems, Actions, Deploys / Jobs, and the lifecycle action of an app card. */
 export function CardOps(props: CardOpsProps) {
-  const { card, source, jobs: jobsSource, refreshKey, onRemoved } = props;
+  const { card, source, jobs: jobsSource, refreshKey, onRemoved, linked = null } = props;
   const problems = useLoad((call) => source.diagnostics(card.id, call), `${card.id} ${refreshKey}`);
   const { state, reload } = problems;
-  const jobs = useLoad(
-    async (call) => pluginData(await jobsSource.list(card.id, call)) as ExecOpOutput<"jobs.list">,
-    `${card.id} ${refreshKey}`,
-  );
+  const jobs = useLoad(async (call) => {
+    const listed = pluginData(await jobsSource.list(card.id, call)) as ExecOpOutput<"jobs.list">;
+    if (linked === null || listed.jobs.some(({ jobId }) => jobId === linked)) return listed;
+    // The list holds only the newest Jobs.
+    const old = pluginData(await jobsSource.get(card.id, linked, call)) as ExecOpOutput<"jobs.get">;
+    return { ...listed, jobs: [...listed.jobs, old] };
+  }, `${card.id} ${refreshKey}`);
   /** The Job whose output shows. */
-  const [open, setOpen] = useState<JobId | null>(null);
+  const [open, setOpen] = useState<JobId | null>(linked);
   const app = appKindOf(card);
   const locked = [problems, jobs].find((each) => each.locked);
   return (

@@ -7,36 +7,71 @@ import type { ExecutionTarget } from "./jobs.ts";
 import { opButtonOpProblem } from "./active-site.ts";
 import { EVENT_TYPES, EventRegistry, eventFields, namesCommit, type EventType } from "./events.ts";
 
-/** An edge operation has no process, checkout or credentials. Only a machine target carries a machine handler. */
+/**
+ * Where a delivery runs. An edge operation has no process, checkout or credentials. `edge-fallback`: GitHub Actions runs
+ * the workflow (the name is older than that).
+ */
 export type DeliveryTarget =
   | { readonly kind: "machine"; readonly handler: MachineHandler }
-  | {
-      readonly kind: "edge-op" | "edge-fallback";
-      readonly handler: Pick<Extract<Handler, { kind: "op" }>, "op" | "input">;
-    };
+  | { readonly kind: "edge-op"; readonly handler: Pick<Extract<Handler, { kind: "op" }>, "op" | "input"> }
+  | { readonly kind: "edge-fallback"; readonly workflow: string };
+
+type AnyEvent = { readonly type: EventType; readonly data: unknown };
+
+/**
+ * A pull request that starts nothing (events/strangers). The code of somebody whom the repo card does not trust reaches
+ * neither a machine nor a workflow with the rights of the repo. No branch of the repo holds the code of any fork, so
+ * nothing here could build it either.
+ */
+export function startsNothing(handler: Pick<Handler, "kind">, event: AnyEvent): boolean {
+  if (event.type !== "github.pr_synced") return false;
+  const { trusted, fork } = (event.data ?? {}) as { readonly trusted?: unknown; readonly fork?: unknown };
+  return trusted !== true || (handler.kind !== "op" && fork !== false);
+}
 
 export function deliveryTarget(
   kind: ExecutionTarget,
   spec: SubscriptionSpec,
-  event: { readonly type: EventType; readonly data: unknown },
+  event: AnyEvent,
 ): DeliveryTarget | null {
   const { handler, fallback } = spec;
-  const untrusted =
-    event.type === "github.pr_synced" && (event.data as { trusted?: unknown } | null)?.trusted !== true;
-  if (kind === "edge-fallback") {
-    if (!fallback || (fallback.when === "untrusted-fork") !== untrusted) return null;
-    return { kind, handler: fallback };
-  }
-  if (kind === "edge-op")
-    return handler.kind === "op" && (!untrusted || spec.trustedAuthorsOnly === false)
-      ? { kind, handler }
-      : null;
-  if (kind !== "machine" || untrusted || handler.kind === "op") return null;
+  if (startsNothing(handler, event)) return null;
+  if (kind === "edge-fallback") return fallback === undefined ? null : { kind, workflow: fallback };
+  if (kind === "edge-op") return handler.kind === "op" ? { kind, handler } : null;
+  if (handler.kind === "op") return null;
   if (handler.kind === "command") return { kind, handler };
   return handler.revision === undefined
     ? null
     : { kind, handler: { ...handler, revision: handler.revision } };
 }
+
+/** The payload fields that hold the name of a branch or a tag. Git allows no `*` in one. */
+const NAMES: ReadonlySet<string> = new Set(["branch", "tag", "baseRef", "headRef"]);
+
+/** Whether `text` fits `pattern`, where `*` stands for any text, also none. Linear for each `*`. */
+function fits(pattern: string, text: string): boolean {
+  const [first = "", ...rest] = pattern.split("*");
+  if (rest.length === 0) return pattern === text;
+  if (!text.startsWith(first)) return false;
+  const last = rest.pop()!;
+  let from = first.length;
+  for (const part of rest) {
+    const at = text.indexOf(part, from);
+    if (at === -1) return false;
+    from = at + part.length;
+  }
+  return text.length - last.length >= from && text.endsWith(last);
+}
+
+/** Whether an event has each value of `where.match`. */
+export const matchesEvent = (match: Readonly<Record<string, unknown>> | undefined, data: unknown): boolean =>
+  Object.entries(match ?? {}).every(([field, wanted]) => {
+    if (typeof data !== "object" || data === null) return false;
+    const value = (data as Record<string, unknown>)[field];
+    return NAMES.has(field) && typeof wanted === "string" && typeof value === "string"
+      ? fits(wanted, value)
+      : value === wanted;
+  });
 
 /** The events that a machine fires on its own, also offline: the only ones that take `offline`. */
 const LOCAL_EVENTS = EVENT_TYPES.filter((type) => EventRegistry[type].local === true);
@@ -59,12 +94,7 @@ export interface SubscriptionShape {
   readonly concurrency?: { readonly key?: string };
   readonly debounce?: { readonly key?: string };
   readonly throttle?: { readonly key?: string };
-  readonly trustedAuthorsOnly?: boolean;
-  readonly fallback?: {
-    readonly when: "all-offline" | "untrusted-fork";
-    readonly op: string;
-    readonly input?: unknown;
-  };
+  readonly fallback?: string;
 }
 
 /**
@@ -100,8 +130,8 @@ function templatesOf(value: unknown, path: string): { readonly path: string; rea
 }
 
 /**
- * The input of an op handler or fallback for one event: each `{event.<field>}` in a string takes that field of the
- * payload as text (null as an empty string). The rules allow only `TEMPLATE_FIELDS` that the event has.
+ * The input of an op handler for one event: each `{event.<field>}` in a string takes that field of the
+ * payload as text (an empty string for null and for a field that this event leaves out). The rules allow only `TEMPLATE_FIELDS` that the event has.
  */
 export function eventInput(input: unknown, data: unknown): Readonly<Record<string, unknown>> {
   const payload = (typeof data === "object" && data !== null ? data : {}) as Readonly<
@@ -110,7 +140,7 @@ export function eventInput(input: unknown, data: unknown): Readonly<Record<strin
   const fill = (value: unknown): unknown =>
     typeof value === "string"
       ? value.replace(TEMPLATE, (whole, field: string) => {
-          if (!TEMPLATE_FIELDS.has(field) || !Object.hasOwn(payload, field)) return whole;
+          if (!TEMPLATE_FIELDS.has(field)) return whole;
           const item = payload[field] ?? "";
           return typeof item === "string" || typeof item === "number" || typeof item === "boolean"
             ? String(item)
@@ -123,6 +153,10 @@ export function eventInput(input: unknown, data: unknown): Readonly<Record<strin
           : value;
   return fill(input) as Readonly<Record<string, unknown>>;
 }
+
+/** Whether a machine runs it for a commit of GitHub, so that the commit shows how it ended. */
+export const buildsCommit = (spec: Pick<SubscriptionShape, "on" | "handler">): boolean =>
+  spec.handler.kind !== "op" && namesCommit(spec.on);
 
 /** Whether each machine gets one chance to run it, and a failure is the result: a command that builds a commit. */
 export const oneChance = (spec: Pick<SubscriptionShape, "on" | "handler">): boolean =>
@@ -181,52 +215,20 @@ export function subscriptionShapeProblems(
       message:
         "A subscription to pull requests gets no keys. They go only to a commit on the default branch: use github.pushed or github.tagged.",
     });
-  if (spec.trustedAuthorsOnly !== undefined && spec.on !== "github.pr_synced")
+  if (spec.fallback !== undefined && !oneChance(spec))
     problems.push({
-      path: "trustedAuthorsOnly",
-      message: "trustedAuthorsOnly is for github.pr_synced, the only event of a pull request.",
+      path: "fallback",
+      message:
+        "fallback names a workflow that builds a commit, so it is for a command of github.pushed, github.tagged or github.pr_synced.",
     });
-  // Fail closed: the code of a pull request whose author the repo card does not trust never runs on a machine.
-  if (spec.trustedAuthorsOnly === false && handler.kind !== "op")
+  if (spec.fallback !== undefined && spec.catchUp === true)
     problems.push({
-      path: "trustedAuthorsOnly",
-      message: `A ${handler.kind} handler runs on a machine, so it never runs for an untrusted pull request: only an op handler may say trustedAuthorsOnly: false. Use fallback with when: "untrusted-fork" to run an op such as github.dispatch for one.`,
+      path: "catchUp",
+      message: "catchUp waits for a machine, and a fallback starts at once without one: choose one.",
     });
-  const { fallback } = spec;
-  if (fallback !== undefined) {
-    // The same ops as an op handler, checked again before each run.
-    if (opButtonOpProblem(fallback.op) !== null)
-      problems.push({ path: "fallback.op", message: `A fallback may not run ${fallback.op}.` });
-    if (fallback.when === "all-offline" && handler.kind === "op")
-      problems.push({
-        path: "fallback.when",
-        message: "An op handler runs in kitshn with no machine, so it is never all-offline.",
-      });
-    if (fallback.when === "all-offline" && spec.catchUp === true)
-      problems.push({
-        path: "catchUp",
-        message:
-          "catchUp keeps a run for when a machine comes back, and an all-offline fallback runs an op now: choose one.",
-      });
-    if (fallback.when === "untrusted-fork" && spec.on !== "github.pr_synced")
-      problems.push({
-        path: "fallback.when",
-        message: "untrusted-fork is for github.pr_synced, the only event of a pull request.",
-      });
-    if (fallback.when === "untrusted-fork" && spec.trustedAuthorsOnly === false)
-      problems.push({
-        path: "fallback.when",
-        message:
-          "With trustedAuthorsOnly: false the handler runs for every pull request, so an untrusted-fork fallback never runs.",
-      });
-  }
-  const inputs: [string, unknown][] = [
-    ...(handler.kind === "op" ? [["handler.input", handler.input] as [string, unknown]] : []),
-    ...(spec.fallback === undefined ? [] : [["fallback.input", spec.fallback.input] as [string, unknown]]),
-  ];
   const offered = fields.filter((each) => TEMPLATE_FIELDS.has(each));
-  for (const [base, input] of inputs)
-    for (const { path, field } of templatesOf(input, base))
+  if (handler.kind === "op")
+    for (const { path, field } of templatesOf(handler.input, "handler.input"))
       if (!offered.includes(field))
         problems.push({
           path,

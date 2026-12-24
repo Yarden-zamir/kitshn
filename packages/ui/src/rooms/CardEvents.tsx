@@ -1,7 +1,7 @@
 // The Events section of a card panel (docs/v3/architecture.md section 1.6): the subscriptions about the card or its
 // Room, each with what it runs and where, and their deliveries newest first with a state badge, the attempts and the
-// error. The subscriber replays a delivery that ended; anyone who sees one cancels it while it is open. The Worker
-// decides each of them again.
+// error. The subscriber replays a delivery that ended, and whoever controls a repo card builds its commits again; anyone
+// who sees one cancels it while it is open. The Worker decides each of them again.
 import type { Card, DeliveryView, Graph, MemberId, SubscriptionView } from "@kitshn/core/client";
 import { placeLabel } from "./face.ts";
 import { useState } from "react";
@@ -185,11 +185,17 @@ function SubscriptionRow(props: {
           {typeof subject !== "string" && (
             <Tag tone="stone">{`Room ${graph.rooms.get(subject.room as Card["roomId"])?.name ?? subject.room}`}</Tag>
           )}
-          {spec.fallback !== undefined && <Tag tone="info">{`fallback ${spec.fallback.when}`}</Tag>}
           {spec.offline === true && <Tag tone="accent">offline</Tag>}
         </span>
         <span className="ops-meta mono card-ops-wrap">{handlerText(subscription)}</span>
         <span className="muted ops-meta">{`on ${runOnText(graph, subscription)} · by ${owner}`}</span>
+        {spec.fallback !== undefined && (
+          <span className="muted ops-meta">
+            {"Without a machine: "}
+            <span className="mono">{spec.fallback}</span>
+            {" on GitHub Actions"}
+          </span>
+        )}
         {props.starts !== null && (
           <p className="everyone-danger" role="note">
             {props.starts}
@@ -221,9 +227,22 @@ function DeliveryRow(props: {
         <span className="card-panel-row card-events-tags">
           <Tag tone={badge.tone}>{badge.text}</Tag>
           <Tag tone="violet">{delivery.event.type}</Tag>
-          {delivery.fallback && <Tag tone="info">fallback</Tag>}
+          {delivery.fallback && <Tag tone="info">GitHub Actions</Tag>}
           {delivery.event.depth > 0 && <Tag tone="plain">{`depth ${delivery.event.depth}`}</Tag>}
         </span>
+        {delivery.check !== undefined && (
+          <span className="ops-meta card-ops-wrap">
+            {delivery.check.title}
+            {delivery.check.url !== undefined && (
+              <>
+                {" · "}
+                <a href={delivery.check.url} target="_blank" rel="noreferrer">
+                  Open the run ↗
+                </a>
+              </>
+            )}
+          </span>
+        )}
         {upload !== null && (
           <span className="ops-meta card-ops-wrap">
             {/* A visitor chose the name: `bdi` keeps its direction marks away from the size. */}
@@ -233,13 +252,15 @@ function DeliveryRow(props: {
         <span className="muted ops-meta">
           {when(delivery.event.time)}
           {attempts === null ? "" : ` · ${attempts}`}
-          {delivery.placeId === null ? "" : ` · on ${placeLabel(props.graph, delivery.placeId)}`}
+          {delivery.placeId === null || delivery.fallback
+            ? ""
+            : ` · on ${placeLabel(props.graph, delivery.placeId)}`}
         </span>
         {delivery.error !== null && <span className="ops-meta mono card-ops-wrap">{delivery.error}</span>}
       </div>
       {props.replay && (
         <Button size="sm" disabled={props.busy} onClick={props.onReplay}>
-          Replay
+          {delivery.check === undefined ? "Replay" : "Run again"}
         </Button>
       )}
       {canCancel(delivery) && (

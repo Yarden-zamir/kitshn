@@ -107,6 +107,7 @@ import { nodeTryDeps, tryApp } from "./try.ts";
 import { gitCred } from "./git-cred.ts";
 import { mcpStdio } from "./mcp-stdio.ts";
 import { syncRun } from "./sync-run.ts";
+import { fallbackProblems } from "./fallback-workflow.ts";
 import { syncSubscriptions } from "./subscription-sync.ts";
 import { toolArguments, toolCall, toolList, type McpTarget } from "./tool.ts";
 import { send } from "./send.ts";
@@ -1647,6 +1648,7 @@ async function deploy(
   // Only the GitHub repo can save its recipe. A local call can raise an Ask that cannot succeed.
   if (production && (io.env["GITHUB_ACTIONS"] === "true" || hasOidc(io.env)))
     await saveRecipe(client, io, loaded, cards, Object.keys(deployParams.values));
+  if (production) for (const line of fallbackProblems(dir, apps)) io.err(`kitshn: warning: ${line}`);
   const synced = production
     ? await syncSubscriptions(
         client,

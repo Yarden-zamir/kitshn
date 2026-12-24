@@ -82,17 +82,22 @@ export function cardEvents(
   return { subscriptions, deliveries, locked };
 }
 
-// The client import of the core is type-only, so the states of `REPLAYABLE` (edge pubsub.ts) and
+// The client import of the core is type-only, so the states that `replay` of edge pubsub.ts takes and
 // `OPEN_DELIVERY_STATES` are written here again; `events.test.ts` checks them against `DELIVERY_STATES` of the core.
-/** The final states that `deliveries.replay` runs again; a delivery that succeeded runs no more. */
+/** The final states that `deliveries.replay` runs again. */
 const REPLAYABLE: ReadonlySet<DeliveryState> = new Set(["failed", "dead", "canceled", "dropped"]);
 
-/** Replay runs the handler again under the subscriber's Wires, so only the subscriber replays (K-2111). */
+/**
+ * Replay runs the handler again under the subscriber's Wires, so only the subscriber replays (K-2111). A build of a
+ * commit starts again for whoever controls the card, which is who sees it here, also after it passed.
+ */
 export const canReplay = (delivery: DeliveryView, subscription: SubscriptionView, viewer: MemberId) =>
-  REPLAYABLE.has(delivery.state) &&
-  subscription.owner === viewer &&
-  delivery.subscriptionVersion === subscription.version &&
-  delivery.executions.at(-1)?.state !== "stopping";
+  delivery.executions.at(-1)?.state !== "stopping" &&
+  (delivery.check !== undefined
+    ? !canCancel(delivery)
+    : REPLAYABLE.has(delivery.state) &&
+      subscription.owner === viewer &&
+      delivery.subscriptionVersion === subscription.version);
 
 /** A delivery that is open cancels; a running handler learns it at its next heartbeat. */
 export const canCancel = (delivery: DeliveryView) =>

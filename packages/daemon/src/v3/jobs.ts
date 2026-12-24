@@ -146,6 +146,9 @@ function readSpool(file: string, from: number, max: number): Uint8Array {
   }
 }
 
+/** Hears the output of a Job from its first byte, whoever attaches meanwhile. */
+export type JobEar = (bytes: Uint8Array, channel: "stdout" | "stderr") => void;
+
 /** A running Job of this daemon: the connection to its shim. */
 export class JobHandle {
   #socket: Socket | null = null;
@@ -160,6 +163,7 @@ export class JobHandle {
     readonly jobId: JobId,
     readonly folder: string,
     private readonly log: (text: string) => void,
+    private readonly ear?: JobEar,
   ) {
     this.ended = new Promise((resolve) => (this.#settle = resolve));
   }
@@ -203,9 +207,10 @@ export class JobHandle {
       socket.pause();
       queue = queue.then(async () => {
         for (const frame of frames) {
-          if (frame.channel === "stdout" || frame.channel === "stderr")
+          if (frame.channel === "stdout" || frame.channel === "stderr") {
+            this.ear?.(frame.bytes, frame.channel);
             await this.#sink?.output(frame.bytes, frame.channel).catch(() => {});
-          else if (frame.channel === "exit") {
+          } else if (frame.channel === "exit") {
             sawExit = true;
             this.#end({ jobId: this.jobId, code: frame.code, signal: frame.signal, endedAt: Date.now() });
             // The shim waits for this close before it exits, so it never cuts output that the daemon has not read.
@@ -349,10 +354,10 @@ export class Jobs {
    * Starts the process of a Job in a new job-shim, with its output going to `sink` from the first byte. Resolves once
    * the process runs; throws with the reason when it could not start, after it recorded that end.
    */
-  async start(jobId: JobId, process: JobProcess, sink?: JobSink): Promise<JobHandle> {
+  async start(jobId: JobId, process: JobProcess, sink?: JobSink, ear?: JobEar): Promise<JobHandle> {
     const folder = this.#newFolder(jobId);
     try {
-      return await this.#startShim(jobId, process, folder, sink);
+      return await this.#startShim(jobId, process, folder, sink, ear);
     } catch (error) {
       // Command resolution or spawn can fail before the shim writes anything.
       if (!existsSync(join(folder, JOB_FILES.info))) this.closeSession(jobId, { code: null, signal: null });
@@ -360,7 +365,13 @@ export class Jobs {
     }
   }
 
-  async #startShim(jobId: JobId, process: JobProcess, folder: string, sink?: JobSink): Promise<JobHandle> {
+  async #startShim(
+    jobId: JobId,
+    process: JobProcess,
+    folder: string,
+    sink?: JobSink,
+    ear?: JobEar,
+  ): Promise<JobHandle> {
     const spec: ShimSpec = { jobId, ...process };
     const shim = Bun.spawn([...(await this.options.shimCommand()), "job-shim", folder], {
       stdin: "pipe",
@@ -421,7 +432,7 @@ export class Jobs {
       this.#report(jobId, folder);
       throw new Error(error);
     }
-    const handle = new JobHandle(jobId, folder, this.options.log);
+    const handle = new JobHandle(jobId, folder, this.options.log, ear);
     if (sink !== undefined) handle.attach(sink);
     // A shim that went at once (a short program, with no daemon to wait for) left its end on disk.
     if (!(await handle.connect())) void handle.recheck();

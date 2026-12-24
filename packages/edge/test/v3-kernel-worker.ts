@@ -411,7 +411,7 @@ export class TestKitshnV3 extends KitshnV3 {
         const failure = github.readFailures.shift();
         if (failure) return Promise.reject(failure);
         const ended = !github.running.has(runId);
-        return Promise.resolve({ attempt: attempt(), ended, succeeded: false });
+        return Promise.resolve({ attempt: attempt(), ended, succeeded: false, conclusion: null });
       },
       start: () => {
         const failure = github.failures.shift();
@@ -421,6 +421,7 @@ export class TestKitshnV3 extends KitshnV3 {
         github.attempts.set(runId, attempt() + 1);
         return failure === "lost" ? Promise.reject(new Error("socket closed")) : Promise.resolve(true);
       },
+      cancel: () => Promise.resolve(),
     };
   }
 

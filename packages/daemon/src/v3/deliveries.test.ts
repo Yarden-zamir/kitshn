@@ -116,6 +116,27 @@ describe("delivery worker", () => {
     SHIM.timeout,
   );
 
+  it("sends what the run printed with its end, and nothing for a run that somebody stopped", async () => {
+    const said = { log: "make: failed", notes: [] };
+    const leases = [lease("d1", "x"), lease("d2", "x")];
+    const { ops, callsOf } = fakeOps(leases, {
+      "deliveries.heartbeat": ({ deliveryId }) => ({ status: deliveryId === "d2" ? "canceled" : "ok" }),
+    });
+    const command: DeliveryHandler = async (run) => {
+      run.printed(said);
+      await run.heartbeat();
+      return { _tag: "exited", code: 2, signal: null };
+    };
+    const handlers = { command, recipe: noRecipe };
+    const worker = new DeliveryWorker({ ops, files: noFiles, handlers, log: () => {} });
+    worker.wake();
+    await worker.idle();
+    expect(callsOf("deliveries.complete").map(({ input }) => input)).toEqual([
+      { deliveryId: "d1", attempt: 1, outcome: { _tag: "exited", code: 2, signal: null }, printed: said },
+    ]);
+    expect(callsOf("deliveries.stopped")).toHaveLength(1);
+  });
+
   it("holds a place for each claim, and claims nothing while the daemon replaces itself", async () => {
     const { ops, callsOf } = fakeOps([lease("d1", "x")]);
     let updating = true;

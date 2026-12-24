@@ -25,6 +25,7 @@ import {
   type App,
   type Apps,
 } from "./recipe.ts";
+import { fallbackProblems } from "./fallback-workflow.ts";
 import { siteTypes } from "./site-types.ts";
 import { localEnvValue } from "./env.ts";
 import { buildRecipeDeclarations } from "./recipe-dts-build.ts";
@@ -271,6 +272,10 @@ export async function check(
         `${key}.queries.${name}: requires ${queryLevel(query)}${query.level === undefined ? " (default)" : ""}. Collection rules do not filter named SQL. Use collection.list for scoped rows.`,
       );
     for (const line of composeAccessLines(key, app)) io.out(line);
+  }
+  for (const line of fallbackProblems(dir, loaded.apps)) {
+    io.err(`kitshn: ${line}`);
+    ok = false;
   }
   if (client === null || context === null) return ok;
 

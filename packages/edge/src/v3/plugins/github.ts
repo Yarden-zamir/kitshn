@@ -484,7 +484,10 @@ export const githubAppClient = (app: GitHubApp): GitHubAppClient => ({
   },
   resolveRepo: (repo) => resolveRepo(app, repo),
   setCheckRun: (repoId, request) => writeCheckRun(app, repoId, request),
-  dispatch: (repoId, workflow, ref, inputs) => dispatchWorkflow(app, repoId, ref, workflow, inputs),
+  async dispatch(repoId, workflow, ref, inputs) {
+    const { run: _, ...started } = await dispatchWorkflow(app, repoId, ref, workflow, inputs);
+    return started;
+  },
   deleteRunLogs: (repo, runId) => deleteWorkflowRunLogs(app, repo.repoId, runId),
 });
 

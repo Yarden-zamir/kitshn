@@ -14,6 +14,7 @@ import {
   type MemberId,
 } from "@kitshn/core/client";
 import type { CallOpOptions } from "../lib/op.ts";
+import { getJson } from "../lib/kernel.ts";
 import { BACKGROUND, callExecOp, type ExecOpResult, type ReadCall } from "../lib/plugin-op.ts";
 import {
   httpSessions,
@@ -30,6 +31,9 @@ type Options = Pick<CallOpOptions, "passkey" | "intent" | "interactive">;
 
 export interface JobsSource {
   readonly list: (cardId: CardId, call?: ReadCall) => Promise<ExecOpResult<"jobs.list">>;
+  readonly get: (cardId: CardId, jobId: JobId, call?: ReadCall) => Promise<ExecOpResult<"jobs.get">>;
+  /** The card of the run that the check of a commit links to, and its Job once it started. Throws when there is none. */
+  readonly ofRun: (run: string) => Promise<{ readonly cardId: CardId; readonly jobId: JobId | null }>;
   readonly output: (
     cardId: CardId,
     jobId: JobId,
@@ -54,6 +58,14 @@ export interface JobsSource {
 
 export const httpJobs: JobsSource = {
   list: (cardId, call = BACKGROUND) => callExecOp("jobs.list", { cardId }, call),
+  get: (cardId, jobId, call = BACKGROUND) => callExecOp("jobs.get", { cardId, jobId }, call),
+  async ofRun(run) {
+    const { cardId, jobId } = (await getJson(`/api/jobs/run/${encodeURIComponent(run)}`)) as {
+      readonly cardId: CardId;
+      readonly jobId: JobId | null;
+    };
+    return { cardId, jobId };
+  },
   output: (cardId, jobId, from, opts) => callExecOp("jobs.output", { cardId, jobId, from }, opts),
   attach: (cardId, jobId, key, opts) => callExecOp("jobs.attach", { cardId, jobId, key }, opts),
   stop: (cardId, jobId, opts) => callExecOp("jobs.stop", { cardId, jobId }, opts),
@@ -79,15 +91,18 @@ const STOP_KINDS: ReadonlySet<JobKind> = new Set([
 
 const ACTIVE: ReadonlySet<JobState> = new Set(ACTIVE_JOB_STATES);
 export const isActiveJob = (job: Pick<JobView, "state">) => ACTIVE.has(job.state);
+/** GitHub Actions has the run of an event (events/fallback). Its log stays there, and a stop cancels it there. */
+const onGitHub = (job: Pick<JobView, "kind" | "placeId">) =>
+  job.placeId === PLACE_EDGE_ID && job.kind === "exec.run";
 /** A Job of an `http` Action ran in kitshn itself, on `place-edge`: its summary is all of its output, and no process stops. */
 const inKitshn = (job: Pick<JobView, "placeId">) => job.placeId === PLACE_EDGE_ID;
 /** The machine that ran a Job: null for a Job of no place, and for one that ran in kitshn itself (`place-edge`). */
 export const jobMachine = (job: Pick<JobView, "placeId">): CardId | null =>
   job.placeId === null || inKitshn(job) ? null : job.placeId;
 export const hasOutput = (job: Pick<JobView, "kind" | "placeId">) =>
-  OUTPUT_KINDS.has(job.kind) && !inKitshn(job);
+  OUTPUT_KINDS.has(job.kind) && (!inKitshn(job) || onGitHub(job));
 export const canStop = (job: Pick<JobView, "kind" | "state" | "placeId">) =>
-  isActiveJob(job) && STOP_KINDS.has(job.kind) && !inKitshn(job);
+  isActiveJob(job) && STOP_KINDS.has(job.kind) && (!inKitshn(job) || onGitHub(job));
 
 /** `exit 0`, `signal TERM`, or null while it runs or when nothing reported an end. */
 export function exitText(job: Pick<JobView, "exitCode" | "signal">): string | null {
@@ -99,7 +114,8 @@ export function exitText(job: Pick<JobView, "exitCode" | "signal">): string | nu
 export const LOST_TEXT = "Its machine restarted and found the process gone, so the exit code is unknown.";
 
 /** The op that shows the output of a Job: a Session of a running one, the spool of an ended one. */
-export const outputOp = (job: Pick<JobView, "state">) => (isActiveJob(job) ? "jobs.attach" : "jobs.output");
+export const outputOp = (job: Pick<JobView, "state" | "kind" | "placeId">) =>
+  isActiveJob(job) && !onGitHub(job) ? "jobs.attach" : "jobs.output";
 
 /**
  * The gate of an op on a Job: none for its caller (`jobCaller` of the core ops), else `control` on the card for that
@@ -135,7 +151,7 @@ export const attachStream = (
 export function spoolStream(
   source: JobsSource,
   cardId: CardId,
-  job: Pick<JobView, "jobId" | "state" | "exitCode" | "signal">,
+  job: Pick<JobView, "jobId" | "state" | "exitCode" | "signal" | "kind" | "placeId">,
   opts: Options = {},
   now: () => number = Date.now,
 ): StreamSource {
@@ -162,6 +178,8 @@ export function spoolStream(
         }
         out.flush();
         err.flush();
+        if (onGitHub(job))
+          return onEnd({ kind: "done", text: "GitHub Actions keeps the log of this run, at this address." });
         if (job.state === "lost") return onEnd({ kind: "done", text: LOST_TEXT });
         if (job.exitCode === null && job.signal === null)
           return onEnd({ kind: "done", text: "This is all the output that the machine kept." });

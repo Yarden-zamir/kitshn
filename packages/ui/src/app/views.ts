@@ -36,6 +36,8 @@ export interface ViewRoute {
   readonly cardId: CardId | null;
   /** The keys that a deploy misses on the card. The address loses them once the card is open (`hashOfRoute`). */
   readonly add?: readonly MissingKey[];
+  /** The run of an event, which the check of a commit links to. Its card opens with its log. */
+  readonly run?: string;
 }
 
 export const MAP_ROUTE: ViewRoute = { view: "map", cardId: null };
@@ -54,13 +56,17 @@ function missingKeys(query: string): readonly MissingKey[] {
 }
 
 /**
- * The route of an address hash: `#card/riffle` or `#activity/riffle`. The Inbox opens over the map,
+ * The route of an address hash: `#card/riffle`, `#activity/riffle` or `#run/<id>`. The Inbox opens over the map,
  * so `#inbox` reads as the Inbox with no card. Anything else is the map.
  */
 export function routeOfHash(hash: string): ViewRoute {
   const text = hash.startsWith("#") ? hash.slice(1) : hash;
   const slash = text.indexOf("/");
   const name = slash === -1 ? text : text.slice(0, slash);
+  if (name === "run") {
+    const run = text.slice(slash + 1);
+    return slash !== -1 && REQUEST_ID.test(run) ? { ...MAP_ROUTE, run } : MAP_ROUTE;
+  }
   if (name !== "card" && !isViewId(name)) return MAP_ROUTE;
   const [target = "", query = ""] = slash === -1 ? [] : text.slice(slash + 1).split("?", 2);
   let rest: string;
@@ -80,6 +86,7 @@ export function routeOfHash(hash: string): ViewRoute {
 
 /** Only an explicit card link scopes the map. */
 export function hashOfRoute(route: ViewRoute): string {
+  if (route.run !== undefined) return `#run/${route.run}`;
   if (route.view === "map") return route.cardId === null ? "" : `#card/${encodeURIComponent(route.cardId)}`;
   return route.cardId === null ? `#${route.view}` : `#${route.view}/${encodeURIComponent(route.cardId)}`;
 }

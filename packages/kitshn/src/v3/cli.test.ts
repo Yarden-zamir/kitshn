@@ -106,7 +106,7 @@ function files(entries: Record<string, string>) {
 }
 
 const recipe = (apps: string) =>
-  `import { defineApps, compose, cfApp, site, file, ports, plugin, secret, value } from "kitshn";\nexport default defineApps(${apps});\n`;
+  `import { defineApps, compose, cfApp, site, file, ports, plugin, secret, subscribe, value } from "kitshn";\nexport default defineApps(${apps});\n`;
 
 const TSC = fileURLToPath(new URL("../../node_modules/.bin/tsc", import.meta.url));
 const CONTEXT = {
@@ -190,6 +190,22 @@ describe("kitshn check", () => {
     expect(await cli(["check"], () => run(null))).not.toBe(EXIT.ok);
     expect(err.join(" ")).toContain("200 rewrites");
     files({ "dist/_redirects": "/moved /new 302" });
+    expect(await cli(["check"], () => run(null))).toBe(EXIT.ok);
+  });
+
+  it("fails when the workflow of a fallback cannot stand in", async () => {
+    const build = 'subscribe({ on: "github.tagged", runOn: "mac-1", run: "make", fallback: "build.yml" })';
+    files({
+      "kitshn.recipe.ts": recipe(`{ web: site({ output: "dist", subscriptions: { build: ${build} } }) }`),
+      ".github/workflows/build.yml": "on: [push]\n",
+    });
+    expect(await cli(["check"], () => run(null))).not.toBe(EXIT.ok);
+    expect(err.join(" ")).toContain(
+      "web.subscriptions.build: .github/workflows/build.yml lacks the trigger workflow_dispatch with the inputs sha and tag.",
+    );
+    files({
+      ".github/workflows/build.yml": "on:\n  workflow_dispatch:\n    inputs:\n      sha:\n      tag:\n",
+    });
     expect(await cli(["check"], () => run(null))).toBe(EXIT.ok);
   });
 
