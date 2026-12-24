@@ -1,58 +1,27 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:net";
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, onTestFinished } from "vitest";
-import { comesBack, serves, socketMade } from "./boot.ts";
+import { expect, it, onTestFinished } from "vitest";
+import { isServed } from "./boot.ts";
 
-const os = process.platform as "darwin" | "linux";
-
-describe.skipIf(process.platform === "win32")("whether a daemon runs already (K-601)", () => {
-  function socket() {
+it.skipIf(process.platform === "win32")(
+  "a daemon counts as running while it serves its socket, not while only the file is there (K-601)",
+  async () => {
     const folder = mkdtempSync(join(tmpdir(), "kitshn-boot-"));
     onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
-    return join(folder, "plugins.sock");
-  }
-  /** Something that listens there, as a daemon does: its start replaces the socket of the one before. */
-  async function listen(path: string, answer: string | null) {
-    rmSync(path, { force: true });
-    const server: Server = createServer((client) => {
-      client.on("error", () => {});
-      client.on("data", () => answer !== null && client.write(answer));
-    });
-    await new Promise<void>((done) => server.listen(path, done));
-    onTestFinished(() => void server.close());
-    return server;
-  }
-
-  it("counts only a program that answers", async () => {
-    const path = socket();
-    expect(await serves(path)).toBe(false);
-    await listen(path, '{"id":"status","ok":true}\n');
-    expect(await serves(path)).toBe(true);
-    // A process that kept the socket but no longer runs a daemon says nothing.
-    await listen(path, null);
-    expect(await serves(path, 50)).toBe(false);
-    // The file of a daemon that crashed.
-    rmSync(path);
-    writeFileSync(path, "");
-    expect(await serves(path)).toBe(false);
-  });
-
-  it("waits for the daemon that starts, not for the one that ends", async () => {
-    const path = socket();
-    await listen(path, "old\n");
-    const made = socketMade(os, path);
-    expect(await comesBack(os, path, made, 300)).toBe(false);
-    const back = comesBack(os, path, made, 5000);
-    setTimeout(() => void listen(path, "new\n"), 300);
-    expect(await back).toBe(true);
-  });
-
-  it("takes the first answer when no daemon ran before", async () => {
-    const path = socket();
-    const back = comesBack(os, path, socketMade(os, path), 5000);
-    setTimeout(() => void listen(path, "new\n"), 100);
-    expect(await back).toBe(true);
-  });
-});
+    const socket = join(folder, "plugins.sock");
+    expect(await isServed(socket)).toBe(false);
+    writeFileSync(socket, "");
+    expect(await isServed(socket)).toBe(false);
+    rmSync(socket);
+    // It is too busy to answer.
+    const daemon = createServer(() => {});
+    await new Promise<void>((done) => daemon.listen(socket, done));
+    expect(await isServed(socket)).toBe(true);
+    // A crash leaves the file.
+    renameSync(socket, `${socket}.left`);
+    await new Promise((done) => daemon.close(done));
+    expect(await isServed(`${socket}.left`)).toBe(false);
+  },
+);

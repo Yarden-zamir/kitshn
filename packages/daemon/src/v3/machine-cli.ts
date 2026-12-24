@@ -276,6 +276,23 @@ async function keyFingerprint(keyFile: string): Promise<string | null> {
 /** How long the CLI waits for the status of the daemon, which pings kitshn first (`STATUS_PING_MS` of daemon.ts). */
 const STATUS_TIMEOUT_MS = 4000;
 
+/**
+ * K-601: waits after a restart until another daemon answers than the one of `old`, its status from before; null when
+ * nobody answered. False: none did within `timeoutMs`.
+ */
+export async function newDaemonAnswers(socket: string, old: LocalStatus | null, timeoutMs: number) {
+  const end = Date.now() + timeoutMs;
+  do {
+    const now = await daemonStatus(socket);
+    if (now !== null && (old === null || now.pid !== old.pid)) return true;
+    await new Promise((done) => setTimeout(done, 200));
+  } while (Date.now() < end);
+  return false;
+}
+
+/** The status of the daemon; null also for an answer that is none, as from another program. */
+export const daemonStatus = (socket: string) => askStatus(socket, STATUS_TIMEOUT_MS).catch(() => null);
+
 /** How long ago a time was, in words. */
 function ago(at: number, now: number): string {
   const seconds = Math.max(0, Math.round((now - at) / 1000));

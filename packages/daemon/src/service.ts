@@ -440,13 +440,16 @@ export function serviceCommands(platform: Platform, file: string, uid: number, b
 }
 
 /**
- * Loads the plist `$1` into the domain `$0`, which also starts the daemon. `kickstart` would start the definition that
- * launchd holds. Once the file changed, launchd can no longer renew what it pinned for that one and refuses each start.
+ * Restarts the daemon of the domain `$0`. Once the plist `$1` differs from the definition that launchd holds, launchd
+ * can refuse each start of the program, and `kickstart` still ends with 0. So when the program does not run, this loads
+ * the file again. Not before: with a file that cannot load, `bootout` would end a daemon that runs for good.
  */
-const MAC_RELOAD = `plutil -lint -s "$1" || exit 1
-launchctl bootout "$0/com.kitshn.daemon" 2>/dev/null
+const MAC_RESTART = `launchctl kickstart -k "$0/com.kitshn.daemon"
+sleep 3
+launchctl print "$0/com.kitshn.daemon" | grep -q "state = running" && exit 0
+launchctl bootout "$0/com.kitshn.daemon"
 for try in 1 2 3 4 5 6 7 8 9 10; do
-  launchctl bootstrap "$0" "$1" 2>/dev/null && exit 0
+  launchctl bootstrap "$0" "$1" && exit 0
   sleep 1
 done
 exit 1`;
@@ -467,7 +470,7 @@ export function serviceRestart(
     ];
   }
   if (platform === "darwin")
-    return [{ argv: ["/bin/sh", "-c", MAC_RELOAD, `gui/${uid}`, file], mayFail: false, alone: true }];
+    return [{ argv: ["/bin/sh", "-c", MAC_RESTART, `gui/${uid}`, file], mayFail: false, alone: true }];
   return [{ argv: ["systemctl", "--user", "restart", "kitshn.service"], mayFail: false }];
 }
 

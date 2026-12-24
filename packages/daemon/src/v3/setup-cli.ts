@@ -20,7 +20,6 @@ import {
 } from "node:fs";
 import { arch, homedir, platform as osPlatform } from "node:os";
 import { dirname, join } from "node:path";
-import { comesBack, socketMade } from "../boot.ts";
 import { replaceFile, writeMacLauncher } from "../mac-launcher.ts";
 import {
   bindMetricsPort,
@@ -222,6 +221,9 @@ function removeTunnel() {
   rmSync(join(paths.data, "tunnel-token"), { force: true });
 }
 
+/** How long the new daemon has to answer: launchd gives the old one 5 s to end, and may need a second try. */
+const RESTART_MS = 30_000;
+
 /** `kitshn service restart [--tunnel]`: restarts the daemon (or the tunnel) service. */
 async function restartService(tunnelToo: boolean) {
   if (tunnelToo) {
@@ -231,17 +233,17 @@ async function restartService(tunnelToo: boolean) {
   if (!existsSync(paths.service))
     fail("the daemon is not installed as a service. Run: kitshn service install");
   const named = process.env["KITSHN_PLUGINS_SOCKET"];
-  const { daemonSocketOf } = await import("./machine-cli.ts");
+  const { daemonSocketOf, daemonStatus, newDaemonAnswers } = await import("./machine-cli.ts");
   const socket = daemonSocketOf({
     pluginSocket: named || defaultPluginSocket(platform, paths.data),
     pluginSocketNamed: Boolean(named),
   });
-  const made = socketMade(platform, socket);
+  const old = await daemonStatus(socket);
   for (const { argv, mayFail, alone } of serviceRestart(platform, paths.service, ownUid()))
     if (alone) spawn(argv[0]!, argv.slice(1), { detached: true, stdio: "ignore" }).unref();
     else run(argv, mayFail);
-  if (!(await comesBack(platform, socket, made)))
-    fail("the daemon does not answer after the restart. To see why, run: kitshn service logs");
+  if (!(await newDaemonAnswers(socket, old, RESTART_MS)))
+    fail("no new daemon answers yet. Look again with: kitshn status. To see why, run: kitshn service logs");
   console.log("Restarted the kitshn daemon.");
 }
 

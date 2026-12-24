@@ -542,11 +542,11 @@ Use `kitshn mesh --socket <path>` to select a daemon. The command reads its sock
 systemctl --user edit kitshn        # add the two lines below, then save
 #   [Service]
 #   Environment=KITSHN_MESH_PORT=off
-systemctl --user restart kitshn
+kitshn service restart
 
 # macOS (until you log out)
 launchctl setenv KITSHN_MESH_PORT off
-launchctl kickstart -k gui/$(id -u)/com.kitshn.daemon
+kitshn service restart
 ```
 
 `off` turns it off; a number picks another port. List the addresses:

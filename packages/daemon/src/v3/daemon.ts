@@ -803,6 +803,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
           const { pingMs } = checks;
           return {
             version: options.version,
+            pid: process.pid,
             protocol: V3_PROTOCOL,
             // A live check: a Worker that answers pings must answer this one.
             connected: accepted && (pingMs !== null || !health.pings),

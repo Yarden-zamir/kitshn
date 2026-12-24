@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { tempFolder } from "./v3/testkit.ts";
@@ -241,33 +241,32 @@ describe("service logs and restart", () => {
   });
 
   it.skipIf(process.platform === "win32")(
-    "loads the current service file of a Mac to restart the daemon",
+    "restarts the daemon of a Mac, and loads its service file again only when launchd does not run it",
     () => {
       const folder = tempFolder();
       const log = join(folder, "log");
-      const tool = (name: string, script: string) =>
-        writeFileSync(join(folder, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-      tool("sleep", "");
-      // launchctl refuses to load the service while the old daemon still ends.
-      tool(
-        "launchctl",
-        `echo "$@" >> '${log}'\n[ "$1" = bootout ] || [ "$(grep -c bootstrap '${log}')" -gt 2 ]`,
-      );
-      const restart = (plutil: string) => {
-        tool("plutil", plutil);
+      const restart = (state: string) => {
+        rmSync(log, { force: true });
+        const tool = (name: string, script: string) =>
+          writeFileSync(join(folder, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+        tool("sleep", "");
+        // `kickstart` says 0 also for a program that launchd refuses to start. `bootstrap` fails while the old one ends.
+        tool(
+          "launchctl",
+          `echo "$@" >> '${log}'\necho "state = ${state}"\n[ "$1" != bootstrap ] || [ "$(grep -c bootstrap '${log}')" -gt 2 ]`,
+        );
         const steps = serviceRestart("darwin", "/a b.plist", 501);
         // The daemon ends the command that asked for its restart, so the step goes on without it.
         expect(steps).toEqual([{ argv: expect.anything(), mayFail: false, alone: true }]);
         const [program = "", ...args] = steps[0]!.argv;
-        return spawnSync(program, args, { env: { PATH: `${folder}:/usr/bin:/bin` } }).status;
+        expect(spawnSync(program, args, { env: { PATH: `${folder}:/usr/bin:/bin` } }).status).toBe(0);
+        return readFileSync(log, "utf8").trim().split("\n");
       };
-      expect(restart("exit 0")).toBe(0);
+      const service = "gui/501/com.kitshn.daemon";
+      const asks = [`kickstart -k ${service}`, `print ${service}`];
+      expect(restart("running")).toEqual(asks);
       const load = "bootstrap gui/501 /a b.plist";
-      const done = ["bootout gui/501/com.kitshn.daemon", load, load, load];
-      expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(done);
-      // A broken service file leaves the daemon that runs alone.
-      expect(restart("exit 1")).toBe(1);
-      expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(done);
+      expect(restart("spawn scheduled")).toEqual([...asks, `bootout ${service}`, load, load, load]);
     },
   );
 

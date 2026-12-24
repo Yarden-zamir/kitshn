@@ -12,7 +12,7 @@ import {
 import { platform } from "node:os";
 import { posix, win32 } from "node:path";
 import { parseArgs } from "node:util";
-import { exitLog, serves, updateGate } from "../boot.ts";
+import { exitLog, isServed, updateGate } from "../boot.ts";
 import { type Platform, pathsFor, versionJson } from "../service.ts";
 import { defaultPluginSocket } from "./cli-shared.ts";
 
@@ -349,7 +349,7 @@ async function main() {
     }
     case "run": {
       const { config } = command;
-      if (await serves(config.pluginSocket)) {
+      if (await isServed(config.pluginSocket)) {
         const { usageHint } = await import("kitshn/help");
         console.error(
           `kitshn: the kitshn service already runs on this machine. To restart it, run: kitshn service restart\n${usageHint("run", "daemon")}`,

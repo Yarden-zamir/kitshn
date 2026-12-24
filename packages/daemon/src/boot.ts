@@ -7,42 +7,22 @@ import { restartSoon } from "./restart.ts";
 import type { Platform } from "./service.ts";
 import { exitText, readMarker, runGate, writeMarker } from "./update.ts";
 
-/** How long a daemon takes at most to answer `status`: it pings kitshn first (`STATUS_PING_MS` of daemon.ts). */
-const ANSWER_MS = 4000;
-
 /**
- * K-601: whether a daemon serves this plugin socket. A second one would take the sockets and the ports of the first, so
- * it asks before it changes anything. A file that nobody serves, or a program that stays silent, is no daemon.
+ * K-601: whether a program serves this plugin socket. A second daemon would take the sockets and the ports of the
+ * first, so it asks before it changes anything. A busy daemon answers late, so the connection alone counts. The file of
+ * a daemon that crashed, and that of one that starts again in place, refuse it.
  */
-export const serves = (socket: string, timeoutMs = ANSWER_MS) =>
+export const isServed = (socket: string) =>
   new Promise<boolean>((resolve) => {
     const client = connect(socket);
-    const done = (answered: boolean) => {
-      clearTimeout(timer);
+    const done = (served: boolean) => {
       client.destroy();
-      resolve(answered);
+      resolve(served);
     };
-    const timer = setTimeout(() => done(false), timeoutMs);
-    client.on("connect", () => client.write(`${JSON.stringify({ type: "status", id: "status" })}\n`));
-    client.on("data", () => done(true));
+    client.on("connect", () => done(true));
     client.on("error", () => done(false));
-    client.on("close", () => done(false));
     // Nothing here may stop a start.
   }).catch(() => false);
-
-/** When a daemon made its socket: each start makes a new one. null: no file, as for a pipe of Windows. */
-export const socketMade = (os: Platform, socket: string) =>
-  os === "win32" ? null : (statSync(socket, { throwIfNoEntry: false })?.ctimeMs ?? null);
-
-/** Waits for the daemon after a restart. `made`: `socketMade` from before it, so the old daemon does not count. */
-export async function comesBack(os: Platform, socket: string, made: number | null, timeoutMs = 20_000) {
-  const end = Date.now() + timeoutMs;
-  do {
-    if ((made === null || socketMade(os, socket) !== made) && (await serves(socket))) return true;
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  } while (Date.now() < end);
-  return false;
-}
 
 /** K-622: the daemon log on Windows keeps at most this much, and one older file. */
 const LOG_BYTES = 1024 * 1024;
