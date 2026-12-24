@@ -89,9 +89,12 @@ export class Requests {
     );
   }
 
-  /** Exact resends without a client request ID. Never infer a closed receipt from matching input. */
-  pending(op: string, origin: Origin): string | null {
-    return (
+  /**
+   * Exact resends without a client request ID. Never infer a closed receipt from matching input. One whose time is over
+   * makes room for the next.
+   */
+  pending(op: string, origin: Origin, now: number): string | null {
+    const id =
       this.sql
         .exec<{ id: string }>(
           `SELECT id FROM request_parents WHERE closed IS NULL AND caller=?
@@ -100,8 +103,11 @@ export class Requests {
           op,
           JSON.stringify(exactOrigin(origin)),
         )
-        .toArray()[0]?.id ?? null
-    );
+        .toArray()[0]?.id ?? null;
+    const found = id === null ? null : this.load(id, now);
+    if (!found || now < found.review.expiresAt) return id;
+    this.refresh(found);
+    return null;
   }
 
   create(ask: FrozenAsk, requirements: readonly Requirement[], login: Login | null, now: number) {
@@ -551,6 +557,7 @@ export class Requests {
 
   /** Whether a request that ran still says what is true, of people who can still approve it. */
   holds(id: string, now: number) {
+    if (!this.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length) return false;
     const { review, closed } = this.load(id, now);
     return (
       closed === "consumed" &&

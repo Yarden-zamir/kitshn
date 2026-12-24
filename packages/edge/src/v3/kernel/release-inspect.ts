@@ -14,7 +14,7 @@ import { askableVerdict, reusable } from "./op.ts";
 import { pageConsent } from "./page.ts";
 import { loadGraph } from "./graph.ts";
 import type { SiteRequests } from "./operation-requests.ts";
-import { routeEvidence, activeSiteRevision, type ReleaseRow } from "./release-store.ts";
+import { routeEvidence, activeSiteRevision, startEnds, type ReleaseRow } from "./release-store.ts";
 import { getAsk } from "../db/store.ts";
 import { decodeSpec } from "./asks.ts";
 import { endOf } from "./ask-state.ts";
@@ -89,7 +89,7 @@ export function inspectReleases(
           placeId: CardId;
           approvalId: AskId | null;
           combinedId?: string;
-          until?: number;
+
           consentId?: AskId;
           addresses?: string[];
           requirements: Requirement[];
@@ -121,8 +121,10 @@ export function inspectReleases(
       Date.now(),
     );
     // The ordinary rule leaves out the share that this release runs on.
-    const holds =
-      !!plan?.combinedId && (!!row?.current || config.combined?.()?.holds(plan.combinedId) === true);
+    const requests = plan?.combinedId ? config.combined?.() : null;
+    const holds = !!(row?.current
+      ? requests?.readers(member, plan!.requirements)
+      : requests?.holds(plan!.combinedId!));
     if (verdict.verdict === "refuse" && !holds) {
       if (verdict.reason === "missing" && verdict.passkeyHelps) {
         if (input.requestId) throw new PluginError("passkey", "Confirm with your passkey to continue.");
@@ -157,7 +159,13 @@ export function inspectReleases(
     else if (card && card.roomId !== (drop?.room ?? plan?.roomId)) state = "changed";
     else if (draft && cardId && !row?.current && activeSiteRevision(sql, cardId) !== "") state = "superseded";
     else if (drop && draft && !dropMatches(graph, drop, draft, askKey, card)) state = "changed";
-    else if (!row?.current && plan?.until !== undefined && plan.until <= Date.now()) state = "expired";
+    else if (
+      row &&
+      !row.current &&
+      (plan!.approvalId || plan!.combinedId) &&
+      startEnds(row.revision) <= Date.now()
+    )
+      state = "expired";
     else if (askId && !row?.current) state = approvalState(askId, state, row !== undefined);
     else if (
       cardId &&

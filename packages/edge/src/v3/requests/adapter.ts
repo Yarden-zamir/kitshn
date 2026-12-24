@@ -556,8 +556,11 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
 
 // Only the DO alarm and the reconciler that observed a committed effect use these methods.
 export function requestMaintenance(s: Sessions, kernel: Kernel) {
-  const requests = new Requests(s.store, new Authority(s, kernel));
+  const authority = new Authority(s, kernel);
+  const requests = new Requests(s.store, authority);
   return {
+    readers: (...call: Parameters<ReturnType<typeof index>["readers"]>) =>
+      kernel.enabled() === true ? authority.source().readers(...call) : null,
     nextDue: () => (kernel.enabled() === true ? requests.nextDue() : null),
     sweep: () => {
       if (kernel.enabled() === true) requests.sweep(s.now());

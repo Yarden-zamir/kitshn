@@ -43,6 +43,13 @@ export type ReleaseRow = {
   data_ready: number;
 };
 
+const REVISION = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(\d{3})-[0-9a-f]{22}$/;
+/** The time in a revision. NaN for a name that kitshn did not make. */
+export const stagedAt = (revision: string) =>
+  REVISION.test(revision) ? Date.parse(revision.replace(REVISION, "$1-$2-$3T$4:$5:$6.$7Z")) : NaN;
+/** Until when a release that started on an approval can go live. The same call goes on until then. */
+export const startEnds = (revision: string) => stagedAt(revision) + 24 * 60 * 60 * 1000;
+
 export const revisionPrefix = (cardId: string, revision: string) => `site-releases/${cardId}/${revision}/`;
 
 export const PRUNE_KIND = "site-prune" satisfies KvKind;

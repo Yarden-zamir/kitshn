@@ -19,6 +19,7 @@ import {
   type SignedCheckRow,
   type VerificationSettings,
   type WireId,
+  type Requirement as PolicyRequirement,
   type WireRequirement,
 } from "@kitshn/core";
 import { digest } from "../identity/session.ts";
@@ -292,6 +293,25 @@ export function index(source: Source, trustVersion: string) {
     }
     return { ask, requirements, decision, rows, evaluate, canDeny, providers, actor, settings };
   }
+  /**
+   * Who may answer a request of this caller, and so reads it. null: no share of the caller covers the call. Whoever
+   * signs a check may see nothing here, so `everyone` stands for them.
+   */
+  function readers(caller: MemberId, requirements: readonly PolicyRequirement[], now: number) {
+    const no = () => false;
+    const call = {
+      caller,
+      requirements,
+      verified: no,
+      answerVerified: no,
+      signedCheck: () => "pending" as const,
+    };
+    const decision = policy.evaluate(call, now);
+    if (decision.verdict === "refuse") return decision.reason === "missing" ? null : [];
+    return decision.rows.map((row) =>
+      row.kind === "approval" ? row.memberId : row.kind === "verification" ? caller : EVERYONE_MEMBER_ID,
+    );
+  }
   // Operation rendering and authorization must see the same snapshot. Keep the
   // review graph private so a stripped Wire can never authorize an operation.
   const scope = {
@@ -300,7 +320,7 @@ export function index(source: Source, trustVersion: string) {
     checkK105: policy.checkK105,
     requirements: (call: Parameters<typeof kernelRequirements>[1]) => kernelRequirements(graph, call),
   };
-  return { actor, origin, plan, scope };
+  return { actor, origin, plan, readers, scope };
 }
 export type Plan = Extract<NonNullable<ReturnType<ReturnType<typeof index>["plan"]>>, { decision: Decision }>;
 export function reservations(plan: Plan, review: Review) {

@@ -8,6 +8,7 @@ import {
   targetKey,
   showValue,
   parseCardIcon,
+  type Requirement,
   suppliedIcon,
   type AskId,
   type MemberId,
@@ -32,7 +33,9 @@ import {
   type Projection,
   type LocalCall,
 } from "./operation-references.ts";
-import { graphEntities } from "./graph.ts";
+import { graphEntities, loadGraph } from "./graph.ts";
+import { heardNow } from "./ask-names.ts";
+import { heardAs } from "./ask-state.ts";
 import { hasCardIcon } from "./card-icons.ts";
 import { siteState } from "./release-store.ts";
 import {
@@ -166,9 +169,18 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       const { review } = projection;
       if (!scope.checkK105(s.now()).ok) return null;
       if (review.op === "release.deploy") {
-        const { cardId, before, text, lines, requirements } = review.input;
+        const { cardId, before, text, lines, requirements, names } = review.input;
         const card = scope.cards.get(cardId);
         if (!card || siteState(s.sql, card) !== before) return null;
+        const answers = heardNow(
+          s.sql,
+          loadGraph(s.sql),
+          names.readers,
+          s.now(),
+          origin.caller as MemberId,
+          names.asked,
+        );
+        if (heardAs({ argsHash: before }, answers) !== names.heard) return null;
         return {
           target: targetKey(requirements[0]!),
           completion: "retry",
@@ -323,6 +335,8 @@ export function siteRequests(hooks: OperationHooks) {
         },
         { argsHash },
       )!,
+    readers: (caller: MemberId, requirements: readonly Requirement[]) =>
+      requests().readers(caller, requirements, sessions.now()),
     /** Whether a deploy that started on this request may still go live. */
     holds: (id: string) => requests().holds(id),
     confirm: (id: string) => requests().confirm(id),

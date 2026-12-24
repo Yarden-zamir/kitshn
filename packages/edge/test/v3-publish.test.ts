@@ -27,6 +27,7 @@ import {
   pendingSiteRoutes,
   pruneAt,
   revisionPrefix,
+  startEnds,
 } from "../src/v3/kernel/release-store.ts";
 import { appKey, type Plan } from "../src/v3/reconcile/plan.ts";
 import type { ContentLogin } from "../src/v3/plugins/cf-access.ts";
@@ -766,14 +767,7 @@ describe("what R2 keeps of a Site", () => {
     const { data } = await approved.deploy();
     await op(object, second, "release.upload", { ...ref(cardId, data), path: "index.html" }, "a");
     // Its start used the approval up, and it has a day from then.
-    const { ends } = await inDb(object, (sql) =>
-      sql
-        .exec<{ ends: number }>(
-          "SELECT json_extract(plan,'$.until') AS ends FROM site_releases WHERE revision=?",
-          data.revision,
-        )
-        .one(),
-    );
+    const ends = startEnds(data.revision);
     expect(await inDb(object, nextPrune)).toBeLessThanOrEqual(ends);
     await prune(object, ends - 1);
     expect(await stored(cardId)).toEqual(["a/index.html", "v0/a/b.css", "v0/index.html"]);
@@ -860,28 +854,27 @@ describe("what R2 keeps of a Site", () => {
           const { object, askId, revision, upload, activate, has, clean } = await staged();
           expect((await upload("a/b.css")).ok).toBe(true);
           const own = from === "its own request";
-          await inDb(object, (sql) =>
-            how === "expires" && own
-              ? // The start used it up, so the end of the start counts.
-                sql.exec(
-                  "UPDATE site_releases SET plan=json_set(plan,'$.until',1) WHERE revision=?",
-                  revision,
-                )
-              : how === "expires"
+          // The start used its own approval up, so the end of the start counts.
+          const over = startEnds(revision);
+          if (how === "expires" && own) vi.spyOn(Date, "now").mockReturnValue(over);
+          else
+            await inDb(object, (sql) =>
+              how === "expires"
                 ? sql.exec(
                     `UPDATE asks SET expires_at=1, spec=CASE WHEN json_extract(spec,'$.answer.until') IS NULL THEN spec
                  ELSE json_set(spec,'$.answer.until',1) END WHERE id=?`,
                     askId,
                   )
                 : sql.exec("UPDATE asks SET spec=json_set(spec,'$.revoked',json('true')) WHERE id=?", askId),
-          );
+            );
           // Refused already before the clean-up, so nobody meets a draft with some of its files.
           expect((await upload("a/b.css")).error?.message).toBe(RELEASE_CHANGED);
           expect((await activate()).error?.message).toBe(RELEASE_CHANGED);
           expect(await has()).toBe(true);
-          await clean(own && how === "is revoked" ? Date.now() + DAY : undefined);
+          await clean(own ? over : undefined);
           expect(await has()).toBe(false);
           expect((await activate()).ok).toBe(false);
+          vi.restoreAllMocks();
         },
       );
     },

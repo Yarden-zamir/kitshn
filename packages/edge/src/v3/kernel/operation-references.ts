@@ -1,5 +1,5 @@
 import { identityMapOperations as localNames, isJsonObject, type OpInput, type OpName } from "@kitshn/core";
-import type { CardId, AskLine, Requirement } from "@kitshn/core";
+import type { CardId, AskLine, MemberId, Requirement } from "@kitshn/core";
 import { getMember } from "../db/store.ts";
 import type { Identity } from "../requests/planning.ts";
 import type { Caller } from "./op.ts";
@@ -18,6 +18,8 @@ export type SiteDeploy = {
     text: string;
     lines: readonly AskLine[];
     requirements: readonly Requirement[];
+    /** Who reads the lines, what the lines read by name, and the answers (`heardAs`). */
+    names: { readers: readonly MemberId[]; asked: readonly string[]; heard: string };
   };
 };
 export type Projection = { identity: Identity; review: LocalCall | SiteDeploy };
