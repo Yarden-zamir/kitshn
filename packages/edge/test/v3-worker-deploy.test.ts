@@ -312,7 +312,7 @@ describe("a Worker deploy that stops half way", () => {
   it("does not take away a new script that somebody else replaced meanwhile", async () => {
     const { at, plan } = await ready(false);
     await inCloudflare(at, (workers) => {
-      workers.fail = { at: "/subdomain", status: 500, then: () => workers.live("api", "somebody-else") };
+      workers.fail = { at: "/subdomain", status: 500, also: () => workers.live("api", "somebody-else") };
     });
     expect(await deploy(at, agent, plan)).toMatchObject({ ok: false });
     expect(await inCloudflare(at, ({ scripts }) => scripts.get("api")?.tag)).toBe("somebody-else");

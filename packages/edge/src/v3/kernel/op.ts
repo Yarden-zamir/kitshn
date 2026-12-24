@@ -25,7 +25,6 @@ import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } f
 import { allowsWireEdit, checkOAuthChanges, oauthMember, oauthRefusal } from "./oauth-members.ts";
 import { prepareCommand, commandStatus, CommandError, type Command } from "./commands.ts";
 import {
-  type BuiltinOperations,
   CONTINUATION_ARG,
   EVERYONE_MEMBER_ID,
   isInputLine,
@@ -1826,13 +1825,13 @@ async function runPlugin(
   plugins: PluginRun,
 ): Promise<OpOutcome> {
   const call = plugins.registry.prepare(name, rawInput);
-  const { starts, continues } = call.op;
-  if (!starts) return runPrepared(storage, caller, call, rawInput, now, plugins, continues ? {} : null);
+  const { op } = call;
+  if (!op.starts) return runPrepared(storage, caller, call, rawInput, now, plugins, op.continues ? {} : null);
   const { cardId } = call.input as { readonly cardId: CardId };
   return inTurn(plugins.turns, cardId, async () => {
     const rule = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
     const refuses = evaluateRule(loadGraph(storage.sql), rule, now).verdict === "refuse";
-    const found = refuses ? null : await starts(call.input, pluginCaller(caller));
+    const found = refuses ? null : await op.starts!(call.input, pluginCaller(caller));
     const deploy = found && { plan: digest(canonicalJson(found.plan)), live: found.live };
     return runPrepared(storage, caller, call, rawInput, now, plugins, deploy ?? {});
   });

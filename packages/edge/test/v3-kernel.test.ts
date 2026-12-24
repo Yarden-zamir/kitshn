@@ -23,7 +23,7 @@ import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
-import { BY_CALL, isMachineCard, workloadIngress, type JsonObject } from "@kitshn/core";
+import { isMachineCard, workloadIngress, type JsonObject } from "@kitshn/core";
 import {
   HISTORY_CATEGORIES,
   HISTORY_STATUSES,
@@ -64,7 +64,6 @@ import {
   type Wire,
 } from "../src/v3/db/store.ts";
 import {
-  askBinding,
   AUTO_SETS,
   DEFAULT_HANDLER_TIMEOUT_MS,
   MAX_SUBSCRIPTIONS_PER_MEMBER,
@@ -90,18 +89,11 @@ import { trackSql } from "../src/v3/db/cost.ts";
 import { history } from "../src/v3/kernel/history.ts";
 import * as store from "../src/v3/db/store.ts";
 import { generateVapidJwk, vapidKey } from "../src/v3/kernel/push.ts";
-import {
-  decodeSpec,
-  recordAnswer,
-  requirementsText,
-  reviewKey,
-  type AskView,
-} from "../src/v3/kernel/asks.ts";
+import { decodeSpec, type AskView } from "../src/v3/kernel/asks.ts";
 import { ASK_DURATION_HEADER, INPUT_HEADER, TAB_TAG } from "../src/v3/kernel/do.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
 import { MAX_ASK_REFERENCES, nextReceiptSweep, sweepReceipts } from "../src/v3/kernel/commands.ts";
 import {
-  createAsk,
   gate,
   spendApproval,
   NO_ASK_HINT,

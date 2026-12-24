@@ -21,7 +21,7 @@ export class FakeWorkers implements CloudflareApi {
   /** How many files go into one group. */
   group = 2;
   /** Breaks the next call whose `METHOD path` holds `at`, before or after Cloudflare did it. */
-  fail: { at: string; after?: boolean; status?: number; then?: () => void } | null = null;
+  fail: { at: string; after?: boolean; status?: number; also?: () => void } | null = null;
 
   live(script: string, tag?: string, module = "", metadata: Script["metadata"] = { bindings: [] }) {
     const n = String(++this.made);
@@ -38,7 +38,7 @@ export class FakeWorkers implements CloudflareApi {
     this.calls.push(name);
     const fail = this.fail !== null && name.includes(this.fail.at) ? this.fail : null;
     if (fail) this.fail = null;
-    fail?.then?.();
+    fail?.also?.();
     const broken = () =>
       fail?.status === undefined ? new Error("lost connection") : new CloudflareError(fail.status, "failed");
     if (fail && !fail.after) throw broken();
