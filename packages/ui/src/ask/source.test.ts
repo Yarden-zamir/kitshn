@@ -27,11 +27,11 @@ describe("toAskView", () => {
       approverId: "family",
       card: { id: "riffle", name: "Riffle" },
       room: { id: "home-lab", name: "Home lab" },
-      op: "compose.deploy",
+      op: "deploy.start",
       level: "use",
       // This kernel states nothing, so the screen must not look harmless.
       decision: { headline: null, lines: [], undo: null, access: null },
-      command: 'compose.deploy {"cardId":"riffle"}',
+      command: 'deploy.start {"cardId":"riffle"}',
       intent: "Ship the feed fix.",
       requested: "1h",
       needsPasskey: true,

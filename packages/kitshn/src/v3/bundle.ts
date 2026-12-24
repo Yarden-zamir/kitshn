@@ -9,7 +9,7 @@ import { errorText, fail } from "../cli-error.ts";
 /** How each deploy packs its files. A service takes only what is committed. */
 const PACK = {
   // `.git` differs between two checkouts of one commit, and in a workflow it can hold the token of the run.
-  compose: (folder: string) => ({
+  compose: (folder: string, paths: readonly string[] = ["."]) => ({
     command: "tar",
     args: [
       "-czf",
@@ -19,7 +19,7 @@ const PACK = {
       "--exclude=.env.local",
       "-C",
       folder,
-      ".",
+      ...paths,
     ],
   }),
   // GNU tar would match a named `./file` with the pattern of a site too, and pack nothing.

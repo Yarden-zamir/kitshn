@@ -709,7 +709,7 @@ export const FIELD_TARGETS: Record<
     readonly driver: "compose" | "cf-worker" | "site" | "service" | null;
   }
 > = {
-  compose: { kind: "compose", deploy: "compose.deploy", env: true, backup: true, driver: "compose" },
+  compose: { kind: "compose", deploy: "deploy.start", env: true, backup: true, driver: "compose" },
   "cf-app": { kind: "cf-app", deploy: "cf-app.deploy", env: true, backup: false, driver: "cf-worker" },
   site: { kind: "release", deploy: "release.deploy", env: false, backup: false, driver: "site" },
   file: { kind: "release", deploy: "release.deploy", env: false, backup: false, driver: null },
@@ -986,7 +986,7 @@ function backupIssues(field: PluginField, backup: Backup, issue: (path: string, 
   if ((backup.stop === undefined) !== (backup.start === undefined))
     issue("backup", "Set stop and start together.");
   if (field === "compose") {
-    // `compose.deploy` takes only a dump: the daemon backs up every named volume and the data folder itself.
+    // `deploy.start` takes only a dump: the daemon backs up every named volume and the data folder itself.
     if (backup.paths.length > 0)
       issue("backup.paths", "Compose backs up every named volume and the data folder; list no paths.");
     for (const name of ["quiesce", "resume", "stop", "start"] as const)

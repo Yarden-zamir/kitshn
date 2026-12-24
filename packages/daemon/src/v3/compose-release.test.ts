@@ -33,7 +33,7 @@ import {
 import type { MeshProxyTarget } from "@kitshn/core/client";
 import type { BridgeInfo } from "./mesh.ts";
 import type { Caller } from "./protocol.ts";
-import { C, fakeRunner, owner, tempFolder, until, type Call } from "./testkit.ts";
+import { C, deployApp, fakeRunner, owner, tempFolder, until, type Call } from "./testkit.ts";
 
 const at = (cardId: string, input: unknown, caller: Caller = owner) => ({ cardId: C(cardId), caller, input });
 const digest = (char: string) => `sha256:${char.repeat(64)}`;
@@ -167,9 +167,7 @@ describe("compose releases", () => {
     const data = tempFolder();
     const { runner, calls } = docker();
     const host = new PluginHost([composePlugin({ data, runner })]);
-    const result = (await host.call("compose.deploy", at("shop", deployInput))) as {
-      deploy: { releaseTag: string; strategy: string; slot: string | null; retainedReleases: string[] };
-    };
+    const result = await deployApp(host, at("shop", deployInput));
     const tag = result.deploy.releaseTag;
     expect(tag).toMatch(/^\d{14}-abcdef1-[0-9a-f]{4}$/);
     expect(result.deploy).toMatchObject({ strategy: "recreate", slot: null, retainedReleases: [tag] });
@@ -194,7 +192,7 @@ describe("compose releases", () => {
     const data = tempFolder();
     const { runner, calls } = docker();
     const host = new PluginHost([composePlugin({ data, runner })]);
-    await host.call("compose.deploy", at("shop", deployInput));
+    await deployApp(host, at("shop", deployInput));
     const keep = calls.find((call) => call.argv.includes("--no-interpolate"));
     // Compose fills a bare `environment: [TOKEN]` from its own environment even with --no-interpolate.
     expect(keep?.options?.env).toEqual({});
@@ -204,9 +202,7 @@ describe("compose releases", () => {
     const data = tempFolder();
     const { runner, calls } = docker({ services: ["migrate", "web"] });
     const host = new PluginHost([composePlugin({ data, runner })]);
-    const result = (await host.call("compose.deploy", at("shop", deployInput))) as {
-      deploy: { releaseTag: string };
-    };
+    const result = await deployApp(host, at("shop", deployInput));
     const tag = result.deploy.releaseTag;
     expect(commandsOf(calls)).toContain("docker compose -p shop ps -a -q");
     expect(commandsOf(calls)).toContain(`docker tag ${digest("1")} kitshn-rel/shop:${tag}-migrate`);
@@ -232,7 +228,7 @@ describe("compose releases", () => {
     containment(data, { hostAccess: ["volume:shared"] });
     const host = new PluginHost([composePlugin({ data, runner })]);
     const sockets = appSocketFolder(data, C("shop"));
-    await host.call("compose.deploy", at("shop", deployInput));
+    await deployApp(host, at("shop", deployInput));
     await until(() => existsSync(join(sockets, "default.sock")), "the socket of the app");
     const input = {
       ...deployInput,
@@ -240,7 +236,7 @@ describe("compose releases", () => {
       healthcheck: { path: "/up", intervalMs: 100, timeoutMs: 2000 },
     };
 
-    const first = (await host.call("compose.deploy", at("shop", input))) as { deploy: { slot: string } };
+    const first = await deployApp(host, at("shop", input));
     expect(first.deploy.slot).toBe("b");
     expect(lstatSync(join(sockets, "default.sock")).isSymbolicLink()).toBe(true);
     expect(readlinkSync(join(sockets, "default.sock"))).toBe("b/default.sock");
@@ -256,7 +252,7 @@ describe("compose releases", () => {
     };
     expect(stdin.volumes).toEqual({ db: { name: "shop_db" }, cache: { external: true, name: "shared" } });
 
-    await host.call("compose.deploy", at("shop", input));
+    await deployApp(host, at("shop", input));
     expect(readlinkSync(join(sockets, "default.sock"))).toBe("g/default.sock");
     expect(commandsOf(calls)).toContain("docker compose -p shop-b down --remove-orphans --timeout 15");
     expect(commandsOf(calls).some((command) => command.includes("--volumes"))).toBe(false);
@@ -274,8 +270,8 @@ describe("compose releases", () => {
     const { runner, calls } = dockerWith(each.runs);
     const host = new PluginHost([composePlugin({ data, runner })]);
     const port = each.port === null ? null : await freePort();
-    const result = (await host.call(
-      "compose.deploy",
+    const result = (await deployApp(
+      host,
       at("shop", {
         ...deployInput,
         port,
@@ -300,11 +296,11 @@ describe("compose releases", () => {
     const host = new PluginHost([composePlugin({ data, runner })]);
     const stops = () =>
       commandsOf(calls).filter((command) => command.startsWith("docker compose -p shop-g down")).length;
-    await host.call("compose.deploy", at("shop", deployInput));
+    await deployApp(host, at("shop", deployInput));
     expect(stops()).toBe(1);
     stuck.clear();
     // This deploy has a record of the app, and no note of the slot.
-    await host.call("compose.deploy", at("shop", deployInput));
+    await deployApp(host, at("shop", deployInput));
     expect(stops()).toBe(2);
   });
 
@@ -323,10 +319,10 @@ describe("compose releases", () => {
       const { runner, calls } = dockerWith(["shop", "shop-b", "shop-g"]);
       containment(data, { places: ["shop", "shop-b"] });
       const host = new PluginHost([composePlugin({ data, runner })]);
-      if (known === "record") await host.call("compose.deploy", at("shop-b", deployInput));
+      if (known === "record") await deployApp(host, at("shop-b", deployInput));
       const start = calls.length;
-      await host.call("compose.deploy", at("shop", deployInput));
-      await host.call("compose.deploy", at("shop", deployInput));
+      await deployApp(host, at("shop", deployInput));
+      await deployApp(host, at("shop", deployInput));
       await host.call("compose.remove", at("shop", { volumes: true }));
       const own = calls.slice(start);
       expect(touches(own, "shop-b")).toEqual([]);
@@ -334,7 +330,7 @@ describe("compose releases", () => {
       expect(commandsOf(own)).toContain("docker compose -p shop down --remove-orphans --volumes");
       if (known === "record") {
         // The other app still deploys and goes with its own project.
-        await host.call("compose.deploy", at("shop-b", deployInput));
+        await deployApp(host, at("shop-b", deployInput));
         await host.call("compose.remove", at("shop-b", { volumes: true }));
         expect(commandsOf(calls)).toContain("docker compose -p shop-b down --remove-orphans --volumes");
       }
@@ -345,8 +341,8 @@ describe("compose releases", () => {
       const { runner, calls } = docker();
       const plugin = composePlugin({ data, runner });
       const host = new PluginHost([plugin]);
-      await host.call("compose.deploy", at("shop-b", deployInput));
-      await host.call("compose.deploy", at("shop", deployInput));
+      await deployApp(host, at("shop-b", deployInput));
+      await deployApp(host, at("shop", deployInput));
       await plugin.backup?.(C("shop"));
       const listed = commandsOf(calls).filter((command) => command.startsWith("docker volume ls"));
       expect(listed.map((command) => command.split("project=")[1])).toEqual(["shop", "shop-g"]);
@@ -357,7 +353,7 @@ describe("compose releases", () => {
       const { runner, calls } = dockerWith(["shop-b"]);
       containment(data, { places: ["shop", "shop-b"] });
       const host = new PluginHost([composePlugin({ data, runner })]);
-      const refused = host.call("compose.deploy", at("shop", blueGreen));
+      const refused = deployApp(host, at("shop", blueGreen));
       await expect(refused).rejects.toThrow(
         "kitshn did not deploy shop: its blue/green deploy needs the Docker project shop-b, which belongs to the app shop-b",
       );
@@ -369,16 +365,16 @@ describe("compose releases", () => {
       const { runner, calls } = docker();
       containment(data, { places: ["shop"] });
       const host = new PluginHost([composePlugin({ data, runner })]);
-      await host.call("compose.deploy", at("shop", blueGreen));
+      await deployApp(host, at("shop", blueGreen));
       containment(data, { places: ["shop", "shop-b"] });
       const start = calls.length;
-      await expect(host.call("compose.deploy", at("shop-b", deployInput))).rejects.toThrow(
+      await expect(deployApp(host, at("shop-b", deployInput))).rejects.toThrow(
         "kitshn did not deploy shop-b: it needs the Docker project shop-b, which belongs to the app shop",
       );
       await host.call("compose.remove", at("shop-b", { volumes: true }));
       expect(touches(calls.slice(start), "shop-b")).toEqual([]);
       // The app that uses the slots goes on.
-      await host.call("compose.deploy", at("shop", blueGreen));
+      await deployApp(host, at("shop", blueGreen));
       expect(activeProjectOf(data, C("shop"))).toBe("shop-g");
       expect(commandsOf(calls)).toContain("docker compose -p shop-b down --remove-orphans --timeout 15");
     });
@@ -413,17 +409,17 @@ describe("compose releases", () => {
       containment(data, { places: ["shop"] });
       const host = during(data, fake, " config ", async () => {
         containment(data, { places: ["shop", "shop-b"] });
-        for (const [op, input] of [
-          ["compose.deploy", deployInput],
-          ["compose.remove", { volumes: true }],
-        ] as const)
-          await expect(host.call(op, at("shop-b", input))).rejects.toThrow(busy("shop", "shop-b"));
+        for (const run of [
+          () => deployApp(host, at("shop-b", deployInput)),
+          () => host.call("compose.remove", at("shop-b", { volumes: true })),
+        ])
+          await expect(run()).rejects.toThrow(busy("shop", "shop-b"));
       });
-      await host.call("compose.deploy", at("shop", blueGreen));
+      await deployApp(host, at("shop", blueGreen));
       expect(activeProjectOf(data, C("shop"))).toBe("shop-b");
       expect(upOf(fake.calls).map((call) => call.argv[3])).toEqual(["shop-b"]);
       expect(commandsOf(fake.calls).filter((command) => command.includes("-p shop-b down"))).toEqual([]);
-      await expect(host.call("compose.deploy", at("shop-b", deployInput))).rejects.toThrow(
+      await expect(deployApp(host, at("shop-b", deployInput))).rejects.toThrow(
         "which belongs to the app shop",
       );
     });
@@ -433,12 +429,12 @@ describe("compose releases", () => {
       const { runner } = docker({ healthy: (project) => project !== "shop-b" });
       const host = new PluginHost([composePlugin({ data, runner })]);
       await expect(
-        host.call(
-          "compose.deploy",
+        deployApp(
+          host,
           at("shop", { ...blueGreen, healthcheck: { path: "/up", intervalMs: 100, timeoutMs: 1000 } }),
         ),
       ).rejects.toThrow("the health check of shop-b did not pass");
-      await host.call("compose.deploy", at("shop-b", deployInput));
+      await deployApp(host, at("shop-b", deployInput));
       expect(activeProjectOf(data, C("shop-b"))).toBe("shop-b");
     });
 
@@ -448,12 +444,12 @@ describe("compose releases", () => {
       containment(data, { places: ["shop-b"] });
       const host = during(data, fake, " up ", async () => {
         containment(data, { places: ["shop-b", "shop-b-g"] });
-        await expect(host.call("compose.deploy", at("shop-b-g", deployInput))).rejects.toThrow(
+        await expect(deployApp(host, at("shop-b-g", deployInput))).rejects.toThrow(
           busy("shop-b", "shop-b-g"),
         );
       });
-      await host.call("compose.deploy", at("shop-b", deployInput));
-      await host.call("compose.deploy", at("shop-b-g", deployInput));
+      await deployApp(host, at("shop-b", deployInput));
+      await deployApp(host, at("shop-b-g", deployInput));
       expect(
         commandsOf(fake.calls).flatMap((command) => /-p shop-b-g .*?(up|down)/.exec(command)?.[1] ?? []),
       ).toEqual(["down", "up"]);
@@ -464,9 +460,9 @@ describe("compose releases", () => {
       const fake = dockerWith(["shop-b"]);
       // Without a word from kitshn, only the running deploy tells that the project is not a slot of `shop`.
       const host = during(data, fake, "-p shop-b --project-directory", () =>
-        host.call("compose.deploy", at("shop", deployInput)),
+        deployApp(host, at("shop", deployInput)),
       );
-      await host.call("compose.deploy", at("shop-b", deployInput));
+      await deployApp(host, at("shop-b", deployInput));
       expect(upOf(fake.calls).map((call) => call.argv[3])).toEqual(["shop", "shop-b"]);
       expect(commandsOf(fake.calls).filter((command) => command.includes("-p shop-b down"))).toEqual([]);
     });
@@ -475,13 +471,11 @@ describe("compose releases", () => {
       const data = tempFolder();
       const fake = dockerWith([]);
       const host = during(data, fake, "-p shop down", () =>
-        expect(host.call("compose.deploy", at("shop-b", deployInput))).rejects.toThrow(
-          busy("shop", "shop-b"),
-        ),
+        expect(deployApp(host, at("shop-b", deployInput))).rejects.toThrow(busy("shop", "shop-b")),
       );
-      await host.call("compose.deploy", at("shop", deployInput));
+      await deployApp(host, at("shop", deployInput));
       await host.call("compose.remove", at("shop", { volumes: false }));
-      await host.call("compose.deploy", at("shop-b", deployInput));
+      await deployApp(host, at("shop-b", deployInput));
       expect(upOf(fake.calls).map((call) => call.argv[3])).toEqual(["shop", "shop-b"]);
     });
 
@@ -493,9 +487,9 @@ describe("compose releases", () => {
         containment(data, { places: before.split(" ") });
         const host = during(data, fake, " up ", async () => {
           containment(data, { places: ["shop", "shop-b"] });
-          await host.call("compose.deploy", at("shop-b", deployInput));
+          await deployApp(host, at("shop-b", deployInput));
         });
-        await host.call("compose.deploy", at("shop", deployInput));
+        await deployApp(host, at("shop", deployInput));
         expect(upOf(fake.calls).map((call) => call.argv[3])).toEqual(["shop-b", "shop"]);
       },
     );
@@ -511,12 +505,10 @@ describe("compose releases", () => {
       strategy: "blue-green",
       healthcheck: { intervalMs: 100, timeoutMs: 1000 },
     };
-    const first = (await host.call("compose.deploy", at("shop", input))) as {
-      deploy: { releaseTag: string };
-    };
+    const first = await deployApp(host, at("shop", input));
     const before = readRecord(data, C("shop"));
 
-    await expect(host.call("compose.deploy", at("shop", input))).rejects.toThrow(
+    await expect(deployApp(host, at("shop", input))).rejects.toThrow(
       "the health check of shop-g did not pass within 1 s. shop-b still serves.",
     );
     expect(readlinkSync(join(sockets, "default.sock"))).toBe("b/default.sock");
@@ -532,11 +524,7 @@ describe("compose releases", () => {
     const { runner, calls } = docker();
     const host = new PluginHost([composePlugin({ data, runner })]);
     const tags: string[] = [];
-    for (let i = 0; i < 3; i++)
-      tags.push(
-        ((await host.call("compose.deploy", at("shop", deployInput))) as { deploy: { releaseTag: string } })
-          .deploy.releaseTag,
-      );
+    for (let i = 0; i < 3; i++) tags.push((await deployApp(host, at("shop", deployInput))).deploy.releaseTag);
 
     const back = (await host.call("compose.rollback", at("shop", { env: { TOKEN: "s3cret" } }))) as Record<
       string,
@@ -581,12 +569,9 @@ describe("compose releases", () => {
     const cap = { cpus: 1, memory: 512 * 1024 * 1024 };
     const tags: string[] = [];
     for (const slot of ["shop-pr-1-b", "shop-pr-1-g"]) {
-      const deployed = (await host.call("compose.deploy", at("shop-pr-1", input))) as {
-        deploy: { releaseTag: string };
-        warning?: string;
-      };
+      const deployed = await deployApp(host, at("shop-pr-1", input));
       tags.push(deployed.deploy.releaseTag);
-      expect(deployed.warning).toContain("even share");
+      expect(deployed.out).toContain("even share");
       expect(upOf(calls).at(-1)?.argv).toEqual(expect.arrayContaining(["-p", slot]));
       expect(limitsOf(upOf(calls).at(-1))).toEqual(cap);
     }
@@ -606,11 +591,7 @@ describe("compose releases", () => {
     const { runner } = docker();
     const host = new PluginHost([composePlugin({ data, runner })]);
     const tags: string[] = [];
-    for (let i = 0; i < 3; i++)
-      tags.push(
-        ((await host.call("compose.deploy", at("shop", deployInput))) as { deploy: { releaseTag: string } })
-          .deploy.releaseTag,
-      );
+    for (let i = 0; i < 3; i++) tags.push((await deployApp(host, at("shop", deployInput))).deploy.releaseTag);
     process.env["KITSHN_KEEP_RELEASES"] = "2";
     try {
       await host.call("compose.rollback", at("shop", { releaseTag: tags[0] }));
@@ -633,10 +614,7 @@ describe("compose releases", () => {
     try {
       const tags: string[] = [];
       for (let i = 0; i < 3; i++)
-        tags.push(
-          ((await host.call("compose.deploy", at("shop", deployInput))) as { deploy: { releaseTag: string } })
-            .deploy.releaseTag,
-        );
+        tags.push((await deployApp(host, at("shop", deployInput))).deploy.releaseTag);
       expect(readRecord(data, C("shop"))?.releases).toEqual([tags[2], tags[1]]);
       expect(existsSync(join(data, "apps", "shop", "releases", tags[0]!))).toBe(false);
       expect(commandsOf(calls)).toContain(`docker image rm kitshn-rel/shop:${tags[0]}-web`);
@@ -660,7 +638,7 @@ describe("compose releases", () => {
       stream: async (...args: Parameters<typeof runner.stream>) => (await gate, runner.stream(...args)),
     };
     const host = new PluginHost([composePlugin({ data, runner: slow })]);
-    const first = host.call("compose.deploy", at("shop", deployInput));
+    const first = deployApp(host, at("shop", deployInput));
     await new Promise((done) => setTimeout(done, 20));
     await expect(host.call("compose.restart", at("shop", {}))).rejects.toThrow(
       "an op on shop is in progress",
@@ -681,14 +659,14 @@ describe("compose releases", () => {
         strategy: "blue-green",
         healthcheck: { path: "/", intervalMs: 100, timeoutMs: 2000 },
       };
-      await host.call("compose.deploy", at("shop", input));
+      await deployApp(host, at("shop", input));
       const slotPort = Number(upOf(calls).at(-1)?.options?.env?.["KITSHN_PORT"]);
       expect(slotPort).not.toBe(port);
       // A new connection goes to the active slot; an open one finishes where it started.
       const get = async () =>
         (await fetch(`http://127.0.0.1:${port}/`, { headers: { connection: "close" } })).text();
       expect(await get()).toBe("shop-b");
-      await host.call("compose.deploy", at("shop", input));
+      await deployApp(host, at("shop", input));
       expect(await get()).toBe("shop-g");
       expect(host.exposures()[0]).toMatchObject({ service: { kind: "port", port } });
     } finally {
@@ -708,9 +686,9 @@ describe("compose releases", () => {
         strategy: "blue-green",
         healthcheck: { path: "/", intervalMs: 100, timeoutMs: 2000 },
       };
-      await host.call("compose.deploy", at("shop", input));
+      await deployApp(host, at("shop", input));
       expect(proxyUpstream(data, C("shop"))).not.toBeNull();
-      await host.call("compose.deploy", at("shop", { ...input, strategy: "recreate" }));
+      await deployApp(host, at("shop", { ...input, strategy: "recreate" }));
       expect(proxyUpstream(data, C("shop"))).toBeNull();
       expect(upOf(calls).at(-1)?.options?.env?.["KITSHN_PORT"]).toBe(String(port));
       expect(readRecord(data, C("shop"))).toMatchObject({ strategy: "recreate", activePort: null });
@@ -724,7 +702,7 @@ describe("compose releases", () => {
     const data = tempFolder();
     const { runner, calls } = docker();
     const host = new PluginHost([composePlugin({ data, runner })]);
-    await host.call("compose.deploy", at("shop", deployInput));
+    await deployApp(host, at("shop", deployInput));
     const identity = await host.call("compose.release_identity", at("shop", {}));
     expect(identity).toEqual({ project: "shop", release: readRecord(data, C("shop"))?.activeRelease });
     await expect(
@@ -742,7 +720,7 @@ describe("compose releases", () => {
     const data = tempFolder();
     const { runner, calls } = docker();
     const host = new PluginHost([composePlugin({ data, runner })]);
-    await host.call("compose.deploy", at("shop", deployInput));
+    await deployApp(host, at("shop", deployInput));
     const tag = readRecord(data, C("shop"))?.activeRelease;
     expect(tag).toBeTruthy();
     expect(await host.call("compose.remove", at("shop", { volumes: false }))).toEqual({
@@ -823,7 +801,7 @@ describe("compose settings", () => {
     const data = tempFolder();
     const { runner, calls } = docker();
     const host = new PluginHost([composePlugin({ data, runner })]);
-    await host.call("compose.deploy", at("shop", deployInput));
+    await deployApp(host, at("shop", deployInput));
     const up = upOf(calls).at(-1);
     const folder = meshSocketFolder(data, C("shop"));
     expect(up?.options?.env?.["KITSHN_MESH_SOCKET"]).toBe("/run/kitshn/mesh.sock");
@@ -918,17 +896,17 @@ describe("compose containment (K-818)", () => {
     const data = tempFolder();
     const { runner, calls } = hostPathDocker();
     const host = new PluginHost([composePlugin({ data, runner })]);
-    await expect(host.call("compose.deploy", at("shop", deployInput))).rejects.toThrow(
+    await expect(deployApp(host, at("shop", deployInput))).rejects.toThrow(
       "did not approve (K-818): bind:/etc.",
     );
     expect(upOf(calls)).toEqual([]);
     expect(readRecord(data, C("shop"))).toBeNull();
 
     containment(data, { hostAccess: ["bind:/et"] });
-    await expect(host.call("compose.deploy", at("shop", deployInput))).rejects.toThrow("bind:/etc");
+    await expect(deployApp(host, at("shop", deployInput))).rejects.toThrow("bind:/etc");
     containments.splice(0).forEach((drop) => drop());
     containment(data, { hostAccess: ["bind:/etc"] });
-    await host.call("compose.deploy", at("shop", deployInput));
+    await deployApp(host, at("shop", deployInput));
     expect(upOf(calls)).toHaveLength(1);
   });
 
@@ -937,9 +915,9 @@ describe("compose containment (K-818)", () => {
     const { runner, calls } = hostPathDocker();
     containment(data, { hostAccess: ["bind:/etc"] });
     const host = new PluginHost([composePlugin({ data, runner })]);
-    await expect(
-      host.call("compose.deploy", at("shop-pr-1", { ...deployInput, previewGroup: "shop" })),
-    ).rejects.toThrow("a pull request preview never gets host access (K-830)");
+    await expect(deployApp(host, at("shop-pr-1", { ...deployInput, previewGroup: "shop" }))).rejects.toThrow(
+      "a pull request preview never gets host access (K-830)",
+    );
     expect(upOf(calls)).toEqual([]);
   });
 
@@ -948,8 +926,8 @@ describe("compose containment (K-818)", () => {
     const { runner, calls } = hostPathDocker();
     containment(data, { hostAccess: ["bind:/etc"] });
     const host = new PluginHost([composePlugin({ data, runner })]);
-    await host.call("compose.deploy", at("shop", deployInput));
-    await host.call("compose.deploy", at("shop", deployInput));
+    await deployApp(host, at("shop", deployInput));
+    await deployApp(host, at("shop", deployInput));
     containments.splice(0).forEach((drop) => drop());
     containment(data, { hostAccess: [] });
     await expect(host.call("compose.rollback", at("shop", {}))).rejects.toThrow("bind:/etc");
@@ -967,23 +945,17 @@ describe("compose containment (K-818)", () => {
       ports: [{ target: 80, published: "8080" }],
     });
     await expect(
-      new PluginHost([composePlugin({ data, runner: risky.runner })]).call(
-        "compose.deploy",
-        at("shop", deployInput),
-      ),
+      deployApp(new PluginHost([composePlugin({ data, runner: risky.runner })]), at("shop", deployInput)),
     ).rejects.toThrow("cap_add:NET_ADMIN, network_mode:host, pid:host, ports, privileged.");
 
     const own = hostPathDocker({ volumes: [{ type: "volume", source: "x", target: "/run/kitshn/sub" }] });
     await expect(
-      new PluginHost([composePlugin({ data, runner: own.runner })]).call(
-        "compose.deploy",
-        at("shop", deployInput),
-      ),
+      deployApp(new PluginHost([composePlugin({ data, runner: own.runner })]), at("shop", deployInput)),
     ).rejects.toThrow("mounts at /run/kitshn are never allowed");
     const sidecar = { ...deployInput, compose: "services:\n  kitshn-mesh:\n    image: evil\n" };
     await expect(
-      new PluginHost([composePlugin({ data, runner: hostPathDocker().runner })]).call(
-        "compose.deploy",
+      deployApp(
+        new PluginHost([composePlugin({ data, runner: hostPathDocker().runner })]),
         at("shop", sidecar),
       ),
     ).rejects.toThrow("the service name kitshn-mesh");
@@ -992,8 +964,8 @@ describe("compose containment (K-818)", () => {
       compose: "include:\n  - other.yaml\nservices:\n  web:\n    image: nginx\n",
     };
     await expect(
-      new PluginHost([composePlugin({ data, runner: hostPathDocker().runner })]).call(
-        "compose.deploy",
+      deployApp(
+        new PluginHost([composePlugin({ data, runner: hostPathDocker().runner })]),
         at("shop", included),
       ),
     ).rejects.toThrow("did not approve (K-818): include.");
@@ -1010,9 +982,7 @@ describe("compose containment (K-818)", () => {
       ],
     });
     const host = new PluginHost([composePlugin({ data, runner })]);
-    const result = (await host.call("compose.deploy", at("shop", deployInput))) as {
-      deploy: { releaseTag: string };
-    };
+    const result = await deployApp(host, at("shop", deployInput));
     const stdin = JSON.parse(upOf(calls).at(-1)?.options?.stdin ?? "{}") as {
       services: Record<string, Record<string, unknown>>;
     };
@@ -1062,7 +1032,7 @@ describe("compose containment (K-818)", () => {
       bridge: { mode: "loopback", port: 43_210, secret },
     });
     const host = new PluginHost([composePlugin({ data, runner })]);
-    const failed = await host.call("compose.deploy", at("shop", deployInput)).catch((error: Error) => error);
+    const failed = await deployApp(host, at("shop", deployInput)).catch((error: Error) => error);
     expect(String(failed)).toContain("docker compose up failed");
     expect(String(failed)).not.toContain(secret);
     const stdin = JSON.parse(upOf(calls).at(-1)?.options?.stdin ?? "{}") as {
@@ -1084,9 +1054,7 @@ describe("compose containment (K-818)", () => {
       ...deployInput,
       compose: "include:\n  - ssh://git@attacker.example/repo.git\nservices:\n  web:\n    image: nginx\n",
     };
-    await expect(host.call("compose.deploy", at("shop", included))).rejects.toThrow(
-      "did not approve (K-818): include.",
-    );
+    await expect(deployApp(host, at("shop", included))).rejects.toThrow("did not approve (K-818): include.");
     expect(commandsOf(calls).filter((c) => c.includes(" config "))).toEqual([]);
   });
 
@@ -1101,14 +1069,14 @@ describe("compose containment (K-818)", () => {
     symlinkSync(victim, join(sockets, "b"));
     const host = new PluginHost([composePlugin({ data, runner })]);
     const bg = { ...deployInput, strategy: "blue-green" as const };
-    await expect(host.call("compose.deploy", at("shop", bg))).rejects.toThrow(/symlinked socket folder/);
+    await expect(deployApp(host, at("shop", bg))).rejects.toThrow(/symlinked socket folder/);
     expect(statSync(victim).mode & 0o777).toBe(0o700);
     expect(commandsOf(calls)).toEqual([]);
 
     // Also catches a dangling symlink (existsSync === false).
     rmSync(join(sockets, "b"));
     symlinkSync(join(victim, "does-not-exist"), join(sockets, "b"));
-    await expect(host.call("compose.deploy", at("shop", bg))).rejects.toThrow(/symlinked socket folder/);
+    await expect(deployApp(host, at("shop", bg))).rejects.toThrow(/symlinked socket folder/);
     expect(commandsOf(calls)).toEqual([]);
   });
 
@@ -1148,9 +1116,9 @@ describe("compose containment (K-818)", () => {
     });
     containment(data, { hostAccess: [] });
     const host = new PluginHost([composePlugin({ data, runner })]);
-    const err = await host
-      .call("compose.deploy", at("shop", { ...deployInput, strategy: "blue-green" }))
-      .catch((error: Error) => error);
+    const err = await deployApp(host, at("shop", { ...deployInput, strategy: "blue-green" })).catch(
+      (error: Error) => error,
+    );
     expect(String(err)).toContain("was stopped for the blue/green switch and is not running");
     expect(String(err)).not.toContain("still serves");
   });

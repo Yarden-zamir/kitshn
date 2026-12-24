@@ -1,5 +1,4 @@
-// What a Compose deploy changes about its card besides the app itself, for the page of its request: `compose.deploy`
-// (a call to the machine) and `deploy.start` (a Session) take the same settings.
+// What a Compose deploy changes about its card besides the app itself, for the page of its request.
 import {
   PRIVATE_ROOM_ID,
   decides,

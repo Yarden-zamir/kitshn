@@ -225,7 +225,7 @@ describe("Update now", () => {
     const dialog = screen.getByRole("dialog");
     expect(dialog.textContent).toContain("This closes 1 open terminal of Alex.");
     expect(dialog.textContent).toContain(
-      "The deploy of riffle goes on, and the update starts by itself after it.",
+      "kitshn waits for the deploy of riffle, and then the update starts by itself.",
     );
     fireEvent.click(within(dialog).getByRole("button", { name: /^Close the terminal and update/ }));
     await waitFor(() => expect(jobs.update.mock.calls.map(([, ids]) => ids)).toEqual([["j1"]]));
@@ -235,7 +235,7 @@ describe("Update now", () => {
     show("you", undefined, update({ open: [deploy] }));
     expect(screen.queryByRole("button")).toBeNull();
     expect(screen.getByText(/^The update waits/).textContent).toBe(
-      "The update waits for 1 running deploy of Alex, since 09:12. The deploy of riffle goes on, and the update starts by itself after it.",
+      "The update waits for the deploy of riffle, since 09:12, and then starts by itself.",
     );
   });
 

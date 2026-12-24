@@ -12,7 +12,7 @@ export const makeAsk = (overrides: Partial<AskView> = {}): AskView => ({
   approver: "Family",
   card: { id: "riffle" as CardId, name: "riffle" },
   room: { id: "home-lab" as RoomId, name: "Home lab" },
-  op: "compose.deploy",
+  op: "deploy.start",
   level: "use",
   command: "deploy riffle",
   decision: { headline: null, lines: [], undo: "call", access: "none" },

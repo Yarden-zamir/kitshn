@@ -56,8 +56,8 @@ const LONG_NAMES: readonly (readonly [string, string])[] = [
   ['"night agent"', '"nightly_backup_verification_and_cleanup_of_previews"'],
   ['"riffle.example.com"', '"riffle-feed-preview.home-lab.example-organisation.com"'],
   [
-    'ops: ["compose.deploy", "compose.logs"]',
-    'ops: ["compose.deploy", "compose.logs", "compose.restart", "compose.remove"]',
+    'ops: ["deploy.start", "compose.logs"]',
+    'ops: ["deploy.start", "compose.logs", "compose.restart", "compose.remove"]',
   ],
 ];
 

@@ -27,7 +27,7 @@ describe("moveInput", () => {
   });
 
   it("is null for another op, a text that does not parse, or missing fields", () => {
-    expect(moveInput({ op: "compose.deploy", command: "compose.deploy riffle" })).toBeNull();
+    expect(moveInput({ op: "deploy.start", command: "deploy.start riffle" })).toBeNull();
     expect(moveInput({ op: "card.move", command: "card.move {not json" })).toBeNull();
     expect(moveInput({ op: "card.move", command: 'card.move {"cardId":"docs"}' })).toBeNull();
     expect(moveInput({ op: "card.move", command: 'room.move {"cardId":"docs","toRoomId":"x"}' })).toBeNull();

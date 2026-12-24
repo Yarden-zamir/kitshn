@@ -243,7 +243,7 @@ export function storePass(
 }
 
 export const BUNDLE_FILES_UPDATE =
-  "This machine cannot check yet that the approved files arrive. Update kitshn on it, then deploy again.";
+  "This machine cannot check yet that the approved files and variables arrive. Update kitshn on it, then deploy again.";
 
 /** What the redeem needs besides the store: the store values of a caller, through `secrets.inject`. */
 export interface RedeemDeps {

@@ -25,12 +25,12 @@ import {
   statsOps,
 } from "@kitshn/core";
 import { tracks } from "../src/v3/kernel/commands.ts";
-import { machineContracts } from "../src/v3/plugins/machine-contracts.ts";
+import { machineOps } from "../../daemon/src/v3/driver-contracts.ts";
 import { contracts } from "./operations.ts";
 import { mcpTools } from "../src/v3/kernel/mcp.ts";
 
 const { registry, edge, adapters, all } = contracts({} as never);
-const count = [kernelOps, statsOps, execOps, eventOps, machineContracts, edge].reduce(
+const count = [kernelOps, statsOps, execOps, eventOps, machineOps, edge].reduce(
   (n, ops) => n + Object.keys(ops).length,
   0,
 );

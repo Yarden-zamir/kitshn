@@ -287,7 +287,7 @@ describe("over the Worker", () => {
       canceled: false,
       readable,
       op: id === "mine" ? "compose.restart" : "compose.rollback",
-      text: "compose.deploy riffle",
+      text: "deploy.start riffle",
       intent: null,
       approverId: "dana",
       approverName: "dana",

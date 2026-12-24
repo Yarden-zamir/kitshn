@@ -105,10 +105,7 @@ async function seed() {
           version: "3.0.0",
           external: false,
           capability: { workload: ["compose"] },
-          ops: [
-            { name: "compose.rollback", mode: "call", level: "control" },
-            { name: "compose.deploy", mode: "call", level: "control" },
-          ],
+          ops: [{ name: "compose.rollback", mode: "call", level: "control" }],
         },
         {
           plugin: "site",
@@ -384,12 +381,18 @@ it("names what a deploy keeps when the call does not name it", async () => {
         }),
       );
     });
-    const deploy = { compose: "services: {}", env: {}, hostname: "shop.example.com", port: null, dump: null };
-    const kept = await lines("compose.deploy", deploy);
+    const files = { count: 1, digest: "a".repeat(64) };
+    const bundle = {
+      ...{ file: "compose.yaml", port: null, environment: "prod", recipeKey: "shop", dump: null },
+      ...{ files, envNames: ["TOKEN"] },
+    };
+    const deploy = { key: "k".repeat(43), hostnames: ["shop.example.com"], bundle };
+    const kept = await lines("deploy.start", deploy);
     expect(kept).toContain("Its containers keep what they may use of the machine: devices, bind:/data/media");
     expect(kept).toContain('Keeps calling outside APIs through: "Prices API"');
     expect(kept).toContain("Stays as it is: the Actions sync");
-    const gone = await lines("compose.deploy", { ...deploy, hostAccess: [], proxies: [], actions: {} });
+    expect(kept).toContain("Variables: TOKEN");
+    const gone = await lines("deploy.start", { ...deploy, hostAccess: [], proxies: [], actions: {} });
     expect(gone).toContain("Its containers may use of the machine: nothing more than usual");
     expect(gone).toContain("Calls outside APIs through: (none)");
     expect(gone).toContain("Removes the Actions: sync");

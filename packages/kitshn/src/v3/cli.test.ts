@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as remote from "./remote.ts";
 import * as build from "../build.ts";
 import { EXIT, runCli } from "./cli.ts";
+import { GRANT, machine } from "./machine.testkit.ts";
 import { ask, fakeKitshn, refuse, run, type FakeKitshn, type Recorded, type Reply } from "./testkit.ts";
 
 let dir: string;
@@ -17,6 +18,7 @@ let server: FakeKitshn;
 let out: string[];
 let err: string[];
 let bytes: string;
+const bundles = machine();
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "kitshn-v3-"));
@@ -144,6 +146,7 @@ async function cli(
         state: call.path === "/op/release.deploy" ? "staging" : "confirmed",
         ...(reply.json as { data?: object }).data,
       });
+    if (call.path === "/op/deploy.start" && (reply.json as { ok?: boolean })?.ok) return GRANT;
     const data = (reply.json as { data?: { zones?: unknown } })?.data;
     if (call.path === "/op/subscriptions.list" && !Object.hasOwn(data ?? {}, "subscriptions"))
       return run({ subscriptions: [] });
@@ -995,21 +998,33 @@ describe("kitshn deploy", () => {
       given: { params: [], bagged: [] },
       previewStores: { flags: null },
     });
-    expect(op("compose.deploy")?.input).toEqual({
+    expect(op("deploy.start")?.input).toEqual({
       cardId: "app-web-1-prod",
-      compose: "services: {}\n",
-      env: { BETA: "1", DB: "pw", BUILT: "now", LOG: "info" },
-      // Only the secret: the daemon masks no plain value of a store bag or the recipe (K-1834).
-      secretKeys: ["DB"],
-      recipeKey: "web",
-      environment: "prod",
-      hostname: "web.example.com",
-      port: null,
-      dump: { service: "app", command: ["sqlite3", "/data/app.db", ".backup /data/dump.db"] },
+      key: expect.any(String),
+      hostnames: ["web.example.com"],
+      bundle: {
+        file: "compose.yaml",
+        port: null,
+        environment: "prod",
+        recipeKey: "web",
+        dump: { service: "app", command: ["sqlite3", "/data/app.db", ".backup /data/dump.db"] },
+        files: { count: 1, digest: expect.any(String) },
+        envNames: ["BETA", "BUILT", "DB", "LOG"],
+      },
       actions: {},
       proxies: [],
       hostAccess: [],
     });
+    // An app that builds nothing sends only its Compose file, and no value goes through kitshn.
+    expect(bundles).toEqual([
+      {
+        files: { "compose.yaml": "services: {}\n" },
+        env: { BETA: "1", DB: "pw", BUILT: "now", LOG: "info" },
+        // Only the secret: the daemon masks no plain value of a store bag or the recipe (K-1834).
+        secretKeys: ["DB"],
+      },
+    ]);
+    expect(server.calls.map(({ body }) => body.toString()).join("\n")).not.toContain('"pw"');
     const published = server.calls.filter((call) => call.path === "/op/release.upload");
     published.sort((a, b) =>
       (a.input as { path: string }).path.localeCompare((b.input as { path: string }).path),
@@ -1053,7 +1068,7 @@ describe("kitshn deploy", () => {
     expect(err.join("\n")).toContain(
       "the env of app-web-1-prod is not ready: LOG is not one of debug, info; DB is missing",
     );
-    expect(op("compose.deploy")).toBeUndefined();
+    expect(op("deploy.start")).toBeUndefined();
   });
 
   it("binds the Active Site config before upload and preserves omitted settings", async () => {
@@ -1534,7 +1549,7 @@ export default defineApps({
     expect(err.join("\n")).toContain(
       `deploy.ensure_card waits for approval. Approve it here: ${server.url}/ask/ask-first`,
     );
-    expect(op("compose.deploy")).toBeUndefined();
+    expect(op("deploy.start")).toBeUndefined();
     expect(op("nix.deploy")).toBeDefined();
   });
 
@@ -1602,10 +1617,9 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       { KITSHN_PARAMS_JSON: paramsFile },
     );
     expect(code).toBe(EXIT.ok);
-    expect(op("compose.deploy")?.input).toMatchObject({
-      cardId: "app-web-1-prod",
-      env: { MODE: "var", SHARED: "from-secret", OVERRIDE: "from-store", MAX: "4" },
-    });
+    expect(bundles).toMatchObject([
+      { env: { MODE: "var", SHARED: "from-secret", OVERRIDE: "from-store", MAX: "4" } },
+    ]);
   });
 
   it("gives a compose app the keys of its secrets vaults and its own card under the params, stores and env", async () => {
@@ -1638,9 +1652,9 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       { cardId: "app-web-1-prod", keys: null },
       { cardId: "flags", keys: null },
     ]);
-    expect(op("compose.deploy")?.input).toMatchObject({
-      env: { FROM_VAULT: "vault", OWN: "card", SHARED: "from-param", FLAG: "flags" },
-    });
+    expect(bundles).toMatchObject([
+      { env: { FROM_VAULT: "vault", OWN: "card", SHARED: "from-param", FLAG: "flags" } },
+    ]);
   });
 
   it("refuses a Worker module over the limit of kitshn before it uploads anything", async () => {
@@ -2070,7 +2084,7 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       'To share TOKEN, OVER with previews, add from: "web-prod" to it in the recipe.',
     );
     expect(err.join("\n")).not.toContain("#card/");
-    expect(op("compose.deploy")).toBeUndefined();
+    expect(op("deploy.start")).toBeUndefined();
   });
 
   it("tells the server which keys the params and the bags give, so the card of the app gives only the rest", async () => {
@@ -2100,9 +2114,7 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
     expect(code, err.join("\n")).toBe(EXIT.ok);
     // A key that the app needs takes a source of its own, never only a bag (K-808).
     expect(op("stores.env")?.input).toMatchObject({ given: { params: ["PARAM"], bagged: ["BAG"] } });
-    expect(op("compose.deploy")?.input).toMatchObject({
-      env: { PARAM: "param", BAG: "bag", NEEDED: "card", OWN: "card" },
-    });
+    expect(bundles).toMatchObject([{ env: { PARAM: "param", BAG: "bag", NEEDED: "card", OWN: "card" } }]);
   });
 
   describe("a key of the app in stores.env", () => {
@@ -2132,7 +2144,7 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       expect(err.filter((line) => line.startsWith("kitshn:") && /API_KEY|OTHER/.test(line))).toEqual([
         `kitshn: web: API_KEY: ${API_KEY}.`,
       ]);
-      expect(op("compose.deploy")?.input).toMatchObject({ env: { API_KEY: "from-param" } });
+      expect(bundles).toMatchObject([{ env: { API_KEY: "from-param" } }]);
     });
 
     it("gives the advice of an older server, which takes no key from the card of the app", async () => {
@@ -2243,9 +2255,7 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
         (call) =>
           call.path === "/op/deploy.preview_ensure"
             ? run({ cardId: "app-demo-1-pr-42", skipped: [] })
-            : call.path === "/op/compose.deploy"
-              ? run({ service: "app", warning: "This darwin machine has no cgroup v2" })
-              : prod(call),
+            : prod(call),
         { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile },
       ),
     ).toBe(EXIT.ok);
@@ -2255,14 +2265,12 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       hostname: "kitshn-v3-pr-42.example.com",
       suggest: { room: "family" },
     });
-    expect(op("compose.deploy")?.input).toMatchObject({
+    expect(op("deploy.start")?.input).toMatchObject({
       cardId: "app-demo-1-pr-42",
-      hostname: "kitshn-v3-pr-42.example.com",
+      hostnames: ["kitshn-v3-pr-42.example.com"],
       // K-906: only a preview sends its cap.
       previewLimits: { cpus: 1, memory: "512m" },
     });
-    // The daemon says when the previews do not share one cap.
-    expect(err).toContain("kitshn: warning: This darwin machine has no cgroup v2");
     // A preview never stores its recipe.
     expect(op("deploy.recipe_save")).toBeUndefined();
 
@@ -2433,11 +2441,43 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       },
     );
     expect(code).toBe(EXIT.ok);
-    const sentEnv = (op("compose.deploy")?.input as { env?: Record<string, string> })?.env ?? {};
+    const sentEnv = bundles[0]!.env;
     expect(sentEnv["KEEP"]).toBe("ok");
     expect(sentEnv["STRIPE"]).toBeUndefined();
     expect(sentEnv["OAUTH"]).toBeUndefined();
   });
+});
+
+it("sends the source of an app that builds, and only the Compose file of one that does not", async () => {
+  const app = (more: string) =>
+    recipe(`{ web: compose({ card: "web", file: "deploy/compose.yml", hostname: "web"${more} }) }`);
+  const builds = "services: { web: { build: . } }\n";
+  const plain = "services: { web: { image: nginx } }\n";
+  for (const [more, text, expected] of [
+    ["", builds, { file: "deploy/compose.yml", names: ["./deploy/compose.yml", "./src/main.ts"] }],
+    [
+      ", build: true",
+      plain,
+      { file: "deploy/compose.yml", names: ["./deploy/compose.yml", "./src/main.ts"] },
+    ],
+    ["", plain, { file: "compose.yml", names: ["compose.yml"] }],
+    // The images exist already, so the machine must not build them from a source that it does not get.
+    [", build: false", builds, { file: "compose.yml", build: false, names: ["compose.yml"] }],
+  ] as const) {
+    files({ "kitshn.recipe.ts": app(more), "deploy/compose.yml": text, "src/main.ts": "run()" });
+    bundles.length = 0;
+    expect(await cli(["deploy"], () => run({})), err.join("\n")).toBe(EXIT.ok);
+    const { names, ...bundle } = expected;
+    const sent = (op("deploy.start")!.input as { bundle: Record<string, unknown> }).bundle;
+    expect(sent).toMatchObject(bundle);
+    expect(sent["build"]).toBe("build" in expected ? false : undefined);
+    expect(
+      Object.keys(bundles[0]!.files)
+        .filter((name) => name !== "./kitshn.recipe.ts")
+        .sort(),
+    ).toEqual(names);
+    await server.close();
+  }
 });
 
 describe("kitshn deploy of a blue-green Compose app (#384)", () => {
@@ -2449,11 +2489,9 @@ describe("kitshn deploy of a blue-green Compose app (#384)", () => {
     files({ "kitshn.recipe.ts": recipe(apps("")), "compose.yaml": "services: {}\n" });
     const sha = "0123456789abcdef0123456789abcdef01234567";
     expect(await cli(["deploy"], () => run({}), { GITHUB_SHA: sha })).toBe(EXIT.ok);
-    expect(op("compose.deploy")?.input).toMatchObject({
+    expect(op("deploy.start")?.input).toMatchObject({
       cardId: "web",
-      strategy: "blue-green",
-      healthcheck: { path: "/up", timeoutMs: 5000 },
-      commit: sha,
+      bundle: { strategy: "blue-green", healthcheck: { path: "/up", timeoutMs: 5000 }, commit: sha },
     });
   });
 
@@ -2464,7 +2502,7 @@ describe("kitshn deploy of a blue-green Compose app (#384)", () => {
     });
     expect(await cli(["deploy"], () => run({}))).toBe(EXIT.failed);
     expect(err.join("\n")).toContain("listens on ${KITSHN_PORT}");
-    expect(op("compose.deploy")).toBeUndefined();
+    expect(op("deploy.start")).toBeUndefined();
   });
 });
 

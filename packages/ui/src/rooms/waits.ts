@@ -90,7 +90,9 @@ export function updateText({ why, since, count, open }: UpdateWait, now: number)
   const from = since === null ? "" : `, since ${clock(since, now)}`;
   switch (why) {
     case "open":
-      return `The update waits for ${openText({ count, open })}${from}.${closable({ count, open }).count === 0 ? ` ${staysText({ open })}` : ""}`;
+      return closable({ count, open }).count === 0
+        ? `The update waits for ${staysText({ open })}${from}${from && ","} and then starts by itself.`
+        : `The update waits for ${openText({ count, open })}${from}.`;
     case "starting":
       return `The update is on its way${from}.`;
     case "unsaid":

@@ -661,7 +661,7 @@ describe("HealthView", () => {
     const { container } = await open();
     const text = container.textContent ?? "";
     expect(screen.getAllByRole("listitem").length).toBeGreaterThan(20);
-    for (const name of [...opNames, "compose.deploy", "exec.run", "stores.check", "state.read"])
+    for (const name of [...opNames, "deploy.start", "exec.run", "stores.check", "state.read"])
       expect(text).not.toContain(name);
     expect(text).not.toMatch(/\d{14,}-[0-9a-f]{6}|KITSHN_|GITHUB_|_TOKEN|_KEY\b|81062|worker-route|dns /);
     await userEvent.click(within(row(/the Worker docs-old holds it/)).getByRole("button", { name: /^docs/ }));

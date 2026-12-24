@@ -176,7 +176,7 @@ export function UpdateNow(props: {
         <strong>This closes {openText({ ...update, count: update.open.length })}.</strong> What runs in it
         stops. Apps on the machine keep running.
       </p>
-      {stays !== "" && <p>{stays}</p>}
+      {stays !== "" && <p>kitshn waits for {stays}, and then the update starts by itself.</p>}
       <p className="muted">
         Without this, the update starts by itself once nothing is open there. What somebody opens after this
         question stays open.

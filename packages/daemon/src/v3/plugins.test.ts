@@ -25,7 +25,7 @@ import { DOOR_SECONDS } from "./driver-contracts.ts";
 import { portsPlugin } from "./plugins/ports.ts";
 import type { Caller } from "./protocol.ts";
 import type { Call } from "./testkit.ts";
-import { C, fakeRunner, owner, tempFolder } from "./testkit.ts";
+import { C, deployApp, fakeRunner, makeTarGz, owner, tempFolder } from "./testkit.ts";
 import type { Ran } from "./run.ts";
 
 const at = (cardId: string | null, input: unknown, caller: Caller = owner) => ({
@@ -134,7 +134,7 @@ describe("compose plugin", () => {
     );
     const host = new PluginHost([composePlugin({ data: tempFolder(), runner })]);
     const input = { ...deployInput, env: { TOKEN: "s3cret", MODE: "production" }, secretKeys: ["TOKEN"] };
-    const failed = await host.call("compose.deploy", at("shop", input)).catch((error: Error) => error);
+    const failed = await deployApp(host, at("shop", input)).catch((error: Error) => error);
     expect(failed).toBeInstanceOf(Error);
     expect((failed as Error).message).toContain("[secret]");
     expect((failed as Error).message).toContain("in production");
@@ -145,16 +145,27 @@ describe("compose plugin", () => {
     const data = tempFolder();
     const { runner, calls } = composeRunner();
     const host = new PluginHost([composePlugin({ data, runner, access: accessFor("shop") })]);
-    const result = (await host.call("compose.deploy", at("shop", deployInput))) as {
-      service: { kind: string; path: string };
-    };
-    expect(result.service.kind).toBe("unix");
-    expect(result.service.path.endsWith("/default.sock")).toBe(true);
+    await deployApp(host, at("shop", deployInput));
+    const service = { kind: "unix", path: join(appSocketFolder(data, C("shop")), "default.sock") };
     const folder = join(data, "apps", "shop");
     const up = upOf(calls);
-    expect([calls[0]?.argv, calls[0]?.options?.cwd]).toEqual([
-      ["docker", "compose", "-p", "shop", "-f", "compose.yaml", "config", "--format", "json"],
+    const source = join(
       folder,
+      readdirSync(folder).find((entry) => entry.startsWith("src-"))!,
+    );
+    expect([calls[0]?.argv, calls[0]?.options?.cwd]).toEqual([
+      [
+        "docker",
+        "compose",
+        "-p",
+        "shop",
+        "-f",
+        join(realpathSync(source), "compose.yaml"),
+        "config",
+        "--format",
+        "json",
+      ],
+      source,
     ]);
     expect([up?.argv, up?.options?.cwd]).toEqual([
       [
@@ -163,14 +174,15 @@ describe("compose plugin", () => {
         "-p",
         "shop",
         "--project-directory",
-        folder,
+        realpathSync(source),
         "-f",
         "-",
         "up",
         "-d",
+        "--build",
         "--remove-orphans",
       ],
-      folder,
+      source,
     ]);
     // `config` interpolates `${VAR}` lines with the same values that `up` gets.
     expect(calls[0]?.options?.env).toEqual(up?.options?.env);
@@ -181,32 +193,24 @@ describe("compose plugin", () => {
       KITSHN_RECIPE: "shop",
       KITSHN_ENVIRONMENT: "prod",
       KITSHN_DEPLOYMENT: "shop",
-      KITSHN_SOCKET_DIR: join(result.service.path, ".."),
+      KITSHN_SOCKET_DIR: dirname(service.path),
       KITSHN_PARAMS_FILE: join(folder, "params.env"),
     });
     expectInjected(up, KITSHN_NAMES, "s3cret");
     expect(statSync(join(folder, "params.env")).mode & 0o777).toBe(0o600);
-    expect(readFileSync(join(data, "apps", "shop", "compose.yaml"), "utf8")).toBe(deployInput.compose);
     expect(readFileSync(join(data, "apps", "shop", "kitshn.json"), "utf8")).not.toContain("s3cret");
     expect(host.exposures()).toEqual([
-      { kind: "tunnel", cardId: "shop", hostname: "app.example.com", service: result.service },
+      { kind: "tunnel", cardId: "shop", hostname: "app.example.com", service },
     ]);
   });
 
-  it("leaves out the values that it does not have: no Access audiences, and a CLI that sends no recipe", async () => {
+  it("leaves out the Access values that it does not have", async () => {
     const data = tempFolder();
     const { runner, calls } = composeRunner();
     const host = new PluginHost([composePlugin({ data, runner, access: accessFor("other") })]);
-    const { recipeKey: _recipeKey, environment: _environment, ...old } = deployInput;
-    await host.call("compose.deploy", at("shop", old));
+    await deployApp(host, at("shop", deployInput));
     const env = upOf(calls)?.options?.env ?? {};
-    for (const name of [
-      "KITSHN_ACCESS_TEAM_DOMAIN",
-      "KITSHN_ACCESS_AUDIENCES",
-      "KITSHN_HOOK_CLIENT_ID",
-      "KITSHN_RECIPE",
-      "KITSHN_ENVIRONMENT",
-    ])
+    for (const name of ["KITSHN_ACCESS_TEAM_DOMAIN", "KITSHN_ACCESS_AUDIENCES", "KITSHN_HOOK_CLIENT_ID"])
       expect(env, name).not.toHaveProperty(name);
     expectInjected(upOf(calls), ["KITSHN_DEPLOYMENT", "KITSHN_DATA_DIR", "TOKEN"], "s3cret");
   });
@@ -216,7 +220,7 @@ describe("compose plugin", () => {
     const { runner, calls } = composeRunner();
     const access = accessFor("shop", "shop.hooks.access");
     const host = new PluginHost([composePlugin({ data, runner, access })]);
-    await host.call("compose.deploy", at("shop", deployInput));
+    await deployApp(host, at("shop", deployInput));
     expect(upOf(calls)?.options?.env?.KITSHN_HOOK_CLIENT_ID).toBe("shop.hooks.access");
     expectInjected(upOf(calls), [...KITSHN_NAMES, "KITSHN_HOOK_CLIENT_ID"], "s3cret");
 
@@ -239,7 +243,7 @@ describe("compose plugin", () => {
         : undefined,
     );
     const host = new PluginHost([composePlugin({ data, runner })]);
-    await expect(host.call("compose.deploy", at("shop", deployInput))).rejects.toThrow("is not a map");
+    await expect(deployApp(host, at("shop", deployInput))).rejects.toThrow("is not a map");
     expect(commands().some((command) => command.includes(" up "))).toBe(false);
     expect(host.exposures()).toEqual([]);
   });
@@ -250,14 +254,11 @@ describe("compose plugin", () => {
       command.includes(" up ") ? { code: 1, stderr: "pull failed" } : undefined,
     );
     const host = new PluginHost([composePlugin({ data, runner })]);
-    await expect(host.call("compose.deploy", at("shop", deployInput))).rejects.toThrow("pull failed");
+    await expect(deployApp(host, at("shop", deployInput))).rejects.toThrow("pull failed");
     expect(host.exposures()).toEqual([]);
-    await expect(host.call("compose.deploy", at("Shop", deployInput))).rejects.toThrow(
+    await expect(deployApp(host, at("Shop", deployInput))).rejects.toThrow(
       "not a valid Compose project name",
     );
-    await expect(
-      host.call("compose.deploy", at("shop", { ...deployInput, hostname: "Not A Host" })),
-    ).rejects.toThrow();
   });
 
   it("reads logs and removes the app", async () => {
@@ -266,7 +267,7 @@ describe("compose plugin", () => {
       command.includes(" logs ") ? { stdout: "web | ready\n" } : undefined,
     );
     const host = new PluginHost([composePlugin({ data, runner })]);
-    await host.call("compose.deploy", at("shop", { ...deployInput, port: 8080 }));
+    await deployApp(host, at("shop", { ...deployInput, port: 8080 }));
     expect(host.exposures()[0]).toMatchObject({ service: { kind: "port", port: 8080 } });
     expect(await host.call("compose.logs", at("shop", { tail: 50 }))).toEqual({ text: "web | ready\n" });
     await host.call("compose.remove", at("shop", { volumes: false }));
@@ -291,22 +292,22 @@ describe("compose plugin", () => {
     const limits = { cpus: 1, memoryBytes: 512 * 1024 * 1024 };
     const ups = () => calls.filter((call) => call.argv.includes("up"));
     // A production card that names itself as its group gets no cap.
-    const prod = await host.call(
-      "compose.deploy",
+    const prod = await deployApp(
+      host,
       at("shop", { ...deployInput, previewGroup: "shop", previewLimits: limits }),
     );
-    expect(prod).not.toHaveProperty("warning");
+    expect(prod.out).not.toContain("warning");
     expect(ups()[0]?.options?.stdin).not.toContain("resources");
-    const preview = (await host.call(
-      "compose.deploy",
+    const preview = await deployApp(
+      host,
       at("shop-pr-1", {
         ...deployInput,
         hostname: "pr-1.example.com",
         previewGroup: "shop",
         previewLimits: limits,
       }),
-    )) as { warning?: string };
-    expect(preview.warning).toContain("even share");
+    );
+    expect(preview.out).toContain("even share");
     const config = JSON.parse(ups()[1]?.options?.stdin ?? "") as {
       services: Record<string, { deploy?: { resources: { limits: object } } }>;
     };
@@ -351,8 +352,8 @@ describe("compose plugin", () => {
     const data = tempFolder();
     const { runner, calls } = composeRunner();
     const host = new PluginHost([composePlugin({ data, runner })]);
-    await host.call(
-      "compose.deploy",
+    await deployApp(
+      host,
       at("climbing", {
         ...deployInput,
         hostname: "climbing.example.com",
@@ -470,7 +471,7 @@ describe("compose plugin", () => {
     });
     const plugin = composePlugin({ data, runner });
     const host = new PluginHost([plugin]);
-    await host.call("compose.deploy", at("shop", deployInput));
+    await deployApp(host, at("shop", deployInput));
     mkdirSync(join(data, "apps", "shop", "data"), { recursive: true });
     const hook = await host.backupHook(C("shop"));
     expect(hook.paths).toEqual([
@@ -620,34 +621,6 @@ describe("ports plugin (K-2005)", () => {
   });
 });
 
-function makeTarGz(entries: ReadonlyArray<{ name: string; type?: string; link?: string; body?: string }>) {
-  const blocks: Uint8Array[] = [];
-  for (const entry of entries) {
-    const header = new Uint8Array(512);
-    const data = new TextEncoder().encode(entry.body ?? "");
-    header.set(new TextEncoder().encode(entry.name), 0);
-    header.set(new TextEncoder().encode(data.length.toString(8).padStart(11, "0") + "\0"), 124);
-    header[156] = (entry.type ?? "0").charCodeAt(0);
-    if (entry.link) header.set(new TextEncoder().encode(entry.link), 157);
-    header.set(new TextEncoder().encode("ustar\0"), 257);
-    blocks.push(header);
-    if (data.length > 0) {
-      const padded = new Uint8Array(Math.ceil(data.length / 512) * 512);
-      padded.set(data);
-      blocks.push(padded);
-    }
-  }
-  blocks.push(new Uint8Array(1024));
-  const total = blocks.reduce((sum, b) => sum + b.length, 0);
-  const tar = new Uint8Array(total);
-  let off = 0;
-  for (const b of blocks) {
-    tar.set(b, off);
-    off += b.length;
-  }
-  return new Uint8Array(gzipSync(tar));
-}
-
 describe("readTarGz", () => {
   it("accepts clean archives with internal symlinks and rejects traversal, escaping symlinks, and hardlinks", () => {
     expect(() =>
@@ -771,6 +744,29 @@ describe("compose.deploy_bundle", () => {
     expect(docker()).toBeGreaterThan(0);
   });
 
+  it("starts nothing when other variables arrive than the request names", async () => {
+    const { runner, calls } = composeRunner();
+    const data = tempFolder();
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    const start = (envNames: string[] | undefined) =>
+      deployApp(host, {
+        ...at("shop", {
+          compose: "services: {}",
+          env: { TOKEN: "s3cret", MODE: "a" },
+          hostname: "a.example.com",
+          port: null,
+          dump: null,
+          envNames,
+        }),
+      });
+    for (const names of [[], ["TOKEN"], ["TOKEN", "MODE", "MORE"], ["TOKEN", "OTHER"]])
+      await expect(start(names), names.join()).rejects.toThrow("Other variables arrived");
+    expect(calls).toEqual([]);
+    await start(["MODE", "TOKEN"]);
+    // Somebody who needs no approval can have an older CLI, which names none.
+    await start(undefined);
+  });
+
   it("fails with no header, with no bundle, and with a header that is no JSON", async () => {
     const data = tempFolder();
     const { runner } = composeRunner();
@@ -881,7 +877,7 @@ describe("the data and the source of a Compose app (#868)", () => {
     let mounts: Record<string, string> = {};
     let up: Partial<Ran> = {};
     let list = () => {};
-    const { runner } = fakeRunner((command, call) => {
+    const { runner, commands } = fakeRunner((command, call) => {
       if (command.includes(" config ") && command.endsWith("--format json")) return config(call);
       // The rollout lists the containers after it chose the folders, and before the guard.
       if (command.startsWith("docker ps ")) list();
@@ -935,6 +931,7 @@ describe("the data and the source of a Compose app (#868)", () => {
       data,
       folder,
       host,
+      commands,
       deploy,
       /** The host path that the container has at `target`. */
       mount: (target: string) => mounts[target]!,
@@ -989,23 +986,32 @@ describe("the data and the source of a Compose app (#868)", () => {
       });
     });
 
-  it("keeps the folders of an app without a build where they are, and puts a new one in mounts", async () => {
-    const { host, folder, mount } = app();
-    const compose = web("./data:/data:ro", "./logs/web:/logs", "./uploads:/u");
-    await host.call("compose.deploy", at("shop", { ...input, compose }));
-    const paths = ["/data", "/logs", "/u"].map((target) => realpathSync(mount(target)));
+  it("gives an app without a build the same folders, and one beside its record only with its approval", async () => {
+    const { data, host, folder, mount } = app();
+    const start = (compose: string) => deployApp(host, at("shop", { ...input, compose }));
+    await start(web("./data:/data:ro", "./logs/web:/logs", "./uploads:/u", "./releases:/r", "db:/db"));
+    const paths = ["/data", "/logs", "/u", "/r"].map((target) => realpathSync(mount(target)));
     expect(paths).toEqual(
-      ["data", "logs/web", "mounts/uploads"].map((path) => realpathSync(join(folder, path))),
+      ["data", "logs/web", "mounts/uploads", "mounts/releases"].map((path) =>
+        realpathSync(join(folder, path)),
+      ),
     );
-    // What kitshn itself has there needs an approval, and `./mounts` is a folder like any other name.
-    for (const own of ["./releases", "./kitshn.json", "./compose.yaml", "."])
-      await expect(
-        host.call("compose.deploy", at("shop", { ...input, compose: web(`${own}:/r`) })),
-        own,
-      ).rejects.toThrow("bind:");
-    await host.call("compose.deploy", at("shop", { ...input, compose: web("./mounts:/m", "./sockets:/s") }));
-    expect(mount("/m")).toBe(join(folder, "mounts", "mounts"));
-    expect(mount("/s")).toBe(join(folder, "mounts", "sockets"));
+    expect(mount("/db")).toBe("db");
+    // An app from before could have such a folder right beside its record, always with this exact approval.
+    const media = join(folder, "media");
+    mkdirSync(media);
+    const drop = setComposeContainment(data, {
+      hostAccess: () => [`bind:${media}`],
+      meshProxies: () => [],
+      bridge: () => null,
+      places: () => false,
+    });
+    onTestFinished(drop);
+    await start(web("./media:/m", "./uploads:/u"));
+    expect([mount("/m"), mount("/u")]).toEqual([media, join(folder, "mounts", "uploads")]);
+    drop();
+    await start(web("./media:/m"));
+    expect(mount("/m")).toBe(join(folder, "mounts", "media"));
   });
 
   it("mounts ./data beside other folders, gives two services one folder, and backs all of them up", async () => {
@@ -1169,7 +1175,7 @@ configs: { extra: { file: conf/app.conf } }
   });
 
   it("starts and goes back with an env file outside of the source only with its exact approval", async () => {
-    const { data, deploy, folder, host, releases, sources } = app();
+    const { data, deploy, folder, host, releases, sources, commands } = app();
     const compose = (envFile: string, labelFile: string) =>
       `services:\n  web:\n    image: nginx\n    env_file: ${envFile}\n    label_file: ${labelFile}\n    configs: [c]\nconfigs: { c: { file: "\${KITSHN_DATA_DIR}/c.conf" } }\n`;
     const names = ["app.env", "web.labels", "c.conf"];
@@ -1207,10 +1213,10 @@ configs: { extra: { file: conf/app.conf } }
     drop();
     await expect(back()).rejects.toThrow(refused);
 
-    // Without a build, the data folder lies in the folder of the Compose file.
-    const plain = (text: string) => host.call("compose.deploy", at("shop", { ...input, compose: text }));
-    await expect(plain(outside)).rejects.toThrow(refused);
-    await expect(plain(compose("./data/app.env", "data/web.labels"))).rejects.toThrow("env_file:");
+    // Compose itself reads such a file, so it does not run before the check of the path.
+    const read = commands().length;
+    expect(await start(outside)).toMatchObject({ code: 1, out: expect.stringContaining(refused) });
+    expect(commands().slice(read)).toEqual([]);
   });
 
   it("opens to a rollback only the source of its own release", async () => {

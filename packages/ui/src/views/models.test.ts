@@ -117,7 +117,7 @@ const ask = (over: Partial<HistoryAskItem> = {}): HistoryAskItem => ({
   state: "pending",
   canceled: false,
   readable: true,
-  op: "compose.deploy",
+  op: "deploy.start",
   text: "deploy",
   intent: null,
   approverId: "you",
@@ -207,7 +207,7 @@ describe("sentenceOf", () => {
   it("names the Ask that an approved change came from", () => {
     const linkedAsk = {
       askId: "a1",
-      op: "compose.deploy",
+      op: "deploy.start",
       text: "deploy",
       intent: "tidy up",
       callerId: "sam",

@@ -35,7 +35,7 @@ function page(op: string, actions: Actions | null | undefined, before: Actions =
 const sync = { title: "Sync", level: "control", service: "web", run: ["bin/sync"] };
 const report = { title: "Report", level: "use", service: "web", run: ["bin/report"], schedule: "0 3 * * *" };
 
-describe.each(["actions.configure", "compose.deploy", "deploy.start"])("the Actions of %s", (op) => {
+describe.each(["actions.configure", "deploy.start"])("the Actions of %s", (op) => {
   it("show what differs, and the rest in one line of Details", () => {
     const now = {
       sync: { ...sync, level: "use" },

@@ -79,7 +79,7 @@ describe("opClient", () => {
 
   it("Ask: returns the askId, and askLink gives its mobile Approval page", async () => {
     const client = await clientFor(ask("ask-1"));
-    expect(await client.call("compose.deploy", {})).toEqual({ ok: false, askId: "ask-1" });
+    expect(await client.call("deploy.start", {})).toEqual({ ok: false, askId: "ask-1" });
     expect(askLink(server.url, "ask-1")).toBe(`${server.url}/ask/ask-1`);
   });
 

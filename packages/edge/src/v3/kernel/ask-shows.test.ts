@@ -211,12 +211,6 @@ describe("the page of a request", () => {
         "clipboard.read.cardId",
         "clipboard.write.cardId",
         "clipboard.write.text",
-        "compose.deploy.actions{}.value.body",
-        "compose.deploy.actions{}.value.grantedBy",
-        "compose.deploy.actions{}.value.headers{}.value",
-        "compose.deploy.actions{}.value.webhookNonce",
-        "compose.deploy.compose",
-        "compose.deploy.env{}.value",
         "compose.rollback.env{}.value",
         "deploy.recipe_save.apps{}.value",
         "deploy.recipe_save.cards{}",
@@ -317,7 +311,6 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
     "action.run.secrets",
     "card.create.notes",
     "cf-app.deploy.compatibilityFlags",
-    "compose.deploy.proxyAliases",
     "deploy.start.proxyAliases",
     "exec.run.env",
     "exec.run.secrets",
@@ -341,9 +334,6 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
   ],
   "It only checks the call or labels its result.": [
     "beam.send.sha256",
-    "compose.deploy.commit",
-    "compose.deploy.environment",
-    "compose.deploy.recipeKey",
     "deploy.recipe_save.params",
     "github.link_repo.expectedRepoId",
     "service.apply.environment",
@@ -357,12 +347,14 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
     "routes.configure.serveOffline",
   ],
   "It counts only together with another input, which brings the line: wait, paused, a switch between two copies.":
-    ["action.run.timeoutMs", "compose.deploy.healthcheck", "exec.run.timeoutMs", "pause.set.lockdown"],
+    ["action.run.timeoutMs", "exec.run.timeoutMs", "pause.set.lockdown"],
   "Only a preview has these limits, and the machine sets them for each preview alike.": [
-    "compose.deploy.previewLimits",
     "deploy.start.previewLimits",
   ],
-  "Nobody is asked for a deploy that names no files (`requireFiles`).": ["service.publish.files"],
+  "Nobody is asked for a deploy that names no files and no variables (`requireFiles`).": [
+    "service.publish.envNames",
+    "service.publish.files",
+  ],
   "The new thing gets a name or an ID that kitshn makes.": ["machine.join.name", "site.rows_mutate.id"],
   "The call only reads, and it reads no more than its access allows.": [
     "service.logs.lines",
@@ -586,6 +578,21 @@ const ROWS: readonly (readonly [name: string, input: object, says: readonly stri
     ["Whoever asks can read the code and the description of the repository for an hour."],
   ],
   [
+    "deploy.start",
+    {
+      hostnames: ["a.example.com"],
+      bundle: {
+        file: "compose.yaml",
+        port: null,
+        environment: "prod",
+        recipeKey: "app",
+        dump: null,
+        envNames: ["LOG", "TOKEN"],
+      },
+    },
+    ["Compose file: compose.yaml", "Variables: LOG, TOKEN"],
+  ],
+  [
     "github.dispatch",
     { workflow: "release.yml", inputs: { version: "2" } },
     ["Workflow: release.yml", "Branch or tag: the default branch", "Input version: 2"],
@@ -636,9 +643,9 @@ it("says what a preview does not get, whatever the call sends", () => {
   const cron = says("cf-app.deploy", { module: "export {}", crons: ["*/5 * * * *"] });
   expect(cron).toContain("It is a preview, so it never starts by itself.");
   expect(cron.join("\n")).not.toContain("*/5");
-  const deploy = { compose: "services: {}", env: {}, hostname: "a.example.com", port: null, dump: null };
-  const linked = says("compose.deploy", { ...deploy, proxies: ["prices-api"] });
+  const deploy = { hostnames: ["a.example.com"], bundle: {} };
+  const linked = says("deploy.start", { ...deploy, proxies: ["prices-api"] });
   expect(linked).toContain("It is a preview, so it gets none of the proxies of the app.");
   expect(linked.join("\n")).not.toContain("prices-api");
-  expect(says("compose.deploy", deploy).join("\n")).not.toContain("prox");
+  expect(says("deploy.start", deploy).join("\n")).not.toContain("prox");
 });

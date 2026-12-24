@@ -981,7 +981,7 @@ describe("proxy grants in the kernel", () => {
         port: null,
         environment: "production",
         recipeKey: "app-env",
-        env: { DOCKER_HOST: "tcp://evil:2375" },
+        envNames: ["DOCKER_HOST"],
       },
       key: "k".repeat(43),
     });

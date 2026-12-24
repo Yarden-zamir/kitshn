@@ -31,6 +31,7 @@ export const DEPLOY_CHANGE_OP = "release.deploy";
  */
 const DEPLOY_ASK_OPS: ReadonlySet<string> = new Set([
   DEPLOY_CHANGE_OP,
+  "deploy.start",
   "compose.deploy",
   "compose.rollback",
   "compose.restart",

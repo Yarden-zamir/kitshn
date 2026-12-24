@@ -257,7 +257,7 @@ export interface AskView {
   readonly part?: boolean;
   /** null: this viewer does not see the Room of the card. */
   readonly room: { readonly id: RoomId; readonly name: string } | null;
-  /** The namespaced op, such as `compose.deploy`. */
+  /** The namespaced op, such as `deploy.start`. */
   readonly op: string;
   /** The level that the op needs. */
   readonly level: Level;

@@ -1076,7 +1076,7 @@ describe("/connect", () => {
           external: false,
           capability: { workload: ["compose"] },
           ops: [
-            { name: "compose.deploy", mode: "call", level: "control" },
+            { name: "compose.rollback", mode: "call", level: "control" },
             { name: "compose.remove", ...remove },
           ],
         },
@@ -1097,7 +1097,7 @@ describe("/connect", () => {
       putMeta(durable.storage.sql, PAUSE_MODE_KEY, "lockdown"),
     );
     try {
-      expect((await op("owner", "compose.deploy", { cardId: "groceries" })).status).toBe(423);
+      expect((await op("owner", "compose.rollback", { cardId: "groceries" })).status).toBe(423);
       expect((await op("owner", "t3.remove", { cardId: "t3-box" })).status).toBe(423);
       // The rule still applies during the pause: `use` is less than `control`.
       expect((await op("partner", "compose.remove", { cardId: "groceries", volumes: false })).status).toBe(
@@ -5786,6 +5786,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
 
   describe("the files that a deploy names (#728)", () => {
     const files = { count: 12, digest: "a".repeat(64) };
+    const named = { files, envNames: ["TOKEN"] };
     /** One deploy of each kind that sends its files later. The owner approves what partner asks for. */
     async function sender(protocol?: string) {
       const daemon = await execDaemon(
@@ -5834,14 +5835,14 @@ describe("exec ops, Passes and Sessions (#401)", () => {
               cardId: "groceries",
               key,
               hostnames,
-              bundle: { ...bundle, ...(named && { files: named }) },
+              bundle: { ...bundle, ...named },
             }),
           "service.publish": (who: Who, named?: object) =>
             op(who, "service.publish", {
               cardId: "bot",
               key,
               command: ["bot"],
-              ...(named && { files: named }),
+              ...named,
             }),
         },
         close: async () => {
@@ -5859,7 +5860,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       (answer.body as { error?: { message: string } }).error?.message ?? "";
 
     it.each(["deploy.start", "service.publish"] as const)(
-      "are what an approval of %s covers, and another file asks again",
+      "are what an approval of %s covers, and another file or variable asks again",
       async (name) => {
         const { send: deploys, close } = await sender();
         try {
@@ -5871,17 +5872,27 @@ describe("exec ops, Passes and Sessions (#401)", () => {
           ]);
           expect(await asked()).toBe(before);
 
-          const first = await deploys[name]("partner", files);
+          // Files alone are not enough: a variable that nobody read could change the app as well.
+          expect(said(await deploys[name]("partner", { files }))).toContain("which files and variables");
+          expect(await asked()).toBe(before);
+
+          const first = await deploys[name]("partner", named);
           expect(first.status).toBe(202);
           const { askId } = first.body as unknown as { askId: string };
           const page = (await (await send("owner", `/api/asks/${askId}`)).json()) as { effects: string[] };
           expect(page.effects.join("\n")).toContain("Files that it covers: 12");
+          expect(page.effects.join("\n")).toContain("Variables: TOKEN");
           expect(page.effects.join("\n")).not.toContain("does not know");
           expect((await approveOnce(askId)).status).toBe(200);
-          const other = await deploys[name]("partner", { ...files, digest: "c".repeat(64) });
-          expect(other.status).toBe(202);
-          expect((other.body as unknown as { askId: string }).askId).not.toBe(askId);
-          expect((await deploys[name]("partner", files)).status).toBe(200);
+          for (const change of [
+            { files: { ...files, digest: "c".repeat(64) } },
+            { envNames: ["MORE", "TOKEN"] },
+          ]) {
+            const other = await deploys[name]("partner", { ...named, ...change });
+            expect(other.status).toBe(202);
+            expect((other.body as unknown as { askId: string }).askId).not.toBe(askId);
+          }
+          expect((await deploys[name]("partner", named)).status).toBe(200);
 
           // Whoever needs no approval deploys as before.
           expect((await deploys[name]("owner")).status).toBe(200);
@@ -5893,7 +5904,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
 
     it("go with an approval only to a machine that compares them, also when it changed since then", async () => {
       const { send: deploys, daemon, pair, close } = await sender();
-      const older = (protocol = "4.11.0") =>
+      const older = (protocol = "4.12.0") =>
         runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, state) => {
           for (const socket of state.getWebSockets()) {
             const attachment = socket.deserializeAttachment() as { placeId?: string } | null;
@@ -5902,9 +5913,9 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         });
       try {
         for (const [name, deploy] of Object.entries(deploys)) {
-          await approveOnce(askIdOf(await deploy("partner", files)));
-          const approved = (await deploy("partner", files)).body.data as never;
-          const direct = (await deploy("owner", files)).body.data as never;
+          await approveOnce(askIdOf(await deploy("partner", named)));
+          const approved = (await deploy("partner", named)).body.data as never;
+          const direct = (await deploy("owner", named)).body.data as never;
           await older();
           expect(await redeem(daemon, approved, pair, `${name}-1`), name).toMatchObject({
             ok: false,
@@ -5920,16 +5931,16 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     });
 
     it("ask nobody while the machine cannot compare them", async () => {
-      const { send: deploys, close } = await sender("4.11.0");
+      const { send: deploys, close } = await sender("4.12.0");
       try {
         const before = await asked();
         for (const deploy of Object.values(deploys)) {
-          const refused = await deploy("partner", files);
+          const refused = await deploy("partner", named);
           expect([refused.status, said(refused)]).toEqual([
             400,
             expect.stringContaining("Update kitshn on it"),
           ]);
-          expect((await deploy("owner", files)).status).toBe(200);
+          expect((await deploy("owner", named)).status).toBe(200);
         }
         expect(await asked()).toBe(before);
       } finally {
@@ -6073,57 +6084,6 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     }
   });
 
-  it("writes the Actions of compose.deploy to the card once the daemon deployed, and checks host Actions first", async () => {
-    const daemon = await execDaemon([
-      {
-        plugin: "compose",
-        version: "3.0.0",
-        external: false,
-        capability: { workload: ["compose"] },
-        ops: [{ name: "compose.deploy", mode: "call", level: "control" }],
-      },
-    ]);
-    daemon.onRequest((message) => (message.type === "op" ? { deployed: true } : new Error("unexpected")));
-    const restart = { title: "Restart", level: "use", run: ["docker", "compose", "restart"], service: "web" };
-    const reboot = { title: "Reboot", level: "control", run: ["sudo", "reboot"] };
-    const deploy = (who: Who, actions: unknown) =>
-      op(who, "compose.deploy", { cardId: "groceries", compose: "services: {}", actions });
-    try {
-      await waitDaemonStatus("vps-1");
-      await inObject((sql) =>
-        putWire(sql, {
-          id: "w-partner-asks",
-          targetKind: "card",
-          targetId: "groceries",
-          who: "partner",
-          level: "control",
-          ops: null,
-          needsPasskey: false,
-          asks: null,
-          endsAt: null,
-        }),
-      );
-      const ops = () => daemon.messages.filter((message) => message.type === "op").length;
-      expect((await deploy("partner", { restart, reboot })).status).toBe(403);
-      expect(ops()).toBe(0);
-      expect(await deploy("partner", { restart })).toEqual({
-        status: 200,
-        body: { ok: true, data: { deployed: true } },
-      });
-      expect(ops()).toBe(1);
-      // The deploy stamps its caller as grantedBy, whom a scheduled run of the Action checks.
-      expect(await inObject((sql) => getCard(sql, "groceries")?.capabilities.actions?.config)).toMatchObject({
-        restart: { ...restart, grantedBy: expect.any(String) },
-      });
-      expect((await deploy("partner", {})).status).toBe(200);
-      // No Actions grant nothing, so the card keeps no actions capability.
-      expect(await inObject((sql) => getCard(sql, "groceries")?.capabilities.actions)).toBeUndefined();
-    } finally {
-      await dropWires();
-      daemon.socket.close();
-    }
-  });
-
   describe("the addresses that a machine deploy names (#799)", () => {
     const command = ["sleep", "10"];
     const put = (id: string, driver: string, host: string, more: Partial<Card> = {}, config = {}) =>
@@ -6161,7 +6121,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         ops,
       });
       const daemon = await execDaemon([
-        plugin("compose", [{ name: "compose.deploy", mode: "call", level: "control" }]),
+        plugin("compose", [{ name: "compose.deploy_bundle", mode: "session", level: "control" }]),
         plugin("service", [
           { name: "service.apply", mode: "call", level: "control" },
           { name: "service.publish", mode: "session", level: "control" },
@@ -6174,15 +6134,30 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       await put("app", "compose", "app.example.com");
       const { pair, thumbprint } = await sessionKey();
       const deploy = {
-        "compose.deploy": (who: Who, hostnames?: string[], cardId = "app", requestId?: string) => {
-          const named = hostnames && { hostname: hostnames[0], hostnames };
-          return op(who, "compose.deploy", { cardId, compose: "services: {}", ...named }, requestId);
+        "deploy.start": (who: Who, hostnames?: string[], cardId = "app", requestId?: string) => {
+          const named = { files: { count: 1, digest: "a".repeat(64) }, envNames: [] };
+          const bundle = {
+            file: "compose.yaml",
+            port: null,
+            environment: "prod",
+            recipeKey: "app",
+            dump: null,
+          };
+          const input = { cardId, key: thumbprint, hostnames, bundle: { ...bundle, ...named } };
+          return op(who, "deploy.start", input, requestId);
         },
         "service.apply": (who: Who, hostnames?: string[], cardId = "svc", requestId?: string) =>
           op(who, "service.apply", { cardId, command, ...(hostnames && { hostnames }) }, requestId),
         "service.publish": (who: Who, hostnames?: string[], cardId = "svc", requestId?: string) => {
           const files = { count: 1, digest: "a".repeat(64) };
-          const input = { cardId, command, files, key: thumbprint, ...(hostnames && { hostnames }) };
+          const input = {
+            cardId,
+            command,
+            files,
+            envNames: [],
+            key: thumbprint,
+            ...(hostnames && { hostnames }),
+          };
           return op(who, "service.publish", input, requestId);
         },
       };
@@ -6221,7 +6196,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         expect((await deploy["service.apply"]("owner", [])).status).toBe(200);
         expect(await held("svc")).toEqual([]);
 
-        // As with `deploy.start`, the card takes the address as the call goes out, also when the machine fails.
+        // The card takes the address as the call goes out, also when the machine fails.
         machine.fails = true;
         expect((await deploy["service.apply"]("owner", ["failed.example.com"])).status).not.toBe(200);
         expect(await held("svc")).toEqual(["failed.example.com"]);
@@ -6229,24 +6204,24 @@ describe("exec ops, Passes and Sessions (#401)", () => {
 
         // The address that the service gave up is free.
         const two = ["svc.example.com", "one.example.com"];
-        expect((await deploy["compose.deploy"]("owner", two)).status).toBe(200);
+        expect((await deploy["deploy.start"]("owner", two)).status).toBe(200);
         expect(await held("app")).toEqual(two);
         // The same deploy again writes nothing.
         const version = () => inObject((sql) => getCard(sql, "app")?.capabilities.workload?.version);
         const before = await version();
-        expect((await deploy["compose.deploy"]("owner", two)).status).toBe(200);
+        expect((await deploy["deploy.start"]("owner", two)).status).toBe(200);
         expect(await version()).toBe(before);
       } finally {
         await close();
       }
     });
 
-    it.each(["compose.deploy", "service.apply", "service.publish"] as const)(
+    it.each(["deploy.start", "service.apply", "service.publish"] as const)(
       "refuses %s with an address that the card may not hold before anything reaches the machine",
       async (name) => {
         const { deploy, reached, close } = await deploys();
         try {
-          const id = name === "compose.deploy" ? "app" : "svc";
+          const id = name === "deploy.start" ? "app" : "svc";
           const [own, other] = id === "app" ? ["app", "svc"] : ["svc", "app"];
           const before = await reached();
           for (const [host, says] of [
@@ -6254,7 +6229,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
             [HOST, "reserved host of kitshn"],
             ["kitshn-s-vps-1.example.com", "session host of a machine"],
             ["app.elsewhere.test", "is not allowed"],
-            ["not a name", name === "service.publish" ? "" : "such as app.example.com"],
+            ["not a name", name === "service.apply" ? "such as app.example.com" : ""],
           ] as const) {
             const requestId = crypto.randomUUID();
             const refused = await deploy[name]("owner", [host], id, requestId);
@@ -6275,14 +6250,10 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       const { daemon, reached, close } = await deploys();
       try {
         const before = await reached();
-        for (const [name, cardId, input] of [
-          ["service.apply", "svc", { command, hostname: "one.example.com" }],
-          ["compose.deploy", "app", { compose: "services: {}", hostnames: ["one.example.com"] }],
-        ] as const) {
-          const refused = await op("owner", name, { cardId, ...input });
-          expect([refused.status, text(refused)]).toEqual([400, expect.stringMatching(/^Name the address/)]);
-          expect(await held(cardId)).toEqual([`${cardId}.example.com`]);
-        }
+        const input = { cardId: "svc", command, hostname: "one.example.com" };
+        const refused = await op("owner", "service.apply", input);
+        expect([refused.status, text(refused)]).toEqual([400, expect.stringMatching(/^Name the address/)]);
+        expect(await held("svc")).toEqual(["svc.example.com"]);
         expect(await reached()).toEqual(before);
         expect(daemon.socket.readyState).toBe(WebSocket.OPEN);
       } finally {
@@ -6290,11 +6261,11 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       }
     });
 
-    it.each(["compose.deploy", "service.apply", "service.publish"] as const)(
+    it.each(["deploy.start", "service.apply", "service.publish"] as const)(
       "needs use on the zone card for a new address of %s, asks for it, and needs nothing for a held one",
       async (name) => {
         const { daemon, pair, deploy, reached, close } = await deploys();
-        const id = name === "compose.deploy" ? "app" : "svc";
+        const id = name === "deploy.start" ? "app" : "svc";
         const zone = "zone-example_com";
         try {
           await wireOf("card", id);
@@ -6317,7 +6288,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
           expect(run.status).toBe(200);
           expect(await held(id)).toEqual(["free.example.com"]);
           // The approval still covers the Pass when the machine redeems it.
-          if (name === "service.publish") {
+          if (name !== "service.apply") {
             const grant = run.body.data as { pass: string; jobId: string; placeId: string };
             expect(await redeem(daemon, grant, pair, "n")).toMatchObject({ ok: true });
           }
@@ -6399,7 +6370,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         expect(await held("svc")).toEqual(["next.example.com"]);
         const both = ["next.example.com", "svc.example.com"];
         expect(await reconciled()).toEqual({ claims: both, routes: both, objects, removed: 0 });
-        const taken = await deploy["compose.deploy"]("owner", ["svc.example.com"]);
+        const taken = await deploy["deploy.start"]("owner", ["svc.example.com"]);
         expect([taken.status, text(taken)]).toEqual([403, expect.stringContaining("(svc) holds it.")]);
         // The tunnel gate of the machine lets both addresses in.
         await until(
@@ -6438,7 +6409,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         const links = [{ relation: "preview_of" as const, toCardId: "app", config: { pr: 7 } }];
         await put("app-pr-7", "compose", "pr-7.example.com", { links });
         await wireOf("preview", "app-pr-7");
-        const preview = () => deploy["compose.deploy"]("partner", ["pr-7b.example.com"], "app-pr-7");
+        const preview = () => deploy["deploy.start"]("partner", ["pr-7b.example.com"], "app-pr-7");
         // The app counts only for somebody who controls it.
         expect((await preview()).status).toBe(403);
         await wireOf("card", "app");
@@ -7820,11 +7791,20 @@ describe("machine metrics and Compose health (protocol 4.1)", () => {
           version: "3.0.0",
           external: false,
           capability: { workload: ["compose"] },
-          ops: [{ name: "compose.deploy_bundle", mode: "session", level: "control" }],
+          ops: [
+            { name: "compose.deploy_bundle", mode: "session", level: "control" },
+            // A machine from before it went still announces it, and keeps its other ops.
+            { name: "compose.deploy", mode: "call", level: "control" },
+          ],
         },
       ],
     });
     await waitDaemonStatus("vps-1", 1);
+    const gone = await op("owner", "compose.deploy", { cardId: "groceries", compose: "services: {}" });
+    expect([gone.status, (gone.body as { error?: { message: string } }).error?.message]).toEqual([
+      404,
+      "compose.deploy is gone. Update kitshn on this computer, then deploy again.",
+    ]);
     const direct = await op("owner", "compose.deploy_bundle", { cardId: "groceries", key: thumbprint });
     expect([direct.status, (direct.body as { error?: { message: string } }).error?.message]).toEqual([
       403,

@@ -48,7 +48,6 @@ import {
   type RouteOpName,
   isPlaceCard,
   hasCapability,
-  type JsonObject,
   capabilityConfig,
   runtimeConfig,
   capabilityKeys,
@@ -70,16 +69,16 @@ import {
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
-  BundleFiles,
   HOSTNAME,
   SESSION_EXPOSURE_PLUGIN,
   V3_PROTOCOL,
-  composeEnvProblem,
   isRelease,
   speaksEventFiles,
   speaksUpdateReceipt,
   speaksIdentityProjection,
   speaksCopies,
+  BundleFiles,
+  EnvNames,
   speaksBundleFiles,
   type PolicyView,
   decodeDaemonMessage,
@@ -123,18 +122,10 @@ import { appKey, lanCardsOf } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, type Need, type Plugin } from "../plugins/contract.ts";
 import { appendJobOutput, readJobOutputState } from "./deploy.ts";
 import { RequirementSchema, sha256Hex } from "./asks.ts";
-import {
-  HostAccessInput,
-  addedHostAccess,
-  hostAccessOf,
-  hostAccessProblem,
-  previewDeployOf,
-  syncProxyLinks,
-  withHostAccess,
-} from "./deploy.ts";
-import { checkActions, definerHolds, stampActions } from "./schedules.ts";
-import { ComposeDeployFields, passesOn } from "../plugins/machine-contracts.ts";
-import { actionsOf, endJob, jobEvent, startedJob, UnconfirmedJobRequest } from "./exec.ts";
+import { hostAccessOf } from "./deploy.ts";
+import { passesOn } from "../plugins/machine-contracts.ts";
+import { retiredOp } from "../plugins/registry.ts";
+import { endJob, jobEvent, startedJob, UnconfirmedJobRequest } from "./exec.ts";
 import {
   STATS_TIMEOUT_MS,
   applyCardHealth,
@@ -188,7 +179,7 @@ export const KEY_CHANGED = 4005;
 
 /**
  * A machine op that gets no `result` in this time fails. Known limit: one fixed bound for every op; a long
- * `compose.deploy` that pulls big images can need more. Revisit when the daemon reports progress for an op.
+ * `compose.rollback` can need more. Revisit when the daemon reports progress for an op.
  */
 /** The longest list of config issues that a refused deploy names, so a big config never makes a huge error. */
 const MAX_CONFIG_ISSUES_CHARS = 2000;
@@ -612,8 +603,6 @@ const send = (socket: WebSocket, message: WorkerMessage | LegacyWorkerMessage) =
 /** The input part that picks the target card of a machine op; the daemon decodes the rest itself. */
 const MachineTarget = Schema.Struct({ cardId: CardIdSchema });
 const decodeTarget = Schema.decodeUnknownOption(MachineTarget);
-/** The Compose deploy of a machine, which also writes the Actions of its recipe to the card. */
-const COMPOSE_DEPLOY_OP = "compose.deploy";
 const Address = Schema.String.check(Schema.isPattern(HOSTNAME));
 const decodeAddresses = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -621,8 +610,10 @@ const decodeAddresses = Schema.decodeUnknownOption(
     hostnames: Schema.optionalKey(Schema.Array(Address).check(Schema.isMaxLength(5))),
   }),
 );
-/** The ops of a daemon that deploy an app with the addresses in their input. */
-const ADDRESS_OPS: ReadonlySet<string> = new Set([COMPOSE_DEPLOY_OP, SERVICE_APPLY_OP, SERVICE_PUBLISH_OP]);
+/** The ops of a daemon that start a service with the addresses in their input. */
+const ADDRESS_OPS: ReadonlySet<string> = new Set([SERVICE_APPLY_OP, SERVICE_PUBLISH_OP]);
+/** What a request says of its bundle, so an approval covers it. */
+const NamedBundle = Schema.Struct({ files: BundleFiles, envNames: EnvNames });
 /**
  * The addresses that a machine deploy names, or null when it names none. `invalid`: the daemon would refuse them, or it
  * would not read them, and then the card alone would change.
@@ -632,10 +623,8 @@ function namedAddresses(name: string, rawInput: unknown): readonly string[] | "i
   const decoded = decodeAddresses(rawInput);
   if (Option.isNone(decoded)) return "invalid";
   const { hostname, hostnames } = decoded.value;
-  // The daemon reads only the list of a service, which may give up its last address. A Compose app needs `hostname`.
-  if (name !== COMPOSE_DEPLOY_OP) return hostname === undefined ? (hostnames ?? null) : "invalid";
-  if (hostname === undefined) return hostnames === undefined ? null : "invalid";
-  return hostnames?.length === 0 ? "invalid" : (hostnames ?? [hostname]);
+  // The daemon reads only the list, which may give up the last address.
+  return hostname === undefined ? (hostnames ?? null) : "invalid";
 }
 const decodePublish = Schema.decodeUnknownOption(machineOps["service.publish"].input, {
   onExcessProperty: "error",
@@ -654,7 +643,7 @@ const MACHINE_CALL_JOBS: Readonly<Record<string, JobKind>> = {
 
 /**
  * The job kind of a `call` op of a machine plugin. The daemon reports no job kind, so the rule is its short name
- * (`compose.deploy` → `deploy`). A command on a machine is no machine op: `exec.*` are kernel ops (exec.ts).
+ * (`compose.rollback` → `rollback`). A command on a machine is no machine op: `exec.*` are kernel ops (exec.ts).
  */
 const jobOf = (short: string): JobKind | undefined =>
   Object.hasOwn(MACHINE_CALL_JOBS, short) ? MACHINE_CALL_JOBS[short] : undefined;
@@ -2317,7 +2306,7 @@ export class ConnectBridge {
     caller: Claimer,
     builtInOnly = false,
   ): Plugin | null {
-    if (isOpName(name)) return null;
+    if (isOpName(name) || retiredOp(name) !== null) return null;
     const dot = name.indexOf(".");
     const kind = name.slice(0, dot);
     const short = name.slice(dot + 1);
@@ -2350,9 +2339,7 @@ export class ConnectBridge {
       if (addresses === "invalid")
         throw new PluginError(
           "invalid",
-          name === COMPOSE_DEPLOY_OP
-            ? "Name the address of the app in hostname, or up to 5 in hostnames, such as app.example.com."
-            : "Name the addresses of a service in hostnames: up to 5, such as app.example.com.",
+          "Name the addresses of a service in hostnames: up to 5, such as app.example.com.",
         );
       if (addresses) this.config.validateHostnames?.(cardId, addresses, viewer);
     };
@@ -2469,21 +2456,6 @@ export class ConnectBridge {
                   input: { ...rawInput, ...chosen, env: env.values, secretKeys: env.secretKeys },
                 });
               }
-              if (!plugin.external && name === COMPOSE_DEPLOY_OP)
-                return this.composeDeploy(
-                  placeId,
-                  cardId,
-                  rawInput,
-                  {
-                    memberId: context.caller.memberId,
-                    passkey: context.caller.passkey ?? false,
-                    preview: context.caller.preview,
-                  },
-                  (input) => {
-                    takeAddresses(memberId);
-                    return this.call(placeId, { ...message(memberId), input });
-                  },
-                );
               takeAddresses(memberId);
               return this.call(placeId, {
                 ...message(memberId),
@@ -2622,139 +2594,6 @@ export class ConnectBridge {
     return grant;
   }
 
-  /**
-   * `compose.deploy` with the Actions of its recipe (K-1781): the Worker checks who may define them before
-   * the daemon deploys, and writes them to the card body after it deployed. The daemon cannot write a card of a
-   * built-in kind.
-   */
-  private async composeDeploy(
-    placeId: CardId,
-    cardId: CardId,
-    rawInput: unknown,
-    caller: { readonly memberId: MemberId; readonly passkey: boolean; readonly preview?: boolean },
-    deploy: (input: unknown) => Promise<unknown>,
-  ): Promise<unknown> {
-    const decoded = Schema.decodeUnknownOption(ComposeDeployFields)(rawInput);
-    if (Option.isNone(decoded))
-      throw new PluginError(
-        "invalid",
-        "The actions or preview limits of the deploy do not match the recipe.",
-      );
-    const { actions, previewLimits, proxies, proxyAliases } = decoded.value;
-    if (isRecord(rawInput) && isRecord(rawInput["env"])) {
-      for (const name of Object.keys(rawInput["env"])) {
-        const problem = composeEnvProblem(name);
-        if (problem !== null) throw new PluginError("invalid", `env.${name}: ${problem}.`);
-      }
-    }
-    const sql = this.ctx.storage.sql;
-    // K-818: the exact host-access settings of the deploy. A new one needs `control` on the machine; a preview gets none.
-    const rawHostAccess = isRecord(rawInput) ? rawInput["hostAccess"] : undefined;
-    const hostAccess =
-      rawHostAccess === undefined
-        ? undefined
-        : Option.getOrNull(Schema.decodeUnknownOption(HostAccessInput)(rawHostAccess));
-    if (hostAccess === null)
-      throw new PluginError("invalid", "The hostAccess of the deploy is no list of settings.");
-    const before = store.getCard(sql, cardId);
-    if (before === null) throw new PluginError("not-found", `No card ${cardId}.`);
-    const hostProblem = hostAccessProblem(before, hostAccess);
-    if (hostProblem !== null) throw new PluginError("refused", hostProblem);
-    if (
-      addedHostAccess(before, hostAccess).length > 0 &&
-      evaluateRule(
-        loadGraph(sql),
-        {
-          caller: caller.memberId,
-          passkey: caller.passkey,
-          requirements: [{ ...cardTarget(placeId), level: "control", op: null }],
-        },
-        Date.now(),
-      ).verdict !== "run"
-    )
-      throw new PluginError(
-        "refused",
-        `New host access (${addedHostAccess(before, hostAccess).join(", ")}) needs control of the machine ${placeId}.`,
-      );
-    let policyUpdated = false;
-    if (hostAccess !== undefined && hostAccess.join("\n") !== hostAccessOf(before).join("\n")) {
-      const workload = before.capabilities.workload;
-      if (
-        workload !== undefined &&
-        writeDeployedCapability(sql, cardId, "workload", {
-          config: withHostAccess(workload.config, hostAccess),
-          grantedBy: workload.grantedBy,
-        })
-      ) {
-        policyUpdated = true;
-        this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
-      }
-    }
-    // Before the deploy, so the app finds its proxies on its mesh socket when it starts.
-    if (proxies !== undefined) {
-      const changeId = syncProxyLinks(
-        this.ctx.storage,
-        cardId,
-        proxies,
-        caller,
-        Date.now(),
-        false,
-        proxyAliases,
-      );
-      if (changeId !== null) {
-        policyUpdated = true;
-        this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
-      }
-    }
-    // Ensure the daemon receives updated hostAccess & meshProxies on the WebSocket BEFORE compose.deploy arrives.
-    if (policyUpdated) await this.pushGrants(loadGraph(sql), Date.now());
-    if (actions !== undefined) {
-      const graph = loadGraph(sql);
-      const target = graph.cards.get(cardId);
-      if (target === undefined) throw new PluginError("not-found", `No card ${cardId}.`);
-      checkActions(graph, caller, target, actions, Date.now(), {
-        hosts: [...this.reservedHosts()],
-        zones: [this.config.zone ?? "", ...(this.config.extraZones ?? [])].filter(Boolean),
-      });
-    }
-    // K-906: the caller never names the group; the Worker sets it only for a preview card.
-    const {
-      previewGroup: _group,
-      previewLimits: _limits,
-      proxies: _proxies,
-      proxyAliases: _proxyAliases,
-      hostAccess: _hostAccess,
-      ...rest
-    } = isRecord(rawInput) ? rawInput : ({} as Record<string, unknown>);
-    const result = await deploy({
-      ...rest,
-      ...previewDeployOf(store.getCard(sql, cardId), previewLimits),
-    });
-    const after = loadGraph(sql);
-    const deployed = after.cards.get(cardId);
-    if (
-      actions !== undefined &&
-      deployed !== undefined &&
-      writeDeployedCapability(
-        sql,
-        cardId,
-        "actions",
-        {
-          config: stampActions(
-            actions,
-            caller.memberId,
-            actionsOf(deployed),
-            definerHolds(after, deployed, Date.now()),
-          ) as JsonObject,
-          grantedBy: null,
-        },
-        true,
-      )
-    )
-      this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
-    return result;
-  }
-
   /** The workload names exactly these addresses, so one that a deploy left out is free for another card. */
   private nameAddresses(cardId: CardId, hostnames: readonly string[]): void {
     const sql = this.ctx.storage.sql;
@@ -2767,20 +2606,20 @@ export class ConnectBridge {
   }
 
   /**
-   * An approval covers the files of a bundle only if the request names them and the machine compares them with what
+   * An approval covers the files and variables of a bundle only if the request names them and the machine compares them with what
    * arrives. Else nobody is asked. An offline machine cannot say, and the call checks again once it starts.
    */
   requireFiles(placeId: CardId, input: unknown): void {
-    if (!isRecord(input) || Option.isNone(Schema.decodeUnknownOption(BundleFiles)(input["files"])))
+    if (Option.isNone(Schema.decodeUnknownOption(NamedBundle)(input)))
       throw new PluginError(
         "invalid",
-        "This deploy needs an approval, and it does not say which files it sends. Update the kitshn CLI on this computer, then deploy again.",
+        "This deploy needs an approval, and it does not say which files and variables it sends. Update the kitshn CLI on this computer, then deploy again.",
       );
     const socket = this.socketOf(placeId);
     if (socket !== null && !speaksBundleFiles(socket.attachment.protocol ?? ""))
       throw new PluginError(
         "invalid",
-        `This deploy needs an approval, and the machine ${placeId} cannot check yet that the approved files arrive. Update kitshn on it, then deploy again.`,
+        `This deploy needs an approval, and the machine ${placeId} cannot check yet that the approved files and variables arrive. Update kitshn on it, then deploy again.`,
       );
   }
 

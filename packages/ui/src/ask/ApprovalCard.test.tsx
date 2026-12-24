@@ -110,7 +110,7 @@ describe("ApprovalCard", () => {
     expect(screen.queryByRole("button", { name: "Whole Room" })).toBeNull();
 
     press("1 hour");
-    expect(preview()).toBe("claude-laptop gets compose.deploy on riffle for 1h");
+    expect(preview()).toBe("claude-laptop gets deploy.start on riffle for 1h");
     expect(screen.getByRole("button", { name: /^Approve · 1h/ })).toBeTruthy();
     press("Forever");
     expect(screen.getByRole("button", { name: /^Approve · ∞/ })).toBeTruthy();
@@ -161,7 +161,7 @@ describe("ApprovalCard", () => {
   it("switches the scope between this card and the whole Room, this op and the full level", () => {
     const onAnswer = renderCard(makeAsk({ requested: "1h" }));
     press("Whole Room");
-    expect(preview()).toBe("claude-laptop gets compose.deploy on Room Home lab for 1h");
+    expect(preview()).toBe("claude-laptop gets deploy.start on Room Home lab for 1h");
     press("Full level");
     expect(preview()).toBe("claude-laptop gets full use on Room Home lab for 1h");
     press("This card");
@@ -515,7 +515,7 @@ describe("ApprovalCard", () => {
 
     it("names the picked machine in the Wire preview", () => {
       renderCard(makeAsk({ requested: "1h", placeRunsOn: null, choices: [place("oracle-vps")] }));
-      expect(preview()).toBe("claude-laptop gets compose.deploy on riffle and oracle-vps for 1h");
+      expect(preview()).toBe("claude-laptop gets deploy.start on riffle and oracle-vps for 1h");
     });
 
     it("sends no choice on an Ask that picks no machine", () => {

@@ -497,7 +497,7 @@ export function demoGraph(now: number): GraphInput {
       wire("w-home-you", "room:home-lab", "you", "control"),
       wire("w-home-family", "room:home-lab", "family", "use"),
       wire("w-home-claude", "room:home-lab", "claude-laptop", "use", {
-        ops: ["compose.deploy", "compose.logs"],
+        ops: ["deploy.start", "compose.logs"],
         asks: "you" as MemberId,
       }),
       wire("w-media-dana", "room:media", "dana", "control"),
