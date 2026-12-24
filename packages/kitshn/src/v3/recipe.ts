@@ -757,13 +757,21 @@ export type Suggest = typeof Suggest.Type;
 const [CommandHandler, CoreRecipeHandler, OpHandler] = HandlerSchema.members;
 /** A subscription name: the same rule as the `export` of a `recipe` handler, which names it. */
 const SubscriptionName = CoreRecipeHandler.fields.export;
-const { recipe: _recipe, handler: _handler, where: coreWhere, ...specFields } = SubscriptionSpecSchema.fields;
+const {
+  recipe: _recipe,
+  handler: _handler,
+  where: coreWhere,
+  secrets: cards,
+  ...specFields
+} = SubscriptionSpecSchema.fields;
 /**
  * One subscription as a recipe compiles it: `SubscriptionSpec` of the core without `recipe`, a `recipe` handler
  * without `repo` (the deploy sets both to the repo card), and a subject that defaults to the card of its app.
+ * `secrets: true`: the keys of that card.
  */
 export const RecipeSubscription = Schema.Struct({
   ...specFields,
+  secrets: Schema.optionalKey(Schema.Union([Schema.Literal(true), cards.schema])),
   where: Schema.Struct({
     subject: Schema.optionalKey(coreWhere.fields.subject),
     match: coreWhere.fields.match,
@@ -802,7 +810,7 @@ export function subscriptionSpecOf(
     readonly source: string;
   },
 ): SubscriptionSpec | { readonly problem: string } {
-  const { handler, where, ...rest } = each;
+  const { handler, where, secrets, ...rest } = each;
   if (handler.kind === "recipe" && at.machine !== null)
     return {
       problem: `${name} runs a function of the recipe, which a machine checks out of GitHub. Deploy the recipe from its GitHub repository, or run a command instead.`,
@@ -810,6 +818,7 @@ export function subscriptionSpecOf(
   return Schema.decodeUnknownSync(SubscriptionSpecSchema)({
     ...rest,
     where: { ...where, subject: where.subject ?? at.appCard },
+    ...(secrets === undefined ? {} : { secrets: secrets === true ? [at.appCard] : secrets }),
     handler: handler.kind === "recipe" ? { ...handler, repo: at.appCard } : handler,
     recipe: { ...(at.machine === null ? {} : { repo: at.machine }), source: at.source, name },
   });

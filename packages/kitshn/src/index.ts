@@ -656,10 +656,10 @@ export interface SubscriptionOptions<E extends EventType> {
   /** A command of a machine event also runs while the machine is offline, and kitshn hears of it later. */
   readonly offline?: E extends LocalEventType ? boolean : never;
   /**
-   * Vault cards whose keys the command or function gets as variables. A command of a GitHub event gets them only for a
-   * commit on the default branch, and a subscription to pull requests takes none.
+   * Cards whose keys the command or function gets as variables, or `true` for the keys of the app itself. A command of a
+   * GitHub event gets them only for a commit on the default branch, and a subscription to pull requests takes none.
    */
-  readonly secrets?: readonly string[];
+  readonly secrets?: true | readonly string[];
   /** When the subscriber hears of a delivery that ends; default `on-fail`. */
   readonly notify?: "on-fail" | "always" | "never";
   /**
