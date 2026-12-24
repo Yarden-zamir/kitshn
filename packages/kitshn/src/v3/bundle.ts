@@ -30,8 +30,15 @@ const PACK = {
   service: (folder: string) => ({
     command: "git",
     args: [
-      ...["-C", folder, "archive", "--format=tar.gz", "HEAD", "--", "."],
-      ...[":(exclude,glob)**/.env", ":(exclude,glob)**/.env.*"],
+      "-C",
+      folder,
+      "archive",
+      "--format=tar.gz",
+      "HEAD",
+      "--",
+      ".",
+      ":(exclude,glob)**/.env",
+      ":(exclude,glob)**/.env.*",
     ],
   }),
 };
