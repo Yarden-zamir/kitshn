@@ -46,12 +46,17 @@ import { keptHostnames } from "../plugins/cf-app.ts";
 import { READ_MAP, holdsTopRoom, seesTarget, visibleGraph } from "./state.ts";
 
 /** The lines of what a call sends. `titled`: a title of its own takes the place of the `ask` text. */
-export type Inputs = (names: AskNames, titled: boolean) => readonly AskLine[];
+export type Inputs = (
+  names: AskNames,
+  titled: boolean,
+  /** Whether everybody who reads the lines may see this. */
+  sees: (target: Target) => boolean,
+) => readonly AskLine[];
 /** Each thing that the lines read by name, such as `["open","shop"]`, with the answer. */
 export type Asked = Map<string, unknown>;
 export const inputsOf =
-  (contract: { readonly shows: AnyShows; readonly ask?: AskTemplate | undefined }, input: unknown): Inputs =>
-  (names, titled) =>
+  (contract: { readonly shows: AnyShows; readonly ask?: AskTemplate | undefined }, input: unknown) =>
+  (names: AskNames, titled: boolean): readonly AskLine[] =>
     inputLines(contract, input, names, titled);
 
 /** The answers that the lines of a request would read now. The request itself does not keep what the call sends. */
@@ -190,6 +195,14 @@ export const startsOnceFinished = (
     ),
   ].map(line.open);
 
+/** When nobody can answer, nobody reads it, and nothing shows. */
+export const allSee =
+  (graph: Graph, approver: MemberId | readonly MemberId[], now: number) =>
+  (target: Target): boolean => {
+    const readers = [approver].flat().flatMap((each) => [...leavesOf(graph, each)]);
+    return readers.length > 0 && readers.every((leaf) => seesTarget(graph, leaf, target, now));
+  };
+
 function plainNames(
   sql: SqlStorage,
   graph: Graph,
@@ -200,7 +213,7 @@ function plainNames(
   const readers = [approver].flat().flatMap((each) => [...leavesOf(graph, each)]);
   /** Whether everybody who reads this passes. When nobody can answer, nobody reads it, and nothing shows. */
   const all = (test: (leaf: MemberId) => boolean) => readers.length > 0 && readers.every(test);
-  const sees = (target: Target) => all((leaf) => seesTarget(graph, leaf, target, now));
+  const sees = allSee(graph, approver, now);
   const named = (name: string, id: string, all: Iterable<{ readonly name: string }>): Said => {
     let same = 0;
     for (const each of all) if (each.name === name) same += 1;

@@ -693,7 +693,7 @@ function JobRow({
       <div className="ops-item-main">
         <span className="card-panel-row">
           <Tag tone={activityTone(job)}>{`${job.kind} · ${job.state}`}</Tag>
-          {exit !== null && <Tag tone={job.exitCode === 0 ? "green" : "coral"}>{exit}</Tag>}
+          {exit !== null && <Tag tone={job.state === "succeeded" ? "green" : "coral"}>{exit}</Tag>}
         </span>
         <span className="muted ops-meta">
           {when(job.createdAt)} · {memberName(graph, job.caller, job.callerName)}

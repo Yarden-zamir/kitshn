@@ -102,7 +102,7 @@ beforeEach(async () => {
 
 describe("one request", () => {
   it("asks one person once for everything, and the same deploy then passes with exactly these shares", async () => {
-    const askId = await asks(object);
+    const askId = await asks(object, run(2), [build({ files: ["release/*.dmg", "release/feed.yml"] })]);
     const page = (await view(object, askId))!;
     expect(page).toMatchObject({
       approver: "ana",
@@ -117,6 +117,7 @@ describe("one request", () => {
       "Runs on: m-a or m-b",
       "The code of acme/shop runs there as the user of kitshn, and can do what that user can. New code and other commands do not ask again.",
       "Gets all keys of: mac-signing",
+      'Puts these files into the GitHub release of the tag: "release/*.dmg, release/feed.yml"',
     ]);
     expect(await yes(object, askId)).toMatchObject({ ok: true });
     expect(await wiresOfRepo(object)).toEqual([APP, RUN_A, RUN_B, KEYS]);
@@ -509,6 +510,75 @@ describe("its own repository", () => {
         error: { message: expect.stringContaining("no repo capability") },
       });
     expect(await calls()).toEqual(["777 ci.yml"]);
+  });
+
+  it("gives a token for a release only to the machine that holds a run with files, for the repository of its tag", async () => {
+    const machine = (id: string) => ({ verifier: "place", externalId: id });
+    const token = (id: string, lease: { deliveryId: string; attempt: number }) =>
+      op(object, machine(id), "deliveries.credentials", { ...lease, release: true });
+    const claim = async (id: string) =>
+      (await op(object, machine(id), "deliveries.claim", {})).data!["delivery"] as {
+        deliveryId: string;
+        attempt: number;
+        files?: string[];
+      };
+    const calls = () => runInDurableObject(stub(object), (instance) => [...instance.githubCalls]);
+    await runInDurableObject(stub(object), (instance) => void instance.online.add("m-a").add("m-b"));
+    await wireRepo(object, "w-a", { targetKind: "card", targetId: "m-a", ops: ["events.run"] });
+    const files = ["release/*.dmg"];
+    const spec = build({ secrets: undefined, runOn: "m-a", files });
+    expect(await sync(object, run(2), [spec])).toMatchObject({ ok: true });
+    await stub(object).githubWebhook("d-7", tag("777"));
+    const { deliveryId, attempt, ...lease } = await claim("m-a");
+    expect(lease.files).toEqual(files);
+    const held = { deliveryId, attempt };
+    expect(await token("m-a", held)).toMatchObject({
+      ok: true,
+      data: { secrets: {}, repo: { fullName: "acme/shop" } },
+    });
+    // It may write the contents, and no more.
+    expect(await calls()).toEqual(["777 token release"]);
+    for (const [id, fence] of [
+      ["m-b", held],
+      ["m-a", { ...held, attempt: attempt + 1 }],
+    ] as const)
+      expect(await token(id, fence)).toMatchObject(refused("Fenced"));
+    // The repository itself gets it only through such a run.
+    expect(
+      await op(object, run(2), "github.mint_token", { cardId: CARD, permission: "release" }),
+    ).toMatchObject({ ok: false });
+    await op(object, machine("m-a"), "deliveries.complete", {
+      ...held,
+      outcome: { _tag: "exited", code: 0, signal: null, release: { problem: "No." } },
+    });
+    expect(await token("m-a", held)).toMatchObject(refused("Fenced"));
+    expect(await sync(object, run(2), [{ ...spec, files: undefined }])).toMatchObject({ ok: true });
+    await stub(object).githubWebhook("d-8", tag("777"));
+    const plain = await claim("m-a");
+    expect(await token("m-a", { deliveryId: plain.deliveryId, attempt: plain.attempt })).toMatchObject(
+      refused("puts no files into a release"),
+    );
+    expect(await calls()).toEqual(["777 token release"]);
+  });
+
+  it("needs control of the card from anybody else who puts files into its release", async () => {
+    await inDb(object, (sql) => {
+      const repo = { repo: "bob/lib", repoId: "888" };
+      putCard(sql, card("lib", { roomId: "team", capabilities: { repo } }));
+      putWire(sql, wire("w-lib", { who: "bob", targetKind: "card", targetId: "lib", level: "use" }));
+      putWire(sql, wire("w-run", { who: "bob", targetKind: "card", targetId: "m-a", ops: ["events.run"] }));
+    });
+    const spec = (files?: string[]) => ({
+      ...build({ secrets: undefined, recipe: undefined, runOn: "m-a", files }),
+      where: { subject: "lib" },
+    });
+    const subscribe = (files?: string[]) => op(object, bob, "subscriptions.create", spec(files));
+    expect(await subscribe()).toMatchObject({ ok: true });
+    expect(await subscribe(["*.dmg"])).toMatchObject(refused("lacks github.mint_token"));
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-lib", { who: "bob", targetKind: "card", targetId: "lib", level: "control" })),
+    );
+    expect(await subscribe(["*.dmg"])).toMatchObject({ ok: true });
   });
 
   it("applies the trust settings of the card that is linked to the repository", async () => {
