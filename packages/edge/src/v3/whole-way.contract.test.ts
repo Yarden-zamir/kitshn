@@ -103,7 +103,7 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
   const get = async (path: string) => (await cloudflare.as(ANA, path)).json() as Promise<any>;
   const op = async (name: string, input: object) => {
     const answer = (await (await cloudflare.as(ANA, `/op/${name}`, input)).json()) as any;
-    expect(answer, name).toMatchObject({ ok: true });
+    expect(answer, `${name}: ${JSON.stringify(answer.error)}\n${log}`).toMatchObject({ ok: true });
     return answer.data;
   };
 
