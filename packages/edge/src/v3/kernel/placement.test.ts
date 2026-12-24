@@ -10,7 +10,7 @@ import {
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
-import { card as storeCard, legacyCard, placeEdgeCard } from "../db/testkit.ts";
+import { card as storeCard, placeEdgeCard } from "../db/testkit.ts";
 import { toCard } from "./graph.ts";
 import {
   DeployAppKey,
@@ -21,8 +21,10 @@ import {
 } from "./placement.ts";
 
 const room = { id: "r" as RoomId, parentRoomId: null, name: "r" };
-const card = (id: string, kind: string, body: unknown): Card =>
-  toCard(legacyCard({ id, kind, placeId: null, roomId: room.id, body }));
+const worker = (id: string, repoId: string, appKey: string): Card =>
+  toCard(
+    storeCard(id, { roomId: room.id, capabilities: { workload: { driver: "cf-worker", repoId, appKey } } }),
+  );
 const graphOf = (...cards: Card[]) =>
   buildGraph({ rooms: [room], cards: [...cards, toCard(placeEdgeCard(room.id))], wires: [], members: [] });
 const offline: PlaceRuntimeInfo = { online: false, version: null, os: null };
@@ -162,9 +164,9 @@ describe("findCardByRepoKey", () => {
 
   it("finds a card by repo id and app key, so a renamed repo keeps its card", () => {
     const graph = graphOf(
-      card("old-name-prod", "cf-app", { repoId: "42", appKey: "app" }),
-      card("old-name-site-prod", "cf-app", { repoId: "42", appKey: "site" }),
-      card("other", "cf-app", { repoId: "43", appKey: "app" }),
+      worker("old-name-prod", "42", "app"),
+      worker("old-name-site-prod", "42", "site"),
+      worker("other", "43", "app"),
     );
     expect(findCardByRepoKey(graph, "42", "app")).toBe("old-name-prod");
     expect(findCardByRepoKey(graph, "42", "site")).toBe("old-name-site-prod");

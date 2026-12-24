@@ -40,7 +40,7 @@ import {
   v3Env,
   wire,
 } from "./worker.ts";
-import { legacyCard } from "../src/v3/db/testkit.ts";
+import { card as storeCard } from "../src/v3/db/testkit.ts";
 import type { JsonObject } from "@kitshn/core";
 
 /** Active Sites slice 2: `/_kitshn/*` on a site host through the production Worker, with real Access tokens. */
@@ -56,7 +56,12 @@ async function board(name: string, active: ActiveConfig | null) {
   const host = `${name}.example.com`;
   const cardId = await made(
     "card.create",
-    { kind: "site", roomId: PRIVATE_ROOM_ID, placeId: null, body: { hostname: host } },
+    {
+      name: "site",
+      roomId: PRIVATE_ROOM_ID,
+      placeId: null,
+      capabilities: { workload: { driver: "site", hostname: host } },
+    },
     "cardId",
   );
   await wire(cardId, "everyone", "view");
@@ -196,8 +201,16 @@ describe("plain HTTP (K-1116)", () => {
     const active = await board("plain-http", { state: true });
     const files = (await board("plain-http-files", null)).host;
     const hidden = "plain-http-private.example.com";
-    const body = { hostname: hidden };
-    await made("card.create", { kind: "site", roomId: PRIVATE_ROOM_ID, placeId: null, body }, "cardId");
+    await made(
+      "card.create",
+      {
+        name: "site",
+        roomId: PRIVATE_ROOM_ID,
+        placeId: null,
+        capabilities: { workload: { driver: "site", hostname: hidden } },
+      },
+      "cardId",
+    );
     for (const host of [active.host, files, hidden])
       for (const [method, path] of [
         ["GET", "/a%20b/%2Fc//d?x=1&y=a+b&z=%2F%3F"],
@@ -254,7 +267,12 @@ describe("a plain static site", () => {
     const host = "reviewed-share.example.com";
     const cardId = await made(
       "card.create",
-      { kind: "site", roomId: PRIVATE_ROOM_ID, placeId: null, body: { hostname: host } },
+      {
+        name: "site",
+        roomId: PRIVATE_ROOM_ID,
+        placeId: null,
+        capabilities: { workload: { driver: "site", hostname: host } },
+      },
       "cardId",
     );
     const who = await person("reader@example.com");
@@ -752,12 +770,9 @@ const appCard = (id: string, more: { hostname?: string; placeId?: string } = {})
   runInDurableObject(kernel(), (_, state) =>
     putCard(
       state.storage.sql,
-      legacyCard({
-        id,
-        kind: "compose-app",
+      storeCard(id, {
         placeId: more.placeId ?? null,
-        roomId: PRIVATE_ROOM_ID,
-        body: { hostname: more.hostname ?? `${id}.example.com` },
+        capabilities: { workload: { driver: "compose", hostname: more.hostname ?? `${id}.example.com` } },
       }),
     ),
   );
@@ -765,7 +780,7 @@ const appCard = (id: string, more: { hostname?: string; placeId?: string } = {})
 async function vault(values: Record<string, string>) {
   const cardId = await made(
     "card.create",
-    { kind: "secret-store", roomId: PRIVATE_ROOM_ID, placeId: null, body: {} },
+    { name: "secret-store", roomId: PRIVATE_ROOM_ID, placeId: null, capabilities: { values_meta: {} } },
     "cardId",
   );
   for (const [key, value] of Object.entries(values)) await setSecret(cardId, key, value);
@@ -1376,13 +1391,10 @@ describe("an Active Site hook", () => {
     };
     // A site on a machine keeps its data in its site.db, without the features that run in the kernel.
     await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, state) => {
+      putCard(state.storage.sql, storeCard("box", { capabilities: { place: {} } }));
       putCard(
         state.storage.sql,
-        legacyCard({ id: "box", kind: "place", placeId: null, roomId: PRIVATE_ROOM_ID, body: {} }),
-      );
-      putCard(
-        state.storage.sql,
-        legacyCard({ id: "box-site", kind: "site", placeId: "box", roomId: PRIVATE_ROOM_ID, body: {} }),
+        storeCard("box-site", { placeId: "box", capabilities: { workload: { driver: "site" } } }),
       );
     });
     expect((await op("site.configure", { cardId: "box-site", active: { state: true } })).ok).toBe(true);
@@ -1441,10 +1453,10 @@ describe("an Active Site hook", () => {
     expect(
       (
         await op("card.create", {
-          kind: "site",
+          name: "site",
           roomId: PRIVATE_ROOM_ID,
           placeId: null,
-          body: { hostname: "forged.example.com", active: forgedActive },
+          capabilities: { workload: { driver: "site", hostname: "forged.example.com" }, data: forgedActive },
         })
       ).error?.code,
     ).toBe("invalid");
@@ -2539,7 +2551,12 @@ describe("Active Site data lifecycle", () => {
 async function opTarget(name: string) {
   const cardId = await made(
     "card.create",
-    { kind: "site", roomId: PRIVATE_ROOM_ID, placeId: null, body: { hostname: `${name}.example.com` } },
+    {
+      name: "site",
+      roomId: PRIVATE_ROOM_ID,
+      placeId: null,
+      capabilities: { workload: { driver: "site", hostname: `${name}.example.com` } },
+    },
     "cardId",
   );
   await made("site.configure", { cardId, active: { kv: true } }, "changeId");
@@ -3453,7 +3470,12 @@ describe("the passkey login of an Active Site (K-415)", () => {
     const host = `${name}.example.com`;
     const cardId = await made(
       "card.create",
-      { kind: "site", roomId: PRIVATE_ROOM_ID, placeId: null, body: { hostname: host } },
+      {
+        name: "site",
+        roomId: PRIVATE_ROOM_ID,
+        placeId: null,
+        capabilities: { workload: { driver: "site", hostname: host } },
+      },
       "cardId",
     );
     if (options.private !== true) await wire(cardId, "everyone", "view");
@@ -4120,7 +4142,12 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
     const host = "signed-in-private.example.com";
     const cardId = await made(
       "card.create",
-      { kind: "site", roomId: PRIVATE_ROOM_ID, placeId: null, body: { hostname: host } },
+      {
+        name: "site",
+        roomId: PRIVATE_ROOM_ID,
+        placeId: null,
+        capabilities: { workload: { driver: "site", hostname: host } },
+      },
       "cardId",
     );
     await made("site.configure", { cardId, active: { state: true } }, "changeId");

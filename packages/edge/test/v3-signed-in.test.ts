@@ -11,7 +11,7 @@ import {
   putWire,
   SEATS_META_KEY,
 } from "../src/v3/db/store.ts";
-import { legacyCard } from "../src/v3/db/testkit.ts";
+import { card } from "../src/v3/db/testkit.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { SEATS_EVERY_MS, SEATS_STALE_MS, seatsUsed } from "../src/v3/kernel/seats.ts";
 import { inDb, stub, testEnv, wire } from "./kernel.ts";
@@ -29,16 +29,19 @@ async function seed() {
   const object = crypto.randomUUID();
   await inDb(object, (sql) => {
     putRoom(sql, { id: "work", parentRoomId: null, name: "Work" });
-    for (const [id, kind, placeId] of [
-      ["box", "place", null],
-      ["site", "site", null],
-      ["box-site", "site", "box"],
-      ["app", "worker", null],
-    ] as const)
-      putCard(
-        sql,
-        legacyCard({ id, kind, placeId, roomId: "work", body: { hostname: `${id}.example.com`, name: id } }),
-      );
+    const site = (id: string, placeId: string | null) =>
+      card(id, {
+        roomId: "work",
+        placeId,
+        capabilities: { workload: { driver: "site", hostname: `${id}.example.com` } },
+      });
+    putCard(sql, card("box", { roomId: "work", capabilities: { place: {} } }));
+    putCard(sql, site("site", null));
+    putCard(sql, site("box-site", "box"));
+    putCard(
+      sql,
+      card("app", { roomId: "work", capabilities: { "external:worker": { hostname: "app.example.com" } } }),
+    );
     for (const [id, who] of Object.entries({ ana, agent, [SHOP]: shop }))
       putMember(sql, {
         id,

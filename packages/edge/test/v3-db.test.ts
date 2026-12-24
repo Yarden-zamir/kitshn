@@ -21,16 +21,7 @@ import type { MemberId, WireId } from "@kitshn/core/client";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
-import {
-  EVERYONE_MEMBER_ID,
-  KITSHN_ROOM_ID,
-  PRIVATE_ROOM_ID,
-  cardTarget,
-  compileAccess,
-  effectiveAudience,
-  everyoneViews,
-  type CardId,
-} from "@kitshn/core/client";
+import { EVERYONE_MEMBER_ID, KITSHN_ROOM_ID, PRIVATE_ROOM_ID, type CardId } from "@kitshn/core/client";
 import { sampleSql, trackSql } from "../src/v3/db/cost.ts";
 import { hasDailyBackupCards, restorePoints } from "../src/v3/kernel/backup.ts";
 import { placements } from "../src/v3/kernel/workload-placement.ts";
@@ -66,7 +57,6 @@ import {
   getJob,
   getMember,
   getMeta,
-  getRoom,
   getValue,
   getWire,
   nextWireExpiry,
@@ -106,82 +96,12 @@ const withEmpty = <R>(body: (sql: SqlStorage, storage: DurableObjectStorage) => 
     body(state.storage.sql, state.storage),
   );
 
-/** Runs `body` on a fresh database at the schema `version`, the shape that an older Worker left. */
-const withDbAt = <R>(version: number, body: (sql: SqlStorage, storage: DurableObjectStorage) => R) =>
-  runInDurableObject(namespace.getByName(crypto.randomUUID()), (_, state) => {
-    migrateV3(state.storage, version);
-    return body(state.storage.sql, state.storage);
-  });
-
-/** A card row of a store from before Schema 9: a `kind` and a `body`. */
-const putOldCard = (
-  sql: SqlStorage,
-  row: { id: string; kind: string; placeId: string | null; roomId: string; body: unknown },
-) =>
-  sql.exec(
-    "INSERT INTO cards (id, kind, place_id, room_id, body) VALUES (?, ?, ?, ?, ?)",
-    row.id,
-    row.kind,
-    row.placeId,
-    row.roomId,
-    JSON.stringify(row.body),
-  );
-
-/** A member row of a store from before schema 6, which has no `identity` column. */
-const putOldMember = (sql: SqlStorage, member: Member) =>
-  sql.exec(
-    "INSERT INTO members (id, kind, verifier, external_id, body) VALUES (?, ?, ?, ?, ?)",
-    member.id,
-    member.kind,
-    member.kind === "leaf" ? member.verifier : null,
-    member.kind === "leaf" ? member.externalId : null,
-    JSON.stringify(member.body),
-  );
-
-/** Turns a migrated store back into the shape of schema 5: no `identity` column on `members` and no identity triggers. */
-function asSchema5(sql: SqlStorage) {
-  for (const trigger of [
-    "members_identity_update",
-    "member_edges_identity_leaf",
-    "member_edges_one_identity",
-  ])
-    sql.exec(`DROP TRIGGER ${trigger}`);
-  sql.exec("ALTER TABLE members DROP COLUMN identity");
-  sql.exec("UPDATE meta SET value = '5' WHERE key = 'v3_schema_version'");
-}
-
-/**
- * Turns a migrated store back into the shape of schema 3: no `everyone` Member and its triggers, and the `public`
- * column of `rooms` and `cards`. The tests of older versions start from it.
- */
-function asSchema3(sql: SqlStorage) {
-  asSchema5(sql);
-  for (const trigger of [
-    "members_everyone_delete",
-    "members_everyone_update",
-    "members_everyone_verifier",
-    "members_everyone_verifier_update",
-  ])
-    sql.exec(`DROP TRIGGER ${trigger}`);
-  sql.exec("DELETE FROM members WHERE id = ?", EVERYONE_MEMBER_ID);
-  for (const table of ["rooms", "cards"])
-    sql.exec(`ALTER TABLE ${table} ADD COLUMN public INTEGER NOT NULL DEFAULT 0 CHECK (public IN (0, 1))`);
-  sql.exec("UPDATE meta SET value = '3' WHERE key = 'v3_schema_version'");
-}
-
 const leaf = (id: string): Member => ({ id, kind: "leaf", verifier: "cf-access", externalId: id, body: {} });
 const set = (id: string): Member => ({ id, kind: "set", body: {} });
 const room = (id: string, parentRoomId: string | null = null) => ({
   id,
   parentRoomId,
   name: id,
-});
-const oldCard = (id: string, roomId: string) => ({
-  id,
-  kind: "compose-app",
-  placeId: null,
-  roomId,
-  body: {},
 });
 const card = (id: string, roomId: string) =>
   fixture(id, { roomId, capabilities: { workload: { driver: "compose" } } });
@@ -816,40 +736,8 @@ describe("migrateV3", () => {
       expect(sql.exec("SELECT set_id FROM member_edges WHERE member_id='app'").toArray()).toEqual([]);
     }));
 
-  it("preserves legacy icon values and allows text choices without a blob", () =>
-    withDbAt(17, (sql, storage) => {
-      store.putBlob(sql, { id: "old", contentType: "image/png", bytes: new Uint8Array([1]).buffer });
-      putCard(sql, { ...fixture("app"), icon: "old" });
-      for (const id of ["type", "website", "ignored", "auto"]) putCard(sql, fixture(id));
-      sql.exec(
-        "INSERT INTO ui_layout VALUES ('map',?)",
-        JSON.stringify({
-          display: {
-            "card:app": { iconMode: "type" },
-            "card:type": { iconMode: "type" },
-            "card:website": { iconMode: "favicon" },
-            "card:ignored": "text",
-            "card:auto": { iconMode: "auto" },
-          },
-        }),
-      );
-      expect(() => sql.exec("UPDATE cards SET icon='builtin' WHERE id='app'")).toThrow("FOREIGN KEY");
-      migrateV3(storage);
-      expect(getCard(sql, "app")?.icon).toBe("old");
-      expect(["type", "website", "ignored", "auto"].map((id) => getCard(sql, id)?.icon)).toEqual([
-        "builtin",
-        "favicon",
-        null,
-        null,
-      ]);
-      sql.exec("UPDATE cards SET icon='builtin' WHERE id='app'");
-      expect(getCard(sql, "app")?.icon).toBe("builtin");
-      expect(store.getBlob(sql, "old")?.bytes.byteLength).toBe(1);
-      expect(sql.exec("PRAGMA foreign_key_check").toArray()).toEqual([]);
-    }));
-
-  it("indexes existing Undo links, failures and terminal deliveries without scanning unrelated rows", () =>
-    withDbAt(16, (sql, storage) => {
+  it("indexes Undo links, failures and terminal deliveries without scanning unrelated rows", () =>
+    withDb((sql) => {
       putMember(sql, leaf("ana"));
       sql.exec(
         "INSERT INTO event_subscriptions(id,owner,event_type,subject_kind,subject_id,spec,created_at,updated_at) VALUES ('sub','ana','job.ended','card','app','{}',1,1)",
@@ -867,7 +755,6 @@ describe("migrateV3", () => {
         seq +
           "INSERT INTO deliveries(id,subscription_id,event_source,event_id,event,state,created_at,updated_at,next_at) SELECT 'd'||x,'sub','demo','id'||x,'{}',CASE WHEN x=1 THEN 'pending' ELSE 'succeeded' END,1,x,CASE WHEN x=1 THEN x END FROM seq",
       );
-      migrateV3(storage);
       const measured = trackSql(sql);
       const db = measured.sql;
       expect(db.exec("SELECT id FROM changes WHERE undoes = ?", 1).toArray()).toEqual([{ id: 2 }]);
@@ -912,298 +799,8 @@ describe("migrateV3", () => {
       expect(() => deleteRoom(sql, KITSHN_ROOM_ID)).toThrow("the kitshn room stays");
     }));
 
-  it("adds the top Room to an object from before it and leaves its rows as they are", () =>
-    withDbAt(8, (sql, storage) => {
-      // The store as schema version 1 left it.
-      asSchema3(sql);
-      sql.exec("DROP TABLE passes");
-      sql.exec("DROP TABLE secrets");
-      sql.exec("DROP TRIGGER rooms_top_delete");
-      sql.exec("DELETE FROM rooms WHERE id = ?", KITSHN_ROOM_ID);
-      sql.exec("UPDATE meta SET value = '1' WHERE key = 'v3_schema_version'");
-      putOldMember(sql, leaf("ana"));
-      putRoom(sql, room("team"));
-      putOldCard(sql, oldCard("app", "team"));
-      putWire(sql, wire("w-ana"));
-      // Schema 4 drops `public` and adds the `everyone` Member, so the rows compare without them.
-      const rows = () => [
-        sql.exec("SELECT id, place_id, room_id FROM cards WHERE id != 'place-edge'").toArray(),
-        sql.exec("SELECT * FROM wires").toArray(),
-        sql
-          .exec("SELECT id, kind, verifier, external_id, body FROM members WHERE id != ?", EVERYONE_MEMBER_ID)
-          .toArray(),
-      ];
-      const before = rows();
-
-      expect(migrateV3(storage, 11)).toBe(11);
-      expect(getRoom(sql, KITSHN_ROOM_ID)).toEqual({
-        id: KITSHN_ROOM_ID,
-        parentRoomId: null,
-        name: "kitshn",
-      });
-      expect(rows()).toEqual(before);
-      expect(
-        sql
-          .exec("SELECT id FROM rooms ORDER BY id")
-          .toArray()
-          .map((row) => row["id"]),
-      ).toEqual([KITSHN_ROOM_ID, PRIVATE_ROOM_ID, "team"]);
-      expect(graphRows(rawGraphRows(sql)).wires.filter((w) => w.targetId === KITSHN_ROOM_ID)).toEqual([]);
-    }));
-
-  it("takes a version 2 store with rows in the live shape to version 3, once", () =>
-    withDbAt(8, (sql, storage) => {
-      // The store as schema version 2 left it: the jobs table of migration 1, no passes or secrets, and Asks that hold
-      // `reason`.
-      asSchema3(sql);
-      sql.exec("DROP TABLE passes");
-      sql.exec("DROP TABLE secrets");
-      sql.exec("DROP TABLE jobs");
-      sql.exec(`CREATE TABLE jobs (
-        id TEXT PRIMARY KEY,
-        place_id TEXT REFERENCES cards (id) ON DELETE SET NULL,
-        card_id TEXT REFERENCES cards (id) ON DELETE SET NULL,
-        kind TEXT NOT NULL CHECK (kind IN ('deploy', 'backup', 'restore', 'exec.run', 'teardown')),
-        caller TEXT NOT NULL,
-        state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'succeeded', 'failed', 'canceled')),
-        progress TEXT CHECK (progress IS NULL OR json_valid(progress)),
-        summary TEXT,
-        created_at INTEGER NOT NULL
-      ) STRICT`);
-      sql.exec("CREATE INDEX jobs_place_state ON jobs (place_id, state)");
-      sql.exec("CREATE INDEX jobs_created_at ON jobs (created_at)");
-      sql.exec("UPDATE meta SET value = '2' WHERE key = 'v3_schema_version'");
-      putOldMember(sql, leaf("ana"));
-      putOldMember(sql, leaf("bo"));
-      putRoom(sql, room("team"));
-      putOldCard(sql, oldCard("app", "team"));
-      sql.exec(
-        `INSERT INTO jobs (id, place_id, card_id, kind, caller, state, progress, summary, created_at)
-         VALUES ('j1', NULL, 'app', 'exec.run', 'ana', 'succeeded', '{"bundleId":"b"}', 'done', ?)`,
-        NOW,
-      );
-      const spec = (extra: object) =>
-        JSON.stringify({
-          op: "card.delete",
-          text: "delete",
-          requirements: [],
-          pending: [],
-          usedAt: null,
-          ...extra,
-        });
-      for (const [id, body] of [
-        ["with-reason", spec({ reason: "clean up", requestedDuration: "once", answer: null })],
-        ["null-reason", spec({ reason: null, requestedDuration: "once", answer: null })],
-        ["with-intent", spec({ intent: "kept", requestedDuration: "once", answer: null })],
-      ] as const)
-        sql.exec(
-          `INSERT INTO asks (id, caller, shape, target, spec, args_hash, approver, state, created_at, expires_at)
-           VALUES (?, 'ana', 'card.delete', 'card:app', ?, ?, 'bo', 'pending', ?, ?)`,
-          id,
-          body,
-          `h-${id}`,
-          NOW,
-          NOW + DAY,
-        );
-
-      expect(migrateV3(storage)).toBe(V3_BASE_SCHEMA_VERSION);
-      expect(getJob(sql, "j1")).toEqual({
-        id: "j1",
-        placeId: null,
-        cardId: "app",
-        kind: "exec.run",
-        caller: "ana",
-        state: "succeeded",
-        progress: { bundleId: "b" },
-        summary: "done",
-        createdAt: NOW,
-        exitCode: null,
-        signal: null,
-        endedAt: null,
-        notify: false,
-      });
-      // The new kinds and states pass the rebuilt CHECK.
-      putJob(sql, {
-        id: "j2",
-        placeId: null,
-        cardId: "app",
-        kind: "exec.ssh",
-        caller: "ana",
-        state: "lost",
-        progress: null,
-        summary: null,
-        createdAt: NOW,
-      });
-      const specOf = (id: string) =>
-        JSON.parse(sql.exec<{ spec: string }>("SELECT spec FROM asks WHERE id = ?", id).one().spec) as object;
-      expect(specOf("with-reason")).toMatchObject({ intent: "clean up" });
-      expect(specOf("with-reason")).not.toHaveProperty("reason");
-      expect(specOf("null-reason")).toMatchObject({ intent: null });
-      expect(specOf("null-reason")).not.toHaveProperty("reason");
-      expect(specOf("with-intent")).toMatchObject({ intent: "kept" });
-      expect(sql.exec("SELECT count(*) AS n FROM passes").one()).toEqual({ n: 0 });
-      expect(
-        sql
-          .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'jobs'")
-          .toArray()
-          .map((row) => row.name)
-          .filter((name) => !name.startsWith("sqlite_"))
-          .toSorted(),
-      ).toEqual([
-        "jobs_active",
-        "jobs_backup",
-        "jobs_card_created",
-        "jobs_created_at",
-        "jobs_failed",
-        "jobs_place_state",
-        "jobs_placement",
-        "jobs_running_service",
-        "live_session_jobs",
-      ]);
-      // A second start does nothing.
-      expect(migrateV3(storage)).toBe(V3_BASE_SCHEMA_VERSION);
-      expect(getJob(sql, "j2")?.state).toBe("lost");
-    }));
-
-  it("takes a version 3 store to version 4: each public Room and card keeps its Bypass as an everyone Wire", () =>
-    withDbAt(8, (sql, storage) => {
-      asSchema3(sql);
-      putOldMember(sql, {
-        id: "ana",
-        kind: "leaf",
-        verifier: "person",
-        externalId: "ana@example.com",
-        body: {},
-      });
-      putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID, level: "control" }));
-      // A public Room with a Folder, a public Folder in a private Room, and public cards in Rooms of each kind.
-      for (const [id, parent] of [
-        ["open", null],
-        ["openFolder", "open"],
-        ["closed", null],
-        ["closedFolder", "closed"],
-      ] as const)
-        putRoom(sql, room(id, parent));
-      for (const [id, roomId] of [
-        ["inOpen", "open"],
-        ["inOpenFolder", "openFolder"],
-        ["inClosedFolder", "closedFolder"],
-        ["publicCard", "closed"],
-        ["privateCard", "closed"],
-        ["publicInPrivate", PRIVATE_ROOM_ID],
-        ["privateInPrivate", PRIVATE_ROOM_ID],
-        // A card whose id equals the id of the Private room is a card like any other.
-        [PRIVATE_ROOM_ID, "closed"],
-      ] as const)
-        putOldCard(sql, oldCard(id, roomId));
-      sql.exec("UPDATE rooms SET public = 1 WHERE id IN ('open', 'closedFolder')");
-      sql.exec("UPDATE cards SET public = 1 WHERE id IN ('publicCard', 'publicInPrivate', 'private')");
-      // A plain Wire stays as it is.
-      putWire(sql, wire("w-plain", { targetKind: "card", targetId: "privateCard", level: "view" }));
-      // What kitshn 3 compiled to a Bypass: a public card, or a card below a public Room or Folder.
-      const bypassedBefore = sql
-        .exec<{ id: string }>(
-          `SELECT c.id FROM cards c JOIN rooms r ON r.id = c.room_id LEFT JOIN rooms p ON p.id = r.parent_room_id
-           WHERE c.public = 1 OR r.public = 1 OR p.public = 1 ORDER BY c.id`,
-        )
-        .toArray()
-        .map((row) => row.id);
-      expect(bypassedBefore).toEqual([
-        "inClosedFolder",
-        "inOpen",
-        "inOpenFolder",
-        "private",
-        "publicCard",
-        "publicInPrivate",
-      ]);
-
-      expect(migrateV3(storage)).toBe(V3_BASE_SCHEMA_VERSION);
-      const graph = loadGraph(sql);
-      const now = Date.now();
-      const bypassedAfter = [...graph.cards.keys()]
-        .filter((id) => compileAccess(graph, id, now).bypass)
-        .sort();
-      expect(bypassedAfter).toEqual(bypassedBefore);
-      // The same cards stay closed in a lockdown, as before.
-      expect(
-        [...graph.cards.keys()].filter((id) => compileAccess(graph, id, now, "lockdown").bypass),
-      ).toEqual([]);
-      expect(everyoneViews(effectiveAudience(graph, cardTarget("privateCard" as CardId), now))).toBe(false);
-      expect(
-        sql
-          .exec(
-            "SELECT id, target_kind, target_id, level, ops, needs_passkey, asks, ends_at FROM wires WHERE who = ? ORDER BY id",
-            EVERYONE_MEMBER_ID,
-          )
-          .toArray(),
-      ).toEqual([
-        {
-          id: "everyone:card:private",
-          target_kind: "card",
-          target_id: PRIVATE_ROOM_ID,
-          level: "view",
-          ops: null,
-          needs_passkey: 0,
-          asks: null,
-          ends_at: null,
-        },
-        {
-          id: "everyone:card:publicCard",
-          target_kind: "card",
-          target_id: "publicCard",
-          level: "view",
-          ops: null,
-          needs_passkey: 0,
-          asks: null,
-          ends_at: null,
-        },
-        {
-          id: "everyone:card:publicInPrivate",
-          target_kind: "card",
-          target_id: "publicInPrivate",
-          level: "view",
-          ops: null,
-          needs_passkey: 0,
-          asks: null,
-          ends_at: null,
-        },
-        {
-          id: "everyone:room:closedFolder",
-          target_kind: "room",
-          target_id: "closedFolder",
-          level: "view",
-          ops: null,
-          needs_passkey: 0,
-          asks: null,
-          ends_at: null,
-        },
-        {
-          id: "everyone:room:open",
-          target_kind: "room",
-          target_id: "open",
-          level: "view",
-          ops: null,
-          needs_passkey: 0,
-          asks: null,
-          ends_at: null,
-        },
-      ]);
-      expect(getWire(sql, "w-plain")).toMatchObject({ who: "ana", targetId: "privateCard" });
-      for (const table of ["rooms", "cards"])
-        expect(
-          sql
-            .exec<{ name: string }>(`PRAGMA table_info(${table})`)
-            .toArray()
-            .map((column) => column.name),
-        ).not.toContain("public");
-      expect(getMember(sql, EVERYONE_MEMBER_ID)).toEqual({
-        id: EVERYONE_MEMBER_ID,
-        kind: "leaf",
-        verifier: "everyone",
-        externalId: "everyone",
-        body: { name: "Everyone" },
-      });
-      // The built-in Member stays: no delete, no edit, and no second Member with its verifier.
+  it("keeps the built-in Member everyone as it is", () =>
+    withDb((sql) => {
       expect(() => deleteMember(sql, EVERYONE_MEMBER_ID)).toThrow("the everyone member stays");
       expect(() => putMember(sql, { ...leaf(EVERYONE_MEMBER_ID), body: { name: "x" } })).toThrow(
         "the everyone member does not change",
@@ -1211,570 +808,108 @@ describe("migrateV3", () => {
       expect(() =>
         putMember(sql, { id: "anon", kind: "leaf", verifier: "everyone", externalId: "anon", body: {} }),
       ).toThrow("only the everyone member has the everyone verifier");
-      putMember(sql, {
-        id: "bea",
-        kind: "leaf",
-        verifier: "person",
-        externalId: "bea@example.com",
-        body: {},
-      });
+      putMember(sql, leaf("bea"));
       expect(() => sql.exec("UPDATE members SET verifier = 'everyone' WHERE id = 'bea'")).toThrow(
         "only the everyone member has the everyone verifier",
       );
-      // A second start does nothing.
-      expect(migrateV3(storage)).toBe(V3_BASE_SCHEMA_VERSION);
-      expect(sql.exec("SELECT count(*) AS n FROM wires WHERE who = ?", EVERYONE_MEMBER_ID).one()).toEqual({
-        n: 5,
-      });
     }));
 
-  it("takes a version 4 store to version 5: jobs take rollback and restart and keep every row", () =>
-    withDbAt(8, (sql, storage) => {
-      asSchema5(sql);
-      sql.exec("DROP TABLE jobs");
-      sql.exec(`CREATE TABLE jobs (
-        id TEXT PRIMARY KEY,
-        place_id TEXT REFERENCES cards (id) ON DELETE SET NULL,
-        card_id TEXT REFERENCES cards (id) ON DELETE SET NULL,
-        kind TEXT NOT NULL CHECK (kind IN ('deploy', 'backup', 'restore', 'teardown', 'exec.run', 'session')),
-        caller TEXT NOT NULL,
-        state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'succeeded', 'failed', 'canceled', 'lost')),
-        progress TEXT CHECK (progress IS NULL OR json_valid(progress)),
-        summary TEXT,
-        created_at INTEGER NOT NULL,
-        exit_code INTEGER,
-        signal TEXT,
-        ended_at INTEGER,
-        notify INTEGER NOT NULL DEFAULT 0 CHECK (notify IN (0, 1))
-      ) STRICT`);
-      sql.exec("UPDATE meta SET value = '4' WHERE key = 'v3_schema_version'");
-      putRoom(sql, room("team"));
-      putOldCard(sql, oldCard("app", "team"));
-      sql.exec(
-        `INSERT INTO jobs (id, place_id, card_id, kind, caller, state, progress, summary, created_at, exit_code, signal,
-           ended_at, notify)
-         VALUES ('j1', NULL, 'app', 'deploy', 'ana', 'succeeded', '{"bundleId":"b"}', 'done', 5, 0, NULL, 9, 1)`,
-      );
-      const before = sql.exec("SELECT * FROM jobs").toArray();
-      expect(() =>
-        sql.exec(
-          `INSERT INTO jobs (id, card_id, kind, caller, state, created_at) VALUES ('j2', 'app', 'rollback', 'ana', 'running', 6)`,
-        ),
-      ).toThrow();
-
-      expect(migrateV3(storage)).toBe(V3_BASE_SCHEMA_VERSION);
-      expect(sql.exec("SELECT * FROM jobs").toArray()).toEqual(before);
-      for (const kind of ["rollback", "restart"])
-        sql.exec(
-          `INSERT INTO jobs (id, card_id, kind, caller, state, created_at) VALUES (?, 'app', ?, 'ana', 'running', 6)`,
-          kind,
-          kind,
-        );
-      expect(
-        sql
-          .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'jobs'")
-          .toArray()
-          .map((row) => row.name)
-          .filter((name) => !name.startsWith("sqlite_"))
-          .toSorted(),
-      ).toEqual([
-        "jobs_active",
-        "jobs_backup",
-        "jobs_card_created",
-        "jobs_created_at",
-        "jobs_failed",
-        "jobs_place_state",
-        "jobs_placement",
-        "jobs_running_service",
-        "live_session_jobs",
-      ]);
-    }));
-
-  it("takes a version 5 store to version 6: members keep every row and take the identity flag", () =>
-    withDbAt(8, (sql, storage) => {
-      asSchema5(sql);
-      putRoom(sql, room("team"));
-      putOldMember(sql, set("family"));
-      putOldMember(sql, leaf("ana"));
-      addMemberEdge(sql, "family", "ana");
-      putWire(sql, wire("w"));
-      expect(migrateV3(storage, 11)).toBe(11);
-      expect(getMember(sql, "family")).toEqual(set("family"));
-      expect(sql.exec("SELECT id, identity FROM members ORDER BY id").toArray()).toEqual([
-        { id: "ana", identity: 0 },
-        { id: EVERYONE_MEMBER_ID, identity: 0 },
-        { id: "family", identity: 0 },
-      ]);
-      expect(getWire(sql, "w")).toEqual(wire("w"));
-      expect(() => sql.exec("UPDATE members SET identity = 1 WHERE id = 'ana'")).toThrow("SQLITE_CONSTRAINT");
-    }));
-
-  it("takes a version 8 store to version 9: every card of a kind becomes capabilities, links and tags", () =>
-    withDbAt(8, (sql, storage) => {
-      putRoom(sql, room("team"));
-      for (const id of ["ana", "bob", "carol", "ci", "dan", "eve"])
-        putOldMember(sql, {
-          id,
-          kind: "leaf",
-          verifier: "person",
-          externalId: `${id}@example.com`,
-          body: {},
-        });
-      const old = (id: string, kind: string, body: unknown, placeId: string | null = null) =>
-        putOldCard(sql, { id, kind, placeId, roomId: "team", body });
-      old("mac", "place", { name: "mac", machine: { clientId: "mac.access", labels: ["deploy"] } });
-      old(
-        "app",
-        "compose-app",
-        {
-          title: "App",
-          hostnames: ["app.example.com"],
-          project: "app",
-          actions: { backup: { run: ["backup"], grantedBy: "ana" } },
-        },
-        "mac",
-      );
-      old("app-pr-1", "compose-app", { title: "App pr-1", previewOf: "app", pr: 1, headRef: "feat" }, "mac");
-      old("loop", "compose-app", { title: "Loop", previewOf: "loop", pr: 2 }, "mac");
-      old("docs", "site", { name: "Docs", hostname: "docs.example.com", active: { state: true } });
-      old("share", "file", { name: "report.pdf", hostname: null });
-      old("blank", "file", { hostname: null });
-      old("vault", "secret-store", { allowInPreviews: false, name: "Vault" });
-      old("flags", "value-store", { name: "Flags" });
-      old("api", "endpoint", {
-        title: "API",
-        endpoint: {
-          baseUrl: "https://api.example.com",
-          auth: { storeId: "vault", key: "KEY", header: "x-api-key" },
-          grantedBy: "ana",
-        },
-      });
-      old("thread", "t3-thread", { title: "Thread", hostname: "t3.example.com" }, "mac");
-      old("t3dot", "t3.app", { title: "T3 dot", hostname: "t3dot.example.com" }, "mac");
-      old("legacy", "site.static", { title: "Old site" });
-      old("old-page", "page", { title: "Old page" });
-      store.putPluginKv(sql, "plugin-state", "mac/t3", new ArrayBuffer(1));
-      putValue(sql, { cardId: "vault", key: "KEY", value: "v1.sealed", encrypted: true });
-      putWire(sql, wire("w-ci", { level: "use", ops: ["stores.inject"], who: "ci" }));
-      putWire(sql, wire("w-dan", { level: "use", ops: ["deploy.*", "stores.inject"], who: "dan" }));
-      putWire(sql, wire("w-eve", { level: "view", who: "eve" }));
-      putWire(sql, wire("w-bob", { targetKind: "card", targetId: "vault", level: "use", who: "bob" }));
-      putWire(
-        sql,
-        wire("w-carol", {
-          targetKind: "card",
-          targetId: "api",
-          level: "use",
-          ops: ["endpoint.proxy"],
-          who: "carol",
-        }),
-      );
-      // Seed the historical changes shape, before release recovery metadata.
-      sql.exec(
-        "INSERT INTO changes(at,member,summary,patch,undoes) VALUES (?,?,?,?,NULL)",
-        NOW,
-        "ana",
-        "card.set_data app",
-        JSON.stringify([
-          {
-            table: "cards",
-            id: "app",
-            before: {
-              id: "app",
-              kind: "compose-app",
-              placeId: "mac",
-              roomId: "team",
-              body: { title: "Before" },
-            },
-          },
-        ]),
-      );
-
-      expect(migrateV3(storage, 11)).toBe(11);
-      // The cards table has no kind and no body any more.
-      expect(
-        sql
-          .exec<{ name: string }>("PRAGMA table_info(cards)")
-          .toArray()
-          .map((column) => column.name),
-      ).toEqual(["id", "place_id", "room_id", "name", "icon", "notes"]);
-      const config = (id: string) =>
-        Object.fromEntries(
-          Object.entries(getCard(sql, id)!.capabilities).map(([key, each]) => [key, each!.config]),
-        );
-      expect(getCard(sql, "mac")).toMatchObject({ name: "mac", placeId: null, links: [], tags: [] });
-      expect(config("mac")).toEqual({
-        place: { kind: "machine", machine: { clientId: "mac.access", labels: ["deploy"] } },
-      });
-      // Schema 10: the built-in place-edge runs every edge workload, and a file card is a single-file site.
-      expect(config("place-edge")).toEqual({ place: { kind: "edge", ingress: "tunnel" } });
-      expect(getCard(sql, "docs")!.placeId).toBe("place-edge");
-      expect(getCard(sql, "share")!.placeId).toBe("place-edge");
-      expect(config("share")).toEqual({ workload: { driver: "site", file: "report.pdf", hostname: null } });
-      // A file card with no name gets no `file` key, never `"file": null`.
-      expect(config("blank")).toEqual({ workload: { driver: "site", hostname: null } });
-      expect(() => sql.exec("DELETE FROM cards WHERE id = 'place-edge'")).toThrow(/place-edge card stays/);
-      expect(() =>
-        sql.exec(
-          `UPDATE card_capabilities SET config = '{"kind":"edge"}' WHERE card_id = 'mac' AND capability = 'place'`,
-        ),
-      ).toThrow(/only place-edge/);
-      expect(getCard(sql, "app")!.name).toBe("App");
-      expect(config("app")).toEqual({
-        workload: { driver: "compose", hostnames: ["app.example.com"], project: "app" },
-        actions: { backup: { run: ["backup"], grantedBy: "ana" } },
-      });
-      expect(getCard(sql, "app-pr-1")!.links).toEqual([
-        { relation: "preview_of", toCardId: "app", config: { pr: 1, headRef: "feat" } },
-      ]);
-      // A card that named itself as its own app has no link.
-      expect(getCard(sql, "loop")!.links).toEqual([]);
-      expect(config("docs")).toEqual({
-        workload: { driver: "site", name: "Docs", hostname: "docs.example.com" },
-        data: { state: true },
-      });
-      expect(config("vault")).toEqual({ values_meta: { allowInPreviews: false } });
-      expect(getValue(sql, "vault", "KEY")).toEqual({
-        cardId: "vault",
-        key: "KEY",
-        value: "v1.sealed",
-        encrypted: true,
-      });
-      // The endpoint is a proxy: its store a uses link, its grant a column.
-      expect(config("api")).toEqual({
-        proxy: { baseUrl: "https://api.example.com", auth: { key: "KEY", header: "x-api-key" } },
-      });
-      expect(getCard(sql, "api")!.capabilities.proxy?.grantedBy).toBe("ana");
-      expect(getCard(sql, "api")!.links).toEqual([{ relation: "uses", toCardId: "vault", config: {} }]);
-      // A plugin kind is the capability of its plugin, seen in the plugin state of this map; a kitshn 2 kind stays one.
-      expect(config("thread")).toEqual({ "external:t3": { hostname: "t3.example.com", type: "t3-thread" } });
-      expect(config("t3dot")).toEqual({ "external:t3": { hostname: "t3dot.example.com", type: "t3.app" } });
-      expect(config("legacy")).toEqual({ "external:kitshn2": { type: "site.static" } });
-      expect(config("old-page")).toEqual({ "external:kitshn2": { type: "page" } });
-      // What runs now counts as applied; a pure DB capability has no sync row.
-      expect(
-        sql
-          .exec(
-            "SELECT capability, desired_version, applied_version FROM capability_sync WHERE card_id = 'app' ORDER BY capability",
-          )
-          .toArray(),
-      ).toEqual([
-        { capability: "actions", desired_version: 1, applied_version: 1 },
-        { capability: "workload", desired_version: 1, applied_version: 1 },
-      ]);
-      expect(sql.exec("SELECT count(*) AS n FROM capability_sync WHERE card_id = 'vault'").one()).toEqual({
-        n: 0,
-      });
-      // What a Wire let its holder do with the keys of a store moves to a narrow control Wire on that store card
-      // alone, never on the Room: the proxy `api` in the same Room keeps its key to itself.
-      const control = (id: string, targetId: string, who: string, ops: string[]) => ({
-        id,
-        targetKind: "card",
-        targetId,
-        who,
-        level: "control",
-        ops,
-      });
-      // A Wire of key ops only goes; a mixed one keeps the rest.
-      expect(getWire(sql, "w-ci")).toBeNull();
-      expect(getWire(sql, "w-ci:vault")).toMatchObject(
-        control("w-ci:vault", "vault", "ci", ["secrets.read.*"]),
-      );
-      expect(getWire(sql, "w-ci:flags")).toMatchObject(
-        control("w-ci:flags", "flags", "ci", ["values.read.*"]),
-      );
-      expect(getWire(sql, "w-dan")).toMatchObject({ targetKind: "room", level: "use", ops: ["deploy.*"] });
-      expect(getWire(sql, "w-dan:vault")).toMatchObject(
-        control("w-dan:vault", "vault", "dan", ["secrets.read.*"]),
-      );
-      // A full view Wire listed the key names of a secret store and read the values of a value store.
-      expect(getWire(sql, "w-eve")).toMatchObject({ level: "view", ops: null });
-      expect(getWire(sql, "w-eve:vault")).toMatchObject(
-        control("w-eve:vault", "vault", "eve", ["secrets.list"]),
-      );
-      expect(getWire(sql, "w-eve:flags")).toMatchObject(
-        control("w-eve:flags", "flags", "eve", ["values.read.*"]),
-      );
-      expect(getWire(sql, "w-bob")).toMatchObject({ level: "use", ops: null });
-      expect(getWire(sql, "w-bob:vault")).toMatchObject(
-        control("w-bob:vault", "vault", "bob", ["secrets.read.*", "secrets.list"]),
-      );
-      expect(
-        sql
-          .exec(
-            "SELECT id FROM wires WHERE level = 'control' AND (target_kind = 'room' OR target_id = 'api')",
-          )
-          .toArray(),
-      ).toEqual([]);
-      expect(getWire(sql, "w-carol")).toMatchObject({ level: "use", ops: ["proxy.call"] });
-      // History keeps its card rows in the new shape, each capability a row of its own.
-      const [change] = recentChanges(sql, 1);
-      expect(change!.patch).toEqual([
-        {
-          table: "cards",
-          id: "app",
-          before: {
-            id: "app",
-            roomId: "team",
-            placeId: "mac",
-            name: "Before",
-            icon: null,
-            notes: "",
-            links: [],
-            tags: [],
-          },
-        },
-        {
-          table: "card_capabilities",
-          id: "app/workload",
-          cardId: "app",
-          capability: "workload",
-          before: { version: 1, config: { driver: "compose" }, grantedBy: null },
-          after: null,
-        },
-      ]);
-      expect(() => loadGraph(sql)).not.toThrow();
-    }));
-
-  it("takes a version 11 store to version 12: labels become sets, and the kernel keeps its automated sets", () =>
-    withDbAt(11, (sql, storage) => {
-      putRoom(sql, room("team"));
-      const machine = (id: string, place: Record<string, store.Json>) => {
-        putCard(sql, fixture(id, { roomId: "team", capabilities: { place } }));
-        putMember(sql, {
-          id: `leaf-${id}`,
-          kind: "leaf",
-          verifier: "place",
-          externalId: id,
-          body: { name: id },
-        });
-      };
-      machine("mac", {
-        kind: "machine",
-        machine: { clientId: "mac.access", order: 1, labels: ["deploy", "docker", "arm", "server"] },
-      });
-      machine("pi", { kind: "machine", labels: ["os:linux", "GPU", " Server "] });
-      machine("bare", { kind: "machine", machine: { clientId: "bare.access" } });
-      putMember(sql, {
-        id: "ana",
-        kind: "leaf",
-        verifier: "person",
-        externalId: "ana@example.com",
-        body: {},
-      });
-      putMember(sql, { id: "gh", kind: "leaf", verifier: "repo", externalId: "o/r", body: {} });
-      // An attested sub-identity is a `place` leaf too, but no machine.
-      putMember(sql, {
-        id: "agent",
-        kind: "leaf",
-        verifier: "place",
-        externalId: "mac/t3:thread-1",
-        body: {},
-      });
-      putMember(sql, set("family"));
-      addMemberEdge(sql, "family", "ana");
-      putWire(sql, wire("w-family", { who: "family" }));
-      putWire(sql, wire("w-ana"));
-      const kept = () => [
-        sql.exec("SELECT * FROM wires ORDER BY id").toArray(),
-        sql.exec("SELECT * FROM member_edges WHERE set_id = 'family'").toArray(),
-      ];
-      const before = kept();
-
-      expect(migrateV3(storage, 12)).toBe(12);
-      // `members` took a column in place: its Wires and edges stay, and every foreign key still holds.
-      expect(kept()).toEqual(before);
-      expect(sql.exec("PRAGMA foreign_key_check").toArray()).toEqual([]);
+  it("fills the automated sets from the leaves, and nobody changes or deletes one", () =>
+    withDb((sql) => {
+      const put = (id: string, verifier: string, externalId = id) =>
+        putMember(sql, { id, kind: "leaf", verifier, externalId, body: {} });
       const holds = (setId: string) => [...store.membersOf(sql, setId)];
-      expect(holds("all:people")).toEqual(["ana"]);
-      expect(holds("all:machines")).toEqual(["leaf-bare", "leaf-mac", "leaf-pi"]);
+      put("ana", "person");
+      put("gh", "repo");
+      put("box", "place");
+      // An attested sub-identity is a `place` leaf too, but no machine.
+      put("agent", "place", "box/t3:thread-1");
+      put("bob", "person");
+      expect(holds("all:people")).toEqual(["ana", "bob"]);
+      expect(holds("all:machines")).toEqual(["box"]);
       expect(holds("all:repos")).toEqual(["gh"]);
-      expect(holds("place:docker")).toEqual(["leaf-mac"]);
-      expect(holds("place:arch-arm64")).toEqual(["leaf-mac"]);
-      expect(holds("place:os-linux")).toEqual(["leaf-pi"]);
-      expect(holds("place:gpu")).toEqual(["leaf-pi"]);
-      expect(holds("place:os-macos")).toEqual([]);
-      // Every other label is an ordinary set that the owner edits, `deploy` is the consent set of K-610.
-      expect(holds("label:deploy")).toEqual(["leaf-mac"]);
-      expect(getMember(sql, "label:deploy")).toEqual({
-        id: "label:deploy",
-        kind: "set",
-        body: { name: "Deploy machines" },
-      });
-      expect(holds("label:server")).toEqual(["leaf-mac", "leaf-pi"]);
-      expect(getMember(sql, "label:server")).toEqual({
-        id: "label:server",
-        kind: "set",
-        body: { name: "server" },
-      });
+      put("bob", "repo");
+      expect(holds("all:people")).toEqual(["ana"]);
+      expect(holds("all:repos")).toEqual(["bob", "gh"]);
+      deleteMember(sql, "bob");
+      expect(holds("all:repos")).toEqual(["gh"]);
       expect(getMember(sql, "place:docker")).toEqual({
         id: "place:docker",
         kind: "set",
         body: { name: "Docker" },
         managedBy: { plugin: "place", key: "docker" },
       });
-      // The labels leave the config; the rest of it stays.
-      expect(getCard(sql, "mac")?.capabilities["place"]?.config).toEqual({
-        kind: "machine",
-        machine: { clientId: "mac.access", order: 1 },
-      });
-      expect(getCard(sql, "pi")?.capabilities["place"]?.config).toEqual({ kind: "machine" });
-      expect(() => loadGraph(sql)).not.toThrow();
-
-      // The kernel sets follow each leaf, and nobody changes or deletes an automated set.
-      putMember(sql, {
-        id: "bob",
-        kind: "leaf",
-        verifier: "person",
-        externalId: "bob@example.com",
-        body: {},
-      });
-      expect(holds("all:people")).toEqual(["ana", "bob"]);
-      putMember(sql, { id: "bob", kind: "leaf", verifier: "repo", externalId: "o/bob", body: {} });
-      expect(holds("all:people")).toEqual(["ana"]);
-      expect(holds("all:repos")).toEqual(["bob", "gh"]);
-      deleteMember(sql, "bob");
-      expect(holds("all:repos")).toEqual(["gh"]);
       expect(() => deleteMember(sql, "all:people")).toThrow("an automated set stays");
-      expect(() => sql.exec("UPDATE members SET managed_by = NULL WHERE id = 'place:gpu'")).toThrow(
-        "an automated set keeps its owner",
-      );
-      expect(() => sql.exec("UPDATE members SET managed_by = '{}' WHERE id = 'label:server'")).toThrow(
-        "an automated set keeps its owner",
-      );
-
-      // A subscription goes with its card, and its deliveries with it.
-      sql.exec(
-        `INSERT INTO event_subscriptions (id, owner, event_type, subject_kind, subject_id, spec, created_at, updated_at)
-         VALUES ('s1', 'ana', 'job.ended', 'card', 'bare', '{}', 1, 1)`,
-      );
-      sql.exec(
-        `INSERT INTO deliveries (id, subscription_id, event_source, event_id, event, state, next_at, created_at, updated_at)
-         VALUES ('d1', 's1', 'kitshn', 'e1', '{}', 'pending', 1, 1, 1)`,
-      );
-      expect(() =>
-        sql.exec(
-          `INSERT INTO deliveries (id, subscription_id, event_source, event_id, event, state, next_at, created_at, updated_at)
-           VALUES ('d2', 's1', 'kitshn', 'e1', '{}', 'pending', 1, 1, 1)`,
-        ),
-      ).toThrow("UNIQUE");
-      deleteMember(sql, "leaf-bare");
-      deleteCard(sql, "bare");
-      expect(sql.exec("SELECT count(*) AS n FROM deliveries").one()).toEqual({ n: 0 });
+      for (const [id, owner] of [
+        ["place:gpu", null],
+        ["label:deploy", "{}"],
+      ])
+        expect(() => sql.exec("UPDATE members SET managed_by = ? WHERE id = ?", owner, id)).toThrow(
+          "an automated set keeps its owner",
+        );
     }));
 
-  it("takes a version 12 store to version 13: deliveries run their handler, and a Job keeps the delivery behind it", async () => {
-    await withDbAt(12, (sql, storage) => {
+  it("deletes the subscriptions, deliveries and expiry stages of a card with it", () =>
+    withDb((sql) => {
+      putCard(sql, fixture("app"));
       sql.exec(
         `INSERT INTO event_subscriptions (id, owner, event_type, subject_kind, subject_id, spec, created_at, updated_at)
-         VALUES ('s1', '${EVERYONE_MEMBER_ID}', 'job.ended', 'room', 'private', '{}', 1, 1)`,
+         VALUES ('s1', '${EVERYONE_MEMBER_ID}', 'job.ended', 'card', 'app', '{}', 1, 1)`,
       );
+      const deliver = (id: string) =>
+        sql.exec(
+          `INSERT INTO deliveries (id, subscription_id, event_source, event_id, event, state, next_at, created_at, updated_at)
+           VALUES (?, 's1', 'kitshn', 'e1', '{}', 'pending', 1, 1, 1)`,
+          id,
+        );
+      deliver("d1");
+      expect(() => deliver("d2")).toThrow("UNIQUE");
+      expect(() => sql.exec("UPDATE deliveries SET fallback = 2")).toThrow();
+      sql.exec("INSERT INTO value_expiry_state VALUES ('app', 'API_TOKEN', 'expiring_window')");
+      expect(() => sql.exec("UPDATE value_expiry_state SET last_warned_state = 'soon'")).toThrow();
       sql.exec(
-        `INSERT INTO deliveries (id, subscription_id, event_source, event_id, event, state, next_at, created_at, updated_at)
-         VALUES ('d1', 's1', 'kitshn', 'e1', '{}', 'pending', 1, 1, 1)`,
-      );
-      expect(migrateV3(storage)).toBe(V3_BASE_SCHEMA_VERSION);
-      expect(sql.exec("SELECT fallback FROM deliveries WHERE id = 'd1'").one()).toEqual({ fallback: 0 });
-      expect(() => sql.exec("UPDATE deliveries SET fallback = 2 WHERE id = 'd1'")).toThrow();
-      sql.exec(
-        "INSERT INTO jobs (id, kind, caller, state, created_at, notify) VALUES ('j1', 'exec.run', 'ana', 'running', 1, 0)",
+        "INSERT INTO jobs (id, kind, caller, state, created_at) VALUES ('j1', 'exec.run', 'ana', 'running', 1)",
       );
       sql.exec("INSERT INTO job_causes (job_id, delivery_id, depth) VALUES ('j1', 'd1', 2)");
+      deleteCard(sql, "app");
       sql.exec("DELETE FROM jobs WHERE id = 'j1'");
-      expect(sql.exec("SELECT count(*) AS n FROM job_causes").one()).toEqual({ n: 0 });
-    });
-  });
+      for (const table of ["event_subscriptions", "deliveries", "value_expiry_state", "job_causes"])
+        expect(sql.exec(`SELECT count(*) AS n FROM ${table}`).one(), table).toEqual({ n: 0 });
+    }));
 
-  it("takes a version 13 store to version 14: each schedule row keeps its cursor and starts with no health", async () => {
-    await withDbAt(13, (sql, storage) => {
+  it("starts a schedule with no health and takes only known ones", () =>
+    withDb((sql) => {
       sql.exec(
-        `INSERT INTO action_schedules (card_id, action_name, schedule, next_run_at, trigger, last_run_at, last_job_id, last_outcome)
-         VALUES ('nas', 'backup', '0 3 * * *', 5, NULL, 4, 'j1', 'started'), ('nas', 'sync', NULL, NULL, 'webhook', NULL, NULL, NULL)`,
+        "INSERT INTO action_schedules (card_id, action_name, trigger) VALUES ('nas', 'sync', 'webhook')",
       );
-      expect(migrateV3(storage)).toBe(V3_BASE_SCHEMA_VERSION);
       expect(
         sql
-          .exec(
-            "SELECT action_name, next_run_at, last_job_id, last_status, last_checked_at, consecutive_failures, last_error FROM action_schedules ORDER BY action_name",
-          )
-          .toArray(),
-      ).toEqual([
-        {
-          action_name: "backup",
-          next_run_at: 5,
-          last_job_id: "j1",
-          last_status: null,
-          last_checked_at: null,
-          consecutive_failures: 0,
-          last_error: null,
-        },
-        {
-          action_name: "sync",
-          next_run_at: null,
-          last_job_id: null,
-          last_status: null,
-          last_checked_at: null,
-          consecutive_failures: 0,
-          last_error: null,
-        },
-      ]);
+          .exec("SELECT last_status, last_checked_at, consecutive_failures, last_error FROM action_schedules")
+          .one(),
+      ).toEqual({ last_status: null, last_checked_at: null, consecutive_failures: 0, last_error: null });
       expect(() => sql.exec("UPDATE action_schedules SET last_status = 'broken'")).toThrow();
       expect(() => sql.exec("UPDATE action_schedules SET consecutive_failures = -1")).toThrow();
-    });
-  });
+    }));
 
-  it("takes a version 14 store to version 15: value_expiry_state goes with its card and takes stages only", async () => {
-    await withDbAt(14, (sql, storage) => {
-      expect(migrateV3(storage)).toBe(V3_BASE_SCHEMA_VERSION);
-      sql.exec("INSERT INTO cards (id, name) VALUES ('vault', 'Vault')");
-      sql.exec(
-        "INSERT INTO value_expiry_state (card_id, key, last_warned_state) VALUES ('vault', 'API_TOKEN', 'expiring_window')",
-      );
-      expect(() =>
-        sql.exec("UPDATE value_expiry_state SET last_warned_state = 'soon' WHERE key = 'API_TOKEN'"),
-      ).toThrow();
-      sql.exec("DELETE FROM cards WHERE id = 'vault'");
-      expect(sql.exec("SELECT count(*) AS n FROM value_expiry_state").one()).toEqual({ n: 0 });
-    });
-  });
-
-  it("takes a plain set that holds an automated id into schema 12, and refuses a leaf that holds one", async () => {
-    await withDbAt(11, (sql, storage) => {
-      putMember(sql, set("all:people"));
-      putMember(sql, {
-        id: "ana",
-        kind: "leaf",
-        verifier: "person",
-        externalId: "ana@example.com",
-        body: {},
-      });
-      putMember(sql, { id: "bot", kind: "leaf", verifier: "token", externalId: "bot.access", body: {} });
-      addMemberEdge(sql, "all:people", "bot");
-      putRoom(sql, room("team"));
-      putWire(sql, wire("w-people", { who: "all:people" }));
-      // A place card with labels and no leaf loses its labels and joins no set.
-      putCard(
-        sql,
-        fixture("lone", { roomId: "team", capabilities: { place: { kind: "machine", labels: ["gpu"] } } }),
-      );
-      expect(migrateV3(storage, 12)).toBe(12);
-      expect(getMember(sql, "all:people")).toMatchObject({ managedBy: { plugin: "kernel", key: "people" } });
-      expect([...store.membersOf(sql, "all:people")]).toEqual(["ana"]);
-      expect(getWire(sql, "w-people")).toMatchObject({ who: "all:people" });
-      expect(getCard(sql, "lone")?.capabilities["place"]?.config).toEqual({ kind: "machine" });
-      expect([...store.membersOf(sql, "place:gpu")]).toEqual([]);
-    });
-    await withDbAt(11, (sql, storage) => {
-      putMember(sql, {
-        id: "place:gpu",
-        kind: "leaf",
-        verifier: "person",
-        externalId: "gpu@example.com",
-        body: {},
-      });
-      expect(() => migrateV3(storage)).toThrow("needs the member id place:gpu");
-    });
-  });
+  it.each([1, 18])("refuses a database of version %d and changes nothing in it", (version) =>
+    withDb((sql, storage) => {
+      store.putMeta(sql, "v3_schema_version", String(version));
+      store.deleteMeta(sql, "v3_additions");
+      sql.exec("DROP INDEX jobs_active");
+      const all = () => [
+        sql.exec("SELECT name, sql FROM sqlite_master ORDER BY name").toArray(),
+        ...Object.keys(TABLES).map((table) => sql.exec(`SELECT * FROM "${table}"`).toArray()),
+      ];
+      const before = all();
+      const change = vi.fn();
+      for (const target of [undefined, "activate-identity"] as const)
+        expect(() => migrateV3(storage, target, change)).toThrow(
+          `v3 schema version ${version} is older than 19`,
+        );
+      expect(change).not.toHaveBeenCalled();
+      expect(all()).toEqual(before);
+    }),
+  );
 
   it("refuses a schema version newer than the code", () =>
     withDb((sql, storage) => {

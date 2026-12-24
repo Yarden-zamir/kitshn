@@ -318,7 +318,12 @@ it("keeps the address of a Site that nobody filled yet, says so on its card, and
   const hostname = "unfilled.example.com";
   const id = await made(
     "card.create",
-    { kind: "site", roomId: PRIVATE_ROOM_ID, placeId: null, body: { hostname } },
+    {
+      name: "site",
+      roomId: PRIVATE_ROOM_ID,
+      placeId: null,
+      capabilities: { workload: { driver: "site", hostname } },
+    },
     "cardId",
   );
   await wire(id, "everyone", "view");

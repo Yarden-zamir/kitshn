@@ -268,7 +268,9 @@ describe("planDesired", () => {
   });
 
   it("keeps a hostname with its first claim, and plans every other hostname around a second claim (H6)", () => {
-    const graph = world([wire("a", { room: "work" }, "alice")], { cards: [{ id: "thief", kind: "t3-app" }] });
+    const graph = world([wire("a", { room: "work" }, "alice")], {
+      cards: [{ id: "thief", capabilities: { "external:t3": { type: "t3-app" } } }],
+    });
     const result = plan(graph, [
       exposure(),
       { ...exposure({ kind: "r2" }, "SITE.example.com"), cardId: "thief" as CardId },
@@ -292,9 +294,9 @@ describe("planDesired", () => {
 describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
   const graph = world([wire("a", { room: "work" }, "alice")], {
     cards: [
-      { id: "money", kind: "compose-app" },
-      { id: "tick3d", kind: "compose-app", public: true },
-      { id: "t3", kind: "t3-app" },
+      { id: "money", capabilities: { workload: { driver: "compose" } } },
+      { id: "tick3d", public: true, capabilities: { workload: { driver: "compose" } } },
+      { id: "t3", capabilities: { "external:t3": { type: "t3-app" } } },
     ],
   });
   const at = (
@@ -623,7 +625,7 @@ describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
       ingressOf(
         plan(
           world([wire("a", { room: "work" }, "alice")], {
-            cards: [{ id: "t3", kind: "t3-app", public: isPublic }],
+            cards: [{ id: "t3", public: isPublic, capabilities: { "external:t3": { type: "t3-app" } } }],
           }),
           [],
           T0,
@@ -649,7 +651,13 @@ describe("planDesired on a lan place (Place.ingress)", () => {
   const onMac = (ingress: "tunnel" | "lan") =>
     world([], {
       ingress,
-      cards: [{ id: "app", kind: "compose-app", public: true, body: { hostnames: ["app.example.com"] } }],
+      cards: [
+        {
+          id: "app",
+          public: true,
+          capabilities: { workload: { driver: "compose", hostnames: ["app.example.com"] } },
+        },
+      ],
     });
   const appExposure: Exposure = {
     cardId: "app" as CardId,
@@ -695,12 +703,18 @@ describe("planDesired kept hostnames", () => {
       placed: new Map([["x.example.com", cardId as CardId]]),
       applied: [],
     });
-    const result = plan(world([], { cards: [{ id: "a", kind: "t3-app" }] }), [], T0, "off", {
-      tunnels: new Map([
-        ["tun-1", tunnel("a")],
-        ["tun-2", tunnel("site")],
-      ]),
-    });
+    const result = plan(
+      world([], { cards: [{ id: "a", capabilities: { "external:t3": { type: "t3-app" } } }] }),
+      [],
+      T0,
+      "off",
+      {
+        tunnels: new Map([
+          ["tun-1", tunnel("a")],
+          ["tun-2", tunnel("site")],
+        ]),
+      },
+    );
     expect(result.conflicts).toEqual([
       { hostname: "x.example.com", cardId: "site", reason: "another placed card claims it first" },
     ]);
@@ -745,7 +759,7 @@ describe("the /public/op path of the admin host", () => {
 
 describe("Active Site split login", () => {
   const r2 = exposure({ kind: "r2" });
-  const activeSite = { kind: "site", body: { hostname: "site.example.com", active: { state: true } } };
+  const activeSite = { workload: { driver: "site", hostname: "site.example.com" }, data: { state: true } };
   const apps = (objects: readonly DesiredCfObject[]) =>
     ofKind(objects, "access_app").map((app) => ({
       key: app.key,
@@ -892,8 +906,8 @@ describe("Active Site split login", () => {
     const anyone = wire("anyone", { card: "site" }, KERNEL_SETS.signedIn.id, { level: "use" });
     const passkey = wire("reader", { card: "site" }, "carol", { needsPasskey: true });
     const site = (active: object) => ({
-      kind: "site",
-      body: { hostname: "site.example.com", active: { state: true, ...active } },
+      workload: { driver: "site", hostname: "site.example.com" },
+      data: { state: true, ...active },
     });
     const words = (
       graph: ReturnType<typeof world>,
@@ -929,7 +943,7 @@ describe("Active Site split login", () => {
 
     // Only what the owner typed comes after it, also on a Site with no feature on.
     const contact = "ask@example.com";
-    const plain = { kind: "site", body: { hostname: "site.example.com", active: { contact } } };
+    const plain = { workload: { driver: "site", hostname: "site.example.com" }, data: { contact } };
     expect(words(world([anyone], { site: plain }), false)).toEqual({ [host]: `${text} Contact: ${contact}` });
   });
 
@@ -973,7 +987,10 @@ describe("Active Site split login", () => {
       ),
       plan(world([wire("reader", { card: "site" }, "carol")], { publicSite: true, site: activeSite }), [r2]),
       plan(
-        world([writer], { publicSite: true, site: { kind: "site", body: { hostname: "site.example.com" } } }),
+        world([writer], {
+          publicSite: true,
+          site: { workload: { driver: "site", hostname: "site.example.com" } },
+        }),
         [r2],
       ),
       plan(world([writer], { publicSite: true, site: activeSite }), [r2], T0, "lockdown"),
@@ -990,10 +1007,12 @@ describe("Active Site hook targets (K-414)", () => {
   });
   const board = (hooks: Record<string, unknown>) => ({
     id: "board",
-    kind: "site",
-    body: { hostname: "board.example.com", active: { hooks } },
+    capabilities: { workload: { driver: "site", hostname: "board.example.com" }, data: { hooks } },
   });
-  const other = { id: "other", kind: "compose-app", body: { hostname: "other.example.com" } };
+  const other = {
+    id: "other",
+    capabilities: { workload: { driver: "compose", hostname: "other.example.com" } },
+  };
   const tokensOf = (objects: readonly DesiredCfObject[], key: string) =>
     ofKind(objects, "access_policy").find((policy) => policy.key === key)?.body.include;
   const exposures = [

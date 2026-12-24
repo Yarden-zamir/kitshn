@@ -2,7 +2,6 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, vi } from "vitest";
 import { putMeta } from "../src/v3/db/store.ts";
-import { legacyOpInput } from "../src/v3/db/testkit.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import worker, { type V3Env } from "../src/v3/worker.ts";
 import { accessToken, devEnv } from "./access.ts";
@@ -27,7 +26,7 @@ export async function op(name: string, input: unknown, email: string | null = nu
   const init = {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(legacyOpInput(name, input)),
+    body: JSON.stringify(input),
   };
   const response =
     email === null

@@ -345,8 +345,8 @@ describe("revokeSessionsForExpiredWires (K-409)", () => {
 describe("reconcile tunnel ingress (K-603, K-1105, #348)", () => {
   const graph = world([wire("a", { room: "work" }, "alice")], {
     cards: [
-      { id: "money", kind: "compose-app" },
-      { id: "tick3d", kind: "compose-app", public: true },
+      { id: "money", capabilities: { workload: { driver: "compose" } } },
+      { id: "tick3d", public: true, capabilities: { workload: { driver: "compose" } } },
     ],
   });
   const at = (cardId: string, hostname: string, more: { httpHostHeader?: "localhost" } = {}): Exposure => ({
@@ -498,8 +498,8 @@ describe("reconcile placed plugin cards that no daemon reports (#348)", () => {
   const PROXY = "claude-proxy-mac.example.com";
   const withCards = world([wire("a", { room: "work" }, "alice")], {
     cards: [
-      { id: "t3", kind: "t3-app" },
-      { id: "proxy", kind: "claude-proxy-endpoint" },
+      { id: "t3", capabilities: { "external:t3": { type: "t3-app" } } },
+      { id: "proxy", capabilities: { "external:claude-proxy": { type: "claude-proxy-endpoint" } } },
     ],
   });
   const withoutCards = world([wire("a", { room: "work" }, "alice")]);
@@ -664,8 +664,8 @@ describe("reconcile placed plugin cards that no daemon reports (#348)", () => {
       ],
       {
         cards: [
-          { id: "t3", kind: "t3-app" },
-          { id: "proxy", kind: "claude-proxy-endpoint" },
+          { id: "t3", capabilities: { "external:t3": { type: "t3-app" } } },
+          { id: "proxy", capabilities: { "external:claude-proxy": { type: "claude-proxy-endpoint" } } },
         ],
       },
     );

@@ -5,7 +5,10 @@ import { handleReadMcp } from "./read-tools.ts";
 
 function fixture(count = 1) {
   const ids = Array.from({ length: count }, (_, i) => ("card-" + String(i).padStart(3, "0")) as CardId);
-  const base = world([], { publicSite: true, cards: ids.map((id) => ({ id, kind: "compose-app" })) });
+  const base = world([], {
+    publicSite: true,
+    cards: ids.map((id) => ({ id, capabilities: { workload: { driver: "compose" } } })),
+  });
   const memberId = "reader" as MemberId;
   const graph = buildGraph({
     rooms: [...base.rooms.values()],

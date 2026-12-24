@@ -6,7 +6,7 @@ import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import worker from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 import { dev, kernel, made, type OpBody as OpAnswer, person, v3Env } from "./worker.ts";
-import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
+import { card } from "../src/v3/db/testkit.ts";
 
 /** The `clipboard` ops through the production Worker, with real Access tokens. */
 
@@ -19,7 +19,7 @@ async function op(name: string, input: unknown, email: string | null = null) {
   const init = {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(legacyOpInput(name, input)),
+    body: JSON.stringify(input),
   };
   if (email === null) return { status: 200, body: (await (await dev(`/op/${name}`, init)).json()) as OpBody };
   const headers: Record<string, string> = { ...init.headers };
@@ -84,12 +84,7 @@ async function people(name: string) {
 
 /** A machine card, written straight into the graph as a join leaves it. */
 async function machine(id: string) {
-  await inDb((sql) =>
-    putCard(
-      sql,
-      legacyCard({ id, kind: "place", placeId: null, roomId: PRIVATE_ROOM_ID, body: { name: id } }),
-    ),
-  );
+  await inDb((sql) => putCard(sql, card(id, { capabilities: { place: {} } })));
   return id;
 }
 
@@ -164,7 +159,12 @@ describe("clipboard", () => {
     const { emails, leaves } = await people("kind");
     const site = await made(
       "card.create",
-      { kind: "site", roomId: PRIVATE_ROOM_ID, placeId: null, body: { hostname: "clip-kind.example.com" } },
+      {
+        name: "site",
+        roomId: PRIVATE_ROOM_ID,
+        placeId: null,
+        capabilities: { workload: { driver: "site", hostname: "clip-kind.example.com" } },
+      },
       "cardId",
     );
     await wire(site, leaves.ana);

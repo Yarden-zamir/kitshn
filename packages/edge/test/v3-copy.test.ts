@@ -396,25 +396,14 @@ it("takes along the tables of kitshn 2 that kitshn still reads", async () => {
   }
 });
 
-it("starts an older copy in its own form and runs the later changes", async () => {
-  const copy = await inEmpty(async (storage) => {
-    // The last version before the base one: a card icon still names a blob.
-    migrateV3(storage, 17);
-    const { sql } = storage;
-    store.putRoom(sql, { id: "team", name: "Team", parentRoomId: null });
-    sql.exec("INSERT INTO cards (id, room_id, name) VALUES ('shop', 'team', 'Shop')");
-    sql.exec(
-      "INSERT INTO ui_layout VALUES ('map', ?)",
-      JSON.stringify({ display: { "card:shop": { iconMode: "favicon" } } }),
-    );
-    return copyOf(sql);
-  });
-  expect((await openCopy(copy, RECOVERY_KEY)).schema).toBe(17);
+it("refuses a copy from before the oldest version that this code reads", async () => {
+  const copy = await changed(await filled(false, ({ sql }) => copyOf(sql)), (doc) => ({
+    ...doc,
+    schema: 18,
+  }));
   await inEmpty(async (storage) => {
-    await returnInto(storage, copy);
-    expect(store.getMeta(storage.sql, "v3_schema_version")).toBe(String(V3_BASE_SCHEMA_VERSION));
-    // Version 18 moved this choice from the layout to the card.
-    expect(store.getCard(storage.sql, "shop")?.icon).toBe("favicon");
+    await expect(returnInto(storage, copy)).rejects.toThrow("no copy of a kitshn");
+    expect(tablesOf(storage.sql)).toEqual([]);
   });
 });
 

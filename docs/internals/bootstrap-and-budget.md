@@ -48,7 +48,7 @@ The [alarm](../../packages/edge/src/v3/kernel/do.ts) checks History daily. It re
 
 The [pruning tests](../../packages/edge/test/v3-db.test.ts) cover interruption, cascading Job causes and the evidence that keeps old deployments pinned to the correct machine. Cleanup preserves Jobs with pending Passes, active Jobs, the latest successful backup and deployment or rollback per Card, the latest service publish and the latest successful teardown per machine.
 
-The [migration](../../packages/edge/src/v3/db/schema.ts) records compatible additions separately from the minimum reader version. Budget for a one-time index build. Reader version 19 remains valid until the first per-workload LAN opt-in requires version 20. Advance the additions marker when adding compatible schema changes.
+The [schema](../../packages/edge/src/v3/db/schema.ts) gives a new database the form of version 19, the oldest that kitshn reads. Later versions and compatible additions follow. A database from before 18 December 2026 is refused and stays as it is, and the installer [names the two steps](../operations/delivery.md#a-kitshn-from-before-22-december-2026). The schema records compatible additions separately from the minimum reader version. Budget for a one-time index build. Reader version 19 remains valid until the first per-workload LAN opt-in requires version 20. Advance the additions marker when adding compatible schema changes.
 
 ### Machine policy renewal
 

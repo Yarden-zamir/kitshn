@@ -19,7 +19,7 @@ import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import worker, { type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
 import { watchBackground } from "./background.ts";
-import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
+import { card } from "../src/v3/db/testkit.ts";
 
 /** `actions.configure`, `actions.schedules` and the alarm runs of scheduled Actions, through the production Worker. */
 
@@ -70,7 +70,7 @@ async function op(name: string, input: unknown, email: string | null = null): Pr
     {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(legacyOpInput(name, input)),
+      body: JSON.stringify(input),
     },
     email,
   );
@@ -132,22 +132,16 @@ async function machine(id: string, connect = true, ack: Ack = atOnce) {
   await inDb((sql) => {
     putCard(
       sql,
-      legacyCard({
-        id,
-        kind: "place",
-        placeId: null,
-        roomId: PRIVATE_ROOM_ID,
-        body: {
-          name: id,
-          machine: { clientId: `${id}.access`, key: { kind: "public", publicKey: key.x, fingerprint } },
+      card(id, {
+        capabilities: {
+          place: {
+            machine: { clientId: `${id}.access`, key: { kind: "public", publicKey: key.x, fingerprint } },
+          },
         },
       }),
     );
     putMember(sql, { id, kind: "leaf", verifier: "place", externalId: id, body: { name: id } });
-    putCard(
-      sql,
-      legacyCard({ id: `${id}-app`, kind: "t3-app", placeId: id, roomId: PRIVATE_ROOM_ID, body: {} }),
-    );
+    putCard(sql, card(`${id}-app`, { placeId: id, capabilities: { "external:t3": { type: "t3-app" } } }));
   });
   if (!connect) return { id, app: `${id}-app`, messages: [] as Message[], socket: null, key };
   return { id, app: `${id}-app`, ...(await dial(id, key, undefined, ack)), key };
@@ -216,7 +210,7 @@ async function dial(
 async function secretStore(name: string) {
   const storeId = await made(
     "card.create",
-    { kind: "secret-store", roomId: PRIVATE_ROOM_ID, placeId: null, body: { name } },
+    { name: name, roomId: PRIVATE_ROOM_ID, placeId: null, capabilities: { values_meta: {} } },
     "cardId",
   );
   expect((await op("secrets.set", { cardId: storeId, key: "TOKEN", value: "t", preview: false })).ok).toBe(
@@ -240,18 +234,12 @@ describe("actions.configure", () => {
   it("sets Actions on a placed card, a machine and a Compose app, stamps grantedBy, and refuses an unplaced card", async () => {
     const box = await machine("act-cards", false);
     await inDb((sql) => {
+      putCard(sql, card("act-loose", { capabilities: { "external:t3": { type: "t3-app" } } }));
       putCard(
         sql,
-        legacyCard({ id: "act-loose", kind: "t3-app", placeId: null, roomId: PRIVATE_ROOM_ID, body: {} }),
-      );
-      putCard(
-        sql,
-        legacyCard({
-          id: "act-shop",
-          kind: "compose-app",
+        card("act-shop", {
           placeId: box.id,
-          roomId: PRIVATE_ROOM_ID,
-          body: { project: "act-shop" },
+          capabilities: { workload: { driver: "compose", project: "act-shop" } },
         }),
       );
     });
@@ -785,12 +773,10 @@ describe("scheduled Actions", () => {
     await inDb((sql) => {
       putCard(
         sql,
-        legacyCard({
-          id: "pr-preview-card",
-          kind: "compose-app",
+        card("pr-preview-card", {
           placeId: box.id,
-          roomId: PRIVATE_ROOM_ID,
-          body: { previewOf: box.app, project: "pr-preview-card" },
+          capabilities: { workload: { driver: "compose", project: "pr-preview-card" } },
+          links: [{ relation: "preview_of", toCardId: box.app, config: {} }],
         }),
       );
     });
@@ -811,16 +797,13 @@ describe("scheduled Actions", () => {
     await inDb((sql) => {
       putCard(
         sql,
-        legacyCard({
-          id: "pr-preview-card",
-          kind: "compose-app",
+        card("pr-preview-card", {
           placeId: box.id,
-          roomId: PRIVATE_ROOM_ID,
-          body: {
-            previewOf: box.app,
-            project: "pr-preview-card",
+          capabilities: {
+            workload: { driver: "compose", project: "pr-preview-card" },
             actions: { backup: { ...backup, grantedBy: owner } },
           },
+          links: [{ relation: "preview_of", toCardId: box.app, config: {} }],
         }),
       );
     });

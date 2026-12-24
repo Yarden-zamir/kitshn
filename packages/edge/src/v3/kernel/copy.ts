@@ -21,6 +21,7 @@ import {
   IDENTITY_SCHEMA_VERSION,
   migrateV3,
   sqlList,
+  OLDEST_SCHEMA_VERSION,
   V3_BASE_SCHEMA_VERSION,
   V3_VERSION_KEY,
 } from "../db/schema.ts";
@@ -362,6 +363,8 @@ function parseCopy(bytes: Uint8Array): Copy {
     const copy = JSON.parse(new TextDecoder().decode(bytes)) as Partial<Copy>;
     if (
       Number.isSafeInteger(copy.schema) &&
+      // The installer refuses an older one first, and names the version that brings it back.
+      copy.schema! >= OLDEST_SCHEMA_VERSION &&
       typeof copy.account === "string" &&
       typeof copy.address === "string" &&
       Number.isFinite(Date.parse(String(copy.at))) &&

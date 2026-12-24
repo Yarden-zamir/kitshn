@@ -1,9 +1,8 @@
 import { runInDurableObject } from "cloudflare:test";
-import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
 import { expect } from "vitest";
 import { putCard, putMember } from "../src/v3/db/store.ts";
-import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
+import { card } from "../src/v3/db/testkit.ts";
 import worker from "../src/v3/worker.ts";
 import { accessToken } from "./access.ts";
 import { dev, kernel, type OpBody, v3Env } from "./worker.ts";
@@ -23,7 +22,7 @@ export async function opThrough(
   const response = await send(`/op/${name}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(legacyOpInput(name, input)),
+    body: JSON.stringify(input),
   });
   return (await response.json()) as OpBody;
 }
@@ -37,14 +36,11 @@ export async function machine(id: string) {
     const sql = state.storage.sql;
     putCard(
       sql,
-      legacyCard({
-        id,
-        kind: "place",
-        placeId: null,
-        roomId: PRIVATE_ROOM_ID,
-        body: {
-          name: id,
-          machine: { clientId: `${id}.access`, key: { kind: "public", publicKey: key.x, fingerprint } },
+      card(id, {
+        capabilities: {
+          place: {
+            machine: { clientId: `${id}.access`, key: { kind: "public", publicKey: key.x, fingerprint } },
+          },
         },
       }),
     );

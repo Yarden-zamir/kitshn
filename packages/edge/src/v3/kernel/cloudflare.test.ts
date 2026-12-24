@@ -1,12 +1,11 @@
-import { buildGraph, type MemberId, type RoomId } from "@kitshn/core";
+import { buildGraph, type JsonObject, type MemberId, type RoomId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
-import { legacyCard } from "../db/testkit.ts";
+import { card } from "../db/testkit.ts";
 import { toCard } from "./graph.ts";
 import { hookTokenName } from "@kitshn/core/active-site";
 import { RELAY_TOKEN_NAME, relayServiceToken, sessionsAccess } from "./cloudflare.ts";
 
-const place = (id: string, body: unknown) =>
-  toCard(legacyCard({ id, kind: "place", placeId: null, roomId: "private", body }));
+const place = (id: string, config: JsonObject) => toCard(card(id, { capabilities: { place: config } }));
 
 describe("sessionsAccess", () => {
   it("admits every person, token and machine, and the relay, only at exposed session hosts", () => {
@@ -17,7 +16,7 @@ describe("sessionsAccess", () => {
         // A joined machine that has never exposed a session host stays out of self_hosted_domains.
         place("offline-box", { machine: { clientId: "offline.access", serviceTokenId: "st-offline" } }),
         // A machine that never joined has no session host; an id that is no DNS label gets none either.
-        place("draft", { name: "draft" }),
+        place("draft", {}),
         place("Bad_Id", { machine: { clientId: "bad.access" } }),
       ],
       wires: [],

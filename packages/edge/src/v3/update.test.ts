@@ -70,7 +70,6 @@ class Cloudflare {
           binding.type === "secret_text" ? { ...binding, text: "old " + binding.name } : binding,
         ),
         { type: "plain_text", name: "KITSHN_VERSION", text: "release-old" },
-        { type: "plain_text", name: "KITSHN_CHECK_KEY", text: KEY },
       ],
     ],
   ]);
@@ -82,7 +81,6 @@ class Cloudflare {
   now = () => 0;
   routes: Record<string, unknown> = {
     ...migratedRoutes,
-    [`GET /accounts/acc/workers/scripts`]: ok([{ id: "kitshn", migration_tag: "v2" }]),
   };
   /** What the new version, and what the old one answers. `after` counts seconds from the upload. */
   fresh: (after: number) => Partial<Answer> | null = () => ({});
@@ -350,6 +348,8 @@ async function update(
   }
 }
 const cloudflare = (changes: Partial<Cloudflare> = {}) => Object.assign(new Cloudflare(), changes);
+const checkKey = (cloud: Cloudflare) =>
+  cloud.bindings().find(({ name }) => name === "KITSHN_CHECK_KEY")?.text;
 const lastLine = (text: string) => text.trimEnd().split("\n").at(-1);
 const BACK = "kitshn: went back to release-old: its code, variables and secrets.";
 const UNKNOWN = "kitshn: it is not known which version of the Worker runs. This run changes nothing more.";
@@ -567,12 +567,6 @@ describe.concurrent("an update", { timeout: 60_000 }, () => {
 
   it.each<[string, string, (cloud: Cloudflare) => void, Run]>([
     [
-      "from a version without the check",
-      "the version that runs does not answer the check",
-      (cloud) => cloud.drop("KITSHN_CHECK_KEY"),
-      {},
-    ],
-    [
       "from a version that does not answer",
       "the version that runs does not answer the check",
       (cloud) => (cloud.old = () => null),
@@ -583,13 +577,6 @@ describe.concurrent("an update", { timeout: 60_000 }, () => {
       "the version that runs cannot read the data of the new one",
       () => {},
       { needs: "22" },
-    ],
-    [
-      "with other Durable Object classes",
-      "the Durable Object classes change",
-      (cloud) =>
-        (cloud.routes["GET /accounts/acc/workers/scripts"] = ok([{ id: "kitshn", migration_tag: "v1" }])),
-      {},
     ],
     ["with a first master key", "the master key changes", (cloud) => cloud.drop("KITSHN_STORES_KEY"), {}],
     [
@@ -646,6 +633,7 @@ describe.concurrent("an update", { timeout: 60_000 }, () => {
     expect(status, err).toBe(0);
     expect(out).toContain("this update cannot go back by itself, because this is the first installation.");
     expect(cloud.calls.filter((call) => call.path.startsWith(HOST))).toEqual([]);
+    expect(checkKey(cloud)).toMatch(/^.{43}=$/);
     // Its secrets are there from the first moment on.
     expect(Object.keys(cloud.secrets()).sort()).toEqual(["CLOUDFLARE_API_TOKEN", "KITSHN_STORES_KEY"]);
   });
@@ -656,17 +644,37 @@ describe.concurrent("an update", { timeout: 60_000 }, () => {
     expect(out).toContain("because the version to install does not know the check.");
   });
 
-  it("keeps the key that it made once", async () => {
-    const key = (cloud: Cloudflare) => cloud.bindings().find(({ name }) => name === "KITSHN_CHECK_KEY")?.text;
+  it("keeps the key of the check", async () => {
     const cloud = cloudflare();
-    cloud.drop("KITSHN_CHECK_KEY");
     await update(cloud);
-    const made = key(cloud);
-    expect(made).toMatch(/^.{43}=$/);
-    await update(cloud);
-    expect(cloud.deployed).toEqual([uuid(2)]);
-    expect(key(cloud)).toBe(made);
+    expect(cloud.deployed).toEqual([uuid(1)]);
+    expect(checkKey(cloud)).toBe(KEY);
   });
+
+  it.each([
+    [false, "curl -fsSL LAST/kitshn-install.sh | KITSHN_BUNDLE=LAST/kitshn-edge.tar.gz sh\n"],
+    [
+      true,
+      "$env:KITSHN_BUNDLE='LAST/kitshn-edge.tar.gz'; & ([scriptblock]::Create([Net.WebClient]::new().DownloadString('LAST/kitshn-install.ps1').Replace('/edge/', '/edge-7cd5d3534c44/'))); $env:KITSHN_BUNDLE=$null\n",
+    ],
+  ])(
+    "of a kitshn without that key names the two steps and changes nothing (Windows: %s)",
+    async (windows, command) => {
+      const cloud = cloudflare();
+      cloud.drop("KITSHN_CHECK_KEY");
+      const { status, err } = await update(cloud, { windows });
+      expect(status).toBe(1);
+      expect(err).toContain("this kitshn is from before 22 December 2026");
+      const last = "https://github.com/Yarden-zamir/kitshn/releases/download/edge-7cd5d3534c44";
+      expect(err).toContain(
+        `  ${command.replaceAll("LAST", last)}2. Open the map once, then run this setup again.`,
+      );
+      expect(cloud.calls.filter(({ method, path }) => method !== "GET" && !path.endsWith("/query"))).toEqual(
+        [],
+      );
+      expect(cloud.deployed).toEqual([OLD]);
+    },
+  );
 });
 
 describe.concurrent("the one write of an update", { timeout: 60_000 }, () => {

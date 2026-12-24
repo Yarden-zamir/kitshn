@@ -1,11 +1,10 @@
 import { runInDurableObject } from "cloudflare:test";
-import type { CardId } from "@kitshn/core";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import type { ActiveConfig, SiteUpload } from "@kitshn/core/active-site";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { putCard } from "../src/v3/db/store.ts";
-import { legacyCard } from "../src/v3/db/testkit.ts";
+import { card } from "../src/v3/db/testkit.ts";
 import {
   fileLease,
   serveDeliveryFile,
@@ -37,7 +36,7 @@ async function page(name: string, active: ActiveConfig = UPLOADS, roomId: string
   const host = `${name}.example.com`;
   const cardId = await made(
     "card.create",
-    { kind: "site", roomId, placeId: null, body: { hostname: host } },
+    { name: "site", roomId, placeId: null, capabilities: { workload: { driver: "site", hostname: host } } },
     "cardId",
   );
   const ana = `ana-${name}@example.com`;
@@ -506,13 +505,11 @@ describe("who hears of an upload", () => {
     await runInDurableObject(kernel(), (_, state) => {
       putCard(
         state.storage.sql,
-        legacyCard({
-          id: "up-on-machine",
-          kind: "site",
-          placeId: box.id as CardId,
-          roomId: PRIVATE_ROOM_ID,
-          body: { name: "On a machine", capabilities: { data: UPLOADS } },
-        } as never),
+        card("up-on-machine", {
+          placeId: box.id,
+          name: "On a machine",
+          capabilities: { workload: { driver: "site" }, data: UPLOADS },
+        }),
       );
     });
     expect(await refusal(command("up-on-machine", box.id))).toContain("runs on a machine");

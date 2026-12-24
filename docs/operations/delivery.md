@@ -113,11 +113,29 @@ An upload takes each secret that it does not bring from the last upload, not fro
 | 4 | The new version, although its check failed. Or it is not known, and the output says so. | Install a version with a fix. If the update could have gone back, you can also choose a version on the Deployments page of the Worker. The output links to it. |
 | 1 | The version from before this run, unless the installer said that it cannot go back. | Fix what the output names and run it again. |
 
-The installer says before the upload when it cannot go back: the first installation, an update from a version without this check or to one without it, data that the running version cannot read, changed Durable Object classes, a new master key, or a copy that comes back. Such an update still goes on, and a check that fails ends with status 4.
+The installer says before the upload when it cannot go back: the first installation, an update to a version without this check, data that the running version cannot read, a new master key, or a copy that comes back. Such an update still goes on, and a check that fails ends with status 4.
 
 A release ends with a failed step of its own for 3 and 4. `edge` stays, and the retry workflow leaves that version alone. A later commit that still holds the fault is a new version, so it tries once and goes back too.
 
 If the installer itself is killed before it can check, run it again.
+
+## A kitshn from before 22 December 2026
+
+This version reads databases since version 19 of the schema, from 18 December 2026. A kitshn says nothing about its data before 22 December, so the installer stops at every older one before its first change. Update it in two steps, with the same settings each time:
+
+1. Install the version of 24 December. It knows all older databases.
+
+   ```sh
+   release=https://github.com/Yarden-zamir/kitshn/releases/download/edge-7cd5d3534c44
+   curl -fsSL "$release/kitshn-install.sh" | KITSHN_BUNDLE="$release/kitshn-edge.tar.gz" sh -s -- --interactive
+   ```
+
+   On Windows, use the PowerShell command that the installer prints.
+2. Open the map once to see that it works, then run the current installer.
+
+If a new Worker meets an older database anyway, it changes nothing in it and the map does not load. The first step repairs that too.
+
+The installer refuses a copy from before 18 December in the same way. The version of 24 December makes such a copy right before it updates an old database, and it can bring it back. After its first step, run the current installer without `KITSHN_IMPORT`.
 
 ## A copy that comes back
 

@@ -1,8 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
-import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getCard, putCard } from "../src/v3/db/store.ts";
-import { legacyCard } from "../src/v3/db/testkit.ts";
+import { card } from "../src/v3/db/testkit.ts";
 import { SiteGoBacks } from "../src/v3/kernel/site-go-back.ts";
 import { MAX_STAGED_FILES, MAX_UPLOADS } from "../src/v3/shared/site-data.ts";
 import { SITE_CLOSED } from "../src/v3/shared/site-closed.ts";
@@ -308,9 +307,11 @@ describe("site.upload_add", () => {
     expect(problem(await add(file(cardId, "x"), "x"))).toMatch(/^invalid: .*takes no uploads/);
     await nothingIn(cardId);
     await runInDurableObject(kernel(), (_, { storage: { sql } }) => {
-      const base = { roomId: PRIVATE_ROOM_ID, body: {} };
-      putCard(sql, legacyCard({ ...base, id: "files-box", kind: "place", placeId: null }));
-      putCard(sql, legacyCard({ ...base, id: "files-site", kind: "site", placeId: "files-box" }));
+      putCard(sql, card("files-box", { capabilities: { place: {} } }));
+      putCard(
+        sql,
+        card("files-site", { placeId: "files-box", capabilities: { workload: { driver: "site" } } }),
+      );
       expect(getCard(sql, "files-site")?.placeId).toBe("files-box");
     });
     expect((await op("site.configure", { cardId: "files-site", active: UPLOADS })).ok).toBe(true);

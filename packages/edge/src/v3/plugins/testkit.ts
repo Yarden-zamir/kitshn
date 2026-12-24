@@ -1,35 +1,18 @@
 // Test helpers of the edge plugins: a card reader, one plugin call through the registry, and a real JWT signer.
 import type { CardId, MemberId } from "@kitshn/core";
-import { legacyCard } from "../db/testkit.ts";
+import { card } from "../db/testkit.ts";
 import { toCard } from "../kernel/graph.ts";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair, type JWTPayload } from "jose";
 import type { CardReader, Plugin, PluginCard, Start } from "./contract.ts";
 import { createRegistry } from "./registry.ts";
 
-/** A card of schema 8 (`kind` and `body`) as the card of capabilities that Schemas 9 and 10 make of it. */
-export const pluginCard = (card: {
-  id: string;
-  kind: string;
-  body: unknown;
-  placeId?: string | null;
-}): PluginCard => {
-  return toCard(legacyCard({ placeId: null, roomId: "private", ...card }));
-};
+type CardParts = { readonly id: string } & Parameters<typeof card>[1];
+export const pluginCard = ({ id, ...parts }: CardParts): PluginCard => toCard(card(id, parts));
 
-export const cardsOf = (
-  ...list: readonly {
-    id: string;
-    kind: string;
-    body: unknown;
-    placeId?: string | null;
-    links?: PluginCard["links"];
-  }[]
-): CardReader => ({
+export const cardsOf = (...list: readonly CardParts[]): CardReader => ({
   get: (id) => {
-    const found = list.find((card) => card.id === id);
-    if (found === undefined) return null;
-    const card = pluginCard(found);
-    return found.links === undefined ? card : { ...card, links: found.links };
+    const found = list.find((each) => each.id === id);
+    return found === undefined ? null : pluginCard(found);
   },
 });
 

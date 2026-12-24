@@ -16,7 +16,7 @@ import {
   putRoom,
   putWire,
 } from "../src/v3/db/store.ts";
-import { legacyCard } from "../src/v3/db/testkit.ts";
+import { card } from "../src/v3/db/testkit.ts";
 import { DAEMON_EXPOSURES_KIND, placeOfClient } from "../src/v3/kernel/connect.ts";
 import { exposureScopeKey } from "../src/v3/kernel/hosts.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
@@ -129,22 +129,20 @@ async function seed({ reconciler = false } = {}) {
     });
     putCard(
       sql,
-      legacyCard({
-        id: "mac",
-        kind: "place",
-        placeId: null,
+      card("mac", {
         roomId: "team",
-        body: { name: "Mac", machine: { joinedBy: "joiner", joinedPasskey: false, ...old, key: oldKey } },
+        name: "Mac",
+        capabilities: {
+          place: { machine: { joinedBy: "joiner", joinedPasskey: false, ...old, key: oldKey } },
+        },
       }),
     );
     putCard(
       sql,
-      legacyCard({
-        id: "app",
-        kind: "compose-app",
-        placeId: "mac",
+      card("app", {
         roomId: "team",
-        body: { hostname: "app.example.com" },
+        placeId: "mac",
+        capabilities: { workload: { driver: "compose", hostname: "app.example.com" } },
       }),
     );
     putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID }));
@@ -657,12 +655,10 @@ describe("Connect again", () => {
     await inDb(object, (sql) => {
       putCard(
         sql,
-        legacyCard({
-          id: "box",
-          kind: "place",
-          placeId: null,
+        card("box", {
           roomId: "team",
-          body: { name: "Box", machine: { clientId: "box.access" } },
+          name: "Box",
+          capabilities: { place: { machine: { clientId: "box.access" } } },
         }),
       );
       putPluginKv(sql, "deploy-place", "app", new TextEncoder().encode("mac").buffer as ArrayBuffer);
@@ -721,12 +717,10 @@ describe("Connect again", () => {
       for (const id of ["late", "never"])
         putCard(
           sql,
-          legacyCard({
-            id,
-            kind: "compose-app",
-            placeId: "mac",
+          card(id, {
             roomId: "team",
-            body: { hostname: `${id}.example.com` },
+            placeId: "mac",
+            capabilities: { workload: { driver: "compose", hostname: `${id}.example.com` } },
           }),
         );
     });

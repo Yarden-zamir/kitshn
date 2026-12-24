@@ -248,8 +248,7 @@ const AskSpec = Schema.Struct({
   revoked: Schema.optionalKey(Schema.Boolean),
   /**
    * Why the caller asks, in its own words (`INTENT_HEADER`); null when it gave none. Shown as the caller's text, never
-   * trusted. A stored row from before the rename holds `reason` instead: the schema 3 migration rewrites each `asks`
-   * row with `json_set(json_remove(spec, '$.reason'), '$.intent', json_extract(spec, '$.reason'))`.
+   * trusted.
    */
   intent: Schema.NullOr(Schema.String),
   /** The labels that a machine attested for a plugin subject (`x-kitshn-attest`). Caller data, never trusted. */
@@ -589,8 +588,8 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
   let choices: AskPlaceChoice[] | null = null;
   if (spec.placeCriteria !== undefined) {
     const statusOf = options?.machineStatus ?? (() => ({ online: false, version: null, os: null }));
-    // A `runsOn` that names no Member now, such as a label of an Ask from before schema 12, offers no machine; the
-    // Approval page then says which sets to add a machine to, and the answer names the problem.
+    // A `runsOn` that names no Member now, because its set is gone, offers no machine; the Approval
+    // page then says which sets to add a machine to, and the answer names the problem.
     let matches: readonly PlaceCandidate[];
     try {
       matches = fittingPlaces(graph, spec.placeCriteria, statusOf);
