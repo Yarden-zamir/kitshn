@@ -30,7 +30,13 @@ export interface AppEventsOptions {
   readonly takes: () => boolean | null;
   readonly log: (text: string) => void;
   readonly now?: () => number;
+  /** How long a signal waits for kitshn. */
+  readonly waitMs?: number;
 }
+
+/** A deploy of kitshn drops the connection for about two seconds. */
+const WAIT_MS = 10_000;
+const TRY_AGAIN_MS = 250;
 
 type Answer = { readonly status: number; readonly body: object; readonly retryAfterS?: number };
 
@@ -65,6 +71,7 @@ export class AppEvents {
   /** Answers one request on the mesh socket of `cardId` at `APP_EVENT_PATH`. */
   async handle(cardId: CardId, request: IncomingMessage, response: ServerResponse): Promise<void> {
     const answer = await this.#answer(cardId, request);
+    if (request.socket.destroyed) return;
     response.writeHead(answer.status, {
       "content-type": "application/json",
       ...(answer.retryAfterS === undefined ? {} : { "retry-after": String(answer.retryAfterS) }),
@@ -86,7 +93,16 @@ export class AppEvents {
     }
     const payload = appEventPayload(cardId, body);
     if ("status" in payload) return payload;
-    const takes = this.options.takes();
+    const { takes: ask, waitMs = WAIT_MS } = this.options;
+    const end = performance.now() + waitMs;
+    // An app that left may send its signal again, so this one must not run too.
+    const again = async () => {
+      if (request.socket.destroyed || performance.now() >= end) return false;
+      await Bun.sleep(TRY_AGAIN_MS);
+      return !request.socket.destroyed;
+    };
+    let takes = ask();
+    while (takes === null && (await again())) takes = ask();
     if (takes === null) return refusal(503, "kitshn is unreachable now: send it again later.");
     // K-2112: an event that no subscription takes costs no call or rate-limit token.
     if (!takes) return { status: 202, body: { deliveries: 0 } };
@@ -96,15 +112,21 @@ export class AppEvents {
         ...refusal(429, `${cardId} sends at most ${APP_EVENT_BURST} signals at once and 1 more each minute.`),
         retryAfterS: Math.max(1, Math.ceil(wait / 1000)),
       };
+    // kitshn takes an id once, so a call whose answer got lost can go out again.
     const id = `app-${randomUUID()}`;
+    const input = { id, type: "app.event", subject: cardId, data: payload } as const;
+    const publish = async (): Promise<Answer> => {
+      try {
+        const { deliveries } = await this.options.ops("events.publish", input);
+        return { status: 202, body: { id, deliveries } };
+      } catch (error) {
+        const away = !(error instanceof OpRefused) || error.status >= 500;
+        if (away && (await again())) return publish();
+        throw error;
+      }
+    };
     try {
-      const { deliveries } = await this.options.ops("events.publish", {
-        id,
-        type: "app.event",
-        subject: cardId,
-        data: payload,
-      });
-      return { status: 202, body: { id, deliveries } };
+      return await publish();
     } catch (error) {
       this.options.log(`app.event ${payload.name} of ${cardId} not published: ${errorText(error)}`);
       if (isTransient(error)) return refusal(503, `kitshn did not take it now: ${errorText(error)}`);

@@ -153,7 +153,7 @@ Each deploy replaces the app’s proxy links (`uses`). The deployer and the mach
 ### How the container reaches kitshn
 
 - **Linux:** the deploy adds a small service named `kitshn-mesh` to each network of the project. It forwards `http://kitshn-mesh:4783` to a proxies-only socket of the daemon. Your Compose file may not name a service `kitshn-mesh` or mount `/run/kitshn` itself.
-- **macOS and Windows:** Docker Desktop cannot share a host Unix socket, so the daemon opens a loopback port for the card. `KITSHN_MESH_URL` is `http://host.docker.internal:<port>/<secret>`. The secret is random, changes when the daemon restarts, and never leaves the machine. The daemon closes the port when the app stops, moves or kitshn pauses. The deploy log masks the secret.
+- **macOS and Windows:** Docker Desktop cannot share a host Unix socket, so the daemon opens a loopback port for the card. `KITSHN_MESH_URL` is `http://host.docker.internal:<port>/<secret>`. The secret is random and never leaves the machine. Port and secret stay the same after an update or a restart of the daemon. The daemon closes the port when the app stops, moves or kitshn pauses. If another program took the port meanwhile, both change, and the app needs a deploy. The deploy log masks the secret.
 
 The Unix socket still works where Docker allows it. Call a linked proxy by slug or card id in the path or Host header:
 

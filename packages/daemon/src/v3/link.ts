@@ -21,6 +21,7 @@ import { Readable, type Writable } from "node:stream";
 import { connect as connectTls } from "node:tls";
 import { connectSafeUnixSocket, safeUnixAgent } from "./apphost.ts";
 import { HOSTNAME, type Peer } from "./protocol.ts";
+import type { Until } from "./opening.ts";
 import { errorText } from "./run.ts";
 import { OWNER_ONLY, type SocketAccess } from "./socket.ts";
 
@@ -275,6 +276,8 @@ export interface LinkOptions {
    * closes before any byte of it is read (the loopback mesh checks the OS user of the caller on Linux).
    */
   readonly admit?: (socket: Socket) => string | null;
+  /** Lets a request wait for the first policy after a start (opening.ts). */
+  readonly until?: Until;
 }
 
 const isPipe = (path: string) => path.startsWith("\\\\.\\pipe\\");
@@ -353,6 +356,11 @@ export function linkListener(
     response.writeHead(status, { "content-type": "application/json" });
     response.end(JSON.stringify({ error }));
   };
+  /** Waits for the first policy. False: the caller left meanwhile. */
+  const opened = async ({ socket }: IncomingMessage) => {
+    await options.until?.(() => socket.destroyed || options.reach.authority());
+    return !socket.destroyed;
+  };
   const active = new Set<() => void>();
   const watch = (request: IncomingMessage, found: LinkFound, close: () => void) => {
     const check = () => {
@@ -374,6 +382,7 @@ export function linkListener(
     return () => active.delete(check);
   };
   const forward = async (request: IncomingMessage, response: ServerResponse) => {
+    if (!(await opened(request))) return;
     let found: ReturnType<LinkResolve>;
     try {
       found = resolve(request);
@@ -508,7 +517,8 @@ export function linkListener(
     }
   };
   const server = createServer((request, response) => void forward(request, response));
-  server.on("upgrade", (request: IncomingMessage, client: Socket, head: Buffer) => {
+  server.on("upgrade", async (request: IncomingMessage, client: Socket, head: Buffer) => {
+    if (!(await opened(request))) return;
     let resolved: ReturnType<LinkResolve>;
     try {
       resolved = resolve(request);

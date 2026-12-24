@@ -44,9 +44,18 @@ import { Schema } from "effect";
 import type { JWTVerifyGetKey } from "jose";
 import { chmodSync, chownSync, rmSync } from "node:fs";
 import { type Socket, createServer } from "node:net";
-import type { Connection, ExposureOutcomes, MachineIdentity, MachineInfo, PluginStates } from "./connect.ts";
+import {
+  type Connection,
+  type ExposureOutcomes,
+  type MachineIdentity,
+  type MachineInfo,
+  type PluginStates,
+  STATE_WAIT_MS,
+  setStateOverLink,
+} from "./connect.ts";
 import { ACCOUNT_USE_OP, type AccessTable, type GrantTable, accessKeys, verifyVisitor } from "./grants.ts";
 import type { ReachTable } from "./link.ts";
+import type { Until } from "./opening.ts";
 import type {
   ExternalPlugin,
   ExternalSession,
@@ -101,6 +110,8 @@ export interface SocketDeps {
   readonly grants: GrantTable;
   readonly access: AccessTable;
   readonly reach: ReachTable;
+  /** Lets a plugin that registers wait for the first policy after a start (opening.ts). */
+  readonly until?: Until;
   readonly states: PluginStates;
   /** What the Worker did with the exposures of each plugin (`exposures-changed`). */
   readonly exposures: ExposureOutcomes;
@@ -270,6 +281,8 @@ type Pending = { resolve: (data: unknown) => void; reject: (error: Error) => voi
 /** One connected plugin process. */
 class PluginSession {
   #name: string | null = null;
+  #registering = false;
+  #states: Promise<void> = Promise.resolve();
   #declaredIssues: ReadonlySet<string> = new Set();
   #buffer = "";
   #nextId = 1;
@@ -367,9 +380,14 @@ class PluginSession {
         case "link":
           return this.#reply(message.id, { ok: true, data: this.#link(message.cardId) });
         case "state-set": {
-          const worker = this.deps.worker();
-          if (worker === null) throw new Error("the daemon is not connected to kitshn");
-          await worker.setState(name, message.blob, message.expectedRev, message.scope ?? "machine");
+          const { blob, expectedRev, scope = "machine" } = message;
+          const end = Date.now() + STATE_WAIT_MS;
+          // One after the other, so a write that waits for kitshn never replaces a newer one.
+          const write = this.#states.then(() =>
+            setStateOverLink(this.deps.worker, [name, blob, expectedRev, scope], end),
+          );
+          this.#states = write.catch(() => {});
+          await write;
           return this.#reply(message.id, { ok: true, data: null });
         }
         case "attest":
@@ -433,13 +451,23 @@ class PluginSession {
     }
   }
 
-  #register(message: Extract<PluginMessage, { type: "register" }>) {
-    if (this.#name !== null) return this.#drop("registered twice");
+  async #register(message: Extract<PluginMessage, { type: "register" }>) {
+    if (this.#name !== null || this.#registering) return this.#drop("registered twice");
     if (!this.deps.allowedPlugins.has(message.plugin)) {
       this.#reply(message.id, {
         ok: false,
         error: `the plugin ${message.plugin} is not allowed on this machine (allowed: ${[...this.deps.allowedPlugins].join(", ") || "none"}). Add it to KITSHN_ALLOWED_PLUGINS or to allowedPlugins in machine.json.`,
       });
+      return this.socket.end();
+    }
+    this.#registering = true;
+    const { reach, until } = this.deps;
+    await until?.(() => this.socket.destroyed || reach.authority());
+    if (this.socket.destroyed) return;
+    // A plugin takes an empty list for the truth and forgets every machine, so it gets none before kitshn sent one.
+    if (!reach.authority()) {
+      const error = "kitshn did not say yet which machines this one reaches. Connect again later.";
+      this.#reply(message.id, { ok: false, error });
       return this.socket.end();
     }
     const { type: _type, id: _id, plugin, ...manifest } = message;
