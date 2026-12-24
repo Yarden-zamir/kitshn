@@ -1568,12 +1568,16 @@ describe("a new app under a share that needs two approvals", () => {
     expect(await ensure(f, "site", more)).toMatchObject({ ok: true, data: { created: true } });
   });
 
-  scenario("reads the login settings before it says that nobody can verify", async (f) => {
-    const verify = { kind: "verification", methods: ["access-passkey"], maxAgeMs: null } as const;
-    f.share([...TWO, verify], { who: "kim" });
-    Object.assign(f.flags, { passkeys: false, late: true });
-    expect(await f.op("kim", "deploy.ensure_card", recipe("site"))).toMatchObject(asks);
-  });
+  scenario(
+    "names the verification of a share, also before anything else read the login settings",
+    async (f) => {
+      const verify = { kind: "verification", methods: ["access-passkey"], maxAgeMs: null } as const;
+      f.share([...TWO, verify], { who: "kim" });
+      Object.assign(f.flags, { passkeys: false, late: true });
+      const refused = await f.op("kim", "deploy.ensure_card", recipe("site"));
+      expect(refused.error?.message).toContain("asks you to verify");
+    },
+  );
 
   scenario("keeps the machine that the approvers read, also while it sleeps", async (f) => {
     machines(f, "box", "attic");
