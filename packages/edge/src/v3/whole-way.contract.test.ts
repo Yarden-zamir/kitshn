@@ -7,7 +7,6 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runCli, type CliIo } from "../../../kitshn/src/v3/cli.ts";
-import { HOST } from "./install.fixture.ts";
 import { buildRelease, LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
 
 /**
@@ -17,6 +16,8 @@ import { buildRelease, LocalCloudflare, releaseFolder } from "./local-cloudflare
  */
 const DAEMON = join(import.meta.dirname, "../../../daemon/src/v3/main.ts");
 const IMAGE = "kitshn-test:busybox";
+/** The machine signs the host that it calls, and this name is this computer. */
+const HOST = "kit.localhost";
 const ANA = "ana@example.com";
 const BOB = "bob@example.com";
 const TIMEOUT = 60_000;
@@ -26,16 +27,18 @@ const app = join(home, "app");
 const data = join(home, ".local/share/kitshn");
 const release = releaseFolder();
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** What the machine says. */
+let log = "";
 
 async function until<T>(what: string, look: () => Promise<T | null> | T | null): Promise<T> {
   for (const end = Date.now() + 20_000; ; await sleep(50)) {
     const found = await look();
     if (found !== null) return found;
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}\n${log}`);
   }
 }
-async function listen(server: Server, host = "127.0.0.1") {
-  await once(server.listen(0, host), "listening");
+async function listen(server: Server) {
+  await once(server.listen(0), "listening");
   return (server.address() as AddressInfo).port;
 }
 
@@ -43,11 +46,15 @@ async function listen(server: Server, host = "127.0.0.1") {
 function door(cloudflare: LocalCloudflare, audience: (path: string) => string, port: () => Promise<number>) {
   const open = new Set<Socket>();
   const passed = async ({ headers, url }: IncomingMessage) => {
-    const id = String(headers["cf-access-client-id"]);
-    const service = cloudflare.serviceTokens.get(id) === headers["cf-access-client-secret"];
-    const token = service
-      ? await cloudflare.login({ common_name: id }, audience(url!))
-      : headers["cf-access-token"];
+    const {
+      "cf-access-client-id": id,
+      "cf-access-client-secret": secret,
+      "cf-access-token": person,
+    } = headers;
+    const machine = cloudflare.lists["service_tokens"]!.some(
+      (token) => token["client_id"] === id && token["client_secret"] === secret,
+    );
+    const token = machine ? await cloudflare.login({ common_name: String(id) }, audience(url!)) : person;
     return { ...headers, host: HOST, ...(token ? { "cf-access-jwt-assertion": token } : {}) };
   };
   const server = createServer(async (request, response) => {
@@ -77,7 +84,6 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
   let sessions: ReturnType<typeof door>;
   let sessionPort: number;
   let daemon: ChildProcess;
-  let log = "";
   let placeId: string;
   let cardId: string;
   /** The port of the app. */
@@ -147,7 +153,7 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
       "kitshn.recipe.ts": `import { action, compose, defineApps, value } from "kitshn";
 export default defineApps({
   shop: compose({
-    card: "${cardId}", hostname: "shop.example.com", port: ${port},
+    card: "${cardId}", hostname: "shop.localhost", port: ${port},
     env: { GREETING: value.string({ default: "hello" }) },
     actions: { say_${version}: action({ title: "Say", level: "control", service: "web", run: () => ["/busybox", "true"] }) },
   }),
@@ -220,7 +226,7 @@ export default defineApps({
   beforeAll(async () => {
     buildRelease(release);
     execFileSync("sh", ["-c", `tar -C /usr/bin -ch busybox | docker import - ${IMAGE}`]);
-    cloudflare = await new LocalCloudflare(release.tarball).start();
+    cloudflare = await new LocalCloudflare(release.tarball, undefined, HOST).start();
     const { status, text } = await cloudflare.install({});
     expect(status, text).toBe(0);
     const map = door(
@@ -228,14 +234,14 @@ export default defineApps({
       (path) => cloudflare.variable(path === "/connect" ? "ACCESS_CONNECT_AUD" : "ACCESS_ADMIN_AUD")!,
       async () => Number((await cloudflare.address()).port),
     );
-    kitshn = `http://127.0.0.1:${await listen(map.server)}`;
+    kitshn = `http://${HOST}:${await listen(map.server)}`;
     sessions = door(
       cloudflare,
       () => "sessions",
       async () => Number(readFileSync(join(data, "session-port"), "utf8")),
     );
     sessionPort = await listen(sessions.server);
-    step.port = await listen(steps, "0.0.0.0");
+    step.port = await listen(steps);
     const free = createServer();
     port = await listen(free);
     free.close();

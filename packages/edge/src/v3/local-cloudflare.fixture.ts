@@ -23,12 +23,12 @@ interface Binding {
 type Item = Record<string, unknown> & { id: string };
 
 /** Sends the calls to Cloudflare and to the new address here, and leaves everything else to the real curl. */
-const CURL = `#!/bin/sh
+const curl = (host: string) => `#!/bin/sh
 for arg do
   shift
   case "$arg" in
   https://api.cloudflare.com/*) arg="$LOCAL_CLOUDFLARE/api/\${arg#https://api.cloudflare.com/client/v4/}" ;;
-  https://${HOST}/*) arg="$LOCAL_CLOUDFLARE/site/\${arg#https://${HOST}/}" ;;
+  https://${host}/*) arg="$LOCAL_CLOUDFLARE/site/\${arg#https://${host}/}" ;;
   esac
   set -- "$@" "$arg"
 done
@@ -43,6 +43,8 @@ export class LocalCloudflare {
     dns_records: [],
     routes: [],
     domains: [],
+    service_tokens: [],
+    cfd_tunnel: [],
   };
   /** Each write of the installer and of kitshn, as "METHOD path". */
   readonly writes: string[] = [];
@@ -57,8 +59,6 @@ export class LocalCloudflare {
   /** The next upload of the Worker is refused, and the answer repeats this text, as JSON or as the page of a proxy. */
   repeats: string | null = null;
   repeatsPlain = false;
-  /** The secret of each service token of Access, by its client ID. */
-  readonly serviceTokens = new Map<string, string>();
   /** No secret of the Worker can go. */
   keepsSecrets = false;
   /** Somebody else uploads another version right after the next one. */
@@ -77,6 +77,7 @@ export class LocalCloudflare {
   constructor(
     private readonly bundle: string,
     readonly account = "acc",
+    private readonly host = HOST,
   ) {}
 
   async start(): Promise<this> {
@@ -100,7 +101,7 @@ export class LocalCloudflare {
         if (url.startsWith("/site/")) {
           this.asked.push(url.slice("/site".length));
           // Without an address, no request of the installer reaches kitshn.
-          if (this.silent || !this.lists["domains"]!.some((each) => each["hostname"] === HOST))
+          if (this.silent || !this.lists["domains"]!.some((each) => each["hostname"] === this.host))
             return void request.socket.destroy();
         }
         const answer = url.startsWith("/site/")
@@ -118,7 +119,7 @@ export class LocalCloudflare {
       });
     });
     await new Promise<void>((resolve) => this.server.listen(0, "127.0.0.1", resolve));
-    writeFileSync(join(this.dir, "curl"), CURL);
+    writeFileSync(join(this.dir, "curl"), curl(this.host));
     chmodSync(join(this.dir, "curl"), 0o755);
     return this;
   }
@@ -154,7 +155,7 @@ export class LocalCloudflare {
         REAL_CURL: "/usr/bin/curl",
         LOCAL_CLOUDFLARE: `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`,
         CLOUDFLARE_API_TOKEN: "token",
-        KITSHN_HOST: HOST,
+        KITSHN_HOST: this.host,
         KITSHN_OWNER_EMAILS: "ana@example.com",
         KITSHN_BUNDLE: this.bundle,
         ...env,
@@ -178,7 +179,7 @@ export class LocalCloudflare {
 
   visit(path: string, init: object = {}): Promise<Response> {
     if (this.running === null) return Promise.resolve(new Response("no such host", { status: 502 }));
-    return this.running.dispatchFetch(`https://${HOST}${path}`, init) as unknown as Promise<Response>;
+    return this.running.dispatchFetch(`https://${this.host}${path}`, init) as unknown as Promise<Response>;
   }
 
   /** What Access adds to a request that it lets through: the login of a person, or a service token. */
@@ -340,7 +341,7 @@ export class LocalCloudflare {
       case "GET /accounts":
         return answer([{ id: this.account, name: "Account" }]);
       case "GET /zones":
-        return answer([{ id: "zone", name: "example.com" }]);
+        return answer([{ id: "zone", name: this.host.slice(this.host.indexOf(".") + 1) }]);
       case `GET /accounts/${this.account}/access/organizations`:
         return answer({ auth_domain: TEAM });
       case `GET /accounts/${this.account}/access/identity_providers`:
@@ -369,13 +370,6 @@ export class LocalCloudflare {
         });
       case `GET ${script}/kitshn/deployments`:
         return answer({ deployments: [{ versions: [{ version_id: this.versionId(), percentage: 100 }] }] });
-      case `POST /accounts/${this.account}/access/service_tokens`: {
-        const token = { id: crypto.randomUUID(), client_id: `${crypto.randomUUID()}.access` };
-        this.serviceTokens.set(token.client_id, crypto.randomUUID());
-        return answer({ ...token, client_secret: this.serviceTokens.get(token.client_id) });
-      }
-      case `POST /accounts/${this.account}/cfd_tunnel`:
-        return answer({ id: crypto.randomUUID() });
       case `POST ${script}/kitshn/assets-upload-session`:
         return answer({ jwt: "jwt", buckets: [] });
       case `GET /accounts/${this.account}/r2/buckets`:
@@ -385,7 +379,7 @@ export class LocalCloudflare {
     }
     if (/\/cfd_tunnel\/[^/]+\/token$/.test(path)) return answer("tunnel-token");
     // Everything else is a list of things that somebody makes, changes and deletes.
-    const [, name, id] = /\/(apps|policies|dns_records|routes|domains)(?:\/([^/]+))?$/.exec(path) ?? [];
+    const [, name, id] = new RegExp(`/(${Object.keys(this.lists).join("|")})(?:/([^/]+))?$`).exec(path) ?? [];
     if (name === undefined) return method === "GET" ? refuse(404, 7003, "not found") : answer({});
     if (name === "domains" && method === "PUT" && this.refusesAddress) return refuse(400, 1, "not now");
     const list = this.lists[name]!;
@@ -399,6 +393,10 @@ export class LocalCloudflare {
     const next: Item = {
       id: known?.id ?? `${name}-${++this.made}`,
       aud: known?.["aud"] ?? `aud-${this.made}`,
+      ...(name === "service_tokens" && {
+        client_id: `client-${this.made}`,
+        client_secret: `secret-${this.made}`,
+      }),
       ...body,
     };
     if (name === "apps" && list.some((app) => app.id !== next.id && app["domain"] === next["domain"]))
