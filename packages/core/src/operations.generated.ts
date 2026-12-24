@@ -631,17 +631,19 @@ export type AdapterOperations = {
       readonly proxyAliases?: { readonly [x: string]: string };
       readonly hostAccess?: globalThis.ReadonlyArray<string>;
     };
-    readonly output: {
-      readonly notifies?: boolean;
-      readonly kind: "session";
-      readonly jobId: string;
-      readonly placeId: string;
-      readonly pass: string;
-      readonly expiresAt: number;
-      readonly direct: string;
-      readonly relay: string;
-      readonly machine: string;
-    };
+    readonly output:
+      | {
+          readonly notifies?: boolean;
+          readonly kind: "session";
+          readonly jobId: string;
+          readonly placeId: string;
+          readonly pass: string;
+          readonly expiresAt: number;
+          readonly direct: string;
+          readonly relay: string;
+          readonly machine: string;
+        }
+      | { readonly running: { readonly since: number; readonly jobId?: string } };
   };
   readonly "device.invite": {
     readonly input: { readonly name: string; readonly memberSetId?: string; readonly identityId?: string };

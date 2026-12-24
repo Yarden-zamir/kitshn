@@ -27,6 +27,7 @@ export type Deploy = {
 export type Projection = { identity: Identity; review: LocalCall | Deploy; run?: Omit<Run, "attempt"> };
 /** The requests that this kernel keeps. `supportsOperation` names those that it also runs. */
 export const isDeploy = (name: string) => deployOperations.some((op) => op === name);
+export const deploys = (review: LocalCall | Deploy): review is Deploy => isDeploy(review.op);
 export const keepsRequest = (name: string) => supportsOperation(name) || isDeploy(name);
 
 export type Asker = Pick<

@@ -22,6 +22,8 @@ import {
   type ApprovedRoom,
   type ApprovedWire,
   callerLeaves,
+  canonicalJson,
+  cardHostnames,
   cardTarget,
   effectiveAudience,
   evaluateRule,
@@ -71,12 +73,13 @@ import {
   inside,
   leftOut,
   parts,
+  refusalSentence,
   said,
   withHostnames,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";
-import { composeEnvProblem, type PluginReport } from "../../../../daemon/src/v3/protocol.ts";
+import { CARD_BUSY, composeEnvProblem, type PluginReport } from "../../../../daemon/src/v3/protocol.ts";
 import {
   COMPOSE_PROXIES_MAX,
   RecipeActions,
@@ -112,6 +115,9 @@ import {
 } from "./suggest.ts";
 import { askNames, type Asked } from "./ask-names.ts";
 import type { AskSpec } from "./asks.ts";
+import { digest } from "../identity/session.ts";
+import { computerOf } from "./ask-binds.ts";
+import { COMPOSE_BUNDLE_OP, openedDeploy } from "./starts.ts";
 import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { bundleOf, bundlePlace, deployExtras, hostAccessIn, suggestShows } from "../plugins/deploy-shows.ts";
@@ -137,7 +143,7 @@ import type { Broadcast } from "./events.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
 import { hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { reservedSiteId, trackSiteCard } from "./site-retention.ts";
-import { actionsOf } from "./exec.ts";
+import { actionsOf, endJob, jobEvent } from "./exec.ts";
 import { checkActions, definerHolds, stampActions } from "./schedules.ts";
 import type { ReservedTargets } from "./http-action.ts";
 import type { StoreEnv } from "./passes.ts";
@@ -405,6 +411,22 @@ export function withHostAccess(config: JsonObject, next: readonly string[] | und
   return next.length === 0 ? rest : { ...rest, hostAccess: [...next] };
 }
 
+/** Gives a card the Actions of the deploy that runs now. `checkActions` allowed them when the deploy started. */
+export function writeActions(
+  sql: SqlStorage,
+  cardId: CardId,
+  caller: MemberId,
+  actions: string,
+  now: number,
+) {
+  const card = store.getCard(sql, cardId);
+  if (card === null) return false;
+  const kept = definerHolds(loadGraph(sql), card, now);
+  const wanted = JSON.parse(actions) as Parameters<typeof stampActions>[0];
+  const config = stampActions(wanted, caller, actionsOf(card), kept) as JsonObject;
+  return writeDeployedCapability(sql, cardId, "actions", { config, grantedBy: null }, true);
+}
+
 /**
  * K-906: the preview fields of a Compose deploy. Production is never limited: a card that is no preview gets neither
  * field, whatever the caller sent. A preview gets its app card as the group, and the cap normalized to bytes.
@@ -430,7 +452,10 @@ export interface DeployPluginConfig {
   readonly combined?: () => DeployRequests | null;
   /** Live daemon status of a machine, for the machine choice of `deploy.ensure_card`. */
   readonly machineStatus: (placeId: CardId) => PlaceRuntimeInfo;
-  readonly bridge: Pick<ConnectBridge, "sendJob" | "sessionOp" | "machineCall" | "requireFiles"> | null;
+  readonly bridge: Pick<
+    ConnectBridge,
+    "connected" | "sendJob" | "sessionOp" | "machineCall" | "requireFiles"
+  > | null;
   readonly publish: (events: readonly Broadcast[]) => void;
   /** Schedules Cloudflare reconciliation after a card/wire mutation. */
   readonly scheduleReconcile: () => Promise<void>;
@@ -491,6 +516,44 @@ export interface DeployPluginConfig {
 }
 
 const START_OP = "deploy.start";
+const StartInput = Schema.Struct({
+  cardId: CardIdSchema,
+  /** The thumbprint of the Session key, as every op that answers a Pass takes it. */
+  key: Schema.String,
+  hostnames: Schema.Array(Hostname).check(Schema.isMinLength(1), Schema.isMaxLength(5)),
+  /** The input of the `<driver>.deploy_bundle` op of the daemon, which decodes it (protocol.ts). */
+  bundle: Schema.Record(Schema.String, Schema.Unknown),
+  /**
+   * The Actions of the recipe (K-1781), which the deploy writes to the `actions` capability; `{}` removes them.
+   * Missing: the card keeps the Actions that it has.
+   */
+  actions: Schema.optionalKey(RecipeActions),
+  /** K-906: the shared cap of the previews of the app. Only a preview card forwards it. */
+  previewLimits: Schema.optionalKey(RecipePreviewLimits),
+  /** A Compose app: the proxy cards of its mesh socket (`syncProxyLinks`). Missing leaves the links alone. */
+  proxies: Schema.optionalKey(Schema.Array(CardIdSchema).check(Schema.isMaxLength(COMPOSE_PROXIES_MAX))),
+  /** Explicit alias -> proxyCardId map from `compose({ proxies: { alias: cardId } })`. */
+  proxyAliases: Schema.optionalKey(ProxyAliasesSchema),
+  /** K-818: the exact host-access settings that the daemon's guard lets through. Missing keeps them. */
+  hostAccess: Schema.optionalKey(HostAccessInput),
+});
+type StartInput = typeof StartInput.Type;
+/**
+ * What a Compose deploy compares until its app is live: the machine and its computer, the Room, the way in, the release,
+ * and the settings that a deploy writes to the card. `release`: another one than the card names.
+ */
+export function liveOf(sql: SqlStorage, cardId: CardId, release?: string | null): string | null {
+  const graph = loadGraph(sql);
+  const card = graph.cards.get(cardId);
+  if (card === undefined) return null;
+  const config = card.capabilities.workload?.config ?? {};
+  const deployed = Schema.decodeUnknownOption(CardDeployStateSchema)(config["deploy"]);
+  const active = release === undefined ? (Option.getOrNull(deployed)?.activeRelease ?? null) : release;
+  const proxies = proxyLinks(graph, card).map(({ toCardId, config }) => [toCardId, config["alias"] ?? null]);
+  const place = [card.placeId, computerOf(graph, card.placeId), card.roomId, workloadIngress(graph, card)];
+  const settings = [cardHostnames(card), hostAccessIn(config), proxies];
+  return digest(canonicalJson([...place, active, ...settings]));
+}
 const EnvSummary = Schema.Array(
   Schema.Struct({
     key: Schema.String,
@@ -536,6 +599,90 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         START_OP,
       ) ?? []),
     ];
+  }
+
+  const identityOf = async (placeId: CardId, cardId: CardId, memberId: MemberId) =>
+    (await bridge!.machineCall(placeId, cardId, "compose.release_identity", memberId, {})) as {
+      readonly release: string | null;
+    };
+
+  /**
+   * The deploy that the machine of the app works on now. Only the machine knows, so a Job that it does not work on any
+   * more ends here as lost.
+   */
+  async function workedOn(cardId: CardId, memberId: MemberId) {
+    for (;;) {
+      const opened = openedDeploy(sql, cardId);
+      const placeId = store.getCard(sql, cardId)?.placeId as CardId | null | undefined;
+      if (!opened || !placeId) return undefined;
+      if (!bridge?.connected(placeId))
+        throw new PluginError("offline", refusalSentence({ reason: "deploy-offline" }));
+      try {
+        await identityOf(placeId, cardId, memberId);
+      } catch (error) {
+        if (error instanceof PluginError && error.message.includes(CARD_BUSY)) return opened;
+        throw error;
+      }
+      // A machine reports the end of a deploy before it gives this answer.
+      const lost = endJob(sql, opened.job, "lost", Date.now());
+      if (lost) publish([jobEvent(lost)]);
+    }
+  }
+
+  /** The app of a Compose deploy, or why nobody can deploy it like this. No approval changes any of these. */
+  function startable(input: StartInput, caller: PluginCaller) {
+    const now = Date.now();
+    const card = store.getCard(sql, input.cardId);
+    if (card === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
+    const placeId = card.placeId as CardId | null;
+    if (placeId === null || placeId === PLACE_EDGE_ID || workloadDriver(card) !== "compose")
+      throw new PluginError(
+        "invalid",
+        `Card ${input.cardId} needs a Compose workload for deploy.start. Deploy a Site with release.deploy.`,
+      );
+    // A pull request run deploys only its own preview card.
+    if (caller.preview) {
+      const link = previewLink(card);
+      const pr = typeof link?.config["pr"] === "number" ? link.config["pr"] : null;
+      if (pr === null)
+        throw new PluginError(
+          "refused",
+          `A pull request run deploys only its preview card, not ${input.cardId}.`,
+        );
+      checkPrMatch(pr, caller);
+    }
+    // The zone of a new address is a need of this call. A preview borrows the zones of its app, so it checks here.
+    const app = previewOf(card) as CardId | null;
+    const { memberId, passkey = false } = caller;
+    const claimant = app ? { memberId, passkey, op: START_OP, now, previewOf: app } : undefined;
+    config.validateHostnames?.(input.cardId, input.hostnames, claimant, undefined, memberId);
+    const hostProblem = hostAccessProblem(card, input.hostAccess);
+    if (hostProblem !== null) throw new PluginError("refused", hostProblem);
+    for (const name of Array.isArray(input.bundle["envNames"]) ? input.bundle["envNames"] : []) {
+      const problem = composeEnvProblem(String(name));
+      if (problem !== null) throw new PluginError("invalid", `env.${String(name)}: ${problem}.`);
+    }
+    // Plan #401, section 5: a deploy defines the Actions of its card, with the checks of actions.configure.
+    if (input.actions !== undefined)
+      checkActions(
+        loadGraph(sql),
+        { memberId, passkey, preview: caller.preview },
+        card,
+        input.actions,
+        now,
+        config.reservedTargets(),
+      );
+    if (input.proxies !== undefined)
+      syncProxyLinks(
+        storage,
+        input.cardId,
+        input.proxies,
+        { memberId, passkey },
+        now,
+        true,
+        input.proxyAliases,
+      );
+    return { card, placeId };
   }
 
   function requireFreeId(id: CardId) {
@@ -1522,32 +1669,22 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       }),
       start: callOp({
         description:
-          'Start a deploy of a source bundle on the machine of the card (a Compose app). Answers the Pass of a Session: send one JSON line {"env":{...}} and then the tar.gz bundle on its stdin, and read the output; the exit code is the result. Fails at once when the machine is offline.',
-        input: Schema.Struct({
-          cardId: CardIdSchema,
-          /** The thumbprint of the Session key, as every op that answers a Pass takes it. */
-          key: Schema.String,
-          hostnames: Schema.Array(Hostname).check(Schema.isMinLength(1), Schema.isMaxLength(5)),
-          /** The input of the `<driver>.deploy_bundle` op of the daemon, which decodes it (protocol.ts). */
-          bundle: Schema.Record(Schema.String, Schema.Unknown),
-          /**
-           * The Actions of the recipe (K-1781), which the deploy writes to the `actions` capability; `{}` removes them.
-           * Missing: the card keeps the Actions that it has.
-           */
-          actions: Schema.optionalKey(RecipeActions),
-          /** K-906: the shared cap of the previews of the app. Only a preview card forwards it. */
-          previewLimits: Schema.optionalKey(RecipePreviewLimits),
-          /** A Compose app: the proxy cards of its mesh socket (`syncProxyLinks`). Missing leaves the links alone. */
-          proxies: Schema.optionalKey(
-            Schema.Array(CardIdSchema).check(Schema.isMaxLength(COMPOSE_PROXIES_MAX)),
-          ),
-          /** Explicit alias -> proxyCardId map from `compose({ proxies: { alias: cardId } })`. */
-          proxyAliases: Schema.optionalKey(ProxyAliasesSchema),
-          /** K-818: the exact host-access settings that the daemon's guard lets through. Missing keeps them. */
-          hostAccess: Schema.optionalKey(HostAccessInput),
-        }),
-        output: Schema.Struct({ ...execOps["exec.forward"].output.fields, machine: Schema.String }),
+          'Start a deploy of a source bundle on the machine of the card (a Compose app). Answers the Pass of a Session: send one JSON line {"env":{...}} and then the tar.gz bundle on its stdin, and read the output; the exit code is the result. Fails at once when the machine is offline. While a deploy of the app runs, it starts nothing and answers `running`: read jobs.output of its jobId when it is the same deploy, else send the call again later.',
+        input: StartInput,
+        output: Schema.Union([
+          Schema.Struct({ ...execOps["exec.forward"].output.fields, machine: Schema.String }),
+          /** The machine works on a deploy of the app now, so nothing started. `jobId`: it is this same deploy. */
+          Schema.Struct({
+            running: Schema.Struct({ since: Schema.Number, jobId: Schema.optionalKey(Text) }),
+          }),
+        ]),
         level: "control",
+        async starts(input, caller) {
+          startable(input, caller);
+          const running = await workedOn(input.cardId, caller.memberId);
+          const { key: _key, ...plan } = input;
+          return { plan, live: liveOf(sql, input.cardId), running };
+        },
         requires: (input) =>
           startNeeds(input).map(({ op, ...need }): Need => (op === START_OP ? need : { ...need, op })),
         beforeAsk(input, memberId, asks) {
@@ -1570,68 +1707,42 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         async run(context, input) {
           if (bridge === null) throw new PluginError("offline", "This kitshn takes no daemon connections.");
           const { caller } = context;
-          const card = store.getCard(sql, input.cardId);
-          if (card === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
-          const placeId = card.placeId as CardId | null;
-          const driver = workloadDriver(card);
-          if (placeId === null || placeId === PLACE_EDGE_ID || driver !== "compose")
-            throw new PluginError(
-              "invalid",
-              `Card ${input.cardId} needs a Compose workload for deploy.start. Deploy a Site with release.deploy.`,
-            );
-          // A pull request run deploys only its own preview card.
-          if (caller.preview) {
-            const link = previewLink(card);
-            const pr = typeof link?.config["pr"] === "number" ? link.config["pr"] : null;
-            if (pr === null)
-              throw new PluginError(
-                "refused",
-                `A pull request run deploys only its preview card, not ${input.cardId}.`,
-              );
-            checkPrMatch(pr, caller);
-          }
-          // The zone of a new address is a need of this call. A preview borrows the zones of its app, so it checks here.
-          const app = previewOf(card) as CardId | null;
-          const { memberId, passkey = false } = caller;
-          const claimant = app && { memberId, passkey, op: START_OP, now: context.now, previewOf: app };
-          config.validateHostnames?.(
-            input.cardId,
-            input.hostnames,
-            claimant ?? undefined,
-            undefined,
-            memberId,
-          );
+          const start = context.start!;
+          const { card, placeId } = startable(input, caller);
           const requirements = startNeeds(input);
-          const hostProblem = hostAccessProblem(card, input.hostAccess);
-          if (hostProblem !== null) throw new PluginError("refused", hostProblem);
-          for (const name of Array.isArray(input.bundle["envNames"]) ? input.bundle["envNames"] : []) {
-            const problem = composeEnvProblem(String(name));
-            if (problem !== null) throw new PluginError("invalid", `env.${String(name)}: ${problem}.`);
+          // The machine started again in the middle, so only its release says whether the deploy went live.
+          if (store.getJob(sql, start.job)?.state === "lost") {
+            const { release } = await identityOf(placeId, input.cardId, caller.memberId);
+            if (liveOf(sql, input.cardId, release) !== start.live) {
+              start.end();
+              throw new PluginError("refused", refusalSentence({ reason: "deploy-unconfirmed" }));
+            }
           }
-          // Plan #401, section 5: a deploy defines the Actions of its card, with the checks of actions.configure.
-          if (input.actions !== undefined)
-            checkActions(
-              loadGraph(sql),
-              { memberId: caller.memberId, passkey: caller.passkey ?? false, preview: caller.preview },
-              card,
-              input.actions,
-              context.now,
-              config.reservedTargets(),
-            );
-          const proxyCaller = { memberId: caller.memberId, passkey: caller.passkey ?? false };
-          if (input.proxies !== undefined) {
-            syncProxyLinks(
-              storage,
-              input.cardId,
-              input.proxies,
-              proxyCaller,
-              context.now,
-              true,
-              input.proxyAliases,
-            );
-          }
-          const op = "compose.deploy_bundle";
-          // Opens the Session first, so an offline machine fails before anything changes on the card.
+          if (start.approved) bridge.requireFiles(placeId, input.bundle);
+          const op = COMPOSE_BUNDLE_OP;
+          /** The settings of the app, before it starts: its mesh socket finds the proxies, and the reconciler each address. */
+          const writeSettings = () => {
+            const { proxies, proxyAliases } = input;
+            const now = store.getCard(sql, input.cardId)!;
+            const proxyCaller = { memberId: caller.memberId, passkey: caller.passkey ?? false };
+            const linked =
+              proxies !== undefined &&
+              syncProxyLinks(storage, input.cardId, proxies, proxyCaller, context.now, false, proxyAliases);
+            const wrote = writeDeployedCapability(sql, input.cardId, "workload", {
+              config: withHostAccess(
+                {
+                  ...withHostnames(capabilityConfig(now, "workload") ?? {}, input.hostnames),
+                  project: input.cardId,
+                  status: "online",
+                },
+                input.hostAccess,
+              ),
+              grantedBy: now.capabilities.workload?.grantedBy ?? null,
+            });
+            return wrote || !!linked;
+          };
+          let changed = false;
+          // An offline machine fails before anything changes on the card.
           const grant = await bridge.sessionOp(
             placeId,
             input.cardId,
@@ -1642,7 +1753,17 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               machineClient: caller.machineClient,
               preview: caller.preview,
               passkey: caller.passkey ?? false,
-              ...(caller.approvalId ? { approvalId: caller.approvalId } : {}),
+              approved: start.approved,
+              // In one step with the Pass. Whoever changes these settings later has the last word.
+              withPass: (job) => {
+                if (start.seen !== liveOf(sql, input.cardId))
+                  throw new PluginError("refused", refusalSentence({ reason: "interrupted" }));
+                changed = writeSettings();
+                // A try that fails leaves the Actions of the version that runs.
+                const actions = input.actions === undefined ? null : JSON.stringify(input.actions);
+                if (!start.attempt({ job, live: liveOf(sql, input.cardId), actions }, Date.now()))
+                  throw new PluginError("refused", refusalSentence({ reason: "deploy-replaced" }));
+              },
               requirements,
               spec: {
                 kind: "op",
@@ -1659,49 +1780,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ...(caller.cause === undefined ? {} : { cause: caller.cause }),
             },
           );
-          // After the Session opened (the machine is online), before the app starts: its mesh socket finds them.
-          const proxiesChanged =
-            input.proxies !== undefined &&
-            syncProxyLinks(
-              storage,
-              input.cardId,
-              input.proxies,
-              proxyCaller,
-              context.now,
-              false,
-              input.proxyAliases,
-            ) !== null;
-          // The hostnames and address of the workload, so the reconciler and claimedHostnames cover every hostname
-          // (extra zones too). The Actions of the recipe go to the `actions` capability.
-          const workloadChanged = writeDeployedCapability(sql, input.cardId, "workload", {
-            config: withHostAccess(
-              {
-                ...withHostnames(capabilityConfig(card, "workload") ?? {}, input.hostnames),
-                ...(driver === "compose" ? { project: input.cardId } : {}),
-                status: "online",
-              },
-              input.hostAccess,
-            ),
-            grantedBy: card.capabilities.workload?.grantedBy ?? null,
-          });
-          const actionsChanged =
-            input.actions !== undefined &&
-            writeDeployedCapability(
-              sql,
-              input.cardId,
-              "actions",
-              {
-                config: stampActions(
-                  input.actions,
-                  caller.memberId,
-                  actionsOf(card),
-                  definerHolds(loadGraph(sql), card, context.now),
-                ) as JsonObject,
-                grantedBy: null,
-              },
-              true,
-            );
-          if (workloadChanged || actionsChanged || proxiesChanged) {
+          if (changed) {
             publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
             // New hostnames need their DNS records and Access apps; the op returns no `graph.changed` event.
             await config.scheduleReconcile();

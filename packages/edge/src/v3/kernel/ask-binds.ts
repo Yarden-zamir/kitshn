@@ -6,6 +6,7 @@ import {
   isRecord,
   type BuiltInCapability,
   type Card,
+  type CardId,
   type CardParts,
   type Graph,
 } from "@kitshn/core";
@@ -27,6 +28,8 @@ export interface Binds {
   readonly audience: "none" | "approver" | "anyone";
   /** It deletes the files of a Site, so another live version ends the request too. */
   readonly version?: true;
+  /** Its deploy changes these parts itself, so once it started, its record compares them (`OpBase.starts`). */
+  readonly untilStart?: true;
 }
 
 const to = (...parts: Part[]): Binds => ({ parts, audience: "none" });
@@ -159,7 +162,7 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "deploy.ensure_card": withAudience("workload", "data", "place"),
   "deploy.preview_ensure": to("workload", "data", "links"),
   "deploy.preview_remove": to("workload", "links"),
-  "deploy.start": WORKLOAD,
+  "deploy.start": { ...WORKLOAD, untilStart: true },
   "deploy.redeploy": WORKLOAD,
   "deploy.recipe_save": ITSELF,
   // The app gets another way in for everybody who may open it.
@@ -220,8 +223,8 @@ const ACTION = "action.";
 export const bindsOf = (op: string): Binds => BINDS[op.startsWith(ACTION) ? "action.run" : op] ?? UNKNOWN;
 
 /** The computer that acts as this machine. Another one takes its place with a key of its own (`machines/one-computer`). */
-function computerOf(graph: Graph, placeId: Card["placeId"]): unknown {
-  const machine = placeId && graph.cards.get(placeId)?.capabilities.place?.config["machine"];
+export function computerOf(graph: Graph, placeId: string | null): unknown {
+  const machine = placeId && graph.cards.get(placeId as CardId)?.capabilities.place?.config["machine"];
   return isRecord(machine) ? (machine["key"] ?? null) : null;
 }
 

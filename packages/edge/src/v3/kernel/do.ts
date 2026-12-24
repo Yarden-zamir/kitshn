@@ -180,7 +180,7 @@ import { RegistryError, createRegistry, retiredOp, type Registry } from "../plug
 import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
 import { releasePlugin } from "./release.ts";
 import { activeSiteRevision, pendingSiteRoutes, reserveSite } from "./release-store.ts";
-import { endOldStarts } from "./starts.ts";
+import { COMPOSE_BUNDLE_OP, endOldStarts, endStart, startOf } from "./starts.ts";
 import { nextPrune, pruneSites } from "./site-prune.ts";
 import { askAudience, readsAsk, askUrl, askView, sha256Hex, decodeSpec } from "./asks.ts";
 import { answerableAsks, askState, callerAsks, endOf } from "./ask-state.ts";
@@ -229,7 +229,7 @@ import {
   type Backups,
   type BucketLister,
 } from "./backup.ts";
-import { deployPlugin, type DeployPluginConfig } from "./deploy.ts";
+import { deployPlugin, liveOf, writeActions, type DeployPluginConfig } from "./deploy.ts";
 import { claimedHostnames } from "./hosts.ts";
 import {
   syncZoneCards,
@@ -414,6 +414,7 @@ import {
   OpFailure,
   type OpOutcome,
   type PluginCaller,
+  startGoesOn,
 } from "./op.ts";
 import { deviceMachines, devicePlugin, exchangeDevice, type DeviceMachine } from "./devices.ts";
 import {
@@ -1617,11 +1618,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   protected async jobDone(job: store.Job): Promise<void> {
     if (job.cardId === null) return;
+    const { sql } = this.ctx.storage;
     try {
+      const start =
+        job.state === "succeeded" && job.summary === COMPOSE_BUNDLE_OP ? endStart(sql, job.id) : undefined;
+      if (start?.approval) this.deployRequests()?.confirm(start.approval);
+      const { upload: actions } = start ?? {};
+      const wrote = actions && writeActions(sql, start!.card_id, start!.caller, actions, Date.now());
       if (recordDeployment(this.ctx.storage.sql, job) === false || job.state !== "succeeded") return;
       if (job.kind === "teardown") removed(this.driftDeps(), job.cardId as CardId);
       else if (job.kind === "deploy" || job.kind === "rollback")
         await deployed(this.driftDeps(), job.cardId as CardId, deployOf(job.progress));
+      if (wrote) await this.reconcileSoon();
     } catch (error) {
       console.error(`v3 deploy state of ${job.cardId} not saved`, error);
     }
@@ -3159,6 +3167,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                     Date.now(),
                     {
                       inject: (caller, stores) => this.injectStores(caller, stores),
+                      goesOn: async (job, approved) => {
+                        const { sql } = this.ctx.storage;
+                        const requests = this.deployRequests();
+                        await requests?.prepare();
+                        return () => {
+                          const start = startOf(sql, job);
+                          if (!start) return false;
+                          const live = liveOf(sql, start.card_id);
+                          const [graph, at] = [loadGraph(sql), Date.now()];
+                          return startGoesOn(sql, start, approved, live, graph, at, () => requests);
+                        };
+                      },
                     },
                     protocol,
                   ),

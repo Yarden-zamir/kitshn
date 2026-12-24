@@ -407,7 +407,13 @@ describe("compose plugin", () => {
         dump: null,
       },
       {
-        write: async (bytes) => void chunks.push(new TextDecoder().decode(bytes)),
+        write: async (bytes) => {
+          const text = new TextDecoder().decode(bytes);
+          chunks.push(text);
+          // A client that reads slowly: no other op of the app starts before kitshn hears of the release.
+          const identity = () => host.call("compose.release_identity", at("app-tick3d-1404333575-prod", {}));
+          if (text.includes("runs release")) await expect(identity()).rejects.toThrow("is in progress");
+        },
         stdin: (async function* () {
           yield* pieces;
         })(),

@@ -497,6 +497,14 @@ export function markUsed(sql: SqlStorage, id: AskId, now: number): void {
   endRestart(sql, id);
 }
 
+/** From the start of a deploy on, its record compares the settings of the card. The approval keeps the people and the rest. */
+export function bindPeople(sql: SqlStorage, graph: Graph, id: AskId, now: number): void {
+  const ask = store.getAsk(sql, id)!;
+  const spec = decodeSpec(ask.spec);
+  const review = reviewKey(graph, ask, spec, now, spec.answer);
+  sql.exec("UPDATE asks SET spec=json_set(spec,'$.answer.review',?) WHERE id=?", review, id);
+}
+
 /** Records who answered and with which window, in the same transaction as the answer. */
 export function recordAnswer(sql: SqlStorage, id: AskId, answer: NonNullable<AskSpec["answer"]>): void {
   sql.exec(
@@ -1230,14 +1238,16 @@ export function reviewKey(
   withAudience = true,
 ) {
   const graph = reviewGraph(ordinary);
-  const audience = withAudience && bindsOf(spec.op).audience !== "none";
+  const binds = bindsOf(spec.op);
+  const audience = withAudience && binds.audience !== "none";
+  const fields = binds.untilStart && spec.usedAt !== null ? [] : spec.fields;
   const requirements = [...spec.requirements, ...(answer?.requirements ?? [])];
   const targets = affectedTargets(graph, spec, requirements).map((target) => {
     const card = target.targetKind === "card" ? graph.cards.get(target.targetId) : undefined;
     const row =
       target.targetKind === "room"
         ? graph.rooms.get(target.targetId)
-        : card && boundCard(graph, card, spec.op, spec.fields);
+        : card && boundCard(graph, card, spec.op, fields);
     if (!row) return null;
     const grants = audience
       ? effectiveAudience(graph, target, now).grants.filter((grant) => {

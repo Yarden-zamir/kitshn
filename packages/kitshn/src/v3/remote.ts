@@ -1399,7 +1399,7 @@ type JobCommand = (typeof JOB_COMMANDS)[number];
 export const isJobCommand = (value: string | undefined): value is JobCommand =>
   JOB_COMMANDS.some((command) => command === value);
 
-const wait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+export const wait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
 /** How often `jobs logs --follow` and `asks wait` read again. After a failure they wait longer each time, up to the most. */
 const POLL_MS = 2000;

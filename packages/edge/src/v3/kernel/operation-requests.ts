@@ -33,6 +33,7 @@ import {
   currentIdentity,
   operationReference,
   type Deploy,
+  deploys,
   isDeploy,
   projectIdentity,
   type Projection,
@@ -44,6 +45,8 @@ import { heardAs } from "./ask-state.ts";
 import { hasCardIcon } from "./card-icons.ts";
 import { siteState } from "./release-store.ts";
 import { newerRun } from "./first-deploy.ts";
+import { bindsOf } from "./ask-binds.ts";
+import { hasStart } from "./starts.ts";
 import { endRestart, oweRestart, restartOf, runState, type Run } from "./run-restarts.ts";
 import {
   NO_ASK_MESSAGE,
@@ -179,10 +182,11 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         return null;
       const { review } = projection;
       if (!scope.checkK105(s.now()).ok) return null;
-      if (review.op === "release.deploy" || review.op === "cf-app.deploy") {
+      if (deploys(review)) {
         const { cardId, before, text, lines, requirements, names } = review.input;
         const card = scope.cards.get(cardId);
-        if (!card || siteState(s.sql, card) !== before) return null;
+        const { untilStart } = bindsOf(op);
+        if (!card || (siteState(s.sql, card) !== before && !(untilStart && hasStart(s.sql, id)))) return null;
         const answers = heardNow(
           s.sql,
           loadGraph(s.sql),
@@ -200,6 +204,8 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
           spec: {
             op,
             text,
+            // `before` compares the parts of the card, and only until the deploy starts.
+            ...(untilStart ? { fields: [] } : {}),
             ...classified(lines, BY_CALL),
             requirements: [...requirements],
             pending: [],

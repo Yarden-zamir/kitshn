@@ -138,6 +138,7 @@ import { gatewayRoutes, readRoutes } from "./gateway-routes.ts";
 import type { MachineLive, MachineSays } from "./machine-copies.ts";
 import type { MachineUpdate } from "./waits.ts";
 import { machineZoneRefusal, pauseModeOf } from "./op.ts";
+import { COMPOSE_BUNDLE_OP } from "./starts.ts";
 import {
   dropRevokedGates,
   preparePass,
@@ -1493,7 +1494,7 @@ export class ConnectBridge {
             // no release at its exit: `release.activate` asks the machine for it.
             event.kind === "lost" ||
               (job.kind === "deploy" &&
-                job.summary === "compose.deploy_bundle" &&
+                job.summary === COMPOSE_BUNDLE_OP &&
                 event.code === 0 &&
                 event.deploy === undefined)
               ? "lost"
@@ -2521,11 +2522,13 @@ export class ConnectBridge {
       /** The kind of its Job: `session` for a plugin op, `deploy` for `deploy.start`. */
       readonly jobKind?: Extract<JobKind, "session" | "deploy">;
       readonly approvalId?: import("@kitshn/core").AskId;
+      /** A deploy that started: whether it goes on with the approval that it used up. */
+      readonly approved?: boolean;
       readonly commandId?: string;
       /** The delivery of an `op` handler that makes the call: its Job keeps it for `job.ended` (K-2106). */
       readonly cause?: store.JobCause;
       /** Runs in the write that stores the Pass. A refusal here leaves no Job and no Pass. */
-      readonly withPass?: () => void;
+      readonly withPass?: (jobId: JobId) => void;
     },
   ): Promise<import("@kitshn/core").SessionGrant> {
     const key =
@@ -2560,11 +2563,11 @@ export class ConnectBridge {
     const sql = this.ctx.storage.sql;
     const { grant, ended } = this.ctx.storage.transactionSync(() => {
       // Preparing the Pass yielded. A first placement could have changed before the Job pinned it.
-      if (name === "compose.deploy_bundle" && store.getCard(sql, cardId)?.placeId !== placeId)
+      if (name === COMPOSE_BUNDLE_OP && store.getCard(sql, cardId)?.placeId !== placeId)
         throw new PluginError("refused", "The configured place changed. Retry the deploy.");
       const serviceRefusal = name === SERVICE_PUBLISH_OP ? serviceProblem(sql, cardId, placeId) : null;
       if (serviceRefusal) throw new PluginError("refused", serviceRefusal);
-      call.withPass?.();
+      call.withPass?.(job.id as JobId);
       store.putJob(sql, job);
       if (call.cause !== undefined) store.putJobCause(sql, job.id, call.cause);
       return storePass(
@@ -2583,6 +2586,7 @@ export class ConnectBridge {
             passkey: call.passkey,
             stores: [],
             preview: call.preview,
+            ...(call.approved === undefined ? {} : { start: call.approved }),
           },
         },
         urls,

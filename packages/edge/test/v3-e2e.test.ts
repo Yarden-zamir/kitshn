@@ -1,4 +1,5 @@
 import { copiedRows } from "./copy.ts";
+import { beginStart, endOldStarts, startHandle, startOf } from "../src/v3/kernel/starts.ts";
 import { wire as testWire, world as testWorld } from "../src/v3/reconcile/testkit.ts";
 import { cardHostnames, cardTarget, machinePolicy } from "@kitshn/core";
 import { SiteAction } from "../src/v3/kernel/site-actions.ts";
@@ -5849,6 +5850,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
           expect(page.effects.join("\n")).toContain("Variables: TOKEN");
           expect(page.effects.join("\n")).not.toContain("does not know");
           expect((await approveOnce(askId)).status).toBe(200);
+          expect((await deploys[name]("partner", named)).status).toBe(200);
           for (const change of [
             { files: { ...files, digest: "c".repeat(64) } },
             { envNames: ["MORE", "TOKEN"] },
@@ -5857,7 +5859,6 @@ describe("exec ops, Passes and Sessions (#401)", () => {
             expect(other.status).toBe(202);
             expect((other.body as unknown as { askId: string }).askId).not.toBe(askId);
           }
-          expect((await deploys[name]("partner", named)).status).toBe(200);
 
           // Whoever needs no approval deploys as before.
           expect((await deploys[name]("owner")).status).toBe(200);
@@ -5879,16 +5880,30 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       try {
         for (const [name, deploy] of Object.entries(deploys)) {
           await approveOnce(askIdOf(await deploy("partner", named)));
-          const approved = (await deploy("partner", named)).body.data as never;
-          const direct = (await deploy("owner", named)).body.data as never;
+          const approved = (await deploy("partner", named)).body.data as {
+            jobId: string;
+            pass: string;
+            placeId: string;
+          };
           await older();
           expect(await redeem(daemon, approved, pair, `${name}-1`), name).toMatchObject({
             ok: false,
             error: expect.stringContaining("Update kitshn on it"),
           });
-          expect(await redeem(daemon, direct, pair, `${name}-2`), name).toMatchObject({ ok: true });
           await older(V3_PROTOCOL);
           expect(await redeem(daemon, approved, pair, `${name}-3`), name).toMatchObject({ ok: true });
+          daemon.send({ type: "job-report", jobId: approved.jobId, event: { kind: "lost" } });
+          await vi.waitUntil(async () => (await jobRow(approved.jobId))?.state === "lost");
+          await older();
+          const direct = (await deploy("owner", named)).body.data as {
+            jobId: string;
+            pass: string;
+            placeId: string;
+          };
+          expect(await redeem(daemon, direct, pair, `${name}-2`), name).toMatchObject({ ok: true });
+          daemon.send({ type: "job-report", jobId: direct.jobId, event: { kind: "lost" } });
+          await vi.waitUntil(async () => (await jobRow(direct.jobId))?.state === "lost");
+          await older(V3_PROTOCOL);
         }
       } finally {
         await close();
@@ -5914,8 +5929,392 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     });
   });
 
+  const NO_RELEASE = {
+    previousReleaseTag: null,
+    commit: null,
+    imageDigest: null,
+    strategy: "recreate",
+    slot: null,
+  };
+
+  describe("a Compose deploy goes on (#728)", () => {
+    const plan = {
+      hostnames: ["app.example.com", "new.example.com"],
+      hostAccess: ["port:0.0.0.0:8080"],
+      digest: "a",
+    } as { hostnames: string[]; hostAccess: string[]; digest: string; actions?: object };
+    const release = (releaseTag: string) => ({
+      ...NO_RELEASE,
+      releaseTag,
+      retainedReleases: [releaseTag],
+    });
+    type Answered = { jobId: string; pass: string; placeId: string; running?: string; same?: boolean };
+    /** partner may ask the owner for the app, its machine and the zone of its addresses. The app runs r-1. */
+    async function app() {
+      const daemon = await execDaemon([
+        {
+          plugin: "compose",
+          version: "3.0.0",
+          external: false,
+          capability: { workload: ["compose"] },
+          ops: [
+            { name: "compose.deploy_bundle", mode: "session", level: "control" },
+            { name: "compose.release_identity", mode: "call", level: "control" },
+          ],
+        },
+      ]);
+      await waitDaemonStatus("vps-1");
+      /** `busy`: a deploy holds the app. `asked`: what happens while the machine answers. */
+      const machine = { release: "r-1", busy: false, asked: () => {} };
+      daemon.onRequest(() => {
+        machine.asked();
+        return machine.busy
+          ? new Error("invalid: an op on app is in progress; try again when it ends.")
+          : { project: "app", release: machine.release };
+      });
+      await inObject((sql) => {
+        const config = { driver: "compose", hostname: "app.example.com" };
+        const deploy = { activeRelease: "r-1", retainedReleases: ["r-1"], strategy: "recreate" };
+        putCard(sql, {
+          ...storeCard("app", { placeId: "vps-1", roomId: "private" }),
+          capabilities: {
+            workload: {
+              version: 1,
+              config: { ...config, deploy: { ...deploy, commit: null, at: 1 } },
+              grantedBy: null,
+            },
+          },
+        });
+        for (const targetId of ["app", "vps-1", "zone-example_com"])
+          putWire(sql, {
+            ...shareWire(targetId),
+            id: `goes-${targetId}`,
+            who: "partner",
+            level: "control",
+            asks: "owner",
+          });
+      });
+      const { pair, thumbprint } = await sessionKey();
+      const send = (who: Who, { digest, ...more } = plan, cardId = "app") =>
+        op(who, "deploy.start", {
+          cardId,
+          key: thumbprint,
+          ...more,
+          bundle: {
+            file: "compose.yaml",
+            port: null,
+            environment: "production",
+            recipeKey: "app",
+            dump: null,
+            files: { count: 1, digest: digest.repeat(64) },
+            envNames: ["TOKEN"],
+          },
+        });
+      const started = async (who: Who = "partner", input = plan) => {
+        const answer = await send(who, input);
+        expect(answer).toMatchObject({ status: 200 });
+        return answer.body.data as Answered;
+      };
+      const opens = (grant: Answered) => redeem(daemon, grant, pair, crypto.randomUUID());
+      /** Its machine reports what became of the Job. */
+      const report = async (jobId: string, event: { kind: string; [more: string]: unknown }) => {
+        machine.busy = event.kind === "start";
+        daemon.send({ type: "job-report", jobId, event });
+        const state =
+          event.kind === "start"
+            ? "running"
+            : event.kind === "lost"
+              ? "lost"
+              : event["code"]
+                ? "failed"
+                : "succeeded";
+        await vi.waitUntil(async () => (await jobRow(jobId))?.state === state);
+      };
+      const fails = (jobId: string) => report(jobId, { kind: "exit", code: 1, signal: null });
+      const approved = async (input = plan) => {
+        const answer = await send("partner", input);
+        expect(answer.status).toBe(202);
+        expect((await approveOnce(askIdOf(answer))).status).toBe(200);
+        return askIdOf(answer);
+      };
+      const works = async (grant: Answered) => {
+        expect(await opens(grant)).toMatchObject({ ok: true });
+        await report(grant.jobId, { kind: "start" });
+      };
+      const asks = () => inObject((sql) => sql.exec("SELECT count(*) AS n FROM asks").one()["n"]);
+      const close = async () => {
+        await inObject((sql) => {
+          sql.exec("DELETE FROM wires WHERE id LIKE 'goes-%'");
+          sql.exec("DELETE FROM deploy_starts WHERE card_id='app'");
+          sql.exec("DELETE FROM jobs WHERE card_id='app'");
+          sql.exec("DELETE FROM cards WHERE id='app'");
+        });
+        await dropWires();
+        daemon.socket.close();
+      };
+      return { daemon, machine, send, started, opens, report, fails, approved, works, asks, close };
+    }
+    type App = Awaited<ReturnType<typeof app>>;
+    const said = (answer: { body: unknown }) =>
+      (answer.body as { error?: { message: string } }).error?.message ?? "";
+    const scenario = (name: string, test: (f: App) => Promise<void>) =>
+      it(name, async () => {
+        const f = await app();
+        try {
+          await test(f);
+        } finally {
+          await f.close();
+        }
+      });
+
+    scenario(
+      "with one approval for its new address and its host access, also after a failed try",
+      async (f) => {
+        await f.approved();
+        const first = await f.started();
+        await f.works(first);
+        await f.fails(first.jobId);
+        const before = await f.asks();
+        // The first try already wrote the address and the host access to the card.
+        expect(await inObject((sql) => getCard(sql, "app")?.capabilities.workload?.config)).toMatchObject({
+          hostnames: plan.hostnames,
+        });
+        const second = await f.started();
+        expect(second.jobId).not.toBe(first.jobId);
+        await f.works(second);
+        await f.report(second.jobId, { kind: "exit", code: 0, signal: null, deploy: release("r-2") });
+        expect(
+          await inObject((sql) => sql.exec("SELECT 1 FROM deploy_starts WHERE card_id='app'").toArray()),
+        ).toEqual([]);
+        expect(await f.asks()).toBe(before);
+        expect((await f.send("partner")).status).toBe(202);
+      },
+    );
+
+    scenario("in a new Session when the first one never opened, and only the new one opens", async (f) => {
+      await f.approved();
+      const first = await f.started();
+      const second = await f.started();
+      expect(await f.opens(first)).toMatchObject({ ok: false });
+      expect(await f.opens(second)).toMatchObject({ ok: true });
+    });
+
+    scenario("in the Job that runs: the same deploy follows it, and another one waits", async (f) => {
+      await f.approved();
+      const first = await f.started();
+      await f.works(first);
+      const since = (await jobRow(first.jobId))!.createdAt;
+      expect(await f.started()).toEqual({ running: { since, jobId: first.jobId } });
+      // Nobody is asked, and nobody reads which Job another person runs.
+      const before = await f.asks();
+      expect(await f.started("partner", { ...plan, digest: "b" })).toEqual({ running: { since } });
+      expect(await f.started("owner")).toEqual({ running: { since } });
+      expect(await f.asks()).toBe(before);
+      await inObject((sql) => putMeta(sql, PAUSE_MODE_KEY, "pause"));
+      const paused = await f.send("partner");
+      await inObject((sql) => putMeta(sql, PAUSE_MODE_KEY, "off"));
+      expect(paused.status).toBe(423);
+      await inObject((sql) => deleteWire(sql, "goes-app"));
+      expect((await f.send("partner")).status).toBe(403);
+      f.daemon.socket.close();
+      await vi.waitUntil(async () => (await f.send("owner")).status === 503);
+      expect(said(await f.send("owner"))).toContain("may still go on there");
+    });
+
+    scenario("in the Job that its machine works on, whatever kitshn heard of it", async (f) => {
+      await f.approved();
+      const first = await f.started();
+      expect(await f.opens(first)).toMatchObject({ ok: true });
+      f.machine.busy = true;
+      // The report of the start is late, and the Pass is too old by now.
+      await inObject((sql) => sql.exec("UPDATE passes SET expires_at=1 WHERE job_id=?", first.jobId));
+      expect(await f.started()).toMatchObject({ running: { jobId: first.jobId } });
+      expect((await jobRow(first.jobId))?.state).toBe("queued");
+    });
+
+    scenario("without a Job that its machine no longer knows", async (f) => {
+      await f.approved();
+      const first = await f.started();
+      await f.works(first);
+      f.machine.busy = false;
+      expect((await f.started()).jobId).not.toBe(first.jobId);
+      expect((await jobRow(first.jobId))?.state).toBe("lost");
+    });
+
+    scenario("to its end, also when that report comes while the next call asks the machine", async (f) => {
+      const action = { title: "Demo", level: "use", run: ["echo", "test"], service: "web" };
+      const first = await f.started("owner", { ...plan, actions: { demo: action } });
+      await f.works(first);
+      f.machine.asked = () => {
+        f.machine.asked = () => {};
+        f.machine.busy = false;
+        const event = { kind: "exit", code: 0, signal: null, deploy: release("r-2") };
+        f.daemon.send({ type: "job-report", jobId: first.jobId, event });
+      };
+      expect((await f.started("owner", { ...plan, digest: "b" })).jobId).toEqual(expect.any(String));
+      expect((await jobRow(first.jobId))?.state).toBe("succeeded");
+      const actions = await inObject((sql) => getCard(sql, "app")?.capabilities.actions?.config);
+      expect(actions).toMatchObject({ demo: action });
+    });
+
+    scenario("with its record while it runs longer than a day", async (f) => {
+      const action = { title: "Demo", level: "use", run: ["echo", "test"], service: "web" };
+      const first = await f.started("owner", { ...plan, actions: { demo: action } });
+      await f.works(first);
+      await inObject((sql) => {
+        sql.exec("UPDATE deploy_starts SET at=1 WHERE card_id='app'");
+        endOldStarts(sql, Date.now());
+      });
+      const same = { ...plan, actions: { demo: action } };
+      expect(await f.started("owner", same)).toMatchObject({ running: { jobId: first.jobId } });
+      await f.report(first.jobId, { kind: "exit", code: 0, signal: null, deploy: release("r-2") });
+      const actions = () => inObject((sql) => getCard(sql, "app")?.capabilities.actions?.config);
+      expect(await actions()).toMatchObject({ demo: action });
+    });
+
+    scenario("alone, also when its Session opens while another call waits", async (f) => {
+      const first = await f.started("owner");
+      expect(await f.opens(first)).toMatchObject({ ok: true });
+      const { row, begin, attempt } = await inObject((sql) => {
+        const tried = (run: () => unknown) => {
+          try {
+            run();
+            return "started";
+          } catch (error) {
+            return String(error);
+          }
+        };
+        const row = startOf(sql, first.jobId)!;
+        return {
+          begin: tried(() => beginStart(sql, { ...row, plan: "other" }, Date.now())),
+          attempt: tried(() =>
+            startHandle(sql, row, row.live).attempt({ job: "j", live: null, actions: null }, Date.now()),
+          ),
+          row,
+        };
+      });
+      expect([begin, attempt].filter((each) => !each.includes("Something changed"))).toEqual([]);
+      expect(await inObject((sql) => startOf(sql, first.jobId))).toEqual(row);
+    });
+
+    scenario("after its machine started again, when the release from before still runs", async (f) => {
+      await f.approved();
+      const first = await f.started();
+      await f.works(first);
+      await f.report(first.jobId, { kind: "lost" });
+      expect((await f.started()).jobId).not.toBe(first.jobId);
+    });
+
+    scenario("and is over when its machine started again with another release", async (f) => {
+      await f.approved();
+      const first = await f.started();
+      await f.works(first);
+      await f.report(first.jobId, { kind: "lost" });
+      f.machine.release = "r-2";
+      expect(said(await f.send("partner"))).toContain("Check the app before you deploy again");
+      expect((await f.send("partner")).status).toBe(202);
+    });
+
+    scenario("until a newer one starts, so the older one never opens after it", async (f) => {
+      await f.approved();
+      const first = await f.started();
+      const newer = await f.started("owner", { ...plan, digest: "b" });
+      expect(await f.opens(first)).toMatchObject({ ok: false });
+      expect(await f.opens(newer)).toMatchObject({ ok: true });
+    });
+
+    scenario("and asks nobody for the address of a preview that its app does not lend", async (f) => {
+      await inObject((sql) => {
+        putCard(sql, {
+          ...storeCard("app-pr-3", { placeId: "vps-1", roomId: "private" }),
+          capabilities: {
+            workload: {
+              version: 1,
+              config: { driver: "compose", hostname: "app-pr-3.example.com" },
+              grantedBy: null,
+            },
+          },
+          links: [{ relation: "preview_of", toCardId: "app", config: { pr: 3 } }],
+        });
+        putWire(sql, {
+          ...shareWire("app-pr-3"),
+          id: "goes-preview",
+          who: "partner",
+          level: "control",
+          asks: "owner",
+        });
+      });
+      const before = await f.asks();
+      const answer = await f.send(
+        "partner",
+        { ...plan, hostAccess: [], hostnames: ["pr-3b.example.com"] },
+        "app-pr-3",
+      );
+      expect([answer.status, said(answer)]).toEqual([403, expect.stringContaining("zone-example_com")]);
+      expect(await f.asks()).toBe(before);
+      await inObject((sql) => sql.exec("DELETE FROM cards WHERE id='app-pr-3'"));
+    });
+
+    const change = (sql: string) => () => inObject((db) => void db.exec(sql));
+    const setting = (query: string) =>
+      change(`UPDATE card_capabilities SET config=${query} WHERE card_id='app' AND capability='workload'`);
+    const CHANGES = [
+      ["the share goes", change("DELETE FROM wires WHERE id='goes-app'")],
+      ["its share asks somebody else", change("UPDATE wires SET asks='partner' WHERE id='goes-app'")],
+      [
+        "another login takes the place of its approver",
+        change("UPDATE members SET external_id='new@example.com' WHERE id='owner'"),
+      ],
+      ["a day passed", change("UPDATE deploy_starts SET at=1 WHERE card_id='app'")],
+      ["the app moved to another Room", change("UPDATE cards SET room_id='family' WHERE id='app'")],
+      ["another release went live", setting("json_set(config,'$.deploy.activeRelease','r-9')")],
+      ["somebody removed its host access", setting("json_remove(config,'$.hostAccess')")],
+      ["somebody removed its addresses", setting("json_remove(config,'$.hostnames')")],
+      ["the app went to the LAN", setting("json_set(config,'$.ingress','lan')")],
+      [
+        "its machine went to the LAN",
+        change(
+          "UPDATE card_capabilities SET config=json_set(config,'$.ingress','lan') WHERE card_id='vps-1' AND capability='place'",
+        ),
+      ],
+    ] as const;
+    for (const [name, changed] of CHANGES)
+      scenario(`until ${name}, for the next call and for an open Pass`, async (f) => {
+        // It had these settings before, so its approval needs only the app.
+        await setting(
+          `json_set(config,'$.hostnames',json('${JSON.stringify(plan.hostnames)}'),'$.hostAccess',json('${JSON.stringify(plan.hostAccess)}'))`,
+        )();
+        const login = await inObject(
+          (sql) => sql.exec("SELECT external_id FROM members WHERE id='owner'").one()["external_id"],
+        );
+        await f.approved();
+        const first = await f.started();
+        await f.works(first);
+        await f.fails(first.jobId);
+        const second = await f.started();
+        try {
+          await changed();
+          expect(await f.opens(second)).toMatchObject({ ok: false });
+          expect((await f.send("partner")).status).not.toBe(200);
+        } finally {
+          await inObject((sql) => sql.exec("UPDATE members SET external_id=? WHERE id='owner'", login));
+        }
+      });
+
+    scenario("with no Session once its approval is gone, and keeps the one that is open", async (f) => {
+      await f.approved();
+      const first = await f.started();
+      await inObject((sql) => sql.exec("DELETE FROM wires WHERE id='goes-app'"));
+      expect(await f.opens(first)).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("no longer goes on"),
+      });
+    });
+  });
+
   it("keeps the Actions of a deploy in the card body, and runs one from its params only", async () => {
     const daemon = await execDaemon();
+    const before = (await inObject((sql) => getCard(sql, "groceries")))!;
     daemon.onRequest((message) =>
       message.type === "job-start" ? { code: 0, signal: null, stdout: "", stderr: "", truncated: false } : {},
     );
@@ -5987,7 +6386,17 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) =>
         durable.storage.setAlarm(future),
       );
-      expect((await deploy("owner", { restart, reboot })).status).toBe(200);
+      const last = await deploy("owner", { restart, reboot });
+      const { jobId } = last.body.data as { jobId: string };
+      const actionsNow = () =>
+        inObject((sql) => getCard(sql, "groceries")?.capabilities.actions?.config ?? null);
+      // Only the version that runs has its Actions on the card.
+      expect(await actionsNow()).toBeNull();
+      daemon.send({ type: "job-report", jobId, event: { kind: "start" } });
+      const deployed = { ...NO_RELEASE, releaseTag: "r-7", retainedReleases: ["r-7"] };
+      const event = { kind: "exit", code: 0, signal: null, deploy: deployed };
+      daemon.send({ type: "job-report", jobId, event });
+      await vi.waitUntil(async () => (await actionsNow()) !== null);
       // `deploy.start` writes hostnames directly and must move a future alarm forward to reconcile them.
       const alarmAfterDeploy = await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) =>
         durable.storage.getAlarm(),
@@ -6044,6 +6453,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       ).toBe(200);
       expect((await op("partner", "action.reboot", { cardId: "groceries", wait: true })).status).toBe(403);
     } finally {
+      await inObject((sql) => putCard(sql, before));
       await dropWires();
       daemon.socket.close();
     }
@@ -6086,7 +6496,10 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         ops,
       });
       const daemon = await execDaemon([
-        plugin("compose", [{ name: "compose.deploy_bundle", mode: "session", level: "control" }]),
+        plugin("compose", [
+          { name: "compose.deploy_bundle", mode: "session", level: "control" },
+          { name: "compose.release_identity", mode: "call", level: "control" },
+        ]),
         plugin("service", [
           { name: "service.apply", mode: "call", level: "control" },
           { name: "service.publish", mode: "session", level: "control" },
@@ -6805,7 +7218,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
             "vps-2" as never,
             { passId: other.pass, nonce: "n2", proof: { signature: "", jwk: {} } },
             Date.now(),
-            { inject: async () => ({ values: {}, secretKeys: [] }) },
+            { inject: async () => ({ values: {}, secretKeys: [] }), goesOn: async () => () => false },
           ),
         ),
       ).toEqual({ ok: false, error: "No such Pass on this machine." });

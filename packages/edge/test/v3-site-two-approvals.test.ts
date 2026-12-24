@@ -4,6 +4,10 @@ import {
   approvalDecision,
   KERNEL_SETS,
   KITSHN_ROOM_ID,
+  exportSessionJwk,
+  jwkThumbprint,
+  newSessionKey,
+  proveSession,
   type MemberId,
   type RequestView,
   type WireRequirement,
@@ -23,6 +27,9 @@ import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
 import type { WorkflowRun } from "../src/v3/plugins/github-app.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
 import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
+import type { ConnectBridge } from "../src/v3/kernel/connect.ts";
+import { CARD_BUSY, V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
+import { PluginError } from "../src/v3/plugins/contract.ts";
 import { cfAppPlugin } from "../src/v3/plugins/cf-app.ts";
 import { sqlCards } from "../src/v3/plugins/sql.ts";
 import { FakeWorkers } from "../src/v3/plugins/workers.fixture.ts";
@@ -76,6 +83,8 @@ async function fixture(state: DurableObjectState) {
   putCard(sql, card("box", { roomId: "shed", capabilities: { place: { name: "studio" } } }));
   const api = { workload: { driver: "cf-worker", script: "api", hostnames: [] } };
   putCard(sql, card("api", { roomId: "garden", placeId: "place-edge", capabilities: api }));
+  const compose = { workload: { driver: "compose", hostname: "app.example.com" } };
+  putCard(sql, card("app", { roomId: "garden", placeId: "box", capabilities: compose }));
   putCard(sql, card("site", { roomId: "garden", capabilities: { workload: { driver: "site" } } }));
   const full = { targetKind: "room", level: "control", ops: null, endsAt: null } as const;
   const plain = { ...full, asks: null, needsPasskey: false };
@@ -92,6 +101,8 @@ async function fixture(state: DurableObjectState) {
   const workers = new FakeWorkers();
   workers.live("api");
   class Integrated extends ProductionKitshnV3 {
+    /** Whether the machine of the app works on it. */
+    private busy = false;
     protected override createPlugins(sql: SqlStorage) {
       const cloudflare = cfAppPlugin({
         accountId: "acct",
@@ -101,6 +112,15 @@ async function fixture(state: DurableObjectState) {
         onDeploy: (cardId, deployed) => this.deployCardUpdated(cardId, deployed),
       });
       return [...super.createPlugins(sql).filter(({ kind }) => kind !== "cf-app"), cloudflare];
+    }
+    protected override deployBridge() {
+      const bridge = super.deployBridge() as ConnectBridge;
+      bridge.connected = () => true;
+      bridge.machineCall = async () => {
+        if (this.busy) throw new PluginError("internal", "box: invalid: an op on app " + CARD_BUSY);
+        return { project: "app", release: null };
+      };
+      return bridge;
     }
     protected override workflowRun(_repoId: string, runId: string): WorkflowRun {
       const attempt = () => github.attempts.get(runId) ?? 1;
@@ -112,6 +132,16 @@ async function fixture(state: DurableObjectState) {
           return true;
         },
       };
+    }
+    /** The end of the connection that a machine talks to. */
+    machine() {
+      return this.deployBridge() as unknown as {
+        sessions: { redeem(placeId: string, message: object, protocol: string): Promise<{ ok: boolean }> };
+        jobReport(placeId: string, message: object): void;
+      };
+    }
+    works(on: boolean) {
+      this.busy = on;
     }
     protected override identityActivation() {
       return {
@@ -246,6 +276,40 @@ async function fixture(state: DurableObjectState) {
       });
     }
   };
+  const session = await newSessionKey();
+  const thumbprint = await jwkThumbprint(await exportSessionJwk(session.publicKey));
+  const deployApp = async (digest = "a", bundle: object = {}) =>
+    op("bot", "deploy.start", {
+      cardId: "app",
+      key: thumbprint,
+      hostnames: ["app.example.com"],
+      bundle: {
+        file: "compose.yaml",
+        port: null,
+        environment: "production",
+        recipeKey: "app",
+        dump: null,
+        files: { count: 1, digest: digest.repeat(64) },
+        envNames: ["TOKEN"],
+        ...bundle,
+      },
+    });
+  /** What the machine of the app sends: the Session of a Pass opens, and the Job starts or ends. */
+  const machine = map.machine();
+  const opens = async (grant: { pass: string; jobId: string }) => {
+    const nonce = crypto.randomUUID();
+    const proof = await proveSession(session, {
+      passId: grant.pass,
+      jobId: grant.jobId,
+      placeId: "box",
+      nonce,
+    });
+    return machine.sessions.redeem("box", { passId: grant.pass, nonce, proof }, V3_PROTOCOL);
+  };
+  const report = (jobId: string, event: { kind: string; [more: string]: unknown }) => {
+    map.works(event.kind === "start");
+    machine.jobReport("box", { type: "job-report", jobId, event });
+  };
   /** A workflow run of acme/shop deploys, or makes another call. */
   const run = async (runId: string, files = FILES, other?: { name: string; input: object }) => {
     const caller = {
@@ -276,6 +340,9 @@ async function fixture(state: DurableObjectState) {
     sql,
     flags,
     workers,
+    deployApp,
+    opens,
+    report,
     workerPlan,
     deployWorker,
     uploadWorker,
@@ -803,15 +870,95 @@ scenario(
   },
 );
 
-describe("a Worker under a share that needs two approvals", () => {
-  const both = (f: Fixture, askId: string | undefined) =>
-    Promise.all(["owner", "jo"].map((who) => f.approve(who, askId)));
-  const outcomes = (f: Fixture) =>
-    f.sql
-      .exec("SELECT outcome FROM request_receipts ORDER BY rowid")
-      .toArray()
-      .map((row) => row["outcome"]);
+const outcomes = (f: Fixture) =>
+  f.sql
+    .exec("SELECT outcome FROM request_receipts ORDER BY rowid")
+    .toArray()
+    .map((row) => row["outcome"]);
 
+describe("a Compose app under a share that needs two approvals", () => {
+  const deploy = { releaseTag: "r-2", previousReleaseTag: null, commit: null, imageDigest: null };
+  const live = {
+    kind: "exit",
+    code: 0,
+    signal: null,
+    deploy: { ...deploy, strategy: "recreate", slot: null, retainedReleases: ["r-2"] },
+  };
+
+  scenario("asks both once, goes on after a failed build, and goes live once", async (f) => {
+    const asked = await f.deployApp();
+    expect(asked).toMatchObject({ ok: false, identityRequest: true, askId: expect.any(String) });
+    expect((await f.view("jo", asked.askId!))!.effects).toContain("Variables: TOKEN");
+    await f.approve("owner", asked.askId);
+    expect((await f.deployApp()).askId).toBe(asked.askId);
+    await f.approve("jo", asked.askId);
+
+    const first = (await f.deployApp()).data;
+    expect(await f.opens(first)).toMatchObject({ ok: true });
+    f.report(first.jobId, { kind: "start" });
+    expect((await f.deployApp()).data).toMatchObject({ running: { jobId: first.jobId } });
+    expect((await f.deployApp("b")).data).toEqual({ running: { since: expect.any(Number) } });
+    f.report(first.jobId, { kind: "exit", code: 1, signal: null });
+    expect(outcomes(f)).toEqual(["committed"]);
+
+    const second = (await f.deployApp()).data;
+    expect(second.jobId).not.toBe(first.jobId);
+    expect(await f.opens(second)).toMatchObject({ ok: true });
+    f.report(second.jobId, { kind: "start" });
+    f.report(second.jobId, live);
+    expect(outcomes(f)).toEqual(["confirmed"]);
+    expect(f.requests()).toEqual(["consumed"]);
+    // The approvals are used up, so the same deploy asks again.
+    expect(await f.deployApp()).toMatchObject({ ok: false, identityRequest: true });
+  });
+
+  scenario("asks nobody when the call does not name its files", async (f) => {
+    const refused = await f.deployApp("a", { files: undefined });
+    expect(refused.error?.message).toContain("which files and variables it sends");
+    expect(f.requests()).toEqual([]);
+  });
+
+  for (const [name, change] of [
+    ["the share goes", (f: Fixture) => f.unshare()],
+    ["an approver leaves", (f: Fixture) => f.dropOwner()],
+    ["kitshn pauses", (f: Fixture) => f.pause(true)],
+    [
+      "another login takes the place of an approver",
+      (f: Fixture) => f.sql.exec("UPDATE members SET external_id='new@example.com' WHERE id='jo'"),
+    ],
+    ["a day", (f: Fixture) => f.sql.exec("UPDATE deploy_starts SET at=1")],
+    [
+      "another release went live",
+      (f: Fixture) =>
+        f.sql.exec(
+          "UPDATE card_capabilities SET config=json_set(config,'$.deploy',json(?)) WHERE card_id='app' AND capability='workload'",
+          JSON.stringify({
+            activeRelease: "r-2",
+            retainedReleases: [],
+            commit: null,
+            strategy: "recreate",
+            at: 1,
+          }),
+        ),
+    ],
+    [
+      "somebody changed its addresses",
+      (f: Fixture) =>
+        f.sql.exec(
+          "UPDATE card_capabilities SET config=json_set(config,'$.hostnames',json('[\"b.example.com\"]')) WHERE card_id='app' AND capability='workload'",
+        ),
+    ],
+  ] as const)
+    scenario(`gives its machine nothing after ${name}`, async (f) => {
+      await both(f, (await f.deployApp()).askId);
+      const { data } = await f.deployApp();
+      change(f);
+      expect(await f.opens(data)).toMatchObject({ ok: false });
+      expect((await f.deployApp()).ok).toBe(false);
+    });
+});
+
+describe("a Worker under a share that needs two approvals", () => {
   scenario("asks both once for the whole plan, and goes live once", async (f) => {
     const asked = await f.deployWorker();
     expect(asked).toMatchObject({ ok: false, identityRequest: true, askId: expect.any(String) });

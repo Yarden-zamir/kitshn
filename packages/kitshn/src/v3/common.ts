@@ -102,7 +102,7 @@ export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknow
         ? "This decision covers what its page lists. It never covers a later upload or public access.\n"
         : name === "member.set"
           ? "Finish this change before another change of the same people. Their access is part of what this request shows.\n"
-          : name === "cf-app.deploy"
+          : name === "cf-app.deploy" || name === "deploy.start"
             ? "It covers the whole deploy, and nothing is uploaded yet. After the approval, run the same command again.\n" +
               (answer.identityRequest ? "" : "To wait here instead, add --wait-for-approval 120.\n")
             : "";
