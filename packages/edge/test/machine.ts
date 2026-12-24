@@ -18,10 +18,11 @@ export async function opThrough(
   send: (path: string, init: RequestInit) => Promise<Response>,
   name: string,
   input: unknown,
+  headers: Record<string, string> = {},
 ) {
   const response = await send(`/op/${name}`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { ...headers, "content-type": "application/json" },
     body: JSON.stringify(input),
   });
   return (await response.json()) as OpBody;
@@ -52,8 +53,8 @@ export async function machine(id: string) {
     return worker.fetch(new Request(`https://${HOST}${path}`, { ...init, headers }), v3Env);
   };
   /** A daemon of this machine that speaks `protocol`. */
-  const daemon = async (protocol: string) => {
-    const response = await send("/connect", { headers: { upgrade: "websocket" } });
+  const daemon = async (protocol: string, headers: Record<string, string> = {}) => {
+    const response = await send("/connect", { headers: { ...headers, upgrade: "websocket" } });
     const socket = response.webSocket!;
     socket.accept();
     const messages: Message[] = [];
@@ -73,5 +74,11 @@ export async function machine(id: string) {
     expect(await until("accepted")).toBeDefined();
     return { socket, messages, until };
   };
-  return { id, send, op: (name: string, input: unknown) => opThrough(send, name, input), daemon };
+  return {
+    id,
+    send,
+    op: (name: string, input: unknown, headers?: Record<string, string>) =>
+      opThrough(send, name, input, headers),
+    daemon,
+  };
 }

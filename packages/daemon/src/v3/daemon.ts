@@ -562,7 +562,13 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   const listen = options.sessionListen ?? { port: await keptPort(data, "session-port") };
   const sessionService: Service =
     "unix" in listen ? { kind: "unix", path: listen.unix } : { kind: "port", port: listen.port };
-  const localDoor = new LocalDoor({ service: sessionService, port: await keptPort(data, "local-port"), log });
+  // The direct route on the local network (#930): on the map, and `KITSHN_LOCAL_NETWORK=off` wins.
+  const localDoor = new LocalDoor({
+    service: sessionService,
+    port: await keptPort(data, "local-port"),
+    wanted: () => process.env["KITSHN_LOCAL_NETWORK"] !== "off" && policy?.localNetwork() === "direct",
+    log,
+  });
   const sshAgent = sshAgentEnv(process.env);
   let current: Connection | null = null;
   const metrics = new Metrics({
@@ -910,19 +916,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   };
   await syncMesh();
 
-  // The direct route on the local network (#930): on the map, and `KITSHN_LOCAL_NETWORK=off` wins. Off, this machine
-  // tells kitshn no address and opens no port.
-  let told: { readonly by: Connection; readonly at: string } | null = null;
-  const takesLocal = () =>
-    process.env["KITSHN_LOCAL_NETWORK"] !== "off" && policy?.localNetwork() === "direct";
   const tellLocal = async () => {
-    const at = takesLocal() ? await localDoor.at() : null;
-    const by = current;
-    const text = JSON.stringify(at);
-    if (by === null || (told?.by === by ? told.at === text : at === null) || !by.localNetwork(at)) return;
-    if (told !== null && told.at !== text) localDoor.close();
-    if (told?.by !== by) showPublicAddresses(identity);
-    told = { by, at: text };
+    if (await localDoor.tell(current)) showPublicAddresses(identity);
   };
   const localTimer = setInterval(() => void tellLocal(), KEEPALIVE_MS);
   localTimer.unref?.();
@@ -1099,7 +1094,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         localEvents.online(message.subscribed);
       },
       deliveries,
-      expectLocal: (name) => takesLocal() && localDoor.expect(name),
+      expectLocal: (name) => localDoor.expect(name),
       // A revoked or deleted machine stops its offline triggers at once.
       refused: () => {
         policy?.clear();

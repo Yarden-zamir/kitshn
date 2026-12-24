@@ -1,13 +1,12 @@
 // The direct route of a Session on the local network (#930). A caller that shares the public address of this machine
 // gets, with its Pass, the local addresses, a port, a server name that works once, and the certificate of this daemon.
-// The port is open only while kitshn announced a caller or a direct Session runs. Behind the TLS, the bytes go to the
+// The port is open only until the announced caller is in, or its Pass ended. Behind the TLS, the bytes go to the
 // session endpoint that the tunnel uses too, so the Pass, the key proof and the lease decide there as always.
 import { type Server, type Socket, connect, createServer } from "node:net";
 import { networkInterfaces } from "node:os";
 import { type SecureContext, createSecureContext, createServer as createTlsServer } from "node:tls";
 import { PASS_TTL_MS } from "@kitshn/core/client";
 import type { LocalDoorAt, Service } from "./protocol.ts";
-import { errorText } from "./run.ts";
 
 /** Connections that have not named their caller yet: this many together, this many of one address, for this long. */
 const UNNAMED = 16;
@@ -58,6 +57,8 @@ export interface LocalDoorOptions {
   /** The session endpoint. */
   readonly service: Service;
   readonly port: number;
+  /** Whether the map and this machine want direct Sessions, and the lease holds. */
+  readonly wanted: () => boolean;
   readonly log: (text: string) => void;
   readonly addresses?: () => string[];
 }
@@ -69,8 +70,10 @@ export class LocalDoor {
   /** The names that still wait for their caller, each with its end. */
   readonly #names = new Map<string, ReturnType<typeof setTimeout>>();
   #servers: Server[] = [];
-  /** Every open connection. Its value is the address of a caller that has not named itself, then null. */
-  readonly #sockets = new Map<Socket, string | null>();
+  /** The connections that have not named their caller, each with its address. */
+  readonly #unnamed = new Map<Socket, string>();
+  /** What kitshn knows on its present connection. */
+  #told: { readonly by: object; readonly at: string } | null = null;
   readonly #tls = createTlsServer({
     minVersion: "TLSv1.3",
     // Before the certificate goes out. A wrong or used name ends the connection, so a stranger sees no more than a port.
@@ -87,9 +90,10 @@ export class LocalDoor {
     this.#options = options;
     this.#tls.on("tlsClientError", (_error, socket) => socket.destroy());
     this.#tls.on("secureConnection", (caller) => {
-      for (const [socket] of this.#sockets)
+      for (const [socket] of this.#unnamed)
         if (socket.remotePort === caller.remotePort && socket.remoteAddress === caller.remoteAddress)
-          this.#sockets.set(socket, null);
+          this.#unnamed.delete(socket);
+      this.#rest();
       const { service } = this.#options;
       const session =
         service.kind === "unix" ? connect(service.path) : connect({ host: "127.0.0.1", port: service.port });
@@ -104,27 +108,41 @@ export class LocalDoor {
     });
   }
 
-  /** Where callers come, for kitshn. Null: this machine is on no local network. */
-  async at(): Promise<LocalDoorAt | null> {
-    const addresses = (this.#options.addresses ?? localAddresses)();
-    if (addresses.length === 0) return null;
-    this.#identity ??= newIdentity();
-    const { certificate, context } = await this.#identity;
-    this.#context = context;
-    return { addresses, port: this.#options.port, certificate };
+  /**
+   * Tells kitshn where callers come, when that is new for it. A machine that does not want them says nothing, and takes
+   * back what it said on this connection. True: the first words on a connection.
+   */
+  async tell(by: { localNetwork(at: LocalDoorAt | null): boolean } | null): Promise<boolean> {
+    if (by === null) return false;
+    const identity = this.#options.wanted() ? await (this.#identity ??= newIdentity()) : null;
+    // The switch can change during the wait.
+    const addresses = this.#options.wanted() ? this.#addresses() : [];
+    const at =
+      identity && addresses.length > 0
+        ? { addresses, port: this.#options.port, certificate: identity.certificate }
+        : null;
+    if (identity) this.#context = identity.context;
+    const text = JSON.stringify(at);
+    const first = this.#told?.by !== by;
+    if (first ? at === null : this.#told?.at === text) return false;
+    if (this.#told !== null && this.#told.at !== text) this.close();
+    if (!by.localNetwork(at)) return false;
+    this.#told = { by, at: text };
+    return first;
   }
+
+  #addresses = () => (this.#options.addresses ?? localAddresses)();
 
   /** Lets one caller in that names itself `name`, and opens the port for it. */
   expect(name: string) {
-    if (this.#names.size >= NAMES || this.#names.has(name)) return;
+    if (!this.#options.wanted() || this.#names.size >= NAMES) return;
     const end = setTimeout(() => {
       this.#names.delete(name);
       this.#rest();
     }, PASS_TTL_MS);
     end.unref?.();
     this.#names.set(name, end);
-    if (this.#servers.length === 0)
-      this.#servers = (this.#options.addresses ?? localAddresses)().map((host) => this.#listen(host));
+    if (this.#servers.length === 0) this.#servers = this.#addresses().map((host) => this.#listen(host));
   }
 
   /**
@@ -134,38 +152,36 @@ export class LocalDoor {
   close() {
     for (const end of this.#names.values()) clearTimeout(end);
     this.#names.clear();
-    for (const [socket, from] of this.#sockets) if (from !== null) socket.destroy();
-    for (const server of this.#servers) server.close();
-    this.#servers = [];
+    for (const socket of this.#unnamed.keys()) socket.destroy();
+    this.#rest();
   }
 
   #listen(host: string): Server {
     const server = createServer((socket) => {
       const from = socket.remoteAddress ?? "";
-      const unnamed = [...this.#sockets.values()].filter((address) => address !== null);
-      if (unnamed.length >= UNNAMED || unnamed.filter((address) => address === from).length >= UNNAMED_OF_ONE)
-        return void socket.destroy();
-      this.#sockets.set(socket, from);
+      const same = [...this.#unnamed.values()].filter((address) => address === from);
+      if (this.#unnamed.size >= UNNAMED || same.length >= UNNAMED_OF_ONE) return void socket.destroy();
+      this.#unnamed.set(socket, from);
       const late = setTimeout(() => {
-        if (this.#sockets.get(socket) === from) socket.destroy();
+        if (this.#unnamed.has(socket)) socket.destroy();
       }, UNNAMED_MS);
       socket.on("error", () => socket.destroy());
       socket.on("close", () => {
         clearTimeout(late);
-        this.#sockets.delete(socket);
-        this.#rest();
+        this.#unnamed.delete(socket);
       });
       this.#tls.emit("connection", socket);
     });
-    server.on("error", (error) => {
-      this.#options.log(`the port for the local network did not open: ${errorText(error)}`);
-    });
+    // Only the code: the message of the system names the address.
+    server.on("error", ({ code }: NodeJS.ErrnoException) =>
+      this.#options.log(`the port for the local network did not open (${code})`),
+    );
     return server.listen({ host, port: this.#options.port });
   }
 
-  /** Closes the port once nobody is expected and nobody is here. */
+  /** Closes the port once nobody is expected. Who is in already stays. */
   #rest() {
-    if (this.#names.size > 0 || [...this.#sockets.values()].includes(null)) return;
+    if (this.#names.size > 0) return;
     for (const server of this.#servers) server.close();
     this.#servers = [];
   }

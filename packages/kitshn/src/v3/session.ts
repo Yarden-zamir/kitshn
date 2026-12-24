@@ -407,6 +407,8 @@ export class StreamWindows {
 
 /** How long the direct route is alone before the tunnel starts too. */
 const LOCAL_ALONE_MS = 100;
+/** How long a direct dial may still answer after the tunnel failed. */
+const DIRECT_AFTER_TUNNEL_MS = 2000;
 const LOCAL_PING_MS = 5000;
 
 export class Session {
@@ -462,6 +464,8 @@ export class Session {
       /** The dials that may still answer first, until one did or the last one failed. */
       const dials = new Set<SessionSocket>();
       let decided = false;
+      /** No direct dial can answer any more. */
+      const noDirect = Promise.withResolvers<void>();
       const decide = (winner?: SessionSocket) => {
         decided = true;
         clearTimeout(tunnel);
@@ -527,21 +531,24 @@ export class Session {
             if (phase === "open") return session!.#closed(code, reason);
             if (phase === "nonce" && decided) return;
             if (phase === "nonce" && local !== undefined) {
-              dials.delete(session!.#socket);
-              if (dials.size === 0) startTunnel();
+              if (--direct > 0) return;
+              noDirect.resolve();
+              startTunnel();
               return;
             }
             // 1006 before the nonce: the dial failed (no HTTP 101). After `nonce` (phase `ready`), the socket already
             // upgraded and the daemon may have redeemed the Pass, so probing the relay would only see a spent Pass.
             const fail = (text: string, passing: boolean) => {
-              // The direct dial can still answer while `problem` looks.
               if (phase === "nonce" && decided) return;
               if (phase === "nonce") decide();
               reject(new SessionError(text, passing));
             };
             if (code !== 1006 || phase !== "nonce") return fail(closeText(code, reason), isPassing(code));
-            void problem(failure).then(
-              (text) => fail(text, isPassing(code)),
+            // A slow direct dial can still win where the tunnel is down.
+            if (direct > 0) setTimeout(noDirect.resolve, DIRECT_AFTER_TUNNEL_MS);
+            else noDirect.resolve();
+            void Promise.all([problem(failure), noDirect.promise]).then(
+              ([text]) => fail(text, isPassing(code)),
               (error: unknown) => fail(errorText(error), false),
             );
           },
@@ -549,6 +556,7 @@ export class Session {
         session = new Session(open(url, headers, events, local), diagnosticLog);
         dials.add(session.#socket);
       };
+      let direct = local?.addresses.length ?? 0;
       let started = false;
       const startTunnel = () => {
         if (started || decided) return;

@@ -141,6 +141,17 @@ To see where a slow copy waits, put `KITSHN_SESSION_DIAGNOSTICS=1` in front of t
 
 Each new staged copy clears inactive partials older than 24 hours and keeps at most 15 previous partials. Folders and symbolic links still use tar and start over.
 
+## On the same network
+
+Copies, commands, terminals, `kitshn ssh` and deploys go straight to a machine on the same network. Nobody sets anything up. `kitshn cp` says at the end `directly on your local network`. When the direct route does not answer or breaks, the tunnel takes over. The rights are the same on both.
+
+- **Why does it use the tunnel?** `kitshn connection box` names the reason, such as another public address, a machine without its update, or one side on IPv4 and the other on IPv6. A VPN or a guest Wi-Fi can also keep two computers apart.
+- **Questions of macOS:** the machine may ask once whether kitshn may take incoming connections. A tool that starts kitshn for you can be asked for the local network. Without an answer, the tunnel does the work.
+- **Who can reach it:** kitshn tells the local addresses only to a caller who gets a Pass for the machine at that moment. The machine opens a port only for that caller, and closes it once the caller is in.
+- **Switch it off:** open the machine on the map and set **Local network** to **Off**. On the machine itself, set `KITSHN_LOCAL_NETWORK=off` in the environment of the daemon, as for [the mesh](remote.md#reach-your-cards-from-local-tools-kitshn-mesh).
+
+The `kitshn` from npm uses the tunnel. Only the installed one can go straight to a machine.
+
 ## Send a file to a machine: `kitshn send`
 
 ```sh

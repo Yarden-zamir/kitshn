@@ -70,7 +70,10 @@ async function check(remote: Remote, route: SessionRoute, scope: RouteScope): Pr
 }
 
 const localText: Readonly<Record<LocalRouteState, string>> = {
-  ready: "shared with this machine, so a Session goes straight there if it answers",
+  // The WebSocket of Node takes no certificate (session.ts).
+  ready: process.versions.bun
+    ? "shared with this machine, so a Session goes straight there if it answers"
+    : "shared with this machine, but only the installed kitshn goes straight there, not the one from npm",
   off: "switched off for this machine",
   old: "not used until this machine has its update",
   none: "not used, because this machine names no local address or switched it off itself",

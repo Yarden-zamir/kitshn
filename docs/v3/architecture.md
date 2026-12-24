@@ -119,7 +119,7 @@ Machines use a tunnel or [LAN ingress](../user/places.md). A LAN door exposes a 
 
 ## 3. Two paths to a machine: direct and relay
 
-The daemon proves its machine key on [the control connection](../../packages/edge/src/v3/kernel/connect.ts). The [link proxy](../../packages/daemon/src/v3/link.ts) reaches allowed destinations directly with the machine's identity. Session clients can connect directly or use the Worker's browser or deploy relay.
+The daemon proves its machine key on [the control connection](../../packages/edge/src/v3/kernel/connect.ts). The [link proxy](../../packages/daemon/src/v3/link.ts) reaches allowed destinations directly with the machine's identity. Session clients can connect directly or use the Worker's browser or deploy relay. A client that shares a network with the machine goes [straight to it](../internals/machines.md) (`machines/local-network`).
 
 A [Pass](../../packages/edge/src/v3/kernel/passes.ts) binds a Session to a caller, Job, machine and client key. The [daemon](../../packages/daemon/src/v3/sessions.ts) checks proof of possession and redeems the Pass against current authority. Bundle bytes and interactive output travel over the Session. The control database stores no machine artifact.
 
