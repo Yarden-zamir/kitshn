@@ -171,7 +171,11 @@ describe("the switch for uploads", () => {
           graph={graph}
           viewer={"you" as MemberId}
           now={NOW}
-          sites={demoRoomsSource({ latencyMs: 0, live: false }).sites}
+          // The count of the uploads would end after the test.
+          sites={{
+            ...demoRoomsSource({ latencyMs: 0, live: false }).sites,
+            uploadStats: () => new Promise(() => {}),
+          }}
           gateOptions={{ complete: true, pauseMode: "off" }}
           onNotice={() => {}}
         />
