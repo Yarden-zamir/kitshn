@@ -71,6 +71,7 @@ import type { GoBackReply, GoBackStep } from "./site/go-back.ts";
 import { fileLease, serveDeliveryFile } from "./delivery-file.ts";
 import { SITE_CLOSED, isSiteClosed } from "./shared/site-closed.ts";
 import {
+  atKitshn,
   routeActiveSite,
   safeNext,
   type ActiveSiteVisit,
@@ -1559,6 +1560,8 @@ async function handleMachineSite(
   const url = new URL(call.url);
   const body = method === "GET" || method === "HEAD" ? null : request.body;
   const visitor = new Request(url, { method, headers, body });
+  // The data of this Site is on its machine, so nothing may write any here.
+  if (!(await atKitshn(visitor))) return text("The machine answers this itself.", 400);
   const { viewer } = await contentViewer(
     contentTokens(visitor),
     url,

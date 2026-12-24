@@ -172,6 +172,11 @@ describe("a Site on a machine", () => {
     }))
       expect(await board.call("hook/now", login), why).toMatchObject(nobody);
     expect((await board.call("hook/now", good)).status).toBe(200);
+    // Its data is on the machine, and this way makes no second copy at Cloudflare.
+    expect(await board.call("kv/k", good, 1, { method: "PUT" })).toMatchObject({
+      status: 400,
+      answered: false,
+    });
     await inKernel((sql) => putMeta(sql, SIGNED_OUT_KEY, String(Date.now() + 1000)));
     expect(await board.call("hook/now", good), "after Sign out everywhere").toMatchObject(nobody);
     await inKernel((sql) => putMeta(sql, SIGNED_OUT_KEY, "0"));
