@@ -209,7 +209,7 @@ function Connection({
           <article key={request.id}>
             <h3>{request.text}</h3>
             <p>
-              {request.caller}
+              {request.names?.caller ?? request.caller}
               {request.originDevice && " on " + request.originDevice}
             </p>
             <p className="muted">Expires {until(request.expiresAt)}</p>

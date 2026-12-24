@@ -1,15 +1,15 @@
-import { isRecord } from "@kitshn/core/client";
+import { isRecord, methodLabel } from "@kitshn/core/client";
 import { TemporaryAccess } from "./TemporaryAccess.tsx";
 import { useEffect, useMemo, useState } from "react";
 import type { RequestResponse } from "@kitshn/core/client";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
-import { identityLogin } from "../lib/op.ts";
+import { identityLogin, OpTransportError } from "../lib/op.ts";
 import { holdWhile } from "../lib/reload.ts";
 import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
 import "../styles/controls.css";
-import { RequestText, requestWords, validThrough } from "./RequestPrompt.tsx";
+import { namesOf, RequestText, requestWords, validThrough } from "./RequestPrompt.tsx";
 import { Identity, check, passkeyLogin, type Device, reasonFor } from "./identity.ts";
 import { enroll, prove, supportsBrowserKey } from "./browser-proof.ts";
 import { useIdentity, type IdentityState } from "./use-identity.ts";
@@ -57,6 +57,12 @@ interface Prompt {
   reject: () => void;
 }
 
+/** The passkey login of Cloudflare is a window of its own. A key of this browser asks as part of the answer. */
+async function verifyBy(purpose: string, signal: AbortSignal): Promise<Choice> {
+  if (purpose === "access") await passkeyLogin(signal);
+  return { purpose, providerId: "", attestation: "" };
+}
+
 function Verification({ prompt, client }: { prompt: Prompt; client: Identity }) {
   const [providerId, provider] = useState("");
   const [attestation, token] = useState("");
@@ -64,8 +70,7 @@ function Verification({ prompt, client }: { prompt: Prompt; client: Identity }) 
   async function choose(purpose: string) {
     wait(true);
     try {
-      if (purpose === "access") await passkeyLogin(prompt.signal);
-      prompt.resolve({ purpose, providerId, attestation });
+      prompt.resolve({ ...(await verifyBy(purpose, prompt.signal)), providerId, attestation });
     } catch {
       prompt.reject();
     }
@@ -113,12 +118,12 @@ function Verification({ prompt, client }: { prompt: Prompt; client: Identity }) 
             )}
             {prompt.access && (
               <Button disabled={waiting} onClick={() => void choose("access")}>
-                Cloudflare · valid passkey session (10 min)
+                {methodLabel("access-passkey")}
               </Button>
             )}
             {prompt.devices.map((device) => (
               <Button disabled={waiting} key={device.id} onClick={() => void choose("key:" + device.id)}>
-                Use browser passkey · {device.id.slice(0, 8)}
+                {methodLabel("browser-webauthn")} · {device.id.slice(0, 8)}
               </Button>
             ))}
             {!prompt.access && !prompt.devices.length && (
@@ -184,24 +189,35 @@ function Connected({
         );
       const methods =
         isRecord(requirement) && Array.isArray(requirement.methods) ? requirement.methods : null;
-      const choice = await new Promise<Choice>((resolve, reject) => {
-        const cancel = () => reject(new Error("Cancelled"));
-        active.addEventListener("abort", cancel, { once: true });
-        show({
-          action: response.action,
-          signal: active,
-          operation: `${requestWords(request)} ${request.target}`,
-          resolve,
-          reject: () => attempt.abort(),
-          access: !methods || methods.includes("access-passkey"),
-          devices:
-            supportsBrowserKey() && (!methods || methods.includes("browser-webauthn"))
-              ? devices.filter(
-                  (d) => (d.expiresAt === null || d.expiresAt > Date.now()) && d.label === "browser",
-                )
-              : [],
-        });
-      }).finally(() => show(null));
+      const access = !methods || methods.includes("access-passkey");
+      const keys =
+        supportsBrowserKey() && (!methods || methods.includes("browser-webauthn"))
+          ? devices.filter((d) => (d.expiresAt === null || d.expiresAt > Date.now()) && d.label === "browser")
+          : [];
+      const ways = [...(access ? ["access"] : []), ...keys.map((d) => "key:" + d.id)];
+      // The press on Verify chose already when there is one way. A browser that blocks the window wants another press.
+      const direct =
+        response.action !== "attest" && ways.length === 1
+          ? await verifyBy(ways[0]!, active).catch((error: unknown) => {
+              if (error instanceof OpTransportError && error.popupBlocked) return null;
+              throw error;
+            })
+          : null;
+      const ask = () =>
+        new Promise<Choice>((resolve, reject) => {
+          const cancel = () => reject(new Error("Cancelled"));
+          active.addEventListener("abort", cancel, { once: true });
+          show({
+            action: response.action,
+            signal: active,
+            operation: `${requestWords(request)} ${namesOf(request).target}`,
+            resolve,
+            reject: () => attempt.abort(),
+            access,
+            devices: keys,
+          });
+        }).finally(() => show(null));
+      const choice = direct ?? (await ask());
       active.throwIfAborted();
       const latest = await client.load(response.requestId);
       check(matches(latest) && Date.now() < validThrough(request));

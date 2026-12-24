@@ -1,4 +1,5 @@
 import {
+  ageLabel,
   asTarget,
   buildGraph,
   buildWirePolicy,
@@ -6,6 +7,7 @@ import {
   effectiveAudience,
   EVERYONE_MEMBER_ID,
   isRestrictedVerifier,
+  methodLabel,
   normalizeWireRequirements,
   principalOf,
   requirementKey,
@@ -277,10 +279,8 @@ export function index(source: Source, trustVersion: string) {
       const names = settings
         .methods(caller)
         .filter((method) => supportsVerification(row, method, settings.defaultAgeMs))
-        .map((method) =>
-          method.id === "access-passkey" ? "Cloudflare · valid passkey session (10 min)" : method.id,
-        );
-      return [names.join(" or "), age === 0 ? "Every time" : "up to " + age / 1000 + " s"].join(" · ");
+        .map((method) => methodLabel(method.id));
+      return [names.join(" or "), ageLabel(age)].join(" · ");
     }
     const requirements: Requirement[] = decision.rows.map((row) => ({
       id: rowId(row),

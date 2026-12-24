@@ -331,7 +331,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     for (const view of visible) {
       io.out(
         safeText(
-          `${view.id}  ${view.state}  ${view.caller} (${view.originDevice ?? "unknown device"})  ${view.op}  ${view.target}  expires ${new Date(view.expiresAt).toISOString()}`,
+          `${view.id}  ${view.state}  ${view.names?.caller ?? view.caller} (${view.originDevice ?? "unknown device"})  ${view.op}  ${view.names?.target ?? view.target}  expires ${new Date(view.expiresAt).toISOString()}`,
         ),
       );
       for (const text of [view.text, ...view.effects]) io.out("  " + safeText(text));

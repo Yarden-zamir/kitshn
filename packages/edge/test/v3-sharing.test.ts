@@ -6,7 +6,7 @@ import { expect, it } from "vitest";
 import { EVERYONE_MEMBER_ID, KERNEL_SETS, KITSHN_ROOM_ID, type MemberId } from "@kitshn/core";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
-import { addMemberEdge, putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
+import { addMemberEdge, putCard, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { opensToStrangers, RUN, SAYS } from "./stranger-site.ts";
 import { Refused, Sessions } from "../src/v3/identity/session.ts";
@@ -210,6 +210,51 @@ test("rolls back interruption and refuses lockout, duplicate grants and legacy f
   expect(api.commit(remove).state).toBe("committed");
   expect(identitySnapshot(sql).wires).toHaveLength(1);
 });
+test("says in plain words who gets what, and never an internal id", async ({ api, sql, base, wire }) => {
+  putRoom(sql, { id: "garden", parentRoomId: null, name: "Garden" });
+  for (const [id, name] of [
+    ["trip", "Trip planner"],
+    ["shed", "Old shed"],
+  ] as const)
+    putCard(sql, card(id, { roomId: "garden", name }));
+  putMember(sql, {
+    kind: "leaf",
+    id: "kim",
+    verifier: "person",
+    externalId: "kim@example.org",
+    body: { name: "Kim" },
+  });
+  const approval = (memberId: string) => ({ kind: "approval", memberId, self: false });
+  const share = {
+    ...wire,
+    who: "kim",
+    targetKind: "room",
+    targetId: "garden",
+    level: "control",
+    requirements: [approval("ana"), approval("bob")],
+  };
+  const given = await api.review({ ...base(), wires: [share] });
+  expect(given.effects.filter((text) => !text.startsWith("With these requirements"))).toEqual([
+    expect.stringMatching(/^Grant control on Room Garden for Kim · /),
+    'Kim gains control on Room Garden, "Old shed", "Trip planner".',
+    "This share of Kim opens no address on Room Garden, because an address cannot wait for an approval.",
+    "Owners afterwards · ana",
+  ]);
+  expect(JSON.stringify(given.effects)).not.toContain(share.id);
+  expect(api.commit(given).state).toBe("committed");
+  const weaker = await api.review({ ...base(), wires: [{ ...share, level: "use" }] });
+  expect(weaker.effects).toContain(
+    'Kim goes from control to use on Room Garden, "Old shed", "Trip planner".',
+  );
+  const plain = { ...wire, id: crypto.randomUUID(), who: "kim", targetId: "trip", level: "control" };
+  const second = await api.review({ ...base(), wires: [plain] });
+  expect(second.effects).toContain('Kim also has control through another share on "Trip planner".');
+  expect(api.commit(second).state).toBe("committed");
+  const gone = await api.review({ ...base(), wires: [{ id: share.id, delete: true }] });
+  expect(gone.effects).toContain('Kim loses control on Room Garden, "Old shed".');
+  expect(gone.effects).toContain('Kim also has control through another share on "Trip planner".');
+  expect(gone.effects.join()).not.toContain("opens no address");
+});
 test("checks recipient capability again and reports lost external routes", async ({
   api,
   state,
@@ -224,7 +269,9 @@ test("checks recipient capability again and reports lost external routes", async
     ],
   };
   const review = await api.review(p);
-  expect(review.effects.join(" ")).toContain("freshness");
+  expect(review.effects).toContain(
+    "This share of bob opens no address on app, because an address cannot ask for a passkey more than once a day.",
+  );
   state.capable = false;
   await expect(api.review(p)).rejects.toMatchObject(
     because("cannot-verify", { who: "bob", devices: [], passkey: null }),

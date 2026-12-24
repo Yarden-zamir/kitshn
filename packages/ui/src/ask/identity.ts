@@ -58,6 +58,10 @@ function request(value: unknown, installation: string): value is RequestView {
         typeof value.login.shared === "boolean")) &&
     string(value.op) &&
     typeof value.target === "string" &&
+    (value.names === undefined ||
+      (isRecord(value.names) &&
+        typeof value.names.caller === "string" &&
+        typeof value.names.target === "string")) &&
     typeof value.text === "string" &&
     Array.isArray(value.effects) &&
     value.effects.every((effect) => typeof effect === "string") &&

@@ -35,8 +35,8 @@ import {
   projectIdentity,
   type Projection,
 } from "./operation-references.ts";
-import { graphEntities, loadGraph, nameOf } from "./graph.ts";
-import { heardNow } from "./ask-names.ts";
+import { graphEntities, loadGraph, nameOf, reviewGraph } from "./graph.ts";
+import { askNames, heardNow, targetText } from "./ask-names.ts";
 import { heardAs, versionChanged } from "./ask-state.ts";
 import { siteState } from "./release-store.ts";
 import { newerRun } from "./first-deploy.ts";
@@ -499,6 +499,19 @@ const newerAsks = (sql: SqlStorage, cardId: string, run: Run) =>
 /** How many minutes the verification of a request opens for the login that started it. */
 export const opensFor = (sql: SqlStorage, id: string) =>
   operationReference(sql, id)?.window ? { minutes: ACCESS_WINDOW_MS / 60_000 } : {};
+
+/** What a request is about, in the names that this reader may see. An id stays where they may not. */
+export function requestNames(sql: SqlStorage, reader: MemberId, now: number) {
+  const graph = loadGraph(sql);
+  const names = askNames(sql, reviewGraph(graph), reader, now, reader);
+  return ({ caller, target }: Pick<RequestView, "caller" | "target">) => ({
+    caller: nameOf(graph, caller),
+    target: target
+      .split(", ")
+      .map((key) => targetText(names, key))
+      .join(", "),
+  });
+}
 
 /** What becomes of the workflow run that waits for this request, for whoever reads it. */
 export function requestRun(sql: SqlStorage, { id, state }: Pick<RequestView, "id" | "state">) {

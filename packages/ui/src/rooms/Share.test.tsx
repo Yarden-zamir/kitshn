@@ -740,6 +740,17 @@ it("says what a share allows before anyone saves requirements that only combined
   expect(limit()).toBeUndefined();
   expect(screen.getByText(/All control operations/)).toBeTruthy();
 });
+it("names every approver of a share on its chip", async () => {
+  const identity = identityFixture();
+  const wires = new Map(identity.wires);
+  const { asks: _asks, needsPasskey: _needsPasskey, ...base } = direct;
+  const by = (id: string) => ({ kind: "approval" as const, memberId: M(id), self: true });
+  wires.set(direct.id, { ...base, requirements: [by("team"), by("alice")] });
+  fixture().open(graph, { ...identity, wires });
+  expect((await screen.findByRole("button", { name: /^bob ends/ })).textContent).toContain(
+    "asks team and alice",
+  );
+});
 it("disables edits for explicit Wires on a reader-only server", async () => {
   const identity = identityFixture();
   const wires = new Map(identity.wires);

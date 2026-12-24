@@ -78,11 +78,15 @@ export function useRequestClock() {
 export const requestWords = ({ op, target }: Pick<RequestView, "op" | "target">) =>
   capital(wantWords(op, { kind: target.startsWith("room:") ? "room" : "card" }));
 
+/** Its caller and target as people know them. An older installation sends only the ids. */
+export const namesOf = ({ names, caller, target }: Pick<RequestView, "names" | "caller" | "target">) =>
+  names ?? { caller, target };
+
 /** What the request does, in a few words. */
 export function RequestTitle({ request }: { readonly request: RequestView }) {
   return (
     <>
-      {requestWords(request)} <RequestText value={request.target} />
+      {requestWords(request)} <RequestText value={namesOf(request).target} />
     </>
   );
 }
@@ -217,7 +221,7 @@ function Review(props: RequestPromptProps) {
       arriving={arriving === true}
       who={{
         id: request.caller,
-        name: <RequestText value={request.caller} />,
+        name: <RequestText value={namesOf(request).caller} />,
         ...(request.originDevice && {
           from: (
             <>
@@ -234,7 +238,7 @@ function Review(props: RequestPromptProps) {
       pills={
         <>
           <Pill icon="card">
-            <RequestText value={request.target} />
+            <RequestText value={namesOf(request).target} />
           </Pill>
           {access && (
             <Pill icon="clock" tone="info">
