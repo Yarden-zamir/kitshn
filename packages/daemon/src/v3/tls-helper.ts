@@ -86,7 +86,7 @@ export async function runTlsHelper(): Promise<void> {
   const server = createServer((near) => {
     near.on("error", () => near.destroy());
     readLines(near, (text) => {
-      if (daemon === near) return void obey(JSON.parse(text) as Order);
+      if (daemon === near) return obey(JSON.parse(text) as Order);
       if (daemon === null && text === secret) {
         daemon = near;
         // It closes when the daemon ends, however that happens. Over an update it stays open.

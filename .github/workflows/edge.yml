@@ -245,6 +245,10 @@ jobs:
       - *node
       - *bun
       - *install
+      - name: Names of another machine for this test
+        run: |
+          echo "127.0.0.1 far-app.example.com far-t3.example.com" | sudo tee -a /etc/hosts
+          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
       - run: pnpm --filter @kitshn/daemon run test src/v3/update-traffic.test.ts src/restart.test.ts src/kept.test.ts
         env:
           KITSHN_UPDATE_TRAFFIC: "1"

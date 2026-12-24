@@ -6,9 +6,18 @@ import type { ServerWebSocket } from "bun";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { Agent, type RequestOptions, createServer as createHttp, request } from "node:http";
 import { createServer as createHttps } from "node:https";
+import { createServer as createTls } from "node:tls";
 import { type AddressInfo, type Server, connect } from "node:net";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -29,6 +38,8 @@ const [FIRST, BROKEN, SECOND] = ["111111111111", "bad000000bad", "222222222222"]
 const HOSTS = { app: "app.example.com", t3: "t3.example.com" };
 type CardName = keyof typeof HOSTS;
 const CARDS = Object.keys(HOSTS) as CardName[];
+/** The same two on another machine. The runner knows these names as its own (the workflow). */
+const FAR = { app: "far-app.example.com", t3: "far-t3.example.com" };
 /** The real one, as a machine runs it. */
 const T3 = ["--yes", "t3@0.1.17"];
 const PLUGIN = "t3code";
@@ -50,10 +61,15 @@ async function portOf(server: Server): Promise<number> {
   return (server.address() as AddressInfo).port;
 }
 
-/** The files of each release, behind a proxy that plays github.com. */
+/** The files of each release, behind a proxy that plays github.com, and a certificate for every name of this test. */
 async function github(files: ReadonlyMap<string, Buffer>) {
   const [key, cert] = [join(home, "tls.key"), join(home, "tls.crt")];
-  const name = ["-subj", "/CN=github.com", "-addext", "subjectAltName=DNS:github.com"];
+  const name = [
+    "-subj",
+    "/CN=github.com",
+    "-addext",
+    `subjectAltName=${["github.com", ...Object.values(FAR)].map((host) => `DNS:${host}`).join()}`,
+  ];
   const args = ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-keyout", key, "-out", cert];
   execFileSync("openssl", [...args, ...name], { stdio: "pipe" });
   const release = await portOf(
@@ -65,14 +81,31 @@ async function github(files: ReadonlyMap<string, Buffer>) {
   const proxy = createHttp((_, answer) => answer.writeHead(502).end());
   proxy.on("connect", ({ url }, client) => {
     client.on("error", () => client.destroy());
-    if (url !== "github.com:443") return void client.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
-    const target = connect(release, "127.0.0.1", () => {
+    const far = Object.values(FAR).some((host) => url === `${host}:443`);
+    if (!far && url !== "github.com:443") return void client.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+    const target = connect(far ? 443 : release, "127.0.0.1", () => {
       client.write("HTTP/1.1 200 OK\r\n\r\n");
       client.pipe(target).pipe(client);
     });
     target.on("error", () => client.destroy());
   });
-  return { proxy: `http://127.0.0.1:${await portOf(proxy)}`, cert };
+  return { proxy: `http://127.0.0.1:${await portOf(proxy)}`, cert, key };
+}
+
+/** The other machine: Cloudflare ends the TLS there, and sends each name to its app. */
+async function otherMachine(ports: Record<CardName, number>, key: string, cert: string) {
+  const server = createTls({ key: readFileSync(key), cert: readFileSync(cert) }, (client) => {
+    const card = CARDS.find((each) => FAR[each] === client.servername);
+    if (card === undefined) return void client.destroy();
+    const target = connect(ports[card], "127.0.0.1");
+    client.on("error", () => target.destroy()).on("close", () => target.destroy());
+    target.on("error", () => client.destroy()).on("close", () => client.destroy());
+    client.pipe(target).pipe(client);
+  });
+  // Every address, because a Mac lets a user have a low port only so.
+  server.listen(443, "0.0.0.0");
+  await once(server, "listening");
+  servers.push(server);
 }
 
 /** kitshn, as far as one machine with one app sees it. */
@@ -106,13 +139,10 @@ async function kitshn() {
         expiresAt: issuedAt + 120_000,
         teamDomain: null,
         cards: [],
-        peers: CARDS.map((slug) => ({
-          cardId: slug,
-          machineId: "m1",
-          address: HOSTS[slug],
-          slug,
-          local: true,
-        })),
+        peers: CARDS.flatMap((slug) => [
+          { cardId: slug, machineId: "m1", address: HOSTS[slug], slug, local: true },
+          { cardId: `far-${slug}`, machineId: "m2", address: FAR[slug], slug: `far-${slug}` },
+        ]),
         transitions: [],
         revoked: [],
       },
@@ -358,7 +388,8 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
       });
       servers.push({ close: () => app.stop(true) });
       const t3 = await t3Server();
-      const { proxy, cert } = await github(files);
+      const { proxy, cert, key } = await github(files);
+      await otherMachine({ app: app.port!, t3: t3.port }, key, cert);
       const server = await kitshn();
       const machine = { server: server.url, machineId: "m1", clientId: "id", clientSecret: "secret" };
       const config = join(home, "machine.json");
@@ -409,6 +440,11 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
         const ways = [
           { way: "mesh", port: meshPort, hostOf: (card: CardName) => `${card}.kitshn.localhost:${meshPort}` },
           { way: "tunnel gate", port: gatePort, hostOf: (card: CardName) => HOSTS[card] },
+          {
+            way: "mesh, to another machine",
+            port: meshPort,
+            hostOf: (card: CardName) => `far-${card}.kitshn.localhost:${meshPort}`,
+          },
         ];
         const talks = await Promise.all(
           ways.flatMap(({ way, port, hostOf }) => {
@@ -464,6 +500,9 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
           expect([name, closed, wrong, got]).toEqual([name, null, [], sent]);
           expect(sent).toBeGreaterThan(200);
         }
+        // One helper had all streams to the other machine, over every version.
+        const helpers = readdirSync(data).filter((name) => name.startsWith("h."));
+        expect(helpers).toHaveLength(1);
         stop.abort();
         const seen = await Promise.all(asked);
         console.log(JSON.stringify(seen, null, 1), plugin.lists.length, "registrations");
@@ -472,7 +511,8 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
           expect(answers).toBeGreaterThan(10);
         }
         expect(plugin.refused.slice(refusedBefore)).toEqual([]);
-        for (const list of plugin.lists) expect(list).toMatchObject(CARDS.map((cardId) => ({ cardId })));
+        for (const list of plugin.lists)
+          expect(list).toMatchObject(CARDS.flatMap((card) => [{ cardId: card }, { cardId: `far-${card}` }]));
         // The service manager saw no end, and nothing that ended stays in the process table.
         expect(daemon.exitCode).toBeNull();
         const left = () =>

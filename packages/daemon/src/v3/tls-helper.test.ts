@@ -1,12 +1,14 @@
 // The helper that holds the TLS of the streams to other machines, as a process of its own. update-traffic.test.ts runs
 // it over real updates.
+import { dlopen } from "bun:ffi";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, openSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { type AddressInfo, type Socket, connect } from "node:net";
 import { join } from "node:path";
 import { createServer } from "node:tls";
 import { describe, expect, it, onTestFinished } from "vitest";
+import { adopt } from "../kept.ts";
 import { selfCommand } from "./self.ts";
 import { tempFolder, until } from "./testkit.ts";
 import { TlsHelper } from "./tls-helper.ts";
@@ -125,6 +127,69 @@ describe.skipIf(process.platform === "win32")("the TLS helper", () => {
     expect(far.seen.open.size).toBe(1);
     await until(() => far.seen.open.size === 0, "the end of the lease", 4000);
     expect(Date.now()).toBeGreaterThanOrEqual(end);
+  });
+
+  /** What an update leaves: a helper of the version before, and the daemon's connection to it. */
+  async function left(cert: string, port: number, version: string) {
+    const { helper, data } = helperFor(cert);
+    const path = join(data, "h.before");
+    const secret = "s".repeat(64);
+    const child = Bun.spawn([...selfCommand(), "tls-helper"], {
+      stdin: new Blob([JSON.stringify({ path, secret })]),
+      stdout: "pipe",
+      env: { ...process.env, NODE_EXTRA_CA_CERTS: cert },
+    });
+    onTestFinished(() => child.kill());
+    await child.stdout.getReader().read();
+    const daemon = connect(path);
+    await once(daemon, "connect");
+    const id = "a".repeat(64);
+    const until = Date.now() + 60_000;
+    daemon.write(
+      `${secret}\n${JSON.stringify({ until })}\n${JSON.stringify({ id, host: "localhost", port })}\n`,
+    );
+    await once(daemon, "data");
+    const stream = connect(path);
+    stream.write(`${id}\n`);
+    await once(stream, "data");
+    const { dup } = dlopen(process.platform === "darwin" ? "libSystem.dylib" : "libc.so.6", {
+      dup: { args: ["i32"], returns: "i32" },
+    }).symbols;
+    const fd = dup((daemon as unknown as { _handle: { fd: number } })._handle.fd);
+    daemon.destroy();
+    const file = join(data, "kept");
+    const own = [["tls-helper", { path, version }, fd]];
+    writeFileSync(file, JSON.stringify({ files: [fd], listeners: [], resting: [], children: [], own }));
+    adopt({ KITSHN_KEPT: String(openSync(file, "r")) });
+    helper.stop();
+    const next = new TlsHelper({ data, command: selfCommand(), lease: () => until, log: () => {} });
+    onTestFinished(() => next.stop());
+    return { next, stream, child, sockets: () => readdirSync(data).filter((name) => name.startsWith("h.")) };
+  }
+
+  it("stays over an update, for old and new streams", async () => {
+    const far = await machine("localhost");
+    const { next, stream, child, sockets } = await left(far.cert, far.port, `1 ${Bun.version}`);
+    const [before, after] = [heard(stream), heard((await next.open("localhost", far.port))!)];
+    stream.write("still here");
+    await until(() => before.text === "still here", "the stream from before");
+    expect([next.size, sockets(), after.closed]).toEqual([1, ["h.before"], false]);
+    stream.destroy();
+    await Bun.sleep(500);
+    expect([child.exitCode, after.closed]).toEqual([null, false]);
+  });
+
+  it("gives way to one of another version, and ends with its last stream", async () => {
+    const far = await machine("localhost");
+    const { next, stream, child } = await left(far.cert, far.port, "0 1.0.0");
+    const [before, after] = [heard(stream), heard((await next.open("localhost", far.port))!)];
+    stream.write("still here");
+    await until(() => before.text === "still here", "the stream from before");
+    expect(next.size).toBe(2);
+    stream.destroy();
+    expect(await child.exited).toBe(0);
+    await until(() => next.size === 1, "the end of the old helper");
+    expect(after.closed).toBe(false);
   });
 
   it("is a new one after it crashed, and no stream needs it", async () => {
