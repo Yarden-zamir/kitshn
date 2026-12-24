@@ -1,9 +1,11 @@
 import { describe, it, expect, vi } from "vitest";
 import {
+  closable,
   closesText,
   fresh,
   localConnection,
   openText,
+  staysText,
   ROUTE_KINDS,
   RouteEvidence,
   routeResponse,
@@ -151,6 +153,25 @@ describe("what is open on a machine", () => {
       ["1 open terminal of Alex and 1 more that you can't see", "the 2 things that are open there"],
       ["something open that you can't see", "what is open there"],
       ["1 open terminal of Alex and 1 more that you can't see", "1 of the 2 things that are open there"],
+    ]);
+  });
+  it("says which deploys go on, and leaves them out of what it closes", () => {
+    const deploy = (stays: string | null) => ({ jobId: "d", what: null, who: null, stays });
+    const { open: terminal } = open(1, ["terminal", "Alex"]);
+    expect(closable({ count: 3, open: [...terminal, deploy("riffle")] })).toEqual({
+      count: 2,
+      open: terminal,
+    });
+    expect(
+      [[], ["riffle"], ["riffle", "shop"], [null], ["riffle", null]].map((apps) =>
+        staysText({ open: apps.map(deploy) }),
+      ),
+    ).toEqual([
+      "",
+      "The deploy of riffle goes on, and the update starts by itself after it.",
+      "The deploys of riffle and shop go on, and the update starts by itself after them.",
+      "A deploy that you can't see goes on, and the update starts by itself after it.",
+      "2 deploys go on, and the update starts by itself after them.",
     ]);
   });
 });

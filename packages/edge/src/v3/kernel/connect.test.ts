@@ -259,15 +259,18 @@ describe("ConnectBridge requests", () => {
   });
 
   it.each([
-    { summary: "compose.deploy_bundle", code: 0, state: "lost" },
-    { summary: "compose.deploy_bundle", code: 1, state: "failed" },
-    { summary: "site.deploy_bundle", code: 0, state: "succeeded" },
-  ])("calls a $summary Job with exit $code and no release $state", async ({ summary, code, state }) => {
+    { kind: "deploy", summary: "compose.deploy_bundle", code: 0, state: "lost" },
+    { kind: "deploy", summary: "compose.deploy_bundle", code: 1, state: "failed" },
+    { kind: "deploy", summary: "site.deploy_bundle", code: 0, state: "succeeded" },
+    // The summary of a command is the name of its program.
+    { kind: "exec.run", summary: "compose.deploy_bundle", code: 0, state: "succeeded" },
+  ])("calls the $kind Job $summary with exit $code and no release $state", async (row) => {
+    const { kind, summary, code, state } = row;
     let job = {
       id: "job",
       placeId: "vps",
       state: "running",
-      kind: "deploy",
+      kind,
       progress: null,
       summary,
     } as unknown as store.Job;

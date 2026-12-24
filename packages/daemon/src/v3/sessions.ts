@@ -256,8 +256,8 @@ export class Session {
       return this.close(SESSION_CLOSE.pass, errorText(error));
     }
     const failBeforeStart = () => {
-      if (redeemed.spec.kind === "action" || redeemed.spec.kind === "run")
-        this.deps.jobs.failBeforeStart(redeemed.jobId);
+      // An attach only follows a Job that another Session started.
+      if (redeemed.spec.kind !== "attach") this.deps.jobs.failBeforeStart(redeemed.jobId);
     };
     if (this.#phase === "closed") return failBeforeStart();
     if (this.deps.authorized?.(redeemed.jobId) === false) {
@@ -453,8 +453,9 @@ export class Session {
 
   /** The built-in op of the Session ended. */
   opEnded() {
+    const wentOn = this.working && this.isClosed;
     this.working = false;
-    if (this.isClosed) this.#settle();
+    if (wentOn) this.#settle();
     else this.close(SESSION_CLOSE.ended, "the op ended");
   }
 
@@ -740,7 +741,7 @@ function builtinSession(
   const input = sessionInput(session);
   // Widen built-in op stdin (such as `kitshn send`) to 1 MiB too; older clients treat the credit as any other grant.
   session.grant(0, STREAM_WINDOW_EXTRA);
-  session.working = goesOn;
+  session.working = goesOn && !session.isClosed;
   run(input)
     .then(
       (status) => {

@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import { Session as ClientSession, sessionKey } from "../../../kitshn/src/v3/session.ts";
 import { runCli } from "kitshn/v3";
 import { fakeKitshn, run as answer, refuse } from "../../../kitshn/src/v3/testkit.ts";
-import { writeFileSync, readFileSync, readdirSync } from "node:fs";
+import { writeFileSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -848,17 +848,25 @@ describe("the session endpoint", () => {
     expect(reports).toEqual([failure, failure]);
   });
 
-  it("ends a redeemed Job when the client disconnects before the reply", async () => {
-    const reply = Promise.withResolvers<Redeemed>();
-    const { port, redeems, reports } = endpoint(() => reply.promise);
-    const c = await client(port);
-    await until(() => redeems.length === 1, "redeem started");
-    c.ws.close();
-    await c.ended;
-    reply.resolve({ jobId: J("closed"), spec: run("true") });
-    await until(() => reports.length > 0, "failed exit");
-    expect(reports).toEqual([{ jobId: "closed", event: { kind: "exit", code: null, signal: null } }]);
-  });
+  const unstarted: readonly JobSpec[] = [
+    run("true"),
+    { kind: "op", op: "demo.tail", cardId: C("app"), caller: owner, input: {} },
+    { kind: "ssh", ports: [22] },
+  ];
+  it.each(unstarted)(
+    "ends a redeemed $kind Job when the client disconnects before the reply",
+    async (spec) => {
+      const reply = Promise.withResolvers<Redeemed>();
+      const { port, redeems, reports } = endpoint(() => reply.promise);
+      const c = await client(port);
+      await until(() => redeems.length === 1, "redeem started");
+      c.ws.close();
+      await c.ended;
+      reply.resolve({ jobId: J("closed"), spec });
+      await until(() => reports.length > 0, "failed exit");
+      expect(reports).toEqual([{ jobId: "closed", event: { kind: "exit", code: null, signal: null } }]);
+    },
+  );
 
   it("reports one failed exit when the shim cannot launch", async () => {
     const { port, reports, jobs } = endpoint(() => ({ jobId: J("spawn"), spec: run("true") }));
@@ -870,12 +878,24 @@ describe("the session endpoint", () => {
     expect(reports).toEqual([{ jobId: "spawn", event: { kind: "exit", code: null, signal: null } }]);
   });
 
-  it("does not open a Session when the lease ends during Pass redemption", async () => {
+  it("leaves a running Job alone when the client that attaches to it disconnects before the reply", async () => {
+    const reply = Promise.withResolvers<Redeemed>();
+    const { port, server, redeems, reports } = endpoint(() => reply.promise);
+    const c = await client(port);
+    await until(() => redeems.length === 1, "redeem started");
+    c.ws.close();
+    await until(() => server.size === 0, "the Session to go");
+    reply.resolve({ jobId: J("train"), spec: { kind: "attach", jobId: J("train") } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(reports).toEqual([]);
+  });
+
+  it.each(unstarted)("opens no $kind Session when the lease ends during Pass redemption", async (spec) => {
     let fresh = true;
     const { port, reports } = endpoint(
       () => {
         fresh = false;
-        return { jobId: J("late"), spec: run("true") };
+        return { jobId: J("late"), spec };
       },
       undefined,
       () => fresh,
@@ -1283,11 +1303,28 @@ describe("the session endpoint", () => {
     );
     const proof = { passId: PASS, jobId: "j", placeId: "m1", nonce: session.nonce };
     session.message(JSON.stringify(await proveSession(await newSessionKey(), proof)));
-    await until(() => gone > 0, "the Session to go");
+    await until(() => reports.length === 2, "the end of the Job");
+    // Time for the op to end too.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(gone).toBe(1);
     expect(reports.map(({ event }) => event)).toEqual([
       { kind: "start" },
       { kind: "exit", code: null, signal: null },
     ]);
+  });
+
+  it("lets the Session go and says the end when the machine cannot write it", async () => {
+    const { port, server, jobs, reports, release } = slowOp();
+    const c = await client(port);
+    await c.ready();
+    // A file in place of the folder: nothing can be written there, as on a full disk.
+    rmSync(jobs.folder("slow"), { recursive: true });
+    writeFileSync(jobs.folder("slow"), "");
+    c.send({ channel: "close", stream: 0 });
+    release.resolve({ code: 1, signal: null });
+    await c.ended;
+    await until(() => server.size === 0, "the Session to go");
+    expect(reports[1]!.event).toEqual({ kind: "exit", code: 1, signal: null });
   });
 
   it("ends the Job of an op whose client left in the middle of the input, and keeps the reason", async () => {

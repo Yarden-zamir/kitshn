@@ -12,7 +12,7 @@ import {
 import type { WaitingUpdate } from "../../../../daemon/src/v3/protocol.ts";
 import { BEAM_OP, COPY_COMMAND } from "../../../../kitshn/src/beam.ts";
 import * as store from "../db/store.ts";
-import { nameOf } from "./graph.ts";
+import { cardTitle, nameOf } from "./graph.ts";
 import { SERVICE_PUBLISH_OP } from "./workload-placement.ts";
 
 /** What a machine says of its update, before `updateWait` leaves out what a viewer may not see. */
@@ -40,6 +40,9 @@ export function openWork({ kind, summary }: Pick<store.Job, "kind" | "summary">,
       return "deploy";
   }
 }
+
+/** Nothing stops a deploy: its app could stay half replaced. A `service.publish` ends with its client. */
+export const goesOn = (job: Pick<store.Job, "kind"> | null) => job?.kind === "deploy";
 
 /** The Jobs of `placeId` that its machine calls open. It can name no Job of another machine. */
 export const openJobs = (sql: SqlStorage, placeId: CardId, open: MachineUpdate["open"]) =>
@@ -73,9 +76,15 @@ export const updateWait = (
   why,
   since,
   count,
-  open: jobs.map(({ jobId, follows, job }) =>
-    job === null || !seesJob(graph, viewer, job, now)
-      ? { jobId, what: null, who: null }
-      : { jobId, what: openWork(job, follows), who: nameOf(graph, job.caller) },
-  ),
+  open: jobs.map(({ jobId, follows, job }) => {
+    const seen = job !== null && seesJob(graph, viewer, job, now);
+    const app = seen ? graph.cards.get(job.cardId as CardId) : undefined;
+    return {
+      jobId,
+      ...(seen
+        ? { what: openWork(job, follows), who: nameOf(graph, job.caller) }
+        : { what: null, who: null }),
+      ...(goesOn(job) && { stays: app ? cardTitle(app) : null }),
+    };
+  }),
 });

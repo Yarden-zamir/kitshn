@@ -469,9 +469,7 @@ export class Jobs {
 
   /** A redeemed process never started. A duplicate redemption must leave the original Job alone. */
   failBeforeStart(jobId: JobId) {
-    if (existsSync(this.folder(jobId))) return;
-    this.#newFolder(jobId);
-    this.closeSession(jobId, { code: null, signal: null });
+    if (!existsSync(this.folder(jobId))) this.#ended(jobId, { code: null, signal: null });
   }
 
   /** A Session with no process opened: its folder marks it, so a restart reports it `lost`. */
@@ -494,12 +492,21 @@ export class Jobs {
   /** A Session with no process, or the op in it, ended. */
   closeSession(jobId: JobId, status: ExitStatus) {
     const folder = this.folder(jobId);
-    if (!existsSync(folder) || existsSync(join(folder, JOB_FILES.exit))) return;
-    writeJsonFile(join(folder, JOB_FILES.exit), {
-      jobId,
-      ...status,
-      endedAt: this.#now(),
-    } satisfies ShimExit);
+    if (existsSync(folder) && !existsSync(join(folder, JOB_FILES.exit))) this.#ended(jobId, status);
+  }
+
+  /** Keeps the end of a Job with no process and tells kitshn. A full disk costs only the copy here. */
+  #ended(jobId: JobId, status: ExitStatus) {
+    const folder = this.folder(jobId);
+    const exit: ShimExit = { jobId, ...status, endedAt: this.#now() };
+    try {
+      mkdirSync(folder, { recursive: true, mode: 0o700 });
+      writeJsonFile(join(folder, JOB_FILES.exit), exit);
+    } catch (error) {
+      this.options.log(`the Job ${jobId} could not keep its end: ${errorText(error)}`);
+      this.options.report(jobId, statusOf(exit));
+      return;
+    }
     this.#report(jobId, folder);
   }
 
