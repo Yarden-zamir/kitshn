@@ -1731,6 +1731,50 @@ const RECIPE = {
   apps: { app: { env: {} } },
   cards: { app: "shop" },
 };
+
+describe("the recipe of a deploy that people approved", () => {
+  const save = (f: Fixture, run: string, cards: Record<string, string> = { app: "site" }) => {
+    const apps = Object.fromEntries(
+      Object.keys(cards).map((key) => [
+        key,
+        { compose: { file: "compose.yml", hostname: `${key}.example.com` } },
+      ]),
+    );
+    return f.run(run, FILES, { name: "deploy.recipe_save", input: { ...RECIPE, apps, cards } });
+  };
+  const stored = (f: Fixture) =>
+    f.sql.exec("SELECT 1 FROM plugin_kv WHERE scope_key='777'").toArray().length > 0;
+
+  for (const people of [TWO, [approval("owner")]])
+    scenario(`is stored by the same run without another question (${people.length})`, async (f) => {
+      const share = (more = {}) => f.share(people, { who: "shop", ...more });
+      share();
+      const asked = await f.run("1");
+      expect(asked).toMatchObject(asks);
+      expect((await save(f, "1")).ok).toBe(false);
+      if (people.length === 2) await both(f, asked.askId);
+      else
+        await f.op("owner", "ask.answer", {
+          askId: asked.askId,
+          answer: "approve",
+          duration: "once",
+          targetScope: "card",
+          opScope: "op",
+        });
+      // They said yes, but nothing used it yet.
+      expect((await save(f, "1")).ok).toBe(false);
+      expect(await f.run("1")).toMatchObject({ ok: true });
+      expect((await save(f, "2")).ok, "another run").toBe(false);
+      expect((await save(f, "1", { app: "site", other: "api" })).ok, "another app").toBe(false);
+      f.share(people, { who: "kim" });
+      expect((await save(f, "1")).ok, "no share any more").toBe(false);
+      expect(stored(f)).toBe(false);
+      share();
+      expect((await save(f, "1")).error).toBeUndefined();
+      expect(stored(f)).toBe(true);
+    });
+});
+
 describe("running apps under a share that needs two approvals", () => {
   /** An app of each kind on the machine box. */
   const running = (f: Fixture) => {

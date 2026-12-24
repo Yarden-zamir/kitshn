@@ -50,8 +50,8 @@ export const NOT_ASKED: readonly {
     ops: ops("accounts.*"),
   },
   {
-    what: "storing the recipe of a deploy",
-    why: "each deploy sends it at its end, and would ask a second time",
+    what: "storing a recipe without a deploy",
+    why: "the approvals of a deploy cover its recipe, and only in the same workflow run",
     ops: ops("deploy.recipe_save"),
   },
   {

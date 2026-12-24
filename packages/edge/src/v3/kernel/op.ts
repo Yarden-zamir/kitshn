@@ -257,6 +257,7 @@ import {
 import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { awaitRoutesAgain } from "./site-retention.ts";
 import { limitedShare } from "./limited-share.ts";
+import { deployCovers } from "./run-approvals.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
 import { addMachineText, fittingPlaces, ownRepoId, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { oweRestart } from "./run-restarts.ts";
@@ -2238,8 +2239,10 @@ async function runPrepared(
   let started = goesOn ? found : null;
   const begin = (approval: string | null) =>
     beginStart(sql, { ...same!, plan: deploy!.plan!, live: deploy!.live ?? null, approval }, now);
+  const covered =
+    call.op.withDeploy && !caller.preview && deployCovers(sql, graph, caller, call.requirements, name, now);
   const gated =
-    unchecked || started
+    unchecked || started || covered
       ? allowed(sql, graph)
       : gate(
           storage,

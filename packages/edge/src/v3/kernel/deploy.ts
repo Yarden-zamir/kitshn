@@ -2184,6 +2184,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         }),
         output: Schema.Struct({ repoId: Schema.String, replaced: Schema.Boolean }),
         level: "control",
+        withDeploy: true,
         requires: (input) => {
           checkRecipeSize(input);
           return [...new Set(Object.values(input.cards))].map((cardId) => ({

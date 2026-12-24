@@ -19,7 +19,7 @@ A share with one of them works for changes of the map, for deploys, for a new ap
 - New people and machines, and Pause: only an owner decides that.
 - Reading logs and data: no request can show yet what that does.
 - Accounts: no request can show yet what that does.
-- Storing the recipe of a deploy: each deploy sends it at its end, and would ask a second time.
+- Storing a recipe without a deploy: the approvals of a deploy cover its recipe, and only in the same workflow run.
 - Going back in time with the data of a Site: a person confirms it with a passkey on the spot.
 
 If a change needs access in several places, each approver needs that access only where a share asks for their approval.
