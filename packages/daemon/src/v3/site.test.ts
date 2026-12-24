@@ -27,12 +27,11 @@ import {
   siteSocketOf,
   type SitePluginOptions,
 } from "./plugins/site.ts";
-import { bunRunner } from "./run.ts";
 import { C, owner, tempFolder } from "./testkit.ts";
 
 /** The site plugin with an empty grant table, as for a static site. */
 const staticSite = (data: string, more: Partial<SitePluginOptions> = {}) =>
-  sitePlugin({ data, runner: bunRunner, grants: new GrantTable(), access: new AccessTable(), ...more });
+  sitePlugin({ data, grants: new GrantTable(), access: new AccessTable(), ...more });
 
 /** A tar.gz of `files`, packed by tar as the CLI packs a site. */
 async function bundle(files: Record<string, string>): Promise<Uint8Array> {

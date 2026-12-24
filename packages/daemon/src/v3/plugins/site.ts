@@ -36,7 +36,7 @@ import { OLD_ASSET_MS, isHashedAsset, siteFallback, siteNavigation, type SiteSpa
 import type { BackupHook } from "../backup.ts";
 import type { ExitStatus, MachinePlugin, SessionIo } from "../plugin.ts";
 import type { DeployReport, Exposure } from "../protocol.ts";
-import { type Runner, errorText, must } from "../run.ts";
+import { errorText } from "../run.ts";
 import { Hostname, cardOf, decode, readJson, writeJson } from "./common.ts";
 import { SiteRollbackInput as RollbackInput } from "../driver-contracts.ts";
 import { newReleaseTag } from "./compose-release.ts";
@@ -303,7 +303,6 @@ export function serveSite(
 
 export interface SitePluginOptions {
   readonly data: string;
-  readonly runner: Runner;
   /** The grant table: who reaches each site, and the Active Site of a site with `data`. */
   readonly grants: GrantTable;
   readonly access: AccessTable;
@@ -322,7 +321,6 @@ function checkHeaders(headers: Readonly<Record<string, string>>): void {
 
 export function sitePlugin({
   data,
-  runner,
   grants,
   access,
   keys,

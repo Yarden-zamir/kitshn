@@ -10,7 +10,6 @@ import {
   existsSync,
   mkdtempSync,
   openSync,
-  readFileSync,
   readdirSync,
   realpathSync,
   rmSync,
