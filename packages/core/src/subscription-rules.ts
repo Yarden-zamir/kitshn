@@ -54,7 +54,7 @@ export interface SubscriptionShape {
   readonly retry?: unknown;
   readonly catchUp?: unknown;
   readonly offline?: boolean;
-  readonly secrets?: readonly unknown[];
+  readonly secrets?: true | readonly unknown[];
   readonly timeout?: unknown;
   readonly concurrency?: { readonly key?: string };
   readonly debounce?: { readonly key?: string };
