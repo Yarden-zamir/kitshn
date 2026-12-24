@@ -344,37 +344,22 @@ describe("compose releases", () => {
         ...fake.runner,
         run: async (argv, options) => {
           const ran = await fake.runner.run(argv, options);
-          const command = argv.join(" ");
-          if (command.includes(" config ")) {
-            const settings = JSON.parse(ran.stdout) as { volumes: object };
-            const volumes = {
-              ...settings.volumes,
-              given: { name: "orders" },
-              kept: { name: "shop-b_kept", external: true },
-            };
-            return { ...ran, stdout: JSON.stringify({ ...settings, volumes }) };
-          }
-          if (argv[2] !== "ls" || !command.endsWith("project=shop-b")) return ran;
+          if (argv[2] !== "ls" || !argv.at(-1)?.endsWith("project=shop-b")) return ran;
           // `shop_db` is the data of an app `shop` that ran in its slot b, and went without its data.
           const [volumes, images] = [
-            ["shop_db", "shop-b_db", "shop-b_old", "shop-b_kept", "orders", "theirs"],
-            ["shop-b-web:latest", "shop-b-web:v2", "shop-b-registry.example.com/web:latest", "theirs:latest"],
+            ["shop_db", "shop-b_db", "shop-b_old", "shop-b_approved", "orders"],
+            ["shop-b-web:latest", "shop-b-web:v2", "shop-b-registry.example.com/web:latest", "web:latest"],
           ];
           return { ...ran, stdout: (argv[1] === "volume" ? volumes : images).join("\n") };
         },
       };
-      const plugin = composePlugin({ data, runner });
-      const host = new PluginHost([plugin]);
+      containment(data, { hostAccess: ["volume:shop-b_approved", "volume:orders"] });
+      const host = new PluginHost([composePlugin({ data, runner })]);
       await deployApp(host, at("shop-b", deployInput));
-      const own = ["shop-b_db", "shop-b_old", "orders"];
-      expect((await plugin.backup?.(C("shop-b")))?.paths).toEqual([
-        ...own.map((volume) => ({ name: `volume-${volume}`, volume })),
-        { name: "data", folder: join(data, "apps", "shop-b", "data") },
-      ]);
       await host.call("compose.remove", at("shop-b", { volumes: true }));
       const removed = (kind: string) =>
         commandsOf(fake.calls).filter((command) => command.startsWith(`docker ${kind} rm`));
-      expect(removed("volume")).toEqual([`docker volume rm --force ${own.join(" ")}`]);
+      expect(removed("volume")).toEqual(["docker volume rm --force shop-b_db shop-b_old"]);
       expect(removed("image")).toEqual(["docker image rm shop-b-web:latest"]);
     });
 

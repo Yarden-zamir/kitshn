@@ -49,6 +49,7 @@ import {
   type Source,
   activeProjectOf,
   dropSources,
+  labelled,
   keepReleases,
   pinVolumes,
   previousRelease,
@@ -61,7 +62,6 @@ import {
   removeReleases,
   stopProxy,
   rollout,
-  volumesOf,
   withCardLock,
 } from "./compose-release.ts";
 
@@ -692,12 +692,13 @@ export function composePlugin({
       },
     },
     /**
-     * K-1811: the named volumes of the app, its data folder and `mounts`; K-1816: pause only a running app.
+     * K-1811: the named volumes of the app, its data folder and `mounts`; K-1816: pause only a running app. A volume carries the
+     * label of the project that made it, which can be any slot, so the list takes each project of the app.
      */
     async backup(cardId): Promise<BackupHook | null> {
       const app = record(cardId);
       if (app === null) return null;
-      const names = await volumesOf(runner, data, cardId);
+      const names = await labelled(runner, data, cardId, "volume");
       const paths: BackupPath[] = names.map((volume) => ({ name: `volume-${volume}`, volume }));
       for (const name of ["data", "mounts"])
         if (existsSync(join(appFolder(cardId), name)))

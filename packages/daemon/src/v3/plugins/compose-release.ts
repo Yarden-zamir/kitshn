@@ -1267,12 +1267,6 @@ function withoutPreviewParent(config: unknown, preview: PreviewPlan | null): unk
 const sourceFolders = (appFolder: string) =>
   existsSync(appFolder) ? readdirSync(appFolder).filter((entry) => entry.startsWith("src-")) : [];
 
-/** The settings of each release that the app keeps. */
-const keptSettings = (data: string, cardId: CardId): unknown[] =>
-  (readRecord(data, cardId)?.releases ?? []).map((tag) =>
-    readJson<unknown>(join(releasesFolderOf(data, cardId), tag, "compose.yaml"), null),
-  );
-
 /** Deletes a folder of an app. The daemon is not root, so a container deletes what a container wrote there as root. */
 export async function removeFolder(runner: Runner, folder: string): Promise<void> {
   try {
@@ -1291,7 +1285,8 @@ export async function dropSources(
   live?: string,
 ): Promise<void> {
   const folder = appFolderOf(data, cardId);
-  const kept = JSON.stringify(keptSettings(data, cardId));
+  const settings = (tag: string) => readJson<unknown>(join(folder, "releases", tag, "compose.yaml"), null);
+  const kept = JSON.stringify((readRecord(data, cardId)?.releases ?? []).map(settings));
   for (const entry of sourceFolders(folder))
     if (!kept.includes(entry) && join(folder, entry) !== live)
       await removeFolder(runner, join(folder, entry));
@@ -1327,8 +1322,11 @@ export function previousRelease(record: AppRecord | null): string {
   return before;
 }
 
-/** The names of the volumes or images with the label of a project of the app. */
-async function labelled(runner: Runner, data: string, cardId: CardId, kind: "volume" | "image") {
+/**
+ * The names of the volumes or images with the label of a project of the app. `shop-b` is a slot of `shop` and also a
+ * valid id, so one of them can come from an app of before.
+ */
+export async function labelled(runner: Runner, data: string, cardId: CardId, kind: "volume" | "image") {
   const name = kind === "image" ? "{{.Repository}}:{{.Tag}}" : "{{.Name}}";
   const names = new Set<string>();
   for (const project of projectsOf(data, cardId)) {
@@ -1338,22 +1336,6 @@ async function labelled(runner: Runner, data: string, cardId: CardId, kind: "vol
       if (line.trim() !== "") names.add(line.trim());
   }
   return [...names];
-}
-
-/**
- * The named volumes of an app. A volume keeps the label of the slot that made it, and `shop-b` can be an app of its own
- * later. So the name must fit too: `<app>_<key>` from `pinVolumes`, or the one that the settings of a release give. An
- * external volume is never one of the app, because Compose does not remove it either.
- */
-export async function volumesOf(runner: Runner, data: string, cardId: CardId): Promise<string[]> {
-  const settings = keptSettings(data, cardId).flatMap((each) =>
-    Object.values(recordOf(recordOf(each)["volumes"])).map(recordOf),
-  );
-  const named = (name: string, external: boolean) =>
-    settings.some((volume) => volume["name"] === name && (volume["external"] === true) === external);
-  return (await labelled(runner, data, cardId, "volume")).filter(
-    (name) => (name.startsWith(`${projectOf(cardId)}_`) || named(name, false)) && !named(name, true),
-  );
 }
 
 /** Runs Compose commands on each of `projects`, without those of another app. */
@@ -1378,7 +1360,8 @@ export const removeProjects = (
 
 /**
  * Stops every project of an app, without those of another app, and removes its images, its releases and its proxy.
- * `volumes`: also its volumes.
+ * `volumes`: also its volumes. Those are named `<app>_<key>` (`pinVolumes`). Any other one needed an approval, because
+ * it can hold the data of somebody else, so it stays (K-818).
  */
 export async function removeReleases(
   runner: Runner,
@@ -1386,7 +1369,10 @@ export async function removeReleases(
   cardId: CardId,
   volumes: boolean,
 ): Promise<void> {
-  const named = volumes ? await volumesOf(runner, data, cardId) : [];
+  const approved = containments.get(data)?.hostAccess(cardId) ?? [];
+  const named = (volumes ? await labelled(runner, data, cardId, "volume") : []).filter(
+    (name) => name.startsWith(`${projectOf(cardId)}_`) && !approved.includes(`volume:${name}`),
+  );
   await removeProjects(runner, data, cardId, allProjects(cardId), [
     // It removes the volumes without a name. `down --volumes` would take each volume with the label.
     ...(volumes ? [["rm", "--stop", "--force", "--volumes"] as const] : []),

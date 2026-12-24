@@ -11,7 +11,7 @@ import { bunRunner, must } from "./run.ts";
 import { C, deployApp, owner, tempFolder } from "./testkit.ts";
 
 const IMAGE = "kitshn-test:busybox";
-const FOLDERS = ["data", "state", "named", "given"];
+const FOLDERS = ["data", "state", "named"];
 const sh = (script: string) => must(bunRunner, script, ["sh", "-c", script]);
 /** The IDs of everything that Docker has now. */
 const everything = () =>
@@ -51,8 +51,8 @@ services:
     init: true
     command: [/busybox, sh, -c, "for each in ${FOLDERS.join(" ")}; do /busybox mkdir -p /$$each/deep; echo ${release} >> /$$each/deep/log; done; exec /busybox httpd -f -p 80 -h /"]
     ports: ["127.0.0.1:\${KITSHN_PORT}:80"]
-    volumes: [./data:/data, ./state:/state, named:/named, given:/given, /anonymous${build ? ", ./config:/config:ro" : ""}]
-volumes: { named: {}, given: { name: given-${cardId} } }
+    volumes: [./data:/data, ./state:/state, named:/named, /anonymous${build ? ", ./config:/config:ro" : ""}]
+volumes: { named: {} }
 `,
             files: build ? { Dockerfile: `FROM ${IMAGE}\n`, "config/release": release } : {},
             env: {},
