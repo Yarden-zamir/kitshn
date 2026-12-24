@@ -192,7 +192,7 @@ import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.t
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
 import { actionsOf, deployOf, endJob, isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
 import { isStatsOp, seesCard } from "./stats.ts";
-import { isRunOf, nextCheck, runOfExternalId, runsOfCommit, tellGitHub } from "./commit-checks.ts";
+import { nextCheck, runsOfChecks, tellGitHub } from "./commit-checks.ts";
 import { EventEngine, EventError, LEASE_MS, type EndedDelivery } from "./pubsub.ts";
 import { eventInput } from "@kitshn/core/subscription-rules";
 import { isMachineEventOp, opHandlerOutcome, subscriberCaller } from "./event-ops.ts";
@@ -1140,27 +1140,24 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** Whoever presses "Re-run" on GitHub may push to the repo, so the same commit runs again. */
-  private buildAgain({ repoId, check, sha }: Extract<WebhookFact, { kind: "again" }>) {
-    const sql = this.ctx.storage.sql;
-    const run = check === null ? null : runOfExternalId(check);
-    const runs =
-      check === null
-        ? runsOfCommit(sql, repoId, sha)
-        : run !== null && isRunOf(sql, run, repoId)
-          ? [run]
-          : [];
-    const graph = unattendedGraph(sql);
-    const started = runs.filter(
-      (each) =>
-        this.events().replay(graph, each, Date.now(), (placeId) => this.machineStatus(placeId).online) ===
-        null,
-    );
-    if (started.length > 0) {
+  private buildAgain(key: string, { repoId, check, sha }: Extract<WebhookFact, { kind: "again" }>) {
+    const { sql } = this.ctx.storage;
+    const isOnline = (placeId: CardId) => this.machineStatus(placeId).online;
+    let deliveries = 0;
+    for (const run of runsOfChecks(sql, repoId, sha, check))
+      try {
+        this.events().again(unattendedGraph(sql), run, key, Date.now(), isOnline);
+        deliveries += 1;
+      } catch (error) {
+        // It still goes on, or nobody may run it any more.
+        if (!(error instanceof EventError)) throw error;
+      }
+    if (deliveries > 0) {
       this.notifyEnded();
       this.deliveriesDue();
       this.planInBackground(null);
     }
-    return { cards: 0, deliveries: started.length, budget: false };
+    return { cards: 0, deliveries, budget: false };
   }
 
   /** RPC of the Worker: GitHub sent a message with a correct signature that says nothing about a repo. */
@@ -1181,7 +1178,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     fact: WebhookFact,
   ): { readonly cards: number; readonly deliveries: number; readonly budget: boolean } {
     this.githubHeard();
-    if (fact.kind === "again") return this.buildAgain(fact);
+    if (fact.kind === "again") return this.buildAgain(deliveryId, fact);
     const type =
       fact.kind === "pushed"
         ? "github.pushed"
@@ -1592,8 +1589,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           calls: {
             writeCheck: (repoId, request) => writeCheckRun(app, repoId, request, tokens),
             findCheck: (repoId, sha, name, id) => findCheckRun(app, repoId, sha, name, id, tokens),
-            start: async (repoId, { file, ref, inputs }) =>
-              (await dispatchWorkflow(app, repoId, ref, file, inputs, tokens)).run,
+            start: async (repoId, { file, ref, inputs }, before) =>
+              (await dispatchWorkflow(app, repoId, ref, file, inputs, tokens, before)).run,
             started: (repoId, file, ref, since) => dispatchedRuns(app, repoId, file, ref, since, tokens),
             run: (repoId, id) => workflowRun(app, repoId, String(id), tokens),
           },
@@ -6185,7 +6182,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         canRunRecipes: (placeId) =>
           this.machineStatus(placeId).online && !(bridge?.declinedRecipes(placeId) ?? false),
         takesRuns: (placeId) => bridge?.takesRuns(placeId) ?? true,
-        onPrinted: (run, printed) => this.printed.set(run, printed),
+        // An end that comes twice finds its check told already, and nothing would take the log out of memory.
+        onPrinted: (run, printed) => {
+          if (this.checkDue() !== null) this.printed.set(run, printed);
+        },
         onRecipeCapability: (placeId, pinnedRecipes) => {
           if (bridge?.setPinnedRecipes(placeId, pinnedRecipes)) recipeCapabilityDropped = true;
         },

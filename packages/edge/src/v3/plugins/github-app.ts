@@ -98,7 +98,9 @@ async function call(
       messageOf(text),
     );
   }
-  return response.status === 204 ? null : await response.json();
+  // 204 has no body, and the 202 of a cancel may have none.
+  const text = await response.text();
+  return text === "" ? null : (JSON.parse(text) as unknown);
 }
 
 const repositoryId = (repoId: string) => {
@@ -167,21 +169,21 @@ const on =
 
 /**
  * Gives the webhook of the App its address and its secret, and reads what the App and its installations on `repos`
- * (id and `owner/name`) may do. GitHub answers 404 for the webhook of an App that never had an active one. "refused":
+ * (id, and `owner/name` if somebody knows it) may do. GitHub answers 404 for the webhook of an App that never had an active one. "refused":
  * GitHub takes neither the id nor the key.
  */
 export const setUpWebhook = (
   app: GitHubApp,
   url: string,
   secret: string,
-  repos: readonly (readonly [id: string, name: string])[],
+  repos: readonly (readonly [id: string, name: string | null])[],
 ): Promise<AppAnswer | "refused"> => within(SET_UP_MS, (signal) => setUp(app, url, secret, repos, signal));
 
 async function setUp(
   app: GitHubApp,
   url: string,
   secret: string,
-  repos: readonly (readonly [id: string, name: string])[],
+  repos: readonly (readonly [id: string, name: string | null])[],
   signal: AbortSignal,
 ): Promise<AppAnswer | "refused"> {
   const jwt = await appJwt(app);
@@ -196,9 +198,9 @@ async function setUp(
   const active = await call(jwt, "PATCH", "/app/hook/config", hook, signal).then(() => true, on(404, false));
   const held = await Promise.allSettled(
     repos.map(async ([id, name]) => {
-      const found = await call(jwt, "GET", `/repos/${name}/installation`, undefined, signal).catch(
-        on(404, null),
-      );
+      // GitHub leads there from the old name of a repository too.
+      const path = name === null ? `/repositories/${id}` : `/repos/${name}`;
+      const found = await call(jwt, "GET", `${path}/installation`, undefined, signal).catch(on(404, null));
       if (found === null) return [id, null] as const;
       const { account, html_url: settings, suspended_at: suspended, ...grants } = record(found);
       const who = record(account)["login"];
@@ -311,8 +313,11 @@ export async function dispatchWorkflow(
   workflow = "kitshn.yml",
   inputs?: Readonly<Record<string, string>>,
   tokens: Tokens = new Map(),
+  /** Runs when the token is there, directly before GitHub hears of it. An error stops it. */
+  before?: () => void,
 ) {
   return withRepo(app, repoId, ACTIONS, tokens, async ({ token, name, defaultBranch }) => {
+    before?.();
     const ref = branch ?? defaultBranch;
     const file = encodeURIComponent(workflow);
     const answer = await call(token, "POST", `/repos/${name}/actions/workflows/${file}/dispatches`, {

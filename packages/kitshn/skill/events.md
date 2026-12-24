@@ -110,7 +110,7 @@ Each run shows on GitHub as one check of the commit, `kitshn / build` for a subs
 
 - **The log:** the check holds the last part of it. Its link opens the whole log on your map, for whoever may see it.
 - **Notes on lines of the diff:** print them as in GitHub Actions, at most 50: `echo "::error file=src/a.ts,line=3::no such name"`. `warning` and `notice` work too.
-- **Run it again** with **Re-run** on GitHub, or with **Run again** in the Events section if you control the repo card. Every machine gets its chance again.
+- **Run it again** with **Re-run** on GitHub, or with **Run again** in the Events section if you control the repo card. That is a new run with a check and a log of its own, and every machine gets its chance again. For `concurrency` it is the newest run, so `cancel-previous` stops the run that goes on. `debounce` and `throttle` do not count for it.
 - **Everybody who sees the commit reads the check.** Keys show as `[secret]`, paths start at the checkout, and your home folder is `~`. Whatever else the command prints near its end is public in a public repo.
 - The check needs **Checks (write)** of the GitHub App. If you subscribe yourself and not through a deploy of the repo, it also needs `control` on the card. Without them the run goes on, and nothing shows on the commit.
 
@@ -129,6 +129,8 @@ build: subscribe({
 
 It starts when every machine of `runOn` is offline, when none starts the run within five minutes, or when each one gave it back or was lost. It never starts after the command failed. The same check shows the workflow and takes over its result. **Stop** stops the workflow too.
 
+The five minutes do not count while the run waits for its room in a `queue`. `startTimeout` sets another time.
+
 This `.github/workflows/build.yml` is the fallback, and it also checks the pull requests of strangers, which kitshn never runs:
 
 ```yaml
@@ -141,7 +143,7 @@ on:
 jobs:
   build:
     # Our own pull requests build through kitshn.
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.fork
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -152,7 +154,7 @@ jobs:
       - run: scripts/build.sh
 ```
 
-- The inputs are `sha`, and `branch` for a push, `tag` for a tag or `pr` for a pull request. `kitshn check` and a deploy say when the file, the trigger or an input is missing.
+- The inputs are `sha`, and `branch` for a push, `tag` for a tag or `pr` for a pull request. `kitshn check` and a deploy say when the file, the trigger or an input is missing, or when the workflow requires an input that kitshn does not send.
 - GitHub runs the version of the workflow on the branch of the event, and for a tag the one on the default branch. The file must also be on the default branch.
 - Give the job another name than the check of kitshn. GitHub counts a skipped job as passed.
 - The workflow does the whole job. kitshn puts no `files` of it into a release.
@@ -194,7 +196,7 @@ mac_app: subscribe({
 - **The run fails** if a pattern finds no file, if two files get the same name in the release, or if a link leaves the checkout. Then nothing goes up.
 - **The release** is the one of the tag. If there is none, kitshn makes it, as a pre-release if the tag has a `-`, like `v1.2.0-nightly`. kitshn never touches a draft, and cannot add files to the published release of a repo with immutable releases.
 - **A file with the same name is replaced.** The old one stays until the new one is there.
-- **One run at a time for each tag.** A newer event of the same tag stops the older run, and a run that you start again waits for the one that goes on. With your own `concurrency`, a newer event does what you say there. Its `key` cannot be `sha`.
+- **One run at a time for each tag.** A newer event of the same tag, or **Run again**, stops the older run and starts when that is gone. With your own `concurrency`, it does what you say there. Its `key` cannot be `sha`.
 - If GitHub has a fault, kitshn tries a few more times. After that the run fails and names the file. **Run again** in the Events section builds again.
 - `timeout` counts only for the script. An upload ends when nothing moves for two minutes.
 - If the tag moved to another commit since, nothing goes up.
@@ -321,7 +323,7 @@ export default defineApp(
 
 ## In the map
 
-The panel of a card has an Events section: the subscriptions about the card or its Room, what each runs and where, and the deliveries of the card's events with their state (`pending`, `running`, `succeeded`, `failed`, `dead`, `canceled`, `dropped`), attempts and error. An upload also shows the name and size of the file. You can cancel open work. The run of a commit shows the words of its check, and a link to GitHub Actions if it runs there. **Run again** starts it again for whoever controls the card. The subscriber can replay any other failed, dead, canceled or dropped delivery of the current version after its handler stops. You can delete a subscription that you own or whose card you control. Only its subscriber sees a command.
+The panel of a card has an Events section: the subscriptions about the card or its Room, what each runs and where, and the deliveries of the card's events with their state (`pending`, `running`, `succeeded`, `failed`, `dead`, `canceled`, `dropped`), attempts and error. An upload also shows the name and size of the file. You can cancel open work. The run of a commit shows the words of its check, and a link to GitHub Actions if it runs there. **Run again** starts a new run of the same commit for whoever controls the card. The subscriber can replay any other failed, dead, canceled or dropped delivery of the current version after its handler stops. You can delete a subscription that you own or whose card you control. Only its subscriber sees a command.
 
 Use `kitshn op deliveries.list` to see earlier versions and retired deliveries for seven days. Each execution lists its attempt, owner, target, times and outcome. A canceled delivery accepts no more work. An execution with state `stopping` still awaits confirmation. When the row budget runs out, kitshn resumes due work at midnight UTC.
 

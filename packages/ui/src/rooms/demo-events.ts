@@ -372,18 +372,26 @@ export function demoEvents(
         (row.state === "succeeded" && row.check === undefined)
       )
         return refuse("Only a delivery that failed, died, was canceled or dropped runs again.");
-      change(deliveryId, {
-        state: "pending",
-        snoozes: 0,
-        error: null,
-        nextAt: Date.now(),
-        ...(row.check && {
-          fallback: false,
-          target: "machine",
-          placeId: null,
-          check: { title: "Waits for a machine" },
-        }),
-      });
+      const at = Date.now();
+      const fresh = { state: "pending", snoozes: 0, error: null, nextAt: at } as const;
+      if (row.check === undefined) {
+        change(deliveryId, fresh);
+        return ok;
+      }
+      const run: DeliveryView = {
+        ...row,
+        ...fresh,
+        id: `${deliveryId}-${at}`,
+        attempt: 0,
+        executions: [],
+        target: "machine",
+        fallback: false,
+        placeId: null,
+        check: { title: "Waits for a machine" },
+        createdAt: at,
+        updatedAt: at,
+      };
+      state = { ...state, deliveries: [run, ...state.deliveries] };
       return ok;
     },
     async cancel(deliveryId) {

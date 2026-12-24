@@ -1,7 +1,13 @@
 // What a command printed, for the check of its commit (events/commit-check): the end of its log, and a note for each
 // `::error file=…,line=…::…`, `warning` or `notice`, as GitHub Actions reads them. The job-shim masked the values
 // already. Everybody may read the commit, so no path tells where this machine keeps the checkout or who uses it.
-import { MAX_LOG_TAIL_BYTES, MAX_NOTES, type Printed } from "@kitshn/core";
+import {
+  MAX_LOG_TAIL_BYTES,
+  MAX_NOTES,
+  expandSecretVariants,
+  scrubSecrets,
+  type Printed,
+} from "@kitshn/core";
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { stripVTControlCharacters } from "node:util";
@@ -20,17 +26,17 @@ const unescaped = (text: string) =>
     .replaceAll("%25", "%");
 const upTo = (text: string, length: number) => text.slice(0, length).toWellFormed();
 
-function noteOf(line: string): Note | null {
+function noteOf(line: string, read: (text: string) => string): Note | null {
   const [, level, rest = "", said = ""] = COMMAND.exec(line) ?? [];
   if (level === undefined) return null;
   const values = new Map(
     rest.split(",").map((each) => {
       const at = each.indexOf("=");
-      return [each.slice(0, at).trim(), unescaped(each.slice(at + 1).trim())] as const;
+      return [each.slice(0, at).trim(), read(each.slice(at + 1).trim())] as const;
     }),
   );
   const path = (values.get("file") ?? "").replaceAll("\\", "/").replace(/^(\.\/)+/, "");
-  const message = upTo(unescaped(said).trim(), 2000);
+  const message = upTo(read(said).trim(), 2000);
   // GitHub refuses the whole check for a path outside the repository.
   if (path === "" || path.length > 500 || /^([/~]|[A-Za-z]:)|(^|\/)\.\.(\/|$)/.test(path) || message === "")
     return null;
@@ -65,15 +71,19 @@ const formsOf = (folder: string) => {
 
 /** Reads the output of one command in the checkout `folder` as it comes, and keeps only its end. */
 export class PrintedLog {
-  readonly #lines: string[] = [];
-  #bytes = 0;
+  #log = "";
+  /** The start of the log is not there any more. */
+  #cut = false;
   readonly #notes: Note[] = [];
   /** The line that each stream did not end yet, so two streams never mix inside one line. */
   readonly #open = { stdout: "", stderr: "" };
   readonly #decoders = { stdout: new TextDecoder(), stderr: new TextDecoder() };
   readonly #paths: readonly (readonly [RegExp, string])[];
 
-  constructor(folder: string, home = homedir()) {
+  readonly #values: readonly string[];
+
+  constructor(folder: string, maskValues: readonly string[], home = homedir()) {
+    this.#values = expandSecretVariants(maskValues);
     // A name that goes on is another folder.
     const end = "(?![A-Za-z0-9_-])";
     this.#paths = [
@@ -91,36 +101,26 @@ export class PrintedLog {
   readonly take = (bytes: Uint8Array, stream: "stdout" | "stderr") => {
     const text = this.#open[stream] + this.#decoders[stream].decode(bytes, { stream: true });
     const lines = text.split("\n");
-    this.#open[stream] = lines.pop()!.slice(-MAX_LOG_TAIL_BYTES);
+    this.#open[stream] = this.#last(lines.pop()!, 2 * MAX_LOG_TAIL_BYTES);
     for (const line of lines) this.#keep(line);
   };
 
-  #keep(raw: string) {
-    const line = raw.slice(-MAX_LOG_TAIL_BYTES);
-    this.#lines.push(line);
-    this.#bytes += Buffer.byteLength(line) + 1;
-    // Twice the size, so a long log is not cut at each line.
-    if (this.#bytes > 2 * MAX_LOG_TAIL_BYTES) this.#cut();
+  #last(text: string, length: number) {
+    if (text.length > length) this.#cut = true;
+    return text.slice(-length);
+  }
+
+  #keep(line: string) {
+    this.#log += `${line}\n`;
+    // A long log is not cut at each line. Twice the size is there in the end, because a clean line is shorter.
+    if (this.#log.length > 4 * MAX_LOG_TAIL_BYTES) this.#log = this.#last(this.#log, 2 * MAX_LOG_TAIL_BYTES);
     if (this.#notes.length >= MAX_NOTES || !line.includes("::")) return;
-    const note = noteOf(this.clean(line));
+    const note = noteOf(this.#plain(line), (text) => this.#masked(unescaped(text)));
     if (note !== null) this.#notes.push(note);
   }
 
-  #cut() {
-    let from = this.#lines.length;
-    let bytes = 0;
-    while (from > 0) {
-      const next = Buffer.byteLength(this.#lines[from - 1]!) + 1;
-      if (bytes + next > MAX_LOG_TAIL_BYTES + 1) break;
-      bytes += next;
-      from -= 1;
-    }
-    this.#lines.splice(0, from);
-    this.#bytes = bytes;
-  }
-
   /** One line as a terminal shows it in the end, a progress bar wrote over itself, and without the folders of this machine. */
-  clean(line: string) {
+  #plain(line: string) {
     let text = stripVTControlCharacters(line).replace(/\r+$/, "");
     text = text.slice(text.lastIndexOf("\r") + 1);
     for (const [path, says] of this.#paths) text = text.replaceAll(path, says);
@@ -128,15 +128,27 @@ export class PrintedLog {
     return text.replaceAll(/[\0-\x08\x0b-\x1f\x7f]/g, "").toWellFormed();
   }
 
+  /** The job-shim masked what the command wrote. A value with a control character in it is whole only now. */
+  #masked = (text: string) => scrubSecrets(text, this.#values);
+
+  readonly clean = (line: string) => this.#masked(this.#plain(line));
+
   end(): Printed {
     for (const stream of ["stdout", "stderr"] as const) {
       const rest = this.#open[stream] + this.#decoders[stream].decode();
       this.#open[stream] = "";
       if (rest !== "") this.#keep(rest);
     }
-    this.#cut();
-    const log = this.#lines.map((line) => this.clean(line)).join("\n");
-    // A path that got shorter leaves room, and a home with a short name can make it longer.
-    return { log: log.slice(-MAX_LOG_TAIL_BYTES).trim(), notes: [...this.#notes] };
+    const lines = this.#log.split("\n").map((line) => this.#plain(line));
+    const all = Buffer.from(this.#masked(lines.join("\n")).trim());
+    let from = Math.max(0, all.length - MAX_LOG_TAIL_BYTES);
+    // Never the second half of a character.
+    while ((all[from]! & 0xc0) === 0x80) from += 1;
+    const log = all.toString("utf8", from);
+    // What is left of a line that was cut starts in the middle of a word, so only a line alone keeps that.
+    return {
+      log: this.#cut || from > 0 ? log.slice(log.indexOf("\n") + 1) : log,
+      notes: [...this.#notes],
+    };
   }
 }

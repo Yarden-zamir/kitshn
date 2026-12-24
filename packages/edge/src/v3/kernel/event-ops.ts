@@ -12,7 +12,6 @@ import {
   eventOps,
   isEventOpName,
   machinePlace,
-  repoIdOf,
   type CardId,
   type ChangeId,
   type SubscriptionSpec,
@@ -277,17 +276,12 @@ async function credentials(
   if (held.row.target !== "machine") throw fenced();
   if (lease.release === true && spec.files === undefined)
     throw refused("This subscription puts no files into a release.");
-  const problem = deliveryProblem(graph, held.sub, held.row, now, placeId);
-  if (problem !== null) throw refused(`Refused: ${problem}`);
-  const event = JSON.parse(held.row.event) as EventEnvelope;
-  /** Somebody can link the card to another repository while its run waits or goes on. */
-  const mustBeItsRepo = (current: Graph) => {
-    const card = current.cards.get(event.subject);
-    const { repo: name, repoId } = event.data as EventPayload<"github.tagged">;
-    if (oneChance(spec) && card !== undefined && repoIdOf(card) !== repoId)
-      throw refused(`${event.subject} belongs to another repository now, and this event is from ${name}.`);
+  const mayRun = (current: Graph, { sub, row }: typeof held, at: number) => {
+    const problem = deliveryProblem(current, sub, row, at, placeId);
+    if (problem !== null) throw refused(`Refused: ${problem}`);
   };
-  mustBeItsRepo(graph);
+  mayRun(graph, held, now);
+  const event = JSON.parse(held.row.event) as EventEnvelope;
   if (runAs === undefined)
     throw new OpFailure("not-found", "This kitshn reads no credentials of deliveries.");
   const secrets: Record<string, string> = {};
@@ -322,13 +316,8 @@ async function credentials(
   // The runs above awaited, so the lease may have ended meanwhile: its holder gets the credentials, nobody else.
   const at = Date.now();
   const still = engine.held(placeId, lease, at);
-  if (
-    still === null ||
-    pauseModeOf(sql) !== "off" ||
-    deliveryProblem(unattendedGraph(sql), still.sub, still.row, at, placeId) !== null
-  )
-    throw fenced();
-  mustBeItsRepo(unattendedGraph(sql));
+  if (still === null || pauseModeOf(sql) !== "off") throw fenced();
+  mayRun(unattendedGraph(sql), still, at);
   return { secrets, secretKeys: [...secretKeys], repo };
 }
 
@@ -619,13 +608,20 @@ function run(
       // A replay runs the subscriber's handler again under its Wires: only the subscriber starts that.
       if (!shared && sub.owner !== caller.memberId)
         throw refused("Only its subscriber replays a delivery; a controller of the subject may cancel it.");
-      const problem =
+      if (name === "deliveries.replay" && shared)
+        return plain({
+          deliveryId: engine.again(graph, input.deliveryId, crypto.randomUUID(), now, isOnline),
+        });
+      const changed =
         name === "deliveries.replay"
-          ? engine.replay(graph, input.deliveryId, now, isOnline)
-          : engine.cancel(input.deliveryId, now, `Canceled by ${caller.memberId}.`)
-            ? null
-            : `Delivery ${input.deliveryId} is ${found.row.state}; only an open one cancels.`;
-      if (problem !== null) throw invalid(problem);
+          ? engine.replay(input.deliveryId, now)
+          : engine.cancel(input.deliveryId, now, `Canceled by ${caller.memberId}.`);
+      if (!changed)
+        throw invalid(
+          name === "deliveries.replay"
+            ? `Delivery ${input.deliveryId} is ${found.row.state}; only one that failed, died, was canceled or dropped runs again.`
+            : `Delivery ${input.deliveryId} is ${found.row.state}; only an open one cancels.`,
+        );
       return plain({});
     }
     case "deliveries.claim": {

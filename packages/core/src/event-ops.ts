@@ -460,9 +460,10 @@ export const eventOps = {
   }),
   "deliveries.replay": defineEventOp({
     input: Schema.Struct({ deliveryId: Id }),
-    output: Schema.Struct({}),
+    /** The new run of a commit. */
+    output: Schema.Struct({ deliveryId: Schema.optionalKey(Id) }),
     description:
-      "Run a delivery that ended (failed, dead, canceled or dropped) once more, with fresh attempts. A run that builds a commit starts again for whoever controls the card, also after it passed.",
+      "Run a delivery that ended (failed, dead, canceled or dropped) once more, with fresh attempts. Whoever controls the card builds a commit again, also after it passed, and that is a new run (deliveryId).",
   }),
   "deliveries.cancel": defineEventOp({
     input: Schema.Struct({ deliveryId: Id }),

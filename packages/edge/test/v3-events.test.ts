@@ -94,7 +94,11 @@ const withWorld = <R>(body: (world: World) => R) =>
     }
     store.putCard(
       sql,
-      fixture("app", { roomId: "team", placeId: MAC, capabilities: { workload: { driver: "compose" } } }),
+      fixture("app", {
+        roomId: "team",
+        placeId: MAC,
+        capabilities: { workload: { driver: "compose", repoId: "42" } },
+      }),
     );
     store.putMember(sql, {
       id: ANA,
@@ -176,8 +180,14 @@ const withWorld = <R>(body: (world: World) => R) =>
 const claim = (world: World, place: CardId, now = NOW) =>
   world.engine.claim(loadGraph(world.sql), place, now, world.isOnline);
 
-const replay = (world: World, id: string, now: number) =>
-  world.engine.replay(loadGraph(world.sql), id, now, world.isOnline);
+/** "Run again" of a build. Answers its new run, or why there is none. */
+const again = (world: World, id: string, now: number, key: string = crypto.randomUUID()): string => {
+  try {
+    return world.engine.again(loadGraph(world.sql), id, key, now, world.isOnline);
+  } catch (error) {
+    return (error as Error).message;
+  }
+};
 
 describe("publishing", () => {
   it("reads and writes nothing for an event that nobody subscribes to", () =>
@@ -428,7 +438,7 @@ describe("leases (Kleppmann fencing)", () => {
       const lease = { ...leaseOf(current), checkpoint: { step: 2 } };
       world.engine.cancel(current.row.id, NOW + 1, "cancel");
       expect(world.engine.complete(PI, lease, { _tag: "ack" }, NOW + 2)).toBe("fenced");
-      expect(replay(world, current.row.id, NOW + 2)).not.toBeNull();
+      expect(world.engine.replay(current.row.id, NOW + 2)).toBe(false);
       expect(world.engine.complete(MAC, lease, { _tag: "retry" }, NOW + 3)).toBe("fenced");
       expect(world.engine.delivery(current.row.id)?.view).toMatchObject({
         state: "canceled",
@@ -446,7 +456,7 @@ describe("leases (Kleppmann fencing)", () => {
       world.engine.complete(MAC, { deliveryId: leased.row.id, attempt: 1 }, { _tag: "retry" }, NOW);
       expect(world.row(leased.row.id)["state"]).toBe("failed");
       expect(world.engine.cancel(leased.row.id, NOW, "x")).toBe(false);
-      expect(replay(world, leased.row.id, NOW + 1)).toBeNull();
+      expect(world.engine.replay(leased.row.id, NOW + 1)).toBe(true);
       expect(world.row(leased.row.id)).toMatchObject({
         state: "pending",
         attempt: 1,
@@ -456,7 +466,7 @@ describe("leases (Kleppmann fencing)", () => {
       // The attempt count stays, so the old lease stays fenced; the new lease is attempt 2.
       expect(claim(world, MAC, NOW + 1)?.row.attempt).toBe(2);
       expect(world.engine.cancel(leased.row.id, NOW + 2, "no more")).toBe(true);
-      expect(replay(world, leased.row.id, NOW + 3)).not.toBeNull();
+      expect(world.engine.replay(leased.row.id, NOW + 3)).toBe(false);
       const second = { deliveryId: leased.row.id, attempt: 2 };
       expect(world.engine.stopped(PI, second, NOW + 3)).toBe("fenced");
       expect(world.engine.stopped(MAC, second, NOW + 3)).toBe("ok");
@@ -465,7 +475,7 @@ describe("leases (Kleppmann fencing)", () => {
         "failed",
         "canceled",
       ]);
-      expect(replay(world, leased.row.id, NOW + 2 + DELIVERIES_KEPT_MS)).toBeNull();
+      expect(world.engine.replay(leased.row.id, NOW + 2 + DELIVERIES_KEPT_MS)).toBe(true);
       expect(world.engine.tick(NOW + 3 + 2 * DELIVERIES_KEPT_MS, () => loadGraph(world.sql)).pruned).toBe(0);
     }));
 });
@@ -1002,7 +1012,7 @@ describe("the review fixes of the engine", () => {
       world.publish({});
       const leased = claim(world, MAC)!;
       world.engine.complete(MAC, leaseOf(leased), { _tag: "ack" }, NOW);
-      expect(replay(world, leased.row.id, NOW + 1)).not.toBeNull();
+      expect(world.engine.replay(leased.row.id, NOW + 1)).toBe(false);
     }));
 
   it("keeps the newest event for catchUp, and debounces no retry", () =>
@@ -1070,7 +1080,7 @@ describe("the review fixes of the engine", () => {
         ),
       ).toBe("ok");
       expect(world.row(first.row.id)).toMatchObject({ state: "failed" });
-      expect(replay(world, first.row.id, NOW + 1)).toBeNull();
+      expect(world.engine.replay(first.row.id, NOW + 1)).toBe(true);
       expect(world.row(first.row.id)).toMatchObject({
         state: "pending",
         attempt: MAX_SNOOZES + 1,
@@ -1743,13 +1753,13 @@ describe("a command as a Job", () => {
       expect(world.engine.delivery(run.row.id)?.view.nextAt).toBeNull();
       world.engine.tick(NOW + LEASE_MS - 1, () => loadGraph(world.sql));
       expect(store.getJob(world.sql, id)?.state).toBe("running");
-      expect(replay(world, run.row.id, NOW + 2000)).not.toBeNull();
+      expect(world.engine.replay(run.row.id, NOW + 2000)).toBe(false);
       const restarted = new EventEngine(world.storage);
       restarted.tick(NOW + LEASE_MS, () => loadGraph(world.sql));
       expect(store.getJob(world.sql, id)).toMatchObject({ state: "canceled", endedAt: NOW + LEASE_MS });
       expect(restarted.delivery(run.row.id)?.view.executions).toMatchObject([{ state: "canceled" }]);
       expect(restarted.nextDue(NOW + LEASE_MS)).toBeNull();
-      expect(replay(world, run.row.id, NOW + LEASE_MS)).toBeNull();
+      expect(world.engine.replay(run.row.id, NOW + LEASE_MS)).toBe(true);
       // A revoked right and an edit stop a run the same way.
       const second = claim(world, MAC, NOW + LEASE_MS)!;
       world.subscribe({}, "s1");
@@ -1903,11 +1913,12 @@ describe("a command as a Job", () => {
         "fenced",
       );
       // Running it again gives each machine a new chance.
-      expect(replay(world, first.row.id, late)).toBeNull();
-      const again = claim(world, MAC, late)!;
-      expect(again.row.attempt).toBe(3);
-      end(world, again, { _tag: "not-started", reason: "git fetch failed: no network." }, late);
-      expect(world.row(first.row.id).error).toBe("mac could not start it: git fetch failed: no network.");
+      const second = again(world, first.row.id, late);
+      expect(world.row(first.row.id)["state"]).toBe("failed");
+      const next = claim(world, MAC, late)!;
+      expect(next.row).toMatchObject({ id: second, attempt: 1 });
+      end(world, next, { _tag: "not-started", reason: "git fetch failed: no network." }, late);
+      expect(world.row(second).error).toBe("mac could not start it: git fetch failed: no network.");
       // Whoever sees the app reads its Jobs, and only who controls it reads the reason.
       expect(jobs(world).at(-1)).toMatchObject({
         state: "canceled",
@@ -1915,7 +1926,7 @@ describe("a command as a Job", () => {
       });
       world.online.delete(PI);
       strand(world, late);
-      expect(world.row(first.row.id)).toMatchObject({
+      expect(world.row(second)).toMatchObject({
         state: "failed",
         error: expect.stringContaining("no network. pi is offline."),
       });
@@ -1926,7 +1937,10 @@ describe("a command as a Job", () => {
       build(world);
       world.publish(tagged());
       const first = claim(world, MAC)!;
-      store.putCard(world.sql, fixture("app", { roomId: "team" }));
+      store.putCard(
+        world.sql,
+        fixture("app", { roomId: "team", capabilities: { workload: { repoId: "42" } } }),
+      );
       store.deleteMember(world.sql, "leaf-mac");
       store.deleteCard(world.sql, MAC);
       world.online.delete(MAC);
@@ -2094,14 +2108,15 @@ describe("a command as a Job", () => {
       expect(world.engine.stopped(MAC, leaseOf(old), NOW)).toBe("ok");
       const newest = claim(world, MAC)!;
       expect(newest.row.event_id).toBe("a2");
-      // "Run again" during a run waits for it too.
-      expect(replay(world, old.row.id, NOW)).toBeNull();
+      // The run that a person starts is the newest one, and it waits for the older one too.
+      const second = again(world, old.row.id, NOW);
+      expect(world.row(newest.row.id)["state"]).toBe("canceled");
       expect(claim(world, MAC)).toBeNull();
-      end(world, newest, exited(1));
-      expect(claim(world, MAC)?.row.id).toBe(old.row.id);
+      expect(world.engine.stopped(MAC, leaseOf(newest), NOW)).toBe("ok");
+      expect(claim(world, MAC)?.row).toMatchObject({ id: second, event: expect.stringContaining('"a10') });
     }));
 
-  it("waits for the workflow of the same tag too, and takes the key of the tag when it runs again", () =>
+  it("waits for the workflow of the same tag too, and so does a run that a person starts", () =>
     withWorld((world) => {
       build(world, { files, fallback: "build.yml" });
       world.online.clear();
@@ -2114,11 +2129,11 @@ describe("a command as a Job", () => {
       expect(world.engine.stopped(PLACE_EDGE_ID, leaseOf(old), NOW + 2)).toBe("ok");
       const newest = claim(world, MAC, NOW + 2)!;
       expect(newest.row.event_id).toBe("a2");
-      expect(replay(world, old.row.id, NOW + 3)).toBeNull();
-      expect(world.row(old.row.id)["concurrency_key"]).toBe(newest.row["concurrency_key"]);
-      // So the next event of the tag stops both.
+      const second = again(world, old.row.id, NOW + 3);
+      expect(world.row(second)["concurrency_key"]).toBe(newest.row["concurrency_key"]);
+      // So the next event of the tag stops it.
       world.publish(moved("a3"), NOW + 4);
-      expect([old, newest].map(({ row }) => world.row(row.id)["state"])).toEqual(["canceled", "canceled"]);
+      expect([newest.row.id, second].map((id) => world.row(id)["state"])).toEqual(["canceled", "canceled"]);
     }));
 
   it("waits for a run that never answers only as long as its lease", () =>
@@ -2273,10 +2288,12 @@ describe("a run that no machine takes", () => {
     return row!;
   };
   const told = (world: World, id: string) => checkView(world.sql, id)?.title;
-  const exit75 = { _tag: "exited", code: 75, signal: null } as const;
+  const exited = (code: number) => ({ _tag: "exited", code, signal: null }) as const;
+  const end = (world: World, run: NonNullable<ReturnType<typeof claim>>, how: RunEnd, now = NOW) =>
+    world.engine.complete(MAC, leaseOf(run), how, now);
   const giveBack = (world: World, place: CardId, now = NOW) => {
     const run = claim(world, place, now)!;
-    world.engine.complete(place, leaseOf(run), exit75, now);
+    world.engine.complete(place, leaseOf(run), exited(75), now);
     world.engine.endStranded(now, () => loadGraph(world.sql), world.isOnline);
   };
   const tick = (world: World, now: number) => world.engine.tick(now, () => loadGraph(world.sql));
@@ -2367,9 +2384,12 @@ describe("a run that no machine takes", () => {
       expect(world.row(second.row.id)["state"]).toBe("canceled");
       expect(claim(world, PLACE_EDGE_ID, NOW + 2)?.row.event_id).toBe("t-3");
       // The workflow still runs until GitHub took the stop.
-      expect(replay(world, second.row.id, NOW + 3)).toContain("still stops");
+      expect(again(world, second.row.id, NOW + 3)).toContain("still stops");
       world.engine.stopped(PLACE_EDGE_ID, leaseOf(second), NOW + 3);
-      expect(replay(world, second.row.id, NOW + 3)).toBeNull();
+      const newest = again(world, second.row.id, NOW + 3);
+      expect(world.row(newest)).toMatchObject({ target: "edge-fallback", state: "pending" });
+      // It is the newest run now, and it stopped the one of the newer event.
+      expect(world.rows().map(({ state }) => state)).toEqual(["canceled", "canceled", "canceled", "pending"]);
     }));
 
   it("builds a commit again as the subscription says now, also one that passed, and with every machine", () =>
@@ -2381,18 +2401,87 @@ describe("a run that no machine takes", () => {
       world.engine.complete(PI, leaseOf(run), { _tag: "exited", code: 0, signal: null }, NOW);
       expect(only(world)["state"]).toBe("succeeded");
       build(world, { timeout: 60_000 });
-      expect(replay(world, run.row.id, NOW + 1)).toBeNull();
-      expect(claim(world, MAC, NOW + 1)?.sub.spec.timeout).toBe(60_000);
-      world.engine.cancel(run.row.id, NOW + 2, "x");
-      world.engine.stopped(MAC, { deliveryId: run.row.id, attempt: 3 }, NOW + 2);
+      const second = again(world, run.row.id, NOW + 1, "k-1");
+      // The same call once more starts none.
+      expect(again(world, run.row.id, NOW + 1, "k-1")).toContain("runs again already");
+      expect(claim(world, MAC, NOW + 1)).toMatchObject({
+        row: { id: second, attempt: 1 },
+        sub: { spec: { timeout: 60_000 } },
+      });
+      // The first run keeps its end, its check and its log.
+      expect(world.row(run.row.id)["state"]).toBe("succeeded");
+      expect(told(world, run.row.id)).toBe("Passed");
+      expect(again(world, second, NOW + 1)).toContain("only one that ended");
+      world.engine.complete(MAC, { deliveryId: second, attempt: 1 }, exited(1), NOW + 2);
+      // Without a machine it fails as visibly as the first time.
       world.online.clear();
-      expect(replay(world, run.row.id, NOW + 3)).toBe("No machine is online that can run it.");
+      const third = again(world, second, NOW + 3);
+      expect(world.row(third)).toMatchObject({ state: "failed" });
+      expect(told(world, third)).toBe("No machine could run it");
       build(world, FALLBACK);
-      expect(replay(world, run.row.id, NOW + 3)).toBeNull();
-      expect(claim(world, PLACE_EDGE_ID, NOW + 3)?.target.kind).toBe("edge-fallback");
-      world.engine.endWorkflow(run.row.id, "succeeded", null, NOW + 4);
+      expect(world.row(again(world, third, NOW + 3))["target"]).toBe("edge-fallback");
       build(world, { where: { subject: "app", match: { tag: "w*" } } });
-      expect(replay(world, run.row.id, NOW + 5)).toContain("no longer takes its event");
+      expect(again(world, run.row.id, NOW + 5)).toContain("no longer takes its event");
+      expect(again(world, "nope", NOW + 5)).toContain("is gone");
+    }));
+
+  it("starts a build that a person asks for past debounce and throttle, and counts it for neither", () =>
+    withWorld((world) => {
+      build(world, {
+        debounce: { period: 10_000 },
+        throttle: { limit: 2, period: 60 * 60_000 },
+      });
+      world.publish(tagged("t-1"), NOW);
+      const first = claim(world, MAC, NOW + 10_000)!;
+      end(world, first, exited(1), NOW + 10_000);
+      const second = again(world, first.row.id, NOW + 11_000);
+      expect(world.row(second)["next_at"]).toBe(NOW + 11_000);
+      // The next event waits its time, and it neither drops that run nor finds the limit spent.
+      expect(world.publish(tagged("t-2"), NOW + 12_000)).toMatchObject({ deliveries: 1 });
+      expect(world.row(second)["state"]).toBe("pending");
+      expect(world.publish(tagged("t-3"), NOW + 13_000)).toMatchObject({ deliveries: 0 });
+    }));
+
+  it("moves the time for the fallback while an older run has its room, and only then", () =>
+    withWorld((world) => {
+      build(world, { ...FALLBACK, startTimeout: 1000, concurrency: { mode: "queue" }, runOn: "mac" });
+      world.publish(tagged("t-1"), NOW);
+      const first = claim(world, MAC)!;
+      world.publish(tagged("t-2"), NOW);
+      const second = () => world.rows()[1]!;
+      tick(world, NOW + 1000);
+      // Each look costs a write, so a short time does not mean one each second.
+      expect(second()).toMatchObject({ target: "machine", state: "pending", start_by: NOW + 61_000 });
+      end(world, first, exited(0), NOW + 2000);
+      const next = claim(world, MAC, NOW + 2000)!;
+      expect(next.row.id).toBe(second()["id"]);
+      world.publish(tagged("t-3"), NOW + 3000);
+      end(world, next, exited(0), NOW + 3000);
+      tick(world, NOW + 4000);
+      expect(world.rows()[2]).toMatchObject({ target: "edge-fallback", state: "pending" });
+    }));
+
+  it("ends a run whose card belongs to another repository now, before a machine or GitHub gets it", () =>
+    withWorld((world) => {
+      build(world, FALLBACK);
+      world.publish(tagged("t-1"));
+      const running = claim(world, MAC)!;
+      world.publish(tagged("t-2"));
+      const relink = (repo: string, repoId: string) =>
+        store.putCard(
+          world.sql,
+          fixture("app", { roomId: "team", capabilities: { repo: { repo, repoId } } }),
+        );
+      relink("ann/other", "43");
+      const error = "app belongs to another repository now, and this event is from ann/site.";
+      expect(claim(world, MAC)).toBeNull();
+      expect(world.engine.heartbeat(loadGraph(world.sql), MAC, leaseOf(running), NOW)).toBe("canceled");
+      expect(world.rows()).toMatchObject([
+        { state: "dead", error },
+        { state: "dead", error },
+      ]);
+      world.engine.stopped(MAC, leaseOf(running), NOW);
+      expect(again(world, running.row.id, NOW)).toBe(error);
     }));
 
   it("keeps with catchUp only the newest commit, and the older one says so", () =>
@@ -2722,7 +2811,7 @@ describe("subscription versions and executions", () => {
       expect(first.execution).toMatchObject({ commandId: "intent", parentExecutionId: "root" });
       world.publish({ causationId: first.row.id, depth: 1 });
       world.engine.complete(MAC, leaseOf(first), { _tag: "term", reason: "done" }, NOW);
-      expect(replay(world, first.row.id, NOW + 1)).toBeNull();
+      expect(world.engine.replay(first.row.id, NOW + 1)).toBe(true);
       const child = claim(world, MAC, NOW + 1)!;
       expect(claim(world, MAC, NOW + 1)?.execution.attempt).toBe(2);
       expect(world.engine.delivery(child.row.id)?.view.executions[0]).toMatchObject({
@@ -2806,7 +2895,7 @@ describe("subscription versions and executions", () => {
         state: "canceled",
         executions: [{ ...active.execution, state: "succeeded", endedAt: NOW }],
       });
-      expect(replay(world, active.row.id, NOW)).not.toBeNull();
+      expect(world.engine.replay(active.row.id, NOW)).toBe(false);
       expect(restart.delivery(done.row.id)?.view).toMatchObject({
         state: "succeeded",
         subscriptionVersion: 1,
