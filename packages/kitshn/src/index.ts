@@ -792,7 +792,7 @@ interface Previews {
 export type MemorySize = `${number}${"k" | "m" | "g"}`;
 
 /**
- * K-906: one cap for all the previews of a Compose app together. Production is never limited. Set `cpus`, `memory`,
+ * K-906: one limit for all the previews of a Compose app together. Production is never limited. Set `cpus`, `memory`,
  * or both. On a machine with no writable cgroup v2, each preview gets an even share instead, and the deploy says so.
  */
 export interface PreviewLimits {

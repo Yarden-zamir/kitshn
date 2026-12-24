@@ -886,7 +886,7 @@ const App = Schema.Struct({
    * - `hostname`: preview address pattern with `{pr}` (e.g. `app-pr-{pr}.example.com`). Enables ephemeral PR cards.
    * - `suggest`: the Room and Wires of a new preview card; default Private.
    * - `stores`: swap a store for another store card, or `null` to leave it out.
-   * - `limits`: K-906, one CPU and memory cap for all previews together (compose only).
+   * - `limits`: K-906, one CPU and memory limit for all previews together (compose only).
    */
   previews: Schema.optionalKey(
     Schema.Struct({
@@ -1078,7 +1078,7 @@ function appIssues(key: string, app: App): RecipeIssue[] {
   if (app.previews !== undefined && (!isEnsuredField(field) || field === "service"))
     issue("previews", "Only a compose, cf-app or site app has previews.");
   else if (app.previews?.limits !== undefined && field !== "compose")
-    issue("previews.limits", "Only a compose app caps its previews.");
+    issue("previews.limits", "Only a compose app limits its previews.");
   // The same names that the daemon refuses for an external plugin.
   const kindProblem = app.plugin === undefined ? null : pluginNameProblem(app.plugin.kind, KERNEL_NAMESPACES);
   if (kindProblem !== null) issue("plugin.kind", `"${app.plugin!.kind}" is taken: ${kindProblem}.`);
