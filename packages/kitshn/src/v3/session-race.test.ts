@@ -95,7 +95,7 @@ it.each([
   ["silent", "silent"],
 ] as const)("bounds silence for %s + %s", async (a, b) => {
   const r = await race(a, b, 120000);
-  expect(r.result, JSON.stringify(r)).toContain("did not answer in 15 s");
+  expect(r.result, JSON.stringify(r)).toContain("did not answer in 35 s");
   expect(r).toMatchObject({ active: 0, timers: 0 });
 });
 it("cancels the fallback timer if direct wins after tunnel failure", async () => {
@@ -132,11 +132,11 @@ it("Node uses only the tunnel even when given an explicit local address", async 
   }
 });
 
-it("says that the machine did not answer after 15 s, and not before", async () => {
-  expect((await race("silent", "silent", 14_900)).result).toBe("pending");
-  const r = await race("stall", "success", 15_100);
+it("says that the machine did not answer after 35 s, and not before", async () => {
+  expect((await race("silent", "silent", 34_900)).result).toBe("pending");
+  const r = await race("stall", "success", 35_100);
   expect(r).toMatchObject({
-    result: "the machine did not answer in 15 s.",
+    result: "the machine did not answer in 35 s.",
     proofs: ["local"],
     active: 0,
     timers: 0,
@@ -147,7 +147,7 @@ it("says that the machine did not answer after 15 s, and not before", async () =
 
 it("bounds a stalled explanation after the tunnel refused", async () => {
   const r = await race("silent", "refuse", 120000, true);
-  expect(r.result).toContain("did not answer in 15 s");
+  expect(r.result).toContain("did not answer in 35 s");
   expect(r).toMatchObject({ active: 0, timers: 0 });
 });
 

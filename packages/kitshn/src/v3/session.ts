@@ -407,8 +407,12 @@ export class StreamWindows {
 
 /** How long the direct route is alone before the tunnel starts too. */
 const LOCAL_ALONE_MS = 100;
-/** The longest wait for an open Session, with every dial, the proof and the question why a dial failed. */
-const OPEN_MS = 15_000;
+/**
+ * The longest wait for an open Session, with every dial, the proof and the question why a dial failed. The machine waits
+ * up to 30 s for kitshn (`REDEEM_WAIT_MS` of the daemon) and then says why it refuses. Its own answer comes first, so
+ * this limit only ends the wait for a machine that says nothing at all.
+ */
+const OPEN_MS = 35_000;
 /** How long a direct dial may still answer after the tunnel failed. */
 const DIRECT_AFTER_TUNNEL_MS = 2000;
 const LOCAL_PING_MS = 5000;
