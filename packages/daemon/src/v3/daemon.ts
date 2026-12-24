@@ -73,6 +73,7 @@ import { machineOps } from "./machine-ops.ts";
 import { Outbox } from "./outbox.ts";
 import { PlaceWatch, osProbes } from "./place-events.ts";
 import { recipeHandler, spawnEventRun } from "./recipe-handler.ts";
+import { releasePublisher } from "./release-files.ts";
 import { Triggers } from "./triggers.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { sshAgentEnv, sshAgentPlugin } from "./plugins/ssh-agent.ts";
@@ -987,7 +988,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   const deliveries = new DeliveryWorker({
     ops,
     handlers: {
-      command: commandHandler(jobs, checkout),
+      command: commandHandler(jobs, checkout, releasePublisher()),
       recipe: recipeHandler({
         checkouts: checkout,
         zone: () => machine.get().zone,

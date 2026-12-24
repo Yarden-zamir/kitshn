@@ -9,9 +9,10 @@ import type { HandlerRun } from "./deliveries.ts";
 import { CommitRefused, checkouts } from "./event-checkout.ts";
 import { commandHandler } from "./event-command.ts";
 import { Jobs } from "./jobs.ts";
+import type { Publish } from "./release-files.ts";
 import { type Runner, bunRunner } from "./run.ts";
 import { selfCommand } from "./self.ts";
-import { SHIM, git, tempFolder, testJobs, until } from "./testkit.ts";
+import { SHIM, git, noPublish, tempFolder, testJobs, until } from "./testkit.ts";
 
 /** `main` with one commit, `feature` with one more, an annotated tag on each, and the head of a fork's pull request. */
 function source() {
@@ -33,11 +34,11 @@ function source() {
   return { dir, main, feature, fork, tag: git(dir, "rev-parse", "v1") };
 }
 
-function world(remote: string, runner: Runner = bunRunner) {
+function world(remote: string, runner: Runner = bunRunner, publish: Publish = noPublish) {
   const data = tempFolder();
   const { jobs, reports } = testJobs(data);
   const checkout = checkouts({ data, runner, log: () => {}, remoteUrl: () => remote });
-  const handler = commandHandler(jobs, checkout);
+  const handler = commandHandler(jobs, checkout, publish);
   let runs = 0;
   const start = (
     type: string,
@@ -48,6 +49,8 @@ function world(remote: string, runner: Runner = bunRunner) {
       signal = new AbortController().signal,
       defaultBranch = "main",
       heartbeat = async () => "ok",
+      files = undefined as readonly string[] | undefined,
+      steps = [] as string[],
     } = {},
   ) => {
     runs += 1;
@@ -61,6 +64,7 @@ function world(remote: string, runner: Runner = bunRunner) {
         handler: { kind: "command", run: command },
         checkpoint: null,
         timeoutMs: 60_000,
+        files,
       },
       credentials: {
         secrets,
@@ -72,6 +76,11 @@ function world(remote: string, runner: Runner = bunRunner) {
       file: null,
       signal,
       heartbeat,
+      commandEnded: () => void steps.push("the time of the command stops"),
+      releaseToken: async () => {
+        steps.push("token");
+        return { fullName: "acme/shop", token: "wr1te", expiresAt: "x" };
+      },
     } as unknown as HandlerRun);
     return { id, end, log: () => jobs.output(id, { out: 0, err: 0 }, 10_000).out };
   };
@@ -249,6 +258,52 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
     await until(() => logs.length > 0, "the failed sweep", SHIM.waitMs);
     expect(logs[0]).toContain("was not removed");
   });
+
+  it(
+    "publishes its files after exit 0 only, when nothing of it runs any more, and before the checkout goes",
+    async () => {
+      const repo = source();
+      const steps: string[] = [];
+      let pid = 0;
+      const { start, left } = world(
+        repo.dir,
+        bunRunner,
+        async ({ folder, files, tag, sha, token, holds }) => {
+          pid = Number(readFileSync(join(folder, "pid"), "utf8"));
+          await until(() => gone(pid), "the end of what the command left", SHIM.waitMs);
+          steps.push(
+            `publish ${files.join()} of ${tag} ${sha} ${readFileSync(join(folder, "app.dmg"), "utf8")}`,
+          );
+          expect(await holds()).toBe(true);
+          await token();
+          return { url: "https://github.com/x", files: [{ name: "app.dmg", size: 4 }] };
+        },
+      );
+      const build = 'sleep 60 >/dev/null 2>&1 & echo $! > pid; printf "dmg " > app.dmg; env';
+      const options = { files: ["*.dmg"], steps };
+      const run = start("github.tagged", tagged(repo.tag, "v1"), build, options);
+      expect(await run.end).toEqual({
+        ...passed,
+        release: { url: "https://github.com/x", files: [{ name: "app.dmg", size: 4 }] },
+      });
+      expect(pid).toBeGreaterThan(0);
+      // The release compares the tag with what the event named, which is the object of an annotated tag.
+      expect(steps).toEqual([
+        "the time of the command stops",
+        `publish *.dmg of v1 ${repo.tag} dmg `,
+        "token",
+      ]);
+      expect(run.log()).not.toContain("wr1te");
+      expect(left()).toEqual([]);
+      for (const code of [1, 75]) {
+        const bad = start("github.tagged", tagged(repo.tag, "v1"), `touch app.dmg; exit ${code}`, options);
+        expect(await bad.end).toEqual({ ...passed, code });
+      }
+      expect(await start("github.tagged", tagged(repo.tag, "v1"), "true").end).toEqual(passed);
+      expect(steps).toHaveLength(3);
+    },
+    SHIM.timeout,
+  );
 
   it(
     "never outlives its daemon, unlike any other Job",

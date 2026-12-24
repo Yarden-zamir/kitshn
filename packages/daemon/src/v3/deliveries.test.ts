@@ -7,7 +7,7 @@ import { commandHandler } from "./event-command.ts";
 import type { Checkouts } from "./event-checkout.ts";
 import type { EventFiles } from "./event-file.ts";
 import { type MachineOps, OpRefused } from "./machine-ops.ts";
-import { SHIM, holdTimers, tempFolder, testJobs } from "./testkit.ts";
+import { SHIM, holdTimers, tempFolder, testJobs, noPublish } from "./testkit.ts";
 
 const lease = (deliveryId: string, run: string, extra: Partial<Lease> = {}): Lease =>
   ({
@@ -97,7 +97,7 @@ describe("delivery worker", () => {
       const worker = new DeliveryWorker({
         ops,
         files: noFiles,
-        handlers: { command: commandHandler(jobs, noCheckout), recipe: noRecipe },
+        handlers: { command: commandHandler(jobs, noCheckout, noPublish), recipe: noRecipe },
         log: (text) => logs.push(text),
       });
       worker.wake();
@@ -156,7 +156,7 @@ describe("delivery worker", () => {
         const worker = new DeliveryWorker({
           ops,
           files: noFiles,
-          handlers: { command: commandHandler(testJobs().jobs, noCheckout), recipe: noRecipe },
+          handlers: { command: commandHandler(testJobs().jobs, noCheckout, noPublish), recipe: noRecipe },
           log: () => {},
           keepaliveMs: 50,
         });

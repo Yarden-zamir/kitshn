@@ -660,6 +660,11 @@ export interface SubscriptionOptions<E extends EventType> {
    * commit on the default branch, and a subscription to pull requests takes none.
    */
   readonly secrets?: readonly string[];
+  /**
+   * The files that go into the GitHub release of the tag after the command passed, in this order. Patterns relative to
+   * the checkout, such as `["release/*.dmg", "release/latest-mac.yml"]`. One that finds nothing fails the run.
+   */
+  readonly files?: E extends "github.tagged" ? readonly string[] : never;
   /** When the subscriber hears of a delivery that ends; default `on-fail`. */
   readonly notify?: "on-fail" | "always" | "never";
   /**

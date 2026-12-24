@@ -34,6 +34,7 @@ import {
   type ExecutionTarget,
   type DeliveryState,
   type DeliveryView,
+  type Release,
   type EventEnvelope,
   type EventOpInput,
   type EventPayload,
@@ -490,7 +491,12 @@ export function eventProblem(
   ];
   const code = codeOf(spec);
   if (code !== null && ownRepoId(graph, owner, code.targetId) === null)
-    requirements.push({ ...code, level: "use", op: "github.mint_token" });
+    // The files of a release need a token that writes.
+    requirements.push({
+      ...code,
+      level: spec.files === undefined ? "use" : "control",
+      op: "github.mint_token",
+    });
   return ruleProblem(graph, owner, requirements, now);
 }
 
@@ -714,6 +720,13 @@ interface AfterRun {
  * failure is the result. Everything else tries again until its attempts are spent.
  */
 function afterRun(row: DeliveryRow, spec: SubscriptionSpec, end: RunEnd, now: number): AfterRun {
+  if (end._tag === "exited" && end.code === 0 && spec.files !== undefined) {
+    const {
+      release = { problem: "The build passed, but its machine did not say what became of the files." },
+    } = end;
+    if ("problem" in release)
+      return { state: "failed", execution: "failed", error: release.problem, reason: release.problem };
+  }
   if (end._tag === "ack" || (end._tag === "exited" && end.code === 0))
     return { state: "succeeded", execution: "succeeded", error: null };
   if (end._tag === "term")
@@ -776,7 +789,15 @@ function afterRun(row: DeliveryRow, spec: SubscriptionSpec, end: RunEnd, now: nu
   };
 }
 
+/** The release that has the files of a run that passed, or null. */
+export function releaseOf({ state, receipt }: Pick<DeliveryRow, "state" | "receipt">): Release | null {
+  if (state !== "succeeded" || receipt === null) return null;
+  const { release } = JSON.parse(receipt) as { readonly release?: Release };
+  return release ?? null;
+}
+
 const toView = (row: DeliveryRow): DeliveryView => ({
+  ...((release) => release && { release })(releaseOf(row)),
   executions: attemptsOf(row).map((attempt) => executionOf(row, attempt)),
   target: row.target,
   subscriptionVersion: row.subscription_version,

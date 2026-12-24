@@ -264,6 +264,8 @@ async function credentials(
   if (held === null) throw fenced();
   const { owner, spec } = held.sub;
   if (held.row.target !== "machine") throw fenced();
+  if (lease.release === true && spec.files === undefined)
+    throw refused("This subscription puts no files into a release.");
   const problem = deliveryProblem(graph, held.sub, held.row, now, placeId);
   if (problem !== null) throw refused(`Refused: ${problem}`);
   if (runAs === undefined)
@@ -271,7 +273,7 @@ async function credentials(
   const secrets: Record<string, string> = {};
   const secretKeys = new Set<string>();
   // In order: a later card wins a key that two give, and with it whether the key is a secret.
-  for (const cardId of spec.secrets ?? []) {
+  for (const cardId of lease.release === true ? [] : (spec.secrets ?? [])) {
     const data = (await asSubscriber(runAs, owner, "secrets.inject", { cardId, keys: null })) as {
       readonly values: Readonly<Record<string, string>>;
       readonly secretKeys: readonly string[];
@@ -288,7 +290,10 @@ async function credentials(
       spec.handler.kind === "recipe"
         ? (spec.handler.repo as CardId)
         : (JSON.parse(held.row.event) as EventEnvelope).subject;
-    const token = (await asSubscriber(runAs, owner, "github.mint_token", { cardId, permission: "read" })) as {
+    const token = (await asSubscriber(runAs, owner, "github.mint_token", {
+      cardId,
+      permission: lease.release === true ? "release" : "read",
+    })) as {
       readonly token: string;
       readonly expiresAt: string;
       readonly defaultBranch: string;
@@ -622,6 +627,7 @@ function run(
             leased.target.handler.kind === "recipe" ||
             oneChance(leased.sub.spec),
           timeoutMs: leased.sub.spec.timeout ?? DEFAULT_HANDLER_TIMEOUT_MS,
+          ...(leased.sub.spec.files === undefined ? {} : { files: leased.sub.spec.files }),
         },
       });
     }

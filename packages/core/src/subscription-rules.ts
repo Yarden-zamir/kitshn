@@ -55,6 +55,7 @@ export interface SubscriptionShape {
   readonly catchUp?: unknown;
   readonly offline?: boolean;
   readonly secrets?: readonly unknown[];
+  readonly files?: readonly string[];
   readonly timeout?: unknown;
   readonly concurrency?: { readonly key?: string };
   readonly debounce?: { readonly key?: string };
@@ -129,7 +130,11 @@ export const oneChance = (spec: Pick<SubscriptionShape, "on" | "handler">): bool
   spec.handler.kind === "command" && namesCommit(spec.on);
 
 /** The fields that only a handler on a machine takes. */
-const MACHINE_ONLY = ["runOn", "onLost", "catchUp", "offline", "secrets", "timeout"] as const;
+const MACHINE_ONLY = ["runOn", "onLost", "catchUp", "offline", "secrets", "timeout", "files"] as const;
+
+/** Whether a pattern of `files` stays in the checkout: relative, with `/` between its folders and no `..`. */
+const staysInside = (pattern: string) =>
+  !/^\/|^[A-Za-z]:|\\/.test(pattern) && !pattern.split("/").includes("..");
 
 /** Every broken rule, each with the path of its field in the spec. Empty when the spec may be stored. */
 export function subscriptionShapeProblems(
@@ -181,6 +186,19 @@ export function subscriptionShapeProblems(
       message:
         "A subscription to pull requests gets no keys. They go only to a commit on the default branch: use github.pushed or github.tagged.",
     });
+  if (spec.files !== undefined && handler.kind !== "op") {
+    if (handler.kind !== "command" || spec.on !== "github.tagged")
+      problems.push({
+        path: "files",
+        message: "Files go into the GitHub release of a tag, so only a command of github.tagged takes them.",
+      });
+    for (const pattern of spec.files)
+      if (!staysInside(pattern))
+        problems.push({
+          path: "files",
+          message: `${pattern} leaves the checkout. Name files in it, with / between the folders.`,
+        });
+  }
   if (spec.trustedAuthorsOnly !== undefined && spec.on !== "github.pr_synced")
     problems.push({
       path: "trustedAuthorsOnly",
