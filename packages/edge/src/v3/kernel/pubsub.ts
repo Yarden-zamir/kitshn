@@ -2587,7 +2587,7 @@ export class EventEngine {
     if (attemptsOf(row).at(-1)?.state === "stopping")
       throw refuse(`Delivery ${id} still stops. Try again when it ended.`);
     const event = { ...(JSON.parse(row.event) as EventEnvelope), id: key };
-    if (!buildsCommit(sub.spec) || startsNothing(sub.spec.handler, event) || !matches(sub.spec, event.data))
+    if (!oneChance(sub.spec) || startsNothing(sub.spec.handler, event) || !matches(sub.spec, event.data))
       throw refuse(`The subscription of delivery ${id} no longer takes its event.`);
     const problem = eventProblem(graph, sub.owner, sub.spec, now) ?? rowProblem(graph, sub, event, now);
     if (problem !== null) throw refuse(problem);

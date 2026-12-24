@@ -117,6 +117,8 @@ describe("the events of a card", () => {
     );
     // The words of the check on the commit, and no machine of ours.
     expect(rows[3]!.textContent).toContain("Runs on GitHub Actions");
+    // Why no machine of ours built it.
+    expect(rows[3]!.textContent).toContain("studio gave it back: on battery.");
     expect(rows[3]!.textContent).not.toContain("Cloudflare edge");
     expect(within(rows[3]!).getByRole("link").getAttribute("href")).toContain("/actions/runs/1862");
     expect(rows[5]!.textContent).toContain("Failed with exit code 2");
