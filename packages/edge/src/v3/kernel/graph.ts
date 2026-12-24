@@ -229,19 +229,25 @@ export function reviewGraph(graph: Graph): Graph {
 
 /**
  * `reviewGraph` for lines that several people read: `seen` gives each name, or the id where one of them may not see it.
- * Like that one, it never decides.
+ * Like that one, it never decides. `before`: the map before the change that gives `graph`. Whoever approves a new thing, or
+ * one that comes back, may read its name.
  */
-export function namedGraph(graph: Graph, seen: Pick<AskNames, "card" | "room" | "member">): Graph {
+export function namedGraph(
+  graph: Graph,
+  seen: Pick<AskNames, "card" | "room" | "member">,
+  before: Graph = graph,
+): Graph {
   const review = reviewGraph(graph);
   const name = <K extends string, T extends { readonly name: string }>(
     all: ReadonlyMap<K, T>,
     is: keyof typeof seen,
-  ) => new Map([...all].map(([id, each]) => [id, { ...each, name: seen[is](id).text }]));
+    old: ReadonlyMap<string, unknown>,
+  ) => new Map([...all].map(([id, each]) => [id, old.has(id) ? { ...each, name: seen[is](id).text } : each]));
   const named = {
     ...review,
-    cards: name(review.cards, "card"),
-    rooms: name(review.rooms, "room"),
-    members: name(review.members, "member"),
+    cards: name(review.cards, "card", before.cards),
+    rooms: name(review.rooms, "room", before.rooms),
+    members: name(review.members, "member", before.members),
   };
   const recorded = recordings.get(review);
   if (recorded) recordings.set(named, recorded);

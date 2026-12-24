@@ -495,6 +495,38 @@ it("says that strangers can fill a Site, once a setting or a Wire opens it witho
   }
 });
 
+it("says what strangers can start and fill once a Site moves to a public Room", async () => {
+  const { daemon } = await seed();
+  try {
+    const { cardId } = await site("starts-move");
+    await inDb((sql) => {
+      putRoom(sql, { id: "yard", parentRoomId: null, name: "Yard" });
+      putWire(sql, wire("yard-all", { targetKind: "room", targetId: "yard", who: "everyone", level: "use" }));
+      putWire(sql, wire("yard-asks", { targetKind: "room", targetId: "yard", asks: "owner" }));
+      putWire(sql, wire("site-asks", { targetId: cardId, asks: "owner" }));
+    });
+    await op("site.configure", { cardId, active: { uploads: { enabled: true } } });
+    await made(
+      "subscriptions.create",
+      {
+        on: "site.uploaded",
+        where: { subject: cardId },
+        runOn: "box",
+        handler: { kind: "command", run: "sort-files" },
+      },
+      "subscriptionId",
+    );
+    const asked = await ask("card.move", { cardId, toRoomId: "yard" });
+    expect(texts(asked, "public").map((text) => text.replace(cardId, "id"))).toEqual([
+      "Everyone gains use via Everyone on Yard",
+      "Anyone on the internet can start sort-files on box, with a file that they upload to site (id).",
+      "Anyone on the internet can upload files to site (id), with no limit on all of them together. Cloudflare charges for storage above 10 GB.",
+    ]);
+  } finally {
+    daemon.socket.close();
+  }
+});
+
 it("says which command strangers can start once new settings of a Site let them upload", async () => {
   const { daemon } = await seed();
   try {

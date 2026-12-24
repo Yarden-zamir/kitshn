@@ -81,6 +81,7 @@ import {
   type AskId,
   type CardId,
   type MemberId,
+  type AskDecision,
 } from "@kitshn/core";
 import { seedDemoV3, DEMO_OWNER_EMAIL } from "../src/v3/demo/seed.ts";
 import { fingerprintOf, newMachineKey, openJoin } from "@kitshn/core/machine";
@@ -933,15 +934,152 @@ describe("Asks", () => {
         return { ok: true };
       });
     const { askId } = (await attempt()) as { askId: AskId };
-    expect((await op(object, "ana", "ask.read", { askId })).body.data?.effects).toEqual(
-      expect.arrayContaining([expect.stringContaining("Move app"), expect.stringContaining("Move vault")]),
-    );
+    expect((await op(object, "ana", "ask.read", { askId })).body.data).toMatchObject({
+      effects: expect.arrayContaining(["control on app.txt · card.move", "control on vault · card.move"]),
+      // The gate got no finished map here, so nobody computed who gets in, and the page may not look harmless.
+      decision: { access: null },
+    });
     expect(
       (await op(object, "ana", "ask.answer", { ...once, askId, duration: "1h" })).body.error?.message,
     ).toContain("one-time");
     expect((await op(object, "ana", "ask.answer", { ...once, askId })).body.ok).toBe(true);
     expect(await attempt()).toEqual({ ok: true });
     expect(await attempt()).toMatchObject({ ok: false, askId: expect.not.stringMatching(askId) });
+  });
+  const page = async (object: string, name: string, input: object) => {
+    const { askId, error } = (await op(object, "agent", name, input)).body;
+    expect(error?.message).toBeUndefined();
+    const read = await op(object, "ana", "ask.read", { askId });
+    const { decision } = read.body.data as unknown as { decision: AskDecision };
+    const says = (kind: string) =>
+      decision.lines.filter((each) => each.kind === kind).map(({ text }) => text);
+    return { askId: askId!, says, access: decision.access };
+  };
+  it("says who opens a Card again when somebody asks to undo a move, and ends when that is another one", async () => {
+    const { object } = await prepareMove();
+    await inDb(object, (sql) =>
+      putWire(sql, wire("all", { targetId: "lab", who: "everyone", level: "view" })),
+    );
+    const moved = await op(object, "ana", "card.move", { cardId: "site", toRoomId: "team" });
+    const input = { changeId: moved.body.data?.changeId };
+    const asked = await page(object, "change.undo", input);
+    expect(asked.says("change")).toContain("Move site.txt → lab");
+    expect(asked.says("public")).toEqual(["Everyone gains view via Everyone on lab"]);
+    expect(asked.access).toBe("forever");
+    const again = await page(object, "change.undo", input);
+    expect([again.askId, again.access, again.says("public")]).toEqual([
+      asked.askId,
+      "forever",
+      asked.says("public"),
+    ]);
+    // Nobody can answer a page that names the wrong people.
+    await inDb(object, (sql) => deleteWire(sql, "all"));
+    const late = await op(object, "ana", "ask.answer", { askId: asked.askId, ...once });
+    expect(late.body.error?.message).toContain("decides on changed");
+    expect((await page(object, "change.undo", input)).says("public")).toEqual([]);
+  });
+  it("says who opens a Card that Undo brings back, and who gets a share again", async () => {
+    const { object } = await prepareMove();
+    await inDb(object, (sql) => {
+      putWire(sql, wire("all", { targetId: "lab", who: "everyone", level: "view" }));
+      putWire(sql, wire("ci-site", { targetKind: "card", targetId: "site", who: "ci", level: "use" }));
+    });
+    const gone = await op(object, "ana", "card.delete", { cardId: "site" });
+    const back = await page(object, "change.undo", { changeId: gone.body.data?.changeId });
+    expect(back.says("change")).toEqual(
+      expect.arrayContaining(["Bring back site.txt.", "ci gains full use on site.txt permanently."]),
+    );
+    expect(back.says("public")).toEqual(["Everyone inherits view via Everyone on lab"]);
+    expect(await inDb(object, (sql) => getCard(sql, "site"))).toBeNull();
+  });
+  it("says in the words of the change itself what Undo sets back", async () => {
+    const { object } = await prepareMove();
+    const undone = async (name: string, input: object) => {
+      const done = await op(object, "ana", name, input);
+      expect(done.body.error?.message).toBeUndefined();
+      const { says } = await page(object, "change.undo", { changeId: done.body.data?.changeId });
+      return ["change", "decides", "detail"].flatMap(says).filter((text) => !text.startsWith("control on"));
+    };
+    const keys = (allowInPreviews: boolean) => ({
+      cardId: "vault",
+      capability: "values_meta",
+      config: { allowInPreviews },
+    });
+    await op(object, "ana", "card.set_capability", keys(true));
+    const asked = await page(object, "card.set_capability", keys(true));
+    const settings = "Settings (values hidden): allowInPreviews (capability values_meta)";
+    expect(asked.says("detail")).toEqual([settings]);
+    expect(await undone("card.set_capability", keys(false))).toEqual([
+      "Set the values_meta capability of the card vault to (hidden)",
+      settings,
+    ]);
+    expect(await undone("card.set_data", { cardId: "app", name: "Notes", notes: "x" })).toEqual([
+      "Change the card Notes: name app.txt",
+      'Notes: ""',
+    ]);
+    expect(await undone("card.set_tags", { cardId: "app", tags: ["archived"] })).toEqual([
+      "Set the tags of the card Notes to (none)",
+    ]);
+    expect(await undone("room.rename", { roomId: "team", name: "Crew" })).toEqual([
+      "Rename the Room Crew to team",
+    ]);
+  });
+  it("says who gets into a new Room for Cards, by its name", async () => {
+    const { object } = await prepareMove();
+    await inDb(object, (sql) =>
+      putWire(sql, wire("agent-create", { who: "agent", targetId: KITSHN_ROOM_ID, asks: "ana" })),
+    );
+    const share = { who: "ci", level: "view", ops: null, needsPasskey: false, asks: "ana", endsAt: null };
+    const { says } = await page(object, "organize.createRoomAndMove", {
+      requestId: crypto.randomUUID(),
+      name: "Herbs",
+      parentRoomId: null,
+      cards: [{ cardId: "app", fromRoomId: "team" }],
+      wires: [share],
+      promoteWireIds: [],
+    });
+    expect(says("change")).toEqual(
+      expect.arrayContaining([
+        "Move app.txt → Herbs",
+        "ci gains full view with approval from ana on Herbs permanently.",
+        "ci loses control via ci on team on app.txt",
+      ]),
+    );
+  });
+  it("tries a change only for a new request, and asks nobody for one that cannot work", async () => {
+    const { object, input } = await prepareMove();
+    const tried = (who: Who, name: string, args: object) =>
+      runInDurableObject(stub(object), async (_, { storage }) => {
+        let writes = 0;
+        const run = storage.transactionSync.bind(storage);
+        const spy = vi.spyOn(storage, "transactionSync").mockImplementation((work) =>
+          run(() => {
+            const before = getMeta(storage.sql, "graph_revision");
+            try {
+              return work();
+            } finally {
+              if (getMeta(storage.sql, "graph_revision") !== before) writes += 1;
+            }
+          }),
+        );
+        try {
+          const { body } = await op(object, who, name, args);
+          return { writes, askId: body.askId, error: body.error?.message };
+        } finally {
+          spy.mockRestore();
+        }
+      });
+    const worker = { cardId: "worker", toRoomId: "lab" };
+    expect(await tried("agent", "card.move", input)).toMatchObject({ writes: 0 });
+    const first = await tried("agent", "card.move", worker);
+    expect(first).toEqual({ writes: 1, askId: expect.any(String), error: undefined });
+    expect(await tried("agent", "card.move", worker)).toEqual({ ...first, writes: 0 });
+    expect(await tried("ana", "card.move", worker)).toMatchObject({ writes: 1, askId: undefined });
+    expect(await tried("agent", "room.delete", { roomId: "team" })).toEqual({
+      writes: 0,
+      askId: undefined,
+      error: expect.stringContaining("holds cards"),
+    });
   });
   it("refuses a partial revoke when the approver has lost control of one target", async () => {
     const { object, askId } = await prepareMove();

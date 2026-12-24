@@ -348,10 +348,14 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
         // A newer deploy of the same app ends the older request, or an old build could go live after a new one.
         if (operation.replaces) requests.replace(call.op, operation.target, actor.leaf, now);
         steady(kernel.reserve(locator) === undefined);
+        // The request is about what was reserved, which can say more than what decided whether to ask.
+        const reserved = kernel.operation({ ...locator, scope: source.scope });
+        const asked = reserved && source.plan(locator, reserved, now);
+        steady(asked?.decision);
         const startedBy = login ? { startedBy: s.starter(login.sessionRef) } : {};
         requests.create(
-          { ...plan.ask, ...startedBy, expiresAt: now + ASK_TTL_MS },
-          plan.requirements,
+          { ...asked.ask, ...startedBy, expiresAt: now + ASK_TTL_MS },
+          asked.requirements,
           login,
           now,
         );
@@ -572,6 +576,7 @@ export function requestMaintenance(s: Sessions, kernel: Kernel) {
     sweep: () => {
       if (kernel.enabled() === true) requests.sweep(s.now());
     },
+    stale: (id: string) => requests.stale(id, s.now()),
     holds: (id: string) => kernel.enabled() === true && requests.holds(id, s.now()),
     confirm: (id: string) => {
       steady(kernel.enabled() === true);

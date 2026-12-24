@@ -21,11 +21,12 @@ import type { ActiveConfig } from "@kitshn/core/active-site";
 import { M, card, onCard, onRoom, room, wire, world } from "../../../../core/src/testkit.ts";
 import { demoCallAsks } from "../../../../ui/src/ask/demo-calls.ts";
 import { demoDeployAsks } from "../../../../ui/src/ask/demo-deploy.ts";
+import { demoMapAsks } from "../../../../ui/src/ask/demo-map.ts";
 import { demoReleaseAsks } from "../../../../ui/src/ask/demo-releases.ts";
 import { contracts } from "../../../scripts/operations.ts";
 import { configureNeeds } from "../plugins/site-config.ts";
 import { SERVES_NOTHING, releaseLines, releaseTitle, type ReleaseView } from "../plugins/release-shows.ts";
-import { classified, decisionOf, proposedEffects, requirementsText, type AskSpec } from "./asks.ts";
+import { accessOf, classified, decisionOf, proposedEffects, requirementsText, type AskSpec } from "./asks.ts";
 
 interface Contract {
   readonly input: Schema.Decoder<{ readonly cardId: string }>;
@@ -376,4 +377,33 @@ describe("the demo releases", () => {
       decision: decisionOf(classified(lines, { undo, access }) as never),
     });
   });
+});
+
+it("the demo Undo says what the Worker says", () => {
+  const mapWith = (roomId: string) =>
+    buildGraph(
+      world(
+        [
+          wire("owner", onRoom("kitshn"), "alice", { level: "control" }),
+          wire("open", onRoom("family"), "everyone"),
+          wire("ci", onRoom("home-lab"), "ci", { level: "use" }),
+        ],
+        {
+          rooms: [
+            { ...room("family"), name: "Family" },
+            { ...room("home-lab"), name: "Home lab" },
+          ],
+          cards: [{ ...card("photos", roomId), name: "Holiday photos" }],
+        },
+      ),
+    );
+  const [ask] = demoMapAsks(Date.UTC(2026, 11, 21, 12));
+  const need = { ...onCard("photos"), level: "control", op: "change.undo" };
+  const spec = { op: "change.undo", requirements: [need] } as unknown as AskSpec;
+  const { lines, gained } = proposedEffects(mapWith("home-lab"), spec, 1, undefined, mapWith("family"));
+  // The map of the tests writes its Members small.
+  const said = lines.map((each) => ({ ...each, text: each.text.replaceAll("everyone", "Everyone") }));
+  expect(ask!.decision).toEqual(
+    decisionOf(classified(said, { undo: "history", access: accessOf(gained) }) as never),
+  );
 });

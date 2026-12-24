@@ -3,6 +3,7 @@ import {
   mapOperations,
   type MemberId,
   type RequestAction,
+  type SubscriptionSpec,
   type WireRequirement,
 } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
@@ -16,6 +17,7 @@ import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts
 import { Sessions } from "../src/v3/identity/session.ts";
 import { askNames } from "../src/v3/kernel/ask-names.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { EventEngine } from "../src/v3/kernel/pubsub.ts";
 import {
   NO_ASK_HINT,
   renderCardText,
@@ -706,6 +708,63 @@ test("names a Room and a person only when both people may see them", async (f) =
   const hidden = says(pending(await call("card.move", move)));
   expect(hidden.effects.join("\n")).not.toContain("Rob");
   expect(hidden.text).toContain("Apple");
+  // Rob gets in only once the Card is there, through the Room around it, which Jo does not see either.
+  f.sql.exec("UPDATE cards SET room_id='empty' WHERE id='apple'");
+  f.sql.exec("UPDATE wires SET target_id='corner' WHERE id='jo-shed'");
+  const gains = says(pending(await call("card.move", { ...move, toRoomId: "corner" }))).effects.join("\n");
+  expect(gains).toMatch(/repo gains .* on garden/);
+  expect(gains).not.toMatch(/Rob|Garden/);
+});
+
+test("runs nothing when the finished map is not the one that both people read about", async (f) => {
+  const { call, yes, says } = await twoPeople(f);
+  store.putCard(f.sql, {
+    ...store.getCard(f.sql, "apple")!,
+    placeId: "place-edge",
+    capabilities: {
+      workload: { version: 1, config: { driver: "site" }, grantedBy: null },
+      data: { version: 1, config: { uploads: { enabled: true, create: "view" } }, grantedBy: null },
+    },
+  });
+  store.putWire(f.sql, {
+    ...f.grant,
+    id: "all",
+    who: "everyone",
+    targetId: "shed",
+    level: "view",
+    asks: null,
+    needsPasskey: false,
+  });
+  const move = { cardId: "apple", toRoomId: "shed" };
+  const id = pending(await call("card.move", move));
+  expect(says(id).effects.join("\n")).not.toContain("can start");
+  expect([yes("owner", id), yes("jo", id)]).toEqual([true, true]);
+  // Strangers could now start this command too. No Wire and no Card changed, so only the run itself can tell.
+  new EventEngine(f.storage).putSubscription(
+    "sorts",
+    member("owner"),
+    {
+      on: "site.uploaded",
+      where: { subject: "apple" },
+      runOn: "box",
+      handler: { kind: "command", run: "sort-files" },
+    } as SubscriptionSpec,
+    now,
+    now,
+  );
+  const before = f.count("changes");
+  expect(await call("card.move", move)).toMatchObject({
+    ok: false,
+    error: { message: expect.stringMatching(/decides on changed.*Send it again/) },
+  });
+  expect(f.count("changes")).toBe(before);
+  expect(store.getCard(f.sql, "apple")?.roomId).toBe("garden");
+  // The same call asks again, and its page says the command.
+  const next = pending(await call("card.move", move));
+  expect(next).not.toBe(id);
+  expect(says(next).effects.join("\n")).toContain(
+    "Anyone on the internet can start a command on box that you cannot read",
+  );
 });
 
 test("a request ends when its icon is gone, for two approvers and for one", async ({

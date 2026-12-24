@@ -6,7 +6,7 @@ import { askPerson, isPerson } from "./person-gate.ts";
 import { awaitsResume, endReturn, isAccessEdit, takesAwayOnly, WAITS_MESSAGE } from "./closed.ts";
 import { dailyLimit } from "../plan-limit.ts";
 import { isDeploy, isLocalCall, supportsOperation, type LocalCall } from "./operation-references.ts";
-import { runOperationRequest, type OperationRequest } from "./operation-requests.ts";
+import { runOperationRequest, tryOut, type OperationRequest } from "./operation-requests.ts";
 import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
 import { previewCardId } from "./deploy.ts";
 import { teardownProblem, moveProblem, checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
@@ -184,7 +184,7 @@ import {
   classified,
   type Classified,
   proposedEffects,
-  requestedWireEffects,
+  COMPARES_MAP,
   type Proposal,
   memberReview,
   fingerprint,
@@ -219,7 +219,6 @@ import {
   touchedLater,
   undoProblem,
   undoMoves,
-  type RowPatch,
 } from "./changes.ts";
 import {
   askState,
@@ -234,7 +233,14 @@ import { bindsOf } from "./ask-binds.ts";
 import { keepApprovals } from "./ask-keep.ts";
 import type { DeployName } from "./operation-references.ts";
 import type { DeployRequests } from "./operation-requests.ts";
-import { askNames, chosenRelease, inputsOf, type Asked, type Inputs } from "./ask-names.ts";
+import {
+  askNames,
+  startsOnceFinished,
+  chosenRelease,
+  inputsOf,
+  type Asked,
+  type Inputs,
+} from "./ask-names.ts";
 import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { awaitRoutesAgain } from "./site-retention.ts";
 import { limitedShare } from "./limited-share.ts";
@@ -254,7 +260,6 @@ import {
   madeByInvite,
   nameOf,
   serviceTokenIdOf,
-  toWire,
   wholeGraph,
 } from "./graph.ts";
 import { previewWire } from "./wire-preview.ts";
@@ -1160,9 +1165,6 @@ async function run(
           },
         }
       : {}),
-    ...(call.op === "change.undo"
-      ? undoReview(graph, readChange(sql, changeNumber(call.input.changeId))?.patch ?? [])
-      : {}),
     ...(restart
       ? { lines: [line.open("Pages shared with Everyone open to the internet again.")] }
       : call.op === "pause.set" && pauseModeOf(sql) === "lockdown" && !call.input.lockdown
@@ -1312,10 +1314,18 @@ async function run(
     });
     if (outcome) return outcome;
   }
+  const compares =
+    COMPARES_MAP.has(call.op) && !draft
+      ? () =>
+          tryOut(storage, () => {
+            check(true);
+            return write(null);
+          })
+      : undefined;
   const gated =
     caller.plugin !== null
       ? allowed(sql, graph)
-      : gate(storage, graph, caller, request, paused, now, plugins.command);
+      : gate(storage, graph, caller, { ...request, tryOut: compares }, paused, now, plugins.command);
   if (gated.kind === "ask") return gated.outcome;
   check(gated.approval !== null);
   const used = gated.approval;
@@ -1613,6 +1623,8 @@ export function gate(
     /** Where `text` says the card or the Room by its id (`askText`). */
     spots?: readonly AskSpot[];
     oneTimeReview?: () => readonly AskLine[];
+    /** The map as this call would leave it, for a page that compares both. Only a new request runs it. */
+    tryOut?: (() => Graph) | undefined;
     /** The op's `joins` for this call. */
     joins?: () => readonly MemberId[];
     /** The op's `beforeAsk`: refuses what no approval of this call can grant, before any Ask or approval lookup. */
@@ -2542,6 +2554,8 @@ export function describeAsk(
   readers: MemberId | readonly MemberId[],
   argsHash: string,
   now: number,
+  /** The map with the change in it (`COMPARES_MAP`). */
+  finished?: Graph,
 ): AskSpec & Classified {
   const { op } = ask;
   const approver = typeof readers === "string" ? readers : null;
@@ -2604,41 +2618,96 @@ export function describeAsk(
     answer: null,
   };
   // The page of a deploy to several people says all of it itself. In any other, a name shows only to who may see it.
-  const known =
-    approver === null && readers.length > 0
-      ? namedGraph(graph, askNames(sql, graph, readers, now, caller.memberId))
-      : graph;
+  const plain =
+    approver === null && readers.length > 0 ? askNames(sql, graph, readers, now, caller.memberId) : null;
+  const known = plain ? namedGraph(graph, plain) : graph;
+  const next = COMPARES_MAP.has(op) ? finished : undefined;
   const proposal: Proposal =
     member ??
     (approver === null && isDeploy(op)
       ? { lines: [], gained: [] }
-      : proposedEffects(known, base, now, ask.wireChange));
-  const lines = [...(ask.lead ?? []), ...proposal.lines, ...(ask.lines ?? [])];
+      : proposedEffects(
+          known,
+          base,
+          now,
+          ask.wireChange,
+          next && plain ? namedGraph(next, plain, graph) : next,
+        ));
+  const lines = [
+    ...(ask.lead ?? []),
+    ...proposal.lines,
+    ...(next && op === "change.undo" ? settingsBack(graph, next, names) : []),
+    ...(next ? startsOnceFinished(sql, graph, next, readers, now, caller.memberId) : []),
+    ...(ask.lines ?? []),
+  ];
   const gained = [...proposal.gained, ...(ask.gained ?? [])];
   // A right to ask is no access that this approval gives, so it stays out of `gained`.
   if (createsRoom) lines.push(...creatorEffects(graph, caller, creator, now));
   const { undo, access } = ask.after;
+  // Without the finished map nobody computed what the change gives.
+  const unknown = COMPARES_MAP.has(op) && !next && !ask.publish;
   const headline = ask.headline ?? proposal.headline;
   const said = new Set(lines.map(({ text }) => text));
   const inputs = ask.inputs?.(names, headline !== undefined) ?? [];
   const review = classified([...lines, ...inputs.filter(({ text }) => !said.has(text))], {
     undo,
-    access: access !== "graph" ? access : ask.gained === null ? null : accessOf(gained),
+    access: access !== "graph" ? access : ask.gained === null || unknown ? null : accessOf(gained),
     headline,
   });
   return {
     ...base,
     ...review,
+    ...(proposal.touched ? { touched: proposal.touched } : {}),
     ...(asked.size
       ? { names: { asked: [...asked.keys()], heard: heardAs({ argsHash }, [...asked.values()]) } }
       : {}),
   };
 }
+/** What Undo sets back besides places and shares, in the words of the calls that would set it. */
+function settingsBack(before: Graph, after: Graph, names: AskNames): readonly AskLine[] {
+  const same = (one: unknown, other: unknown) => canonicalJson(one ?? null) === canonicalJson(other ?? null);
+  const said = <K extends OpName>(op: K, input: OpInput<K>): readonly AskLine[] => {
+    const contract = kernelOps[op] as { readonly ask: AskTemplate; readonly shows: AnyShows };
+    const { named } = askTextOf((each: OpInput<K>) => renderText(contract.ask, each, {}), input);
+    const text = named(names);
+    return [line.change(text[0]!.toUpperCase() + text.slice(1)), ...inputsOf(contract, input)(names, false)];
+  };
+  return [
+    ...[...after.rooms.values()].flatMap(({ id, name }) =>
+      same(before.rooms.get(id)?.name ?? name, name) ? [] : said("room.rename", { roomId: id, name }),
+    ),
+    ...[...after.cards.values()].flatMap((card) => {
+      const was = before.cards.get(card.id);
+      if (was === undefined) return [];
+      const cardId = card.id;
+      const fields = (["name", "icon", "notes"] as const).filter((key) => !same(was[key], card[key]));
+      const keys = new Set([...Object.keys(was.capabilities), ...Object.keys(card.capabilities)]);
+      return [
+        ...(fields.length === 0
+          ? []
+          : said("card.set_data", { cardId, ...Object.fromEntries(fields.map((key) => [key, card[key]])) })),
+        ...(same(was.tags, card.tags) ? [] : said("card.set_tags", { cardId, tags: card.tags })),
+        ...([...keys] as CapabilityKey[]).flatMap((capability) => {
+          const [old, back] = [was, card].map((each) => capabilityConfig(each, capability));
+          if (same(old, back)) return [];
+          return back
+            ? said("card.set_capability", { cardId, capability, config: back })
+            : said("card.remove_capability", { cardId, capability });
+        }),
+      ];
+    }),
+  ];
+}
+
 export function createAsk(
   storage: Storage,
   graph: Graph,
   caller: Caller,
-  ask: Describing & { readonly pending: AskVerdict["pending"]; readonly onAsk?: (id: string) => void },
+  ask: Describing & {
+    readonly pending: AskVerdict["pending"];
+    readonly onAsk?: (id: string) => void;
+    readonly tryOut?: (() => Graph) | undefined;
+  },
   now: number,
   command?: Command,
 ): OpOutcome {
@@ -2647,7 +2716,17 @@ export function createAsk(
   const op = ask.op;
   const continuation = caller.memberId === EVERYONE_MEMBER_ID ? crypto.randomUUID() : undefined;
   const argsHash = continuation === undefined ? ask.hash : fingerprint(ask.hash, continuation);
-  const described = describeAsk(storage.sql, graph, caller, ask, approver, argsHash, now);
+  const openRequest = () =>
+    store.findPendingAsk(
+      storage.sql,
+      { caller: caller.memberId, shape: op, target: targetKey(ask.pending[0]!.requirement), argsHash },
+      now,
+    );
+  // The same call again, while its request is open, tries nothing out: the request ends when its map is another one.
+  const open = ask.tryOut ? openRequest() : null;
+  const stands = open !== null && endOf(storage.sql, graph, open, decodeSpec(open.spec), now, true) === null;
+  const finished = stands ? undefined : ask.tryOut?.();
+  const described = describeAsk(storage.sql, graph, caller, ask, approver, argsHash, now, finished);
   const base: AskSpec = {
     ...described,
     pending: ask.pending.map(({ requirement }) => ({
@@ -2665,11 +2744,7 @@ export function createAsk(
   const [firstPending] = spec.pending;
   if (firstPending === undefined) throw new Error("An Ask needs a pending requirement");
   const { created, recovery, ended, gone } = storage.transactionSync(() => {
-    const prior = store.findPendingAsk(
-      storage.sql,
-      { caller: caller.memberId, shape: op, target: targetKey(firstPending.requirement), argsHash },
-      now,
-    );
+    const prior = openRequest();
     const over = (each: store.Ask) => {
       const old = decodeSpec(each.spec);
       return (
@@ -2679,7 +2754,7 @@ export function createAsk(
         endOf(storage.sql, graph, each, old, now) !== null
       );
     };
-    const changed = prior !== null && over(prior);
+    const changed = prior !== null && !stands && over(prior);
     const same = prior && !changed ? prior.id : null;
     const id = same ?? crypto.randomUUID();
     // An older decision cannot revive if the graph later returns to its old shape. Its page leads to this request.
@@ -4027,36 +4102,6 @@ const changeNumber = (changeId: ChangeId): number => {
   if (!Number.isSafeInteger(id) || id <= 0) throw new OpFailure("not-found", `No change ${changeId}.`);
   return id;
 };
-
-/**
- * The access that an Undo gives back: the Wires that return. A change of Members, Rooms or the Room of a card moves
- * access in ways that only the finished graph shows, so those leave it unstated.
- */
-function undoReview(
-  graph: Graph,
-  patch: readonly RowPatch[],
-): Pick<Proposal, "lines"> & { gained: Proposal["gained"] | null } {
-  const wires = patch.flatMap((entry) =>
-    entry.table === "wires" && entry.before !== null ? [entry.before] : [],
-  );
-  const lines = wires.flatMap((wire) =>
-    graph.members.has(wire.who as MemberId)
-      ? requestedWireEffects(
-          graph,
-          { ...toWire(wire), wireId: null },
-          wire.requirements && parseWireRequirements(wire.requirements),
-        ).lines
-      : [],
-  );
-  const known = patch.every(
-    (entry) =>
-      entry.before === null ||
-      entry.table === "wires" ||
-      entry.table === "card_capabilities" ||
-      (entry.table === "cards" && graph.cards.get(entry.id as CardId)?.roomId === entry.before.roomId),
-  );
-  return { lines, gained: known ? wires : null };
-}
 
 /**
  * Undo needs `control` on every Room, card and Wire target that it writes back, and on the top Room for Members. A

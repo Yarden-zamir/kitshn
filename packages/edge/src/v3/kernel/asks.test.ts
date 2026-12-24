@@ -60,10 +60,11 @@ const grant = (
   needsPasskey: false,
   ...changes,
 });
-const graphOf = (...wires: Wire[]) =>
+const graphOf = (...wires: Wire[]) => mapOf([card("first", "work"), card("second", "private")], ...wires);
+const mapOf = (cards: readonly ReturnType<typeof card>[], ...wires: Wire[]) =>
   buildGraph(
     world([owner, ...wires], {
-      cards: [card("first", "work"), card("second", "private")],
+      cards: [...cards],
       members: [set("nested", "everyone"), set("crew", "nested")],
     }),
   );
@@ -101,24 +102,25 @@ describe("the kind of each effect line", () => {
       need(onCard("second"), "card.move"),
       need(onRoom("work"), "card.move"),
     ]);
-    const { lines, gained } = proposedEffects(graphOf(open), spec, NOW);
+    const after = mapOf([card("first", "work"), card("second", "work")], open);
+    const { headline, lines, gained } = proposedEffects(graphOf(open), spec, NOW, undefined, after);
+    expect(headline).toBe("Move second → work");
     expect(kinds(lines, "public")).toEqual([expect.stringMatching(/^everyone gains view/)]);
     expect(accessOf(gained)).toBe("forever");
   });
   it("says that a new card in an open Room opens", () => {
     const spec = specOf("card.create", [need(onRoom("work"), "card.create")]);
-    expect(kinds(proposedEffects(graphOf(open), spec, NOW).lines, "public")).toEqual([
-      expect.stringMatching(/^everyone inherits view/),
-    ]);
+    const after = mapOf([card("first", "work"), card("second", "private"), card("third", "work")], open);
+    const { lines } = proposedEffects(graphOf(open), spec, NOW, undefined, after);
+    expect(kinds(lines, "public")).toEqual([expect.stringMatching(/^everyone inherits view/)]);
   });
   it("names no new access when a card moves between Rooms with the same access", () => {
-    const graph = buildGraph(
-      world([owner, wire("a", onRoom("work"), "bob"), wire("b", onRoom("home"), "bob")], {
-        cards: [card("first", "work")],
-      }),
-    );
+    const both = [wire("a", onRoom("work"), "bob"), wire("b", onRoom("home"), "bob")];
+    const graph = mapOf([card("first", "work")], ...both);
     const spec = specOf("card.move", [need(onCard("first"), "card.move"), need(onRoom("home"), "card.move")]);
-    const { lines, gained } = proposedEffects(graph, spec, NOW);
+    const after = mapOf([card("first", "home")], ...both);
+    const { lines, gained } = proposedEffects(graph, spec, NOW, undefined, after);
+    expect(lines.map(({ text }) => text)).toContain("bob gains view via bob on home");
     expect(gained).toEqual([]);
     expect(accessOf(gained)).toBe("none");
     expect(kinds(lines, "public")).toEqual([]);
@@ -126,7 +128,9 @@ describe("the kind of each effect line", () => {
   it("reads the longest end of the access that a move gives", () => {
     const until = (id: string, who: string, endsAt: number) => wire(id, onRoom("home"), who, { endsAt });
     const spec = specOf("card.move", [need(onCard("first"), "card.move"), need(onRoom("home"), "card.move")]);
-    const { gained } = proposedEffects(graphOf(until("a", "bob", 200), until("b", "ci", 300)), spec, NOW);
+    const wires = [until("a", "bob", 200), until("b", "ci", 300)];
+    const after = mapOf([card("first", "home"), card("second", "private")], ...wires);
+    const { gained } = proposedEffects(graphOf(...wires), spec, NOW, undefined, after);
     expect(accessOf(gained)).toEqual({ until: 300 });
   });
   it("names the ops, the approvals and the end of a Wire that goes or that another one replaces", () => {
@@ -157,7 +161,8 @@ describe("the kind of each effect line", () => {
   });
   it("says that the data of a Site goes after its time in History", () => {
     const spec = specOf("card.delete", [need(onCard("first"), "card.delete")]);
-    expect(kinds(proposedEffects(graphOf(), spec, NOW).lines, "final")).toEqual([
+    const after = mapOf([card("second", "private")]);
+    expect(kinds(proposedEffects(graphOf(), spec, NOW, undefined, after).lines, "final")).toEqual([
       "Undo restores this Site for 7 days. Then its data goes for good.",
     ]);
   });

@@ -108,14 +108,20 @@ const everybodyReads = (caller: Asker): Caller => ({
 const exists = (graph: Pick<Graph, "cards" | "rooms">, need: Requirement) =>
   need.targetKind === "card" ? graph.cards.has(need.targetId) : graph.rooms.has(need.targetId);
 
+/** The run gave another map than the one that people approved. */
+class OtherMap extends Error {
+  constructor(readonly id: string) {
+    super("Another map than the approved one");
+  }
+}
 /** `id`: the request that it runs on. */
 type Execute = (id?: string) => OpOutcome;
 type Start = {
   projection: Projection;
   execute: Execute;
   noAsk: boolean;
-  /** Runs it once before anybody is asked, and takes it back. */
-  tryOut?: boolean;
+  /** The projection with what the finished map shows. Before anybody is asked, the call runs once and is taken back. */
+  finish?: (finished: Graph) => Projection;
 };
 
 export function operationSource(hooks: OperationHooks): Source {
@@ -158,17 +164,23 @@ export function operationSource(hooks: OperationHooks): Source {
 
 type Tail<T extends unknown[]> = T extends [unknown, ...infer Rest] ? Rest : never;
 
-/** Throws why this cannot work now, so that nobody is asked for it. */
-function tryOut(store: OperationHooks["sessions"]["store"], execute: Execute) {
+/**
+ * The map as this call would leave it. It runs once and is taken back. Throws why it cannot work now, so that nobody is
+ * asked for it.
+ */
+export function tryOut(store: Pick<Storage, "sql" | "transactionSync">, execute: Execute): Graph {
+  let finished: Graph | undefined;
   const done = new Error("Taken back");
   try {
     store.transactionSync(() => {
       execute();
+      finished = loadGraph(store.sql);
       throw done;
     });
   } catch (error) {
     if (error !== done) throw error;
   }
+  return finished!;
 }
 
 function operationKernelFor(hooks: OperationHooks, start?: Start) {
@@ -231,26 +243,30 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
     },
     reserve({ id }) {
       if (!start || start.noAsk) throw new OpFailure("refused", NO_ASK_MESSAGE);
-      if (start.tryOut) tryOut(s.store, start.execute);
+      const { projection } = start;
+      const asked = start.finish ? start.finish(tryOut(s.store, start.execute)) : projection;
       s.sql.exec(
         "INSERT INTO request_operation_refs(parent,projection) VALUES(?,?)",
         id,
-        JSON.stringify(start.projection),
+        JSON.stringify(asked),
       );
       return undefined;
     },
     commit({ id, op, completion }) {
       if (start?.noAsk) throw new OpFailure("refused", NO_ASK_MESSAGE);
+      const approved = (projection: Projection) => canonicalJson(stored(id)) === canonicalJson(projection);
       if (
         !start ||
         result ||
         completion !== "retry" ||
         op !== start.projection.review.op ||
-        canonicalJson(stored(id)) !== canonicalJson(start.projection)
+        (!start.finish && !approved(start.projection))
       )
         throw new OpFailure("refused", "Retry the exact original operation.");
       endRestart(s.sql, id);
       result = start.execute(id);
+      // This throws inside the transaction, so nothing of it stays.
+      if (start.finish && !approved(start.finish(loadGraph(s.sql)))) throw new OtherMap(id);
       if (!result.result.ok) throw new Error("Operation failed before confirmation");
       // A deploy only starts here. It confirms once it is live.
       return isDeploy(op) && op !== MAKES_APP ? "committed" : "confirmed";
@@ -293,22 +309,30 @@ export function runOperationRequest(
   const readers = call.requirements.every((need) => exists(graph, need))
     ? maintenance.readers(caller.memberId, call.requirements, now)
     : null;
-  const spec = describeAsk(
-    sql,
-    graph,
-    everybodyReads(caller),
-    { ...call, oneUse: true },
-    readers ?? [],
-    op,
-    now,
-  );
+  const project = (finished?: Graph): Projection => ({
+    identity: projectIdentity(caller),
+    review: {
+      op,
+      spec: describeAsk(
+        sql,
+        graph,
+        everybodyReads(caller),
+        { ...call, oneUse: true },
+        readers ?? [],
+        op,
+        now,
+        finished,
+      ),
+      readers: readers ?? [],
+    },
+  });
   return startRequest(
     hooks,
     {
-      projection: { identity: projectIdentity(caller), review: { op, spec, readers: readers ?? [] } },
+      projection: project(),
       execute,
       noAsk: caller.ask.noAsk,
-      tryOut: true,
+      finish: project,
     },
     {
       argsHash: call.hash,
@@ -558,6 +582,10 @@ function startRequest(
     });
   } catch (error) {
     if (error instanceof LegacyApproval) return;
+    if (error instanceof OtherMap) {
+      requestMaintenance(s, kernel).stale(error.id);
+      throw new OpFailure("refused", refusalSentence({ reason: "request-closed", state: "stale" }));
+    }
     if (error instanceof Refused) throw new OpFailure("refused", refusalSentence(error.refusal));
     if (error instanceof Error && error.message === "Request unavailable")
       throw new OpFailure("refused", refusalSentence({ reason: "request-gone" }));

@@ -135,6 +135,7 @@ const ASKS = [
   "ask-ten-actions",
   "ask-long-command",
   "ask-release-open",
+  "ask-undo-move",
 ];
 /** Calls with no sentence of their own. Each shows all that decides on the first screen, with nothing to scroll. */
 const CALLS = [
