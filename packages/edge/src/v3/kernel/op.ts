@@ -8,10 +8,12 @@ import { dailyLimit } from "../plan-limit.ts";
 import { isDeploy, isLocalCall, supportsOperation, type LocalCall } from "./operation-references.ts";
 import {
   OtherMap,
+  gateSeveral,
+  severalWaits,
   saysOnPage,
-  runOperationRequest,
   tryOut,
   type OperationRequest,
+  type SeveralCall,
 } from "./operation-requests.ts";
 import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
 import { previewCardId } from "./deploy.ts";
@@ -101,7 +103,6 @@ import {
   validateGraph,
   type AskDuration,
   type AskId,
-  type RequestReceipt,
   type CardId,
   type ChangeId,
   type Graph,
@@ -155,6 +156,8 @@ import {
   legacyConditions,
   mayApprove,
   normalizeWireRequirements,
+  notAsked,
+  INITIAL_VERIFICATION_AGE_MS,
   principalOf,
   refusalSentence,
   type Refusal,
@@ -238,9 +241,9 @@ import {
   somebodyCanAnswer,
   versionChanged,
 } from "./ask-state.ts";
+import { trustSettings } from "../db/identity-store.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { keepApprovals } from "./ask-keep.ts";
-import type { DeployName } from "./operation-references.ts";
 import type { DeployRequests } from "./operation-requests.ts";
 import {
   allSee,
@@ -273,6 +276,7 @@ import {
   namedGraph,
   findLeaf,
   graphForProof,
+  hasCombinedWires,
   reviewGraph,
   loadGraph,
   madeByInvite,
@@ -606,7 +610,6 @@ export interface OpOutcome {
   readonly storedAskReference?: true;
   readonly result:
     | AnyOpResult
-    | { readonly ok: false; readonly error: OpError; readonly receipt: RequestReceipt }
     | {
         readonly ok: false;
         readonly askId: AskId;
@@ -788,9 +791,8 @@ export async function runOp(
       plugins.requestId,
     );
     const replay = command?.replay();
-    if (replay && identity?.parentId !== undefined)
-      throw new OpFailure("refused", "This command already has a separate receipt.");
     if (replay) return replay;
+    if (identity?.parentId !== undefined) command?.goesOnWith(identity.parentId);
     if (identity) caller = { ...caller, passkey: false };
     const outcome = await dispatch(
       storage,
@@ -948,15 +950,15 @@ async function run(
       text,
       route
         ? { input: call.input, generations: route.generations }
-        : (reviewed ?? (binding === null ? call.input : { input: call.input, binding })),
+        : (reviewed ??
+            // The request ID in the input of a new Room belongs to the command, so another one is the same change.
+            (binding === null ? call.input : { input: withoutFields(call.input, ["requestId"]), binding })),
     ),
     call.op === "machine.join" ? newJoinCode() : null,
     moves.length ? checkSiteMoves(storage.sql, plugins.checkSiteFiles, moves) : null,
     isLocalCall(call) ? plugins.combined?.()?.prepare() : null,
   ]);
   const replay = plugins.command?.replay();
-  if (replay && plugins.identityRequest?.parentId !== undefined)
-    throw new OpFailure("refused", "This command already has a separate receipt.");
   if (replay) return replay;
   const sql = storage.sql;
   // Before Resume, a named owner takes away what the closed graph does not show (closed.ts).
@@ -1089,6 +1091,7 @@ async function run(
               caller.memberId,
               verdict.missing.map(({ requirement }) => requirement),
               now,
+              call.op,
             )
           : null;
       throw new OpFailure(
@@ -1180,6 +1183,7 @@ async function run(
     ...(call.op === "card.set_data" ? { fields: Object.keys(call.input) } : {}),
     beforeAsk: () => checkMetadata(sql, call),
     ...(spots.length > 0 ? { spots } : {}),
+    named,
     ...(call.op === "routes.configure" && route
       ? {
           onAsk: route.remember,
@@ -1327,27 +1331,16 @@ async function run(
       });
     return { result: { ok: true, data }, events };
   };
-  // A page that brings its files has a gate of its own, and Undo that brings a share back is sharing, as a new Room with shares is.
-  if (
+  // A page that brings its files has a gate of its own. Undo that brings a share back is sharing, as a new Room with
+  // shares is.
+  const asks =
     isLocalCall(call) &&
     !draft &&
     !(call.op === "change.undo" && bringsAccessBack(sql, call.input.changeId)) &&
-    !(call.op === "organize.createRoomAndMove" && planned!.wires.length > 0)
-  ) {
-    const outcome = asksSeveral(
-      graph,
-      caller,
-      requirements,
-      plugins,
-      now,
-    )?.(caller, { ...request, op: call.op, text: named }, plugins, () => {
-      check(true);
-      return write(null);
-    });
-    if (outcome) return outcome;
-  }
-  const compares =
-    COMPARES_MAP.has(call.op) && !draft
+    !(call.op === "organize.createRoomAndMove" && planned!.wires.length > 0);
+  // It runs once and is taken back, so nobody is asked for a change that cannot work.
+  const attempt =
+    isLocalCall(call) && !draft
       ? () =>
           tryOut(storage, () => {
             check(true);
@@ -1357,9 +1350,18 @@ async function run(
   const gated =
     caller.plugin !== null
       ? allowed(sql, graph)
-      : gate(storage, graph, caller, { ...request, tryOut: compares }, paused, now, plugins.command);
+      : gate(
+          storage,
+          graph,
+          caller,
+          { ...request, tryOut: attempt },
+          paused,
+          now,
+          plugins.command,
+          asks ? severalOf(call.op, graph, caller, plugins) : null,
+        );
   if (gated.kind === "ask") return gated.outcome;
-  check(gated.approval !== null);
+  check(gated.id !== null);
   const used = gated.approval;
   if (restart && call.op === "pause.set") {
     if (!plugins.restartPages) throw new OpFailure("offline", "Site storage is unavailable.");
@@ -1424,49 +1426,22 @@ async function run(
     return storage.transactionSync(() => {
       gated.use(now);
       const outcome = write(used);
-      if (used !== null && compares) {
-        const approver = used.approver as MemberId;
-        const page = describeAsk(sql, graph, caller, request, approver, hash, now, loadGraph(sql));
+      if (gated.page && attempt && COMPARES_MAP.has(call.op)) {
+        const { spec, readers } = gated.page;
+        const page = describeAsk(sql, graph, caller, request, readers, hash, now, loadGraph(sql));
         // This throws inside the transaction, so nothing of it stays.
-        if (saysOnPage(page) !== saysOnPage(decodeSpec(used.spec))) throw new OtherMap(used.id);
+        if (saysOnPage(page) !== saysOnPage(spec)) throw new OtherMap();
       }
       if (used !== null) keepApprovals(sql, graph, used.id as AskId, plugins.askKey, now);
-      if (outcome.result.ok) plugins.command?.confirm(outcome.result.data, used?.id);
+      if (outcome.result.ok) plugins.command?.confirm(outcome.result.data, gated.id ?? undefined);
       return outcome;
     });
   } catch (error) {
     if (!(error instanceof OtherMap)) throw error;
-    plugins.command?.startAnew();
-    const again = gate(
-      storage,
-      graph,
-      caller,
-      { ...request, tryOut: compares, ended: error.id },
-      paused,
-      now,
-      plugins.command,
-    );
-    if (again.kind === "ask") return again.outcome;
+    const again = gated.again();
+    if (again?.kind === "ask") return again.outcome;
     throw refused({ reason: "request-closed", state: "stale" });
   }
-}
-
-/** How several people are asked for this call, or null when the ordinary rule decides it. */
-function asksSeveral(
-  graph: Graph,
-  caller: Caller,
-  requirements: readonly Requirement[],
-  { identityRequest: identity, combined }: PluginRun,
-  now: number,
-): DeployRequests["ask"] | null {
-  if (identity) return (...call) => runOperationRequest(identity, ...call);
-  if (caller.plugin !== null || caller.siteButton || caller.siteAction || caller.preview || caller.cause)
-    return null;
-  if (caller.memberId === EVERYONE_MEMBER_ID) return null;
-  const rule = evaluateRule(graph, { caller: caller.memberId, passkey: caller.passkey, requirements }, now);
-  if (rule.verdict !== "refuse" || rule.reason !== "missing" || rule.passkeyHelps) return null;
-  const requests = combined?.();
-  return requests?.readers(caller.memberId, requirements) ? requests.ask : null;
 }
 
 const bringsAccessBack = (sql: SqlStorage, changeId: ChangeId) =>
@@ -1638,18 +1613,85 @@ const personNeeded = (op: string) =>
  */
 export interface Allowed {
   readonly kind: "run";
+  /** The request that it runs on, whoever answered it. null: a Wire covers the call outright. */
+  readonly id: string | null;
   readonly approval: store.Ask | null;
+  /** What the people who said yes read. */
+  readonly page: { readonly spec: AskSpec; readonly readers: MemberId | readonly MemberId[] } | null;
   readonly use: (at: number) => void;
+  /** That page says something else than what the call does now: it ends, and the same call asks anew. */
+  readonly again: () => Gated | null;
 }
-const allowed = (sql: SqlStorage, graph: Graph, approval: store.Ask | null = null): Allowed => ({
+export type Gated = { readonly kind: "ask"; readonly outcome: OpOutcome } | Allowed;
+const allowed = (
+  sql: SqlStorage,
+  graph: Graph,
+  approval: store.Ask | null = null,
+  again: Allowed["again"] = () => null,
+): Allowed => ({
   kind: "run",
+  id: approval?.id ?? null,
   approval,
+  page: approval && { spec: decodeSpec(approval.spec), readers: approval.approver as MemberId },
   use(at) {
     if (approval === null) return;
     markUsed(sql, approval.id as AskId, at);
     if (bindsOf(approval.shape).untilStart) bindPeople(sql, graph, approval.id as AskId, at);
   },
+  again,
 });
+
+/** Whether an ordinary Ask of exactly this call is open, or approved and not used yet. */
+function ordinaryWaits(sql: SqlStorage, caller: Caller, { op, hash }: SeveralCall): boolean {
+  const { continuation } = caller.ask;
+  const argsHash =
+    caller.memberId === EVERYONE_MEMBER_ID && continuation ? fingerprint(hash, continuation) : hash;
+  return (
+    sql
+      .exec(
+        `SELECT 1 FROM asks WHERE caller=? AND shape=? AND args_hash=? AND expires_at>? AND (state='pending' OR
+          state='approved' AND json_extract(spec,'$.usedAt') IS NULL) LIMIT 1`,
+        caller.memberId,
+        op,
+        argsHash,
+        Date.now(),
+      )
+      .toArray().length > 0
+  );
+}
+
+type Rule = ReturnType<typeof askableVerdict>;
+/** Combined approvals, for a call that the ordinary rule does not simply run. null: they do not serve this caller. */
+function severalOf(
+  op: string,
+  graph: Graph,
+  caller: Caller,
+  { identityRequest: login, combined, command }: PluginRun,
+) {
+  if (command?.legacyAsk() || notAsked(op)) return null;
+  const isMissing = (rule: Rule) => rule.verdict === "refuse" && rule.reason === "missing";
+  // The page of a login verifies people in place, also whoever gives the only approval.
+  if (login) {
+    const { sql } = login.sessions;
+    const verifies = () =>
+      hasCombinedWires(graph) || trustSettings(sql).defaultAgeMs !== INITIAL_VERIFICATION_AGE_MS;
+    // A request that exists is answered where it was made. Only a new one chooses.
+    const keeps = (call: SeveralCall, rule: Rule) => {
+      if (isMissing(rule) || command?.asked) return true;
+      if (verifies()) return !ordinaryWaits(sql, caller, call);
+      return severalWaits(login, caller, call);
+    };
+    return (call: SeveralCall, rule: Rule) =>
+      keeps(call, rule) ? gateSeveral(login, caller, call, command) : null;
+  }
+  if (caller.plugin !== null || caller.siteButton || caller.siteAction || caller.preview || caller.cause)
+    return null;
+  if (caller.memberId === EVERYONE_MEMBER_ID) return null;
+  return (call: SeveralCall, rule: Rule) =>
+    isMissing(rule) && !("passkeyHelps" in rule && rule.passkeyHelps)
+      ? (combined?.()?.gate(caller, call, command) ?? null)
+      : null;
+}
 
 /**
  * The one rule and the Ask lifecycle of a call: the Ask to answer with, or the approval that the run uses (null when
@@ -1676,11 +1718,12 @@ export function gate(
     inputs: Inputs;
     /** Where `text` says the card or the Room by its id (`askText`). */
     spots?: readonly AskSpot[];
+    named?: (names: AskNames) => string;
     oneTimeReview?: () => readonly AskLine[];
-    /** The map as this call would leave it, for a page that compares both. Only a new request runs it. */
+    /** The map as this call would leave it, or why it cannot work. Only a new request runs it. */
     tryOut?: (() => Graph) | undefined;
-    /** The approval whose page says something else than what the call would do now. */
-    ended?: string;
+    /** The app of a deploy. */
+    deploys?: SeveralCall["deploys"];
     /** The op's `joins` for this call. */
     joins?: () => readonly MemberId[];
     /** The op's `beforeAsk`: refuses what no approval of this call can grant, before any Ask or approval lookup. */
@@ -1703,7 +1746,8 @@ export function gate(
   paused: boolean,
   now: number,
   command?: Command,
-): { kind: "ask"; outcome: OpOutcome } | Allowed {
+  several?: ReturnType<typeof severalOf>,
+): Gated {
   if (call.oneTimeReview && caller.memberId === EVERYONE_MEMBER_ID)
     throw new OpFailure("refused", "Sign in first.");
   const scoped = siteButtonRefusal(graph, caller, call.requirements, now);
@@ -1759,6 +1803,8 @@ export function gate(
   }
   const asker = { caller: caller.memberId, passkey: caller.passkey };
   const rule = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, call.share);
+  const gated = rule.verdict === "run" ? null : several?.({ ...call, personPasskey: false }, rule);
+  if (gated) return gated;
   if (rule.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
     if (rule.reason === "missing" && rule.passkeyHelps) call.beforeAsk?.(false);
@@ -1818,6 +1864,35 @@ export function gate(
     throw new OpFailure("refused", "No approver covers every part of this change.");
   // Before the approval lookup: a call with no Ask allowed must not spend the approval of the real call.
   if (caller.ask.noAsk) throw new OpFailure("refused", NO_ASK_MESSAGE);
+  return askOne(
+    storage,
+    graph,
+    caller,
+    { ...call, needsPerson, personAsks, reviewed: lines },
+    verdict,
+    paused,
+    now,
+    command,
+  );
+}
+
+/** The Ask of one person, or the approval that the call can use. `ended`: the one whose page no longer fits. */
+function askOne(
+  storage: Storage,
+  graph: Graph,
+  caller: Caller,
+  call: Parameters<typeof gate>[3] & {
+    readonly needsPerson: boolean;
+    readonly personAsks: boolean;
+    readonly reviewed: readonly AskLine[] | undefined;
+  },
+  verdict: AskVerdict,
+  paused: boolean,
+  now: number,
+  command?: Command,
+  ended?: string,
+): Gated {
+  const { needsPerson, personAsks, reviewed: lines, wireChange: wire } = call;
   // A shared identity never looks up an approval by input alone. First calls always mint their own token.
   const anonymous = caller.memberId === EVERYONE_MEMBER_ID;
   const retry = caller.ask.continuation;
@@ -1828,14 +1903,14 @@ export function gate(
       : unusedApproval(storage.sql, { caller: caller.memberId, op: call.op, argsHash: hash }, now);
   if (
     approval &&
-    approval.id !== call.ended &&
+    approval.id !== ended &&
     reusable(graph, approval, call.requirements, now, {
       requestedWire: call.requestedWire,
       callerProvedAt: caller.passkey ? now : 0,
     }) &&
     !versionChanged(storage.sql, decodeSpec(approval.spec)) &&
-    // The run compares all of the page with what really happens (`OtherMap`).
-    (call.tryOut !== undefined ||
+    // The run compares all of such a page with what really happens (`OtherMap`).
+    ((call.tryOut !== undefined && COMPARES_MAP.has(call.op)) ||
       saysTheSame(
         approval,
         call.inputs,
@@ -1849,7 +1924,10 @@ export function gate(
     const by = decodeSpec(approval.spec).answer;
     if (needsPerson && !(by?.passkey === true && isPerson(graph, by.by))) throw personNeeded(call.op);
     caller.siteAction?.action.started(approval.id);
-    return allowed(storage.sql, graph, approval);
+    return allowed(storage.sql, graph, approval, () => {
+      command?.startAnew();
+      return askOne(storage, graph, caller, call, verdict, paused, now, command, approval.id);
+    });
   }
   if (caller.siteAction?.approval) throw new OpFailure("refused", "The button approval is no longer valid.");
   if (call.recheckOnly) throw new OpFailure("refused", "Site approval changed during validation.");
@@ -2148,26 +2226,6 @@ async function runPrepared(
   let started = goesOn ? found : null;
   const begin = (approval: string | null) =>
     beginStart(sql, { ...same!, plan: deploy!.plan!, live: deploy!.live ?? null, approval }, now);
-  if (deploy?.plan && deploy.combined && !goesOn) {
-    plugins.command?.requireExactAsk(undefined);
-    call.op.beforeAsk?.(call.input, caller.memberId, true);
-    const answer = await deploy.combined.start(
-      pluginCaller(caller),
-      {
-        op: name as DeployName,
-        cardId: same!.card_id,
-        requirements: call.requirements,
-      },
-      { key: plugins.askKey, plan: deploy.plan, live: deploy.live },
-      { text: () => reviewText, inputs },
-      (id) => {
-        started = begin(id ?? null);
-        return { result: { ok: true, data: null }, events: [] };
-      },
-    );
-    if (!answer) throw refused({ reason: "interrupted" });
-    if (!answer.result.ok) return answer;
-  }
   const gated =
     unchecked || started
       ? allowed(sql, graph)
@@ -2184,6 +2242,7 @@ async function runPrepared(
             after,
             inputs,
             ...(sameCall ? { sameCall } : {}),
+            ...(deploy?.plan ? { deploys: { cardId: same!.card_id } } : {}),
             ...(call.op.oneTimeReview
               ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash, caller.memberId) }
               : {}),
@@ -2197,6 +2256,7 @@ async function runPrepared(
           paused,
           now,
           plugins.command,
+          !call.op.starts || deploy?.plan ? severalOf(name, graph, caller, plugins) : null,
         );
   if (gated.kind === "ask") return gated.outcome;
   // The caller could not deploy when this call came.
@@ -2220,7 +2280,7 @@ async function runPrepared(
   if (!siteConfig && (used !== null || plugins.command || deploy))
     storage.transactionSync(() => {
       gated.use(now);
-      if (deploy?.plan) started ??= begin(used?.id ?? null);
+      if (deploy?.plan) started ??= begin(gated.id);
       plugins.command?.dispatch(used?.id ?? started?.approval ?? undefined);
     });
   const start = started && startHandle(sql, started, deploy?.live ?? null, says);
@@ -2351,7 +2411,7 @@ function selfCheckedRefusal(
   );
   // With the card held, or held after a passkey, the limited Wire is not what stops the caller.
   if (verdict.verdict !== "refuse" || verdict.reason !== "missing" || verdict.passkeyHelps) return error;
-  const limit = limitedShare(sql, graph, caller.memberId, [need], now);
+  const limit = limitedShare(sql, graph, caller.memberId, [need], now, call.name);
   return limit === null ? error : new PluginError(error.code, `${error.message} ${limit}`);
 }
 
@@ -2533,6 +2593,7 @@ export function refusal(
     viewer,
     verdict.missing.map(({ requirement }) => requirement),
     now,
+    name,
     share,
   );
   return new OpFailure("refused", `Refused: needs ${needs.join(", ")}.${limit === null ? "" : ` ${limit}`}`);
@@ -2634,6 +2695,8 @@ export interface Describing {
   /** What the call sends (`inputsOf`). A deploy says it in a screen of its own. */
   inputs?: Inputs;
   spots?: readonly AskSpot[];
+  /** `text` for several readers, in the names that all of them may see. */
+  named?: (names: AskNames) => string;
   /** Who asks and why the request comes again. They lead, because the approval page folds a long list. */
   lead?: readonly AskLine[];
   headline?: string;
@@ -2660,6 +2723,7 @@ export function describeAsk(
 ): AskSpec & Classified {
   const { op } = ask;
   const approver = typeof readers === "string" ? readers : null;
+  const named = typeof ask.text === "function" ? ask.text : approver === null ? ask.named : undefined;
   const asked: Asked = new Map();
   const names = askNames(sql, graph, readers, now, caller.memberId, asked);
   const member = ask.memberChange ? memberReview(sql, graph, ask.memberChange, now) : undefined;
@@ -2701,8 +2765,8 @@ export function describeAsk(
     ...(creator ? { creatorWire: creator, subjects: creator.asks ? [creator.asks] : [] } : {}),
     ...(ask.run && argsHash !== ask.hash ? { runHash: ask.hash } : {}),
     op,
-    text: typeof ask.text === "function" ? ask.text(names) : ask.text,
-    ...(ask.spots === undefined || typeof ask.text === "function" ? {} : { spots: ask.spots }),
+    text: named ? named(names) : (ask.text as string),
+    ...(ask.spots === undefined || named ? {} : { spots: ask.spots }),
     ...(ask.inputs === undefined ? {} : { inputs: true }),
     requirements: ask.requirements,
     pending: [],

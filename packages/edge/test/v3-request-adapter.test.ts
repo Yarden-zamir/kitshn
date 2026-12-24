@@ -148,11 +148,21 @@ async function fixture(storage: DurableObjectStorage) {
       return "committed";
     },
   };
-  const api = (name: string, sessionRef?: string) =>
-    requestAdapter(s, kernel, {
+  const api = (name: string, sessionRef?: string) => {
+    const adapter = requestAdapter(s, kernel, {
       identity: who(name),
       login: sessionRef ? { sessionRef, device: "CLI" } : null,
     });
+    /** A call, which runs as soon as everybody answered. */
+    const start: typeof adapter.start = (...args) =>
+      storage.transactionSync(() => {
+        const result = adapter.start(...args);
+        if (result.state !== "ready") return result;
+        adapter.take(result.id);
+        return { ...result, state: "consumed" };
+      });
+    return { ...adapter, start };
+  };
   const login = async (name: string) => {
     const auth = await s.authenticate(await token(name));
     return { ...auth, ...api(name, auth.session.id) };
@@ -207,10 +217,7 @@ test("a verified detached job waits for the exact origin and commits once after 
   expect(count("dispatch")).toBe(0);
   state.fail = false;
   expect(alice.start(input).state).toBe("consumed");
-  expect(phone.start(input)).toMatchObject({
-    state: "consumed",
-    receipt: { requestId: id, outcome: "committed" },
-  });
+  expect(phone.start(input)).toMatchObject({ state: "consumed", id });
   expect(count("dispatch")).toBe(1);
 });
 test("overlapping sets reserve distinct principals and a failed automatic dispatch rolls back", async ({

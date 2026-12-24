@@ -450,10 +450,8 @@ export function WireEditor(props: WireEditorProps) {
     identity && extended && !error
       ? wireLimit(
           {
-            ...target,
             level,
             ops: ops.length ? ops : null,
-            endsAt: end ?? endsAtOf(expiry, wire?.endsAt ?? null, now),
             requirements: rows,
           },
           identity.trust.defaultAgeMs,

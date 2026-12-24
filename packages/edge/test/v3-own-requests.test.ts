@@ -1,6 +1,7 @@
 // Who is asked for an answer (#829): the rule that refuses an answer also decides who gets the message, the count and the
 // Approve button. Combined approvals are off here. Closing a request is always safe, so who reads it can deny it.
 import { runInDurableObject } from "cloudflare:test";
+import { KITSHN_ROOM_ID } from "@kitshn/core";
 import { expect, it } from "vitest";
 import { addMemberEdge, putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
@@ -30,6 +31,10 @@ async function seed() {
     putMember(sql, { id: "owners", kind: "set", body: { name: "Owners" } });
     for (const id of ["person", "bob", "eve"]) addMemberEdge(sql, "owners", id);
     putCard(sql, card("app"));
+    // Without a permanent owner, no change of the map could run.
+    const root = { kind: "leaf", id: "root", verifier: "person", externalId: "root@example.com" } as const;
+    putMember(sql, { ...root, body: { name: "Root" } });
+    putWire(sql, wire("w-root", { targetId: KITSHN_ROOM_ID, who: "root", level: "control" }));
     const app = { targetKind: "card", targetId: "app" } as const;
     putWire(sql, wire("w-ask", { ...app, who: "ana", asks: "owners" }));
     putWire(sql, wire("w-bob-asks", { ...app, who: "bob", asks: "owners" }));

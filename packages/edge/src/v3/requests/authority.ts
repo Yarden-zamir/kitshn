@@ -1,6 +1,6 @@
 import type { Ask } from "../db/store.ts";
 import type { AskSpec } from "../kernel/asks.ts";
-import type { AskDecision, RequestAction, RequestReceipt, RequestView } from "@kitshn/core/client";
+import type { AskDecision, RequestAction, RequestView } from "@kitshn/core/client";
 
 // All digests and identities come from authenticated kernel context, never from the response body.
 export type Origin = {
@@ -76,7 +76,7 @@ export interface RequestAuthority {
   /** Invalidate all challenges and action-bound proofs for this attempt. */
   invalidate(review: Review, attempt: Attempt): undefined;
   /** Consume evidence and commit local work or durable idempotent intent keyed by review.id. */
-  commit(review: Review): RequestReceipt["outcome"];
+  commit(review: Review): "committed" | "confirmed";
   /** Stage minimal socket invalidations and eligible prompt fan-out in the local outbox only. */
   stage(change: Change, review: Review, closed: boolean): undefined;
 }

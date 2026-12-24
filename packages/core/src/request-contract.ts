@@ -82,12 +82,3 @@ export const RequestView = Schema.Struct({
   ),
 });
 export type RequestView = typeof RequestView.Type;
-
-export type RequestReceipt = {
-  readonly requestId: string;
-  readonly acceptedAt: number;
-  readonly outcome: "committed" | "confirmed";
-};
-
-export type RequestRetry =
-  { state: Exclude<RequestState, "consumed"> } | { state: "consumed"; receipt: RequestReceipt };

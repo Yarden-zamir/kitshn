@@ -206,6 +206,9 @@ export const omittedWires = (graph: Graph) =>
 export const combinedRequirements = (graph: Graph, wireId: string) =>
   recordings.get(graph)?.requirements.get(wireId);
 
+/** Whether any Wire carries requirements that combined approvals check. */
+export const hasCombinedWires = (graph: Graph) => (recordings.get(graph)?.requirements.size ?? 0) > 0;
+
 const reviews = new WeakMap<Graph, Graph>();
 /**
  * The graph with every stored Wire, to show and to bind what a person reviews. It never decides: `asks` and

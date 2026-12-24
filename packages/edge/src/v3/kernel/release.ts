@@ -1086,7 +1086,7 @@ export function releasePlugin(
       "-" +
       crypto.randomUUID().replaceAll("-", "").slice(0, 22);
     /** Writes the start of the release, and uses its approval up in the same transaction. */
-    const begin = (combinedId?: string) => {
+    const begin = (combinedId: string | null = null) => {
       const fresh = getCard(caller, cardId);
       if (manifest.active?.hooks) grants(cardId, manifest.active, caller.memberId, fresh.graph);
       if (snapshot(fresh.graph, fresh.card) !== before) changed();
@@ -1119,30 +1119,32 @@ export function releasePlugin(
     };
     let staged: ReleaseRow;
     if (combined) {
-      let other: SiteRelease | null = null;
-      const answer = await combined.start(
-        caller,
-        { op: OP, cardId, requirements, ...(after ? { after } : {}) },
-        { key, ...bind },
-        {
-          text: (names) => render(said`${names.card(cardId)}`.text),
-          inputs: (names) => [
-            ...(transition
-              ? moveLines(
-                  transition,
-                  placeId === PLACE_EDGE_ID ? "kitshn itself" : said`${names.card(placeId)}`.text,
-                )
-              : []),
-            ...releaseLines(view, names),
-          ],
-        },
-        (combinedId) => ({ result: { ok: true, data: begin(combinedId) }, events: [] }),
-        () => (other = startedRow({ retire, previousMachineSite })) !== null,
-      );
+      const hash = await askBinding(key, OP, bind);
+      const other = startedRow({ retire, previousMachineSite });
       if (other) return other;
-      if (!answer) changed();
-      if (!answer.result.ok) throw new AskPendingSignal(answer);
-      staged = answer.result.data as ReleaseRow;
+      const gated = combined.gate(caller, {
+        op: OP,
+        hash,
+        requirements,
+        deploys: { cardId },
+        after: after ?? BY_CALL,
+        text: (names) => render(said`${names.card(cardId)}`.text),
+        inputs: (names) => [
+          ...(transition
+            ? moveLines(
+                transition,
+                placeId === PLACE_EDGE_ID ? "kitshn itself" : said`${names.card(placeId)}`.text,
+              )
+            : []),
+          ...releaseLines(view, names),
+        ],
+      });
+      if (!gated) changed();
+      if (gated.kind === "ask") throw new AskPendingSignal(gated.outcome);
+      staged = storage.transactionSync(() => {
+        gated.use(Date.now());
+        return begin(gated.id);
+      });
     } else staged = storage.transactionSync(() => begin());
     if (staged.revision === revision) {
       const ends =

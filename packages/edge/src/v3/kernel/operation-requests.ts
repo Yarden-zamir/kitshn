@@ -1,11 +1,10 @@
 import {
-  BY_CALL,
   EVERYONE_MEMBER_ID,
+  deployOperations,
   canonicalJson,
   cardTarget,
   evaluateRule,
   leavesOf,
-  askBinding,
   targetKey,
   type Requirement,
   type AskId,
@@ -13,7 +12,6 @@ import {
   type Graph,
   type MemberId,
   type VerificationMethod,
-  type Aftermath,
   refusalSentence,
   type OpOutput,
   type RequestView,
@@ -21,20 +19,19 @@ import {
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { identityEnabled } from "../db/store.ts";
 import { Refused, type Sessions } from "../identity/session.ts";
-import { ASK_TTL_MS, askUrl, repoRunOf } from "./asks.ts";
+import { ASK_TTL_MS, COMPARES_MAP, askUrl, fingerprint, repoRunOf } from "./asks.ts";
+import type { Command } from "./commands.ts";
 import { requestAdapter, requestMaintenance, type Authenticated, type Kernel } from "../requests/adapter.ts";
 import { methods } from "../requests/evidence.ts";
-import { decisionReasons, LegacyApproval, type Source } from "../requests/planning.ts";
+import { decisionReasons, type Source } from "../requests/planning.ts";
 import {
   type Asker,
   currentIdentity,
   operationReference,
-  type DeployName,
   type Described,
   isDeploy,
   projectIdentity,
   type Projection,
-  type LocalCall,
 } from "./operation-references.ts";
 import { graphEntities, loadGraph, nameOf } from "./graph.ts";
 import { heardNow } from "./ask-names.ts";
@@ -52,8 +49,8 @@ import {
   describeAsk,
   type Describing,
   type Caller,
-  type OpOutcome,
-  type PluginRun,
+  type Gated,
+  refused,
 } from "./op.ts";
 
 export interface OperationHooks {
@@ -108,7 +105,6 @@ const everybodyReads = (caller: Asker): Caller => ({
 const exists = (graph: Pick<Graph, "cards" | "rooms">, need: Requirement) =>
   need.targetKind === "card" ? graph.cards.has(need.targetId) : graph.rooms.has(need.targetId);
 
-type Spec = Projection["review"]["spec"];
 interface Page {
   readonly effects?: readonly string[] | undefined;
   readonly kinds?: readonly string[] | undefined;
@@ -119,19 +115,11 @@ interface Page {
 export const saysOnPage = ({ effects = [], kinds = [], headline, access }: Page) =>
   canonicalJson([headline ?? null, access ?? null, effects.map((text, at) => `${kinds[at]} ${text}`).sort()]);
 /** The run gave another map than the one that people approved. */
-export class OtherMap extends Error {
-  constructor(readonly id: string) {
-    super("Another map than the approved one");
-  }
-}
-/** `id`: the request that it runs on. */
-type Execute = (id?: string) => OpOutcome;
+export class OtherMap extends Error {}
 type Start = {
   projection: Projection;
-  execute: Execute;
-  noAsk: boolean;
-  /** The projection with what the finished map shows. Before anybody is asked, the call runs once and is taken back. */
-  finish?: (finished: Graph) => Projection;
+  /** The projection with what the finished map shows, for a new request. */
+  finish?: (() => Projection) | undefined;
 };
 
 export function operationSource(hooks: OperationHooks): Source {
@@ -172,13 +160,11 @@ export function operationSource(hooks: OperationHooks): Source {
   };
 }
 
-type Tail<T extends unknown[]> = T extends [unknown, ...infer Rest] ? Rest : never;
-
 /**
  * The map as this call would leave it. It runs once and is taken back. Throws why it cannot work now, so that nobody is
  * asked for it.
  */
-export function tryOut(store: Pick<Storage, "sql" | "transactionSync">, execute: Execute): Graph {
+export function tryOut(store: Pick<Storage, "sql" | "transactionSync">, execute: () => unknown): Graph {
   let finished: Graph | undefined;
   const done = new Error("Taken back");
   try {
@@ -195,7 +181,6 @@ export function tryOut(store: Pick<Storage, "sql" | "transactionSync">, execute:
 
 function operationKernelFor(hooks: OperationHooks, start?: Start) {
   const { sessions: s } = hooks;
-  let result: OpOutcome | undefined;
   const stored = (id: string) => operationReference(s.sql, id);
   const enabled = () => hooks.enabled() && identityEnabled(s.sql);
   const kernel: Kernel = {
@@ -243,7 +228,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       if (names && heardAs({ argsHash: op }, heard()) !== names.heard) return null;
       return {
         target: targetKey(app ? cardTarget(app.cardId) : spec.requirements[0]!),
-        ...(app ? { replaces: true } : { allowDuration: !saved }),
+        ...(app ? { replaces: deployOperations } : {}),
         completion: "retry",
         revision: "one-description",
         lent,
@@ -252,182 +237,185 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       };
     },
     reserve({ id }) {
-      if (!start || start.noAsk) throw new OpFailure("refused", NO_ASK_MESSAGE);
-      const { projection } = start;
-      const asked = start.finish ? start.finish(tryOut(s.store, start.execute)) : projection;
+      if (!start) throw new OpFailure("refused", NO_ASK_MESSAGE);
       s.sql.exec(
         "INSERT INTO request_operation_refs(parent,projection) VALUES(?,?)",
         id,
-        JSON.stringify(asked),
+        JSON.stringify(start.finish?.() ?? start.projection),
       );
       return undefined;
     },
-    commit({ id, op, completion }) {
-      if (start?.noAsk) throw new OpFailure("refused", NO_ASK_MESSAGE);
-      const without = ({ effects: _effects, kinds: _kinds, ...spec }: Spec) => spec;
-      const whole = ({ identity, review }: Projection) =>
-        canonicalJson([identity, { ...review, spec: without(review.spec) }, saysOnPage(review.spec)]);
-      const reserved = stored(id);
-      const approved = (projection: Projection) => !!reserved && whole(reserved) === whole(projection);
-      if (
-        !start ||
-        result ||
-        completion !== "retry" ||
-        op !== start.projection.review.op ||
-        (!start.finish && !approved(start.projection))
-      )
-        throw new OpFailure("refused", "Retry the exact original operation.");
+    commit({ id, op }) {
       endRestart(s.sql, id);
-      result = start.execute(id);
-      // This throws inside the transaction, so nothing of it stays.
-      if (start.finish && !approved(start.finish(loadGraph(s.sql)))) throw new OtherMap(id);
-      if (!result.result.ok) throw new Error("Operation failed before confirmation");
       // A deploy only starts here. It confirms once it is live.
       return isDeploy(op) && op !== MAKES_APP ? "committed" : "confirmed";
     },
   };
-  return { kernel, result: () => result };
+  return kernel;
 }
-
-/** An operation answers with one text, and these reasons name nobody. */
 
 /** For answer, inbox and maintenance. These contexts can never execute an originating call. */
 export function operationKernel(hooks: OperationHooks): Kernel {
-  return operationKernelFor(hooks).kernel;
+  return operationKernelFor(hooks);
 }
 
-export function runOperationRequest(
+/** A call that several people can be asked for. */
+export type SeveralCall = Describing & {
+  readonly tryOut?: (() => Graph) | undefined;
+  readonly beforeAsk?: ((asks: boolean) => void) | undefined;
+  /** The app of a deploy. */
+  readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
+};
+type Asking = Asker & Partial<Pick<Caller, "ask">> & { noAsk?: boolean; oidcRunAttempt?: string | null };
+
+/** Whether combined approvals keep an open request of exactly this call. They answer it, whatever changed since. */
+export function severalWaits(hooks: OperationRequest, caller: Asking, call: SeveralCall): boolean {
+  const { sessions: s, login } = hooks;
+  const identity = projectIdentity(caller);
+  const continuation = caller.ask?.continuation;
+  if (!hooks.enabled() || !currentIdentity(s.sql, identity)) return false;
+  if (caller.memberId === EVERYONE_MEMBER_ID && !continuation) return false;
+  return requestAdapter(s, operationKernel(hooks), { identity, login }).waits({
+    op: call.op,
+    argsHash: call.hash,
+    ...(continuation ? { continuation } : {}),
+  });
+}
+
+/** `gate` for the people whom only combined approvals can ask. null: no share of theirs covers the call. */
+export function gateSeveral(
   hooks: OperationRequest,
-  caller: Caller,
-  call: Describing & Pick<LocalCall, "op">,
-  plugins: PluginRun,
-  execute: () => OpOutcome,
-): OpOutcome | undefined {
-  const command = plugins.command?.requestReference();
-  if (plugins.requestId !== undefined && caller.memberId !== EVERYONE_MEMBER_ID && !command)
-    throw new OpFailure("refused", "This command cannot reserve an identity request.");
-  if (
-    plugins.command?.legacyAsk() ||
-    (caller.memberId === EVERYONE_MEMBER_ID && caller.ask.continuation?.length === 36)
-  ) {
-    if (hooks.parentId !== undefined)
-      throw new OpFailure("refused", "This command already has a legacy Ask.");
-    return;
-  }
-  const { sql } = hooks.sessions;
-  const { op } = call;
+  caller: Asking,
+  call: SeveralCall,
+  command?: Command,
+): Gated | null {
+  const { sessions: s } = hooks;
+  const { sql } = s;
   const graph = loadGraph(sql);
-  const now = hooks.sessions.now();
-  const maintenance = requestMaintenance(hooks.sessions, operationKernel(hooks));
+  const { op, deploys } = call;
+  const app = deploys && { cardId: deploys.cardId, before: appState(sql, graph.cards.get(deploys.cardId)) };
+  if (app && (app.before === "new") !== (op === MAKES_APP)) return null;
   // The same answer for a Card that does not exist and for one that the caller cannot reach.
+  const maintenance = requestMaintenance(s, operationKernel(hooks));
   const readers = call.requirements.every((need) => exists(graph, need))
-    ? maintenance.readers(caller.memberId, call.requirements, now)
+    ? maintenance.readers(caller.memberId, call.requirements, s.now())
     : null;
+  if (!readers) return null;
+  call.beforeAsk?.(true);
+  const asks = app && repoRunOf(graph, caller);
+  if (asks && newerAsks(sql, app.cardId, asks))
+    throw new OpFailure(
+      "refused",
+      "Refused: a newer run of this repository already asks to deploy this app.",
+    );
+  // Another attempt of the run is the same request.
+  const { attempt: _attempt, ...run } = asks ?? {};
+  // `before` compares the parts of the card, and only until the deploy starts.
+  const said = { ...call, oneUse: true, ...(app && bindsOf(op).untilStart ? { fields: [] } : {}) };
   const project = (finished?: Graph): Projection => ({
     identity: projectIdentity(caller),
     review: {
       op,
-      spec: describeAsk(
-        sql,
-        graph,
-        everybodyReads(caller),
-        { ...call, oneUse: true },
-        readers ?? [],
-        op,
-        now,
-        finished,
-      ),
-      readers: readers ?? [],
+      spec: describeAsk(sql, graph, everybodyReads(caller), said, readers, op, s.now(), finished),
+      readers,
+      ...(app ? { app } : {}),
+      ...(deploys?.lent ? { lent: deploys.lent } : {}),
+      ...(deploys?.place ? { place: deploys.place } : {}),
     },
+    ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),
   });
-  return startRequest(
-    hooks,
-    {
-      projection: project(),
-      execute,
-      noAsk: caller.ask.noAsk,
-      finish: project,
-    },
-    {
-      argsHash: call.hash,
-      ...(command ? { command } : {}),
-      ...(caller.ask.continuation ? { continuation: caller.ask.continuation } : {}),
-    },
-    (data) => plugins.command?.confirm(data),
+  const projection = project();
+  // Another version can go live between two calls with one ID, so a deploy is known by its plan only.
+  const reference = app ? null : command?.requestReference();
+  const { tryOut } = call;
+  const kernel = operationKernelFor(hooks, { projection, finish: tryOut && (() => project(tryOut())) });
+  if (!kernel.enabled() || !currentIdentity(sql, projection.identity))
+    throw new OpFailure("refused", "Identity operations are unavailable.");
+  const adapter = requestAdapter(s, kernel, { identity: projection.identity, login: hooks.login });
+  const outcome = explained(() =>
+    s.store.transactionSync(() => {
+      const started = adapter.start(
+        {
+          op,
+          // A deploy asks for its page as well: another live version is another request.
+          argsHash: app ? fingerprint(call.hash, projection.review) : call.hash,
+          ...(reference ? { command: reference } : {}),
+          ...(caller.ask?.continuation ? { continuation: caller.ask.continuation } : {}),
+        },
+        hooks.parentId,
+      );
+      if (started.state !== "direct" && (caller.noAsk || caller.ask?.noAsk))
+        throw new OpFailure("refused", NO_ASK_MESSAGE);
+      return started;
+    }),
   );
+  if (outcome.state === "direct")
+    return { kind: "run", id: null, approval: null, page: null, use: () => {}, again: () => null };
+  if (outcome.state === "pending")
+    return {
+      kind: "ask",
+      outcome: {
+        ...(outcome.named ? { storedAskReference: true as const } : {}),
+        result: {
+          ok: false,
+          identityRequest: true,
+          askId: outcome.id as AskId,
+          ...(outcome.continuation ? { continuation: outcome.continuation } : {}),
+        },
+        events: [],
+      },
+    };
+  if (outcome.state === "refused") throw refused({ reason: decisionReasons[outcome.reason] });
+  const { id, state } = outcome;
+  const again = () => {
+    if (state === "ready") s.store.transactionSync(() => maintenance.stale(id));
+    // Nobody but this visitor holds the continuation, and it names the request that ended.
+    if (caller.memberId === EVERYONE_MEMBER_ID) return null;
+    command?.startAnew();
+    const { parentId: _ended, ...rest } = hooks;
+    return gateSeveral(rest, caller, call, command);
+  };
+  // Another deploy took the place of this one, or another version is live.
+  const anew = state === "stale" && !app ? again() : null;
+  if (anew) return anew;
+  if (state !== "ready") throw refused({ reason: "request-closed", state });
+  const { spec } = operationReference(sql, id)!.review;
+  const same =
+    canonicalJson(spec.requirements) === canonicalJson(call.requirements) &&
+    // The run compares such a change of the map with what it really did.
+    (COMPARES_MAP.has(op) || saysOnPage(spec) === saysOnPage(projection.review.spec));
+  if (!same) return again();
+  return {
+    kind: "run",
+    id,
+    approval: null,
+    page: { spec, readers },
+    use: () => explained(() => adapter.take(id)),
+    again,
+  };
+}
+/** The engine says in its own words why it cannot go on. */
+function explained<T>(run: () => T): T {
+  try {
+    return run();
+  } catch (error) {
+    if (error instanceof Refused) throw refused(error.refusal);
+    if (error instanceof Error && error.message === "Request unavailable")
+      throw refused({ reason: "request-gone" });
+    throw error;
+  }
 }
 
-/** The deploys that ask through combined approvals. */
+/** The approvals of several people, for a call without a login that could verify. */
 export function deployRequests(hooks: OperationHooks) {
   const { sessions } = hooks;
   const requests = () => requestMaintenance(sessions, operationKernel(hooks));
-  const readersOf = (caller: MemberId, requirements: readonly Requirement[]) =>
-    requests().readers(caller, requirements, sessions.now());
   return {
     prepare: () => sessions.preparePlanning(),
-    /**
-     * Asks, or runs `execute` once everybody approved, in the transaction that uses the approvals up. undefined: no
-     * share covers the deploy any more, or `started` found that it goes on already.
-     */
-    async start(
-      caller: Asker & { noAsk?: boolean; oidcRunAttempt?: string | null },
-      deploy: Pick<Described, "lent" | "place"> &
-        Pick<Describing, "requirements" | "subjects"> & {
-          readonly op: DeployName;
-          readonly cardId: CardId;
-          /** Missing: the same call again goes back. */
-          readonly after?: Aftermath;
-        },
-      /** What the approvals bind besides the page. */
-      bind: { readonly key: Uint8Array<ArrayBuffer>; readonly [part: string]: unknown },
-      page: Required<Pick<Describing, "text" | "inputs">>,
-      execute: Execute,
-      started = () => false,
-    ) {
-      const { sql } = sessions;
-      const { op, cardId, lent, place, after = BY_CALL, ...parts } = deploy;
-      const graph = loadGraph(sql);
-      const app = { cardId, before: appState(sql, graph.cards.get(cardId)) };
-      const readers = readersOf(caller.memberId, parts.requirements);
-      if ((app.before === "new") !== (op === MAKES_APP) || !readers) return;
-      // `before` compares the parts of the card, and only until the deploy starts.
-      const fields = bindsOf(op).untilStart ? { fields: [] } : {};
-      const said = { op, hash: "", oneUse: true, after, ...page, ...fields, ...parts };
-      const spec = describeAsk(sql, graph, everybodyReads(caller), said, readers, op, sessions.now());
-      const review: Described = {
-        op,
-        spec,
-        readers,
-        app,
-        ...(lent ? { lent } : {}),
-        ...(place ? { place } : {}),
-      };
-      const { key, ...more } = bind;
-      const argsHash = await askBinding(key, spec.text, { review, ...more });
-      if (started()) return;
-      const asks = repoRunOf(loadGraph(sessions.sql), caller);
-      if (asks && newerAsks(sessions.sql, cardId, asks))
-        throw new OpFailure(
-          "refused",
-          "Refused: a newer run of this repository already asks to deploy this app.",
-        );
-      // Another attempt of the run is the same request.
-      const { attempt: _attempt, ...run } = asks ?? {};
-      const projection: Projection = {
-        identity: projectIdentity(caller),
-        review,
-        ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),
-      };
-      return startRequest(
-        { ...hooks, login: null },
-        { projection, execute, noAsk: caller.noAsk === true },
-        { argsHash },
-      )!;
-    },
-    readers: readersOf,
-    /** A change of the map, for a call without a login that could verify. */
-    ask: (...call: Tail<Parameters<typeof runOperationRequest>>) =>
-      runOperationRequest({ ...hooks, login: null }, ...call),
+    gate: (caller: Asking, call: SeveralCall, command?: Command) =>
+      gateSeveral({ ...hooks, login: null }, caller, call, command),
+    readers: (caller: MemberId, requirements: readonly Requirement[]) =>
+      requests().readers(caller, requirements, sessions.now()),
     /** Where the open request of this caller puts the new app. */
     askedPlace: (caller: MemberId, cardId: CardId) =>
       sessions.sql
@@ -532,81 +520,3 @@ const STATUS: Record<
   stale: ["expired", closed("stale"), { kind: "resubmit", reason: "changed" }],
   expired: ["expired", closed("expired"), { kind: "stop", reason: "expired" }],
 };
-
-function startRequest(
-  hooks: OperationRequest,
-  start: Start,
-  call: Omit<Parameters<ReturnType<typeof requestAdapter>["start"]>[0], "op">,
-  confirmed?: (data: unknown) => void,
-): OpOutcome | undefined {
-  const s = hooks.sessions;
-  const { projection, execute, noAsk } = start;
-  const { kernel, result } = operationKernelFor(hooks, start);
-  if (!kernel.enabled() || !currentIdentity(s.sql, projection.identity))
-    throw new OpFailure("refused", "Identity operations are unavailable.");
-  try {
-    return s.store.transactionSync(() => {
-      const adapter = requestAdapter(s, kernel, { identity: projection.identity, login: hooks.login });
-      const outcome = adapter.start({ ...call, op: projection.review.op }, hooks.parentId);
-      if (outcome.state === "direct") {
-        const direct = execute();
-        if (direct.result.ok) confirmed?.(direct.result.data);
-        return direct;
-      }
-      if (noAsk) throw new OpFailure("refused", NO_ASK_MESSAGE);
-      if (outcome.state === "pending" || outcome.state === "ready")
-        return {
-          storedAskReference: true,
-          result: {
-            ok: false,
-            identityRequest: true,
-            askId: outcome.id as AskId,
-            ...(outcome.continuation ? { continuation: outcome.continuation } : {}),
-          },
-          events: [],
-        };
-      if (outcome.state === "consumed")
-        return (
-          result() ?? {
-            result: {
-              ok: false,
-              receipt: outcome.receipt,
-              error: {
-                code: "refused",
-                message: "This request already committed. Its result cannot be replayed.",
-              },
-            },
-            events: [],
-          }
-        );
-      return {
-        result: {
-          ok: false,
-          error: {
-            code: "refused",
-            message: refusalSentence(
-              outcome.state === "refused"
-                ? { reason: decisionReasons[outcome.reason] }
-                : { reason: "request-closed", state: outcome.state },
-            ),
-          },
-        },
-        events: [],
-      };
-    });
-  } catch (error) {
-    if (error instanceof LegacyApproval) return;
-    if (error instanceof OtherMap) {
-      s.store.transactionSync(() => {
-        requestMaintenance(s, kernel).stale(error.id);
-        // Nothing of the call stayed, so the same request ID may start anew.
-        s.sql.exec("DELETE FROM command_receipts WHERE scope GLOB 'ask:*' AND id=?", error.id);
-      });
-      throw new OpFailure("refused", refusalSentence({ reason: "request-closed", state: "stale" }));
-    }
-    if (error instanceof Refused) throw new OpFailure("refused", refusalSentence(error.refusal));
-    if (error instanceof Error && error.message === "Request unavailable")
-      throw new OpFailure("refused", refusalSentence({ reason: "request-gone" }));
-    throw error;
-  }
-}
