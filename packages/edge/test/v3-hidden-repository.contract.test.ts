@@ -6,7 +6,19 @@ import { AskedError, EXIT, UsageError } from "../../kitshn/src/v3/common.ts";
 import { ready } from "../../kitshn/src/v3/ready.ts";
 import { putCard, putMember, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { ana, pending, respond, robot, seed, send, SHOP, view, wireRepo, wiresOfRepo } from "./new-app.ts";
+import {
+  ana,
+  bob,
+  pending,
+  respond,
+  robot,
+  seed,
+  send,
+  SHOP,
+  view,
+  wireRepo,
+  wiresOfRepo,
+} from "./new-app.ts";
 import { inDb, wire } from "./kernel.ts";
 
 /** The robot may ask ana for shares of the card `menu`, and sees no repository. */
@@ -65,8 +77,20 @@ it("asks for a share for a repository that the caller does not see, and makes it
 
   expect(await respond(object, askId!)).toMatchObject({ ok: true });
   const made = await grant();
-  expect(made.said).toContain("committed on menu");
+  expect(made.code, made.said).toBe(0);
+  expect(made.said).toContain("Shared. You do not see this recipient, so your own view does not show it.");
   expect(await wiresOfRepo(object)).toEqual(["card:menu control cf-app.deploy", "room:team view all"]);
+});
+
+it("shares with a hidden repository at once for somebody who controls the card, and verifies it", async () => {
+  const object = await map();
+  await inDb(object, (sql) =>
+    putWire(sql, wire("w-bob", { targetKind: "card", targetId: "menu", who: "bob" })),
+  );
+  const { code, said } = await cli(object, "grant", SHOP, bob);
+  expect(code, said).toBe(0);
+  expect(said).toContain(UNSEEN_RECIPIENT);
+  expect(said).toContain("Verified the Wire");
 });
 
 it("refuses an unknown repository, a part of a name and a name of two Members, and asks nobody", async () => {

@@ -93,7 +93,7 @@ With personal sharing enabled, a grant to a Member ID, an edit and a removal nee
 
 Keep the request ID printed before submission. After an interruption, run `kitshn requests sharing-status <id>` under the same login. If pending, resume with the same confirmed command. If committed, check `kitshn access <card>`. A missing or stale receipt cannot rule out a prior commit. Check current access before starting another change.
 
-On older installations, remove `--preview` to submit one change. A new grant creates a separate Wire. Edits and revocations require the exact ID of a direct card Wire. Inherited Room Wires are read-only here. If your view hides the committed Wire, ask a card controller to verify the result before retrying. If the Wire changed, look up access again. Finish and verify one change before requesting the next on the same target. A grant to one recipient can invalidate an outstanding Ask for another. Other Wires can still grant access.
+On older installations, remove `--preview` to submit one change. A new grant creates a separate Wire. Edits and revocations require the exact ID of a direct card Wire. Inherited Room Wires are read-only here. If the command fails after the commit because your view hides the Wire, ask a card controller to verify the result before retrying. If the Wire changed, look up access again. Finish and verify one change before requesting the next on the same target. A grant to one recipient can invalidate an outstanding Ask for another. Other Wires can still grant access.
 
 ## Verify and answer requests
 

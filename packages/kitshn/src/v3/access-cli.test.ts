@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { INTENT_HEADER, REQUEST_HEADER } from "@kitshn/core/client";
+import { INTENT_HEADER, REQUEST_HEADER, UNSEEN_RECIPIENT } from "@kitshn/core/client";
 import { runCli } from "./cli.ts";
 
 const wire = {
@@ -233,20 +233,31 @@ describe("access dispatch", () => {
       expect(JSON.parse(r.text).verification).toBe(directWiresComplete ? "verified" : "partial");
     },
   );
-  it("keeps a delegated grant committed when its recipient is outside the caller's view", async () => {
-    const r = await cli(create + " --json", [
+  it.each([
+    [
+      "succeeds when nobody could show the caller the share, because they do not see its recipient",
+      true,
+      false,
+      0,
+    ],
+    ["fails when the share is missing although the caller sees its recipient", false, false, 1],
+    ["fails when the share is missing although the caller sees every share of the card", true, true, 1],
+  ])("%s", async (_, hidden, directWiresComplete, code) => {
+    const replies = () => [
       catalog(),
       ok(state),
-      ok({ ...impact, ...approval, partial: true }),
+      ok({ ...impact, ...approval, partial: true, effects: hidden ? [UNSEEN_RECIPIENT] : [] }),
       ok({ wireId: "added", changeId: "saved" }),
-      ok({ ...card, partial: true, directWiresComplete: false }),
-    ]);
-    expect(r.code).toBe(1);
-    expect(JSON.parse(r.text)).toMatchObject({
-      verification: "partial",
+      ok({ ...card, partial: true, directWiresComplete }),
+    ];
+    const r = await cli(create, replies());
+    expect(r.code, r.error).toBe(code);
+    expect(r.text.includes("Shared. You do not see this recipient")).toBe(code === 0);
+    expect(r.error === "").toBe(code === 0);
+    expect(JSON.parse((await cli(create + " --json", replies())).text)).toMatchObject({
+      verification: directWiresComplete ? "unconfirmed" : "partial",
       answer: ok({ wireId: "added", changeId: "saved" }),
     });
-    expect(r.error).toContain("card controller");
   });
   it("ignores unrelated incomplete Wires when reviewing a grant", async () => {
     const mixed = {
