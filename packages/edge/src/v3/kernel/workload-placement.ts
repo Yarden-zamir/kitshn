@@ -11,6 +11,7 @@ import { PLACEMENT_JOBS, RUNNING_SERVICE } from "../db/schema.ts";
 import type { Graph, SiteReleaseState } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { loadGraph } from "./graph.ts";
+import { FAILED_MOVE } from "./release-store.ts";
 import { cardHostnames, daemonTunnels, includedRefusal } from "./hosts.ts";
 import { readFingerprint, removed } from "./drift.ts";
 
@@ -217,6 +218,7 @@ export function releaseRows(sql: SqlStorage) {
       FROM site_releases r LEFT JOIN site_heads h ON h.card_id=r.card_id
       WHERE (r.current=1 OR r.state IN ('staging','activating'))
         AND (r.current=1 OR NOT json_valid(r.plan) OR json_extract(r.plan,'$.cancelled') IS NULL)
+        AND NOT (json_valid(r.plan) AND ${FAILED_MOVE})
       ORDER BY r.card_id,(r.current=1 AND r.state='routing') DESC,r.revision DESC`),
     (row) => row.card_id,
   );

@@ -1465,6 +1465,7 @@ async function deployApp(
       let result = plan;
       const sleep = io.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
       let waited = 0;
+      let copying = 0;
       for (let attempt = 0; result.state !== "confirmed"; attempt++) {
         // A live release only waits for its address, and a new address can need most of a minute. Each try can write
         // on the server, so the longer wait asks less often.
@@ -1483,6 +1484,13 @@ async function deployApp(
         })) as SiteRelease;
         if (result.revision !== plan.revision) return fail("The release reply names another revision.");
         if (result.state === "cleanup") break;
+        if (result.copying) {
+          // The Site moves to a machine, and works as before until all of its files are there.
+          if (result.copying !== copying)
+            io.err(`kitshn: ${label}The app moves to its machine. Files left: ${result.copying}.`);
+          copying = result.copying;
+          attempt = waited = 0;
+        }
       }
       const again = requestId ? "Run this workflow run again" : "Run the same command again";
       if (result.state === "cleanup")

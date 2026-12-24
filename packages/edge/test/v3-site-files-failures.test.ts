@@ -43,7 +43,8 @@ describe("site.upload_add", () => {
     });
     const input = file(cardId, "once");
     const first = await add(input, "once");
-    expect([lost, first.ok]).toEqual([2, true]);
+    // It finds the file, so it needs no second try.
+    expect([lost, first.ok]).toEqual([1, true]);
     expect(await add(input, "once")).toEqual(first);
     expect(await objects(cardId)).toHaveLength(1);
     expect(await attempts(cardId)).toEqual([]);
