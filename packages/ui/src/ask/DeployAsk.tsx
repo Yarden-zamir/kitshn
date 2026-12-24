@@ -1,11 +1,11 @@
 // The first deploy of an app on the /ask page (`deploy.ensure_card`): the approver keeps, changes or drops each part
 // of the recipe's `suggest` on its own: the Room (a missing one defaults to Create), each Wire (on or off, its level,
 // a new Member for an email or a repo), Wires of their own, and the machine. Creating a card is one-shot, so there is
-// no Duration strip. A Compose app that asks for host access lists each exact setting (`K-818`), and an app that calls
-// proxies names them, with a public spend risk called out.
+// no Duration strip. What the app then gets and opens comes from `newAppPage`, as on the page for several approvers.
 import {
   EMAIL_PATTERN,
-  isRecord,
+  newAppPage,
+  said,
   type ApprovedRoom,
   type ApprovedWire,
   type Level,
@@ -21,8 +21,8 @@ import { cx } from "../primitives/cx.ts";
 import { selectedPath, roomMenuItems } from "../primitives/room-path.tsx";
 import { MenuButton } from "../viewers/MenuButton.tsx";
 import type { DeployRender } from "./ApprovalCard.tsx";
-import { isOpen, type Must } from "./consequences.ts";
-import type { DeployPart, PlaceChoice, SuggestedWire, TransitionPart } from "./model.ts";
+import { isOpen } from "./consequences.ts";
+import type { DeployPart, SuggestedWire, TransitionPart } from "./model.ts";
 import "../styles/controls.css";
 import "./deploy-ask.css";
 import { useDraftHold } from "../lib/reload.ts";
@@ -41,39 +41,20 @@ export type RoomPick =
   | { readonly kind: "pick"; readonly roomId: RoomId };
 
 /** One Wire of the approval: a suggested one, or one that the approver added. */
-export interface WireDraft {
+export interface WireDraft extends SuggestedWire {
   readonly key: string;
-  readonly label: string;
-  readonly icon: IconName;
   readonly on: boolean;
-  readonly level: Level;
-  readonly memberId: MemberId | null;
-  readonly create: SuggestedWire["create"];
   /** The approval creates the leaf Member of `create`. Off: the Wire is dropped. */
   readonly createMember: boolean;
-  readonly ops: readonly string[] | null;
-  readonly needsPasskey: boolean;
-  readonly asks: MemberId | null;
-  readonly expiresIn: string | null;
-  readonly skipped: string | null;
   readonly custom: boolean;
 }
 
 export const draftOf = (wire: SuggestedWire, position = wire.index): WireDraft => ({
+  ...wire,
   // One machine suggestion may resolve to several recipients with the same label.
   key: `s${position}`,
-  label: wire.label,
-  icon: WHO_ICON[wire.whoKind],
   on: wire.skipped === null,
-  level: wire.level,
-  memberId: wire.memberId,
-  create: wire.create,
   createMember: wire.create !== null,
-  ops: wire.ops,
-  needsPasskey: wire.needsPasskey,
-  asks: wire.asks,
-  expiresIn: wire.expiresIn,
-  skipped: wire.skipped,
   custom: false,
 });
 
@@ -125,200 +106,6 @@ const isRepo = (text: string) => {
 
 /** The Wires on the first screen before the rest folds into Details. */
 const GETS_SHOWN = 5;
-
-const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
-
-/** One proxy that the app calls, as the Worker resolves it for the Ask. */
-export interface DeployProxy {
-  readonly cardId: string;
-  readonly name: string;
-  /** An active Wire of everyone lets anyone call it, so anyone spends its key. */
-  readonly publicSpend: boolean;
-}
-
-/**
- * The containment parts of a deploy Ask (protocol 4.6). The Worker adds them to the deploy view when the recipe asks
- * for host access or names proxies; an older Worker sends none, and the Ask shows nothing of them.
- */
-export interface DeployContainment {
-  /** The exact host-access settings of the Compose file that the approval allows (`hostAccess` of the recipe). */
-  readonly hostAccess: readonly string[];
-  readonly proxies: readonly DeployProxy[];
-  /** The guard of the machine when the Ask picks none; the picked machine's `composeGuard` wins. */
-  readonly composeGuard: boolean | null;
-}
-
-export function containmentOf(deploy: DeployPart): DeployContainment {
-  const raw = deploy as unknown as Record<string, unknown>;
-  const access = Array.isArray(raw.hostAccess) ? raw.hostAccess : [];
-  const proxies = Array.isArray(raw.proxies) ? raw.proxies : [];
-  return {
-    hostAccess: access.filter((each): each is string => typeof each === "string" && each !== ""),
-    proxies: proxies.flatMap((each): DeployProxy[] =>
-      isRecord(each) && typeof each.cardId === "string"
-        ? [
-            {
-              cardId: each.cardId,
-              name: typeof each.name === "string" && each.name !== "" ? each.name : each.cardId,
-              publicSpend: each.publicSpend === true,
-            },
-          ]
-        : [],
-    ),
-    composeGuard: typeof raw.composeGuard === "boolean" ? raw.composeGuard : null,
-  };
-}
-
-/** What each guarded Compose setting lets the app do, in plain words. `<name>:<value>` names the exact value. */
-const HOST_ACCESS: Readonly<Record<string, (value: string | null) => string>> = {
-  devices: (value) =>
-    value === null ? "Direct hardware device access" : `Direct access to the host device ${value}`,
-  privileged: () => "Full root privileges on host",
-  bind: (value) => `Host filesystem mount ${value ?? ""}`.trim(),
-  file: (value) => `Host file mount ${value ?? ""}`.trim(),
-  link: (value) => `A symlink that points at the host path ${value ?? ""}`.trim(),
-  nested: (value) => `A host path mounted inside another mount ${value ?? ""}`.trim(),
-  network_mode: (value) =>
-    value === null || value === "host" ? "Shared host network stack" : `Network mode ${value}`,
-  network: (value) => `Joins the outside Docker network ${value ?? ""}`.trim(),
-  volume: (value) => `Uses the Docker volume ${value ?? ""} from outside the app`.replace("  ", " "),
-  container_name: () => "A fixed container name, which other apps on the machine can collide with",
-  image: (value) => (value === null ? "An image setting that the guard flags" : `The image ${value}`),
-  labels: () => "Docker Compose labels that can steer other projects on the machine",
-  build: (value) => `A build setting (${value ?? "extra contexts, secrets, SSH or privileges"})`,
-  cap_add: (value) => (value === null ? "Extra Linux capabilities" : `The Linux capability ${value}`),
-  security_opt: () => "Relaxed security options (seccomp or AppArmor)",
-  pid: () => "Shares the host's process namespace",
-  ipc: () => "Shares the host's IPC namespace",
-  userns_mode: () => "A changed user namespace mapping",
-  sysctls: () => "Sets kernel parameters",
-  cgroup_parent: () => "Chooses its own cgroup parent",
-  ports: (value) =>
-    value === null
-      ? "Publishes ports on the host's network"
-      : `Publishes port ${value} on the host's network`,
-  volumes_from: () => "Mounts the volumes of another container",
-  use_api_socket: () => "Access to the Docker API socket, which equals root on the host",
-  provider: () => "Runs a Compose provider plugin on the host",
-  post_start: () => "Runs a command after its container starts",
-  pre_stop: () => "Runs a command before its container stops",
-};
-
-/** The plain words of one exact host-access setting, such as `bind:/data/media` or `devices`. */
-export function hostAccessText(setting: string): string {
-  const colon = setting.indexOf(":");
-  const name = colon < 0 ? setting : setting.slice(0, colon);
-  const value = colon < 0 ? null : setting.slice(colon + 1);
-  const dot = name.indexOf(".");
-  const base = dot < 0 ? name : name.slice(0, dot);
-  const known = HOST_ACCESS[name] ?? HOST_ACCESS[base];
-  if (known === undefined) return `The host setting ${setting}`;
-  return known(dot < 0 ? value : name.slice(dot + 1) + (value === null ? "" : `:${value}`));
-}
-
-/** The guard of the picked machine: its own report, else the Ask's, else unknown. */
-const guardOf = (place: PlaceChoice | null, part: DeployContainment) =>
-  place?.composeGuard ?? part.composeGuard;
-
-/** The host access, machine guard and proxies of a deploy, when the recipe asks for any. */
-function Containment({ deploy, place }: Pick<DeployAskProps, "deploy" | "place">) {
-  const part = containmentOf(deploy);
-  const guard = guardOf(place, part);
-  const placeLabel = place?.label ?? null;
-  const unguarded = isUnguarded(part, guard);
-  if (part.hostAccess.length === 0 && part.proxies.length === 0 && guard !== false) return null;
-  return (
-    <>
-      {(part.hostAccess.length > 0 || unguarded) && (
-        <section className="ask-part" aria-label="Host access">
-          <span className="label">Host access</span>
-          {part.hostAccess.length > 0 && (
-            <>
-              <strong className="everyone-danger">
-                The app asks for {plural(part.hostAccess.length, "host setting")} beyond its own containers
-              </strong>
-              <ul className="deploy-wires" aria-label="Requested host settings">
-                {part.hostAccess.map((setting) => (
-                  <li key={setting} className="deploy-wire deploy-host-access">
-                    <Icon name="warn" />
-                    <span className="deploy-who">
-                      <span className="clip">{hostAccessText(setting)}</span>
-                    </span>
-                    <code className="chip-tag mono">{setting}</code>
-                  </li>
-                ))}
-              </ul>
-              <p className="deploy-hint">
-                Approving allows exactly these settings on {placeLabel ?? "the machine"}, and nothing else. A
-                move to another machine drops them.
-              </p>
-            </>
-          )}
-          {unguarded && (
-            <p className="deploy-hint" role="note">
-              <Tag tone="warning">Unguarded</Tag>{" "}
-              {guard === false
-                ? `${placeLabel ?? "The machine"} runs an older daemon that does not check Compose files, so the app could use any host setting.`
-                : "kitshn cannot confirm that the machine checks Compose files: its daemon did not report the guard."}
-            </p>
-          )}
-        </section>
-      )}
-      {part.proxies.length > 0 && (
-        <section className="ask-part" aria-label="Proxies">
-          <span className="label">Proxies the app calls</span>
-          <ul className="deploy-wires" aria-label="Linked proxies">
-            {part.proxies.map((proxy) => (
-              <li key={proxy.cardId} className="deploy-wire">
-                <Icon name="plug" />
-                <span className="deploy-who">
-                  <span className="clip">{proxy.name}</span>
-                </span>
-                {proxy.publicSpend ? (
-                  <Tag tone="coral">Public spend risk</Tag>
-                ) : (
-                  <Tag tone="plain">proxy.call</Tag>
-                )}
-                {proxy.publicSpend && (
-                  <span className="deploy-sub">
-                    <span className="deploy-why">
-                      Anyone on the internet can already call this proxy and spend its key.
-                    </span>
-                  </span>
-                )}
-              </li>
-            ))}
-          </ul>
-          <p className="deploy-hint">
-            The deploy links the app to these proxies. You must be able to call each one.
-          </p>
-        </section>
-      )}
-    </>
-  );
-}
-
-/** The host access and public spending that a deploy brings, which the approver reads before Approve works. */
-function containmentMusts({ deploy, place }: Pick<DeployAskProps, "deploy" | "place">): Must[] {
-  const part = containmentOf(deploy);
-  const unguarded = isUnguarded(part, guardOf(place, part));
-  const spend = part.proxies.filter((proxy) => proxy.publicSpend);
-  return [
-    {
-      title: "Reaches outside its own containers",
-      icon: "machine",
-      tone: "coral",
-      lines: [
-        ...part.hostAccess.map(hostAccessText),
-        ...(unguarded ? ["This machine does not confirm that it checks host access."] : []),
-      ],
-    },
-    isOpen(spend.map((proxy) => `Anyone can already call ${proxy.name} and spend its key.`)),
-  ];
-}
-
-const isUnguarded = (part: DeployContainment, guard: boolean | null) =>
-  guard === false || (guard === null && part.hostAccess.length > 0);
 
 type DeployAskProps = DeployRender;
 
@@ -395,70 +182,9 @@ function MoveAsk({
           Keeps the Room {deploy.roomName}, the card, its Wires and its keys
           {transition.from === "compose" && ", and the volumes"}.
         </p>
-        <RecipeProposal deploy={deploy} />
       </>
     ),
   });
-}
-
-// Only the request projection is authorized here. Stored deployments are unrelated to this pending proposal.
-function RecipeProposal({ deploy }: { deploy: DeployPart }) {
-  const [show, setShow] = useState(false);
-  const move = deploy.transition;
-  const added = move
-    ? ["Site on " + move.toPlaceName, ...move.hostnames.map((host) => "Host · " + host)]
-    : [
-        "Room · " + (deploy.missingRoom ?? deploy.roomName),
-        ...deploy.wires
-          .filter((w) => !w.skipped)
-          .map((w) =>
-            [
-              w.label,
-              w.level,
-              w.ops?.join(", "),
-              w.needsPasskey ? "passkey" : null,
-              w.asks ? "approval by " + (w.asksName ?? w.asks) : null,
-              w.expiresIn,
-            ]
-              .filter(Boolean)
-              .join(" · "),
-          ),
-        ...deploy.envSummary.map((e) => [e.key, e.kind, e.optional ? "optional" : "required"].join(" · ")),
-        ...(deploy.hostAccess ?? []).map((h) => "Host access · " + h),
-        ...(deploy.proxies ?? []).map((p) => "Proxy · " + p.name + (p.publicSpend ? " · public spend" : "")),
-      ];
-  return (
-    <details className="recipe-proposal" onToggle={(e) => setShow(e.currentTarget.open)}>
-      <summary>Proposed recipe changes</summary>
-      {show && (
-        <>
-          <p>
-            Original request only. Review your selections below before approving. Source code and environment
-            values are omitted.
-          </p>
-          {move &&
-            [move.retire, ...move.deletes].map((line, i) => (
-              <div className="retire" key={i}>
-                − <bdi>{line}</bdi>
-              </div>
-            ))}
-          {added.map((line, i) => (
-            <div key={i}>
-              + <bdi>{line}</bdi>
-            </div>
-          ))}
-          {!move &&
-            deploy.wires
-              .filter((w) => w.skipped)
-              .map((w) => (
-                <p key={w.index}>
-                  Skipped · {w.label} · {w.skipped}
-                </p>
-              ))}
-        </>
-      )}{" "}
-    </details>
-  );
 }
 
 export default function DeployAsk(props: DeployAskProps) {
@@ -511,7 +237,27 @@ function FirstDeployAsk(props: DeployAskProps) {
     !wire.needsPasskey && deploy.members.some((each) => each.id === wire.memberId && each.open);
   // Everyone first: the list on the first screen is short.
   const shown = [...making].sort((a, b) => Number(isPublic(b)) - Number(isPublic(a)));
-  const openRoom = room.kind === "create" ? deploy.open : pickRoom?.open;
+  const inRoom = room.kind === "create" ? deploy : pickRoom;
+  const proxies = deploy.proxies ?? [];
+  const hostAccess = deploy.hostAccess ?? [];
+  const guard = place?.composeGuard ?? null;
+  const page = newAppPage(
+    {
+      roomId: room.kind === "create" ? room.name : room.roomId,
+      openRoom: inRoom?.open === true,
+      inherited: inRoom?.inherited ?? [],
+      wires: making.map((wire) => ({ ...wire, open: isPublic(wire) })),
+      hostAccess,
+      unguarded: guard === false || (guard === null && hostAccess.length > 0),
+      proxies: proxies.map(({ cardId, publicSpend }) => ({ id: cardId, open: publicSpend })),
+      env: deploy.envSummary,
+    },
+    {
+      room: () => said`${roomName(deploy, room)}`,
+      card: (id) => said`${proxies.find(({ cardId }) => cardId === id)?.name ?? id}`,
+      member: (id) => said`${deploy.members.find((each) => each.id === id)?.name ?? id}`,
+    },
+  );
 
   const roomItems = [
     ...(deploy.missingRoom !== null
@@ -556,32 +302,23 @@ function FirstDeployAsk(props: DeployAskProps) {
     if (adding === null) return;
     if (adding.who === "member" && !member) return;
     const text = adding.text.trim();
+    const existing = adding.who === "member" ? member! : null;
     const draft: WireDraft = {
+      ...draftOf({
+        index: 0,
+        label: existing?.name ?? text,
+        whoKind: existing?.verifier === "everyone" ? "everyone" : adding.who,
+        memberId: existing?.id ?? null,
+        create: existing ? null : { verifier: adding.who === "email" ? "person" : "repo", externalId: text },
+        level: adding.level,
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        asksName: null,
+        expiresIn: null,
+        skipped: null,
+      }),
       key: `c${Date.now()}`,
-      label: adding.who === "member" ? (member?.name ?? "") : text,
-      icon:
-        adding.who === "member"
-          ? member?.kind === "set"
-            ? "people"
-            : member?.verifier === "everyone"
-              ? "globe"
-              : "person"
-          : adding.who === "email"
-            ? "person"
-            : "branch",
-      on: true,
-      level: adding.level,
-      memberId: adding.who === "member" ? (adding.memberId ?? null) : null,
-      create:
-        adding.who === "member"
-          ? null
-          : { verifier: adding.who === "email" ? "person" : "repo", externalId: text },
-      createMember: adding.who !== "member",
-      ops: null,
-      needsPasskey: false,
-      asks: null,
-      expiresIn: null,
-      skipped: null,
       custom: true,
     };
     setWires((current) => [...current, draft]);
@@ -673,7 +410,7 @@ function FirstDeployAsk(props: DeployAskProps) {
                 />
               </label>
               <span className="deploy-who">
-                <Icon name={wire.icon} />
+                <Icon name={WHO_ICON[wire.whoKind]} />
                 <span className="clip">{wire.label}</span>
               </span>
               <span className="deploy-right">
@@ -807,55 +544,18 @@ function FirstDeployAsk(props: DeployAskProps) {
             </div>
           </div>
         )}
-        {ask.state.status === "pending" && (
-          <div className="ask-effects" role="group" aria-label="Access after the change">
-            <span className="label">Access after the change</span>
-            <div>{ask.caller.name} · permanent control</div>
-            {(room.kind === "create" ? deploy.inherited : pickRoom?.inherited)?.map((line) => (
-              <div key={line}>Inherited · {line}</div>
-            ))}
-            {wires.filter(kept).map((wire) => (
-              <div key={wire.key}>
-                {isPublic(wire) && wire.level !== "view" ? (
-                  <strong className="everyone-danger">
-                    Anyone on the internet gets {wire.level.toUpperCase()}
-                  </strong>
-                ) : (
-                  <>
-                    <strong>{wire.label}</strong>
-                    {distinguish(wire.memberId) && (
-                      <code className="deploy-member-id"> · {wire.memberId}</code>
-                    )}{" "}
-                    · {wire.level}
-                  </>
-                )}{" "}
-                {wire.ops?.join(", ")} {wire.needsPasskey && "· passkey"} {wire.asks && "· asks " + wire.asks}{" "}
-                · {wire.expiresIn ?? "permanent"}
-              </div>
-            ))}
-          </div>
-        )}
       </section>
 
       {machine}
 
-      <Containment deploy={deploy} place={place} />
-
-      {deploy.envSummary.length > 0 && (
-        <section className="ask-part deploy-env" aria-label="Env">
-          <span className="label">Env</span>
-          <span className="deploy-env-keys">
-            {deploy.envSummary.map((key) => (
-              <span key={key.key} className={cx("chip-tag mono", key.optional && "optional")}>
-                {key.key}
-                {key.optional && "?"}
-              </span>
-            ))}
-          </span>
-          <span className="deploy-hint">The deploy needs these keys from the stores.</span>
-        </section>
-      )}
-      <RecipeProposal deploy={deploy} />
+      <section className="ask-part" aria-label="What the new app gets">
+        <span className="label">What the new app gets</span>
+        <ul className="ask-effects">
+          {page.gets.map(({ text }) => (
+            <li key={text}>{text}</li>
+          ))}
+        </ul>
+      </section>
     </>
   );
 
@@ -867,23 +567,14 @@ function FirstDeployAsk(props: DeployAskProps) {
       </>
     ),
     musts: [
-      isOpen([
-        ...making
-          .filter(isPublic)
-          .map((wire) =>
-            wire.level === "view"
-              ? "Anyone on the internet can open the app."
-              : `Anyone on the internet gets ${wire.level.toUpperCase()}`,
-          ),
-        ...(openRoom ? [`Anyone on the internet can open what is in ${roomName(deploy, room)}.`] : []),
-      ]),
-      ...containmentMusts({ deploy, place }),
+      isOpen(page.opens),
+      { title: "Reaches outside its own containers", icon: "machine", tone: "coral", lines: page.reaches },
     ],
     children: shown.length > 0 && (
       <ul className="deploy-gets" aria-label="Who gets access">
         {shown.slice(0, GETS_SHOWN).map((wire) => (
           <li key={wire.key}>
-            <Icon name={wire.icon} />
+            <Icon name={WHO_ICON[wire.whoKind]} />
             <strong>{wire.label}</strong>
             <Tag tone={isPublic(wire) ? "coral" : "violet"}>{wire.level}</Tag>
             {wire.expiresIn !== null && <Tag tone="info">for {wire.expiresIn}</Tag>}

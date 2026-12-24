@@ -115,8 +115,7 @@ import {
   writeWires,
 } from "./suggest.ts";
 import { askNames, type Asked } from "./ask-names.ts";
-import { isOpen, spendsOpenly, type AskSpec } from "./asks.ts";
-import { viewersOf } from "./page.ts";
+import { inheritedAccess, isOpen, spendsOpenly, type AskSpec } from "./asks.ts";
 import { digest } from "../identity/session.ts";
 import { computerOf } from "./ask-binds.ts";
 import { COMPOSE_BUNDLE_OP, openedDeploy } from "./starts.ts";
@@ -126,7 +125,7 @@ import {
   bundlePlace,
   deployExtras,
   hostAccessIn,
-  newAppLines,
+  settledAppLines,
   suggestShows,
 } from "../plugins/deploy-shows.ts";
 import { holdsTopRoom, onTopRoom } from "./state.ts";
@@ -1409,7 +1408,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               (names) => ({
                 text: `Create ${what} "${input.key}" in the Room ${said`${names.room(roomId)}`.text}`,
                 lines: [
-                  ...newAppLines(
+                  ...settledAppLines(
                     {
                       placeId,
                       // A machine that sleeps says nothing about itself.
@@ -1417,27 +1416,22 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                         input.driver === "compose" && place?.online === true && place.composeGuard !== true,
                       roomId,
                       openRoom: isOpen(graph, roomId, now),
-                      viewers: [...viewersOf(graph, roomTarget(roomId), now).values()].sort(),
+                      inherited: inheritedAccess(graph, roomId, now),
                       hostnames,
                       hostAccess,
                       proxies: proxies.map((id) => ({ id, open: spendsOpenly(graph, id, now) })),
                       env: input.envSummary ?? [],
-                      wires: (input.suggest?.wires ?? []).flatMap((wire, index) => {
-                        const { who, needsPasskey } = wires.find((each) => each.index === index)?.wire ?? {};
-                        return who === undefined
-                          ? []
-                          : [
-                              {
-                                ...wire,
-                                isNew: "create" in who,
-                                // A visitor without a login has no passkey.
-                                open:
-                                  !needsPasskey &&
-                                  "memberId" in who &&
-                                  leavesOf(graph, who.memberId).has(EVERYONE_MEMBER_ID),
-                              },
-                            ];
-                      }),
+                      wires: suggestion.wires
+                        .filter(({ index }) => given.has(index))
+                        .map((wire) => ({
+                          ...wire,
+                          asksName: wire.asks && names.member(wire.asks),
+                          // A visitor without a login has no passkey.
+                          open:
+                            !wire.needsPasskey &&
+                            wire.memberId !== null &&
+                            leavesOf(graph, wire.memberId as MemberId).has(EVERYONE_MEMBER_ID),
+                        })),
                       skipped,
                       lan,
                       // With control of the Room by the ordinary rule, the deployer also controls the new app.

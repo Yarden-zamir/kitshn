@@ -35,6 +35,8 @@ const gets = () =>
   [...screen.getByRole("list", { name: "Who gets access" }).children].map(
     (row) => row.querySelector("strong")?.textContent ?? row.textContent,
   );
+/** All that the new app gets with the choices on the screen. */
+const summary = () => screen.getByRole("region", { name: "What the new app gets" }).textContent;
 const wire = (label: string) =>
   within(screen.getByRole("list", { name: "Wires of the new card" }))
     .getByText(label)
@@ -65,9 +67,14 @@ describe("first-deploy Ask", () => {
     expect(gets()).toEqual(["everyone", "alice@example.com", "t3 on studio", "example/other-app"]);
     expect(within(wire("ops-team")).getByText("skipped")).toBeTruthy();
     expect((within(wire("ops-team")).getByRole("switch") as HTMLInputElement).disabled).toBe(true);
-    // The access diff of the new card: the kept Wires gain access.
-    const diff = await screen.findByRole("group", { name: "Access after the change" });
-    expect(within(diff).getByText("alice@example.com")).toBeTruthy();
+    expect(summary()).toContain(
+      "The person alice@example.com may use it, with a passkey. This makes a new Member.",
+    );
+    expect(summary()).toContain("The workflows of example/other-app may use it, only for action.migrate");
+    expect(summary()).toContain(
+      "Gets the secrets: DB_PASSWORD, SESSION_KEY, MAIL_PASS, STRIPE_KEY (if it is set)",
+    );
+    expect(summary()).not.toContain("ops-team");
   });
 
   it("shows skipped connected apps without offering them in the Wire picker", async () => {
@@ -112,12 +119,12 @@ describe("first-deploy Ask", () => {
       ...missingRoom,
       deploy: { ...deploy, wires: [machine, { ...machine, memberId: second }] },
     });
-    const group = screen.getByRole("group", { name: "Access after the change" });
-    expect(group.textContent).toContain("t3-studio");
-    expect(group.textContent).toContain(second);
+    expect(summary()).toContain("t3-studio");
+    expect(summary()).toContain(second);
     await userEvent.click(screen.getByRole("switch", { name: "Grant t3 on studio (t3-studio) use" }));
-    expect(group.textContent).not.toContain("t3-studio");
-    expect(group.textContent).toContain(second);
+    expect(summary()).not.toContain("t3-studio");
+    // One name is left, so it needs no ID.
+    expect(summary()).toContain('The machine "t3 on studio" may use it.');
     expect(
       (screen.getByRole("switch", { name: "Grant t3 on studio (family) use" }) as HTMLInputElement).checked,
     ).toBe(true);
@@ -219,7 +226,7 @@ describe("first-deploy Ask", () => {
   it("names what opens to the internet: a Wire of any level, a group with Everyone and an open Room", async () => {
     const open = () => screen.queryByRole("region", { name: "Open to the internet" })?.textContent;
     renderDeploy(missingRoom);
-    expect(open()).toContain("Anyone on the internet can open the app.");
+    expect(open()).toContain("Anyone, also without a login, may open it.");
     await userEvent.click(within(wire("everyone")).getByRole("switch"));
     expect(open()).toBeUndefined();
     cleanup();
@@ -228,13 +235,13 @@ describe("first-deploy Ask", () => {
     const inOpenRoom = (over: Partial<typeof deploy>) =>
       renderDeploy({ ...existingRoom, deploy: { ...deploy, wires: [], ...over } });
     inOpenRoom({ rooms: deploy.rooms.map((room) => ({ ...room, open: room.id === deploy.roomId })) });
-    expect(open()).toContain("Anyone on the internet can open what is in Sites.");
+    expect(open()).toContain("Anyone on the internet can open what is in the Room Sites.");
     cleanup();
     inOpenRoom({
       wires: deploy.wires.slice(1, 2),
       members: deploy.members.map((member) => ({ ...member, open: member.id === "family" })),
     });
-    expect(open()).toContain("Anyone on the internet can open the app.");
+    expect(open()).toContain("The person or group family may open it, for 7d. That includes anyone");
   });
 
   it("reads the guard of the picked machine by its id, not its name", async () => {
@@ -256,7 +263,7 @@ describe("first-deploy Ask", () => {
     renderDeploy(existingRoom);
     expect(screen.getByRole("button", { name: "Room: Sites" })).toBeTruthy();
     expect(screen.getByRole("region", { name: "Open to the internet" }).textContent).toContain(
-      "Anyone on the internet gets USE",
+      "Anyone, also without a login, may use it.",
     );
     expect(title()).toBe("Create riffle-api in Sites");
     expect(gets()).toEqual(["everyone", "family"]);
@@ -370,24 +377,13 @@ describe("move-to-site Ask", () => {
       } as AskView["deploy"],
     };
     renderDeploy(askWithContainment);
-    const hostAccess = screen.getByRole("region", { name: "Host access" });
-    expect(hostAccess.textContent).toContain("Direct access to the host device /dev/dri");
-    expect(hostAccess.textContent).toContain("Full root privileges on host");
-    expect(hostAccess.textContent).toContain("does not check Compose files");
-    const proxies = screen.getByRole("region", { name: "Proxies" });
-    expect(proxies.textContent).toContain("Anthropic API");
-    expect(proxies.textContent).toContain("OpenAI API");
-    expect(proxies.textContent).toContain("Public spend");
+    const reaches = screen.getByRole("region", { name: "Reaches outside its own containers" }).textContent;
+    expect(reaches).toContain("Direct access to a device of the machine (devices:/dev/dri)");
+    expect(reaches).toContain("Full root privileges on the machine (privileged)");
+    expect(reaches).toContain("does not confirm that it checks Compose files");
+    expect(summary()).toContain('Calls outside APIs through: "Anthropic API", "OpenAI API"');
+    expect(screen.getByRole("region", { name: "Open to the internet" }).textContent).toContain(
+      'Anyone can already call "Anthropic API" and spend its key.',
+    );
   });
-});
-
-it("shows the original proposal with environment metadata and skipped Wires", async () => {
-  renderDeploy(missingRoom);
-  const title = screen.getByText("Proposed recipe changes");
-  await userEvent.click(title);
-  await screen.findByText("DB_PASSWORD · secret · required");
-  const proposal = title.parentElement!;
-  expect(proposal.textContent).toContain("DB_PASSWORD · secret · required");
-  expect(proposal.textContent).toContain("Skipped · ops-team");
-  expect(proposal.textContent).toContain("action.migrate");
 });
