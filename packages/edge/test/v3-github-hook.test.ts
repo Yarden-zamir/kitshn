@@ -331,7 +331,7 @@ describe("what a person reads", () => {
 
   it("asks for the right to write a release only for a build with files", async () => {
     const object = await seed();
-    github.app = { events: [], permissions: {} };
+    github.app = { events: [], permissions: { checks: "write" } };
     await addMachine(object, "mac");
     const tagged = {
       on: "github.tagged",

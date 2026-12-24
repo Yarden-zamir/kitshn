@@ -759,6 +759,20 @@ describe("the fallback on GitHub Actions", () => {
     expect(github.runs).toHaveLength(1);
   });
 
+  it("starts the next run of the queue at once when the one before it ends without an alarm", async () => {
+    const object = await seed({ ...FALLBACK, concurrency: { mode: "queue" } }, false);
+    github.down = true;
+    await tag(object);
+    const [first] = await deliveries(object);
+    await tag(object);
+    github.down = false;
+    // By now it is sure that the lost start never started a workflow.
+    offset += 5 * MINUTE;
+    expect(await op(object, ana, "deliveries.cancel", { deliveryId: first!.id })).toMatchObject({ ok: true });
+    await settle(object);
+    expect(github.runs).toHaveLength(1);
+  });
+
   it("starts the next run of a tag when GitHub says that the stopped workflow ended", async () => {
     const object = await seed({ ...FALLBACK, files: ["*.dmg"] }, false);
     await tag(object);
