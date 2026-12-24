@@ -21,14 +21,7 @@ import {
 import { arch, homedir, platform as osPlatform } from "node:os";
 import { dirname, join } from "node:path";
 import { replaceFile, writeMacLauncher } from "../mac-launcher.ts";
-import {
-  bindMetricsPort,
-  chooseMetricsPort,
-  clearTunnelRemoved,
-  pinArgs,
-  readPin,
-  unlessTunnelRemoved,
-} from "../pin.ts";
+import { bindMetricsPort, chooseMetricsPort, clearTunnelRemoved, unlessTunnelRemoved } from "../tunnel.ts";
 import { scanServers, serverTable } from "../servers.ts";
 import {
   type Platform,
@@ -178,13 +171,11 @@ function writeChanged(file: string, text: string | Buffer, mode: number): boolea
 
 /**
  * K-603: installs the tunnel as its own user service and starts it. It restarts the tunnel only when cloudflared,
- * its token or its service file changed, so a daemon restart or update never stops the tunnel. A `background` call comes
- * from a timer, so a failed step must not end the daemon. A removed machine gets no service back (K-615).
+ * its token or its service file changed. A removed machine gets no service back (K-615).
  */
-const ensureTunnel = (config: JoinSecrets, background = false) =>
-  unlessTunnelRemoved(paths.data, () => installTunnel(config, background));
+const ensureTunnel = (config: JoinSecrets) => unlessTunnelRemoved(paths.data, () => installTunnel(config));
 
-async function installTunnel(config: JoinSecrets, background: boolean) {
+async function installTunnel(config: JoinSecrets) {
   const { file: binary, fresh } = await ensureCloudflared();
   const tokenFile = join(paths.data, "tunnel-token");
   const tokenChanged = writeChanged(tokenFile, config.tunnelToken, 0o600);
@@ -202,13 +193,12 @@ async function installTunnel(config: JoinSecrets, background: boolean) {
       tunnelServiceFile(platform, binary, tokenFile, process.env, [
         "--metrics",
         `127.0.0.1:${await tunnelMetricsPort()}`,
-        ...pinArgs(readPin(pinFile())),
       ]),
     ),
     0o644,
   );
   const steps = fresh || tokenChanged || unitChanged ? tunnel.restart : tunnel.start;
-  for (const step of steps) run(step.argv, step.mayFail || background);
+  for (const step of steps) run(step.argv, step.mayFail);
 }
 
 /**
@@ -335,7 +325,6 @@ async function ensureCloudflared(): Promise<{ file: string; fresh: boolean }> {
   return { file, fresh: true };
 }
 
-const pinFile = () => join(paths.data, "tunnel-pin.json");
 const metricsPortFile = () => join(paths.data, "tunnel-metrics-port");
 
 const keptMetricsPort = () => {

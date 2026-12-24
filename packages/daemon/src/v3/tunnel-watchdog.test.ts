@@ -1,11 +1,14 @@
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { tunnelCommands } from "../service.ts";
-import { fakeRunner } from "./testkit.ts";
+import { type Platform, tunnelCommands, tunnelServiceFile } from "../service.ts";
+import { fakeRunner, tempFolder } from "./testkit.ts";
 import {
   CALM,
   WATCH_POLICY,
   type WatchFacts,
   type WatchState,
+  dropPin,
   runRestart,
   watchTunnel,
 } from "./tunnel-watchdog.ts";
@@ -111,5 +114,86 @@ describe("the restart of the tunnel service", () => {
     const result = await runRestart(hung, recover, 30);
     expect(result.ok).toBe(false);
     expect(result.output).toContain("timed out after 30ms");
+  });
+});
+
+describe("the edge pin that kitshn 2 left (K-632)", () => {
+  const METRICS = ["--metrics", "127.0.0.1:49152"];
+  const PIN = ["--edge", "198.51.100.7:7844", "--edge", "198.51.100.8:7844", "--protocol", "http2"];
+  const pinned = '{"pin":{"region":"region1.v2.argotunnel.com","edges":["198.51.100.7","198.51.100.8"]}}';
+
+  /** A machine with a tunnel service of `platform`, as `kitshn service install` wrote it with these arguments. */
+  function machine(platform: Platform, args: readonly string[], pin: string | null) {
+    const data = tempFolder();
+    const encoding = platform === "win32" ? "utf16le" : "utf8";
+    const mark = platform === "win32" ? "\ufeff" : "";
+    const file = (tunnelArgs: readonly string[]) =>
+      mark + tunnelServiceFile(platform, "/d/cloudflared", "/d/token", { USERNAME: "ya" }, tunnelArgs);
+    const tunnelService = join(data, "tunnel-service");
+    writeFileSync(tunnelService, file(args), encoding);
+    if (pin !== null) writeFileSync(join(data, "tunnel-pin.json"), pin);
+    const lines: string[] = [];
+    return {
+      data,
+      file,
+      lines,
+      service: () => readFileSync(tunnelService, encoding),
+      hasPinFile: () => existsSync(join(data, "tunnel-pin.json")),
+      restart: tunnelCommands(platform, tunnelService, 501).restart.map((step) => step.argv.join(" ")),
+      drop: (fake: ReturnType<typeof fakeRunner>) =>
+        dropPin(platform, { data, tunnelService }, 501, fake.runner, (line) => void lines.push(line)),
+    };
+  }
+
+  it.each(["linux", "darwin", "win32"] as const)(
+    "takes the pin out of the %s service, restarts the tunnel, and does nothing the second time",
+    async (platform) => {
+      const { drop, service, file, hasPinFile, restart } = machine(platform, [...METRICS, ...PIN], pinned);
+      expect(service()).toContain("198.51.100.8:7844");
+      const first = fakeRunner();
+      await drop(first);
+      expect(service()).toBe(file(METRICS));
+      expect(first.commands()).toEqual(restart);
+      expect(hasPinFile()).toBe(false);
+      const second = fakeRunner();
+      await drop(second);
+      expect(second.commands()).toEqual([]);
+    },
+  );
+
+  it("restarts again at the next start when a restart failed", async () => {
+    const { drop, service, file, hasPinFile, restart, lines } = machine(
+      "linux",
+      [...METRICS, ...PIN],
+      pinned,
+    );
+    await drop(fakeRunner(() => ({ code: 1, stderr: "no bus" })));
+    expect(hasPinFile()).toBe(true);
+    expect(lines[0]).toContain("no bus");
+    const next = fakeRunner();
+    await drop(next);
+    expect(next.commands()).toEqual(restart);
+    expect(service()).toBe(file(METRICS));
+    expect(hasPinFile()).toBe(false);
+  });
+
+  it("never restarts a tunnel with no pin, and keeps an owner's own flags", async () => {
+    const own = [...METRICS, "--protocol", "http2"];
+    for (const pin of ['{"pin":null,"faster":"region1.v2.argotunnel.com"}', null]) {
+      const { drop, service, file, hasPinFile } = machine("linux", own, pin);
+      const fake = fakeRunner();
+      await drop(fake);
+      expect(fake.commands()).toEqual([]);
+      expect(service()).toBe(file(own));
+      expect(hasPinFile()).toBe(false);
+    }
+  });
+
+  it("never brings a removed tunnel back (K-615)", async () => {
+    const { data, drop } = machine("linux", [...METRICS, ...PIN], pinned);
+    writeFileSync(join(data, "tunnel-removed"), "");
+    const fake = fakeRunner();
+    await drop(fake);
+    expect(fake.commands()).toEqual([]);
   });
 });

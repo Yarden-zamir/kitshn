@@ -2,9 +2,12 @@
 // answers error 1033) until someone restarts its service. The daemon restarts it when its metrics port says so for a
 // while and the tunnel edge answers, so a network outage never restarts it, and waits longer after each restart, so a
 // bad token or a Cloudflare outage never makes it restart in a loop.
-import { existsSync } from "node:fs";
-import { type Platform, type Restart, type Step, tunnelCommands } from "../service.ts";
-import type { Runner } from "./run.ts";
+import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { replaceFile } from "../mac-launcher.ts";
+import { type Paths, type Platform, type Restart, type Step, tunnelCommands } from "../service.ts";
+import { isTunnelRemoved } from "../tunnel.ts";
+import { type Runner, errorText } from "./run.ts";
 import type { TunnelState } from "./session-health.ts";
 
 export interface WatchPolicy {
@@ -97,6 +100,43 @@ export function serviceTunnelWatch(
     policy: WATCH_POLICY,
     recheckMs: 15_000,
   };
+}
+
+/** The edge pin in a service file: arguments of a command line, or strings of a launchd plist. */
+const PIN_FLAGS =
+  /(?: --edge [\d.:]+)+ --protocol http2|(?:<string>--edge<\/string>\s*<string>[\d.:]+<\/string>\s*)+<string>--protocol<\/string>\s*<string>http2<\/string>/;
+
+/**
+ * K-632: takes the edge pin that kitshn 2 left out of the tunnel service, once per machine. It runs at the start of the
+ * daemon: the end of the old daemon has just closed every Session and every visit through the tunnel. The pin file goes
+ * last, so a restart that failed runs again at the next start.
+ */
+export async function dropPin(
+  platform: Platform,
+  { data, tunnelService }: Pick<Paths, "data" | "tunnelService">,
+  uid: number,
+  runner: Runner,
+  log: (text: string) => void,
+): Promise<void> {
+  const file = join(data, "tunnel-pin.json");
+  try {
+    if (!existsSync(file)) return;
+    const pinned = readFileSync(file, "utf8").includes('"edges"');
+    if (pinned && existsSync(tunnelService) && !isTunnelRemoved(data)) {
+      // K-622: the task file of Windows is UTF-16.
+      const encoding = platform === "win32" ? "utf16le" : "utf8";
+      const text = readFileSync(tunnelService, encoding).replace(PIN_FLAGS, "");
+      replaceFile(realpathSync(tunnelService), Buffer.from(text, encoding), 0o644);
+      const steps = tunnelCommands(platform, tunnelService, uid).restart;
+      const { ok, output } = await runRestart(runner, { steps, fallback: [] });
+      if (!ok)
+        return log(`the edge pin of the tunnel stays for now, and the next start tries again: ${output}`);
+      log("removed the edge pin of the tunnel and restarted it");
+    }
+    rmSync(file, { force: true });
+  } catch (error) {
+    log(`the edge pin of the tunnel stays for now, and the next start tries again: ${errorText(error)}`);
+  }
 }
 
 /** Runs the steps of a restart, and its fallback when a step fails. */

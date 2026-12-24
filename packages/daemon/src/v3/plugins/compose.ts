@@ -190,7 +190,7 @@ function sourceOf(
     file: resolve(where.cwd, file),
     async config(project, env) {
       const config = await readConfig(runner, project, file, where.cwd, env, true);
-      const settings = pinVolumes(withAppEnv(config, { fromEnv: kitshnNames(env) }), cardId, project);
+      const settings = pinVolumes(withAppEnv(config, kitshnNames(env)), cardId, project);
       return JSON.stringify(preview === null ? settings : withPreviewLimits(settings, preview));
     },
     keep: (project) =>
