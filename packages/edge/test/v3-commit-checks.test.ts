@@ -883,7 +883,8 @@ describe("the fallback on GitHub Actions", () => {
     await tag(object, "v2", "c".repeat(40));
     github.end("success");
     await passes(object, 31_000);
-    expect(github.runs.map(({ inputs }) => inputs["tag"]).toSorted()).toEqual(["v1", "v2", "v2"]);
+    const started = (name: string) => github.runs.filter(({ inputs }) => inputs["tag"] === name).length;
+    expect([started("v1"), started("v2")]).toEqual([1, 2]);
     for (const run of github.runs.slice(1)) github.end("failure", run);
     await passes(object, 60 * MINUTE);
     expect(github.runs).toHaveLength(3);
