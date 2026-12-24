@@ -261,6 +261,7 @@ const get = (options: RequestOptions) => () =>
     call.on("error", (error) => resolve(String(error)));
     call.end();
   });
+<<<<<<< HEAD
 /** Starts a T3 server with a folder of its own, and gets a login for it. */
 async function t3Server() {
   const free = createHttp();
@@ -321,11 +322,19 @@ async function talk(
 /** What `kitshn status` asks for, on a connection of its own. */
 const status = () =>
   new Promise<string>((resolve) => {
+=======
+/**
+ * What `kitshn status` asks for, on a connection of its own. The daemon closes the open ones at the switch, and then
+ * each client connects again. That must work at once.
+ */
+const status = (again = true): Promise<string> =>
+  new Promise((resolve) => {
+>>>>>>> feat/update-keeps-sockets
     const client = connect(pluginSocket);
     client.on("connect", () => client.write(`${JSON.stringify({ type: "status", id: "s" })}\n`));
     client.once("data", () => (resolve("200 here"), client.destroy()));
     client.on("error", (error) => resolve(String(error)));
-    client.on("close", () => resolve("closed without an answer"));
+    client.on("close", () => resolve(again ? status(false) : "closed without an answer"));
   });
 
 describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
@@ -479,7 +488,7 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
           ask("tunnel gate", pace, get({ ...gate, agent: false }), stop.signal),
           ask("tunnel gate, one connection", pace, get({ ...gate, agent: agent() }), stop.signal),
         ]);
-        asked.push(ask("plugin socket", 200, status, stop.signal));
+        asked.push(ask("plugin socket", 200, () => status(), stop.signal));
         // Some of these always run, so the switch finds no quiet moment.
         for (const [name, way] of Object.entries({ mesh, gate }))
           for (const pace of [0, 30, 70])
