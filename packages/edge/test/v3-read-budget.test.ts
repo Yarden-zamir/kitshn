@@ -1605,7 +1605,9 @@ it("runs due retention in the alarm, preserves a live Pass and skips a second sw
     });
     store.putCard(sql, card("host", { capabilities: { place: { kind: "machine" } } }));
     sql.exec(
-      "INSERT INTO jobs(id,kind,caller,state,created_at) VALUES('finished','session','owner','succeeded',0),('held','session','owner','succeeded',0)",
+      "INSERT INTO jobs(id,kind,caller,state,created_at) VALUES('finished','session','owner','succeeded',0),('held','session','owner','succeeded',0),('never-started','exec.run','owner','queued',?1),('running','exec.run','owner','running',?1),('waits','exec.run','owner','queued',?1+?2)",
+      Date.now() - 1.5 * DAY,
+      DAY,
     );
     sql.exec(
       "INSERT INTO passes VALUES('p','held','host','owner','op','key','{}','hash','{}',?,NULL)",
@@ -1625,6 +1627,11 @@ it("runs due retention in the alarm, preserves a live Pass and skips a second sw
     expect(projectionImpact(sql, String(id))).toBeNull();
     expect(store.getJob(sql, "finished")).toBeNull();
     expect(store.getJob(sql, "held")).not.toBeNull();
+    expect(["never-started", "running", "waits"].map((job) => store.getJob(sql, job)?.state)).toEqual([
+      "lost",
+      "running",
+      "queued",
+    ]);
     const due = store.nextRetention(sql, Date.now());
     expect(due).toBeGreaterThanOrEqual(before + DAY);
     sql.exec("DELETE FROM passes");
