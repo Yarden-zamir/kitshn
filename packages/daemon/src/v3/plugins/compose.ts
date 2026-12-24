@@ -54,6 +54,7 @@ import {
   type RolloutPlan,
   type Source,
   activeProjectOf,
+  dropSources,
   keepReleases,
   pinVolumes,
   previousRelease,
@@ -337,8 +338,8 @@ export async function receiveBundle(
 /**
  * `compose.deploy_bundle`: a Compose deploy from a source bundle that the client streams over the Session (no copy
  * rests in kitshn). Extracts it into a fresh staging folder under `apps/<cardId>`, rolls the release out (build, then
- * `up` in place or in the other slot), streams the output to the client, and cleans up old source folders. The release
- * goes back with the end of the Job (`ExitStatus.deploy`).
+ * `up` in place or in the other slot) and streams the output to the client. The release goes back with the end of the
+ * Job (`ExitStatus.deploy`).
  */
 export async function deployComposeSession(
   deps: {
@@ -368,8 +369,7 @@ export async function deployComposeSession(
     projectOf(cardId);
     const deploy = await withCardLock(deps.data, cardId, async () => {
       const folders = prepareAppFolders(deps.data, cardId);
-      const { folder } = folders;
-      const stage = mkdtempSync(join(folder, "src-"));
+      const stage = mkdtempSync(join(folders.folder, "src-"));
       const archiveFile = join(stage, ".kitshn-bundle.tar.gz");
       try {
         const { env, secretKeys, bytes } = await receiveBundle(io.stdin, archiveFile);
@@ -391,7 +391,7 @@ export async function deployComposeSession(
         if (preview?.warning) emit(`kitshn: warning: ${preview.warning}\n`);
         emit(`kitshn: building and starting ${cardId} (${input.file})...\n`);
         const { onDeployed } = deps;
-        const report = await rollout(
+        return await rollout(
           {
             data: deps.data,
             runner: deps.runner,
@@ -408,12 +408,6 @@ export async function deployComposeSession(
             preview,
           ),
         );
-        // Clean up previous `src-*` staging folders now that the new containers are running.
-        for (const entry of readdirSync(folder)) {
-          if (entry.startsWith("src-") && join(folder, entry) !== stage)
-            rmSync(join(folder, entry), { recursive: true, force: true });
-        }
-        return report;
       } catch (error) {
         rmSync(stage, { recursive: true, force: true });
         throw error;
@@ -679,6 +673,7 @@ export function composePlugin({
               await removeProjects(runner, data, cardId, [project]);
               stopProxy(data, cardId);
               rmSync(recordFile(cardId), { force: true });
+              dropSources(data, cardId);
             }
             onRemoved?.(cardId);
             return { retired: release };
@@ -704,12 +699,7 @@ export function composePlugin({
             else {
               rmSync(recordFile(cardId), { force: true });
               rmSync(join(appFolder(cardId), "compose.yaml"), { force: true });
-              if (existsSync(appFolder(cardId))) {
-                for (const entry of readdirSync(appFolder(cardId))) {
-                  if (entry.startsWith("src-"))
-                    rmSync(join(appFolder(cardId), entry), { recursive: true, force: true });
-                }
-              }
+              dropSources(data, cardId);
             }
             // The cgroup of a group goes with its last preview.
             if (
@@ -723,7 +713,7 @@ export function composePlugin({
       },
     },
     /**
-     * K-1811: the named volumes of the app and its data folder; K-1816: pause only a running app. A volume carries the
+     * K-1811: the named volumes of the app, its data folder and `mounts`; K-1816: pause only a running app. A volume carries the
      * label of the project that made it, which can be any slot, so the list takes each project of the app.
      */
     async backup(cardId): Promise<BackupHook | null> {
@@ -746,8 +736,9 @@ export function composePlugin({
           names.add(name);
       }
       const paths: BackupPath[] = [...names].map((volume) => ({ name: `volume-${volume}`, volume }));
-      const dataFolder = join(appFolder(cardId), "data");
-      if (existsSync(dataFolder)) paths.push({ name: "data", folder: dataFolder });
+      for (const name of ["data", "mounts"])
+        if (existsSync(join(appFolder(cardId), name)))
+          paths.push({ name, folder: join(appFolder(cardId), name) });
       const running =
         (
           await must(runner, "docker compose ps", [...compose(cardId, "ps", "-q", "--status", "running")])

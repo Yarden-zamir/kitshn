@@ -1,4 +1,5 @@
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { composeEnvProblem } from "../protocol.ts";
@@ -314,6 +315,30 @@ describe("envFileRisks (K-818)", () => {
         allowedFiles: [join(root, "params.env")],
       }),
     ).toEqual(["env_file:${HOST_ENV}", "env_file:" + join(source, "linked.env"), "label_file:/etc/labels"]);
+  });
+
+  it("reads the paths of a Compose file as Compose does: from its folder, with the variables filled first", () => {
+    const { roots, source, root } = app();
+    const risks = (file: string) =>
+      envFileRisks({ services: { web: { env_file: file } } }, roots, realpathOnDisk, {
+        kitshnVars: { KITSHN_DATA_DIR: join(root, "data"), KITSHN_ENVIRONMENT: "prod", KITSHN_RECIPE: "~" },
+        from: join(source, "deploy"),
+      });
+    for (const file of ["${KITSHN_ENVIRONMENT}.env", "../app.env", "./a//b.env"])
+      expect(risks(file)).toEqual([]);
+    expect(risks("../../app.env")).toEqual([`env_file:${join(root, "app.env")}`]);
+    expect(risks("${KITSHN_DATA_DIR}/a.env")).toEqual([`env_file:${join(root, "data", "a.env")}`]);
+    expect(risks("${KITSHN_DATA_DIR}/../src/a.env")).toEqual([`env_file:${join(source, "a.env")}`]);
+    expect(risks("${KITSHN_RECIPE}/a.env")).toEqual([`env_file:${join(homedir(), "a.env")}`]);
+  });
+
+  it("names an env file in a folder of the source that a running release can write to", () => {
+    const { roots, source } = app();
+    const config = { services: { web: { env_file: ["conf/a.env", "a.env"] } } };
+    expect(envFileRisks(config, roots, realpathOnDisk)).toEqual([]);
+    expect(envFileRisks(config, roots, realpathOnDisk, { extraWritable: [join(source, "conf")] })).toEqual([
+      `env_file:${join(source, "conf", "a.env")}`,
+    ]);
   });
 });
 
