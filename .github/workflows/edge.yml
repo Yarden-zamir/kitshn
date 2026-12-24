@@ -46,7 +46,7 @@ jobs:
   # For a pull request of this repository a Mac of the owner runs these, as `kitshn / checks` (kitshn.recipe.ts).
   # kitshn runs no code of a fork.
   checks:
-    if: always()
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
     needs: [source]
     uses: ./.github/workflows/checks.yml
     with:
