@@ -1,7 +1,7 @@
 // The deploy of a Worker: one call with the whole plan, one approval, and the same call again until it is live.
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { deleteWire, getCard, putCard, putWire } from "../src/v3/db/store.ts";
+import { deleteWire, getCard, putCard, putMember, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import type { FakeWorkers } from "../src/v3/plugins/workers.fixture.ts";
 import { inDb, stub, wire } from "./kernel.ts";
@@ -224,6 +224,38 @@ describe("what a Worker deploy changes", () => {
     expect((await lines(at, plan)).first).toContain(
       "The code or its files change. kitshn does not show how.",
     );
+  });
+
+  it("compares the commits that GitHub confirms, and no others", async () => {
+    const at = await seed();
+    await inDb(at.object, (sql) => {
+      putMember(sql, { id: "shop", kind: "leaf", verifier: "repo", externalId: "acme/shop", body: {} });
+      putWire(sql, wire("shop", { targetId: "team", who: "shop", asks: "ana" }));
+    });
+    const run = (sha: string) =>
+      ({
+        verifier: "repo",
+        externalId: "acme/shop",
+        preview: false,
+        oidcRepoId: "7",
+        oidcSha: sha.repeat(40),
+      }) as Identity;
+    const plan = await planOf(null, V1);
+    const code = (text: string) => ({ ...plan, module: MODULE.replace("{}", text) });
+    const says = async (who: Identity, text: string) => {
+      const { askId } = await deploy(at, who, code(text));
+      const { first } = await pageOf(at, askId);
+      return { askId, line: first.find((each) => each.startsWith("The code or its files change.")) };
+    };
+    const first = await says(run("a"), "[]");
+    expect(await approve(at, first.askId)).toMatchObject({ ok: true });
+    expect(await deploy(at, run("a"), code("[]"))).toMatchObject({ ok: true });
+    expect((await says(run("b"), "[1]")).line).toContain(
+      `https://github.com/acme/shop/compare/${"a".repeat(40)}...${"b".repeat(40)}`,
+    );
+    const plain = "The code or its files change. kitshn does not show how.";
+    // The token of an agent names no commit.
+    expect((await says(agent, "[2]")).line).toBe(plain);
   });
 
   const NOTHING = "Nothing changes against the running version.";

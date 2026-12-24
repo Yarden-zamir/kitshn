@@ -157,7 +157,7 @@ jobs:
 - The inputs are `sha`, and `branch` for a push, `tag` for a tag or `pr` for a pull request. `kitshn check` and a deploy say when the file, the trigger or an input is missing, or when the workflow requires an input that kitshn does not send.
 - GitHub runs the version of the workflow on the branch of the event, and for a tag the one on the default branch. The file must also be on the default branch.
 - Give the job another name than the check of kitshn. GitHub counts a skipped job as passed.
-- The workflow does the whole job. kitshn puts no `files` of it into a release.
+- The workflow does the whole job. kitshn puts no `files` of it into a release. If it writes them there itself, give it `concurrency: ${{ github.workflow }}-${{ inputs.tag }}`, so that two runs of one tag never write at once.
 - `fallback` needs **Actions (write)** of the GitHub App. If you subscribe yourself, it also needs `control` on the card. It does not go with `catchUp`.
 
 ### Start something after a failed build

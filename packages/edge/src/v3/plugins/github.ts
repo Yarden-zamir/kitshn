@@ -161,6 +161,7 @@ export interface RunClaims {
   readonly pr: number | null;
   readonly runId: string;
   readonly runAttempt: string;
+  readonly sha: string;
   readonly preview: boolean;
 }
 
@@ -306,6 +307,7 @@ export function githubVerifier(config: GithubVerifyConfig): IdentityVerifier & {
       pr: pullNumber(text("ref")),
       runId: text("run_id"),
       runAttempt: text("run_attempt"),
+      sha: /^[0-9a-f]{40,64}$/.test(text("sha")) ? text("sha") : "",
       // The Worker knows no `repo` card, so it uses the default trusted refs; the kernel applies the card's own.
       preview: runIsPreview(text("event_name"), text("ref")),
     };
@@ -345,6 +347,7 @@ export function githubVerifier(config: GithubVerifyConfig): IdentityVerifier & {
       oidcRepoId: run.repoId,
       oidcRunId: run.runId,
       oidcRunAttempt: run.runAttempt || null,
+      oidcSha: run.sha || null,
       oidcActor: run.actor,
       oidcActorId: run.actorId,
       oidcEvent: run.eventName,
@@ -381,6 +384,7 @@ export function githubVerifier(config: GithubVerifyConfig): IdentityVerifier & {
           oidcRepoId: run.repoId,
           oidcRunId: run.runId,
           oidcRunAttempt: run.runAttempt || null,
+          oidcSha: run.sha || null,
           oidcActor: run.actor,
           oidcActorId: run.actorId,
           oidcEvent: run.eventName,

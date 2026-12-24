@@ -430,6 +430,22 @@ describe("ApprovalCard", () => {
       await waitFor(() => expect(approveButton()).toHaveProperty("disabled", false));
     });
 
+    it("makes a link of the comparison that kitshn wrote, and of no address in a command", () => {
+      const url = `https://github.com/acme/shop/compare/${"a".repeat(40)}...${"b".repeat(40)}`;
+      const says = `The code or its files change. The runs were started for these commits: ${url}`;
+      const decision = { headline: null, undo: "call", access: "none" } as const;
+      const lines = [line.decides(says), line.decides(`Command: open ${url}`)];
+      renderCard(makeAsk({ decision: { ...decision, lines } }));
+      const block = screen.getByRole("region", { name: "What it asks for" });
+      const links = [...block.querySelectorAll("a")];
+      expect(links.map((each) => [each.textContent, each.href, each.rel])).toEqual([
+        ["Compare on GitHub", url, "noreferrer"],
+      ]);
+      cleanup();
+      renderCard(makeAsk({ op: "exec.run", command: says }));
+      expect(screen.getByRole("region", { name: "The command" }).querySelector("a")).toBeNull();
+    });
+
     it("starts again after another look, and reads new lines of the same request", async () => {
       const props = { position: 0, total: 1, now: NOW, busy: false, onRevoke: () => {}, onGo: () => {} };
       const { rerender } = render(<ApprovalCard ask={final()} onAnswer={vi.fn()} {...props} />);

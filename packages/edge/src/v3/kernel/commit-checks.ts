@@ -22,7 +22,7 @@ interface Workflow {
   readonly stop?: number;
   /** How it ended, in the words of GitHub, or `refused`. */
   readonly conclusion?: string;
-  /** Why GitHub refused to start or to stop it. */
+  /** Why GitHub refused to start it. */
   readonly why?: string;
 }
 interface Kept {
@@ -126,14 +126,14 @@ const toldEnd = (said: string | undefined) =>
 
 /**
  * The runs that "Re-run" on GitHub means: the one behind this check (its `external_id`), or without one the newest run of
- * each check of this commit.
+ * each check of this commit. A run without a check there never counts.
  */
 export const runsOfChecks = (sql: SqlStorage, repoId: string, sha: string, check: string | null): string[] =>
   sql
     .exec<{ run: string }>(
       `SELECT c.run, max(d.created_at) FROM commit_checks c JOIN deliveries d ON d.id = c.run
        WHERE json_extract(c.record, '$.sha') = ?1 AND json_extract(c.record, '$.repoId') = ?2
-         AND json_type(c.record, '$.silent') IS NULL AND (?3 IS NULL OR c.run = ?3)
+         AND json_type(c.record, '$.id') IS NOT NULL AND (?3 IS NULL OR c.run = ?3)
        GROUP BY json_extract(c.record, '$.name'), d.subscription_id`,
       sha,
       repoId,
@@ -216,18 +216,12 @@ function wordsOf(delivery: Delivery | null, workflow: Workflow | undefined): Wor
           );
     case "canceled":
     case "dropped":
-      return ended(
-        "cancelled",
-        "Cancelled",
-        [
-          "Somebody stopped it, or a newer run took its place.",
-          ...(workflow?.why ? [workflow.why] : []),
-        ].join(" "),
-      );
+      return ended("cancelled", "Cancelled", "Somebody stopped it, or a newer run took its place.");
   }
+  // kitshn gave it up before the workflow ended, so a workflow that passed later is no success.
   if (onGitHub)
-    return workflow?.conclusion === undefined
-      ? ended("cancelled", "Cancelled", workflow?.why)
+    return workflow?.conclusion === undefined || workflow.conclusion === "success"
+      ? ended("cancelled", "Cancelled")
       : workflowWords(workflow);
   if (state === "dead") {
     const [last] = (JSON.parse(delivery.attempts) as { log?: string }[]).slice(-1);
@@ -302,8 +296,8 @@ export interface CheckPorts {
   readonly wrote: (rows: number) => void;
   /** The delivery that GitHub Actions has. */
   readonly deliveries: {
-    /** Also ends it when its subscriber may not run it any more. */
-    keep(run: string): void;
+    /** Whether its lease still stands. It also ends it when its subscriber may not run it any more. */
+    keep(run: string): boolean;
     end(run: string, state: "succeeded" | "failed" | "canceled", error: string | null): void;
     stopped(run: string): void;
   };
@@ -320,7 +314,7 @@ const refuses = (error: unknown) =>
     !/rate limit/i.test(error.said ?? ""));
 const reasonOf = (error: unknown) =>
   error instanceof NotInstalled
-    ? "The GitHub App of kitshn may not run workflows here."
+    ? "The GitHub App of kitshn may not start workflows here."
     : error instanceof GitHubError
       ? (error.said ?? error.message).slice(0, 300)
       : "GitHub did not answer.";
@@ -366,9 +360,15 @@ class Turn {
     let wait: number | null = null;
     if (workflow !== undefined) {
       const delivery = deliveryOf(this.ports.sql, this.run);
-      if (delivery?.state === "leased" && delivery.target === "edge-fallback")
-        wait = await this.#follow(workflow);
-      else wait = await this.#stop(workflow, delivery !== null);
+      try {
+        if (delivery?.state === "leased" && delivery.target === "edge-fallback")
+          wait = await this.#follow(workflow);
+        else wait = await this.#stop(workflow, delivery !== null);
+      } catch (error) {
+        // The check does not wait for a workflow that kitshn cannot reach.
+        if (!(error instanceof Overtaken)) await this.#tell();
+        throw error;
+      }
     }
     await this.#tell();
     if (this.kept.tries !== undefined) this.put({ tries: undefined });
@@ -392,9 +392,12 @@ class Turn {
         let started: StartedRun | null;
         try {
           started = await this.ports.calls.start(repoId, workflow, () => {
-            // This ends the run of a subscriber who may not run it any more, and each change of a run makes it due.
-            deliveries.keep(this.run);
-            if (this.ports.paused() || rowOf(this.ports.sql, this.run)?.due !== this.due)
+            // Each change of a run makes it due.
+            if (
+              !deliveries.keep(this.run) ||
+              this.ports.paused() ||
+              rowOf(this.ports.sql, this.run)?.due !== this.due
+            )
               throw new Overtaken();
             this.#note({ asked: clock() });
           });
@@ -429,17 +432,24 @@ class Turn {
     return null;
   }
 
-  /** Finds the run of a start whose answer got lost. Another commit may have started the same workflow. */
+  /**
+   * Finds the run of a start whose answer got lost. GitHub does not say who started a run, so a commit must not take the
+   * result of another one: only the one run that nobody knows counts, and only while no other start looks for its run.
+   */
   async #find({ file, ref, asked }: Workflow): Promise<boolean> {
-    const found = await this.ports.calls.started(this.kept.repoId, file, ref, asked! - CLOCK_MS);
-    const own = found.find(
-      ({ id }) =>
-        this.ports.sql
-          .exec("SELECT 1 FROM commit_checks WHERE json_extract(record, '$.workflow.id') = ? LIMIT 1", id)
-          .toArray().length === 0,
-    );
-    if (own !== undefined) this.#note({ id: own.id, url: own.url });
-    return own !== undefined;
+    const { repoId } = this.kept;
+    const has = (where: string, ...values: (string | number)[]) =>
+      this.ports.sql.exec(`SELECT 1 FROM commit_checks WHERE ${where} LIMIT 1`, ...values).toArray().length >
+      0;
+    const looks = `run != ? AND json_extract(record, '$.repoId') = ? AND json_extract(record, '$.workflow.file') = ?
+      AND json_type(record, '$.workflow.asked') IS NOT NULL AND json_type(record, '$.workflow.id') IS NULL
+      AND json_type(record, '$.workflow.conclusion') IS NULL`;
+    if (has(looks, this.run, repoId, file)) return false;
+    const found = await this.ports.calls.started(repoId, file, ref, asked! - CLOCK_MS);
+    const [own, ...more] = found.filter(({ id }) => !has("json_extract(record, '$.workflow.id') = ?", id));
+    if (own === undefined || more.length > 0) return false;
+    this.#note({ id: own.id, url: own.url });
+    return true;
   }
 
   /**
@@ -459,21 +469,16 @@ class Turn {
       const state = await this.#read(id);
       if (!state.ended) {
         const { stop = clock() } = workflow;
-        const why = await run.cancel().then(
-          () => undefined,
-          (error: unknown) => {
-            if (!refuses(error)) throw error;
-            // It ends already.
-            if (error instanceof GitHubError && error.status === 409) return undefined;
-            return `It still runs on GitHub Actions, which did not stop it: ${reasonOf(error)}`;
-          },
-        );
-        this.#note({ stop, why });
+        this.#note({ stop });
+        await run.cancel().catch((error: unknown) => {
+          // It ends already, or it goes on, and the check leads there.
+          if (!refuses(error)) throw error;
+        });
         return waitAfter(clock() - stop);
       }
       conclusion = state.conclusion ?? conclusion;
     }
-    this.#note({ conclusion, why: undefined });
+    this.#note({ conclusion });
     if (known) deliveries.stopped(this.run);
     return null;
   }
@@ -488,6 +493,18 @@ class Turn {
         return { attempt: 1, ended: true, succeeded: false, conclusion: "deleted" };
       });
 
+  /** Whether a newer run of the same subscription shows its check on the same commit. */
+  #hasNewer = () =>
+    this.ports.sql
+      .exec(
+        `SELECT 1 FROM deliveries o JOIN deliveries d USING (subscription_id) JOIN commit_checks c ON c.run = d.id
+         WHERE o.id = ? AND d.created_at > o.created_at AND json_extract(c.record, '$.sha') = ?
+           AND json_type(c.record, '$.silent') IS NULL LIMIT 1`,
+        this.run,
+        this.kept.sha,
+      )
+      .toArray().length > 0;
+
   /** Tells GitHub the state of now, unless GitHub has it. */
   async #tell(): Promise<void> {
     const { repoId, sha, name, silent, workflow } = this.kept;
@@ -498,7 +515,7 @@ class Turn {
     const words = wordsOf(delivery, workflow);
     const url = workflow?.url ?? page(this.run);
     const { status, conclusion, title, summary } = words;
-    const said = JSON.stringify([status, conclusion ?? null, title, summary, url]);
+    const said = JSON.stringify([status, conclusion ?? null, title, url]);
     if (said === this.kept.said) return;
     const printed = status === "completed" && workflow === undefined ? logs.get(this.run) : undefined;
     try {
@@ -512,6 +529,11 @@ class Turn {
             return this.put({ said });
           }
         }
+      }
+      // Its first check would land above the one of the run that somebody started after it.
+      if (this.kept.id === undefined && this.#hasNewer()) {
+        logs.delete(this.run);
+        return this.put({ sent: undefined, said });
       }
       this.put({ sent: true });
       const { checkRunId } = await calls.writeCheck(repoId, {

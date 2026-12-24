@@ -241,6 +241,7 @@ export const deliveryProblem = (
 function rowProblem(graph: Graph, sub: Subscription, event: EventEnvelope, now: number): string | null {
   const card = graph.cards.get(event.subject);
   const { repo, repoId } = event.data as EventPayload<"github.tagged">;
+  if (oneChance(sub.spec) && card === undefined) return `The card ${event.subject} is gone.`;
   // Somebody can link the card to another repository while its run waits or goes on.
   return oneChance(sub.spec) && card !== undefined && repoIdOf(card) !== repoId
     ? `${event.subject} belongs to another repository now, and this event is from ${repo}.`
@@ -2581,7 +2582,7 @@ export class EventEngine {
     if (attemptsOf(row).at(-1)?.state === "stopping")
       throw refuse(`Delivery ${id} still stops. Try again when it ended.`);
     const event = { ...(JSON.parse(row.event) as EventEnvelope), id: key };
-    if (startsNothing(sub.spec.handler, event) || !matches(sub.spec, event.data))
+    if (!buildsCommit(sub.spec) || startsNothing(sub.spec.handler, event) || !matches(sub.spec, event.data))
       throw refuse(`The subscription of delivery ${id} no longer takes its event.`);
     const problem = eventProblem(graph, sub.owner, sub.spec, now) ?? rowProblem(graph, sub, event, now);
     if (problem !== null) throw refuse(problem);

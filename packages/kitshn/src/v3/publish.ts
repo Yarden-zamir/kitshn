@@ -12,6 +12,7 @@ import {
   dropManifest,
   type ReleaseProgress,
   type SiteDrop,
+  includedDomain,
   type SiteRelease,
 } from "@kitshn/core/client";
 import { contentType } from "@kitshn/core/media";
@@ -22,6 +23,7 @@ import {
   filesPage,
   isPublished,
   markdownPage,
+  pageLabel,
   sendRelease,
   slug,
 } from "@kitshn/core/publish";
@@ -242,7 +244,7 @@ function defaultName(path: string): string {
 
 /** The next address to try for `name`: `report`, `report-2`, `report-3`. */
 function nextHost(name: string, zone: string, server: string, current: string | null): string {
-  const label = slug(name);
+  const label = pageLabel(name, zone);
   let found = current === null;
   for (let n = 1; n <= 100; n++) {
     const suffix = n === 1 ? "" : `-${n}`;
@@ -419,7 +421,9 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
       page && options.room === undefined && !options.public ? page.roomId : chooseRoom(state, options);
     if (!page || page.name !== name || page.roomId !== roomId) {
       const zone =
-        zoneOf(state) ?? usage("kitshn has no domain, so a page gets no address. Add a domain on the map.");
+        zoneOf(state) ??
+        includedDomain(new URL(client.server).hostname) ??
+        usage("kitshn has no domain, so a page gets no address. Add a domain on the map.");
       const blank = { path, cardId: null, digest: "", live: false, requestId: "" };
       page = {
         ...(page ?? blank),
@@ -659,7 +663,7 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
       ? `New page ${title} in ${room}. ${who}`
       : `${change === "none" ? "No changes. " : ""}Version ${version} of ${title}.`,
   );
-  const wanted = slug(name);
+  const wanted = address ? pageLabel(name, new URL(address).hostname) : slug(name);
   const label = address ? new URL(address).hostname.split(".")[0]! : wanted;
   if (change === "new" && label !== wanted && label.startsWith(wanted.slice(0, 50)))
     say(

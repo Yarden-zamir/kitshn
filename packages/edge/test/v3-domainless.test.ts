@@ -81,9 +81,10 @@ describe("workers.dev map", () => {
       };
       expect(await call("owner@example.com")).toBe(200);
       expect(await call("second@example.com")).toBe(200);
-      expect([...loadGraph(sql).cards.keys()]).toEqual([PLACE_EDGE_ID]);
+      expect([...loadGraph(sql).cards.keys()]).toEqual([PLACE_EDGE_ID, "zone-sample-team_workers_dev"]);
       expect(map.createCloudflare()?.reservedHosts).toEqual(new Set([settings.KITSHN_HOST]));
-      expect(() => map.publishHost()).toThrow(/DNS zone/);
+      // The included domain takes pages, and no address of another domain.
+      expect(() => map.publishHost()).toThrow(/not inside/);
       for (const overrides of [{ KITSHN_V3_RECONCILE: "0" }, { CLOUDFLARE_API_TOKEN: "" }]) {
         const disabled = new MapObject(state, { ...settings, ...overrides });
         expect(() => disabled.publishHost()).toThrow(/DNS zone/);

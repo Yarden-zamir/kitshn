@@ -21,10 +21,11 @@ export type WaitAction =
   | { readonly kind: "update"; readonly update: UpdateWait }
   | { readonly kind: "undo"; readonly change: number; readonly at: number }
   | { readonly kind: "open"; readonly cardId: CardId }
-  | { readonly kind: "copy"; readonly command: string };
+  | { readonly kind: "copy"; readonly command: string }
+  | { readonly kind: "link"; readonly href: string };
 
 export interface Wait {
-  readonly id: "update" | "closed" | "tunnel" | `runs:${string}`;
+  readonly id: "update" | "closed" | "address" | "tunnel" | `runs:${string}`;
   readonly text: string;
   readonly action: WaitAction | null;
 }
@@ -132,6 +133,13 @@ export function waitsOf(graph: Graph, facts: WaitFacts, card: Card, now: number)
       id: "closed",
       text: `Closed since ${clock(closed.since, now)}, because it goes back to its data of ${clock(closed.to, now)}.${closed.stuck ? " That data does not open. kitshn tries again every minute." : ""}`,
       action: closed.stuck && closed.undo !== null ? { kind: "undo", ...closed.undo } : null,
+    });
+  const address = facts.waits?.address?.[card.id];
+  if (address !== undefined)
+    waits.push({
+      id: "address",
+      text: address.text,
+      action: address.link === undefined ? null : { kind: "link", href: address.link },
     });
   return [...waits, ...runsWait(graph, facts, card, now)];
 }

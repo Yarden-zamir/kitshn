@@ -52,6 +52,12 @@ describe("cloudflareClient", () => {
     ]);
   });
 
+  it("lists an application for all Workers, which has no domain at Cloudflare", async () => {
+    const all = { id: "all", name: "Everything", aud: "x", destinations: [{ type: "all_workers" }] };
+    const client = cloudflareClient(async <T>() => [all] as T, "acct");
+    expect(await client.listAccessApps()).toEqual([{ ...all, domain: "" }]);
+  });
+
   it("revokes the sessions of one Access app", async () => {
     const { calls, client } = recorder();
     await client.revokeSessions("app-1");

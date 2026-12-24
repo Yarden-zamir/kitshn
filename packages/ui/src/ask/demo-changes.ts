@@ -15,7 +15,9 @@ const CHANGES: readonly Call[] = [
     {
       headline: null,
       lines: [
-        line.decides("The code or its files change. kitshn does not show how."),
+        line.decides(
+          "The code or its files change. The runs were started for these commits, and kitshn does not know whether the files are really those: https://github.com/example/shop/compare/4f0c2ab91d37e6c05b8f2a7de1934c60a5b7f812...b81d3c5e0f2a49675d1e8c3b7a90f4d26e5c1b08",
+        ),
         line.decides("Code (kitshn does not show its content): 32 B (before: 17 B)"),
         line.decides('New · Starts by itself (UTC): "0 15 * * *"'),
         line.decides("Variables (values hidden): new FEATURE_REVIEWS; gone FEATURE_WISHLIST"),

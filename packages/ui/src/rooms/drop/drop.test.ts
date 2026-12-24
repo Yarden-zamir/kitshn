@@ -284,6 +284,10 @@ describe("files", () => {
       const taken = await pick(payload, "files:site", ctx({ occupiedHosts: new Set(["taken.example.com"]) }));
       expect(taken.suggestHostnames?.("Taken")).toEqual([]);
       expect(input(site).hostname).toBeNull();
+      const included = await pick(payload, "files:site", ctx({ zones: ["studio.workers.dev"] }));
+      expect(included.suggestHostnames?.("New Name")).toEqual(["new-name.studio.workers.dev"]);
+      // Names that start with `kitshn-` are for kitshn's own Workers.
+      expect(included.suggestHostnames?.("kitshn notes")).toEqual(["page-kitshn-notes.studio.workers.dev"]);
       const noZone = await pick(payload, "files:site", ctx({ zones: [] }));
       expect(noZone.suggestHostnames?.("New Name")).toEqual([]);
     }

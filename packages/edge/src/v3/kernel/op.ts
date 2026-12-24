@@ -182,6 +182,7 @@ import {
   grantOrigin,
   grantStatus,
   accessOf,
+  callerRepo,
   classified,
   type Classified,
   proposedEffects,
@@ -367,6 +368,8 @@ export interface Caller {
   readonly oidcRunId?: string | null;
   /** Which attempt of that run this is: "1", and one more each time that somebody starts the run again. */
   readonly oidcRunAttempt?: string | null;
+  /** The commit that GitHub started the run for, from OIDC, when present. */
+  readonly oidcSha?: string | null;
   /** What a new Ask of this request tells the approver. */
   readonly ask: AskHint;
   /** A bare plugin call (`PLUGIN_HEADER`): the plugin and its machine. null for every other caller. */
@@ -648,7 +651,12 @@ export interface PluginRun {
   /** The DNS zones of this kitshn (`KITSHN_ZONE`, `KITSHN_ZONES`), whose zone cards stay. */
   readonly zones?: readonly string[];
   /** Check the same reserved names and managed zones as a deploy before writing an address. */
-  readonly validateCardHostname?: (host: string, managed: boolean, retainedSite: boolean) => void;
+  readonly validateCardHostname?: (
+    host: string,
+    managed: boolean,
+    retainedSite: boolean,
+    edge?: boolean,
+  ) => void;
   /** The rules of a capability, with what the plugin of an external capability declared (`PluginReport`). */
   readonly capabilityRules?: (key: CapabilityKey) => CapabilityRules;
 }
@@ -1264,8 +1272,15 @@ async function run(
     const retained = siteHosts.length && claim?.cardId ? retainedSiteHosts(graph, claim.cardId) : [];
     const siteCard = siteHosts.length && claim?.cardId ? graph.cards.get(claim.cardId) : undefined;
     const localSite = siteCard !== undefined && workloadIngress(graph, siteCard) === "lan";
+    const placeId = siteCard ? siteCard.placeId : call.op === "card.create" ? call.input.placeId : null;
+    const edge = (placeId ?? PLACE_EDGE_ID) === PLACE_EDGE_ID;
     for (const host of claim?.hostnames ?? [])
-      plugins.validateCardHostname?.(host, siteHosts.includes(host) && !localSite, retained.includes(host));
+      plugins.validateCardHostname?.(
+        host,
+        siteHosts.includes(host) && !localSite,
+        retained.includes(host),
+        edge,
+      );
     const taken = claim === null ? null : takenHost(claimed, claim.cardId, claim.hostnames);
     if (taken !== null) throw new OpFailure("refused", hostTakenText(graph, taken, caller.memberId, now));
   };
@@ -1908,9 +1923,13 @@ async function runPlugin(
     // Keyed, so nobody can test a guess against them.
     const keyed = (what: string, value: unknown) => askBinding(plugins.askKey, `${name}.${what}`, value);
     const before = linesOfVersion(storage.sql, cardId, version);
+    const repo = callerRepo(loadGraph(storage.sql), caller.memberId);
     const hidden = {
       content: await keyed("content", content),
       ...(values === undefined ? {} : { values: values === null ? null : await keyed("values", values) }),
+      ...(repo && caller.oidcRepoId && caller.oidcSha
+        ? { commit: { repoId: caller.oidcRepoId, repo, sha: caller.oidcSha } }
+        : {}),
     };
     // The page says whether a value changes, so the approval covers that. Which value it gets can still change.
     const planOf = (same: boolean) => digest(canonicalJson(values == null ? plan : [plan, same]));
