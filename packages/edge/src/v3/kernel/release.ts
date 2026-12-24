@@ -83,7 +83,7 @@ import { askNames, type Asked } from "./ask-names.ts";
 import { setCapability } from "./capability-hooks.ts";
 import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
-import { askState, heardAs, replacedBy } from "./ask-state.ts";
+import { askState, replacedBy } from "./ask-state.ts";
 import { loadGraph, daemonCaller } from "./graph.ts";
 import { configHostnames, daemonTunnels } from "./hosts.ts";
 import {
@@ -96,7 +96,6 @@ import {
   pageText,
 } from "./page.ts";
 import { libraryAddress } from "./library.ts";
-import type { SiteRequests } from "./operation-requests.ts";
 import {
   askableVerdict,
   cardLabel,
@@ -111,7 +110,6 @@ import {
 import { DeployAppKey, deriveAppCardId, matchingPlaces } from "./placement.ts";
 import {
   siteIngress,
-  siteState,
   startEnds,
   routeEvidence,
   activeSiteRevision,
@@ -185,8 +183,6 @@ interface Plan {
   repoId: string | null;
 }
 interface ReleaseConfig extends DeployPluginConfig {
-  /** null while combined approvals are off, or no share of this kitshn needs them. */
-  readonly combined?: () => SiteRequests | null;
   readonly tunnelOf: (placeId: CardId) => string | null;
   readonly account: () => ReleaseAccount | null;
   readonly bucket: Pick<R2Bucket, "put" | "list" | "get"> | null;
@@ -1048,27 +1044,17 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     let staged: ReleaseRow;
     if (combined) {
       await combined.prepare();
-      const state = siteState(sql, getCard(caller, cardId).card);
-      const readers = combined.readers(caller.memberId, requirements) ?? changed();
-      const asked: Asked = new Map();
-      const names = askNames(sql, loadGraph(sql), readers, Date.now(), caller.memberId, asked);
-      const lines = releaseLines(view, names);
-      const heard = heardAs({ argsHash: state }, [...asked.values()]);
-      const deploy = {
-        cardId,
-        before: state,
-        text,
-        lines,
-        requirements,
-        names: { readers, asked: [...asked.keys()], heard },
-      };
-      const binding = await askBinding(key, text, { deploy, digest, requestId: id ?? null });
-      const other = startedRow({ retire, previousMachineSite });
+      let other: SiteRelease | null = null;
+      const answer = await combined.start(
+        caller,
+        { op: OP, cardId, text, requirements },
+        { key, digest, requestId: id ?? null },
+        (names) => releaseLines(view, names),
+        (combinedId) => ({ result: { ok: true, data: begin(combinedId) }, events: [] }),
+        () => (other = startedRow({ retire, previousMachineSite })) !== null,
+      );
       if (other) return other;
-      const answer = combined.start(caller, deploy, binding, (combinedId) => ({
-        result: { ok: true, data: begin(combinedId) },
-        events: [],
-      }));
+      if (!answer) changed();
       if (!answer.result.ok) throw new AskPendingSignal(answer);
       staged = answer.result.data as ReleaseRow;
     } else staged = storage.transactionSync(() => begin());

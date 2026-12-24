@@ -103,7 +103,8 @@ export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknow
         : name === "member.set"
           ? "Finish this change before another change of the same people. Their access is part of what this request shows.\n"
           : name === "cf-app.deploy"
-            ? "It covers the whole deploy, and nothing is uploaded yet. After the approval, run the same command again. To wait here instead, add --wait-for-approval 120.\n"
+            ? "It covers the whole deploy, and nothing is uploaded yet. After the approval, run the same command again.\n" +
+              (answer.identityRequest ? "" : "To wait here instead, add --wait-for-approval 120.\n")
             : "";
     throw new AskedError(
       `${name} waits for approval. Approve it here: ${askLink(client.server, answer.askId)}${answer.identityRequest ? "?request=1" : ""}\n` +
