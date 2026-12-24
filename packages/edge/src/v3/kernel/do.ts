@@ -20,7 +20,7 @@ import {
   type TimedWire,
 } from "./external-projection.ts";
 import { uuid } from "../sharing/proposal.ts";
-import { supportsOperation } from "./operation-references.ts";
+import { keepsRequest, supportsOperation } from "./operation-references.ts";
 import {
   requestStatus,
   siteRequests,
@@ -661,6 +661,10 @@ const parseJson = (text: string | null): Option.Option<unknown> => {
   }
 };
 
+/** R2 needs the length of a streamed upload. */
+const unsized = (request: Request) => request.body === null || request.headers.get("content-length") === null;
+const UNSIZED = "An upload needs a body with a Content-Length.";
+
 /** No cache keeps an answer: one can hold a secret or the recovery key. */
 const answer = (outcome: OpOutcome) =>
   Response.json(outcome.result, {
@@ -773,8 +777,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         if (
           !identity.enabled() ||
           actor.member !== caller.memberId ||
-          body ||
-          (parentId !== undefined && !supportsOperation(name))
+          (parentId !== undefined && !keepsRequest(name))
         )
           throw new Error("Invalid identity dispatch");
 
@@ -809,7 +812,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           // Never translate a reviewed Wire edit into an unreviewed legacy write.
           if (name === "wire.set" || name === "wire.delete" || name === "identity.trust")
             throw new Error("Unsupported identity operation");
-          return this.op(caller, name, input, null, requestId);
+          // A deploy finds the request that it waited for by itself.
+          return this.op(caller, name, input, body, requestId);
         }
         return this.runOperation(caller, name, input, body, requestId, identity);
       },
@@ -5052,6 +5056,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const hint = askHint(request);
       if (typeof hint === "string") return error(400, "invalid", hint);
       if (Option.isNone(input)) return error(400, "invalid", "The body is not JSON.");
+      if (bytes && unsized(request)) return error(411, "invalid", UNSIZED);
       try {
         const actor = await operationSession(request, runtime, member);
         await runtime.sessions.preparePlanning();
@@ -5301,9 +5306,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (bytes) {
         if (Option.isNone(input))
           return error(400, "invalid", `Send the op input as JSON in the ${INPUT_HEADER} header.`);
-        // R2 needs the length of a streamed upload.
-        if (request.body === null || request.headers.get("content-length") === null)
-          return error(411, "invalid", "An upload needs a body with a Content-Length.");
+        if (unsized(request)) return error(411, "invalid", UNSIZED);
       }
       if (Option.isNone(input)) return error(400, "invalid", "The body is not JSON.");
       if (automated) {

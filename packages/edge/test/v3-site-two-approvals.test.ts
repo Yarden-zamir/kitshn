@@ -139,6 +139,24 @@ async function fixture(state: DurableObjectState) {
           : { "x-kitshn-input": JSON.stringify(input), "content-length": String(body.length) },
       )
     ).json<Answer>();
+  /** A person with a login of their own, as `kitshn` calls for them. `parent`: the request that they waited for. */
+  const own = async (
+    who: string,
+    name: string,
+    input: unknown,
+    more: { body?: string; parent?: string } = {},
+  ) => {
+    await identity(who, "inbox", {});
+    const response = await post(who, "/op/" + name, more.body ?? JSON.stringify(input), {
+      ...logins.get(who),
+      "Kitshn-Identity": "1",
+      ...(more.parent ? { "x-kitshn-request-parent": more.parent } : {}),
+      ...(more.body === undefined
+        ? {}
+        : { "x-kitshn-input": JSON.stringify(input), "content-length": String(more.body.length) }),
+    });
+    return { status: response.status, ...(await response.json<Answer>()) };
+  };
   const share = (requirements: readonly WireRequirement[], more: object = {}) =>
     changeIdentity(
       state.storage,
@@ -224,6 +242,7 @@ async function fixture(state: DurableObjectState) {
         .toBe(0);
     },
     share,
+    own,
     unshare: () =>
       changeIdentity(
         state.storage,
@@ -698,3 +717,40 @@ scenario("a page goes the same way, and a share during its upload asks again", a
   });
   expect(await page("two")).toMatchObject({ data: { page: { version: 1 } } });
 });
+
+scenario("a person deploys with their own login: ask, wait, start, upload, live", async (f) => {
+  f.share(TWO, { who: "kim" });
+  const manifest = await manifestOf(FILES, { hostnames: [] });
+  const deploy = (parent?: string) =>
+    f.own("kim", "release.deploy", { cardId: "site", manifest }, parent ? { parent } : {});
+  const asked = await deploy();
+  expect(asked).toMatchObject({ status: 202, identityRequest: true, askId: expect.any(String) });
+  for (const who of ["owner", "jo"]) await f.approve(who, asked.askId);
+  const started = await deploy(asked.askId);
+  expect(started).toMatchObject({ status: 200, ok: true, data: { state: "staging" } });
+  const ref = { cardId: "site", revision: started.data.revision };
+  for (const [path, body] of Object.entries(FILES))
+    expect(await f.own("kim", "release.upload", { ...ref, path }, { body })).toMatchObject({
+      status: 200,
+      ok: true,
+    });
+  expect(await f.own("kim", "release.activate", { ...ref, manifest })).toMatchObject({
+    ok: true,
+    data: { state: "confirmed" },
+  });
+  expect(f.live()).toBe(ref.revision);
+  expect(f.requests()).toEqual(["consumed"]);
+});
+
+scenario(
+  "a login of a person sends no file to an operation that takes none, and no parent to another one",
+  async (f) => {
+    f.shareWith("kim", { targetKind: "room", targetId: "garden", level: "control" });
+    const rename = { roomId: "garden", name: "Orchard" };
+    expect((await f.own("kim", "room.rename", rename, { body: "file" })).status).toBe(400);
+    expect(
+      (await f.own("kim", "card.move", { cardId: "site", toRoomId: "shed" }, { parent: crypto.randomUUID() }))
+        .status,
+    ).toBe(403);
+  },
+);
