@@ -4,6 +4,7 @@ import {
   capabilityConfig,
   cardTarget,
   kernelOps,
+  refusalSentence,
   workloadDriver,
   type CapabilityKey,
   type Card,
@@ -185,6 +186,11 @@ export interface OpContext {
   readonly body: ReadableStream<Uint8Array> | null;
   /** The deploy that this call starts or goes on with. Every op with `starts` or `continues` has one. */
   readonly start?: Start;
+}
+/** For a call that waited for something outside of kitshn, right before it writes. */
+export function stillAllowed({ authorized }: Pick<OpContext, "authorized">) {
+  if (authorized?.() === false)
+    throw new PluginError("refused", refusalSentence({ reason: "access-ended-meanwhile" }));
 }
 
 /** A deploy between its approval and the moment when it is live (kernel/starts.ts). */

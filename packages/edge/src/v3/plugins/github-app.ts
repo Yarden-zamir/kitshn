@@ -7,6 +7,8 @@ import { SignJWT, importPKCS8 } from "jose";
 export interface GitHubApp {
   readonly id: string;
   readonly key: string;
+  /** Asked right before each request that is no plain read, also one for a token. It throws when the right ended. */
+  readonly allowed?: () => void;
 }
 
 const derLength = (length: number) =>
@@ -65,13 +67,15 @@ async function within<T>(ms: number, work: (signal: AbortSignal) => Promise<T>):
 }
 
 async function call(
+  app: GitHubApp,
   token: string,
   method: string,
   path: string,
   body?: object,
   signal?: AbortSignal,
 ): Promise<unknown> {
-  if (signal === undefined) return within(CALL_MS, (limit) => call(token, method, path, body, limit));
+  if (signal === undefined) return within(CALL_MS, (limit) => call(app, token, method, path, body, limit));
+  if (method !== "GET") app.allowed?.();
   const response = await fetch(`${API}${path}`, {
     method,
     signal,
@@ -187,7 +191,7 @@ async function setUp(
   signal: AbortSignal,
 ): Promise<AppAnswer | "refused"> {
   const jwt = await appJwt(app);
-  const self = await call(jwt, "GET", "/app", undefined, signal).catch(on(401, null));
+  const self = await call(app, jwt, "GET", "/app", undefined, signal).catch(on(401, null));
   if (self === null) return "refused";
   const { slug, owner, html_url: publicPage, ...said } = record(self);
   const { login, type } = record(owner);
@@ -195,12 +199,17 @@ async function setUp(
     throw new Error("GitHub sent an App without a name.");
   const page = `https://github.com/${type === "Organization" ? `organizations/${String(login)}/` : ""}settings/apps/${slug}`;
   const hook = { url, content_type: "json", secret, insecure_ssl: "0" };
-  const active = await call(jwt, "PATCH", "/app/hook/config", hook, signal).then(() => true, on(404, false));
+  const active = await call(app, jwt, "PATCH", "/app/hook/config", hook, signal).then(
+    () => true,
+    on(404, false),
+  );
   const held = await Promise.allSettled(
     repos.map(async ([id, name]) => {
       // GitHub leads there from the old name of a repository too.
       const path = name === null ? `/repositories/${id}` : `/repos/${name}`;
-      const found = await call(jwt, "GET", `${path}/installation`, undefined, signal).catch(on(404, null));
+      const found = await call(app, jwt, "GET", `${path}/installation`, undefined, signal).catch(
+        on(404, null),
+      );
       if (found === null) return [id, null] as const;
       const { account, html_url: settings, suspended_at: suspended, ...grants } = record(found);
       const who = record(account)["login"];
@@ -232,7 +241,7 @@ export async function rerunWorkflowRun(app: GitHubApp, repoId: string, runId: st
   if (runId === "" || ![...runId].every((char) => char >= "0" && char <= "9"))
     throw new Error(`${runId} is not a workflow run id.`);
   const { token, name } = await repoIdToken(app, repoId, ACTIONS);
-  await call(token, "POST", `/repos/${name}/actions/runs/${runId}/rerun`);
+  await call(app, token, "POST", `/repos/${name}/actions/runs/${runId}/rerun`);
   return name;
 }
 
@@ -260,7 +269,7 @@ export function workflowRun(
   const send = async (method: string, path = "") => {
     if (!/^[0-9]+$/.test(runId)) throw new Error(`${runId} is not a workflow run id.`);
     return await withRepo(app, repoId, ACTIONS, tokens, ({ token, name }) =>
-      call(token, method, `/repos/${name}/actions/runs/${runId}${path}`),
+      call(app, token, method, `/repos/${name}/actions/runs/${runId}${path}`),
     );
   };
   return {
@@ -297,7 +306,7 @@ export function workflowRun(
 export async function deleteWorkflowRunLogs(app: GitHubApp, repoId: string, runId: number) {
   if (!Number.isSafeInteger(runId) || runId <= 0) throw new Error(`${runId} is not a workflow run id.`);
   const { token, name } = await repoIdToken(app, repoId, ACTIONS);
-  await call(token, "DELETE", `/repos/${name}/actions/runs/${runId}/logs`);
+  await call(app, token, "DELETE", `/repos/${name}/actions/runs/${runId}/logs`);
   return name;
 }
 
@@ -320,7 +329,7 @@ export async function dispatchWorkflow(
     before?.();
     const ref = branch ?? defaultBranch;
     const file = encodeURIComponent(workflow);
-    const answer = await call(token, "POST", `/repos/${name}/actions/workflows/${file}/dispatches`, {
+    const answer = await call(app, token, "POST", `/repos/${name}/actions/workflows/${file}/dispatches`, {
       ref,
       ...(inputs === undefined ? {} : { inputs }),
     });
@@ -406,8 +415,8 @@ export async function writeCheckRun(
   const answer = record(
     await withRepo(app, repoId, CHECKS, tokens, ({ token, name }) =>
       request.checkRunId === null
-        ? call(token, "POST", `/repos/${name}/check-runs`, body)
-        : call(token, "PATCH", `/repos/${name}/check-runs/${request.checkRunId}`, body),
+        ? call(app, token, "POST", `/repos/${name}/check-runs`, body)
+        : call(app, token, "PATCH", `/repos/${name}/check-runs/${request.checkRunId}`, body),
     ),
   );
   const id = answer["id"];
@@ -429,7 +438,7 @@ export const findCheckRun = (
   withRepo(app, repoId, CHECKS, tokens, async ({ token, name }) => {
     const query = new URLSearchParams({ check_name: check, filter: "all", per_page: "100" });
     const { check_runs: runs } = record(
-      await call(token, "GET", `/repos/${name}/commits/${sha}/check-runs?${query.toString()}`),
+      await call(app, token, "GET", `/repos/${name}/commits/${sha}/check-runs?${query.toString()}`),
     );
     const found = (Array.isArray(runs) ? runs : [])
       .map(record)
@@ -489,7 +498,7 @@ export async function repoIdToken(
   const jwt = await appJwt(app);
   // GitHub looks up an installation only by a repo name, so kitshn asks each installation for a token of
   // this id. Only the first 100 installations count; the App has one per owner account (K-811).
-  const installations = await call(jwt, "GET", "/app/installations?per_page=100");
+  const installations = await call(app, jwt, "GET", "/app/installations?per_page=100");
   if (!Array.isArray(installations)) throw new Error("GitHub sent no list of installations.");
   let access: Record<string, unknown> | null = null;
   for (const installation of installations) {
@@ -498,7 +507,7 @@ export async function repoIdToken(
     if (record(installation)["suspended_at"]) continue;
     try {
       access = record(
-        await call(jwt, "POST", `/app/installations/${installationId}/access_tokens`, {
+        await call(app, jwt, "POST", `/app/installations/${installationId}/access_tokens`, {
           repository_ids: [id],
           permissions,
         }),
@@ -528,7 +537,7 @@ export async function repoIdToken(
   // The answer that gave the token can hold the repo already.
   const repo =
     pick(access["repositories"]) ??
-    pick(record(await call(token, "GET", "/installation/repositories"))["repositories"]);
+    pick(record(await call(app, token, "GET", "/installation/repositories"))["repositories"]);
   const { full_name: name, default_branch: defaultBranch } = repo ?? {};
   if (typeof name !== "string" || typeof defaultBranch !== "string")
     throw new Error(`The installation token does not reach the repo ${repoId}.`);
@@ -580,10 +589,10 @@ export async function resolveRepo(app: GitHubApp, repo: string): Promise<Resolve
   const jwt = await appJwt(app);
   let token: string;
   try {
-    const installationId = record(await call(jwt, "GET", `/repos/${owner}/${name}/installation`))["id"];
+    const installationId = record(await call(app, jwt, "GET", `/repos/${owner}/${name}/installation`))["id"];
     if (typeof installationId !== "number") throw new Error("GitHub sent an installation without an id.");
     const access = record(
-      await call(jwt, "POST", `/app/installations/${installationId}/access_tokens`, {
+      await call(app, jwt, "POST", `/app/installations/${installationId}/access_tokens`, {
         repositories: [name],
         permissions: { metadata: "read" },
       }),
@@ -597,7 +606,7 @@ export async function resolveRepo(app: GitHubApp, repo: string): Promise<Resolve
   }
   let found: Record<string, unknown>;
   try {
-    found = record(await call(token, "GET", `/repos/${owner}/${name}`));
+    found = record(await call(app, token, "GET", `/repos/${owner}/${name}`));
   } catch (error) {
     if (error instanceof GitHubError && error.status === 404) throw notInstalled();
     throw error;

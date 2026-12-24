@@ -19,6 +19,7 @@ import {
 } from "./github-app.ts";
 import { createRegistry } from "./registry.ts";
 import {
+  githubAppClient,
   GITHUB_ISSUER,
   deployRepositories,
   githubPlugin,
@@ -898,3 +899,63 @@ describe("resolveRepo", () => {
     expect(seen).toEqual([]);
   });
 });
+
+for (const [op, extra] of [
+  ["dispatch", { workflow: "ship.yml" }],
+  ["delete_run_logs", { runId: 123 }],
+  ["rerun_on_allow", { runId: "123" }],
+  ["set_check_run", { name: "Tests", status: "queued", headSha: "a".repeat(40) }],
+  ["mint_token", { permission: "read" }],
+] as const) {
+  it("sends nothing to GitHub when the right ends while it looks for the installation: " + op, async () => {
+    const { privateKey } = await generateKeyPair("RS256", { extractable: true });
+    const app = githubAppClient({ id: "99", key: await exportPKCS8(privateKey) });
+    const registry = createRegistry([
+      githubPlugin({
+        app,
+        verify: { audiences: [AUDIENCE], ownerIds: ["7"] },
+        cards: cardsOf({ id: "repo1", capabilities: { repo: { repo: "ann/site", repoId: "42" } } }),
+        runs: { allow: () => {} },
+        verifierOf: () => "person",
+        recordChange: () => "change",
+        linkRepo: async () => "change",
+      }),
+    ]);
+    let allowed = true;
+    const writes: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const path = new URL(url).pathname;
+      if (path === "/app/installations") {
+        allowed = false;
+        return Response.json([{ id: 5 }]);
+      }
+      if (init.method !== "GET") writes.push(path);
+      if (path.endsWith("/access_tokens"))
+        return Response.json(
+          {
+            token: "fixture",
+            expires_at: "2100-01-01T00:00:00Z",
+            repositories: [{ id: 42, full_name: "Ann/Site", default_branch: "main" }],
+          },
+          { status: 201 },
+        );
+      if (path.endsWith("/check-runs")) return Response.json({ id: 1, html_url: "https://example.com" });
+      return new Response(null, { status: 204 });
+    });
+    try {
+      const call = registry.prepare("github." + op, { cardId: "repo1", ...extra });
+      await registry
+        .run(call, {
+          caller: { memberId: "caller" as MemberId, preview: false },
+          now: Date.now(),
+          body: null,
+          authorized: () => allowed,
+        })
+        .catch(() => {});
+      expect(allowed).toBe(false);
+      expect(writes).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+}

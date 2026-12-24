@@ -47,6 +47,8 @@ import {
   callOp,
   onCard,
   readCapability,
+  stillAllowed,
+  type OpContext,
   type CardReader,
   type IdentityVerifier,
   type Plugin,
@@ -454,6 +456,8 @@ const TokenPermission = Schema.Literals(["read", "write", "release"]);
 
 /** The GitHub App calls of the ops. Tests pass a fake. */
 export interface GitHubAppClient {
+  /** The same client, which asks before each request that has an effect. Looking up the installation takes its time. */
+  guarded?(allowed: () => void): GitHubAppClient;
   /** `repo`: its `owner/name` as GitHub names it now. */
   mintToken(
     repoId: string,
@@ -482,6 +486,7 @@ export interface GitHubAppClient {
 
 /** The App client over the GitHub calls of kitshn 2. Known limit: it moves here when the kitshn 2 Worker goes. */
 export const githubAppClient = (app: GitHubApp): GitHubAppClient => ({
+  guarded: (allowed) => githubAppClient({ ...app, allowed }),
   async mintToken(repoId, permission) {
     const { name: repo, ...token } = await repoIdToken(app, repoId, TOKEN_PERMISSIONS[permission]);
     return { ...token, repo };
@@ -664,6 +669,13 @@ function linkShows(fallback: PreviewTrustMode = "same-repo") {
   };
 }
 
+function nameOfRepo(text: string) {
+  const name = text.trim();
+  if (parseRepoName(name) === null)
+    throw new PluginError("invalid", `${JSON.stringify(text)} is not a GitHub owner/name.`);
+  return name;
+}
+
 export function githubPlugin(config: GithubConfig): Plugin {
   const repoOf = (cardId: typeof CardIdSchema.Type) => {
     try {
@@ -677,6 +689,8 @@ export function githubPlugin(config: GithubConfig): Plugin {
       );
     }
   };
+  const client = (context: Pick<OpContext, "authorized">) =>
+    config.app.guarded?.(() => stillAllowed(context)) ?? config.app;
   const numberOf = ({ ownRepoId }: PluginCaller, cardId: typeof CardIdSchema.Type) =>
     ownRepoId ?? repoOf(cardId).repoId;
   return {
@@ -710,7 +724,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
         async run(context, input) {
           if (context.caller.preview && input.permission !== "read")
             throw new PluginError("refused", "A pull request preview gets no write token.");
-          return config.app.mintToken(numberOf(context.caller, input.cardId), input.permission);
+          return client(context).mintToken(numberOf(context.caller, input.cardId), input.permission);
         },
       }),
       rerun_on_allow: callOp({
@@ -728,10 +742,10 @@ export function githubPlugin(config: GithubConfig): Plugin {
           ),
         },
         after: lost("Undo cannot take back what the run does."),
-        async run(_context, input) {
+        async run(context, input) {
           const repo = repoOf(input.cardId);
           config.runs.allow(repo.repo, input.runId);
-          await config.app.rerun(repo, input.runId);
+          await client(context).rerun(repo, input.runId);
           return {};
         },
       }),
@@ -756,6 +770,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
         ],
         shows: linkShows(config.verify.previewTrust),
         after: ({ repo }) => (repo === null ? BY_CALL : { undo: "call", access: "forever" }),
+        beforeAsk: ({ repo }) => void (repo === null || nameOfRepo(repo)),
         async run(context, input) {
           if (context.caller.preview)
             throw new PluginError("refused", "A pull request preview names no repo.");
@@ -764,9 +779,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
               changeId: await config.linkRepo(input.cardId, null, context.caller.memberId),
               repoId: null,
             };
-          const name = input.repo.trim();
-          if (parseRepoName(name) === null)
-            throw new PluginError("invalid", `${JSON.stringify(input.repo)} is not a GitHub owner/name.`);
+          const name = nameOfRepo(input.repo);
           let resolved: ResolvedRepo;
           try {
             resolved = await config.app.resolveRepo(name);
@@ -774,6 +787,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
             if (error instanceof NotInstalled) throw new PluginError("not-found", error.message);
             throw error;
           }
+          stillAllowed(context);
           if (input.expectedRepoId !== undefined && input.expectedRepoId !== resolved.repoId) throw moved();
           const card = config.cards.get(input.cardId);
           const current = keptPolicy(card === null ? null : capabilityConfig(card, "repo"), name);
@@ -867,7 +881,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
             annotations.length > 0;
           const title = input.title ?? input.name;
           try {
-            return await config.app.setCheckRun(numberOf(context.caller, input.cardId), {
+            return await client(context).setCheckRun(numberOf(context.caller, input.cardId), {
               checkRunId: input.checkRunId ?? null,
               name: input.name,
               headSha: input.headSha ?? null,
@@ -922,7 +936,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
           if (context.caller.preview)
             throw new PluginError("refused", "A pull request run starts no workflow.");
           try {
-            return await config.app.dispatch(
+            return await client(context).dispatch(
               numberOf(context.caller, input.cardId),
               input.workflow,
               input.ref ?? null,
@@ -955,7 +969,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
           const repo = repoOf(input.cardId);
           let name: string;
           try {
-            name = await config.app.deleteRunLogs(repo, input.runId);
+            name = await client(context).deleteRunLogs(repo, input.runId);
           } catch (error) {
             throw runLogsError(error, repo.repo, input.runId);
           }
@@ -984,9 +998,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
         shows: { repo: decides("Repository") },
         after: READS,
         async run(_context, input) {
-          const repo = input.repo.trim();
-          if (parseRepoName(repo) === null)
-            throw new PluginError("invalid", `${JSON.stringify(input.repo)} is not a GitHub owner/name.`);
+          const repo = nameOfRepo(input.repo);
           try {
             return await config.app.resolveRepo(repo);
           } catch (error) {

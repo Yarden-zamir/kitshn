@@ -40,6 +40,9 @@ export const deployOperations = [
 
 export const hasCommandReceipt = (name: string) => name.startsWith("action.") || receiptOperations.has(name);
 
+/** Their answer holds a secret that nobody can read again, so only whoever waits for it may send them. */
+export const answersOnce = (name: string) => name === "proxy.issue_token" || name === "github.mint_token";
+
 /** Reuse the same id only when recovering the same intention. */
 export const REQUEST_HEADER = "x-kitshn-request-id";
 export const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;

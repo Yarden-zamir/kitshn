@@ -2,7 +2,8 @@ import type { RequestView } from "@kitshn/core/client";
 import type { PluginOpResult } from "./op.ts";
 import { REQUEST_CLOSED, waitingChanges } from "./waiting.ts";
 
-type Pending = { op: string; retry: () => Promise<PluginOpResult> };
+/** `retry`: null for a call whose answer somebody must see, so they send it again themselves. */
+type Pending = { op: string; retry: (() => Promise<PluginOpResult>) | null };
 type Watch = (id: string, operation: Pending) => void;
 let watch: Watch | undefined;
 /** The operations of the current login that wait for an answer. */
@@ -37,7 +38,13 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
           finish(REQUEST_CLOSED);
           continue;
         }
-        mine.end(id, ({ retry }) =>
+        const { retry } = operation;
+        if (!retry) {
+          mine.end(id);
+          finish("Everybody approved. Send it again now: the answer shows only once.");
+          continue;
+        }
+        mine.end(id, () =>
           retry().then(
             (result) => {
               if (watch === register)
