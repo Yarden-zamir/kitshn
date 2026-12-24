@@ -17,6 +17,7 @@ import {
   proxyRulePathProblem,
   cardTarget,
   linksOf,
+  proxySetupProblem,
   secretReadOp,
   type Card,
   type CardId,
@@ -282,6 +283,8 @@ export interface IssueProxyToken {
   readonly now: number;
 }
 
+export type IssuerOf = Pick<IssueProxyToken, "cardId" | "issuer" | "endsAt" | "now">;
+
 export interface IssuedProxyToken {
   readonly memberId: string;
   readonly wireId: string;
@@ -310,6 +313,10 @@ export interface ProxyPluginConfig {
    * which only this answer holds. Missing: this kitshn issues no token (no KITSHN_STORES_KEY).
    */
   readonly issueToken?: (issue: IssueProxyToken) => Promise<IssuedProxyToken>;
+  /** Throws unless this Member reads the key without an approval: the proxy reads it as them on each call. */
+  readonly checkReader?: (memberId: MemberId, vaultId: CardId, key: string) => void;
+  /** Throws why this Member can issue no token until then: it calls as they do. */
+  readonly checkIssuer?: (issue: IssuerOf) => void;
   /** Deletes a token leaf of the card, and with it its Wire, in one recorded change. */
   readonly revokeToken?: (cardId: CardId, memberId: MemberId, caller: MemberId) => Promise<string>;
   /** The tokens issued for the card, active or expired. */
@@ -362,6 +369,32 @@ const off = () =>
   new PluginError("refused", "This kitshn has no KITSHN_STORES_KEY, so it issues no proxy token.");
 
 export function proxyPlugin(config: ProxyPluginConfig): Plugin {
+  /** The proxy as kitshn stores it, or why it cannot be one. */
+  const checked = ({ cardId, proxy, vaultId }: ConfigureInput) => {
+    const problem = config.cards.get(cardId) && proxySetupProblem(config.cards.get(cardId)!);
+    if (problem) throw new PluginError("invalid", problem);
+    for (const id of [cardId, vaultId ?? cardId])
+      if (config.cards.get(id) === null) throw new PluginError("not-found", `No card ${id}.`);
+    const normalized = normalizeBaseUrl(
+      proxy.baseUrl,
+      config.reservedHosts(),
+      config.reservedZones?.() ?? [],
+    );
+    if ("problem" in normalized) throw new PluginError("invalid", normalized.problem);
+    const fixed = new Set(Object.keys(proxy.headers ?? {}).map((name) => name.toLowerCase()));
+    for (const auth of proxyAuthsOf(proxy))
+      if (fixed.has(auth.header.toLowerCase()))
+        throw new PluginError("invalid", `The fixed headers also set the key header ${auth.header}.`);
+    return { ...proxy, baseUrl: normalized.url } satisfies ProxyConfig;
+  };
+  const issuable = (cardId: CardId) => {
+    if (config.issueToken === undefined) throw off();
+    const card = config.cards.get(cardId);
+    if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
+    if (proxyConfigOf(card) === null)
+      throw new PluginError("invalid", `The proxy ${cardId} has no config: run proxy.configure first.`);
+    return config.issueToken;
+  };
   return {
     kind: "proxy",
     cards: [
@@ -413,6 +446,11 @@ export function proxyPlugin(config: ProxyPluginConfig): Plugin {
           vaultId: leftOut("The line of each key names the card that holds it."),
         },
         after: BY_CALL,
+        beforeAsk(input, memberId, asks) {
+          checked(input);
+          const { cardId, vaultId = cardId, proxy } = input;
+          if (asks) for (const { key } of proxyAuthsOf(proxy)) config.checkReader?.(memberId, vaultId, key);
+        },
         async run(context, input) {
           // The proxy sends the key as `grantedBy` on every call, so it must name one signed-in Member, and a pull
           // request run never binds a key of the vault to a card.
@@ -420,23 +458,9 @@ export function proxyPlugin(config: ProxyPluginConfig): Plugin {
             throw new PluginError("refused", "Only a signed-in Member configures a proxy.");
           if (context.caller.preview)
             throw new PluginError("refused", "A pull request run configures no proxy.");
-          if (config.cards.get(input.cardId) === null)
-            throw new PluginError("not-found", `No card ${input.cardId}.`);
+          const proxy = checked(input);
           const vaultId =
             input.vaultId === undefined || input.vaultId === input.cardId ? null : input.vaultId;
-          if (vaultId !== null && config.cards.get(vaultId) === null)
-            throw new PluginError("invalid", `The proxy reads ${vaultId}, which is no card.`);
-          const normalized = normalizeBaseUrl(
-            input.proxy.baseUrl,
-            config.reservedHosts(),
-            config.reservedZones?.() ?? [],
-          );
-          if ("problem" in normalized) throw new PluginError("invalid", normalized.problem);
-          const fixed = new Set(Object.keys(input.proxy.headers ?? {}).map((name) => name.toLowerCase()));
-          for (const auth of proxyAuthsOf(input.proxy))
-            if (fixed.has(auth.header.toLowerCase()))
-              throw new PluginError("invalid", `The fixed headers also set the key header ${auth.header}.`);
-          const proxy: ProxyConfig = { ...input.proxy, baseUrl: normalized.url };
           return { changeId: await config.configure(input.cardId, proxy, context.caller.memberId, vaultId) };
         },
       }),
@@ -474,22 +498,20 @@ export function proxyPlugin(config: ProxyPluginConfig): Plugin {
           undo: "call",
           access: { ms: expiresInDays * DAY_MS },
         }),
+        beforeAsk({ cardId, expiresInDays = PROXY_TOKEN_DEFAULT_DAYS }, issuer) {
+          issuable(cardId);
+          const now = Date.now();
+          config.checkIssuer?.({ cardId, issuer, endsAt: now + expiresInDays * DAY_MS, now });
+        },
         async run(context, input) {
-          if (config.issueToken === undefined) throw off();
+          const issueToken = issuable(input.cardId);
           // The token calls as its issuer's grant, so it must name one signed-in Member, never a pull request run.
           if (context.caller.memberId === EVERYONE_MEMBER_ID)
             throw new PluginError("refused", "Only a signed-in Member issues a proxy token.");
           if (context.caller.preview)
             throw new PluginError("refused", "A pull request run issues no proxy token.");
-          const card = config.cards.get(input.cardId);
-          if (card === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
-          if (proxyConfigOf(card) === null)
-            throw new PluginError(
-              "invalid",
-              `The proxy ${input.cardId} has no config: run proxy.configure first.`,
-            );
           const endsAt = context.now + (input.expiresInDays ?? PROXY_TOKEN_DEFAULT_DAYS) * DAY_MS;
-          const issued = await config.issueToken({
+          const issued = await issueToken({
             cardId: input.cardId,
             issuer: context.caller.memberId,
             name: input.name,

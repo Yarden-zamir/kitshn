@@ -612,6 +612,22 @@ it("sends another ready change of the map again as it was", async () => {
   expect(last!.headers.map(([name]) => name)).not.toContain("kitshn-identity");
 });
 
+it("leaves a call to its sender when its answer shows only once", async () => {
+  const { watchMapRequests } = await import("./map-requests.ts");
+  const fetch = mockFetch({ ok: false, identityRequest: true, askId: "three" });
+  vi.stubGlobal("location", { protocol: "https:" });
+  vi.stubGlobal("document", { querySelector: () => ({ getAttribute: () => "1" }) });
+  const finish = vi.fn();
+  const watcher = watchMapRequests("sam", vi.fn(), finish);
+  onTestFinished(() => watcher.close());
+  const op = "proxy.issue_token";
+  await callPluginOp(op, { cardId: "weather", name: "laptop" });
+  const view = { id: "three", op, caller: "sam", state: "ready", expiresAt: Date.now() + 60_000 };
+  watcher.update([view as import("@kitshn/core/client").RequestView]);
+  expect(finish).toHaveBeenCalledWith(expect.stringContaining("the answer shows only once"));
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
 it("drops pending map edits after an account switch or mismatched request", async () => {
   const { watchMapRequests, mapRequestWatcher } = await import("./map-requests.ts");
   const finish = vi.fn(),

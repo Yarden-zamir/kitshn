@@ -7,6 +7,7 @@ import {
   identityMapOperations,
   INTENT_HEADER,
   REQUEST_HEADER,
+  answersOnce,
   hasCommandReceipt,
   isRecord,
   requestIdOf,
@@ -518,11 +519,13 @@ export async function postOp(name: string, init: RequestInit, opts: CallOpOption
       const original = { ...init, headers };
       watch(result.askId, {
         op: name,
-        retry: async () =>
-          resultOf(
-            name,
-            await send(name, original, { ...opts, requestId, interactive: false, silent: true }),
-          ),
+        retry: answersOnce(name)
+          ? null
+          : async () =>
+              resultOf(
+                name,
+                await send(name, original, { ...opts, requestId, interactive: false, silent: true }),
+              ),
       });
     }
     return result;
