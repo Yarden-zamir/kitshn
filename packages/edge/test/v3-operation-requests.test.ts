@@ -961,7 +961,7 @@ for (const count of [1, 2]) {
       const [op, args] = made.call;
       const id = pending(await send(op, args, "mine"));
       expect(page(id).join("\n")).not.toContain(made.says);
-      await made.meanwhile();
+      await Promise.resolve(made.meanwhile());
       await approveAll(id);
       const before = f.count("changes");
       // The same request ID starts anew, because nothing of the first run stayed.
