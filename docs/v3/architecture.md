@@ -47,7 +47,9 @@ The [socket server](../../packages/daemon/src/v3/socket.ts) validates [messages]
 
 The [router](../../packages/edge/src/v3/shared/site-router.ts) and [data layer](../../packages/edge/src/v3/shared/site-data.ts) serve `/_kitshn/*`. The [edge](../../packages/edge/src/v3/site/do.ts), [machine](../../packages/daemon/src/v3/plugins/site-active.ts) and [local trial](../../packages/kitshn/src/v3/active-try.ts) supply identity, storage and external services. They share [permission scenarios](../../packages/edge/test/site-conformance.ts). Local trials use an explicit test identity. See the [runtime limits](../user/active-sites.md#limits).
 
-The edge Site saves a submission with the new row or the finished upload and schedules delivery. Its [outbox](../../packages/edge/src/v3/site/submissions.ts) keeps the event ID across retries until the kernel acknowledges it. Machine Sites publish neither `site.submitted` nor `site.uploaded`.
+The edge Site saves a submission with the new row or the finished upload and schedules delivery. Its [outbox](../../packages/edge/src/v3/site/submissions.ts) keeps the event ID across retries until the kernel acknowledges it. A machine Site keeps the same outbox in `site.db` and sends each event with `events.publish`.
+
+A machine holds no key of a hook and no right of a visitor. So it [passes the calls](../../packages/daemon/src/v3/site-calls.ts) for hooks, op buttons and notifications to the Worker with its own service token and the visitor's login. The Worker checks that this machine runs the Site and that the login is for the address of the Site. Then it runs the same router over the same `SiteDO`, which also queues the calls and runs the crons. [One browser test](../../packages/edge/src/v3/site-page.fixture.ts) opens the same page at both places.
 
 ### 1.6 Events, subscriptions and deliveries
 

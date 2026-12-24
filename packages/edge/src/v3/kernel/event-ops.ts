@@ -1,6 +1,7 @@
 // The ops of events, subscriptions and deliveries (`eventOps` of `@kitshn/core`): the one rule, the Pause and the
 // callers that each op takes, around the engine of pubsub.ts.
 import {
+  namesItem,
   BUILT_IN_EVENTS,
   DEFAULT_HANDLER_TIMEOUT_MS,
   EVERYONE_MEMBER_ID,
@@ -55,6 +56,7 @@ import {
   codeProblem,
   deliveryProblem,
   eventProblem,
+  fromMachine,
   keySubscriptionProblem,
   manages,
   readsCommand,
@@ -373,9 +375,10 @@ function run(
     case "events.publish": {
       const input = rawInput as EventOpInput<"events.publish">;
       const def = BUILT_IN_EVENTS[input.type];
-      if (def.publishedBy !== "place") throw refused(`kitshn publishes ${input.type} itself.`);
-      const placeId = mustBeMachine(graph, caller, name);
       const subject = graph.cards.get(input.subject);
+      if (subject === undefined ? def.publishedBy !== "place" : !fromMachine(input.type, subject))
+        throw refused(`kitshn publishes ${input.type} itself.`);
+      const placeId = mustBeMachine(graph, caller, name);
       if (subject === undefined) throw new OpFailure("not-found", `No card ${input.subject}.`);
       if (machinePlace(subject) !== placeId)
         throw refused(`${input.subject} runs on another machine, so ${placeId} publishes no event of it.`);
@@ -393,7 +396,8 @@ function run(
       let depth = 0;
       if (input.causationId !== undefined) {
         const cause = engine.depthOf(input.causationId);
-        if (cause === null || cause.placeId !== placeId)
+        // An op handler runs in kitshn, also when it adds a row to a Site on this machine.
+        if (cause === null || (cause.placeId !== placeId && !namesItem(input.type)))
           throw refused(`No delivery ${input.causationId} ran on ${placeId}.`);
         depth = cause.depth + 1;
       }

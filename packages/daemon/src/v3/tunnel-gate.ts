@@ -171,7 +171,9 @@ export async function tunnelGate(
     }
     const route = await authorize(req);
     if (!route) {
-      res.writeHead(403);
+      // Without a word from kitshn nobody can be let in, but that is no refusal of this visitor.
+      if (grants.authority()) res.writeHead(403);
+      else res.writeHead(503, { "retry-after": "10" });
       res.end();
       return;
     }

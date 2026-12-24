@@ -20,6 +20,7 @@ import {
   type LinkRelation,
   type ManagedBy,
 } from "@kitshn/core/client";
+import type { JobCause } from "@kitshn/core/active-site";
 import type { KvKind, MetaKey } from "./moves.ts";
 import { ICON_TYPES, type IconType } from "kitshn/icon";
 import {
@@ -1166,11 +1167,7 @@ export const getJob = (sql: SqlStorage, id: string): Job | null => {
   return row === null ? null : job(row);
 };
 
-/** The delivery of an `op` handler that started a Job, and its depth (`job_causes`). */
-export interface JobCause {
-  readonly deliveryId: string;
-  readonly depth: number;
-}
+export type { JobCause };
 
 export const putJobCause = (sql: SqlStorage, jobId: string, cause: JobCause): void => {
   sql.exec(

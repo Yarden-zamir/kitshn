@@ -74,6 +74,7 @@ import { Outbox } from "./outbox.ts";
 import { PlaceWatch, osProbes } from "./place-events.ts";
 import { recipeHandler, spawnEventRun } from "./recipe-handler.ts";
 import { releasePublisher } from "./release-files.ts";
+import { publishSubmission, siteCalls } from "./site-calls.ts";
 import { Triggers } from "./triggers.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { sshAgentEnv, sshAgentPlugin } from "./plugins/ssh-agent.ts";
@@ -573,6 +574,18 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   });
   const service = servicePlugin({ data, access, log, onPublished: () => host.refreshExposures() });
   const ports = portsPlugin({ data, runner, grants, publicAddresses: options.publicAddresses, log });
+  const sites = sitePlugin({
+    data,
+    grants,
+    access,
+    log,
+    calls: siteCalls(identity, log),
+    events: {
+      takes: (type) => localEvents.takes(type),
+      publish: (event) => publishSubmission(ops, event),
+    },
+    onChanged: () => host.refreshExposures(),
+  });
   const host = new PluginHost([
     composePlugin({
       data,
@@ -587,7 +600,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       onRemoved: (cardId) => metrics.remove(cardId),
     }),
     localhost,
-    sitePlugin({ data, grants, access, log, onChanged: () => host.refreshExposures() }),
+    sites,
     service,
     ports,
     execPlugin(placeId, machine, () => sessionService),
@@ -743,7 +756,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   exposures.onChange((plugin) => {
     if (plugin === SESSION_EXPOSURE_PLUGIN) void checkSessions();
   });
-  const sessionCheck = setInterval(() => void checkSessions(), options.sessionCheckMs ?? 60_000);
+  const sessionCheck = setInterval(() => {
+    sites.drain();
+    void checkSessions();
+  }, options.sessionCheckMs ?? 60_000);
   const prune = () => {
     void jobs.prune().catch(() => log("Could not prune old Jobs. Will retry next hour."));
   };
@@ -996,7 +1012,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         child: spawnEventRun(undefined, resolveRecipeRuntime),
       }),
     },
-    files: eventFiles({ data, identity, log }),
+    files: eventFiles({ data, identity, log, local: (site, id) => sites.uploadFile(site as CardId, id) }),
     canRunRecipes: () => resolveRecipeRuntime() !== null,
     openRun: () => sessions.openRun(),
     log,

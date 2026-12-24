@@ -23,9 +23,11 @@ import {
   EVERYONE_MEMBER_ID,
   atLeast,
   cardTarget,
+  getLeaf,
   higherLevel,
   machinePlace,
   ownerPlace,
+  principalOf,
   type Card,
   type CardId,
   type Graph,
@@ -249,6 +251,34 @@ export interface ActiveSiteGrant {
   readonly everyoneLevel: Level | null;
   /** K-1504: kitshn is paused, so the site takes no runtime writes. */
   readonly paused: boolean;
+  /** Which logins of its own the Site has (`siteLogins`). Only the Worker adds them, in a leased policy. */
+  readonly logins?: { readonly plain: boolean; readonly passkey: boolean };
+  /** Who stands behind each leaf of the rows. Missing from a kitshn that does not send it. */
+  readonly people?: Readonly<Record<string, SitePerson>>;
+}
+
+/** Who an Active Site knows a login as. */
+export interface SitePerson {
+  /** The identity of the leaf, else the leaf itself. */
+  readonly principalId: MemberId;
+  readonly name: string;
+  /** `identity` for a leaf inside an identity, else the verifier of the leaf. */
+  readonly kind: string;
+  /** The sets that hold the leaf. */
+  readonly sets: readonly MemberId[];
+}
+
+export function sitePerson(graph: Graph, leafId: MemberId): SitePerson {
+  const { id: principalId, name, kind } = principalOf(graph, leafId);
+  const sets = [...graph.members.values()].filter(
+    (member) => member.kind === "set" && graph.leavesOf.get(member.id)?.has(leafId) === true,
+  );
+  return {
+    principalId,
+    name,
+    kind: kind === "identity" ? kind : getLeaf(graph, leafId).verifier,
+    sets: sets.map((member) => member.id).sort(),
+  };
 }
 
 export function daemonGrants(
@@ -290,6 +320,11 @@ export function daemonGrants(
             config: data,
             everyoneLevel: pauseMode === "lockdown" ? null : everyoneLevel(audience.grants),
             paused: pauseMode !== "off",
+            ...(hasActiveFeatures(data as ActiveConfig) && {
+              people: Object.fromEntries(
+                [...rows.values()].map(({ leafId }) => [leafId, sitePerson(graph, leafId)]),
+              ),
+            }),
           },
         }),
   };

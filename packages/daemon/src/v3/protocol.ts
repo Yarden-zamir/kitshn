@@ -74,9 +74,13 @@ import { Schema } from "effect";
  * Minor 4.16 takes the commit of an annotated tag as the `sha` of its event. Daemon 4.15 compares that with the object of
  * the tag, so it would publish none. It also sends the end of the log for the check of the commit (`printed`).
  *
- * Minor 4.17 builds a commit with a function of the recipe as it does with a command.
+ * Minor 4.17 passes the calls of hooks, op buttons and notifications of its Sites on to kitshn. A Site with such a
+ * feature waits for a daemon that can do this (`speaksSiteCalls`).
+ *
+ * Minor 4.18 builds a commit with a function of the recipe as it does with a command. A run waits for a daemon that can
+ * do this too (`speaksEventJobs`).
  */
-export const V3_PROTOCOL = "4.17.0";
+export const V3_PROTOCOL = "4.18.0";
 /** The `installation` of a machine that joined before its daemon named one. */
 export const FIRST_INSTALLATION = "first";
 /**
@@ -103,7 +107,10 @@ function atLeast(protocol: string, major: number, minor: number): boolean {
 }
 
 /** Whether a daemon that named `protocol` runs a command or a build as a Job, and publishes its files. */
-export const speaksEventJobs = (protocol: string) => atLeast(protocol, 4, 17);
+export const speaksEventJobs = (protocol: string) => atLeast(protocol, 4, 18);
+
+/** Whether a daemon that named `protocol` serves a Site with hooks, op buttons, webhooks, notifications or crons (4.17). */
+export const speaksSiteCalls = (protocol: string) => atLeast(protocol, 4, 17);
 
 /** Whether a daemon that named `protocol` says that it has an `update` job (4.10 or later). */
 export const speaksUpdateReceipt = (protocol: string) => atLeast(protocol, 4, 10);
@@ -267,6 +274,19 @@ export const CardGrants = Schema.Struct({
       config: Schema.JsonObject,
       everyoneLevel: Schema.NullOr(Level),
       paused: Schema.Boolean,
+      logins: Schema.optionalKey(Schema.Struct({ plain: Schema.Boolean, passkey: Schema.Boolean })),
+      /** By leaf. A machine of an older kitshn knows a visitor as the login alone. */
+      people: Schema.optionalKey(
+        Schema.Record(
+          StoredId,
+          Schema.Struct({
+            principalId: MemberId,
+            name: Schema.String,
+            kind: Text,
+            sets: Schema.Array(MemberId),
+          }),
+        ),
+      ),
     }),
   ),
 });
@@ -295,6 +315,8 @@ export const CardAccess = Schema.Struct({
     Schema.Struct({
       aud: Text,
       passkey: Schema.Boolean,
+      /** K-110: the UTC epoch second of the last "Sign out everywhere". No login of a person from before it counts. */
+      signedOutAt: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
       /** Only tokens issued after this UTC epoch second prove the application's exclusive MFA policy. */
       passkeyAfter: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
       /** Shared hosts prove a passkey only for these signed person identities. */

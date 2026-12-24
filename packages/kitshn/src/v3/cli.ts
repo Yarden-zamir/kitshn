@@ -1448,10 +1448,7 @@ async function deployApp(
             note: (line) => io.err(`kitshn: ${label}${line}`),
           });
         } else {
-          // Beside the file of a `file` app lies whatever else the folder holds. `./` keeps tar from reading a name as
-          // an option.
-          const paths = site ? undefined : built.paths.map((path) => "./" + path);
-          await withBundle("site", built.folder, paths, async (bundle) => {
+          await withBundle("site", built.folder, built.paths, async (bundle) => {
             const sessionKey = await newSessionKey();
             const started = await callData(client, "release.bundle", {
               ...ref,

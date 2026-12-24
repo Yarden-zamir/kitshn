@@ -36,6 +36,7 @@ const names: AskNames = {
   hostnames: () => [],
   preview: () => false,
   proxies: () => [],
+  onMachine: () => false,
   previousRelease: () => null,
   starts: () => [],
   machine: () => null,

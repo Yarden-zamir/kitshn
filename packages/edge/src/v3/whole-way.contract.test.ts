@@ -1,13 +1,14 @@
 import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, request as httpRequest, type IncomingMessage } from "node:http";
-import { connect, type AddressInfo, type Server, type Socket } from "node:net";
+import { createServer, type IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runCli, type CliIo } from "../../../kitshn/src/v3/cli.ts";
+import { door, listen } from "./door.fixture.ts";
 import { buildRelease, LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
+import { EXPECTED, RECEIVER, SiteBrowser, siteRecipe, WEBHOOK_SECRET } from "./site-page.fixture.ts";
 
 /**
  * The whole way of a Compose app, with the real installer, Worker, daemon, CLI and Docker. Only Cloudflare is a
@@ -27,6 +28,7 @@ const app = join(home, "app");
 const data = join(home, ".local/share/kitshn");
 const release = releaseFolder();
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const certificates = join(home, "certificates.ts");
 /** What the machine says. */
 let log = "";
 
@@ -37,15 +39,10 @@ async function until<T>(what: string, look: () => Promise<T | null> | T | null):
     if (Date.now() > end) throw new Error(`timed out waiting for ${what}\n${log}`);
   }
 }
-async function listen(server: Server) {
-  await once(server.listen(0), "listening");
-  return (server.address() as AddressInfo).port;
-}
-
-/** Access and a tunnel in front of `port`. It adds the login that Access signs, and `cut` breaks every WebSocket. */
-function door(cloudflare: LocalCloudflare, audience: (path: string) => string, port: () => Promise<number>) {
-  const open = new Set<Socket>();
-  const passed = async ({ headers, url }: IncomingMessage) => {
+/** Access in front of a server of kitshn: it adds the login that it signs for a machine or a person. */
+const signed =
+  (cloudflare: LocalCloudflare, audience: (path: string) => string) =>
+  async ({ headers, url }: IncomingMessage) => {
     const {
       "cf-access-client-id": id,
       "cf-access-client-secret": secret,
@@ -57,26 +54,6 @@ function door(cloudflare: LocalCloudflare, audience: (path: string) => string, p
     const token = machine ? await cloudflare.login({ common_name: String(id) }, audience(url!)) : person;
     return { ...headers, ...(token ? { "cf-access-jwt-assertion": token } : {}) };
   };
-  const server = createServer(async (request, response) => {
-    const { method, url } = request;
-    const to = { host: "127.0.0.1", port: await port(), method, path: url, headers: await passed(request) };
-    const upstream = httpRequest(to, (answer) =>
-      answer.pipe(response.writeHead(answer.statusCode!, answer.headers)),
-    );
-    request.pipe(upstream.on("error", () => response.writeHead(502).end()));
-  });
-  server.on("upgrade", async (request: IncomingMessage, client: Socket, head: Buffer) => {
-    const headers = Object.entries(await passed(request)).map(([name, value]) => `${name}: ${String(value)}`);
-    const upstream = connect(await port(), "127.0.0.1");
-    upstream.write([`GET ${request.url} HTTP/1.1`, ...headers, "", ""].join("\r\n"));
-    upstream.write(head);
-    upstream.pipe(client).pipe(upstream);
-    open.add(client);
-    client.on("error", () => {}).on("close", () => (open.delete(client), upstream.destroy()));
-    upstream.on("error", () => {}).on("close", () => client.destroy());
-  });
-  return { server, cut: () => open.forEach((client) => client.destroy()) };
-}
 
 describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose app", () => {
   let cloudflare: LocalCloudflare;
@@ -179,6 +156,9 @@ export default defineApps({
     write(version, `RUN ["/busybox", "wget", "-O", "/x", "http://172.17.0.1:${step.port}/${version}"]`);
   const building = (before = step.asked) => until("the build", () => step.asked > before || null);
 
+  /** A port that the machine keeps for a server of its own. */
+  const portOf = (name: string) => Number(readFileSync(join(data, name), "utf8"));
+
   /** What a visitor of the app gets. */
   const read = (path: string) =>
     until(path, () =>
@@ -218,7 +198,7 @@ export default defineApps({
     XDG_DATA_HOME: join(home, ".local/share"),
   };
   async function start() {
-    daemon = spawn("bun", [DAEMON, "run"], { env });
+    daemon = spawn("bun", ["--preload", certificates, DAEMON, "run"], { env });
     for (const stream of [daemon.stdout!, daemon.stderr!]) stream.on("data", (text) => (log += String(text)));
     await until("the machine", async () => {
       const { machines } = await get("/api/plugins");
@@ -233,17 +213,27 @@ export default defineApps({
     const { status, text } = await cloudflare.install({});
     expect(status, text).toBe(0);
     const map = door(
-      cloudflare,
-      (path) => cloudflare.variable(path === "/connect" ? "ACCESS_CONNECT_AUD" : "ACCESS_ADMIN_AUD")!,
       async () => Number((await cloudflare.address()).port),
+      signed(cloudflare, (path) =>
+        cloudflare.variable(/^\/connect\b/.test(path) ? "ACCESS_CONNECT_AUD" : "ACCESS_ADMIN_AUD")!,
+      ),
     );
     kitshn = `http://${HOST}:${await listen(map.server)}`;
     sessions = door(
-      cloudflare,
-      () => "sessions",
-      async () => Number(readFileSync(join(data, "session-port"), "utf8")),
+      async () => portOf("session-port"),
+      signed(cloudflare, () => "sessions"),
     );
     sessionPort = await listen(sessions.server);
+    // The machine asks Access itself for the keys of the logins.
+    const { keys } = (await (await cloudflare.certificates()).json()) as { keys: unknown[] };
+    writeFileSync(
+      certificates,
+      `const real = fetch;
+globalThis.fetch = Object.assign(
+  (input, init) => String(input?.url ?? input).endsWith("/cdn-cgi/access/certs") ? Promise.resolve(Response.json(${JSON.stringify({ keys })})) : real(input, init),
+  real,
+);`,
+    );
     step.port = await listen(steps);
     const free = createServer();
     port = await listen(free);
@@ -355,5 +345,56 @@ export default defineApps({
     await op("compose.remove", { cardId, volumes: true });
     expect(existsSync(join(data, "apps", cardId))).toBe(false);
     expect(execFileSync("docker", ["ps", "-aq"], { encoding: "utf8" })).toBe("");
+  });
+
+  it("gives the page of a Site the same at kitshn and on a machine", { timeout: 120_000 }, async () => {
+    const got: string[] = [];
+    cloudflare.internet = async (request) => {
+      if (request.url !== RECEIVER) return new Response("not found", { status: 404 });
+      const { cardId, actor } = (await request.json()) as any;
+      got.push(`${cardId} from ${actor.name}`);
+      return new Response("thanks");
+    };
+    const store = { name: "Vault", roomId: "private", placeId: null, capabilities: { values_meta: {} } };
+    const { cardId: vaultId } = await op("card.create", store);
+    for (const [key, value] of Object.entries({ URL: RECEIVER, SECRET: WEBHOOK_SECRET }))
+      await op("secrets.set", { cardId: vaultId, key, value, preview: false });
+    const { members } = await get("/api/state");
+    const bob: any = Object.values(members).find(({ externalId }: any) => externalId === BOB);
+    mkdirSync(join(app, "public"), { recursive: true });
+    writeFileSync(
+      join(app, "kitshn.recipe.ts"),
+      `import { defineApps, site } from "kitshn";
+export default defineApps({
+  cloud: ${siteRecipe("cloud", vaultId, null)},
+  local: ${siteRecipe("local", vaultId, placeId)},
+});`,
+    );
+    writeFileSync(join(app, "public/index.html"), "<!doctype html><title>The page</title>");
+    const browser = await SiteBrowser.open(cloudflare, (host) =>
+      host === "local.localhost" ? portOf("gate-port") : null,
+    );
+    try {
+      for (const cardId of ["cloud", "local"]) {
+        const runsOn = cardId === "local" ? { runsOn: [placeId] } : {};
+        const card = { cardId, key: cardId, driver: "site", hostnames: [`${cardId}.localhost`], ...runsOn };
+        expect(await op("deploy.ensure_card", card)).toMatchObject({ created: true });
+        const { code, said } = await cli(ANA, "deploy", "--app", cardId);
+        expect(code, said + log).toBe(0);
+        const wire = { wireId: null, targetKind: "card", targetId: cardId, ops: null, needsPasskey: false };
+        // Access lets the sender of a webhook through only where everyone may read.
+        for (const share of [
+          { who: "everyone", level: "view" },
+          { who: bob.id, level: "use" },
+        ])
+          await op("wire.set", { ...wire, ...share, asks: null, endsAt: null });
+        // A machine hears of a new Wire a moment later.
+        const seen = await until(`the page of ${cardId}`, () => browser.visit(`${cardId}.localhost`, BOB));
+        expect(seen, cardId + log).toEqual(EXPECTED);
+        expect(got.splice(0)).toEqual([`${cardId} from Bob`, `${cardId} from Bob`]);
+      }
+    } finally {
+      await browser.stop();
+    }
   });
 });

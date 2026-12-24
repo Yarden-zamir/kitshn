@@ -31,6 +31,8 @@ export interface EventFileOptions {
   readonly log: (text: string) => void;
   readonly fetch?: typeof fetch;
   readonly idleTimeoutMs?: number;
+  /** The file of a Site on this machine, or null: then kitshn has it, or says that it is gone. */
+  readonly local?: (siteId: string, uploadId: string) => string | null;
   /** Removes a folder; tests make it fail, as Windows does while a process still holds the file. */
   readonly remove?: (folder: string) => void;
   /** The wait before a copy that stayed is removed again; `SWEEP_MS` when missing. */
@@ -155,7 +157,11 @@ export function eventFiles(options: EventFileOptions): EventFiles {
   return {
     async take(lease, signal) {
       if (!namesUpload(lease.event.type)) return null;
-      const { filename, sizeBytes } = lease.event.data as { filename: string; sizeBytes: number };
+      const { uploadId, filename, sizeBytes } = lease.event.data as {
+        uploadId: string;
+        filename: string;
+        sizeBytes: number;
+      };
       sweep();
       let folder: string | null = null;
       try {
@@ -164,7 +170,16 @@ export function eventFiles(options: EventFileOptions): EventFiles {
         const made = (folder = mkdtempSync(join(root, "f-")));
         active.add(made);
         const path = join(made, copyName(filename));
-        await download(lease, path, sizeBytes, signal);
+        const local = options.local?.(lease.event.subject, uploadId) ?? null;
+        if (local === null) await download(lease, path, sizeBytes, signal);
+        else
+          await receive(
+            path,
+            Bun.file(local).stream(),
+            sizeBytes,
+            options.idleTimeoutMs ?? BEAM_IDLE_TIMEOUT_MS,
+            BEAM_CLOSE_WAIT_MS,
+          );
         return { path, release: () => release(made) };
       } catch (error) {
         if (folder !== null) await release(folder);

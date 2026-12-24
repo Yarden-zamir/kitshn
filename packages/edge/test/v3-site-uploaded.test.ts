@@ -443,7 +443,7 @@ describe("the file of a run", () => {
     const { cardId, upload, publish } = await page("up-old");
     const old = await machine("up-old-a");
     const next = await machine("up-old-b");
-    const oldDaemon = await old.daemon("4.8.0");
+    const oldDaemon = await old.daemon("4.17.0");
     const sub = await subscribe(command(cardId, [old.id, next.id]));
     await upload("first");
     await publish();
@@ -512,7 +512,10 @@ describe("who hears of an upload", () => {
         }),
       );
     });
-    expect(await refusal(command("up-on-machine", box.id))).toContain("runs on a machine");
+    // A page on a machine keeps its files there, so only a handler on that machine can get them.
+    const other = await machine("up-refuse-other");
+    expect(await refusal(command("up-on-machine", other.id))).toContain("Set runOn to that machine");
+    await subscribe(command("up-on-machine", [other.id, box.id]));
     const closed = await page("up-refuse-control", {
       uploads: { enabled: true, read: "control" },
     } as ActiveConfig);

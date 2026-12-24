@@ -17,7 +17,7 @@ import {
   SubscriptionSpecSchema,
   capabilityConfig,
   cardTarget,
-  coversCard,
+  startsFrom,
   decodeEventPayload,
   deployingRepo,
   repoIdOf,
@@ -27,6 +27,8 @@ import {
   machinePlace,
   namesCommit,
   namesItem,
+  workloadDriver,
+  type Card,
   namesUpload,
   roomTarget,
   secretReadOp,
@@ -152,7 +154,7 @@ type DeliveryRow = {
 /** An expected refusal of the engine, with the code of the `/op` answer. */
 export class EventError extends Error {
   constructor(
-    readonly code: "invalid" | "refused" | "not-found" | "paused",
+    readonly code: "invalid" | "refused" | "not-found" | "paused" | "budget",
     message: string,
   ) {
     super(message);
@@ -302,8 +304,6 @@ const uploadNeed = (graph: Graph, cardId: CardId): Requirement => ({
  */
 function uploadProblem(graph: Graph, owner: MemberId, cardId: CardId, now: number): string | null {
   const card = graph.cards.get(cardId);
-  if (card !== undefined && machinePlace(card) !== null)
-    return "The page runs on a machine. Only a page that kitshn hosts itself sends site.uploaded.";
   if (activeConfigOf(card)?.uploads?.enabled !== true)
     return "The page takes no uploads. Turn on uploads in its site config first.";
   const need = uploadNeed(graph, cardId);
@@ -525,6 +525,17 @@ export function eventProblem(
   return ruleProblem(graph, owner, requirements, now);
 }
 
+/** The machine that keeps the files of the page of this subscription, or null when kitshn does. */
+function homeOfFile(graph: Graph, { on, where: { subject } }: SubscriptionSpec): CardId | null {
+  const page =
+    namesUpload(on) && typeof subject === "string" ? graph.cards.get(subject as CardId) : undefined;
+  return page === undefined ? null : (machinePlace(page) as CardId | null);
+}
+
+/** Whether a machine publishes this event about a card that it runs: a new row or file of a Site comes from there too. */
+export const fromMachine = (type: EventType, card: Card): boolean =>
+  BUILT_IN_EVENTS[type].publishedBy === "place" || (namesItem(type) && workloadDriver(card) === "site");
+
 /**
  * The machines of `runOn` that may run a delivery, in priority order: those on which the subscriber holds `events.run`.
  * A machine where it does not is no candidate, so it never takes or blocks a delivery that another machine runs.
@@ -537,9 +548,12 @@ export function authorizedPlaces(
 ): { readonly places: readonly CardId[] } | { readonly problem: string } {
   const resolved = resolveRunOn(graph, spec.runOn, null, "without");
   if ("problem" in resolved) return { problem: `runOn: ${resolved.problem}` };
+  const home = homeOfFile(graph, spec);
+  if (home !== null && !resolved.places.includes(home))
+    return { problem: "The page keeps its files on its own machine. Set runOn to that machine." };
   const places: CardId[] = [];
   let passkeyProblem: string | null = null;
-  for (const place of resolved.places) {
+  for (const place of home === null ? resolved.places : [home]) {
     const problem = ruleProblem(
       graph,
       owner,
@@ -654,7 +668,7 @@ export function specProblem(spec: SubscriptionSpec): string | null {
 /** Whether the card is the subject of the spec: the card itself, or a card of its Room or of a Folder of it. */
 function isSubject(graph: Graph, spec: SubscriptionSpec, cardId: CardId): boolean {
   const card = graph.cards.get(cardId);
-  return card === undefined ? spec.where.subject === cardId : coversCard(graph, card, spec.where.subject);
+  return card === undefined ? spec.where.subject === cardId : startsFrom(graph, card, spec);
 }
 
 const matches = (spec: SubscriptionSpec, data: unknown) => matchesEvent(spec.where.match, data);
@@ -1200,7 +1214,7 @@ export class EventEngine {
         }),
       );
       throw new EventError(
-        "refused",
+        "budget",
         `kitshn wrote its ${EVENT_ROWS_PER_DAY} event rows of today (UTC), so it delivers no event until midnight UTC.`,
       );
     }
@@ -2094,7 +2108,8 @@ export class EventEngine {
   report(graph: Graph, placeId: CardId, runs: readonly ReportedRun[], now: number): ReportResult[] {
     if (this.rowsToday(now) + runs.length * ROWS_PER_DELIVERY > EVENT_ROWS_PER_DAY)
       throw new EventError(
-        "refused",
+        "budget",
+        // A daemon before 4.17 knows this refusal by the words "event rows of today".
         `kitshn wrote its ${EVENT_ROWS_PER_DAY} event rows of today (UTC), so it records no offline run until midnight UTC.`,
       );
     const results: ReportResult[] = [];
@@ -2647,8 +2662,9 @@ export class EventEngine {
     const types = new Set<EventType>();
     for (const [type, subs] of this.#subscriptions())
       if (
-        BUILT_IN_EVENTS[type].publishedBy === "place" &&
-        subs.some((sub) => cards.some((card) => isSubject(graph, sub.spec, card.id)))
+        subs.some((sub) =>
+          cards.some((card) => fromMachine(type, card) && isSubject(graph, sub.spec, card.id)),
+        )
       )
         types.add(type);
     return [...types].toSorted();

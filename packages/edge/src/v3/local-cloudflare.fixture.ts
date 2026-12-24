@@ -61,6 +61,9 @@ export class LocalCloudflare {
   repeatsPlain = false;
   /** No secret of the Worker can go. */
   keepsSecrets = false;
+  /** What the rest of the internet answers to the Worker. */
+  internet: (request: Request) => Response | Promise<Response> = () =>
+    new Response("not found", { status: 404 });
   /** Somebody else uploads another version right after the next one. */
   overtaken = false;
   private bindings: Binding[] = [];
@@ -196,6 +199,12 @@ export class LocalCloudflare {
     );
   }
 
+  /** The keys of the logins, as Access gives them to everybody. */
+  async certificates(): Promise<Response> {
+    const key = { ...(await exportJWK(this.keys.publicKey)), kid: "local", alg: "RS256" };
+    return Response.json({ keys: [key] });
+  }
+
   /** Where the Worker listens on this computer. */
   async address(): Promise<URL> {
     return await this.running!.ready;
@@ -277,11 +286,8 @@ export class LocalCloudflare {
           ...(request.method === "GET" ? {} : { body: await request.arrayBuffer() }),
         }),
       );
-    if (hostname === TEAM && pathname === "/cdn-cgi/access/certs")
-      return Response.json({
-        keys: [{ ...(await exportJWK(this.keys.publicKey)), kid: "local", alg: "RS256" }],
-      });
-    return new Response("not found", { status: 404 });
+    if (hostname === TEAM && pathname === "/cdn-cgi/access/certs") return this.certificates();
+    return this.internet(request);
   }
 
   private readonly versionId = (version = this.versions) =>

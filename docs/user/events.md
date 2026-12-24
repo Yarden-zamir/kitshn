@@ -14,8 +14,8 @@ An event is a fact about a card: a machine booted, a person logged in, a service
 | `github.pushed` | an app or a repo card | [`view`](#github-events) | when commits are pushed to a branch |
 | `github.tagged` | an app or a repo card | [`view`](#github-events) | when a tag is pushed |
 | `github.pr_synced` | an app or a repo card | [`view`](#github-events) | when a pull request is opened, updated or reopened |
-| `site.submitted` | an edge Active Site | `use` | when a row is added |
-| `site.uploaded` | an edge Active Site | `use`, or `control` if only `control` reads the uploads | when a visitor finished an upload ([below](#work-on-an-uploaded-file)) |
+| `site.submitted` | an Active Site | `use` | when a row is added |
+| `site.uploaded` | an Active Site | `use`, or `control` if only `control` reads the uploads | when a visitor finished an upload ([below](#work-on-an-uploaded-file)) |
 | `app.event` | a Compose card | `view` | when its app sends a signal on its own mesh socket ([below](#signals-from-a-compose-app)) |
 | `action.failed` | any card | `control` | when an Action that starts on its own starts failing: at once on `401` or `403` of an `http` Action, else after 2 failed runs in a row ([Actions](actions.md#health-failing-and-recovered)) |
 | `action.recovered` | any card | `control` | when such an Action passes again |
@@ -292,7 +292,7 @@ Health also says when kitshn has no GitHub App at all, and when everything looks
 
 ## Kernel events
 
-kitshn publishes `job.ended` when a Job of a card ends, but never to the subscription whose own run that Job was, and `site.submitted` when a visitor, an inbound webhook or `site.rows_mutate` adds a row to an Active Site on the edge. When an op handler starts a Job or adds a row, the event counts one step deeper, so a chain of handlers stops at depth 4.
+kitshn publishes `job.ended` when a Job of a card ends, but never to the subscription whose own run that Job was, and `site.submitted` when a visitor, an inbound webhook or `site.rows_mutate` adds a row to an Active Site. When an op handler starts a Job or adds a row, the event counts one step deeper, so a chain of handlers stops at depth 4.
 
 For each new row on `inbox`, run the daemon user’s script on `box`.
 
@@ -322,7 +322,8 @@ kitshn op subscriptions.create '{"on":"site.uploaded","where":{"subject":"inbox"
 - `debounce` keeps only the newest waiting file and **skips the others**. Leave it out to get every file.
 - If every machine of `runOn` is offline when a file comes, **its run waits until one is back**, and the Events section says so. `catchUp: false` skips the file instead. The upload stays on the page either way.
 - An op handler gets no copy. Its input can name `{event.uploadId}`.
-- The page must run on the edge and take `uploads`. An import of data emits no event. If the upload is deleted before the run starts, the delivery ends as `dropped`.
+- A page on a machine keeps its files there. Its handler runs on that machine, so `runOn` names it. A command for a whole Room gets no files of such a page.
+- The page must take `uploads`. An import of data emits no event. If the upload is deleted before the run starts, the delivery ends as `dropped`.
 - The download counts toward `timeout`.
 
 ## Signals from a Compose app

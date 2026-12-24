@@ -47,12 +47,37 @@ kitshn deploy --app docs
 
 An Active Site works on a machine too: give the `site()` its Active Site fields and deploy, and the daemon serves `/_kitshn/*` from `site.db` on the machine, with uploads in a folder beside it. Each backup of the site takes that data. Set `maxTotalBytes` in `uploads` if strangers can upload, or they can fill the disk.
 
+### An Active Site on a machine
+
+A page does the same on a machine as on the edge. Only the place of the work differs:
+
+- **On the machine:** the state, keys, rows, queries, uploads and live updates. kitshn stores none of that data. A webhook writes its row there too, and kitshn only says whether its secret is right.
+- **At kitshn:** the hooks, op buttons, notifications and crons, with their keys, their queue and their retries. The machine passes on the call of the visitor with their login. kitshn checks this login itself, and takes it only from the machine that runs this site.
+- An upload or a new row starts [event handlers](events.md#work-on-an-uploaded-file) as on the edge. The file stays on the machine.
+
+**You trust the machine with its visitors.** It gets their logins, so whoever controls it can send hooks and press buttons of this app as somebody who signed in, for as long as that login is valid. The request of a first deploy says so, and so does the one that first adds a hook, a button or a notification. An op that needs a passkey sends the visitor to the map, so no machine can press it for them.
+
+While the machine cannot reach kitshn:
+
+| What | A visitor gets | Afterwards |
+| --- | --- | --- |
+| Hook, op button, notification, status of a queued call | An error at once: `kitshn-away` when nothing happened, `unconfirmed` when the call can have arrived | Nothing is made up. The visitor tries again. |
+| Webhook with a secret | 503 | Its sender tries again, as most services do. |
+| State, keys, rows, queries, files | They work for up to 2 minutes, then 503. Without kitshn the machine cannot know who lost access. | They work again. |
+| Event of a new row or file | The visitor sees nothing of it | It waits in `site.db` and goes out within a minute. |
+
+A queued call that kitshn has already goes out without the machine, and so does a cron.
+
+A site that is only on the local network (`ingress: "lan"`) can use hooks and crons, and their content then goes through Cloudflare. Its visitors have no login, so op buttons do not work there, and notifications need a public address.
+
 Known limits:
 
-- A site on a machine has state, KV, live, collections, queries and uploads. Hooks, op buttons, inbound webhooks, notify and crons run on `place-edge` only, and `kitshn check` refuses them for a `site()` with `runsOn`.
 - `card.set_place` cannot transfer a deployed release or Active Site data. Back up the data with `site.export` on `place-edge` or a machine backup. See [Places on the map](cards.md#places-on-the-map) for placement and recovery.
-- The `site.*` data ops (`kv_get`, `rows_list`, `export`, ...) work on `place-edge` only; a site on a machine is reached through its own `/_kitshn/*` routes.
-- On a machine every login is its own person: an identity does not join a person's logins, and a passkey Wire does not count.
+- `site.kv_*`, `site.rows_list`, `site.rows_mutate` and `site.uploads_stats` work on both. `site.sql`, `site.export`, `site.import`, `site.upload_add` and `site.upload_read` work on `place-edge` only. A backup of the machine holds all data of its sites.
+- A machine gets its update of kitshn before it can take these features. Until then a deploy that uses them says which machine it waits for, and changes nothing.
+- A deploy cannot move a published site. If its `runsOn` names other machines than the one where it runs, the deploy stops and changes nothing. Without `runsOn`, the site stays where it is.
+- A person is one person on a machine, with all of their logins. What a login wrote before your machine knew this belongs to the person from the next visit with that login. Until then their other logins do not see it as theirs.
+- Only Members sign in to a site on a machine. It cannot have a Wire to **Anyone who signs in**.
 
 ## Move an app to a site
 
