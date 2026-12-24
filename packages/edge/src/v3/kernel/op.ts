@@ -1977,8 +1977,9 @@ async function runPrepared(
   const goesOn = spent !== null && !approvalLapsed(graph, spent, decodeSpec(spent.spec), now, true);
   if (call.op.continues && !goesOn) {
     const rule = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
-    if (!found || evaluateRule(graph, rule, now).verdict === "ask")
-      throw refused({ reason: "no-open-deploy" });
+    const { verdict } = evaluateRule(graph, rule, now);
+    // Whoever may not upload at all reads why from the gate.
+    if (verdict === "ask" || (verdict === "run" && !found)) throw refused({ reason: "no-open-deploy" });
   }
   const after = afterOf(call.op.after ?? UNSTATED, call.input);
   // An op with no place for its inputs cannot ask at this gate (`callOp`). Were one to, the page would name them all.
