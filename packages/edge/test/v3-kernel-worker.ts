@@ -19,7 +19,8 @@ import { PluginError, type Plugin } from "../src/v3/plugins/contract.ts";
 import type { DeployPluginConfig } from "../src/v3/kernel/deploy.ts";
 import { filesPlugin, type Bucket } from "../src/v3/plugins/files.ts";
 import type { WorkflowRun } from "../src/v3/plugins/github-app.ts";
-import { sqlCards, sqlWorkerScriptOwners } from "../src/v3/plugins/sql.ts";
+import { sqlCards, sqlCfKv, sqlWorkerScriptOwners } from "../src/v3/plugins/sql.ts";
+import { FakeWorkers } from "../src/v3/plugins/workers.fixture.ts";
 import { valuesPlugins } from "../src/v3/plugins/stores.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import type { PushResult, PushTarget } from "../src/v3/kernel/push.ts";
@@ -130,13 +131,6 @@ export class MemoryBucket implements Bucket {
     return { objects: keys.map((key) => ({ key })), truncated: false };
   }
 }
-
-/** The Worker API calls of `cf-app.deploy`: no script exists yet, and every write succeeds. */
-const workersApi: CloudflareApi = {
-  call: async <T>(method: string) => (method === "GET" ? [] : {}) as T,
-  upload: async () => {},
-  uploadAssets: async () => null,
-};
 
 const RELAY_ROTATE = "/access/service_tokens/st-relay/rotate";
 
@@ -276,8 +270,7 @@ export class TestKitshnV3 extends KitshnV3 {
   /** The Cloudflare Tunnel of each place; a place with none has no tunnel. */
   readonly tunnels = new Map<string, string>();
   /** `<method> <path>` of each call of `cf-app` to the Workers API that is no read. */
-  readonly workerCalls: string[] = [];
-  readonly workerUploads: { path: string; module: string }[] = [];
+  readonly workers = new FakeWorkers();
   /** `<placeId> <cardId> <op> <input>` of each daemon call of a deploy op; a place that is not `online` refuses it. */
   readonly machineCalls: string[] = [];
   siteRevision: string | null = null;
@@ -490,27 +483,9 @@ export class TestKitshnV3 extends KitshnV3 {
       }),
       cfAppPlugin({
         accountId: "acct",
-        api: {
-          ...workersApi,
-          upload: async (path, form) => {
-            const module = form.get("worker.js");
-            if (!(module instanceof Blob)) throw new Error("Missing Worker module");
-            this.workerUploads.push({ path, module: await module.text() });
-            return "fixture-etag";
-          },
-          call: async <T>(method: Parameters<CloudflareApi["call"]>[0], path: string, body?: unknown) => {
-            if (method === "GET" && path.endsWith("/deployments"))
-              return {
-                deployments: [
-                  { versions: [{ percentage: 100, version_id: "12345678-aaaa-bbbb-cccc-123456789012" }] },
-                ],
-              } as T;
-            if (method === "GET" && path.endsWith("/versions/12345678-aaaa-bbbb-cccc-123456789012"))
-              return { resources: { script: { etag: "fixture-etag" } } } as T;
-            if (method !== "GET") this.workerCalls.push(`${method} ${path}`);
-            return workersApi.call<T>(method, path, body);
-          },
-        },
+        api: this.workers,
+        askKey: () => this.askKey(),
+        kv: sqlCfKv(sql),
         cards,
         scriptOwners: sqlWorkerScriptOwners(sql),
         validateHostnames: (cardId, hostnames, claimant) =>

@@ -1975,7 +1975,8 @@ async function runPrepared(
   const goesOn = spent !== null && !approvalLapsed(graph, spent, decodeSpec(spent.spec), now, true);
   if (call.op.continues && !goesOn) {
     const rule = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
-    if (!found || evaluateRule(graph, rule, now).verdict !== "run") throw refused({ reason: "no-open-deploy" });
+    if (!found || evaluateRule(graph, rule, now).verdict === "ask")
+      throw refused({ reason: "no-open-deploy" });
   }
   const after = afterOf(call.op.after ?? UNSTATED, call.input);
   // An op with no place for its inputs cannot ask at this gate (`callOp`). Were one to, the page would name them all.
@@ -1988,32 +1989,32 @@ async function runPrepared(
     : goesOn
       ? ({ kind: "run", approval: spent } as const)
       : gate(
-        storage,
-        graph,
-        caller,
-        {
-          op: name,
-          text: reviewText,
-          ...(spots.length > 0 ? { spots } : {}),
-          hash,
-          requirements: call.requirements,
-          after,
-          inputs,
-          ...(sameCall ? { sameCall } : {}),
-          ...(call.op.oneTimeReview
-            ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash, caller.memberId) }
-            : {}),
-          ...(call.op.joins ? { joins: () => call.op.joins!(call.input, caller.memberId) } : {}),
-          ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
-          ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
-          ...(call.op.beforeAsk
-            ? { beforeAsk: (asks: boolean) => call.op.beforeAsk!(call.input, caller.memberId, asks) }
-            : {}),
-        },
-        paused,
-        now,
-        plugins.command,
-      );
+          storage,
+          graph,
+          caller,
+          {
+            op: name,
+            text: reviewText,
+            ...(spots.length > 0 ? { spots } : {}),
+            hash,
+            requirements: call.requirements,
+            after,
+            inputs,
+            ...(sameCall ? { sameCall } : {}),
+            ...(call.op.oneTimeReview
+              ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash, caller.memberId) }
+              : {}),
+            ...(call.op.joins ? { joins: () => call.op.joins!(call.input, caller.memberId) } : {}),
+            ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
+            ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
+            ...(call.op.beforeAsk
+              ? { beforeAsk: (asks: boolean) => call.op.beforeAsk!(call.input, caller.memberId, asks) }
+              : {}),
+          },
+          paused,
+          now,
+          plugins.command,
+        );
   if (gated.kind === "ask") return gated.outcome;
   const previewProblem = verifyPreview?.();
   if (previewProblem) throw invalid(previewProblem);

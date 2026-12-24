@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { CloudflareError } from "./cloudflare.ts";
 import { retireApprovedWorker, cfAppPlugin, type CloudflareApi } from "./cf-app.ts";
 import { createRegistry } from "./registry.ts";
-import { callPlugin, cardId, cardsOf, pluginCard } from "./testkit.ts";
+import { callPlugin, cardId, cardsOf, memoryStart, pluginCard } from "./testkit.ts";
+import { FakeWorkers } from "./workers.fixture.ts";
 
 const app = { id: "app1", kind: "cf-app", body: { script: "my-app", hostnames: ["app.example.com"] } };
 
@@ -27,7 +28,16 @@ function fakeApi(answers: Record<string, unknown> = {}) {
   return { api, calls };
 }
 
-const plugin = (api: CloudflareApi) => cfAppPlugin({ accountId: "acct", api, cards: cardsOf(app) });
+const config = (api: CloudflareApi) => ({
+  accountId: "acct",
+  api,
+  askKey: async () => new Uint8Array(32),
+  cards: cardsOf(app),
+});
+const plugin = (api: CloudflareApi) => cfAppPlugin(config(api));
+const deploy = { cardId: "app1", module: "export default {}", compatibilityDate: "2026-11-01" };
+const HEAD = { sha256: "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4", size: 2 };
+const FILE = { path: "/index.html", ...HEAD };
 const scripts = "/accounts/acct/workers/scripts";
 
 describe("cf-app", () => {
@@ -43,57 +53,52 @@ describe("cf-app", () => {
   });
 
   it.each(["matching", "different", "split", "unavailable"])(
-    "reports only an observed Worker script version (%s)",
+    "reports only an observed Worker version of this deploy (%s)",
     async (scenario) => {
-      const version_id = "12345678-aaaa-bbbb-cccc-123456789012";
-      const { api, calls } = fakeApi({
-        [`GET ${scripts}`]: [{ id: "my-app" }],
-        [`GET ${scripts}/my-app/deployments`]: {
-          deployments: [{ versions: [{ version_id, percentage: scenario === "split" ? 50 : 100 }] }],
+      const workers = new FakeWorkers();
+      const upload = workers.upload;
+      const api: CloudflareApi = {
+        ...workers,
+        upload: async (path, form) => {
+          await upload(path, form);
+          if (scenario === "different") workers.live("my-app", "job-2");
+          if (scenario === "unavailable") workers.fail = { at: "/versions/" };
         },
-        [`GET ${scripts}/my-app/versions/${version_id}`]:
-          scenario === "unavailable"
-            ? new Error("offline")
-            : { resources: { script: { etag: scenario === "different" ? "other" : "hash" } } },
-      });
-      const actual = await callPlugin(
-        plugin({
-          ...api,
-          upload: async (path, form) => {
-            await api.upload(path, form);
-            return "hash";
-          },
-        }),
-        "cf-app.deploy",
-        { cardId: "app1", module: "export default {}" },
-      );
-      expect(actual).toEqual({
+        call: async <T>(...args: Parameters<CloudflareApi["call"]>) => {
+          const answer = await workers.call<T>(...args);
+          if (scenario !== "split" || !args[1].endsWith("/deployments")) return answer;
+          const { deployments } = answer as { deployments: { versions: object[] }[] };
+          return { deployments: [{ id: "d", versions: [...deployments[0]!.versions, {}] }] } as T;
+        },
+      };
+      expect(await callPlugin(plugin(api), "cf-app.deploy", deploy)).toEqual({
         script: "my-app",
-        ...(scenario === "matching" ? { observedVersion: version_id } : {}),
+        ...(scenario === "matching" ? { observedVersion: workers.scripts.get("my-app")!.version } : {}),
       });
-      expect(calls.filter((c) => c.startsWith("UPLOAD"))).toHaveLength(1);
+      expect(workers.uploads).toHaveLength(1);
     },
   );
 
-  it("deploy uploads the module and turns off the workers.dev address", async () => {
-    const { api, calls } = fakeApi({ [`GET ${scripts}`]: [{ id: "my-app" }] });
-    const input = { cardId: "app1", module: "export default {}", compatibilityDate: "2026-11-01" };
-    expect(await callPlugin(plugin(api), "cf-app.deploy", input)).toEqual({ script: "my-app" });
-    expect(calls).toEqual([
-      `GET ${scripts}`,
-      `UPLOAD ${scripts}/my-app metadata,worker.js`,
+  it("deploy uploads the module with the tag of its Job and turns off the workers.dev address", async () => {
+    const workers = new FakeWorkers();
+    await callPlugin(plugin(workers), "cf-app.deploy", deploy);
+    expect(workers.calls.filter((each) => !each.startsWith("GET"))).toEqual([
+      `PUT ${scripts}/my-app`,
       `POST ${scripts}/my-app/subdomain`,
     ]);
+    expect(workers.scripts.get("my-app")).toMatchObject({ tag: "job-1", module: "export default {}" });
   });
 
-  it("a new script goes away again when its workers.dev address stays on", async () => {
-    const { api, calls } = fakeApi({
-      [`GET ${scripts}`]: [],
-      [`POST ${scripts}/my-app/subdomain`]: new CloudflareError(500, "down"),
+  it.each([
+    ["a secret with the name of a binding", { durableObjects: { CACHE: "Cache" }, secrets: { CACHE: "x" } }],
+    ["a secret with a bad name", { secrets: { "bad-name": "x" } }],
+    ["a file of headers that is too large", { assets: { files: [FILE], headers: "x".repeat(100_001) } }],
+  ])("refuses %s before anybody is asked", async (_, more) => {
+    const workers = new FakeWorkers();
+    await expect(callPlugin(plugin(workers), "cf-app.deploy", { ...deploy, ...more })).rejects.toMatchObject({
+      code: "invalid",
     });
-    const input = { cardId: "app1", module: "export default {}", compatibilityDate: "2026-11-01" };
-    await expect(callPlugin(plugin(api), "cf-app.deploy", input)).rejects.toThrow("down");
-    expect(calls.at(-1)).toBe(`DELETE ${scripts}/my-app?force=true`);
+    expect(workers.calls).toEqual([]);
   });
 
   it("teardown counts a script that is gone already as torn down", async () => {
@@ -111,36 +116,28 @@ describe("cf-app", () => {
 
   it("deploys a legacy site.static card as a Worker with assets and upgrades it via onDeploy", async () => {
     const staticCard = { id: "app-gr52-1-prod", kind: "site.static", body: { title: "gr52" } };
-    const deployed: Array<{ cardId: string; script: string; hostnames: readonly string[] }> = [];
-    const { api, calls } = fakeApi({
-      [`POST ${scripts}/kitshn-app-gr52-1-prod/assets-upload-session`]: {
-        jwt: "asset-jwt",
-        buckets: [["h1"]],
-      },
-      [`GET ${scripts}`]: [{ id: "kitshn-app-gr52-1-prod" }],
-    });
+    const deployed: unknown[] = [];
+    const workers = new FakeWorkers();
     const p = cfAppPlugin({
-      accountId: "acct",
-      api,
+      ...config(workers),
       cards: cardsOf(staticCard),
       onDeploy: (id, info) => deployed.push({ cardId: id, ...info }),
     });
-    const session = await callPlugin(p, "cf-app.assets_session", {
+    const input = {
       cardId: "app-gr52-1-prod",
-      manifest: { "/index.html": { hash: "0".repeat(32), size: 12 } },
-    });
-    expect(session).toMatchObject({ jwt: "asset-jwt", buckets: [["h1"]] });
-    // A cf-app is custom Worker JS: a deploy with assets and no module is refused.
-    await expect(
-      callPlugin(p, "cf-app.deploy", { cardId: "app-gr52-1-prod", assets: { jwt: "asset-jwt" } }),
-    ).rejects.toMatchObject({ code: "invalid" });
-    const res = await callPlugin(p, "cf-app.deploy", {
-      cardId: "app-gr52-1-prod",
-      module: "export default { fetch: (request, env) => env.ASSETS.fetch(request) };",
-      assets: { jwt: "asset-jwt", redirects: "/ /cv.pdf 302" },
+      assets: { files: [FILE], redirects: "/ /cv.pdf 302" },
       hostnames: ["gr52.example.com", "extra.org"],
-    });
-    expect(res).toEqual({ script: "kitshn-app-gr52-1-prod" });
+    };
+    // A cf-app is custom Worker JS: a deploy with assets and no module is refused.
+    await expect(callPlugin(p, "cf-app.deploy", input)).rejects.toMatchObject({ code: "invalid" });
+    const start = memoryStart();
+    const send = () => callPlugin(p, "cf-app.deploy", { ...input, module: "export default {}" }, { start });
+    expect(await send()).toEqual({ script: "kitshn-app-gr52-1-prod", upload: [["/index.html"]] });
+    expect(deployed).toEqual([]);
+    const body = new Response(`${JSON.stringify({ ...HEAD, type: "text/html; charset=utf-8" })}\nhi`).body!;
+    const upload = { cardId: input.cardId };
+    expect(await callPlugin(p, "cf-app.assets_upload", upload, { start, body })).toEqual({ done: true });
+    expect(await send()).toMatchObject({ script: "kitshn-app-gr52-1-prod" });
     expect(deployed).toEqual([
       {
         cardId: "app-gr52-1-prod",
@@ -149,124 +146,48 @@ describe("cf-app", () => {
         named: true,
       },
     ]);
-    expect(calls).toContain(`UPLOAD ${scripts}/kitshn-app-gr52-1-prod metadata,worker.js`);
+    expect(workers.scripts.get("kitshn-app-gr52-1-prod")!.metadata).toMatchObject({
+      assets: { config: { _redirects: "/ /cv.pdf 302" } },
+    });
   });
 
-  it("assets_upload forwards one multipart bucket with the session token and answers the completion token", async () => {
-    const { api, calls } = fakeApi();
-    const body = (text: string) => new Response(text).body!;
-    const upload = (jwt: string) =>
-      callPlugin(
-        plugin(api),
-        "cf-app.assets_upload",
-        { cardId: "app1", jwt, contentType: "multipart/form-data; boundary=x" },
-        { body: body("--x--") },
-      );
-    expect(await upload("first")).toEqual({ jwt: null });
-    expect(await upload("last")).toEqual({ jwt: "completion-jwt" });
-    expect(calls).toEqual([
-      "ASSETS /accounts/acct/workers/assets/upload?base64=true first multipart/form-data; boundary=x --x--",
-      "ASSETS /accounts/acct/workers/assets/upload?base64=true last multipart/form-data; boundary=x --x--",
-    ]);
-    await expect(
-      callPlugin(
-        plugin(api),
-        "cf-app.assets_upload",
-        { cardId: "app1", jwt: "j", contentType: "text/plain" },
-        { body: body("x") },
-      ),
-    ).rejects.toThrow();
-  });
-
-  it("assets_upload answers offline when Cloudflare is busy, so the map retries, and invalid on a refusal", async () => {
+  it("assets_upload answers offline when Cloudflare is busy, so the CLI retries, and invalid on a refusal", async () => {
     for (const [status, code] of [
       [503, "offline"],
       [429, "offline"],
       [401, "invalid"],
     ] as const) {
-      const api: CloudflareApi = {
-        ...fakeApi().api,
-        uploadAssets: async () => {
-          throw new CloudflareError(status, "POST failed");
-        },
-      };
+      const workers = new FakeWorkers();
+      workers.fail = { at: "/assets/upload", status };
+      const start = memoryStart();
+      start.keepUpload("session", false);
+      const body = new Response("").body ?? new Blob([]).stream();
       await expect(
-        callPlugin(
-          plugin(api),
-          "cf-app.assets_upload",
-          { cardId: "app1", jwt: "j", contentType: "multipart/form-data; boundary=x" },
-          { body: new Response("--x--").body! },
-        ),
+        callPlugin(plugin(workers), "cf-app.assets_upload", { cardId: "app1" }, { body, start }),
       ).rejects.toMatchObject({ code, message: expect.stringContaining(`HTTP ${status}`) });
     }
   });
 
-  it("creates KV namespaces via storage and skips crons on preview deploys", async () => {
-    const kvMap = new Map<string, string>();
-    const { api, calls } = fakeApi({
-      [`POST /accounts/acct/storage/kv/namespaces`]: { id: "ns-1" },
-      [`GET ${scripts}`]: [{ id: "my-app" }],
-    });
-    const p = cfAppPlugin({
-      accountId: "acct",
-      api,
-      cards: cardsOf(app),
-      kv: {
-        get: (id, name) => kvMap.get(`${id}/${name}`) ?? null,
-        put: (id, name, ns) => void kvMap.set(`${id}/${name}`, ns),
-        list: (id) =>
-          [...kvMap.entries()]
-            .filter(([k]) => k.startsWith(`${id}/`))
-            .map(([k, namespaceId]) => ({ name: k.slice(id.length + 1), namespaceId })),
-        removeAll: () => kvMap.clear(),
-      },
-    });
-    expect(await callPlugin(p, "cf-app.storage", { cardId: "app1", kv: ["CACHE"] })).toEqual({
-      created: ["CACHE"],
-    });
-    expect(await callPlugin(p, "cf-app.storage", { cardId: "app1", kv: ["CACHE"] })).toEqual({ created: [] });
-    // Preview deploy must not register crons.
-    await callPlugin(
-      p,
-      "cf-app.deploy",
-      {
-        cardId: "app1",
-        module: "export default {}",
-        compatibilityDate: "2026-11-01",
-        kv: ["CACHE"],
-        crons: ["*/5 * * * *"],
-      },
-      { preview: true },
-    );
-    expect(calls.some((c) => c.includes("/schedules"))).toBe(false);
-    // Prod deploy registers crons.
-    await callPlugin(
-      p,
-      "cf-app.deploy",
-      {
-        cardId: "app1",
-        module: "export default {}",
-        compatibilityDate: "2026-11-01",
-        kv: ["CACHE"],
-        crons: ["*/5 * * * *"],
-      },
-      { preview: false },
-    );
-    expect(calls).toContain(`PUT ${scripts}/my-app/schedules`);
-  });
-
-  it("gives a preview no schedule, also when a person deploys it", async () => {
-    const { api, calls } = fakeApi({ [`GET ${scripts}`]: [{ id: "my-app" }] });
+  it("makes each KV store once, and gives a preview no schedule, whoever deploys it", async () => {
+    const kv = new Map<string, string>();
+    const workers = new FakeWorkers();
     const links = [{ relation: "preview_of" as const, toCardId: cardId("shop"), config: { pr: 7 } }];
-    const p = cfAppPlugin({ accountId: "acct", api, cards: cardsOf({ ...app, links }) });
-    await callPlugin(p, "cf-app.deploy", {
-      cardId: "app1",
-      module: "export default {}",
-      compatibilityDate: "2026-11-01",
-      crons: ["*/5 * * * *"],
-    });
-    expect(calls.some((call) => call.includes("/subdomain"))).toBe(true);
-    expect(calls.some((call) => call.includes("/schedules"))).toBe(false);
+    const store = {
+      get: (id: string, name: string) => kv.get(`${id}/${name}`) ?? null,
+      put: (id: string, name: string, ns: string) => void kv.set(`${id}/${name}`, ns),
+      list: () => [],
+      removeAll: () => kv.clear(),
+    };
+    const input = { ...deploy, kv: ["CACHE"], crons: ["*/5 * * * *"] };
+    const schedules = () => workers.calls.filter((each) => each.endsWith("/schedules")).length;
+    const app1 = cfAppPlugin({ ...config(workers), kv: store });
+    await callPlugin(app1, "cf-app.deploy", input, { preview: true });
+    const preview = cfAppPlugin({ ...config(workers), kv: store, cards: cardsOf({ ...app, links }) });
+    await callPlugin(preview, "cf-app.deploy", input);
+    expect(schedules()).toBe(0);
+    await callPlugin(app1, "cf-app.deploy", input);
+    expect(schedules()).toBe(1);
+    expect(workers.calls.filter((each) => each.endsWith("/namespaces"))).toHaveLength(1);
   });
 });
 

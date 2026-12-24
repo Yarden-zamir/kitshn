@@ -106,7 +106,7 @@ const instance = (object: string) => runInDurableObject(stub(object), (each) => 
 /** The Cloudflare calls that delete something, of the account API and of `cf-app`. */
 const deletes = async (object: string) => {
   const kitshn = await instance(object);
-  return [...kitshn.account.calls, ...kitshn.workerCalls].filter((call) => call.startsWith("DELETE"));
+  return [...kitshn.account.calls, ...kitshn.workers.calls].filter((call) => call.startsWith("DELETE"));
 };
 const driverOf = async (object: string, cardId: string) =>
   (await inDb(object, (sql) => getCard(sql, cardId)))?.capabilities.workload?.config["driver"];

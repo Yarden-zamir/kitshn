@@ -634,8 +634,6 @@ describe("recovering a command", () => {
         "x-kitshn-request-id": "one",
         [INPUT_HEADER]: JSON.stringify({
           cardId: "worker",
-          jwt: "fixture",
-          contentType: "multipart/form-data; boundary=test",
         }),
       },
     });
@@ -3100,10 +3098,11 @@ describe("raw upload approval boundary", () => {
   for (const { name, input, original, replacement, result } of [
     {
       name: "cf-app.assets_upload",
-      input: { cardId: "worker", jwt: "fixture", contentType: "multipart/form-data; boundary=test" },
-      original: '--test\r\nContent-Disposition: form-data; name="asset"\r\n\r\nYQ==\r\n--test--\r\n',
-      replacement: '--test\r\nContent-Disposition: form-data; name="asset"\r\n\r\nYg==\r\n--test--\r\n',
-      result: { jwt: null },
+      input: { cardId: "worker" },
+      original:
+        '{"sha256":"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb","size":1,"type":"text/plain"}\na',
+      replacement: "b",
+      result: { done: true },
     },
   ]) {
     const upload = async (object: string, who: Who, body: string) => {
@@ -3115,8 +3114,22 @@ describe("raw upload approval boundary", () => {
       return response.json<OpAnswer>();
     };
 
+    const open = (object: string, caller: string) =>
+      inDb(object, (sql) =>
+        sql.exec(
+          `INSERT INTO deploy_starts(card_id,job,op,caller,plan,state,upload,upload_ends,at)
+           VALUES ('worker','job','cf-app.deploy',?,'p','staging','session',?1+9e5,?2) ON CONFLICT DO NOTHING`.replace(
+            "?1",
+            "?2",
+          ),
+          caller,
+          Date.now(),
+        ),
+      );
+
     it(name + " offers proof only if it unlocks direct upload", async () => {
       const object = await seed();
+      await open(object, "bob");
       const grant = (asks: string | null) =>
         inDb(object, (sql) =>
           putWire(sql, wire("proof", { who: "bob", needsPasskey: true, asks, ops: [name] })),
@@ -3132,6 +3145,8 @@ describe("raw upload approval boundary", () => {
 
     it(name + " accepts directly permitted uploads", async () => {
       const object = await seed();
+      await open(object, "ana");
+      await runInDurableObject(stub(object), (instance) => instance.workers.session("session"));
       expect(await upload(object, "ana", original)).toMatchObject({ ok: true, data: result });
     });
 
@@ -4239,7 +4254,7 @@ describe("plugin ops", () => {
     });
     expect(deployed.body).toEqual({
       ok: true,
-      data: { script: "worker", observedVersion: "12345678-aaaa-bbbb-cccc-123456789012" },
+      data: { script: "worker", observedVersion: "12345678-aaaa-bbbb-cccc-000000000001" },
     });
     const jobs = await inDb(current, (sql) =>
       sql.exec("SELECT kind, card_id, caller, state FROM jobs").toArray(),
@@ -8978,13 +8993,15 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
     // The stranger sees jobs of the place `vps`, but snoozed them.
     await mute(object, "stranger", "job", Date.now() + HOUR);
 
-    // A deploy that names a KV namespace with no storage fails inside its job. Only ana reaches the card `worker`.
+    // A script that Cloudflare refuses fails inside its job. Only ana reaches the card `worker`.
+    await runInDurableObject(stub(object), (instance) => {
+      instance.workers.fail = { at: "PUT ", status: 400 };
+    });
     const failed = await op(object, "ana", "cf-app.deploy", {
       cardId: "worker",
       module: "export default {};",
-      kv: ["CACHE"],
     });
-    expect(failed.body.error?.code).toBe("invalid");
+    expect(failed.body.ok).toBe(false);
     const pushes = () => runInDurableObject(stub(object), (instance) => [...instance.pushes]);
     await until(async () => (await pushes()).length === 2);
     const jobId = await inDb(

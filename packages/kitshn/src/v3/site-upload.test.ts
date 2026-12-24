@@ -166,7 +166,7 @@ describe("edge Site upload", () => {
     expect(attemptsOf(paths[17]!)).toBe(SITE_UPLOAD_ATTEMPTS);
     expect(uploads()).toHaveLength(40 + 1 + 2 + 3);
     expect(sleeps.sort((a, b) => a - b)).toEqual([250, 250, 250, 1000, 1000, 4000]);
-    expect(err.join("\n")).toContain(`release.upload of ${paths[17]} failed (`);
+    expect(err.join("\n")).toContain(`The upload of ${paths[17]} failed (`);
     expect(err.join("\n")).toContain("Retry 4 of 4 in 4000 ms.");
     expect(timeline.indexOf("activate")).toBe(timeline.length - 1);
   });
@@ -177,7 +177,7 @@ describe("edge Site upload", () => {
     expect(code).toBe(EXIT.failed);
     expect(attemptsOf(paths[3]!)).toBe(SITE_UPLOAD_ATTEMPTS);
     expect(err.join("\n")).toContain(
-      `release.upload of ${paths[3]} failed after ${SITE_UPLOAD_ATTEMPTS} attempts (release.upload: kitshn answered HTTP 502`,
+      `The upload of ${paths[3]} failed after ${SITE_UPLOAD_ATTEMPTS} attempts (release.upload: kitshn answered HTTP 502`,
     );
     expect(activated()).toBe(false);
   });

@@ -1021,7 +1021,9 @@ async function deployWorker(
   // The token of an upload can end before a slow upload does. Cloudflare keeps the files, so another round is short.
   for (let round = 0; round < 3; round++) {
     let answer = await send();
-    if (approvalMs !== null && !answer.ok && "askId" in answer && !answer.identityRequest)
+    // GitHub Actions does not wait: kitshn starts the run again after the approval.
+    const waits = approvalMs !== null && io.env["GITHUB_ACTIONS"] !== "true" && !hasOidc(io.env);
+    if (waits && !answer.ok && "askId" in answer && !answer.identityRequest)
       answer = await waitForApproval(target)(name, answer, {
         ms: approvalMs,
         send,

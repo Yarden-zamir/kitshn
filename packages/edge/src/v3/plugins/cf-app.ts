@@ -343,8 +343,20 @@ const must = <T extends object | string | null>(value: T): Exclude<T, { readonly
 
 /** What Cloudflare gets with the script. It refuses what Cloudflare would, so that happens before anybody is asked. */
 function metadataOf(
-  { cardId: _card, module: _code, hostnames: _hosts, crons: _crons, secrets, assets, ...app }: typeof DeployInput.Type,
-  given: { readonly kv: ReadonlyMap<string, string>; readonly access: AppAccess; readonly jwt: string | null },
+  {
+    cardId: _card,
+    module: _code,
+    hostnames: _hosts,
+    crons: _crons,
+    secrets,
+    assets,
+    ...app
+  }: typeof DeployInput.Type,
+  given: {
+    readonly kv: ReadonlyMap<string, string>;
+    readonly access: AppAccess;
+    readonly jwt: string | null;
+  },
 ) {
   const { runWorkerFirst } = assets ?? {};
   return must(
@@ -353,7 +365,9 @@ function metadataOf(
         main: "worker.js",
         compatibilityDate: DEFAULT_COMPATIBILITY_DATE,
         ...app,
-        ...(assets ? { assets: { folder: ".", ...(runWorkerFirst === undefined ? {} : { runWorkerFirst }) } } : {}),
+        ...(assets
+          ? { assets: { folder: ".", ...(runWorkerFirst === undefined ? {} : { runWorkerFirst }) } }
+          : {}),
       },
       {
         kv: given.kv,
@@ -658,7 +672,9 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
       let id = config.kv!.get(cardId, name);
       if (id === null) {
         const title = `${script}-${name}`.slice(0, 64);
-        ({ id } = await config.api.call<{ id: string }>("POST", `${account}/storage/kv/namespaces`, { title }));
+        ({ id } = await config.api.call<{ id: string }>("POST", `${account}/storage/kv/namespaces`, {
+          title,
+        }));
         config.kv!.put(cardId, name, id);
       }
       stores.set(name, id);

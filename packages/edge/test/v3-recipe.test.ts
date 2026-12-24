@@ -1881,7 +1881,7 @@ describe("Worker deployment through a phone decision", () => {
       );
       putWire(sql, wire("w-api", { targetKind: "card", targetId: cardId, who: "bob", asks: "approvers" }));
     });
-    const uploads = () => runInDurableObject(stub(object), (instance) => instance.workerUploads.slice());
+    const uploads = () => runInDurableObject(stub(object), (instance) => instance.workers.uploads.slice());
     const module = 'export default { fetch() { return new Response("v1") } }';
     const deploy = (bytes: string) => op(object, bob, "cf-app.deploy", { cardId, module: bytes });
     const asked = await deploy(module);
@@ -1922,7 +1922,7 @@ describe("Worker deployment through a phone decision", () => {
     expect(receipt).toMatchObject({
       op: "cf-app.deploy",
       outcome: "confirmed",
-      result: { script: "kitshn-api", observedVersion: "12345678-aaaa-bbbb-cccc-123456789012" },
+      result: { script: "kitshn-api", observedVersion: "12345678-aaaa-bbbb-cccc-000000000001" },
     });
     expect(await read()).toMatchObject({ used: true, nextAction: { kind: "verify", reason: "consumed" } });
     expect(await uploads()).toEqual([{ path: "/accounts/acct/workers/scripts/kitshn-api", module }]);

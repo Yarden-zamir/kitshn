@@ -68,7 +68,8 @@ async function* parts(key: Uint8Array, body: ReadableStream<Uint8Array>, boundar
   };
   while (held.length > 0 || (await more())) {
     let end: number;
-    while ((end = held.indexOf(10)) < 0) if (held.length > 1000 || !(await more())) throw new Error("wrong file");
+    while ((end = held.indexOf(10)) < 0)
+      if (held.length > 1000 || !(await more())) throw new Error("wrong file");
     const head = Schema.decodeUnknownSync(Head)(Buffer.from(held.subarray(0, end)).toString());
     held = held.subarray(end + 1);
     const name = nameOf(key, head);
