@@ -37,8 +37,8 @@ SCRIPT=kitshn
 BUNDLE=${KITSHN_BUNDLE:-https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-edge.tar.gz}
 COMPATIBILITY_DATE=2026-10-20
 MFA='{"allowed_authenticators":["biometrics","security_key"],"session_duration":"24h"}'
-# K-1202: an account API token with every permission. TOKEN_LINK here is the one copy of the permission list.
-TOKEN_LINK='https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=%5B%7B%22key%22%3A%22e086da7e2179491d91ee5f35b3ca210a%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22f7f0eda5697f475c90846e879bab8666%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22bf7481a1826f439697cb59a20b22293e%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%2282c075da3f4647a2a03becd0fe240f8a%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%221e13c5124ca64b72b1969a67e8829049%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22bfe0d8686a584fa680f4c53b5eb0de6d%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22a1c0fec57cf94af79479a6d827fa518c%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%224e5fd8ac327b4a358e48c66fcbeb856d%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22b05b28e839c54467a7d6cba5d3abb5a3%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22c07321b023e944ff818fec44d8203567%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22b89a480218d04ceb98b4fe57ca29dc1f%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22c8fed203ed3043cba015a93ad1616f1f%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%224755a26eedb94da69e1066d98aa820be%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%2228f4b596e7d643029c524985477ae49a%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%2206f0526e6e464647bd61b63c54935235%22%2C%22type%22%3A%22edit%22%7D%5D&name=kitshn'
+# K-1202: an account API token with every permission that kitshn uses. The page site/install has the same link.
+TOKEN_LINK='https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=%5B%7B%22key%22%3A%22e086da7e2179491d91ee5f35b3ca210a%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22f7f0eda5697f475c90846e879bab8666%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22bf7481a1826f439697cb59a20b22293e%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%2282c075da3f4647a2a03becd0fe240f8a%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%221e13c5124ca64b72b1969a67e8829049%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22bfe0d8686a584fa680f4c53b5eb0de6d%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22a1c0fec57cf94af79479a6d827fa518c%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%224e5fd8ac327b4a358e48c66fcbeb856d%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22b05b28e839c54467a7d6cba5d3abb5a3%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22c07321b023e944ff818fec44d8203567%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22b89a480218d04ceb98b4fe57ca29dc1f%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22c8fed203ed3043cba015a93ad1616f1f%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%224755a26eedb94da69e1066d98aa820be%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%2228f4b596e7d643029c524985477ae49a%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%229c88f9c5bce24ce7af9a958ba9c504db%22%2C%22type%22%3A%22read%22%7D%5D&name=kitshn'
 
 say() { printf '%s\n' "$*"; }
 # changed: a change that stays when the update goes back. changed_worker: a change that goes with the version.
@@ -1750,23 +1750,6 @@ for host in $custom_hosts; do
       "$(jq -nc --arg h "$host" --arg z "$ZONE" --arg s "$SCRIPT" '{hostname:$h,zone_id:$z,service:$s,environment:"production"}')" >/dev/null
     changed "$host now serves the Worker"
   fi
-done
-# K-412: the Worker keeps one Configuration Rule per zone that turns Browser Integrity Check off on private cards, so
-# scripts and machines reach them. The rule needs "Zone > Config Rules > Edit"; without it, the map shows a notification.
-zone_ids=$ZONE
-if [ -n "$ZONES_JSON" ]; then zone_ids="$zone_ids $(printf '%s' "$ZONES_JSON" | jq -r '.[]')"; fi
-for zone_id in $zone_ids; do
-  status=$(curl -sS -o "$WORK/out" -w '%{http_code}' "$API/zones/$zone_id/rulesets/phases/http_config_settings/entrypoint" \
-    -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" 2>&1) || status="no answer"
-  case "$status" in
-  200 | 404) kept "Configuration Rules of zone $zone_id (K-412)" ;;
-  401 | 403)
-    say "  warning: the token has no \"Zone > Config Rules > Edit\" on zone $zone_id, so private cards keep the"
-    say "           Browser Integrity Check, which refuses many scripts and machines (K-412). To add it, edit the token at"
-    say "           $TOKEN_PAGE, then Update token."
-    ;;
-  *) say "  warning: the check of the Configuration Rules of zone $zone_id failed ($status): $(jq -r '[.errors[]?.message] | join("; ")' "$WORK/out" 2>/dev/null || head -c 200 "$WORK/out")" ;;
-  esac
 done
 
 if [ -n "$COPY" ]; then
