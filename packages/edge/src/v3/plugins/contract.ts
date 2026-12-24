@@ -331,6 +331,12 @@ interface OpBase<I extends Schema.Top> {
    * (`key`) of an op that answers a Pass. The Pass binds that key instead.
    */
   readonly unbound?: readonly string[];
+  /**
+   * It only reads stored values, and an answer can get lost or be needed again: `kitshn deploy` reads the keys of an app
+   * in each run. So on several approvals the same caller may make exactly this call again for a day, while no stored
+   * value changed.
+   */
+  readonly readsValues?: true;
   /** Op names that `requires` may name, as is or with one more segment, instead of this op, such as `values.read`. */
   readonly requirementOps?: readonly string[];
 }

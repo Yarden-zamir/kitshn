@@ -302,6 +302,8 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
     steady(continuation && !call.command);
     return { ...call, argsHash: fingerprint(call.argsHash, continuation) };
   }
+  const originOf = (call: Call) =>
+    authority.source().origin(identity, s.auth.installation, bound(call, call.continuation));
   function start(call: Call, id?: string) {
     return s.store.transactionSync(() => {
       const { source, actor } = context();
@@ -497,12 +499,12 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
   return {
     start,
     /** Whether a request of exactly this call is open. */
-    waits: (call: Call) =>
-      requests.pending(
-        call.op,
-        authority.source().origin(identity, s.auth.installation, bound(call, call.continuation)),
-        s.now(),
-      ) !== null,
+    waits: (call: Call) => requests.pending(call.op, originOf(call), s.now()) !== null,
+    /** The request on which exactly this call ran within a day, if its people could still approve it. */
+    ran(call: Call) {
+      const id = requests.ran(call.op, originOf(call), s.now() - 24 * 60 * 60 * 1000);
+      return id !== null && requests.holds(id, s.now()) ? id : null;
+    },
     issueProof,
     take: (id: string) => requests.take(id, s.now()),
     submitProof,

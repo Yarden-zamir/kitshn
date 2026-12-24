@@ -1414,11 +1414,14 @@ describe("secrets and values under a share that needs two approvals", () => {
             expect(await send(f, name, input, requestId), name).toMatchObject({ ok: true, data });
             const read = await f.op("bot", "ask.read", { askId: asked.askId });
             expect(read.data).toMatchObject({ used: true });
-            // The approvals are used up, and nothing that kitshn keeps answers with the value.
             const again = await send(f, name, input, requestId);
-            expect(again, name).not.toMatchObject({ ok: true });
-            expect(JSON.stringify(again)).not.toContain(value);
-            expect(again.askId).not.toBe(asked.askId);
+            // Whoever got a value may read it again. Anything else asks again, and no kept answer holds the value.
+            if (name === "secrets.inject" || name.endsWith(".read"))
+              expect(again, name).toMatchObject({ ok: true, data });
+            else {
+              expect(again, name).not.toMatchObject({ ok: true });
+              expect(again.askId).not.toBe(asked.askId);
+            }
             expect(kept(f)).not.toContain(value);
           }
         }
@@ -1448,6 +1451,58 @@ describe("secrets and values under a share that needs two approvals", () => {
     const preview = await f.op("bot", "secrets.set", write({ preview: true }));
     expect(await text(f, preview)).toMatch(/preview value: true[^]*There is none now\./);
   });
+
+  /** A read on two approvals, which ran once. */
+  const readOnce = async (f: Fixture) => {
+    await store(f);
+    const read = () => f.op("bot", "secrets.inject", { cardId: "api", keys: ["TOKEN"] });
+    const got = { ok: true, data: { values: { TOKEN: SECRET } } };
+    const asked = await read();
+    await both(f, asked.askId);
+    expect(await read()).toMatchObject(got);
+    return { read, got, askId: asked.askId };
+  };
+
+  scenario("reads again for a day on the same approvals, and only exactly that", async (f) => {
+    const { read, got, askId } = await readOnce(f);
+    f.advance(DAY - HOUR);
+    expect(await read()).toMatchObject(got);
+    expect(await f.op("bot", "secrets.inject", { cardId: "api", keys: null })).toMatchObject(asks);
+    expect(await f.op("bot", "secrets.read", of("TOKEN"))).toMatchObject(asks);
+    // A repeat does not make the day longer.
+    f.advance(2 * HOUR);
+    const next = await read();
+    expect(next).toMatchObject(asks);
+    expect(next.askId).not.toBe(askId);
+  });
+
+  const ends: Record<string, (f: Fixture) => unknown> = {
+    "somebody replaced the value": (f) => store(f, { value: "newer" }),
+    "somebody wrote the same value again": (f) => store(f),
+    "the share is another one": (f) => f.share([approval("jo"), approval("kim")]),
+    "an approver lost their access": (f) => f.sql.exec("DELETE FROM wires WHERE id='jo'"),
+  };
+  for (const [why, change] of Object.entries(ends))
+    scenario(`does not read again when ${why}`, async (f) => {
+      const { read, askId } = await readOnce(f);
+      await change(f);
+      const next = await read();
+      expect(next.ok).toBe(false);
+      expect(JSON.stringify(next)).not.toContain(SECRET);
+      expect(next.askId).not.toBe(askId);
+    });
+
+  scenario(
+    "a deploy that reads its keys in each run asks once for the keys and once for the files",
+    async (f) => {
+      const { read, got } = await readOnce(f);
+      const asked = await f.deployWorker();
+      await both(f, asked.askId);
+      expect(await read()).toMatchObject(got);
+      expect(await f.deployWorker()).toMatchObject({ ok: true, data: { upload: expect.any(Array) } });
+      expect(f.requests()).toEqual(["consumed", "consumed"]);
+    },
+  );
 
   scenario("says before anybody approves that it will fail", async (f) => {
     for (const name of ["secrets.read", "secrets.delete"])

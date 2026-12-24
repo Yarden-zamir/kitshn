@@ -1722,6 +1722,7 @@ export function gate(
     tryOut?: (() => Graph) | undefined;
     /** The app of a deploy. */
     deploys?: SeveralCall["deploys"];
+    values?: string;
     /** The op's `joins` for this call. */
     joins?: () => readonly MemberId[];
     /** The op's `beforeAsk`: refuses what no approval of this call can grant, before any Ask or approval lookup. */
@@ -2248,6 +2249,7 @@ async function runPrepared(
             after,
             inputs,
             ...(sameCall ? { sameCall } : {}),
+            ...(call.op.readsValues ? { values: store.getMeta(sql, store.STORES_REVISION_KEY) ?? "" } : {}),
             ...(deploy?.plan ? { deploys: { cardId: same!.card_id } } : {}),
             ...(call.op.oneTimeReview
               ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash, caller.memberId) }

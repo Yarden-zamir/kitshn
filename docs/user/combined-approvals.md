@@ -34,7 +34,7 @@ A new app asks twice, once in its life: first for the app, then for its files. T
 
 A service can't ask several people yet either.
 
-A request for a secret or a value names the key, never the value. It says whether there is one now that gets replaced or deleted. If that changes before everybody answered, the same call asks again. Each approval lets the call run once. So a deploy from the command line that reads its keys from kitshn asks for the keys, then for the files, and then for the keys again, because each run of the command reads them. An answer with a value is never stored: if it gets lost, the same call asks again.
+A request for a secret or a value names the key, never the value. It says whether there is one now that gets replaced or deleted. If that changes before everybody answered, the same call asks again. Each approval lets the call run once. Only a call that reads may run again for a day, by the same caller and exactly as it was, until any stored value changes. So a deploy from the command line that reads its keys from kitshn asks once for the keys and once for the files. kitshn never stores an answer with a value.
 
 A person can still see the shared Rooms and Cards on the map. An agent sees them only through another share.
 

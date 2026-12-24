@@ -263,6 +263,8 @@ export function operationKernel(hooks: OperationHooks): Kernel {
 export type SeveralCall = Describing & {
   readonly tryOut?: (() => Graph) | undefined;
   readonly beforeAsk?: ((asks: boolean) => void) | undefined;
+  /** The version of all stored values, for a call that only reads them (`OpBase.readsValues`). */
+  readonly values?: string | undefined;
   /** The app of a deploy. */
   readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
 };
@@ -332,6 +334,18 @@ export function gateSeveral(
   if (!kernel.enabled() || !currentIdentity(sql, projection.identity))
     throw new OpFailure("refused", "Identity operations are unavailable.");
   const adapter = requestAdapter(s, kernel, { identity: projection.identity, login: hooks.login });
+  const { values } = call;
+  if (values !== undefined && caller.memberId !== EVERYONE_MEMBER_ID) {
+    const id = adapter.ran({ op, argsHash: call.hash });
+    const ran = id && operationReference(sql, id);
+    // They have these values already, so nobody learns more.
+    if (
+      ran &&
+      ran.values === values &&
+      canonicalJson(ran.review.spec.requirements) === canonicalJson(call.requirements)
+    )
+      return { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null };
+  }
   const outcome = explained(() =>
     s.store.transactionSync(() => {
       const started = adapter.start(
@@ -391,7 +405,15 @@ export function gateSeveral(
     id,
     approval: null,
     page: { spec, readers },
-    use: () => explained(() => adapter.take(id)),
+    use() {
+      explained(() => adapter.take(id));
+      if (values !== undefined)
+        sql.exec(
+          "UPDATE request_operation_refs SET projection=json_set(projection,'$.values',?) WHERE parent=?",
+          values,
+          id,
+        );
+    },
     again,
   };
 }

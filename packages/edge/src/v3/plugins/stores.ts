@@ -648,6 +648,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
         key: decides(secret ? "Reads the secret" : "Reads the value"),
         cardId: meets(secret, null, FAILS),
       },
+      readsValues: true,
       after: secret ? KEEPS : READS,
       async run(context, input) {
         return { value: await valueFor(context, input.cardId, input.key, secret) };
@@ -777,6 +778,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
           ),
           skipBlocked: details.when("Leaves out what a preview may not read."),
         },
+        readsValues: true,
         after: KEEPS,
         async run(context, input) {
           const values: Record<string, string> = {};
@@ -1025,6 +1027,7 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
           previewStores: details("Previews take", swapText),
           given: details("Has already", givenKeys),
         },
+        readsValues: true,
         after: KEEPS,
         async run(context, input) {
           const bindings = apps.bindings(input.cardId);

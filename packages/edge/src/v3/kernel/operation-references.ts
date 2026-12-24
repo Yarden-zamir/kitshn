@@ -28,7 +28,13 @@ export interface Described {
   place?: CardId;
 }
 /** `run`: the workflow run that asks, which kitshn starts again after the approvals. */
-export type Projection = { identity: Identity; review: Described; run?: Omit<Run, "attempt"> };
+export type Projection = {
+  identity: Identity;
+  review: Described;
+  run?: Omit<Run, "attempt">;
+  /** The version of all stored values that a read got (`OpBase.readsValues`). */
+  values?: string;
+};
 export const isDeploy = (name: string) => deployOperations.some((op) => op === name);
 /** Whether this kernel keeps the requests of an operation. Sharing and the verification settings have a review of their own. */
 export const keepsRequest = (name: string) =>
