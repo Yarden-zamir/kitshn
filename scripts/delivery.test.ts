@@ -323,6 +323,17 @@ test("a commit gets the same checks from a Mac and from GitHub, and a Mac never 
     `\${{ github.event_name == 'pull_request' && ${head} == github.repository }}`,
   );
   expect(parts.packages!.run).toContain("--filter '!@kitshn/daemon'");
+  // What `edge` leaves out runs in the job `linux`, whose commands name the start of each path.
+  const left = [...parts.edge!.run.matchAll(/--exclude '(.+?)'/g)].map(([, glob]) => new Bun.Glob(glob!));
+  const linux = edge.jobs.linux!.steps.flatMap(({ run }) =>
+    run?.startsWith("pnpm --filter @kitshn/edge ")
+      ? run.split(" ").filter((word) => word.startsWith("src/"))
+      : [],
+  );
+  const files = [...new Bun.Glob("src/**/*.test.ts").scanSync(join(root, "packages/edge"))];
+  const only = files.filter((file) => left.some((glob) => glob.match(file)));
+  expect(only.length).toBeGreaterThan(0);
+  expect(only.filter((file) => !linux.some((start) => file.startsWith(start)))).toEqual([]);
   expect(JSON.stringify(edge.jobs.linux)).toContain("pnpm --filter @kitshn/daemon run test");
 });
 

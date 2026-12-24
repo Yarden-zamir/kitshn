@@ -24,7 +24,9 @@ export const parts: Readonly<Record<string, Part>> = Object.fromEntries<Part>([
     "browser",
     2,
     2,
-    (shard) => `pnpm --filter @kitshn/ui overflow --shard ${shard} && pnpm --filter @kitshn/ui site-worker`,
+    (shard) =>
+      `pnpm --filter @kitshn/ui overflow --shard ${shard}` +
+      (shard.startsWith("1/") ? " && pnpm --filter @kitshn/ui site-worker" : ""),
   ),
   ...shards("workers", 5, 1.5, (shard) => `KITSHN_WORKER_SHARD=${shard} pnpm --filter @kitshn/edge run test`),
   [
@@ -41,7 +43,7 @@ export const parts: Readonly<Record<string, Part>> = Object.fromEntries<Part>([
     {
       takes: 2,
       run: `pnpm --filter @kitshn/edge run test --project node --maxWorkers=2 \\
-        --exclude '**/install*.test.ts' --exclude '**/update.test.ts' --exclude '**/whole-way*'`,
+        --exclude 'src/v3/install*.test.ts' --exclude 'src/v3/update.test.ts' --exclude 'src/v3/whole-way*.test.ts'`,
     },
   ],
   // Two versions of workerd in the lockfile mean that the tests and `wrangler dev` run different runtimes.
@@ -72,16 +74,15 @@ async function runAll(names: readonly string[]) {
       const since = performance.now();
       // Side by side their lines would mix, so each part shows what it printed when it ends, and only if it failed.
       const stream = alone ? "inherit" : "pipe";
-      const child = spawn("sh", ["-c", command], { stdio: ["ignore", stream, stream] });
+      // Nobody reads a note behind the name of a package.
+      const env = { ...process.env, PNPM_CONFIG_REPORTER_HIDE_PREFIX: "true" };
+      const child = spawn("sh", ["-c", command], { env, stdio: ["ignore", stream, stream] });
       const printed: Buffer[] = [];
       for (const each of [child.stdout, child.stderr]) each?.on("data", (data: Buffer) => printed.push(data));
       child.on("close", (code) => {
         free += takes;
         if (code !== 0) {
-          // pnpm writes the name of the package before a note, and then nobody reads it as a note.
-          const log = Buffer.concat(printed)
-            .toString("utf8")
-            .replaceAll(/^\S+ \S+: (?=::)/gm, "");
+          const log = Buffer.concat(printed).toString("utf8");
           console.log(log);
           const end = log
             .trimEnd()
@@ -106,6 +107,7 @@ async function runAll(names: readonly string[]) {
     await Promise.all(now);
   };
   await more();
+  if (waiting.length > 0) throw new Error(`These parts did not run: ${waiting.join(", ")}`);
 
   if (alone) return failed.length === 0;
   for (const { name, end } of failed) console.log(`\nThe end of ${name}:\n${end}`);

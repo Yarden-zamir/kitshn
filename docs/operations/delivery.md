@@ -2,10 +2,10 @@
 
 ## Check the candidate
 
-The [release workflow](../../.github/workflows/edge.yml) runs on pull requests, merge groups and pushes to the default branch. A pull request to this repository has two required checks:
+The [release workflow](../../.github/workflows/edge.yml) runs on pull requests and pushes to the default branch. A pull request to this repository has two required checks:
 
 - **`kitshn / checks`** runs [the parts of `scripts/checks.ts`](../../scripts/checks.ts) on a Mac of the owner, through [the recipe](../../kitshn.recipe.ts): static checks, the tests of all packages but the daemon, and the browser checks. It checks the head commit as it is, not merged with `main`. When no Mac can, kitshn starts [the same parts at GitHub](../../.github/workflows/checks.yml).
-- **`kitshn v3 checks`** runs at GitHub, on the revision combined with `main`. It requires success from source selection, the tests that no Mac runs (the daemon, Docker and the installer), planning and packaging. On `main`, and for a pull request from a fork, it also requires all the parts above.
+- **`kitshn v3 checks`** runs at GitHub, on the revision combined with `main`. It requires success from source selection, the tests that no Mac runs (the daemon, Docker, the installer, the updater and the delivery scripts), planning and packaging. On `main`, and for a pull request from a fork, it also requires all the parts above.
 
 kitshn runs no code of a fork, so a pull request from one never gets `kitshn / checks`. The owner merges it with the bypass of the rule, and only when `kitshn v3 checks` is green.
 
