@@ -98,7 +98,7 @@ import {
 } from "./passes.ts";
 import { parsePublicKey } from "./ssh.ts";
 import { seesCard } from "./stats.ts";
-import { openJobs, openWork, seesJob, type MachineUpdate } from "./waits.ts";
+import { goesOn, openJobs, openWork, seesJob, type MachineUpdate } from "./waits.ts";
 
 /** The card kind of the `ports` machine plugin, which `ports.connect` targets. */
 export const PORT_KIND = "port";
@@ -681,10 +681,11 @@ function planOf(
       const requirements = [need(card.id, def.level, op)];
       // Only what the machine itself calls open now: the caller names no other Job, and closes nothing that they did
       // not read about. What ended meanwhile needs no close.
-      const closing = () =>
+      const asked = () =>
         openJobs(sql, card.id, runtime.update(card.id)?.open ?? []).filter(({ jobId }) =>
           input.jobIds.includes(jobId as JobId),
         );
+      const closing = () => asked().filter(({ job }) => !goesOn(job));
       const work = closing();
       // No name of a person: whoever approves may not see their work. What the caller cannot see only counts.
       const named = work.flatMap(({ jobId, job, follows }) =>
@@ -714,6 +715,8 @@ function planOf(
           const why = runtime.update(card.id)?.why;
           if (why === "unsaid") throw invalid("This machine is too old to say what its update waits for.");
           if (why === undefined || why === "failed") throw invalid("No update waits on this machine.");
+          if (closing().length === 0 && asked().length > 0)
+            throw invalid("Only a deploy runs there. It goes on, and the update starts by itself after it.");
         },
         write: () => {
           const sent = closing();
@@ -868,6 +871,10 @@ function planOf(
         session: null,
         check: () => {
           if (!runtime.connected(placeId)) throw offline(placeId);
+          if (op === "jobs.stop" && goesOn(job) && ACTIVE_JOB_STATES.some((state) => state === job.state))
+            throw invalid(
+              "A deploy does not stop, because its app could stay half replaced. Wait for its end.",
+            );
         },
         write: () => {
           if (op !== "jobs.stop") return;
