@@ -16,7 +16,7 @@ import {
   rmSync,
   writeSync,
 } from "node:fs";
-import type { Server as HttpServer } from "node:http";
+import type { Server as HttpServer, ServerResponse } from "node:http";
 import { type Server, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -184,28 +184,46 @@ function reap(children: Set<number>) {
 /** Whether the old version left this place open. */
 export const holds = (place: Place) => listeners.has(keyOf(place));
 
+interface RequestState {
+  /** The requests without a whole answer. */
+  open: number;
+  /** Bytes came of a request that the server does not know yet. */
+  started: boolean;
+  /** When the last one began. */
+  since: number;
+  answer?: ServerResponse;
+}
+
 /** Follows the requests of an HTTP server, to tell a connection that rests from one that works. */
 export class Requests {
-  /** `since`: when the first byte of the request came. */
-  readonly #sockets = new Map<Socket, { open: number; started: boolean; since: number }>();
+  readonly #sockets = new Map<Socket, RequestState>();
 
   constructor(server: HttpServer) {
     server.on("connection", (socket: Socket) => {
-      const state = { open: 0, started: false, since: 0 };
+      const state: RequestState = {
+        open: 0,
+        started: false,
+        since: 0,
+      };
       this.#sockets.set(socket, state);
-      socket.on("data", () => {
-        if (!state.started && state.open === 0) state.since = performance.now();
+      // Before the server reads them. They belong to the next request once the last answer is written, and that can be
+      // before it counts as closed.
+      socket.prependListener("data", () => {
+        if (state.started || (state.open > 0 && state.answer?.writableEnded !== true)) return;
         state.started = true;
+        state.since = performance.now();
       });
       socket.once("close", () => this.#sockets.delete(socket));
     });
     server.on("request", (request, response) => {
       const state = this.#sockets.get(request.socket);
       if (state === undefined) return;
+      state.started = false;
+      state.since = performance.now();
+      state.answer = response;
       state.open += 1;
       response.once("close", () => {
         state.open -= 1;
-        state.started = false;
         // At once: the next request on this connection is for the next version.
         takeResting(closing.values());
       });
