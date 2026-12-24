@@ -994,6 +994,26 @@ describe("an app that turns into a Site under a share that needs two approvals",
     expect(f.requests()).toEqual(["consumed"]);
   });
 
+  scenario("ends a Compose app the same way, and keeps its volumes", async (f) => {
+    const deploy = { activeRelease: "20261224100000-1a2b", retainedReleases: [], strategy: "recreate" };
+    const capabilities = { workload: { driver: "compose", hostnames: ["app.example.com"], deploy } };
+    putCard(f.sql, card("app", { roomId: "garden", placeId: "box", capabilities }));
+    const site = f.releaseOf("app", { move: true, hostnames: ["app.example.com"] });
+    const asked = await site.deploy();
+    expect(asked).toMatchObject(asks);
+    const { effects } = (await f.view("jo", asked.askId!))!;
+    expect(effects.join("\n")).toMatch(/compose → site on kitshn itself.*\nRetire Compose/);
+    expect(effects).toContain("Keep the volumes.");
+    await both(f, asked.askId);
+    const { revision } = (await site.deploy()).data;
+    await site.upload(revision);
+    expect(await site.activate(revision)).toMatchObject({ ok: true, data: { state: "routing" } });
+    expect(f.sites.calls).not.toContain("compose.retire_release");
+    site.route();
+    expect(await site.activate(revision)).toMatchObject({ ok: true, data: { state: "confirmed" } });
+    expect(f.sites.calls.filter((name) => name === "compose.retire_release")).toHaveLength(1);
+  });
+
   scenario("asks again when the app from before is another one", async (f) => {
     const site = mover(f);
     const asked = await site.deploy();
