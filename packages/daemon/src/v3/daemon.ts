@@ -1151,7 +1151,7 @@ function capMacLogs(home: string, log: (text: string) => void) {
       if (capLogFile(macLogFile(home, service)))
         log(`the ${service} log passed 5 MB and moved to its .1 file`);
     } catch (error) {
-      log(`the ${service} log was not capped: ${String(error)}`);
+      log(`the ${service} log could not move to its .1 file: ${String(error)}`);
     }
 }
 
