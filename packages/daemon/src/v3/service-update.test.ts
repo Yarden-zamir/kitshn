@@ -445,6 +445,21 @@ describe.skipIf(process.platform === "win32")("the output of an app", () => {
     expect(log()).toBe("first\nsecond\n");
   }, 20_000);
 
+  it("cuts a log without a line break, such as a progress bar", async () => {
+    const { said, log } = daemon(`
+      import {writeFileSync} from "node:fs";
+      const {call,status}=make();
+      await call("apply",{command:${script('while [ ! -e go ]; do sleep 0.01; done; printf "new"')},restart:"never"});
+      writeFileSync(data+"/apps/bot/logs/service.masked.log","50%\\r".repeat(600*1024));
+      writeFileSync(data+"/apps/bot/data/go","");
+      while((await status()).state==="running") await Bun.sleep(5);
+      say("end",true);`);
+    await said("1 end");
+    expect(log().length).toBeGreaterThanOrEqual(1024 * 1024);
+    expect(log().length).toBeLessThanOrEqual(1024 * 1024 + 3);
+    expect(log().endsWith("50%\rnew")).toBe(true);
+  }, 10_000);
+
   it("retains a whole line starting exactly 1 MiB before the new end", async () => {
     const { said, log } = daemon(`
       import {writeFileSync} from "node:fs";

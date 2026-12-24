@@ -116,8 +116,9 @@ export function serviceActionContext(data: string, cardId: CardId) {
 function trimSpool(file: string) {
   if (!existsSync(file) || statSync(file).size <= 2 * SPOOL_KEEP_BYTES) return;
   const bytes = readFileSync(file);
-  const before = bytes.byteLength - SPOOL_KEEP_BYTES - 1; // A line can begin exactly at the cut.
-  writeFileSync(file, bytes.subarray(bytes.indexOf(10, before) + 1), { mode: 0o600 });
+  const cut = bytes.byteLength - SPOOL_KEEP_BYTES;
+  // A line can begin exactly at the cut. Without a line break, such as in a progress bar, it cuts there too.
+  writeFileSync(file, bytes.subarray(bytes.indexOf(10, cut - 1) + 1 || cut), { mode: 0o600 });
 }
 
 export interface ServicePluginOptions {
