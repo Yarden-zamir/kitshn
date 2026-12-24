@@ -125,7 +125,10 @@ export function inspectReleases(
       : requests?.holds(plan!.combinedId!));
     if (verdict.verdict === "refuse" && !holds) {
       if (verdict.reason === "missing" && verdict.passkeyHelps) {
-        if (input.requestId) throw new PluginError("passkey", "Confirm with your passkey to continue.");
+        if (input.requestId)
+          throw new PluginError("passkey", "Confirm with your passkey to continue.", [
+            { ...target, level: "control" },
+          ]);
         result.push({
           requestId,
           cardId: null,

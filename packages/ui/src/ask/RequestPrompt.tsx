@@ -358,9 +358,20 @@ function Review(props: RequestPromptProps) {
     >
       {(verifies || foreign) && !disowning && (
         <p className="decision-note request-line">
-          {verifies
-            ? "Only verify a request that you started."
-            : "Another login of yours started this request."}
+          {!verifies ? (
+            "Another login of yours started this request."
+          ) : request.login?.minutes ? (
+            <span>
+              For {request.login.minutes} minutes after this,{" "}
+              <strong>
+                <RequestText value={request.originDevice ?? "that login"} />
+              </strong>
+              , signed in {since(request.login.since)}, needs no other verification. Only verify a request
+              that you started.
+            </span>
+          ) : (
+            "Only verify a request that you started."
+          )}
           {foreign && (
             <Button size="sm" onClick={() => disown(true)}>
               This wasn’t me

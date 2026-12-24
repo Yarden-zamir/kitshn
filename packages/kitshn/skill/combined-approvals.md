@@ -87,6 +87,8 @@ Who passes a share on can turn the choice off, but not on.
 
 You can start something on one device and verify it on any other device where you are signed in. The request names the login that it comes from, such as "Chrome on a Mac", and when that login began. The login names itself, so take it as a hint.
 
+If your share needs a passkey, the command line asks for it this way: it prints a link and waits. Open the request on your phone or in your browser, select **Verify** and use your passkey. The command then goes on by itself. For ten minutes after that, this login needs no other verification, so a whole deploy takes one touch. The page says this above the button and names the login. It counts for no other login, no agent and no answer to a request of somebody else. A share that asks for more, such as a shorter time, still asks. Signing out, revoking the login and Pause end it. What an owner does in person, such as turning combined approvals on, works only in the map. `kitshn login --passkey` is not needed any more.
+
 If you did not start the request, select **This wasn't me** and confirm. kitshn closes the request and signs that login out. History records under Access that you closed a request, without the name of the login. This works on every open request that another login of yours started, whoever still has to answer it. If both logins use the same Cloudflare sign-in, you are signed out here too, and kitshn says so before you confirm. The button does not show in the login that sent the request.
 
 If you do not know that login, somebody else may be able to sign in as you. Change the password of the account that you sign in with too.

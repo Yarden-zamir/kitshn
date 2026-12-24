@@ -1,4 +1,4 @@
-import { deployOperations, identityMapOperations, isJsonObject, mapOperations, notAsked } from "@kitshn/core";
+import { deployOperations, isJsonObject, mapOperations } from "@kitshn/core";
 import type { OpInput, OpName, CardId, MemberId, Requirement } from "@kitshn/core";
 import { getMember } from "../db/store.ts";
 import type { Identity } from "../requests/planning.ts";
@@ -8,7 +8,6 @@ import type { Run } from "./run-restarts.ts";
 
 type LocalName = (typeof mapOperations)[number];
 export type DeployName = (typeof deployOperations)[number];
-export const supportsOperation = (name: string) => identityMapOperations.some((op) => op === name);
 export const isMapOperation = (name: string) => mapOperations.some((op) => op === name);
 export const isLocalCall = (call: { op: OpName; input: unknown }): call is LocalCall =>
   isMapOperation(call.op);
@@ -32,13 +31,14 @@ export type Projection = {
   identity: Identity;
   review: Described;
   run?: Omit<Run, "attempt">;
+  /** Its verification opens every share of this login that takes a passkey, for as long as a passkey login counts. */
+  window?: true;
   /** Which stored values a read got: their version, and a digest of their sources (`OpBase.readsValues`). */
   values?: string;
 };
 export const isDeploy = (name: string) => deployOperations.some((op) => op === name);
-/** Whether this kernel keeps the requests of an operation. Sharing and the verification settings have a review of their own. */
-export const keepsRequest = (name: string) =>
-  !notAsked(name) && !["wire.set", "wire.delete", "identity.trust"].includes(name);
+/** Sharing and the verification settings have a review of their own. This kernel keeps every other request. */
+export const isSharing = (name: string) => ["wire.set", "wire.delete", "identity.trust"].includes(name);
 
 export type Asker = Pick<
   Caller,

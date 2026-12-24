@@ -2459,6 +2459,8 @@ export class ConnectBridge {
         }),
       ],
       beforeAsk: (_input: unknown, memberId: MemberId, asks: boolean) => {
+        if (configIssues.length > 0)
+          throw new PluginError("invalid", `The config of ${kind} does not fit its schema: ${issuesText}.`);
         // No approval gives an address that the card may not hold, so such a call never asks.
         if (addresses !== null) validateAddresses(memberId);
         // The page could not say what it does, and the machine would refuse it.
@@ -2515,11 +2517,6 @@ export class ConnectBridge {
               checkPlace();
               if (RELEASE_CALLS.has(name))
                 throw new PluginError("refused", "Only a Site release dispatches this operation.");
-              if (configIssues.length > 0)
-                throw new PluginError(
-                  "invalid",
-                  `The config of ${kind} does not fit its schema: ${issuesText}.`,
-                );
               const { memberId } = context.caller;
               validateAddresses(memberId);
               // The approval said which release starts, so the machine does not choose another one.

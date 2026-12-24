@@ -5,7 +5,13 @@
 import { askPerson, isPerson } from "./person-gate.ts";
 import { awaitsResume, endReturn, isAccessEdit, takesAwayOnly, WAITS_MESSAGE } from "./closed.ts";
 import { dailyLimit } from "../plan-limit.ts";
-import { isDeploy, isLocalCall, supportsOperation, type LocalCall } from "./operation-references.ts";
+import {
+  isDeploy,
+  isLocalCall,
+  isMapOperation,
+  operationReference,
+  type LocalCall,
+} from "./operation-references.ts";
 import {
   OtherMap,
   gateSeveral,
@@ -245,6 +251,8 @@ import { trustSettings } from "../db/identity-store.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { keepApprovals } from "./ask-keep.ts";
 import type { DeployRequests } from "./operation-requests.ts";
+import { provedLately } from "../identity/proof.ts";
+import { methods } from "../requests/evidence.ts";
 import {
   allSee,
   askNames,
@@ -370,6 +378,8 @@ export interface Caller {
   readonly passkey: boolean;
   /** When the passkey login was made. */
   readonly passkeyAt?: number;
+  /** The passkey is one of the last minutes (`provedLately`). It opens shares, and nothing that needs the person here. */
+  readonly lately?: true;
   /** The passkey login was not checked, so that Pause and the turn off of identity work without that check. */
   readonly passkeyUnchecked?: true;
   /** A pull request run (section 2.4). Plugin ops apply their preview rules to it. */
@@ -620,6 +630,8 @@ export interface OpOutcome {
         readonly requestRecovery?: "unavailable";
       };
   readonly events: readonly Broadcast[];
+  /** `OpFailure.verify`, for `verifyFirst` alone. */
+  readonly verify?: Verifying;
 }
 
 /** What plugin ops and live Ask handlers need. Without it, `runOp` knows the kernel ops only. */
@@ -689,11 +701,17 @@ type AnyCall = { [K in OpName]: { readonly op: K; readonly input: OpInput<K> } }
 /** An expected refusal. Thrown inside the op transaction, it also rolls the transaction back. */
 export class OpFailure extends Error {
   readonly code: OpError["code"];
-  constructor(code: OpError["code"], message: string) {
+  /** `verify`: what a passkey would open, or that only a person on the spot may do it. */
+  constructor(
+    code: OpError["code"],
+    message: string,
+    readonly verify?: Verifying,
+  ) {
     super(message);
     this.code = code;
   }
 }
+type Verifying = SeveralCall | readonly Requirement[] | "in person";
 
 const DURATIONS = { "15m": 15 * 60 * 1000, "1h": 60 * 60 * 1000, "24h": 24 * 60 * 60 * 1000, forever: null };
 
@@ -777,9 +795,7 @@ export async function runOp(
         caller.plugin ||
         caller.siteButton ||
         caller.cause ||
-        caller.preview ||
-        plugins.body ||
-        (name !== "command.status" && !supportsOperation(name))
+        caller.preview
       )
         throw new OpFailure("refused", "This operation or caller does not support identity requests.");
     }
@@ -798,20 +814,103 @@ export async function runOp(
       typeof deploys === "string" ? findStart(storage.sql, start, now)?.job : undefined,
     );
     if (replay) return replay;
-    if (identity?.parentId !== undefined) command?.goesOnWith(identity.parentId);
-    if (identity) caller = { ...caller, passkey: false };
-    const outcome = await dispatch(
-      storage,
-      command ? { ...caller, commandId: command.id } : caller,
-      name,
-      rawInput,
-      now,
-      command ? { ...plugins, command } : plugins,
-    );
+    // `verifyFirst` checks a verification of the caller itself.
+    if (identity?.parentId !== undefined && !operationReference(storage.sql, identity.parentId)?.window)
+      command?.goesOnWith(identity.parentId);
+    const run = (as: Caller) =>
+      dispatch(
+        storage,
+        command ? { ...as, commandId: command.id } : as,
+        name,
+        rawInput,
+        now,
+        command ? { ...plugins, command } : plugins,
+      );
+    // The call that a verification was for uses it itself, also when it comes with its own ID alone.
+    if (identity)
+      caller = {
+        ...caller,
+        ...(identity.parentId || command?.asked ? { passkey: false } : byPasskey(identity, name)),
+      };
+    let outcome = await run(caller);
+    const { result } = outcome;
+    if (identity?.login && !result.ok && "error" in result && result.error.code === "passkey") {
+      command?.finish(outcome);
+      outcome = await verifyFirst(storage, caller, name, rawInput, plugins, identity, command, outcome, run);
+    }
     return command ? command.finish(outcome) : outcome;
   } catch (error) {
     return { result: { ok: false, error: toOpError(error) }, events: [] };
   }
+}
+
+/** Whether a call decides for somebody. It takes a verification of its own, never one that was given for something else. */
+const decides = (name: string) => name === "ask.answer" || name.startsWith("client.");
+
+/** What the last verification of this login opens, as if it had signed in with a passkey then. */
+function byPasskey({ sessions, login }: OperationRequest, name: string) {
+  const proof = login && !decides(name) ? provedLately(sessions, login.sessionRef) : null;
+  if (!proof) return { passkey: false };
+  const graph = loadGraph(sessions.sql);
+  const { member } = sessions.current(login!.sessionRef);
+  // A share can take the passkey of Cloudflare and no other proof.
+  const refuses = ([id, wire]: [string, { readonly who: MemberId }]) =>
+    leavesOf(graph, wire.who).has(member as MemberId) &&
+    combinedRequirements(graph, id)?.some(
+      (row) => row.kind === "verification" && !row.methods.includes(methods[proof.method]),
+    );
+  if ([...reviewGraph(graph).wires].some(refuses)) return { passkey: false };
+  return { passkey: true, passkeyAt: proof.at, lately: true as const };
+}
+
+/**
+ * A call of a person that needs a passkey, from a program that has none. The person verifies on a device of theirs, and
+ * the same call then runs as if it had come with a passkey login.
+ */
+async function verifyFirst(
+  storage: Storage,
+  caller: Caller,
+  name: string,
+  rawInput: unknown,
+  plugins: PluginRun,
+  login: OperationRequest,
+  command: Command | undefined,
+  failed: OpOutcome,
+  run: (as: Caller) => Promise<OpOutcome>,
+): Promise<OpOutcome> {
+  const inMap = `${name} needs you in person, with your passkey. Do it in the map.`;
+  const refusal = { result: { ok: false, error: { code: "refused", message: inMap } }, events: [] } as const;
+  const { op } = plugins.registry.ops.get(name) ?? {};
+  const cardId = isRecord(rawInput) ? rawInput["cardId"] : undefined;
+  const onCard =
+    op && typeof cardId === "string"
+      ? [{ ...cardTarget(cardId as CardId), level: op.level, op: gateOf(name) }]
+      : null;
+  const needs = failed.verify ?? onCard;
+  if (!needs || needs === "in person" || decides(name)) return refusal;
+  const describe = async (requirements: readonly Requirement[]): Promise<SeveralCall> => {
+    const text = op
+      ? pluginAskText(loadGraph(storage.sql), { name, op, requirements }, rawInput).text
+      : requirementsText(name, requirements);
+    const hash = await askBinding(plugins.askKey, text, rawInput);
+    return { op: name, text, hash, requirements, after: UNSTATED };
+  };
+  const call = "op" in needs ? needs : await describe(needs);
+  const now = Date.now();
+  const proved = { caller: caller.memberId, passkey: true };
+  // Somebody else would have to approve it after that, and the map asks both at once.
+  if (
+    askableVerdict(loadGraph(storage.sql), proved, call.requirements, call.askable ?? [], now, call.share)
+      .verdict !== "run"
+  )
+    return refusal;
+  const gated = gateSeveral(login, caller, { ...call, window: true }, command);
+  if (gated?.kind === "ask") return gated.outcome;
+  if (!gated?.id) return refusal;
+  storage.transactionSync(() => gated.use(now));
+  command?.startAnew();
+  const at = login.login && provedLately(login.sessions, login.login.sessionRef)?.at;
+  return run({ ...caller, passkey: true, passkeyAt: at ?? now, lately: true });
 }
 
 async function dispatch(
@@ -853,7 +952,8 @@ async function dispatch(
     return await run(storage, caller, name, rawInput, now, plugins);
   } catch (error) {
     if (error instanceof AskPendingSignal) return error.outcome;
-    return { result: { ok: false, error: toOpError(error) }, events: [] };
+    const verify = error instanceof OpFailure || error instanceof PluginError ? error.verify : undefined;
+    return { result: { ok: false, error: toOpError(error) }, events: [], ...(verify ? { verify } : {}) };
   }
 }
 
@@ -1611,6 +1711,7 @@ const personNeeded = (op: string) =>
   new OpFailure(
     "passkey",
     `This needs a person with a passkey: call it on /op/passkey/${op}, or through a share that asks a person for approval.`,
+    "in person",
   );
 
 /**
@@ -1684,7 +1785,7 @@ function severalOf(
     // A request that exists is answered where it was made. Only a new one chooses.
     const keeps = (call: SeveralCall, rule: Rule) => {
       if (isMissing(rule) || command?.asked) return true;
-      if (verifies()) return !ordinaryWaits(sql, caller, call);
+      if (isMapOperation(op) && verifies()) return !ordinaryWaits(sql, caller, call);
       return severalWaits(login, caller, call);
     };
     return (call: SeveralCall, rule: Rule) =>
@@ -1810,12 +1911,22 @@ export function gate(
   }
   const asker = { caller: caller.memberId, passkey: caller.passkey };
   const rule = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, call.share);
-  const gated = rule.verdict === "run" ? null : several?.({ ...call, personPasskey: false }, rule);
+  // With a passkey alone it runs, so whoever calls verifies (`verifyFirst`), and nobody else is asked.
+  const verifies =
+    rule.verdict === "refuse" &&
+    rule.reason === "missing" &&
+    rule.passkeyHelps &&
+    askableVerdict(graph, { ...asker, passkey: true }, call.requirements, call.askable ?? [], now, call.share)
+      .verdict === "run";
+  const gated =
+    rule.verdict === "run" || verifies ? null : several?.({ ...call, personPasskey: false }, rule);
   if (gated) return gated;
   if (rule.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
     if (rule.reason === "missing" && rule.passkeyHelps) call.beforeAsk?.(false);
-    throw refusal(storage.sql, graph, caller.memberId, rule, call.op, now, call.share);
+    const refused = refusal(storage.sql, graph, caller.memberId, rule, call.op, now, call.share);
+    const verify = call.personPasskey ? "in person" : { ...call, personPasskey: false };
+    throw refused.verify ? new OpFailure(refused.code, refused.message, verify) : refused;
   }
   // A refused caller cannot learn which identities are managed. An Ask must still describe a possible change.
   const input = call.memberChange;
@@ -1833,7 +1944,8 @@ export function gate(
   )
     throw invalid(PROXY_TOKEN_REFUSAL);
   const lines = call.oneTimeReview?.();
-  const needsPerson = !!call.personPasskey && !(caller.passkey && isPerson(graph, caller.memberId));
+  const needsPerson =
+    !!call.personPasskey && !(caller.passkey && !caller.lately && isPerson(graph, caller.memberId));
   const personAsks =
     call.personPasskey === "asks" && rule.verdict === "run" && !isPerson(graph, caller.memberId);
   const verdict = personAsks ? askPerson(graph, call.requirements, now) : rule;
@@ -2110,6 +2222,7 @@ const pluginCaller = (caller: Caller, approvalId?: AskId): OpContext["caller"] =
   preview: caller.preview,
   passkey: caller.passkey,
   ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),
+  ...(caller.lately ? { lately: caller.lately } : {}),
   ...(caller.ask.noAsk ? { noAsk: true } : {}),
   ...(caller.oidcPr === undefined ? {} : { oidcPr: caller.oidcPr }),
   ...(caller.oidcHeadRef === undefined ? {} : { oidcHeadRef: caller.oidcHeadRef }),
@@ -2432,6 +2545,9 @@ export function startGoesOn(
     : combined()?.holds(start.approval) === true;
 }
 
+/** Each step of a release needs what its start needed. */
+const gateOf = (name: string) => (name.startsWith("release.") ? "release.deploy" : name);
+
 /** A handler that checks its card itself refuses in its own words. The caller's limited Wire only adds its reason. */
 function selfCheckedRefusal(
   sql: SqlStorage,
@@ -2445,8 +2561,7 @@ function selfCheckedRefusal(
   const id = isRecord(call.input) ? call.input["cardId"] : undefined;
   const graph = loadGraph(sql);
   if (typeof id !== "string" || !graph.cards.has(id as CardId)) return error;
-  // Each step of a release needs what its start needed.
-  const op = call.name.startsWith("release.") ? "release.deploy" : call.name;
+  const op = gateOf(call.name);
   const need: Requirement = { ...cardTarget(id as CardId), level: call.op.level, op };
   const verdict = evaluateRule(
     graph,
@@ -2627,7 +2742,11 @@ export function refusal(
       reason: verdict.reason === "grant-above-caller" ? "more-than-you-hold" : verdict.reason,
     });
   if (verdict.passkeyHelps)
-    return new OpFailure("passkey", `This op needs a passkey: retry on /op/passkey/${name}.`);
+    return new OpFailure(
+      "passkey",
+      `This op needs a passkey: retry on /op/passkey/${name}.`,
+      verdict.missing.map(({ requirement }) => requirement),
+    );
   const needs = verdict.missing.map(
     ({ requirement }) => `${requirement.level} on ${targetLabel(graph, viewer, requirement, now)}`,
   );
@@ -5185,6 +5304,8 @@ function execute(
       if (callerSession.passkeyUnchecked && !lockdown && pauseModeOf(sql) === "lockdown")
         throw new OpFailure("refused", "kitshn went into lockdown meanwhile. Nothing changed.");
       store.putMeta(sql, PAUSE_MODE_KEY, lockdown ? "lockdown" : paused ? "pause" : "off");
+      // After it, everybody verifies again.
+      if (paused && store.identityEnabled(sql)) sql.exec("DELETE FROM verification_proofs");
       if (lockdown) endDayApprovals(sql);
       if (!paused) {
         endReturn(sql, now);

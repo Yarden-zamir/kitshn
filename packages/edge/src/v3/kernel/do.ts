@@ -20,7 +20,7 @@ import {
   type TimedWire,
 } from "./external-projection.ts";
 import { uuid } from "../sharing/proposal.ts";
-import { keepsRequest, supportsOperation } from "./operation-references.ts";
+import { isMapOperation, isSharing } from "./operation-references.ts";
 import {
   requestStatus,
   deployRequests,
@@ -851,7 +851,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         if (
           !identity.enabled() ||
           actor.member !== caller.memberId ||
-          (parentId !== undefined && !keepsRequest(name))
+          (parentId !== undefined && (isSharing(name) || [READ_MAP, "state.access"].includes(name)))
         )
           throw new Error("Invalid identity dispatch");
 
@@ -881,14 +881,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               : policyAccess(s.sql, caller, now, input, map);
           return { result: { ok: true, data }, events: [] };
         }
-        if (name !== "command.status" && !supportsOperation(name)) {
-          // The ordinary kernel still owns unrelated operations. Its graph never grants more than the full policy.
-          // Never translate a reviewed Wire edit into an unreviewed legacy write.
-          if (name === "wire.set" || name === "wire.delete" || name === "identity.trust")
-            throw new Error("Unsupported identity operation");
-          // A deploy finds the request that it waited for by itself.
-          return this.op(caller, name, input, body, requestId);
-        }
+        // Never translate a reviewed Wire edit into an unreviewed legacy write.
+        if (isSharing(name)) throw new Error("Unsupported identity operation");
+        // It reads what is there and asks nobody.
+        if (requestsPassive(input, name)) return this.op(caller, name, input, body, requestId);
         return this.runOperation(caller, name, input, body, requestId, identity);
       },
     });
@@ -5350,7 +5346,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const automated =
       forwarded.value.verifier !== "person" &&
       postOp &&
-      (supportsOperation(opName) || (opName === "command.status" && !publicOp && !parentId)) &&
+      (publicOp ? isMapOperation(opName) : parentId !== undefined || opName === "command.status") &&
       requiresPolicyReader(sql)
         ? this.identityRuntime()
         : null;
@@ -5378,7 +5374,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       (parentId !== undefined && !automated) ||
       request.headers.has("Kitshn-Login") ||
       (postOp &&
-        (supportsOperation(opName) || forwarded.value.verifier !== "person") &&
+        forwarded.value.verifier !== "person" &&
         hasLoginCookie(request.headers) &&
         !!this.identityBindings()?.runtime);
     if (identityDispatch && forwarded.value.verifier !== "person")

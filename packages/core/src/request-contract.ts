@@ -48,10 +48,16 @@ export const RequestView = Schema.Struct({
   originDevice: Schema.NullOr(Schema.String),
   /**
    * When that login began, whether it is the one that reads this, and whether another one shares its Cloudflare sign-in
-   * with it, so that signing it out ends both.
+   * with it, so that signing it out ends both. `minutes`: how long a verification opens every share of that login that
+   * takes a passkey. Without it, a verification counts for this request only.
    */
   login: Schema.optionalKey(
-    Schema.Struct({ since: Schema.Number, current: Schema.Boolean, shared: Schema.Boolean }),
+    Schema.Struct({
+      since: Schema.Number,
+      current: Schema.Boolean,
+      shared: Schema.Boolean,
+      minutes: Schema.optionalKey(Schema.Number),
+    }),
   ),
   op: Schema.String,
   target: Schema.String,
