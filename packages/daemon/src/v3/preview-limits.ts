@@ -95,7 +95,7 @@ function divided(group: CardId, limits: PreviewLimits, count: number, why: strin
     mode: "compose-divided",
     cgroupParent: null,
     effective,
-    warning: `${why}, so the previews of ${group} do not share one cap. Each of the ${Math.max(1, count)} running previews gets an even share: ${describe(effective)}.`,
+    warning: `${why}, so the previews of ${group} do not share one limit. Each of the ${Math.max(1, count)} running previews gets an even share: ${describe(effective)}.`,
   };
 }
 

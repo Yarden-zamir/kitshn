@@ -1438,6 +1438,18 @@ describe("kitshn jobs and asks", () => {
     // The command itself ended with the codes that kitshn also uses.
     [{ state: "failed", exitCode: 3 }, 3, "failed with exit code 3."],
     [{ state: "failed", signal: "KILL" }, 137, "failed: signal KILL ended it."],
+    // The command passed, but its files did not get into the release.
+    [
+      { state: "failed", exitCode: 0, summary: "github.tagged: The build passed, but *.dmg found no file." },
+      EXIT.remote,
+      "failed: github.tagged: The build passed, but *.dmg found no file.",
+    ],
+    [{ state: "failed", exitCode: 7, summary: "npm" }, 7, "failed with exit code 7: npm"],
+    [
+      { state: "failed", signal: "KILL", summary: "It took too long." },
+      137,
+      "failed: signal KILL ended it. It took too long.",
+    ],
     [{ state: "failed", summary: "The disk is full." }, EXIT.remote, "failed: The disk is full."],
     [{ state: "canceled", signal: "TERM" }, 143, "was canceled."],
     [{ state: "canceled" }, EXIT.remote, "was canceled."],
@@ -2442,7 +2454,7 @@ describe("kitshn stats", () => {
     const text = lines.join("\n");
     expect(lines[0]).toBe("Photo library (web), last 6h (one point per 3m)");
     expect(text).toContain("Health  oom-killed (app)");
-    expect(text).toContain("Preview cap  1 CPU and 256 MiB for all previews of web (compose-divided)");
+    expect(text).toContain("Preview limit  1 CPU and 256 MiB for all previews of web (compose-divided)");
     expect(text).toContain("Warning  This darwin machine has no cgroup v2.");
   });
 

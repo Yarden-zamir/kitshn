@@ -445,12 +445,15 @@ export function repoPolicyFromBody(
   };
 }
 
+type TokenPermission = keyof typeof TOKEN_PERMISSIONS;
+const TokenPermission = Schema.Literals(["read", "write", "release"]);
+
 /** The GitHub App calls of the ops. Tests pass a fake. */
 export interface GitHubAppClient {
   /** `repo`: its `owner/name` as GitHub names it now. */
   mintToken(
     repoId: string,
-    permission: "read" | "write",
+    permission: TokenPermission,
   ): Promise<{
     readonly token: string;
     readonly expiresAt: string;
@@ -675,8 +678,9 @@ export function githubPlugin(config: GithubConfig): Plugin {
     verifier: githubVerifier(config.verify),
     ops: {
       mint_token: callOp({
-        description: "Mint a short-lived GitHub token for a repo card. read needs use; write needs control.",
-        input: Schema.Struct({ cardId: CardIdSchema, permission: Schema.Literals(["read", "write"]) }),
+        description:
+          "Mint a short-lived GitHub token for a repo card. read needs use; write and release (only the contents) need control.",
+        input: Schema.Struct({ cardId: CardIdSchema, permission: TokenPermission }),
         output: Schema.Struct({
           token: Schema.String,
           expiresAt: Schema.String,
@@ -690,16 +694,14 @@ export function githubPlugin(config: GithubConfig): Plugin {
         ],
         shows: {
           cardId: TARGET,
-          permission: decides.line((permission: "read" | "write") =>
-            tokenText(TOKEN_PERMISSIONS[permission]),
-          ),
+          permission: decides.line((permission: TokenPermission) => tokenText(TOKEN_PERMISSIONS[permission])),
         },
         after: {
           undo: { lost: "Nothing ends the token before its hour is over." },
           access: { ms: 60 * 60_000 },
         },
         async run(context, input) {
-          if (context.caller.preview && input.permission === "write")
+          if (context.caller.preview && input.permission !== "read")
             throw new PluginError("refused", "A pull request preview gets no write token.");
           return config.app.mintToken(numberOf(context.caller, input.cardId), input.permission);
         },

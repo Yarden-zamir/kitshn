@@ -14,7 +14,8 @@ import { homedir } from "node:os";
 import type { DeliveryHandler } from "./deliveries.ts";
 import { type Checkouts, CommitRefused } from "./event-checkout.ts";
 import type { Jobs } from "./jobs.ts";
-import type { Argv } from "./run.ts";
+import type { Publish } from "./release-files.ts";
+import { type Argv, errorText } from "./run.ts";
 
 export interface Spawned {
   /** The exit code, or null when a signal ended it. */
@@ -163,9 +164,14 @@ function commitOf(data: unknown) {
 /**
  * The `command` handler of a delivery: a Job (jobs.ts), so its output is a log that a person reads while it runs, with
  * the keys masked. A command of a GitHub event runs in a checkout of the commit of its event. With keys, that commit must
- * be on the default branch, because whoever writes the commit reads them. Any other command runs in the home folder.
+ * be on the default branch, because whoever writes the commit reads them. With `files`, a run that passed puts them into
+ * the release of its tag before the checkout goes. Any other command runs in the home folder.
  */
-export function commandHandler(jobs: Pick<Jobs, "start">, checkouts: Checkouts): DeliveryHandler {
+export function commandHandler(
+  jobs: Pick<Jobs, "start">,
+  checkouts: Checkouts,
+  publish: Publish,
+): DeliveryHandler {
   return async (run) => {
     const { lease, file, signal } = run;
     const { secrets, secretKeys, repo } = run.credentials;
@@ -185,6 +191,8 @@ export function commandHandler(jobs: Pick<Jobs, "start">, checkouts: Checkouts):
         stdin: false,
         maskValues: secretValuesOf(secrets, secretKeys),
         endsWithDaemon: true,
+        // Its checkout goes, and the token for its files comes, only when nothing of it runs any more.
+        ...(namesCommit(event.type) ? { leavesNothing: true } : {}),
         ...(process.platform === "win32" ? { verbatim: true } : {}),
       });
       const kill = () => void job.signal("KILL");
@@ -207,7 +215,36 @@ export function commandHandler(jobs: Pick<Jobs, "start">, checkouts: Checkouts):
       async (folder, commit) => {
         // The fetch and the checkout take a while, and a newer commit can have canceled this run meanwhile.
         if ((await run.heartbeat()) !== "ok") throw new Error("the run stopped before its command started");
-        return start(folder, { ...named, sha: commit });
+        const end = await start(folder, { ...named, sha: commit });
+        const { files } = lease;
+        const { tag } = named;
+        if (files === undefined || tag === undefined || end._tag !== "exited" || end.code !== 0) return end;
+        run.commandEnded();
+        let awake: { kill(): void } | null = null;
+        try {
+          if (process.platform === "darwin")
+            awake = Bun.spawn(["/usr/bin/caffeinate", "-i", "-w", String(process.pid)], {
+              stdio: ["ignore", "ignore", "ignore"],
+            });
+          const release = await publish({
+            folder,
+            files,
+            tag,
+            sha,
+            commit,
+            token: () => run.releaseToken(),
+            holds: async () => (await run.heartbeat()) === "ok",
+            signal,
+          });
+          return { ...end, release };
+        } catch (error) {
+          if (signal.aborted) throw error;
+          // The build passed, so no other machine builds it again.
+          const problem = `The build passed, but kitshn could not publish it: ${errorText(error)}`;
+          return { ...end, release: { problem: problem.slice(0, 1000) } };
+        } finally {
+          awake?.kill();
+        }
       },
     );
   };

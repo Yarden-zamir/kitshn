@@ -34,6 +34,7 @@ import {
   type ExecutionTarget,
   type DeliveryState,
   type DeliveryView,
+  type Release,
   type EventEnvelope,
   type EventOpInput,
   type EventPayload,
@@ -53,6 +54,7 @@ import {
 } from "@kitshn/core";
 import { deliveryCause, deliveryExecutionId, jobCause, runOfJob, type ExecutionCause } from "./events.ts";
 import {
+  concurrencyOf,
   deliveryTarget,
   type DeliveryTarget,
   oneChance,
@@ -490,7 +492,12 @@ export function eventProblem(
   ];
   const code = codeOf(spec);
   if (code !== null && ownRepoId(graph, owner, code.targetId) === null)
-    requirements.push({ ...code, level: "use", op: "github.mint_token" });
+    // The files of a release need a token that writes.
+    requirements.push({
+      ...code,
+      level: spec.files === undefined ? "use" : "control",
+      op: "github.mint_token",
+    });
   return ruleProblem(graph, owner, requirements, now);
 }
 
@@ -639,17 +646,22 @@ type Attempt = Pick<
 > & {
   /** Set for a run that is a Job. */
   readonly log?: "jobs.output";
+  /** Set for a run with `files`: its exit is not its end. */
+  readonly publishes?: true;
 };
 const attemptsOf = (row: DeliveryRow): Attempt[] => JSON.parse(row.attempts) as Attempt[];
-const executionOf = (row: DeliveryRow, attempt: Attempt): Execution => ({
-  id: deliveryExecutionId(row.id, attempt.attempt),
-  origin: "event",
-  target: row.target,
-  log: "delivery",
-  ...attempt,
-  commandId: row.command_id,
-  parentExecutionId: row.parent_execution_id,
-});
+const executionOf = (row: DeliveryRow, attempt: Attempt): Execution => {
+  const { publishes: _publishes, ...shown } = attempt;
+  return {
+    id: deliveryExecutionId(row.id, attempt.attempt),
+    origin: "event",
+    target: row.target,
+    log: "delivery",
+    ...shown,
+    commandId: row.command_id,
+    parentExecutionId: row.parent_execution_id,
+  };
+};
 // Keep the complete automatic retry window (20 attempts and 50 snoozes), even with repeated manual replays.
 const finishAttempt = (row: DeliveryRow, state: Execution["state"], now: number) => {
   const attempts = attemptsOf(row);
@@ -714,6 +726,13 @@ interface AfterRun {
  * failure is the result. Everything else tries again until its attempts are spent.
  */
 function afterRun(row: DeliveryRow, spec: SubscriptionSpec, end: RunEnd, now: number): AfterRun {
+  if (end._tag === "exited" && end.code === 0 && spec.files !== undefined) {
+    const {
+      release = { problem: "The build passed, but its machine did not say what became of the files." },
+    } = end;
+    if ("problem" in release)
+      return { state: "failed", execution: "failed", error: release.problem, reason: release.problem };
+  }
   if (end._tag === "ack" || (end._tag === "exited" && end.code === 0))
     return { state: "succeeded", execution: "succeeded", error: null };
   if (end._tag === "term")
@@ -776,7 +795,15 @@ function afterRun(row: DeliveryRow, spec: SubscriptionSpec, end: RunEnd, now: nu
   };
 }
 
+/** The release that has the files of a run that passed, or null. */
+export function releaseOf({ state, receipt }: Pick<DeliveryRow, "state" | "receipt">): Release | null {
+  if (state !== "succeeded" || receipt === null) return null;
+  const { release } = JSON.parse(receipt) as { readonly release?: Release };
+  return release ?? null;
+}
+
 const toView = (row: DeliveryRow): DeliveryView => ({
+  ...((release) => release && { release })(releaseOf(row)),
   executions: attemptsOf(row).map((attempt) => executionOf(row, attempt)),
   target: row.target,
   subscriptionVersion: row.subscription_version,
@@ -1162,6 +1189,7 @@ export class EventEngine {
     cause: ExecutionCause,
   ): boolean {
     const { spec } = sub;
+    const concurrency = concurrencyOf(spec);
     // Guard against a cached subscription whose row was cascade-deleted by a card/Room/Member delete trigger.
     if (
       this.#sql
@@ -1214,7 +1242,7 @@ export class EventEngine {
           spec.startTimeout === undefined || nextAt === null ? null : nextAt + spec.startTimeout,
           event.causationId,
           event.depth,
-          keyOf(event.data, spec.concurrency?.key),
+          keyOf(event.data, concurrency?.key),
           debounceKey,
           throttleKey,
           error,
@@ -1272,7 +1300,7 @@ export class EventEngine {
               event.id,
               event.causationId,
               event.depth,
-              keyOf(event.data, spec.concurrency?.key),
+              keyOf(event.data, concurrency?.key),
               debounceKey,
               throttleKey,
               spec.startTimeout === undefined ? null : now + spec.startTimeout,
@@ -1298,7 +1326,6 @@ export class EventEngine {
         .toArray();
       if (recent.length >= spec.throttle.limit) return false;
     }
-    const concurrency = spec.concurrency;
     // `queue` counts only leases, and only when a machine claims.
     if (concurrency !== undefined && concurrency.mode !== "queue") {
       const key = keyOf(event.data, concurrency.key);
@@ -1496,6 +1523,7 @@ export class EventEngine {
           continue;
         }
       }
+      if (sub.spec.files !== undefined && this.#writesTag(sub.id, rowEvent)) continue;
       const leaseUntil = now + LEASE_MS;
       const attempt: Attempt = {
         owner: placeId,
@@ -1509,6 +1537,7 @@ export class EventEngine {
         ...(target.kind === "machine" && target.handler.kind === "command"
           ? { log: "jobs.output" as const }
           : {}),
+        ...(sub.spec.files === undefined ? {} : { publishes: true as const }),
       };
       const attempts = [...attemptsOf(row).slice(-69), attempt];
       let leased: DeliveryRow | undefined;
@@ -1534,6 +1563,25 @@ export class EventEngine {
         return { row: leased, sub, target, execution: executionOf(leased, attempt), leaseUntil };
     }
     return null;
+  }
+
+  /**
+   * Whether a run of this tag may still write its release: it has its lease, or somebody stopped it and its machine did
+   * not say yet that it is gone. So a newer event and "Run again" both wait for it.
+   */
+  #writesTag(subscriptionId: string, event: EventEnvelope): boolean {
+    // Each index holds only the runs that go on, so the ended ones of the week cost nothing.
+    const one = (index: string, where: string) =>
+      `SELECT 1 FROM deliveries INDEXED BY ${index} WHERE ${where} AND subscription_id = ?1 AND json_extract(event, '$.data.tag') = ?2`;
+    return (
+      this.#sql
+        .exec(
+          `${one("deliveries_lease", "state = 'leased'")} UNION ALL ${one("deliveries_stopping", STILL_STOPPING)} LIMIT 1`,
+          subscriptionId,
+          (event.data as EventPayload<"github.tagged">).tag,
+        )
+        .toArray().length > 0
+    );
   }
 
   /**
@@ -1705,7 +1753,7 @@ export class EventEngine {
         this.#observeExit(
           row,
           end._tag === "exited"
-            ? end.code === 0
+            ? end.code === 0 && attemptsOf(row).at(-1)?.publishes !== true
               ? "succeeded"
               : "canceled"
             : end._tag === "ack"
@@ -1846,14 +1894,16 @@ export class EventEngine {
   /**
    * The machine reports that the process of a Job is gone. `leased`: it still holds the run, so `deliveries.complete` or
    * the end of the lease says how the run ended, never the process alone. `ended`: the run was stopping, and it ends here
-   * together with its Job. null: no delivery knows this Job.
+   * together with its Job. null: no delivery knows this Job. After exit 0, a run with `files` still writes its release, so
+   * that is no end, also while it is stopping.
    */
   exited(jobId: string, how: JobEnd, now: number): "leased" | "ended" | null {
     if (this.leasedJob(jobId)) return "leased";
     const run = runOfJob(jobId);
     const row = run === null ? null : this.#row(run.deliveryId);
-    if (row === null || row.attempt !== run?.attempt || attemptsOf(row).at(-1)?.state !== "stopping")
-      return null;
+    const last = row === null ? undefined : attemptsOf(row).at(-1);
+    if (row === null || row.attempt !== run?.attempt || last?.state !== "stopping") return null;
+    if (how.code === 0 && last.publishes === true) return "leased";
     this.#observeExit(row, how.code === 0 ? "succeeded" : "canceled", now, how);
     return "ended";
   }
@@ -2007,7 +2057,7 @@ export class EventEngine {
         state,
         run.attempts,
         placeId,
-        keyOf(event.data, sub.spec.concurrency?.key),
+        keyOf(event.data, concurrencyOf(sub.spec)?.key),
         run.ok ? null : (run.error ?? "The offline run failed."),
         sub.version,
         JSON.stringify([
