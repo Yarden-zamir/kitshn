@@ -121,23 +121,6 @@ describe("an app that never started (#783)", () => {
     });
   });
 
-  it("keeps the address of an instance on another machine, which its own card names", async () => {
-    await onMachine(async ({ place, card, report, run, edit, live, port }) => {
-      place("box");
-      const v2 = {
-        addresses: [HOST("money"), HOST("money-eu")],
-        instances: [{ machine: "box", address: HOST("money-eu") }],
-      };
-      card("money", { capabilities: { workload: { driver: "compose", address: HOST("money"), v2 } } });
-      report({ money: 8000 });
-      card("never", { on: "box" });
-      edit(() => [{ hostname: HOST("money-eu"), service: "http://localhost:8100" }], "tun-box");
-      await run();
-      expect([port("money"), port("money-eu")]).toEqual(["http://localhost:8000", undefined]);
-      expect(live("tun-box").map((rule) => rule.service)).toEqual(["http://localhost:8100"]);
-    });
-  });
-
   it("serves the port of an app that went back to its last release after a write with no answer", async () => {
     await onMachine(async ({ cf, card, report, run, port }) => {
       card("app");
@@ -192,8 +175,6 @@ describe("an app that never started (#783)", () => {
       forget("old");
       deleteCard(sql, "old");
       const v2 = { hostname: HOST("v2"), service: "http://localhost:1" };
-      sql.exec("CREATE TABLE tunnel_objects (machine_id TEXT PRIMARY KEY, applied TEXT)");
-      sql.exec("INSERT INTO tunnel_objects VALUES ('mac', ?)", JSON.stringify({ config: { ingress: [v2] } }));
       edit((rules) => [
         { hostname: "*.example.com", service: "http://localhost:2" },
         { hostname: HOST("app"), path: "^/hand", service: "http://localhost:3" },

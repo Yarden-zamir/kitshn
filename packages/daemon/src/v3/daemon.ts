@@ -807,8 +807,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
             version: options.version,
             pid: process.pid,
             protocol: V3_PROTOCOL,
-            // A live check: a Worker that answers pings must answer this one.
-            connected: accepted && (pingMs !== null || !health.pings),
+            // A live check: kitshn must answer this ping.
+            connected: accepted && pingMs !== null,
             machineId: identity.machineId,
             ...machine.get(),
             server: identity.server,

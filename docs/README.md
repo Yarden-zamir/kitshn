@@ -60,13 +60,12 @@ Run `node scripts/check-decisions.ts` to check unique names, local file links an
 
 ### Existing numbered rules
 
-The index groups existing K numbers by domain. Sections marked kitshn 2 preserve historical references. Use the v3 contracts for current behavior.
+The index groups existing K numbers by domain.
 
 | Numbers | File |
 | --- | --- |
 | K-001 to K-006 | [Overview](internals/overview.md) |
 | K-1xx, K-4xx | [Login and Access](internals/access.md) |
-| K-2xx | [Circles, shares and resources (kitshn 2)](internals/circles-and-resources.md) |
 | K-5xx | [Map](internals/map.md) |
 | K-6xx | [Machines and the daemon](internals/machines.md) |
 | K-7xx | [Providers and the local interface](internals/providers.md) |

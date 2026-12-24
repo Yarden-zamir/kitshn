@@ -80,7 +80,7 @@ const MESH_OPTIONS = [
   { value: "off", label: "Off" },
 ] as const satisfies readonly { value: PlaceMeshMode; label: string }[];
 
-/** The honest words of the OS user check of a loopback mesh (`uidCheck` of protocol 4.6). */
+/** The honest words of the OS user check of a loopback mesh. */
 export const UID_CHECK_LABEL = {
   enforced: "Blocks other OS users",
   unsupported: "Other OS users not checked",
@@ -95,17 +95,11 @@ export function meshStatus(
   desired: PlaceMeshMode,
   live: PlaceLive | undefined,
 ): { readonly effective: PlaceMeshMode | null; readonly uid: string | null; readonly note: string } {
-  if (live === undefined)
+  if (live?.mesh === undefined)
     return {
       effective: null,
       uid: null,
       note: "Not connected to this tab yet: the effective state shows once its daemon reports.",
-    };
-  if (live.mesh === undefined)
-    return {
-      effective: null,
-      uid: null,
-      note: `Its daemon (${live.version}) predates 4.6 and does not report its mesh: it runs on loopback unless the machine sets KITSHN_MESH_PORT=off.`,
     };
   const uid = live.mesh === "off" || live.uidCheck === undefined ? null : UID_CHECK_LABEL[live.uidCheck];
   if (desired === "loopback" && live.mesh === "off")

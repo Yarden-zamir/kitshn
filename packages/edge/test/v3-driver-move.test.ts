@@ -909,14 +909,13 @@ describe("the addresses that a deploy names", () => {
         .map((row) => row.kind),
     );
 
-  it("frees an address of the kitshn 2 copy once a Worker names others, with its DNS record and Access app", async () => {
+  it("frees an address once a Worker names others, with its DNS record and Access app", async () => {
     const object = await seed();
     await plant(object, "web", {
       ...worker,
       script: "kitshn-web",
       address: OLD,
       hostnames: [OLD],
-      v2: { name: "web", addresses: [OLD] },
     });
     await plant(object, "next", { ...worker, script: "kitshn-next" });
     await inDb(object, (sql) =>
@@ -928,11 +927,7 @@ describe("the addresses that a deploy names", () => {
 
     // A deploy that names no address changes nothing.
     expect((await deployWorker(object, ana, "web")).body.ok).toBe(true);
-    expect(await config(object, "web")).toMatchObject({
-      address: OLD,
-      hostnames: [OLD],
-      v2: { addresses: [OLD] },
-    });
+    expect(await config(object, "web")).toMatchObject({ address: OLD, hostnames: [OLD] });
     await until(async () => (await routeScript(object, OLD)) === "kitshn-web");
     expect(await objectsOf(object, OLD)).toEqual(expect.arrayContaining(["access_app", "dns"]));
 
@@ -951,7 +946,6 @@ describe("the addresses that a deploy names", () => {
       address: "new.example.com",
       hostnames: ["new.example.com"],
     });
-    expect((await config(object, "web"))["v2"]).toEqual({ name: "web" });
     await until(async () => (await objectsOf(object, OLD)).length === 0);
     expect((await deployWorker(object, ana, "next", [OLD])).body.ok).toBe(true);
     await until(async () => (await routeScript(object, OLD)) === "kitshn-next");
@@ -959,12 +953,12 @@ describe("the addresses that a deploy names", () => {
 
   it("frees the addresses that a Site release leaves out, also those of an imported page", async () => {
     const object = await seed();
-    const copy = { driver: "site", hostname: OLD, address: OLD, v2: { addresses: [OLD] } };
+    const copy = { driver: "site", hostname: OLD, address: OLD };
     await plant(object, "web", copy, { "external:kitshn2": { type: "page", address: OLD } });
     await plant(object, "next", { driver: "site" });
     const { hostnames: _none, ...unnamed } = toSite("web", []).manifest;
     await publish(object, ana, { ...toSite("web", []), manifest: unnamed as never });
-    expect(await config(object, "web")).toMatchObject({ hostnames: [OLD], v2: { addresses: [OLD] } });
+    expect(await config(object, "web")).toMatchObject({ hostname: OLD, address: OLD });
     expect((await op(object, ana, "release.deploy", toSite("next", [OLD]))).body.error?.code).toBe("refused");
 
     await publish(object, ana, { ...toSite("web", ["new.example.com"]), requestId: "second" });
@@ -974,7 +968,6 @@ describe("the addresses that a deploy names", () => {
       appKey: "app",
       hostnames: ["new.example.com"],
       address: "new.example.com",
-      v2: {},
     });
     await publish(object, ana, toSite("next", [OLD]));
     expect((await config(object, "next"))["address"]).toBe(OLD);
@@ -982,7 +975,7 @@ describe("the addresses that a deploy names", () => {
 
   it("frees the addresses that a Compose deploy and a preview leave out, with their DNS records", async () => {
     const object = await seed();
-    const workload = (host: string) => ({ driver: "compose", address: host, v2: { addresses: [host] } });
+    const workload = (host: string) => ({ driver: "compose", address: host });
     await inDb(object, (sql) => {
       const service = { kind: "port", port: 4000 };
       const report = [
@@ -1033,7 +1026,6 @@ describe("the addresses that a deploy names", () => {
 
     expect((await deploy("new.example.com")).body).toMatchObject({ ok: true });
     expect(await config(object, "api")).toMatchObject({ address: "new.example.com" });
-    expect((await config(object, "api"))["v2"]).toEqual({});
     await until(async () => (await objectsOf(object, "api.example.com")).length === 0);
 
     const preview = { cardId: "api", pr: 7, hostname: "pr-7.example.com" };
@@ -1044,7 +1036,6 @@ describe("the addresses that a deploy names", () => {
       address: "pr-7.example.com",
       hostnames: ["pr-7.example.com"],
       project: "api-pr-7",
-      v2: {},
     });
   });
 });

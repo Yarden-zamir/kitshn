@@ -1358,8 +1358,8 @@ export interface LocalStatus {
   readonly pid?: number;
   readonly protocol: typeof V3_PROTOCOL;
   /**
-   * Whether kitshn accepted the current `/connect` connection and, when the Worker answers pings, answered the ping of
-   * this status: a live check, not the last known state.
+   * Whether kitshn accepted the current `/connect` connection and answered the ping of this status: a live check, not
+   * the last known state.
    */
   readonly connected: boolean;
   readonly machineId: string;
@@ -1373,8 +1373,8 @@ export interface LocalStatus {
   readonly grantsCount: number;
   /**
    * The live check of `/connect`: when kitshn last sent anything (ms since the epoch), and the round trip of a ping
-   * that this status sent. `pingMs` is null with no answer in time, or when the Worker answers no ping. A daemon
-   * before protocol 4 sends none of the fields below.
+   * that this status sent. `pingMs` is null with no answer in time. A daemon before protocol 4 sends none of the fields
+   * below.
    */
   readonly link?: { readonly lastHeardAt: number | null; readonly pingMs: number | null };
   /** Why direct Sessions to this machine do not work (`status.sessionProblem`); null when nothing is known wrong. */
