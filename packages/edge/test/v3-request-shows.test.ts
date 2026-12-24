@@ -323,9 +323,9 @@ it("shows an approver the id of a card that they may not see, and its name to wh
   };
   try {
     // An Action reads the store as the partner, so nobody is asked before they may read it.
-    const { askId, error } = await op("actions.configure", { cardId: "shop", actions }, PARTNER);
-    expect(askId).toBeUndefined();
-    expect(error?.message).toContain("injects the values of vault-7");
+    const early = await op("actions.configure", { cardId: "shop", actions }, PARTNER);
+    expect(early).not.toHaveProperty("askId");
+    expect(early.error?.message).toContain("injects the values of vault-7");
     const reads = wire("reads", { targetId: "vault-7", ops: ["secrets.read.*"] });
     await inDb((sql) => putWire(sql, reads));
     const forOwner = await of();
