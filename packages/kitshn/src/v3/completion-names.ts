@@ -7,6 +7,7 @@ import { describeTarget, named, wordsFor } from "@kitshn/core/discovery";
 import { TransientHttpError, DailyLimitError, opClient, type Credentials, type Fetch } from "./client.ts";
 import { callData, isRecord } from "./common.ts";
 import {
+  cardsAndMachines,
   keep,
   personOf,
   within,
@@ -128,8 +129,8 @@ export async function liveNames(
   const { client } = connection;
   const card = () => {
     const word = wants.before[0] ?? "";
-    const found = named(names?.cards ?? [], word);
-    const vaults = found.filter((each) => each.vault);
+    const found = named(names === null ? [] : cardsAndMachines(names), word);
+    const vaults = found.filter((each) => "vault" in each);
     const [one, other] = vaults.length > 0 && wants.kind === "store-key" ? vaults : found;
     return other === undefined ? (one?.id ?? word) : null;
   };

@@ -412,6 +412,24 @@ describe("names on a command line", () => {
     expect(op(name)).toBeUndefined();
   });
 
+  it("picks neither of a machine and a card with one name", async () => {
+    state = { ...state, cards: [twin("b1", "Box", "r-home")] };
+    for (const argv of [
+      ["jobs", "box"],
+      ["restart", "box"],
+      ["stats", "box"],
+    ]) {
+      expect(await cli(argv, () => run({ jobs: [] }), null), argv[0]).toBe(EXIT.usage);
+      expect(lines.at(-1)).toContain("2 cards are named box: name one by id (place-1, b1 in Home).");
+      await server!.close();
+    }
+    // Only a machine can run a command, so there the name is clear.
+    expect(
+      await cli(["run", "box", "--detach", "--", "ls"], () => run({ kind: "started", jobId: "j" }), null),
+    ).toBe(EXIT.ok);
+    expect(op("exec.run")?.input).toMatchObject({ cardId: "place-1" });
+  });
+
   it("sends the word as it is when the caller cannot read the map", async () => {
     server = await fakeKitshn((call) =>
       call.path === "/op/state.read" ? refuse("no") : run({ releaseTag: null }),

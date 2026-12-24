@@ -676,6 +676,24 @@ describe("names from kitshn", () => {
     }
   });
 
+  it("gives a machine and a card of one name by id where a command takes both", () => {
+    const both: Names = {
+      machines: [{ id: "p1", label: "box", online: true }],
+      cards: [
+        { id: "p1", label: "box", look: "place", room: "Home" },
+        { id: "c1", label: "Box", look: "compose", room: "Home" },
+      ],
+      rooms: [],
+      ops: [],
+    };
+    const offered = (kind: "card" | "machine") => values(namedCandidates({ kind, before: [] }, both));
+    expect(offered("card")).toEqual(["p1", "c1"]);
+    expect(offered("machine")).toEqual(["box"]);
+    expect(namedCandidates({ kind: "action", before: ["box"] }, both).note).toContain(
+      "2 cards are named box",
+    );
+  });
+
   it("sends no control character of a name to the terminal", async () => {
     for (const words of [
       ["run", ""],

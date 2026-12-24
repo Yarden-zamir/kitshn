@@ -337,9 +337,8 @@ export async function statsTarget(
   target: string,
 ): Promise<{ readonly cardId: string; readonly kind: "place" | "compose"; readonly name: string }> {
   const state = await readState(client);
-  const place = findPlace(state.places, target);
-  if (place !== null) return { cardId: place.placeId, kind: "place", name: place.name };
   const card = findCard(state, target);
+  if (card?.look === "place") return { cardId: card.id, kind: "place", name: card.title };
   if (card?.look === "compose") return { cardId: card.id, kind: "compose", name: card.title };
   if (card !== null)
     return usage(
@@ -349,15 +348,19 @@ export async function statsTarget(
 }
 
 /** The card that `word` names: a machine or any other card, by its id or its name. */
-export const findCard = (
-  { cards, rooms }: Pick<Awaited<ReturnType<typeof readState>>, "cards" | "rooms">,
+export function findCard(
+  { places, cards, rooms }: Pick<Awaited<ReturnType<typeof readState>>, "places" | "cards" | "rooms">,
   word: string,
-) =>
-  pickNamed(cards, word, "cards", ({ id, title: label, roomId }) => ({
+): { readonly id: string; readonly title: string; readonly look: string } | null {
+  // A machine goes by the name that `run` takes, and counts once with its card.
+  const machines = places.map(({ placeId: id, name: title }) => ({ id, title, look: "place", roomId: "" }));
+  const others = cards.filter((card) => !machines.some((machine) => machine.id === card.id));
+  return pickNamed([...machines, ...others], word, "cards", ({ id, title: label, roomId }) => ({
     id,
     label,
     where: rooms.find((room) => room.id === roomId)?.name,
   }));
+}
 
 /**
  * The id of the card that `word` names. The map answers without an approval request. A caller that cannot read it, such
@@ -371,7 +374,7 @@ export async function cardIdOf(client: OpClient, word: string): Promise<string> 
     if (error instanceof CliError) return word;
     throw error;
   }
-  return (findPlace(state.places, word)?.placeId ?? findCard(state, word)?.id) || word;
+  return findCard(state, word)?.id ?? word;
 }
 
 // ── Sessions ────────────────────────────────────────────────────────────────
@@ -986,9 +989,11 @@ export async function forward(remote: Remote, target: string, ports: string) {
 
 /** `kitshn connect <port card> [--port <local>]`: one Session of `ports.connect`, each local connection a stream. */
 export async function connect(remote: Remote, target: string, local: number | null) {
-  const card = findCard(await readState(remote.client), target);
-  const label = card === null ? safeText(target) : nameWithId(card.title, card.id);
-  if (card === null || card.look !== "port") return usage(`${label} is no port card that you reach.`);
+  const state = await readState(remote.client);
+  const found = findCard(state, target);
+  const card = state.cards.find((entry) => entry.id === found?.id);
+  const label = found === null ? safeText(target) : nameWithId(found.title, found.id);
+  if (card?.look !== "port") return usage(`${label} is no port card that you reach.`);
   const cardId = card.id;
   const body = configOf(card, "workload");
   if (body["protocol"] === "udp") return usage(`${label} is a UDP port; kitshn connect carries TCP only.`);

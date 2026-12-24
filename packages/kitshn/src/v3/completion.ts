@@ -461,7 +461,7 @@ export function planCompletion(words: readonly string[], scope: Scope): Plan {
     return positionals.length - (sub === undefined ? 0 : 1) >= min;
   }
 
-  const words_ = forms().map((spec): Word => {
+  const offers = forms().map((spec): Word => {
     if (positionals.length === 0 && spec.subcommands !== undefined) {
       const own = spec.args?.[0] === undefined ? {} : planOf(spec.args[0], "", current, [], scope);
       const subs = spec.subcommands.map((each) => ({
@@ -485,13 +485,13 @@ export function planCompletion(words: readonly string[], scope: Scope): Plan {
     }
     return planOf(completes, "", current, operands, scope);
   });
-  const merged = words_.reduce<Word>(
+  const merged = offers.reduce<Word>(
     (all, word) => ({ ...word, ...all, candidates: [...(all.candidates ?? []), ...(word.candidates ?? [])] }),
     {},
   );
   // Once every word that must come is there, a flag can come too.
-  const optional = form.subcommands !== undefined && form.arity === undefined && sub === undefined;
-  const next = !optional && ready(sub ?? form) ? [...separator(), ...flags()] : [];
+  const needsSub = form.subcommands !== undefined && form.arity === undefined && sub === undefined;
+  const next = !needsSub && ready(sub ?? form) ? [...separator(), ...flags()] : [];
   return plan({ ...merged, candidates: [...(merged.candidates ?? []), ...next] });
 }
 
@@ -544,20 +544,25 @@ export function paramHint(param: DiscoveryParam) {
   }
 }
 
-/** Several things of one name, or null: a person has to name one of them by its id. */
+/** What to say of a name that several have, or nothing: a person has to name one of them by its id. */
 const several = (found: readonly { readonly id: string }[], word: string) =>
   found.length > 1
     ? `${found.length} cards are named ${word}: use ${found.map(({ id }) => id).join(" or ")}.`
     : "";
 
+/** What a word can name where a command takes a card: every machine, by the name that `run` takes, and every other card. */
+export const cardsAndMachines = ({ machines, cards }: Pick<Names, "machines" | "cards">) => [
+  ...machines,
+  ...cards.filter((card) => card.look !== "place"),
+];
+
 /** The candidates of a word that the kept names answer, and a note. */
 export function namedCandidates(wants: Wants, names: Names): { candidates: Candidate[]; note?: string } {
   const { kind, before, look } = wants;
-  const words = wordsFor(names.cards);
-  const machines = wordsFor(names.machines);
-  const machine = (suffix = ""): Candidate[] =>
+  const words = wordsFor<{ readonly id: string; readonly label: string }>(cardsAndMachines(names));
+  const machine = (suffix = "", among: typeof words = wordsFor(names.machines)): Candidate[] =>
     names.machines.map((each) => ({
-      value: machines.get(each)! + suffix,
+      value: among.get(each)! + suffix,
       about: each.online ? "online" : "offline",
       group: "Machines",
       also: [each.label, each.id],
@@ -580,7 +585,10 @@ export function namedCandidates(wants: Wants, names: Names): { candidates: Candi
     case "card": {
       const some = look === undefined ? names.cards : names.cards.filter((card) => look.includes(card.look));
       return {
-        candidates: [...(look === undefined || look.includes("place") ? machine() : []), ...cards(some)],
+        candidates: [
+          ...(look === undefined || look.includes("place") ? machine("", words) : []),
+          ...cards(some),
+        ],
       };
     }
     case "action-card":
@@ -619,13 +627,15 @@ export function namedCandidates(wants: Wants, names: Names): { candidates: Candi
       const actions = names.cards.flatMap((card) =>
         (card.actions ?? []).map(({ id }) => ({ value: id, about: card.label, group: "Actions" })),
       );
-      return { candidates: look?.includes("action") ? actions : [...machine(), ...cards(names.cards)] };
+      return {
+        candidates: look?.includes("action") ? actions : [...machine("", words), ...cards(names.cards)],
+      };
     }
     case "action":
     case "param": {
-      const found = named(names.cards, before[0] ?? "");
+      const found = named(cardsAndMachines(names), before[0] ?? "");
       if (found.length !== 1) return { candidates: [], note: several(found, before[0] ?? "") };
-      const actions = found[0]!.actions ?? [];
+      const actions = names.cards.find((card) => card.id === found[0]!.id)?.actions ?? [];
       if (kind === "action")
         return {
           candidates: actions.map(({ id, label }) => ({ value: id, about: label, group: "Actions" })),
