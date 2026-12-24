@@ -102,7 +102,7 @@ describe("the files of a bundle", () => {
     expect(() => checkBundle(root, files)).toThrow("which is no file, folder or link");
   });
 
-  it("never match a disk when two entries share one path, because one of them wins there", () => {
+  it("hold no path twice, and a crafted archive with two never matches the disk", () => {
     const entry = (name: string, body: string) => {
       const header = Buffer.alloc(512);
       header.write(name, 0);
@@ -122,9 +122,14 @@ describe("the files of a bundle", () => {
     );
     const file = join(folder(), "twice.tar.gz");
     writeFileSync(file, archive);
-    const files = bundleFiles(readTarGz(archive));
-    expect(files.count).toBe(2);
-    expect(() => checkBundle(unpack(file), files)).toThrow(OTHER_FILES);
+    expect(() => bundleFiles(readTarGz(archive))).toThrow("'app.js' twice");
+    const approved = folder();
+    writeFileSync(join(approved, "app.js"), "good");
+    expect(() => checkBundle(unpack(file), named(approved))).toThrow(OTHER_FILES);
+    // One name in two Unicode forms: a Mac keeps one file.
+    const forms = ["caf\u00e9", "cafe\u0301"].map((path) => ({ path, sha256: "0" }));
+    expect(() => bundleFiles(forms)).toThrow("twice");
+    expect(bundleFiles([forms[0]!])).toEqual(bundleFiles([forms[1]!]));
   });
 
   it("leave the executable files out of the check on Windows, whose disk does not keep that", () => {

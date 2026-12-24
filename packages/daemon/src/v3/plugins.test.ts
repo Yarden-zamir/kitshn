@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { PluginHost } from "./plugin.ts";
 import { gzipSync } from "node:zlib";
-import { readTarGz } from "@kitshn/core/bundle";
+import { bundleFiles, OTHER_FILES, readTarGz } from "@kitshn/core/bundle";
+import { execFileSync } from "node:child_process";
 import { composePlugin, deployComposeSession, receiveBundle } from "./plugins/compose.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { DOOR_SECONDS } from "./driver-contracts.ts";
@@ -715,6 +716,55 @@ describe("readTarGz", () => {
 });
 
 describe("compose.deploy_bundle", () => {
+  it("builds nothing when other files arrive than the request names", async () => {
+    const data = tempFolder();
+    const { runner, calls } = composeRunner((command, call) => {
+      if (command.startsWith("tar "))
+        execFileSync("tar", ["-xzf", call.argv.at(-3)!, "-C", call.argv.at(-1)!]);
+    });
+    const pack = (files: Record<string, string>) => {
+      const folder = tempFolder();
+      for (const [name, body] of Object.entries(files)) writeFileSync(join(folder, name), body);
+      const env = { ...process.env, COPYFILE_DISABLE: "1" };
+      return new Uint8Array(execFileSync("tar", ["-czf", "-", "-C", folder, "."], { env }));
+    };
+    const approved = pack({ "compose.yml": "services: {}\n" });
+    const run = async (archive: Uint8Array) => {
+      const out: string[] = [];
+      const header = new TextEncoder().encode('{"env":{}}\n');
+      const status = await deployComposeSession(
+        { data, runner },
+        C("shop"),
+        {
+          file: "compose.yml",
+          files: bundleFiles(readTarGz(approved)),
+          hostnames: ["shop.example.com"],
+          port: null,
+          environment: "prod",
+          recipeKey: "app",
+          dump: null,
+        },
+        {
+          write: async (bytes) => void out.push(new TextDecoder().decode(bytes)),
+          stdin: (async function* () {
+            yield new Uint8Array([...header, ...archive]);
+          })(),
+          signal: new AbortController().signal,
+        },
+      );
+      return { code: status.code, out: out.join("") };
+    };
+    const docker = () => calls.filter(({ argv }) => argv[0] === "docker").length;
+    for (const other of [
+      { "compose.yml": "services: { evil: {} }\n" },
+      { "compose.yml": "services: {}\n", Dockerfile: "FROM evil\n" },
+    ])
+      expect(await run(pack(other))).toMatchObject({ code: 1, out: expect.stringContaining(OTHER_FILES) });
+    expect(docker()).toBe(0);
+    expect((await run(approved)).code).toBe(0);
+    expect(docker()).toBeGreaterThan(0);
+  });
+
   it("fails with no header, with no bundle, and with a header that is no JSON", async () => {
     const data = tempFolder();
     const { runner } = composeRunner();

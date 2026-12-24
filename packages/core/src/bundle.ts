@@ -25,9 +25,15 @@ export interface BundleEntry {
 
 const sha256 = (data: Uint8Array | string) => createHash("sha256").update(data).digest("hex");
 
-/** Two entries with one path stay two here, so they never match a disk, which holds one of them. */
-export function bundleFiles(entries: readonly BundleEntry[]): BundleFiles {
-  const named = new Set(entries.map(({ path }) => path));
+/** Throws for two entries with one path, because a disk holds only one of them. */
+export function bundleFiles(read: readonly BundleEntry[]): BundleFiles {
+  // The tar of a Mac writes the letters of a name in another Unicode form than it read.
+  const entries = read.map((entry) => ({ ...entry, path: entry.path.normalize("NFC") }));
+  const named = new Set<string>();
+  for (const { path } of entries) {
+    if (named.has(path)) throw new Error(`source bundle contains '${path}' twice.`);
+    named.add(path);
+  }
   // Not every archive names the folders that its files are in, and a disk always has them.
   const folders = new Set(
     entries.flatMap(({ path }) => path.split("/").map((_, at, parts) => parts.slice(0, at).join("/"))),
@@ -152,14 +158,15 @@ export function readTarGz(
       continue;
     }
     if (typeFlag === "x" || typeFlag === "g") {
-      const pax = decoder.decode(tar.subarray(dataStart, dataEnd));
+      const pax = tar.subarray(dataStart, dataEnd);
       let pos = 0;
       while (pos < pax.length) {
-        const sp = pax.indexOf(" ", pos);
+        const sp = pax.indexOf(32, pos);
         if (sp < 0) break;
-        const recLen = Number.parseInt(pax.slice(pos, sp), 10);
+        const recLen = Number.parseInt(decoder.decode(pax.subarray(pos, sp)), 10);
         if (!Number.isFinite(recLen) || recLen <= 0) break;
-        const rec = pax.slice(sp + 1, pos + recLen).replace(/\n$/, "");
+        // The length counts bytes, and a name can hold letters of several bytes.
+        const rec = decoder.decode(pax.subarray(sp + 1, pos + recLen)).replace(/\n$/, "");
         const eq = rec.indexOf("=");
         if (eq > 0) {
           const key = rec.slice(0, eq);
