@@ -338,7 +338,7 @@ describe.skipIf(process.platform === "win32")("a stream while the daemon leaves"
       import { connect, createServer } from "node:net";
       import { Requests, adopt, goes, leave, listen, replace, stream } from ${JSON.stringify(join(import.meta.dirname, "kept.ts"))};
       const bun = process.execPath, host = "127.0.0.1";
-      // This file stands for the program that knows KITSHN_KEPT.
+      // This file stands for the program that knows KITSHN_PARCEL.
       process.execPath = import.meta.path;
       ${body}`,
     );
