@@ -7,7 +7,8 @@
 //   into place with one rename;
 // - a loopback port app: the daemon listens on the recipe port and forwards to the port of the active slot.
 // Each deploy that succeeds keeps a release: its images tagged `kitshn-rel/<cardId>:<release>-<service>` and its Compose
-// settings with `${VAR}` lines left as they are, so no value lands on disk. A rollback starts a kept release again.
+// settings with `${VAR}` lines left as they are, except in the mounts, which hold only paths (`keepMounts`). So no
+// secret lands on disk. A rollback starts a kept release again.
 //
 // K-818: every rollout (deploy, bundle deploy and rollback) runs the Compose guard (compose-guard.ts) before anything
 // starts, and refuses every risk that the owner did not approve exactly (`hostAccess` of the signed grant table; a
@@ -700,46 +701,60 @@ export function releaseSettings(
 }
 
 /**
- * A relative folder that the source of a deploy does not have is data of the app: `./data` becomes its data folder, and
- * `./uploads` becomes `mounts/uploads` beside it, because no folder that the app can write to may hold another mount.
- * Changes the settings of `up` and of the release to keep. A missing path that is named like a file stays: Compose does
- * not say which of the two it is.
+ * A relative folder that the source of a deploy does not have is data of the app: `./data` becomes its data folder,
+ * `./logs` its log folder, and `./uploads` becomes `mounts/uploads` beside them, because no folder that the app can
+ * write to may hold another mount. Changes the settings of `up`. A missing path that is named like a file stays:
+ * Compose does not say which of the two it is.
  */
 function placeFolders(
-  [settings, kept]: readonly unknown[],
+  settings: unknown,
   source: Source,
-  [data, mounts, logs]: readonly [string, string, string],
+  appFolder: string,
   emit: (text: string) => void,
 ): void {
   const [root, from] = [realpathOnDisk(source.cwd), realpathOnDisk(source.projectDir)];
-  const volumesOf = (config: unknown, service: string) =>
-    (recordOf(recordOf(recordOf(config)["services"])[service])["volumes"] ?? []) as unknown[];
-  const place = (path: string) =>
-    under(path, join(from, "data"))
-      ? join(data, relative(join(from, "data"), path))
-      : join(mounts, relative(root, path));
-  for (const service of Object.keys(recordOf(recordOf(settings)["services"])))
-    for (const [index, volume] of volumesOf(settings, service).map(recordOf).entries()) {
+  const mounts = join(appFolder, "mounts");
+  const place = (path: string) => {
+    const own = ["data", "logs"].some((name) => under(path, join(from, name)));
+    return own ? join(appFolder, relative(from, path)) : join(mounts, relative(root, path));
+  };
+  for (const [name, service] of Object.entries(recordOf(recordOf(settings)["services"])))
+    for (const volume of ((recordOf(service)["volumes"] ?? []) as unknown[]).map(recordOf)) {
       if (volume["type"] !== "bind" || typeof volume["source"] !== "string") continue;
       const path = realpathOnDisk(volume["source"].replaceAll("$$", "$"));
+      if (!under(path, root)) continue;
       const found = lstatSync(path, { throwIfNoEntry: false });
-      const own = !under(path, root) || [data, logs].some((each) => under(path, realpathOnDisk(each)));
-      // `--no-interpolate` takes `${DIR}:/x` for a named volume, and joins the source `${DIR}` of a long one to `from`.
-      const twin = recordOf(volumesOf(kept, service)[index]);
-      const raw = String(twin["source"]);
-      const bind = { ...recordOf(twin["bind"]), create_host_path: true };
-      if (twin["type"] === "volume") Object.assign(twin, { type: "bind", bind, volume: undefined });
-      if (own && raw.startsWith(`${from}/$`)) twin["source"] = raw.slice(from.length + 1);
-      // Without a build, the source is the folder of the app: `./mounts` in it gets a folder like any other name.
       const taken = found !== undefined || /\/(\.env[^/]*|[^/]+\.[^/.]+)$/.test(path);
-      const stays = own || (taken && !under(path, realpathOnDisk(mounts)));
-      if (!stays) {
+      // Without a build, the source is the folder of the app: `./mounts` in it gets a folder like any other name.
+      if (!taken || under(path, realpathOnDisk(mounts)))
         volume["source"] = place(path).replaceAll("$", "$$$$");
-        if (under(realpathOnDisk(raw), root)) twin["source"] = place(realpathOnDisk(raw));
-      } else if (!own && source.build && volume["read_only"] !== true && found?.isDirectory())
+      else if (source.build && volume["read_only"] !== true && found?.isDirectory())
         emit(
-          `kitshn: warning: ${service} can write to ./${relative(from, path)}, which comes with the source, so the next deploy does not get those changes. Add :ro, or mount a folder that the source does not have.\n`,
+          `kitshn: warning: ${name} can write to ./${relative(from, path)}, which comes with the source, so the next deploy does not get those changes. Add :ro, or mount a folder that the source does not have.\n`,
         );
+    }
+}
+
+/**
+ * The mounts of a kept release are those that `up` gets, because `--no-interpolate` gives other types, paths and even
+ * another number of them. The folders of kitshn stay variables, also as a path in the container: each slot has its own
+ * socket folder.
+ */
+function keepMounts(kept: unknown, settings: unknown, vars: Readonly<Record<string, string>>): void {
+  const named = (value: unknown, name: string) => {
+    const folder = String(vars[name]).replaceAll("$", "$$$$");
+    return typeof value === "string" && under(value, folder)
+      ? `\${${name}}${value.slice(folder.length)}`
+      : value;
+  };
+  const own = JSON.parse(JSON.stringify(settings), (_key, value: unknown) =>
+    ["KITSHN_DATA_DIR", "KITSHN_LOG_DIR", "KITSHN_SOCKET_DIR"].reduce(named, value),
+  ) as unknown;
+  for (const section of ["services", "configs", "secrets"])
+    for (const [name, each] of Object.entries(recordOf(recordOf(own)[section]))) {
+      const { volumes, file } = recordOf(each);
+      const release = recordOf(recordOf(recordOf(kept)[section])[name]);
+      Object.assign(release, section === "services" ? { volumes } : { file });
     }
 }
 
@@ -977,18 +992,16 @@ async function rolloutIn(
   );
   // `--no-interpolate` joins a path to the folder of the file, also if a variable at its start holds a whole path.
   const from = realpathOnDisk(source.projectDir);
-  const alone = (text: string) => {
-    const rest = text.startsWith(`${from}/$`) ? text.slice(from.length + 1) : text;
-    return isAbsolute(withKitshnVars(rest, kitshnVars)) ? rest : text;
-  };
-  const kept = JSON.parse(JSON.stringify(await source.keep(project)), (_key, value: unknown) =>
-    typeof value === "string" ? alone(value) : value,
-  ) as unknown;
+  const kept = JSON.parse(JSON.stringify(await source.keep(project)), (_key, value: unknown) => {
+    const rest =
+      typeof value === "string" && value.startsWith(`${from}/$`) ? value.slice(from.length + 1) : "";
+    return isAbsolute(withKitshnVars(rest, kitshnVars)) ? rest : value;
+  }) as unknown;
   const appFolder = appFolderOf(data, cardId);
   const dataDir = join(appFolder, "data");
   const logDir = join(appFolder, "logs");
-  const mounts = join(appFolder, "mounts");
-  if (source.release === null) placeFolders([parsed, kept], source, [dataDir, mounts, logDir], emit);
+  if (source.release === null) placeFolders(parsed, source, appFolder, emit);
+  keepMounts(kept, parsed, kitshnVars);
   const settings = JSON.stringify(parsed);
 
   // K-818: the full guard, before anything of this rollout starts or stops.
@@ -998,7 +1011,7 @@ async function rolloutIn(
   const named = sourceFolders(appFolder).filter((each) => rawText.includes(each));
   const keptSource = named.length === 1 ? join(appFolder, named[0]!) : appFolder;
   const sourceFolder = source.release === null ? source.cwd : keptSource;
-  const roots: Roots = [sourceFolder, dataDir, mounts, logDir, sockets];
+  const roots: Roots = [sourceFolder, dataDir, join(appFolder, "mounts"), logDir, sockets];
   const bindRoots = sourceFolder === appFolder ? roots.slice(1) : roots;
   const { projects: running, writable: allRunningWritable } = await runningProjects(runner, claims, cardId);
   // The slot of now, and any other one: its stop failed, or somebody deleted the data folder of the daemon.
@@ -1190,16 +1203,17 @@ async function rolloutIn(
     ...(previewGroup === null ? {} : { previewGroup }),
   } satisfies AppRecord);
   clearPending();
-  deps.onRecord?.();
 
-  // Each deploy stops all of them, so the next one does what failed here.
-  if (previous !== null && project !== fromProject && stopsFrom) others.push(fromProject);
-  for (const each of new Set(others)) await down(runner, each, emit, ["--timeout", "15"]);
-  for (const tag of pruned) await dropRelease(runner, data, cardId, tag);
+  // The release runs and its record is written, so nothing from here on fails the deploy.
   try {
+    deps.onRecord?.();
+    // Each deploy stops all of them, so the next one does what failed here.
+    if (previous !== null && project !== fromProject && stopsFrom) others.push(fromProject);
+    for (const each of new Set(others)) await down(runner, each, emit, ["--timeout", "15"]);
+    for (const tag of pruned) await dropRelease(runner, data, cardId, tag);
     dropSources(data, cardId, source.cwd);
   } catch (error) {
-    emit(`kitshn: warning: an old source folder of ${cardId} stays: ${errorText(error)}\n`);
+    emit(`kitshn: warning: ${cardId} runs, but the clean-up after its deploy failed: ${errorText(error)}\n`);
   }
 
   const meta = keptMeta();
