@@ -62,7 +62,7 @@ The table describes possible effects. Access depends on the caller and target. S
 | [`ssh`](#ssh-daemon) | daemon | Configures the SSH server to trust the Kitshn user CA. | Check the server configuration and an authorized connection as the daemon user. | Requires administrator access. No card grant. |
 | [`run`](#run-daemon) | daemon | Starts the machine daemon in the foreground. | Check the startup log, local status and map connection. | Foreground startup installs no service. |
 | [`version`](#version-daemon) | daemon | Prints the installed binary version. | Compare the version and JSON protocol fields with the expected release. | Does not report the version of an already running service. |
-| [`completion`](#completion-npm-and-daemon) | npm and daemon | Prints a shell completion script. | Load it in the matching shell and check Tab completion. | Printing the script leaves shell startup files unchanged. |
+| [`completion`](#completion-npm-and-daemon) | npm and daemon | Sets up Tab completion for your shell, or prints its script. | Open a new shell and check Tab completion. | Only install writes, to one file that it names. A second run changes nothing. |
 | [`help`](#help-npm-and-daemon) | npm and daemon | Prints the installed command reference offline. | Check the synopsis for the selected binary and command. | Help cannot determine current access. |
 | [`__complete`](#__complete-npm-and-daemon) | npm and daemon | Returns shell suggestions, and keeps authorized names for the next Tab. | Check the candidates returned to the shell. | Internal shell interface. No standalone user example. |
 
@@ -1036,17 +1036,20 @@ kitshn --version
 ### `completion` (npm and daemon)
 
 ~~~text
-kitshn completion zsh|bash|fish
+kitshn completion install [zsh|bash|fish|powershell]
+kitshn completion zsh|bash|fish|powershell
 ~~~
 
 **Flags**  `-h, --help`
 
+- `install` — turn it on in each new shell
+
 **Examples**
 
 ~~~text
-eval "$(kitshn completion zsh)"      # in ~/.zshrc, after compinit
-eval "$(kitshn completion bash)"     # in ~/.bashrc
-kitshn completion fish | source      # in ~/.config/fish/config.fish
+kitshn completion install
+eval "$(kitshn completion zsh)"      # by hand, for zsh or bash
+kitshn completion fish | source
 ~~~
 
 ### `help` (npm and daemon)
