@@ -128,7 +128,7 @@ const durationText = (seconds: number) => (seconds % 60 === 0 ? `${seconds / 60}
 export interface ClipFlags {
   /** `--to` of `clip` or `--from` of `paste`: a machine by name or place card id. */
   readonly machine: string | undefined;
-  /** `--card`: a place card id, sent as it is. */
+  /** `--card`: a place card, by its id or its name. */
   readonly card: string | undefined;
   readonly clear: boolean;
   readonly json: boolean;

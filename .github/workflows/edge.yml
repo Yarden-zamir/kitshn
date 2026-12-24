@@ -92,6 +92,9 @@ jobs:
       - *node
       - *bun
       - *install
+      # The shells that `kitshn completion` writes for. The runner brings only bash.
+      - if: matrix.of == 'packages'
+        run: sudo apt-get install -y --no-install-recommends fish zsh
       - if: matrix.of == 'packages'
         run: pnpm --filter './packages/*' --filter '!@kitshn/edge' run test
       # The oldest jq that the installer supports. The jq of this runner takes more syntax.

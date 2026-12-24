@@ -7,7 +7,7 @@
 import { expiredLoginMessage } from "./help.ts";
 import type { IdentityLogin } from "./identity.ts";
 import { execFile, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { CliError, SignedOutError, errorText, fail } from "../cli-error.ts";
@@ -306,8 +306,12 @@ export function systemStore(
         keychain !== null &&
         !(tokens.identity && (await file.read(origin))) &&
         (await keychain.set(origin, tokens.identity ? packed(tokens) : tokens))
-      )
+      ) {
+        // Completion keeps names per login and sees a new one by the time of this folder (`callerOf`).
+        mkdirSync(configDir(env), { recursive: true, mode: 0o700 });
+        utimesSync(configDir(env), new Date(), new Date());
         return keychain.name;
+      }
       return file.write(origin, tokens);
     },
   };

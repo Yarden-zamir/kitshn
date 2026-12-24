@@ -16,6 +16,7 @@ import {
   dataOf,
   isRecord,
   nameWithId,
+  pickNamed,
   usage,
   type CliIo,
 } from "./common.ts";
@@ -271,19 +272,13 @@ export function zoneOf({ cards, zone }: Pick<Awaited<ReturnType<typeof readState
   return found !== null && zoneCardId(found) === card.id ? found : null;
 }
 
-/** The Room id of --room: its id, else its name in any case. */
+/** The Room id of --room: its id or its name. */
 export function roomOf(
   rooms: readonly { readonly id: string; readonly name: string }[],
   wanted: string,
 ): string {
-  const byId = rooms.find((room) => room.id === wanted);
-  if (byId !== undefined) return byId.id;
-  const named = rooms.filter((room) => room.name.toLowerCase() === wanted.toLowerCase());
-  if (named.length > 1)
-    return usage(
-      `${named.length} Rooms are named ${wanted}: name one by id (${named.map((room) => room.id).join(", ")}).`,
-    );
-  return named[0]?.id ?? usage(`No Room is named ${wanted}.`);
+  const room = pickNamed(rooms, wanted, "Rooms", ({ id, name: label }) => ({ id, label }));
+  return room?.id ?? usage(`No Room is named ${wanted}.`);
 }
 
 /** Stops the exposure and deletes the card. A failure names the card, so the caller can delete it by hand. */

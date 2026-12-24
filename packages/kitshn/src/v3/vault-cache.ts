@@ -7,6 +7,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { named } from "@kitshn/core/discovery";
 import { CliError, fail } from "../cli-error.ts";
 import { HttpAnswerError, hasOidc, serviceToken, type OpClient } from "./client.ts";
 import { dataOf, isRecord, type CliIo } from "./common.ts";
@@ -197,23 +198,13 @@ export interface VaultCache {
   drop(name: string): Promise<void>;
 }
 
-/** A title as a slug: `Personal Tokens` → `personal-tokens`. */
-export const slugOf = (text: string) =>
-  text
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((part) => part !== "")
-    .join("-");
-
-/** The card id of the entry that `name` names: its id, else the one entry whose title or slug it is. */
+/** The card id of the entry that `name` names: its id, else the one entry with that name. */
 function idOf(entries: Entries, name: string): string | null {
-  if (Object.hasOwn(entries, name)) return name;
-  const named = Object.entries(entries).filter(
-    ([, entry]) =>
-      entry.title.toLowerCase() === name.toLowerCase() ||
-      (slugOf(name) !== "" && slugOf(entry.title) === slugOf(name)),
+  const found = named(
+    Object.entries(entries).map(([id, entry]) => ({ id, label: entry.title })),
+    name,
   );
-  return named.length === 1 ? named[0]![0] : null;
+  return found.length === 1 ? found[0]!.id : null;
 }
 
 const writePrivate = (file: string, text: string) => {

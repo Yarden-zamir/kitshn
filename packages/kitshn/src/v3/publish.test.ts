@@ -562,6 +562,12 @@ describe("kitshn publish", () => {
     await publish(["next"]);
     expect(err).toEqual(['Version 6 of "report".']);
     expect(await publish(["next", "--to", "nothing"])).toBe(EXIT.usage);
+    // The address of this page is the title of another one.
+    cards.push({ ...cards[0]!, id: "card-9", name: "report.example.com", host: null });
+    expect(await publish(["next", "--to", "report.example.com"])).toBe(EXIT.usage);
+    expect(err.at(-1)).toContain("name one by id (card-1, card-9)");
+    expect(await publish(["next", "--to", "card-1"])).toBe(EXIT.ok);
+    cards.pop();
     expect(await publish(["next", "--to", "report", "--new"])).toBe(EXIT.usage);
     expect(cards).toHaveLength(1);
   });

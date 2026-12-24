@@ -1487,9 +1487,8 @@ describe.each(["direct", "daemon"])("a command that outlives its token (%s)", (w
       ok: true,
       data: { out: "", err: "", next: { out: 0, err: 0 }, done },
     });
-    const map = { ok: true, data: { places: [], cards: [], rooms: [] } };
     const job = { ok: true, data: { jobId: "j1", state: "succeeded", exitCode: 0 } };
-    const m = await agent([map, output(false), output(true), job], steps);
+    const m = await agent([output(false), output(true), job], steps);
     steps.push(async () => {
       m.pass(ATTEST_DEFAULT_TTL_MS + 1);
       await m.renew();
@@ -1821,10 +1820,30 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
     expect(text.split("\n")).toContain("  pi  offline");
   });
 
+  it("kitshn inspect takes the name of a card, once kitshn knows no such id", async () => {
+    const m = joined({ KITSHN_TOKEN: "a:b" }, answers);
+    const fetch: MachineIo["fetch"] = async (url, init) => {
+      const answer = await m.io.fetch!(url, init);
+      const { cardId } = JSON.parse(init.body as string) as { cardId?: string };
+      if (cardId === undefined || cardId === "groceries") return answer;
+      const error = { code: "not-found", message: `No card ${cardId}` };
+      return Response.json({ ok: false, error }, { status: 404 });
+    };
+    expect(await runMachineCommand(m.command(["inspect", "GROCERIES"]), { ...m.io, fetch })).toBe(0);
+    expect(m.calls.map((call) => new URL(call.url).pathname)).toEqual([
+      "/op/diagnostics.read",
+      "/op/state.read",
+      "/op/diagnostics.read",
+    ]);
+    expect(m.calls.at(-1)?.body).toBe(JSON.stringify({ cardId: "groceries" }));
+    expect(await runMachineCommand(m.command(["inspect", "grocries"]), { ...m.io, fetch })).toBe(1);
+    expect(m.err.at(-1)).toBe("kitshn: No card that you see has the ID or the name grocries.");
+  });
+
   it("kitshn inspect sends the card, and refuses an Ask or an answer that it does not know", async () => {
     const m = joined({ KITSHN_TOKEN: "a:b" }, answers);
     expect(await runMachineCommand(m.command(["inspect", "groceries"]), m.io)).toBe(0);
-    expect(m.calls[0]?.body).toBe(JSON.stringify({ cardId: "groceries" }));
+    expect(m.calls.map((call) => call.body)).toEqual([JSON.stringify({ cardId: "groceries" })]);
     const text = m.out[0]!;
     expect(text).toContain("card       Groceries (groceries)  compose");
     expect(text).toContain("room       Photos (photos) in Family (family)");
@@ -1879,6 +1898,15 @@ describe("help and completion of the daemon binary", () => {
     expect(m.calls).toEqual([]);
   });
 
+  it("says what kitshn run ls lacks also to who is not signed in", async () => {
+    const m = joined();
+    expect(await runMachineCommand(m.app(["run", "ls"]), m.io)).toBe(2);
+    expect(m.err.at(-1)).toBe(
+      "kitshn: run needs a machine, and a command after --, such as:\n  kitshn run <machine> -- ls",
+    );
+    expect(m.calls).toEqual([]);
+  });
+
   it("keeps an --as-machine after -- for the remote command", async () => {
     const m = joined();
     expect(await runMachineCommand(m.app(["run", "box", "--", "echo", "--as-machine"]), m.io)).toBe(1);
@@ -1906,15 +1934,18 @@ describe("help and completion of the daemon binary", () => {
     );
     const complete = (...words: string[]) => m.app(["__complete", "--shell", "bash", "--", ...words]);
     expect(await runMachineCommand(complete("run", ""), m.io)).toBe(0);
-    expect(m.out).toEqual([":"]);
+    expect(m.out).toEqual([":\tNot signed in, so there are no names. Run kitshn login."]);
     expect(m.calls).toEqual([]);
     expect(await runMachineCommand(complete("--as-machine", "run", ""), m.io)).toBe(0);
-    expect(m.out.slice(1)).toEqual([":", "box"]);
+    expect(m.out.slice(1)).toEqual([":", "box\tonline\tMachines\t"]);
+    // The next Tab of the machine calls nothing.
+    expect(await runMachineCommand(complete("--as-machine", "run", ""), m.io)).toBe(0);
+    expect(m.out.splice(3)).toEqual([":", "box\tonline\tMachines\t"]);
     expect(m.calls.map((c) => new URL(c.url).pathname)).toEqual(["/mcp", "/op/state.read"]);
     expect(JSON.parse(String(m.calls[1]?.body))).toEqual({ _passive: true });
     expect(m.calls[0]?.headers).toMatchObject({ "cf-access-client-id": "cid", "x-kitshn-no-ask": "1" });
     expect(await runMachineCommand(complete("sta"), m.io)).toBe(0);
-    expect(m.out.slice(3)).toEqual([":", "stats", "state", "status"]);
+    expect(m.out.slice(3).map((line) => line.split("\t")[0])).toEqual([":", "state", "stats", "status"]);
     // No "acting as machine" notice and no error reach the terminal on Tab.
     expect(m.err).toEqual([]);
   });
@@ -1950,8 +1981,7 @@ describe("help and completion of the daemon binary", () => {
         { "/op/state.read": { ok: true, data: state } },
       );
       expect(await runMachineCommand(m.app(["__complete", "--shell", "bash", "--", ...words]), m.io)).toBe(0);
-      expect(m.out[0]).toBe(":");
-      expect(m.out, words.join(" ")).not.toContain("box");
+      expect(m.out, words.join(" ")).toEqual([":\tNot signed in, so there are no names. Run kitshn login."]);
       expect(m.calls, words.join(" ")).toEqual([]);
       expect(m.err).toEqual([]);
     }
@@ -1984,7 +2014,7 @@ describe("help and completion of the daemon binary", () => {
         io,
       ),
     ).toBe(0);
-    expect(m.out).toEqual([":", "list", "run", "get", "set", "delete"]);
+    expect(m.out.map((line) => line.split("\t")[0])).toEqual([":", "list", "run", "get", "set", "delete"]);
     expect(reads).toBe(0);
     expect(m.err).toEqual([]);
   });

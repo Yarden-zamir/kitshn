@@ -64,7 +64,7 @@ The table describes possible effects. Access depends on the caller and target. S
 | [`version`](#version-daemon) | daemon | Prints the installed binary version. | Compare the version and JSON protocol fields with the expected release. | Does not report the version of an already running service. |
 | [`completion`](#completion-npm-and-daemon) | npm and daemon | Prints a shell completion script. | Load it in the matching shell and check Tab completion. | Printing the script leaves shell startup files unchanged. |
 | [`help`](#help-npm-and-daemon) | npm and daemon | Prints the installed command reference offline. | Check the synopsis for the selected binary and command. | Help cannot determine current access. |
-| [`__complete`](#__complete-npm-and-daemon) | npm and daemon | Returns shell suggestions and can cache authorized names. | Check the candidates returned to the shell. | Internal shell interface. No standalone user example. |
+| [`__complete`](#__complete-npm-and-daemon) | npm and daemon | Returns shell suggestions, and keeps authorized names for the next Tab. | Check the candidates returned to the shell. | Internal shell interface. No standalone user example. |
 
 ## Forms and inputs
 
@@ -120,6 +120,7 @@ kitshn ready wire.delete <wire-id> [--json]
 **Daemon only**  `--as-machine`
 
 - `wire.set` — check an explicit Card grant
+- `wire.delete` — check the removal of a Wire
 
 **Examples**
 
@@ -1071,4 +1072,4 @@ kitshn help vault
 kitshn __complete --shell zsh|bash|fish -- <words...>
 ~~~
 
-**Flags**  `--shell <shell>`
+**Flags**  `--shell <shell>`, `--cur <word>`, `--refresh`
