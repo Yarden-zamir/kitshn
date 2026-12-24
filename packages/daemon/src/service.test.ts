@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -239,18 +240,42 @@ describe("service logs and restart", () => {
     expect(capLogFile(join(tempFolder(), "missing.log"))).toBe(false);
   });
 
-  it("restarts the daemon: kickstart on macOS with a bootstrap fallback, systemctl, and Task Scheduler", () => {
-    const mac = serviceRestart("darwin", "/p.plist", 501);
-    expect(mac.steps.map((step) => step.argv)).toEqual([
-      ["launchctl", "kickstart", "-k", "gui/501/com.kitshn.daemon"],
-    ]);
-    expect(mac.fallback.map((step) => step.argv)).toEqual([
-      ["launchctl", "bootstrap", "gui/501", "/p.plist"],
-    ]);
-    expect(serviceRestart("linux", "/u", 1000).steps.map((step) => step.argv)).toEqual([
+  it.skipIf(process.platform === "win32")(
+    "loads the current service file of a Mac to restart the daemon",
+    () => {
+      const folder = tempFolder();
+      const log = join(folder, "log");
+      const tool = (name: string, script: string) =>
+        writeFileSync(join(folder, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+      tool("sleep", "");
+      // launchctl refuses to load the service while the old daemon still ends.
+      tool(
+        "launchctl",
+        `echo "$@" >> '${log}'\n[ "$1" = bootout ] || [ "$(grep -c bootstrap '${log}')" -gt 2 ]`,
+      );
+      const restart = (plutil: string) => {
+        tool("plutil", plutil);
+        const steps = serviceRestart("darwin", "/a b.plist", 501);
+        // The daemon ends the command that asked for its restart, so the step goes on without it.
+        expect(steps).toEqual([{ argv: expect.anything(), mayFail: false, alone: true }]);
+        const [program = "", ...args] = steps[0]!.argv;
+        return spawnSync(program, args, { env: { PATH: `${folder}:/usr/bin:/bin` } }).status;
+      };
+      expect(restart("exit 0")).toBe(0);
+      const load = "bootstrap gui/501 /a b.plist";
+      const done = ["bootout gui/501/com.kitshn.daemon", load, load, load];
+      expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(done);
+      // A broken service file leaves the daemon that runs alone.
+      expect(restart("exit 1")).toBe(1);
+      expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(done);
+    },
+  );
+
+  it("restarts the daemon with systemctl and Task Scheduler elsewhere", () => {
+    expect(serviceRestart("linux", "/u", 1000).map((step) => step.argv)).toEqual([
       ["systemctl", "--user", "restart", "kitshn.service"],
     ]);
-    const windows = serviceRestart("win32", "C:\\t.xml", -1, "C:\\k\\kitshn.exe").steps;
+    const windows = serviceRestart("win32", "C:\\t.xml", -1, "C:\\k\\kitshn.exe");
     expect(windows.map((step) => step.argv[1])).toEqual(["/End", "-NoProfile", "/Run"]);
     expect(windows.at(-1)?.mayFail).toBe(false);
   });

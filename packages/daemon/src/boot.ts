@@ -1,10 +1,48 @@
 // The first steps of a daemon start (`v3/main.ts`). K-629: they run before any other module of the daemon loads. Keep this file and its imports small.
 import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from "node:fs";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { format } from "node:util";
 import { restartSoon } from "./restart.ts";
 import type { Platform } from "./service.ts";
 import { exitText, readMarker, runGate, writeMarker } from "./update.ts";
+
+/** How long a daemon takes at most to answer `status`: it pings kitshn first (`STATUS_PING_MS` of daemon.ts). */
+const ANSWER_MS = 4000;
+
+/**
+ * K-601: whether a daemon serves this plugin socket. A second one would take the sockets and the ports of the first, so
+ * it asks before it changes anything. A file that nobody serves, or a program that stays silent, is no daemon.
+ */
+export const serves = (socket: string, timeoutMs = ANSWER_MS) =>
+  new Promise<boolean>((resolve) => {
+    const client = connect(socket);
+    const done = (answered: boolean) => {
+      clearTimeout(timer);
+      client.destroy();
+      resolve(answered);
+    };
+    const timer = setTimeout(() => done(false), timeoutMs);
+    client.on("connect", () => client.write(`${JSON.stringify({ type: "status", id: "status" })}\n`));
+    client.on("data", () => done(true));
+    client.on("error", () => done(false));
+    client.on("close", () => done(false));
+    // Nothing here may stop a start.
+  }).catch(() => false);
+
+/** When a daemon made its socket: each start makes a new one. null: no file, as for a pipe of Windows. */
+export const socketMade = (os: Platform, socket: string) =>
+  os === "win32" ? null : (statSync(socket, { throwIfNoEntry: false })?.ctimeMs ?? null);
+
+/** Waits for the daemon after a restart. `made`: `socketMade` from before it, so the old daemon does not count. */
+export async function comesBack(os: Platform, socket: string, made: number | null, timeoutMs = 20_000) {
+  const end = Date.now() + timeoutMs;
+  do {
+    if ((made === null || socketMade(os, socket) !== made) && (await serves(socket))) return true;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  } while (Date.now() < end);
+  return false;
+}
 
 /** K-622: the daemon log on Windows keeps at most this much, and one older file. */
 const LOG_BYTES = 1024 * 1024;

@@ -16,7 +16,11 @@ describe("the restart of the Windows task (K-622)", () => {
 
 describe("restartSoon", () => {
   /** Runs one restart with a fake exec and a fake exit, and returns the steps in order. */
-  async function restart(platform: Platform, exec: (order: Array<string>) => void = () => {}) {
+  async function restart(
+    platform: Platform,
+    exec: (order: Array<string>) => void = () => {},
+    stop: () => Promise<void> = () => Promise.resolve(),
+  ) {
     vi.useFakeTimers();
     const order: Array<string> = [];
     const exit = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
@@ -28,7 +32,7 @@ describe("restartSoon", () => {
         platform,
         (text) => order.push(`log:${text}`),
         async () => {
-          await Promise.resolve();
+          await stop();
           order.push("stop");
         },
         (file, args) => {
@@ -40,6 +44,7 @@ describe("restartSoon", () => {
       );
       expect(order).toEqual([]);
       await vi.advanceTimersByTimeAsync(500);
+      if (order.length === 0) await vi.advanceTimersByTimeAsync(10_000);
       return order;
     } finally {
       exit.mockRestore();
@@ -54,6 +59,13 @@ describe("restartSoon", () => {
   it("runs the file at its own path in the same process on macOS, after the daemon stopped (K-629)", async () => {
     // The real exec never returns; the fake one does, so the exit follows here.
     expect(await restart("darwin")).toEqual(["stop", "exec:true:true", "exit:0"]);
+  });
+
+  it("starts again when a part of the daemon never closes", async () => {
+    const late = "log:the daemon did not close in time and starts again anyway";
+    const never = () => new Promise<void>(() => {});
+    expect(await restart("darwin", undefined, never)).toEqual([late, "exec:true:true", "exit:0"]);
+    expect(await restart("linux", undefined, never)).toEqual([late, "exit:0"]);
   });
 
   it("exits on macOS when the file cannot run, so launchd still starts the daemon", async () => {

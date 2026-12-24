@@ -1,7 +1,8 @@
 import { importDoDraft } from "@kitshn/core/client";
 import { sealJoin } from "@kitshn/core/machine";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -97,6 +98,32 @@ describe("the compiled daemon", () => {
     expect(ran.error).toBeUndefined();
     expect(ran.stderr).toContain("this machine has not joined yet");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "a second kitshn run changes nothing of the daemon that runs, and says how to go on (K-601)",
+    async () => {
+      const data = mkdtempSync(join(folder, "second-"));
+      const socket = join(data, "plugins.sock");
+      writeFileSync(join(data, "session-port"), "58190");
+      const first = createServer((client) => client.on("data", () => client.write("{}\n")));
+      await new Promise<void>((done) => first.listen(socket, done));
+      try {
+        const { ino } = statSync(socket);
+        const args = [binary, "run", "--data", data, "--config", machineFile];
+        const env = isolatedEnv(data);
+        const second = Bun.spawn(args, { env, cwd: data, stdout: "pipe", stderr: "pipe", timeout: 20_000 });
+        expect(await second.exited).toBe(1);
+        const says = await second.stderr.text();
+        expect(says).toContain("kitshn service restart");
+        expect(says).toContain("kitshn run <machine>");
+        expect(readdirSync(data).sort()).toEqual(["plugins.sock", "session-port"]);
+        expect(readFileSync(join(data, "session-port"), "utf8")).toBe("58190");
+        expect(statSync(socket).ino).toBe(ino);
+      } finally {
+        first.close();
+      }
+    },
+  );
 
   it("answers status and a setup command", () => {
     const status = run("status", "--data", folder, "--config", machineFile);
