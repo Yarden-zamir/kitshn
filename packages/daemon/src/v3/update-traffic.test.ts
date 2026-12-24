@@ -268,7 +268,11 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
       const app = Bun.serve({
         port: 0,
         hostname: "127.0.0.1",
-        fetch: (incoming, server) => (server.upgrade(incoming) ? undefined : new Response("here")),
+        async fetch(incoming, server) {
+          if (server.upgrade(incoming)) return undefined;
+          if (new URL(incoming.url).pathname === "/slow") await Bun.sleep(400);
+          return new Response("here");
+        },
         websocket: { open: (ws) => void ws.send("open"), message: (ws, text) => void ws.send(text) },
       });
       servers.push({ close: () => app.stop(true) });
@@ -331,6 +335,10 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
           ask("tunnel gate, one connection", pace, get({ ...gate, agent: agent() }), stop.signal),
         ]);
         asked.push(ask("plugin socket", 200, status, stop.signal));
+        // Some of these always run, so the switch finds no quiet moment.
+        for (const [name, way] of Object.entries({ mesh, gate }))
+          for (const pace of [0, 30, 70])
+            asked.push(ask(`${name}, slow`, pace, get({ ...way, agent: false, path: "/slow" }), stop.signal));
         await Bun.sleep(1000);
         server.update(BROKEN);
         await wait(() => log.includes(`the update to edge-${BROKEN} failed`), "the way back");

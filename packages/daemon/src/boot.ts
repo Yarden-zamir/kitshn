@@ -11,7 +11,8 @@ import { exitText, readMarker, runGate, writeMarker } from "./update.ts";
 /**
  * K-601: whether a program serves this plugin socket. A second daemon would take the sockets and the ports of the
  * first, so it asks before it changes anything. A busy daemon answers late, so the connection alone counts. The file of
- * a daemon that crashed, and that of one that starts again in place, refuse it.
+ * a daemon that crashed refuses it. The socket that this daemon kept over its own update answers, so `holds` (kept.ts)
+ * comes first.
  */
 export const isServed = (socket: string) =>
   new Promise<boolean>((resolve) => {
