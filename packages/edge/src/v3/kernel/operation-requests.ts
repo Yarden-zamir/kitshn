@@ -215,7 +215,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       const { review } = projection;
       if (!scope.checkK105(s.now()).ok) return null;
       if (deploys(review)) {
-        const { cardId, before, text, lines, requirements, own, lent = [], after, names } = review.input;
+        const { cardId, before, text, lines, requirements, own = [], lent = [], after, names } = review.input;
         const { untilStart } = bindsOf(op);
         if (appState(s.sql, scope.cards.get(cardId)) !== before && !(untilStart && hasStart(s.sql, id)))
           return null;
