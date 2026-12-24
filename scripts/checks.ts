@@ -18,36 +18,44 @@ const shards = (name: string, count: number, takes: number, run: (shard: string)
     { takes, run: run(`${i + 1}/${count}`) },
   ]);
 
-export const parts: Readonly<Record<string, Part>> = {
-  // Two versions of workerd in the lockfile mean that the tests and `wrangler dev` run different runtimes.
-  static: {
-    takes: 2,
-    run: `versions="$(grep -E '^  workerd@' pnpm-lock.yaml | sort -u)"
-      echo "workerd lockstep: $versions" && test "$(echo "$versions" | wc -l)" -eq 1 &&
-      pnpm run check:static &&
-      sh -n packages/edge/public/install && sh -n packages/edge/public/join`,
-  },
-  packages: {
-    takes: 2,
-    run: "pnpm --filter './packages/*' --filter '!@kitshn/edge' --filter '!@kitshn/daemon' run test",
-  },
+/** The slowest come first, so that none of them runs alone in the end. */
+export const parts: Readonly<Record<string, Part>> = Object.fromEntries<Part>([
+  ...shards(
+    "browser",
+    2,
+    2,
+    (shard) => `pnpm --filter @kitshn/ui overflow --shard ${shard} && pnpm --filter @kitshn/ui site-worker`,
+  ),
+  ...shards("workers", 5, 1.5, (shard) => `KITSHN_WORKER_SHARD=${shard} pnpm --filter @kitshn/edge run test`),
+  [
+    "packages",
+    {
+      takes: 2,
+      run: "pnpm --filter './packages/*' --filter '!@kitshn/edge' --filter '!@kitshn/daemon' run test",
+    },
+  ],
   // The tests of the installer start thousands of processes. A managed Mac needs 20 ms for each one, so GitHub runs them
   // (the job `linux` of edge.yml).
-  edge: {
-    takes: 2,
-    run: `pnpm --filter @kitshn/edge run test --project node --maxWorkers=2 \\
-      --exclude '**/install*.test.ts' --exclude '**/update.test.ts' --exclude '**/whole-way*'`,
-  },
-  ...Object.fromEntries([
-    ...shards("workers", 5, 1, (shard) => `KITSHN_WORKER_SHARD=${shard} pnpm --filter @kitshn/edge run test`),
-    ...shards(
-      "browser",
-      2,
-      2,
-      (shard) => `pnpm --filter @kitshn/ui overflow --shard ${shard} && pnpm --filter @kitshn/ui site-worker`,
-    ),
-  ]),
-};
+  [
+    "edge",
+    {
+      takes: 2,
+      run: `pnpm --filter @kitshn/edge run test --project node --maxWorkers=2 \\
+        --exclude '**/install*.test.ts' --exclude '**/update.test.ts' --exclude '**/whole-way*'`,
+    },
+  ],
+  // Two versions of workerd in the lockfile mean that the tests and `wrangler dev` run different runtimes.
+  [
+    "static",
+    {
+      takes: 2,
+      run: `versions="$(grep -E '^  workerd@' pnpm-lock.yaml | sort -u)"
+        echo "workerd lockstep: $versions" && test "$(echo "$versions" | wc -l)" -eq 1 &&
+        pnpm run check:static &&
+        sh -n packages/edge/public/install && sh -n packages/edge/public/join`,
+    },
+  ],
+]);
 
 const seconds = (since: number) => `${Math.round((performance.now() - since) / 1000)} s`;
 

@@ -2,7 +2,12 @@
 
 ## Check the candidate
 
-The [release workflow](../../.github/workflows/edge.yml) runs on pull requests, merge groups and pushes to the default branch. Pull requests and merge groups test the combined revision. Keep `kitshn v3 checks` as the single required job. It requires success from source selection, static checks, workspace tests, all five Worker shards, browser checks, planning and packaging.
+The [release workflow](../../.github/workflows/edge.yml) runs on pull requests, merge groups and pushes to the default branch. A pull request to this repository has two required checks:
+
+- **`kitshn / checks`** runs [the parts of `scripts/checks.ts`](../../scripts/checks.ts) on a Mac of the owner, through [the recipe](../../kitshn.recipe.ts): static checks, the tests of all packages but the daemon, and the browser checks. It checks the head commit as it is, not merged with `main`. When no Mac can, kitshn starts [the same parts at GitHub](../../.github/workflows/checks.yml).
+- **`kitshn v3 checks`** runs at GitHub, on the revision combined with `main`. It requires success from source selection, the tests that no Mac runs (the daemon, Docker and the installer), planning and packaging. On `main`, and for a pull request from a fork, it also requires all the parts above.
+
+A Mac gives the commit back while it runs on its battery or checks another commit. [`scripts/checks.sh`](../../scripts/checks.sh) gives the checks an empty home, and macOS keeps them out of the real one, because the real kitshn runs there too. So a test that needs the daemon, Docker, or thousands of processes belongs in the job `linux` of the release workflow.
 
 Use the Bun version in [`.bun-version`](../../.bun-version). Run `pnpm install --frozen-lockfile`, then `pnpm run check` or `bun run check` from the repository root. Both run the same workspace checks.
 

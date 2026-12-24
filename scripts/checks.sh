@@ -43,12 +43,13 @@ if [ ! -d "$tools" ]; then
 fi
 
 # The last rule that matches decides. macOS and its tools write to /private/var/folders. The locks in /private/tmp keep
-# two pnpm from one store.
+# two pnpm from one store. Chromium shows boxes instead of letters for an installed font that it cannot read.
 profile='(version 1)
 (allow default)
 (deny file-write* signal)
 (deny file-read-data process-exec* network-outbound (subpath (param "HOME")))
 (allow file-read-data process-exec* (subpath (param "CACHE")) (subpath (param "GIT")))
+(allow file-read-data (subpath (string-append (param "HOME") "/Library/Fonts")))
 (allow file-read-data process-exec* network-outbound (subpath (param "CHECKOUT")))
 (allow file-write* (regex #"^/private/tmp/pnpm-[a-z-]+-locks") (subpath "/dev") (subpath "/private/var/folders") (subpath (param "WORK"))
   (subpath (param "PNPM")) (subpath (param "BROWSERS")) (subpath (param "CHECKOUT")))

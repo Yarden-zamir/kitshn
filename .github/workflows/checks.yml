@@ -28,7 +28,7 @@ jobs:
       fail-fast: false
       matrix:
         # Each part of scripts/checks.ts. A pull request waits for the last one, so none takes much longer than another.
-        part: [static, packages, edge, workers-1, workers-2, workers-3, workers-4, workers-5, browser-1, browser-2]
+        part: [browser-1, browser-2, workers-1, workers-2, workers-3, workers-4, workers-5, packages, edge, static]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
