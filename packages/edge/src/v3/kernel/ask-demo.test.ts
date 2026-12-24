@@ -49,6 +49,7 @@ const names: AskNames = {
   features: () => ({}),
   storedActions: (_cardId, actions) => actions,
   open: (id) => id === "status-page",
+  spends: () => false,
   config: (id) => (id === "game-server" ? { driver: "port", port: 25565, protocol: "tcp" } : null),
   hostnames: () => [],
   preview: () => false,

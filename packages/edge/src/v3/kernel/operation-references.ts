@@ -2,7 +2,7 @@ import { deployOperations, identityMapOperations as localNames, isJsonObject } f
 import type { OpInput, OpName, CardId, MemberId, Requirement } from "@kitshn/core";
 import { getMember } from "../db/store.ts";
 import type { Identity } from "../requests/planning.ts";
-import type { AskSpec } from "./asks.ts";
+import type { AskSpec, Classified } from "./asks.ts";
 import type { Caller } from "./op.ts";
 import type { Run } from "./run-restarts.ts";
 
@@ -16,7 +16,7 @@ export type LocalCall = { [K in LocalName]: { op: K; input: OpInput<K> } }[Local
 export interface Described {
   op: LocalName | DeployName;
   /** `names`: what its lines read by name, and the answers (`heardAs`). */
-  spec: AskSpec;
+  spec: AskSpec & Classified;
   /** Who reads the lines. */
   readers: readonly MemberId[];
   /** What a deploy replaces (`appState`). */

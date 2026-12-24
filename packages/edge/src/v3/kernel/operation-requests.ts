@@ -1,27 +1,21 @@
 import {
   BY_CALL,
   EVERYONE_MEMBER_ID,
-  KITSHN_ROOM_ID,
-  PRIVATE_ROOM_ID,
   canonicalJson,
   cardTarget,
   evaluateRule,
-  kernelOps,
   leavesOf,
   askBinding,
   targetKey,
-  showValue,
-  parseCardIcon,
   type Requirement,
-  suppliedIcon,
   type AskId,
   type CardId,
   type Graph,
   type MemberId,
   type VerificationMethod,
-  line,
   type AskLine,
   type AskNames,
+  type Aftermath,
   refusalSentence,
   type OpOutput,
   type RequestView,
@@ -29,7 +23,7 @@ import {
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { identityEnabled } from "../db/store.ts";
 import { Refused, type Sessions } from "../identity/session.ts";
-import { ASK_TTL_MS, askUrl, classified, repoRunOf } from "./asks.ts";
+import { ASK_TTL_MS, askUrl, repoRunOf } from "./asks.ts";
 import { requestAdapter, requestMaintenance, type Authenticated, type Kernel } from "../requests/adapter.ts";
 import { methods } from "../requests/evidence.ts";
 import { decisionReasons, LegacyApproval, type Source } from "../requests/planning.ts";
@@ -47,7 +41,6 @@ import {
 import { graphEntities, loadGraph, nameOf } from "./graph.ts";
 import { askNames, heardNow, type Asked } from "./ask-names.ts";
 import { heardAs } from "./ask-state.ts";
-import { hasCardIcon } from "./card-icons.ts";
 import { siteState } from "./release-store.ts";
 import { newerRun } from "./first-deploy.ts";
 import { bindsOf } from "./ask-binds.ts";
@@ -57,7 +50,9 @@ import {
   NO_ASK_MESSAGE,
   OpFailure,
   pauseModeOf,
-  renderText,
+  NO_ASK_HINT,
+  describeAsk,
+  type Describing,
   type Caller,
   type OpOutcome,
   type PluginRun,
@@ -211,6 +206,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         completion: "retry",
         revision: "one-description",
         lent,
+        readers,
         spec,
       };
     },
@@ -253,7 +249,7 @@ export function operationKernel(hooks: OperationHooks): Kernel {
 export function runOperationRequest(
   hooks: OperationRequest,
   caller: Caller,
-  call: Omit<Describing, "pending"> & Pick<LocalCall, "op">,
+  call: Describing & Pick<LocalCall, "op"> & { readonly beforeAsk: () => void },
   plugins: PluginRun,
   execute: () => OpOutcome,
 ): OpOutcome | undefined {
@@ -272,16 +268,25 @@ export function runOperationRequest(
   const { op } = call;
   const graph = loadGraph(sql);
   const now = hooks.sessions.now();
-  const kernel = operationKernel(hooks);
-  const readers =
-    (call.requirements.every((need) => exists(graph, need)) &&
-      requestMaintenance(hooks.sessions, kernel).readers(caller.memberId, call.requirements, now)) ||
-    [];
-  const spec = describeAsk(sql, graph, everybodyReads(caller), call, readers, op, now);
+  const maintenance = requestMaintenance(hooks.sessions, operationKernel(hooks));
+  // The same answer for a Card that does not exist and for one that the caller cannot reach.
+  const readers = call.requirements.every((need) => exists(graph, need))
+    ? maintenance.readers(caller.memberId, call.requirements, now)
+    : null;
+  if (readers) call.beforeAsk();
+  const spec = describeAsk(
+    sql,
+    graph,
+    everybodyReads(caller),
+    { ...call, oneUse: true },
+    readers ?? [],
+    op,
+    now,
+  );
   return startRequest(
     hooks,
     {
-      projection: { identity: projectIdentity(caller), review: { op, spec, readers } },
+      projection: { identity: projectIdentity(caller), review: { op, spec, readers: readers ?? [] } },
       execute,
       noAsk: caller.ask.noAsk,
     },
@@ -336,7 +341,7 @@ export function deployRequests(hooks: OperationHooks) {
       };
       // `before` compares the parts of the card, and only until the deploy starts.
       const fields = bindsOf(op).untilStart ? { fields: [] } : {};
-      const said = { op, text, hash: "", after, inputs, ...fields, ...parts };
+      const said = { op, text, hash: "", oneUse: true, after, inputs, ...fields, ...parts };
       const spec = describeAsk(sql, graph, everybodyReads(caller), said, readers, op, sessions.now());
       const review: Described = {
         op,

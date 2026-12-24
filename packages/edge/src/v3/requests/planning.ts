@@ -6,7 +6,6 @@ import {
   effectiveAudience,
   EVERYONE_MEMBER_ID,
   INITIAL_VERIFICATION_AGE_MS,
-  kernelRequirements,
   isRestrictedVerifier,
   normalizeWireRequirements,
   principalOf,
@@ -63,6 +62,11 @@ export type Operation = {
   requestedWire?: PolicyGrant;
   /** What the operation needs besides `spec.requirements`, and checks itself. The request is bound to it too. */
   lent?: readonly PolicyRequirement[];
+  /**
+   * For whom the page was written, and who lends (`readers`). The plan has to ask exactly these people: a share that
+   * they would answer for can be unavailable.
+   */
+  readers?: readonly MemberId[];
   /** Operation-specific versions including affected extended grants, trust and owner simulation. */
   revision: string;
   /** A new request of the same caller for the same target ends the open one. */
@@ -81,6 +85,10 @@ export type Call = {
 
 export const rowId = (row: WireRequirement) => digest(requirementKey(row));
 type Decision = Exclude<PolicyDecision, { verdict: "refuse" }>;
+const whoReads = ({ rows }: Decision, caller: MemberId) =>
+  rows.map((row) =>
+    row.kind === "approval" ? row.memberId : row.kind === "verification" ? caller : EVERYONE_MEMBER_ID,
+  );
 /** What the policy decided, as a reason for the person who asked. */
 export const decisionReasons = {
   missing: "no-access",
@@ -182,6 +190,9 @@ export function index(source: Source, trustVersion: string) {
     };
     const decision = policy.evaluate({ ...base, ...(frozen ? { frozen: frozen as WireId[] } : {}) }, now);
     if (decision.verdict === "refuse") return { refused: decision.reason };
+    const same = (ids: readonly MemberId[]) => canonicalJson([...new Set(ids)].sort());
+    if (operation.readers && same(operation.readers) !== same(whoReads(decision, caller)))
+      return { refused: "infeasible" as const };
     if (
       operation.allowDuration &&
       !frozen &&
@@ -302,19 +313,31 @@ export function index(source: Source, trustVersion: string) {
    * signs a check may see nothing here, so `everyone` stands for them.
    */
   function readers(caller: MemberId, requirements: readonly PolicyRequirement[], now: number) {
+    const probe: Locator = {
+      id: "",
+      op: requirements[0]?.op ?? "",
+      origin: {
+        installation: "",
+        caller,
+        principal: actor(caller)?.principal ?? "",
+        identity: "",
+        argsHash: "",
+        reference: { kind: "exact", binding: "" },
+      },
+    };
     const no = () => false;
     const call = {
       caller,
       requirements,
       verified: no,
       answerVerified: no,
-      signedCheck: () => "pending" as const,
+      // A request has its own say (`plan`). Without any provider there is nobody to wait for.
+      signedCheck: (row: SignedCheckRow) =>
+        trusted(row, probe).length ? ("pending" as const) : ("unavailable" as const),
     };
     const decision = policy.evaluate(call, now);
     if (decision.verdict === "refuse") return decision.reason === "missing" ? null : [];
-    return decision.rows.map((row) =>
-      row.kind === "approval" ? row.memberId : row.kind === "verification" ? caller : EVERYONE_MEMBER_ID,
-    );
+    return whoReads(decision, caller);
   }
   // Operation rendering and authorization must see the same snapshot. Keep the
   // review graph private so a stripped Wire can never authorize an operation.

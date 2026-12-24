@@ -183,6 +183,7 @@ import {
   grantStatus,
   accessOf,
   classified,
+  type Classified,
   proposedEffects,
   requestedWireEffects,
   type Proposal,
@@ -232,7 +233,7 @@ import {
 } from "./ask-state.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { keepApprovals } from "./ask-keep.ts";
-import type { Deploy } from "./operation-references.ts";
+import type { DeployName } from "./operation-references.ts";
 import type { DeployRequests } from "./operation-requests.ts";
 import { chosenRelease, inputsOf, type Asked, type Inputs } from "./ask-names.ts";
 import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release-store.ts";
@@ -925,21 +926,17 @@ async function run(
   if (plugins.identityRequest && isLocalCall(call)) {
     const identity = plugins.identityRequest;
     const { shows, ask, after } = kernelOps[call.op];
-    // Several people read that notes change, and not the new ones.
-    const shown =
-      call.op === "card.set_data" && call.input.notes !== undefined
-        ? { ...call.input, notes: "[hidden]" }
-        : call.input;
     const now = Date.now();
     const known = loadGraph(sql);
     const described = {
       op: call.op,
-      text: render(shown as typeof call.input),
+      text,
       hash,
       requirements: kernelRequirements(known, call),
       after: afterOf<never>(after ?? UNSTATED, call.input as never),
-      inputs: inputsOf(sql, known, now, { shows: shows ?? {}, ask }, shown, caller.memberId),
+      inputs: inputsOf(sql, known, now, { shows: shows ?? {}, ask }, call.input, caller.memberId),
       ...(call.op === "card.set_data" ? { fields: Object.keys(call.input) } : {}),
+      beforeAsk: () => checkMetadata(sql, call),
     };
     const outcome = runOperationRequest(identity, caller, described, plugins, () => {
       const at = identity.sessions.now();
@@ -1192,6 +1189,7 @@ async function run(
             inputs,
             // Two requests for the notes and the icon of a card do not touch each other.
             ...(call.op === "card.set_data" ? { fields: Object.keys(call.input) } : {}),
+            ...(isLocalCall(call) ? { beforeAsk: () => checkMetadata(sql, call) } : {}),
             ...(spots.length > 0 ? { spots } : {}),
             ...(call.op === "routes.configure" && route
               ? {
@@ -2494,7 +2492,7 @@ export function describeAsk(
   readers: MemberId | readonly MemberId[],
   argsHash: string,
   now: number,
-): AskSpec {
+): AskSpec & Classified {
   const { op } = ask;
   const approver = typeof readers === "string" ? readers : null;
   const member = ask.memberChange ? memberReview(sql, graph, ask.memberChange, now) : undefined;
@@ -2508,7 +2506,7 @@ export function describeAsk(
     (bindsOf(op).version && first?.targetKind === "card"
       ? { cardId: first.targetId, live: activeSiteRevision(sql, first.targetId) }
       : undefined);
-  const base: AskSpec = {
+  const base: Omit<AskSpec, keyof Classified> = {
     ...(ask.client ? { client: ask.client } : {}),
     callerPasskey: caller.passkey,
     ...(caller.passkey ? { callerPasskeyAt: caller.passkeyAt ?? now } : {}),
@@ -4426,22 +4424,31 @@ function answersEveryOp(
   });
 }
 
+/** What no approval of these calls can grant. Checked before anybody is asked, and again before the write. */
+function checkMetadata(sql: SqlStorage, call: LocalCall) {
+  if (call.op === "room.rename" && call.input.roomId === PRIVATE_ROOM_ID)
+    throw invalid("The Private room keeps its name.");
+  if (call.op !== "card.set_data") return;
+  const { cardId, icon } = call.input;
+  const choice = parseCardIcon(icon ?? null);
+  if (choice?.kind === "cap" && !suppliedIcon(found(store.getCard(sql, cardId), "card", cardId), choice.key))
+    throw invalid("This capability no longer supplies an icon.");
+  if (icon?.startsWith("image:") && !hasCardIcon(sql, cardId, icon))
+    throw invalid("Stage this image for this card first.");
+}
+
 function writeMetadata(
   sql: SqlStorage,
   writer: Writer,
   call: Exclude<LocalCall, { op: "card.stage_icon" }>,
   done: (summary: string) => ChangeId,
 ) {
+  checkMetadata(sql, call);
   switch (call.op) {
     case "card.set_data": {
       // Only the card row: the capabilities and values of a card are other tables, which this op cannot reach.
       const { cardId, ...fields } = call.input;
       const card = found(store.getCard(sql, cardId), "card", cardId);
-      const choice = parseCardIcon(fields.icon ?? null);
-      if (choice?.kind === "cap" && !suppliedIcon(card, choice.key))
-        throw invalid("This capability no longer supplies an icon.");
-      if (fields.icon?.startsWith("image:") && !hasCardIcon(sql, cardId, fields.icon))
-        throw invalid("Stage this image for this card first.");
       writer.cardRow(cardId, {
         ...card,
         ...(fields.name === undefined ? {} : { name: fields.name }),
@@ -4458,7 +4465,6 @@ function writeMetadata(
     }
     case "room.rename": {
       const { roomId, name } = call.input;
-      if (roomId === PRIVATE_ROOM_ID) throw invalid("The Private room keeps its name.");
       writer.room(roomId, { ...found(store.getRoom(sql, roomId), "room", roomId), name });
       return { changeId: done(`room.rename ${roomId}`) };
     }

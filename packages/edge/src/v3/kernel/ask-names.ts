@@ -33,6 +33,7 @@ import { activeConfigOf } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
 import type { RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
 import * as store from "../db/store.ts";
+import { spendsOpenly } from "./asks.ts";
 import { restorePoints } from "./backup.ts";
 import { authorOf, cardTitle, proxyLinks } from "./graph.ts";
 import { actionsOf } from "./exec.ts";
@@ -266,6 +267,7 @@ function plainNames(
       const card = graph.cards.get(id as CardId);
       return card !== undefined && everyoneViews(effectiveAudience(graph, cardTarget(card.id), now));
     },
+    spends: (id) => spendsOpenly(graph, id as CardId, now),
     features(cardId) {
       const card = graph.cards.get(cardId as CardId);
       return (card && activeConfigOf(card)) ?? {};

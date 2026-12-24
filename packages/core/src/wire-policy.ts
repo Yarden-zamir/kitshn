@@ -156,8 +156,11 @@ export function buildWirePolicy(
     const canGrant = (leaf: MemberId, verified: PolicyCall["verified"]) =>
       !requestedWire || holds(leaf, requestedWire, now, verified);
     const reservedLeaves = new Set(answers.values());
-    /** For each need, whether this login holds it now. Empty: they cannot give what the call gives. */
-    const held = new Map<MemberId, readonly boolean[]>();
+    /** What each login holds of each need, and whether that counts now. null: they cannot give what the call gives. */
+    const held = new Map<
+      MemberId,
+      { readonly lists: ReturnType<typeof scope.candidates>; readonly counts: boolean[] } | null
+    >();
     /** `needs`: the positions of the needs that this login would approve. */
     function canAnswer(leaf: MemberId, needs: readonly number[]) {
       // A potential approver may still step up. Recorded answers require actual current proof.
@@ -165,13 +168,19 @@ export function buildWirePolicy(
       if (!held.has(leaf)) {
         const gives =
           canGrant(leaf, proof) && (call.answerGrants ?? []).every((grant) => holds(leaf, grant, now, proof));
-        const lists = gives ? scope.candidates(leaf) : [];
-        held.set(
-          leaf,
-          lists.map((list) => list.some(({ source }) => viable(leaf, source.wireId, proof))),
-        );
+        held.set(leaf, gives ? { lists: scope.candidates(leaf), counts: [] } : null);
       }
-      return needs.every((need) => held.get(leaf)![need]);
+      const found = held.get(leaf);
+      // A proof is asked for only where they approve, so a need of somebody else is never looked at.
+      return (
+        !!found &&
+        needs.every(
+          (need) =>
+            (found.counts[need] ??= found.lists[need]!.some(({ source }) =>
+              viable(leaf, source.wireId, proof),
+            )),
+        )
+      );
     }
     const principal = (leaf: MemberId) => principalOf(graph, leaf).id;
     const callerPrincipal = principal(caller);
