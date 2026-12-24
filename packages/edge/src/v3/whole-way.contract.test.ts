@@ -114,6 +114,11 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
         ? `${protocol.replace("s:", ":")}//127.0.0.1:${sessionPort}${pathname}${search}`
         : String(address);
     };
+    const login = {
+      kitshn: await cloudflare.login({ email }, cloudflare.variable("ACCESS_ADMIN_AUD")!),
+      sessions: await cloudflare.login({ email }, "sessions"),
+      passkey: null,
+    };
     const io: CliIo = {
       env: { PATH: process.env["PATH"], KITSHN_SERVER: kitshn, GITHUB_REPOSITORY: "ana/shop" },
       cwd: app,
@@ -123,14 +128,7 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
       writeErr: write,
       sleep: (ms) => sleep(Math.min(ms, 500)) as Promise<void>,
       fetch: ((address: string | URL, init?: RequestInit) => fetch(here(address), init)) as typeof fetch,
-      login: {
-        read: async () => ({
-          kitshn: await cloudflare.login({ email }, cloudflare.variable("ACCESS_ADMIN_AUD")!),
-          sessions: await cloudflare.login({ email }, "sessions"),
-          passkey: null,
-        }),
-        write: async () => "test",
-      },
+      login: { read: async () => login, write: async () => "test" },
       openSocket(url, headers, events) {
         const socket = new WebSocket(here(url), { headers } as any);
         socket.binaryType = "arraybuffer";
@@ -250,7 +248,7 @@ export default defineApps({
     daemon?.kill();
     steps.close();
     await cloudflare?.stop();
-    for (const folder of [release.dir, home]) rmSync(folder, { recursive: true, force: true });
+    rmSync(release.dir, { recursive: true, force: true });
   });
 
   it(
