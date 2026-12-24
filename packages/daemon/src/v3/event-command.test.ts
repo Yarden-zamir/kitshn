@@ -226,12 +226,22 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         code: 75,
       });
       // A command can say why too, as `notHere` of a function does.
-      const says = 'echo "not on this machine: on battery"; exit 75';
+      const says = 'echo "on battery" > "$KITSHN_WHY"; exit 75';
       expect(await start("github.pushed", pushed(repo.main, "main"), says).end).toEqual({
         ...passed,
         code: 75,
         why: "on battery",
       });
+      // Neither its log nor a run that passed says why.
+      for (const [line, code] of [
+        ['echo "the build failed: an older line"; exit 5', 5],
+        ['echo no > "$KITSHN_WHY"', 0],
+      ] as const)
+        expect(await start("github.pushed", pushed(repo.main, "main"), line).end).toEqual({
+          ...passed,
+          code,
+        });
+      expect(left()).toEqual([]);
       const lease = new AbortController();
       const long = start("github.pushed", pushed(repo.main, "main"), "sleep 60 & echo $!; wait", {
         signal: lease.signal,
@@ -436,17 +446,22 @@ export default defineApp(({ repo }) => service({
   command: ["x"],
   subscriptions: {
     build: subscribe({ on, runOn, files: ["*.zip"], run: async (event, ctx) => {
-      console.log(word, repo.slug, event.data.tag, process.env.KITSHN_TAG, process.env.KITSHN_SHA, Object.keys(ctx).join());
+      console.log(word, repo.slug, event.data.tag, process.env.KITSHN_TAG, process.env.KITSHN_SHA, Object.keys(ctx).join(), process.env.SETUP);
       execFileSync("sh", ["build.sh"], { stdio: "inherit" });
       setInterval(() => {}, 60_000);
     } }),
     throws: subscribe({ on, runOn, run: () => { throw new Error("no such key " + process.env.KEY); } }),
-    battery: subscribe({ on, runOn, run: () => notHere("on battery,\\n  and " + process.env.KEY) }),
+    battery: subscribe({ on, runOn, run: () => {
+      console.log("not on this machine: an older line");
+      process.stdout.write("checking...");
+      return notHere("on battery,\\r\\n  and " + process.env.KEY);
+    } }),
+    long: subscribe({ on, runOn, run: () => { throw new Error("no room: " + "x".repeat(70_000)); } }),
     again: subscribe({ on, runOn, run: (() => retry()) as never }),
     never: subscribe({ on, runOn, run: () => new Promise(() => {}) }),
     shell: subscribe({ on, runOn, run: async () => {
       const { $ } = await import("bun");
-      await $\`echo in the shell of bun\`;
+      await $\`test -f bunfig.toml && echo in the shell of bun\`;
     } }),
     waits: subscribe({ on, runOn, run: () => void spawnSync("sh", ["-c", "sleep 60 & echo $!; wait"], { stdio: "inherit" }) }),
   },
@@ -471,7 +486,11 @@ function deployed() {
   const sha = commit({
     "kitshn.recipe.ts": "throw new Error('the pushed code ran')",
     "lib.ts": "",
-    "build.sh": 'cat; echo "$KEY in $(pwd)"; echo "::error file=$(pwd)/a.ts,line=3::broken"; touch app.zip',
+    // What Bun reads where it starts, and it may not keep the deployed function from starting.
+    "bunfig.toml": 'preload = ["./not-there.ts"]',
+    ".env": "SETUP=commit",
+    "build.sh":
+      'cat; echo "$KEY in $(pwd)"; echo $KEY; echo "::error file=$(pwd)/a.ts,line=3::broken"; touch app.zip',
   });
   git(dir, "tag", "v1");
   return { dir, revision, sha };
@@ -502,7 +521,7 @@ describe.skipIf(process.platform === "win32")("a function that builds a commit",
             tagged(repo.sha, "v1"),
             { export: name, revision: repo.revision },
             {
-              secrets: { KEY: "s3cret-value" },
+              secrets: { KEY: "s3cret  value" },
               ...(name === "build" && { files: ["*.zip"] }),
             },
           );
@@ -512,11 +531,11 @@ describe.skipIf(process.platform === "win32")("a function that builds a commit",
           release: { url: "https://github.com/x", files: [] },
         });
         const [first, second] = build.log().split("\n");
-        expect(first).toBe(`deployed shop v1 v1 ${repo.sha} attempt`);
+        expect(first).toBe(`deployed shop v1 v1 ${repo.sha} attempt undefined`);
         expect(second).toContain("[secret] in ");
         expect(published).toBe("*.zip v1 true");
         expect(build.printed()).toEqual({
-          log: `${first}\n[secret] in .\n::error file=a.ts,line=3::broken`,
+          log: `${first}\n[secret] in .\n[secret]\n::error file=a.ts,line=3::broken`,
           notes: [{ level: "failure", path: "a.ts", startLine: 3, endLine: 3, message: "broken" }],
         });
 
@@ -529,6 +548,9 @@ describe.skipIf(process.platform === "win32")("a function that builds a commit",
         expect(throws.printed()!.log).not.toContain("event-runs");
         const battery = run("battery");
         expect(await battery.end).toEqual({ ...passed, code: 75, why: "on battery, and [secret]" });
+        expect(battery.printed()!.log).toContain("not on this machine: on battery,");
+        const long = await run("long").end;
+        expect(long).toEqual({ ...failed, why: `no room: ${"x".repeat(291)}` });
         for (const [name, says] of [
           ["again", "a build cannot retry"],
           ["nope", "has no function nope"],
@@ -542,7 +564,7 @@ describe.skipIf(process.platform === "win32")("a function that builds a commit",
           code: 13,
           why: "the function never came to an end. It waits for something that nothing will answer.",
         });
-        expect(never.log()).toContain("the function never came to an end");
+        expect(never.printed()!.log).toContain("the function never came to an end");
         if (kind === "bun") {
           const shell = run("shell");
           expect(await shell.end).toEqual(passed);

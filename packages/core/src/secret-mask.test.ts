@@ -53,6 +53,11 @@ describe("scrubbing text", () => {
     expect(scrubSecrets(text, variants)).toBe("raw=[secret] url=[secret] b64=[secret] abc");
   });
 
+  it("masks a value as a shell prints it without quotes, with one space for each run of white space", () => {
+    const variants = expandSecretVariants(["  correct  horse\tbattery ", "a  b"]);
+    expect(scrubSecrets("it is correct horse battery, a b", variants)).toBe("it is [secret], a b");
+  });
+
   it("masks the lines of a multiline secret when a log prints them apart", () => {
     const variants = expandSecretVariants(["line-one\nline-two"]);
     expect(scrubSecrets("got line-two then line-one", variants)).toBe("got [secret] then [secret]");

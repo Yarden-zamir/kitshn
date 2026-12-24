@@ -11,9 +11,9 @@ import { NODE_RECIPE_HOOKS, RECIPE_FILE } from "./evaluate.ts";
 export { recipeChildEnv, runtimeModule } from "./evaluate.ts";
 export { NO_RECIPE_RUNTIME };
 
-/** Shared by both children: `load` resolves with the function of `start` in `folder`, or null when this Node is too old. */
+/** Shared by both children: `load` resolves with the function of `start` in the working folder, or null when this Node is too old. */
 const LOAD = String.raw`
-const load = async (start, folder) => {
+const load = async (start) => {
   if (typeof Bun === "object") {
     Bun.plugin({
       name: "kitshn-recipe",
@@ -28,16 +28,17 @@ const load = async (start, folder) => {
     ${NODE_RECIPE_HOOKS}
   }
   const { pathToFileURL } = await import("node:url");
-  const recipe = (await import(pathToFileURL(folder + "/${RECIPE_FILE}").href)).default;
+  const recipe = (await import(pathToFileURL(process.cwd() + "/${RECIPE_FILE}").href)).default;
   const lookup = recipe?.[Symbol.for("kitshn.recipe.callback")];
   return (typeof lookup === "function" && lookup(start.inputs, start.name)) || undefined;
 };
 `;
 
 /**
- * The child of a function that builds a commit. Its folder is the checkout of the commit, the recipe is in `start.folder`,
- * and `start` comes as JSON on stdin. It ends as a command does, so all else of a run is the same: 0 when the function
- * returned, 1 when it threw, and 75 with a line that says why when the build is not for this machine.
+ * The child of a function that builds a commit. It starts in the checkout of the deploy, because Bun reads `bunfig.toml`
+ * and `.env` where it starts, and goes to the commit right before it calls the function. `start` comes as JSON on stdin.
+ * It ends as a command does, so all else of a run is the same: 0 when the function returned, 1 when it threw, and 75 when
+ * the build is not for this machine. It writes why into the file `KITSHN_WHY`.
  */
 export const BUILD_CHILD = String.raw`
 ${LOAD}
@@ -45,18 +46,23 @@ let text = "";
 for await (const part of process.stdin.setEncoding("utf8")) text += part;
 const start = JSON.parse(text);
 let code = 1;
-// The daemon reads this line (WHY of event-command.ts).
-const say = (what, why) => console.log(what + ": " + String(why).replace(/\s+/g, " "));
-const notHere = (why) => {
-  say("not on this machine", why);
+const { writeFileSync } = await import("node:fs");
+const { KITSHN_WHY } = process.env;
+const why = (text, said = text) => {
+  console.error(said);
+  writeFileSync(KITSHN_WHY, String(text));
+};
+const notHere = (text) => {
+  why(text, "not on this machine: " + text);
   code = 75;
 };
 // Bun and Node end with 13 when nothing is left that could settle the promise of the function.
 process.on("exit", (code) => {
-  if (code === 13) say("the build failed", "the function never came to an end. It waits for something that nothing will answer.");
+  if (code === 13) why("the function never came to an end. It waits for something that nothing will answer.");
 });
 try {
-  const callback = await load(start, start.folder);
+  const callback = await load(start);
+  process.chdir(start.commit);
   if (callback === undefined) throw new Error("The deployed recipe has no function " + start.name + ".");
   if (callback === null) notHere("this Node is older than 24");
   else {
@@ -67,8 +73,7 @@ try {
     else code = 0;
   }
 } catch (error) {
-  console.error(error);
-  say("the build failed", error?.message ?? error);
+  why(error?.message ?? error, error);
 }
 for (const stream of [process.stdout, process.stderr]) await new Promise((done) => stream.write("", done));
 // A leftover timer in the recipe must not keep the build open.
@@ -111,7 +116,7 @@ const heartbeat = (checkpoint) =>
     void post({ type: "heartbeat", id, ...(checkpoint === undefined ? {} : { checkpoint }) });
   });
 try {
-  const callback = await load(start, process.cwd());
+  const callback = await load(start);
   if (callback === null) end = { type: "unsupported" };
   if (typeof callback === "function") {
     const { attempt, checkpoint, file } = start;

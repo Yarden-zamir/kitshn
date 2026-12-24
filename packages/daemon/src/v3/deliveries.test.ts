@@ -1,3 +1,4 @@
+import { NO_RECIPE_RUNTIME } from "@kitshn/core";
 import type { CardId, JobId } from "@kitshn/core/client";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -256,6 +257,31 @@ describe("delivery worker", () => {
     worker.wake();
     await worker.idle();
     expect(ran.toSorted()).toEqual(["command github.pushed", "recipe job.ended"]);
+  });
+
+  it("gives a build back without its keys on a machine that has no Bun and no Node", async () => {
+    const revision = "a".repeat(40);
+    const { event, execution } = lease("d1", "x");
+    const build = lease("d1", "x", {
+      handler: { kind: "recipe", repo: "shop" as CardId, export: "build", revision },
+      event: { ...event, type: "github.tagged" } as Lease["event"],
+      execution: { ...execution, revision },
+      credentials: true,
+    });
+    const { ops, callsOf } = fakeOps([build]);
+    const worker = new DeliveryWorker({
+      ops,
+      files: noFiles,
+      canRunRecipes: () => false,
+      handlers: { command: noRecipe, recipe: noRecipe },
+      log: () => {},
+    });
+    worker.wake();
+    await worker.idle();
+    expect(callsOf("deliveries.credentials")).toEqual([]);
+    expect(callsOf("deliveries.complete").map((call) => call.input["outcome"])).toEqual([
+      { _tag: "not-started", reason: NO_RECIPE_RUNTIME },
+    ]);
   });
 
   it("stops the time of a command when it ended, and asks for the token of a release only then", async () => {

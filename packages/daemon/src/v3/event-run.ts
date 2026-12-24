@@ -26,8 +26,9 @@ export interface ChildStart {
 
 /** What a function gets that builds a commit (`BUILD_CHILD` of kitshn/recipe-callback), as JSON on its stdin. */
 export interface BuildStart extends Pick<ChildStart, "name" | "inputs" | "event" | "attempt"> {
-  /** The checkout with the code of the deploy. */
+  /** The checkout of the deploy, where the child starts. It goes to `commit` right before the call. */
   readonly folder: string;
+  readonly commit?: string;
   readonly runtime: ReturnType<typeof runtimeModule>;
 }
 

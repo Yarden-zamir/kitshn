@@ -3,7 +3,6 @@
 // process group.
 import {
   type EventPayload,
-  NOT_HERE_EXIT,
   NO_RECIPE_RUNTIME,
   type RunEnd,
   SECRET_KEY_PATTERN,
@@ -12,6 +11,7 @@ import {
 } from "@kitshn/core";
 import type { JobId } from "@kitshn/core/client";
 import { spawnSync } from "node:child_process";
+import { rmSync } from "node:fs";
 import { homedir } from "node:os";
 import {
   BUILD_CHILD,
@@ -173,9 +173,6 @@ function commitOf(data: unknown) {
   return { sha: sha ?? headSha, branch, tag, pr };
 }
 
-/** What a build prints last to say why: before exit 75, and before any other that is no pass. */
-const WHY = { notHere: /^not on this machine: (.+)$/gm, failed: /^the build failed: (.+)$/gm };
-
 /** What a Job of an event runs: a line of shell, or a function of the recipe, which gets `input` on its stdin. */
 interface Program extends Pick<JobProcess, "argv" | "env" | "verbatim"> {
   readonly input?: BuildStart;
@@ -211,12 +208,14 @@ export function commandHandler(
       commit: Commit,
       log?: PrintedLog,
     ): Promise<RunEnd> => {
-      const vars = eventVars(secrets, { ...lease, file, commit });
+      // Beside the checkout, in the private folder that a new daemon clears. The text can hold a key.
+      const why = log === undefined ? "" : `${cwd}.why`;
+      const vars = { ...eventVars(secrets, { ...lease, file, commit }), KITSHN_WHY: why };
       if (signal.aborted) throw new Error("the run stopped before its command started");
       const command: JobProcess = {
         // A Mac that nobody uses falls asleep in the middle of a build.
         argv: process.platform === "darwin" ? ["/usr/bin/caffeinate", "-i", ...argv] : argv,
-        cwd,
+        cwd: input?.folder ?? cwd,
         env: { ...env, ...vars },
         stdin: input !== undefined,
         maskValues,
@@ -231,14 +230,19 @@ export function commandHandler(
       signal.addEventListener("abort", kill, { once: true });
       try {
         if (input !== undefined)
-          void job.stdin(new TextEncoder().encode(JSON.stringify(input))).then(() => job.endStdin());
-        const { code, signal: by } = await job.ended;
+          void job
+            .stdin(new TextEncoder().encode(JSON.stringify({ ...input, commit: cwd })))
+            .then(() => job.endStdin());
+        const { code: exit, signal: by } = await job.ended;
         const printed = log?.end();
         if (printed !== undefined) run.printed(printed);
-        const why = code === NOT_HERE_EXIT ? WHY.notHere : WHY.failed;
-        const said = code !== 0 && [...(printed?.log ?? "").matchAll(why)].at(-1)?.[1];
-        return { _tag: "exited", code, signal: by, ...(said && { why: said.slice(0, 300) }) };
+        const raw = Bun.file(why).slice(0, 2 ** 18);
+        const text = log === undefined || exit === 0 ? "" : await raw.text().catch(() => "");
+        // Masked first: white space can be a part of a key.
+        const said = log?.clean(text).replace(/\s+/g, " ").trim().slice(0, 300).toWellFormed();
+        return { _tag: "exited", code: exit, signal: by, ...(said && { why: said }) };
       } finally {
+        if (why !== "") rmSync(why, { force: true });
         signal.removeEventListener("abort", kill);
       }
     };

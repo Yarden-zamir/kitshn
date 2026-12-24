@@ -82,7 +82,7 @@ export interface EventRuntime {
   /** Records whether a claiming machine reported a local recipe runtime (`pinnedRecipes: true | false`). */
   readonly onRecipeCapability?: (placeId: CardId, pinnedRecipes: boolean) => void;
   /** What a run printed, for the check of its commit. No table holds it. */
-  readonly onPrinted?: (deliveryId: string, printed: Printed) => void;
+  readonly onPrinted?: (deliveryId: string, printed: Printed | null) => void;
   /** Runs one op as another Member (`subscriberCaller`), for `deliveries.credentials`. Without it, that op refuses. */
   readonly runAs?: (memberId: MemberId, op: string, input: unknown) => Promise<OpOutcome>;
 }
@@ -630,6 +630,8 @@ function run(
       const mode = input.pinnedRecipes === true ? true : input.pinnedRecipes === false ? "missing" : false;
       const leased = engine.claim(graph, placeId, now, isOnline, mode, canRunRecipes ?? isOnline, takesRuns);
       if (leased === null || leased.target.kind !== "machine") return plain({ delivery: null });
+      // The check never shows what an earlier machine printed.
+      onPrinted?.(leased.row.id, null);
       return plain({
         delivery: {
           deliveryId: leased.row.id,

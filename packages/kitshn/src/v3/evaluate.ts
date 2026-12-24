@@ -183,7 +183,7 @@ function runChild(
         : `${RECIPE_FILE} did not run: ${result.error.message}`,
     );
   // A deploy can run anywhere, also where no Bun is.
-  if (/Cannot find package 'bun'/.test(logs))
+  if (result.status !== 0 && /Cannot find package 'bun'/.test(logs))
     return fail(
       `${RECIPE_FILE} imports "bun", and a deploy reads it with Node. Import it in your function: await import("bun").`,
     );

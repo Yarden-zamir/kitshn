@@ -100,7 +100,7 @@ build: subscribe({
 - **Keys go only to a commit on the default branch,** because whoever writes the commit can read them. With `secrets`, a push to another branch or a tag on another branch fails and says why. Add `match: { branch: "main" }` to `where` to skip those pushes. `*` stands for any text in `branch`, `tag`, `baseRef` and `headRef`, such as `release/*`. A subscription to pull requests takes no `secrets`.
 - **One result for each commit.** Exit 0 passed. Any exit except 0 and 75 is a failed run, and kitshn does not try it again.
 - **One chance for each machine.** A machine that says 75, that cannot start the command, or that does not answer for 2 minutes loses the run to the next one. When no machine is left, the run fails and says what each of them said. With `catchUp: true` it waits for a machine that is offline.
-  - **Say why** with a line before exit 75: `echo "not on this machine: on battery"; exit 75`. The Events section shows the reason with the machine, also when GitHub Actions built it then. The check on the commit shows it without the machine if nothing else built it.
+  - **Say why** in the file that `$KITSHN_WHY` names: `echo "on battery" > "$KITSHN_WHY"; exit 75`. A build that fails can use it too. kitshn takes the first 300 characters and masks your keys. The Events section shows the reason with the machine, also when GitHub Actions built it then. The check on the commit shows it without the machine if nothing else built it.
 - **Up to 6 hours** with `timeout: "6h"`. The default is 15 minutes.
 - **Submodules and Git LFS files** are not in the checkout, and the command gets no token for GitHub.
 - You need `use` on the repo card, because kitshn reads the code for you.
@@ -139,7 +139,7 @@ It gets all that a command gets: the checkout, the variables such as `process.en
 - **`return notHere("on battery")`** gives the build to the next machine, as exit 75 of a command does. Everybody who sees the commit may read the reason.
 - `ctx` has only `attempt`. `retry()`, `snooze()` and `term()` fail the build, because the same commit gives the same result.
 - **The machine needs Bun, or Node 24 or later.** One without them gives the build to the next machine.
-- `node:child_process` works in both. With `stdio: "inherit"`, the output is in the log at once. If your machines have Bun, `const { $ } = await import("bun")` works inside the function. At the top of the recipe it breaks the deploy, because a deploy reads the recipe with Node.
+- `node:child_process` works in both. With `stdio: "inherit"`, the output is in the log at once. If your machines have Bun, `const { $ } = await import("bun")` works inside the function. Bun reads `bunfig.toml` and `.env` from your last deploy, not from the commit. At the top of the recipe it breaks the deploy, because a deploy reads the recipe with Node.
 - For a commit of another repo than the one of the recipe, you need `use` on both cards.
 
 ### The check on the commit

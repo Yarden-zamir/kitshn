@@ -131,7 +131,7 @@ export class PrintedLog {
   /** The job-shim masked what the command wrote. A value with a control character in it is whole only now. */
   #masked = (text: string) => scrubSecrets(text, this.#values);
 
-  readonly clean = (line: string) => this.#masked(this.#plain(line));
+  readonly clean = (text: string) => this.#masked(text.replaceAll(/[^\n]+/g, (line) => this.#plain(line)));
 
   end(): Printed {
     for (const stream of ["stdout", "stderr"] as const) {
@@ -139,8 +139,7 @@ export class PrintedLog {
       this.#open[stream] = "";
       if (rest !== "") this.#keep(rest);
     }
-    const lines = this.#log.split("\n").map((line) => this.#plain(line));
-    const all = Buffer.from(this.#masked(lines.join("\n")).trim());
+    const all = Buffer.from(this.clean(this.#log).trim());
     let from = Math.max(0, all.length - MAX_LOG_TAIL_BYTES);
     // Never the second half of a character.
     while ((all[from]! & 0xc0) === 0x80) from += 1;
