@@ -666,7 +666,7 @@ export function specProblem(spec: SubscriptionSpec): string | null {
 }
 
 /** Whether the card is the subject of the spec: the card itself, or a card of its Room or of a Folder of it. */
-function isSubject(graph: Graph, spec: SubscriptionSpec, cardId: CardId): boolean {
+export function isSubject(graph: Graph, spec: SubscriptionSpec, cardId: CardId): boolean {
   const card = graph.cards.get(cardId);
   return card === undefined ? spec.where.subject === cardId : startsFrom(graph, card, spec);
 }

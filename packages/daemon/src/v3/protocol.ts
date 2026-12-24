@@ -79,8 +79,10 @@ import { Schema } from "effect";
  *
  * Minor 4.18 builds a commit with a function of the recipe as it does with a command. A run waits for a daemon that can
  * do this too (`speaksEventJobs`).
+ *
+ * Minor 4.19 takes the data of a live Site from kitshn (`site.take`). No Site moves to an older daemon (`speaksSiteMoves`).
  */
-export const V3_PROTOCOL = "4.18.0";
+export const V3_PROTOCOL = "4.19.0";
 /** The `installation` of a machine that joined before its daemon named one. */
 export const FIRST_INSTALLATION = "first";
 /**
@@ -111,6 +113,9 @@ export const speaksEventJobs = (protocol: string) => atLeast(protocol, 4, 18);
 
 /** Whether a daemon that named `protocol` serves a Site with hooks, op buttons, webhooks, notifications or crons (4.17). */
 export const speaksSiteCalls = (protocol: string) => atLeast(protocol, 4, 17);
+
+/** Whether a daemon that named `protocol` takes a live Site with its data (4.19). */
+export const speaksSiteMoves = (protocol: string) => atLeast(protocol, 4, 19);
 
 /** Whether a daemon that named `protocol` says that it has an `update` job (4.10 or later). */
 export const speaksUpdateReceipt = (protocol: string) => atLeast(protocol, 4, 10);

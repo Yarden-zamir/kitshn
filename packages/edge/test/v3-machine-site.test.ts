@@ -341,7 +341,7 @@ describe("a Site on a machine", () => {
     await vi.waitFor(() => expect(steps()).toEqual(all));
   });
 
-  it("releases a live Site only where it is, and says what works instead", async () => {
+  it("keeps a live Site on its machine, and says what works instead", async () => {
     const board = await site("ms-stay", { state: true });
     const other = await machine("ms-stay-other");
     const release = async (cardId: string, runsOn?: string[]) => {
@@ -351,10 +351,10 @@ describe("a Site on a machine", () => {
       return answer.error?.message ?? "planned";
     };
     const refused = await release("ms-stay", [other.id]);
-    expect(refused).toContain("runs on the machine ms-stay-box, and its runsOn names another place");
-    expect(refused).toContain("Remove runsOn from its recipe");
+    expect(refused).toContain("runs on the machine ms-stay-box, and only a Site at Cloudflare can move");
+    expect(refused).toContain("remove runsOn from its recipe");
     for (const runsOn of [undefined, [board.box.id], [other.id, board.box.id]])
-      expect(await release("ms-stay", runsOn), String(runsOn)).not.toContain("names another place");
+      expect(await release("ms-stay", runsOn), String(runsOn)).not.toContain("cannot move");
     // At Cloudflare and with nothing published, the map moves it, and the same deploy goes on.
     const create = {
       name: "New",
@@ -365,6 +365,6 @@ describe("a Site on a machine", () => {
     const fresh = await made("card.create", create, "cardId");
     expect(await release(fresh, [board.box.id])).toContain("choose its machine on the map");
     expect(await op("card.set_place", { cardId: fresh, placeId: board.box.id })).toMatchObject({ ok: true });
-    expect(await release(fresh, [board.box.id])).not.toContain("names another place");
+    expect(await release(fresh, [board.box.id])).not.toContain("cannot move");
   });
 });

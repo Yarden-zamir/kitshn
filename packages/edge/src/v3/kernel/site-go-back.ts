@@ -116,12 +116,16 @@ export interface GoBackDeps {
   wake(at: number): Promise<void>;
 }
 
-const timeout = <T>(work: Promise<T>, ms: number): Promise<T> => {
+export const timeout = <T>(
+  work: Promise<T>,
+  ms: number,
+  late = new Error("The app did not answer in time."),
+): Promise<T> => {
   let timer: ReturnType<typeof setTimeout>;
   return Promise.race([
     work,
     new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("The app did not answer in time.")), ms);
+      timer = setTimeout(() => reject(late), ms);
     }),
   ]).finally(() => clearTimeout(timer));
 };

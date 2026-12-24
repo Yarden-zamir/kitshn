@@ -158,7 +158,8 @@ export function tracks(name: string, plugins: Pick<PluginRun, "registry">) {
 
 /** A synchronous write and its receipt share a transaction. An external dispatch first records uncertainty. */
 export class Command {
-  readonly id = crypto.randomUUID();
+  /** Also the ID of the deploy that this call starts. A call that goes on with it keeps the ID. */
+  id: string = crypto.randomUUID();
   private dispatched = false;
   private linkedAsk: string | undefined;
   /** The same call goes on with the deploy that it started, so its receipt starts again too. */
@@ -174,9 +175,9 @@ export class Command {
 
   /**
    * Check before planning and again after an async gate. The first call may have removed its own targets.
-   * `started`: a deploy of this caller is still on its way (`findStart`). Without one, the call may already have run.
+   * `start`: the deploy that is on its way (`findStart`). If another call made it, this one may already have run.
    */
-  replay(started = false): OpOutcome | undefined {
+  replay(start?: string): OpOutcome | undefined {
     const row = read(this.sql, this.scope);
     const record = row ?? read(this.sql, askScope(this.scope));
     if (!record) return;
@@ -186,8 +187,11 @@ export class Command {
       this.linkedAsk = record.id;
       return;
     }
-    this.goesOn = row.result === null && started;
-    if (this.goesOn) return;
+    this.goesOn = row.result === null && row.id === start;
+    if (this.goesOn) {
+      this.id = row.id;
+      return;
+    }
     if (row.result === null)
       throw new CommandError(
         "refused",

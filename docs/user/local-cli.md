@@ -465,9 +465,21 @@ An Action is a command that a recipe or `actions.configure` gave a card, such as
 
 ## Resume a regular file with `kitshn cp`
 
-Repeat the same command after an interruption, for example `kitshn cp archive.zip box:/srv/backups`. The destination is a folder. Use a current daemon on each machine. Each attempt checks access again.
+`kitshn cp archive.zip box:/srv/backups` copies one file into a folder. When the connection breaks, or the machine updates or restarts, the copy waits a moment and goes on by itself from the last verified byte. Each try checks access again, and never asks for a new approval. After six tries in a row that bring nothing new, about a minute, it stops and says why. Repeat the same command later to go on from there. Use a current daemon on each machine.
+
+A connection can also go silent without breaking. The copy notices that after 90 to 120 seconds.
+
+At the end you see the size, the time, the speed and the route:
+
+```text
+Copied archive.zip -> box:/srv/backups (1.2 GB in 98.4 s, 12.2 MB/s, through the tunnel)
+```
 
 The receiver keeps partial files in a private `.kitshn-cp-v1` folder beside the destination. The sender checks the partial file’s SHA-256 against the same bytes in the source. A matching prefix saves sending those bytes again. A changed file or damaged prefix starts a fresh copy. The receiver checks the full length and SHA-256 before replacing the destination atomically. If the final reply was lost, repeating the command verifies an already complete file.
+
+A new copy of the same file takes over the partial file of one that received nothing for 5 seconds, and ends that one. Two copies that both still move never share a file: each writes its own.
+
+To see where a slow copy waits, put `KITSHN_SESSION_DIAGNOSTICS=1` in front of the command. It prints one line of JSON for each Session on stderr. `creditWaitMs` is the time that this computer waited until the other side took more bytes. The line holds no names, paths or contents.
 
 Each new staged copy clears inactive partials older than 24 hours and keeps at most 15 previous partials. Folders and symbolic links still use tar and start over.
 

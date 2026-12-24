@@ -3134,3 +3134,96 @@ scenario("two calls at once change a value once", async (f) => {
   expect(done.filter((r) => r.ok)).toHaveLength(1);
   expect(f.requests().filter((r) => r === "consumed")).toHaveLength(1);
 });
+
+for (const n of [0, 1, 2]) {
+  scenario(`an old request ID does not go on with a newer Worker deploy (${n} approvals)`, async (f) => {
+    if (!n) f.grant("garden", "bot");
+    if (n === 1) f.share([approval("owner")]);
+    const send = async (id: string) =>
+      (
+        await f.post(
+          "bot",
+          "/op/cf-app.deploy",
+          JSON.stringify({ cardId: "api", module: "export default {}", vars: { COLOR: id } }),
+          { "x-kitshn-request-id": id },
+        )
+      ).json<Answer>();
+    const allow = async (id: string) => {
+      if (!n) return;
+      const { askId } = await send(id);
+      expect(askId).toBeDefined();
+      if (n === 2) await both(f, askId);
+      else
+        expect(
+          (
+            await f.op("owner", "ask.answer", {
+              askId,
+              answer: "approve",
+              duration: "once",
+              targetScope: "card",
+              opScope: "op",
+            })
+          ).ok,
+        ).toBe(true);
+    };
+    await allow("red");
+    f.workers.fail = { at: "/versions/", status: 503 };
+    expect((await send("red")).data).toEqual({ script: "api" });
+    await allow("blue");
+    f.workers.fail = { at: "PUT ", status: 400 };
+    expect((await send("blue")).ok).toBe(false);
+    expect(f.workers.uploads).toHaveLength(1);
+    await send("red");
+    expect(f.workers.uploads).toHaveLength(1);
+  });
+}
+
+scenario("a Worker deploy that waited a day ends, also while Cloudflare answers", async (f) => {
+  f.grant("garden", "bot");
+  const input = JSON.stringify(await f.workerPlan());
+  const send = async () =>
+    (await f.post("bot", "/op/cf-app.deploy", input, { "x-kitshn-request-id": "late" })).json<Answer>();
+  await f.uploadWorker((await send()).data.upload);
+  f.advance(DAY - 1000);
+  const call = f.workers.call;
+  Object.assign(f.workers, {
+    call: (...args: Parameters<typeof call>) => {
+      if (args[1].endsWith("/deployments")) f.advance(2000);
+      return call(...args);
+    },
+  });
+  await send();
+  expect(f.workers.uploads).toHaveLength(0);
+});
+
+for (const change of ["binding", "value"])
+  scenario(
+    `reading the keys of an app after the approvals: another ${change} ${change === "binding" ? "asks again" : "does not"}`,
+    async (f) => {
+      const set = (id: string, value: string) =>
+        f.op("owner", "values.set", {
+          cardId: id,
+          key: "COLOR",
+          value,
+          preview: false,
+        });
+      for (const id of ["site", "app"]) {
+        expect((await set(id, id)).ok).toBe(true);
+        f.grant(id, "bot", { targetKind: "card", ops: ["values.read.COLOR"] });
+      }
+      const bind = (id: string) =>
+        f.op("owner", "stores.set_bindings", { cardId: "api", bindings: { stores: [id] } });
+      expect((await bind("site")).ok).toBe(true);
+      const read = () =>
+        f.op("bot", "stores.env", { cardId: "api", env: { COLOR: { kind: "value", type: "string" } } });
+      const asked = await read();
+      await both(f, asked.askId);
+      expect((await (change === "binding" ? bind("app") : set("site", "blue"))).ok).toBe(true);
+      const next = await read();
+      // People approve names, and not the version of a value.
+      if (change === "value")
+        return expect(next).toMatchObject({ ok: true, data: { values: { COLOR: "blue" } } });
+      expect(next).toMatchObject(asks);
+      expect(next.askId).not.toBe(asked.askId);
+    },
+  );
