@@ -42,14 +42,15 @@ if [ ! -d "$tools" ]; then
   mv -n "$work/tools" "$tools"
 fi
 
-# The last rule that matches decides. macOS itself and its tools write to /private/var/folders.
+# The last rule that matches decides. macOS and its tools write to /private/var/folders. The locks in /private/tmp keep
+# two pnpm from one store.
 profile='(version 1)
 (allow default)
 (deny file-write* signal)
 (deny file-read-data process-exec* network-outbound (subpath (param "HOME")))
 (allow file-read-data process-exec* (subpath (param "CACHE")) (subpath (param "GIT")))
 (allow file-read-data process-exec* network-outbound (subpath (param "CHECKOUT")))
-(allow file-write* (subpath "/dev") (subpath "/private/var/folders") (subpath (param "WORK"))
+(allow file-write* (regex #"^/private/tmp/pnpm-[a-z-]+-locks") (subpath "/dev") (subpath "/private/var/folders") (subpath (param "WORK"))
   (subpath (param "PNPM")) (subpath (param "BROWSERS")) (subpath (param "CHECKOUT")))
 (allow signal (target same-sandbox))
 (deny process-exec* (literal "/usr/bin/security") (literal "/bin/launchctl"))
