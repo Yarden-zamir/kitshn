@@ -321,8 +321,9 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
         } else
           steady(!s.sql.exec("SELECT id FROM command_receipts WHERE scope=?", ref.scope).toArray().length);
       }
-      const open = id === undefined ? requests.pending(call.op, origin, now) : null;
-      if (open) ({ id, origin } = open);
+      // Another ID of this caller can have made it: another page, or an earlier run of the CLI.
+      const open = requests.pending(call.op, origin, now);
+      if (open && (id === undefined || id === open.id)) ({ id, origin } = open);
       if (id === undefined) {
         steady(call.continuation === undefined);
         id = crypto.randomUUID();
@@ -386,6 +387,8 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       return {
         id,
         ...result,
+        /** Whether the request ID of this command finds the request. */
+        named: ref.kind === "command" && canonicalJson(origin.reference) === canonicalJson(ref),
         ...(continuation && result.state === "pending" ? { continuation } : {}),
       };
     });
