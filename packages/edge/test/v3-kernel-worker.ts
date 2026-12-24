@@ -18,7 +18,7 @@ import { cfAppPlugin, type CloudflareApi } from "../src/v3/plugins/cf-app.ts";
 import { PluginError, type Plugin } from "../src/v3/plugins/contract.ts";
 import type { DeployPluginConfig } from "../src/v3/kernel/deploy.ts";
 import { filesPlugin, type Bucket } from "../src/v3/plugins/files.ts";
-import type { WorkflowRun } from "../src/v3/plugins/github-app.ts";
+import type { GitHubApp, WorkflowRun } from "../src/v3/plugins/github-app.ts";
 import { sqlCards, sqlCfKv, sqlWorkerScriptOwners } from "../src/v3/plugins/sql.ts";
 import { FakeWorkers } from "../src/v3/plugins/workers.fixture.ts";
 import { valuesPlugins } from "../src/v3/plugins/stores.ts";
@@ -457,8 +457,15 @@ export class TestKitshnV3 extends KitshnV3 {
     return this.meterWakes;
   }
 
+  host = "kit.example.com";
   protected override deployment(): Deployment {
-    return { version: testRelease.version, host: "kit.example.com", zone: "example.com" };
+    return { version: testRelease.version, host: this.host, zone: "example.com" };
+  }
+
+  /** The GitHub App: none, unless a test sets one and answers its calls. */
+  app: GitHubApp | null = null;
+  protected override githubApp(): GitHubApp | null {
+    return this.app;
   }
 
   protected override previewGateConfig() {

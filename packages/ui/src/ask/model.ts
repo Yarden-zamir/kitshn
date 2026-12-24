@@ -14,6 +14,7 @@ import {
   type RoomId,
   type Verifier,
   type OpOutput,
+  type Inherited,
 } from "@kitshn/core/client";
 
 type Approve = Extract<OpInput<"ask.answer">, { answer: "approve" }>;
@@ -201,11 +202,11 @@ export interface DeployPart {
   /** An existing card that moves to a Site (`release.deploy`), or null for a first deploy. */
   readonly transition: TransitionPart | null;
   /** The Rooms and Members that the approver may pick; empty for the caller. */
-  readonly inherited?: readonly string[];
+  readonly inherited?: readonly Inherited[];
   /** Everyone can open the top Room, and so a new Room. */
   readonly open?: boolean;
   readonly rooms: readonly {
-    readonly inherited?: readonly string[];
+    readonly inherited?: readonly Inherited[];
     readonly id: RoomId;
     readonly name: string;
     readonly parentRoomId?: RoomId | null;

@@ -19,7 +19,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
-import { putCard, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
+import { addMemberEdge, putCard, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
@@ -90,21 +90,38 @@ async function fixture(state: DurableObjectState) {
   const plain = { ...full, asks: null, needsPasskey: false };
   putWire(sql, { ...plain, id: "admin", targetId: KITSHN_ROOM_ID, who: "owner" });
   putWire(sql, { ...plain, id: "jo", targetId: "garden", who: "jo" });
-  const flags = { enabled: true, passkeys: true };
+  /** `late`: kitshn knows only after it read the login settings that a passkey can count. */
+  const flags = { enabled: true, passkeys: true, late: false };
   const runtime: RuntimePolicy = {
     enabled: () => flags.enabled,
     stage: () => undefined,
     sharing: { extendedWrites: () => true, changed: () => undefined },
+    allowed: () => true,
+    // A provider that is there for the first look at the shares, and gone for the request itself.
+    providerLeaf: (_id, _row, { id }) => (id === "" ? ("shop" as MemberId) : null),
   };
   /** GitHub as kitshn meets it: the attempt of each run, whether it still goes on, and what kitshn started. */
   const github = { attempts: new Map<string, number>(), running: new Set<string>(), started: [] as string[] };
   const workers = new FakeWorkers();
   workers.live("api");
+  /** The machines that are awake. */
+  const awake = new Set<string>();
+  /** The machines whose daemon does not check Compose files. */
+  const unguarded = new Set<string>();
   /** The machine of the Sites: the version that it serves, the release of its Compose app, and what kitshn called. */
   const sites = { current: null as string | null, compose: null as string | null, calls: [] as string[] };
   class Integrated extends ProductionKitshnV3 {
     protected override accountApi() {
       return { accountId: "acct", call: workers.call };
+    }
+    protected override machineStatus(placeId: string) {
+      const online = awake.has(placeId);
+      return {
+        online,
+        version: null,
+        os: null,
+        ...(online ? { composeGuard: !unguarded.has(placeId) } : {}),
+      };
     }
     /** Whether the machine of the app works on it. */
     private busy = false;
@@ -158,7 +175,9 @@ async function fixture(state: DurableObjectState) {
         installation: "home",
         passkeyPolicyPossible: () => flags.passkeys,
         passkeyPolicyConfirmed: () => true,
-        preparePolicy: async () => {},
+        preparePolicy: async () => {
+          if (flags.late) flags.passkeys = true;
+        },
         runtime,
       };
     }
@@ -224,6 +243,24 @@ async function fixture(state: DurableObjectState) {
       { extendedWrites: true, supported: () => true, authorize: () => true },
     );
   share(TWO);
+  const shareAll = (wires: readonly { id: string; targetId: string; [more: string]: unknown }[]) =>
+    changeIdentity(
+      state.storage,
+      {
+        revision: identitySnapshot(sql).revision,
+        wires: wires.map((wire) => ({ ...full, who: "bot", ...wire }) as never),
+      },
+      { extendedWrites: true, supported: () => true, authorize: () => true },
+    );
+  const trust = (providers: readonly object[]) =>
+    changeIdentity(
+      state.storage,
+      {
+        revision: identitySnapshot(sql).revision,
+        trust: { defaultAgeMs: 600_000, providers: providers as never },
+      },
+      { extendedWrites: true, supported: () => true, authorize: () => true },
+    );
   const logins = new Map<string, Record<string, string>>();
   async function identity<T>(who: string, path: string, body: unknown) {
     if (!logins.has(who)) {
@@ -307,7 +344,7 @@ async function fixture(state: DurableObjectState) {
   };
   const session = await newSessionKey();
   const thumbprint = await jwkThumbprint(await exportSessionJwk(session.publicKey));
-  const deployApp = async (digest = "a", bundle: object = {}) =>
+  const deployApp = async (digest = "a", bundle: object = {}, more: object = {}) =>
     op("bot", "deploy.start", {
       cardId: "app",
       key: thumbprint,
@@ -322,6 +359,7 @@ async function fixture(state: DurableObjectState) {
         envNames: ["TOKEN"],
         ...bundle,
       },
+      ...more,
     });
   /** What the machine of the app sends: the Session of a Pass opens, and the Job starts or ends. */
   let machine = map.machine();
@@ -370,6 +408,11 @@ async function fixture(state: DurableObjectState) {
     flags,
     workers,
     sites,
+    awake,
+    unguarded,
+    shareAll,
+    trust,
+    identity,
     releaseOf,
     deployApp,
     opens,
@@ -405,6 +448,9 @@ async function fixture(state: DurableObjectState) {
         level: "use",
         ...more,
       }),
+    /** An ordinary share of a Room for one person. */
+    grant: (targetId: string, who: string, more: object = {}) =>
+      putWire(sql, { ...plain, id: `${targetId}-${who}`, targetId, who, ...more }),
     /** kitshn restarts, and a message of the machine wakes it. */
     restart: () => {
       map = new Integrated(state, settings);
@@ -995,6 +1041,26 @@ describe.each([
   });
 });
 
+scenario("asks again when another computer is the machine of the deployer's own Site", async (f) => {
+  const box = (key: string) =>
+    putCard(
+      f.sql,
+      card("box", { roomId: "shed", capabilities: { place: { name: "box", machine: { key } } } }),
+    );
+  box("key-1");
+  const workload = { driver: "site", hostnames: ["old.example.com"] };
+  putCard(f.sql, card("msite", { roomId: "garden", placeId: "box", capabilities: { workload } }));
+  f.grant("garden", "bot");
+  f.shareWith("jo", { targetId: "zone-example_com" });
+  f.share(TWO, { targetKind: "card", targetId: "zone-example_com", level: "use" });
+  const site = f.releaseOf("msite", { hostnames: ["new.example.com"] });
+  const asked = await site.deploy();
+  await both(f, asked.askId);
+  box("key-2");
+  expect((await site.deploy()).ok).toBe(false);
+  expect(f.rows()).toBe(0);
+});
+
 describe("an app that turns into a Site under a share that needs two approvals", () => {
   const hostnames = ["api.example.com"];
   const mover = (f: Fixture) => {
@@ -1055,6 +1121,26 @@ describe("an app that turns into a Site under a share that needs two approvals",
     const again = await site.deploy();
     expect(again).toMatchObject(asks);
     expect(again.askId).not.toBe(asked.askId);
+  });
+
+  scenario("removes the Worker with the approvals of the move, also after a newer version", async (f) => {
+    const site = mover(f);
+    await both(f, (await site.deploy()).askId);
+    const { revision } = (await site.deploy()).data;
+    await site.upload(revision);
+    expect(await site.activate(revision)).toMatchObject({ ok: true, data: { state: "routing" } });
+    const next = f.releaseOf("api", { hostnames }, { "index.html": "new" });
+    const asked = await next.deploy();
+    // People read only what is new. They approved the removal before.
+    expect((await f.view("jo", asked.askId!))!.effects.join("\n")).not.toContain("Retire");
+    await both(f, asked.askId);
+    const { revision: second } = (await next.deploy()).data;
+    await next.upload(second);
+    expect(await next.activate(second)).toMatchObject({ ok: true, data: { state: "routing" } });
+    expect(f.workers.scripts.has("api")).toBe(true);
+    next.route();
+    expect(await next.activate(second)).toMatchObject({ ok: true, data: { state: "confirmed" } });
+    expect(f.workers.scripts.has("api")).toBe(false);
   });
 
   scenario("asks both when the deployer holds the Card itself, and only the Room asks", async (f) => {
@@ -1379,5 +1465,703 @@ describe("a Worker under a share that needs two approvals", () => {
     f.unshare();
     expect(await f.deployWorker()).toMatchObject({ ok: false, error: { code: "refused" } });
     expect(f.workers.calls).toEqual([]);
+  });
+});
+
+describe("a new app under a share that needs two approvals", () => {
+  const recipe = (driver: string, more: object = {}) => ({
+    cardId: "web",
+    key: "app",
+    driver,
+    hostnames: [],
+    suggest: { room: "Garden" },
+    ...more,
+  });
+  const ensure = (f: Fixture, driver = "site", more: object = {}) =>
+    f.op("bot", "deploy.ensure_card", recipe(driver, more));
+  /** Deploy machines with these machines. The owner controls them through the Room kitshn. */
+  const machines = (f: Fixture, ...ids: string[]) => {
+    const leaves = ids.map((id) => {
+      putCard(f.sql, card(id, { roomId: "shed", capabilities: { place: { name: id } } }));
+      putMember(f.sql, {
+        kind: "leaf",
+        id: "m-" + id,
+        verifier: "place",
+        externalId: id,
+        body: { name: id },
+      });
+      return "m-" + id;
+    });
+    putMember(f.sql, { kind: "set", id: "label:deploy", body: { name: "Deploy machines" } });
+    for (const leaf of leaves) addMemberEdge(f.sql, "label:deploy", leaf);
+  };
+  const place = (f: Fixture) =>
+    f.sql.exec("SELECT place_id FROM cards WHERE id='web'").toArray()[0]?.["place_id"];
+  const wires = (f: Fixture) =>
+    f.sql
+      .exec("SELECT who, level FROM wires WHERE target_kind='card' AND target_id='web' ORDER BY who")
+      .toArray();
+  const effects = async (f: Fixture, asked: Answer) => (await f.view("jo", asked.askId!))!.effects.join("\n");
+
+  for (const [driver, deploy] of [
+    ["site", (f: Fixture) => f.releaseOf("web", {}).deploy()],
+    [
+      "cf-worker",
+      async (f: Fixture) => f.op("bot", "cf-app.deploy", { ...(await f.workerPlan()), cardId: "web" }),
+    ],
+    ["compose", (f: Fixture) => f.deployApp("a", {}, { cardId: "web", hostnames: ["web.example.com"] })],
+  ] as const)
+    scenario(`asks both once to make it (${driver}), and again for its files`, async (f) => {
+      machines(f, "box");
+      const hostnames = driver === "site" ? [] : ["web.example.com"];
+      const make = () => ensure(f, driver, { hostnames });
+      const asked = await make();
+      expect(asked).toMatchObject(asks);
+      expect((await make()).askId).toBe(asked.askId);
+      const page = await effects(f, asked);
+      expect(page).toContain(driver === "compose" ? "It runs on the machine box." : "It runs on Cloudflare.");
+      expect(page).toContain("Its first deploy asks again, for the files.");
+      expect(page).not.toMatch(/containers|outside APIs/);
+      await f.approve("owner", asked.askId);
+      expect((await make()).askId).toBe(asked.askId);
+      expect(place(f)).toBeUndefined();
+      await f.approve("jo", asked.askId);
+      expect(await make()).toMatchObject({
+        ok: true,
+        data: { created: true, roomId: "garden", placeId: driver === "compose" ? "box" : "place-edge" },
+      });
+      expect(outcomes(f)).toEqual(["confirmed"]);
+      // Two people said yes to this app. They did not say that its next deploy needs nobody.
+      expect(wires(f)).toEqual([]);
+      expect(await make()).toMatchObject({ ok: true, data: { created: false } });
+      const next = await deploy(f);
+      expect(next.error).toBeUndefined();
+      expect(next.askId).not.toBe(asked.askId);
+      expect(f.requests()).toEqual(["consumed", null]);
+    });
+
+  scenario("takes a machine that one of the approvers can give alone, and no other one", async (f) => {
+    machines(f, "box");
+    // Both control the Garden only.
+    f.grant("garden", "kim");
+    f.share([approval("jo"), approval("kim")]);
+    const refused = await ensure(f, "compose");
+    expect(refused.error?.message).toContain("needs control on card:box");
+    expect(refused.error?.message).not.toContain("room:garden");
+    // A right that asks for a passkey is not one that its holder can lend.
+    f.grant("shed", "kim", { needsPasskey: true });
+    expect(await ensure(f, "compose")).toMatchObject({ ok: false, error: { code: "refused" } });
+    f.grant("shed", "kim", { asks: "owner" });
+    expect(await ensure(f, "compose")).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(f.requests()).toEqual([]);
+    f.grant("shed", "kim");
+    const asked = await ensure(f, "compose");
+    expect(asked.error).toBeUndefined();
+    for (const who of ["jo", "kim"]) await f.approve(who, asked.askId);
+    // Kim cannot give it any more, so the two approvals make nothing.
+    f.grant("shed", "kim", { level: "view" });
+    expect(await ensure(f, "compose")).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(place(f)).toBeUndefined();
+  });
+
+  scenario("needs more of the approver for settings of the machine itself", async (f) => {
+    machines(f, "box");
+    f.grant("garden", "kim");
+    f.share([approval("jo"), approval("kim")]);
+    f.grant("shed", "kim", { ops: ["deploy.*"] });
+    expect((await ensure(f, "compose")).error).toBeUndefined();
+    const more = { hostAccess: ["devices"] };
+    expect(await ensure(f, "compose", more)).toMatchObject({ ok: false, error: { code: "refused" } });
+    f.grant("shed", "kim");
+    const asked = await ensure(f, "compose", more);
+    expect(asked).toMatchObject(asks);
+    expect(await effects(f, asked)).toContain(
+      "Outside its containers: Direct access to a device of the machine (devices)",
+    );
+    // The newer request took the place of the first one.
+    expect(f.requests().filter((closed) => closed === null)).toHaveLength(1);
+  });
+
+  scenario("takes an address in a zone that only an approver may use", async (f) => {
+    const hostnames = ["web.example.com"];
+    f.grant("garden", "kim");
+    f.share([approval("jo"), approval("kim")]);
+    const refused = await ensure(f, "site", { hostnames });
+    expect(refused.error?.message).toContain("needs use on card:zone-example_com");
+    f.grant("zone-example_com", "jo", { targetKind: "card", level: "use" });
+    const asked = await ensure(f, "site", { hostnames });
+    expect(asked.error).toBeUndefined();
+    expect(await effects(f, asked)).toContain("web.example.com");
+    for (const who of ["jo", "kim"]) await f.approve(who, asked.askId);
+    expect(await ensure(f, "site", { hostnames })).toMatchObject({ ok: true, data: { created: true } });
+  });
+
+  scenario("asks both for their machine when the deployer has a Room of its own", async (f) => {
+    machines(f, "box");
+    // Nobody has to control the Room of the deployer to say yes for the machine.
+    putRoom(f.sql, { id: "den", name: "Den", parentRoomId: null });
+    f.grant("den", "bot");
+    f.grant("shed", "jo");
+    f.share(TWO, { targetKind: "card", targetId: "box" });
+    const more = { hostnames: ["web.example.com"], hostAccess: ["devices"], suggest: { room: "Den" } };
+    f.grant("zone-example_com", "bot", { targetKind: "card", level: "use" });
+    const asked = await ensure(f, "compose", more);
+    expect(asked).toMatchObject({ ...asks, identityRequest: true });
+    const page = await effects(f, asked);
+    expect(page).toContain("so it can deploy to the new app without asking again");
+    expect(page).not.toContain("asks again, for the files");
+    await both(f, asked.askId);
+    // The own part counts until the app is there. Without it, the owner would lend the Room, which nobody read yet.
+    f.grant("den", "bot", { level: "view" });
+    const lent = await ensure(f, "compose", more);
+    expect(lent).toMatchObject(asks);
+    expect(lent.askId).not.toBe(asked.askId);
+    expect(place(f)).toBeUndefined();
+    expect((await f.op("bot", "ask.read", { askId: asked.askId })).data.state).not.toBe("approved");
+    f.grant("den", "bot");
+    const again = await ensure(f, "compose", more);
+    if (again.askId) await both(f, again.askId);
+    expect(await ensure(f, "compose", more)).toMatchObject({ ok: true, data: { placeId: "box" } });
+    const next = await f.deployApp("a", {}, { cardId: "web", hostnames: ["web.example.com"] });
+    expect(next).toMatchObject({ ok: true });
+  });
+
+  scenario("asks nobody when another machine that fits is open to the deployer", async (f) => {
+    machines(f, "box", "attic");
+    f.grant("garden", "bot");
+    f.grant("attic", "bot", { targetKind: "card" });
+    f.share(TWO, { targetKind: "card", targetId: "box" });
+    expect(await ensure(f, "compose")).toMatchObject({ ok: true, data: { placeId: "attic" } });
+    expect(f.requests()).toEqual([]);
+  });
+
+  scenario("asks both for their zone when the deployer has a Room of its own", async (f) => {
+    f.grant("garden", "bot");
+    f.grant("zone-example_com", "jo", { targetKind: "card", level: "use" });
+    f.share(TWO, { targetKind: "card", targetId: "zone-example_com", level: "use" });
+    const more = { hostnames: ["web.example.com"] };
+    const asked = await ensure(f, "site", more);
+    expect(asked).toMatchObject({ ...asks, identityRequest: true });
+    await both(f, asked.askId);
+    expect(await ensure(f, "site", more)).toMatchObject({ ok: true, data: { created: true } });
+  });
+
+  scenario(
+    "names the verification of a share, also before anything else read the login settings",
+    async (f) => {
+      const verify = { kind: "verification", methods: ["access-passkey"], maxAgeMs: null } as const;
+      f.share([...TWO, verify], { who: "kim" });
+      Object.assign(f.flags, { passkeys: false, late: true });
+      const refused = await f.op("kim", "deploy.ensure_card", recipe("site"));
+      expect(refused.error?.message).toContain("asks you to verify");
+    },
+  );
+
+  scenario("keeps the machine that the approvers read, also while it sleeps", async (f) => {
+    machines(f, "box", "attic");
+    f.awake.add("box");
+    const asked = await ensure(f, "compose");
+    expect(await effects(f, asked)).toContain("on the machine box");
+    f.awake.delete("box");
+    f.awake.add("attic");
+    expect((await ensure(f, "compose")).askId).toBe(asked.askId);
+    await both(f, asked.askId);
+    expect(await ensure(f, "compose")).toMatchObject({ ok: true, data: { placeId: "box" } });
+  });
+
+  scenario("makes nothing when somebody made the app meanwhile", async (f) => {
+    const asked = await ensure(f);
+    await both(f, asked.askId);
+    putCard(f.sql, card("web", { roomId: "shed" }));
+    expect(await ensure(f)).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect((await f.op("bot", "ask.read", { askId: asked.askId })).data.state).not.toBe("approved");
+    expect(outcomes(f)).toEqual([]);
+  });
+
+  scenario("asks again for another recipe, and not for another release of it", async (f) => {
+    const asked = await ensure(f, "site", { releaseDigest: "a".repeat(64) });
+    expect((await ensure(f, "site", { releaseDigest: "b".repeat(64) })).askId).toBe(asked.askId);
+    const other = await ensure(f, "site", {
+      envSummary: [{ key: "TOKEN", kind: "secret", optional: false }],
+    });
+    expect(other).toMatchObject(asks);
+    expect(other.askId).not.toBe(asked.askId);
+    // Another app in the same Room has a request of its own.
+    expect(await ensure(f, "site", { cardId: "blog" })).toMatchObject(asks);
+    expect(f.requests().filter((closed) => closed === null)).toHaveLength(2);
+  });
+
+  scenario("gives the suggested shares that an approver can give, and names the rest", async (f) => {
+    const suggest = {
+      room: "Lab",
+      wires: [
+        { who: { kind: "everyone" }, level: "view" },
+        { who: { kind: "email", email: "new@example.com" }, level: "use" },
+        { who: { kind: "member", name: "Nobody" }, level: "view" },
+      ],
+    };
+    f.grant("garden", "kim");
+    f.share([approval("jo"), approval("kim")]);
+    const input = { suggest: { ...suggest, room: "Garden" } };
+    const asked = await ensure(f, "site", input);
+    expect(asked.error).toBeUndefined();
+    const page = await effects(f, asked);
+    expect(page).toContain("Anyone, also without a login, may open it.");
+    expect(page).toContain("Left out: the Wire for new@example.com: a new Member needs control on kitshn.");
+    expect(page).toContain("Left out: the Wire for Nobody: no Member named Nobody.");
+    for (const who of ["jo", "kim"]) await f.approve(who, asked.askId);
+    expect(await ensure(f, "site", input)).toMatchObject({
+      ok: true,
+      data: { created: true, skipped: [expect.stringContaining("Nobody"), expect.any(String)] },
+    });
+    expect(wires(f)).toEqual([{ who: "everyone", level: "view" }]);
+
+    // The owner can add a person.
+    f.share(TWO);
+    const more = { ...input, cardId: "blog" };
+    const next = await ensure(f, "site", more);
+    await both(f, next.askId);
+    expect((await ensure(f, "site", more)).data.skipped).toEqual([expect.stringContaining("Nobody")]);
+    expect(f.sql.exec("SELECT 1 FROM wires WHERE target_id='blog'").toArray()).toHaveLength(2);
+  });
+
+  const computer = (f: Fixture, key: string) =>
+    putCard(
+      f.sql,
+      card("box", { roomId: "shed", capabilities: { place: { name: "box", machine: { key } } } }),
+    );
+  const den = (f: Fixture, name = "Den") => {
+    putRoom(f.sql, { id: "den", name, parentRoomId: null });
+    f.grant("den", "bot");
+  };
+  /** The two approvals were for something else: the same call asks again, and nothing was made. */
+  const asksAnew = async (f: Fixture, asked: Answer, again: Answer) => {
+    // A call that finds its request ended says so once.
+    expect(again.ok).toBe(false);
+    expect(place(f)).toBeUndefined();
+    expect(outcomes(f)).toEqual([]);
+    if (again.askId) expect(again.askId).not.toBe(asked.askId);
+  };
+
+  for (const role of ["who", "asks"] as const)
+    scenario(`asks again when the people behind a suggested share change (${role})`, async (f) => {
+      putMember(f.sql, { kind: "set", id: "team", body: { name: "Team" } });
+      addMemberEdge(f.sql, "team", "kim");
+      const wire =
+        role === "who"
+          ? { who: { kind: "member", name: "Team" }, level: "control" }
+          : { who: { kind: "email", email: "jo@example.com" }, level: "control", asks: "Team" };
+      const input = { suggest: { room: "Garden", wires: [wire] } };
+      const asked = await ensure(f, "site", input);
+      await both(f, asked.askId);
+      addMemberEdge(f.sql, "team", role === "who" ? "everyone" : "bot");
+      await asksAnew(f, asked, await ensure(f, "site", input));
+    });
+
+  scenario("asks again when another computer is the machine that an approver lends", async (f) => {
+    machines(f, "box");
+    computer(f, "key-1");
+    const asked = await ensure(f, "compose");
+    await both(f, asked.askId);
+    computer(f, "key-2");
+    await asksAnew(f, asked, await ensure(f, "compose"));
+  });
+
+  scenario("asks again when the Room of the deployer opens to more people", async (f) => {
+    machines(f, "box");
+    den(f);
+    f.grant("shed", "jo");
+    f.share(TWO, { targetKind: "card", targetId: "box" });
+    const more = { suggest: { room: "Den" } };
+    const asked = await ensure(f, "compose", more);
+    await both(f, asked.askId);
+    f.grant("den", "everyone", { level: "view" });
+    const again = await ensure(f, "compose", more);
+    await asksAnew(f, asked, again);
+    const open = again.askId ? again : await ensure(f, "compose", more);
+    const view = await f.view("owner", open.askId!);
+    expect(view!.decision!.lines).toContainEqual({
+      kind: "public",
+      text: "Anyone on the internet can open what is in the Room Den.",
+    });
+  });
+
+  scenario("lends no right to add people that asks its holder for a passkey", async (f) => {
+    f.grant("garden", "kim");
+    f.grant(KITSHN_ROOM_ID, "kim", { needsPasskey: true });
+    f.share([approval("jo"), approval("kim")]);
+    const input = {
+      suggest: {
+        room: "Garden",
+        wires: [{ who: { kind: "email", email: "new@example.com" }, level: "use" }],
+      },
+    };
+    const asked = await ensure(f, "site", input);
+    expect(await effects(f, asked)).toContain("a new Member needs control on kitshn");
+    for (const who of ["jo", "kim"]) await f.approve(who, asked.askId);
+    expect(await ensure(f, "site", input)).toMatchObject({ ok: true, data: { created: true } });
+    expect(f.sql.exec("SELECT 1 FROM members WHERE external_id='new@example.com'").toArray()).toEqual([]);
+  });
+
+  scenario("takes an address and a new person beside the Room of the deployer", async (f) => {
+    machines(f, "box");
+    den(f);
+    // Jo controls the machine, and neither the Room nor the zone.
+    f.grant("shed", "jo");
+    f.share(TWO, { targetKind: "card", targetId: "box" });
+    const input = {
+      hostnames: ["web.example.com"],
+      suggest: { room: "Den", wires: [{ who: { kind: "email", email: "new@example.com" }, level: "use" }] },
+    };
+    const asked = await ensure(f, "compose", input);
+    expect(asked).toMatchObject(asks);
+    const page = await effects(f, asked);
+    expect(page).toContain("The person new@example.com may use it. This makes a new Member.");
+    expect(page).not.toContain("Left out");
+    await both(f, asked.askId);
+    expect(await ensure(f, "compose", input)).toMatchObject({
+      ok: true,
+      data: { created: true, skipped: [] },
+    });
+  });
+
+  scenario("names no Room and no Card that an approver cannot see", async (f) => {
+    machines(f, "box");
+    den(f, "Secret Plans");
+    putCard(
+      f.sql,
+      card("sec", { name: "Secret Payroll", roomId: "den", capabilities: { workload: { driver: "site" } } }),
+    );
+    f.grant("shed", "jo");
+    f.share(TWO, { targetKind: "card", targetId: "box" });
+    const asked = await ensure(f, "compose", { suggest: { room: "den" } });
+    const app = JSON.stringify(await f.view("jo", asked.askId!));
+    expect(app).toContain('in the Room den"');
+    expect(app).not.toContain("Secret");
+
+    f.shareWith("jo", { targetId: "zone-example_com" });
+    f.share(TWO, { targetKind: "card", targetId: "zone-example_com", level: "use" });
+    const files = await f.releaseOf("sec", { hostnames: ["sec.example.com"] }).deploy();
+    const release = JSON.stringify(await f.view("jo", files.askId!));
+    expect(release).toContain("sec.example.com");
+    expect(release).not.toContain("Secret");
+    // Who sees the Room reads its name.
+    f.grant("den", "jo", { level: "view" });
+    f.share(TWO, { targetKind: "card", targetId: "box" });
+    const named = await ensure(f, "compose", { suggest: { room: "den" } });
+    expect((await f.view("jo", named.askId!))!.text).toContain('in the Room "Secret Plans"');
+  });
+
+  describe("beside a share that asks one person", () => {
+    const one = async (f: Fixture, asked: Answer) => {
+      expect(asked).toMatchObject(asks);
+      expect(asked.identityRequest).toBeUndefined();
+      expect(f.requests()).toEqual([]);
+    };
+    scenario("asks that person, who can give the zone too", async (f) => {
+      f.unshare();
+      f.grant("garden", "bot", { asks: "owner" });
+      f.shareWith("jo", { targetId: "zone-example_com" });
+      f.share(TWO, { targetKind: "card", targetId: "zone-example_com", level: "use" });
+      await one(f, await ensure(f, "site", { hostnames: ["web.example.com"] }));
+    });
+    scenario("asks that person, who can pick the machine", async (f) => {
+      machines(f, "box");
+      f.unshare();
+      f.grant("garden", "bot", { asks: "owner" });
+      f.grant("shed", "jo");
+      f.share(TWO, { targetKind: "card", targetId: "box" });
+      await one(f, await ensure(f, "compose"));
+    });
+    scenario("asks the others when that person cannot give the rest", async (f) => {
+      machines(f, "box");
+      f.unshare();
+      // Kim controls the Garden only.
+      f.grant("garden", "kim");
+      f.grant("garden", "bot", { asks: "kim" });
+      f.grant("shed", "jo");
+      f.share(TWO, { targetKind: "card", targetId: "box" });
+      const asked = await ensure(f, "compose");
+      expect(asked).toMatchObject({ ...asks, identityRequest: true });
+      for (const who of ["owner", "jo", "kim"]) {
+        expect((await ensure(f, "compose")).askId).toBe(asked.askId);
+        await f.approve(who, asked.askId);
+      }
+      expect(await ensure(f, "compose")).toMatchObject({ ok: true, data: { placeId: "box" } });
+    });
+    scenario("still takes a machine that such a share also covers", async (f) => {
+      machines(f, "box");
+      // Jo controls the Garden only, and the share of the machine asks the owner alone.
+      f.grant("box", "bot", { targetKind: "card", asks: "owner" });
+      const asked = await ensure(f, "compose");
+      expect(asked).toMatchObject({ ...asks, identityRequest: true });
+      await both(f, asked.askId);
+      expect(await ensure(f, "compose")).toMatchObject({ ok: true, data: { placeId: "box" } });
+    });
+    scenario("takes a machine that somebody can approve", async (f) => {
+      machines(f, "attic", "box");
+      // Kim cannot approve for the attic, and nobody else is asked for it.
+      f.grant("attic", "bot", { targetKind: "card", asks: "kim" });
+      f.grant("garden", "kim");
+      f.share([approval("jo"), approval("kim")]);
+      f.grant("box", "jo", { targetKind: "card" });
+      const asked = await ensure(f, "compose");
+      expect(await effects(f, asked)).toContain("on the machine box");
+      // With control of it, Kim can.
+      f.grant("attic", "kim", { targetKind: "card" });
+      expect(await effects(f, await ensure(f, "compose", { cardId: "blog" }))).toContain("the machine attic");
+    });
+  });
+
+  scenario("says who gets in, as the page of one approver does", async (f) => {
+    const lines = async (asked: Answer) => (await f.view("owner", asked.askId!))!.decision!.lines;
+    const opens = async (asked: Answer) =>
+      (await lines(asked)).filter(({ kind }) => kind === "public").map(({ text }) => text);
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "jo",
+      verifier: "person",
+      externalId: "jo@example.com",
+      body: { name: "Jo" },
+    });
+    putMember(f.sql, { kind: "set", id: "crowd", body: { name: "Crowd" } });
+    addMemberEdge(f.sql, "crowd", "everyone");
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "guest",
+      verifier: "person",
+      externalId: "guest@example.com",
+      body: { name: "Guest", guest: true },
+    });
+    const wire = (name: string, more: object = {}) => ({
+      who: { kind: "member", name },
+      level: "view",
+      ...more,
+    });
+    const wires = [
+      wire("Everyone"),
+      wire("Crowd"),
+      wire("Crowd", { needsPasskey: true }),
+      wire("Crowd", { asks: "Guest" }),
+    ];
+    // Kim may open all of it, but controls one operation only. The guest has to ask each time.
+    f.sql.exec("UPDATE members SET body=json_set(body,'$.name','Kim') WHERE id='kim'");
+    f.grant("garden", "kim", { level: "view" });
+    f.grant("garden", "guest", { level: "use", asks: "owner" });
+    f.shareAll([{ id: "kim-exec", who: "kim", targetId: "garden", ops: ["compose.exec"], requirements: [] }]);
+    const asked = await ensure(f, "site", {
+      suggest: { room: "Garden", wires },
+      envSummary: [{ key: "TOKEN", kind: "secret", optional: true }],
+    });
+    expect(await opens(asked)).toEqual([
+      "The person or group Everyone may open it. That includes anyone without a login.",
+      // Another share has the same name.
+      "The person or group Crowd (crowd) may open it. That includes anyone without a login.",
+    ]);
+    const page = await effects(f, asked);
+    expect(page).toMatch(/Who gets in through its Room: .*Jo \(control\)/);
+    expect(page).toContain("Kim (control, limited)");
+    expect(page).toContain("Guest (use, limited)");
+    expect(page).toContain("with a passkey.");
+    expect(page).toMatch(/Left out: the Wire for Crowd: The approver .*[^.]\.$/m);
+    expect(page).toContain("Gets the secrets: TOKEN (if it is set)");
+
+    // Jo cannot see the Room, so its people only count.
+    machines(f, "box");
+    den(f);
+    f.awake.add("box");
+    f.unguarded.add("box");
+    putCard(f.sql, card("proxy", { roomId: "garden", capabilities: { proxy: {} } }));
+    f.shareWith("everyone", { targetId: "proxy" });
+    f.grant("shed", "jo");
+    f.share(TWO, { targetKind: "card", targetId: "box" });
+    const app = await ensure(f, "compose", { cardId: "blog", suggest: { room: "den" }, proxies: ["proxy"] });
+    expect(await opens(app)).toEqual(["Anyone can already call proxy and spend its key."]);
+    const other = await effects(f, app);
+    expect(other).toContain(
+      "Outside its containers: Its machine does not confirm that it checks Compose files",
+    );
+    expect(other).toMatch(/Who gets in through its Room: .*\d more\./);
+  });
+
+  /** Several shares of the bot at once. `share` holds one. */
+  const shares = (f: Fixture, ...wires: { id: string; targetId: string; [more: string]: unknown }[]) =>
+    f.shareAll(wires);
+
+  scenario("refuses when the request would ask other people than the ones who lend", async (f) => {
+    machines(f, "box");
+    f.grant("garden", "kim");
+    f.unshare();
+    const pair = await (crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
+      "sign",
+    ]) as Promise<CryptoKeyPair>);
+    const { kty, crv, x, y } = (await crypto.subtle.exportKey("jwk", pair.publicKey)) as JsonWebKey;
+    f.trust([
+      {
+        id: "ci",
+        issuer: "https://ci.example.com",
+        algorithm: "ES256",
+        predicate: "tested",
+        subject: "revision",
+        maxLifetimeMs: HOUR,
+        publicKey: { kty, crv, x, y },
+      },
+    ]);
+    const check = {
+      kind: "signed-check",
+      predicate: "tested",
+      subject: "revision",
+      parameters: {},
+      issuers: ["ci"],
+    };
+    shares(
+      f,
+      { id: "a", targetId: "garden", requirements: [check, approval("owner")] },
+      { id: "b", targetId: "garden", requirements: [approval("jo"), approval("kim")] },
+    );
+    const refused = await ensure(f, "compose", { hostnames: ["web.example.com"] });
+    expect(refused.error?.message).toContain("approvals");
+    expect(f.requests()).toEqual([]);
+  });
+
+  scenario("lends nothing of a person who is not asked", async (f) => {
+    machines(f, "box");
+    f.grant("garden", "kim");
+    f.unshare();
+    // Nobody signs this check, so the request runs on the other share, and the owner is not asked.
+    const check = {
+      kind: "signed-check",
+      predicate: "tested",
+      subject: "revision",
+      parameters: {},
+      issuers: ["ci"],
+    };
+    shares(
+      f,
+      { id: "a", targetId: "garden", requirements: [check, approval("owner")] },
+      { id: "b", targetId: "garden", requirements: [approval("jo"), approval("kim")] },
+    );
+    const refused = await ensure(f, "compose", { hostnames: ["web.example.com"] });
+    expect(refused).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(refused.error!.message).toMatch(/card:(box|zone-example_com)/);
+    const wires = [{ who: { kind: "email", email: "new@example.com" }, level: "control" }];
+    const asked = await ensure(f, "site", { suggest: { room: "Garden", wires } });
+    expect(await effects(f, asked)).toContain("a new Member needs control on kitshn");
+    for (const who of ["jo", "kim"]) await f.approve(who, asked.askId);
+    expect(await ensure(f, "site", { suggest: { room: "Garden", wires } })).toMatchObject({ ok: true });
+    expect(f.sql.exec("SELECT 1 FROM members WHERE external_id='new@example.com'").toArray()).toEqual([]);
+  });
+
+  scenario("asks an approver to verify only for what they approve", async (f) => {
+    machines(f, "box");
+    den(f);
+    const verify = (maxAgeMs: number) => ({ kind: "verification", methods: ["access-passkey"], maxAgeMs });
+    shares(
+      f,
+      { id: "jo-box", who: "jo", targetKind: "card", targetId: "box", requirements: [verify(600_000)] },
+      { id: "jo-den", who: "jo", targetId: "den", requirements: [verify(3_600_000)] },
+      { id: "share", targetKind: "card", targetId: "box", requirements: TWO },
+    );
+    const asked = await ensure(f, "compose", { suggest: { room: "Den" } });
+    const row = (await f.view("jo", asked.askId!))!.rows.find((each) => each.actions.includes("approve"))!;
+    const response = { requestId: asked.askId, rowId: row.id, nonce: row.nonce, action: "approve" };
+    const { requirements } = await f.identity<{ requirements: { maxAgeMs: number }[] }>(
+      "jo",
+      "requirements",
+      {
+        response,
+      },
+    );
+    expect(requirements.map((each) => each.maxAgeMs)).toEqual([600_000]);
+  });
+
+  scenario("counts nobody as enough who may not approve their own request", async (f) => {
+    machines(f, "box");
+    // The bot and the owner are one person. Kim, the other one of the team, does not control the machine.
+    putMember(f.sql, { kind: "identity", id: "one", body: { name: "One" } });
+    for (const id of ["owner", "bot"]) addMemberEdge(f.sql, "one", id);
+    putMember(f.sql, { kind: "set", id: "team", body: { name: "Team" } });
+    for (const id of ["owner", "kim"]) addMemberEdge(f.sql, "team", id);
+    f.grant("garden", "kim");
+    f.grant("shed", "jo");
+    shares(
+      f,
+      { id: "share", targetId: "garden", requirements: [{ ...approval("team"), self: false }] },
+      { id: "box", targetKind: "card", targetId: "box", requirements: [approval("jo")] },
+    );
+    f.share(TWO, { id: "zone", targetKind: "card", targetId: "zone-example_com", level: "use" });
+    f.shareWith("jo", { targetId: "zone-example_com" });
+    const asked = await ensure(f, "compose", { hostnames: ["web.example.com"] });
+    expect(asked).toMatchObject({ ...asks, identityRequest: true });
+  });
+
+  scenario("ends when a proxy of the app opens to everyone", async (f) => {
+    machines(f, "box");
+    putCard(f.sql, card("proxy", { roomId: "garden", capabilities: { proxy: {} } }));
+    const asked = await ensure(f, "compose", { proxies: ["proxy"] });
+    expect(await effects(f, asked)).not.toContain("spend its key");
+    await f.approve("owner", asked.askId);
+    f.shareWith("everyone", { targetId: "proxy" });
+    expect(await f.view("jo", asked.askId!)).toBeUndefined();
+    expect(f.requests()).toEqual(["stale"]);
+    const again = await ensure(f, "compose", { proxies: ["proxy"] });
+    expect(await effects(f, again)).toContain("Anyone can already call proxy and spend its key.");
+  });
+
+  scenario("lets an approver lend what the caller could only do with a passkey", async (f) => {
+    f.share(TWO, { who: "kim" });
+    f.grant("zone-example_com", "kim", { targetKind: "card", level: "use", needsPasskey: true });
+    const make = () => f.op("kim", "deploy.ensure_card", recipe("site", { hostnames: ["web.example.com"] }));
+    const asked = await make();
+    expect(asked).toMatchObject(asks);
+    await both(f, asked.askId);
+    expect(await make()).toMatchObject({ ok: true, data: { created: true } });
+  });
+
+  scenario("picks a machine that is awake after a request ran out", async (f) => {
+    machines(f, "box", "attic");
+    f.awake.add("box");
+    const first = await ensure(f, "compose");
+    expect(await effects(f, first)).toContain("on the machine box");
+    f.advance(25 * HOUR);
+    f.awake.delete("box");
+    f.awake.add("attic");
+    const second = await ensure(f, "compose");
+    expect(second.askId).not.toBe(first.askId);
+    expect(await effects(f, second)).toContain("on the machine attic");
+  });
+
+  byRun("starts its workflow run again for each of its two requests", async (f) => {
+    const { cardId: _, ...input } = recipe("site");
+    const make = () => f.run("9", FILES, { name: "deploy.ensure_card", input });
+    const asked = await make();
+    expect(asked).toMatchObject(asks);
+    await both(f, asked.askId);
+    await f.settle();
+    expect(f.github.started).toEqual(["9"]);
+    const made = await make();
+    expect(made).toMatchObject({ ok: true, data: { created: true } });
+    const { cardId } = made.data;
+    const deploy = async () =>
+      f.run("9", FILES, {
+        name: "release.deploy",
+        input: { cardId, manifest: await manifestOf(FILES, { hostnames: [] }) },
+      });
+    const files = await deploy();
+    expect(files).toMatchObject(asks);
+    await both(f, files.askId);
+    await f.settle();
+    expect(f.github.started).toEqual(["9", "9"]);
+    expect(await deploy()).toMatchObject({ ok: true });
+  });
+
+  scenario("is refused without such a share, and for a service", async (f) => {
+    machines(f, "box");
+    const service = { ok: false, error: { message: expect.stringContaining("can't approve a service yet") } };
+    expect(await ensure(f, "service")).toMatchObject(service);
+    expect(await ensure(f, "service", { cardId: "app" })).toMatchObject(service);
+    f.unshare();
+    expect(await ensure(f)).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(f.requests()).toEqual([]);
   });
 });

@@ -144,7 +144,17 @@ kitshn op github.set_check_run '{"cardId":"repo-1","name":"kitshn ci","headSha":
 kitshn op github.dispatch '{"cardId":"repo-1","workflow":"ci.yml","ref":"main","inputs":{"pr":"7"}}'
 ```
 
-The App needs the permissions Checks (write) and Actions (write) for these ops, and its webhook set to `https://<your kitshn host>/join/hooks/github` with the events Push and Pull requests and a secret. Give that secret to the install script as `KITSHN_GITHUB_WEBHOOK_SECRET`. Without it, kitshn takes no GitHub webhook.
+### Set up the GitHub App
+
+kitshn gives its GitHub App the address and the secret of the webhook itself: when you subscribe to a `github.*` event, and then once a day. This replaces the address and the secret that the App had before. Some things only a person can do on GitHub:
+
+- **Active** under Webhook, if the App never had a webhook. The deploy gives you the address to enter.
+- **Permissions & events:** the box Push for `github.pushed` and `github.tagged`, or Pull request for `github.pr_synced`. Checks (write) for `github.set_check_run`, and Actions (write) for `github.dispatch`.
+- **A new permission:** each account that installed the App has to accept it once.
+
+If something is missing, the deploy names it with a link and goes on, and so do `subscriptions.create`, `subscriptions.update` and `subscriptions.list` in `github` of their answer. For an owner, **Health** shows the same until it is repaired. Deploy again or open Health to check again, at most once a minute.
+
+Health also says when kitshn has no GitHub App at all, and when everything looks right and still nothing came from GitHub a day after the setup. Then look at **Advanced → Recent Deliveries** of the App.
 
 ## Kernel events
 

@@ -1,5 +1,14 @@
 import { deployOperations, identityMapOperations as localNames, isJsonObject } from "@kitshn/core";
-import type { lost, OpInput, OpName, CardId, AskLine, MemberId, Requirement } from "@kitshn/core";
+import type {
+  Access,
+  Aftermath,
+  OpInput,
+  OpName,
+  CardId,
+  AskLine,
+  MemberId,
+  Requirement,
+} from "@kitshn/core";
 import { getMember } from "../db/store.ts";
 import type { Identity } from "../requests/planning.ts";
 import type { Caller } from "./op.ts";
@@ -10,7 +19,7 @@ export const supportsOperation = (name: string) => localNames.some((op) => op ==
 export const isLocalCall = (call: { op: OpName; input: unknown }): call is LocalCall =>
   supportsOperation(call.op);
 export type LocalCall = { [K in LocalName]: { op: K; input: OpInput<K> } }[LocalName];
-/** A deploy to an app that exists already: what it says, what it needs, and the state that it replaces (`siteState`). */
+/** A deploy: what it says, what it needs, and the state that it replaces (`appState`). */
 interface DeployInput {
   cardId: CardId;
   before: string;
@@ -18,7 +27,13 @@ interface DeployInput {
   lines: readonly AskLine[];
   requirements: readonly Requirement[];
   /** Missing: the same call again goes back. */
-  after?: ReturnType<typeof lost>;
+  after?: Aftermath & { readonly access: Access | null };
+  /** The Members who get a share with this call, or a duty in it. Whoever they stand for is what people approve. */
+  subjects?: readonly MemberId[];
+  /** What the caller lacks, and one of the people who must say yes can give alone (`lends`). */
+  lent?: readonly Requirement[];
+  /** Where a new app goes. */
+  place?: CardId;
   /** Who reads the lines, what the lines read by name, and the answers (`heardAs`). */
   names: { readers: readonly MemberId[]; asked: readonly string[]; heard: string };
 }

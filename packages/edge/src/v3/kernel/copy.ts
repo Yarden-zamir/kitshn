@@ -117,8 +117,10 @@ const WHERE: Partial<Record<CopiedTable, string>> = {
   plugin_kv: `WHERE plugin_kind IN (${sqlList(
     Object.entries(KV_FATES).flatMap(([kind, fate]) => (isCopied(fate) ? [kind] : [])),
   )})`,
-  // The version that is live belongs to its row in `site_heads`, also while its routes are not confirmed yet.
-  site_releases: "WHERE state = 'confirmed' OR current = 1",
+  // The version that is live belongs to its row in `site_heads`, also while its routes are not confirmed yet. An older
+  // one that is not confirmed counts only while it knows what its move left (`openMoves`).
+  site_releases: `WHERE state = 'confirmed' OR current = 1
+    OR (state IN ('routing', 'cleanup') AND json_extract(plan, '$.retire') IS NOT NULL)`,
 };
 
 type Row = Record<string, SqlStorageValue>;

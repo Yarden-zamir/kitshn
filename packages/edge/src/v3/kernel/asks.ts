@@ -73,6 +73,9 @@ import {
   type Refuse,
   type Requirement,
   type Run,
+  atLeast,
+  isFullGrant,
+  type Inherited,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
@@ -779,6 +782,18 @@ export const ownRequest = (
     ? { text: spec.newApp.text, approver: spec.newApp.owner ? "an owner" : "an approver" }
     : null;
 
+/** Whether anyone can call this proxy already, and so spend its key. */
+export const spendsOpenly = (graph: Graph, cardId: CardId, now: number) =>
+  graph.cards.has(cardId) &&
+  effectiveWires(graph, cardTarget(cardId)).some(
+    (wire) =>
+      wire.who === EVERYONE_MEMBER_ID &&
+      isActive(wire, now) &&
+      wire.asks === null &&
+      (wire.level === "use" || wire.level === "control") &&
+      (wire.ops === null || wire.ops.some((pattern) => opPatternCovers(pattern, PROXY_CALL_OP))),
+  );
+
 /**
  * The deploy part of an Ask for the Approval UI. The Rooms and Members that the approver may pick for its own
  * Wires go only to a viewer who is not the caller, so a repo that asks learns no names of the map.
@@ -805,16 +820,6 @@ function deployView(
       },
       now,
     ).verdict === "run";
-  const publicSpendOf = (cardId: CardId) =>
-    graph.cards.has(cardId) &&
-    effectiveWires(graph, cardTarget(cardId)).some(
-      (wire) =>
-        wire.who === EVERYONE_MEMBER_ID &&
-        isActive(wire, now) &&
-        wire.asks === null &&
-        (wire.level === "use" || wire.level === "control") &&
-        (wire.ops === null || wire.ops.some((pattern) => opPatternCovers(pattern, PROXY_CALL_OP))),
-    );
   return {
     roomId: deploy.roomId,
     roomName: graph.rooms.get(deploy.roomId as RoomId)?.name ?? deploy.roomId,
@@ -853,7 +858,7 @@ function deployView(
             return {
               cardId,
               name: card ? cardTitle(card) : cardId,
-              publicSpend: canSee ? publicSpendOf(target) : false,
+              publicSpend: canSee ? spendsOpenly(graph, target, now) : false,
             };
           }),
         }
@@ -1700,16 +1705,26 @@ export function decisionDetails(
 }
 
 /** Whether a card in this Room opens to people who did not sign in. */
-const isOpen = (ordinary: Graph, id: RoomId, now: number) =>
+export const isOpen = (ordinary: Graph, id: RoomId, now: number) =>
   effectiveAudience(reviewGraph(ordinary), roomTarget(id), now).grants.some(
     (grant) => grant.leafId === EVERYONE_MEMBER_ID,
   );
 
-function inheritedAccess(ordinary: Graph, id: RoomId, now: number) {
-  const graph = reviewGraph(ordinary);
-  return effectiveAudience(graph, roomTarget(id), now).grants.map(
-    (g) => `${showValue(nameOf(graph, g.leafId))} · ${source(graph, g)}`,
-  );
+/** Who gets into a new card of this Room, with the highest level of each. `isOpen` says it for everyone. */
+export function inheritedAccess(ordinary: Graph, id: RoomId, now: number): Inherited[] {
+  const people = new Map<MemberId, Inherited>();
+  for (const grant of effectiveAudience(reviewGraph(ordinary), roomTarget(id), now).grants) {
+    const { leafId, level } = grant;
+    const had = people.get(leafId);
+    const limited = !isFullGrant(grant);
+    // At the same level, a share without limits says more.
+    if (
+      leafId !== EVERYONE_MEMBER_ID &&
+      (!had || !atLeast(had.level, level) || (had.level === level && !limited))
+    )
+      people.set(leafId, { id: leafId, level, limited });
+  }
+  return [...people.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
 }
 
 /**

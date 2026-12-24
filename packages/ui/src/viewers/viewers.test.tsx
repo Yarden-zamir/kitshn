@@ -414,7 +414,7 @@ describe("Inbox", () => {
     );
     expect(await screen.findByRole("button", { name: "Room: Create new Room Homelab" })).toBeTruthy();
     expect(screen.getByRole("list", { name: "Wires of the new card" })).toBeTruthy();
-    expect(await screen.findByRole("group", { name: "Access after the change" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "What the new app gets" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /^Approve · Create/ })).toBeTruthy();
   });
 });

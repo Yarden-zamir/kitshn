@@ -17,6 +17,7 @@ const CHANGES = {
   "card.stage_icon": { on: "card", text: "uploading a Card's icon" },
   "cf-app.deploy": { on: "card", text: "deploying to a Worker that exists already" },
   "deploy.start": { on: "card", text: "deploying to a Compose app that exists already" },
+  "deploy.ensure_card": { on: "room", text: "making a new app" },
   "wire.set": { on: "card", text: "sharing" },
   "wire.delete": { on: "card", text: "removing a share" },
   "release.deploy": {
@@ -26,7 +27,7 @@ const CHANGES = {
   "identity.trust": { on: "installation", text: "changing the default verification time" },
 } satisfies Record<Change, { on: Wire["targetKind"] | "installation"; text: string }>;
 
-const REFUSES = "kitshn refuses other operations, such as the first deploy of an app, without asking anyone.";
+const REFUSES = "kitshn refuses other operations, such as making a Room, without asking anyone.";
 
 /** Each change needs `control`. A Room also covers its Cards. */
 function allowsChange(scope: Scope, op: Change) {

@@ -25,6 +25,21 @@ const hexBytes = (hex: string): Uint8Array<ArrayBuffer> => {
   return bytes;
 };
 
+const hmacKey = (secret: string, use: "sign" | "verify") =>
+  crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [
+    use,
+  ]);
+
+/**
+ * The secret of the webhook, from the private key of the App. The Worker and the Durable Object both have that key, so
+ * nobody stores or copies a secret, and a new key makes a new one.
+ */
+export async function webhookSecret(appKey: string): Promise<string> {
+  const text = new TextEncoder().encode("kitshn: the secret of the GitHub webhook");
+  const mac = await crypto.subtle.sign("HMAC", await hmacKey(appKey, "sign"), text);
+  return [...new Uint8Array(mac)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 /**
  * Whether `header` (`X-Hub-Signature-256: sha256=<hex>`) is the HMAC-SHA256 of `body` under `secret`. WebCrypto's
  * `verify` compares in constant time, so a guess learns nothing from the time of the answer.
@@ -36,14 +51,7 @@ export async function webhookSignatureValid(
 ): Promise<boolean> {
   if (secret === "" || !signatureShaped(header)) return false;
   const signature = hexBytes(header.slice(SIGNATURE_PREFIX.length).toLowerCase());
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["verify"],
-  );
-  return crypto.subtle.verify("HMAC", key, signature, body);
+  return crypto.subtle.verify("HMAC", await hmacKey(secret, "verify"), signature, body);
 }
 
 /** The repo of a webhook, by its numeric id: kitshn matches a `repo` card by it, never by its name (K-819). */

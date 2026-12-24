@@ -36,7 +36,7 @@ async function show(read: Partial<InstallationRead> | Error, runtime: Partial<Ru
       read={
         read instanceof Error
           ? { status: "failed", message: read.message, locked: false }
-          : { status: "ready", data: { version: OLD, newest: OLD, backups: [], copies, ...read } }
+          : { status: "ready", data: { version: OLD, newest: OLD, backups: [], copies, github: [], ...read } }
       }
       now={NOW}
       cardName={(cardId) => NAMES[cardId] ?? cardId}

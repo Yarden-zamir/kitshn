@@ -156,23 +156,37 @@ export function buildWirePolicy(
     const canGrant = (leaf: MemberId, verified: PolicyCall["verified"]) =>
       !requestedWire || holds(leaf, requestedWire, now, verified);
     const reservedLeaves = new Set(answers.values());
-    const immediate = new Map<MemberId, boolean>();
-    function canAnswer(leaf: MemberId) {
+    /** What each login holds of each need, and whether that counts now. null: they cannot give what the call gives. */
+    const held = new Map<
+      MemberId,
+      { readonly lists: ReturnType<typeof scope.candidates>; readonly counts: boolean[] } | null
+    >();
+    /** `needs`: the positions of the needs that this login would approve. */
+    function canAnswer(leaf: MemberId, needs: readonly number[]) {
       // A potential approver may still step up. Recorded answers require actual current proof.
       const proof = reservedLeaves.has(leaf) || call.denier === leaf ? call.answerVerified : () => true;
-      if (!immediate.has(leaf))
-        immediate.set(
-          leaf,
-          canGrant(leaf, proof) &&
-            (call.answerGrants ?? []).every((grant) => holds(leaf, grant, now, proof)) &&
-            scope.canRun(leaf, ({ source }) => viable(leaf, source.wireId, proof)),
-        );
-      return immediate.get(leaf)!;
+      if (!held.has(leaf)) {
+        const gives =
+          canGrant(leaf, proof) && (call.answerGrants ?? []).every((grant) => holds(leaf, grant, now, proof));
+        held.set(leaf, gives ? { lists: scope.candidates(leaf), counts: [] } : null);
+      }
+      const found = held.get(leaf);
+      // A proof is asked for only where they approve, so a need of somebody else is never looked at.
+      return (
+        !!found &&
+        needs.every(
+          (need) =>
+            (found.counts[need] ??= found.lists[need]!.some(({ source }) =>
+              viable(leaf, source.wireId, proof),
+            )),
+        )
+      );
     }
     const principal = (leaf: MemberId) => principalOf(graph, leaf).id;
     const callerPrincipal = principal(caller);
     const independent = (leaf: MemberId) => principal(leaf) !== callerPrincipal;
-    function decide(selected: WirePath[], partial = false) {
+    /** `first`: the position of the need of the first path. */
+    function decide(selected: WirePath[], partial = false, first = 0) {
       const rows = unionRequirements(selected.flatMap((path) => path.rows));
       const approvals = rows.filter((row) => row.kind === "approval");
       const singleApproval = rows.length === 1 && approvals.length === 1;
@@ -180,10 +194,16 @@ export function buildWirePolicy(
       if (!partial && [...answers.keys()].some((id) => !approvals.some((row) => row.memberId === id)))
         return null;
       const options = approvals.map(({ memberId, self }) => {
+        // They approve what the shares that name them cover. What the caller or another approver brings is not theirs.
+        const needs = selected.flatMap(({ rows }, i) =>
+          rows.some((row) => row.kind === "approval" && row.memberId === memberId) ? [first + i] : [],
+        );
         const members = answers.has(memberId) ? [answers.get(memberId)!] : approvers;
         return members.filter(
           (leaf) =>
-            leaf !== EVERYONE_MEMBER_ID && isApprover(graph, leaf, memberId, caller, self) && canAnswer(leaf),
+            leaf !== EVERYONE_MEMBER_ID &&
+            isApprover(graph, leaf, memberId, caller, self) &&
+            canAnswer(leaf, needs),
         );
       });
       const choices = options.map((list) => [...new Set(list.map(principal))]);
@@ -223,8 +243,8 @@ export function buildWirePolicy(
     );
     if (candidates.some((list) => !list.length)) return { verdict: "refuse", reason: "missing" };
     // Prune impossible assignments before expanding unrelated later targets.
-    for (const list of alternatives) {
-      for (let i = list.length - 1; i >= 0; i--) if (!decide([list[i]!], true)) list.splice(i, 1);
+    for (const [need, list] of alternatives.entries()) {
+      for (let i = list.length - 1; i >= 0; i--) if (!decide([list[i]!], true, need)) list.splice(i, 1);
     }
     const selected: WirePath[] = [];
     const indices = candidates.map(() => 0);

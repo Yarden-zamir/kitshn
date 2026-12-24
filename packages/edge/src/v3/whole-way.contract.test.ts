@@ -85,14 +85,19 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
   let sessionPort: number;
   let daemon: ChildProcess;
   let placeId: string;
-  let cardId: string;
+  const cardId = "shop";
+  /** What the first deploy asks for. */
+  const first = { cardId, key: "shop", driver: "compose", hostnames: ["shop.localhost"] };
   /** The port of the app. */
   let port: number;
   /** A step of a build asks this server, so a test decides whether the build fails and how long it takes. */
-  const step = { port: 0, fails: false, ms: 0, asked: 0 };
+  const step = { port: 0, fails: false, ms: 0, asked: 0, answered: 0 };
   const steps = createServer((_request, response) => {
     step.asked += 1;
-    setTimeout(() => response.writeHead(step.fails ? 500 : 200).end("x"), step.ms);
+    setTimeout(() => {
+      response.writeHead(step.fails ? 500 : 200).end("x");
+      step.answered += 1;
+    }, step.ms);
   });
 
   const get = async (path: string) => (await cloudflare.as(ANA, path)).json() as Promise<any>;
@@ -261,8 +266,11 @@ export default defineApps({
       const join = [DAEMON, "join", code.data.token, "--server", kitshn];
       placeId = /Joined as machine (\S+)/.exec((await promisify(execFile)("bun", join, { env })).stdout)![1]!;
       await start();
-      const capabilities = { workload: { driver: "compose" } };
-      ({ cardId } = await op("card.create", { name: "Shop", roomId: "private", placeId, capabilities }));
+      const { members } = await get("/api/state");
+      const machine: any = Object.values(members).find(({ externalId }: any) => externalId === placeId);
+      const set = { memberId: "label:deploy", kind: "set", name: "Deploy machines" };
+      await op("member.set", { ...set, memberIds: [machine.id] });
+      expect(await op("deploy.ensure_card", first)).toMatchObject({ created: true, placeId });
       write("one");
       await live("one", deploy());
       expect(await read("data/deep/log")).toBe("one hello\n");
@@ -295,7 +303,10 @@ export default defineApps({
       endsAt: null,
     };
     await op("wire.set", { ...wire, level: "use", ops: ["*"], asks: null });
-    await op("wire.set", { ...wire, level: "control", ops: ["deploy.start"], asks: viewer });
+    await op("wire.set", { ...wire, level: "control", ops: ["deploy.*"], asks: viewer });
+    // It only finds the app, so the one request is the one of the deploy.
+    const found = await cloudflare.as(BOB, "/op/deploy.ensure_card", first);
+    expect(await found.json()).toMatchObject({ ok: true, data: { cardId, created: false } });
     writeSlow("three");
     step.fails = true;
     await approve(deploy(BOB));
@@ -329,9 +340,13 @@ export default defineApps({
     const dead = once(daemon, "exit");
     daemon.kill("SIGKILL");
     await dead;
+    // Docker goes on with the build of the dead machine. The next deploy would share its layer, and could lose it.
+    step.fails = true;
+    await until("the end of that build", () => step.answered === step.asked || null);
+    step.fails = false;
+    step.ms = 0;
     await start();
     await fails(cut);
-    step.ms = 0;
     await live("six", deploy(BOB));
   });
 

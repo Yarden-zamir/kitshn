@@ -106,6 +106,11 @@ export interface InstallationRead {
   readonly newest: string | null;
   /** Each app of the daily backup with its last good one. `at` null: it has none. Empty: nothing to back up. */
   readonly backups: readonly { readonly cardId: string; readonly at: number | null }[];
+  /**
+   * What the GitHub App lacks for the subscriptions to its events (kernel/github-hook.ts). `text` ends before the link
+   * to `url`, the page of GitHub where a person repairs it. null: there is no page, and `text` is whole.
+   */
+  readonly github: readonly { readonly text: string; readonly url: string | null }[];
   /** The copies of kitshn itself (kernel/copies.ts). */
   readonly copies: {
     /** What this installation lacks to keep copies, or null. */

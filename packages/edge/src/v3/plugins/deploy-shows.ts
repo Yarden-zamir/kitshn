@@ -1,15 +1,23 @@
 // What a Compose deploy changes about its card besides the app itself, for the page of its request.
 import {
+  PLACE_EDGE_ID,
   PRIVATE_ROOM_ID,
+  addresses,
   decides,
   details,
+  hostAccessText,
   inside,
+  line,
+  newAppPage,
   parts,
   said,
   targetOf,
+  wireText,
+  type AskLine,
   type AskNames,
+  type NewApp,
+  type NewAppWire,
   type Place,
-  type Said,
   type Shows,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
@@ -45,9 +53,11 @@ export const deployExtras: {
   actions: allActions,
   hostAccess: decides.line((settings: readonly string[] | undefined, input: unknown, names: AskNames) => {
     if (settings !== undefined)
-      return said`Its containers may use of the machine: ${settings.length === 0 ? said`nothing more than usual` : settings}`;
+      return said`Its containers may use of the machine: ${settings.length === 0 ? said`nothing more than usual` : settings.map(hostAccessText)}`;
     const kept = hostAccessIn(names.config(targetOf(input), "workload"));
-    return kept.length === 0 ? null : said`Its containers keep what they may use of the machine: ${kept}`;
+    return kept.length === 0
+      ? null
+      : said`Its containers keep what they may use of the machine: ${kept.map(hostAccessText)}`;
   }),
   proxies: decides.line((ids: readonly string[] | undefined, input: unknown, names: AskNames) => {
     // It runs the code of a pull request, so `syncProxyLinks` gives it none.
@@ -76,25 +86,66 @@ export const deployExtras: {
   ),
 };
 
-const mayText = ({ who, level, ops, needsPasskey, asks, expiresIn }: SuggestedWire): Said => {
-  const name =
+/** A share as a recipe writes it. */
+const recipeWire = ({ who, level, ops, needsPasskey, asks, expiresIn }: SuggestedWire): NewAppWire => ({
+  whoKind: who.kind,
+  label:
     who.kind === "everyone"
-      ? said`Anyone, also without a login,`
+      ? ""
       : who.kind === "email"
-        ? said`The person ${who.email}`
+        ? who.email
         : who.kind === "repo"
-          ? said`The workflows of ${who.repo}`
-          : said`${who.kind === "machine" ? said`The machine` : said`The person or group`} ${who.name}`;
-  const what = { view: said`open`, use: said`use`, control: said`control` }[level];
-  return said`${name} may ${what} the preview${ops === undefined ? said`` : said`, only for ${ops}`}${expiresIn === undefined ? said`` : said`, for ${expiresIn}`}${asks === undefined ? said`` : said`, and asks ${asks} each time`}${needsPasskey === true ? said`, with a passkey` : said``}`;
-};
+          ? who.repo
+          : who.name,
+  level,
+  ops: ops ?? null,
+  needsPasskey: needsPasskey === true,
+  asksName: asks ?? null,
+  expiresIn: expiresIn ?? null,
+});
 /** The Room and the Wires of a new preview card. */
 export const suggestShows: Shows<Suggest> = {
   room: decides("Room of a new preview", (room: string | undefined, _input: unknown, names) =>
     room === undefined ? names.room(PRIVATE_ROOM_ID) : said`${room}`,
   ),
-  wires: decides.line((wires: Suggest["wires"]) => (wires ?? []).map(mayText)),
+  wires: decides.line((wires: Suggest["wires"]) =>
+    (wires ?? []).map((wire) => wireText(recipeWire(wire), said`the preview`)),
+  ),
 };
+
+/** What the page for several approvers says besides `newAppPage`. An ordinary approver still chooses there. */
+export interface SettledApp extends NewApp {
+  readonly placeId: string;
+  readonly hostnames: readonly string[];
+  readonly skipped: readonly string[];
+  readonly lan: boolean;
+  /** Whether a deploy to the new app needs an approval. */
+  readonly asksAgain: boolean;
+}
+export function settledAppLines(app: SettledApp, names: AskNames): readonly AskLine[] {
+  const { opens, reaches, gets } = newAppPage(app, names);
+  return [
+    line.decides(
+      (app.placeId === PLACE_EDGE_ID
+        ? said`It runs on Cloudflare.`
+        : said`It runs on the machine ${names.card(app.placeId)}.`
+      ).text,
+    ),
+    ...(app.lan ? [line.decides("Only its own network reaches it. Cloudflare gets no address for it.")] : []),
+    ...inside(null, { hostnames: addresses }, { hostnames: app.hostnames }, names),
+    ...reaches.map((text) => line.decides(`Outside its containers: ${text}`)),
+    ...opens.map(line.open),
+    ...gets,
+    ...app.skipped.map((what) => line.change(`Left out: ${what.replace(/\.$/, "")}.`)),
+    ...(app.asksAgain
+      ? [
+          "This makes the app without files. Its first deploy asks again, for the files.",
+          "The deployer gets no share of its own. The shares of the Room cover the new app.",
+        ]
+      : ["The deployer controls the Room already, so it can deploy to the new app without asking again."]
+    ).map(line.change),
+  ];
+}
 
 interface BundleCall {
   readonly bundle: Readonly<Record<string, unknown>>;

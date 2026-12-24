@@ -86,6 +86,9 @@ export const SEATS_META_KEY = "access_seats";
 export const ALARM_SETTINGS_KEY = "alarm_settings";
 /** The waits of the service tokens that Cloudflare did not make (kernel/do.ts). Another installation makes its own. */
 export const TOKEN_WAITS_KEY = "token_waits";
+/** What GitHub last said about the App and its webhook, and the last day that it sent something (kernel/github-hook.ts). */
+export const GITHUB_WEBHOOK_KEY = "github_webhook";
+export const GITHUB_HEARD_KEY = "github_webhook_heard";
 /** When each machine that is away last reported, and the version it ran then (kernel/connect.ts). */
 export const LAST_REPORTS_KEY = "machine_last_reports";
 /** When this installation last measured its R2 bucket (kernel/do.ts). Another one measures its own. */
