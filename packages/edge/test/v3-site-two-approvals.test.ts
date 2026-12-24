@@ -593,10 +593,7 @@ byRun("the last of two approvals starts the workflow run again, and that attempt
   await f.settle();
   expect(f.github.started).toEqual([]);
   await f.approve("jo", askId);
-  expect(await f.view("owner", askId!)).toMatchObject({
-    state: "ready",
-    run: { state: "starts", url: url("1") },
-  });
+  expect(await f.view("owner", askId!)).toMatchObject({ state: "ready", run: { url: url("1") } });
   await f.settle();
   expect(f.github.started).toEqual(["1"]);
   expect(await f.view("jo", askId!)).toMatchObject({ run: { state: "started", why: null, url: url("1") } });
@@ -607,6 +604,12 @@ byRun("the last of two approvals starts the workflow run again, and that attempt
   await f.settle();
   expect(f.github.started).toEqual(["1"]);
   expect((await f.run("1")).data.revision).toBe(started.data.revision);
+});
+
+byRun("the run starts at once, without an alarm", async (f) => {
+  const { askId } = await f.run("1");
+  await both(f, askId);
+  await expect.poll(() => f.github.started).toEqual(["1"]);
 });
 
 byRun("a run that still goes on starts again as soon as it ended", async (f) => {

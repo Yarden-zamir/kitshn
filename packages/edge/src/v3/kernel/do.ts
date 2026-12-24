@@ -4823,7 +4823,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           invalidate(this.ctx, runtime);
           this.pushLater("identity request", () => this.pushRequests(runtime));
         }
+        // Also after a stop in the middle: the alarm knows a restart that this object did not get to.
         await this.scheduleAlarm(null);
+        if (changed) this.restartRuns();
       }
     }
     const checkBody =
