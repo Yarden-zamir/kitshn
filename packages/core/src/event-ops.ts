@@ -185,6 +185,8 @@ export const SubscriptionSpecSchema = Schema.Struct({
 });
 export type SubscriptionSpec = typeof SubscriptionSpecSchema.Type;
 
+/** What a person still has to do on GitHub for the caller's own subscriptions, as whole sentences. Absent: nothing. */
+const GitHubGaps = { github: Schema.optionalKey(Schema.Array(Schema.String)) };
 const Version = Schema.Int.check(Schema.isGreaterThan(0));
 const SubscriptionView = Schema.Struct({
   version: Version,
@@ -342,7 +344,7 @@ export const eventOps = {
   }),
   "subscriptions.create": defineEventOp({
     input: SubscriptionSpecSchema,
-    output: Schema.Struct({ subscriptionId: Id }),
+    output: Schema.Struct({ subscriptionId: Id, ...GitHubGaps }),
     description:
       "Subscribe to an event of a card or of every card of a Room. Needs event:<type> at the level of the event on the subject; a command or recipe handler needs exec.run on at least one machine of runOn, and an op handler runs in kitshn as you.",
   }),
@@ -356,13 +358,13 @@ export const eventOps = {
       keep: Schema.Array(Id).check(Schema.isUnique(), Schema.isMaxLength(MAX_SUBSCRIPTIONS_PER_MEMBER)),
       specs: Schema.Array(SubscriptionSpecSchema).check(Schema.isMaxLength(MAX_SUBSCRIPTIONS_PER_MEMBER)),
     }),
-    output: Schema.Struct({ changed: Count }),
+    output: Schema.Struct({ changed: Count, ...GitHubGaps }),
     description:
       "Replace your recipe subscriptions together. Supply the ids and versions from subscriptions.list and keep the ids of skipped apps.",
   }),
   "subscriptions.update": defineEventOp({
     input: Schema.Struct({ subscriptionId: Id, spec: SubscriptionSpecSchema }),
-    output: Schema.Struct({}),
+    output: Schema.Struct(GitHubGaps),
     description: "Replace the spec of your own subscription, under the same checks as subscriptions.create.",
   }),
   "subscriptions.delete": defineEventOp({
@@ -378,6 +380,7 @@ export const eventOps = {
       subscriptions: Schema.Array(SubscriptionView),
       /** What the subscriptions are about that only a passkey shows, each subject once. Absent when there are none. */
       locked: Schema.optionalKey(Schema.Array(SubjectSchema)),
+      ...GitHubGaps,
     }),
     description: "List your subscriptions and those about the cards and Rooms that you control.",
     read: true,

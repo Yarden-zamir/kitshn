@@ -8,11 +8,12 @@ import { migrateV3 } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
 import { card as fixture } from "../src/v3/db/testkit.ts";
 import { EVENT_ROWS_PER_DAY, EventEngine } from "../src/v3/kernel/pubsub.ts";
-import { MAX_WEBHOOK_BYTES } from "../src/v3/plugins/github-webhook.ts";
+import { MAX_WEBHOOK_BYTES, webhookSecret } from "../src/v3/plugins/github-webhook.ts";
 import worker, { type V3Env } from "../src/v3/worker.ts";
 
 const v3Env = env as unknown as V3Env;
-const SECRET = "hook-s3cret";
+const APP_KEY = "the private key of the App";
+const SECRET = await webhookSecret(APP_KEY);
 const REPO_ID = 4242;
 const object = () => v3Env.KITSHN.getByName("kitshn");
 
@@ -44,7 +45,7 @@ const push = (sha = "a".repeat(40)) =>
 async function post(
   body: BodyInit | null,
   headers: Record<string, string>,
-  secret: string | null = SECRET,
+  appKey: string | null = APP_KEY,
 ): Promise<{ status: number; body: { ok: boolean; data?: unknown; error?: { code: string } } }> {
   const response = await worker.fetch(
     new Request("http://localhost/join/hooks/github", {
@@ -53,7 +54,7 @@ async function post(
       headers,
       ...(body instanceof ReadableStream ? { duplex: "half" } : {}),
     } as RequestInit),
-    { ...v3Env, ...(secret === null ? {} : { GITHUB_WEBHOOK_SECRET: secret }) },
+    { ...v3Env, ...(appKey === null ? {} : { GITHUB_APP_KEY: appKey }) },
   );
   return { status: response.status, body: (await response.json()) as never };
 }
@@ -120,7 +121,7 @@ const deliveries = () =>
   );
 
 describe("POST /join/hooks/github", () => {
-  it("is off with 503 while the Worker has no webhook secret", async () => {
+  it("is off with 503 while the Worker has no GitHub App", async () => {
     const answer = await post(push(), { "x-hub-signature-256": `sha256=${"0".repeat(64)}` }, null);
     expect([answer.status, answer.body.error?.code]).toEqual([503, "off"]);
   });

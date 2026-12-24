@@ -1014,18 +1014,6 @@ describe("a new install with KITSHN_V3_BACKUP=1 (K-1815)", () => {
   });
 });
 
-describe("a new install with KITSHN_GITHUB_WEBHOOK_SECRET (K-2118)", () => {
-  const { run, secrets } = bootstrap(freshRoutes, { KITSHN_GITHUB_WEBHOOK_SECRET: "hook-s3cret" });
-
-  it("stores the webhook secret of the GitHub App and never prints it", () => {
-    expect(run.status, run.stderr).toBe(0);
-    expect(secrets.filter(({ name }) => name === "GITHUB_WEBHOOK_SECRET")).toEqual([
-      { name: "GITHUB_WEBHOOK_SECRET", text: "hook-s3cret", type: "secret_text" },
-    ]);
-    expect(`${run.stdout}${run.stderr}`).not.toContain("hook-s3cret");
-  });
-});
-
 describe("a bootstrap on an account with more than 50 zones", () => {
   const others = Array.from({ length: 50 }, (_, index) => ({
     id: `other-${index}`,
