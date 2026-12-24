@@ -615,7 +615,10 @@ export function linkListener(
         if (tls) through = (await options.helper?.open(target.hostname, port)) ?? null;
       } catch (error) {
         options.log(`link: ${target.host} failed: ${errorText(error)}`);
-        client.destroy();
+        const reason = JSON.stringify({ error: `the link to the other machine failed: ${errorText(error)}` });
+        client.end(
+          `HTTP/1.1 502 Bad Gateway\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(reason)}\r\nConnection: close\r\n\r\n${reason}`,
+        );
         return;
       }
       // The access can end while the helper connects, and nobody watches the stream yet.

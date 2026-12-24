@@ -38,7 +38,11 @@ const [FIRST, BROKEN, SECOND] = ["111111111111", "bad000000bad", "222222222222"]
 const HOSTS = { app: "app.example.com", t3: "t3.example.com" };
 type CardName = keyof typeof HOSTS;
 const CARDS = Object.keys(HOSTS) as CardName[];
-/** The same two on another machine. The runner knows these names as its own (the workflow). */
+/**
+ * The same two on another machine. The workflow makes these names lead here, on Linux with an address of their own whose
+ * port 443 goes to this one, because a program of the runner can have the real one.
+ */
+const FAR_PORT = Number(process.env["KITSHN_FAR_PORT"] ?? 443);
 const FAR = { app: "far-app.example.com", t3: "far-t3.example.com" };
 /** The real one, as a machine runs it. */
 const T3 = ["--yes", "t3@0.1.17"];
@@ -83,7 +87,7 @@ async function github(files: ReadonlyMap<string, Buffer>) {
     client.on("error", () => client.destroy());
     const far = Object.values(FAR).some((host) => url === `${host}:443`);
     if (!far && url !== "github.com:443") return void client.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
-    const target = connect(far ? 443 : release, "127.0.0.1", () => {
+    const target = connect(far ? FAR_PORT : release, "127.0.0.1", () => {
       client.write("HTTP/1.1 200 OK\r\n\r\n");
       client.pipe(target).pipe(client);
     });
@@ -103,7 +107,7 @@ async function otherMachine(ports: Record<CardName, number>, key: string, cert: 
     client.pipe(target).pipe(client);
   });
   // Every address, because a Mac lets a user have a low port only so.
-  server.listen(443, "0.0.0.0");
+  server.listen(FAR_PORT, "0.0.0.0");
   await once(server, "listening");
   servers.push(server);
 }
