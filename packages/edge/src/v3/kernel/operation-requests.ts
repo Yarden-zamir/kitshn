@@ -231,6 +231,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
           completion: "retry",
           revision: "site-v1",
           lent,
+          readers: names.readers,
           spec: {
             op,
             text,

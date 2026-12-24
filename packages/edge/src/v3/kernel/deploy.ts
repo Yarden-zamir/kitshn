@@ -115,8 +115,9 @@ import {
   writeWires,
 } from "./suggest.ts";
 import { askNames, type Asked } from "./ask-names.ts";
-import { isOpen, spendsOpenly, type AskSpec } from "./asks.ts";
+import { isOpen, type AskSpec } from "./asks.ts";
 import { viewersOf } from "./page.ts";
+import { canAnswer, loginsOf } from "./person-gate.ts";
 import { digest } from "../identity/session.ts";
 import { computerOf } from "./ask-binds.ts";
 import { COMPOSE_BUNDLE_OP, openedDeploy } from "./starts.ts";
@@ -1206,15 +1207,18 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const rule = askableVerdict(graph, { caller: memberId, passkey }, requirements, zoneNeeds, now);
             if (rule.verdict === "refuse") return rule.reason !== "missing" || rule.passkeyHelps;
             if (rule.verdict === "run") return true;
-            const approver = pickApprover(rule.pending);
+            const approverId = pickApprover(rule.pending);
             const picks = onEdge || direct !== null || askedPlace !== null || machines.length === 0;
+            const calls = picks ? [requirements] : machines.map((need) => [...requirements, need]);
             return (
-              approver !== null &&
-              [...leavesOf(graph, approver)].some((leaf) => {
-                const holds = (need: Requirement) =>
-                  runs(graph, { memberId: leaf, passkey: true }, need, now).verdict === "run";
-                return requirements.every(holds) && (picks || machines.some(holds));
-              })
+              approverId !== null &&
+              canAnswer(
+                graph,
+                loginsOf(graph, approverId),
+                { caller: memberId, passkey, approverId },
+                calls,
+                now,
+              )
             );
           };
           const combined = oneIsEnough()
@@ -1335,10 +1339,15 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             };
           };
           if (combined) {
-            /** Whether a share covers it. One that nobody can approve counts only when nobody can lend it. */
-            const covered = (need: Requirement) =>
-              runs(graph, caller, need, now).verdict === "run" ||
-              !!combined.readers(caller.memberId, [need])?.length;
+            /**
+             * Whether a share covers it. One that nobody can approve, or that this call cannot verify for the caller,
+             * counts only when nobody can lend it.
+             */
+            const covered = (need: Requirement) => {
+              if (runs(graph, { memberId: caller.memberId }, need, now).verdict === "run") return true;
+              const readers = combined.readers(caller.memberId, [need]);
+              return !!readers?.length && !readers.includes(caller.memberId);
+            };
             /** The people who must say yes to the rest can lend what the caller lacks. */
             const mayGive = (needs: readonly Requirement[]) =>
               lender(graph, caller.memberId, combined.readers(caller.memberId, needs.filter(covered)) ?? []);
@@ -1420,7 +1429,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                       viewers: [...viewersOf(graph, roomTarget(roomId), now).values()].sort(),
                       hostnames,
                       hostAccess,
-                      proxies: proxies.map((id) => ({ id, open: spendsOpenly(graph, id, now) })),
+                      proxies,
                       env: input.envSummary ?? [],
                       wires: (input.suggest?.wires ?? []).flatMap((wire, index) => {
                         const { who, needsPasskey } = wires.find((each) => each.index === index)?.wire ?? {};

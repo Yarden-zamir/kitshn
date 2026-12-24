@@ -50,6 +50,7 @@ const NAMES: AskNames = {
   features: () => ({}),
   storedActions: (_cardId, actions) => stamped(actions),
   open: () => true,
+  spends: () => false,
   config: () => null,
   hostnames: () => [],
   preview: () => false,

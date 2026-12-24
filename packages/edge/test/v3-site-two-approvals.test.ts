@@ -96,6 +96,9 @@ async function fixture(state: DurableObjectState) {
     enabled: () => flags.enabled,
     stage: () => undefined,
     sharing: { extendedWrites: () => true, changed: () => undefined },
+    allowed: () => true,
+    // A provider that is there for the first look at the shares, and gone for the request itself.
+    providerLeaf: (_id, _row, { id }) => (id === "" ? ("shop" as MemberId) : null),
   };
   /** GitHub as kitshn meets it: the attempt of each run, whether it still goes on, and what kitshn started. */
   const github = { attempts: new Map<string, number>(), running: new Set<string>(), started: [] as string[] };
@@ -240,6 +243,24 @@ async function fixture(state: DurableObjectState) {
       { extendedWrites: true, supported: () => true, authorize: () => true },
     );
   share(TWO);
+  const shareAll = (wires: readonly { id: string; targetId: string; [more: string]: unknown }[]) =>
+    changeIdentity(
+      state.storage,
+      {
+        revision: identitySnapshot(sql).revision,
+        wires: wires.map((wire) => ({ ...full, who: "bot", ...wire }) as never),
+      },
+      { extendedWrites: true, supported: () => true, authorize: () => true },
+    );
+  const trust = (providers: readonly object[]) =>
+    changeIdentity(
+      state.storage,
+      {
+        revision: identitySnapshot(sql).revision,
+        trust: { defaultAgeMs: 600_000, providers: providers as never },
+      },
+      { extendedWrites: true, supported: () => true, authorize: () => true },
+    );
   const logins = new Map<string, Record<string, string>>();
   async function identity<T>(who: string, path: string, body: unknown) {
     if (!logins.has(who)) {
@@ -389,6 +410,9 @@ async function fixture(state: DurableObjectState) {
     sites,
     awake,
     unguarded,
+    shareAll,
+    trust,
+    identity,
     releaseOf,
     deployApp,
     opens,
@@ -1926,6 +1950,138 @@ describe("a new app under a share that needs two approvals", () => {
     const other = await effects(f, app);
     expect(other).toContain("does not check Compose files");
     expect(other).toMatch(/Who can open it through its Room: .*\d more\./);
+  });
+
+  /** Several shares of the bot at once. `share` holds one. */
+  const shares = (f: Fixture, ...wires: { id: string; targetId: string; [more: string]: unknown }[]) =>
+    f.shareAll(wires);
+
+  scenario("refuses when the request would ask other people than the ones who lend", async (f) => {
+    machines(f, "box");
+    f.grant("garden", "kim");
+    f.unshare();
+    const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign"]);
+    const { kty, crv, x, y } = (await crypto.subtle.exportKey("jwk", pair.publicKey)) as JsonWebKey;
+    f.trust([
+      {
+        id: "ci",
+        issuer: "https://ci.example.com",
+        algorithm: "ES256",
+        predicate: "tested",
+        subject: "revision",
+        maxLifetimeMs: HOUR,
+        publicKey: { kty, crv, x, y },
+      },
+    ]);
+    const check = {
+      kind: "signed-check",
+      predicate: "tested",
+      subject: "revision",
+      parameters: {},
+      issuers: ["ci"],
+    };
+    shares(
+      f,
+      { id: "a", targetId: "garden", requirements: [check, approval("owner")] },
+      { id: "b", targetId: "garden", requirements: [approval("jo"), approval("kim")] },
+    );
+    const refused = await ensure(f, "compose", { hostnames: ["web.example.com"] });
+    expect(refused.error?.message).toContain("approvals");
+    expect(f.requests()).toEqual([]);
+  });
+
+  scenario("lends nothing of a person who is not asked", async (f) => {
+    machines(f, "box");
+    f.grant("garden", "kim");
+    f.unshare();
+    // Nobody signs this check, so the request runs on the other share, and the owner is not asked.
+    const check = {
+      kind: "signed-check",
+      predicate: "tested",
+      subject: "revision",
+      parameters: {},
+      issuers: ["ci"],
+    };
+    shares(
+      f,
+      { id: "a", targetId: "garden", requirements: [check, approval("owner")] },
+      { id: "b", targetId: "garden", requirements: [approval("jo"), approval("kim")] },
+    );
+    const refused = await ensure(f, "compose", { hostnames: ["web.example.com"] });
+    expect(refused).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(refused.error!.message).toMatch(/card:(box|zone-example_com)/);
+    const wires = [{ who: { kind: "email", email: "new@example.com" }, level: "control" }];
+    const asked = await ensure(f, "site", { suggest: { room: "Garden", wires } });
+    expect(await effects(f, asked)).toContain("a new Member needs control on kitshn");
+    for (const who of ["jo", "kim"]) await f.approve(who, asked.askId);
+    expect(await ensure(f, "site", { suggest: { room: "Garden", wires } })).toMatchObject({ ok: true });
+    expect(f.sql.exec("SELECT 1 FROM members WHERE external_id='new@example.com'").toArray()).toEqual([]);
+  });
+
+  scenario("asks an approver to verify only for what they approve", async (f) => {
+    machines(f, "box");
+    den(f);
+    const verify = (maxAgeMs: number) => ({ kind: "verification", methods: ["access-passkey"], maxAgeMs });
+    shares(
+      f,
+      { id: "jo-box", who: "jo", targetKind: "card", targetId: "box", requirements: [verify(600_000)] },
+      { id: "jo-den", who: "jo", targetId: "den", requirements: [verify(3_600_000)] },
+      { id: "share", targetKind: "card", targetId: "box", requirements: TWO },
+    );
+    const asked = await ensure(f, "compose", { suggest: { room: "Den" } });
+    const row = (await f.view("jo", asked.askId!))!.rows.find((each) => each.actions.includes("approve"))!;
+    const response = { requestId: asked.askId, rowId: row.id, nonce: row.nonce, action: "approve" };
+    const { requirements } = await f.identity<{ requirements: { maxAgeMs: number }[] }>(
+      "jo",
+      "requirements",
+      {
+        response,
+      },
+    );
+    expect(requirements.map((each) => each.maxAgeMs)).toEqual([600_000]);
+  });
+
+  scenario("counts nobody as enough who may not approve their own request", async (f) => {
+    machines(f, "box");
+    // The bot and the owner are one person. Kim, the other one of the team, does not control the machine.
+    putMember(f.sql, { kind: "identity", id: "one", body: { name: "One" } });
+    for (const id of ["owner", "bot"]) addMemberEdge(f.sql, "one", id);
+    putMember(f.sql, { kind: "set", id: "team", body: { name: "Team" } });
+    for (const id of ["owner", "kim"]) addMemberEdge(f.sql, "team", id);
+    f.grant("garden", "kim");
+    f.grant("shed", "jo");
+    shares(
+      f,
+      { id: "share", targetId: "garden", requirements: [{ ...approval("team"), self: false }] },
+      { id: "box", targetKind: "card", targetId: "box", requirements: [approval("jo")] },
+    );
+    f.share(TWO, { id: "zone", targetKind: "card", targetId: "zone-example_com", level: "use" });
+    f.shareWith("jo", { targetId: "zone-example_com" });
+    const asked = await ensure(f, "compose", { hostnames: ["web.example.com"] });
+    expect(asked).toMatchObject({ ...asks, identityRequest: true });
+  });
+
+  scenario("ends when a proxy of the app opens to everyone", async (f) => {
+    machines(f, "box");
+    putCard(f.sql, card("proxy", { roomId: "garden", capabilities: { proxy: {} } }));
+    const asked = await ensure(f, "compose", { proxies: ["proxy"] });
+    expect(await effects(f, asked)).not.toContain("spend its key");
+    await f.approve("owner", asked.askId);
+    f.shareWith("everyone", { targetId: "proxy" });
+    expect(await f.view("jo", asked.askId!)).toBeUndefined();
+    expect(f.requests()).toEqual(["stale"]);
+    const again = await ensure(f, "compose", { proxies: ["proxy"] });
+    expect(await effects(f, again)).toContain("Anyone can already call proxy and spend its key.");
+  });
+
+  scenario("lets an approver lend what the caller could only do with a passkey", async (f) => {
+    f.share(TWO, { who: "kim" });
+    f.grant("zone-example_com", "kim", { targetKind: "card", level: "use", needsPasskey: true });
+    const make = () => f.op("kim", "deploy.ensure_card", recipe("site", { hostnames: ["web.example.com"] }));
+    const asked = await make();
+    expect(asked).toMatchObject(asks);
+    await both(f, asked.askId);
+    expect(await make()).toMatchObject({ ok: true, data: { created: true } });
   });
 
   scenario("picks a machine that is awake after a request ran out", async (f) => {

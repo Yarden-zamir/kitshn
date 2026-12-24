@@ -114,8 +114,7 @@ export interface NewApp {
   /** Who else opens it. */
   readonly viewers: readonly string[];
   readonly hostAccess: readonly string[];
-  /** `open`: anyone can call it already. */
-  readonly proxies: readonly { readonly id: string; readonly open: boolean }[];
+  readonly proxies: readonly string[];
   readonly hostnames: readonly string[];
   readonly env: readonly {
     readonly key: string;
@@ -168,10 +167,12 @@ export const newAppLines = (app: NewApp, names: AskNames): readonly AskLine[] =>
       ]
     : []),
   ...(app.proxies.length > 0
-    ? [line.decides(said`Calls outside APIs through: ${app.proxies.map(({ id }) => names.card(id))}`.text)]
+    ? [line.decides(said`Calls outside APIs through: ${app.proxies.map((id) => names.card(id))}`.text)]
     : []),
-  ...app.proxies.flatMap(({ id, open }) =>
-    open ? [line.open(said`Anyone can already call ${names.card(id)} and spend its key.`.text)] : [],
+  ...app.proxies.flatMap((id) =>
+    names.spends(id)
+      ? [line.open(said`Anyone can already call ${names.card(id)} and spend its key.`.text)]
+      : [],
   ),
   ...viewerLines(app, names),
   ...app.wires.map((wire) => {

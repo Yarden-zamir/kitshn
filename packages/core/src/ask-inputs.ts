@@ -115,6 +115,8 @@ export interface AskNames {
   features(cardId: string): ActiveConfig;
   /** Whether people who did not sign in may open the card. */
   open(id: string): boolean;
+  /** Whether they may call this proxy, and so spend its key. */
+  spends(id: string): boolean;
   /**
    * What strangers can start with an upload after a change and not before, one sentence for each. `change`: a
    * `StartChange` as JSON, because a request keeps what its lines asked for.
