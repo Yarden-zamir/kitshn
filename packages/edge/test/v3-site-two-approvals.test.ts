@@ -1270,6 +1270,43 @@ describe("a Compose app under a share that needs two approvals", () => {
     expect(await f.deployApp()).toMatchObject({ ok: false, identityRequest: true });
   });
 
+  scenario("compares nothing for somebody who may not see the app", async (f) => {
+    const hostnames = ["app.example.com", "internal-billing.example.com"];
+    const workload = { driver: "compose", hostname: "app.example.com", hostnames };
+    putCard(f.sql, card("app", { roomId: "garden", placeId: "box", capabilities: { workload } }));
+    await both(f, (await f.deployApp("a", {}, { hostnames })).askId);
+    const { data } = await f.deployApp("a", {}, { hostnames });
+    expect(await f.opens(data)).toMatchObject({ ok: true });
+    f.report(data.jobId, { kind: "start" });
+    f.report(data.jobId, live);
+    await vi.waitUntil(
+      () => f.sql.exec("SELECT 1 FROM plugin_kv WHERE plugin_kind='deploy-says'").toArray().length > 0,
+    );
+
+    const page = async (who: string) => {
+      const { askId } = await f.deployApp("a", {}, { hostAccess: ["docker-socket"] });
+      return (await f.view(who, askId!))!.effects.join("\n");
+    };
+    const box = { id: "box", targetKind: "card", targetId: "box" };
+    f.grant("shed", "jo");
+    f.shareAll([
+      { id: "share", targetId: "garden", requirements: TWO },
+      { ...box, requirements: TWO },
+    ]);
+    expect(await page("jo")).toContain("Address: gone internal-billing.example.com");
+    // Now jo decides only on the machine.
+    f.sql.exec("DELETE FROM wires WHERE id='jo'");
+    f.grant("garden", "kim");
+    f.shareAll([
+      { id: "share", targetId: "garden", requirements: [approval("owner"), approval("kim")] },
+      { ...box, requirements: TWO },
+    ]);
+    const hidden = await page("jo");
+    expect(hidden).toContain("may not see the app, so the page does not compare it");
+    expect(hidden).toContain("app.example.com");
+    expect(hidden).not.toContain("billing");
+  });
+
   scenario("asks nobody when the call does not name its files", async (f) => {
     const refused = await f.deployApp("a", { files: undefined });
     expect(refused.error?.message).toContain("which files and variables it sends");

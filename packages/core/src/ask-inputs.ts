@@ -151,6 +151,12 @@ export interface AskNames {
 export interface InputLine extends AskLine {
   readonly label?: string;
   readonly items?: readonly string[];
+  /** The input that it is about. */
+  readonly of?: string;
+  /** The call leaves this input out, so the app keeps what it has. The line does not say what that is. */
+  readonly keeps?: true;
+  /** The line compares the call with the card already, which is what is in force now. */
+  readonly compared?: "same" | "change";
 }
 type Lines = readonly InputLine[];
 /** `lines` uses the method syntax, so a place for a wide value takes a narrow one. */
@@ -331,7 +337,7 @@ function linesOf(
     ...Object.entries(shows).flatMap(([key, place]) =>
       place.at === "target" || place.at === "out" || saidAlready(place.as ?? key, values[key])
         ? []
-        : place.lines(values[key] as never, input as never, names),
+        : place.lines(values[key] as never, input as never, names).map((each) => ({ ...each, of: key })),
     ),
     // The contract of an outside plugin, or of a newer machine, is not known here. Say so, and never the value.
     ...sorted(

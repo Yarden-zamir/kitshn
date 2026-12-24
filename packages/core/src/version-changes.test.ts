@@ -1,6 +1,16 @@
 import { expect, it } from "vitest";
-import { decides, details, labeledLines, said, type AnyShows, type AskNames } from "./ask-inputs.ts";
-import { versionChanges } from "./version-changes.ts";
+import { line } from "./ask.ts";
+import {
+  deciding,
+  decides,
+  details,
+  labeledLines,
+  said,
+  type AnyShows,
+  type AskNames,
+  type InputLine,
+} from "./ask-inputs.ts";
+import { linesInForce, versionChanges } from "./version-changes.ts";
 
 const shows = {
   port: decides("Port of the machine"),
@@ -62,5 +72,42 @@ it("names what is new only as the readers may see it, and what is gone by its id
   expect(first({ proxies: ["ai", "vault"] })).toEqual(["Calls outside APIs through: new vault"]);
   expect(first({ proxies: ["ai"] }, { ...app, proxies: ["vault"] })).toEqual([
     "Calls outside APIs through: new Anthropic; gone vault",
+  ]);
+});
+
+it("keeps a warning on the first screen in its own kind, whether it is new, old or gone", () => {
+  const open = line.open("Anyone on the internet can open this app.");
+  const final = line.final("Its data goes for good.");
+  for (const before of [[], [open, final]])
+    expect(versionChanges(before, [open, final])).toEqual([open, final]);
+  expect(versionChanges(linesInForce([], [open, final]), [])).toEqual([]);
+});
+it("leaves a line that was compared with the card already as it is", () => {
+  const compared = (text: string, how: "same" | "change"): InputLine => ({
+    ...deciding(said`${text}`),
+    compared: how,
+  });
+  const before = linesInForce([], [compared("backup", "change")]);
+  expect(before).toEqual([]);
+  expect(versionChanges(before, [compared("Changes-nothing", "same"), compared("sync", "change")])).toEqual([
+    line.decides("sync"),
+    line.detail("Changes-nothing"),
+  ]);
+});
+it("carries over what a version says about an input that the next ones leave out", () => {
+  const cron = { text: "Starts by itself: 5", label: "Starts by itself: ", of: "crons" };
+  const keeps: InputLine = { ...line.decides("The times stay the same."), of: "crons", keeps: true };
+  const second = linesInForce([cron], [keeps]);
+  expect(second).toEqual([cron]);
+  expect(versionChanges([cron], [keeps])).toEqual([line.detail(cron.text)]);
+  // Two versions later they go, and the page still knows which ones.
+  expect(versionChanges(second, [{ ...line.decides("It never starts by itself."), of: "crons" }])).toEqual([
+    line.decides("New · It never starts by itself."),
+    line.decides("No longer · Starts by itself: 5"),
+  ]);
+  // Without a version that names them, nobody knows whether a time is new.
+  const unknown = linesInForce([], [keeps]);
+  expect(versionChanges(unknown, [{ ...line.decides(cron.text), of: "crons" }])).toEqual([
+    line.decides(cron.text),
   ]);
 });

@@ -118,9 +118,12 @@ export async function deployed(
   says?: Says,
 ): Promise<void> {
   const { sql } = deps;
-  const card = appCard(sql, cardId);
-  if (card === null) return;
-  const fingerprint = deps.stores === null ? null : await currentFingerprint(deps.stores, cardId);
+  const card = store.getCard(sql, cardId);
+  if (card === null || !isAppCard(card)) return;
+  const fingerprint =
+    deps.stores === null || appCard(sql, cardId) === null
+      ? null
+      : await currentFingerprint(deps.stores, cardId);
   if (fingerprint !== null) writeFingerprint(sql, cardId, fingerprint);
   const changed = store.patchCapabilityConfig(sql, cardId, "workload", (config) => {
     const { configDrift: _drift, ...next } = config;
