@@ -493,18 +493,15 @@ class Turn {
         return { attempt: 1, ended: true, succeeded: false, conclusion: "deleted" };
       });
 
-  /** Whether a newer run shows the same check on the same commit. */
+  /** Whether a newer run of the same subscription shows its check on the same commit. */
   #hasNewer = () =>
     this.ports.sql
       .exec(
-        `SELECT 1 FROM commit_checks c JOIN deliveries d ON d.id = c.run
-         WHERE json_extract(c.record, '$.sha') = ? AND json_extract(c.record, '$.repoId') = ?
-           AND json_extract(c.record, '$.name') = ? AND json_type(c.record, '$.silent') IS NULL
-           AND d.created_at > (SELECT created_at FROM deliveries WHERE id = ?) LIMIT 1`,
-        this.kept.sha,
-        this.kept.repoId,
-        this.kept.name,
+        `SELECT 1 FROM deliveries o JOIN deliveries d USING (subscription_id) JOIN commit_checks c ON c.run = d.id
+         WHERE o.id = ? AND d.created_at > o.created_at AND json_extract(c.record, '$.sha') = ?
+           AND json_type(c.record, '$.silent') IS NULL LIMIT 1`,
         this.run,
+        this.kept.sha,
       )
       .toArray().length > 0;
 

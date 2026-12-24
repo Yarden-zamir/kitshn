@@ -646,6 +646,26 @@ describe("the check of a commit", () => {
     expect(github.checks).toHaveLength(1);
   });
 
+  it("writes the check of an app although a build of the same name in another app came later", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        card("docs", { roomId: "team", capabilities: { repo: { repo: "acme/shop", repoId: "777" } } }),
+      ),
+    );
+    const docs = { ...release, where: { subject: "docs" }, recipe: { ...release.recipe, repo: "docs" } };
+    expect((await op(object, ana, "subscriptions.create", docs)).error?.message).toBeUndefined();
+    github.down = true;
+    await tag(object);
+    await inDb(object, (sql) =>
+      sql.exec("UPDATE deliveries SET created_at = created_at + 1 WHERE event ->> '$.subject' = 'docs'"),
+    );
+    github.down = false;
+    for (let looks = 0; looks < 2; looks++) await passes(object, 5 * MINUTE);
+    expect(github.checks.map(({ name }) => name)).toEqual(["kitshn / release", "kitshn / release"]);
+  });
+
   it("starts with Re-run all no run whose check GitHub refused", async () => {
     const object = await seed();
     github.refuses = { path: /POST .*check-runs/, status: 403, message: "refused" };
