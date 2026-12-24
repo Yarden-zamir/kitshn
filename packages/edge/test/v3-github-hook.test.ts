@@ -17,7 +17,7 @@ import { card } from "../src/v3/db/testkit.ts";
 import { LOOK_AGAIN_MS } from "../src/v3/kernel/github-hook.ts";
 import { githubWebhook } from "../src/v3/worker.ts";
 import { inDb, stub, wire } from "./kernel.ts";
-import { addMachine, ana, bob, op, seed as seedMap, send } from "./new-app.ts";
+import { addMachine, ana, bob, op, run, seed as seedMap, send, SHOP, wireRepo } from "./new-app.ts";
 
 const HOUR = 60 * 60_000;
 const DAY = 24 * HOUR;
@@ -67,7 +67,7 @@ class GitHub {
     }
     if (this.broken.has(path.slice("/repos/".length, -"/installation".length)))
       return Response.json({ message: "Bad gateway" }, { status: 502 });
-    return this.held === null && path.startsWith("/repos/acme/")
+    return this.held === null && /^\/(repos\/acme|repositories\/777)\//.test(path)
       ? missing()
       : Response.json({
           account: { login: "acme" },
@@ -397,6 +397,92 @@ describe("what a person reads", () => {
     const object = await seed();
     expect(await subscribe(object)).toEqual([text]);
     expect(await health(object)).toEqual([text]);
+  });
+
+  // Its events come through the repository that deploys it, and nobody linked that (`events/unlinked-app`).
+  describe("for an app without a link", () => {
+    const unlinked = async () => {
+      const object = await seed();
+      await inDb(object, (sql) => {
+        const workload = { driver: "cf-worker", repoId: "777", appKey: "app" };
+        putCard(sql, card("shop", { roomId: "team", capabilities: { workload } }));
+      });
+      return object;
+    };
+    const LOST = (repo: string) =>
+      `The GitHub App has no access to ${repo}. Give it access on https://github.com/apps/my-kitshn/installations/new.`;
+    const WAITS = `The new permissions of the GitHub App wait for acme. Accept them on ${ACCEPT}.`;
+
+    it.each([
+      ["no access", () => (github.held = null), [LOST("the repository of shop")]],
+      [
+        "permissions that nobody accepted",
+        () => (github.held = { events: [], permissions: { metadata: "read" } }),
+        [WAITS],
+      ],
+      ["nothing missing", () => {}, []],
+    ])("says it for %s, and finds the repository by its number", async (_, breaks, says) => {
+      breaks();
+      const object = await unlinked();
+      expect(await subscribe(object)).toEqual(says);
+      expect(await health(object)).toEqual(says);
+      expect(github.calls).toContain("GET /repositories/777/installation");
+    });
+
+    it("says it in the answer of a deploy with builds, with the name of its own repository", async () => {
+      const object = await unlinked();
+      await addMachine(object, "mac");
+      await wireRepo(object, "w-shop", { targetKind: "card", targetId: "shop", level: "control" });
+      await inDb(object, (sql) =>
+        putWire(
+          sql,
+          wire("w-mac", {
+            who: SHOP,
+            targetKind: "card",
+            targetId: "mac",
+            level: "control",
+            ops: ["events.run"],
+          }),
+        ),
+      );
+      const build = {
+        on: "github.tagged",
+        where: { subject: "shop" },
+        runOn: "mac",
+        handler: { kind: "command", run: "make" },
+        recipe: { source: "acme/shop", name: "build" },
+      };
+      const deploy = async () => {
+        const input = { source: "acme/shop", expected: [], keep: [], specs: [build] };
+        const { data, error } = await op(object, run(1), "subscriptions.replace", input);
+        expect(error?.message).toBeUndefined();
+        return data?.["github"] ?? [];
+      };
+      github.held = null;
+      expect(await deploy()).toEqual([LOST("acme/shop")]);
+      github.held = { events: [], permissions: { metadata: "read" } };
+      passes(LOOK_AGAIN_MS);
+      expect(await deploy()).toEqual([WAITS]);
+      github.held = structuredClone(ENOUGH);
+      passes(LOOK_AGAIN_MS);
+      expect(await deploy()).toEqual([]);
+    });
+
+    it("says nothing of its repository to somebody who gets no event of it", async () => {
+      const object = await unlinked();
+      github.held = null;
+      await inDb(object, (sql) =>
+        putWire(sql, wire("w-bob-team", { who: "bob", targetId: "team", level: "use" })),
+      );
+      const room = { ...pushes, where: { subject: { room: "team" } } };
+      const answer = await op(object, bob, "subscriptions.create", {
+        ...room,
+        handler: { kind: "op", op: "sites.read", input: { cardId: "notes" } },
+      });
+      expect(answer.error?.message).toBeUndefined();
+      expect(answer.data?.["github"] ?? []).toEqual([]);
+      expect(await subscribe(object, room)).toEqual([LOST("the repository of shop")]);
+    });
   });
 
   it("says in the deploy and in Health that kitshn has no GitHub App", async () => {

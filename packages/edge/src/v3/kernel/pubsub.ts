@@ -270,7 +270,12 @@ const eventLevel = (graph: Graph, type: EventType, subject: string): Level => {
   return type.startsWith("github.") && !linked ? "control" : BUILT_IN_EVENTS[type].level;
 };
 /** The same for a subscription on a Room, which says nothing about each of its cards. */
-const repoProblem = (graph: Graph, owner: MemberId, { type, subject }: EventEnvelope, now: number) => {
+export const repoProblem = (
+  graph: Graph,
+  owner: MemberId,
+  { type, subject }: Pick<EventEnvelope, "type" | "subject">,
+  now: number,
+) => {
   const level = isEventType(type) && eventLevel(graph, type, subject);
   return !level || level === BUILT_IN_EVENTS[type].level
     ? null
