@@ -239,13 +239,14 @@ function leaveLines(
       said`Moves the app to the machine ${names.card(machine!)}. Its keys, rows and files leave Cloudflare.`,
     ),
     deciding(
-      said`For up to a minute the app takes no change and says that nothing was saved. Reading goes on.`,
+      said`While it moves, the app takes no change and says that nothing was saved: usually for some seconds, at most until kitshn answers. Reading goes on.`,
     ),
     ...(rules.length === 0 ? [] : [deciding(said`A machine does not read ${rules}, so they end.`)]),
     ...(visitorsReachKitshn(active) ? [deciding(said`${MACHINE_VISITORS}`)] : []),
     deciding(
-      said`The copy at Cloudflare stays for 7 days, for site.export and site.upload_read. Then kitshn deletes it. Until then it also holds what somebody deletes on the machine.`,
+      said`The copy at Cloudflare stays for 7 days, for site.export and site.upload_read. Then kitshn deletes it, and at once with the card. Until then it also holds what somebody deletes on the machine.`,
     ),
+    deciding(said`A move that fails can leave a copy on the machine for a day.`),
     deciding(said`kitshn cannot move the app back, and it can no longer go back to an earlier time.`),
   ];
 }

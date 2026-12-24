@@ -187,7 +187,7 @@ import {
 } from "../plugins/github.ts";
 import { RegistryError, createRegistry, retiredOp, type Registry } from "../plugins/registry.ts";
 import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
-import { endHandover, releasePlugin, type MovingSite } from "./release.ts";
+import { endHandover, nextHandover, releasePlugin, type MovingSite } from "./release.ts";
 import { activeSiteRevision, pendingSiteRoutes, reserveSite } from "./release-store.ts";
 import { COMPOSE_BUNDLE_OP, endOldStarts, endStart, startOf, type Landing } from "./starts.ts";
 import { nextPrune, pruneSites } from "./site-prune.ts";
@@ -3140,6 +3140,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       account: () => this.accountApi(),
       bucket: this.releaseBucket(),
       uploads: this.siteUploads,
+      wake: (at) => this.scheduleAlarm((this.handoverDue = Math.min(at, this.handoverDue ?? at))),
       object: (id) => this.siteObject(id),
       changesTime: (id) => this.goBacks.closed(id),
       checkShapes: (id, place, member, active) => this.checkSiteShapes(id, place, member, active),
@@ -4141,6 +4142,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** RPC of `SiteDO`, once per start of its object: whether its data may send and run its schedules by itself. */
   siteMayAct(siteId: string, change: number): boolean {
     return this.usage.run("site.wake", { card: siteId }, () => !this.goBacks.closed(siteId, change));
+  }
+
+  /**
+   * When the next move runs out of time, as the last alarm found it. An object that starts again needs no look: the alarm
+   * is planned already, and only an alarm that ran plans a later one.
+   */
+  private handoverDue: number | null = null;
+  private endHandovers(now: number): void {
+    const { sql } = this.ctx.storage;
+    this.handoverDue = nextHandover(sql);
+    if (this.handoverDue === null || this.handoverDue > now) return;
+    endHandover(sql, null, now);
+    this.handoverDue = nextHandover(sql);
   }
 
   /** RPC of `SiteDO`: who owns its data. The one place that ends a move, so no switch can come after this answer. */
@@ -6896,6 +6910,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       check === null || check > now ? check : late,
       drop === null || drop > now ? drop : late,
       purge === null || purge > now ? purge : late,
+      this.handoverDue === null || this.handoverDue > now ? this.handoverDue : late,
       goBack === null || goBack > now ? goBack : late,
       restart === null || restart > now ? restart : late,
       pages === null || pages > now ? pages : late,
@@ -7189,6 +7204,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       } catch (joinError) {
         console.error("v3 unused join codes not cleaned", joinError);
       }
+      this.endHandovers(now);
       try {
         // The copy does not know what somebody brought back after it, so nothing goes for good before Resume.
         if (this.returned === null) await this.purgeDeletedSites(now);

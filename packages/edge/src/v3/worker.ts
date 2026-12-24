@@ -65,7 +65,7 @@ import { cfAppPlugin, cloudflareApi } from "./plugins/cf-app.ts";
 import type { Plugin, PluginOff } from "./plugins/contract.ts";
 import { activeSiteRevision } from "./kernel/release-store.ts";
 import type { MovingSite } from "./kernel/release.ts";
-import { hasMovedCopy } from "./kernel/site-retention.ts";
+import { movedCopy } from "./kernel/site-retention.ts";
 import { NO_FILE } from "@kitshn/core/publish";
 import { deletePrefix, filesPlugin, r2Bucket, type Bucket } from "./plugins/files.ts";
 import { DROPS_PATH } from "kitshn/beam";
@@ -529,7 +529,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
           : sitePlugin({
               cards,
               backend: (cardId) => cloudflareSiteBackend(sites, cardId),
-              moved: (cardId) => hasMovedCopy(sql, cardId),
+              moved: (cardId) => movedCopy(sql, cardId) !== null,
               machineData: (placeId, cardId, memberId) =>
                 machineSiteData(async (input) => {
                   const bridge = this.deployBridge();
@@ -1651,7 +1651,7 @@ async function serveMove(
   const headers = { "cache-control": "no-store" };
   // The RPC types recurse through `Json`, which TypeScript cannot follow.
   if (uploadId === undefined)
-    return Response.json(await (site as unknown as SiteDO).exportSite(), { headers });
+    return Response.json(await (site as unknown as SiteDO).exportMove(), { headers });
   const upload = await site.getUpload(uploadId);
   const file = upload && (await env.BUCKET?.get(upload.r2Key));
   const md5 = file?.checksums.md5;

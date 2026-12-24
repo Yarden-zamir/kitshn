@@ -57,7 +57,13 @@ import type { Level } from "@kitshn/core";
 import { DELIVERY_ID_HEADER, deliver, type Fetch } from "../shared/site-hooks.ts";
 import { checkRequest, commitRequest } from "../shared/site-receipts.ts";
 import { ADMISSION_MS, SITE_CLOSED, SITE_MOVES } from "../shared/site-closed.ts";
-import { SiteData, snapshotDigest, type LiveSocket, type SiteVisitors } from "../shared/site-data.ts";
+import {
+  SiteData,
+  snapshotDigest,
+  type MovingData,
+  type LiveSocket,
+  type SiteVisitors,
+} from "../shared/site-data.ts";
 import { GoBack, cloudflareHistory, type GoBackStep, type PointInTime } from "./go-back.ts";
 
 /** The proven viewer of a live upgrade, as JSON. Only the router sets it: the object is not reachable from outside. */
@@ -301,7 +307,7 @@ export class SiteDO extends DurableObject {
 
   /** RPC of the kernel: stops the changes until `until`, and answers the digest of what the machine must hold then. */
   async holdChanges(siteId: string, until: number): Promise<string | null> {
-    const snapshot = this.data.exportSite();
+    const snapshot = this.data.exportMove();
     await this.setMove({ siteId, askAt: until });
     return snapshot && snapshotDigest(snapshot);
   }
@@ -317,6 +323,11 @@ export class SiteDO extends DurableObject {
     if (this.move !== move) return;
     const askAt = Date.now() + (owner === "machine" ? OWNER_CHECK_MS : SAFETY_ALARM_MS);
     await this.setMove(owner === "cloudflare" ? null : { ...move, askAt });
+  }
+
+  /** RPC of the Worker, for the machine that takes the Site. */
+  async exportMove(): Promise<MovingData | null> {
+    return this.data.exportMove();
   }
 
   /** RPC of the kernel before a move: the bytes of the keys, the rows and the list of files. */

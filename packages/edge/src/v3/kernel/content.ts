@@ -41,7 +41,7 @@ import * as store from "../db/store.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import type { ActiveSiteVisit, SiteCaller } from "../shared/site-router.ts";
 import { isEmptySite, revisionPrefix } from "./release-store.ts";
-import { hasMovedCopy } from "./site-retention.ts";
+import { movedCopy } from "./site-retention.ts";
 import { howToPublish } from "@kitshn/core/publish";
 import { FilesData, cardPrefix, siteHostnames } from "../plugins/files.ts";
 import { OLD_ASSET_MS, isHashedAsset, isRelativePath, validFallback } from "@kitshn/core/paths";
@@ -244,17 +244,13 @@ function siteKeys(prefix: string, pathname: string): string[] {
  * The version that Cloudflare still shows of a Site that went to a machine, until its address goes there too, or null
  * for any other Site. Its data is there for reading, and the object of the Site takes no change.
  */
-const leftVersion = (sql: SqlStorage, cardId: string) =>
-  // After 7 days the copy goes, also when the address is still here. Then nothing answers rather than an empty app.
-  !hasMovedCopy(sql, cardId)
-    ? null
-    : (sql
-        .exec<{ revision: string }>(
-          `SELECT ifnull(json_extract(plan,'$.previous'),'') AS revision FROM site_releases
-       WHERE card_id=? AND current=1 AND state='routing' AND json_extract(plan,'$.retire.kind')='site'`,
-          cardId,
-        )
-        .toArray()[0]?.revision ?? null);
+function leftVersion(sql: SqlStorage, card: Card): string | null {
+  if (card.placeId === null || card.placeId === PLACE_EDGE_ID) return null;
+  const copy = movedCopy(sql, card.id);
+  const waits = `SELECT 1 FROM site_releases WHERE card_id=? AND state='routing' AND json_extract(plan,'$.retire.kind')='site'`;
+  // A later release on the machine does not end the wait of the move for its address.
+  return copy && sql.exec(waits, card.id).toArray().length > 0 ? (copy.shows ?? "") : null;
+}
 
 /**
  * The edge `file` or `site` card that owns a hostname, null for none, or `broken` when several claim it. Matches
@@ -273,8 +269,7 @@ function cardOfHost(sql: SqlStorage, hostname: string): Card | null | { readonly
         ? [data.hostname]
         : [];
     if (!hosts.some((name) => typeof name === "string" && name.toLowerCase() === host)) continue;
-    if (card.placeId !== null && card.placeId !== PLACE_EDGE_ID && leftVersion(sql, card.id) === null)
-      continue;
+    if (card.placeId !== null && card.placeId !== PLACE_EDGE_ID && leftVersion(sql, card) === null) continue;
     if (match) return { broken: "several cards claim " + hostname };
     match = card;
   }
@@ -348,11 +343,11 @@ function hostContent(
   FROM (SELECT card_id, coalesce(?2, revision) AS revision FROM site_heads WHERE card_id=?1) h
   LEFT JOIN site_releases r ON h.revision=r.revision AND h.card_id=r.card_id`,
             card.id,
-            leftVersion(sql, card.id),
+            leftVersion(sql, card),
           )
           .toArray()[0]
       : undefined;
-  const revision = head?.revision ?? null;
+  const revision = head?.revision || null;
   if (isEmptySite(sql, card.id))
     return { kind: "empty", public: access !== "private", how: howFor(sql, card, hostname, viewer) };
   const prefix = revision === null ? cardPrefix(card.id as CardId) : revisionPrefix(card.id, revision);

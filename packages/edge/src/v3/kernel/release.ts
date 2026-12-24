@@ -211,6 +211,8 @@ interface ReleaseConfig extends DeployPluginConfig {
   /** How many files arrive now for each revision, so the clean-up leaves it alone. */
   readonly uploads: Map<string, number>;
   readonly applyData: (id: CardId, active: ActiveConfig) => Promise<void>;
+  /** Plans the alarm. */
+  readonly wake: (at: number) => Promise<void>;
   /** The object of a Site at Cloudflare, or null without one. */
   readonly object: (id: CardId) => MovingSite | null;
   /** The app goes back to an earlier time now, with the settings that it has. */
@@ -486,16 +488,32 @@ type ReleaseGoesOn = (job: string, passkey: boolean) => boolean;
 type ReleaseTakes = (
   placeId: CardId,
   input: { readonly cardId: string; readonly revision: string },
-) => boolean;
+) => Promise<boolean>;
 
+const STARTED = "site_releases INDEXED BY site_visible";
+const UNTIL = `state IN ('staging','activating') AND current=0
+  AND CASE WHEN json_valid(plan) THEN json_extract(plan,'$.until') END`;
+/** When the next move runs out of time, or null while none switches. */
+export const nextHandover = (sql: SqlStorage) =>
+  sql
+    .exec<{ due: number | null }>(
+      `SELECT min(json_extract(plan,'$.until')) AS due FROM ${STARTED} WHERE ${UNTIL} IS NOT NULL`,
+    )
+    .one().due;
 /**
- * Whether no move of this Site can still switch its place. A move whose time is over `at` ends here, and the switch
- * needs that time.
+ * Whether no move of this Site, or of any without `cardId`, can still switch its place. A move whose time is over `at`
+ * ends here, and the switch needs that time.
  */
-export function endHandover(sql: SqlStorage, cardId: string, at: number): boolean {
-  const open = "card_id=? AND current=0 AND json_extract(plan,'$.until')";
-  sql.exec(`UPDATE site_releases SET plan=json_remove(plan,'$.until') WHERE ${open}<=?`, cardId, at);
-  return sql.exec(`SELECT 1 FROM site_releases WHERE ${open} IS NOT NULL`, cardId).toArray().length === 0;
+export function endHandover(sql: SqlStorage, cardId: string | null, at: number): boolean {
+  const card = "(?1 IS NULL OR card_id=?1)";
+  sql.exec(
+    `UPDATE ${STARTED} SET plan=json_remove(plan,'$.until') WHERE ${card} AND ${UNTIL}<=?2`,
+    cardId,
+    at,
+  );
+  return (
+    sql.exec(`SELECT 1 FROM ${STARTED} WHERE ${card} AND ${UNTIL} IS NOT NULL`, cardId).toArray().length === 0
+  );
 }
 
 export function releasePlugin(
@@ -1398,6 +1416,8 @@ export function releasePlugin(
           deadline,
           row.revision,
         );
+        // This object can stop before the app hears of it.
+        await config.wake(deadline);
         digest = await object.holdChanges(card.id, deadline);
         if (digest === null) throw new PluginError("invalid", tooLarge(card.id, await object.dataSize()));
         await prepareShapes();
@@ -1473,7 +1493,6 @@ export function releasePlugin(
           ? "kitshn cannot move the app back. Cloudflare keeps its data from before for 7 days (site.export)."
           : "Deploy the previous files as a new release. Undo cannot restore a retired workload.",
       );
-      if (leaves) keepMovedCopy(sql, card.id, now + SITE_RETENTION_MS);
       const after = loadGraph(sql);
       const activated = routeEvidence(after, card.id, now);
       sql.exec(
@@ -1485,6 +1504,7 @@ export function releasePlugin(
       // Undo of an older kitshn left a Card without its releases, so the head can name a version that has no row.
       const head = activeSiteRevision(sql, card.id);
       const previous = head && head !== "detached" ? head : null;
+      if (leaves) keepMovedCopy(sql, card.id, { until: now + SITE_RETENTION_MS, shows: previous });
       const live = liveRow(card.id);
       const finishes =
         hostnames.length > 0 &&
@@ -1756,12 +1776,15 @@ export function releasePlugin(
         .toArray()[0];
       return row !== undefined && holdsFor(row, passkey);
     },
-    takes(placeId, { cardId, revision }) {
+    async takes(placeId, { cardId, revision }) {
+      const graph = loadGraph(sql);
+      const card = graph.cards.get(cardId as CardId);
+      // As at the switch: after any other release of the Site this one can never go live.
+      const now = card && (await jobSpecHash(snapshot(graph, card)));
       const row = findRow(cardId as CardId, revision);
-      // Another release can have moved the Site to another machine.
-      if (!row || row.current || store.getCard(sql, cardId)?.placeId !== PLACE_EDGE_ID) return false;
-      const plan = planOf(row);
-      return plan.retire?.kind === "site" && plan.placeId === placeId && holdsFor(row, false, true);
+      if (!row || row.current) return false;
+      const { retire, placeId: to, before } = planOf(row);
+      return retire?.kind === "site" && to === placeId && before === now && holdsFor(row, false, true);
     },
     async inspect(caller, input) {
       const row = findRow(input.cardId, input.revision);

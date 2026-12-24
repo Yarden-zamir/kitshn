@@ -13,20 +13,34 @@ export const DELETED_SITES_KIND = "deleted-sites";
 const MACHINE_SITE_IDS = "machine-site-ids";
 export const SITE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** Until when Cloudflare keeps the data of each Site that moved to a machine. Nothing writes there any more. */
 const MOVED_SITES = "moved-sites";
-export const keepMovedCopy = (sql: SqlStorage, cardId: string, until: number) =>
-  store.putPluginKv(sql, MOVED_SITES, cardId, new TextEncoder().encode(String(until)).buffer as ArrayBuffer);
+/** What Cloudflare keeps of a Site that moved to a machine. Nothing writes there any more. */
+interface MovedCopy {
+  readonly until: number;
+  /** The version whose files belong to it. null: a Site from before releases. */
+  readonly shows: string | null;
+}
+export const keepMovedCopy = (sql: SqlStorage, cardId: string, copy: MovedCopy) =>
+  store.putPluginKv(
+    sql,
+    MOVED_SITES,
+    cardId,
+    new TextEncoder().encode(JSON.stringify(copy)).buffer as ArrayBuffer,
+  );
 export const forgetMovedCopy = (sql: SqlStorage, cardId: string) =>
   store.deletePluginKv(sql, MOVED_SITES, cardId);
-export const hasMovedCopy = (sql: SqlStorage, cardId: string) =>
-  store.getPluginKv(sql, MOVED_SITES, cardId) !== null;
+/** The copy that reads may use. Its end time counts for them, also while the clean-up waits or stopped half way. */
+export function movedCopy(sql: SqlStorage, cardId: string, now = Date.now()): MovedCopy | null {
+  const blob = store.getPluginKv(sql, MOVED_SITES, cardId);
+  const copy = blob && (JSON.parse(new TextDecoder().decode(blob)) as MovedCopy);
+  return copy && copy.until > now ? copy : null;
+}
 /** A safety copy of kitshn can still need the data, as for a deleted Site (`purgeAt`). */
 const movedCopies = (sql: SqlStorage) =>
   sql
     .exec<{ id: string; until: number }>(
-      `SELECT scope_key AS id, CAST(CAST(blob AS TEXT) AS INTEGER) AS until FROM plugin_kv WHERE plugin_kind = ?
-         AND scope_key NOT IN (SELECT scope_key FROM plugin_kv WHERE plugin_kind = ?)`,
+      `SELECT scope_key AS id, ifnull(json_extract(CAST(blob AS TEXT), '$.until'), 0) AS until FROM plugin_kv
+         WHERE plugin_kind = ? AND scope_key NOT IN (SELECT scope_key FROM plugin_kv WHERE plugin_kind = ?)`,
       MOVED_SITES,
       KEPT_KIND,
     )
@@ -141,7 +155,7 @@ export function trackSiteCard(
 ): void {
   if (before !== null && next === null && workloadDriver(before) === "site") {
     if (machinePlace(before)) store.putPluginKv(sql, MACHINE_SITE_IDS, cardId, new ArrayBuffer(0));
-    if (hasMovedCopy(sql, cardId)) keepMovedCopy(sql, cardId, now);
+    if (movedCopy(sql, cardId, now)) keepMovedCopy(sql, cardId, { until: now, shows: null });
     const release = sql
       .exec<KeptRelease>(`SELECT ${KEPT.join()} FROM site_releases WHERE card_id=? AND current=1`, cardId)
       .toArray()[0];

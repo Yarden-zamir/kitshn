@@ -2,7 +2,15 @@ import { SITE_FILE_MD5, uploadKey } from "@kitshn/core/active-site";
 import { jobSpecHash } from "@kitshn/core/client";
 import { snapshotDigest } from "@kitshn/edge/site-data";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { AccessTable, GrantTable, type PlacedGrants } from "./grants.ts";
@@ -63,7 +71,7 @@ function cloud() {
         createdAt: 1,
       });
     },
-    digest: () => snapshotDigest(data.exportSite()!),
+    digest: () => snapshotDigest(data.exportMove()!),
   };
 }
 
@@ -78,7 +86,7 @@ function machine(source: ReturnType<typeof cloud>) {
       asked.push(uploadId ?? "rows");
       const other = answers.get(uploadId ?? "rows");
       if (other) return other();
-      if (uploadId === undefined) return Response.json(source.data.exportSite());
+      if (uploadId === undefined) return Response.json(source.data.exportMove());
       const text = source.files.get(uploadId)!;
       return new Response(text, {
         headers: { [SITE_FILE_MD5]: createHash("md5").update(text).digest("hex") },
@@ -368,3 +376,142 @@ describe("a move that did not finish", () => {
     expect(existsSync(join(box.folder, "incoming"))).toBe(false);
   });
 });
+
+it("keeps the new bytes of a file that was replaced at Cloudflare under the same ID and name", async () => {
+  const site = cloud();
+  site.file("a", "first");
+  const box = machine(site);
+  const release = await box.stage(revisionOf(1));
+  const { revision } = release;
+  await box.call("site.take", { revision });
+  site.data.sql.all("DELETE FROM uploads");
+  site.file("a", "other");
+  site.data.sql.all("UPDATE uploads SET created_at=2, r2_key=?", uploadKey(id, "other-object", "a ü.txt"));
+  await box.take(revision);
+  await box.call("site.activate_release", release);
+  box.place();
+  expect(await box.page("_kitshn/uploads/a")).toEqual({ status: 200, text: "other" });
+});
+
+it("keeps the data of the newest try when an older one ends after it", async () => {
+  const site = cloud();
+  site.note("one");
+  const box = machine(site);
+  const release = await box.stage(revisionOf(1));
+  const { revision } = release;
+  await box.call("site.take", { revision });
+  const old = Response.json(site.data.exportSite());
+  let send!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    send = resolve;
+  });
+  let fetched!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    fetched = resolve;
+  });
+  box.answers.set("rows", async () => {
+    fetched();
+    await wait;
+    return old;
+  });
+  const late = box.call("site.take", { revision, digest: site.digest() });
+  await pending;
+  box.answers.clear();
+  // Kernel gave the Site back after losing the call. Another visitor writes, then we retry.
+  site.note("two");
+  await box.take(revision);
+  await box.call("site.activate_release", release);
+  send();
+  await late.catch(() => {});
+  box.place();
+  expect(await box.notes()).toEqual(["one", "two"]);
+});
+
+it("takes nothing over a second time after a crash in the clean-up and a rollback", async () => {
+  const site = cloud();
+  site.note("old");
+  const box = machine(site);
+  const failed = await box.stage(revisionOf(1));
+  await box.take(failed.revision);
+  await box.call("site.activate_release", failed);
+  site.note("new");
+  const moved = await box.stage(revisionOf(2));
+  await box.take(moved.revision);
+  await box.call("site.activate_release", moved);
+  // Crash at dataOf between renameSync(came, folder) and rmSync(incoming).
+  renameSync(join(box.folder, "incoming", moved.revision), siteDataOf(box.folder));
+  box.place();
+  await box.call("site.rollback", { release: failed.revision });
+  expect(await box.notes()).toEqual(["new", "old"]);
+});
+
+it("keeps a file that came after an older try began, and leaves no work behind", async () => {
+  const site = cloud();
+  site.note("one");
+  site.file("a", "first file");
+  const box = machine(site);
+  const release = await box.stage(revisionOf(1));
+  const { revision } = release;
+  let send!: () => void;
+  const waits = new Promise<void>((resolve) => (send = resolve));
+  const old = Response.json(site.data.exportMove());
+  box.answers.set("rows", async () => (await waits, old));
+  const late = box.call("site.take", { revision, digest: site.digest() });
+  await Bun.sleep(5);
+  box.answers.clear();
+  site.file("b", "second");
+  await box.take(revision);
+  send();
+  await expect(late).rejects.toThrow("A newer try");
+  expect(readdirSync(join(box.folder, "incoming", revision)).sort()).toEqual(["site.db", "uploads"]);
+  await box.call("site.activate_release", release);
+  box.place();
+  for (const [name, text] of site.files) expect((await box.page(`_kitshn/uploads/${name}`)).text).toBe(text);
+  // A try that ends when the Site is here already changes nothing.
+  await expect(box.call("site.take", { revision, digest: site.digest() })).rejects.toThrow("A newer try");
+  box.plugin.drain();
+  expect(existsSync(join(box.folder, "incoming"))).toBe(false);
+  expect(await box.notes()).toEqual(["one"]);
+});
+
+it("goes on after a crash before the data is in its place", async () => {
+  const site = cloud();
+  site.note("one");
+  const box = machine(site);
+  const release = await box.stage(revisionOf(1));
+  await box.take(release.revision);
+  await box.call("site.activate_release", release);
+  // Half of the folder is still there, and the data still waits.
+  mkdirSync(siteDataOf(box.folder));
+  writeFileSync(join(siteDataOf(box.folder), "half"), "");
+  box.place();
+  expect(existsSync(join(siteDataOf(box.folder), "half"))).toBe(false);
+  expect(await box.notes()).toEqual(["one"]);
+});
+
+it.skipIf(process.getuid?.() === 0)(
+  "has no other try left from the moment that it takes the data over",
+  async () => {
+    const site = cloud();
+    site.note("old");
+    const box = machine(site);
+    const failed = await box.stage(revisionOf(1));
+    await box.take(failed.revision);
+    await box.call("site.activate_release", failed);
+    site.note("new");
+    const moved = await box.stage(revisionOf(2));
+    await box.take(moved.revision);
+    await box.call("site.activate_release", moved);
+    // The first step after the clean-up fails here, as in a crash.
+    const locked = join(siteDataOf(box.folder), "locked");
+    mkdirSync(join(locked, "in"), { recursive: true });
+    chmodSync(locked, 0o500);
+    box.place();
+    expect(readdirSync(join(box.folder, "incoming"))).toEqual([moved.revision]);
+    await expect(box.call("site.rollback", { release: failed.revision })).rejects.toThrow();
+    expect(() => box.plugin.drain()).not.toThrow();
+    chmodSync(locked, 0o700);
+    await box.call("site.rollback", { release: failed.revision });
+    expect(await box.notes()).toEqual(["new", "old"]);
+  },
+);

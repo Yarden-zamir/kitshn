@@ -175,7 +175,8 @@ export function siteFileOps(config: SiteFilesConfig) {
       // The answer got lost, so the upload can be there. The same call again tells. If this one fails too, nobody knows,
       // so the object stays. Without an upload it has the record of its attempt, which a later upload cleans up.
       const again = stillOpen();
-      return again.backend.finishFile(file, again.total);
+      // Reads go on in an app that moves meanwhile, and it takes no second try.
+      return (await again.backend.getUpload(file.id)) ?? again.backend.finishFile(file, again.total);
     });
     // Another call with this ID was first, or a limit filled up meanwhile.
     if (typeof stored === "string" || stored.r2Key !== file.r2Key) await end();

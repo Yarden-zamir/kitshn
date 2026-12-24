@@ -89,14 +89,14 @@ site({ output: "public", runsOn: "bigmac", /* everything else as before */ });
 
 1. You get one request. It names the machine and what leaves Cloudflare. You need `control` on the card and on the machine.
 2. The files go to the machine first, while the site works as before. The deploy shows how many are left.
-3. For up to a minute the site takes no change. Whoever saves something reads that nothing was saved, and can try again. Reading goes on.
+3. Then the site takes no change, usually for some seconds, and at most until kitshn answers. Whoever saves something reads that nothing was saved, and can try again. Reading goes on.
 4. The machine compares every file, key and row with the original. Only then does the address go there.
 
-Hooks, waiting calls and crons do not move, because kitshn runs them at both places. Each one goes out once.
+Hooks, waiting calls and crons do not move, because kitshn runs them at both places. The move sends none of them twice. As everywhere, a call can go out again when its answer got lost.
 
-**If something goes wrong,** the site goes on at Cloudflare by itself and takes changes again. Run the same deploy again within a day, and it goes on under the same approval. You can also remove `runsOn` and deploy as before. The machine deletes what it already has after about a day.
+**If something goes wrong,** the site goes on at Cloudflare by itself and takes changes again. Run the same deploy again within a day, and it goes on under the same approval. You can also remove `runsOn` and deploy as before. The copy that the machine already has goes after about a day.
 
-**There is no way back.** kitshn cannot move the site back to Cloudflare, and `site.go_back` ends, because a machine keeps no history. Turn on backups of the machine first. They hold the data of its sites.
+**There is no way back.** kitshn cannot move the site back to Cloudflare, and `site.go_back` ends, because a machine keeps no history. From the move on, only backups of the machine hold the data, so turn them on first.
 
 **The copy at Cloudflare** stays for 7 days. Then kitshn deletes it, and at once when you delete the card. Whoever has `control` can read it in that time:
 
@@ -116,7 +116,7 @@ kitshn refuses these moves before it asks anybody, and says what to do:
 - A handler for its new files can run on another machine. Only the machine of the site has the files then.
 - No machine of `runsOn` is connected, or the machine has no tunnel or waits for its update of kitshn.
 
-After the move, `_headers` and `_redirects` have no effect. Somebody who edits a row at the moment of the move can get one conflict (409) and has to save again.
+After the move, `_headers` and `_redirects` have no effect. Somebody who edits a row at the moment of the move can get one conflict (409) and has to save again. A [recovery handle](active-sites.md#recover-an-edit-upload-queued-call-or-button-press) of a row or a file from before the move ends: it answers as unknown, so look whether the row is there.
 
 ## Move an app to a site
 

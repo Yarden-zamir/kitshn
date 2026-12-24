@@ -36,7 +36,7 @@ import { Database } from "bun:sqlite";
 import type { ServerWebSocket } from "bun";
 import { Schema } from "effect";
 import { decodeJwt, type JWTVerifyGetKey } from "jose";
-import { mkdirSync, rmSync, statSync } from "node:fs";
+import { closeSync, fsyncSync, mkdirSync, openSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import {
   type AccessTable,
@@ -214,6 +214,14 @@ export class MachineSiteBackend extends DiskSiteBackend {
   /** Writes the WAL into `site.db`, so a copy of the folder holds every committed write. */
   checkpoint(): void {
     this.#db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  }
+
+  /** Writes the whole database into one new file, which no connection has open. */
+  saveTo(path: string): void {
+    this.#db.prepare("VACUUM INTO ?").run(path);
+    const file = openSync(path, "r+");
+    fsyncSync(file);
+    closeSync(file);
   }
 
   close(): void {

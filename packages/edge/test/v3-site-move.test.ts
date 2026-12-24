@@ -658,10 +658,21 @@ describe("a move that does not finish", () => {
     const revision = await planned(site, box);
     let held!: () => void;
     const holds = new Promise<void>((resolve) => (held = resolve));
-    box.scripts["site.take"] = ({ digest }) => (digest ? (held(), new Promise(() => {})) : undefined);
+    box.scripts["site.take"] = async ({ digest }) => {
+      // No other work of kitshn wakes it in time.
+      if (!digest) {
+        await runInDurableObject(kernel(), (_, { storage }) => storage.setAlarm(Date.now() + 60 * 60 * 1000));
+        return undefined;
+      }
+      held();
+      return new Promise(() => {});
+    };
     const lost = site.activate(revision, "Two", [box.id]).catch(() => null);
     await holds;
     expect((await site.note("lost")).status).toBe(503);
+    const [{ until } = { until: 0 }] = (await releases(site.cardId)).filter((each) => each.until !== null);
+    const alarm = await runInDurableObject(kernel(), (_, { storage }) => storage.getAlarm());
+    expect(alarm).toBeLessThanOrEqual(until!);
     await runInDurableObject(kernel(), (_, state) => state.abort("restart")).catch(() => {});
     await lost;
     await reconciles();
@@ -736,6 +747,127 @@ describe("a move that does not finish", () => {
   });
 });
 
+it("gives nothing to the machine of a move that another release overtook", async () => {
+  const site = await live("review-stale");
+  const box = await home("review-stale-box");
+  const old = await planned(site, box);
+  await site.publish("Replacement");
+  expect((await site.note("new private data")).status).toBe(201);
+  expect((await site.activate(old, "Two", [box.id]))["ok"]).toBe(false);
+  const read = await box.read(site.cardId, old);
+  if (read.ok)
+    expect((await read.json<any>()).rows.map((r: any) => r.data.text)).not.toContain("new private data");
+  expect(read.status).toBe(403);
+});
+
+it("ends a move by itself when kitshn stops before the app hears of it", async () => {
+  const site = await live("review-deadline");
+  const box = await home("review-deadline-box");
+  const revision = await planned(site, box);
+  await inKernel((sql) =>
+    sql.exec(
+      "UPDATE site_releases SET state='activating',plan=json_set(plan,'$.until',1) WHERE revision=?",
+      revision,
+    ),
+  );
+  await runAlarm(kernel() as never);
+  await runAlarm(object(site.cardId));
+  expect((await snapshot())["placements"]?.[site.cardId]?.busy ?? false).toBe(false);
+  await goesOn(site);
+});
+
+it("shows the same closed copy after a second release on the machine", async () => {
+  const site = await live("review-gap");
+  const box = await home("review-gap-box");
+  const revision = await planned(site, box);
+  box.serves("elsewhere.example.com");
+  expect((await site.activate(revision, "Two", [box.id]))["data"]).toMatchObject({ state: "routing" });
+  expect(await site.visit("")).toMatchObject({ status: 200, text: PAGE });
+  const next = await site.plan("Three", [box.id]);
+  expect(next["ok"]).toBe(true);
+  expect((await site.activate(next["data"].revision, "Three", [box.id]))["data"]).toMatchObject({
+    state: "routing",
+  });
+  expect(await site.visit("")).toMatchObject({ status: 200, text: PAGE });
+  expect(await site.notes()).toEqual(["first"]);
+});
+
+it("never answers as an empty app when the clean-up stops half way", async () => {
+  const site = await live("review-partial");
+  const box = await home("review-partial-box");
+  const revision = await planned(site, box);
+  box.serves("elsewhere.example.com");
+  expect((await site.activate(revision, "Two", [box.id]))["data"]).toMatchObject({ state: "routing" });
+  await inKernel((sql) =>
+    sql.exec(
+      "UPDATE plugin_kv SET blob=CAST('1' AS BLOB) WHERE plugin_kind='moved-sites' AND scope_key=?",
+      site.cardId,
+    ),
+  );
+  // Simulate failure after the SiteDO delete and before R2 finishes.
+  await runInDurableObject(object(site.cardId), (instance: SiteDO) => instance.dropCopy());
+  const answer = await site.visit("_kitshn/data/notes");
+  expect(answer.status, answer.text).not.toBe(200);
+  expect((await site.visit("")).text).not.toBe(PAGE);
+});
+
+it("asks nothing about a move for a Site at Cloudflare", async () => {
+  const site = await live("review-cost", null);
+  const queries = await inKernel((sql) => {
+    let checks = 0;
+    const db = new Proxy(sql, {
+      get(target, prop) {
+        if (prop === "exec")
+          return (query: string, ...args: SqlStorageValue[]) => {
+            if (args.includes("moved-sites")) checks++;
+            return target.exec(query, ...args);
+          };
+        return Reflect.get(target, prop, target);
+      },
+    });
+    expect(resolvePublicHost(db, site.host, Date.now()).kind).toBe("public-site");
+    return checks;
+  });
+  expect(queries).toBe(0);
+});
+
+it("finds an upload whose answer got lost when the app closes for a move", async () => {
+  const site = await live("review-finish");
+  await runInDurableObject(object(site.cardId), (instance: SiteDO) => {
+    const proto = Object.getPrototypeOf(instance) as SiteDO;
+    const finish = proto.finishFile;
+    proto.finishFile = async function (file, max) {
+      proto.finishFile = finish;
+      await finish.call(this, file, max);
+      await instance.holdChanges(site.cardId, Date.now() + HANDOVER_MS);
+      throw new Error("lost reply");
+    };
+  });
+  const answer = await add(file(site.cardId, "woof", { id: "two" }), "woof");
+  const read = await op("site.upload_read", { cardId: site.cardId, id: "two" });
+  expect(read.data, JSON.stringify({ answer, read })).toMatchObject({ base64: btoa("woof") });
+  expect(answer.error?.message ?? "").not.toContain("nothing was saved");
+});
+
+it("reads no copy past its end, also while a safety copy keeps it", async () => {
+  const site = await live("review-kept");
+  const box = await home("review-kept-box");
+  const moved = await planned(site, box);
+  await site.confirmed(moved, "Two", [box.id]);
+  const { keepSite } = await import("../src/v3/kernel/site-retention.ts");
+  await inKernel((sql) => {
+    keepSite(sql, site.cardId, moved, "safety-copy");
+    sql.exec(
+      "UPDATE plugin_kv SET blob=CAST('1' AS BLOB) WHERE plugin_kind='moved-sites' AND scope_key=?",
+      site.cardId,
+    );
+  });
+  await runInDurableObject(kernel(), (instance: ProductionKitshnV3) =>
+    instance.purgeDeletedSites(Date.now()),
+  );
+  expect((await op("site.export", { cardId: site.cardId, beforeMove: true })).ok).toBe(false);
+});
+
 describe("the request of a move", () => {
   it("names the machine, what leaves Cloudflare and that kitshn cannot move it back", async () => {
     const site = await live("mv-asks");
@@ -771,8 +903,10 @@ describe("the request of a move", () => {
       `to the machine ${box.id}`,
       "Its keys, rows and files leave Cloudflare",
       "takes no change and says that nothing was saved",
+      "usually for some seconds, at most until kitshn answers",
+      "can leave a copy on the machine for a day",
       "for 7 days",
-      "Then kitshn deletes it",
+      "Then kitshn deletes it, and at once with the card",
       "kitshn cannot move the app back",
     ])
       expect(said).toContain(part);
