@@ -6070,6 +6070,9 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     scenario(
       "with one approval for its new address and its host access, also after a failed try",
       async (f) => {
+        // The CLI finds the card first, and that asks nobody.
+        const card = { cardId: "app", key: "app", hostnames: [], driver: "compose" };
+        expect((await op("partner", "deploy.ensure_card", card)).body.data).toMatchObject({ created: false });
         await f.approved();
         const first = await f.started();
         await f.works(first);
