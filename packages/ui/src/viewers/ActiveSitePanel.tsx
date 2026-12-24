@@ -476,7 +476,7 @@ function Uploads({
             <NumberField
               label="Max file size (MB)"
               value={maxFile}
-              placeholder="No limit"
+              placeholder={mbOf(MAX_UPLOAD_BYTES)}
               error={fileErr}
               onChange={setMaxFile}
             />

@@ -60,6 +60,15 @@ export type StartChange =
         readonly create: Level;
         readonly maxTotalBytes?: number | undefined;
       };
+    }
+  /** A new Site that takes uploads without a limit. `who`: whoever gets a share of it without a condition. */
+  | {
+      readonly newSite: {
+        readonly cardId: string;
+        readonly roomId: string;
+        readonly onEdge: boolean;
+        readonly who: readonly string[];
+      };
     };
 
 function after(graph: Graph, change: StartChange): Graph {
@@ -71,6 +80,18 @@ function after(graph: Graph, change: StartChange): Graph {
     const data = { version: 1, config: { uploads }, grantedBy: null };
     const next = { ...card, capabilities: { ...card.capabilities, data } };
     return { ...graph, cards: new Map(graph.cards).set(card.id, next) };
+  }
+  if ("newSite" in change) {
+    const { cardId, roomId, onEdge, who } = change.newSite;
+    const of = (config: object) => ({ version: 1, config, grantedBy: null });
+    const capabilities = {
+      workload: of({ driver: "site" }),
+      data: of({ uploads: { enabled: true } }),
+    };
+    const card = { id: cardId, roomId, placeId: onEdge ? null : "a machine", links: [], capabilities };
+    const cards = new Map(graph.cards).set(cardId as CardId, card as unknown as Card);
+    const grant = { targetKind: "card", targetId: cardId, who, level: "use" } as const;
+    return after({ ...graph, cards }, { grant });
   }
   const { targetKind, targetId, level } = change.grant;
   const on = { targetKind, targetId } as Target;
@@ -243,7 +264,7 @@ export const unlimitedSaid = (
   siteOf: (id: CardId) => Said | null,
 ): readonly Said[] =>
   [...openUploads(graph, now, change, true)].map(([id, who]) => {
-    const cost = takesSignedIn(graph, cardTarget(id))
+    const cost = takesSignedIn(after(graph, change), cardTarget(id))
       ? said`Cloudflare charges for storage above ${sizeText(quotaOf("r2Bytes").limit)}.`
       : said`They can fill the disk of its machine.`;
     return said`${people(who)} can upload files${toSite(siteOf(id))}, with no limit on all of them together. ${cost}`;

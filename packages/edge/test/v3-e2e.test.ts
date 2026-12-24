@@ -79,7 +79,12 @@ import { INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { MACHINE_OFFLINE_GRACE_MS, OFFLINE_SINCE_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
-import { BACKUP_ACCESS_MS, BUCKET_BYTES_KEY, backupAccess } from "../src/v3/kernel/backup.ts";
+import {
+  BACKUP_ACCESS_MS,
+  BUCKET_BYTES_KEY,
+  BUCKET_PARTS_KEY,
+  backupAccess,
+} from "../src/v3/kernel/backup.ts";
 import { adminHosts, createSiteCache, serveHost } from "../src/v3/worker.ts";
 import { accessToken, devEnv, publishedKeys, strangerKeys, stubAccessCerts } from "./access.ts";
 import { runAlarm } from "./alarm.ts";
@@ -1922,7 +1927,17 @@ describe("storage without backups (K-1818)", () => {
       runInDurableObject(object, (_, durable) =>
         putMeta(durable.storage.sql, BUCKET_MEASURED_KEY, String(at)),
       );
-    return { alarm, measuredAt };
+    const parts = () =>
+      runInDurableObject(object, (_, durable) => getMeta(durable.storage.sql, BUCKET_PARTS_KEY));
+    /** The second write of a measure fails. */
+    const block = () =>
+      runInDurableObject(object, (_, durable) => {
+        durable.storage.sql.exec(
+          `CREATE TRIGGER no_parts BEFORE INSERT ON meta WHEN NEW.key = '${BUCKET_PARTS_KEY}'
+            BEGIN SELECT RAISE(ABORT, 'full'); END`,
+        );
+      });
+    return { alarm, measuredAt, parts, block };
   };
   const DAY = 24 * 60 * 60 * 1000;
 
@@ -1939,6 +1954,18 @@ describe("storage without backups (K-1818)", () => {
     expect(next).toBeLessThanOrEqual(Date.now() + DAY);
     await measuredAt(Date.now() - DAY);
     expect(await alarm()).toMatchObject({ bytes: "1000" });
+  });
+
+  it("keeps both parts of the last measure when one of them cannot be written", async () => {
+    let size = 5;
+    const list = async () => ({ objects: [{ key: "files/a/_uploads/1/x", size }], truncated: false });
+    const { alarm, measuredAt, parts, block } = await without(list);
+    await alarm();
+    await measuredAt(Date.now() - DAY);
+    size = 9;
+    await block();
+    expect(await alarm()).toMatchObject({ bytes: "5" });
+    expect(JSON.parse((await parts())!)).toMatchObject({ uploads: 5 });
   });
 
   it("waits for the next day when the bucket does not answer, and keeps the last size", async () => {

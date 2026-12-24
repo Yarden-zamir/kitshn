@@ -239,9 +239,12 @@ function plainNames(
       const inRoom = "grant" in change && change.grant.targetKind === "room";
       const siteOf = (id: CardId) => (inRoom ? (card(id) ?? said`${id}`) : null);
       return [
-        ...strangersStart(graph, now, () => uploadHandlers(sql).map(shown), change).map((start) =>
-          startSaid(start, machine, siteOf(start.cardId)),
-        ),
+        // The page of a new app says itself what its uploads start (`recipeStartSaid`).
+        ...("newSite" in change
+          ? []
+          : strangersStart(graph, now, () => uploadHandlers(sql).map(shown), change).map((start) =>
+              startSaid(start, machine, siteOf(start.cardId)),
+            )),
         ...unlimitedSaid(graph, now, change, siteOf),
       ];
     },

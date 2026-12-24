@@ -167,6 +167,24 @@ describe("a Site that strangers can fill", () => {
     expect(says(map(ON), grant(EVERYONE_MEMBER_ID, "view"))).toEqual([]);
   });
 
+  it("is a new one with a share for strangers, or in a Room that is open to them", () => {
+    const site = (who: readonly string[], onEdge = true): StartChange => ({
+      newSite: { cardId: "new", roomId: "files", onEdge, who },
+    });
+    const room = { targetKind: "room", targetId: "work" };
+    expect(says(map(undefined), site([SIGNED_IN]))).toEqual([
+      `Anyone who signs in can upload files, ${EDGE}`,
+    ]);
+    expect(says(map(undefined), site([EVERYONE_MEMBER_ID], false))).toEqual([
+      `Anyone on the internet can upload files, ${DISK}`,
+    ]);
+    // Only a Site on Cloudflare knows somebody who signed in and is no Member.
+    expect(says(map(undefined), site([SIGNED_IN], false))).toEqual([]);
+    expect(says(map(undefined), site(["dana"]))).toEqual([]);
+    expect(says(map(undefined, [[EVERYONE_MEMBER_ID, "use", room]]), site([]))).toHaveLength(1);
+    expect(says(map(undefined, [[EVERYONE_MEMBER_ID, "view", room]]), site([]))).toEqual([]);
+  });
+
   it("is one that loses its limit while it is open", () => {
     const uploads = (more: object = {}): StartChange => ({
       uploads: { cardId: "trip", create: "use", ...more },

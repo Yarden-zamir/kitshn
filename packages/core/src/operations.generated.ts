@@ -481,6 +481,7 @@ export type AdapterOperations = {
               readonly input: { readonly [x: string]: Schema.Json };
             };
       }>;
+      readonly unlimitedUploads?: boolean;
       readonly releaseDigest?: string;
       readonly ingress?: "lan";
       readonly existingPlace?: string;
