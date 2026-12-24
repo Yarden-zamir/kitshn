@@ -105,7 +105,9 @@ export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknow
           : name === "cf-app.deploy" || name === "deploy.start"
             ? "It covers the whole deploy, and nothing is uploaded yet. After the approval, run the same command again.\n" +
               (answer.identityRequest ? "" : "To wait here instead, add --wait-for-approval 120.\n")
-            : "";
+            : name === "deploy.ensure_card" && answer.identityRequest
+              ? "It only makes the app. The deploy asks again, for the files.\n"
+              : "";
     throw new AskedError(
       `${name} waits for approval. Approve it here: ${askLink(client.server, answer.askId)}${answer.identityRequest ? "?request=1" : ""}\n` +
         scope +

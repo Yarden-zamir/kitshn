@@ -4,7 +4,10 @@ import {
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
   canonicalJson,
+  cardTarget,
+  evaluateRule,
   kernelOps,
+  leavesOf,
   askBinding,
   targetKey,
   showValue,
@@ -12,6 +15,8 @@ import {
   type Requirement,
   suppliedIcon,
   type AskId,
+  type CardId,
+  type Graph,
   type MemberId,
   type VerificationMethod,
   line,
@@ -72,6 +77,34 @@ export interface OperationRequest extends OperationHooks {
   login: Authenticated["login"];
   parentId?: string;
 }
+
+const MAKES_APP = "deploy.ensure_card";
+/** What a deploy replaces. An app that does not exist yet has one state. */
+const appState = (sql: SqlStorage, card: Parameters<typeof siteState>[1] | undefined) =>
+  card ? siteState(sql, card) : "new";
+
+/** What one person alone may do: `may` gets their login, and whether they proved themselves. */
+export type May = (test: (leaf: MemberId, proved: boolean) => boolean) => boolean;
+/**
+ * Whether one of the people who must say yes can give this right alone (`deploys/new-app`). A right with a condition of
+ * its own cannot be lent, so nobody counts as proved.
+ */
+export const lender =
+  (graph: Graph, caller: MemberId, readers: readonly MemberId[]): May =>
+  (test) =>
+    readers.some(
+      (id) =>
+        id !== caller &&
+        id !== EVERYONE_MEMBER_ID &&
+        graph.members.has(id) &&
+        leavesOf(graph, id).size > 0 &&
+        [...leavesOf(graph, id)].every((leaf) => test(leaf, false)),
+    );
+export const lends = (may: May, graph: Graph, need: Requirement, now: number) =>
+  may(
+    (caller, passkey) =>
+      evaluateRule(graph, { caller, passkey, requirements: [need] }, now).verdict === "run",
+  );
 
 /** `id`: the request that it runs on. */
 type Execute = (id?: string) => OpOutcome;
@@ -183,13 +216,16 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       const { review } = projection;
       if (!scope.checkK105(s.now()).ok) return null;
       if (deploys(review)) {
-        const { cardId, before, text, lines, requirements, after, names } = review.input;
-        const card = scope.cards.get(cardId);
+        const { cardId, before, text, lines, requirements, lent = [], after, names } = review.input;
         const { untilStart } = bindsOf(op);
-        if (!card || (siteState(s.sql, card) !== before && !(untilStart && hasStart(s.sql, id)))) return null;
+        if (appState(s.sql, scope.cards.get(cardId)) !== before && !(untilStart && hasStart(s.sql, id)))
+          return null;
+        const graph = loadGraph(s.sql);
+        const may = lender(graph, origin.caller as MemberId, names.readers);
+        if (!lent.every((need) => lends(may, graph, need, s.now()))) return null;
         const answers = heardNow(
           s.sql,
-          loadGraph(s.sql),
+          graph,
           names.readers,
           s.now(),
           origin.caller as MemberId,
@@ -197,7 +233,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         );
         if (heardAs({ argsHash: before }, answers) !== names.heard) return null;
         return {
-          target: targetKey(requirements[0]!),
+          target: targetKey(cardTarget(cardId)),
           replaces: true,
           completion: "retry",
           revision: "site-v1",
@@ -288,7 +324,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       result = start.execute(id);
       if (!result.result.ok) throw new Error("Operation failed before confirmation");
       // A deploy only starts here. It confirms once it is live.
-      return isDeploy(op) ? "committed" : "confirmed";
+      return isDeploy(op) && op !== MAKES_APP ? "committed" : "confirmed";
     },
   };
   return { kernel, result: () => result };
@@ -357,10 +393,9 @@ export function deployRequests(hooks: OperationHooks) {
       const { op, ...plan } = deploy;
       const { cardId, text } = plan;
       const graph = loadGraph(sql);
-      const card = graph.cards.get(cardId);
+      const before = appState(sql, graph.cards.get(cardId));
       const readers = readersOf(caller.memberId, plan.requirements);
-      if (!card || !readers) return;
-      const before = siteState(sql, card);
+      if ((before === "new") !== (op === MAKES_APP) || !readers) return;
       const asked: Asked = new Map();
       const lines = linesOf(askNames(sql, graph, readers, sessions.now(), caller.memberId, asked));
       const heard = heardAs({ argsHash: before }, [...asked.values()]);
@@ -388,6 +423,19 @@ export function deployRequests(hooks: OperationHooks) {
       )!;
     },
     readers: readersOf,
+    /** Where the open request of this caller puts the new app. */
+    askedPlace: (caller: MemberId, cardId: CardId) =>
+      sessions.sql
+        .exec<{ place: CardId }>(
+          `SELECT json_extract(projection,'$.review.input.place') AS place
+            FROM request_operation_refs JOIN request_parents ON id=parent
+            WHERE closed IS NULL AND json_extract(projection,'$.review.op')=?
+              AND json_extract(projection,'$.review.input.cardId')=? AND json_extract(projection,'$.identity.memberId')=?`,
+          MAKES_APP,
+          cardId,
+          caller,
+        )
+        .toArray()[0]?.place,
     /** Whether a deploy that started on this request may still go live. */
     holds: (id: string) => requests().holds(id),
     confirm: (id: string) => requests().confirm(id),

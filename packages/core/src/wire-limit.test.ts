@@ -22,13 +22,13 @@ const held = (...scopes: Scope[]) => heldWireLimit(scopes.map((scope) => ({ ...s
 
 it("names every change that combined approvals can ask for, and nothing else", () => {
   expect(limit(TWO)).toBe(
-    "With these requirements, this share allows only these changes: renaming a Room, setting a Card's tags, editing a Card's name, icon or notes, uploading a Card's icon, deploying to a Site that exists already, or turning another app into one, deploying to a Worker that exists already, deploying to a Compose app that exists already, sharing, and removing a share. kitshn refuses other operations, such as the first deploy of an app, without asking anyone.",
+    "With these requirements, this share allows only these changes: renaming a Room, setting a Card's tags, editing a Card's name, icon or notes, uploading a Card's icon, deploying to a Site that exists already, or turning another app into one, deploying to a Worker that exists already, deploying to a Compose app that exists already, making a new app, sharing, and removing a share. kitshn refuses other operations, such as making a Room, without asking anyone.",
   );
   expect(limit([approval("a")])).toBeNull();
   expect(limit([])).toBeNull();
   for (const scope of [
     { ...full, level: "use" },
-    { ...full, ops: ["deploy.ensure_card"] },
+    { ...full, ops: ["deploy.ensure_card"], targetKind: "card" },
     { ...full, ops: ["room.rename"], targetKind: "card" },
   ] as const) {
     expect(limit(TWO, scope)).toContain("this share allows no changes.");
@@ -72,8 +72,8 @@ it("names the default verification time only for the share of an owner", () => {
     expect(limit(rows, scope)).toMatch(/^(?!.*verification time).*sharing/);
 });
 
-it("may still call a first deploy refused", () => {
-  expect<readonly string[]>(combinedOperations).not.toContain("deploy.ensure_card");
+it("may still call making a Room refused", () => {
+  expect<readonly string[]>(combinedOperations).not.toContain("room.create");
 });
 
 it("lists the same changes in the guide", () => {

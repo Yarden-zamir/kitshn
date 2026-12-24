@@ -62,6 +62,7 @@ import {
   lost,
   line,
   type Aftermath,
+  type AskNames,
   SIGNED_IN_LINE,
   isRecord,
   PLUMBING,
@@ -106,6 +107,7 @@ import {
   cardRooms,
   defaultWires,
   resolveSuggest,
+  suggestedWires,
   suggestsSignedIn,
   wireGrant,
   writeRoom,
@@ -117,7 +119,14 @@ import { digest } from "../identity/session.ts";
 import { computerOf } from "./ask-binds.ts";
 import { COMPOSE_BUNDLE_OP, openedDeploy } from "./starts.ts";
 import * as store from "../db/store.ts";
-import { bundleOf, bundlePlace, deployExtras, hostAccessIn, suggestShows } from "../plugins/deploy-shows.ts";
+import {
+  bundleOf,
+  bundlePlace,
+  deployExtras,
+  hostAccessIn,
+  newAppLines,
+  suggestShows,
+} from "../plugins/deploy-shows.ts";
 import { holdsTopRoom } from "./state.ts";
 import type { HostClaim, HostClaimant } from "./zones.ts";
 import {
@@ -145,8 +154,15 @@ import { checkActions, definerHolds, stampActions } from "./schedules.ts";
 import type { ReservedTargets } from "./http-action.ts";
 import type { StoreEnv } from "./passes.ts";
 import { appOf, endRequests, firstDeployText, type RepoApp } from "./first-deploy.ts";
-import type { DeployRequests } from "./operation-requests.ts";
-import { OpFailure, PAUSED_MESSAGE, canClosedPrTearDown, gateDeployEnsure, pauseModeOf } from "./op.ts";
+import { lender, lends, type DeployRequests, type May } from "./operation-requests.ts";
+import {
+  AskPendingSignal,
+  OpFailure,
+  PAUSED_MESSAGE,
+  canClosedPrTearDown,
+  gateDeployEnsure,
+  pauseModeOf,
+} from "./op.ts";
 import {
   DeployAppKey,
   NO_REPO_CARD,
@@ -530,7 +546,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
 
   /** The deployer keeps control of the new card, which goes again when somebody deletes it. */
   const FIRST_DEPLOY: Aftermath = { undo: "call", access: "forever" };
-  const ENSURE_OP = `${DEPLOY_PLUGIN}.ensure_card`;
+  const ENSURE_OP = `${DEPLOY_PLUGIN}.ensure_card` as const;
   /** What a Compose deploy needs. The Pass of its Session names the same needs, because an approval covers exactly these. */
   function startNeeds(input: {
     readonly cardId: CardId;
@@ -918,6 +934,18 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               deriveAppCardId(caller.oidcRepoId, repo, input.key);
           }
 
+          /** Combined approvals, when only they let this caller do it: the ordinary rule leaves out such a share. */
+          const severalFor = (need: Requirement) => {
+            const rule = runs(graph, caller, need, now);
+            if (rule.verdict !== "refuse" || rule.reason !== "missing" || rule.passkeyHelps || caller.cause)
+              return null;
+            const combined = config.combined?.();
+            if (!combined?.readers(caller.memberId, [need])) return null;
+            if (input.driver === "service")
+              throw new PluginError("refused", refusalSentence({ reason: "service-asks-one" }));
+            return combined;
+          };
+
           // Case A: the card exists. A preview run only reads which card it is; it never changes the prod card.
           const existing = graph.cards.get(cardId);
           const from = existing === undefined ? null : workloadDriver(existing);
@@ -979,6 +1007,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               (runs(graph, caller, need, now).verdict === "refuse" &&
                 !config.combined?.()?.readers(caller.memberId, [need]))
             ) {
+              severalFor(need);
               await gateDeployEnsure(storage, gateCaller(caller), {
                 askKey: await config.askKey(),
                 op: ENSURE_OP,
@@ -1012,6 +1041,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (pauseModeOf(sql) !== "off") throw new PluginError("paused", PAUSED_MESSAGE);
           };
           refusePaused();
+          const revision = store.getMeta(sql, "graph_revision");
           requireFreeId(cardId);
           const lan = input.ingress === "lan";
           const onEdgeFirst =
@@ -1091,6 +1121,30 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   creates: `Create ${what} "${input.key}"${hostnames.length === 0 ? "" : ` at ${hostnames.join(", ")}`}.`,
                   text: `${firstDeployText(ENSURE_OP, cardId)}${what} "${input.key}", hostnames: ${hostnames.toSorted().join(", ") || "none"}`,
                 };
+          const combined = severalFor(roomNeed);
+          const unknown = suggestion.wires.flatMap((wire) =>
+            wire.skipped === null ? [] : [`the Wire for ${wire.label}: ${wire.skipped}`],
+          );
+          /** The suggested Wires that `may` can give, by their place in the recipe, and why kitshn leaves out the rest. */
+          const wiresOf = (current: Graph, may: May, landsIn: Target, at: number) => {
+            const skipped = [...unknown];
+            const createsMember = may((member) => holdsTopRoom(current, member, "member.set", at));
+            const wires = suggestion.wires.flatMap((view) => {
+              const [wire] = suggestedWires([view]);
+              if (!wire) return [];
+              if ("create" in wire.who && !createsMember) {
+                skipped.push(`the Wire for ${view.label}: a new Member needs control on kitshn`);
+                return [];
+              }
+              const grant = wireGrant(landsIn, wire, at);
+              if (!may((member, proved) => holdsGrant(current, member, proved, grant, at))) {
+                skipped.push(`the Wire for ${view.label}: it gives more than the deploy holds there`);
+                return [];
+              }
+              return [{ wire, index: view.index }];
+            });
+            return { wires, skipped };
+          };
           const hint = app
             ? ""
             : firstDeployHint(suggestion.missingRoom, roomId, repoRun !== undefined && input.cardId != null);
@@ -1100,10 +1154,227 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             ({ on, where: { subject = cardId } }) =>
               on === "site.uploaded" && (typeof subject !== "string" || subject === cardId),
           );
-          const startLines = (approver: MemberId, _titled: boolean, asked?: Asked) => {
-            const { machine } = askNames(sql, loadGraph(sql), approver, now, caller.memberId, asked);
-            return [...new Set(starts.map((each) => recipeStartSaid(each, machine).text))].map(line.decides);
+          const startsSaid = ({ machine }: AskNames) =>
+            [...new Set(starts.map((each) => recipeStartSaid(each, machine).text))].map(line.decides);
+          const startLines = (approver: MemberId, _titled: boolean, asked?: Asked) =>
+            startsSaid(askNames(sql, loadGraph(sql), approver, now, caller.memberId, asked));
+          const candidates = onEdge ? [] : fittingPlaces(graph, criteria, config.machineStatus);
+          const placeNeed = (id: CardId): Requirement =>
+            hostAccess.length > 0
+              ? { ...cardTarget(id), level: "control", op: null }
+              : control(cardTarget(id));
+          const noMachine = () =>
+            new PluginError(
+              "invalid",
+              `No machine of ${DEPLOY_SET_NAME} is in ${runOnText(runsOn)}. ${addMachineText(lan)}`,
+            );
+          /** Runs in the transaction of its approvals: the new Room and Members, the card and its Wires land together. */
+          const create = (
+            current: Graph,
+            {
+              placeId,
+              room,
+              wires,
+              skipped,
+              key,
+              approvalId,
+            }: {
+              readonly placeId: CardId | null;
+              readonly room: ApprovedRoom | null;
+              readonly wires: readonly ApprovedWire[];
+              readonly skipped: string[];
+              readonly key: Uint8Array<ArrayBuffer>;
+              readonly approvalId?: AskId | undefined;
+            },
+            writeTime: number,
+          ): RoomId => {
+            if (
+              !onEdge &&
+              !fittingPlaces(current, criteria, config.machineStatus).some((place) => place.id === placeId)
+            )
+              throw new PluginError(
+                "refused",
+                `Machine ${placeId} no longer matches ${DEPLOY_SET_NAME} and runsOn${lan ? ", or left its join" : ""}.`,
+              );
+            if (
+              room !== null &&
+              "roomId" in room &&
+              room.roomId !== KITSHN_ROOM_ID &&
+              !current.rooms.has(room.roomId)
+            )
+              throw new PluginError(
+                "invalid",
+                `The approved Room ${room.roomId} was deleted meanwhile. Run the deploy again.`,
+              );
+            const chosen = placeId === null ? undefined : current.cards.get(placeId);
+            if (placeId !== null && (chosen === undefined || !isPlaceCard(chosen)))
+              throw new PluginError("invalid", `The chosen machine ${placeId} is not a machine.`);
+            config.validateHostnames?.(cardId, hostnames, undefined, lan, caller.memberId);
+            const script = input.driver === "cf-worker" ? defaultScriptName(cardId) : null;
+            if (script !== null) validateWorkerScript(cardId, script, sqlWorkerScriptOwners(sql));
+            const repoName = repo === null ? null : (repo.split("/")[1] ?? repo);
+            const title =
+              repoName === null ? input.key : input.key === "app" ? repoName : `${repoName} ${input.key}`;
+            const workload: JsonObject = {
+              driver: input.driver,
+              status: "online",
+              appKey: input.key,
+              hostnames,
+              ...(hostnames[0] === undefined ? {} : { address: hostnames[0] }),
+              ...(caller.oidcRepoId ? { repoId: caller.oidcRepoId } : {}),
+              ...(script === null ? {} : { script }),
+              ...(input.driver === "compose" ? { project: cardId } : {}),
+              ...(input.driver === "compose" && hostAccess.length > 0 ? { hostAccess } : {}),
+              ...(lan ? { ingress: "lan" } : {}),
+            };
+            if (caller.oidcRepoId)
+              endRequests(sql, appOf(caller.oidcRepoId, input.key), approvalId, writeTime);
+            const writer = new Writer(sql);
+            const placed = writeRoom(writer, current, room, roomId);
+            writer.card(cardId, {
+              id: cardId,
+              placeId,
+              roomId: placed,
+              name: title.slice(0, 120),
+              icon: null,
+              notes: "",
+              links: [],
+              tags: [],
+              capabilities: { workload: { version: 1, config: workload, grantedBy: null } },
+            });
+            if (input.driver === "site") reserveSite(sql, cardId);
+            // The deployer controls its new card, so later deploys pass the one rule with no Ask. Several people who
+            // approve one request do not lift that rule for all later ones: there the shares of the Room cover the card.
+            if (!combined) {
+              const deployerWire = previewWireId(cardId, caller.memberId);
+              writer.wire(deployerWire, {
+                id: deployerWire,
+                targetKind: "card",
+                targetId: cardId,
+                who: caller.memberId,
+                level: "control",
+                ops: null,
+                needsPasskey: false,
+                asks: null,
+                endsAt: null,
+              });
+            }
+            skipped.push(...writeWires(sql, writer, current, { cardId, wires, now: writeTime, key }));
+            if (approvalId) recordApprovalGrants(sql, approvalId, writer, writeTime);
+            commit(sql, writer, caller.memberId, `${ENSURE_OP} ${cardId}`, writeTime, null);
+            if (approvalId) keepApprovals(sql, current, approvalId, key, writeTime);
+            return placed;
           };
+          const done = async (finalRoomId: RoomId, placeId: CardId | null, skipped: readonly string[]) => {
+            publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+            await config.scheduleReconcile();
+            return {
+              cardId,
+              created: true,
+              placeId,
+              roomId: finalRoomId,
+              skipped,
+              ...(input.ingress === "lan" ? { ingress: "lan" as const } : {}),
+            };
+          };
+          if (combined) {
+            const covered = (need: Requirement) => !!combined.readers(caller.memberId, [need]);
+            /** The people who must say yes to these can lend what the caller lacks. */
+            const mayGive = (needs: readonly Requirement[]) =>
+              lender(graph, caller.memberId, combined.readers(caller.memberId, needs) ?? []);
+            const needs = [roomNeed, ...zoneNeeds];
+            let placeId: CardId = PLACE_EDGE_ID;
+            if (!onEdge) {
+              const may = mayGive(needs.filter(covered));
+              const allowed = candidates.filter(
+                ({ id }) => covered(placeNeed(id)) || lends(may, graph, placeNeed(id), now),
+              );
+              // The people read which machine it is, so an open request keeps its own, also while that one sleeps.
+              const asked = combined.askedPlace(caller.memberId, cardId);
+              const place =
+                allowed.find(({ id }) => id === asked) ??
+                allowed.find(({ online }) => online) ??
+                allowed[0] ??
+                candidates[0];
+              if (!place) throw noMachine();
+              placeId = place.id;
+              needs.push(placeNeed(placeId));
+            }
+            const requirements = needs.filter(covered);
+            const may = mayGive(requirements);
+            const lent = needs.filter((need) => !covered(need));
+            const missing = lent.filter((need) => !lends(may, graph, need, now));
+            const key = await config.askKey();
+            const changed = () => new PluginError("refused", refusalSentence({ reason: "interrupted" }));
+            if (missing.length > 0) {
+              // Nobody who must say yes can give it either. The gate says what is missing.
+              await gateDeployEnsure(storage, gateCaller(caller), {
+                askKey: key,
+                op: ENSURE_OP,
+                text,
+                requirements: missing,
+                after: FIRST_DEPLOY,
+                noAsk: true,
+                now,
+              }).catch((error: unknown) => {
+                throw explain(error);
+              });
+              throw changed();
+            }
+            const { wires, skipped } = wiresOf(
+              graph,
+              (test) => test(caller.memberId, false) || may(test),
+              roomTarget(roomId),
+              now,
+            );
+            if (suggestion.missingRoom !== null)
+              skipped.push(
+                `the new Room "${suggestion.missingRoom}": several approvals make no Room, so the app goes into ${roomName}`,
+              );
+            const given = new Set(wires.map(({ index }) => index));
+            const made = { placeId, room: null, wires: wires.map(({ wire }) => wire), skipped, key };
+            await combined.prepare();
+            const answer = await combined.start(
+              caller,
+              {
+                op: ENSURE_OP,
+                cardId,
+                text: `Create ${what} "${input.key}" in the Room ${roomName}`,
+                requirements,
+                lent,
+                place: placeId,
+                after: { undo: "call", access: wires.length > 0 ? "forever" : "none" },
+              },
+              { key, recipe, wires: made.wires },
+              (names) => [
+                ...newAppLines(
+                  {
+                    placeId,
+                    hostnames,
+                    hostAccess,
+                    proxies,
+                    env: input.envSummary ?? [],
+                    wires: (input.suggest?.wires ?? []).filter((_wire, index) => given.has(index)),
+                    skipped,
+                    lan,
+                  },
+                  names,
+                ),
+                ...(suggestsSignedIn(suggestion.wires.filter(({ index }) => given.has(index)))
+                  ? [SIGNED_IN_LINE]
+                  : []),
+                ...startsSaid(names),
+              ],
+              () => {
+                // The needs, the machine and the Wires come from this map.
+                if (store.getMeta(sql, "graph_revision") !== revision) throw changed();
+                return { result: { ok: true, data: create(graph, made, Date.now()) }, events: [] };
+              },
+            );
+            if (!answer) throw changed();
+            if (!answer.result.ok) throw new AskPendingSignal(answer);
+            return await done(answer.result.data as RoomId, placeId, skipped);
+          }
           if (onEdge) {
             const gated = await gateDeployEnsure(storage, gateCaller(caller), {
               askKey: await config.askKey(),
@@ -1129,11 +1400,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             approvalId = gated.approvalId;
             placeId = PLACE_EDGE_ID;
           } else {
-            const candidates = fittingPlaces(graph, criteria, config.machineStatus);
-            const placeNeed = (id: CardId): Requirement =>
-              hostAccess.length > 0
-                ? { ...cardTarget(id), level: "control", op: null }
-                : control(cardTarget(id));
             const verdictOn = (place: PlaceCandidate) =>
               runs(graph, caller, placeNeed(place.id), now).verdict;
             const runnable = candidates.filter((place) => verdictOn(place) === "run");
@@ -1144,11 +1410,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             let askedPlace: PlaceCandidate | null = null;
             if (roomRuns && direct === null) {
               askedPlace = candidates.find((place) => verdictOn(place) === "ask") ?? candidates[0] ?? null;
-              if (askedPlace === null)
-                throw new PluginError(
-                  "invalid",
-                  `No machine of ${DEPLOY_SET_NAME} is in ${runOnText(runsOn)}. ${addMachineText(lan)}`,
-                );
+              if (askedPlace === null) throw noMachine();
               requirements.push(placeNeed(askedPlace.id));
             }
             // Always through the gate: an unused approval with the approver's machine choice wins over `direct`.
@@ -1195,23 +1457,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             throw new PluginError("invalid", `Card ${cardId} was made meanwhile. Run the deploy again.`);
           requireFreeId(cardId);
           const writeTime = Date.now();
-          if (
-            !onEdge &&
-            !fittingPlaces(current, criteria, config.machineStatus).some((place) => place.id === placeId)
-          )
-            throw new PluginError(
-              "refused",
-              `Machine ${placeId} no longer matches ${DEPLOY_SET_NAME} and runsOn${lan ? ", or left its join" : ""}.`,
-            );
           // spendApproval checks the approver's exact Room, machine and grants in the transaction.
           if (!approvalId) {
             const needs = [roomNeed, ...zoneNeeds];
-            if (!onEdge)
-              needs.push(
-                hostAccess.length > 0
-                  ? { ...cardTarget(placeId), level: "control", op: null }
-                  : control(cardTarget(placeId)),
-              );
+            if (!onEdge) needs.push(placeNeed(placeId));
             if (needs.some((need) => runs(current, caller, need, writeTime).verdict !== "run"))
               throw new PluginError("refused", "Deploy authority changed. Run the deploy again.");
           }
@@ -1226,139 +1475,37 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           // What the approver picked wins: `ask.answer` checked it and stored the exact Wires. With no Ask, the caller
           // makes what it may: a new Room or Member only as `room.create` or `member.set` on the Room `kitshn` allow,
           // and a Wire only when it gives no more than the caller holds where the card lands.
-          const skipped = suggestion.wires.flatMap((wire) =>
-            wire.skipped === null ? [] : [`the Wire for ${wire.label}: ${wire.skipped}`],
-          );
           let room: ApprovedRoom | null;
-          let wires: ApprovedWire[];
+          let wires: readonly ApprovedWire[];
+          let skipped = [...unknown];
           if (answer !== null) {
             room = answer.room ?? null;
-            wires = answer.wires === undefined ? defaultWires(suggestion.wires) : [...answer.wires];
+            wires = answer.wires ?? defaultWires(suggestion.wires);
           } else {
-            const createsRoom = holdsTopRoom(current, caller.memberId, "room.create", writeTime);
-            const createsMember = holdsTopRoom(current, caller.memberId, "member.set", writeTime);
-            room = suggestion.missingRoom !== null && createsRoom ? { create: suggestion.missingRoom } : null;
-            if (suggestion.missingRoom !== null && !createsRoom)
+            room =
+              suggestion.missingRoom !== null &&
+              holdsTopRoom(current, caller.memberId, "room.create", writeTime)
+                ? { create: suggestion.missingRoom }
+                : null;
+            const given = wiresOf(
+              current,
+              (test) => test(caller.memberId, caller.passkey ?? false),
+              // A new top-level Room inherits the Room kitshn, so a Wire there must fit what the caller holds on kitshn.
+              roomTarget(room === null ? roomId : KITSHN_ROOM_ID),
+              writeTime,
+            );
+            wires = given.wires.map(({ wire }) => wire);
+            skipped = given.skipped;
+            if (suggestion.missingRoom !== null && room === null)
               skipped.push(
                 `the new Room "${suggestion.missingRoom}": it needs control on kitshn, so the card went to ${roomName}`,
               );
-            // A new top-level Room inherits the Room kitshn, so a Wire there must fit what the caller holds on kitshn.
-            const landsIn = roomTarget(room === null ? roomId : KITSHN_ROOM_ID);
-            wires = [];
-            for (const view of suggestion.wires) {
-              const who: ApprovedWire["who"] | null =
-                view.memberId !== null
-                  ? { memberId: view.memberId as MemberId }
-                  : view.create === null
-                    ? null
-                    : { create: view.create };
-              if (view.skipped !== null || who === null) continue;
-              if ("create" in who && !createsMember) {
-                skipped.push(`the Wire for ${view.label}: a new Member needs control on kitshn`);
-                continue;
-              }
-              const wire: ApprovedWire = {
-                who,
-                level: view.level,
-                ops: view.ops,
-                needsPasskey: view.needsPasskey,
-                asks: view.asks as MemberId | null,
-                expiresIn: view.expiresIn,
-              };
-              if (
-                !holdsGrant(
-                  current,
-                  caller.memberId,
-                  caller.passkey ?? false,
-                  wireGrant(landsIn, wire, writeTime),
-                  writeTime,
-                )
-              ) {
-                skipped.push(`the Wire for ${view.label}: it gives more than the deploy holds there`);
-                continue;
-              }
-              wires.push(wire);
-            }
           }
-          if (
-            room !== null &&
-            "roomId" in room &&
-            room.roomId !== KITSHN_ROOM_ID &&
-            !current.rooms.has(room.roomId)
-          )
-            throw new PluginError(
-              "invalid",
-              `The approved Room ${room.roomId} was deleted meanwhile. Run the deploy again.`,
-            );
-          const chosen = placeId === null ? undefined : current.cards.get(placeId);
-          if (placeId !== null && (chosen === undefined || !isPlaceCard(chosen)))
-            throw new PluginError("invalid", `The chosen machine ${placeId} is not a machine.`);
-          config.validateHostnames?.(cardId, hostnames, undefined, lan, caller.memberId);
-          const script = input.driver === "cf-worker" ? defaultScriptName(cardId) : null;
-          if (script !== null) validateWorkerScript(cardId, script, sqlWorkerScriptOwners(sql));
-          const repoName = repo === null ? null : (repo.split("/")[1] ?? repo);
-          const title =
-            repoName === null ? input.key : input.key === "app" ? repoName : `${repoName} ${input.key}`;
-          const workload: JsonObject = {
-            driver: input.driver,
-            status: "online",
-            appKey: input.key,
-            hostnames,
-            ...(hostnames[0] === undefined ? {} : { address: hostnames[0] }),
-            ...(caller.oidcRepoId ? { repoId: caller.oidcRepoId } : {}),
-            ...(script === null ? {} : { script }),
-            ...(input.driver === "compose" ? { project: cardId } : {}),
-            ...(input.driver === "compose" && hostAccess.length > 0 ? { hostAccess } : {}),
-            ...(lan ? { ingress: "lan" } : {}),
-          };
-          // One transaction: the new Room, the new Members, the card and its Wires land together, or none does.
           const finalRoomId = storage.transactionSync(() => {
             if (approvalId) spendApproval(sql, approvalId, writeTime);
-            if (caller.oidcRepoId)
-              endRequests(sql, appOf(caller.oidcRepoId, input.key), approvalId, writeTime);
-            const writer = new Writer(sql);
-            const placed = writeRoom(writer, current, room, roomId);
-            writer.card(cardId, {
-              id: cardId,
-              placeId,
-              roomId: placed,
-              name: title.slice(0, 120),
-              icon: null,
-              notes: "",
-              links: [],
-              tags: [],
-              capabilities: { workload: { version: 1, config: workload, grantedBy: null } },
-            });
-            if (input.driver === "site") reserveSite(sql, cardId);
-            // The deployer controls its new card, so later deploys pass the one rule with no Ask.
-            const deployerWire = previewWireId(cardId, caller.memberId);
-            writer.wire(deployerWire, {
-              id: deployerWire,
-              targetKind: "card",
-              targetId: cardId,
-              who: caller.memberId,
-              level: "control",
-              ops: null,
-              needsPasskey: false,
-              asks: null,
-              endsAt: null,
-            });
-            skipped.push(...writeWires(sql, writer, current, { cardId, wires, now: writeTime, key }));
-            if (approvalId) recordApprovalGrants(sql, approvalId, writer, writeTime);
-            commit(sql, writer, caller.memberId, `${ENSURE_OP} ${cardId}`, writeTime, null);
-            if (approvalId) keepApprovals(sql, current, approvalId, key, writeTime);
-            return placed;
+            return create(current, { placeId, room, wires, skipped, key, approvalId }, writeTime);
           });
-          publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
-          await config.scheduleReconcile();
-          return {
-            cardId,
-            created: true,
-            placeId,
-            roomId: finalRoomId,
-            skipped,
-            ...(input.ingress === "lan" ? { ingress: "lan" as const } : {}),
-          };
+          return await done(finalRoomId, placeId, skipped);
         },
       }),
       preview_ensure: callOp({

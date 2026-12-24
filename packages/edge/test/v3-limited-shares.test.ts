@@ -309,7 +309,7 @@ inside("the limit follows the requirements, the level and the operations of the 
     return message;
   };
   const some =
-    "renaming a Room, setting a Card's tags, editing a Card's name, icon or notes, uploading a Card's icon, deploying to a Site that exists already, or turning another app into one, deploying to a Worker that exists already, deploying to a Compose app that exists already, sharing";
+    "renaming a Room, setting a Card's tags, editing a Card's name, icon or notes, uploading a Card's icon, deploying to a Site that exists already, or turning another app into one, deploying to a Worker that exists already, deploying to a Compose app that exists already, making a new app, sharing";
   const forMost = `${some}, and removing a share`;
   const forOwner = `${some}, removing a share, and changing the default verification time`;
   for (const requirements of [

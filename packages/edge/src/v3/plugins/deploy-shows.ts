@@ -1,12 +1,16 @@
 // What a Compose deploy changes about its card besides the app itself, for the page of its request.
 import {
+  PLACE_EDGE_ID,
   PRIVATE_ROOM_ID,
+  addresses,
   decides,
   details,
   inside,
+  line,
   parts,
   said,
   targetOf,
+  type AskLine,
   type AskNames,
   type Place,
   type Said,
@@ -76,7 +80,10 @@ export const deployExtras: {
   ),
 };
 
-const mayText = ({ who, level, ops, needsPasskey, asks, expiresIn }: SuggestedWire): Said => {
+const mayText = (
+  { who, level, ops, needsPasskey, asks, expiresIn }: SuggestedWire,
+  app = said`the preview`,
+): Said => {
   const name =
     who.kind === "everyone"
       ? said`Anyone, also without a login,`
@@ -86,15 +93,47 @@ const mayText = ({ who, level, ops, needsPasskey, asks, expiresIn }: SuggestedWi
           ? said`The workflows of ${who.repo}`
           : said`${who.kind === "machine" ? said`The machine` : said`The person or group`} ${who.name}`;
   const what = { view: said`open`, use: said`use`, control: said`control` }[level];
-  return said`${name} may ${what} the preview${ops === undefined ? said`` : said`, only for ${ops}`}${expiresIn === undefined ? said`` : said`, for ${expiresIn}`}${asks === undefined ? said`` : said`, and asks ${asks} each time`}${needsPasskey === true ? said`, with a passkey` : said``}`;
+  return said`${name} may ${what} ${app}${ops === undefined ? said`` : said`, only for ${ops}`}${expiresIn === undefined ? said`` : said`, for ${expiresIn}`}${asks === undefined ? said`` : said`, and asks ${asks} each time`}${needsPasskey === true ? said`, with a passkey` : said``}`;
 };
 /** The Room and the Wires of a new preview card. */
 export const suggestShows: Shows<Suggest> = {
   room: decides("Room of a new preview", (room: string | undefined, _input: unknown, names) =>
     room === undefined ? names.room(PRIVATE_ROOM_ID) : said`${room}`,
   ),
-  wires: decides.line((wires: Suggest["wires"]) => (wires ?? []).map(mayText)),
+  wires: decides.line((wires: Suggest["wires"]) => (wires ?? []).map((wire) => mayText(wire))),
 };
+
+/** A new app whose share needs several approvals. An ordinary approver chooses these on a screen of its own. */
+export interface NewApp extends Pick<DeployExtras, "hostAccess" | "proxies"> {
+  readonly placeId: string;
+  readonly hostnames: readonly string[];
+  readonly env: readonly { readonly key: string; readonly kind: "secret" | "value" | "literal" }[];
+  readonly wires: readonly SuggestedWire[];
+  readonly skipped: readonly string[];
+  readonly lan: boolean;
+}
+export const newAppLines = (app: NewApp, names: AskNames): readonly AskLine[] => [
+  line.decides(
+    (app.placeId === PLACE_EDGE_ID
+      ? said`It runs on Cloudflare.`
+      : said`It runs on the machine ${names.card(app.placeId)}.`
+    ).text,
+  ),
+  ...(app.lan ? [line.decides("Only its own network reaches it. Cloudflare gets no address for it.")] : []),
+  ...inside(
+    null,
+    { hostnames: addresses, hostAccess: deployExtras.hostAccess, proxies: deployExtras.proxies },
+    { hostnames: app.hostnames, hostAccess: app.hostAccess ?? [], proxies: app.proxies ?? [] },
+    names,
+  ),
+  ...app.wires.map((wire) =>
+    (wire.who.kind === "everyone" ? line.open : line.decides)(mayText(wire, said`it`).text + "."),
+  ),
+  ...app.skipped.map((what) => line.change(`Left out: ${what}.`)),
+  ...app.env.map(({ key, kind }) => line.detail(said`Gets the ${said`${kind}`} ${key}`.text)),
+  line.change("This makes the app without files. Its first deploy asks again, for the files."),
+  line.change("The deployer gets no share of its own. The shares of the Room cover the new app."),
+];
 
 interface BundleCall {
   readonly bundle: Readonly<Record<string, unknown>>;

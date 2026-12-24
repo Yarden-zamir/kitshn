@@ -979,7 +979,7 @@ scenario("with two approvals, a deploy to a Site asks, and a new page says why n
   expect(await release("one")).toMatchObject({ ok: false, askId: expect.any(String) });
 });
 
-scenario("a handler keeps its own refusal, and a limited share only adds its reason", async (f) => {
+scenario("a deploy keeps its own refusal, whatever share its caller holds", async (f) => {
   await f.turnOn();
   putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
   putCard(f.sql, card("page", { roomId: "garden", placeId: "place-edge" }));
@@ -990,11 +990,7 @@ scenario("a handler keeps its own refusal, and a limited share only adds its rea
   expect(await deploy()).toEqual(refused(own));
 
   f.share(combined(["owner", "bot"], { level: "control", who: "sam" }));
-  expect(await deploy()).toEqual(
-    refused(
-      `${own} You hold a share here, but its requirements allow only these changes: renaming a Room, setting a Card's tags, editing a Card's name, icon or notes, uploading a Card's icon, deploying to a Site that exists already, or turning another app into one, deploying to a Worker that exists already, deploying to a Compose app that exists already, sharing, and removing a share. Nobody was asked.`,
-    ),
-  );
+  expect(await deploy()).toEqual(refused(own));
   // Neither a passkey nor these approvals would change the answer to a caller who reaches the Card another way.
   for (const needsPasskey of [true, false]) {
     putWire(f.sql, { ...admin, id: "other", targetId: "garden", who: "sam" as MemberId, needsPasskey });
