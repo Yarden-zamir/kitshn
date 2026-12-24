@@ -657,6 +657,26 @@ describe("a copy that does not come back into an empty kitshn", () => {
     });
   });
 
+  it("comes back with a note of a moved Site that nobody can read, and keeps it", async () => {
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    const note = "no JSON";
+    const { bytes } = await fullCopy(false, ORIGIN.account, (sql) =>
+      store.putPluginKv(sql, "moved-sites", "site", new TextEncoder().encode(note).buffer as ArrayBuffer),
+    );
+    await install(bytes);
+    const object = crypto.randomUUID();
+    expect(await status(object)).toEqual(DONE);
+    await quiet(object);
+    expect((await resume(object)).ok).toBe(true);
+    await runInDurableObject(stub(object), async (instance, { storage }) => {
+      await instance.alarm();
+      expect(await storage.getAlarm()).not.toBeNull();
+      const blob = store.getPluginKv(storage.sql, "moved-sites", "site")!;
+      expect(new TextDecoder().decode(blob)).toBe(note);
+    });
+    expect(said.mock.calls.flat().join()).toContain("Invalid note of a moved site");
+  });
+
   it("tries again by itself when the storage did not answer", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { bytes } = await fullCopy();

@@ -17,10 +17,10 @@ import {
   REPLY_HEADER,
   INITIAL_CREDIT_BYTES,
   KEEPALIVE_MS,
+  SILENT_KEEPALIVES,
   PASS_PARAM,
   SESSION_CLOSE,
   SESSION_PATH,
-  STREAM_WINDOW_EXTRA,
   type SessionFrame,
   type SessionProof,
   decodeFrame,
@@ -30,7 +30,7 @@ import {
   sessionHostname,
 } from "@kitshn/core/client";
 import { secretValuesOf } from "@kitshn/core";
-import { SessionDiagnostics, StreamWaiters } from "../../../kitshn/src/v3/session.ts";
+import { SessionDiagnostics, StreamWaiters, StreamWindows } from "../../../kitshn/src/v3/session.ts";
 import { COPY_COMMAND, copyEndpoint } from "../../../kitshn/src/v3/send.ts";
 import type { ServerWebSocket } from "bun";
 import { chmodSync, rmSync } from "node:fs";
@@ -189,8 +189,11 @@ export class Session {
   /** Streams that ended: their output goes nowhere, and a write that waits for their credit ends. */
   readonly #dropped = new Set<number>();
   readonly #waiters = new StreamWaiters();
+  readonly #windows = new StreamWindows();
   #timer: ReturnType<typeof setTimeout> | undefined;
   #keepalive: ReturnType<typeof setInterval> | undefined;
+  /** The keepalives that went out since the client was last heard. */
+  #silent = 0;
 
   constructor(
     private readonly ws: ServerWebSocket<SessionData>,
@@ -211,7 +214,23 @@ export class Session {
     return this.#phase === "closed";
   }
 
+  heard() {
+    this.#silent = 0;
+  }
+
+  /**
+   * Ends the Session of a client that went silent. The ping goes with each keepalive, as a browser answers it even for a
+   * tab whose timers sleep, which sends no frame. The idle timer of Bun never ends one: each keepalive starts it again.
+   */
+  #keep() {
+    if (this.#silent === SILENT_KEEPALIVES) return this.close(SESSION_CLOSE.ended, "the client went silent");
+    this.#silent += 1;
+    this.ws.ping();
+    this.send({ channel: "keepalive", stream: 0 });
+  }
+
   message(data: string | Uint8Array) {
+    this.heard();
     if (this.deps.authorized?.(this.jobId) === false)
       return this.close(SESSION_CLOSE.lease, "Machine policy expired.");
     if (this.#phase === "proof") {
@@ -269,7 +288,7 @@ export class Session {
     this.jobId = redeemed.jobId;
     this.#phase = "open";
     this.ws.sendText(JSON.stringify({ type: "ready" }));
-    this.#keepalive = setInterval(() => this.send({ channel: "keepalive", stream: 0 }), KEEPALIVE_MS);
+    this.#keepalive = setInterval(() => this.#keep(), KEEPALIVE_MS);
     try {
       this.#kind = this.#start(redeemed.jobId, redeemed.spec);
     } catch (error) {
@@ -423,14 +442,24 @@ export class Session {
     this.#dropped.add(stream);
     this.#sendCredit.delete(stream);
     this.#recvLeft.delete(stream);
+    this.#windows.close(stream);
     this.#waiters.wake(stream);
   }
 
-  /** Gives the client `size` more bytes on a stream, once its input went on. */
-  grant(stream: number, size: number) {
-    if (size <= 0 || this.#phase !== "open") return;
-    this.#recvLeft.set(stream, (this.#recvLeft.get(stream) ?? INITIAL_CREDIT_BYTES) + size);
-    this.send({ channel: "credit", stream, bytes: size });
+  /** Gives the client new credit on a stream, once `taken` bytes of its input went on. */
+  grant(stream: number, taken: number) {
+    this.#give(stream, this.#windows.taken(stream, taken));
+  }
+
+  /** Opens the window of a stream, so the client may send more than `INITIAL_CREDIT_BYTES` ahead. */
+  widen(stream: number) {
+    if (this.#phase === "open") this.#give(stream, this.#windows.open(stream));
+  }
+
+  #give(stream: number, bytes: number) {
+    if (bytes <= 0 || this.#phase !== "open") return;
+    this.#recvLeft.set(stream, (this.#recvLeft.get(stream) ?? INITIAL_CREDIT_BYTES) + bytes);
+    this.send({ channel: "credit", stream, bytes });
   }
 
   /** Closes the Session from the daemon's side. */
@@ -447,6 +476,7 @@ export class Session {
     clearTimeout(this.#timer);
     clearInterval(this.#keepalive);
     this.#abort.abort();
+    this.#windows.closeAll();
     this.#waiters.wakeAll();
     this.diagnostics?.close(code, local);
     this.#kind?.closed();
@@ -519,7 +549,7 @@ function processSession(
           // credit of a stream that it does not read yet.
           if (!widened) {
             widened = true;
-            session.grant(0, STREAM_WINDOW_EXTRA);
+            session.widen(0);
           }
           const size = frame.bytes.byteLength;
           void handle.then((job) => job?.stdin(frame.bytes)).then(() => session.grant(0, size));
@@ -605,7 +635,7 @@ function dialSession(session: Session, ports: readonly number[]): SessionKind {
           streams.set(stream, entry);
           session.openStream(stream);
           // The client reads the stream since before its `dial`.
-          session.grant(stream, STREAM_WINDOW_EXTRA);
+          session.widen(stream);
           const sendClose = () => {
             if (entry.sentClose || !current(stream, entry)) return;
             entry.sentClose = true;
@@ -741,8 +771,8 @@ function builtinSession(
   goesOn = false,
 ): SessionKind {
   const input = sessionInput(session);
-  // Widen built-in op stdin (such as `kitshn send`) to 1 MiB too; older clients treat the credit as any other grant.
-  session.grant(0, STREAM_WINDOW_EXTRA);
+  // An older client takes this credit as any other grant.
+  session.widen(0);
   session.working = goesOn && !session.isClosed;
   run(input)
     .then(
@@ -911,6 +941,7 @@ export class SessionServer {
       message: (ws: ServerWebSocket<SessionData>, data: string | Buffer) =>
         sessionOf.get(ws)?.message(typeof data === "string" ? data : new Uint8Array(data)),
       drain: (ws: ServerWebSocket<SessionData>) => sessionOf.get(ws)?.drain(),
+      pong: (ws: ServerWebSocket<SessionData>) => sessionOf.get(ws)?.heard(),
       close: (ws: ServerWebSocket<SessionData>, code: number) => sessionOf.get(ws)?.closed(code),
     };
     const sessionOf = new WeakMap<ServerWebSocket<SessionData>, Session>();

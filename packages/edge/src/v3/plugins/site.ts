@@ -26,7 +26,7 @@ import type { EdgeSiteBackend } from "../site/submissions.ts";
 import type { MachineData } from "../site/machine.ts";
 import { Schema } from "effect";
 import { configureNeeds, refuseBorrowedHookGrants, siteGrants } from "./site-config.ts";
-import { Upload, siteFileOps } from "./site-files.ts";
+import { BEFORE_MOVE_SHOWN, BeforeMove, Upload, siteFileOps } from "./site-files.ts";
 import { rowFields, siteFeatures, siteValue } from "./site-shows.ts";
 import { CHANGES_TIME, siteTimeOps, type SiteTime } from "./site-time.ts";
 import { siteVisitorOps, type SiteBlocks } from "./site-visitors.ts";
@@ -79,6 +79,8 @@ export interface SiteConfig {
   readonly backend: (cardId: CardId) => EdgeSiteBackend;
   /** The data of a Site on a machine, for a caller whom kitshn checked. */
   readonly machineData: (placeId: CardId, cardId: CardId, memberId: MemberId) => MachineData;
+  /** Whether Cloudflare still has the data of a Site from before it moved to a machine. */
+  readonly moved: (cardId: CardId) => boolean;
   /** Where the bytes of uploads live, or null when no bucket is bound. */
   readonly bucket: UploadBucket | null;
   /** The principal id that a write records for a caller leaf (`principalOf`); null for `everyone`. */
@@ -176,8 +178,13 @@ export function sitePlugin(config: SiteConfig): Plugin {
   }
 
   /** The data that a call can hold up or fill: whole copies, files and SQL of the caller. Only Cloudflare takes them yet. */
-  function backendOf(cardId: CardId): EdgeSiteBackend {
+  function backendOf(cardId: CardId, beforeMove = false): EdgeSiteBackend {
     const { card } = readWorkload(config.cards, cardId, ["site"], Schema.Unknown);
+    if (beforeMove) {
+      if (!config.moved(cardId))
+        throw new PluginError("not-found", `Cloudflare keeps no data of ${cardId} from before a move.`);
+      return objectOf(cardId);
+    }
     if (machinePlace(card) !== null)
       throw new PluginError(
         "invalid",
@@ -646,7 +653,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
       export: callOp({
         description:
           "Export the data of an Active Site as JSON: its KV keys, collection rows and the list of its uploads (not queued hook calls). site.upload_read gives the bytes of an upload.",
-        input: Schema.Struct({ cardId: CardIdSchema }),
+        input: Schema.Struct({ cardId: CardIdSchema, ...BeforeMove }),
         output: Schema.Struct({
           version: Schema.Literal(1),
           kv: Schema.Array(SnapshotKv),
@@ -656,11 +663,11 @@ export function sitePlugin(config: SiteConfig): Plugin {
         ...onCard("control"),
         read: "rule",
         ask: { text: "export the data of {card}" },
-        shows: { cardId: TARGET },
+        shows: { cardId: TARGET, ...BEFORE_MOVE_SHOWN },
         after: READS,
         async run(_context, input) {
-          activeOf(input.cardId);
-          const snapshot = await backendOf(input.cardId).exportSite();
+          if (!input.beforeMove) activeOf(input.cardId);
+          const snapshot = await backendOf(input.cardId, input.beforeMove).exportSite();
           if (snapshot === null)
             throw new PluginError(
               "invalid",

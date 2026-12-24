@@ -188,6 +188,8 @@ export const KV_FATES = {
   /** Whom an owner blocked on which Site. The IDs hold because their key moves too. */
   "site-block": "moves",
   "cf-kv": "account",
+  /** Until when Cloudflare keeps the data of a Site that moved to a machine. Another account has none. */
+  "moved-sites": "account",
   "carried-ingress": "account",
   /** Credentials of lost computers that Cloudflare must still end. */
   "join-orphan": "account",

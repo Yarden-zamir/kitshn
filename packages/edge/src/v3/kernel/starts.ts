@@ -68,7 +68,9 @@ const endJobs = (sql: SqlStorage, jobs: readonly { job: string }[], summary: str
 /** Runs in the transaction that uses the approval up. */
 export function beginStart(
   sql: SqlStorage,
-  start: Pick<StartRow, "card_id" | "op" | "caller" | "plan" | "live" | "approval">,
+  start: Pick<StartRow, "card_id" | "op" | "caller" | "plan" | "live" | "approval"> & {
+    readonly job?: string | undefined;
+  },
   now: number,
 ): StartRow {
   requireNoneOpened(sql, start.card_id);
@@ -81,7 +83,7 @@ export function beginStart(
       `INSERT INTO deploy_starts(card_id,job,op,caller,plan,live,approval,state,at)
        VALUES (?,?,?,?,?,?,?,'staging',?) RETURNING *`,
       start.card_id,
-      crypto.randomUUID(),
+      start.job ?? crypto.randomUUID(),
       start.op,
       start.caller,
       start.plan,

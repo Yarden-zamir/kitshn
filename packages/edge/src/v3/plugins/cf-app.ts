@@ -44,6 +44,7 @@ import {
   callOp,
   onCard,
   readWorkload,
+  stillAllowed,
   type PluginCard,
   type CardReader,
   type Plugin,
@@ -614,13 +615,14 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         shows: { cardId: REMOVES },
         after: lost("The Worker script and its KV namespaces go for good."),
         beforeAsk: ({ cardId }) => void scriptOf(cardId),
-        async run(_context, input) {
+        async run(context, input) {
           await retireWorker(
             config.api,
             config.accountId,
             config.kv,
             input.cardId,
             scriptOf(input.cardId).script,
+            () => stillAllowed(context),
           );
           return {};
         },
@@ -713,11 +715,14 @@ export async function retireWorker(
   kv: CfKvStore | undefined,
   cardId: CardId,
   script: string,
+  /** Runs before each deletion after the first. An error stops it there, and the same call goes on later. */
+  before?: () => void,
 ): Promise<void> {
   const namespaces = kv?.list(cardId) ?? [];
   await deleteScript(api, accountId, script);
   for (const { name, namespaceId } of namespaces) {
     if (kv?.get(cardId, name) !== namespaceId) continue;
+    before?.();
     try {
       await api.call("DELETE", `/accounts/${accountId}/storage/kv/namespaces/${namespaceId}`);
     } catch (error) {

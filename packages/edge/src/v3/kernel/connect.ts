@@ -76,6 +76,7 @@ import {
   isRelease,
   speaksEventJobs,
   speaksSiteCalls,
+  speaksSiteMoves,
   speaksUpdateReceipt,
   speaksIdentityProjection,
   speaksCopies,
@@ -2723,10 +2724,11 @@ export class ConnectBridge {
   }
 
   /** Every machine updates itself, so this only covers a call that comes before that. */
-  requireSiteCalls(placeId: CardId, active: ActiveConfig): void {
+  requireSiteCalls(placeId: CardId, active: ActiveConfig, moves = false): void {
     const socket = this.socketOf(placeId);
-    const asks = KITSHN_FEATURES.some((feature) => active[feature] !== undefined);
-    if (asks && socket !== null && !speaksSiteCalls(socket.attachment.protocol ?? ""))
+    const asks = moves || KITSHN_FEATURES.some((feature) => active[feature] !== undefined);
+    const speaks = moves ? speaksSiteMoves : speaksSiteCalls;
+    if (asks && socket !== null && !speaks(socket.attachment.protocol ?? ""))
       throw new PluginError(
         "offline",
         `The machine ${placeId} gets its update of kitshn first. Try again in a few minutes.`,

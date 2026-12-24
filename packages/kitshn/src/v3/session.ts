@@ -12,7 +12,10 @@ import {
   PASS_PARAM,
   KEEPALIVE_MS,
   SESSION_CLOSE,
+  SILENT_KEEPALIVES,
+  STREAM_WINDOW_BYTES,
   STREAM_WINDOW_EXTRA,
+  STREAM_WINDOW_MAX_BYTES,
   SessionFrameError,
   decodeFrame,
   encodeFrame,
@@ -119,6 +122,15 @@ export const webSocket: OpenSocket = (url, headers, events) => {
   };
 };
 
+/** The code of a connection that broke with no close frame. */
+const LOST = 1006;
+/**
+ * Whether the same work can go on over a new Session: the connection broke, or the machine updates, restarts or lost
+ * kitshn for a moment. No other Session gets past these three.
+ */
+const isPassing = (code: number) =>
+  code !== SESSION_CLOSE.pass && code !== SESSION_CLOSE.revoked && code !== SESSION_CLOSE.protocol;
+
 /** What one close code of a Session means to the caller. */
 export function closeText(code: number, reason: string): string {
   const what =
@@ -137,7 +149,14 @@ export function closeText(code: number, reason: string): string {
 }
 
 /** A Session that ended before its work did, or never opened. */
-export class SessionError extends CliError {}
+export class SessionError extends CliError {
+  /** Whether the work can go on over a new Session. */
+  readonly passing: boolean;
+  constructor(message: string, passing = false) {
+    super(message);
+    this.passing = passing;
+  }
+}
 
 /** The longest stdin frame. A smaller frame leaves room for other streams between the frames of a large write. */
 const FRAME_BYTES = 64 * 1024;
@@ -264,6 +283,100 @@ export class StreamWaiters {
   }
 }
 
+/** At most this many streams of a process are wider than 1 MiB, so all its wide windows hold at most 48 MiB more. */
+const WIDE_STREAMS = 16;
+let wideStreams = 0;
+/** A window stays wider when the stream got faster by this factor. */
+const WORTH = 1.25;
+/** After this long, a stream measures again, because the line and its other traffic change. */
+const REST_MS = 10_000;
+
+/**
+ * How far ahead of the receiver the sender of one stream may go. On a line that is already full, a wider window only
+ * makes a queue, and every other Session of that line waits in it (#930). So the receiver doubles the window, measures
+ * how fast the bytes come now, and takes the step back when that gained too little.
+ */
+class StreamWindow {
+  #size = STREAM_WINDOW_BYTES;
+  /** `settle`: the bytes on their way still came at the old size. `rest`: the size stays until `#restUntil`. */
+  #phase: "settle" | "measure" | "rest" = "settle";
+  /** The bytes until the next step. */
+  #left = STREAM_WINDOW_BYTES;
+  #since = 0;
+  #restUntil = 0;
+  /** The bytes for each ms at the last smaller size, or null before the first measure. */
+  #before: number | null = null;
+  /** The credit that a new size still adds, or takes back from the next bytes. */
+  #change = 0;
+
+  /** The credit to give back for `bytes` that the receiver took. */
+  taken(bytes: number, now: number): number {
+    this.#left -= bytes;
+    if (this.#left <= 0 && now >= this.#restUntil) this.#step(now);
+    const credit = bytes + this.#change;
+    this.#change = Math.min(credit, 0);
+    return Math.max(credit, 0);
+  }
+
+  #step(now: number) {
+    if (this.#phase === "settle") {
+      this.#phase = "measure";
+      this.#since = now;
+    } else if (this.#phase === "rest") {
+      // Starts one size below, so a line that got shorter or fuller gets a smaller window again.
+      this.#before = null;
+      this.resize(this.#size / 2);
+      this.#phase = "settle";
+    } else {
+      const speed = this.#size / Math.max(now - this.#since, 1);
+      const worth = this.#before === null || speed >= this.#before * WORTH;
+      this.#before = speed;
+      if (worth && this.resize(this.#size * 2)) this.#phase = "settle";
+      else {
+        if (!worth) this.resize(this.#size / 2);
+        this.#phase = "rest";
+        this.#restUntil = now + REST_MS;
+      }
+    }
+    this.#left = this.#size;
+  }
+
+  resize(size: number): boolean {
+    if (size < STREAM_WINDOW_BYTES || size > STREAM_WINDOW_MAX_BYTES) return false;
+    const wide = Number(size > STREAM_WINDOW_BYTES) - Number(this.#size > STREAM_WINDOW_BYTES);
+    if (wideStreams + wide > WIDE_STREAMS) return false;
+    wideStreams += wide;
+    this.#change += size - this.#size;
+    this.#size = size;
+    return true;
+  }
+}
+
+/** The windows that one side of a Session gives its streams. */
+export class StreamWindows {
+  readonly #streams = new Map<number, StreamWindow>();
+
+  /** The `credit` that widens a new stream from `INITIAL_CREDIT_BYTES`. */
+  open(stream: number): number {
+    this.close(stream);
+    this.#streams.set(stream, new StreamWindow());
+    return STREAM_WINDOW_EXTRA;
+  }
+
+  taken(stream: number, bytes: number, now = performance.now()): number {
+    return this.#streams.get(stream)?.taken(bytes, now) ?? bytes;
+  }
+
+  close(stream: number) {
+    this.#streams.get(stream)?.resize(STREAM_WINDOW_BYTES);
+    this.#streams.delete(stream);
+  }
+
+  closeAll() {
+    for (const stream of this.#streams.keys()) this.close(stream);
+  }
+}
+
 export class Session {
   readonly diagnostics: SessionDiagnostics | undefined;
   #closing = false;
@@ -276,7 +389,10 @@ export class Session {
   /** What this client may still send on each stream; a stream starts with `INITIAL_CREDIT_BYTES`. */
   readonly #credit = new Map<number, number>();
   readonly #waiters = new StreamWaiters();
+  readonly #windows = new StreamWindows();
   #keepalive: ReturnType<typeof setInterval> | undefined;
+  /** The keepalives that this client sent since it last heard the machine. */
+  #silent = 0;
   #end: { readonly code: number; readonly reason: string } | null = null;
   #nextStream = 1;
   readonly #ended: Promise<{ readonly code: number; readonly reason: string }>;
@@ -353,9 +469,10 @@ export class Session {
           if (phase === "open") return session!.#closed(code, reason);
           // 1006 before the nonce: the dial failed (no HTTP 101). After `nonce` (phase `ready`), the socket already
           // upgraded and the daemon may have redeemed the Pass, so probing the relay would only see a spent Pass.
-          if (code !== 1006 || phase !== "nonce") return reject(new SessionError(closeText(code, reason)));
+          if (code !== 1006 || phase !== "nonce")
+            return reject(new SessionError(closeText(code, reason), isPassing(code)));
           void problem(failure).then(
-            (text) => reject(new SessionError(text)),
+            (text) => reject(new SessionError(text, isPassing(code))),
             (error: unknown) => reject(new SessionError(errorText(error))),
           );
         },
@@ -391,6 +508,7 @@ export class Session {
   off(stream: number) {
     this.#streams.delete(stream);
     this.#credit.delete(stream);
+    this.#windows.close(stream);
     this.#waiters.wake(stream);
   }
 
@@ -400,9 +518,15 @@ export class Session {
     this.diagnostics?.frame(frame, true, this.#socket.bufferedAmount);
   }
 
-  /** Gives the machine `bytes` more credit on `stream`, after this client took them. */
-  grant(stream: number, bytes: number) {
+  /** Gives the machine new credit on `stream`, after this client took `taken` bytes. */
+  grant(stream: number, taken: number) {
+    const bytes = this.#windows.taken(stream, taken);
     if (bytes > 0) this.send({ channel: "credit", stream, bytes });
+  }
+
+  /** Opens the window of a new stream, so the machine may send more than `INITIAL_CREDIT_BYTES` ahead. */
+  widen(stream: number) {
+    this.send({ channel: "credit", stream, bytes: this.#windows.open(stream) });
   }
 
   /** Sends `bytes` as `stdin` on `stream`, within the credit of the stream. Rejects when the Session or the stream ends. */
@@ -427,14 +551,25 @@ export class Session {
   close(code: number = SESSION_CLOSE.ended, reason = "") {
     if (this.#end !== null || this.#closing) return;
     this.#closing = true;
+    // Now, as the process can end before the socket says that it closed.
+    this.diagnostics?.close(code, true);
     this.#socket.close(code, reason);
   }
 
   #start() {
-    this.#keepalive = setInterval(() => this.send({ channel: "keepalive", stream: 0 }), KEEPALIVE_MS);
+    this.#keepalive = setInterval(() => {
+      if (this.#silent < SILENT_KEEPALIVES) {
+        this.#silent += 1;
+        return this.send({ channel: "keepalive", stream: 0 });
+      }
+      // Nobody answers a close either, so the Session ends here at once.
+      this.#closed(LOST, "the machine went silent");
+      this.#socket.close();
+    }, KEEPALIVE_MS);
   }
 
   #receive(bytes: Uint8Array) {
+    this.#silent = 0;
     let frame: SessionFrame;
     try {
       frame = decodeFrame(bytes);
@@ -460,8 +595,10 @@ export class Session {
   }
 
   #closed(code: number, reason: string) {
+    if (this.#end !== null) return;
     this.#end = { code, reason };
     clearInterval(this.#keepalive);
+    this.#windows.closeAll();
     this.#waiters.wakeAll();
     this.diagnostics?.close(code, this.#closing);
     this.#resolveEnded(this.#end);
@@ -585,7 +722,7 @@ export async function pumpJob(session: Session, io: JobIo): Promise<JobExit> {
     });
   });
   // The machine may send `STREAM_WINDOW_BYTES` ahead, not only `INITIAL_CREDIT_BYTES`.
-  session.grant(0, STREAM_WINDOW_EXTRA);
+  session.widen(0);
   const stop = new AbortController();
   // A failed source (a `tar` that exits non-zero) fails the Job: the Session closes without the `close` of stream 0,
   // so the machine never takes a cut input as whole, and the error of the source is the error of the Job.
@@ -597,7 +734,7 @@ export async function pumpJob(session: Session, io: JobIo): Promise<JobExit> {
           throw error;
         });
   const ended = session.ended.then(({ code, reason }) => {
-    throw new SessionError(closeText(code, reason));
+    throw new SessionError(closeText(code, reason), isPassing(code));
   });
   const result = await Promise.race([exit, ended, stdinFailed]).then(
     (value) => ({ value }),
@@ -699,7 +836,7 @@ export function bridgeDial(
   });
   session.send({ channel: "dial", stream, port });
   // After the `dial`, which starts the credit of the stream afresh on the machine.
-  session.grant(stream, STREAM_WINDOW_EXTRA);
+  session.widen(stream);
   socket.on("data", (bytes) => {
     socket.pause();
     writes = writes

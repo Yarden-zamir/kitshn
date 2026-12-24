@@ -486,6 +486,7 @@ export interface DeployPluginConfig {
     readonly dispatch: (
       repoId: string,
       branch: string | null,
+      allowed: () => void,
     ) => Promise<{ repo: string; branch: string; url: string }> | null;
   };
 }
@@ -2101,7 +2102,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             );
             return { mode: "machine" as const, ...started };
           }
-          const dispatched = way.repoId === null ? null : config.redeploy!.dispatch(way.repoId, way.branch);
+          const dispatched =
+            way.repoId === null
+              ? null
+              : config.redeploy!.dispatch(way.repoId, way.branch, () => stillAllowed(context));
           if (dispatched !== null) return { mode: "github-dispatch" as const, ...(await dispatched) };
           return { mode: "cli-required" as const, command: way.command };
         },

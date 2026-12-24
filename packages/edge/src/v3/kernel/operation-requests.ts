@@ -59,6 +59,8 @@ export interface OperationHooks {
   enabled: Kernel["enabled"];
   stage: Kernel["stage"];
   browser?: Kernel["browser"];
+  /** For a call that runs and only takes access away: a Pause does not end its approvals. */
+  goesOnPaused?: boolean;
   /** Current Sessions authority digest, including the membership generation. Null disables device methods. */
   keyAuthority?(leaf: MemberId): string | null;
   /** Resolve only explicitly authorized provider Members for these exact parameters. */
@@ -207,7 +209,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         projection.review.op !== op ||
         projection.identity.memberId !== origin.caller ||
         !currentIdentity(s.sql, projection.identity) ||
-        pauseModeOf(s.sql) !== "off"
+        (!hooks.goesOnPaused && pauseModeOf(s.sql) !== "off")
       )
         return null;
       const { spec, readers, app, lent = [] } = projection.review;
@@ -266,8 +268,8 @@ export function operationKernel(hooks: OperationHooks): Kernel {
 export type SeveralCall = Describing & {
   readonly tryOut?: (() => Graph) | undefined;
   readonly beforeAsk?: ((asks: boolean) => void) | undefined;
-  /** For a call that only reads stored values: which ones it would get now (`OpBase.readsValues`). */
-  readonly values?: (() => string) | undefined;
+  /** For a call that only reads stored values: their version now, and where they come from (`OpBase.readsValues`). */
+  readonly reads?: (() => { readonly revision: string; readonly sources: string }) | undefined;
   /** The app of a deploy. */
   readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
 };
@@ -317,7 +319,14 @@ export function gateSeveral(
   // Another attempt of the run is the same request.
   const { attempt: _attempt, ...run } = asks ?? {};
   // `before` compares the parts of the card, and only until the deploy starts.
-  const said = { ...call, oneUse: true, ...(app && bindsOf(op).untilStart ? { fields: [] } : {}) };
+  const reads = call.reads?.();
+  const values = reads && reads.revision + " " + reads.sources;
+  const said = {
+    ...call,
+    ...(reads ? { sources: reads.sources } : {}),
+    oneUse: true,
+    ...(app && bindsOf(op).untilStart ? { fields: [] } : {}),
+  };
   const project = (finished?: Graph): Projection => ({
     identity: projectIdentity(caller),
     review: {
@@ -338,7 +347,6 @@ export function gateSeveral(
   if (!kernel.enabled() || !currentIdentity(sql, projection.identity))
     throw new OpFailure("refused", "Identity operations are unavailable.");
   const adapter = requestAdapter(s, kernel, { identity: projection.identity, login: hooks.login });
-  const values = call.values?.();
   if (values !== undefined && caller.memberId !== EVERYONE_MEMBER_ID) {
     const id = adapter.ran({ op, argsHash: call.hash });
     const ran = id && operationReference(sql, id);
@@ -387,6 +395,7 @@ export function gateSeveral(
   const { spec } = operationReference(sql, id)!.review;
   const same =
     canonicalJson(spec.requirements) === canonicalJson(call.requirements) &&
+    spec.sources === reads?.sources &&
     // The run compares such a change of the map with what it really did.
     (COMPARES_MAP.has(op) || saysOnPage(spec) === saysOnPage(projection.review.spec));
   if (!same) return again();
@@ -457,8 +466,9 @@ export function deployRequests(hooks: OperationHooks) {
           caller,
         )
         .toArray()[0]?.place,
-    /** Whether a deploy that started on this request may still go live. */
-    holds: (id: string) => requests().holds(id),
+    /** Whether a call that runs on this request, such as a deploy that started, may still go on. */
+    holds: (id: string, goesOnPaused = false) =>
+      requestMaintenance(sessions, operationKernel({ ...hooks, goesOnPaused })).holds(id),
     confirm: (id: string) => requests().confirm(id),
   };
 }

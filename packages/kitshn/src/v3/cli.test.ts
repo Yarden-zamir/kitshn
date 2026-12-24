@@ -1404,7 +1404,10 @@ export default defineApps({
   });
 
   /** Deploys a Site whose release has the state `stateAt(ms)` after so much waiting. */
-  async function deployUntil(stateAt: (waited: number) => string) {
+  async function deployUntil(
+    stateAt: (waited: number) => string,
+    copying: (waited: number) => number = () => 0,
+  ) {
     files({
       "kitshn.recipe.ts": recipe(`{ board: site({ card: "board", output: "dist" }) }`),
       "dist/index.html": "hi",
@@ -1421,7 +1424,11 @@ export default defineApps({
             : call.path === "/op/release.activate"
               ? stateAt(waited) === "refused"
                 ? refuse("The approved release changed.", "refused")
-                : run({ ...release, state: stateAt(waited) })
+                : run({
+                    ...release,
+                    state: stateAt(waited),
+                    ...(copying(waited) ? { copying: copying(waited) } : {}),
+                  })
               : run({}),
     );
     const code = await runCli(["deploy"], {
@@ -1441,6 +1448,18 @@ export default defineApps({
     const { code, waited, message } = await deployUntil((ms) => (ms < 30_000 ? "routing" : "confirmed"));
     expect([code, message.split(WAITS).length - 1]).toEqual([EXIT.ok, 1]);
     expect(waited).toBeLessThan(35_000);
+  });
+
+  it("waits as long as files go to the machine, and then as long as ever for the address", async () => {
+    const minutes = 10 * 60_000;
+    const { code, waited, message } = await deployUntil(
+      (ms) => (ms < minutes ? "staging" : ms < minutes + 30_000 ? "routing" : "confirmed"),
+      (ms) => (ms < minutes / 2 ? 2 : ms < minutes ? 1 : 0),
+    );
+    expect(code, message).toBe(EXIT.ok);
+    expect(waited).toBeGreaterThan(minutes);
+    // Each number once.
+    for (const left of [2, 1]) expect(message.split(`Files left: ${left}.`)).toHaveLength(2);
   });
 
   it("says nothing of a wait when the address answers at once, and passes a refusal on at once", async () => {

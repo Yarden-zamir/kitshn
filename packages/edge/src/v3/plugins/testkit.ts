@@ -27,6 +27,7 @@ export async function callPlugin(
     readonly preview?: boolean;
     readonly body?: ReadableStream<Uint8Array>;
     readonly start?: Start;
+    readonly authorized?: () => boolean;
   } = {},
 ): Promise<unknown> {
   const registry = createRegistry([plugin]);
@@ -38,6 +39,7 @@ export async function callPlugin(
     now: Date.now(),
     body: options.body ?? null,
     start: options.start ?? memoryStart(live),
+    ...(options.authorized ? { authorized: options.authorized } : {}),
   });
 }
 

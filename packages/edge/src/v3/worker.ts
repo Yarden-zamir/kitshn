@@ -64,6 +64,8 @@ import {
 import { cfAppPlugin, cloudflareApi } from "./plugins/cf-app.ts";
 import type { Plugin, PluginOff } from "./plugins/contract.ts";
 import { activeSiteRevision } from "./kernel/release-store.ts";
+import type { MovingSite } from "./kernel/release.ts";
+import { movedCopy } from "./kernel/site-retention.ts";
 import { NO_FILE } from "@kitshn/core/publish";
 import { deletePrefix, filesPlugin, r2Bucket, type Bucket } from "./plugins/files.ts";
 import { DROPS_PATH } from "kitshn/beam";
@@ -71,7 +73,7 @@ import { sitePlugin } from "./plugins/site.ts";
 import { SiteDO, cloudflareSiteBackend } from "./site/do.ts";
 import type { GoBackReply, GoBackStep } from "./site/go-back.ts";
 import { fileLease, serveDeliveryFile } from "./delivery-file.ts";
-import { SITE_CLOSED, isSiteClosed } from "./shared/site-closed.ts";
+import { MOVES_NOW, SITE_CLOSED, isSiteClosed, isSiteMoving } from "./shared/site-closed.ts";
 import {
   atKitshn,
   routeActiveSite,
@@ -87,6 +89,9 @@ import {
   SITE_ANSWER_HEADER,
   SITE_CALL_HEADER,
   SITE_CALLS_PATH,
+  SITE_FILE_KEY,
+  SITE_FILE_MD5,
+  SITE_MOVE_PATH,
   releaseHeaders,
   INBOUND_ROUTE,
   LOGIN_PASSKEY_PATH,
@@ -525,6 +530,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
           : sitePlugin({
               cards,
               backend: (cardId) => cloudflareSiteBackend(sites, cardId),
+              moved: (cardId) => movedCopy(sql, cardId) !== null,
               machineData: (placeId, cardId, memberId) =>
                 machineSiteData(async (input) => {
                   const bridge = this.deployBridge();
@@ -674,9 +680,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   protected override dispatchWorkflow(
     repoId: string,
     branch: string | null,
+    allowed?: () => void,
   ): Promise<{ repo: string; branch: string; url: string }> | null {
     const app = this.githubApp();
-    return app && dispatchWorkflow(app, repoId, branch);
+    return app && dispatchWorkflow({ ...app, ...(allowed ? { allowed } : {}) }, repoId, branch);
   }
 
   protected override async objectType(key: string): Promise<string | null> {
@@ -746,13 +753,18 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     if (sites !== undefined) await sites.getByName(cardId).closeVisitor(visitorId, blocked);
   }
 
-  protected override async purgeSite(cardId: CardId): Promise<void> {
-    const sites = this.env.SITE_DO;
-    if (sites !== undefined) await sites.getByName(cardId).purgeAll();
+  protected override siteObject(cardId: CardId): MovingSite | null {
+    return (this.env.SITE_DO?.getByName(cardId) as MovingSite | undefined) ?? null;
+  }
+
+  protected override async purgeSite(cardId: CardId, moved = false): Promise<void> {
+    const site = this.env.SITE_DO?.getByName(cardId);
+    await (moved ? site?.dropCopy() : site?.purgeAll());
     const bucket = this.env.BUCKET;
     if (bucket !== undefined) {
       await deletePrefix(r2Bucket(bucket), uploadsPrefix(cardId));
       await deletePrefix(r2Bucket(bucket), siteFilePrefix(cardId));
+      // A Site that moved needs none of these: its machine has the files of each release, and it never comes back here.
       await deletePrefix(r2Bucket(bucket), "site-releases/" + cardId + "/");
     }
   }
@@ -1233,9 +1245,16 @@ const checkedFirst = (open: () => ActiveSiteBackend, check: () => Promise<void>)
   });
 
 /** Pages try again after a 503, and so does whoever sends a webhook. */
-const siteClosed = () =>
+const siteClosed = (error?: unknown) =>
   Response.json(
-    { error: { code: "closed", message: "The app goes back to an earlier time. Try again in a moment." } },
+    {
+      error: {
+        code: "closed",
+        message: isSiteMoving(error)
+          ? MOVES_NOW
+          : "The app goes back to an earlier time. Try again in a moment.",
+      },
+    },
     { status: 503, headers: { "retry-after": "5", "cache-control": "no-store" } },
   );
 
@@ -1375,7 +1394,7 @@ export async function serveHost(
       });
       return await answered.catch((error: unknown) => {
         // The app closed after the kernel answered who calls it.
-        if (isSiteClosed(error)) return siteClosed();
+        if (isSiteClosed(error)) return siteClosed(error);
         throw error;
       });
     }
@@ -1611,6 +1630,43 @@ async function handleMachineSite(
   return marked;
 }
 const NOT_YOUR_SITE = "No Site of this machine.";
+
+/**
+ * The data of a Site that moves to the machine that asks (#912): all keys and rows with the list of files, or one file.
+ * R2 knows the MD5 of each file that arrived in one piece, as every upload does, so the machine can compare its copy.
+ */
+async function serveMove(
+  request: Request,
+  env: V3Env,
+  stub: DurableObjectStub<ProductionKitshnV3>,
+  verify: Verify,
+  rest: string,
+): Promise<Response> {
+  const identity = await verify(request);
+  const [cardId = "", revision = "", uploadId] = rest.split("/");
+  const mayRead =
+    request.method === "GET" &&
+    identity?.verifier === "token" &&
+    (await stub.siteMovesTo(identity.externalId, cardId, revision));
+  if (!mayRead || !env.SITE_DO) return text(NOT_YOUR_SITE, 403);
+  const site = env.SITE_DO.getByName(cardId);
+  const headers = { "cache-control": "no-store" };
+  // The RPC types recurse through `Json`, which TypeScript cannot follow.
+  if (uploadId === undefined)
+    return Response.json(await (site as unknown as SiteDO).exportMove(), { headers });
+  const upload = await site.getUpload(uploadId);
+  // The list that the machine has can be older, and the ID can name another file since then.
+  const same = upload && encodeURIComponent(upload.r2Key) === request.headers.get(SITE_FILE_KEY);
+  const file = same ? await env.BUCKET?.get(upload.r2Key) : null;
+  const md5 = file?.checksums.md5;
+  if (!file || !md5) {
+    await file?.body.cancel();
+    return text("kitshn has no such file with a checksum.", 404);
+  }
+  return new Response(file.body, {
+    headers: { ...headers, [SITE_FILE_MD5]: Buffer.from(md5).toString("hex") },
+  });
+}
 
 /** A drop id as `files.drop_offline` makes it (`crypto.randomUUID`); anything else never reaches the object. */
 const isDropId = (text: string) =>
@@ -2058,6 +2114,8 @@ const routes = {
     if (url.pathname.startsWith(BACKUPS_ROUTE))
       return handleMachineBackups(request, env, stub, verify, url.pathname.slice(BACKUPS_ROUTE.length));
     if (url.pathname === SITE_CALLS_PATH) return handleMachineSite(request, env, stub, verify);
+    if (url.pathname.startsWith(SITE_MOVE_PATH))
+      return serveMove(request, env, stub, verify, url.pathname.slice(SITE_MOVE_PATH.length));
     if (url.pathname === DROPS_PATH || url.pathname.startsWith(`${DROPS_PATH}/`))
       return handleMachineDrops(request, env, stub, verify, url.pathname.slice(DROPS_PATH.length + 1));
     if (url.pathname === COPIES_PATH || url.pathname.startsWith(`${COPIES_PATH}/`))

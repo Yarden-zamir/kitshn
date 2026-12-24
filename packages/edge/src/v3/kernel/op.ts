@@ -794,7 +794,7 @@ export async function runOp(
     const deploys = plugins.registry.ops.get(name)?.op.starts && isRecord(rawInput) && rawInput["cardId"];
     const start = { card_id: deploys as CardId, op: name, caller: caller.memberId };
     const replay = command?.replay(
-      typeof deploys === "string" && findStart(storage.sql, start, now) !== null,
+      typeof deploys === "string" ? findStart(storage.sql, start, now)?.job : undefined,
     );
     if (replay) return replay;
     if (identity?.parentId !== undefined) command?.goesOnWith(identity.parentId);
@@ -1729,7 +1729,7 @@ export function gate(
     tryOut?: (() => Graph) | undefined;
     /** The app of a deploy. */
     deploys?: SeveralCall["deploys"];
-    values?: SeveralCall["values"];
+    reads?: SeveralCall["reads"];
     /** The op's `joins` for this call. */
     joins?: () => readonly MemberId[];
     /** The op's `beforeAsk`: refuses what no approval of this call can grant, before any Ask or approval lookup. */
@@ -1903,6 +1903,7 @@ function askOne(
   const anonymous = caller.memberId === EVERYONE_MEMBER_ID;
   const retry = caller.ask.continuation;
   const hash = anonymous && retry ? fingerprint(call.hash, retry) : call.hash;
+  const sources = call.reads?.().sources;
   const approval =
     anonymous && !retry
       ? null
@@ -1915,6 +1916,7 @@ function askOne(
       callerProvedAt: caller.passkey ? now : 0,
     }) &&
     !versionChanged(storage.sql, decodeSpec(approval.spec)) &&
+    decodeSpec(approval.spec).sources === sources &&
     // The run compares all of such a page with what really happens (`OtherMap`).
     ((call.tryOut !== undefined && COMPARES_MAP.has(call.op)) ||
       saysTheSame(
@@ -1991,6 +1993,7 @@ function askOne(
         personAsks,
         pending,
         ...(repoRun === undefined ? {} : { repoRun }),
+        ...(sources === undefined ? {} : { sources }),
       },
       now,
       command,
@@ -2184,8 +2187,9 @@ async function runPrepared(
     op: call.op.continues ?? name,
     caller: caller.memberId,
   };
-  const found = same && findStart(sql, { ...same, ...deploy }, now);
-  const replay = plugins.command?.replay(!!found);
+  // The plan took its time, and a start lives for a day.
+  const found = same && findStart(sql, { ...same, ...deploy }, Date.now());
+  const replay = plugins.command?.replay(found?.job);
   if (replay) return replay;
   const paused = isPaused(sql);
   // K-1504: during a pause only read ops, self-gated ops (which check Pause themselves), and ops that declare
@@ -2242,7 +2246,11 @@ async function runPrepared(
     : inputsOf(contract, input);
   let started = goesOn ? found : null;
   const begin = (approval: string | null) =>
-    beginStart(sql, { ...same!, plan: deploy!.plan!, live: deploy!.live ?? null, approval }, now);
+    beginStart(
+      sql,
+      { ...same!, plan: deploy!.plan!, live: deploy!.live ?? null, approval, job: plugins.command?.id },
+      now,
+    );
   const covered =
     call.op.withDeploy && !caller.preview && deployCovers(sql, graph, caller, call.requirements, name, now);
   const gated =
@@ -2264,11 +2272,10 @@ async function runPrepared(
             ...(sameCall ? { sameCall } : {}),
             ...(call.op.readsValues
               ? {
-                  values: () =>
-                    fingerprint(
-                      store.getMeta(sql, store.STORES_REVISION_KEY) ?? "",
-                      call.op.readsValues!(call.input, pluginCaller(caller)),
-                    ),
+                  reads: () => ({
+                    revision: store.getMeta(sql, store.STORES_REVISION_KEY) ?? "",
+                    sources: fingerprint(name, call.op.readsValues!(call.input, pluginCaller(caller))),
+                  }),
                 }
               : {}),
             ...(deploy?.plan ? { deploys: { cardId: same!.card_id } } : {}),
@@ -2319,7 +2326,8 @@ async function runPrepared(
     const current = loadGraph(sql);
     const at = Date.now();
     if (started?.approval && !used) return holds(started, current, at);
-    if (gated.id !== null && !used) return plugins.combined?.()?.holds(gated.id) === true;
+    if (gated.id !== null && !used)
+      return plugins.combined?.()?.holds(gated.id, call.op.lowersAccess === true) === true;
     if (!used)
       return (
         unchecked ||
@@ -2718,6 +2726,8 @@ export interface Describing {
   again?: boolean;
   release?: AskSpec["release"];
   sameCall?: string;
+  /** A read of values: where they come from (`OpBase.readsValues`), as a digest. */
+  sources?: string;
   fields?: AskSpec["fields"];
   publish?: AskSpec["publish"];
   oneUse?: boolean;
@@ -2791,6 +2801,7 @@ export function describeAsk(
     ...(release ? { release } : {}),
     ...(ask.fields ? { fields: ask.fields } : {}),
     ...(ask.sameCall ? { sameCall: ask.sameCall } : {}),
+    ...(ask.sources ? { sources: ask.sources } : {}),
     ...(ask.publish ? { publish: ask.publish } : {}),
     ...(ask.wire ? { wire: ask.wire } : {}),
     ...(ask.requestedWire ? { requestedWire: ask.requestedWire } : {}),
