@@ -14,6 +14,8 @@ afterEach(() => vi.useRealTimers());
 async function race(local: Behavior, tunnel: Behavior, time = 4000, hungProbe = false) {
   const key = await sessionKey();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  let asked = false;
+  let result = "pending";
   const proofs: string[] = [],
     opened: string[] = [],
     active = new Map<string, SocketEvents>();
@@ -34,6 +36,7 @@ async function race(local: Behavior, tunnel: Behavior, time = 4000, hungProbe = 
             close();
             return;
           }
+          asked = true;
           events.text(JSON.stringify({ type: "nonce", nonce: "fixture" }));
           if (how === "close") close();
         },
@@ -48,7 +51,6 @@ async function race(local: Behavior, tunnel: Behavior, time = 4000, hungProbe = 
       close,
     };
   };
-  let result = "pending";
   const promise = Session.open(grant, key, { kind: "direct", headers: {} }, socket, async (f) =>
     hungProbe ? new Promise<string>(() => {}) : (f ?? "no reason"),
   ).then(
@@ -61,8 +63,11 @@ async function race(local: Behavior, tunnel: Behavior, time = 4000, hungProbe = 
     },
   );
   await vi.advanceTimersByTimeAsync(Math.min(time, 1000));
-  // The proof takes real time, which the fake clock would skip.
-  for (let i = 0; i < 20; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+  // The proof takes real time, which the fake clock would skip, and a busy computer needs more of it.
+  for (const end = performance.now() + 4000; performance.now() < end;) {
+    if (!asked || proofs.length > 0 || result !== "pending") break;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
   await vi.advanceTimersByTimeAsync(Math.max(time - 1000, 0));
   for (let i = 0; i < 20 && result === "pending"; i++)
     await new Promise<void>((resolve) => setImmediate(resolve));
