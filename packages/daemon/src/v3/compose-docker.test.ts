@@ -38,6 +38,8 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("a Compose app on a real Doc
       const cardId = C(`kitshn-test-${strategy}-${build ? "build" : "image"}`);
       const port = await freePort();
       const at = (input: unknown) => ({ cardId, caller: owner, input });
+      // A volume without a name. A blue/green deploy leaves the one of the slot before, because it can hold data.
+      const nameless = strategy === "recreate" ? ", /nameless" : "";
 
       /** Each start of the app writes its release into each of its folders, as root. Then it serves all of them. */
       const deploy = (release: string) =>
@@ -51,7 +53,7 @@ services:
     init: true
     command: [/busybox, sh, -c, "for each in ${FOLDERS.join(" ")}; do /busybox mkdir -p /$$each/deep; echo ${release} >> /$$each/deep/log; done; exec /busybox httpd -f -p 80 -h /"]
     ports: ["127.0.0.1:\${KITSHN_PORT}:80"]
-    volumes: [./data:/data, ./state:/state, named:/named, /anonymous${build ? ", ./config:/config:ro" : ""}]
+    volumes: [./data:/data, ./state:/state, named:/named${nameless}${build ? ", ./config:/config:ro" : ""}]
 volumes: { named: {} }
 `,
             files: build ? { Dockerfile: `FROM ${IMAGE}\n`, "config/release": release } : {},
