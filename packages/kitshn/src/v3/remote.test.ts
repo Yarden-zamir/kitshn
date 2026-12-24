@@ -317,8 +317,20 @@ describe("kitshn run", () => {
     const machine = fakeMachine(() => ({}));
     const argv = ["run", "box", "--timeout", "0.01", "--", "sleep", "60"];
     expect(await cli(argv, (call) => machine.grant(call), machine)).toBe(EXIT.remote);
-    expect(lines.at(-1)).toContain("timed out after 0.01 s");
+    expect(lines.at(-1)).toContain("timed out after 0.01 s. This told the machine to stop Job job-1.");
+    expect(lines.at(-1)).toContain("kitshn jobs place-1 job-1\n");
+    expect(lines.at(-1)).toContain("--detach");
     expect(machine.sessions).toHaveLength(1);
+  });
+
+  it("says what a lost Session means for the Job", async () => {
+    const machine = fakeMachine(() => ({ ready: (session) => session.close(1006) }));
+    const argv = ["run", "box", "--", "sleep", "60"];
+    expect(await cli(argv, (call) => machine.grant(call), machine)).toBe(EXIT.remote);
+    expect(lines.at(-1)).toContain(
+      "The machine stops Job job-1 once it notices, but nobody confirmed that here.",
+    );
+    expect(lines.at(-1)).toContain("kitshn jobs place-1 job-1\n");
   });
 
   it.each(
