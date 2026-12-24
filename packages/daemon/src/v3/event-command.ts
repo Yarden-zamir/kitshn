@@ -178,6 +178,7 @@ export function commandHandler(
     const { secrets, secretKeys, repo } = run.credentials;
     const { handler, event, execution } = lease;
     if (handler.kind !== "command") throw new Error(`the command runner got a ${handler.kind} handler`);
+    const maskValues = secretValuesOf(secrets, secretKeys);
     const start = async (cwd: string, commit: Commit, log?: PrintedLog): Promise<RunEnd> => {
       const vars = eventVars(secrets, { ...lease, file, commit });
       if (signal.aborted) throw new Error("the run stopped before its command started");
@@ -190,7 +191,7 @@ export function commandHandler(
         cwd,
         env: { ...daemonEnv(), ...vars },
         stdin: false,
-        maskValues: secretValuesOf(secrets, secretKeys),
+        maskValues,
         endsWithDaemon: true,
         // Its checkout goes, and the token for its files comes, only when nothing of it runs any more.
         ...(namesCommit(event.type) ? { leavesNothing: true } : {}),
@@ -218,7 +219,7 @@ export function commandHandler(
       async (folder, commit) => {
         // The fetch and the checkout take a while, and a newer commit can have canceled this run meanwhile.
         if ((await run.heartbeat()) !== "ok") throw new Error("the run stopped before its command started");
-        const log = new PrintedLog(folder);
+        const log = new PrintedLog(folder, maskValues);
         const end = await start(folder, { ...named, sha: commit }, log);
         const { files } = lease;
         const { tag } = named;

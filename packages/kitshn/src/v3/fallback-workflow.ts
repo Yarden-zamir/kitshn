@@ -1,5 +1,6 @@
 // What the workflow of a `fallback` lacks (events/fallback). GitHub refuses to start one without the trigger
-// `workflow_dispatch` or with an input that it does not name, and that would show only on the day without a machine.
+// `workflow_dispatch`, with an input that it does not name or without one that it requires, and that would show only on
+// the day without a machine.
 import type { SubscriptionSpec } from "@kitshn/core";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -32,8 +33,14 @@ export async function workflowLacks(text: string, on: SubscriptionSpec["on"]): P
     return "a form that YAML can read";
   }
   const has = (name: string) => namesOf(events).includes(name);
-  const inputs = namesOf(field(field(events, "workflow_dispatch"), "inputs"));
-  const missing = (INPUTS[on] ?? []).filter((name) => !inputs.includes(name));
+  const inputs = field(field(events, "workflow_dispatch"), "inputs");
+  const sent = INPUTS[on] ?? [];
+  const missing = sent.filter((name) => !namesOf(inputs).includes(name));
+  const required = Object.entries(isRecord(inputs) ? inputs : {}).flatMap(([name, input]) =>
+    !sent.includes(name) && field(input, "required") === true && field(input, "default") === undefined
+      ? [name]
+      : [],
+  );
   const named = `the input${missing.length === 1 ? "" : "s"} ${and(missing)}`;
   const lacks = [
     ...(!has("workflow_dispatch")
@@ -41,6 +48,9 @@ export async function workflowLacks(text: string, on: SubscriptionSpec["on"]): P
       : missing.length > 0
         ? [named]
         : []),
+    ...(required.length > 0
+      ? [`a default for ${and(required)}, which it requires and kitshn does not send`]
+      : []),
     ...(on === "github.pr_synced" && !has("pull_request")
       ? ["the trigger pull_request, which checks the pull requests of strangers"]
       : []),

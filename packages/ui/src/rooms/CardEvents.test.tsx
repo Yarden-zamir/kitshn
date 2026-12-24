@@ -153,11 +153,15 @@ describe("the events of a card", () => {
     await userEvent.click(within(rows[5]!).getByRole("button", { name: "Run again" }));
     expect(source.replay).toHaveBeenCalledWith("dl-6");
     expect(await screen.findByRole("status")).toHaveProperty("textContent", "The delivery runs again.");
+    // A new run comes, and the old one keeps its end.
     const replayed = await deliveryRows();
-    expect(replayed[5]!.getAttribute("aria-label")).toBe("github.pushed pending");
-    await userEvent.click(within(replayed[0]!).getByRole("button", { name: "Cancel" }));
+    expect([0, 6].map((at) => replayed[at]!.getAttribute("aria-label"))).toEqual([
+      "github.pushed pending",
+      "github.pushed failed",
+    ]);
+    await userEvent.click(within(replayed[1]!).getByRole("button", { name: "Cancel" }));
     expect(source.cancel).toHaveBeenCalledWith("dl-1");
-    expect((await deliveryRows())[0]!.getAttribute("aria-label")).toBe("github.pushed canceled");
+    expect((await deliveryRows())[1]!.getAttribute("aria-label")).toBe("github.pushed canceled");
   });
 
   it("offers no Replay of a delivery of someone else's subscription", async () => {

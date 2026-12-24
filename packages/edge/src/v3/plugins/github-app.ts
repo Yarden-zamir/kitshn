@@ -98,7 +98,9 @@ async function call(
       messageOf(text),
     );
   }
-  return response.status === 204 ? null : await response.json();
+  // 204 has no body, and the 202 of a cancel may have none.
+  const text = await response.text();
+  return text === "" ? null : (JSON.parse(text) as unknown);
 }
 
 const repositoryId = (repoId: string) => {
@@ -311,8 +313,11 @@ export async function dispatchWorkflow(
   workflow = "kitshn.yml",
   inputs?: Readonly<Record<string, string>>,
   tokens: Tokens = new Map(),
+  /** Runs when the token is there, directly before GitHub hears of it. An error stops it. */
+  before?: () => void,
 ) {
   return withRepo(app, repoId, ACTIONS, tokens, async ({ token, name, defaultBranch }) => {
+    before?.();
     const ref = branch ?? defaultBranch;
     const file = encodeURIComponent(workflow);
     const answer = await call(token, "POST", `/repos/${name}/actions/workflows/${file}/dispatches`, {

@@ -102,9 +102,12 @@ class GitHub {
       this.#say(check);
       return Response.json({ id: check.id, html_url: "https://github.com/x" });
     }
-    if (path === `GET /repos/acme/shop/commits/${SHA}/check-runs`)
+    const commit = /^GET \/repos\/acme\/shop\/commits\/([0-9a-f]{40})\/check-runs$/.exec(path)?.[1];
+    if (commit !== undefined)
       return Response.json({
-        check_runs: this.checks.filter(({ name }) => name === query.get("check_name")),
+        check_runs: this.checks.filter(
+          ({ name, head_sha: sha }) => name === query.get("check_name") && sha === commit,
+        ),
       });
     const checkId = /^PATCH \/repos\/acme\/shop\/check-runs\/(\d+)$/.exec(path)?.[1];
     if (checkId !== undefined) {
@@ -131,8 +134,9 @@ class GitHub {
     const [, runId, cancel] = /^\w+ \/repos\/acme\/shop\/actions\/runs\/(\d+)(\/cancel)?$/.exec(path) ?? [];
     const run = this.runs.find(({ id }) => id === Number(runId));
     if (run === undefined) return Response.json({ message: "Not Found" }, { status: 404 });
-    if (cancel !== undefined) Object.assign(run, { status: "completed", conclusion: "cancelled" });
-    return Response.json(ran(run));
+    if (cancel === undefined) return Response.json(ran(run));
+    Object.assign(run, { status: "completed", conclusion: "cancelled" });
+    return new Response(null, { status: 202 });
   }
   #say = ({ status, conclusion, output }: Check) =>
     void this.said.push(`${status === "completed" ? conclusion : status}: ${output.title}`);
@@ -224,8 +228,8 @@ async function sends(object: string, event: string, payload: object) {
   await settle(object);
   return ((await response.json()) as { data: { deliveries: number } }).data.deliveries;
 }
-const tag = (object: string) =>
-  sends(object, "push", { ref: "refs/tags/v1", after: "b".repeat(40), head_commit: { id: SHA } });
+const tag = (object: string, name = "v1", sha = SHA) =>
+  sends(object, "push", { ref: `refs/tags/${name}`, after: "b".repeat(40), head_commit: { id: sha } });
 const push = (object: string, branch = "main") =>
   sends(object, "push", { ref: `refs/heads/${branch}`, after: SHA, pusher: { name: "ann" } });
 
@@ -245,6 +249,29 @@ async function complete(object: string, lease: Lease, end: object | number, prin
   expect(error?.message).toBeUndefined();
   await settle(object);
   return data?.["status"];
+}
+/** "Run again" of a run. Answers the id of the new one. */
+async function again(object: string, deliveryId: string) {
+  const { data, error } = await op(object, ana, "deliveries.replay", { deliveryId });
+  expect(error?.message).toBeUndefined();
+  await settle(object);
+  return data!["deliveryId"] as string;
+}
+async function stop(object: string, deliveryId: string) {
+  expect(await op(object, ana, "deliveries.cancel", { deliveryId })).toMatchObject({ ok: true });
+  await settle(object);
+}
+/** Does `work` once, while GitHub hears a call that `during` takes. */
+function meanwhile(during: (path: string, body: string) => boolean, work: () => Promise<unknown>) {
+  let done = false;
+  vi.stubGlobal("fetch", async (input: string, init: { method: string; body?: string }) => {
+    if (!done && during(input, init.body ?? "")) {
+      done = true;
+      await work();
+    }
+    return github.fetch(input, init);
+  });
+  return () => done;
 }
 const deliveries = async (object: string) =>
   ((await op(object, ana, "deliveries.list", {})).data?.["deliveries"] ?? []) as {
@@ -475,7 +502,7 @@ describe("the check of a commit", () => {
     const first = (await claim(object))!;
     await complete(object, first, 1);
     const [check] = github.checks;
-    const again = (more: object = {}) =>
+    const rerun = (more: object = {}) =>
       sends(object, "check_run", {
         action: "rerequested",
         check_run: { external_id: check!.external_id, head_sha: SHA, ...more },
@@ -488,16 +515,21 @@ describe("the check of a commit", () => {
         repository: { id: 778, full_name: "acme/other", owner: { login: "acme" } },
       }),
     ).toBe(0);
-    expect(await again({ external_id: "x" })).toBe(0);
-    expect(await again()).toBe(1);
-    // It runs already.
-    expect(await again()).toBe(0);
+    expect(await rerun({ external_id: "x" })).toBe(0);
+    expect(await rerun()).toBe(1);
     expect(github.checks).toHaveLength(2);
-    expect(github.checks[1]!.external_id).not.toBe(check!.external_id);
     const second = (await claim(object))!;
-    expect(second).toMatchObject({ deliveryId: first.deliveryId, attempt: 2 });
+    expect(second.deliveryId).not.toBe(first.deliveryId);
+    expect(github.checks.map((each) => each.external_id)).toEqual([first.deliveryId, second.deliveryId]);
+    // It runs already.
+    expect(await rerun({ external_id: second.deliveryId })).toBe(0);
     await complete(object, second, 0);
     expect(github.said.at(-1)).toBe("success: Passed");
+    // The link of each check leads to its own log.
+    for (const { deliveryId } of [first, second]) {
+      const log = await send(object, ana, `/api/jobs/run/${deliveryId}`);
+      expect(await log.json()).toEqual({ cardId: "shop", jobId: `${deliveryId}_1` });
+    }
     // "Re-run all".
     expect(
       await sends(object, "check_suite", { action: "rerequested", check_suite: { head_sha: SHA } }),
@@ -511,6 +543,118 @@ describe("the check of a commit", () => {
     expect((await replay()).error?.message).toBeUndefined();
     await settle(object);
     expect(github.checks).toHaveLength(4);
+  });
+
+  it("starts one run for a webhook that comes twice, also when the first run ended already", async () => {
+    const object = await seed();
+    await tag(object);
+    await complete(object, (await claim(object))!, 0);
+    const check = github.checks[0]!.external_id;
+    const fact = {
+      kind: "again",
+      repo: "acme/shop",
+      owner: "acme",
+      repoId: "777",
+      sha: SHA,
+      check,
+    } as const;
+    const id = crypto.randomUUID();
+    const comes = async () => {
+      const { deliveries: started } = await stub(object).githubWebhook(id, fact);
+      await settle(object);
+      return started;
+    };
+    expect(await comes()).toBe(1);
+    await complete(object, (await claim(object))!, 1);
+    expect(await comes()).toBe(0);
+  });
+
+  it("is red when no machine is there for the run that a person starts on GitHub", async () => {
+    const object = await seed();
+    await tag(object);
+    await complete(object, (await claim(object))!, 0);
+    await restart(object, false);
+    const rerun = { action: "rerequested", check_suite: { head_sha: SHA } };
+    expect(await sends(object, "check_suite", rerun)).toBe(1);
+    expect(github.checks.map(({ conclusion }) => conclusion)).toEqual(["success", "failure"]);
+    expect(github.said.at(-1)).toBe("failure: No machine could run it");
+  });
+
+  it("starts with Re-run all only the runs that showed a check", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-shop", { who: "bob", targetKind: "card", targetId: "shop", level: "use" }));
+      putWire(
+        sql,
+        wire("w-mac", {
+          who: "bob",
+          targetKind: "card",
+          targetId: "mac",
+          level: "control",
+          ops: ["events.run"],
+        }),
+      );
+    });
+    const spec = { ...release, recipe: { ...release.recipe, name: "private" } };
+    expect((await op(object, bob, "subscriptions.create", spec)).error?.message).toBeUndefined();
+    expect(await tag(object)).toBe(2);
+    for (let run = 0; run < 2; run++) await complete(object, (await claim(object))!, 0);
+    expect(github.checks.map(({ name }) => name)).toEqual(["kitshn / release"]);
+    const rerun = { action: "rerequested", check_suite: { head_sha: SHA } };
+    expect(await sends(object, "check_suite", rerun)).toBe(1);
+  });
+
+  it("keeps the end of the first run when its answer got lost and the run starts again", async () => {
+    const object = await seed();
+    await tag(object);
+    const first = (await claim(object))!;
+    github.loses = /PATCH .*check-runs/;
+    await complete(object, first, 0, { log: "FIRST", notes: [] });
+    expect(github.said.at(-1)).toBe("success: Passed");
+    await again(object, first.deliveryId);
+    const second = (await claim(object))!;
+    // The machine repeats the end of the first run, whose answer got lost too.
+    await complete(object, first, 0, { log: "FIRST", notes: [] });
+    await complete(object, second, { _tag: "term", reason: "checkout failed" });
+    expect(github.checks.map(({ conclusion }) => conclusion)).toEqual(["success", "failure"]);
+    expect(github.checks[1]!.output.text).toBeUndefined();
+    await passes(object, MINUTE);
+    await complete(object, first, 0, { log: "FIRST", notes: [] });
+    expect(await runInDurableObject(stub(object), (instance) => instance["printed"].size)).toBe(0);
+  });
+
+  it("stops without a second try when GitHub refuses the check itself, and keeps no claim of a call", async () => {
+    const object = await seed();
+    await tag(object);
+    const lease = (await claim(object))!;
+    github.refuses = {
+      path: /PATCH .*check-runs/,
+      status: 403,
+      message: "Resource not accessible by integration",
+    };
+    const calls = github.count(/check-runs/);
+    await complete(object, lease, 0, { log: "done", notes: [] });
+    expect(github.count(/check-runs/) - calls).toBe(1);
+    const [record] = await inDb(object, (sql) =>
+      sql
+        .exec<{ record: string }>("SELECT record FROM commit_checks")
+        .toArray()
+        .map((row) => row.record),
+    );
+    expect(JSON.parse(record!)).not.toHaveProperty("sent");
+    expect(await checksDue(object)).toEqual([null]);
+  });
+
+  it("goes with a run of before the checks, which never had one", async () => {
+    const object = await seed({ fallback: "build.yml" });
+    await tag(object);
+    const first = (await claim(object))!;
+    await complete(object, first, 1);
+    await inDb(object, (sql) => void sql.exec("DELETE FROM commit_checks"));
+    await restart(object, false);
+    await again(object, first.deliveryId);
+    expect(github.runs).toHaveLength(1);
+    expect(github.said.at(-1)).toMatch(/^in_progress/);
   });
 });
 
@@ -815,5 +959,198 @@ describe("the fallback on GitHub Actions", () => {
     const looks = github.count(/GET .*actions\/runs/);
     for (let minutes = 0; minutes < 12; minutes++) await passes(object, 5 * MINUTE);
     expect(github.count(/GET .*actions\/runs/) - looks).toBeLessThanOrEqual(1);
+  });
+
+  it("starts nothing for a run that somebody stops while the token comes", async () => {
+    const object = await seed(FALLBACK, false);
+    const stopped = meanwhile(
+      (path, body) => path.includes("access_tokens") && body.includes("actions"),
+      async () => {
+        const [run] = await deliveries(object);
+        expect(await op(object, ana, "deliveries.cancel", { deliveryId: run!.id })).toMatchObject({
+          ok: true,
+        });
+      },
+    );
+    await tag(object);
+    expect(stopped()).toBe(true);
+    await passes(object, 6 * MINUTE);
+    expect(github.runs).toEqual([]);
+    expect(github.said.at(-1)).toBe("cancelled: Cancelled");
+  });
+
+  it("stops a workflow that starts in the same moment, and needs no search for it", async () => {
+    const object = await seed(FALLBACK, false);
+    const stopped = meanwhile(
+      (path) => path.endsWith("/dispatches"),
+      async () => {
+        const [run] = await deliveries(object);
+        await op(object, ana, "deliveries.cancel", { deliveryId: run!.id });
+      },
+    );
+    await tag(object);
+    expect(stopped()).toBe(true);
+    expect(github.runs).toMatchObject([{ conclusion: "cancelled" }]);
+    expect(github.count(/GET .*workflows/)).toBe(0);
+  });
+
+  it("starts nothing when somebody pauses kitshn while the token comes, and starts after the Pause", async () => {
+    const object = await seed(FALLBACK, false);
+    const paused = meanwhile(
+      (path, body) => path.includes("access_tokens") && body.includes("actions"),
+      () => op(object, ana, "pause.set", { paused: true }),
+    );
+    await tag(object);
+    expect(paused()).toBe(true);
+    await passes(object, 6 * MINUTE);
+    expect(github.runs).toEqual([]);
+    expect(await op(object, ana, "pause.set", { paused: false })).toMatchObject({ ok: true });
+    await settle(object);
+    expect(github.runs).toHaveLength(1);
+  });
+
+  it("starts nothing for a run that somebody stops while kitshn looks for a lost start", async () => {
+    const object = await seed(FALLBACK, false);
+    github.refuses = { path: /dispatches/, status: 502, message: "unavailable" };
+    await tag(object);
+    github.refuses = null;
+    const [run] = await deliveries(object);
+    const stopped = meanwhile(
+      (path) => path.includes("build.yml/runs"),
+      () => op(object, ana, "deliveries.cancel", { deliveryId: run!.id }),
+    );
+    await passes(object, 6 * MINUTE);
+    expect(stopped()).toBe(true);
+    await passes(object, 6 * MINUTE);
+    expect(github.runs).toEqual([]);
+  });
+
+  it.each([
+    [
+      "the subscriber may not run it any more",
+      (sql: SqlStorage) =>
+        putWire(
+          sql,
+          wire("w-owner", {
+            ops: ["event:github.tagged", "github.mint_token", "events.run", "github.set_check_run"],
+          }),
+        ),
+    ],
+    [
+      "the card belongs to another repository",
+      (sql: SqlStorage) =>
+        putCard(
+          sql,
+          card("shop", { roomId: "team", capabilities: { repo: { repo: "acme/other", repoId: "778" } } }),
+        ),
+    ],
+  ])("starts nothing once %s", async (_, change) => {
+    const object = await seed(FALLBACK, false);
+    github.refuses = { path: /dispatches/, status: 502, message: "not now" };
+    await tag(object);
+    github.refuses = null;
+    await inDb(object, change);
+    await restart(object, false);
+    await passes(object, 6 * MINUTE);
+    await passes(object, 6 * MINUTE);
+    expect(github.runs).toEqual([]);
+    expect(await deliveries(object)).toMatchObject([{ state: "dead" }]);
+  });
+
+  it("stops a workflow that shows up only after the stop", async () => {
+    const object = await seed(FALLBACK, false);
+    github.loses = /dispatches/;
+    await tag(object);
+    const late = github.runs.pop()!;
+    await stop(object, (await deliveries(object))[0]!.id);
+    // It takes GitHub some minutes, as long as `#follow` looks for it.
+    await passes(object, 2 * MINUTE);
+    github.runs.push(late);
+    await passes(object, 2 * MINUTE);
+    await passes(object, 5 * MINUTE);
+    expect(late).toMatchObject({ status: "completed", conclusion: "cancelled" });
+    expect(github.said.at(-1)).toBe("cancelled: Cancelled");
+    expect(await jobs(object)).toMatchObject([{ state: "canceled" }]);
+    expect(await checksDue(object)).toEqual([null]);
+  });
+
+  it("says that GitHub did not stop the workflow, and follows it to its end", async () => {
+    const object = await seed(FALLBACK, false);
+    await tag(object);
+    const message = "Resource not accessible by integration";
+    github.refuses = { path: /cancel/, status: 403, message };
+    await stop(object, (await deliveries(object))[0]!.id);
+    const summary = () => github.checks[0]!.output.summary;
+    expect(summary()).toContain(`It still runs on GitHub Actions, which did not stop it: ${message}`);
+    expect(await jobs(object)).toMatchObject([{ state: "running" }]);
+    github.end("success");
+    await passes(object, 60 * MINUTE);
+    expect(await jobs(object)).toMatchObject([{ state: "canceled" }]);
+    expect(github.said.at(-1)).toBe("cancelled: Cancelled");
+    expect(summary()).not.toContain("still runs");
+    expect(await checksDue(object)).toEqual([null]);
+  });
+
+  it("gives the run that a person starts a workflow of its own, and stops the newer one", async () => {
+    const object = await seed({ ...FALLBACK, concurrency: { mode: "cancel-previous" } }, false);
+    await tag(object);
+    const [first] = await deliveries(object);
+    await tag(object, "v2", "c".repeat(40));
+    expect(github.runs[0]?.conclusion).toBe("cancelled");
+    await passes(object, MINUTE);
+    await again(object, first!.id);
+    await passes(object, MINUTE);
+    expect(github.runs.map((run) => [run.inputs["tag"], run.conclusion])).toEqual([
+      ["v1", "cancelled"],
+      ["v2", "cancelled"],
+      ["v1", null],
+    ]);
+  });
+
+  it("never gives its workflow to a run that somebody starts again", async () => {
+    const object = await seed(FALLBACK, false);
+    await tag(object);
+    const [first] = await deliveries(object);
+    offset += 1000;
+    github.loses = /dispatches/;
+    await tag(object, "v2", "c".repeat(40));
+    github.end("success", github.runs[0]);
+    github.end("failure", github.runs[1]);
+    github.refuses = { path: /build.yml\/runs/, status: 502, message: "temporarily down" };
+    await passes(object, 31_000);
+    expect(github.checks[0]?.conclusion).toBe("success");
+    await again(object, first!.id);
+    expect(github.runs).toHaveLength(3);
+    github.refuses = null;
+    await passes(object, 2 * MINUTE);
+    await passes(object, MINUTE);
+    expect(github.checks.find((each) => each.head_sha === "c".repeat(40))?.conclusion).toBe("failure");
+  });
+
+  it("does not start while the run waits for its room in the queue", async () => {
+    const object = await seed({ ...FALLBACK, concurrency: { mode: "queue" } });
+    await tag(object);
+    const first = (await claim(object))!;
+    await tag(object);
+    for (let minute = 0; minute < 6; minute++) {
+      await op(object, mac, "deliveries.heartbeat", first);
+      await passes(object, MINUTE);
+    }
+    await complete(object, first, 0);
+    expect(await claim(object)).not.toBeNull();
+    expect(github.runs).toEqual([]);
+  });
+
+  it("starts once when the answer got lost and the run shows up minutes later", async () => {
+    const object = await seed(FALLBACK, false);
+    github.loses = /dispatches/;
+    await tag(object);
+    const late = github.runs.pop()!;
+    for (let looks = 0; looks < 4; looks++) await passes(object, MINUTE);
+    expect(github.runs).toEqual([]);
+    github.runs.push(late);
+    await passes(object, 2 * MINUTE);
+    expect(github.runs).toHaveLength(1);
+    expect(github.said.at(-1)).toBe("in_progress: Runs on GitHub Actions");
   });
 });
