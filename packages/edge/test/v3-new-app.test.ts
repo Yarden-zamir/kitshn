@@ -341,7 +341,7 @@ describe("a no of the owner", () => {
     const object = await seed();
     const first = await asked(object, run(1), release("a"));
     await deny(object, first);
-    const no = refused("the owner said no to this app");
+    const no = refused("the owner said no to this");
     expect(await deploy(object, run(1), release("a"))).toMatchObject(no);
     const push = await deploy(object, run(2), release("b"));
     expect(push).toMatchObject(no);

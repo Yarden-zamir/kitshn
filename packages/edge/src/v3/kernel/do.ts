@@ -91,6 +91,8 @@ import {
   siteFile,
   isJsonObject,
   capabilityConfig,
+  deployingRepo,
+  repoIdOf,
   keyMetas,
   externalCapability,
   runtimeCapability,
@@ -1124,10 +1126,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * RPC of the Worker: one GitHub webhook delivery that the Worker proved with its signature (K-2118). It publishes the
-   * fact as a typed event about each `repo` card whose `repoId` is the repo of the delivery: by the numeric id only, so
-   * a rename, a transfer or a new repo with an old name reaches no card. A pull request says whether its author passes
-   * the trust rules of that card. The delivery id of GitHub is the event id, so a redelivery reaches no subscriber
-   * twice. Returns the cards that it reached and the deliveries that it wrote.
+   * fact as a typed event about each card that the repo of the delivery deploys or that is linked to it: by the numeric
+   * id only, so a rename, a transfer or a new repo with an old name reaches no card. A pull request says whether its
+   * author passes the trust rules of that card, else those of another card that is linked to the repo. The delivery id
+   * of GitHub is the event id, so a redelivery reaches no subscriber twice. Returns the cards that it reached and the
+   * deliveries that it wrote.
    */
   githubWebhook(
     deliveryId: string,
@@ -1147,8 +1150,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     let deliveries = 0;
     let budget = false;
     for (const card of graph.cards.values()) {
-      const config = capabilityConfig(card, "repo");
-      if (config === null || config["repoId"] !== fact.repoId) continue;
+      if (repoIdOf(card) !== fact.repoId && deployingRepo(card) !== fact.repoId) continue;
       cards += 1;
       const published =
         fact.kind === "pushed"
@@ -1187,7 +1189,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   headSha: fact.headSha,
                   fork: fact.fork,
                   author: fact.author,
-                  trusted: pullRequestTrusted(fact, this.authorTrust(), repoPolicyFromBody(config, repo)),
+                  trusted: pullRequestTrusted(
+                    fact,
+                    this.authorTrust(),
+                    repoPolicyFromBody(capabilityConfig(card, "repo"), repo) ??
+                      this.repoPolicy(this.ctx.storage.sql, repo),
+                  ),
                 },
                 null,
               );
@@ -2039,7 +2046,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (caller.verifier !== "repo") return { ok: true, caller };
     const moved = this.repoIdRefusal(sql, caller, discovery);
     if (moved !== null) return { ok: false, status: 403, message: moved };
-    const policy = this.repoPolicy(sql, caller);
+    const policy = this.repoPolicy(sql, { repoId: caller.oidcRepoId ?? "", repo: caller.externalId });
     const admitted =
       caller.oidcEvent == null
         ? caller
@@ -2133,8 +2140,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
-  /** The preview policy of the `repo` card of a GitHub run (`repoPolicyFromBody`), or null with none. */
-  private repoPolicy(sql: SqlStorage, caller: typeof ForwardedCaller.Type): RepoPreviewPolicy | null {
+  /** The preview policy of the `repo` card of a GitHub repository (`repoPolicyFromBody`), or null with none. */
+  private repoPolicy(
+    sql: SqlStorage,
+    repo: { readonly repoId: string; readonly repo: string },
+  ): RepoPreviewPolicy | null {
     for (const row of sql.exec<{ config: string }>(
       "SELECT config FROM card_capabilities WHERE capability = 'repo'",
     )) {
@@ -2144,7 +2154,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       } catch {
         continue;
       }
-      const found = repoPolicyFromBody(parsed, { repoId: caller.oidcRepoId ?? "", repo: caller.externalId });
+      const found = repoPolicyFromBody(parsed, repo);
       if (found !== null) return found;
     }
     return null;

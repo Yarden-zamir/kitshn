@@ -4,9 +4,9 @@ import {
   BUILT_IN_EVENTS,
   DEFAULT_HANDLER_TIMEOUT_MS,
   EVERYONE_MEMBER_ID,
+  capabilityConfig,
   HIDDEN_RUN,
   MAX_SUBSCRIPTIONS_PER_MEMBER,
-  capabilityConfig,
   decodeEventOpInput,
   decodeEventPayload,
   eventOps,
@@ -27,9 +27,12 @@ import {
 } from "@kitshn/core";
 import { oneChance, recipeSubscriptions, replacementPlan } from "@kitshn/core/subscription-rules";
 import { decodeOr } from "./decode.ts";
+import { repoRunOf } from "./asks.ts";
+import { askForBuilds, buildsThatLack } from "./builds.ts";
 import { executionContext } from "./events.ts";
 import { unattendedGraph } from "./unattended.ts";
 import { loadGraph } from "./graph.ts";
+import { valueKeys } from "../db/store.ts";
 import { Writer } from "./changes.ts";
 import {
   NO_ASK_HINT,
@@ -46,7 +49,9 @@ import {
 import {
   EventEngine,
   EventError,
+  codeProblem,
   deliveryProblem,
+  eventProblem,
   keySubscriptionProblem,
   manages,
   readsCommand,
@@ -87,6 +92,7 @@ export const subscriberCaller = (memberId: MemberId, cause?: Caller["cause"]): C
   preview: false,
   ask: { ...NO_ASK_HINT, noAsk: true },
   plugin: null,
+  subscriber: true,
   ...(cause === undefined ? {} : { cause }),
 });
 
@@ -165,7 +171,7 @@ export async function runEventOp(
   name: EventOpName,
   rawInput: unknown,
   now: number,
-  plugins: Pick<PluginRun, "events" | "command">,
+  plugins: Pick<PluginRun, "events" | "command" | "askKey">,
 ): Promise<OpOutcome> {
   const runtime = plugins.events;
   if (runtime === undefined) throw new OpFailure("not-found", `No op ${name}: this kitshn has no events.`);
@@ -194,6 +200,8 @@ export async function runEventOp(
       return done(
         await credentials(sql, graph, runtime, caller, input as EventOpInput<"deliveries.credentials">, now),
       );
+    const recipe = name === "subscriptions.replace" && (input as EventOpInput<"subscriptions.replace">);
+    const askMore = recipe && (await askForBuilds(storage, caller, recipe, now, plugins.askKey));
     const apply = () => run(storage, graph, runtime, caller, name, input, now);
     const command = plugins.command;
     const { data, changeId } = command
@@ -204,9 +212,13 @@ export async function runEventOp(
         })
       : apply();
     // A change of a subscription is a change of the map: History records it, and every tab hears it at once.
-    return changeId === null
-      ? done(data)
-      : { result: { ok: true, data }, events: [{ event: { type: "graph.changed", changeId }, to: "all" }] };
+    const changed: OpOutcome["events"] =
+      changeId === null ? [] : [{ event: { type: "graph.changed", changeId }, to: "all" }];
+    const asked = askMore ? await askMore() : null;
+    return {
+      result: { ok: true, data: asked ? { ...(data as object), askId: asked.askId } : data },
+      events: [...changed, ...(asked?.events ?? [])],
+    };
   } catch (error) {
     if (error instanceof EventError) throw new OpFailure(error.code, error.message);
     throw error;
@@ -280,11 +292,9 @@ async function credentials(
       readonly token: string;
       readonly expiresAt: string;
       readonly defaultBranch: string;
+      readonly repo: string;
     };
-    const card = unattendedGraph(sql).cards.get(cardId);
-    const fullName = card === undefined ? undefined : capabilityConfig(card, "repo")?.["repo"];
-    if (typeof fullName !== "string") throw refused(`The repo card ${cardId} names no GitHub repo.`);
-    const { expiresAt, defaultBranch } = token;
+    const { repo: fullName, expiresAt, defaultBranch } = token;
     repo = { fullName, token: token.token, expiresAt, defaultBranch };
   }
   // The runs above awaited, so the lease may have ended meanwhile: its holder gets the credentials, nobody else.
@@ -311,6 +321,33 @@ const summaryOf = (op: string, id: string, spec: SubscriptionSpec) => {
   return `${op} ${id} ${spec.on} ${subject.targetKind}:${subject.targetId}`;
 };
 
+/** Refuses a subscription that nobody may store. `rule`: `eventProblem` leaves the machines to a request (builds.ts). */
+export function validate(
+  sql: SqlStorage,
+  graph: Graph,
+  owner: MemberId,
+  spec: SubscriptionSpec,
+  now: number,
+  rule: typeof eventProblem = subscriberProblem,
+) {
+  const problem = specProblem(spec);
+  if (problem !== null) throw invalid(problem);
+  // Every card may hold its own keys. A vault can be empty, because its keys may come later.
+  const keyless = spec.secrets?.find((id) => {
+    const card = graph.cards.get(id);
+    if (card === undefined) return true;
+    return capabilityConfig(card, "values_meta") === null && valueKeys(sql, id).length === 0;
+  });
+  const lacks =
+    (keyless === undefined ? null : `secrets: ${keyless} holds no keys here.`) ??
+    runOnProblem(graph, spec) ??
+    rule(graph, owner, spec, now) ??
+    keySubscriptionProblem(graph, owner, spec, now) ??
+    uploadSubscriptionProblem(graph, owner, spec, now) ??
+    codeProblem(graph, owner, spec);
+  if (lacks !== null) throw refused(`Refused: ${lacks}`);
+}
+
 function run(
   storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
   graph: Graph,
@@ -321,16 +358,6 @@ function run(
   now: number,
 ): { readonly data: EventOpOutput<EventOpName>; readonly changeId: ChangeId | null } {
   const plain = (data: EventOpOutput<EventOpName>) => ({ data, changeId: null });
-  const validate = (spec: SubscriptionSpec) => {
-    const problem = specProblem(spec);
-    if (problem !== null) throw invalid(problem);
-    const lacks =
-      runOnProblem(graph, spec) ??
-      subscriberProblem(graph, caller.memberId, spec, now) ??
-      keySubscriptionProblem(graph, caller.memberId, spec, now) ??
-      uploadSubscriptionProblem(graph, caller.memberId, spec, now);
-    if (lacks !== null) throw refused(`Refused: ${lacks}`);
-  };
   switch (name) {
     case "events.publish": {
       const input = rawInput as EventOpInput<"events.publish">;
@@ -391,7 +418,7 @@ function run(
         if (!marker || marker.repo !== input.repo || marker.source !== input.source || names.has(marker.name))
           throw invalid("Each desired subscription needs a unique name in this recipe.");
         names.add(marker.name);
-        validate(spec);
+        validate(storage.sql, graph, caller.memberId, spec, now);
       }
       if (own.length - mine.length + names.size > MAX_SUBSCRIPTIONS_PER_MEMBER)
         throw refused(`A Member holds at most ${MAX_SUBSCRIPTIONS_PER_MEMBER} subscriptions.`);
@@ -448,7 +475,7 @@ function run(
         throw invalid(
           "A subscription keeps its event and subject. Subscribe again for another, and delete this one.",
         );
-      validate(spec);
+      validate(storage.sql, graph, caller.memberId, spec, now);
       if (
         old === null &&
         engine.allSubscriptions().filter((sub) => sub.owner === caller.memberId).length >=
@@ -495,6 +522,8 @@ function run(
         manages(graph, { ...caller, passkey }, sub, name, now) &&
         showsSubscription(graph, caller.memberId, sub, now, passkey);
       const all = engine.allSubscriptions();
+      const own = all.filter((sub) => sub.owner === caller.memberId);
+      const lacks = repoRunOf(graph, caller) === undefined ? [] : buildsThatLack(graph, own, now);
       const shown = all.filter((sub) => shows(sub, caller.passkey));
       const locked = caller.passkey
         ? []
@@ -504,6 +533,7 @@ function run(
         ...(locked.length > 0 && {
           locked: [...new Map(locked.map((subject) => [JSON.stringify(subject), subject])).values()],
         }),
+        ...(lacks.length > 0 && { lacks }),
       });
     }
     case "deliveries.list": {

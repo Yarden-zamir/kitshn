@@ -33,6 +33,7 @@ import {
   edgeOpOf,
   runOnProblem,
   specProblem,
+  codeProblem,
   subscriberProblem,
   WAITING_READ,
   triggerUntil,
@@ -763,7 +764,7 @@ describe("offline triggers, reports, the edge runner and notify (events PR B)", 
         handler: { kind: "recipe", repo: "repo", export: "onEnd" },
       } as SubscriptionSpec;
       store.putCard(world.sql, fixture("repo", { roomId: "team" }));
-      expect(subscriberProblem(loadGraph(world.sql), ANA, recipe, NOW)).toContain("names no GitHub repo");
+      expect(codeProblem(loadGraph(world.sql), ANA, recipe)).toContain("names no GitHub repo");
       store.putCard(
         world.sql,
         fixture("repo", { roomId: "team", capabilities: { repo: { repo: "acme/app", repoId: "1" } } }),
@@ -2008,12 +2009,16 @@ describe("a command as a Job", () => {
           leaseOf(run),
           NOW,
           {
+            askKey: new Uint8Array(32),
             events: {
               engine: world.engine,
               isOnline: world.isOnline,
               runAs: async (member, op, input) => {
                 asked.push([member, op, input]);
-                return { result: { ok: true, data: { token: "t0k", expiresAt: "x" } }, events: [] };
+                return {
+                  result: { ok: true, data: { token: "t0k", expiresAt: "x", repo: "ann/site" } },
+                  events: [],
+                };
               },
             },
           },
@@ -2376,6 +2381,7 @@ describe("subscription versions and executions", () => {
     store.putWire(sql, { ...store.getWire(sql, "w-ana")!, id: "w-owner", targetId: KITSHN_ROOM_ID });
     return async (name: EventOpName, input: unknown) => {
       const { result } = await runEventOp(storage, subscriberCaller(ANA), name, input, NOW, {
+        askKey: new Uint8Array(32),
         events: { engine, isOnline },
       });
       if (!result.ok) throw Error("unexpected refusal");
@@ -2397,7 +2403,7 @@ describe("subscription versions and executions", () => {
           name,
           input,
           NOW,
-          { events: { engine: world.engine, isOnline: world.isOnline } },
+          { askKey: new Uint8Array(32), events: { engine: world.engine, isOnline: world.isOnline } },
         );
         if (!result.ok) throw Error("unexpected refusal");
         return result.data;

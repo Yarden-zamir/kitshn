@@ -164,6 +164,8 @@ export interface PluginCaller {
   readonly oidcRunAttempt?: string | null;
   /** The delivery of an `op` handler that makes this call, for an event that the op publishes (K-2106). */
   readonly cause?: { readonly deliveryId: string; readonly depth: number };
+  /** A subscription of a repository calls about its own card: the GitHub number of that repository (`ownRepoId`). */
+  readonly ownRepoId?: string;
 }
 
 export interface OpContext {

@@ -3,22 +3,10 @@ import { CALLBACK_REVISION, eventOps, type SubscriptionSpec } from "@kitshn/core
 import { recipeSubscriptions, replacementPlan } from "@kitshn/core/subscription-rules";
 import { Option, Schema } from "effect";
 import { CliError, fail } from "../cli-error.ts";
-import type { OpClient } from "./client.ts";
-import { AskedError, callData, isRecord, type CliIo } from "./common.ts";
+import { askLink, type OpClient } from "./client.ts";
+import { AskedError, callData, dataOf, isRecord, type CliIo } from "./common.ts";
 import { subscriptionSpecOf, type Apps } from "./recipe.ts";
-import { readState, type CardRef } from "./remote.ts";
-
-/** The cards that hold the GitHub repo `owner/name` (the `repo` capability); by its id too when the run knows it. */
-export function repoCardsOf(cards: readonly CardRef[], repo: string, repoId: string | null): string[] {
-  return cards
-    .filter((card) => {
-      const config = card.configs["repo"];
-      if (!isRecord(config) || typeof config["repo"] !== "string") return false;
-      if (config["repo"].toLowerCase() !== repo.toLowerCase()) return false;
-      return repoId === null || config["repoId"] === undefined || config["repoId"] === repoId;
-    })
-    .map((card) => card.id);
-}
+import { readState } from "./remote.ts";
 
 const decodeList = Schema.decodeUnknownOption(eventOps["subscriptions.list"].output);
 /** The subscriptions that the caller sees. */
@@ -33,17 +21,16 @@ async function listSubscriptions(client: OpClient) {
 
 export type SyncResult = "ok" | "asked" | "failed";
 
-/** Which recipe syncs: the GitHub repo of its inputs, and `recipeSource` (evaluate.ts). */
+/** Which recipe syncs: `recipeSource` (evaluate.ts). */
 export interface RecipeId {
-  readonly repo: { readonly owner: string; readonly name: string };
   readonly source: string;
   readonly revision?: string | undefined;
 }
 
 /**
  * Keeps the subscriptions of `apps` in step. `cards`: the card of each app that this run deployed; the subscriptions
- * of the other apps stay as they are. `machine`: the machine card of a local `kitshn apply`, which marks the
- * subscriptions of a recipe whose repo no card holds. Prints changes only after a successful commit.
+ * of the other apps stay as they are. `machine`: the machine card of a local `kitshn apply`, which marks its
+ * subscriptions, because two machines can apply one recipe. Prints changes only after a successful commit.
  */
 export async function syncSubscriptions(
   client: OpClient,
@@ -58,8 +45,13 @@ export async function syncSubscriptions(
     return await sync(client, io, apps, cards, recipe, machine, held);
   } catch (error) {
     if (!(error instanceof CliError)) throw error;
-    io.err(`kitshn: subscriptions not synced: ${error.message}`);
-    return error instanceof AskedError ? "asked" : "failed";
+    const asked = error instanceof AskedError;
+    io.err(
+      asked
+        ? `kitshn: the subscriptions wait for an approval. The deploy itself is done.\n${error.message}`
+        : `kitshn: subscriptions not synced: ${error.message}`,
+    );
+    return asked ? "asked" : "failed";
   }
 }
 
@@ -79,22 +71,6 @@ async function sync(
     if (!listed.subscriptions.some((each) => each.spec.recipe !== undefined)) return "ok";
   }
   const state = await readState(client);
-  const fullName = `${recipe.repo.owner}/${recipe.repo.name}`;
-  const repoCards = repoCardsOf(state.cards, fullName, io.env["GITHUB_REPOSITORY_ID"] ?? null);
-  if (repoCards.length > 1) {
-    io.err(
-      `kitshn: subscriptions not synced: the cards ${repoCards.join(", ")} all hold ${fullName}; link the repo to one card.`,
-    );
-    return "failed";
-  }
-  const key = repoCards[0] ?? machine;
-  if (key === null) {
-    if (held.size === 0) return "ok";
-    io.err(
-      `kitshn: subscriptions not synced: no card that you see holds ${fullName}. Link the GitHub repo to a card (github.link_repo) and give the deployer view on it.`,
-    );
-    return "failed";
-  }
   if (state.viewerId === "") {
     io.err("kitshn: subscriptions not synced: state.read did not name you.");
     return "failed";
@@ -105,12 +81,7 @@ async function sync(
     const appCard = cards[appKey];
     if (appCard === undefined) continue;
     for (const [name, each] of Object.entries(app.subscriptions ?? {})) {
-      const spec = subscriptionSpecOf(name, each, {
-        appCard,
-        repo: key,
-        source: recipe.source,
-        repoCard: repoCards.length === 1,
-      });
+      const spec = subscriptionSpecOf(name, each, { appCard, machine, source: recipe.source });
       if ("problem" in spec) {
         io.err(`kitshn: subscription ${spec.problem}`);
         return "failed";
@@ -127,7 +98,7 @@ async function sync(
     }
   }
   listed ??= await listSubscriptions(client);
-  const scope = { repo: key, source: recipe.source };
+  const scope = { ...(machine === null ? {} : { repo: machine }), source: recipe.source };
   const mine = recipeSubscriptions(listed.subscriptions, state.viewerId, scope);
   const keep = mine
     .filter((sub) => held.has(sub.spec.recipe!.name) && !deployed.has(sub.spec.recipe!.name))
@@ -138,17 +109,29 @@ async function sync(
     if (isRecord(answer) && Array.isArray(answer["github"]))
       for (const line of answer["github"]) io.err(`kitshn: ${String(line)}`);
   };
-  if (steps.length === 0) {
+  // A share can be missing without a change: it ended, or a machine joined. Only a replacement asks for it.
+  if (steps.length === 0 && !mine.some(({ id }) => listed!.lacks?.includes(id))) {
     sayGitHub(listed);
     return "ok";
   }
-  const answer = await callData(client, "subscriptions.replace", {
+  const replaced = await client.call("subscriptions.replace", {
     ...scope,
     expected: mine.map(({ id, version }) => ({ id, version })),
     keep,
     specs,
   });
+  if (steps.length === 0 && !replaced.ok && "error" in replaced) {
+    // Nothing changed here, so a share that nobody gives is no reason to fail.
+    io.err(`kitshn: some subscriptions cannot run now: ${replaced.error.message}`);
+    sayGitHub(listed);
+    return "ok";
+  }
+  const answer = dataOf(client, "subscriptions.replace", replaced);
   for (const step of steps) io.out(`kitshn: subscription ${step.name}: ${PAST[step.kind]}`);
+  if (isRecord(answer) && typeof answer["askId"] === "string")
+    io.out(
+      `kitshn: one more machine can run the builds after an approval: ${askLink(client.server, answer["askId"])}`,
+    );
   sayGitHub(answer);
   return "ok";
 }

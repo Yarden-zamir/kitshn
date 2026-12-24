@@ -6718,6 +6718,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
     const byName = new Map(data.edgePlugins.map((plugin) => [plugin.name, plugin]));
     expect([...byName.keys()]).toEqual([
       "kernel",
+      "github",
       "secrets",
       "values",
       "stores",
@@ -6787,7 +6788,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       daemonUpgradeEnabled: false,
       storesConfigured: true,
       backupConfigured: false,
-      githubAppConfigured: false,
+      githubAppConfigured: true,
       cloudflareApiConfigured: true,
       connectedMachines: 0,
       totalMachines: 1,

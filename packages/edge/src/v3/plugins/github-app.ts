@@ -275,9 +275,8 @@ export async function dispatchWorkflow(
   workflow = "kitshn.yml",
   inputs?: Readonly<Record<string, string>>,
 ) {
-  const { token, name } = await repoIdToken(app, repoId, ACTIONS);
-  const ref = branch ?? record(await call(token, "GET", `/repos/${name}`))["default_branch"];
-  if (typeof ref !== "string" || ref === "") throw new Error(`GitHub named no default branch of ${name}.`);
+  const { token, name, defaultBranch } = await repoIdToken(app, repoId, ACTIONS);
+  const ref = branch ?? defaultBranch;
   const file = encodeURIComponent(workflow);
   await call(token, "POST", `/repos/${name}/actions/workflows/${file}/dispatches`, {
     ref,
@@ -362,27 +361,29 @@ const ACTIONS = { actions: "write" } as const;
  * K-718, K-819: a token for the repo with this id and only `permissions`, and the repo's current full name from that
  * token. kitshn names the repo by its id, never by a name that a rename or a new repo can take over.
  */
-async function repoIdToken(app: GitHubApp, repoId: string, permissions: Readonly<Record<string, string>>) {
+export async function repoIdToken(
+  app: GitHubApp,
+  repoId: string,
+  permissions: Readonly<Record<string, string>>,
+) {
   const id = repositoryId(repoId);
   const jwt = await appJwt(app);
   // GitHub looks up an installation only by a repo name, so kitshn asks each installation for a token of
   // this id. Only the first 100 installations count; the App has one per owner account (K-811).
   const installations = await call(jwt, "GET", "/app/installations?per_page=100");
   if (!Array.isArray(installations)) throw new Error("GitHub sent no list of installations.");
-  let token: string | null = null;
+  let access: Record<string, unknown> | null = null;
   for (const installation of installations) {
     const installationId = record(installation)["id"];
     if (typeof installationId !== "number") throw new Error("GitHub sent an installation without an id.");
     if (record(installation)["suspended_at"]) continue;
     try {
-      const access = record(
+      access = record(
         await call(jwt, "POST", `/app/installations/${installationId}/access_tokens`, {
           repository_ids: [id],
           permissions,
         }),
       );
-      if (typeof access["token"] !== "string") throw new Error("GitHub sent no installation token.");
-      token = access["token"];
       break;
     } catch (error) {
       // This installation does not hold the repo, lacks the permission (422), or GitHub refuses it (403, 404).
@@ -390,7 +391,7 @@ async function repoIdToken(app: GitHubApp, repoId: string, permissions: Readonly
       throw error;
     }
   }
-  if (token === null) {
+  if (access === null) {
     const wanted = Object.entries(permissions)
       .map(([permission, access]) => `${permission}: ${access}`)
       .join(", ");
@@ -398,22 +399,21 @@ async function repoIdToken(app: GitHubApp, repoId: string, permissions: Readonly
       `The kitshn GitHub App has no installation with this repo and the permission ${wanted}. Install it on the repo and accept the permission.`,
     );
   }
-  const { full_name: name } = await onlyRepo(token, null, repoId);
-  if (typeof name !== "string") throw new Error(`GitHub named no repo ${repoId}.`);
-  return { token, name };
-}
-
-/** The one repo that a token is for, as GitHub knows it now. The answer that gave the token can hold it already. */
-async function onlyRepo(token: string, answer: Record<string, unknown> | null, repoId: string | null) {
+  const { token, expires_at: expiresAt } = access;
+  if (typeof token !== "string" || typeof expiresAt !== "string")
+    throw new Error("GitHub sent no installation token.");
   const pick = (repositories: unknown) =>
     (Array.isArray(repositories) ? repositories : [])
       .map(record)
-      .find((item) => repoId === null || item["id"] === repositoryId(repoId));
-  const known = pick(answer?.["repositories"]);
-  if (known !== undefined && typeof known["default_branch"] === "string") return known;
-  const repo = pick(record(await call(token, "GET", "/installation/repositories"))["repositories"]);
-  if (repo === undefined) throw new Error(`The installation token does not reach the repo ${repoId ?? ""}.`);
-  return repo;
+      .find((item) => item["id"] === id && typeof item["default_branch"] === "string");
+  // The answer that gave the token can hold the repo already.
+  const repo =
+    pick(access["repositories"]) ??
+    pick(record(await call(token, "GET", "/installation/repositories"))["repositories"]);
+  const { full_name: name, default_branch: defaultBranch } = repo ?? {};
+  if (typeof name !== "string" || typeof defaultBranch !== "string")
+    throw new Error(`The installation token does not reach the repo ${repoId}.`);
+  return { token, expiresAt, name, defaultBranch };
 }
 
 /** K-1761: the permissions of a repo token; read is Contents and Metadata, write adds Pull requests. */
@@ -424,51 +424,6 @@ export const TOKEN_PERMISSIONS = {
 
 /** K-1766: the App has no installation that holds the repo. */
 export class NotInstalled extends Error {}
-
-/**
- * K-1762: an installation token for one repo with the permissions of one right. `installationId` is the one that kitshn
- * keeps for the owner, or null to look it up (one call). GitHub fixes the life of the token at one hour.
- */
-export async function repoToken(
-  app: GitHubApp,
-  fullName: string,
-  permission: "read" | "write",
-  installationId: number | null,
-  /** The repo id when kitshn knows it, so a rename or a new repo with the old name gets no token (K-819). */
-  repoId: string | null,
-): Promise<{
-  readonly token: string;
-  readonly expiresAt: string;
-  readonly installationId: number;
-  readonly defaultBranch: string;
-}> {
-  const [owner, name] = fullName.split("/");
-  if (!owner || !name) throw new Error(`${fullName} is not owner/name.`);
-  const jwt = await appJwt(app);
-  let id = installationId;
-  if (id === null) {
-    try {
-      const found = record(await call(jwt, "GET", `/repos/${owner}/${name}/installation`))["id"];
-      if (typeof found !== "number") throw new Error("GitHub sent an installation without an id.");
-      id = found;
-    } catch (error) {
-      if (error instanceof GitHubError && error.status === 404)
-        throw new NotInstalled(`The kitshn App is not installed on ${owner} (K-1766).`);
-      throw error;
-    }
-  }
-  const access = record(
-    await call(jwt, "POST", `/app/installations/${id}/access_tokens`, {
-      ...(repoId === null ? { repositories: [name] } : { repository_ids: [repositoryId(repoId)] }),
-      permissions: TOKEN_PERMISSIONS[permission],
-    }),
-  );
-  if (typeof access["token"] !== "string" || typeof access["expires_at"] !== "string")
-    throw new Error("GitHub sent no installation token.");
-  const { default_branch: defaultBranch } = await onlyRepo(access["token"], access, repoId);
-  if (typeof defaultBranch !== "string") throw new Error(`GitHub named no default branch of ${fullName}.`);
-  return { token: access["token"], expiresAt: access["expires_at"], installationId: id, defaultBranch };
-}
 
 /** `owner/name` of a GitHub repo: the characters that GitHub allows in a login and in a repo name. */
 const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;

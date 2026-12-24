@@ -145,7 +145,7 @@ describe("createRegistry", () => {
         verify: { audiences: ["https://kit.example.com"], ownerIds: ["1"], keys },
         cards,
         app: {
-          mintToken: async () => ({ token: "", expiresAt: "", defaultBranch: "" }),
+          mintToken: async () => ({ token: "", expiresAt: "", repo: "", defaultBranch: "" }),
           rerun: async () => {},
           resolveRepo: async () => ({ repo: "", repoId: "", private: false, defaultBranch: "" }),
           setCheckRun: async () => ({ checkRunId: 1, url: "" }),

@@ -168,14 +168,14 @@ export const SubscriptionSpecSchema = Schema.Struct({
   /** One op that the kernel runs instead of the handler when `when` holds, such as `github.dispatch`. */
   fallback: Schema.optionalKey(FallbackSchema),
   /**
-   * The recipe that declared it: `kitshn deploy` of the repo card `repo` (or `kitshn apply` on the machine card `repo`,
-   * for a recipe with no repo card) keeps the subscription `name` in step.
+   * The recipe that declared it: `kitshn deploy` keeps the subscription `name` in step, and so does `kitshn apply` on
+   * the machine `repo`.
    */
   recipe: Schema.optionalKey(
     Schema.Struct({
-      repo: CardId,
+      repo: Schema.optionalKey(CardId),
       /**
-       * Which recipe of `repo`: `owner/name` of a GitHub repo, or the folder of a local `kitshn apply`. Two recipes
+       * Which recipe: `owner/name` of a GitHub repo, or the folder of a local `kitshn apply`. Two recipes
        * applied on one machine keep each other's subscriptions.
        */
       source: RecipeSource,
@@ -368,7 +368,8 @@ export const eventOps = {
   }),
   "subscriptions.replace": defineEventOp({
     input: Schema.Struct({
-      repo: CardId,
+      /** The machine of a local `kitshn apply`. A deploy names none, and never touches those of an apply. */
+      repo: Schema.optionalKey(CardId),
       source: RecipeSource,
       expected: Schema.Array(Schema.Struct({ id: Id, version: Version })).check(
         Schema.isMaxLength(MAX_SUBSCRIPTIONS_PER_MEMBER),
@@ -376,7 +377,12 @@ export const eventOps = {
       keep: Schema.Array(Id).check(Schema.isUnique(), Schema.isMaxLength(MAX_SUBSCRIPTIONS_PER_MEMBER)),
       specs: Schema.Array(SubscriptionSpecSchema).check(Schema.isMaxLength(MAX_SUBSCRIPTIONS_PER_MEMBER)),
     }),
-    output: Schema.Struct({ changed: Count, ...GitHubGaps }),
+    output: Schema.Struct({
+      changed: Count,
+      /** The change is live, and this request asks for one more machine of `runOn`. */
+      askId: Schema.optionalKey(Id),
+      ...GitHubGaps,
+    }),
     description:
       "Replace your recipe subscriptions together. Supply the ids and versions from subscriptions.list and keep the ids of skipped apps.",
   }),
@@ -398,6 +404,11 @@ export const eventOps = {
       subscriptions: Schema.Array(SubscriptionView),
       /** What the subscriptions are about that only a passkey shows, each subject once. Absent when there are none. */
       locked: Schema.optionalKey(Schema.Array(SubjectSchema)),
+      /**
+       * For a workflow run of a repository: its own builds that lack the keys, or the share of a machine that `runOn`
+       * names now. `subscriptions.replace` asks for it. Absent: nothing.
+       */
+      lacks: Schema.optionalKey(Schema.Array(Id)),
       ...GitHubGaps,
     }),
     description: "List your subscriptions and those about the cards and Rooms that you control.",

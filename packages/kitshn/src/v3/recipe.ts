@@ -790,29 +790,28 @@ function subscriptionIssues(
 
 /**
  * The `SubscriptionSpec` of one subscription of a recipe for `subscriptions.create`: the subject defaults to
- * `appCard`, and `repo` (the repo card of the deploy, or the machine card of a local apply) with `source` (which
- * recipe, `recipeSource` of evaluate.ts) marks the recipe that declared it. A function handler needs a real repo card: without one, the answer says what to do.
+ * `appCard`, and `source` (which recipe, `recipeSource` of evaluate.ts) marks the recipe that declared it, with the
+ * `machine` of a local apply. A machine checks a function handler out of the repo of the app card.
  */
 export function subscriptionSpecOf(
   name: string,
   each: RecipeSubscription,
   at: {
     readonly appCard: string;
-    readonly repo: string;
+    readonly machine: string | null;
     readonly source: string;
-    readonly repoCard: boolean;
   },
 ): SubscriptionSpec | { readonly problem: string } {
   const { handler, where, ...rest } = each;
-  if (handler.kind === "recipe" && !at.repoCard)
+  if (handler.kind === "recipe" && at.machine !== null)
     return {
-      problem: `${name} runs a function of the recipe, which a machine checks out of a repo card, and no card holds this repo. Link the GitHub repo to a card first (github.link_repo), or run a command instead.`,
+      problem: `${name} runs a function of the recipe, which a machine checks out of GitHub. Deploy the recipe from its GitHub repository, or run a command instead.`,
     };
   return Schema.decodeUnknownSync(SubscriptionSpecSchema)({
     ...rest,
     where: { ...where, subject: where.subject ?? at.appCard },
-    handler: handler.kind === "recipe" ? { ...handler, repo: at.repo } : handler,
-    recipe: { repo: at.repo, source: at.source, name },
+    handler: handler.kind === "recipe" ? { ...handler, repo: at.appCard } : handler,
+    recipe: { ...(at.machine === null ? {} : { repo: at.machine }), source: at.source, name },
   });
 }
 

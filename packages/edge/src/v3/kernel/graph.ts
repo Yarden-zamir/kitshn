@@ -1,5 +1,6 @@
 // The bridge from the v3 store (plain string ids) to a validated `@kitshn/core` Graph (branded ids).
 import {
+  isRecord,
   EVERYONE_MEMBER_ID,
   principalOf,
   VERIFIERS,
@@ -127,6 +128,10 @@ export function reviewMember(member: Member | undefined) {
   return name && member ? { ...member, name } : member;
 }
 
+/** The GitHub number of a repository, by its Member. It stays out of the Member, because requests are bound to that. */
+const repoNumbers = new WeakMap<Member, string>();
+export const repoNumberOf = (member: Member | undefined) => (member && repoNumbers.get(member)) ?? null;
+
 export const toMember = (
   row: store.Member,
   memberIds: readonly string[],
@@ -136,6 +141,13 @@ export const toMember = (
   const name = displayName(row, machines);
   const named = (member: Member) => {
     if (original !== name) originalNames.set(member, original);
+    if (
+      member.kind === "leaf" &&
+      member.verifier === "repo" &&
+      isRecord(row.body) &&
+      typeof row.body["repoId"] === "string"
+    )
+      repoNumbers.set(member, row.body["repoId"]);
     return member;
   };
   if (row.kind === "set")

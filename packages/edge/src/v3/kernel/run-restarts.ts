@@ -202,7 +202,7 @@ export function runView(
   changed: boolean,
 ) {
   const waits = changed || awaitsCall(ask, spec, now);
-  if (!spec.repoRun || (!spec.exists && (restart?.succeeded || !waits))) return null;
+  if (!spec.repoRun || spec.repoRun.done || (!spec.exists && (restart?.succeeded || !waits))) return null;
   return runState(spec.repoRun, restart);
 }
 /** What kitshn does with the run now. */

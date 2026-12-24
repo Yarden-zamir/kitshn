@@ -10,7 +10,8 @@ import {
   type MemberId,
   type RunOnTarget,
   capabilityConfig,
-  previewOf,
+  deployingRepo,
+  repoIdOf,
   runtimeConfig,
   isRecord,
   machineLeaf,
@@ -19,7 +20,7 @@ import {
 import { Schema } from "effect";
 import { PluginError } from "../plugins/contract.ts";
 import { joinedMachine } from "./gateway-routes.ts";
-import { cardTitle } from "./graph.ts";
+import { cardTitle, repoNumberOf } from "./graph.ts";
 
 /** Direct deploys also accept legacy keys starting with a digit or ending in a hyphen. */
 export const DeployAppKey = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]*$/));
@@ -203,7 +204,7 @@ export function deriveAppCardId(repoId: string, repo: string, key = "app"): Card
 /** The names of the apps that this repository has here, by its GitHub number. */
 export const appsOfRepo = (graph: Graph, repoId: string): string[] =>
   [...graph.cards.values()]
-    .filter((card) => previewOf(card) === null && runtimeConfig(card)?.["repoId"] === repoId)
+    .filter((card) => deployingRepo(card) === repoId)
     .map(cardTitle)
     .toSorted((a, b) => a.localeCompare(b));
 
@@ -224,10 +225,18 @@ export function knownRepo(
 
 /** A repo rename keeps the production card. Site previews also record the repo ID and app key on activation. */
 export function findCardByRepoKey(graph: Graph, repoId: string, key: string): CardId | null {
-  for (const card of graph.cards.values()) {
-    if (previewOf(card) !== null) continue;
-    const config = runtimeConfig(card);
-    if (config !== null && config["repoId"] === repoId && config["appKey"] === key) return card.id;
-  }
+  for (const card of graph.cards.values())
+    if (deployingRepo(card) === repoId && runtimeConfig(card)?.["appKey"] === key) return card.id;
   return null;
+}
+
+/**
+ * The number of the repository of a card, when this Member is that repository, or null. The number decides, because a
+ * name can move. A repository needs no share for its own checks, workflows and read tokens (`events/own-repo`): its
+ * workflows can do all of that already.
+ */
+export function ownRepoId(graph: Graph, memberId: MemberId, cardId: string): string | null {
+  const card = graph.cards.get(cardId as CardId);
+  const repoId = repoNumberOf(graph.members.get(memberId));
+  return card !== undefined && repoIdOf(card) === repoId ? repoId : null;
 }
