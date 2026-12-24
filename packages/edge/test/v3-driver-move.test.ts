@@ -1058,7 +1058,7 @@ describe("what the move refuses", () => {
     const taken = await op(object, ana, "card.set_capability", workload("kitshn-api"));
     expect(taken.body.error).toMatchObject({
       code: "invalid",
-      message: expect.stringContaining("belongs to card api"),
+      message: expect.stringContaining("belongs to another Card"),
     });
     const created = await op(object, ana, "card.create", {
       name: "evil",

@@ -1081,6 +1081,45 @@ describe("Asks", () => {
       error: expect.stringContaining("holds cards"),
     });
   });
+  it("names nothing in a reason that the caller may not see", async () => {
+    const { object } = await prepareMove();
+    const uses = (from: string) =>
+      inDb(object, (sql) =>
+        putCard(sql, { ...getCard(sql, from)!, links: [{ relation: "uses", toCardId: "app", config: {} }] }),
+      );
+    const reason = async (who: Who, name: string, args: object) => {
+      const { ok, askId, error } = (await op(object, who, name, args)).body;
+      expect([ok, askId]).toEqual([false, undefined]);
+      return error!.message;
+    };
+    const remove = { cardId: "app" };
+    await inDb(object, (sql) => {
+      putRoom(sql, { id: "den", parentRoomId: null, name: "Den" });
+      putCard(sql, fixture("payroll", { roomId: "den" }));
+    });
+    await uses("payroll");
+    expect(await reason("agent", "card.delete", remove)).toMatch(
+      /^A Card that you do not see still uses app\./,
+    );
+    expect(await reason("ana", "card.delete", remove)).toContain("payroll (uses)");
+    await uses("worker");
+    const both = await reason("agent", "card.delete", remove);
+    expect(both).toContain("worker (uses), and from a Card that you do not see");
+    expect(both).not.toContain("payroll");
+
+    // The share that Undo would bring back is for somebody who is gone.
+    await inDb(object, (sql) => {
+      putMember(sql, { id: "secret-guest", kind: "leaf", verifier: "token", externalId: "g", body: {} });
+      const share = { targetId: "site", targetKind: "card", who: "secret-guest", level: "use" } as const;
+      putWire(sql, wire("gone", share));
+    });
+    const deleted = await op(object, "ana", "card.delete", { cardId: "site" });
+    await inDb(object, (sql) => sql.exec("DELETE FROM members WHERE id='secret-guest'"));
+    const undo = { changeId: deleted.body.data?.changeId };
+    expect(await reason("agent", "change.undo", undo)).toContain("An owner can read what.");
+    expect(await reason("agent", "change.undo", undo)).not.toContain("secret-guest");
+    expect(await reason("ana", "change.undo", undo)).toContain("secret-guest");
+  });
   it("refuses a partial revoke when the approver has lost control of one target", async () => {
     const { object, askId } = await prepareMove();
     const approved = await op(object, "ana", "ask.answer", { ...once, askId, duration: "1h" });

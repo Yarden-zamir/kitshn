@@ -310,7 +310,7 @@ export function validateWorkerScript(
   const name = script as string;
   const other = owners(name).find((owner) => owner !== cardId);
   if (other !== undefined)
-    throw new PluginError("invalid", `Card ${cardId}: the Worker script ${name} belongs to card ${other}.`);
+    throw new PluginError("invalid", `Card ${cardId}: the Worker script ${name} belongs to another Card.`);
   return name;
 }
 

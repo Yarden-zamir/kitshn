@@ -4242,6 +4242,12 @@ function undo(
         }
       }
     }
+  // An id often holds the name of an app or a person, so these reasons show only to whoever may read the whole map.
+  const cannot = (reason: string) =>
+    new OpFailure(
+      "invalid",
+      `Change ${changeId} cannot be undone: ${holdsTopRoom(graph, caller, READ_MAP, now) ? reason : "something that it needs is another one now. An owner can read what."}`,
+    );
   const writer = new Writer(sql);
   // The rows first, newest first; then the capabilities, so a card that Undo brings back has its row before them.
   const rows = [...change.patch]
@@ -4253,7 +4259,7 @@ function undo(
     if (entry.before === null && hasDependents(sql, loadGraph(sql), entry))
       throw new OpFailure("invalid", `Later changes depend on ${entry.table} ${entry.id}.`);
     const conflict = restoreConflict(sql, entry);
-    if (conflict !== null) throw new OpFailure("invalid", `Change ${changeId} cannot be undone: ${conflict}`);
+    if (conflict !== null) throw cannot(conflict);
     writer.restore(entry);
   }
   awaitRoutesAgain(
@@ -4263,9 +4269,8 @@ function undo(
   );
   const lost = lostApprovals(sql, graph, loadGraph(sql), now, change.patch);
   if (lost.length > 0)
-    throw new OpFailure(
-      "invalid",
-      `Change ${changeId} cannot be undone: nobody could give every approval of the Wires ${lost.join(", ")}. Change their approvers or the Members of those approvers first.`,
+    throw cannot(
+      `nobody could give every approval of the Wires ${lost.join(", ")}. Change their approvers or the Members of those approvers first.`,
     );
   return { changeId: commit(sql, writer, caller, `change.undo ${changeId}`, now, change.id) };
 }
@@ -4732,10 +4737,17 @@ function execute(
         throw invalid(`Card ${cardId} runs cards. Move or delete them first.`);
       if (hasPendingRetirement(sql, cardId)) throw invalid("Finish Site cleanup before deleting this card.");
       const linked = store.linksTo(sql, cardId);
-      if (linked.length > 0)
-        throw invalid(
-          `Card ${cardId} is linked from ${linked.map((link) => `${link.fromCardId} (${link.relation})`).join(", ")}. Remove those links first.`,
+      if (linked.length > 0) {
+        const seen = linked.filter((link) =>
+          seesTarget(graph, caller, cardTarget(link.fromCardId as CardId), now),
         );
+        const hidden = seen.length < linked.length;
+        throw invalid(
+          seen.length === 0
+            ? `A Card that you do not see still uses ${cardId}. Ask an owner to remove that link first.`
+            : `Card ${cardId} is linked from ${seen.map((link) => `${link.fromCardId} (${link.relation})`).join(", ")}${hidden ? ", and from a Card that you do not see" : ""}. Remove those links first.`,
+        );
+      }
       // Values leave no Undo patch (a secret never enters History), so a delete never drops them silently.
       if (store.valueKeys(sql, cardId).length > 0)
         throw invalid(`Card ${cardId} holds values. Delete them first.`);
