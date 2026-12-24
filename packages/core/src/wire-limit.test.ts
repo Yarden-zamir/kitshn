@@ -57,6 +57,18 @@ it("names what several shares allow together", () => {
     );
 });
 
+it("names the changes of a narrow share beside the phrase for a whole one", () => {
+  const card = { ...full, targetKind: "card" } as const;
+  const rename = { ...full, ops: ["room.rename", "card.set_tags"] };
+  const both =
+    "only these changes: changing, moving or deleting the Card, renaming a Room, setting a Card's tags, deploying";
+  expect(held(card, rename)).toContain(both);
+  expect(held(rename, card)).toContain(both);
+  expect(held(card, full)).toContain(
+    "only these changes: changing, moving or deleting the Card, making, changing, moving or deleting its Rooms and Cards, deploying",
+  );
+});
+
 it("names the default verification time only for the share of an owner", () => {
   const top = { ...full, targetId: KITSHN_ROOM_ID };
   const device = { kind: "verification", methods: ["trusted-device"], maxAgeMs: null } as const;

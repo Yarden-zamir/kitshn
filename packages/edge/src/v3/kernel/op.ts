@@ -1287,11 +1287,12 @@ async function run(
       });
     return { result: { ok: true, data }, events };
   };
-  // A page that brings its files has a gate of its own, and Undo that brings a share back is sharing.
+  // A page that brings its files has a gate of its own, and Undo that brings a share back is sharing, as a new Room with shares is.
   if (
     isLocalCall(call) &&
     !draft &&
-    !(call.op === "change.undo" && bringsAccessBack(sql, call.input.changeId))
+    !(call.op === "change.undo" && bringsAccessBack(sql, call.input.changeId)) &&
+    !(call.op === "organize.createRoomAndMove" && planned!.wires.length > 0)
   ) {
     const outcome = asksSeveral(
       graph,

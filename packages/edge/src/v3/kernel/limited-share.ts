@@ -54,7 +54,7 @@ export function limitedShare(
   if (needs.every(({ op }) => deployOperations.some((each) => each === op))) return null;
   if (needs.every(({ op }) => combinedOperations.some((each) => each === op)))
     return refusalSentence({
-      // The map asks for these by itself, except for a page that comes with files, and Undo that brings a share back.
+      // The map asks for these by itself, except for a page that comes with files, a new Room with shares, and Undo that brings a share back.
       reason: needs.some(({ op }) => keepsRequest(op ?? "")) ? "ask-owner-to-change" : "ask-in-map",
     });
   const limit = heldWireLimit(

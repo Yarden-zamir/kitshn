@@ -661,6 +661,23 @@ test("asks nobody for a change that cannot work, or that gives access back", asy
     { changeId: (deleted.data as { changeId: string }).changeId },
     "Ask an owner to do this.",
   );
+  // A new Room with shares is sharing, also when everybody may see the Room around it.
+  store.putWire(f.sql, {
+    ...f.grant,
+    id: "all",
+    who: "everyone",
+    level: "view",
+    asks: null,
+    needsPasskey: false,
+  });
+  const room = {
+    ...samples["organize.createRoomAndMove"],
+    parentRoomId: "garden",
+    cards: [{ cardId: "app", fromRoomId: "garden" }],
+  };
+  const share = { who: "jo", level: "view", ops: null, needsPasskey: false, asks: null, endsAt: null };
+  await refused("organize.createRoomAndMove", { ...room, wires: [share] }, "Ask an owner to do this.");
+  expect(pending(await call("organize.createRoomAndMove", room))).toEqual(expect.any(String));
 });
 
 test("names a Room and a person only when both people may see them", async (f) => {

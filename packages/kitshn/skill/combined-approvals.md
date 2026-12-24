@@ -26,7 +26,7 @@ If a change needs access in several places, each approver needs that access only
 
 Each share allows the changes that fit it. A share of a Card never renames a Room, for example. Changing the default verification time takes an owner whose share needs no approval and no signed check. You can make all of these changes in the map, except a deploy and a new app.
 
-A change of the map asks each person once, and it runs once. After the last approval, send the same change again. kitshn first checks that the change can work, so nobody is asked for one that cannot. If the map changes in the meantime in a way that the request shows, the request ends. These still need an owner: adding a page by dropping files, and Undo when it gives somebody access back.
+A change of the map asks each person once, and it runs once. After the last approval, send the same change again. kitshn first checks that the change can work, so nobody is asked for one that cannot. If the map changes in the meantime in a way that the request shows, the request ends. These still need an owner: adding a page by dropping files, making a Room for Cards together with new shares, and Undo when it gives somebody access back.
 
 An agent that deploys gets a link for the approvers. `kitshn asks wait` waits until all of them answered. After that, the same deploy starts, and it can finish within a day without asking again. A workflow run on GitHub does not wait: kitshn starts it again after the last approval, as it does for one approval. A newer deploy of the same app ends the older request.
 
