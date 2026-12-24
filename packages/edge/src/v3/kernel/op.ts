@@ -826,9 +826,12 @@ export async function runOp(
         now,
         command ? { ...plugins, command } : plugins,
       );
-    // The call that a verification was for uses it itself.
+    // The call that a verification was for uses it itself, also when it comes with its own ID alone.
     if (identity)
-      caller = { ...caller, ...(identity.parentId ? { passkey: false } : byPasskey(identity, name)) };
+      caller = {
+        ...caller,
+        ...(identity.parentId || command?.asked ? { passkey: false } : byPasskey(identity, name)),
+      };
     let outcome = await run(caller);
     const { result } = outcome;
     if (identity?.login && !result.ok && "error" in result && result.error.code === "passkey") {
@@ -949,7 +952,7 @@ async function dispatch(
     return await run(storage, caller, name, rawInput, now, plugins);
   } catch (error) {
     if (error instanceof AskPendingSignal) return error.outcome;
-    const verify = error instanceof OpFailure ? error.verify : undefined;
+    const verify = error instanceof OpFailure || error instanceof PluginError ? error.verify : undefined;
     return { result: { ok: false, error: toOpError(error) }, events: [], ...(verify ? { verify } : {}) };
   }
 }

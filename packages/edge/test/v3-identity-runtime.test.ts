@@ -18,6 +18,8 @@ import {
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
+import { samples } from "../../core/src/op-samples.ts";
+import { contracts } from "../scripts/operations.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 import { opensToStrangers, SAYS } from "./stranger-site.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
@@ -121,7 +123,7 @@ async function fixture(state: DurableObjectState) {
       };
     }
   }
-  const map = new Integrated(state, settings);
+  let map = new Integrated(state, settings);
   const bindings = { ...settings, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
   async function login(id: string, browser = false, minutes = 5) {
     const email = id + "@example.com";
@@ -237,6 +239,9 @@ async function fixture(state: DurableObjectState) {
     snapshot,
     flags,
     room: () => getRoom(sql, "garden")!.name,
+    restart: () => {
+      map = new Integrated(state, settings);
+    },
   };
 }
 function scenario(name: string, test: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
@@ -2469,6 +2474,139 @@ describe("a person whose share needs a passkey, at a command line", () => {
       await f.verify(id);
       expect((await f.call(name, body, id)).error?.code, name).not.toBe("refused");
       f.sql.exec("DELETE FROM verification_proofs");
+    }
+  });
+
+  // `verifyFirst` runs the call again from its start, so nothing may have happened before.
+  cli("does nothing before it asks, whatever the operation", async (f) => {
+    putCard(f.sql, card("site", { roomId: "garden", capabilities: { workload: { driver: "site" } } }));
+    const own = /^(request_|verification_|auth_|command_|prompt|staged$)/;
+    const tables = f.sql
+      .exec<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE '\\_%' ESCAPE '\\'",
+      )
+      .toArray()
+      .filter(({ name }) => !own.test(name));
+    const kept = () =>
+      tables.flatMap(({ name }) =>
+        f.sql
+          .exec(`SELECT * FROM "${name}"`)
+          .toArray()
+          // When each operation was last used, for Health.
+          .filter((row) => row["key"] !== "operation_usage")
+          .map((row) => JSON.stringify([name, row])),
+      );
+    const files = [{ path: "index.html", contentType: "text/html", sha256: "0".repeat(64) }];
+    const inputs: Record<string, object> = {
+      ...(JSON.parse(
+        JSON.stringify(samples).replaceAll('"c1"', '"app"').replaceAll('"r1"', '"garden"'),
+      ) as typeof samples),
+      "secrets.set": { cardId: "app", key: "TOKEN", value: "x", preview: false },
+      "site.configure": { cardId: "app", active: {} },
+      "actions.configure": { cardId: "app", actions: {} },
+      "proxy.configure": { cardId: "app", proxy: { endpoints: {} } },
+      "release.deploy": { cardId: "site", manifest: { key: "site", move: false, files, hostnames: [] } },
+      "deploy.ensure_card": { cardId: "site", key: "site", driver: "site", hostnames: [] },
+    };
+    const asked: string[] = [];
+    for (const name of Object.keys(contracts(f.storage).all)) {
+      const before = kept();
+      const answer = await f.call(name, inputs[name] ?? { cardId: "app" });
+      if (answer.identityRequest) {
+        asked.push(name);
+        expect(kept(), name).toEqual(before);
+      }
+      f.sql.exec("DELETE FROM request_parents");
+    }
+    expect(asked).toEqual(expect.arrayContaining(["release.deploy", "deploy.ensure_card", "secrets.list"]));
+    expect(asked.length).toBeGreaterThan(25);
+  });
+
+  for (const parent of [true, false])
+    cli(`goes on after a restart, ${parent ? "with the request" : "with its own ID alone"}`, async (f) => {
+      const send = async (id?: string) =>
+        (await f.terminal.op("room.rename", input, id, "rename")).json<Answer>();
+      const { askId } = await send();
+      await f.verify(askId!);
+      f.restart();
+      const done = await send(parent ? askId : undefined);
+      expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+      expect(await send(parent ? askId : undefined)).toEqual(done);
+      expect(f.room()).toBe("Orchard");
+      expect(f.sql.exec("SELECT 1 FROM changes WHERE member='sam'").toArray()).toHaveLength(1);
+    });
+
+  cli("asks also where only the release names the card, and never for a passive read", async (f) => {
+    putCard(f.sql, card("site", { roomId: "garden", capabilities: { workload: { driver: "site" } } }));
+    const files = [{ path: "index.html", contentType: "text/html", sha256: "0".repeat(64) }];
+    const manifest = { key: "site", move: false, files, hostnames: [] };
+    const release = { cardId: "site", requestId: "build-1", manifest };
+    const id = await f.asks("release.deploy", release);
+    await f.verify(id);
+    expect(await f.call("release.deploy", release, id)).toMatchObject({ ok: true });
+    f.sql.exec("UPDATE verification_proofs SET issued=issued-600000");
+    await f.asks("release.inspect", { requestId: "build-1" });
+    f.sql.exec("DELETE FROM request_parents");
+    for (const [name, body] of [
+      ["state.readiness", { _passive: true, call: { op: "exec.run", input: { cardId: "app" } } }],
+      ["secrets.names", { _passive: true, cardId: "app" }],
+    ] as const)
+      expect(await f.call(name, body), name).not.toHaveProperty("askId");
+    expect(
+      await f.call("state.readiness", {
+        _passive: true,
+        call: { op: "jobs.list", input: { cardId: "app" } },
+      }),
+    ).toMatchObject({ ok: true });
+    expect(f.sql.exec("SELECT 1 FROM request_parents").toArray()).toEqual([]);
+  });
+
+  cli("says what a call of an outside plugin lacks before anybody verifies", async (f) => {
+    putCard(f.sql, card("box", { capabilities: { place: { kind: "machine" } } }));
+    putCard(f.sql, card("tree", { roomId: "garden", placeId: "box", capabilities: { "external:acme": {} } }));
+    const schema = { type: "object", properties: { fruit: { type: "string" } }, required: ["fruit"] };
+    const ops = [{ name: "acme.deploy", mode: "call", level: "control" }];
+    const recipe = { schema, env: false, backup: false };
+    const plugins = [{ plugin: "acme", version: "1.0.0", external: true, ops, recipe }];
+    const bridge = f.map["bridge"]() as unknown as { socketOf: (id: string) => unknown };
+    vi.spyOn(bridge, "socketOf").mockImplementation((id) =>
+      id === "box" ? { attachment: { plugins } } : null,
+    );
+    expect(await f.call("acme.deploy", { cardId: "tree", config: {} })).toMatchObject({
+      error: { code: "invalid", message: expect.stringContaining("fruit") },
+    });
+    await f.asks("acme.deploy", { cardId: "tree", config: { fruit: "apple" } });
+  });
+
+  cli("gives access on as after a passkey login", async (f) => {
+    putWire(f.sql, { ...owner, id: "sam", who: "sam", needsPasskey: true });
+    await f.open();
+    const dana = { create: { verifier: "person", externalId: "dana@example.com" } };
+    const wire = {
+      targetKind: "room",
+      targetId: "garden",
+      level: "view",
+      ops: null,
+      needsPasskey: false,
+      asks: null,
+      endsAt: null,
+    };
+    const shared = await f.call("wire.share", { ...wire, who: [dana] });
+    expect(shared, JSON.stringify(shared)).toMatchObject({ ok: true });
+    for (const [name, body] of [
+      ["member.set", { memberId: null, kind: "set", name: "Crew", memberIds: [] }],
+      ["machine.join", { name: "Attic", roomId: "garden" }],
+      ["room.rename", input],
+    ] as const) {
+      const answer = await f.call(name, body);
+      // Joining a machine stops later, because this kitshn has no Cloudflare account.
+      expect(answer.askId ?? answer.error?.code ?? "ok", name).toBe(
+        name === "machine.join" ? "internal" : "ok",
+      );
+      if (name === "room.rename") {
+        const { changeId } = answer.data as { changeId: string };
+        expect(await f.call("change.undo", { changeId })).toMatchObject({ ok: true });
+      }
     }
   });
 

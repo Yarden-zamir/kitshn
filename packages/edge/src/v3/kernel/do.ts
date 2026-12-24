@@ -883,6 +883,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         }
         // Never translate a reviewed Wire edit into an unreviewed legacy write.
         if (isSharing(name)) throw new Error("Unsupported identity operation");
+        // It reads what is there and asks nobody.
+        if (requestsPassive(input, name)) return this.op(caller, name, input, body, requestId);
         return this.runOperation(caller, name, input, body, requestId, identity);
       },
     });

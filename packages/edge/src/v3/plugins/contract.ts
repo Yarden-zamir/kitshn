@@ -18,6 +18,7 @@ import {
   type Level,
   type MemberId,
   type OpError,
+  type Requirement,
   type Shows,
   type Target,
 } from "@kitshn/core";
@@ -31,7 +32,12 @@ export const CardIdSchema = kernelOps["card.move"].input.fields.cardId;
 /** An expected op failure with the code of the `/op` answer. Anything else that a handler throws is a bug. */
 export class PluginError extends Error {
   readonly code: OpError["code"];
-  constructor(code: OpError["code"], message: string) {
+  /** `verify`: what a passkey would open, when the input of the call names no card (`verifyFirst` in op.ts). */
+  constructor(
+    code: OpError["code"],
+    message: string,
+    readonly verify?: readonly Requirement[],
+  ) {
     super(message);
     this.code = code;
   }
@@ -376,6 +382,9 @@ export const onCard = (level: Level) => ({
 });
 
 /**
+ * An op whose handler checks its caller itself does that before anything else. Without a passkey the check throws, the
+ * person verifies, and `verifyFirst` (op.ts) runs the same handler again from its start.
+ *
  * An op says what an approval of it leaves behind (`after`) and where each input stands on the page of the request
  * (`shows`). Only an op that never raises an Ask by itself leaves both out: a `caller` read, and one whose handler asks
  * at its own gate, which then says why its request has a screen of its own (`ownScreen`).
