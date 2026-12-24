@@ -156,12 +156,36 @@ const WITHOUT_SHARE: Record<string, string> = {
   "copies.keep_on": IN_PERSON,
 };
 
-/** The plugin operations that ask. `v3-site-two-approvals.test.ts` sends each of them to two people. */
+/** The plugin operations that ask. `v3-site-two-approvals.test.ts` sends them to two people, except the ones of GitHub. */
 const PLUGIN_ASKS = [
   ...["secrets", "values"].flatMap((kind) => [kind + ".read", kind + ".set", kind + ".delete"]),
   "secrets.inject",
   "stores.env",
   "stores.set_bindings",
+  "actions.configure",
+  "files.delete",
+  "files.drop_offline",
+  ...["configure", "issue_token", "revoke_token"].map((name) => "proxy." + name),
+  "ports.set",
+  "ports.remove",
+  "backup.run",
+  "backup.restore",
+  ...["restart", "rollback", "remove"].map((name) => "compose." + name),
+  ...["start", "stop", "remove"].map((name) => "service." + name),
+  "site.rollback",
+  "site.remove",
+  "cf-app.teardown",
+  // It belongs to a deploy, and none started.
+  "cf-app.assets_upload",
+  "deploy.redeploy",
+  ...["link_repo", "mint_token", "set_check_run", "dispatch", "rerun_on_allow", "delete_run_logs"].map(
+    (name) => "github." + name,
+  ),
+  ...["configure", "import", "kv_set", "kv_patch", "kv_delete", "rows_mutate", "upload_add"].map(
+    (name) => "site." + name,
+  ),
+  "site.block_visitor",
+  "site.unblock_visitor",
 ];
 
 /** Its refusal must not answer "sharing" to a person who just tried to share. */
@@ -317,7 +341,7 @@ inside("the limit follows the requirements and the level of the share", async (s
   const refusal = async (
     requirements: readonly WireRequirement[],
     scope: object = {},
-    need = "files.delete",
+    need = "site.go_back",
   ) => {
     share(requirements, scope);
     const message = reason(await call(storage, need, inputs[need] ?? { cardId: "c1" }));
@@ -332,7 +356,7 @@ inside("the limit follows the requirements and the level of the share", async (s
     [{ kind: "signed-check", predicate: "passed", subject: "build", issuers: ["ci"], parameters: {} }],
   ] as const)
     expect(await refusal(requirements), JSON.stringify(requirements)).toContain(
-      `Refused: needs control on card:c1. ${limitOf("files.delete")}`,
+      `Refused: needs control on card:c1. ${limitOf("site.go_back")}`,
     );
   expect(await refusal(TWO, { level: "view" }, "backup.list")).not.toContain(HOLDS);
   expect(await refusal(TWO, { level: "view" }, "jobs.list")).toContain(limitOf("jobs.list"));

@@ -101,6 +101,7 @@ import { askableVerdict, commit, pickApprover, spendApproval, recordApprovalGran
 import {
   checkRecipeSize,
   recipeByCard,
+  workflowOf,
   recipeByRepo,
   recipeByRepoId,
   saveRecipe,
@@ -138,6 +139,7 @@ import {
   PluginError,
   callOp,
   onCard,
+  stillAllowed,
   type Plugin,
   type PluginCaller,
   type Need,
@@ -481,10 +483,13 @@ export interface DeployPluginConfig {
       },
       input: { readonly releaseTag: string } & StoreEnv,
     ) => Promise<{ jobId: string; releaseTag: string }>;
+    /** Whether this kitshn has a GitHub App, which starts workflows. */
+    readonly startsWorkflows: () => boolean;
     /** Starts the repo's workflow; null when no GitHub App is configured. */
     readonly dispatch: (
       repoId: string,
       branch: string | null,
+      allowed: () => void,
     ) => Promise<{ repo: string; branch: string; url: string }> | null;
   };
 }
@@ -551,6 +556,45 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       );
     if (tokenPr !== pr)
       throw new PluginError("refused", `This pull request run (#${tokenPr}) cannot touch preview pr-${pr}.`);
+  }
+
+  /** How `deploy.redeploy` can work for this caller: on the machine, else through a workflow, else only from the repo. */
+  async function redeployWay(
+    input: { readonly cardId: CardId; readonly rebuild?: boolean },
+    { memberId, passkey = false, preview }: PluginCaller,
+  ) {
+    if (preview) throw new PluginError("refused", "A pull request preview cannot redeploy an app.");
+    const card = store.getCard(sql, input.cardId);
+    if (card === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
+    const driver = workloadDriver(card);
+    if (driver !== "compose" && driver !== "cf-worker")
+      throw new PluginError("invalid", `${input.cardId} is no compose or cf-worker workload.`);
+    const body = capabilityConfig(card, "workload") ?? {};
+    const active = Schema.decodeUnknownOption(CardDeployStateSchema)(body["deploy"]);
+    const { redeploy } = config;
+    if (
+      redeploy &&
+      driver === "compose" &&
+      card.placeId !== null &&
+      !input.rebuild &&
+      Option.isSome(active)
+    ) {
+      const env = await redeploy.env(input.cardId, { memberId, passkey });
+      if (env !== null)
+        return {
+          machine: redeploy.machine,
+          placeId: card.placeId as CardId,
+          release: { releaseTag: active.value.activeRelease, ...env },
+        };
+    }
+    const { appKey, branch } = workflowOf(sql, input.cardId);
+    const { repoId } = body;
+    return {
+      release: null,
+      repoId: redeploy?.startsWorkflows() && typeof repoId === "string" ? repoId : null,
+      branch,
+      command: redeployCommand(appKey),
+    };
   }
 
   /** The deployer keeps control of the new card, which goes again when somebody deletes it. */
@@ -2030,57 +2074,39 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         ask: composeOps["deploy.redeploy"].ask,
         shows: composeOps["deploy.redeploy"].shows,
         after: composeOps["deploy.redeploy"].after,
+        async ready(input, caller) {
+          const way = await redeployWay(input, caller);
+          if (way.release === null && way.repoId === null)
+            throw new PluginError(
+              "invalid",
+              `kitshn cannot redeploy ${input.cardId} by itself. Run in its repo: ${way.command}`,
+            );
+        },
         async run(context, input) {
-          if (context.caller.preview)
-            throw new PluginError("refused", "A pull request preview cannot redeploy an app.");
-          const card = store.getCard(sql, input.cardId);
-          if (card === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
-          if (workloadDriver(card) !== "compose" && workloadDriver(card) !== "cf-worker")
-            throw new PluginError("invalid", `${input.cardId} is no compose or cf-worker workload.`);
-          const body = capabilityConfig(card, "workload") ?? {};
-          const stored = recipeByCard(sql, input.cardId);
-          const appKey =
-            typeof body["appKey"] === "string"
-              ? body["appKey"]
-              : (Object.entries(stored?.current.cards ?? {}).find(([, id]) => id === input.cardId)?.[0] ??
-                null);
-          const caller = { memberId: context.caller.memberId, passkey: context.caller.passkey ?? false };
-          const active = Schema.decodeUnknownOption(CardDeployStateSchema)(body["deploy"]);
-          const redeploy = config.redeploy;
-          if (
-            redeploy !== undefined &&
-            workloadDriver(card) === "compose" &&
-            card.placeId !== null &&
-            input.rebuild !== true &&
-            Option.isSome(active)
-          ) {
-            const env = await redeploy.env(input.cardId, caller);
-            if (env !== null) {
-              const started = await redeploy.machine(
-                input.cardId,
-                card.placeId as CardId,
-                {
-                  ...caller,
-                  ...(context.caller.commandId === undefined ? {} : { commandId: context.caller.commandId }),
-                  ...(context.caller.cause === undefined ? {} : { cause: context.caller.cause }),
-                },
-                {
-                  releaseTag: active.value.activeRelease,
-                  ...env,
-                },
-              );
-              return { mode: "machine" as const, ...started };
-            }
+          const { caller } = context;
+          const way = await redeployWay(input, caller);
+          stillAllowed(context);
+          if (way.release !== null) {
+            const { memberId, passkey = false, commandId, cause } = caller;
+            const started = await way.machine(
+              input.cardId,
+              way.placeId,
+              {
+                memberId,
+                passkey,
+                ...(commandId === undefined ? {} : { commandId }),
+                ...(cause === undefined ? {} : { cause }),
+              },
+              way.release,
+            );
+            return { mode: "machine" as const, ...started };
           }
-          const repoId = body["repoId"];
-          if (redeploy !== undefined && typeof repoId === "string") {
-            const app = appKey === null ? undefined : stored?.current.apps[appKey];
-            const branch =
-              isRecord(app) && typeof app["branch"] === "string" ? (app["branch"] as string) : null;
-            const dispatched = redeploy.dispatch(repoId, branch);
-            if (dispatched !== null) return { mode: "github-dispatch" as const, ...(await dispatched) };
-          }
-          return { mode: "cli-required" as const, command: redeployCommand(appKey) };
+          const dispatched =
+            way.repoId === null
+              ? null
+              : config.redeploy!.dispatch(way.repoId, way.branch, () => stillAllowed(context));
+          if (dispatched !== null) return { mode: "github-dispatch" as const, ...(await dispatched) };
+          return { mode: "cli-required" as const, command: way.command };
         },
       }),
       context: callOp({
@@ -2164,6 +2190,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         }),
         output: Schema.Struct({ repoId: Schema.String, replaced: Schema.Boolean }),
         level: "control",
+        withDeploy: true,
         requires: (input) => {
           checkRecipeSize(input);
           return [...new Set(Object.values(input.cards))].map((cardId) => ({

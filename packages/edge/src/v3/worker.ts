@@ -677,12 +677,16 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return app && workflowRun(app, repoId, runId);
   }
 
+  protected override startsWorkflows() {
+    return this.githubApp() !== null;
+  }
   protected override dispatchWorkflow(
     repoId: string,
     branch: string | null,
+    allowed?: () => void,
   ): Promise<{ repo: string; branch: string; url: string }> | null {
     const app = this.githubApp();
-    return app && dispatchWorkflow(app, repoId, branch);
+    return app && dispatchWorkflow({ ...app, ...(allowed ? { allowed } : {}) }, repoId, branch);
   }
 
   protected override async objectType(key: string): Promise<string | null> {

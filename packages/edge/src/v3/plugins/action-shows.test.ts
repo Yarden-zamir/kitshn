@@ -27,6 +27,9 @@ function page(op: string, actions: Actions | null | undefined, before: Actions =
     starts: () => [],
     machine: () => null,
     held: () => undefined,
+    versionAt: () => null,
+    branch: () => null,
+    backedUp: () => false,
     setAt: () => null,
     backupTime: () => null,
   };

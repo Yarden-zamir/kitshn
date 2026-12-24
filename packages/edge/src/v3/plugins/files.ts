@@ -18,6 +18,7 @@ import {
   type PluginCard,
   type CardReader,
   type Plugin,
+  stillAllowed,
 } from "./contract.ts";
 import { dropOfflineOp, type DropQueue } from "./drops.ts";
 
@@ -71,6 +72,8 @@ export async function deletePrefix(
   bucket: Pick<Bucket, "list" | "delete">,
   prefix: string,
   excludePrefix?: string,
+  /** Runs before each batch. An error stops it there. */
+  before?: () => void,
 ): Promise<void> {
   const keys: string[] = [];
   let cursor: string | undefined;
@@ -82,8 +85,10 @@ export async function deletePrefix(
     }
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor !== undefined);
-  for (let start = 0; start < keys.length; start += DELETE_BATCH)
+  for (let start = 0; start < keys.length; start += DELETE_BATCH) {
+    before?.();
     await bucket.delete(keys.slice(start, start + DELETE_BATCH));
+  }
 }
 
 export interface FilesConfig {
@@ -180,13 +185,15 @@ export function filesPlugin(config: FilesConfig): Plugin {
           ),
         },
         after: lost("Undo in History does not bring a file back."),
-        async run(_context, input) {
+        async run(context, input) {
+          const allowed = () => stillAllowed(context);
           if (input.path === null) {
             edgeSite(input.cardId);
             const prefix = cardPrefix(input.cardId);
             // Active Site uploads live under `_uploads/` with their own DO metadata and 7-day retention.
-            await deletePrefix(bucket, prefix, `${prefix}${UPLOADS_DIR}`);
-            await deletePrefix(bucket, siteFilePrefix(input.cardId));
+            await deletePrefix(bucket, prefix, `${prefix}${UPLOADS_DIR}`, allowed);
+            await deletePrefix(bucket, siteFilePrefix(input.cardId), undefined, allowed);
+            allowed();
             config.deleted?.(input.cardId);
           } else await bucket.delete(objectOf(input.cardId, input.path));
           return {};

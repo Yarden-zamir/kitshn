@@ -1040,7 +1040,7 @@ describe("stored compiled recipes (K-803)", () => {
     await runInDurableObject(stub(object), (_, { storage }) => {
       const save = (at: number, id: string) =>
         saveRecipe(storage, "777", "acme/shop", {
-          ...snapshot("test"),
+          ...snapshot(`commit-${at}`),
           at,
           cards: { app: id },
         });

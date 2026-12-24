@@ -90,6 +90,7 @@ export function siteVisitorOps(config: {
       ask: { text: "block a visitor of {card}" },
       shows: visitor,
       after: BY_CALL,
+      beforeAsk: ({ cardId }) => config.onEdge(cardId),
       async run({ caller }, { cardId, visitorId }) {
         config.onEdge(cardId);
         const { changeId, closed } = await config.blocks.set(cardId, visitorId, true, caller.memberId);

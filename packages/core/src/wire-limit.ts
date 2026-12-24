@@ -18,7 +18,7 @@ export const NOT_ASKED: readonly {
     what: "commands, Actions and connections",
     why: "no request can show what happens in them",
     ops: ops(`exec.* action.* jobs.attach ports.connect ports.open_door beam.send clipboard.* localhost.*
-      ssh-agent.sign service.publish`),
+      ssh-agent.sign service.publish service.apply jobs.stop`),
   },
   {
     what: "previews",
@@ -40,7 +40,7 @@ export const NOT_ASKED: readonly {
     why: NO_PAGE,
     ops: ops(`state.* plugins.list diagnostics.read identity.status place.stats jobs.get jobs.list jobs.output
       compose.stats compose.logs compose.logs_live service.status service.logs cf-app.logs cf-app.logs_live
-      stores.check stores.consumers github.resolve_repo secrets.list secrets.names backup.list actions.schedules deploy.context deploy.recipe_list deploy.recipe_read
+      stores.check stores.consumers github.resolve_repo secrets.list secrets.names proxy.list_tokens backup.list actions.schedules deploy.context deploy.recipe_list deploy.recipe_read
       ssh-agent.identities site.deliveries site.export site.kv_get site.releases site.rows_list site.sql site.time
       site.upload_read site.uploads_stats site.visitors`),
   },
@@ -50,19 +50,14 @@ export const NOT_ASKED: readonly {
     ops: ops("accounts.*"),
   },
   {
-    what: "changes of settings, files and Site data",
-    why: NO_PAGE,
-    ops: ops(`actions.configure github.delete_run_logs github.dispatch github.link_repo github.mint_token github.rerun_on_allow
-      github.set_check_run proxy.* ports.set ports.remove files.* deploy.recipe_save site.configure
-      site.kv_set site.kv_patch site.kv_delete site.rows_mutate site.import site.upload_add site.block_visitor
-      site.unblock_visitor`),
+    what: "storing a recipe without a deploy",
+    why: "the approvals of a deploy cover its recipe, and only in the same workflow run",
+    ops: ops("deploy.recipe_save"),
   },
   {
-    what: "starting, stopping and removing apps",
-    why: NO_PAGE,
-    ops: ops(`compose.restart compose.rollback compose.remove service.apply service.start service.stop service.remove
-      cf-app.assets_upload cf-app.teardown deploy.redeploy jobs.stop backup.run backup.restore site.go_back
-      site.undo_go_back site.rollback site.remove`),
+    what: "going back in time with the data of a Site",
+    why: "a person confirms it with a passkey on the spot",
+    ops: ops("site.go_back site.undo_go_back"),
   },
 ];
 

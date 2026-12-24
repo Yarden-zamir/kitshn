@@ -258,6 +258,7 @@ import { missedIn } from "./pubsub.ts";
 import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { awaitRoutesAgain } from "./site-retention.ts";
 import { limitedShare } from "./limited-share.ts";
+import { deployCovers } from "./run-approvals.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
 import { addMachineText, fittingPlaces, ownRepoId, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { oweRestart } from "./run-restarts.ts";
@@ -703,7 +704,7 @@ const isPaused = (sql: SqlStorage) => pauseModeOf(sql) !== "off";
 const RESUME_HINT =
   "Resume with the Pause button in the top bar of the map, or call pause.set { paused: false }.";
 export const PAUSED_MESSAGE = `kitshn is paused. ${RESUME_HINT}`;
-const PAUSED_ASK_MESSAGE = `kitshn is paused, so it takes no new Asks. ${RESUME_HINT}`;
+export const PAUSED_ASK_MESSAGE = `kitshn is paused, so it takes no new Asks. ${RESUME_HINT}`;
 
 /**
  * K-1504: a pause lowers access only. Ops that raise access, and new Asks, wait for Resume. Reads and ops that only
@@ -2176,6 +2177,10 @@ async function runPrepared(
       };
     }
   }
+  const unready = await call.op.ready?.(call.input, pluginCaller(caller)).then(
+    () => null,
+    (error: unknown) => ({ error }),
+  );
   const graph = loadGraph(sql);
   // A deploy that started goes on with the approval that it used up. Without one, the rule decides again.
   const same = deploy && {
@@ -2247,8 +2252,10 @@ async function runPrepared(
       { ...same!, plan: deploy!.plan!, live: deploy!.live ?? null, approval, job: plugins.command?.id },
       now,
     );
+  const covered =
+    call.op.withDeploy && !caller.preview && deployCovers(sql, graph, caller, call.requirements, name, now);
   const gated =
-    unchecked || started
+    unchecked || started || covered
       ? allowed(sql, graph)
       : gate(
           storage,
@@ -2279,9 +2286,10 @@ async function runPrepared(
             ...(call.op.joins ? { joins: () => call.op.joins!(call.input, caller.memberId) } : {}),
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
-            ...(call.op.beforeAsk
-              ? { beforeAsk: (asks: boolean) => call.op.beforeAsk!(call.input, caller.memberId, asks) }
-              : {}),
+            beforeAsk(asks) {
+              call.op.beforeAsk?.(call.input, caller.memberId, asks);
+              if (asks && unready) throw unready.error;
+            },
           },
           paused,
           now,
@@ -2300,7 +2308,7 @@ async function runPrepared(
   // which release is live.
   const target = call.requirements.find((need) => need.targetKind === "card");
   const chosen =
-    used === null || target?.targetKind !== "card"
+    (used === null && gated.id === null) || target?.targetKind !== "card"
       ? {}
       : chosenRelease(sql, graph, target.targetId, name, rawInput);
   const siteConfig = name === "site.configure";
@@ -2319,6 +2327,8 @@ async function runPrepared(
     const current = loadGraph(sql);
     const at = Date.now();
     if (started?.approval && !used) return holds(started, current, at);
+    if (gated.id !== null && !used)
+      return plugins.combined?.()?.holds(gated.id, call.op.lowersAccess === true) === true;
     if (!used)
       return (
         unchecked ||
@@ -2345,27 +2355,31 @@ async function runPrepared(
               return replay.data["changeId"];
             if (isPaused(sql)) throw new OpFailure("paused", PAUSED_MESSAGE);
             const at = Date.now();
-            const fresh = gate(
-              storage,
-              loadGraph(sql),
-              caller,
-              {
-                op: name,
-                text: reviewText,
-                hash,
-                requirements: call.requirements,
-                after,
-                inputs,
-                recheckOnly: true,
-              },
-              false,
-              at,
-            );
+            // `use` checks the approvals of several people again.
+            const fresh =
+              gated.id !== null && !used
+                ? gated
+                : gate(
+                    storage,
+                    loadGraph(sql),
+                    caller,
+                    {
+                      op: name,
+                      text: reviewText,
+                      hash,
+                      requirements: call.requirements,
+                      after,
+                      inputs,
+                      recheckOnly: true,
+                    },
+                    false,
+                    at,
+                  );
             if (fresh.kind !== "run" || fresh.approval?.id !== used?.id)
               throw new OpFailure("refused", "Site authority changed during validation.");
             gated.use(at);
             const changeId = commit();
-            plugins.command?.confirm({ changeId }, used?.id);
+            plugins.command?.confirm({ changeId }, gated.id ?? undefined);
             return changeId;
           },
         }

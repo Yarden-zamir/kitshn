@@ -35,7 +35,7 @@ import {
 } from "./operation-references.ts";
 import { graphEntities, loadGraph, nameOf } from "./graph.ts";
 import { heardNow } from "./ask-names.ts";
-import { heardAs } from "./ask-state.ts";
+import { heardAs, versionChanged } from "./ask-state.ts";
 import { siteState } from "./release-store.ts";
 import { newerRun } from "./first-deploy.ts";
 import { bindsOf } from "./ask-binds.ts";
@@ -50,6 +50,7 @@ import {
   type Describing,
   type Caller,
   type Gated,
+  PAUSED_ASK_MESSAGE,
   refused,
 } from "./op.ts";
 
@@ -58,6 +59,8 @@ export interface OperationHooks {
   enabled: Kernel["enabled"];
   stage: Kernel["stage"];
   browser?: Kernel["browser"];
+  /** For a call that runs and only takes access away: a Pause does not end its approvals. */
+  goesOnPaused?: boolean;
   /** Current Sessions authority digest, including the membership generation. Null disables device methods. */
   keyAuthority?(leaf: MemberId): string | null;
   /** Resolve only explicitly authorized provider Members for these exact parameters. */
@@ -206,7 +209,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         projection.review.op !== op ||
         projection.identity.memberId !== origin.caller ||
         !currentIdentity(s.sql, projection.identity) ||
-        pauseModeOf(s.sql) !== "off"
+        (!hooks.goesOnPaused && pauseModeOf(s.sql) !== "off")
       )
         return null;
       const { spec, readers, app, lent = [] } = projection.review;
@@ -223,6 +226,8 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       const caller = origin.caller as MemberId;
       const may = lender(graph, caller, readers);
       if (!lent.every((need) => lends(may, graph, need, s.now()))) return null;
+      // It deletes files, and another version is live now.
+      if (!app && versionChanged(s.sql, spec)) return null;
       const { names } = spec;
       const heard = () => heardNow(s.sql, graph, readers, s.now(), caller, names!.asked);
       if (names && heardAs({ argsHash: op }, heard()) !== names.heard) return null;
@@ -303,6 +308,7 @@ export function gateSeveral(
     ? maintenance.readers(caller.memberId, call.requirements, s.now())
     : null;
   if (!readers) return null;
+  if (pauseModeOf(sql) !== "off") throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
   call.beforeAsk?.(true);
   const asks = app && repoRunOf(graph, caller);
   if (asks && newerAsks(sql, app.cardId, asks))
@@ -460,8 +466,9 @@ export function deployRequests(hooks: OperationHooks) {
           caller,
         )
         .toArray()[0]?.place,
-    /** Whether a deploy that started on this request may still go live. */
-    holds: (id: string) => requests().holds(id),
+    /** Whether a call that runs on this request, such as a deploy that started, may still go on. */
+    holds: (id: string, goesOnPaused = false) =>
+      requestMaintenance(sessions, operationKernel({ ...hooks, goesOnPaused })).holds(id),
     confirm: (id: string) => requests().confirm(id),
   };
 }
