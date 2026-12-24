@@ -61,6 +61,8 @@ export const RequestView = Schema.Struct({
   ),
   op: Schema.String,
   target: Schema.String,
+  /** `caller` and `target` as people know them. Missing from an older installation, which sends only the ids. */
+  names: Schema.optionalKey(Schema.Struct({ caller: Schema.String, target: Schema.String })),
   text: Schema.String,
   effects: Schema.Array(Schema.String),
   /** Missing from an older installation: nothing in it says what an approval leaves behind. */

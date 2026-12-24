@@ -1066,10 +1066,13 @@ function MatrixBody({
                           <Icon name={memberIcon(getMember(graph, wire.who))} />
                         )}
                         <span className="clip">{memberName(wire.who)}</span>
-                        <WireTags graph={graph} wire={wire} via={null} now={now} />
-                        {identity?.wires.get(wire.id)?.requirements?.length ? (
-                          <span className="chip-tag">Requires checks</span>
-                        ) : null}
+                        <WireTags
+                          graph={graph}
+                          wire={wire}
+                          via={null}
+                          now={now}
+                          requirements={identity?.wires.get(wire.id)?.requirements}
+                        />
                       </button>
                       {up && (
                         <Tooltip
@@ -1093,10 +1096,13 @@ function MatrixBody({
                     <>
                       {graph.members.has(wire.who) && <Icon name={memberIcon(getMember(graph, wire.who))} />}
                       <span className="clip">{memberName(wire.who)}</span>
-                      <WireTags graph={graph} wire={wire} via={targetName(graph, wire)} now={now} />
-                      {identity?.wires.get(wire.id)?.requirements?.length ? (
-                        <span className="chip-tag">Requires checks</span>
-                      ) : null}
+                      <WireTags
+                        graph={graph}
+                        wire={wire}
+                        via={targetName(graph, wire)}
+                        now={now}
+                        requirements={identity?.wires.get(wire.id)?.requirements}
+                      />
                     </>
                   );
                   const className = cx("chip", "inherited", holdsEveryone(graph, wire.who) && "everyone");

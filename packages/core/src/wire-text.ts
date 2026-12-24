@@ -59,7 +59,7 @@ export function ageLabel(ms: number) {
 export function methodLabel(id: string) {
   switch (id) {
     case "access-passkey":
-      return "Cloudflare · valid passkey session (10 min)";
+      return "Passkey login at Cloudflare";
     case "trusted-device":
       return "Trusted device";
     case BROWSER_VERIFICATION_METHOD:

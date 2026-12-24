@@ -1643,7 +1643,11 @@ for (const requirements of [[approval], [approval, verification]])
       expect((await thief.inbox(askId))[0]).toMatchObject({ login: { current: true } });
       // The approver sees who asks, and nothing about their logins.
       const [other] = await admin.inbox(askId);
-      expect(other).toMatchObject({ caller: "sam", originDevice: null });
+      expect(other).toMatchObject({
+        caller: "sam",
+        originDevice: null,
+        names: { caller: "sam", target: "Room Garden" },
+      });
       expect(other).not.toHaveProperty("login");
       expect(await disown(admin, askId)).toMatchObject([409, { error: { reason: "request-gone" } }]);
       expect(await disown(thief, askId)).toMatchObject([409, { error: { reason: "this-login" } }]);

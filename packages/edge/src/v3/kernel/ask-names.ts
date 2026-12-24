@@ -226,6 +226,12 @@ export function askNames(
   ) as unknown as AskNames;
 }
 
+/** What a `targetKey` names, in a few words. Anything else stays as it is. */
+export function targetText(names: Pick<AskNames, "card" | "room">, key: string): string {
+  if (key.startsWith("card:")) return names.card(key.slice(5)).text;
+  return key.startsWith("room:") ? "Room " + names.room(key.slice(5)).text : key;
+}
+
 /** What strangers can start once `finished` is the map, as `starts` says it for one share. */
 export const startsOnceFinished = (
   sql: SqlStorage,

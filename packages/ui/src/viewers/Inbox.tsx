@@ -72,7 +72,7 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav, opened
           label="Requests"
           options={[
             { value: "asks", label: count("Approvals", waiting) },
-            { value: "account", label: count("Account", identity?.count ?? 0) },
+            { value: "account", label: count("Combined", identity?.count ?? 0) },
           ]}
           value={tab}
           onChange={pick}

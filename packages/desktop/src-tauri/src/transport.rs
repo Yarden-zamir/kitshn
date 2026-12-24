@@ -172,6 +172,8 @@ pub struct Request {
     login: Option<Value>,
     op: String,
     target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    names: Option<Value>,
     text: String,
     effects: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

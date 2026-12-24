@@ -355,7 +355,7 @@ describe("Inbox", () => {
     const shown = () =>
       [...document.querySelectorAll<HTMLElement>(".inbox-pane")].filter((pane) => !pane.hidden);
     expect(await screen.findByRole("heading", { name: /riffle/ })).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Account" }));
+    await userEvent.click(screen.getByRole("button", { name: "Combined" }));
     expect(shown()).toHaveLength(1);
     await userEvent.click(await screen.findByRole("button", { name: /^Change who can use Journal/ }));
     expect(shown()[0]!.textContent).toContain("1 of 2 approved");
@@ -366,7 +366,7 @@ describe("Inbox", () => {
     expect(await screen.findByRole("button", { name: /^Change who can use Journal/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Approvals" })).toBeTruthy();
     rerender(<InboxPanel asks={asks} {...props} />);
-    expect(screen.getByRole("button", { name: "Account" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "Combined" }).getAttribute("aria-pressed")).toBe("true");
     expect(shown()).toHaveLength(1);
     expect(shown()[0]!.textContent).toContain("Change who can use Journal");
     await userEvent.click(screen.getByRole("button", { name: "Approvals (1)" }));

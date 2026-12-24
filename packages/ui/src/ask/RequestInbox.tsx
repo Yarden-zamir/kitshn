@@ -6,7 +6,14 @@ import { whenVisible } from "../lib/visible.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Portrait } from "../primitives/Portrait.tsx";
 import { Gone } from "./Decision.tsx";
-import { RequestPrompt, RequestText, RequestTitle, useRequestClock, validThrough } from "./RequestPrompt.tsx";
+import {
+  namesOf,
+  RequestPrompt,
+  RequestText,
+  RequestTitle,
+  useRequestClock,
+  validThrough,
+} from "./RequestPrompt.tsx";
 
 interface Account {
   readonly origin: string;
@@ -290,7 +297,7 @@ function Inbox({ source, opened, children }: Props) {
             <span>
               <RequestTitle request={item} />
               <small className="muted">
-                <RequestText value={item.caller} /> asks
+                <RequestText value={namesOf(item).caller} /> asks
               </small>
             </span>
           </Button>

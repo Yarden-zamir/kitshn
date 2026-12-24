@@ -9,6 +9,7 @@ import {
   operationKernel,
   operationSource,
   opensFor,
+  requestNames,
   requestRun,
   type OperationHooks,
   type OperationRequest,
@@ -165,6 +166,7 @@ export function runtimeRequests(
     },
     list(actor, opened) {
       const api = actions(actor);
+      const names = requestNames(s.sql, actor.member as MemberId, s.now());
       // The lifecycle caps open parents at 256. Include a specifically opened terminal
       // decision without exposing the existence of an invisible or missing parent.
       const parents = s.sql
@@ -179,6 +181,7 @@ export function runtimeRequests(
           ? [
               {
                 ...view,
+                names: names(view),
                 ...requestRun(s.sql, view),
                 ...(view.login ? { login: { ...view.login, ...opensFor(s.sql, id) } } : {}),
               },

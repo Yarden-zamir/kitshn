@@ -648,7 +648,7 @@ const CHECKS: readonly Check[] = [
   // The Inbox with approvals and requests of the account.
   map("inbox-account", async (page) => {
     await page.getByRole("button", { name: /^Inbox/ }).click();
-    await page.getByRole("button", { name: "Account" }).click();
+    await page.getByRole("button", { name: "Combined" }).click();
     await page.getByRole("button", { name: /^Change who can use Journal/ }).click();
     await firstScreen(page);
   }),
