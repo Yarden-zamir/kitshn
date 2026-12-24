@@ -1869,6 +1869,30 @@ describe("settings and Site data under a share that needs two approvals", () => 
     expect(f.sql.exec("SELECT 1 FROM offline_drops").toArray()).toEqual([]);
   });
 
+  for (const [what, goesOn] of [
+    ["the share is gone", false],
+    // It only takes access away.
+    ["kitshn pauses", true],
+  ] as const)
+    scenario(`${goesOn ? "goes on" : "stops"} deleting the files when ${what} meanwhile`, async (f) => {
+      const bucket = settings.BUCKET!;
+      const key = "files/site/keep.html";
+      await bucket.put(key, "keep");
+      const send = () => f.op("bot", "files.delete", { cardId, path: null });
+      await both(f, (await send()).askId);
+      const list = bucket.list.bind(bucket);
+      const listed = vi.spyOn(bucket, "list").mockImplementationOnce(async (options) => {
+        const page = await list(options);
+        if (goesOn) f.pause(true);
+        else f.unshare();
+        return page;
+      });
+      expect((await send()).ok).toBe(goesOn);
+      expect(listed).toHaveBeenCalled();
+      expect((await bucket.head(key)) === null).toBe(goesOn);
+      await bucket.delete(key);
+    });
+
   scenario("says that kitshn is paused instead of asking", async (f) => {
     f.pause(true);
     // It only takes access away, so with a share of its own it would run now.

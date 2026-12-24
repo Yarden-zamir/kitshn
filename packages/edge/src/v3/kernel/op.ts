@@ -2318,7 +2318,8 @@ async function runPrepared(
     const current = loadGraph(sql);
     const at = Date.now();
     if (started?.approval && !used) return holds(started, current, at);
-    if (gated.id !== null && !used) return plugins.combined?.()?.holds(gated.id) === true;
+    if (gated.id !== null && !used)
+      return plugins.combined?.()?.holds(gated.id, call.op.lowersAccess === true) === true;
     if (!used)
       return (
         unchecked ||
