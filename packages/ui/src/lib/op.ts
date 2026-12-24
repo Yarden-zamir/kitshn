@@ -4,7 +4,6 @@ import { mapRequestWatcher } from "./map-requests.ts";
 // bundle has none either (op.test.ts and bundle-guard.ts check it).
 import { identityEnabled } from "./identity-enabled.ts";
 import {
-  identityMapOperations,
   INTENT_HEADER,
   REQUEST_HEADER,
   answersOnce,
@@ -464,8 +463,9 @@ export type PluginOpResult =
 export const isPasskeyRefusal = (result: PluginOpResult) =>
   !result.ok && "error" in result && result.error.code === "passkey";
 
-/** Whether kitshn takes this change only with the verified login of the page. */
-const isVerified = (name: string) => identityMapOperations.some((op) => op === name);
+/** The small changes that verify in place, as a request in the Inbox. Any other opens the passkey page at the click. */
+const isVerified = (name: string) =>
+  ["room.rename", "card.set_tags", "card.set_data", "card.stage_icon"].includes(name);
 
 /** The headers of a call: those of `init`, plus the intent when there is one. */
 function headersOf(name: string, init: RequestInit, intent: string | undefined, requestId: string): Headers {

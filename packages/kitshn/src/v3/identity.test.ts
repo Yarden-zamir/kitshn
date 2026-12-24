@@ -135,7 +135,7 @@ it("negotiates HTTPS login without transferring a passkey and pins the verified 
     () => Response.json({ ok: true, data: { viewer: { memberId: person.member } } }),
   );
   f.save(null);
-  expect(await f.run(["login", "--passkey"])).toBe(0);
+  expect(await f.run(["login"])).toBe(0);
   expect(f.calls.map((c) => c.path)).toEqual(["/api/identity/capabilities", "/op/state.read"]);
   expect(f.calls[0]?.body).toEqual({ version: 1, device: expect.stringMatching(/^kitshn on ./) });
   expect(f.calls[0]?.headers.has("Kitshn-Login")).toBe(false);
@@ -193,6 +193,23 @@ it.each(["denied", "cancelled", "expired", "stale", "consumed"] as const)("stops
   const f = fixture(pending, () => inbox({ state }));
   expect(await f.run(op)).toBe(1);
   expect(f.calls).toHaveLength(2);
+});
+it("waits for the verification of an operation that is no change of the map", async () => {
+  const f = fixture(
+    pending,
+    () => inbox({ op: "jobs.list", rows: [verification] }),
+    () => inbox({ op: "jobs.list", state: "ready" }),
+    done,
+  );
+  expect(await f.run(["op", "jobs.list", '{"cardId":"app"}'])).toBe(0);
+  expect(f.calls.map(({ path }) => path)).toEqual([
+    "/op/jobs.list",
+    "/api/identity/inbox",
+    "/api/identity/inbox",
+    "/op/jobs.list",
+  ]);
+  expect(f.calls[3]!.headers.get("x-kitshn-request-parent")).toBe("req");
+  expect(f.err.join("\n")).toContain("Verify this request on a device where you are signed in.");
 });
 it.each(["token", "handle", "account", "installation", "caller", "operation"])(
   "stops before spending on a changed %s",

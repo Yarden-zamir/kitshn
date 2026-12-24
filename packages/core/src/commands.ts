@@ -2,17 +2,12 @@ import type { OpName } from "./ops.ts";
 import type { AskId } from "./model.ts";
 import { receiptOperations } from "./receipts.generated.ts";
 
-/** The changes of the map that a page sends with its verified login, so they can ask for a verification too. */
-export const identityMapOperations = [
+/** The changes of the map that can ask several people. */
+export const mapOperations = [
   "room.rename",
   "card.set_tags",
   "card.set_data",
   "card.stage_icon",
-] as const satisfies readonly OpName[];
-
-/** The changes of the map that can ask several people. */
-export const mapOperations = [
-  ...identityMapOperations,
   "card.create",
   "card.move",
   "card.delete",

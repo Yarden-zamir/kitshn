@@ -1,3 +1,4 @@
+import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
 import {
   EVERYONE_MEMBER_ID,
   deployOperations,
@@ -273,6 +274,8 @@ export type SeveralCall = Describing & {
   readonly beforeAsk?: ((asks: boolean) => void) | undefined;
   /** For a call that only reads stored values: their version now, and where they come from (`OpBase.readsValues`). */
   readonly reads?: (() => { readonly revision: string; readonly sources: string }) | undefined;
+  /** Only the person who calls is asked, to verify: `Projection.window`. */
+  readonly window?: true;
   /** The app of a deploy. */
   readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
 };
@@ -341,6 +344,7 @@ export function gateSeveral(
       ...(deploys?.place ? { place: deploys.place } : {}),
     },
     ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),
+    ...(call.window ? { window: call.window } : {}),
   });
   const projection = project();
   // Another version can go live between two calls with one ID, so a deploy is known by its plan only.
@@ -491,6 +495,10 @@ const newerAsks = (sql: SqlStorage, cardId: string, run: Run) =>
       const other = JSON.parse(row.run) as Run;
       return other.runId !== run.runId && newerRun(other, run);
     });
+
+/** How many minutes the verification of a request opens for the login that started it. */
+export const opensFor = (sql: SqlStorage, id: string) =>
+  operationReference(sql, id)?.window ? { minutes: ACCESS_WINDOW_MS / 60_000 } : {};
 
 /** What becomes of the workflow run that waits for this request, for whoever reads it. */
 export function requestRun(sql: SqlStorage, { id, state }: Pick<RequestView, "id" | "state">) {

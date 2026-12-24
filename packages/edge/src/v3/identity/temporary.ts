@@ -8,7 +8,7 @@ import {
 } from "@kitshn/core";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { graphEntities } from "../kernel/graph.ts";
-import { supportsOperation } from "../kernel/operation-references.ts";
+import { isMapOperation } from "../kernel/operation-references.ts";
 import type { FrozenAsk } from "../requests/authority.ts";
 import { index, rowId } from "../requests/planning.ts";
 import type { sharingAdapter } from "../sharing/adapter.ts";
@@ -56,7 +56,7 @@ function suggestions(s: Sessions, snapshot: Snapshot, now: number) {
     if (
       seen.has(ask.id) ||
       paths.length !== 1 ||
-      !supportsOperation(op) ||
+      !isMapOperation(op) ||
       origin.installation !== s.auth.installation
     )
       continue;

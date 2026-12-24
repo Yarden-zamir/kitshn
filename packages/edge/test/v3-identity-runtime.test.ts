@@ -7,10 +7,17 @@ import { Refused } from "../src/v3/identity/session.ts";
 import { unattendedGraph } from "../src/v3/kernel/unattended.ts";
 import { generateVapidJwk, type PushTarget } from "../src/v3/kernel/push.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
-import { COMBINED_LIMIT, KERNEL_SETS, KITSHN_ROOM_ID, type AskId, type RequestView } from "@kitshn/core";
+import {
+  COMBINED_LIMIT,
+  KERNEL_SETS,
+  KITSHN_ROOM_ID,
+  PRIVATE_ROOM_ID,
+  type AskId,
+  type RequestView,
+} from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { accessToken, stubAccessCerts } from "./access.ts";
 import { opensToStrangers, SAYS } from "./stranger-site.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
@@ -19,6 +26,7 @@ import {
   deleteWire,
   removeMemberEdge,
   getAsk,
+  getCard,
   getRoom,
   getJob,
   putJob,
@@ -29,6 +37,7 @@ import {
   putWire,
 } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
 import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
@@ -914,10 +923,30 @@ scenario(
 
 scenario(
   "a service retries its approved command with a renewed Access assertion and no person login",
-  async ({ sql, admin, grant, room }) => {
+  async ({ sql, admin, storage, room, login }) => {
+    putWire(sql, { ...owner, id: "jo", who: "jo" });
+    const jo = await login("jo");
     for (const id of ["build", "other"])
       putMember(sql, { id, kind: "leaf", verifier: "token", externalId: id, body: {} });
-    await grant([approval], "build");
+    changeIdentity(
+      storage,
+      {
+        revision: identitySnapshot(sql).revision,
+        wires: [
+          {
+            id: "build",
+            targetKind: "room",
+            targetId: "garden",
+            level: "control",
+            who: "build",
+            ops: null,
+            endsAt: null,
+            requirements: [approval, second],
+          } as never,
+        ],
+      },
+      { extendedWrites: true, supported: () => true, authorize: () => true },
+    );
     const run = async (id: string, parent?: string, login = false) =>
       admin.post(
         "/op/room.rename",
@@ -936,8 +965,10 @@ scenario(
     const pending = await run("build");
     expect(pending.status).toBe(202);
     const { askId } = await pending.json<{ askId: string }>();
-    const response = await admin.action(askId, "approve");
-    expect(await (await admin.post("respond", { response })).json()).toEqual({ accepted: true });
+    for (const who of [admin, jo]) {
+      const response = await who.action(askId, "approve");
+      expect(await (await who.post("respond", { response })).json()).toEqual({ accepted: true });
+    }
     expect((await run("other", askId)).ok).toBe(false);
     expect((await run("build", askId, true)).ok).toBe(false);
     expect(room()).toBe("Garden");
@@ -1305,7 +1336,7 @@ scenario(
     const browser = await login("owner", true);
     await grant([]);
     expect(sql.exec("SELECT * FROM wire_requirements").toArray()).toEqual([]);
-    expect((await browser.post("/op/room.rename", input)).status).toBe(403);
+    expect((await browser.post("/op/room.rename", input)).status).toBe(200);
     const created = await browser.post("/op/room.create", { name: "Orchard", parentRoomId: "garden" });
     expect(await created.json()).toMatchObject({ ok: true });
   },
@@ -2339,4 +2370,235 @@ scenario("an ordinary request says which command strangers can start too", async
     expect(asked.askId, name).toBeTypeOf("string");
     expect(JSON.stringify(getAsk(sql, asked.askId)!.spec), name).toContain(SAYS);
   }
+});
+
+describe("a person whose share needs a passkey, at a command line", () => {
+  type Answer = {
+    ok: boolean;
+    askId?: string;
+    identityRequest?: true;
+    data?: object;
+    error?: { code: string; message: string };
+  };
+  const values = (key: string) => ({ cardId: "app", key, value: "1", preview: false });
+  const cli = (name: string, test: (f: Awaited<ReturnType<typeof world>>) => Promise<void>) =>
+    scenario(name, async (f) => test(await world(f)));
+  async function world(f: Awaited<ReturnType<typeof fixture>>) {
+    const { sql, login } = f;
+    putCard(sql, card("app", { roomId: "garden" }));
+    putWire(sql, { ...owner, id: "sam", targetId: "garden", who: "sam", needsPasskey: true });
+    const terminal = await login("sam");
+    const phone = await login("sam", true);
+    const call = async (name: string, body: object, parent?: string, from = terminal) =>
+      (await from.op(name, body, parent, crypto.randomUUID())).json<Answer>();
+    /** The passkey prompt on the phone. */
+    const verify = async (id: string, from = phone) => {
+      const challenge = { purpose: "access", response: await phone.action(id, "verify") };
+      const { nonce } = await (await from.post("challenge", challenge)).json<{ nonce: string }>();
+      const reply = await from.post("/op/passkey/identity/respond", { ...challenge, nonce });
+      expect(await reply.json()).toEqual({ accepted: true });
+    };
+    const asks = async (name: string, body: object, from = terminal) => {
+      const answer = await call(name, body, undefined, from);
+      expect(answer, name + JSON.stringify(answer)).toMatchObject({ ok: false, identityRequest: true });
+      return answer.askId!;
+    };
+    /** One verified command, which opens the ten minutes. */
+    const open = async () => {
+      const id = await asks("jobs.list", { cardId: "app" });
+      await verify(id);
+      expect(await call("jobs.list", { cardId: "app" }, id)).toMatchObject({ ok: true });
+    };
+    const share = (targetId: string, who: string, requirements: object[]) =>
+      changeIdentity(
+        f.storage,
+        {
+          revision: identitySnapshot(sql).revision,
+          wires: [
+            {
+              id: targetId + "-" + who,
+              targetKind: "room",
+              targetId,
+              level: "control",
+              who,
+              ops: null,
+              endsAt: null,
+              requirements,
+            } as never,
+          ],
+        },
+        { extendedWrites: true, supported: () => true, authorize: () => true },
+      );
+    return { ...f, terminal, phone, call, verify, asks, open, share };
+  }
+
+  cli("verifies once on the phone, and then uses every operation for ten minutes", async (f) => {
+    const id = await f.asks("jobs.list", { cardId: "app" });
+    expect(await f.asks("jobs.list", { cardId: "app" })).toBe(id);
+    const [view] = await f.phone.inbox(id);
+    expect(view).toMatchObject({ op: "jobs.list", login: { current: false, minutes: 10 } });
+    await f.verify(id);
+    expect(await f.call("jobs.list", { cardId: "app" }, id)).toMatchObject({ ok: true });
+    expect(await f.phone.inbox(id)).toMatchObject([{ state: "consumed" }]);
+    for (const [name, body] of [
+      ["values.set", values("PORT")],
+      ["card.set_data", { cardId: "app", notes: "one" }],
+      ["card.move", { cardId: "app", toRoomId: PRIVATE_ROOM_ID }],
+    ] as const)
+      expect(await f.call(name, body), name).not.toHaveProperty("askId");
+    expect(getCard(f.sql, "app")).toMatchObject({ notes: "one" });
+  });
+
+  cli("asks again after the ten minutes", async (f) => {
+    await f.open();
+    f.sql.exec("UPDATE verification_proofs SET issued=issued-600000");
+    await f.asks("values.set", values("PORT"));
+  });
+
+  cli("also for an operation that checks its caller itself", async (f) => {
+    putCard(f.sql, card("site", { roomId: "garden", capabilities: { workload: { driver: "site" } } }));
+    const files = [{ path: "index.html", contentType: "text/html", sha256: "0".repeat(64) }];
+    const manifest = { key: "site", move: false, files, hostnames: [] };
+    for (const [name, body] of [
+      ["release.deploy", { cardId: "site", manifest }],
+      ["secrets.list", { cardId: "app" }],
+      ["deploy.ensure_card", { cardId: "site", key: "site", driver: "site", hostnames: [] }],
+    ] as const) {
+      const id = await f.asks(name, body);
+      f.sql.exec("DELETE FROM verification_proofs");
+      await f.verify(id);
+      expect((await f.call(name, body, id)).error?.code, name).not.toBe("refused");
+      f.sql.exec("DELETE FROM verification_proofs");
+    }
+  });
+
+  cli("counts for this login only", async (f) => {
+    await f.open();
+    const other = await f.login("sam");
+    await f.asks("values.set", values("PORT"), other);
+    await f.asks("values.set", values("PORT"), f.phone);
+    // An agent that the computer vouches for never goes with the login of the person.
+    const attested = { "Kitshn-Identity": "1", "x-kitshn-attest": "agent" };
+    expect((await f.terminal.post("/op/values.set", values("PORT"), attested)).status).toBe(403);
+  });
+
+  cli("never answers a request", async (f) => {
+    await f.open();
+    putWire(f.sql, { ...owner, id: "jo", targetId: "garden", who: "jo", asks: "sam" });
+    const jo = await f.login("jo");
+    const asked = await f.call("card.set_data", { cardId: "app", notes: "jo" }, undefined, jo);
+    expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
+    const answer = {
+      askId: asked.askId,
+      answer: "approve",
+      duration: "once",
+      targetScope: "card",
+      opScope: "op",
+    };
+    expect(await f.call("ask.answer", answer)).toMatchObject({
+      ok: false,
+      error: { code: "refused", message: expect.stringContaining("Do it in the map") },
+    });
+    f.sql.exec("DELETE FROM wires WHERE id='jo'");
+    f.share("garden", "jo", [{ kind: "approval", memberId: "sam", self: true }, approval]);
+    const several = (await f.call("room.rename", input, undefined, jo)).askId!;
+    const response = await f.terminal.action(several, "approve");
+    expect((await f.terminal.post("respond", { response })).status).toBe(409);
+  });
+
+  cli("opens no stricter share, and nothing that an owner does in person", async (f) => {
+    await f.open();
+    putRoom(f.sql, { id: "safe", name: "Safe", parentRoomId: null });
+    putCard(f.sql, card("vault", { roomId: "safe" }));
+    for (const requirement of [
+      { ...verification, maxAgeMs: 60_000 },
+      { ...verification, maxAgeMs: 0 },
+      { ...verification, methods: ["trusted-device"] },
+    ]) {
+      f.share("safe", "sam", [requirement]);
+      expect(await f.call("values.set", { ...values("PORT"), cardId: "vault" })).toMatchObject({ ok: false });
+    }
+    putWire(f.sql, { ...owner, needsPasskey: true });
+    const own = await f.login("owner");
+    const phone = await f.login("owner", true);
+    const id = await f.asks("jobs.list", { cardId: "app" }, own);
+    const challenge = { purpose: "access", response: await phone.action(id, "verify") };
+    const { nonce } = await (await phone.post("challenge", challenge)).json<{ nonce: string }>();
+    await phone.post("/op/passkey/identity/respond", { ...challenge, nonce });
+    expect(await f.call("jobs.list", { cardId: "app" }, id, own)).toMatchObject({ ok: true });
+    for (const [name, body] of [
+      ["copies.list", {}],
+      ["identity.set", { enabled: true }],
+    ] as const)
+      expect(await f.call(name, body, undefined, own), name).toMatchObject({
+        ok: false,
+        error: {
+          code: "refused",
+          message: `${name} needs you in person, with your passkey. Do it in the map.`,
+        },
+      });
+  });
+
+  cli("a trusted device opens the ten minutes, unless a share takes only the passkey", async (f) => {
+    await f.open();
+    f.sql.exec(
+      "INSERT INTO verification_keys SELECT 'key',member,authority,'native','{}',0,0 FROM auth_sessions WHERE member='sam' LIMIT 1",
+    );
+    f.sql.exec(
+      "UPDATE verification_proofs SET method='native',key_id='key',digest=NULL,provider_issued=NULL",
+    );
+    expect(await f.call("values.set", values("PORT"))).not.toHaveProperty("askId");
+    putRoom(f.sql, { id: "safe", name: "Safe", parentRoomId: null });
+    f.share("safe", "sam", [{ ...verification, methods: ["access-passkey"] }]);
+    await f.asks("values.set", values("HOST"));
+  });
+
+  cli("asks nobody twice when a share needs an approval too", async (f) => {
+    putWire(f.sql, {
+      ...owner,
+      id: "sam",
+      targetId: "garden",
+      who: "sam",
+      needsPasskey: true,
+      asks: "owner",
+    });
+    // The map keeps such a request for both of them.
+    const { askId, identityRequest } = await f.call("card.set_data", { cardId: "app", notes: "one" });
+    expect([typeof askId, identityRequest]).toEqual(["string", true]);
+    f.sql.exec("DELETE FROM request_parents");
+    expect(await f.call("jobs.list", { cardId: "app" })).toMatchObject({
+      ok: false,
+      error: { code: "refused", message: expect.stringContaining("Do it in the map") },
+    });
+    expect(f.sql.exec("SELECT 1 FROM request_parents").toArray()).toEqual([]);
+  });
+
+  cli("asks nobody to verify for a call that a person makes on the spot", async (f) => {
+    putCard(f.sql, card("site", { roomId: "garden", capabilities: { workload: { driver: "site" } } }));
+    expect(await f.call("site.go_back", { cardId: "site", to: "2026-12-20T10:00:00Z" })).toMatchObject({
+      ok: false,
+      error: { code: "refused", message: expect.stringContaining("Do it in the map") },
+    });
+    expect(f.sql.exec("SELECT 1 FROM request_parents").toArray()).toEqual([]);
+  });
+
+  cli("ends with a logout, a revoked login, a Pause and a lockdown", async (f) => {
+    for (const lockdown of [false, true]) {
+      await f.open();
+      putMeta(f.sql, "pause_mode", "off");
+      for (const body of [{ paused: true, lockdown }, { paused: false }])
+        expect(await f.call("pause.set", body, undefined, f.admin as never)).toMatchObject({ ok: true });
+      await f.asks("values.set", values("PORT"));
+    }
+    await f.open();
+    const { sessions } = await (await f.phone.post("inbox")).json<{ sessions: { id: string }[] }>();
+    for (const { id } of sessions) await f.phone.post("revoke", { kind: "sessions", target: id });
+    expect([401, 403]).toContain((await f.terminal.op("values.set", values("PORT"))).status);
+    const again = await f.login("sam", false, 6);
+    const id = await f.asks("jobs.list", { cardId: "app" }, again);
+    await f.verify(id);
+    expect(await f.call("jobs.list", { cardId: "app" }, id, again)).toMatchObject({ ok: true });
+    await again.post("logout");
+    expect([401, 403]).toContain((await again.op("values.set", values("PORT"))).status);
+  });
 });

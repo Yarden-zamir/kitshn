@@ -151,6 +151,8 @@ export interface PluginCaller {
   readonly passkey?: boolean;
   /** When that login was made. */
   readonly passkeyAt?: number;
+  /** `Caller.lately` */
+  readonly lately?: true;
   /** `NO_ASK_HEADER` (`x-kitshn-no-ask: 1`): a `gate: "handler"` op must refuse instead of making or spending an Ask. */
   readonly noAsk?: boolean;
   /** Verified pull request number from a GitHub Actions OIDC token, when present. */

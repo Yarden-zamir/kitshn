@@ -116,6 +116,28 @@ it("shows a line of a kind that it does not know first, and promises no Undo", (
   expect(screen.getByText("Access time not stated")).toBeTruthy();
 });
 
+it("says before the touch what else a verification opens, and for which login", () => {
+  const verification = { ...approval, kind: "verification", actions: ["verify"] } as const;
+  const login = { since: Date.now() - 60_000, current: false, shared: false };
+  const show = (minutes?: number) =>
+    render(
+      <RequestPrompt
+        request={{ ...request, rows: [verification], login: minutes ? { ...login, minutes } : login }}
+        onRespond={async () => {}}
+        onClose={() => {}}
+      />,
+    );
+  const { container, unmount } = show(10);
+  const line = screen.getByText(/^For 10 minutes after this/);
+  expect(line.textContent).toMatch(/Laptop, signed in .+, needs no other verification/);
+  const button = screen.getByRole("button", { name: "Verify" });
+  expect(line.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(container.contains(line)).toBe(true);
+  unmount();
+  show();
+  expect(screen.queryByText(/minutes after this/)).toBeNull();
+});
+
 it("rechecks the deadline at click even while a background timer is suspended", async () => {
   vi.useFakeTimers();
   const onRespond = vi.fn();

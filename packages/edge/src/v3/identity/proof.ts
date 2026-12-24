@@ -158,6 +158,34 @@ export function consumeProof(s: Sessions, a: Verification, id: string) {
   if (!checked.reusable) s.sql.exec("DELETE FROM verification_proofs WHERE id=?", id);
 }
 
+/**
+ * When this login last proved itself on a page that said that it opens more than its one command (`window`), and how.
+ * Any other proof, such as one of an answer, counts only where it was given.
+ */
+export function provedLately(s: Sessions, session: string): { at: number; method: Method } | null {
+  const rows = s.sql
+    .exec<Proof>(
+      `SELECT p.* FROM verification_proofs p JOIN request_operation_refs r ON r.parent=substr(p.attempt,1,36)
+     WHERE p.session=? AND p.reusable=1 AND p.expires>? AND substr(p.attempt,37,8)=':caller:'
+       AND json_extract(r.projection,'$.window')=1 ORDER BY p.issued DESC LIMIT 16`,
+      session,
+      s.now(),
+    )
+    .toArray();
+  for (const { id, attempt, scope, method, issued: at } of rows)
+    try {
+      checkProof(
+        s,
+        { session, attempt, scope, methods: [method], maxAgeMs: accessWindow, deadline: Infinity },
+        id,
+      );
+      return { at, method };
+    } catch (error) {
+      if (!(error instanceof Refused)) throw error;
+    }
+  return null;
+}
+
 // Look up prior evidence internally. Never accept a client-provided proof ID.
 // Bound the search even when many expired or revoked records await the next sweep.
 export function reusableProof(s: Sessions, a: Verification) {
