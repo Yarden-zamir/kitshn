@@ -138,6 +138,28 @@ describe.skipIf(process.platform === "win32")("a real update that crashes at its
     return seen;
   }
   type Talk = ReturnType<typeof talk>;
+  /** Like `ask`, on one connection, and each request comes in pieces. */
+  async function askInPieces(port: number, stop: AbortSignal) {
+    const seen = { answers: 0, failures: [] as string[] };
+    const socket = connect(port, "127.0.0.1");
+    onTestFinished(() => void socket.destroy());
+    let got = "";
+    let closed = false;
+    socket.on("data", (data) => (got += String(data)));
+    socket.on("error", (error) => seen.failures.push(String(error)));
+    socket.on("close", () => (closed = true));
+    while (!stop.aborted && !closed) {
+      got = "";
+      for (const piece of ["GET / HT", "TP/1.1\r\nHo", "st: a\r\nX: ", "1\r", "\n\r\n"]) {
+        socket.write(piece);
+        await Bun.sleep(8);
+      }
+      await until(() => closed || got.endsWith("v1") || got.includes("HTTP/1.1 4"), "an answer", 20_000);
+      if (got.startsWith("HTTP/1.1 200")) seen.answers += 1;
+      else seen.failures.push(got || "closed");
+    }
+    return seen;
+  }
 
   it("brings the version before it back in the same process, and no caller hears of it", async () => {
     const folder = mkdtempSync(join(tmpdir(), "k3-"));
@@ -209,7 +231,7 @@ describe.skipIf(process.platform === "win32")("a real update that crashes at its
           renameSync(folder + "/daemon.new", folder + "/daemon");
           const deadline = Date.now() + 300000;
           writeMarker(folder, { jobId: 0, from: "v1", to: "v2", previous: folder + "/daemon.old", deadline, starts: 0, state: "pending" });
-          restartSoon(process.platform, log);
+          restartSoon(process.platform, log, () => Bun.sleep(300));
         }, 20);
       }`,
     );
@@ -245,6 +267,11 @@ describe.skipIf(process.platform === "win32")("a real update that crashes at its
     // More than the queues of the system take, and a caller that reads slowly.
     bulk.send(30_000_000);
     const slow = setInterval(() => (bulk.socket.pause(), setTimeout(() => bulk.socket.resume(), 15)), 20);
+    // Some of these requests begin while the daemon stops, on a connection that rested before.
+    const pieces = Array.from({ length: 8 }, async (_, at) => {
+      await Bun.sleep(at * 6);
+      return askInPieces(port, stop.signal);
+    });
     await Bun.sleep(200);
     writeFileSync(join(folder, "update"), "");
     await until(serves(2), "the daemon that came back", 30_000);
@@ -272,6 +299,10 @@ describe.skipIf(process.platform === "win32")("a real update that crashes at its
     for (const seen of await Promise.all(asked)) {
       expect(seen.failures).toEqual([]);
       expect(seen.answers).toBeGreaterThan(20);
+    }
+    for (const seen of await Promise.all(pieces)) {
+      expect(seen.failures).toEqual([]);
+      expect(seen.answers).toBeGreaterThan(5);
     }
     // A child before the first port opened, and later ones beside the ports: none holds a port or a caller.
     const files = lines().filter((line) => line.endsWith(" files"));

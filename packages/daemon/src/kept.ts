@@ -115,6 +115,8 @@ const going = new Set<Socket>();
 /** Those of them that rest, with the key of their server, and the quiet streams. */
 const rested = new Map<Socket, string>();
 const quiet = new Map<Socket, Stream & { readonly key: string }>();
+/** The servers that take no new connection, while their last requests run. */
+let closing: ReadonlyMap<Server, Door> = new Map();
 let leaving: Array<readonly [string, number]> | null = null;
 let count = 0;
 
@@ -192,6 +194,8 @@ export class Requests {
       response.once("close", () => {
         state.open -= 1;
         state.started = false;
+        // At once: the next request on this connection is for the next version.
+        takeResting(closing.values());
       });
     });
     // An upgrade that waits or connects works too, until it is a stream.
@@ -382,13 +386,12 @@ const work = (all: Iterable<Door>, ms = 0) =>
 export async function leave(): Promise<void> {
   if (leaving !== null || libc() === null || !understands(process.execPath)) return;
   takeListeners();
-  const before = new Map(doors);
-  const all = [...before.values()];
-  for (const server of before.keys()) server.close();
+  closing = new Map(doors);
+  for (const server of closing.keys()) server.close();
+  takeResting(closing.values());
   const end = performance.now() + LAST_REQUESTS_MS;
-  while (work(all) && performance.now() < end) await Bun.sleep(5);
-  takeResting(all);
-  takeStreams(before);
+  while (work(closing.values()) && performance.now() < end) await Bun.sleep(5);
+  takeStreams(closing);
   await quieten();
 }
 
@@ -446,11 +449,13 @@ export function replace(file: string, args: readonly string[]): void {
   throw new Error(`${file} cannot run (${argv.held.length + variables.held.length} texts)`);
 }
 
-/** A connection that goes along, and what came from it since nobody reads it. Null: it closed. */
+/** A connection that goes along, and all that came from it since nobody reads it. Null: it closed. */
 function endOf(socket: Socket): readonly [fd: number, sent: string] | null {
-  const sent = (socket.read() as Buffer | null) ?? Buffer.alloc(0);
+  const pieces: Buffer[] = [];
+  // One `read` gives only one piece of it.
+  for (let piece; (piece = socket.read() as Buffer | null) !== null;) pieces.push(piece);
   const fd = socket.destroyed ? null : copyOf(socket);
-  return fd === null ? null : [fd, sent.toString("base64")];
+  return fd === null ? null : [fd, Buffer.concat(pieces).toString("base64")];
 }
 
 function childrenOf(pid: number): number[] {
