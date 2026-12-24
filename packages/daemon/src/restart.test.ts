@@ -282,10 +282,14 @@ describe.skipIf(process.platform === "win32")("a stop that somebody wants", () =
           const server = createServer();
           await listen(server, { path: folder + "/s" });
           console.log("serves");
+          let stops = 0;
+          // Whoever asks a second time finds nothing left to do.
           const stop = async () => {
-            await Bun.sleep(400);
+            if (stops++ > 0) return;
+            await Bun.sleep(600);
             if (kind === "fails") throw new Error("a part does not stop");
             server.close();
+            console.log("closed");
           };
           if (kind === "planned") restartSoon(process.platform, log, stop);
           return stop;
@@ -322,6 +326,8 @@ describe.skipIf(process.platform === "win32")("a stop that somebody wants", () =
     daemon.kill("SIGTERM");
     expect(await Promise.race([daemon.exited, Bun.sleep(5000)])).toBe(code);
     await reads;
-    expect([said, existsSync(join(data, "s"))]).toEqual(["starts\nserves\n", kind === "fails"]);
+    // Nothing starts again. The stop has its time, except when the restart began to close the parts already.
+    const whole = kind === "planned" && afterMs < 500 ? "closed\n" : "";
+    expect([said, existsSync(join(data, "s"))]).toEqual([`starts\nserves\n${whole}`, kind === "fails"]);
   });
 });
