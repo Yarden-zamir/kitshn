@@ -347,7 +347,10 @@ describe("compose releases", () => {
           if (argv[1] === "ps")
             return { ...ran, stdout: argv.at(-1)?.endsWith("project=shop-b") ? "cid" : "" };
           if (argv[1] === "inspect" && argv.at(-1) === "cid")
-            return { ...ran, stdout: argv[3] === "{{json .Mounts}}" ? "[]" : `\nshop-b_db\n${nameless}\n` };
+            return {
+              ...ran,
+              stdout: argv[3] === "{{json .Mounts}}" ? "[]" : `\nshop-b_db\n${nameless}\n${adopted}\n`,
+            };
           if (argv[2] !== "ls" || !argv.at(-1)?.endsWith("project=shop-b")) return ran;
           // `shop_db` is the data of an app `shop` that ran in its slot b, and went without its data.
           const [volumes, images] = [
@@ -357,8 +360,8 @@ describe("compose releases", () => {
           return { ...ran, stdout: (argv[1] === "volume" ? volumes : images).join("\n") };
         },
       };
-      containment(data, { hostAccess: ["volume:shop-b_approved", "volume:orders"] });
-      const nameless = "0f".repeat(32);
+      const [nameless, adopted] = ["0f".repeat(32), "1e".repeat(32)];
+      containment(data, { hostAccess: ["volume:shop-b_approved", "volume:orders", `volume:${adopted}`] });
       const host = new PluginHost([composePlugin({ data, runner })]);
       await deployApp(host, at("shop-b", deployInput));
       await host.call("compose.remove", at("shop-b", { volumes: true }));

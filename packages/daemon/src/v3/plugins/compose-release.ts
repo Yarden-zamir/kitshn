@@ -1384,11 +1384,11 @@ export const removeReleases = (
     stopProxy(data, cardId);
     // An app of before can have left a volume with the same label. Those of this app are named `<app>_<key>`
     // (`pinVolumes`), and one with an approval can hold the data of somebody else.
-    const approved = containments.get(data)?.hostAccess(cardId) ?? [];
-    const named = (volumes ? await madeFor(runner, own, "volume") : []).filter(
-      (name) => name.startsWith(`${projectOf(cardId)}_`) && !approved.includes(`volume:${name}`),
+    const named = (volumes ? await madeFor(runner, own, "volume") : []).filter((name) =>
+      name.startsWith(`${projectOf(cardId)}_`),
     );
-    const left = [...named, ...nameless];
+    const approved = containments.get(data)?.hostAccess(cardId) ?? [];
+    const left = [...named, ...nameless].filter((name) => !approved.includes(`volume:${name}`));
     if (left.length > 0)
       await must(runner, "docker volume rm", ["docker", "volume", "rm", "--force", ...left]);
     // Compose calls an image that it builds `<project>-<service>:latest`. One from a registry can have the label too.
