@@ -54,6 +54,9 @@ export interface WaitingRun {
   readonly url: string;
 }
 
+/** In the other states, nobody has to do anything on GitHub. */
+export const runNeedsYou = ({ state }: WaitingRun) => ["retries", "failed", "byHand"].includes(state);
+
 export function runText({ state, why }: WaitingRun): string {
   switch (state) {
     case "starts":

@@ -22,7 +22,7 @@ import {
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { identityEnabled } from "../db/store.ts";
 import { Refused, type Sessions } from "../identity/session.ts";
-import { ASK_TTL_MS, askUrl, classified } from "./asks.ts";
+import { ASK_TTL_MS, askUrl, classified, repoRunOf } from "./asks.ts";
 import { requestAdapter, requestMaintenance, type Authenticated, type Kernel } from "../requests/adapter.ts";
 import { methods } from "../requests/evidence.ts";
 import { decisionReasons, LegacyApproval, type Source } from "../requests/planning.ts";
@@ -40,6 +40,8 @@ import { heardNow } from "./ask-names.ts";
 import { heardAs } from "./ask-state.ts";
 import { hasCardIcon } from "./card-icons.ts";
 import { siteState } from "./release-store.ts";
+import { newerRun } from "./first-deploy.ts";
+import { endRestart, oweRestart, restartOf, runState, type Run } from "./run-restarts.ts";
 import {
   NO_ASK_MESSAGE,
   OpFailure,
@@ -150,7 +152,11 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
     enabled,
     ...(hooks.browser ? { browser: hooks.browser } : {}),
     source: () => operationSource(hooks),
-    stage: (change) => hooks.stage(change),
+    stage(change) {
+      const run = change.ready ? stored(change.requestId)?.run : undefined;
+      if (run) oweRestart(s.sql, change.requestId, run, s.now());
+      return hooks.stage(change);
+    },
     identity({ id, origin }) {
       const projection = stored(id);
       return projection?.identity.memberId === origin.caller
@@ -185,6 +191,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         if (heardAs({ argsHash: before }, answers) !== names.heard) return null;
         return {
           target: targetKey(requirements[0]!),
+          replaces: true,
           completion: "retry",
           revision: "site-v1",
           spec: {
@@ -268,6 +275,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         canonicalJson(stored(id)) !== canonicalJson(start.projection)
       )
         throw new OpFailure("refused", "Retry the exact original operation.");
+      endRestart(s.sql, id);
       result = start.execute(id);
       if (!result.result.ok) throw new Error("Operation failed before confirmation");
       // A deploy only starts here. It confirms once it is live.
@@ -322,21 +330,31 @@ export function siteRequests(hooks: OperationHooks) {
   return {
     prepare: () => sessions.preparePlanning(),
     /** Asks, or runs `execute` once everybody approved, in the transaction that uses the approvals up. */
-    start: (
-      caller: Asker & { noAsk?: boolean },
+    start(
+      caller: Asker & { noAsk?: boolean; oidcRunAttempt?: string | null },
       input: SiteDeploy["input"],
       argsHash: string,
       execute: Execute,
-    ) =>
-      startRequest(
+    ) {
+      const asks = repoRunOf(loadGraph(sessions.sql), caller);
+      if (asks && newerAsks(sessions.sql, input.cardId, asks))
+        throw new OpFailure(
+          "refused",
+          "Refused: a newer run of this repository already asks to deploy this app.",
+        );
+      // Another attempt of the run is the same request.
+      const { attempt: _attempt, ...run } = asks ?? {};
+      const projection: Projection = {
+        identity: projectIdentity(caller),
+        review: { op: "release.deploy", input },
+        ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),
+      };
+      return startRequest(
         { ...hooks, login: null },
-        {
-          projection: { identity: projectIdentity(caller), review: { op: "release.deploy", input } },
-          execute,
-          noAsk: caller.noAsk === true,
-        },
+        { projection, execute, noAsk: caller.noAsk === true },
         { argsHash },
-      )!,
+      )!;
+    },
     readers: (caller: MemberId, requirements: readonly Requirement[]) =>
       requests().readers(caller, requirements, sessions.now()),
     /** Whether a deploy that started on this request may still go live. */
@@ -345,6 +363,27 @@ export function siteRequests(hooks: OperationHooks) {
   };
 }
 export type SiteRequests = ReturnType<typeof siteRequests>;
+
+/** Whether an open request for this Card comes from a later run of the same repository. */
+const newerAsks = (sql: SqlStorage, cardId: string, run: Run) =>
+  sql
+    .exec<{ run: string }>(
+      `SELECT json_extract(projection,'$.run') AS run FROM request_operation_refs JOIN request_parents ON id=parent
+        WHERE closed IS NULL AND json_extract(projection,'$.run.repoId')=? AND json_extract(projection,'$.review.input.cardId')=?`,
+      run.repoId,
+      cardId,
+    )
+    .toArray()
+    .some((row) => {
+      const other = JSON.parse(row.run) as Run;
+      return other.runId !== run.runId && newerRun(other, run);
+    });
+
+/** What becomes of the workflow run that waits for this request, for whoever reads it. */
+export function requestRun(sql: SqlStorage, { id, state }: Pick<RequestView, "id" | "state">) {
+  const run = state === "ready" ? operationReference(sql, id)?.run : undefined;
+  return run ? { run: runState(run, restartOf(sql, id)) } : {};
+}
 
 /** A request through combined approvals for `ask.read`, in the words of an ordinary one. null: none that they see. */
 export async function requestStatus(

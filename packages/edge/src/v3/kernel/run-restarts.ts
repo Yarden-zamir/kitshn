@@ -1,31 +1,64 @@
 // An approval starts the workflow run again that asked for it (docs/internals/deploys.md `deploys/run-restart`). GitHub refuses
-// that while the run still goes on, so the restart stays with its Ask until GitHub takes it, until the approval is used,
-// or until its time is over. `$.restart.due` is there only while kitshn has something left to do.
-import type { AskId } from "@kitshn/core";
+// that while the run still goes on, so the restart stays in `run_restarts` until GitHub takes it, until the approval is
+// used, or until its time is over. A row belongs to an Ask or to a request through combined approvals, and has a `due`
+// only while kitshn has something left to do.
 import * as store from "../db/store.ts";
 import { GitHubError, NotInstalled, type WorkflowRun } from "../plugins/github-app.ts";
-import { decodeSpec, type AskSpec } from "./asks.ts";
+import type { AskSpec } from "./asks.ts";
 
 /** How long kitshn goes on after the approval. */
 export const RESTART_FOR_MS = 60 * 60_000;
 const FIRST_WAIT_MS = 30_000;
 const LONGEST_WAIT_MS = 5 * 60_000;
 
-type Restart = NonNullable<AskSpec["restart"]>;
+/** GitHub starts a run again for 30 days. */
+const KEEP_MS = 30 * 24 * 60 * 60_000;
+
+export type Run = NonNullable<AskSpec["repoRun"]>;
+export interface Restart {
+  /** When kitshn gives up. */
+  readonly until: number;
+  /** The next try. Missing: kitshn is done with it. */
+  readonly due?: number;
+  /** The attempt that kitshn started or tries to start, so it is no start by hand (first-deploy.ts). */
+  readonly attempt?: number;
+  readonly started?: boolean;
+  /** The run still went on at the last try. */
+  readonly runs?: boolean;
+  /** The run ended well on the access that this approval gives, so nothing waits for a new attempt. */
+  readonly succeeded?: boolean;
+  /** Why the last try failed. */
+  readonly why?: string;
+}
 
 /** Runs in the transaction of the approval, so no approval commits without its restart. */
-export function oweRestart(sql: SqlStorage, askId: AskId, now: number): void {
+export function oweRestart(sql: SqlStorage, request: string, run: Run, now: number): void {
   const restart: Restart = { until: now + RESTART_FOR_MS, due: now };
+  sql.exec("DELETE FROM run_restarts WHERE json_extract(restart,'$.until')<?", now - KEEP_MS);
   sql.exec(
-    "UPDATE asks SET spec=json_set(spec,'$.restart',json(?)) WHERE id=?",
+    "INSERT OR IGNORE INTO run_restarts(request,run,restart) VALUES(?,?,?)",
+    request,
+    JSON.stringify(run),
     JSON.stringify(restart),
-    askId,
   );
 }
 
-const NEXT = `SELECT id, json_extract(spec,'$.restart.due') AS due FROM asks
-  WHERE json_extract(spec,'$.restart.due') IS NOT NULL ORDER BY json_extract(spec,'$.restart.due') LIMIT 1`;
-const next = (sql: SqlStorage) => sql.exec<{ id: string; due: number }>(NEXT).toArray()[0] ?? null;
+/** The call came, or another approval took the place of this one: kitshn has nothing left to do. */
+export const endRestart = (sql: SqlStorage, request: string) =>
+  sql.exec(
+    "UPDATE run_restarts SET restart=json_remove(restart,'$.due') WHERE request=? AND due IS NOT NULL",
+    request,
+  );
+
+type RestartRow = { request: string; run: string; restart: string; due: number };
+const next = (sql: SqlStorage) =>
+  sql
+    .exec<RestartRow>("SELECT * FROM run_restarts WHERE due IS NOT NULL ORDER BY due LIMIT 1")
+    .toArray()[0] ?? null;
+export const restartOf = (sql: SqlStorage, request: string): Restart | undefined => {
+  const row = sql.exec<RestartRow>("SELECT * FROM run_restarts WHERE request=?", request).toArray()[0];
+  return row && (JSON.parse(row.restart) as Restart);
+};
 
 export const nextRestart = (sql: SqlStorage): number | null => next(sql)?.due ?? null;
 
@@ -65,29 +98,31 @@ export async function runRestarts(
   {
     clock,
     paused,
+    waiting,
     workflowRun,
     changed,
   }: {
     readonly clock: () => number;
     readonly paused: () => boolean;
-    readonly workflowRun: (run: NonNullable<AskSpec["repoRun"]>) => WorkflowRun | null;
+    /** The approval that waits for its call, or null. `lasting`: it gave Wires, so no use of it ends the restart. */
+    readonly waiting: (request: string) => { readonly lasting: boolean } | null;
+    readonly workflowRun: (run: Run) => WorkflowRun | null;
     /** What the page of the request says is no longer the same. */
-    readonly changed: (ask: store.Ask) => void;
+    readonly changed: (request: string) => void;
   },
 ): Promise<boolean> {
   let served = false;
   for (let row = next(sql); row !== null && row.due <= clock(); row = next(sql)) {
     served = true;
-    const ask = store.getAsk(sql, row.id)!;
-    const spec = decodeSpec(ask.spec);
-    const { repoRun, restart } = spec;
-    let current = restart!;
+    const { request } = row;
+    const before = JSON.parse(row.restart) as Restart;
+    let current = before;
     /** Only while this try still holds the restart: a use of the approval or a later try ends that. */
     const put = (value: Restart) => {
       const held = sql.exec(
-        "UPDATE asks SET spec=json_set(spec,'$.restart',json(?)) WHERE id=? AND json_extract(spec,'$.restart.due')=?",
+        "UPDATE run_restarts SET restart=? WHERE request=? AND due=?",
         JSON.stringify(value),
-        ask.id,
+        request,
         current.due!,
       ).rowsWritten;
       if (held > 0) current = value;
@@ -95,25 +130,26 @@ export async function runRestarts(
     };
     const { due: _due, ...settled } = current;
     const now = clock();
-    if (!repoRun || !awaitsCall(ask, spec, now)) {
+    const approval = waiting(request);
+    if (!approval) {
       put(settled);
       continue;
     }
     const over = now >= current.until;
     const isPausedNow = paused();
-    const run = isPausedNow ? null : workflowRun(repoRun);
+    const run = isPausedNow ? null : workflowRun(JSON.parse(row.run) as Run);
     let after: Restart;
     if (isPausedNow) after = { ...withoutRuns(current), why: "kitshn is paused." };
     else if (run === null) after = { ...settled, why: "This kitshn has no GitHub App." };
     else {
       if (!put({ ...current, due: now + waitAfter(current, now) })) continue;
-      after = await tryRestart(run, current, put, spec.answer?.duration !== "once");
+      after = await tryRestart(run, current, put, approval.lasting);
     }
     if (after.due !== undefined) {
       const ended = clock();
       after = over ? withoutDue(after) : { ...after, due: ended + waitAfter(current, ended) };
     }
-    if (put(after) && said(after) !== said(restart!)) changed(ask);
+    if (put(after) && said(after) !== said(before)) changed(request);
   }
   return served;
 }
@@ -126,7 +162,6 @@ async function tryRestart(
   run: WorkflowRun,
   lease: Restart,
   put: (value: Restart) => boolean,
-  /** The approval gave Wires, so no use of it ends the restart. */
   lasting: boolean,
 ): Promise<Restart> {
   const { why: _why, ...clean } = withoutRuns(lease);
@@ -159,10 +194,19 @@ const withoutAttempt = ({ attempt: _attempt, ...rest }: Restart): Restart => res
  * What the page of a request says about the run that waits for it. null: nothing waits. `changed`: the request ended, and
  * only the run can make a new one.
  */
-export function runView(ask: store.Ask, spec: AskSpec, now: number, changed: boolean) {
-  const { repoRun, restart } = spec;
+export function runView(
+  ask: store.Ask,
+  spec: AskSpec,
+  restart: Restart | undefined,
+  now: number,
+  changed: boolean,
+) {
   const waits = changed || awaitsCall(ask, spec, now);
-  if (!repoRun || (!spec.exists && (restart?.succeeded || !waits))) return null;
+  if (!spec.repoRun || (!spec.exists && (restart?.succeeded || !waits))) return null;
+  return runState(spec.repoRun, restart);
+}
+/** What kitshn does with the run now. */
+export function runState(repoRun: Run, restart: Restart | undefined) {
   const url = `https://github.com/${repoRun.repo}/actions/runs/${encodeURIComponent(repoRun.runId)}`;
   // Without an approval of its own nothing starts the run.
   const state = !restart

@@ -8,6 +8,7 @@ import { keepsRequest } from "../kernel/operation-references.ts";
 import {
   operationKernel,
   operationSource,
+  requestRun,
   type OperationHooks,
   type OperationRequest,
 } from "../kernel/operation-requests.ts";
@@ -175,7 +176,9 @@ export function runtimeRequests(
         .toArray();
       return parents.flatMap(({ id }) => {
         const view = api.read(id);
-        return view && (id === opened || view.state === "pending" || view.state === "ready") ? [view] : [];
+        return view && (id === opened || view.state === "pending" || view.state === "ready")
+          ? [{ ...view, ...requestRun(s.sql, view) }]
+          : [];
       });
     },
     sharing: (actor, path, body) => sharingRoute(s, sharing, authenticated(s, actor), path, body),

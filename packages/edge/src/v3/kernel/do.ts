@@ -391,7 +391,8 @@ import {
   type IntrospectSource,
 } from "./introspect.ts";
 import { newerRequest } from "./first-deploy.ts";
-import { nextRestart, runRestarts } from "./run-restarts.ts";
+import { awaitsCall, nextRestart, restartOf, runRestarts } from "./run-restarts.ts";
+import { awaitsRetry } from "../requests/lifecycle.ts";
 import type { WorkflowRun } from "../plugins/github-app.ts";
 import type { PlaceRuntimeInfo } from "./placement.ts";
 import { discoveryScope, handleMcp, mcpCall, mcpTools, rawBodyTools } from "./mcp.ts";
@@ -2734,14 +2735,22 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       runRestarts(sql, {
         clock: () => Date.now(),
         paused: () => pauseModeOf(sql) !== "off",
+        waiting: (request) => {
+          const ask = store.getAsk(sql, request);
+          if (!ask)
+            return store.identityEnabled(sql) && awaitsRetry(sql, request, Date.now())
+              ? { lasting: false }
+              : null;
+          const spec = decodeSpec(ask.spec);
+          return awaitsCall(ask, spec, Date.now()) ? { lasting: spec.answer?.duration !== "once" } : null;
+        },
         workflowRun: ({ repoId, runId }) => this.workflowRun(repoId, runId),
-        changed: (ask) =>
-          this.publish([
-            {
-              event: { type: "graph.changed", changeId: null },
-              to: askAudience(loadGraph(sql), ask, Date.now()),
-            },
-          ]),
+        changed: (request) => {
+          const ask = store.getAsk(sql, request);
+          if (!ask) return invalidate(this.ctx, this.identityRuntime());
+          const to = askAudience(loadGraph(sql), ask, Date.now());
+          this.publish([{ event: { type: "graph.changed", changeId: null }, to }]);
+        },
       })
         .then((served) => (served ? this.scheduleAlarm(null) : undefined))
         .catch((error: unknown) => console.error("v3 workflow runs not started again", error)),
@@ -4814,7 +4823,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           invalidate(this.ctx, runtime);
           this.pushLater("identity request", () => this.pushRequests(runtime));
         }
+        // Also after a stop in the middle: the alarm knows a restart that this object did not get to.
         await this.scheduleAlarm(null);
+        if (changed) this.restartRuns();
       }
     }
     const checkBody =
@@ -5414,6 +5425,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return Response.json(
         askView(ask, graph, now, {
           viewer: memberId,
+          restart: restartOf(sql, ask.id),
           machineStatus: (id) => this.machineStatus(id),
           ended: endOf(sql, graph, ask, decodeSpec(ask.spec), now, true),
           newer:

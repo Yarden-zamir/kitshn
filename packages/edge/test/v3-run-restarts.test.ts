@@ -43,9 +43,7 @@ const restartOf = (object: string, askId: string) =>
     object,
     (sql) =>
       JSON.parse(
-        sql
-          .exec<{ r: string }>("SELECT json_extract(spec,'$.restart') AS r FROM asks WHERE id=?", askId)
-          .one().r,
+        sql.exec<{ r: string }>("SELECT restart AS r FROM run_restarts WHERE request=?", askId).one().r,
       ) as Record<string, unknown>,
   );
 const alarmAt = (object: string) => runInDurableObject(stub(object), (_, { storage }) => storage.getAlarm());
@@ -64,7 +62,7 @@ describe("the run that waits for an approval", () => {
   it("looks once at an empty index while none waits", async () => {
     const { object } = await approved();
     const fail = () => expect.fail("nothing is due");
-    const calls = { clock: Date.now, paused: fail, workflowRun: fail, changed: fail };
+    const calls = { clock: Date.now, paused: fail, waiting: fail, workflowRun: fail, changed: fail };
     const [read, written] = await runInDurableObject(stub(object), async (_, { storage }) => {
       const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
       const exec = (query: string, ...values: SqlStorageValue[]) => {

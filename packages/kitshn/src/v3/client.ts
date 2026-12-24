@@ -244,7 +244,8 @@ export function opClient(
             "data" in raw
           )
             return fail("Cannot continue this identity request. Check the request before acting again.");
-          if (service && !("handle" in raw)) return { ok: false, askId: raw["askId"], identityRequest: true };
+          if ((service || oidc) && !("handle" in raw))
+            return { ok: false, askId: raw["askId"], identityRequest: true };
           if (!personal || !waitForRequest)
             return fail("Cannot continue this identity request. Check the request before acting again.");
           const wait = options.requestWait;

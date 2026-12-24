@@ -378,6 +378,13 @@ export const TABLES = {
     active TEXT,
     logical_key TEXT
   ) STRICT, WITHOUT ROWID`,
+  /** The workflow runs that an approval starts again (kernel/run-restarts.ts). `request`: an Ask or a combined request. */
+  run_restarts: `CREATE TABLE IF NOT EXISTS run_restarts (
+    request TEXT PRIMARY KEY,
+    run TEXT NOT NULL CHECK (json_valid(run)),
+    restart TEXT NOT NULL CHECK (json_valid(restart)),
+    due INTEGER GENERATED ALWAYS AS (json_extract(restart,'$.due')) VIRTUAL
+  ) STRICT`,
   site_releases: `CREATE TABLE IF NOT EXISTS site_releases (
     revision TEXT PRIMARY KEY,
     card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
@@ -1010,7 +1017,6 @@ const BUDGET_INDEXES = [
   "asks_run ON asks(json_extract(spec,'$.repoRun.runId')) WHERE json_extract(spec,'$.repoRun.runId') IS NOT NULL",
   `asks_waiting ON asks(expires_at) WHERE ${WAITING_APPROVALS}`,
   `asks_versions ON asks(${APPROVED_UNTIL}) WHERE ${VERSION_APPROVALS}`,
-  "asks_restart_due ON asks(json_extract(spec,'$.restart.due')) WHERE json_extract(spec,'$.restart.due') IS NOT NULL",
 ].map((index) => "CREATE INDEX IF NOT EXISTS " + index);
 
 // A random epoch, like graph_revision, cannot be reused after a rollback. Watch both sides of
@@ -1063,6 +1069,9 @@ export const ADDITIONS: readonly Addition[] = [
   TABLES.site_drops,
   TABLES.site_file_publications,
   "CREATE INDEX IF NOT EXISTS pending_drops ON site_drops(caller,created DESC) WHERE draft IS NOT NULL",
+  TABLES.run_restarts,
+  "CREATE INDEX IF NOT EXISTS run_restarts_due ON run_restarts(due) WHERE due IS NOT NULL",
+  "DROP INDEX IF EXISTS asks_restart_due",
   // Exact receipts use UNIQUE(caller,card_id,request_id). Pending work uses site_visible.
   "DROP INDEX IF EXISTS caller_releases",
   // One ordered range for each subscription, target and machine, so a backlog costs a claim only the rows that it looks

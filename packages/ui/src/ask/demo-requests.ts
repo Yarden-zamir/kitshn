@@ -74,8 +74,44 @@ const seeded = (now: number): RequestView[] => [
   },
 ];
 
+/** Not in the list: `/ask/request-run?demo=1&request=1` shows what happens with the workflow run that asked. */
+const answered = (now: number): RequestView => ({
+  id: "request-run",
+  installation: "home",
+  caller: "acme/shop",
+  originDevice: null,
+  op: "release.deploy",
+  target: "Shop",
+  text: 'release a new version of "Shop" (shop) at https://shop.example.com',
+  effects: [],
+  decision: {
+    headline: null,
+    lines: [
+      line.change("Only files change: 2 changed. What the app does and who can open it stay the same."),
+    ],
+    undo: "call",
+    access: "none",
+  },
+  expiresAt: now + 600 * MINUTE,
+  state: "ready",
+  run: {
+    state: "retries",
+    why: "GitHub answered 403: Resource not accessible by integration.",
+    url: "https://github.com/acme/shop/actions/runs/1",
+  },
+  rows: ["Dana", "You"].map((label) => ({
+    id: label,
+    kind: "approval" as const,
+    label,
+    answered: true,
+    validUntil: null,
+    actions: [],
+    nonce: null,
+  })),
+});
+
 export function demoRequests(): RequestSource {
-  let requests = seeded(Date.now());
+  let requests = [...seeded(Date.now()), answered(Date.now())];
   const answer = async (response: RequestResponse) => {
     requests = requests.map((request) =>
       request.id === response.requestId
