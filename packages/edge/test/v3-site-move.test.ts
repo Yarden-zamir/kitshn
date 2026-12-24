@@ -849,6 +849,40 @@ it("finds an upload whose answer got lost when the app closes for a move", async
   expect(answer.error?.message ?? "").not.toContain("nothing was saved");
 });
 
+it("goes on with all other work when nobody can read the note of a moved Site, and deletes nothing of it", async () => {
+  const broken = await live("mv-note");
+  const other = await live("mv-note-other");
+  const box = await home("mv-note-box");
+  const revision = await planned(broken, box);
+  // The address never goes to the machine, so readers still come to Cloudflare.
+  box.serves("elsewhere.example.com");
+  expect((await broken.activate(revision, "Two", [box.id]))["data"]).toMatchObject({ state: "routing" });
+  const second = await home("mv-note-second");
+  await other.confirmed(await planned(other, second), "Two", [second.id]);
+  const said = vi.spyOn(console, "error").mockImplementation(() => {});
+  for (const note of ["no JSON", "null", "{}", '{"until":"1","shows":null}', '{"until":1}']) {
+    await inKernel((sql) =>
+      sql.exec(
+        "UPDATE plugin_kv SET blob=CAST(? AS BLOB) WHERE plugin_kind='moved-sites' AND scope_key=?",
+        note,
+        broken.cardId,
+      ),
+    );
+    said.mockClear();
+    await runAlarm(kernel() as never);
+    expect(await runInDurableObject(kernel(), (_, { storage }) => storage.getAlarm()), note).not.toBeNull();
+    expect(said.mock.calls.flat().join(), note).toContain("Invalid note of a moved site");
+    expect((await broken.visit("")).text, note).not.toBe(PAGE);
+    expect((await op("site.export", { cardId: broken.cardId, beforeMove: true })).ok, note).toBe(false);
+  }
+  await runInDurableObject(kernel(), (instance: ProductionKitshnV3) =>
+    instance.purgeDeletedSites(Date.now() + 8 * 24 * 60 * 60 * 1000),
+  );
+  expect(await objects(other.cardId)).toEqual([]);
+  expect(await objects(broken.cardId)).toHaveLength(1);
+  expect(await rowsIn(broken.cardId, "rows")).toBe(1);
+});
+
 it("reads no copy past its end, also while a safety copy keeps it", async () => {
   const site = await live("review-kept");
   const box = await home("review-kept-box");
