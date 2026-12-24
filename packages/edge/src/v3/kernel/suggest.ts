@@ -219,9 +219,12 @@ export const suggestedWires = (wires: readonly SuggestedWireView[]): ApprovedWir
 export const defaultWires = (wires: readonly SuggestedWireView[]): ApprovedWire[] =>
   suggestedWires(wires).filter((wire) => "memberId" in wire.who);
 
+export const noMember = (id: string) =>
+  `No Member ${id}.${id.startsWith("repo:") ? " The first deploy of a repository registers it." : ""}`;
+
 /** Why a Wire that asks `asks` cannot be for this recipient in this graph, or null. */
 export function recipientProblem(graph: Graph, who: Recipient, asks: MemberId | null): string | null {
-  if ("memberId" in who && !graph.members.has(who.memberId)) return `No Member ${who.memberId}.`;
+  if ("memberId" in who && !graph.members.has(who.memberId)) return noMember(who.memberId);
   for (const memberId of ["memberId" in who ? who.memberId : null, asks]) {
     if (oauthMember(graph, memberId)) return oauthRefusal;
     if (memberId !== null && isSelfReportedSet(graph.members.get(memberId)))

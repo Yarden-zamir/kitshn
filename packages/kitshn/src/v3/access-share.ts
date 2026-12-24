@@ -3,6 +3,7 @@
 import {
   endText,
   localTimeZone,
+  UNSEEN_RECIPIENT,
   type CardId,
   type MemberId,
   type OpInput,
@@ -98,9 +99,9 @@ export async function shareAccess(
   });
   for (const { who, memberId, name } of recipients)
     line(
-      memberId === null
-        ? `  ${who} · you see no Member with this address. A new person becomes a guest.`
-        : `  ${who} · ${name} (${memberId})`,
+      memberId !== null
+        ? `  ${who} · ${name} (${memberId})`
+        : `  ${who} · ${who.includes("@") ? "you see no Member with this address. A new person becomes a guest." : UNSEEN_RECIPIENT}`,
     );
   if (command.preview) {
     line("Preview only. Nothing submitted.");

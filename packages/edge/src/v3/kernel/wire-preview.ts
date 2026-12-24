@@ -2,6 +2,8 @@
 import {
   EVERYONE_MEMBER_ID,
   PRIVATE_ROOM_ID,
+  UNSEEN_APPROVER,
+  UNSEEN_RECIPIENT,
   GraphError,
   asTarget,
   atLeast,
@@ -185,21 +187,19 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
   if (oldId !== null && !wires.has(oldId)) return full && expectedWire ? blocked("stale") : unavailable;
   const old = oldId === null ? undefined : graph.wires.get(oldId);
   const next = call.op === "wire.set" ? call.input : undefined;
+  // One answer for a hidden Member and for one that does not exist. Only the operation itself tells them apart.
+  const unseen = next ? [next.who, next.asks].filter((id) => id !== null && !members.has(id)) : [];
   if (next) {
     const targets =
       next.targetKind === "room"
         ? (visible?.rooms ?? graph.rooms.values())
         : (visible?.cards ?? graph.cards.values());
+    if (![...targets].some((t) => t.id === next.targetId)) return unavailable;
+    const known = { ...graph, members: new Map([...graph.members].filter(([id]) => !unseen.includes(id))) };
     if (
-      ![...targets].some((t) => t.id === next.targetId) ||
-      !members.has(next.who) ||
-      (next.asks !== null && !members.has(next.asks))
-    )
-      return unavailable;
-    if (
-      !allowsWireEdit(graph, old, next) ||
+      !allowsWireEdit(known, old, next) ||
       (next.targetKind === "room" && next.targetId === PRIVATE_ROOM_ID) ||
-      [next.who, next.asks].some((id) => id !== null && isSelfReportedSet(graph.members.get(id))) ||
+      [next.who, next.asks].some((id) => id !== null && isSelfReportedSet(known.members.get(id))) ||
       signedInWireProblem(graph, next) !== null
     )
       return blocked("invalid-wire");
@@ -221,7 +221,7 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
   let id = oldId ?? ("preview" as WireId);
   while (oldId === null && graph.wires.has(id)) id = (id + "_") as WireId;
   const updated = [...graph.wires.values()].filter((w) => w.id !== oldId);
-  if (next) {
+  if (next && !unseen.length) {
     const { wireId: _, ...fields } = next;
     updated.push({ ...fields, id });
   }
@@ -250,6 +250,7 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
   const recipient = next && graph.members.get(next.who);
   const effects =
     next &&
+    !unseen.length &&
     recipient &&
     (recipient.kind === "leaf"
       ? recipient.verifier === "oauth" ||
@@ -259,6 +260,8 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
       ? requestedWireEffects(graph, next).lines.map((each) => each.text)
       : [];
   if (old) effects.unshift(previousWireEffect(graph, old, next ? "Replace" : "Remove"));
+  if (next && unseen.includes(next.who)) effects.push(UNSEEN_RECIPIENT);
+  if (next && unseen.includes(next.asks)) effects.push(UNSEEN_APPROVER);
   const pendingProposals = next
     ? context.pending?.flatMap((row) => {
         if (row.caller !== memberId || row.state !== "pending" || row.expiresAt <= now) return [];

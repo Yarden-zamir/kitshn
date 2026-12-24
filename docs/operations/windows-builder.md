@@ -19,10 +19,10 @@ The builder runs code from trusted refs as the daemon’s OS account, with that 
 1. Join the machine with `kitshn join` under a neutral name, such as `windows-builder`. Use the dedicated account. Check `kitshn status` on the machine. In a public repository, anyone can read the Actions logs, including repository variables (`KITSHN_SERVER`, `KITSHN_WINDOWS_BUILDER`) printed in step headers and the card ID printed by the CLI, so never use a sensitive or identifying hostname.
 2. Install the toolchain on the daemon's `PATH`: Node 24, pnpm (`corepack enable`), the Bun of [.bun-version](../../.bun-version) and Git for Windows. `kitshn run --sync` needs `sh`, `tar`, `mktemp` and `id`. Git for Windows supplies them from `C:\Program Files\Git\usr\bin`. Add that folder to the daemon's `PATH`. Restart the daemon with `kitshn service restart`.
 3. Check the toolchain from another machine: `kitshn run <builder> -- sh -c 'node --version; pnpm --version; bun --version; tar --version'`.
-4. Let the repository Member run commands on that machine only. The first trusted run registers the Member. Check `kitshn ls --kind member` for its exact ID. Check its inherited Wires. Then grant `control` limited to `exec.run`, with an end date. Preview the grant, then submit it without `--preview`. A Wire with an approver makes each build wait for an Ask. The CLI exits 3, and that release uses `windows-latest`.
+4. Let the repository Member run commands on that machine only. The first trusted run registers the Member. Its ID is `repo:<owner>/<name>`. Check its inherited Wires. Then grant `control` limited to `exec.run`, with an end date. Preview the grant, then submit it without `--preview`. A Wire with an approver makes each build wait for an Ask. The CLI exits 3, and that release uses `windows-latest`.
 
    ```sh
-   kitshn access grant <builder> <repo-member-id> --level control --op exec.run --until <date> --preview
+   kitshn access grant <builder> repo:<owner>/<name> --level control --op exec.run --until <date> --preview
    ```
 
    Renew the Wire before it ends. After it ends, releases fall back to `windows-latest` until you renew it.

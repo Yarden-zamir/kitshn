@@ -279,6 +279,7 @@ import {
   createsMembers,
   defaultWires,
   guestApproverProblem,
+  noMember,
   wireGrant,
 } from "./suggest.ts";
 import {
@@ -2390,12 +2391,15 @@ export function validateRequestedWire(graph: Graph, proposal: OpInput<"wire.set"
     (proposal.endsAt <= now || !Number.isFinite(new Date(proposal.endsAt).getTime()))
   )
     throw invalid("The requested Wire needs a valid future expiry.");
-  if (!graph.members.has(proposal.who) || (proposal.asks !== null && !graph.members.has(proposal.asks)))
-    throw invalid("The requested Wire needs an existing recipient and approver.");
+  const unknown = unknownMember(graph, proposal);
+  if (unknown) throw invalid(noMember(unknown));
   if (proposal.targetKind === "room" && proposal.targetId === PRIVATE_ROOM_ID)
     throw invalid("The Private room holds no Wires.");
   checkSignedIn(graph, proposal);
 }
+
+const unknownMember = (graph: Graph, { who, asks }: OpInput<"wire.set">) =>
+  [who, asks].find((id) => id !== null && !graph.members.has(id));
 
 /** `access/signed-in`: before an Ask, so that nobody approves a Wire that `wire.set` refuses. */
 function checkSignedIn(graph: Graph, wire: OpInput<"wire.set">) {
@@ -4719,8 +4723,8 @@ function execute(
       const input = call.input;
       if (input.targetKind === "room" && input.targetId === PRIVATE_ROOM_ID)
         throw invalid("The Private room holds no Wires.");
-      found(graph.members.get(input.who) ?? null, "member", input.who);
-      if (input.asks !== null) found(graph.members.get(input.asks) ?? null, "member", input.asks);
+      const unknown = unknownMember(graph, input);
+      if (unknown) throw new OpFailure("not-found", noMember(unknown));
       if (input.wireId === null && stricterTwin(graph, input, input.who) !== null)
         throw invalid(refusalSentence({ reason: "already-shared" }));
       const wireId = input.wireId ?? (crypto.randomUUID() as WireId);
