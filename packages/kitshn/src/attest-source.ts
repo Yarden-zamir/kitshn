@@ -22,6 +22,10 @@ export function attestOf(env: Readonly<Record<string, string | undefined>>): Att
   try {
     token = read();
   } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      throw new CliError(
+        `the identity of this thread has ended. The program that started the thread renews it in ${file} (KITSHN_ATTEST_FILE), and that file is gone. Start the thread again in that program, or ask the person to.`,
+      );
     throw new CliError(`KITSHN_ATTEST_FILE names ${file}, which cannot be read: ${errorText(error)}`);
   }
   if (token === "") throw new CliError(`KITSHN_ATTEST_FILE names ${file}, which is empty.`);
