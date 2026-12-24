@@ -17,14 +17,7 @@ import { join } from "node:path";
 import { readJson } from "./plugins/common.ts";
 import { writeJsonFile } from "./job-shim.ts";
 import { POLICY_REFRESH_MS, KEEPALIVE_MS, type SignalName } from "@kitshn/core/client";
-import type {
-  BackupReport,
-  DeployReport,
-  ExposureOutcome,
-  JobOutput,
-  JobSpec,
-  Redeemed,
-} from "./protocol.ts";
+import type { BackupReport, ExposureOutcome, JobOutput, JobSpec, Redeemed } from "./protocol.ts";
 import type { JobEvent } from "./jobs.ts";
 import type { RedeemRequest } from "./sessions.ts";
 import type { AccessTable } from "./grants.ts";
