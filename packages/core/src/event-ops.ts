@@ -230,7 +230,8 @@ export type Execution = typeof ExecutionSchema.Type;
 export const MAX_RELEASE_FILES = 100;
 /** The GitHub release that got the `files` of a run, and what it got. */
 export const ReleaseSchema = Schema.Struct({
-  url: Schema.String.check(Schema.isMaxLength(1000)),
+  // The map links it, and a machine reports it.
+  url: Schema.String.check(Schema.isPattern(/^https:\/\/github\.com\/[^\s]{1,900}$/)),
   files: Schema.Array(
     Schema.Struct({ name: Schema.String.check(Schema.isMaxLength(255)), size: Count }),
   ).check(Schema.isMaxLength(MAX_RELEASE_FILES)),

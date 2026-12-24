@@ -2032,6 +2032,60 @@ describe("a command as a Job", () => {
       await expect(credentials("pi")).rejects.toThrow("Fenced");
     }));
 
+  it("ends with the release of its files, or as failed when they are not in it", () =>
+    withWorld((world) => {
+      build(world, { files: ["release/*.dmg"] });
+      const release = {
+        url: "https://github.com/ann/site/releases/tag/v1",
+        files: [{ name: "app.dmg", size: 9 }],
+      };
+      const problem = "The build passed, but release/*.dmg found no file.";
+      for (const [id, how, state, error] of [
+        ["t1", { ...exited(0), release }, "succeeded", null],
+        ["t2", { ...exited(0), release: { problem } }, "failed", problem],
+        ["t3", exited(0), "failed", expect.stringContaining("did not say what became of the files")],
+        ["t4", exited(3), "failed", "The command ended with exit code 3."],
+      ] as const) {
+        world.publish(tagged(id));
+        const run = claim(world, MAC)!;
+        expect(end(world, run, how)).toBe("ok");
+        const { view } = world.engine.delivery(run.row.id)!;
+        expect(view).toMatchObject({ state, error });
+        expect(view.release).toEqual(state === "succeeded" ? release : undefined);
+        const job = jobs(world).find((each) => each["id"] === `${run.row.id}_1`)!;
+        expect(job).toMatchObject({ state, exit_code: how.code });
+        if (error === problem) expect(job["summary"]).toBe(`github.tagged: ${problem}`);
+        // The same commit gives the same files, so no other machine builds it.
+        expect(claim(world, PI)).toBeNull();
+      }
+    }));
+
+  it("takes files only for a command of a tag, and only inside the checkout", () =>
+    withWorld(() => {
+      const spec = {
+        on: "github.tagged",
+        where: { subject: "app" },
+        runOn: "mac",
+        handler: { kind: "command", run: "make" },
+        files: ["release/**/*.dmg", "release/latest..yml"],
+      } as const;
+      const problem = (extra: object = {}) =>
+        specProblem({ ...spec, ...extra } as unknown as SubscriptionSpec);
+      expect(problem()).toBeNull();
+      for (const other of [
+        { on: "github.pushed" },
+        { on: "github.pr_synced" },
+        { on: "job.ended" },
+        { handler: { kind: "recipe", export: "x", repo: "app", revision: SHA } },
+      ])
+        expect(problem(other)).toContain("only a command of github.tagged takes them");
+      expect(problem({ handler: { kind: "op", op: "job.run", input: {} }, runOn: undefined })).toContain(
+        "it takes no files",
+      );
+      for (const file of ["../secret", "release/../../x", "/etc/passwd", "C:/x", "release\\..\\x"])
+        expect(problem({ files: [file] })).toContain(`${file} leaves the checkout`);
+    }));
+
   it("needs the token of the repo, and takes no keys for a pull request, no retry and no onLost", () =>
     withWorld((world) => {
       const spec = {

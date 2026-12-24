@@ -232,7 +232,7 @@ export function commandHandler(
             files,
             tag,
             sha,
-            token: run.releaseToken,
+            token: () => run.releaseToken(),
             holds: async () => (await run.heartbeat()) === "ok",
             signal,
           });

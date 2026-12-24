@@ -386,10 +386,13 @@ describe("the files of a run", () => {
     // Over TLS, as GitHub is: there Bun reads the whole of a `Bun.file` body first, and over plain HTTP it does not.
     const keys = tempFolder();
     const [key, cert] = [join(keys, "key"), join(keys, "cert")];
-    const made = spawnSync("openssl", [
-      ...["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=127.0.0.1"],
-      ...["-keyout", key, "-out", cert],
-    ]);
+    const made = spawnSync(
+      "openssl",
+      [
+        "req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=127.0.0.1".split(" "),
+        ["-keyout", key, "-out", cert],
+      ].flat(),
+    );
     expect(made.status, String(made.stderr)).toBe(0);
     const trusting = ((input: string, init: RequestInit) =>
       fetch(input, { ...init, tls: { rejectUnauthorized: false } })) as typeof fetch;

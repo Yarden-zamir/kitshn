@@ -323,6 +323,31 @@ describe("what a person reads", () => {
     ]);
   });
 
+  it("asks for the right to write a release only for a build with files", async () => {
+    const object = await seed();
+    github.app = { events: [], permissions: {} };
+    await inDb(object, (sql) => {
+      putCard(sql, card("mac", { roomId: "team", capabilities: { place: {} } }));
+    });
+    const tagged = {
+      on: "github.tagged",
+      where: { subject: "shop" },
+      runOn: "mac",
+      handler: { kind: "command", run: "make" },
+    };
+    const says = (todo: string) =>
+      `GitHub does not tell kitshn about pushes yet.${todo} and tick Push on ${SETTINGS}/permissions.`;
+    expect(await subscribe(object, tagged)).toEqual([says(" Set Contents to Read-only")]);
+    expect(await subscribe(object, { ...tagged, files: ["*.dmg"] })).toEqual([
+      says(" The GitHub App may not write releases yet. Set Contents to Read and write"),
+    ]);
+    github.app = { ...ENOUGH, permissions: { ...ENOUGH.permissions, contents: "read" } };
+    passes(LOOK_AGAIN_MS);
+    expect(await listed(object)).toEqual([
+      `The GitHub App may not write releases yet. Set Contents to Read and write on ${SETTINGS}/permissions.`,
+    ]);
+  });
+
   it("sends the person to the installation for a permission that waits there", async () => {
     const object = await seed();
     github.held = { events: [], permissions: { metadata: "read" } };
