@@ -198,4 +198,21 @@ describe("the direct route of a Session", () => {
     await expect.poll(async () => (await run(HOME)).local).toBeUndefined();
     expect((await state(HOME)).route).toBe("none");
   });
+
+  it("answers a repeated request ID without the old addresses", async () => {
+    const { id, caller, daemon, state } = await home();
+    const run = () =>
+      caller.op(
+        "exec.run",
+        { cardId: id, argv: ["true"], key: "k".repeat(43) },
+        { ...from(HOME), "x-kitshn-request-id": "repeated-1" },
+      );
+    const first = await run();
+    expect(JSON.stringify(first)).toContain(AT.addresses[0]);
+    daemon.socket.send(JSON.stringify({ type: "local-network", at: null }));
+    await expect.poll(async () => (await state(HOME)).route).toBe("none");
+    const next = await run();
+    expect(JSON.stringify(next)).not.toContain(AT.addresses[0]);
+    expect(daemon.messages.filter((m) => m.type === "local-expect")).toHaveLength(1);
+  });
 });

@@ -21,6 +21,14 @@ const demo: MachinePlugin = {
   version: "1.0.0",
   capability: { targets: ["place"] },
   ops: {
+    "demo.bulk": {
+      mode: "session",
+      level: "use",
+      async open(_context, io) {
+        await io.write(Buffer.alloc(2 * 1024 * 1024, 77), "stdout");
+        return { code: 0, signal: null };
+      },
+    },
     "demo.hello": {
       mode: "session",
       level: "use",
@@ -482,4 +490,149 @@ describe("localAddresses", () => {
       } as never),
     ).toEqual(["192.168.1.20", "10.0.0.5"]);
   });
+});
+
+describe("the end of an invitation", () => {
+  it("closes the port when the caller breaks off after its name", async () => {
+    const here = await machine();
+    const stale = await machine();
+    const session = await open(here.grant({ certificate: stale.at.certificate }));
+    expect(session.local).toBe(false);
+    expect(await reaches(here.port)).toBe(false);
+    expect(await hello(session)).toBe("hello 0");
+  });
+
+  it("closes the port when the switch went off while kitshn was away", async () => {
+    const here = await machine();
+    here.grant();
+    expect(await reaches(here.port)).toBe(true);
+    await here.door.tell(null);
+    here.state.wanted = false;
+    const next = listener();
+    await here.door.tell(next);
+    expect(await reaches(here.port)).toBe(false);
+    expect(next.said).toEqual([]);
+  });
+
+  it("closes the port even before kitshn is back", async () => {
+    const here = await machine();
+    here.grant();
+    here.state.wanted = false;
+    await here.door.tell(null);
+    expect(await reaches(here.port)).toBe(false);
+  });
+
+  it("gets in with one name although it dials two addresses at once", async () => {
+    const here = await machine();
+    here.state.addresses = [HOST, "::1"];
+    await here.door.tell(listener());
+    for (let i = 0; i < 12; i++) {
+      const g = here.grant();
+      const addresses = i % 2 ? [HOST, "[::1]"] : ["[::1]", HOST];
+      const s = await open({ ...g, local: { ...g.local, addresses } });
+      expect(s.local).toBe(true);
+      expect(await hello(s)).toBe("hello 0");
+      expect(await reaches(here.port)).toBe(false);
+    }
+    expect(here.logs).toEqual([]);
+    expect(here.redeemed).toHaveLength(12);
+  });
+
+  it("sends a caller to the tunnel while four strangers wait, and lets the next one in", async () => {
+    const here = await machine();
+    const grant = here.grant();
+    const idle: Socket[] = [];
+    let active = 0;
+    try {
+      for (let i = 0; i < 4; i++)
+        await new Promise<void>((done) => {
+          const s = connectTcp({ host: HOST, port: here.port }, () => {
+            active++;
+            done();
+          });
+          s.on("error", () => {});
+          s.on("close", () => active--);
+          idle.push(s);
+        });
+      const result = await open(grant);
+      expect(active).toBe(4);
+      expect(result.local).toBe(false);
+      expect(await hello(result)).toBe("hello 0");
+      await Bun.sleep(2150);
+      expect(active).toBe(0);
+      const next = await open(here.grant());
+      expect(next.local).toBe(true);
+      expect(await hello(next)).toBe("hello 0");
+    } finally {
+      for (const s of idle) s.destroy();
+    }
+  });
+});
+
+describe("a direct Session", () => {
+  it.each(["cancel", "lease", "stop"])("ends as one through the tunnel does: %s", async (how) => {
+    const here = await machine();
+    here.state.op = "demo.wait";
+    const a = await open(here.grant()),
+      b = await open({ ...here.grant(), local: undefined } as never);
+    expect(a.local).toBe(true);
+    expect(b.local).toBe(false);
+    if (how === "stop") here.server.stop();
+    else if (how === "lease") {
+      here.state.lease = false;
+      here.door.close();
+      here.server.close(null, SESSION_CLOSE.lease, "expired");
+    } else here.server.close(["j1", "j2"], SESSION_CLOSE.revoked, "cancel");
+    const ends = await Promise.all([a.ended, b.ended]);
+    expect(ends[0].code).toBe(ends[1].code);
+    expect(here.server.size).toBe(0);
+  });
+
+  it("leaves no socket of the way that lost", async () => {
+    let active = 0;
+    const silent = Bun.listen({
+      hostname: HOST,
+      port: 0,
+      socket: {
+        open() {
+          active++;
+        },
+        data() {},
+        close() {
+          active--;
+        },
+      },
+    });
+    try {
+      const here = await machine();
+      const g = here.grant();
+      const s = await open({ ...g, local: { ...g.local, port: silent.port } });
+      expect(s.local).toBe(false);
+      expect(await hello(s)).toBe("hello 0");
+      await Bun.sleep(300);
+      expect(active).toBe(0);
+    } finally {
+      silent.stop(true);
+    }
+  });
+
+  // Longer than the 20 s after which a silent direct route counts as gone.
+  it("survives a receiver that takes nothing for 21 s", async () => {
+    const here = await machine();
+    here.state.op = "demo.bulk";
+    const s = await open(here.grant());
+    expect(s.local).toBe(true);
+    s.watchClosely();
+    const chunks: Buffer[] = [];
+    const exit = await pumpJob(s, {
+      stdin: null,
+      stderr() {},
+      async stdout(bytes) {
+        if (!chunks.length) await Bun.sleep(21500);
+        chunks.push(Buffer.from(bytes));
+      },
+    });
+    expect(exit.code).toBe(0);
+    expect(Buffer.concat(chunks).equals(Buffer.alloc(2 * 1024 * 1024, 77))).toBe(true);
+  }, 27000);
 });

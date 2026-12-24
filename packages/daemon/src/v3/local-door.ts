@@ -82,6 +82,8 @@ export class LocalDoor {
       if (waits === undefined || this.#context === undefined) return done(new Error("unknown name"));
       clearTimeout(waits);
       this.#names.delete(name);
+      // Here and not after the handshake, which the caller can still break off.
+      this.#rest();
       done(null, this.#context);
     },
   });
@@ -93,7 +95,6 @@ export class LocalDoor {
       for (const [socket] of this.#unnamed)
         if (socket.remotePort === caller.remotePort && socket.remoteAddress === caller.remoteAddress)
           this.#unnamed.delete(socket);
-      this.#rest();
       const { service } = this.#options;
       const session =
         service.kind === "unix" ? connect(service.path) : connect({ host: "127.0.0.1", port: service.port });
@@ -113,6 +114,8 @@ export class LocalDoor {
    * back what it said on this connection. True: the first words on a connection.
    */
   async tell(by: { localNetwork(at: LocalDoorAt | null): boolean } | null): Promise<boolean> {
+    // Also while kitshn is away: an invitation from before must not outlive the switch.
+    if (!this.#options.wanted()) this.close();
     if (by === null) return false;
     const identity = this.#options.wanted() ? await (this.#identity ??= newIdentity()) : null;
     // The switch can change during the wait.
@@ -122,6 +125,7 @@ export class LocalDoor {
         ? { addresses, port: this.#options.port, certificate: identity.certificate }
         : null;
     if (identity) this.#context = identity.context;
+    if (at === null) this.close();
     const text = JSON.stringify(at);
     const first = this.#told?.by !== by;
     if (first ? at === null : this.#told?.at === text) return false;

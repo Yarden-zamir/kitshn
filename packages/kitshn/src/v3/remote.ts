@@ -1268,13 +1268,18 @@ async function copyOnce(remote: Remote, source: CpEnd, sink: CpEnd, route: Sessi
     const call = callData(remote.client, "exec.run", input, file.again ? { noAsk: true } : {});
     const grant = grantOf("exec.run", await passing(call));
     abort.signal.throwIfAborted();
-    const session = await openSession(remote, grant, key, route);
+    const { local: _local, ...tunnel } = grant;
+    const session = await openSession(remote, file.tunnelOnly ? tunnel : grant, key, route);
     sessions.push(session);
     session.watchClosely();
     file.ways.add(wayOf(session, route));
     if (sessions.length === (source.kind === sink.kind ? 2 : 1)) file.started = true;
     abort.signal.throwIfAborted();
-    const exit = await pumpJob(session, { stdin, stdout, stderr: stderrOf(remote.io) });
+    const exit = await pumpJob(session, { stdin, stdout, stderr: stderrOf(remote.io) }).catch((error) => {
+      // Not when this side closed it, because the other Session of the copy broke.
+      if (session.local && !abort.signal.aborted) file.tunnelOnly = true;
+      throw error;
+    });
     if (exit.code !== 0 || exit.error !== undefined)
       throw new CliError(
         exit.error ?? "The file copy failed. Check that the machine runs a current kitshn daemon.",
@@ -1351,6 +1356,8 @@ class FileCopy {
   started = false;
   /** This is not the first try. */
   again = false;
+  /** A direct Session of this copy broke, so the rest goes through the tunnel. */
+  tunnelOnly = false;
 }
 
 /** The waits before a copy tries again after a break. A try that found more bytes at the target starts them anew. */
