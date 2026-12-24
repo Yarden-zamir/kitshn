@@ -31,7 +31,7 @@ import { MAX_MODULE_CHARS } from "@kitshn/core/client";
 import type { AppAccess } from "@kitshn/core/machine";
 import { Schema } from "effect";
 import type { LogAnswer } from "@kitshn/core/logs";
-import { parseConfigFile, parseWorkerSecrets, workerMetadata } from "./cf-worker.ts";
+import { parseWorkerSecrets, workerMetadata } from "./cf-worker.ts";
 import { WorkerFiles, checkedUpload, manifestOf } from "./worker-files.ts";
 import { CloudflareError, cloudflare } from "./cloudflare.ts";
 import { cardHostnames } from "../kernel/hosts.ts";
@@ -65,19 +65,33 @@ export function keptHostnames(card: PluginCard): readonly string[] {
   return explicit.length > 0 ? explicit : cardHostnames(card);
 }
 
-/** The live version, if all visitors get the one of this deploy. Cloudflare lists the active deployment first. */
-async function liveVersion(api: ReleaseAccount, script: string, tag: string) {
-  const root = `/accounts/${api.accountId}/workers`;
+interface Deployment {
+  readonly id: string;
+  readonly versions?: readonly { readonly percentage: number; readonly version_id: string }[];
+}
+/** The active deployment, which Cloudflare lists first. null: no such script. */
+async function deploymentOf(api: ReleaseAccount, script: string): Promise<Deployment | null> {
   try {
-    const { deployments } = await api.call<{
-      deployments: { versions: { percentage: number; version_id: string }[] }[];
-    }>("GET", `${root}/scripts/${script}/deployments`);
-    const [only, ...others] = deployments[0]?.versions ?? [];
-    if (!only || others.length > 0 || only.percentage !== 100) return null;
-    const { annotations } = await api.call<{ annotations?: Record<string, string> }>(
+    const { deployments } = await api.call<{ deployments: readonly Deployment[] }>(
       "GET",
-      `${root}/workers/${script}/versions/${only.version_id}`,
+      `/accounts/${api.accountId}/workers/scripts/${script}/deployments`,
     );
+    if (typeof deployments[0]?.id !== "string")
+      throw new Error("Cloudflare did not identify the Worker deployment.");
+    return deployments[0];
+  } catch (error) {
+    if (error instanceof CloudflareError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+/** The live version, if all visitors get the one of this deploy. */
+async function liveVersion(api: ReleaseAccount, script: string, tag: string) {
+  try {
+    const [only, ...others] = (await deploymentOf(api, script))?.versions ?? [];
+    if (!only || others.length > 0 || only.percentage !== 100) return null;
+    const path = `/accounts/${api.accountId}/workers/workers/${script}/versions/${only.version_id}`;
+    const { annotations } = await api.call<{ annotations?: Record<string, string> }>("GET", path);
     return annotations?.["workers/tag"] === tag ? only.version_id : null;
   } catch {
     // Nobody can tell now. Never repeat the write because of that.
@@ -123,40 +137,9 @@ export interface CloudflareApi {
 
 export const cloudflareApi = (token: string): CloudflareApi => ({
   call: (method, path, body) => cloudflare(token, method, path, body),
-  async upload(path, form) {
-    const response = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
-      method: "PUT",
-      headers: { authorization: `Bearer ${token}` },
-      body: form,
-    });
-    const answer = (await response.json().catch(() => null)) as {
-      success?: boolean;
-      errors?: unknown;
-    } | null;
-    if (!response.ok || answer?.success !== true)
-      throw new CloudflareError(
-        response.status,
-        `PUT ${path} failed: ${JSON.stringify(answer?.errors ?? null)}`,
-      );
-  },
-  async uploadAssets(path, jwt, contentType, body) {
-    const response = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${jwt}`, "content-type": contentType },
-      body,
-    });
-    const answer = (await response.json().catch(() => null)) as {
-      success?: boolean;
-      result?: { jwt?: string };
-      errors?: unknown;
-    } | null;
-    if (!response.ok || answer?.success !== true)
-      throw new CloudflareError(
-        response.status,
-        `POST ${path} failed: ${JSON.stringify(answer?.errors ?? null)}`,
-      );
-    return answer.result?.jwt ?? null;
-  },
+  upload: (path, form) => cloudflare(token, "PUT", path, form),
+  uploadAssets: async (path, jwt, contentType, body) =>
+    (await cloudflare<{ jwt?: string } | null>(jwt, "POST", path, body, contentType))?.jwt ?? null,
 });
 
 /** Storage for Worker KV namespace IDs per `(cardId, binding)`. */
@@ -222,8 +205,9 @@ const AssetsInput = Schema.Struct({
       ),
     ]),
   ),
-  headers: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  redirects: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  // K-805: the text of the two files that Cloudflare reads.
+  headers: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(100_000))),
+  redirects: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(100_000))),
 });
 
 /** The compatibility date of a Worker whose deploy names none. */
@@ -376,8 +360,8 @@ function metadataOf(
         assets: assets
           ? {
               jwt: given.jwt!,
-              headers: must(parseConfigFile("_headers", assets.headers)),
-              redirects: must(parseConfigFile("_redirects", assets.redirects)),
+              headers: assets.headers ?? null,
+              redirects: assets.redirects ?? null,
             }
           : null,
       },
@@ -478,7 +462,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
             if (upload.wrong()) throw new PluginError("invalid", refusalSentence({ reason: "file-changed" }));
             if (!(error instanceof CloudflareError)) throw error;
             // The body is a stream that is gone now, so the caller retries: `offline` says that a retry may pass.
-            const transient = error.status === 429 || error.status >= 500;
+            const transient = error.status === 0 || error.status === 429 || error.status >= 500;
             throw new PluginError(
               transient ? "offline" : "invalid",
               `Cloudflare ${transient ? "is busy" : "refused the upload"} (HTTP ${error.status}).`,
@@ -566,7 +550,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
               await config.api.upload(path, form);
             } catch (error) {
               // Cloudflare refused it, so the version from before stays live. Any other failure leaves that open.
-              if (error instanceof CloudflareError && error.status < 500) start.back();
+              if (error instanceof CloudflareError && error.status >= 400 && error.status < 500) start.back();
               throw error;
             }
           }
@@ -735,20 +719,8 @@ export interface RetiredWorker {
 }
 
 /** A script name can be reused. The latest deployment id identifies the version that the owner saw. */
-export async function workerDeployment(api: ReleaseAccount, script: string): Promise<string | null> {
-  try {
-    const result = await api.call<{ deployments: readonly { id: string }[] }>(
-      "GET",
-      `/accounts/${api.accountId}/workers/scripts/${script}/deployments`,
-    );
-    const id = result.deployments[0]?.id;
-    if (!id || typeof id !== "string") throw new Error("Cloudflare did not identify the Worker deployment.");
-    return id;
-  } catch (error) {
-    if (error instanceof CloudflareError && error.status === 404) return null;
-    throw error;
-  }
-}
+export const workerDeployment = async (api: ReleaseAccount, script: string) =>
+  (await deploymentOf(api, script))?.id ?? null;
 
 /** Delete only the approved resources. Recheck ownership after every wait, even after a lost reply. */
 export async function retireApprovedWorker(

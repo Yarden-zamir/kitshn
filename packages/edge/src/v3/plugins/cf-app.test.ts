@@ -58,12 +58,12 @@ describe("cf-app", () => {
       const workers = new FakeWorkers();
       const upload = workers.upload;
       const api: CloudflareApi = {
-        ...workers,
         upload: async (path, form) => {
           await upload(path, form);
           if (scenario === "different") workers.live("my-app", "job-2");
           if (scenario === "unavailable") workers.fail = { at: "/versions/" };
         },
+        uploadAssets: workers.uploadAssets,
         call: async <T>(...args: Parameters<CloudflareApi["call"]>) => {
           const answer = await workers.call<T>(...args);
           if (scenario !== "split" || !args[1].endsWith("/deployments")) return answer;

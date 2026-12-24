@@ -179,8 +179,8 @@ export type AdapterOperations = {
           readonly size: number;
         }>;
         readonly runWorkerFirst?: boolean | globalThis.ReadonlyArray<string>;
-        readonly headers?: string | null;
-        readonly redirects?: string | null;
+        readonly headers?: string;
+        readonly redirects?: string;
       };
       readonly kv?: globalThis.ReadonlyArray<string>;
       readonly durableObjects?: { readonly [x: string]: string };

@@ -38,14 +38,17 @@ export async function uploadOne(
   }
 }
 
-/** Uploads `paths` of `folder` in parallel (`uploadAll`). Activate only after this resolves. */
-export const uploadSiteFiles = ({ client, ref, folder, paths, ...pace }: SiteUpload): Promise<void> =>
-  uploadAll(
-    paths,
-    // A missing or unreadable file is final.
-    async (path) => uploadOne(client, { ...ref, path }, await openAsBlob(join(folder, path))),
-    pace,
-  ).catch((error: unknown) => {
+/** Uploads in parallel (`uploadAll`). Activate only after this resolves. */
+export const uploadFiles = (...upload: Parameters<typeof uploadAll>): Promise<void> =>
+  uploadAll(...upload).catch((error: unknown) => {
     if (!(error instanceof UploadFailed)) throw error;
     return fail(`${error.message} The previous app stays. Run the deploy again.`);
   });
+
+export const uploadSiteFiles = ({ client, ref, folder, paths, ...pace }: SiteUpload): Promise<void> =>
+  // A missing or unreadable file is final.
+  uploadFiles(
+    paths,
+    async (path) => uploadOne(client, { ...ref, path }, await openAsBlob(join(folder, path))),
+    pace,
+  );

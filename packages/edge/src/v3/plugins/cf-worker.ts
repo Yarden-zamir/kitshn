@@ -2,23 +2,6 @@
 import { WORKER_ASSETS, type WorkerApp, workerBindingNames } from "kitshn/recipe";
 import type { AppAccess } from "@kitshn/core/machine";
 
-/** K-805: the most text of a `_headers` or `_redirects` file that kitshn passes on. */
-export const CONFIG_FILE_LIMIT = 100_000;
-
-/** K-805: the Worker of a static site. Static assets answer every file request directly on Cloudflare. */
-
-/** K-805: the `_headers` or `_redirects` file of a static site, which Cloudflare applies to its responses. */
-export function parseConfigFile(
-  name: "_headers" | "_redirects",
-  value: unknown,
-): string | null | { readonly error: string } {
-  if (value === undefined || value === null || value === "") return null;
-  if (typeof value !== "string") return { error: `The ${name} file must be text or null.` };
-  if (new TextEncoder().encode(value).length > CONFIG_FILE_LIMIT)
-    return { error: `The ${name} file is larger than ${CONFIG_FILE_LIMIT / 1000} KB.` };
-  return value;
-}
-
 /** K-806, K-808: secret bindings for a Worker app. Cloudflare takes at most 5 KB per secret. */
 export function parseWorkerSecrets(
   value: unknown,

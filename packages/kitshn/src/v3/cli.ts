@@ -1017,7 +1017,6 @@ async function deployWorker(
   const { client, io } = target;
   const name = FIELD_TARGETS["cf-app"].deploy;
   const send = () => client.call(name, payload);
-  const sleep = io.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   // The token of an upload can end before a slow upload does. Cloudflare keeps the files, so another round is short.
   for (let round = 0; round < 3; round++) {
     let answer = await send();
@@ -1034,9 +1033,10 @@ async function deployWorker(
       });
     const data = dataOf(client, name, answer) as { readonly upload?: readonly (readonly string[])[] };
     if (!data.upload) return data;
-    await sendWorkerFiles(client, payload.cardId, folder, data.upload, sleep, (line) =>
-      io.err(`kitshn: ${label}${line}`),
-    );
+    await sendWorkerFiles(client, payload.cardId, folder, data.upload, {
+      ...(io.sleep ? { sleep: io.sleep } : {}),
+      note: (line) => io.err(`kitshn: ${label}${line}`),
+    });
   }
   return fail("The upload took too long. The previous version stays live. Run the deploy again.");
 }
@@ -1293,8 +1293,7 @@ async function deployApp(
         }
       } else moduleCode = moduleThatFits(readRepoFile(dir, cfApp.main));
 
-      const assets =
-        cfApp.assets && (await workerFiles(insideRepo(dir, cfApp.assets.folder, "the assets folder")));
+      const assets = cfApp.assets && workerFiles(insideRepo(dir, cfApp.assets.folder, "the assets folder"));
 
       // A literal or a value of the env goes to the Worker as a plain var, a secret as a secret binding.
       const vars: Record<string, string> = {};

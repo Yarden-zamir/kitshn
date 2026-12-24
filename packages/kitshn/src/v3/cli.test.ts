@@ -1734,7 +1734,7 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
         /^\{"sha256":"2cf24dba[^\n]+"type":"text\/html; charset=utf-8"\}\nhello$/,
       );
       expect(err.join("\n")).toContain(`${server.url}/ask/cf-app.deploy`);
-      expect(err.join("\n")).toContain("uploading 1 file.");
+      expect(err.join("\n")).toContain("Files to upload: 1");
       expect([...out, ...err].join("\n")).not.toContain("private-binding");
       expect(out).toContain("kitshn: deployed web: Worker worker");
     });

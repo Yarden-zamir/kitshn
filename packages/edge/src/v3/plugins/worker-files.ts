@@ -11,7 +11,7 @@ const contents = {
   size: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(LIMIT)),
 };
 export const WorkerFiles = Schema.Array(
-  Schema.Struct({ path: Schema.String.check(Schema.isPattern(/^\/[^\0-\x1f]{0,499}$/)), ...contents }),
+  Schema.Struct({ path: Schema.String.check(Schema.isPattern(/^\/\P{Cc}{0,499}$/u)), ...contents }),
 ).check(Schema.isMinLength(1), Schema.isMaxLength(20_000));
 /** The line before the bytes of each file in an upload. */
 const Head = Schema.fromJsonString(
