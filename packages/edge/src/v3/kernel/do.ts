@@ -5325,6 +5325,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ...(forwardedCaller.oidcRunAttempt === undefined
         ? {}
         : { oidcRunAttempt: forwardedCaller.oidcRunAttempt }),
+      ...(forwardedCaller.oidcSha === undefined ? {} : { oidcSha: forwardedCaller.oidcSha }),
       ask: { ...hint, labels, noAsk: passive || hint.noAsk },
       plugin,
     };

@@ -890,7 +890,8 @@ const CHECKS: readonly Check[] = [
       const panel = await openCard(page, "trek-site");
       await panel.getByRole("tab", { name: "Active Site" }).click();
       await panel.getByRole("switch", { name: "File uploads" }).click();
-      const note = panel.getByText("If you turn this on:");
+      // The other warning says that nothing limits the uploads. This one comes last, once the handlers are read.
+      const note = panel.getByText(/^If you turn this on: .* can start /);
       await note.waitFor();
       await note.scrollIntoViewIfNeeded();
     },

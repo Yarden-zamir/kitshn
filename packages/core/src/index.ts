@@ -2,6 +2,7 @@
 export * from "./client.ts";
 export * from "./ask-inputs.ts";
 export * from "./version-changes.ts";
+export * from "./code-change.ts";
 export * from "./ops.ts";
 export * from "./capabilities.ts";
 export * from "./exec-ops.ts";

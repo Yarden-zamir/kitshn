@@ -147,6 +147,10 @@
   gap: 6px;
   font-size: 0.95rem;
 }
+.must a {
+  color: inherit;
+  font-weight: 700;
+}
 .must ul,
 .decision-changes {
   display: grid;

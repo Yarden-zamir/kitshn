@@ -51,6 +51,8 @@ export type VerifiedIdentity = Identity & {
   readonly oidcRunId?: string | null;
   /** Which attempt of that run this is: "1", and one more each time that somebody starts the run again. */
   readonly oidcRunAttempt?: string | null;
+  /** The commit that GitHub started the run for, from OIDC, when present. */
+  readonly oidcSha?: string | null;
   /** Verified GitHub actor login from OIDC, when present. */
   readonly oidcActor?: string | null;
   /** Verified numeric GitHub actor ID from OIDC, when present. */
