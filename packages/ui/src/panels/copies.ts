@@ -113,7 +113,7 @@ export function machineProblem({ name, folder, problem }: Machine): string | nul
     case "download":
       return `${there} could not load the newest copy. It tries again each hour.`;
     case "removed":
-      return "It was removed from kitshn, so it gets no copies. Choose another one.";
+      return "The machine was removed from kitshn, so it gets no copies. Choose another one.";
     case "cut-off":
       return `${there} was cut off from kitshn. Connect it again or choose another machine.`;
     case "other-computer":
@@ -125,18 +125,26 @@ export function machineProblem({ name, folder, problem }: Machine): string | nul
   }
 }
 
-/** Why a machine that is online lacks a copy that is older than a day, or null. Health has its own line for "offline". */
+/** With these no copy goes there again until an owner does something. */
+const ENDED: readonly (Machine["problem"] | undefined)[] = ["removed", "cut-off", "other-computer"];
+
+/**
+ * What Health says about the machine, or null: the copies ended there, or it is online and lacks a copy that is older
+ * than a day. A machine that is only offline has a line of its own.
+ */
 export function machineBehind(
   { machine }: Copies,
   now: number,
-): { readonly name: string; readonly since: number; readonly text: string } | null {
-  if (!machine?.online || machine.lacksSince === null || now - machine.lacksSince <= DAY) return null;
-  // It looks at this moment.
-  if (machine.problem === null && !machine.looked) return null;
+): { readonly name: string | null; readonly since: number | null; readonly text: string } | null {
+  if (machine === null) return null;
+  const { online, looked, lacksSince, problem } = machine;
+  // Without a problem and a look it looks at this moment.
+  const behind = online && lacksSince !== null && now - lacksSince > DAY && (problem !== null || looked);
+  if (!behind && !ENDED.includes(problem)) return null;
   return {
-    name: machine.name ?? "The machine",
-    since: machine.lacksSince,
-    text: machineProblem({ ...machine, problem: machine.problem ?? "" })!,
+    name: machine.name,
+    since: lacksSince,
+    text: machineProblem({ ...machine, problem: problem ?? "" })!,
   };
 }
 

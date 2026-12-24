@@ -501,6 +501,16 @@ describe("the machine that also keeps the copies", () => {
   });
 
   it.each([
+    ["removed", { name: null, online: false }, "Copies on a machine", "Choose another one."],
+    ["cut-off", { online: false }, "Copies on box", "Connect it again or choose another machine."],
+    ["other-computer", {}, "Copies on box", "Choose it again if it may have them."],
+  ])("is one entry at once when the copies ended there: %s", (problem, over, name, text) => {
+    expect(found({ ...over, problem, lacksSince: null })).toMatchObject([
+      { name, text: expect.stringContaining(text), since: null },
+    ]);
+  });
+
+  it.each([
     ["offline, which has its own line", { online: false }],
     ["a copy that is younger", { lacksSince: NOW - DAYS }],
     ["nothing missing", { lacksSince: null, problem: null }],

@@ -40,7 +40,7 @@ A machine can keep the copies for you, so you need not remember to save one. Und
 - The machine keeps the newest 14 copies. It fetches each new one, and what it missed while it was offline.
 - kitshn never picks another machine by itself. If another computer takes the place of this one, choose it again.
 - **Stop**, **Change**, the removal of the machine and `kitshn service uninstall` delete no copy there. **Stop** says where the files are, so you can delete them.
-- Health says so when the machine is online and still lacks a copy that is older than a day.
+- Health says so when the machine is online and still lacks a copy that is older than a day, and when it gets none any more because it was removed, cut off or replaced by another computer.
 
 The machine needs a current version of the kitshn program. The window says so when it is too old.
 

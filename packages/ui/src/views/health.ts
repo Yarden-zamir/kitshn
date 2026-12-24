@@ -1091,7 +1091,7 @@ function copyIssues({ copies, now }: HealthInput): Issue[] {
             ...entry,
             id: "copies-machine",
             kind: "copies_machine",
-            name: `Copies on ${behind.name}`,
+            name: `Copies on ${behind.name ?? "a machine"}`,
             text: behind.text,
             since: behind.since,
           }),
