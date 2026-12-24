@@ -101,6 +101,7 @@ import {
   cardLabel,
   commit,
   gateDeployEnsure,
+  refusal,
   PAUSED_MESSAGE,
   pauseModeOf,
   approvalLapsed,
@@ -724,10 +725,12 @@ export function releasePlugin(
     );
     if (control.verdict === "refuse" && control.reason === "missing" && control.passkeyHelps)
       throw new PluginError("passkey", "Confirm with your passkey.");
-    // The ordinary rule leaves out a share that needs several approvals.
-    const combined = (control.verdict === "refuse" && !caller.cause && config.combined?.()) || null;
-    if (control.verdict === "refuse" && !combined?.readers(caller.memberId, [need])) changed();
     const drop = id ? findDrop(sql, caller.memberId, id) : undefined;
+    // The ordinary rule leaves out a share that needs several approvals.
+    const several = (!caller.cause && !caller.preview && !drop && config.combined?.()) || null;
+    await several?.prepare();
+    // A Card that no share of the caller covers reads like one that does not exist.
+    if (control.verdict === "refuse" && !several?.readers(caller.memberId, [need])) changed();
     if (drop) {
       if (
         card.placeId !== PLACE_EDGE_ID ||
@@ -757,7 +760,6 @@ export function releasePlugin(
     );
     const hostnames = [...new Set(manifest.hostnames ?? present)];
     const moving = workloadDriver(card) !== "site";
-    if (combined && drop) changed();
     if ((moving || placeId !== PLACE_EDGE_ID) && !hostnames.length)
       throw new PluginError("invalid", "Give the replacement Site a hostname.");
     validateDestination(graph, card, placeId, hostnames, caller.memberId);
@@ -821,8 +823,19 @@ export function releasePlugin(
     const artifactDigest = await jobSpecHash(
       manifest.files.map(({ path, sha256 }): SiteArtifactFile => ({ path, sha256 })),
     );
-    // Such a share must cover all of it. The gate says what is missing.
-    const missing = combined ? requirements.filter((each) => !combined.readers(caller.memberId, [each])) : [];
+    const asker = { caller: caller.memberId, passkey: caller.passkey ?? false };
+    const rule = askableVerdict(graph, asker, requirements, askable, Date.now());
+    // The share of the Card alone does not decide: a move or a new address needs more, which another share may cover.
+    const combined =
+      rule.verdict === "refuse" && rule.reason === "missing" && !rule.passkeyHelps ? several : null;
+    if (combined && !combined.readers(caller.memberId, requirements)) {
+      const missing = requirements
+        .filter((each) => !combined.readers(caller.memberId, [each]))
+        .map((requirement) => ({ requirement, conferredBy: [] }));
+      if (missing.length === 0) changed();
+      const refused = { verdict: "refuse", reason: "missing", missing, passkeyHelps: false } as const;
+      throw refusal(sql, graph, caller.memberId, refused, OP, Date.now());
+    }
     const page = placeId === PLACE_EDGE_ID && !retire && isPage(manifest);
     const library = page ? libraryAddress(sql, cardId, config.context?.().zone ?? null) : null;
     if (library && manifest.files.length > 1)
@@ -837,13 +850,7 @@ export function releasePlugin(
       !drop &&
       present.length &&
       canonicalJson(hostnames.toSorted()) !== canonicalJson([...new Set(present)].sort()) &&
-      askableVerdict(
-        graph,
-        { caller: caller.memberId, passkey: caller.passkey ?? false },
-        requirements,
-        askable,
-        Date.now(),
-      ).verdict === "ask"
+      rule.verdict === "ask"
     )
       throw new PluginError(
         "refused",
@@ -945,7 +952,7 @@ export function releasePlugin(
     const bind = { plan, digest, requestId: id ?? null };
     const after = retire && lost("Undo cannot restore a retired workload.");
     const gateResult: { approvalId?: AskId } =
-      consentId || (combined && !missing.length)
+      consentId || combined
         ? {}
         : await gateDeployEnsure(
             storage,
@@ -957,7 +964,7 @@ export function releasePlugin(
             {
               op: OP,
               askKey: key,
-              requirements: missing.length ? missing : requirements,
+              requirements,
               after: after ?? BY_CALL,
               now: Date.now(),
               deferUse: true,
@@ -1053,7 +1060,6 @@ export function releasePlugin(
     };
     let staged: ReleaseRow;
     if (combined) {
-      await combined.prepare();
       let other: SiteRelease | null = null;
       const answer = await combined.start(
         caller,
@@ -1478,6 +1484,7 @@ export function releasePlugin(
   return {
     kind: "release",
     goesOn(job, passkey) {
+      held = null;
       const row = sql
         .exec<ReleaseRow>(
           "SELECT * FROM site_releases WHERE state='staging' AND json_extract(plan,'$.job')=?",
