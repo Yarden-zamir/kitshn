@@ -125,10 +125,19 @@ import {
 import * as store from "../db/store.ts";
 import { signedOutAt, siteLoginApps } from "./content.ts";
 import { MachineAccess } from "./machine-access.ts";
+import { noSuchRelease } from "./ask-names.ts";
 import { clientGrants } from "./client-grants.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { appKey, lanCardsOf } from "../reconcile/plan.ts";
-import { CardIdSchema, PluginError, callOp, type Need, type Plugin } from "../plugins/contract.ts";
+import {
+  CardIdSchema,
+  PluginError,
+  callOp,
+  stillAllowed,
+  type Need,
+  type Plugin,
+  type PluginCaller,
+} from "../plugins/contract.ts";
 import { sha256Hex } from "./asks.ts";
 import { hostAccessOf } from "./deploy.ts";
 import { passesOn } from "../plugins/machine-contracts.ts";
@@ -2419,6 +2428,23 @@ export class ConnectBridge {
           );
     // A service apply is a deploy Job, so the card stays busy until its outcome is known.
     const job = name === SERVICE_APPLY_OP ? "deploy" : jobOf(short);
+    /** A removal must run where the app was started. */
+    const checkPlace = () => {
+      const { sql } = this.ctx.storage;
+      const problem =
+        name === "compose.remove"
+          ? teardownProblem(sql, cardId, placeId)
+          : name === SERVICE_APPLY_OP || name === "service.remove"
+            ? serviceProblem(sql, cardId, placeId)
+            : null;
+      if (problem) throw new PluginError("refused", problem);
+    };
+    // #384: a rollback with no env starts with the values that the caller may read from the app's stores.
+    const takesEnv =
+      !plugin.external && name === COMPOSE_ROLLBACK_OP && isRecord(rawInput) && rawInput["env"] === undefined;
+    const storedEnv = ({ memberId, passkey = false }: PluginCaller) =>
+      this.appEnv(cardId, { memberId, passkey });
+    const sent = passesOn(name, plugin.external === true, spec.mode === "session", rawInput);
     const base = {
       input: MachineTarget,
       level: spec.level,
@@ -2435,6 +2461,14 @@ export class ConnectBridge {
       beforeAsk: (_input: unknown, memberId: MemberId, asks: boolean) => {
         // No approval gives an address that the card may not hold, so such a call never asks.
         if (addresses !== null) validateAddresses(memberId);
+        // The page could not say what it does, and the machine would refuse it.
+        if (asks && sent.wrong) throw new PluginError("invalid", sent.wrong);
+        if (asks) checkPlace();
+        if (asks && name === COMPOSE_ROLLBACK_OP && !plugin.external) {
+          const { releaseTag } = rawInput as { readonly releaseTag?: string };
+          const problem = noSuchRelease(this.ctx.storage.sql, graph, cardId, releaseTag);
+          if (problem) throw new PluginError("invalid", problem);
+        }
         if (asks && name === SERVICE_PUBLISH_OP) this.requireFiles(placeId, rawInput);
       },
       ...(HOST_COMMAND_OPS.has(name) ? { requirementOps: ["exec.run"] } : {}),
@@ -2443,7 +2477,7 @@ export class ConnectBridge {
       // K-1504: only a built-in plugin may run during a Pause, so an external plugin cannot opt out of it.
       ...(spec.lowersAccess === true && !plugin.external ? { lowersAccess: true } : {}),
       ...(spec.ask === undefined ? {} : { ask: spec.ask }),
-      passesOn: passesOn(name, plugin.external === true, spec.mode === "session", rawInput),
+      passesOn: sent,
       // What a plugin of kitshn does is known here. An outside plugin cannot make its own op look harmless.
       after: () =>
         !plugin.external && Object.hasOwn(machineOps, name)
@@ -2474,17 +2508,11 @@ export class ConnectBridge {
       spec.mode === "call"
         ? callOp({
             ...base,
+            ...(takesEnv ? { ready: (_input, caller) => storedEnv(caller) } : {}),
             output: Schema.Unknown,
             run: async (context) => {
-              if (name === "compose.remove") {
-                const problem = teardownProblem(this.ctx.storage.sql, cardId, placeId);
-                if (problem) throw new PluginError("refused", problem);
-              }
               // The running Job already holds the card, so a check in this turn fences a move that came first.
-              if (name === SERVICE_APPLY_OP || name === "service.remove") {
-                const problem = serviceProblem(this.ctx.storage.sql, cardId, placeId);
-                if (problem) throw new PluginError("refused", problem);
-              }
+              checkPlace();
               if (RELEASE_CALLS.has(name))
                 throw new PluginError("refused", "Only a Site release dispatches this operation.");
               if (configIssues.length > 0)
@@ -2496,17 +2524,9 @@ export class ConnectBridge {
               validateAddresses(memberId);
               // The approval said which release starts, so the machine does not choose another one.
               const chosen = plugin.external ? {} : (context.chosenRelease ?? {});
-              // #384: a rollback with no env starts with the values that the caller may read from the app's stores.
-              if (
-                !plugin.external &&
-                name === COMPOSE_ROLLBACK_OP &&
-                isRecord(rawInput) &&
-                rawInput["env"] === undefined
-              ) {
-                const env = await this.appEnv(cardId, {
-                  memberId: context.caller.memberId,
-                  passkey: context.caller.passkey ?? false,
-                });
+              if (takesEnv) {
+                const env = await storedEnv(context.caller);
+                stillAllowed(context);
                 return this.call(placeId, {
                   ...message(context.caller.memberId),
                   input: { ...rawInput, ...chosen, env: env.values, secretKeys: env.secretKeys },

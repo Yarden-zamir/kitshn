@@ -41,6 +41,9 @@ const names: AskNames = {
   starts: () => [],
   machine: () => null,
   held: () => undefined,
+  versionAt: () => null,
+  branch: () => null,
+  backedUp: () => false,
   setAt: () => null,
   backupTime: () => null,
 };

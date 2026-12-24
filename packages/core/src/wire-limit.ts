@@ -18,7 +18,7 @@ export const NOT_ASKED: readonly {
     what: "commands, Actions and connections",
     why: "no request can show what happens in them",
     ops: ops(`exec.* action.* jobs.attach ports.connect ports.open_door beam.send clipboard.* localhost.*
-      ssh-agent.sign service.publish`),
+      ssh-agent.sign service.publish service.apply jobs.stop`),
   },
   {
     what: "previews",
@@ -50,16 +50,14 @@ export const NOT_ASKED: readonly {
     ops: ops("accounts.*"),
   },
   {
-    what: "storing the recipe of a deploy",
-    why: "each deploy sends it at its end, and would ask a second time",
+    what: "storing a recipe without a deploy",
+    why: "the approvals of a deploy cover its recipe, and only in the same workflow run",
     ops: ops("deploy.recipe_save"),
   },
   {
-    what: "starting, stopping and removing apps",
-    why: NO_PAGE,
-    ops: ops(`compose.restart compose.rollback compose.remove service.apply service.start service.stop service.remove
-      cf-app.assets_upload cf-app.teardown deploy.redeploy jobs.stop backup.run backup.restore site.go_back
-      site.undo_go_back site.rollback site.remove`),
+    what: "going back in time with the data of a Site",
+    why: "a person confirms it with a passkey on the spot",
+    ops: ops("site.go_back site.undo_go_back"),
   },
 ];
 

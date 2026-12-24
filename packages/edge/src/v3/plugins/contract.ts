@@ -294,6 +294,8 @@ interface OpBase<I extends Schema.Top> {
   }>;
   /** The op with `starts` whose open deploy on this card the call belongs to. Whoever may start it may call this. */
   readonly continues?: string;
+  /** It belongs to a deploy of the same workflow run, whose approval covers it (`deployCovers`). */
+  readonly withDeploy?: true;
   /**
    * What the approver reads when a call makes an Ask (`renderAsk`), with the input fields that it hides. Besides the
    * input fields, the Worker fills `{card}`: the title and id of the target card. Without it the Ask shows the op and
@@ -316,6 +318,8 @@ interface OpBase<I extends Schema.Top> {
    * the refused call starts no Job. `asks`: the call needs an approval, a new one or one that it already has.
    */
   beforeAsk?(input: I["Type"], memberId: MemberId, asks: boolean): void;
+  /** The same for what takes time to find out. It throws, and only a caller who would ask reads why. */
+  ready?(input: I["Type"], caller: PluginCaller): Promise<unknown>;
   /**
    * After authorization and before any run or Ask, check readiness and return redacted effects for one-time consent.
    * `memberId` is the caller.

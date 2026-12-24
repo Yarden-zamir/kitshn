@@ -1,7 +1,7 @@
 // The compiled recipes that production deploys store (docs/internals/deploys.md K-803): `{ current, previous }` per
 // GitHub repo id in `plugin_kv`, with an index from each app card to its repo. The map, MCP, agents and
 // `kitshn check --server` read them, so nobody runs repo code to see what an app declares.
-import { canonicalJson, previewOf, runtimeConfig } from "@kitshn/core";
+import { canonicalJson, capabilityConfig, isRecord, previewOf, runtimeConfig } from "@kitshn/core";
 import type { Card, CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import {
@@ -50,6 +50,21 @@ export function recipeByRepo(sql: SqlStorage, repo: string): StoredRecipeType | 
   return null;
 }
 
+/** The app of the recipe that this card runs, and the branch whose workflow deploys it. null: the default branch. */
+export function workflowOf(
+  sql: SqlStorage,
+  cardId: CardId,
+): { appKey: string | null; branch: string | null } {
+  const card = store.getCard(sql, cardId);
+  const named = card && capabilityConfig(card, "workload")?.["appKey"];
+  const { cards = {}, apps = {} } = recipeByCard(sql, cardId)?.current ?? {};
+  const appKey =
+    typeof named === "string" ? named : (Object.entries(cards).find(([, id]) => id === cardId)?.[0] ?? null);
+  const app = appKey === null ? undefined : apps[appKey];
+  const branch = isRecord(app) ? app["branch"] : null;
+  return { appKey, branch: typeof branch === "string" ? branch : null };
+}
+
 /** Every card that has a stored recipe. */
 export const recipeCards = (sql: SqlStorage): CardId[] =>
   sql
@@ -73,7 +88,8 @@ export function saveRecipe(
 ): StoredRecipeType & { readonly mapChanged: boolean } {
   return storage.transactionSync(() => {
     const { sql } = storage;
-    const previous = recipeByRepoId(sql, repoId)?.current ?? null;
+    const before = recipeByRepoId(sql, repoId);
+    const previous = before?.current ?? null;
     const oldCards = previous?.cards ?? {};
     const owner = new TextEncoder().encode(repoId).buffer as ArrayBuffer;
     // A different repo may have deployed a sibling since our last snapshot.
@@ -92,10 +108,21 @@ export function saveRecipe(
     const kept = Object.fromEntries(
       Object.entries(oldCards).filter(([key, id]) => Object.hasOwn(snapshot.apps, key) && owned.has(id)),
     );
-    const current = { ...snapshot, cards: { ...kept, ...snapshot.cards } };
+    // An app that this deploy left out runs as it was deployed before.
+    const asBefore = Object.keys(kept).filter(
+      (key) => !Object.hasOwn(snapshot.cards, key) && Object.hasOwn(previous!.apps, key),
+    );
+    const current = {
+      ...snapshot,
+      apps: { ...snapshot.apps, ...Object.fromEntries(asBefore.map((key) => [key, previous!.apps[key]!])) },
+      cards: { ...kept, ...snapshot.cards },
+    };
     checkRecipeSize(current);
-    const stored = { repoId, repo, current, previous };
-    store.putPluginKv(sql, RECIPE_KIND, repoId, encode(stored));
+    // The same save again changes nothing, so `previous` stays the version before it.
+    const same =
+      before?.repo === repo && canonicalJson({ ...current, at: 0 }) === canonicalJson({ ...previous, at: 0 });
+    const stored = same ? before : { repoId, repo, current, previous };
+    if (!same) store.putPluginKv(sql, RECIPE_KIND, repoId, encode(stored));
     const active = new Set(Object.values(current.cards));
     for (const id of owned) if (!active.has(id)) store.deletePluginKv(sql, RECIPE_CARD_KIND, id);
     for (const id of active) if (!owned.has(id)) store.putPluginKv(sql, RECIPE_CARD_KIND, id, owner);

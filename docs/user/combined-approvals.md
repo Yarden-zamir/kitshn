@@ -11,7 +11,7 @@ These requirements limit what a share does:
 - A verification on a trusted device only, without the Cloudflare passkey.
 - A verification from less than ten minutes ago.
 
-A share with one of them works for changes of the map, for deploys, for a new app, for sharing, for secrets and values, and for settings, files and the data of a Site. kitshn refuses these without asking anyone:
+A share with one of them works for changes of the map, for deploys, for a new app, for sharing, for secrets and values, for settings, files and the data of a Site, and for starting, stopping and removing apps. kitshn refuses these without asking anyone:
 
 - Commands, Actions and connections: no request can show what happens in them.
 - Previews: a pull request starts them, and nobody waits there for an answer.
@@ -19,8 +19,8 @@ A share with one of them works for changes of the map, for deploys, for a new ap
 - New people and machines, and Pause: only an owner decides that.
 - Reading logs and data: no request can show yet what that does.
 - Accounts: no request can show yet what that does.
-- Storing the recipe of a deploy: each deploy sends it at its end, and would ask a second time.
-- Starting, stopping and removing apps: no request can show yet what that does.
+- Storing a recipe without a deploy: the approvals of a deploy cover its recipe, and only in the same workflow run.
+- Going back in time with the data of a Site: a person confirms it with a passkey on the spot.
 
 If a change needs access in several places, each approver needs that access only where a share asks for their approval.
 
@@ -35,6 +35,8 @@ A new app asks twice, once in its life: first for the app, then for its files. T
 A service can't ask several people yet either.
 
 A request for a secret or a value names the key, never the value. It says whether there is one now that gets replaced or deleted, and since when. If somebody sets another one before the call runs, the same call asks again. Each approval lets the call run once. Only a call that reads may run again for a day, by the same caller and exactly as it was, until any stored value changes or the call would read from another place. So a deploy from the command line that reads its keys from kitshn asks once for the keys and once for the files. kitshn never stores an answer with a value.
+
+A request to remove an app names the version that goes and the addresses that stop answering. If the data goes too, it says when kitshn keeps no backup. If the app changes before everybody answered, the same call asks again.
 
 A person can still see the shared Rooms and Cards on the map. An agent sees them only through another share.
 

@@ -32,10 +32,14 @@ import {
   type StartChange,
   type Target,
   type UploadHandler,
+  workloadDriver,
+  releaseTime,
+  type Card,
 } from "@kitshn/core";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
 import type { RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
+import { PLACEMENT_JOBS } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { spendsOpenly } from "./asks.ts";
 import { restorePoints } from "./backup.ts";
@@ -45,6 +49,7 @@ import { actionsOf } from "./exec.ts";
 import { manages, readsCommand, uploadHandlers, type Subscription } from "./pubsub.ts";
 import { definerHolds, stampActions } from "./schedules.ts";
 import { keptHostnames } from "../plugins/cf-app.ts";
+import { workflowOf } from "./recipes.ts";
 import { READ_MAP, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
 import { overrideKey } from "../plugins/stores.ts";
 
@@ -86,6 +91,25 @@ const deployState = Schema.decodeUnknownOption(CardDeployStateSchema);
 const ReleaseProgress = Schema.Struct({ release: Schema.String });
 const rollbackRelease = Schema.decodeUnknownOption(ReleaseProgress);
 
+/** The releases of a Site on its machine, newest first, and the one that runs. null: kitshn cannot tell which. */
+function siteReleases(sql: SqlStorage, card: Card) {
+  const live = sql
+    .exec<{ revision: string; current: number; routed_at: number | null }>(
+      "SELECT revision, current, routed_at FROM site_releases WHERE card_id=? AND activated IS NOT NULL AND json_extract(plan, '$.placeId')=? ORDER BY revision DESC",
+      card.id,
+      card.placeId,
+    )
+    .toArray();
+  const deployed = live.find((each) => each.current === 1);
+  // A rollback on the machine changes no row here, so its Job says which release runs since.
+  const back = store.jobsOfCard(sql, card.id, ["rollback"]).find((job) => job.state !== "failed");
+  const since = deployed && back !== undefined && back.createdAt > (deployed.routed_at ?? 0);
+  const current = since
+    ? (Option.getOrNull(rollbackRelease(back.progress))?.release ?? null)
+    : (deployed?.revision ?? null);
+  return { live, current };
+}
+
 /**
  * The release that a rollback without one starts. A Compose app: the kept release before the active one, as the machine
  * picks it. A site on a machine: the newest release that went live, besides the current one. null: kitshn cannot tell.
@@ -101,24 +125,40 @@ export function previousRelease(sql: SqlStorage, graph: Graph, cardId: CardId): 
     return deploy.retainedReleases[at < 0 ? 1 : at + 1] ?? null;
   }
   if (workload["driver"] !== "site") return null;
-  const live = sql
-    .exec<{ revision: string; current: number; routed_at: number | null }>(
-      "SELECT revision, current, routed_at FROM site_releases WHERE card_id=? AND activated IS NOT NULL AND json_extract(plan, '$.placeId')=? ORDER BY revision DESC",
-      cardId,
-      card!.placeId,
+  const { live, current } = siteReleases(sql, card!);
+  return current === null ? null : (live.find((each) => each.revision !== current)?.revision ?? null);
+}
+
+/** When the version that runs now came: for a Site the release itself, else what the last finished Job did. */
+function versionAt(sql: SqlStorage, card: Card): number | null {
+  const release = workloadDriver(card) === "site" ? siteReleases(sql, card).current : null;
+  if (release !== null) return releaseTime(release);
+  const [last] = sql
+    .exec<{ kind: string; at: number }>(
+      `SELECT kind, COALESCE(ended_at,created_at) AS at FROM jobs WHERE card_id=? AND ${PLACEMENT_JOBS}
+        AND state='succeeded' ORDER BY at DESC LIMIT 1`,
+      card.id,
     )
     .toArray();
-  const deployed = live.find((each) => each.current === 1);
-  if (deployed === undefined) return null;
-  // A rollback on the machine changes no row here, so its Job says which release runs since.
-  const back = store.jobsOfCard(sql, cardId, ["rollback"]).find((job) => job.state !== "failed");
-  let current: string = deployed.revision;
-  if (back !== undefined && back.createdAt > (deployed.routed_at ?? 0)) {
-    const progress = Option.getOrNull(rollbackRelease(back.progress));
-    if (progress === null) return null;
-    current = progress.release;
-  }
-  return live.find((each) => each.revision !== current)?.revision ?? null;
+  return last === undefined || last.kind === "teardown" ? null : last.at;
+}
+
+/** Why this rollback of a Compose app starts nothing, as far as kitshn knows its releases, or null. */
+export function noSuchRelease(
+  sql: SqlStorage,
+  graph: Graph,
+  cardId: CardId,
+  tag: string | undefined,
+): string | null {
+  const card = graph.cards.get(cardId);
+  const known = card && Option.getOrNull(deployState(capabilityConfig(card, "workload")?.["deploy"]));
+  if (!known) return null;
+  const kept = known.retainedReleases;
+  const found =
+    tag === undefined ? previousRelease(sql, graph, cardId) !== null : kept.some((each) => each === tag);
+  return found
+    ? null
+    : `${cardId} keeps no release ${tag === undefined ? "before the current one" : tag}. Kept: ${kept.join(", ") || "none"}.`;
 }
 
 const RELEASE_FIELDS: Readonly<Record<string, string>> = {
@@ -353,6 +393,12 @@ function plainNames(
       const row = valueRow(cardId, key, use);
       return row && (row.encrypted ? "secret" : "value");
     },
+    versionAt(cardId) {
+      const card = graph.cards.get(cardId as CardId);
+      return card === undefined ? null : versionAt(sql, card);
+    },
+    branch: (cardId) => workflowOf(sql, cardId as CardId).branch,
+    backedUp: (cardId) => restorePoints(sql, cardId as CardId).some(({ state }) => state === "succeeded"),
     setAt: (cardId, key, use) => valueRow(cardId, key, use)?.setAt ?? null,
     backupTime: (cardId, runId) =>
       restorePoints(sql, cardId as CardId).find((point) => point.runId === runId)?.at ?? null,
