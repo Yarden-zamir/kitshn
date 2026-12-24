@@ -14,7 +14,7 @@ import { tempFolder, until } from "./testkit.ts";
 import { TlsHelper } from "./tls-helper.ts";
 
 /** A server that sends each byte back, with a certificate for `name`, which the helper trusts. */
-async function machine(name: string) {
+async function machine(name: string, answers = true) {
   const folder = tempFolder();
   const [key, cert] = [join(folder, "key"), join(folder, "cert")];
   const names = ["-subj", `/CN=${name}`, "-addext", `subjectAltName=DNS:${name}`];
@@ -25,7 +25,7 @@ async function machine(name: string) {
   const server = createServer({ key: readFileSync(key), cert: readFileSync(cert) }, (socket) => {
     open.add(socket);
     socket.on("close", () => open.delete(socket)).on("error", () => socket.destroy());
-    socket.on("data", (data) => ((seen.text += String(data)), socket.write(data)));
+    if (answers) socket.on("data", (data) => ((seen.text += String(data)), socket.write(data)));
   });
   server.on("tlsClientError", () => {});
   server.listen(0, "127.0.0.1");
@@ -193,6 +193,74 @@ describe.skipIf(process.platform === "win32")("the TLS helper", () => {
     await until(() => next.size === 1, "the end of the old helper");
     expect(after.closed).toBe(false);
   });
+
+  it("loses no byte when the next update begins before the policy came", async () => {
+    const far = await machine("localhost", false);
+    const data = tempFolder();
+    const file = join(data, "daemon.ts");
+    const from = (name: string) => JSON.stringify(join(import.meta.dirname, name));
+    writeFileSync(
+      file,
+      `import { createServer } from "node:net";
+      import { adopt, goes, leave, listen, replace, stream } from ${from("../kept.ts")};
+      import { TlsHelper } from ${from("tls-helper.ts")};
+      const bun = process.execPath;
+      // This file stands for the program that knows KITSHN_KEPT.
+      process.execPath = import.meta.path;
+      const [version, target, port, data] = process.argv.slice(2);
+      adopt();
+      const lease = () => Date.now() + 60_000;
+      const helper = new TlsHelper({ data, command: [bun, ${from("main.ts")}], lease, log: console.log });
+      const server = createServer();
+      const next = (port) => replace(bun, [import.meta.path, String(Number(version) + 1), target, String(port), data]);
+      const resume = async (info, near, far) => {
+        if (version === "2") {
+          await leave();
+          console.log("taken", goes(near) && goes(far));
+          await Bun.sleep(40);
+        }
+        stream(server, info, near, far);
+        if (version === "3") return console.log("last", helper.size);
+        if (version === "1") await leave();
+        await Bun.sleep(version === "2" ? 350 : 0);
+        next(version === "1" ? info.port : port);
+      };
+      server.on("connection", async (near) => {
+        near.pause();
+        const { port } = server.address();
+        void resume({ port }, near, await helper.open("localhost", Number(target)));
+      });
+      await listen(server, { host: "127.0.0.1", port: Number(port) }, { resume });
+      if (version === "1") console.log("port", server.address().port);`,
+    );
+    const child = Bun.spawn([process.execPath, file, "1", String(far.port), "0", data], {
+      stdout: "pipe",
+      env: { ...process.env, NODE_EXTRA_CA_CERTS: far.cert },
+    });
+    onTestFinished(() => child.kill("SIGKILL"));
+    let said = "";
+    void (async () => {
+      for await (const text of child.stdout.pipeThrough(new TextDecoderStream())) said += text;
+    })();
+    await until(() => said.includes("port "), "the daemon", 8000);
+    const writer = connect(Number(/port (\d+)/.exec(said)![1]), "127.0.0.1");
+    onTestFinished(() => void writer.destroy());
+    await until(() => said.includes("taken true"), `the update: ${said}`, 8000);
+    const size = 16 * 1024 * 1024;
+    writer.write(Buffer.alloc(size, 0x61));
+    await until(() => said.includes("last"), `the last version: ${said}`, 8000);
+    writer.write("!");
+    let got = 0;
+    let end = false;
+    const [reader] = far.seen.open;
+    reader!.on("data", (chunk: Buffer) => {
+      got += chunk.length;
+      end = chunk.at(-1) === 0x21;
+    });
+    await until(() => end, "the last byte", 8000);
+    // And the same helper had it over both updates.
+    expect([got, /last (\d)/.exec(said)![1]]).toEqual([size + 1, "1"]);
+  }, 40_000);
 
   it("is a new one after it crashed, and no stream needs it", async () => {
     const far = await machine("localhost");
