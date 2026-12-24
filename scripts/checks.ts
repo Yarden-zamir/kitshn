@@ -30,11 +30,12 @@ export const parts: Readonly<Record<string, Part>> = Object.fromEntries<Part>([
       (shard.startsWith("1/") ? " && pnpm --filter @kitshn/ui site-worker" : ""),
   ),
   ...shards("workers", 5, 1.5, (shard) => `KITSHN_WORKER_SHARD=${shard} pnpm --filter @kitshn/edge run test`),
+  // Vitest starts a process for each processor, and then all of them wait for each other.
   [
     "packages",
     {
       takes: 2,
-      run: "pnpm --filter './packages/*' --filter '!@kitshn/edge' --filter '!@kitshn/daemon' run test",
+      run: "VITEST_MAX_WORKERS=4 pnpm --filter './packages/*' --filter '!@kitshn/edge' --filter '!@kitshn/daemon' run test",
     },
   ],
   // The tests of the installer start thousands of processes. A managed Mac needs 20 ms for each one, so GitHub runs them
