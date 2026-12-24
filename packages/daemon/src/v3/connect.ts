@@ -17,14 +17,7 @@ import { join } from "node:path";
 import { readJson } from "./plugins/common.ts";
 import { writeJsonFile } from "./job-shim.ts";
 import { POLICY_REFRESH_MS, KEEPALIVE_MS, type SignalName } from "@kitshn/core/client";
-import type {
-  BackupReport,
-  DeployReport,
-  ExposureOutcome,
-  JobOutput,
-  JobSpec,
-  Redeemed,
-} from "./protocol.ts";
+import type { BackupReport, ExposureOutcome, JobOutput, JobSpec, Redeemed } from "./protocol.ts";
 import type { JobEvent } from "./jobs.ts";
 import type { RedeemRequest } from "./sessions.ts";
 import type { AccessTable } from "./grants.ts";
@@ -64,13 +57,11 @@ export type JobOutcome = {
   readonly ok: boolean;
   readonly output: string;
   readonly backup?: BackupReport;
-  /** A Compose deploy: the release that it left running (#384). */
-  readonly deploy?: DeployReport;
 };
 
 /** The jobs of the kernel `jobs` table that run on this machine. */
 export interface JobRunner {
-  run(command: JobCommand, onProgress?: (chunk: string) => void): Promise<JobOutcome>;
+  run(command: JobCommand): Promise<JobOutcome>;
 }
 
 /** Capability 5: the last desired state of each plugin in each scope that the Worker pushed. */
@@ -394,18 +385,8 @@ export class JobHub {
     this.#queued.add(id);
     this.#queue = this.#queue.then(async () => {
       let result: JobOutcome;
-      const progress = (chunk: string) => {
-        if (chunk === "") return;
-        for (let start = 0; start < chunk.length; start += 16_384) {
-          this.#active?.sendJobMessage({
-            type: "jobProgress",
-            id,
-            chunk: chunk.slice(start, start + 16_384),
-          });
-        }
-      };
       try {
-        result = await jobs.run(command, progress);
+        result = await jobs.run(command);
       } catch (error) {
         result = { ok: false, output: errorText(error) };
       }

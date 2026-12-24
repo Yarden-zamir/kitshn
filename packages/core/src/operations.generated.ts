@@ -495,14 +495,6 @@ export type AdapterOperations = {
       readonly pendingMove?: { readonly from: "cf-worker" | "compose"; readonly note: string };
     };
   };
-  readonly "deploy.job_status": {
-    readonly input: { readonly cardId: string; readonly jobId: string; readonly since?: number };
-    readonly output: {
-      readonly state: "queued" | "running" | "succeeded" | "failed" | "canceled" | "lost";
-      readonly output: string;
-      readonly offset: number;
-    };
-  };
   readonly "deploy.preview_ensure": {
     readonly input: {
       readonly cardId: string;

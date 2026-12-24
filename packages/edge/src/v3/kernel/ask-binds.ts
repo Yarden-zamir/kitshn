@@ -108,7 +108,6 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "proxy.list_tokens": ITSELF,
   "actions.schedules": ITSELF,
   "backup.list": ITSELF,
-  "deploy.job_status": ITSELF,
   "plugins.list": ITSELF,
   "diagnostics.read": ITSELF,
   "identity.status": ITSELF,

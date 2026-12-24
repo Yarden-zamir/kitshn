@@ -216,8 +216,8 @@ export class UpdateHub extends JobHub {
         }
         super.enqueue(
           {
-            run: async (cmd, progress) =>
-              stop.signal.aborted ? { ok: false, output: "Update superseded." } : jobs.run(cmd, progress),
+            run: async (cmd) =>
+              stop.signal.aborted ? { ok: false, output: "Update superseded." } : jobs.run(cmd),
           },
           id,
           { kind: "update", version },

@@ -1100,7 +1100,6 @@ export const DaemonV3Message = Schema.Union([
       ok: Schema.Boolean,
       output: Schema.String,
       backup: Schema.optionalKey(BackupReport),
-      deploy: Schema.optionalKey(DeployReport),
     }),
   }),
   /** Capability 5. With `expectedRev`, the Worker refuses the write when the stored revision is another one. */

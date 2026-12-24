@@ -946,6 +946,8 @@ export const ADDITIONS: readonly Addition[] = [
       BEGIN DELETE FROM plugin_kv WHERE plugin_kind='missing-app' AND scope_key=OLD.id; END`,
   // The codes of Reset key, which Connect again replaced.
   "DELETE FROM plugin_kv WHERE plugin_kind='rekey'",
+  // The output that `deploy.job_status` read. A machine keeps the output of its Jobs.
+  "DELETE FROM plugin_kv WHERE plugin_kind='job-output'",
   // A LAN workload never loses its ingress by a write and never runs on the edge (`dropsWorkloadLan`, `moveProblem`).
   ...["INSERT", "UPDATE OF config"].map(
     (

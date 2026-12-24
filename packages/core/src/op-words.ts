@@ -46,7 +46,6 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "deploy.preview_ensure": PREVIEW,
   "deploy.preview_remove": ["remove the preview of", "removed the preview of"],
   "deploy.recipe_save": ["save the recipe of", "saved the recipe of", "save the recipe of"],
-  "deploy.job_status": JOBS,
   "service.apply": DEPLOY,
   "service.publish": DEPLOY,
   "github.rerun_on_allow": DEPLOY,

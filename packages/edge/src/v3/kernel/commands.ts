@@ -152,7 +152,6 @@ export function tracks(name: string, plugins: Pick<PluginRun, "registry">) {
       "clipboard.read",
       "cf-app.logs",
       "cf-app.logs_live",
-      "deploy.job_status",
       // These read too. History keeps who did it.
       "copies.list",
       "copies.read",

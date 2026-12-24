@@ -4,7 +4,7 @@
 // - `deploy.preview_ensure` / `deploy.preview_remove`: ephemeral PR preview cards derived from a parent prod card.
 // - `deploy.start`: a deploy of a source bundle on the machine of a card. It answers the Pass of a Session to the
 //   `<driver>.deploy_bundle` op of the daemon, and the client streams the bundle over it: no copy rests in kitshn or R2,
-//   no size cap of a request applies, and an offline machine fails at once. `deploy.job_status` reads a Job's output.
+//   no size cap of a request applies, and an offline machine fails at once.
 import { moveProblem } from "./workload-placement.ts";
 import { joinedMachine } from "./gateway-routes.ts";
 import {
@@ -59,7 +59,6 @@ import {
   type JsonObject,
   COMPOSE_HOST_ACCESS_MAX,
   BY_CALL,
-  READS,
   lost,
   line,
   type Aftermath,
@@ -71,7 +70,6 @@ import {
   decides,
   details,
   inside,
-  leftOut,
   parts,
   refusalSentence,
   said,
@@ -118,7 +116,6 @@ import type { AskSpec } from "./asks.ts";
 import { digest } from "../identity/session.ts";
 import { computerOf } from "./ask-binds.ts";
 import { COMPOSE_BUNDLE_OP, openedDeploy } from "./starts.ts";
-import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { bundleOf, bundlePlace, deployExtras, hostAccessIn, suggestShows } from "../plugins/deploy-shows.ts";
 import { holdsTopRoom } from "./state.ts";
@@ -163,26 +160,11 @@ import {
 } from "./placement.ts";
 
 export const DEPLOY_PLUGIN = "deploy";
-export const JOB_OUTPUT_KIND = "job-output";
-/** Maximum characters of streaming job output kept in `plugin_kv` per job. */
-export const JOB_OUTPUT_MAX_CHARS = 64 * 1024;
-export interface JobOutputState {
-  readonly offset: number;
-  readonly text: string;
-}
-
 const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 const Hostname = Schema.String.check(
   Schema.isPattern(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/),
 );
 const PrNumber = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(9_999_999));
-
-const encodeJson = (value: unknown): ArrayBuffer => {
-  const bytes = new TextEncoder().encode(JSON.stringify(value));
-  const buffer = new ArrayBuffer(bytes.byteLength);
-  new Uint8Array(buffer).set(bytes);
-  return buffer;
-};
 
 /**
  * K-2111: the apps of a recipe with no `subscriptions`. They hold handler commands, op inputs and secret card ids that
@@ -215,37 +197,6 @@ export function previewCardId(parentCardId: CardId, pr: number): CardId {
 function previewWireId(previewId: CardId, memberId: MemberId): string {
   const safeMember = memberId.replace(/[^A-Za-z0-9_.-]+/g, "_").slice(0, 60);
   return `w:${previewId}:deploy:${safeMember}`;
-}
-
-export function readJobOutputState(sql: SqlStorage, jobId: string): JobOutputState {
-  const blob = store.getPluginKv(sql, JOB_OUTPUT_KIND, jobId);
-  if (blob === null) return { offset: 0, text: "" };
-  const raw = new TextDecoder().decode(blob);
-  try {
-    const parsed = JSON.parse(raw) as Partial<JobOutputState>;
-    if (typeof parsed.offset === "number" && typeof parsed.text === "string")
-      return { offset: parsed.offset, text: parsed.text };
-  } catch {
-    // Legacy plain-text row written before offset tracking.
-  }
-  return { offset: raw.length, text: raw };
-}
-
-export function appendJobOutput(sql: SqlStorage, jobId: string, chunk: string): void {
-  if (chunk === "") return;
-  const current = readJobOutputState(sql, jobId);
-  const nextOffset = current.offset + chunk.length;
-  const nextText = (current.text + chunk).slice(-JOB_OUTPUT_MAX_CHARS);
-  store.putPluginKv(sql, JOB_OUTPUT_KIND, jobId, encodeJson({ offset: nextOffset, text: nextText }));
-}
-
-export function readJobOutput(sql: SqlStorage, jobId: string, since = 0): { output: string; offset: number } {
-  const { offset, text } = readJobOutputState(sql, jobId);
-  if (since <= 0) return { output: text, offset };
-  const startOffset = offset - text.length;
-  if (since >= offset) return { output: "", offset };
-  if (since <= startOffset) return { output: text, offset };
-  return { output: text.slice(since - startOffset), offset };
 }
 
 /**
@@ -1855,41 +1806,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (dispatched !== null) return { mode: "github-dispatch" as const, ...(await dispatched) };
           }
           return { mode: "cli-required" as const, command: redeployCommand(appKey) };
-        },
-      }),
-      job_status: callOp({
-        description: "Read the state and output of a deploy job, from the output offset since.",
-        input: Schema.Struct({
-          cardId: CardIdSchema,
-          jobId: Text,
-          since: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-        }),
-        output: Schema.Struct({
-          state: Schema.Literals(JOB_STATES),
-          output: Schema.String,
-          offset: Schema.Int,
-        }),
-        ...onCard("use"),
-        shows: {
-          cardId: TARGET,
-          jobId: details("Job"),
-          since: leftOut("It only names the place where the last read ended."),
-        },
-        after: READS,
-        async run(_context, input) {
-          const job = store.getJob(sql, input.jobId);
-          if (job === null || job.cardId !== input.cardId)
-            throw new PluginError("not-found", `No job ${input.jobId} for ${input.cardId}.`);
-          const since = input.since ?? 0;
-          const streamed = readJobOutput(sql, input.jobId, since);
-          if (streamed.offset > 0)
-            return { state: job.state, output: streamed.output, offset: streamed.offset };
-          const summary = job.summary ?? "";
-          return {
-            state: job.state,
-            output: since >= summary.length ? "" : summary.slice(since),
-            offset: summary.length,
-          };
         },
       }),
       context: callOp({
