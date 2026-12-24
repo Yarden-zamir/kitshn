@@ -165,6 +165,9 @@ export async function deployApp(
  */
 export const SHIM = { waitMs: 20_000, timeout: 30_000 } as const;
 
+/** For a run that puts nothing into a release. */
+export const noPublish = () => Promise.reject(new Error("no release"));
+
 /** Waits until `check` holds, for at most `timeoutMs`. */
 export async function until(check: () => boolean, what = "the condition", timeoutMs = 2000): Promise<void> {
   const end = Date.now() + timeoutMs;

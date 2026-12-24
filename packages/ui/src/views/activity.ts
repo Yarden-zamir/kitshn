@@ -25,7 +25,7 @@ import { actionsOf } from "../rooms/actions.ts";
 import { parseChangeSummary } from "../rooms/EntityText.tsx";
 import { cardTitle, memberName } from "../rooms/face.ts";
 import { BACKGROUND } from "../lib/plugin-op.ts";
-import type { JobsSource } from "../rooms/jobs.ts";
+import { type JobsSource, summarySaysWhy } from "../rooms/jobs.ts";
 
 /** The lanes of the view. `recovery`: failed and lost Jobs, refused Asks: what someone should look at. */
 export const ACTIVITY_LANES = ["recovery", "all", "deploys", "access", "map"] as const;
@@ -178,10 +178,6 @@ function changeParts(item: HistoryChangeItem, graph: Graph): Part[] {
   return [`${opWords(op)[1]} `, objectOf(item, graph)];
 }
 
-/** A Job that never started keeps the reason as its summary; one that ran keeps its program. */
-const neverStarted = ({ job }: HistoryJobItem) =>
-  job.state === "failed" && job.exitCode === null && job.signal === null;
-
 /** What a Job did, in the infinitive (0), in the past (1), or that it began (2). */
 function jobParts(item: HistoryJobItem, graph: Graph, tense: 0 | 1 | 2): Part[] {
   const { job } = item;
@@ -190,7 +186,7 @@ function jobParts(item: HistoryJobItem, graph: Graph, tense: 0 | 1 | 2): Part[] 
   if (job.kind === "exec.run")
     return [
       run,
-      job.summary === null || job.summary === "exec.run" || neverStarted(item)
+      job.summary === null || job.summary === "exec.run" || summarySaysWhy(item.job)
         ? "a command"
         : command(job.summary),
       " on ",
@@ -293,7 +289,8 @@ export function sentenceOf(item: HistoryItem, graph: Graph, errorLine: string | 
 /** The reason in the summary of a failed Job. A process that ran keeps its program or its Action there instead. */
 function reasonOf(item: HistoryJobItem): string | null {
   const { kind, summary } = item.job;
-  if (summary === null || ((kind === "exec.run" || kind === "action") && !neverStarted(item))) return null;
+  if (summary === null || ((kind === "exec.run" || kind === "action") && !summarySaysWhy(item.job)))
+    return null;
   // An `http` Action writes `action.<name>: <reason>`.
   return errorLineOf(summary.replace(/^action\.\S+/, "").replace(/^: /, ""));
 }
