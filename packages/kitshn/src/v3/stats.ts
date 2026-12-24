@@ -73,7 +73,7 @@ export function statsLines(
         limits.cpus === null ? null : `${limits.cpus} ${limits.cpus === 1 ? "CPU" : "CPUs"}`,
         limits.memoryBytes === null ? null : memoryText(limits.memoryBytes),
       ].filter((part) => part !== null);
-      lines.push(`Preview cap  ${caps.join(" and ")} for all previews of ${limits.group} (${limits.mode})`);
+      lines.push(`Preview limit  ${caps.join(" and ")} for all previews of ${limits.group} (${limits.mode})`);
       if (limits.warning !== null) lines.push(`Warning  ${limits.warning}`);
     }
     for (const container of app.containers)

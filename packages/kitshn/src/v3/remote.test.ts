@@ -2442,7 +2442,7 @@ describe("kitshn stats", () => {
     const text = lines.join("\n");
     expect(lines[0]).toBe("Photo library (web), last 6h (one point per 3m)");
     expect(text).toContain("Health  oom-killed (app)");
-    expect(text).toContain("Preview cap  1 CPU and 256 MiB for all previews of web (compose-divided)");
+    expect(text).toContain("Preview limit  1 CPU and 256 MiB for all previews of web (compose-divided)");
     expect(text).toContain("Warning  This darwin machine has no cgroup v2.");
   });
 

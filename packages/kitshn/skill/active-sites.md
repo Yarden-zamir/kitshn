@@ -88,7 +88,7 @@ site({
 
 - Each visitor gets 3 attempts per 60 seconds. All visitors together get ten times that limit per collection. A visitor is a principal or, for guests, an IP address (one IPv6 /64 counts as one address).
 - Authorized `POST` attempts count before the body check, including requests with `?id=`. Excess attempts return 429 with `Retry-After`. Counters live in memory and can reset on restart or eviction. Omit `createRateLimit` or set it to `false` for no rate limit.
-- `maxCreateBodyBytes` caps the request body in bytes, up to 256 KiB. Larger bodies return 413. Both settings apply only to direct collection creates. Edits and inbound webhooks keep their own limits.
+- `maxCreateBodyBytes` limits the request body in bytes, up to 256 KiB. Larger bodies return 413. Both settings apply only to direct collection creates. Edits and inbound webhooks keep their own limits.
 
 ### Let anyone sign in
 
