@@ -107,7 +107,7 @@ build: subscribe({
 
 The kitshn GitHub App tells kitshn of each push, tag and pull request of a repo that a repo card links (`github.link_repo`). kitshn matches the repo by its numeric id, so a renamed repo, or a new repo with an old name, reaches no card.
 
-- `github.pushed` carries `repo`, `repoId`, `ref`, `branch`, `sha`, `before`, `pusher` and `defaultBranch`; `github.tagged` carries `repo`, `repoId`, `tag`, `sha` and `defaultBranch`. For an annotated tag, `sha` is the tag itself, and `$KITSHN_SHA` is its commit.
+- `github.pushed` carries `repo`, `repoId`, `ref`, `branch`, `sha`, `before` and `pusher`; `github.tagged` carries `repo`, `repoId`, `tag` and `sha`. For an annotated tag, `sha` is the tag itself, and `$KITSHN_SHA` is its commit.
 - `github.pr_synced` carries `repo`, `repoId`, `pr`, `action`, `baseRef`, `headRef`, `headSha`, `fork`, `author` and `trusted`. `trusted` follows the trust settings of the repo card, as for a preview: a branch of the repo itself is trusted in `same-repo` mode (the default), and a fork only when both its author and the owner of the fork are the repo owner, an owner id or in `trustedActors`. `blockedActors` is never trusted.
 - A subscription to `github.pr_synced` skips an untrusted pull request (`trustedAuthorsOnly`, default `true`). Only an op may say `trustedAuthorsOnly: false`: the code of a pull request from an untrusted fork never runs on your machines.
 

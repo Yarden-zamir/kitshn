@@ -1147,7 +1147,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 sha: fact.sha,
                 before: fact.before,
                 pusher: fact.pusher,
-                defaultBranch: fact.defaultBranch,
               },
               null,
             )
@@ -1156,7 +1155,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 "github.tagged",
                 card.id,
                 deliveryId,
-                { ...repo, tag: fact.tag, sha: fact.sha, defaultBranch: fact.defaultBranch },
+                { ...repo, tag: fact.tag, sha: fact.sha },
                 null,
               )
             : this.publishKernelEvent(

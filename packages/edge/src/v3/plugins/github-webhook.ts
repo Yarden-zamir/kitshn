@@ -53,8 +53,6 @@ interface FactRepo {
   readonly repo: string;
   /** The login of the repo owner, whom the trust rules trust as an author. */
   readonly owner: string;
-  /** The branch whose commits may get keys. */
-  readonly defaultBranch: string;
 }
 
 /** What one webhook delivery says, before the Durable Object knows the cards of its repo. */
@@ -97,9 +95,8 @@ function factRepo(payload: Record<string, unknown>): FactRepo | null {
   const repoId = numericId(repository?.["id"]);
   const repo = text(repository?.["full_name"]);
   const owner = text(record(repository?.["owner"])?.["login"]);
-  const defaultBranch = text(repository?.["default_branch"]);
-  if (repoId === null || repo === null || owner === null || defaultBranch === null) return null;
-  return { repoId, repo: repo.toLowerCase(), owner, defaultBranch };
+  if (repoId === null || repo === null || owner === null) return null;
+  return { repoId, repo: repo.toLowerCase(), owner };
 }
 
 /**

@@ -294,13 +294,22 @@ async function repoIdToken(app: GitHubApp, repoId: string, permissions: Readonly
       `The kitshn GitHub App has no installation with this repo and the permission ${wanted}. Install it on the repo and accept the permission.`,
     );
   }
-  const repositories = record(await call(token, "GET", "/installation/repositories"))["repositories"];
-  const repo = (Array.isArray(repositories) ? repositories : [])
-    .map(record)
-    .find((item) => item["id"] === id);
-  const name = repo?.["full_name"];
-  if (typeof name !== "string") throw new Error(`The installation token does not reach the repo ${repoId}.`);
+  const { full_name: name } = await onlyRepo(token, null, repoId);
+  if (typeof name !== "string") throw new Error(`GitHub named no repo ${repoId}.`);
   return { token, name };
+}
+
+/** The one repo that a token is for, as GitHub knows it now. The answer that gave the token can hold it already. */
+async function onlyRepo(token: string, answer: Record<string, unknown> | null, repoId: string | null) {
+  const pick = (repositories: unknown) =>
+    (Array.isArray(repositories) ? repositories : [])
+      .map(record)
+      .find((item) => repoId === null || item["id"] === repositoryId(repoId));
+  const known = pick(answer?.["repositories"]);
+  if (known !== undefined && typeof known["default_branch"] === "string") return known;
+  const repo = pick(record(await call(token, "GET", "/installation/repositories"))["repositories"]);
+  if (repo === undefined) throw new Error(`The installation token does not reach the repo ${repoId ?? ""}.`);
+  return repo;
 }
 
 /** K-1761: the permissions of a repo token; read is Contents and Metadata, write adds Pull requests. */
@@ -323,7 +332,12 @@ export async function repoToken(
   installationId: number | null,
   /** The repo id when kitshn knows it, so a rename or a new repo with the old name gets no token (K-819). */
   repoId: string | null,
-): Promise<{ readonly token: string; readonly expiresAt: string; readonly installationId: number }> {
+): Promise<{
+  readonly token: string;
+  readonly expiresAt: string;
+  readonly installationId: number;
+  readonly defaultBranch: string;
+}> {
   const [owner, name] = fullName.split("/");
   if (!owner || !name) throw new Error(`${fullName} is not owner/name.`);
   const jwt = await appJwt(app);
@@ -347,7 +361,9 @@ export async function repoToken(
   );
   if (typeof access["token"] !== "string" || typeof access["expires_at"] !== "string")
     throw new Error("GitHub sent no installation token.");
-  return { token: access["token"], expiresAt: access["expires_at"], installationId: id };
+  const { default_branch: defaultBranch } = await onlyRepo(access["token"], access, repoId);
+  if (typeof defaultBranch !== "string") throw new Error(`GitHub named no default branch of ${fullName}.`);
+  return { token: access["token"], expiresAt: access["expires_at"], installationId: id, defaultBranch };
 }
 
 /** `owner/name` of a GitHub repo: the characters that GitHub allows in a login and in a repo name. */

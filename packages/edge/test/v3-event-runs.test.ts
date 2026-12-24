@@ -52,7 +52,6 @@ async function app(cardId: string, repoId: string, runOn: string[]) {
         repoId,
         repo: "ann/shop",
         owner: "ann",
-        defaultBranch: "main",
         tag: "v1",
         sha: SHA,
       }),
@@ -139,11 +138,19 @@ it("stops a run for whoever controls the app, also while its machine is away, an
     const live = await runInDurableObject(kernel(), (instance) => instance["machineStatus"](box.id as never));
     expect(live.online).toBe(false);
   });
-  expect(await op("jobs.stop", { cardId: "stop-app", jobId: `${away.deliveryId}_1` })).toMatchObject({
-    ok: true,
-  });
+  const awayId = `${away.deliveryId}_1`;
+  expect(await op("jobs.stop", { cardId: "stop-app", jobId: awayId })).toMatchObject({ ok: true });
   expect(await claim(other)).toBeNull();
-  expect(await jobs()).toHaveLength(2);
+  const again = () => op("deliveries.replay", { deliveryId: away.deliveryId });
+  expect((await again()).ok).toBe(false);
+  // It comes back without the lease, so only its report of the process says that the run is over.
+  const back = await box.daemon(V3_PROTOCOL);
+  const exit = { kind: "exit", code: null, signal: "KILL" };
+  back.socket.send(JSON.stringify({ type: "job-report", jobId: awayId, event: exit }));
+  expect(await back.until("job-ack")).toMatchObject({ jobId: awayId });
+  expect((await jobs()).find(({ jobId }) => jobId === awayId)?.state).toBe("canceled");
+  expect(await again()).toMatchObject({ ok: true });
+  back.socket.close(1000);
   next.socket.close(1000);
 });
 

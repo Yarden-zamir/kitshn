@@ -855,6 +855,12 @@ export const ADDITIONS: readonly Addition[] = [
   "CREATE INDEX IF NOT EXISTS deliveries_concurrency ON deliveries (subscription_id, concurrency_key) WHERE state IN ('pending', 'leased') AND concurrency_key != ''",
   "CREATE INDEX IF NOT EXISTS deliveries_debounce ON deliveries (subscription_id, debounce_key) WHERE state = 'pending' AND attempt = 0 AND debounce_key IS NOT NULL",
   "CREATE INDEX IF NOT EXISTS deliveries_throttle ON deliveries (subscription_id, throttle_key, subscription_version, created_at) WHERE state != 'dropped' AND throttle_key IS NOT NULL",
+  // Only a run that somebody stopped writes here, until its machine confirms the stop or its lease would have ended.
+  "CREATE INDEX IF NOT EXISTS deliveries_stopping ON deliveries (next_at) WHERE state NOT IN ('pending', 'leased') AND next_at IS NOT NULL",
+  // A card or a subscription that goes takes its deliveries with it. The Job of a run stays in the list of Jobs, so it ends.
+  `CREATE TRIGGER IF NOT EXISTS deliveries_job_delete AFTER DELETE ON deliveries WHEN OLD.attempt > 0
+    BEGIN UPDATE jobs SET state = 'canceled', ended_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+      WHERE id = OLD.id || '_' || OLD.attempt AND state = 'running'; END`,
   // Only a subscription with `startTimeout` writes here.
   "CREATE INDEX IF NOT EXISTS deliveries_start_by ON deliveries (start_by) WHERE state = 'pending' AND start_by IS NOT NULL",
   ...Object.values(OAUTH_TABLES),

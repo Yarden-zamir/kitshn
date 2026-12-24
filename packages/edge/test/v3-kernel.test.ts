@@ -10622,7 +10622,6 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     repoId: "42",
     repo: "acme/shop",
     owner: "acme",
-    defaultBranch: "main",
     pr: 7,
     action: "opened",
     baseRef: "main",

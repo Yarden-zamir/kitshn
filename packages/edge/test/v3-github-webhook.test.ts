@@ -35,7 +35,7 @@ const push = (sha = "a".repeat(40)) =>
         ref: "refs/heads/main",
         before: "b".repeat(40),
         after: sha,
-        repository: { id: REPO_ID, full_name: "Ann/Hooked", owner: { login: "ann" }, default_branch: "main" },
+        repository: { id: REPO_ID, full_name: "Ann/Hooked", owner: { login: "ann" } },
         pusher: { name: "ann" },
       }),
     ),

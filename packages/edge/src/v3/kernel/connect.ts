@@ -1474,8 +1474,18 @@ export class ConnectBridge {
     if (job === null || job.placeId !== placeId) return;
     if (!(ACTIVE_JOB_STATES as readonly string[]).includes(job.state)) return;
     const { event } = message;
-    // The machine that holds the lease of a run says with `deliveries.complete` how it ended.
-    if (this.events?.leasedJob(job.id) === true) return;
+    if (event.kind !== "start" && this.events !== null) {
+      const how = event.kind === "exit" ? { code: event.code, signal: event.signal } : {};
+      const run = this.events.exited(job.id, how, Date.now());
+      if (run === "leased") return;
+      if (run === "ended")
+        return this.publish(
+          this.events
+            .takeJobs()
+            .flatMap((id) => store.getJob(sql, id) ?? [])
+            .map(jobEvent),
+        );
+    }
     // A deploy Session (`deploy.start`) ends with its release, which the card keeps (`jobDone`).
     if (event.kind === "exit" && event.deploy !== undefined && job.kind === "deploy")
       store.putJob(sql, {

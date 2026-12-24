@@ -154,10 +154,10 @@ export async function runCommandLine(
 
 /** The commit of a GitHub event, and what names it for the command. */
 function commitOf(data: unknown) {
-  const { sha, headSha, branch, tag, pr, defaultBranch } = data as Partial<
+  const { sha, headSha, branch, tag, pr } = data as Partial<
     EventPayload<"github.pushed"> & EventPayload<"github.tagged"> & EventPayload<"github.pr_synced">
   >;
-  return { sha: sha ?? headSha, branch, tag, pr, defaultBranch };
+  return { sha: sha ?? headSha, branch, tag, pr };
 }
 
 /**
@@ -166,7 +166,9 @@ function commitOf(data: unknown) {
  * be on the default branch, because whoever writes the commit reads them. Any other command runs in the home folder.
  */
 export function commandHandler(jobs: Pick<Jobs, "start">, checkouts: Checkouts): DeliveryHandler {
-  return async ({ lease, credentials: { secrets, secretKeys, repo }, file, signal }) => {
+  return async (run) => {
+    const { lease, file, signal } = run;
+    const { secrets, secretKeys, repo } = run.credentials;
     const { handler, event, execution } = lease;
     if (handler.kind !== "command") throw new Error(`the command runner got a ${handler.kind} handler`);
     const start = async (cwd: string, commit: Commit): Promise<RunEnd> => {
@@ -196,14 +198,17 @@ export function commandHandler(jobs: Pick<Jobs, "start">, checkouts: Checkouts):
       }
     };
     if (!namesCommit(event.type)) return start(homedir(), {});
-    const { sha, defaultBranch, ...named } = commitOf(event.data);
+    const { sha, ...named } = commitOf(event.data);
     if (repo === null || sha === undefined) throw new Error("kitshn gave no repo token for this commit");
     const keys = Object.keys(secrets).length > 0;
-    // Only an event of a push says which branch gets keys.
-    if (keys && defaultBranch === undefined) throw new CommitRefused(`${event.type} gets no keys`);
+    if (keys && event.type === "github.pr_synced") throw new CommitRefused("a pull request gets no keys");
     return checkouts(
-      { cardId: event.subject, repo, revision: sha, signal, ...(keys ? { branch: defaultBranch } : {}) },
-      (folder, commit) => start(folder, { ...named, sha: commit }),
+      { cardId: event.subject, repo, revision: sha, signal, ...(keys ? { branch: repo.defaultBranch } : {}) },
+      async (folder, commit) => {
+        // The fetch and the checkout take a while, and a newer commit can have canceled this run meanwhile.
+        if ((await run.heartbeat()) !== "ok") throw new Error("the run stopped before its command started");
+        return start(folder, { ...named, sha: commit });
+      },
     );
   };
 }

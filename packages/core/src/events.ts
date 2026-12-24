@@ -109,7 +109,6 @@ export const BUILT_IN_EVENTS = {
       sha: Sha,
       before: Schema.NullOr(Sha),
       pusher: Text,
-      defaultBranch: Text,
     }),
     level: "view",
     version: 1,
@@ -142,7 +141,7 @@ export const BUILT_IN_EVENTS = {
     publishedBy: "kernel",
   }),
   "github.tagged": defineEvent({
-    payload: Schema.Struct({ repo: Repo, repoId: RepoId, tag: Text, sha: Sha, defaultBranch: Text }),
+    payload: Schema.Struct({ repo: Repo, repoId: RepoId, tag: Text, sha: Sha }),
     level: "view",
     version: 1,
     description: "A tag was pushed to the repo card (from the GitHub App webhook).",

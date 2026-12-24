@@ -31,6 +31,7 @@ import {
   ROWS_PER_DELIVERY,
   backoffMs,
   edgeOpOf,
+  runOnProblem,
   specProblem,
   subscriberProblem,
   WAITING_READ,
@@ -1731,6 +1732,51 @@ describe("a command as a Job", () => {
       expect(store.getJob(world.sql, `${next.row.id}_1`)?.state).toBe("canceled");
     }));
 
+  it("ends a stopped run at the end of its lease when its machine never says so, and runs it again then", () =>
+    withWorld((world) => {
+      world.subscribe({}, "s1");
+      world.publish({});
+      // The machine never got the answer of this claim.
+      const run = claim(world, MAC)!;
+      const id = `${run.row.id}_1`;
+      world.engine.cancel(run.row.id, NOW + 1000, "stop");
+      expect(world.engine.nextDue(NOW + 1000)).toBe(NOW + LEASE_MS);
+      expect(world.engine.delivery(run.row.id)?.view.nextAt).toBeNull();
+      world.engine.tick(NOW + LEASE_MS - 1, () => loadGraph(world.sql));
+      expect(store.getJob(world.sql, id)?.state).toBe("running");
+      expect(world.engine.replay(run.row.id, NOW + 2000)).toBe(false);
+      const restarted = new EventEngine(world.storage);
+      restarted.tick(NOW + LEASE_MS, () => loadGraph(world.sql));
+      expect(store.getJob(world.sql, id)).toMatchObject({ state: "canceled", endedAt: NOW + LEASE_MS });
+      expect(restarted.delivery(run.row.id)?.view.executions).toMatchObject([{ state: "canceled" }]);
+      expect(restarted.nextDue(NOW + LEASE_MS)).toBeNull();
+      expect(restarted.replay(run.row.id, NOW + LEASE_MS)).toBe(true);
+      // A revoked right and an edit stop a run the same way.
+      const second = claim(world, MAC, NOW + LEASE_MS)!;
+      world.subscribe({}, "s1");
+      expect(world.engine.nextDue(NOW + LEASE_MS)).toBe(second.leaseUntil);
+      world.publish({}, NOW + LEASE_MS);
+      const third = claim(world, MAC, NOW + LEASE_MS)!;
+      store.deleteWire(world.sql, "w-ana");
+      world.engine.heartbeat(loadGraph(world.sql), MAC, leaseOf(third), NOW + LEASE_MS);
+      world.engine.tick(NOW + 2 * LEASE_MS, () => loadGraph(world.sql));
+      expect(jobs(world).map((job) => job["state"])).toEqual(["canceled", "canceled", "canceled"]);
+    }));
+
+  it("ends the Job of a run whose card goes", () =>
+    withWorld((world) => {
+      world.subscribe({});
+      world.publish({});
+      const run = claim(world, MAC)!;
+      store.deleteCard(world.sql, "app");
+      expect(world.rows()).toEqual([]);
+      const job = store.getJob(world.sql, `${run.row.id}_1`);
+      expect(job).toMatchObject({ state: "canceled", cardId: null });
+      expect(job!.endedAt).toBeGreaterThan(NOW - 365 * 24 * 60 * 60_000);
+      // One that ended before keeps its end.
+      expect(world.engine.exited(`${run.row.id}_1`, { code: 0 }, NOW)).toBeNull();
+    }));
+
   it("never starts its own subscription again with the end of its Job, and starts another one deeper", () =>
     withWorld((world) => {
       world.subscribe({}, "own");
@@ -1788,7 +1834,7 @@ describe("a command as a Job", () => {
   const tagged = (id = "t1"): Partial<EventEnvelope> => ({
     id,
     type: "github.tagged",
-    data: { repo: "ann/site", repoId: "42", tag: "v1", sha: SHA, defaultBranch: "main" },
+    data: { repo: "ann/site", repoId: "42", tag: "v1", sha: SHA },
   });
   const strand = (world: World, now = NOW) =>
     world.engine.endStranded(now, () => loadGraph(world.sql), world.isOnline);
@@ -1826,7 +1872,12 @@ describe("a command as a Job", () => {
       build(world);
       world.publish(tagged());
       const first = claim(world, MAC)!;
-      end(world, first, exited(75));
+      expect(end(world, first, exited(75))).toBe("ok");
+      // The answer got lost, so mac says it again. Another end of the same attempt stays fenced.
+      const again75 = new EventEngine(world.storage);
+      expect(again75.complete(MAC, leaseOf(first), exited(75), NOW)).toBe("ok");
+      expect(again75.complete(MAC, leaseOf(first), exited(0), NOW)).toBe("fenced");
+      expect(again75.complete(PI, leaseOf(first), exited(75), NOW)).toBe("fenced");
       // At once, and never back to mac, also while no other machine is online.
       expect(claim(world, MAC)).toBeNull();
       expect(claim(world, PI)?.row.id).toBe(first.row.id);
@@ -1866,6 +1917,52 @@ describe("a command as a Job", () => {
         state: "failed",
         error: expect.stringContaining("no network. pi is offline."),
       });
+    }));
+
+  it("gives the other machines their chance after one of runOn is gone, and still refuses a new subscription", () =>
+    withWorld((world) => {
+      build(world);
+      world.publish(tagged());
+      const first = claim(world, MAC)!;
+      store.putCard(world.sql, fixture("app", { roomId: "team" }));
+      store.deleteMember(world.sql, "leaf-mac");
+      store.deleteCard(world.sql, MAC);
+      world.online.delete(MAC);
+      world.engine.tick(NOW + LEASE_MS, () => loadGraph(world.sql));
+      strand(world, NOW + LEASE_MS);
+      expect(claim(world, PI, NOW + LEASE_MS)?.row.id).toBe(first.row.id);
+      const spec = world.engine.allSubscriptions()[0]!.spec;
+      expect(runOnProblem(loadGraph(world.sql), spec)).toContain('No Member or machine is named "mac"');
+      // All of them must hold it: without one, none does.
+      const both = { ...spec, runOn: { allOf: ["mac", "pi"] } } as SubscriptionSpec;
+      expect(subscriberProblem(loadGraph(world.sql), ANA, both, NOW)).toContain("runOn");
+    }));
+
+  it("reads a long queue neither for a machine of lower priority nor for the runs without a machine", () =>
+    withWorld((world) => {
+      build(world);
+      for (let index = 0; index < 200; index++) world.publish(tagged(`t${index}`));
+      const first = claim(world, MAC)!;
+      const cost = (call: (engine: EventEngine) => unknown) => {
+        const spy = vi.spyOn(world.sql, "exec");
+        call(world.engine);
+        const read = spy.mock.results.reduce(
+          (sum, { value }) => sum + ((value as SqlStorageCursor<never> | undefined)?.rowsRead ?? 0),
+          0,
+        );
+        spy.mockRestore();
+        return read;
+      };
+      const graph = loadGraph(world.sql);
+      expect(cost((engine) => expect(engine.claim(graph, PI, NOW, world.isOnline)).toBeNull())).toBeLessThan(
+        20,
+      );
+      expect(cost((engine) => engine.endStranded(NOW, () => graph, world.isOnline))).toBeLessThan(10);
+      // The run that mac gave back comes first, before 199 others that wait for mac.
+      end(world, first, exited(75));
+      expect(
+        cost((engine) => expect(engine.claim(graph, PI, NOW, world.isOnline)?.row.id).toBe(first.row.id)),
+      ).toBeLessThan(40);
     }));
 
   it("waits with catchUp for a machine that is offline, and ends when the last right goes", () =>
@@ -2592,7 +2689,10 @@ describe("subscription versions and executions", () => {
         ]),
       });
       expect(world.rows()).toHaveLength(4);
-      expect(world.engine.tick(NOW + DELIVERIES_KEPT_MS + 1, () => loadGraph(world.sql)).pruned).toBe(4);
+      // Its machine never confirmed the stop, so the attempt ends with its lease.
+      world.engine.tick(NOW + LEASE_MS, () => loadGraph(world.sql));
+      const later = NOW + LEASE_MS + DELIVERIES_KEPT_MS + 1;
+      expect(world.engine.tick(later, () => loadGraph(world.sql)).pruned).toBe(4);
       expect(world.engine.retiredIds(ANA)).toEqual([]);
     }));
 

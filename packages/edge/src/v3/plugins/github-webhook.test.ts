@@ -9,7 +9,7 @@ import {
 
 const SHA = "a".repeat(40);
 const BEFORE = "b".repeat(40);
-const repository = { id: 42, full_name: "Ann/Site", owner: { login: "ann" }, default_branch: "main" };
+const repository = { id: 42, full_name: "Ann/Site", owner: { login: "ann" } };
 
 async function sign(secret: string, body: Uint8Array<ArrayBuffer>) {
   const key = await crypto.subtle.importKey(
@@ -59,7 +59,6 @@ describe("webhookFact", () => {
       repoId: "42",
       repo: "ann/site",
       owner: "ann",
-      defaultBranch: "main",
       ref: "refs/heads/main",
       branch: "main",
       sha: SHA,
@@ -75,7 +74,6 @@ describe("webhookFact", () => {
       repoId: "42",
       repo: "ann/site",
       owner: "ann",
-      defaultBranch: "main",
       tag: "v1.2",
       sha: SHA,
     });
@@ -112,7 +110,6 @@ describe("webhookFact", () => {
       repoId: "42",
       repo: "ann/site",
       owner: "ann",
-      defaultBranch: "main",
       pr: 7,
       action: "synchronize",
       baseRef: "main",
@@ -141,7 +138,6 @@ describe("pullRequestTrusted", () => {
       repoId: "42",
       repo: "ann/site",
       owner: "ann",
-      defaultBranch: "main",
       pr: 7,
       action: "opened",
       baseRef: "main",

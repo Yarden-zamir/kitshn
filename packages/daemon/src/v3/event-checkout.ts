@@ -4,7 +4,7 @@
 // the folder goes when the run ends. A commit outside the branches and tags of the repo, such as the head of a pull
 // request from a fork, never runs.
 import { BUILT_IN_EVENTS, expandSecretVariants, scrubSecrets } from "@kitshn/core";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Schema } from "effect";
@@ -68,9 +68,13 @@ export function checkouts({
   remoteUrl = (fullName) => `https://github.com/${fullName}.git`,
 }: CheckoutOptions): Checkouts {
   const root = join(data, "event-runs");
-  // A daemon that stopped during a run left its checkout; the `worktree prune` after the next run of each mirror
-  // forgets it there too.
-  rmSync(root, { recursive: true, force: true });
+  /** The folder is private to one run, so nothing waits for its removal, and no lock holds it up. */
+  const remove = (folder: string) =>
+    rm(folder, { recursive: true, force: true, maxRetries: 3 }).catch((error: unknown) =>
+      log(`the checkout ${folder} was not removed: ${errorText(error)}`),
+    );
+  // A daemon that stopped during a run left its checkout. A sweep that fails costs space and no run.
+  const swept = remove(root);
   /** One git change of a mirror at a time; two runs of one repo would race for its lock files. */
   const locks = new Map<string, Promise<unknown>>();
   const locked = <T>(key: string, work: () => Promise<T>): Promise<T> => {
@@ -128,19 +132,23 @@ export function checkouts({
           `commit ${sha} is not on ${branch}, and only commits there get keys, so it does not run`,
         );
       goOn();
+      await swept;
+      // The mirror forgets the checkouts of the runs that ended.
+      await git(["worktree", "prune"]);
       mkdirSync(root, { recursive: true, mode: 0o700 });
       const made = mkdtempSync(join(root, "r-"));
-      await ok(["worktree", "add", "--detach", "--force", made, sha], GIT_ENV, FETCH_TIMEOUT_MS);
+      try {
+        await ok(["worktree", "add", "--detach", "--force", made, sha], GIT_ENV, FETCH_TIMEOUT_MS);
+      } catch (error) {
+        await remove(made);
+        throw error;
+      }
       return { folder: made, commit: sha };
     });
     try {
       return await work(folder, commit);
     } finally {
-      await locked(cardId, async () => {
-        await git(["worktree", "remove", "--force", folder]);
-        await rm(folder, { recursive: true, force: true });
-        await git(["worktree", "prune"]);
-      }).catch((error: unknown) => log(`the checkout ${folder} was not removed: ${errorText(error)}`));
+      await remove(folder);
     }
   };
 }

@@ -48,7 +48,7 @@ const run = (revision: string, event: { type: string; data: unknown }): HandlerR
     credentials: {
       secrets: { API_KEY: "s3cret", MODE: "production" },
       secretKeys: ["API_KEY"],
-      repo: { fullName: "acme/app", token: "t0k", expiresAt: "x" },
+      repo: { fullName: "acme/app", token: "t0k", expiresAt: "x", defaultBranch: "main" },
     },
     file: null,
     signal: new AbortController().signal,

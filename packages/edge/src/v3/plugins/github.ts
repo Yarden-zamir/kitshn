@@ -449,7 +449,7 @@ export interface GitHubAppClient {
   mintToken(
     repo: RepoData,
     permission: "read" | "write",
-  ): Promise<{ readonly token: string; readonly expiresAt: string }>;
+  ): Promise<{ readonly token: string; readonly expiresAt: string; readonly defaultBranch: string }>;
   rerun(repo: RepoData, runId: string): Promise<void>;
   /** The repo `owner/name` as GitHub names it now. Throws `NotInstalled` when the App does not hold it. */
   resolveRepo(repo: string): Promise<ResolvedRepo>;
@@ -469,8 +469,8 @@ export interface GitHubAppClient {
 /** The App client over the GitHub calls of kitshn 2. Known limit: it moves here when the kitshn 2 Worker goes. */
 export const githubAppClient = (app: GitHubApp): GitHubAppClient => ({
   async mintToken(repo, permission) {
-    const { token, expiresAt } = await repoToken(app, repo.repo, permission, null, repo.repoId);
-    return { token, expiresAt };
+    const { installationId: _, ...token } = await repoToken(app, repo.repo, permission, null, repo.repoId);
+    return token;
   },
   async rerun(repo, runId) {
     await rerunWorkflowRun(app, repo.repoId, runId);
@@ -668,7 +668,11 @@ export function githubPlugin(config: GithubConfig): Plugin {
       mint_token: callOp({
         description: "Mint a short-lived GitHub token for a repo card. read needs use; write needs control.",
         input: Schema.Struct({ cardId: CardIdSchema, permission: Schema.Literals(["read", "write"]) }),
-        output: Schema.Struct({ token: Schema.String, expiresAt: Schema.String }),
+        output: Schema.Struct({
+          token: Schema.String,
+          expiresAt: Schema.String,
+          defaultBranch: Schema.String,
+        }),
         // Reading the code is `use`; pushing to it is `control`.
         level: "use",
         requires: (input) => [

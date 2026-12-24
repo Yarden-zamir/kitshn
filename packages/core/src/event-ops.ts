@@ -465,7 +465,13 @@ export const eventOps = {
       secretKeys: Schema.Array(Schema.String),
       /** For a `recipe` handler, or a command of a GitHub event: the repo and a short-lived read token of it; else null. */
       repo: Schema.NullOr(
-        Schema.Struct({ fullName: Schema.String, token: Schema.String, expiresAt: Schema.String }),
+        Schema.Struct({
+          fullName: Schema.String,
+          token: Schema.String,
+          expiresAt: Schema.String,
+          /** The branch of now, not of the time of the event: only its commits get keys. */
+          defaultBranch: Schema.String,
+        }),
       ),
     }),
     machineOnly: true,

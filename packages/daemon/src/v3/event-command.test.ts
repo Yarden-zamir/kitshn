@@ -2,14 +2,14 @@
 // becomes of it when its daemon or its lease goes.
 import type { JobId } from "@kitshn/core/client";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import type { HandlerRun } from "./deliveries.ts";
 import { CommitRefused, checkouts } from "./event-checkout.ts";
 import { commandHandler } from "./event-command.ts";
 import { Jobs } from "./jobs.ts";
-import { bunRunner } from "./run.ts";
+import { type Runner, bunRunner } from "./run.ts";
 import { selfCommand } from "./self.ts";
 import { SHIM, git, tempFolder, testJobs, until } from "./testkit.ts";
 
@@ -33,17 +33,22 @@ function source() {
   return { dir, main, feature, fork, tag: git(dir, "rev-parse", "v1") };
 }
 
-function world(remote: string) {
+function world(remote: string, runner: Runner = bunRunner) {
   const data = tempFolder();
   const { jobs, reports } = testJobs(data);
-  const checkout = checkouts({ data, runner: bunRunner, log: () => {}, remoteUrl: () => remote });
+  const checkout = checkouts({ data, runner, log: () => {}, remoteUrl: () => remote });
   const handler = commandHandler(jobs, checkout);
   let runs = 0;
   const start = (
     type: string,
     event: object,
     command: string,
-    { secrets = {} as Record<string, string>, signal = new AbortController().signal } = {},
+    {
+      secrets = {} as Record<string, string>,
+      signal = new AbortController().signal,
+      defaultBranch = "main",
+      heartbeat = async () => "ok",
+    } = {},
   ) => {
     runs += 1;
     const id = `d${runs}_1` as JobId;
@@ -60,11 +65,13 @@ function world(remote: string) {
       credentials: {
         secrets,
         secretKeys: Object.keys(secrets),
-        repo: type.startsWith("github.") ? { fullName: "acme/shop", token: "t0k", expiresAt: "x" } : null,
+        repo: type.startsWith("github.")
+          ? { fullName: "acme/shop", token: "t0k", expiresAt: "x", defaultBranch }
+          : null,
       },
       file: null,
       signal,
-      heartbeat: async () => "ok",
+      heartbeat,
     } as unknown as HandlerRun);
     return { id, end, log: () => jobs.output(id, { out: 0, err: 0 }, 10_000).out };
   };
@@ -72,8 +79,8 @@ function world(remote: string) {
   return { data, jobs, reports, start, left };
 }
 
-const pushed = (sha: string, branch: string) => ({ sha, branch, defaultBranch: "main" });
-const tagged = (sha: string, tag: string) => ({ sha, tag, defaultBranch: "main" });
+const pushed = (sha: string, branch: string) => ({ sha, branch });
+const tagged = (sha: string, tag: string) => ({ sha, tag });
 const passed = { _tag: "exited", code: 0, signal: null };
 const gone = (pid: number) => {
   try {
@@ -131,7 +138,9 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         [pushed("a".repeat(40), "main"), {}, "is on no branch or tag"],
         [pushed(repo.feature, "feature"), { secrets }, "is not on main"],
         [tagged(repo.feature, "v2-beta"), { secrets }, "is not on main"],
-        [{ ...pushed(repo.main, "main"), defaultBranch: "trunk" }, { secrets }, "is not on trunk"],
+        // GitHub names the branch of now. Another one was the default when the commit came.
+        [pushed(repo.feature, "feature"), { secrets, defaultBranch: "main" }, "is not on main"],
+        [tagged(repo.main, "v1"), { secrets, defaultBranch: "trunk" }, "is not on trunk"],
       ] as const) {
         const refused = start("github.pushed", event, run, given).end;
         await expect(refused).rejects.toThrow(CommitRefused);
@@ -177,6 +186,69 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
     },
     SHIM.timeout,
   );
+
+  it("never starts a command whose run was canceled during the checkout", async () => {
+    const repo = source();
+    const { start, left, reports } = world(repo.dir);
+    const run = start("github.pushed", pushed(repo.main, "main"), "echo ran", {
+      heartbeat: async () => "canceled",
+    });
+    await expect(run.end).rejects.toThrow("the run stopped");
+    expect(reports).toEqual([]);
+    expect(left()).toEqual([]);
+  });
+
+  it(
+    "leaves no folder of a checkout that failed, and lets no other fetch hold up its end",
+    async () => {
+      const repo = source();
+      const fetching = Promise.withResolvers<void>();
+      const fetches = Promise.withResolvers<void>();
+      let mode: "broken" | "slow" | null = "broken";
+      const runner: Runner = {
+        ...bunRunner,
+        async run(argv, options) {
+          if (mode === "broken" && argv.includes("add"))
+            return { code: 128, stdout: "", stderr: "No space left on device" };
+          if (mode === "slow" && argv.includes("fetch")) {
+            fetches.resolve();
+            await fetching.promise;
+          }
+          return bunRunner.run(argv, options);
+        },
+      };
+      const { data, start, left } = world(repo.dir, runner);
+      const event = pushed(repo.main, "main");
+      await expect(start("github.pushed", event, "true").end).rejects.toThrow("No space left");
+      expect(left()).toEqual([]);
+      mode = null;
+      const go = join(data, "go");
+      const first = start("github.pushed", event, `while [ ! -e ${go} ]; do sleep 0.05; done`);
+      await until(() => left().length === 1, "the first checkout", SHIM.waitMs);
+      mode = "slow";
+      const second = start("github.pushed", event, "true");
+      await fetches.promise;
+      writeFileSync(go, "");
+      expect(await first.end).toEqual(passed);
+      fetching.resolve();
+      expect(await second.end).toEqual(passed);
+      expect(left()).toEqual([]);
+    },
+    SHIM.timeout,
+  );
+
+  it("starts the daemon also when an old checkout stays", async () => {
+    const data = tempFolder();
+    const old = join(data, "event-runs", "r-old");
+    mkdirSync(old, { recursive: true });
+    writeFileSync(join(old, "file"), "");
+    chmodSync(old, 0o500);
+    onTestFinished(() => chmodSync(old, 0o700));
+    const logs: string[] = [];
+    checkouts({ data, runner: bunRunner, log: (line) => logs.push(line) });
+    await until(() => logs.length > 0, "the failed sweep", SHIM.waitMs);
+    expect(logs[0]).toContain("was not removed");
+  });
 
   it(
     "never outlives its daemon, unlike any other Job",

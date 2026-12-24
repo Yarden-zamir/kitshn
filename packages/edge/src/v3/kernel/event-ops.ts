@@ -50,6 +50,7 @@ import {
   keySubscriptionProblem,
   manages,
   readsCommand,
+  runOnProblem,
   showsEvent,
   showsSubscription,
   specProblem,
@@ -278,11 +279,13 @@ async function credentials(
     const token = (await asSubscriber(runAs, owner, "github.mint_token", { cardId, permission: "read" })) as {
       readonly token: string;
       readonly expiresAt: string;
+      readonly defaultBranch: string;
     };
     const card = unattendedGraph(sql).cards.get(cardId);
     const fullName = card === undefined ? undefined : capabilityConfig(card, "repo")?.["repo"];
     if (typeof fullName !== "string") throw refused(`The repo card ${cardId} names no GitHub repo.`);
-    repo = { fullName, token: token.token, expiresAt: token.expiresAt };
+    const { expiresAt, defaultBranch } = token;
+    repo = { fullName, token: token.token, expiresAt, defaultBranch };
   }
   // The runs above awaited, so the lease may have ended meanwhile: its holder gets the credentials, nobody else.
   const at = Date.now();
@@ -322,6 +325,7 @@ function run(
     const problem = specProblem(spec);
     if (problem !== null) throw invalid(problem);
     const lacks =
+      runOnProblem(graph, spec) ??
       subscriberProblem(graph, caller.memberId, spec, now) ??
       keySubscriptionProblem(graph, caller.memberId, spec, now) ??
       uploadSubscriptionProblem(graph, caller.memberId, spec, now);
