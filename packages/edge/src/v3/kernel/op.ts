@@ -1971,7 +1971,9 @@ async function runPrepared(
     caller: caller.memberId,
   };
   const found = same && findStart(sql, { ...same, ...deploy }, now);
-  const spent = found?.approval && !caller.siteAction ? store.getAsk(sql, found.approval) : null;
+  // A pull request run has the Member of the main run, and nobody approved its env values.
+  const spent =
+    found?.approval && !caller.siteAction && !caller.preview ? store.getAsk(sql, found.approval) : null;
   const goesOn = spent !== null && !approvalLapsed(graph, spent, decodeSpec(spent.spec), now, true);
   if (call.op.continues && !goesOn) {
     const rule = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };

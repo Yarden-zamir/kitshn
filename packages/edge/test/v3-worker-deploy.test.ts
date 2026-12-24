@@ -295,6 +295,32 @@ describe("a Worker deploy that stops half way", () => {
     expect(await inCloudflare(at, ({ uploads }) => uploads)).toEqual([]);
   });
 
+  it("does not go on for a pull request run, which has the same Member and could send other values", async () => {
+    const { at, plan } = await ready();
+    const pull = { ...agent, preview: true, oidcPr: 7, oidcEvent: "pull_request", oidcHeadRef: "patch" };
+    const refused = { ok: false, error: { code: "refused" } };
+    expect(await deploy(at, pull, { ...plan, vars: {} })).toMatchObject(refused);
+    expect(await upload(at, pull, FILES, ["/app.js"])).toMatchObject(refused);
+    expect(await inCloudflare(at, ({ uploads }) => uploads)).toEqual([]);
+    expect(await deploy(at, agent, plan)).toMatchObject({ ok: true, data: { script: "api" } });
+  });
+
+  it("goes on when its approver also approves a share meanwhile, and asks again after another change", async () => {
+    const open = { who: "everyone", level: "view", targetKind: "card", targetId: "api" };
+    const share = { wireId: null, ops: null, asks: null, needsPasskey: false, endsAt: null, ...open };
+    const { at, plan } = await ready();
+    const { askId } = await send(at, agent, "wire.set", share);
+    expect(await approve(at, askId)).toMatchObject({ ok: true });
+    expect(await send(at, agent, "wire.set", share)).toMatchObject({ ok: true });
+    expect(await deploy(at, agent, plan)).toMatchObject({ ok: true, data: { script: "api" } });
+
+    const other = await ready();
+    await inDb(other.at.object, (sql) =>
+      putWire(sql, wire("open", { ...open, level: "view" as const, targetKind: "card" })),
+    );
+    expect((await deploy(other.at, agent, other.plan)).askId).toEqual(expect.any(String));
+  });
+
   it("goes on when the token of the upload is too old, and ends after a day", async () => {
     const { at, plan } = await ready();
     const now = Date.now();
