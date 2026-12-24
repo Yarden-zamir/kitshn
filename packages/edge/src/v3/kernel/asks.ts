@@ -1411,6 +1411,17 @@ export interface Proposal {
   readonly gained: readonly { readonly endsAt: number | null }[];
 }
 
+/** What becomes of an app that turns into a Site on `place`. */
+export const moveLines = (
+  { from, retire, deletes }: Pick<typeof TransitionSchema.Type, "from" | "retire" | "deletes">,
+  place: string,
+): AskLine[] => [
+  line.change(`${from} → site on ${place}. Keep the Room and its Wires.`),
+  line.final(`Retire ${retire}`),
+  ...deletes.map((item) => line.final(`Permanently delete ${item}`)),
+  ...(from === "compose" ? [line.change("Keep the volumes.")] : []),
+];
+
 /** The authority computes access changes from the same grants as the rule. A move to Private also drops direct Wires. */
 export function proposedEffects(
   ordinary: Graph,
@@ -1478,14 +1489,7 @@ export function proposedEffects(
     }
   } else if (spec.deploy?.transition) {
     const move = spec.deploy.transition;
-    add(
-      `${move.from} → site on ${showValue(placeTitle(graph, move.toPlaceId))}. Keep the Room and its Wires.`,
-    );
-    lines.push(
-      line.final(`Retire ${move.retire}`),
-      ...move.deletes.map((item) => line.final(`Permanently delete ${item}`)),
-    );
-    if (move.from === "compose") add("Keep the volumes.");
+    lines.push(...moveLines(move, showValue(placeTitle(graph, move.toPlaceId))));
   } else if (spec.deploy) {
     add("Give the deployer permanent control of the new card.");
   } else if (spec.run)

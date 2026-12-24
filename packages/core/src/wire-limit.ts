@@ -19,7 +19,10 @@ const CHANGES = {
   "deploy.start": { on: "card", text: "deploying to a Compose app that exists already" },
   "wire.set": { on: "card", text: "sharing" },
   "wire.delete": { on: "card", text: "removing a share" },
-  "release.deploy": { on: "card", text: "deploying to a Site that exists already and that kitshn hosts" },
+  "release.deploy": {
+    on: "card",
+    text: "deploying to a Site that exists already, or turning another app into one",
+  },
   "identity.trust": { on: "installation", text: "changing the default verification time" },
 } satisfies Record<Change, { on: Wire["targetKind"] | "installation"; text: string }>;
 

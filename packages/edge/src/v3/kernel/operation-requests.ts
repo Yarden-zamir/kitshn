@@ -183,7 +183,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       const { review } = projection;
       if (!scope.checkK105(s.now()).ok) return null;
       if (deploys(review)) {
-        const { cardId, before, text, lines, requirements, names } = review.input;
+        const { cardId, before, text, lines, requirements, after, names } = review.input;
         const card = scope.cards.get(cardId);
         const { untilStart } = bindsOf(op);
         if (!card || (siteState(s.sql, card) !== before && !(untilStart && hasStart(s.sql, id)))) return null;
@@ -206,7 +206,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
             text,
             // `before` compares the parts of the card, and only until the deploy starts.
             ...(untilStart ? { fields: [] } : {}),
-            ...classified(lines, BY_CALL),
+            ...classified(lines, after ?? BY_CALL),
             requirements: [...requirements],
             pending: [],
             usedAt: null,

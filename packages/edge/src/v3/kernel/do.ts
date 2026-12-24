@@ -742,6 +742,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     };
   }
 
+  /** Made with the plugins, before any machine connects. */
+  private release: ReturnType<typeof releasePlugin> | undefined;
+
   /** null while combined approvals are off, or no share needs them. */
   private combined() {
     const runtime = requiresPolicyReader(this.ctx.storage.sql) ? this.identityRuntime() : null;
@@ -2910,7 +2913,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       },
     };
     const deploy = deployPlugin(deployConfig);
-    const release = releasePlugin({
+    const release = (this.release = releasePlugin({
       ...deployConfig,
       validateHostnames: (cardId, hostnames, claimant, lan, viewer) =>
         this.validateDeployHostnames(cardId, hostnames, claimant, true, lan, viewer),
@@ -2928,7 +2931,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           Object.entries(active.crons ?? {}).map(([name, cron]) => ({ name, schedule: cron.schedule })),
         );
       },
-    });
+    }));
     const device = devicePlugin({
       storage: this.ctx.storage,
       host: () => this.deployment()?.host ?? null,
@@ -3167,13 +3170,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                     Date.now(),
                     {
                       inject: (caller, stores) => this.injectStores(caller, stores),
-                      goesOn: async (job, approved) => {
+                      goesOn: async (job, { start: approved, passkey }) => {
                         const { sql } = this.ctx.storage;
                         const requests = this.deployRequests();
                         await requests?.prepare();
+                        // A message can wake kitshn, and then nothing else has made the plugins yet.
+                        this.registry();
                         return () => {
                           const start = startOf(sql, job);
-                          if (!start) return false;
+                          if (!start) return this.release!.goesOn(job, passkey);
                           const live = liveOf(sql, start.card_id);
                           const [graph, at] = [loadGraph(sql), Date.now()];
                           return startGoesOn(sql, start, approved, live, graph, at, () => requests);
