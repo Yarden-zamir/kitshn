@@ -4,9 +4,9 @@
 // and (re)starts it; the restart policy decides what an exit does (`always`, `on-failure`, `never`), with a backoff
 // that doubles from 1 s to 1 min and starts over after a run of a minute. Its output goes to a spool file in the log
 // folder (`service.masked.log`, cut to its last 1 MiB on each start), which `service.logs` reads.
-// Known limit: the daemon supervises the process itself, so a daemon restart restarts each service that should run and
-// has no env; one with an env waits in `needs-env` for the next `service.apply`.
-// Revisit with a KeepAlive job-shim if a service must outlive its daemon.
+// An update hands each service and its env to the next version (`takePrograms`), so it goes on.
+// Known limit: another end of the daemon ends its services. Then one that should run starts again, or with an env waits
+// in `needs-env` for the next `service.apply`, because the env never goes to the disk.
 import { createSecretByteScrubber, expandSecretVariants, secretValuesOf } from "@kitshn/core";
 import type { CardId } from "@kitshn/core/client";
 import {
@@ -21,6 +21,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, join } from "node:path";
+import { type Child, childOf, isLeaving, openPipe, stopsForGood, takePrograms } from "../../kept.ts";
 import { appEnv, appFolderOf, appSocketFolder, prepareAppFolders } from "../apphost.ts";
 import type { BackupHook } from "../backup.ts";
 import type { AccessTable } from "../grants.ts";
@@ -47,7 +48,7 @@ export const FIRST_BACKOFF_MS = 1000;
 export const MAX_BACKOFF_MS = 60_000;
 /** A run this long counts as healthy: the next restart waits `FIRST_BACKOFF_MS` again. */
 export const HEALTHY_RUN_MS = 60_000;
-/** The spool keeps this much output across starts. */
+/** The spool keeps at least this much output, and at most twice as much. */
 const SPOOL_KEEP_BYTES = 1024 * 1024;
 // The old service.log can hold raw output. Never append to it or return it from service.logs.
 const LOG_FILE = "service.masked.log";
@@ -67,7 +68,7 @@ export interface ServiceRecord {
   /** False after `service.stop`: a daemon restart leaves it stopped. */
   readonly running: boolean;
   /**
-   * `service.apply` sent an env (secrets and values). The daemon keeps it in memory only, so after a daemon restart the
+   * `service.apply` sent an env (secrets and values). The daemon keeps it in memory only, so after another end of it the
    * service waits in `needs-env` for the next `service.apply` instead of starting without it.
    */
   readonly hasEnv: boolean;
@@ -111,11 +112,12 @@ export function serviceActionContext(data: string, cardId: CardId) {
   };
 }
 
-/** Cuts the spool to its last `SPOOL_KEEP_BYTES`, so a service that crashes in a loop cannot fill the disk. */
+/** Cuts a long spool to its last whole lines. Only the daemon writes to it, and not meanwhile, so none gets lost. */
 function trimSpool(file: string) {
-  if (!existsSync(file) || statSync(file).size <= SPOOL_KEEP_BYTES) return;
+  if (!existsSync(file) || statSync(file).size <= 2 * SPOOL_KEEP_BYTES) return;
   const bytes = readFileSync(file);
-  writeFileSync(file, bytes.subarray(bytes.byteLength - SPOOL_KEEP_BYTES), { mode: 0o600 });
+  const end = bytes.subarray(bytes.byteLength - SPOOL_KEEP_BYTES);
+  writeFileSync(file, end.subarray(end.indexOf(10) + 1), { mode: 0o600 });
 }
 
 export interface ServicePluginOptions {
@@ -189,7 +191,9 @@ interface Supervised {
   record: ServiceRecord;
   env: ServiceEnv;
   finished: Promise<void>;
-  process: ReturnType<typeof Bun.spawn> | null;
+  process: AppProcess | null;
+  /** One for each output. They can hold the start of a secret back. */
+  masks: ReturnType<typeof createSecretByteScrubber>[];
   timer: ReturnType<typeof setTimeout> | null;
   startedAt: number;
   streak: number;
@@ -198,27 +202,33 @@ interface Supervised {
   stopping: boolean;
 }
 
+/** `files`: the pipes of its outputs, which can go along with an update. */
+type AppProcess = Child & { readonly files: readonly number[] };
+type Outputs = ReadonlyArray<ReadableStream<Uint8Array>>;
+
 /** Each pipe needs its own tail. A write to stderr must never interrupt a match on stdout. */
 async function spoolOutput(
-  child: Bun.Subprocess<"ignore", "pipe", "pipe">,
-  out: number,
-  secrets: readonly string[],
+  child: AppProcess,
+  outputs: Outputs,
+  { file, out }: { readonly file: string; readonly out: number },
+  masks: Supervised["masks"],
   onError: () => void,
 ) {
-  const readers = [child.stdout.getReader(), child.stderr.getReader()];
+  const readers = outputs.map((output) => output.getReader());
   let failed = false;
   const keep = (bytes: Uint8Array) => {
     if (failed || !bytes.length) return;
     try {
       writeFileSync(out, bytes);
+      trimSpool(file);
     } catch {
       // Keep draining both pipes even if the disk fills.
       failed = true;
       onError();
     }
   };
-  const pumps = readers.map(async (reader) => {
-    const scrubber = createSecretByteScrubber(secrets);
+  const pumps = readers.map(async (reader, at) => {
+    const scrubber = masks[at]!;
     try {
       for (;;) {
         const { done, value } = await reader.read();
@@ -240,7 +250,7 @@ async function spoolOutput(
   } finally {
     clearTimeout(grace);
     try {
-      closeSync(out);
+      for (const fd of [out, ...child.files]) closeSync(fd);
     } catch {
       onError();
     }
@@ -265,13 +275,12 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
 
   function start(entry: Supervised) {
     const { record: service } = entry;
-    const secrets = secretValuesOf(entry.env.values, entry.env.secretKeys);
-    let out: number | undefined;
+    let spool: ReturnType<typeof openSpool> | undefined;
+    let pipes: Array<NonNullable<ReturnType<typeof openPipe>>> = [];
     try {
       const folders = prepareAppFolders(data, service.cardId);
-      const spool = join(folders.logDir, LOG_FILE);
-      trimSpool(spool);
-      out = openSync(spool, "a", 0o600);
+      spool = openSpool(service.cardId);
+      pipes = [openPipe(), openPipe()].filter((pipe) => pipe !== null);
       const env = {
         ...Object.fromEntries(
           Object.entries(options.baseEnv ?? process.env).filter(
@@ -294,24 +303,55 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
         cwd: serviceDirectory(folders.folder, service.cwd),
         env,
         stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
+        stdout: pipes[0]?.write ?? "pipe",
+        stderr: pipes[1]?.write ?? "pipe",
       });
-      entry.process = child;
       entry.startedAt = now();
       entry.status = { ...entry.status, state: "running", pid: child.pid, restartAt: null };
-      entry.finished = spoolOutput(child, out, secrets, () =>
-        log(`service ${service.cardId} lost output`),
-      ).then((code) => exited(entry, child, code));
+      const app: AppProcess = {
+        pid: child.pid,
+        ended: () => (child.exitCode === null && child.signalCode === null ? undefined : child.exitCode),
+        exited: child.exited,
+        kill: (signal) => child.kill(signal),
+        files: pipes.map(({ read }) => read),
+      };
+      // Without own pipes, the runtime has them.
+      follow(entry, app, spool, pipes.length > 0 ? undefined : ([child.stdout, child.stderr] as Outputs));
     } catch {
-      if (out !== undefined) closeSync(out);
+      for (const fd of [spool?.out, ...pipes.map(({ read }) => read)]) if (fd !== undefined) closeSync(fd);
       // Bun can include an env value in a spawn error.
       log(`service ${service.cardId} did not start`);
       exited(entry, null, null);
+    } finally {
+      // The app has its own, and its output ends with the last one.
+      for (const { write } of pipes) closeSync(write);
     }
   }
 
-  function exited(entry: Supervised, child: ReturnType<typeof Bun.spawn> | null, code: number | null) {
+  function openSpool(cardId: CardId) {
+    const file = join(prepareAppFolders(data, cardId).logDir, LOG_FILE);
+    trimSpool(file);
+    return { file, out: openSync(file, "a", 0o600) };
+  }
+
+  /** Keeps the output of a process, and acts on its end. `held`: what the masks of the version before held back. */
+  function follow(
+    entry: Supervised,
+    child: AppProcess,
+    spool: ReturnType<typeof openSpool>,
+    outputs: Outputs = child.files.map((fd) => Bun.file(fd).stream()),
+    held: readonly string[] = [],
+  ) {
+    const secrets = secretValuesOf(entry.env.values, entry.env.secretKeys);
+    entry.masks = [0, 1].map(() => createSecretByteScrubber(secrets));
+    held.forEach((tail, at) => entry.masks[at]!.push(Buffer.from(tail, "base64")));
+    entry.process = child;
+    entry.finished = spoolOutput(child, outputs, spool, entry.masks, () =>
+      log(`service ${entry.record.cardId} lost output`),
+    ).then((code) => exited(entry, child, code));
+  }
+
+  function exited(entry: Supervised, child: AppProcess | null, code: number | null) {
     if (entry.process !== child) return;
     entry.process = null;
     const at = now();
@@ -336,9 +376,14 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
       lastExit,
       restartAt: at + delay,
     };
+    later(entry, delay);
+  }
+
+  function later(entry: Supervised, delay: number) {
     entry.timer = setTimeout(() => {
       entry.timer = null;
-      if (!entry.stopping && running.get(entry.record.cardId) === entry) start(entry);
+      // In the middle of an update, the next version starts it.
+      if (!entry.stopping && !shuttingDown && running.get(entry.record.cardId) === entry) start(entry);
     }, delay);
   }
 
@@ -349,7 +394,7 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
       entry.stopping = true;
       if (entry.timer !== null) clearTimeout(entry.timer);
       const child = entry.process;
-      if (child !== null && child.exitCode === null && child.signalCode === null) {
+      if (child !== null && child.ended() === undefined) {
         child.kill("SIGTERM");
         const kill = setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
         await child.exited.catch(() => {});
@@ -367,6 +412,7 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
       env,
       finished: Promise.resolve(),
       process: null,
+      masks: [],
       timer: null,
       startedAt: now(),
       streak: 0,
@@ -377,9 +423,30 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
     start(entry);
   }
 
+  /** `code`: it ended, and nobody acted on that yet. */
+  const programOf = (cardId: CardId) => {
+    const before = running.get(cardId);
+    const child = before?.process;
+    const held = before?.masks.map((mask) => Buffer.from(mask.held()).toString("base64"));
+    const entry = before && { ...before, process: null, timer: null, masks: [] };
+    const info = { cardId, env: envs.get(cardId), entry, code: child?.ended(), held };
+    return { pid: child?.pid ?? null, files: child?.files ?? [], info };
+  };
+  for (const { pid, files, info } of takePrograms(() =>
+    [...new Set([...envs.keys(), ...running.keys()])].map(programOf),
+  )) {
+    const { cardId, env, entry, code, held } = info as ReturnType<typeof programOf>["info"];
+    if (env !== undefined) envs.set(cardId, env);
+    if (entry === undefined) continue;
+    running.set(cardId, entry);
+    if (pid !== null) follow(entry, { ...childOf(pid, code), files }, openSpool(cardId), undefined, held);
+    else if (entry.status.restartAt !== null) later(entry, Math.max(0, entry.status.restartAt - now()));
+  }
+
   // A service that should run starts again with the daemon, unless it had an env: that went with the old process, and
   // a service never starts without its secrets. It waits for the next `service.apply`.
-  for (const service of records()) if (service.running && service.hasEnv !== true) launch(service, emptyEnv);
+  for (const service of records())
+    if (service.running && service.hasEnv !== true && !running.has(service.cardId)) launch(service, emptyEnv);
 
   const statusOf = (cardId: CardId): ServiceStatus =>
     running.get(cardId)?.status ?? {
@@ -421,7 +488,10 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
     version: "3.0.0",
     stopAll: async () => {
       shuttingDown = true;
-      await Promise.all([...running.keys()].map(stop));
+      // An update takes them along, except one that an op stops just now.
+      const update = isLeaving() && !stopsForGood();
+      await Promise.all([...running.keys()].filter((id) => !update || running.get(id)!.stopping).map(stop));
+      if (update) return;
       envs.clear();
     },
     services: () =>

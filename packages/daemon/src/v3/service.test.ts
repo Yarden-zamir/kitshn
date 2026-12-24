@@ -342,6 +342,29 @@ describe("the service driver", () => {
     expect((await statusOf(host, "bot")).state).toBe("stopped");
   });
 
+  it("cuts its log while it runs, and loses no line and no part of a mask", async () => {
+    const { host, data } = serviceHost();
+    const token = "test-only-service-token";
+    await call(host, "service.apply", "bot", {
+      command: [
+        "awk",
+        'BEGIN { for (i = 1; i <= 90000; i++) print i, "some words", ENVIRON["TOKEN"], "end" }',
+      ],
+      env: { TOKEN: token },
+      secretKeys: ["TOKEN"],
+    });
+    await expect.poll(async () => (await statusOf(host, "bot")).state, { timeout: 10_000 }).toBe("stopped");
+    const log = readFileSync(join(data, "apps", "bot", "logs", "service.masked.log"), "utf8");
+    // It wrote more than 2 MiB, so the start had to go.
+    expect(log.length).toBeLessThanOrEqual(2.2 * 1024 * 1024);
+    expect(log.length).toBeGreaterThan(1024 * 1024 - 100);
+    const lines = log.trimEnd().split("\n");
+    const first = Number(lines[0]!.split(" ")[0]);
+    expect(first).toBeGreaterThan(1);
+    expect(lines.length).toBe(90_000 - first + 1);
+    expect(lines.findIndex((line, at) => line !== `${first + at} some words [secret] end`)).toBe(-1);
+  }, 20_000);
+
   it("keeps one restart timer and cancels it on stop", async () => {
     const { host } = serviceHost(tempFolder(), 60_000);
     await call(host, "service.apply", "bot", { command: ["false"] });
