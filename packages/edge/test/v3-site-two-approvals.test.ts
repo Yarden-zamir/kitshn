@@ -1083,21 +1083,34 @@ describe("an app that turns into a Site under a share that needs two approvals",
   });
 
   scenario("asks nobody for a part of it", async (f) => {
-    f.share(TWO, { targetKind: "card", targetId: "api" });
-    // One yes could cover the Room, and nobody can say yes to the whole move.
-    putWire(f.sql, {
-      id: "room",
-      targetKind: "room",
-      targetId: "garden",
-      who: "bot",
+    f.share(TWO, { who: "kim", ops: ["release.deploy"] });
+    // One yes covers the removal of the Worker, but no request can hold a verification now.
+    f.shareWith("kim", {
+      targetId: "api",
       level: "control",
-      ops: ["release.deploy"],
+      ops: ["cf-app.teardown"],
       needsPasskey: true,
       asks: "owner",
-      endsAt: null,
     });
     f.flags.passkeys = false;
-    expect(await mover(f).deploy()).toMatchObject({ ok: false, error: { code: "refused" } });
+    mover(f);
+    const manifest = await manifestOf(FILES, { hostnames, move: true });
+    const at = Math.floor(Date.now() / 1000);
+    const step = {
+      "cf-access-jwt-assertion": await accessToken(
+        "step",
+        { email: "kim@example.com" },
+        { issuedAt: at, expiresAt: at + 300 },
+      ),
+    };
+    const answer = await f.post(
+      "kim",
+      "/op/passkey/release.deploy",
+      JSON.stringify({ cardId: "api", manifest }),
+      step,
+    );
+    const refused = await answer.json<Answer>();
+    expect(refused.error?.message).toContain("needs control on card:api");
     expect(f.sql.exec("SELECT id FROM asks").toArray()).toEqual([]);
     expect(f.requests()).toEqual([]);
   });
