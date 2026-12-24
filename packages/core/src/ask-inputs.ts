@@ -111,6 +111,8 @@ export interface AskNames {
     cardId: string,
     actions: Readonly<Record<string, A>>,
   ): Readonly<Record<string, A>>;
+  /** Why the card cannot show this icon now, or null. */
+  icon(cardId: string, icon: string): string | null;
   /** The Active Site features of the card as kitshn stores them. */
   features(cardId: string): ActiveConfig;
   /** Whether people who did not sign in may open the card. */

@@ -50,6 +50,7 @@ const names: AskNames = {
   storedActions: (_cardId, actions) => actions,
   open: (id) => id === "status-page",
   spends: () => false,
+  icon: () => null,
   config: (id) => (id === "game-server" ? { driver: "port", port: 25565, protocol: "tcp" } : null),
   hostnames: () => [],
   preview: () => false,
@@ -164,7 +165,7 @@ describe("the demo requests", () => {
     const shown = labelOf(ask.card!.name, ask.card!.id);
     const render = (card: string) => renderAsk(op.ask!, input, { card });
     const { text, spots } = op.ask
-      ? askText(render(shown), [{ shown, is: "card", render }])
+      ? askText(render(shown), [{ id: shown, shown, is: "card", render }])
       : {
           text: requirementsText(ask.op, [{ ...cardTarget(ask.card!.id), level: ask.level, op: null }]),
           spots: [],

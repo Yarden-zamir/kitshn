@@ -984,7 +984,7 @@ export function releasePlugin(
     };
     const shown = cardLabel(graph, cardId);
     const render = (name: string) => releaseTitle(view, name);
-    const { text, spots } = askText(render(shown), [{ shown, is: "card", render }]);
+    const { text, spots } = askText(render(shown), [{ id: cardId, shown, is: "card", render }]);
     const consentId =
       page && id && !caller.noAsk && !combined
         ? consentOf(graph, caller, { card_id: cardId, request_id: id }, plan)

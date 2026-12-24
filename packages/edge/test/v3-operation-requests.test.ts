@@ -7,7 +7,16 @@ import { migrateV3 } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
 import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { Sessions } from "../src/v3/identity/session.ts";
-import { NO_ASK_HINT, runOp, type Caller, type PluginRun, type OpOutcome } from "../src/v3/kernel/op.ts";
+import { askNames } from "../src/v3/kernel/ask-names.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
+import {
+  NO_ASK_HINT,
+  renderCardText,
+  runOp,
+  type Caller,
+  type PluginRun,
+  type OpOutcome,
+} from "../src/v3/kernel/op.ts";
 import { operationKernel, type OperationRequest } from "../src/v3/kernel/operation-requests.ts";
 
 import { createRegistry } from "../src/v3/plugins/registry.ts";
@@ -471,4 +480,88 @@ test("an equal edit through identity requests adds no change", async ({ allow, r
   const before = count("changes");
   expect(await rename()).toMatchObject({ ok: true, data: { changeId: "0" } });
   expect(count("changes")).toBe(before);
+});
+
+test("a request ends when its icon is gone, for two approvers and for one", async ({
+  run,
+  allow,
+  action,
+  sql,
+  grant,
+}) => {
+  store.putMember(sql, {
+    id: "jo",
+    kind: "leaf",
+    verifier: "person",
+    externalId: "jo@example.com",
+    body: {},
+  });
+  const jo = { ...grant, id: "jo", who: "jo", asks: null, needsPasskey: false };
+  store.putWire(sql, jo);
+  const base64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==";
+  const untracked = { requestId: undefined };
+  const stage = async () => {
+    const input = { cardId: "apple", contentType: "image/png", base64 };
+    const result = await run("owner", untracked, {}, "card.stage_icon", input);
+    if (!("data" in result)) throw Error(JSON.stringify(result));
+    return (result.data as { icon: string }).icon;
+  };
+  const icon = await stage();
+  const change = () => run("sam", untracked, {}, "card.set_data", { cardId: "apple", icon });
+  const second = { kind: "approval", memberId: member("jo"), self: true } as const;
+  allow("sam", approval, second);
+  const id = pending(await change());
+  const { api, response } = action("owner", id, "approve");
+  expect(api.answer(response)).toBe(true);
+  sql.exec("DELETE FROM card_icons");
+  // It ended as soon as jo looked, so the next call says what is missing, and asks nobody.
+  expect(() => action("jo", id, "approve")).toThrow();
+  expect(await change()).toMatchObject({
+    error: { code: "invalid", message: "Stage this image for this card first." },
+  });
+  expect(sql.exec("SELECT 1 FROM request_parents WHERE closed IS NULL").toArray()).toEqual([]);
+
+  expect(await stage()).toBe(icon);
+  sql.exec("DELETE FROM wires WHERE id='grant'");
+  store.putWire(sql, { ...grant, id: "one", who: "sam", asks: "owner", needsPasskey: false });
+  const asked = pending(await change());
+  expect(count(sql, asked)).toBe("pending");
+  sql.exec("DELETE FROM card_icons");
+  const answer = { askId: asked, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+  expect(
+    await run("owner", { ...untracked, identityRequest: undefined } as never, {}, "ask.answer", answer),
+  ).toMatchObject({
+    ok: false,
+  });
+});
+const count = (sql: SqlStorage, id: string) => store.getAsk(sql, id)?.state;
+
+test("a text names a Card only to people who see it, and shows nothing when nobody reads it", async ({
+  sql,
+  grant,
+}) => {
+  store.putRoom(sql, { id: "vault", name: "Vault", parentRoomId: null });
+  const { capabilities: _, ...apple } = store.getCard(sql, "apple")!;
+  store.putCard(sql, { ...apple, id: "sec", name: "Secret Payroll", roomId: "vault", capabilities: {} });
+  store.putMember(sql, {
+    id: "jo",
+    kind: "leaf",
+    verifier: "person",
+    externalId: "jo@example.com",
+    body: {},
+  });
+  store.putWire(sql, { ...grant, id: "jo", who: "jo", asks: null, needsPasskey: false });
+  const graph = loadGraph(sql);
+  const names = (...readers: string[]) => askNames(sql, graph, readers.map(member), now, member("sam"));
+  const { text, named } = renderCardText({ text: "restart {card}" }, {}, {}, graph, "sec" as never);
+  expect(text).toBe('restart "Secret Payroll" (sec)');
+  expect(named(names("owner"))).toBe('restart "Secret Payroll"');
+  expect(named(names("owner", "jo"))).toBe("restart sec");
+  const nobody = names();
+  expect([nobody.card("sec").text, nobody.room("vault").text, nobody.member("owner").text]).toEqual([
+    "sec",
+    "vault",
+    "owner",
+  ]);
 });

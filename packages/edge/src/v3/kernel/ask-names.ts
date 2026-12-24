@@ -18,7 +18,6 @@ import {
   type AnyShows,
   type AskLine,
   type AskNames,
-  type AskSpot,
   type AskTemplate,
   type CardId,
   type CapabilityKey,
@@ -36,6 +35,7 @@ import type { RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
 import * as store from "../db/store.ts";
 import { spendsOpenly } from "./asks.ts";
 import { restorePoints } from "./backup.ts";
+import { iconProblem } from "./card-icons.ts";
 import { authorOf, cardTitle, proxyLinks } from "./graph.ts";
 import { actionsOf } from "./exec.ts";
 import { manages, readsCommand, uploadHandlers, type Subscription } from "./pubsub.ts";
@@ -51,14 +51,6 @@ export const inputsOf =
   (contract: { readonly shows: AnyShows; readonly ask?: AskTemplate | undefined }, input: unknown): Inputs =>
   (names, titled) =>
     inputLines(contract, input, names, titled);
-
-/** The text of a call with names where kitshn put the id of a Card or a Room. */
-export const namedText = (text: string, spots: readonly AskSpot[], names: AskNames) =>
-  spots.reduceRight(
-    (all, { at, length, is }) =>
-      all.slice(0, at) + names[is](all.slice(at, at + length)).text + all.slice(at + length),
-    text,
-  );
 
 /** The answers that the lines of a request would read now. The request itself does not keep what the call sends. */
 export function heardNow(
@@ -187,23 +179,28 @@ function plainNames(
   caller: MemberId,
 ): AskNames {
   const readers = [approver].flat().flatMap((each) => [...leavesOf(graph, each)]);
-  const sees = (target: Target) => readers.every((leaf) => seesTarget(graph, leaf, target, now));
+  /** Whether everybody who reads this passes. When nobody can answer, nobody reads it, and nothing shows. */
+  const all = (test: (leaf: MemberId) => boolean) => readers.length > 0 && readers.every(test);
+  const sees = (target: Target) => all((leaf) => seesTarget(graph, leaf, target, now));
   const named = (name: string, id: string, all: Iterable<{ readonly name: string }>): Said => {
     let same = 0;
     for (const each of all) if (each.name === name) same += 1;
     return same > 1 ? said`${name} (${id})` : said`${name}`;
   };
-  let members: ReadonlySet<string> | null = null;
-  const seesMember = (id: string) => {
-    members ??= readers
-      .map((leaf) =>
-        holdsTopRoom(graph, leaf, READ_MAP, now)
-          ? new Set<string>(graph.members.keys())
-          : new Set<string>(visibleGraph(graph, leaf, now).members.map((member) => member.id)),
-      )
-      .reduce((all, some) => new Set([...all].filter((each) => some.has(each))));
-    return members.has(id);
-  };
+  const members = new Map<MemberId, ReadonlySet<string>>();
+  const seesMember = (id: string) =>
+    all((leaf) => {
+      if (!members.has(leaf))
+        members.set(
+          leaf,
+          new Set(
+            holdsTopRoom(graph, leaf, READ_MAP, now)
+              ? graph.members.keys()
+              : visibleGraph(graph, leaf, now).members.map((member) => member.id),
+          ),
+        );
+      return members.get(leaf)!.has(id);
+    });
   const card = (id: string) => {
     const card = graph.cards.get(id as CardId);
     return card === undefined || !sees(cardTarget(card.id))
@@ -217,12 +214,8 @@ function plainNames(
   const shown = (sub: Subscription): UploadHandler => {
     const { on, where } = sub.spec;
     const hidden = { kind: "command", run: HIDDEN_RUN } as const;
-    if (readers.every((reader) => readsCommand(graph, reader, sub, now))) return sub.spec;
-    if (
-      !readers.every((reader) =>
-        manages(graph, { memberId: reader, passkey: true }, sub, "subscriptions.list", now),
-      )
-    )
+    if (all((reader) => readsCommand(graph, reader, sub, now))) return sub.spec;
+    if (!all((reader) => manages(graph, { memberId: reader, passkey: true }, sub, "subscriptions.list", now)))
       return { on, where, handler: hidden };
     return sub.spec.handler.kind === "command" ? { ...sub.spec, handler: hidden } : sub.spec;
   };
@@ -266,6 +259,7 @@ function plainNames(
       return card !== undefined && everyoneViews(effectiveAudience(graph, cardTarget(card.id), now));
     },
     spends: (id) => spendsOpenly(graph, id as CardId, now),
+    icon: (cardId, icon) => iconProblem(sql, cardId as CardId, icon),
     features(cardId) {
       const card = graph.cards.get(cardId as CardId);
       return (card && activeConfigOf(card)) ?? {};

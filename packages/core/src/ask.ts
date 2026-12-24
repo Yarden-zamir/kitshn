@@ -2,6 +2,7 @@
 // with `{field}` placeholders. The Worker fills it from the op input, hides the secret fields, and binds an approval to
 // an HMAC of that text and the input, so "Approve once" covers that exact call and nothing else.
 // Pure and free of `effect`: the UI, the CLI and the daemon import it.
+import type { AskNames } from "./ask-inputs.ts";
 
 /** The Ask text of an op. `secret`: the top-level input fields that the text shows as `HIDDEN`. */
 export interface AskTemplate {
@@ -271,9 +272,12 @@ export interface AskSpot {
 export interface AskText {
   readonly text: string;
   readonly spots: readonly AskSpot[];
+  /** The text for several people, with the names that all of them may see. */
+  readonly named: (names: Pick<AskNames, "card" | "room">) => string;
 }
-/** `shown`: what the text says for the target. `render` makes the text with something else there. */
+/** `shown`: what the text says for the target `id`. `render` makes the text with something else there. */
 interface AskTarget {
+  readonly id: string;
   readonly shown: string;
   readonly is: AskSpot["is"];
   readonly render: (instead: string) => string;
@@ -285,18 +289,28 @@ interface AskTarget {
 export function askText(text: string, targets: readonly AskTarget[]): AskText {
   let mark = "spot";
   while (text.includes(mark)) mark += "0";
-  const spots = targets.flatMap(({ shown, is, render }) => {
+  const found = targets.flatMap(({ id, shown, is, render }) => {
     let at = 0;
     return render(mark)
       .split(mark)
       .slice(0, -1)
-      .map((before): AskSpot => {
+      .map((before) => {
         const spot = { at: at + before.length, length: shown.length, is };
         at = spot.at + shown.length;
-        return spot;
+        return { id, spot };
       });
   });
-  return { text, spots: spots.sort((a, b) => a.at - b.at) };
+  found.sort((a, b) => a.spot.at - b.spot.at);
+  return {
+    text,
+    spots: found.map(({ spot }) => spot),
+    named: (names) =>
+      found.reduceRight(
+        (all, { id, spot: { at, length, is } }) =>
+          all.slice(0, at) + names[is](id).text + all.slice(at + length),
+        text,
+      ),
+  };
 }
 /** The text of a kernel op, which names its targets by these input fields. */
 export function askTextOf<I extends object>(render: (input: I) => string, input: I): AskText {
@@ -310,6 +324,7 @@ export function askTextOf<I extends object>(render: (input: I) => string, input:
         ? []
         : [
             {
+              id,
               shown: showValue(id),
               is: room ? "room" : "card",
               render: (instead) => render({ ...input, [field]: instead }),

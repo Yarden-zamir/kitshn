@@ -110,7 +110,13 @@ const exists = (graph: Pick<Graph, "cards" | "rooms">, need: Requirement) =>
 
 /** `id`: the request that it runs on. */
 type Execute = (id?: string) => OpOutcome;
-type Start = { projection: Projection; execute: Execute; noAsk: boolean };
+type Start = {
+  projection: Projection;
+  execute: Execute;
+  noAsk: boolean;
+  /** Throws what no approval can grant. A request that is there already ends by itself. */
+  beforeAsk?: () => void;
+};
 
 export function operationSource(hooks: OperationHooks): Source {
   const { sessions: s } = hooks;
@@ -210,6 +216,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
     },
     reserve({ id }) {
       if (!start || start.noAsk) throw new OpFailure("refused", NO_ASK_MESSAGE);
+      start.beforeAsk?.();
       s.sql.exec(
         "INSERT INTO request_operation_refs(parent,projection) VALUES(?,?)",
         id,
@@ -271,7 +278,6 @@ export function runOperationRequest(
   const readers = call.requirements.every((need) => exists(graph, need))
     ? maintenance.readers(caller.memberId, call.requirements, now)
     : null;
-  if (readers) call.beforeAsk();
   const spec = describeAsk(
     sql,
     graph,
@@ -287,6 +293,7 @@ export function runOperationRequest(
       projection: { identity: projectIdentity(caller), review: { op, spec, readers: readers ?? [] } },
       execute,
       noAsk: caller.ask.noAsk,
+      beforeAsk: call.beforeAsk,
     },
     {
       argsHash: call.hash,
