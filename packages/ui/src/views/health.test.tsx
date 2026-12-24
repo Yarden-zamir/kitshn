@@ -430,8 +430,9 @@ describe("a Site whose new files start nothing", () => {
     const waits = (files?: CardId[]) => ({ waits: { runs: [], closed: {}, ...(files && { files }) } });
     const [found, ...more] = only("files_missed", healthIssues(input(waits([site]))));
     expect(found).toMatchObject({ when: "later", cardId: site, fix: { kind: "card", cardId: site } });
-    expect(found!.text).toContain("keeps its new files on a machine");
-    expect(found!.text).toContain("where.subject names the Site, and runOn its machine");
+    expect(found!.text).toContain("New files start nothing");
+    expect(found!.detail).toContain("keeps its new files on a machine");
+    expect(found!.detail).toContain("where.subject names the Site, and runOn its machine");
     expect(more).toEqual([]);
     expect(only("files_missed", healthIssues(input(waits())))).toEqual([]);
   });
