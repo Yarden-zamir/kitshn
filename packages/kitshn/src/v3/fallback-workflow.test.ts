@@ -39,6 +39,7 @@ describe("workflowLacks", () => {
       "github.pushed",
       null,
     ],
+    ["on: [push", "github.pushed", "a form that YAML can read"],
     ["", "github.pushed", "the trigger workflow_dispatch with the inputs sha and branch"],
     // The words elsewhere do not count.
     [
@@ -47,19 +48,19 @@ describe("workflowLacks", () => {
       "the trigger workflow_dispatch with the inputs sha and branch",
     ],
     ["on:\n  workflow_dispatch: # inputs: sha branch\n", "github.pushed", "the inputs sha and branch"],
-  ] as const)("reads %j for %s", (text, on, lacks) => {
-    expect(workflowLacks(text, on)).toBe(lacks);
+  ] as const)("reads %j for %s", async (text, on, lacks) => {
+    expect(await workflowLacks(text, on)).toBe(lacks);
   });
 });
 
-it("takes the workflow of the guide", () => {
+it("takes the workflow of the guide", async () => {
   const guide = readFileSync(new URL("../../../../docs/user/events.md", import.meta.url), "utf8");
   const [, workflow = ""] = /```yaml\n(on:[^]*?)```/.exec(guide) ?? [];
   expect(workflow).toContain("workflow_dispatch");
-  expect(workflowLacks(workflow, "github.pr_synced")).toBeNull();
+  expect(await workflowLacks(workflow, "github.pr_synced")).toBeNull();
 });
 
-it("finds the workflows of the repository from the folder of the recipe, and names what is missing", () => {
+it("finds the workflows of the repository from the folder of the recipe, and names what is missing", async () => {
   const root = mkdtempSync(join(tmpdir(), "kitshn-fallback-"));
   onTestFinished(() => rmSync(root, { recursive: true }));
   const dir = join(root, "apps", "web");
@@ -67,12 +68,12 @@ it("finds the workflows of the repository from the folder of the recipe, and nam
   mkdirSync(join(root, ".git"));
   const sub = (fallback?: string) => ({ on: "github.tagged", ...(fallback && { fallback }) });
   const apps = { web: { subscriptions: { release: sub("build.yml"), other: sub() } } } as unknown as Apps;
-  expect(fallbackProblems(dir, apps)).toEqual([
+  expect(await fallbackProblems(dir, apps)).toEqual([
     "web.subscriptions.release: .github/workflows/build.yml is not there.",
   ]);
   mkdirSync(join(root, ".github", "workflows"), { recursive: true });
   writeFileSync(join(root, ".github", "workflows", "build.yml"), GUIDE);
-  expect(fallbackProblems(dir, apps)).toEqual([
+  expect(await fallbackProblems(dir, apps)).toEqual([
     "web.subscriptions.release: .github/workflows/build.yml lacks the input tag.",
   ]);
 });

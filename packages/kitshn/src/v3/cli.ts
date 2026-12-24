@@ -1648,7 +1648,7 @@ async function deploy(
   // Only the GitHub repo can save its recipe. A local call can raise an Ask that cannot succeed.
   if (production && (io.env["GITHUB_ACTIONS"] === "true" || hasOidc(io.env)))
     await saveRecipe(client, io, loaded, cards, Object.keys(deployParams.values));
-  if (production) for (const line of fallbackProblems(dir, apps)) io.err(`kitshn: warning: ${line}`);
+  if (production) for (const line of await fallbackProblems(dir, apps)) io.err(`kitshn: warning: ${line}`);
   const synced = production
     ? await syncSubscriptions(
         client,

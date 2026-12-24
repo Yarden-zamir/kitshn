@@ -3,6 +3,7 @@
 // error. The subscriber replays a delivery that ended, and whoever controls a repo card builds its commits again; anyone
 // who sees one cancels it while it is open. The Worker decides each of them again.
 import type { Card, DeliveryView, Graph, MemberId, SubscriptionView } from "@kitshn/core/client";
+import { storageText } from "@kitshn/core/client";
 import { placeLabel } from "./face.ts";
 import { useState } from "react";
 import type { PluginOpResult } from "../lib/op.ts";
@@ -188,6 +189,11 @@ function SubscriptionRow(props: {
           {spec.offline === true && <Tag tone="accent">offline</Tag>}
         </span>
         <span className="ops-meta mono card-ops-wrap">{handlerText(subscription)}</span>
+        {spec.files !== undefined && (
+          <span className="ops-meta card-ops-wrap">
+            Into the release: <span className="mono">{spec.files.join(", ")}</span>
+          </span>
+        )}
         <span className="muted ops-meta">{`on ${runOnText(graph, subscription)} · by ${owner}`}</span>
         {spec.fallback !== undefined && (
           <span className="muted ops-meta">
@@ -247,6 +253,14 @@ function DeliveryRow(props: {
           <span className="ops-meta card-ops-wrap">
             {/* A visitor chose the name: `bdi` keeps its direction marks away from the size. */}
             <bdi>{upload.name}</bdi> · {upload.size}
+          </span>
+        )}
+        {delivery.release !== undefined && (
+          <span className="ops-meta card-ops-wrap">
+            {delivery.release.files.map(({ name, size }) => `${name} (${storageText(size)})`).join(", ")} in{" "}
+            <a href={delivery.release.url} target="_blank" rel="noreferrer">
+              the release ↗
+            </a>
           </span>
         )}
         <span className="muted ops-meta">

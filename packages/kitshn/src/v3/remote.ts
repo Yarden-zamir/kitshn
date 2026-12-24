@@ -1458,10 +1458,13 @@ function jobEnd(io: CliIo, jobId: string, job: Record<string, unknown>): number 
   if (state === "lost")
     say("is lost: its machine no longer finds the process, so nobody knows how it ended.");
   else if (state === "canceled") say("was canceled.");
-  else if (signal !== null) say(`failed: signal ${signal} ended it.`);
-  else if (exitCode !== null) say(`failed with exit code ${exitCode}.`);
-  // Only a Job that got no exit code keeps the reason in its summary.
-  else say(`failed: ${text(job["summary"]) || "it gave no reason"}`);
+  else {
+    // A build whose files are not in its release failed after exit 0, and only the summary says so.
+    const why = text(job["summary"]);
+    if (signal !== null) say(`failed: signal ${signal} ended it.${why && ` ${why}`}`);
+    else if (exitCode) say(`failed with exit code ${exitCode}${why ? `: ${why}` : "."}`);
+    else say(`failed: ${why || "it gave no reason"}`);
+  }
   return code === EXIT.ok ? EXIT.remote : code;
 }
 

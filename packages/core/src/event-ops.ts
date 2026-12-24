@@ -147,6 +147,17 @@ export const SubscriptionSpecSchema = Schema.Struct({
   secrets: Schema.optionalKey(
     Schema.Array(CardId).check(Schema.isUnique(), Schema.isMaxLength(MAX_SUBSCRIPTION_SECRETS)),
   ),
+  /**
+   * For a command of `github.tagged`: the files that go into the GitHub release of the tag after exit 0, in this order.
+   * Each is a pattern relative to the checkout.
+   */
+  files: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))).check(
+      Schema.isUnique(),
+      Schema.isMinLength(1),
+      Schema.isMaxLength(20),
+    ),
+  ),
   /** Who hears of the end of a delivery; default `on-fail`. */
   notify: Schema.optionalKey(Schema.Literals(SUBSCRIPTION_NOTIFY)),
   /** GitHub Actions runs this workflow instead when no machine of `runOn` can: for a run that builds a commit. */
@@ -199,6 +210,18 @@ export const ExecutionSchema = Schema.Struct({
 });
 export type Execution = typeof ExecutionSchema.Type;
 
+/** The most files that one run puts into a release. */
+export const MAX_RELEASE_FILES = 100;
+/** The GitHub release that got the `files` of a run, and what it got. */
+export const ReleaseSchema = Schema.Struct({
+  // The map links it, and a machine reports it.
+  url: Schema.String.check(Schema.isPattern(/^https:\/\/github\.com\/[^\s]{1,900}$/)),
+  files: Schema.Array(
+    Schema.Struct({ name: Schema.String.check(Schema.isMaxLength(255)), size: Count }),
+  ).check(Schema.isMaxLength(MAX_RELEASE_FILES)),
+});
+export type Release = typeof ReleaseSchema.Type;
+
 const DeliveryView = Schema.Struct({
   subscriptionVersion: Version,
   target: Schema.Literals(EXECUTION_TARGETS),
@@ -214,6 +237,8 @@ const DeliveryView = Schema.Struct({
   nextAt: Schema.NullOr(Time),
   leaseUntil: Schema.NullOr(Time),
   error: Schema.NullOr(Schema.String),
+  /** The release that has the files of this run. */
+  release: Schema.optionalKey(ReleaseSchema),
   /** GitHub Actions has it, because no machine could run it. */
   fallback: Schema.Boolean,
   /** What the commit shows on GitHub, in the same words, for a run that builds one. `url`: the run on GitHub Actions. */
@@ -248,6 +273,10 @@ const Exited = Schema.Struct({
   code: Schema.NullOr(Schema.Int),
   signal: Schema.NullOr(Schema.String.check(Schema.isMaxLength(20))),
   timedOut: Schema.optionalKey(Schema.Literal(true)),
+  /** What became of the `files` of the subscription after exit 0. A `problem` is a whole sentence. */
+  release: Schema.optionalKey(
+    Schema.Union([ReleaseSchema, Schema.Struct({ problem: Schema.String.check(Schema.isMaxLength(1000)) })]),
+  ),
 });
 /** The machine could not start the command: no checkout, no keys, no process. */
 const NotStarted = Schema.Struct({
@@ -457,6 +486,7 @@ export const eventOps = {
           credentials: Schema.Boolean,
           /** How long the run may take before the machine kills it (the subscription's `timeout`, else 15 minutes). */
           timeoutMs: HandlerTimeout,
+          files: SubscriptionSpecSchema.fields.files,
         }),
       ),
     }),
@@ -476,13 +506,17 @@ export const eventOps = {
       "For a machine: extend the lease of a running delivery and keep a checkpoint. fenced or canceled: stop the handler.",
   }),
   "deliveries.credentials": defineEventOp({
-    input: Lease,
+    /**
+     * `release`: the command passed, and the machine asks for a token that puts the `files` of the subscription into the
+     * release. That answer has no secrets.
+     */
+    input: Schema.Struct({ ...Lease.fields, release: Schema.optionalKey(Schema.Literal(true)) }),
     output: Schema.Struct({
       /** The keys of the subscription's `secrets` cards, a later card winning a key that two give. */
       secrets: Schema.Record(Schema.String, Schema.String),
       /** The keys of `secrets` that are secrets (encrypted rows), whose values a handler masks (K-1834). */
       secretKeys: Schema.Array(Schema.String),
-      /** For a `recipe` handler, or a command of a GitHub event: the repo and a short-lived read token of it; else null. */
+      /** For a `recipe` handler, or a command of a GitHub event: the repo and a short-lived read token of it; else null. With `release`, the token may write the contents. */
       repo: Schema.NullOr(
         Schema.Struct({
           fullName: Schema.String,

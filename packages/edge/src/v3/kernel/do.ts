@@ -539,6 +539,7 @@ const startsDeliveries = (name: string, data: unknown) =>
     : name === "deliveries.replay" ||
       // The machine can have given its run back, or left room for the next one.
       name === "deliveries.complete" ||
+      name === "deliveries.stopped" ||
       (name === "pause.set" && (data as { readonly paused: boolean }).paused === false);
 
 /** Every tab socket has this tag, so live events never go to daemon sockets. A colon cannot be part of a Member id. */
@@ -1579,6 +1580,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         const { sql } = this.ctx.storage;
         const tokens = this.gitHubTokens;
         const engine = this.events();
+        /** The next run of its queue or of its tag can start. */
+        let room = false;
         const attemptOf = (run: string) => ({
           deliveryId: run,
           attempt: engine.delivery(run)?.row.attempt ?? 0,
@@ -1604,11 +1607,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           deliveries: {
             keep: (run) =>
               void engine.heartbeat(unattendedGraph(sql), PLACE_EDGE_ID, attemptOf(run), Date.now()),
-            end: (run, state, error) => engine.endWorkflow(run, state, error, Date.now()),
-            stopped: (run) => void engine.stopped(PLACE_EDGE_ID, attemptOf(run), Date.now()),
+            end: (run, state, error) => {
+              engine.endWorkflow(run, state, error, Date.now());
+              room = true;
+            },
+            stopped: (run) => {
+              engine.stopped(PLACE_EDGE_ID, attemptOf(run), Date.now());
+              room = true;
+            },
           },
         });
         this.notifyEnded(false);
+        if (room) this.deliveriesDue();
         return true;
       })
       .catch((error: unknown) => {

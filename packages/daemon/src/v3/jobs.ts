@@ -62,6 +62,8 @@ export interface JobProcess {
   readonly maskValues?: readonly string[];
   /** The job-shim kills the program when this daemon goes, for work that is only valid with its lease. */
   readonly endsWithDaemon?: true;
+  /** The job-shim kills what the program left in the background, for work in a folder that goes with it. */
+  readonly leavesNothing?: true;
   /** Windows: the argv is a `cmd.exe` line that is quoted already. */
   readonly verbatim?: true;
 }

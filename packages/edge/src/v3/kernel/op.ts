@@ -207,6 +207,7 @@ import {
   type AskSpec,
   type PlaceCriteria,
 } from "./asks.ts";
+import { afterPause } from "./commit-checks.ts";
 import {
   Writer,
   approvedWires,
@@ -1940,7 +1941,7 @@ const forOwnRepo = ({ name, input }: PreparedCall): string | null =>
   isRecord(input) &&
   (name === "github.set_check_run" ||
     name === "github.dispatch" ||
-    (name === "github.mint_token" && input["permission"] === "read"))
+    (name === "github.mint_token" && input["permission"] !== "write"))
     ? String(input["cardId"])
     : null;
 
@@ -4890,7 +4891,10 @@ function execute(
         throw new OpFailure("refused", "kitshn went into lockdown meanwhile. Nothing changed.");
       store.putMeta(sql, PAUSE_MODE_KEY, lockdown ? "lockdown" : paused ? "pause" : "off");
       if (lockdown) endDayApprovals(sql);
-      if (!paused) endReturn(sql, now);
+      if (!paused) {
+        endReturn(sql, now);
+        afterPause(sql);
+      }
       return { paused };
     }
     case "change.undo":

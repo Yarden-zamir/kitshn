@@ -54,6 +54,8 @@ const run = (revision: string, event: { type: string; data: unknown }): HandlerR
     signal: new AbortController().signal,
     heartbeat: async () => "ok",
     printed: () => {},
+    commandEnded: () => {},
+    releaseToken: () => Promise.reject(new Error("no release")),
   }) as HandlerRun;
 
 describe.skipIf(process.platform === "win32")("recipe handler", () => {

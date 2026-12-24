@@ -29,6 +29,10 @@ export interface HandlerRun {
   readonly file: string | null;
   /** Aborts when the lease is lost, fenced or canceled, the run timed out, or the daemon stops: kill the group. */
   readonly signal: AbortSignal;
+  /** The command ended. What follows, such as an upload, does not count for `timeoutMs`. */
+  commandEnded(): void;
+  /** Asks for a token that may write the contents of the repo of this run, for its `files`. */
+  releaseToken(): Promise<NonNullable<Credentials["repo"]>>;
   /** Extends the lease now and keeps `checkpoint` when given. Throws when kitshn cannot be reached. */
   heartbeat(checkpoint?: unknown): Promise<HeartbeatStatus>;
   /** What the commit of the event shows of the output. It goes to kitshn with the end of the run. */
@@ -262,12 +266,10 @@ export class DeliveryWorker {
     );
     let outcome: RunEnd;
     try {
-      outcome = await this.#outcome(
-        lease,
-        controller.signal,
-        heartbeat,
-        (printed) => void (state.printed = printed),
-      );
+      outcome = await this.#outcome(lease, controller.signal, heartbeat, {
+        printed: (printed) => void (state.printed = printed),
+        commandEnded: () => clearTimeout(timeout),
+      });
     } finally {
       clearInterval(ticker);
       clearTimeout(timeout);
@@ -297,7 +299,7 @@ export class DeliveryWorker {
     lease: Lease,
     signal: AbortSignal,
     heartbeat: HandlerRun["heartbeat"],
-    printed: HandlerRun["printed"],
+    tell: Pick<HandlerRun, "printed" | "commandEnded">,
   ): Promise<RunEnd> {
     const { handler } = lease;
     if (
@@ -331,7 +333,13 @@ export class DeliveryWorker {
         file: file?.path ?? null,
         signal,
         heartbeat,
-        printed,
+        ...tell,
+        releaseToken: async () => {
+          const fence = { deliveryId: lease.deliveryId, attempt: lease.attempt };
+          const { repo } = await this.options.ops("deliveries.credentials", { ...fence, release: true });
+          if (repo === null) throw new Error("kitshn gave no token for the release");
+          return repo;
+        },
       });
     } catch (error) {
       // A message of our own code (a spawn, git or kitshn call), never output of the handler.

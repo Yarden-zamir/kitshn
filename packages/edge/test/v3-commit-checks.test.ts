@@ -330,6 +330,26 @@ describe("the check of a commit", () => {
     expect(github.said.at(-1)).toBe(says);
   });
 
+  it("links the release of its files, and is red when they are not in it", async () => {
+    const object = await seed({ files: ["*.dmg"] });
+    const url = "https://github.com/acme/shop/releases/tag/v1";
+    const passes = { _tag: "exited", code: 0, signal: null };
+    const ends = async (release: object) => {
+      await tag(object);
+      await complete(object, (await claim(object))!, { ...passes, release });
+      return github.checks.at(-1)!.output.summary;
+    };
+    expect(await ends({ url, files: [{ name: "app.dmg", size: 4 }] })).toContain(`(${url})`);
+    expect(github.said.at(-1)).toBe("success: Passed");
+    const problem = "The build passed, but *.dmg found no file.";
+    expect(await ends({ problem })).toContain(problem);
+    expect(github.said.at(-1)).toBe("failure: Passed, but its files are not in the release");
+    // The reason of kitshn itself can name a card.
+    const inside = "The build passed, but kitshn got no token for its release: The card shop is gone.";
+    expect(await ends({ problem: inside })).toContain("reads the reason there");
+    expect(JSON.stringify(github.checks)).not.toContain("The card shop");
+  });
+
   it("names nothing of ours to everybody who sees the commit", async () => {
     const object = await seed();
     await tag(object);
@@ -710,6 +730,9 @@ describe("the fallback on GitHub Actions", () => {
     await settle(object);
     expect(github.runs).toMatchObject([{ conclusion: "cancelled" }]);
     expect(github.said.at(-1)).toBe("cancelled: Cancelled");
+    // GitHub needs a while for it, so only its next answer ends the Job.
+    expect(await jobs(object)).toMatchObject([{ state: "running" }]);
+    await passes(object, MINUTE);
     expect(await jobs(object)).toMatchObject([{ state: "canceled" }]);
     github.down = true;
     await tag(object);
@@ -718,6 +741,37 @@ describe("the fallback on GitHub Actions", () => {
     github.down = false;
     await passes(object, 5 * MINUTE);
     expect(github.runs).toHaveLength(1);
+  });
+
+  it("sets no alarm during a Pause, and starts once it ends, also after a restart", async () => {
+    const object = await seed(FALLBACK, false);
+    // The first try did not reach GitHub, and then somebody pauses kitshn.
+    github.down = true;
+    await tag(object);
+    expect(await op(object, ana, "pause.set", { paused: true })).toMatchObject({ ok: true });
+    github.down = false;
+    for (let looks = 0; looks < 3; looks++) await passes(object, 3 * MINUTE);
+    expect(await checksDue(object)).toEqual([null]);
+    expect(github.runs).toHaveLength(0);
+    await restart(object, false);
+    expect(await op(object, ana, "pause.set", { paused: false })).toMatchObject({ ok: true });
+    await settle(object);
+    expect(github.runs).toHaveLength(1);
+  });
+
+  it("starts the next run of a tag when GitHub says that the stopped workflow ended", async () => {
+    const object = await seed({ ...FALLBACK, files: ["*.dmg"] }, false);
+    await tag(object);
+    const [first] = github.runs;
+    await tag(object);
+    // The cancel is on its way, and the workflow can still write the release.
+    Object.assign(first!, { status: "in_progress", conclusion: null });
+    github.refuses = { path: /cancel/, status: 409, message: "It ends already" };
+    await passes(object, MINUTE);
+    expect(github.runs).toHaveLength(1);
+    github.end("cancelled", first);
+    await passes(object, MINUTE);
+    expect(github.runs).toHaveLength(2);
   });
 
   it("starts after five minutes without a machine, and nothing during a Pause", async () => {

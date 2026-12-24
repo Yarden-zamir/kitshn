@@ -83,6 +83,9 @@ const OP_NEEDS: Readonly<Record<string, Need>> = {
 const CHECKS = OP_NEEDS["github.set_check_run"]!;
 const ACTIONS = OP_NEEDS["github.dispatch"]!;
 
+/** For the `files` of a build. */
+const RELEASE: Need = { permission: "contents", label: "Contents", write: true, may: "write releases" };
+
 interface Wanted {
   readonly needs: Set<Need>;
   readonly repos: Map<string, { readonly repo: string; readonly needs: Set<Need> }>;
@@ -109,6 +112,7 @@ function wantedBy(
     const subjects = cards.filter((card) => coversCard(graph, card, spec.where.subject));
     const event = EVENT_NEEDS[spec.on];
     if (event) want(event, subjects);
+    if (spec.files !== undefined) want(RELEASE, subjects);
     if (buildsCommit(spec)) want(CHECKS, subjects);
     if (spec.fallback !== undefined) want(ACTIONS, subjects);
     const need = spec.handler.kind === "op" ? OP_NEEDS[spec.handler.op] : undefined;
@@ -149,7 +153,12 @@ function gapsOf(state: State | null, { needs, repos }: Wanted, address: string):
     const may = lacks.flatMap((need) => need.may ?? []);
     const todo = [
       ...lacks
-        .filter((need) => !allowed(app, need))
+        .filter(
+          (need) =>
+            !allowed(app, need) &&
+            // One permission is set once, to the most that somebody needs.
+            (need.write || !lacks.some((more) => more.write && more.permission === need.permission)),
+        )
         .map(({ label, write }) => `set ${label} to ${write ? "Read and write" : "Read-only"}`),
       ...lacks.filter((need) => !ticked(app, need)).map(({ tick }) => `tick ${tick!.box}`),
     ];

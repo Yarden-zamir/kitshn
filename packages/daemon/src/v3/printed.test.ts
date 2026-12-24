@@ -66,6 +66,12 @@ describe("the log", () => {
 });
 
 describe("the notes", () => {
+  it("reads a line of spaces in no time", () => {
+    const start = performance.now();
+    expect(read(`::error${" ".repeat(59_000)}`).notes).toEqual([]);
+    expect(performance.now() - start).toBeLessThan(200);
+  });
+
   it.each([
     [
       `::error file=${FOLDER}/src/a.ts,line=3,endLine=5,title=Types%2C again::no%0Aname: 100%25`,

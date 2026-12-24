@@ -8,7 +8,7 @@ import { stripVTControlCharacters } from "node:util";
 
 type Note = Printed["notes"][number];
 const LEVELS = { error: "failure", warning: "warning", notice: "notice" } as const;
-const COMMAND = /^\s*::(error|warning|notice)(?:\s+(.*?))?::(.*)$/;
+const COMMAND = /^\s*::(error|warning|notice)(?:\s(.*?))?::(.*)$/;
 
 /** GitHub escapes these in the values of a command. */
 const unescaped = (text: string) =>
@@ -102,7 +102,7 @@ export class PrintedLog {
     // Twice the size, so a long log is not cut at each line.
     if (this.#bytes > 2 * MAX_LOG_TAIL_BYTES) this.#cut();
     if (this.#notes.length >= MAX_NOTES || !line.includes("::")) return;
-    const note = noteOf(this.#clean(line));
+    const note = noteOf(this.clean(line));
     if (note !== null) this.#notes.push(note);
   }
 
@@ -119,8 +119,8 @@ export class PrintedLog {
     this.#bytes = bytes;
   }
 
-  /** One line as a terminal shows it in the end: a progress bar wrote over itself. */
-  #clean(line: string) {
+  /** One line as a terminal shows it in the end, a progress bar wrote over itself, and without the folders of this machine. */
+  clean(line: string) {
     let text = stripVTControlCharacters(line).replace(/\r+$/, "");
     text = text.slice(text.lastIndexOf("\r") + 1);
     for (const [path, says] of this.#paths) text = text.replaceAll(path, says);
@@ -135,7 +135,7 @@ export class PrintedLog {
       if (rest !== "") this.#keep(rest);
     }
     this.#cut();
-    const log = this.#lines.map((line) => this.#clean(line)).join("\n");
+    const log = this.#lines.map((line) => this.clean(line)).join("\n");
     // A path that got shorter leaves room, and a home with a short name can make it longer.
     return { log: log.slice(-MAX_LOG_TAIL_BYTES).trim(), notes: [...this.#notes] };
   }

@@ -18,6 +18,8 @@ interface Workflow {
   readonly asked?: number;
   readonly id?: number;
   readonly url?: string;
+  /** Since when kitshn wants it to stop. */
+  readonly stop?: number;
   /** How it ended, in the words of GitHub, or `refused`. */
   readonly conclusion?: string;
   /** Why GitHub refused to start it. */
@@ -115,6 +117,13 @@ export function oweWorkflow(exec: Exec, run: string, event: EventEnvelope, file:
   );
 }
 
+/** Runs in the transaction that ends a Pause: the workflows that waited for that start now. */
+export const afterPause = (sql: SqlStorage) =>
+  void sql.exec(
+    `UPDATE commit_checks SET due = 0 WHERE json_type(record, '$.workflow') = 'object'
+       AND json_type(record, '$.workflow.id') IS NULL AND json_type(record, '$.workflow.conclusion') IS NULL`,
+  );
+
 /** Runs in the transaction that starts the delivery again. A check that ended stays as it is, and a new one follows. */
 export function checkAgain(sql: SqlStorage, exec: Exec, run: string, round: number, now: number) {
   const row = rowOf(sql, run);
@@ -208,6 +217,8 @@ function wordsOf(delivery: Delivery | null, workflow: Workflow | undefined): Wor
   if (delivery === null) return ended("cancelled", "Cancelled");
   const { state, target, attempt, attempt_base: base } = delivery;
   const onGitHub = target === "edge-fallback";
+  const end = delivery.receipt === null ? null : (JSON.parse(delivery.receipt) as RunEnd);
+  const release = end?._tag === "exited" ? end.release : undefined;
   switch (state) {
     case "pending":
       return onGitHub
@@ -222,14 +233,19 @@ function wordsOf(delivery: Delivery | null, workflow: Workflow | undefined): Wor
           ? goesOn("GitHub Actions takes over", "No machine could run it.")
           : goesOn("Runs on GitHub Actions", "No machine could run it.");
     case "succeeded":
-      return onGitHub ? ended("success", "Passed on GitHub Actions") : ended("success", "Passed");
+      return onGitHub
+        ? ended("success", "Passed on GitHub Actions")
+        : ended(
+            "success",
+            "Passed",
+            release && "url" in release ? `[The release with its files](${release.url})` : "",
+          );
     case "canceled":
     case "dropped":
       return ended("cancelled", "Cancelled", "Somebody stopped it, or a newer commit took its place.");
   }
   if (onGitHub)
     return workflow?.conclusion === undefined ? ended("cancelled", "Cancelled") : workflowWords(workflow);
-  const end = delivery.receipt === null ? null : (JSON.parse(delivery.receipt) as RunEnd);
   if (state === "dead") {
     const [last] = (JSON.parse(delivery.attempts) as { log?: string }[]).slice(-1);
     return end?._tag === "term" && last?.log === undefined
@@ -238,6 +254,15 @@ function wordsOf(delivery: Delivery | null, workflow: Workflow | undefined): Wor
   }
   if (end?._tag === "retry") return ended("failure", "Failed");
   if (end?._tag !== "exited" || end.code === 75) return NOBODY;
+  if (end.code === 0)
+    return ended(
+      "failure",
+      "Passed, but its files are not in the release",
+      // A fault of kitshn itself can name a card or a folder.
+      release && "problem" in release && !release.problem.startsWith("The build passed, but kitshn ")
+        ? release.problem
+        : "Whoever controls the app on kitshn reads the reason there.",
+    );
   if (end.timedOut === true) return ended("timed_out", "Took too long");
   return end.code === null
     ? ended("failure", end.signal === null ? "Failed" : `Stopped by the signal ${end.signal}`)
@@ -279,7 +304,7 @@ export interface CheckPorts {
   readonly sql: SqlStorage;
   readonly clock: () => number;
   readonly calls: CheckCalls;
-  /** A Pause starts no workflow. What ended is still told. */
+  /** A Pause starts no workflow (`afterPause`). What ended is still told. */
   readonly paused: () => boolean;
   /** The address of one run on the map. */
   readonly page: (run: string) => string | null;
@@ -353,7 +378,7 @@ class Turn {
       const delivery = deliveryOf(this.ports.sql, this.run);
       if (delivery?.state === "leased" && delivery.target === "edge-fallback")
         wait = await this.#follow(workflow);
-      else await this.#stop(workflow, delivery !== null);
+      else wait = await this.#stop(workflow, delivery !== null);
     }
     await this.#tell();
     if (this.kept.tries !== undefined) this.put({ tries: undefined });
@@ -373,7 +398,7 @@ class Turn {
       )
         return FIRST_WAIT_MS;
       if (this.kept.workflow?.id === undefined) {
-        if (this.ports.paused()) return FIND_FOR_MS;
+        if (this.ports.paused()) return null;
         this.#note({ asked: clock() });
         let started: StartedRun | null;
         try {
@@ -392,13 +417,7 @@ class Turn {
       }
       return FIRST_WAIT_MS;
     }
-    let state: Awaited<ReturnType<WorkflowRun["read"]>>;
-    try {
-      state = await this.ports.calls.run(repoId, workflow.id).read();
-    } catch (error) {
-      if (!(error instanceof GitHubError && error.status === 404)) throw error;
-      state = { attempt: 1, ended: true, succeeded: false, conclusion: "deleted" };
-    }
+    const state = await this.#read(workflow.id);
     if (state.ended) {
       this.#note({ conclusion: state.conclusion ?? "failure" });
       return this.#ended();
@@ -428,21 +447,46 @@ class Turn {
     return own !== undefined;
   }
 
-  /** The delivery ended before the workflow: somebody stopped it, or a newer commit took its place. */
-  async #stop(workflow: Workflow, known: boolean) {
-    if (workflow.conclusion !== undefined) return;
-    if (workflow.asked !== undefined && workflow.id === undefined) await this.#find(workflow);
+  /**
+   * The delivery ended before the workflow: somebody stopped it, or a newer commit took its place. GitHub needs a while
+   * for that, and the run can hold the release of its tag until then, so it counts as stopped when GitHub says so.
+   */
+  async #stop(workflow: Workflow, known: boolean): Promise<number | null> {
+    if (workflow.conclusion !== undefined) return null;
+    const { clock, calls, deliveries } = this.ports;
+    const lost = workflow.asked !== undefined && workflow.id === undefined;
+    if (lost && !(await this.#find(workflow)) && clock() - workflow.asked! < FIND_FOR_MS)
+      return FIRST_WAIT_MS;
     const id = this.kept.workflow?.id;
-    if (id !== undefined)
-      try {
-        await this.ports.calls.run(this.kept.repoId, id).cancel();
-      } catch (error) {
-        // It ended by itself, or it is gone.
-        if (!refuses(error)) throw error;
+    let conclusion = "cancelled";
+    if (id !== undefined) {
+      const run = calls.run(this.kept.repoId, id);
+      const state = await this.#read(id);
+      if (!state.ended) {
+        const { stop = clock() } = workflow;
+        this.#note({ stop });
+        await run.cancel().catch((error: unknown) => {
+          // It ends already.
+          if (!refuses(error)) throw error;
+        });
+        return waitAfter(clock() - stop);
       }
-    this.#note({ conclusion: "cancelled" });
-    if (known) this.ports.deliveries.stopped(this.run);
+      conclusion = state.conclusion ?? conclusion;
+    }
+    this.#note({ conclusion });
+    if (known) deliveries.stopped(this.run);
+    return null;
   }
+
+  /** How the workflow goes. A run that somebody deleted has ended. */
+  #read = (id: number) =>
+    this.ports.calls
+      .run(this.kept.repoId, id)
+      .read()
+      .catch((error: unknown) => {
+        if (!(error instanceof GitHubError && error.status === 404)) throw error;
+        return { attempt: 1, ended: true, succeeded: false, conclusion: "deleted" };
+      });
 
   /** Tells GitHub the state of now, unless GitHub has it. */
   async #tell(): Promise<void> {

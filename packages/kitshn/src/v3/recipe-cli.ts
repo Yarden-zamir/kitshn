@@ -273,7 +273,7 @@ export async function check(
       );
     for (const line of composeAccessLines(key, app)) io.out(line);
   }
-  for (const line of fallbackProblems(dir, loaded.apps)) {
+  for (const line of await fallbackProblems(dir, loaded.apps)) {
     io.err(`kitshn: ${line}`);
     ok = false;
   }

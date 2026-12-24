@@ -66,7 +66,13 @@ describe("the events of a card", () => {
         },
       ],
     });
-    expect(shown.subscriptions.map((each) => each.id)).toEqual(["sub-ci", "sub-pr", "sub-check", "sub-room"]);
+    expect(shown.subscriptions.map((each) => each.id)).toEqual([
+      "sub-ci",
+      "sub-pr",
+      "sub-check",
+      "sub-mac",
+      "sub-room",
+    ]);
     expect(shown.deliveries.some((each) => each.id === "other")).toBe(false);
     expect(shown.deliveries.map((each) => each.createdAt)).toEqual(
       shown.deliveries.map((each) => each.createdAt).toSorted((a, b) => b - a),
@@ -82,7 +88,11 @@ describe("the events of a card", () => {
       "Subscription to github.pushed",
       "Subscription to github.pr_synced",
       "Subscription to github.pr_synced",
+      "Subscription to github.tagged",
     ]);
+    expect(subscriptions[3]!.textContent).toContain(
+      "Into the release: release/*.dmg, release/latest-mac.yml",
+    );
     expect(subscriptions[0]!.textContent).toContain("bun run build");
     expect(subscriptions[0]!.textContent).toContain("Without a machine: build.yml on GitHub Actions");
     expect(subscriptions[0]!.textContent).toContain("on Docker · by you");
@@ -92,6 +102,7 @@ describe("the events of a card", () => {
     const rows = await deliveryRows();
     expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
       "github.pushed running",
+      "github.tagged succeeded",
       "github.pr_synced pending",
       "github.pr_synced running",
       "github.pr_synced succeeded",
@@ -100,11 +111,15 @@ describe("the events of a card", () => {
       "github.pr_synced canceled",
       "github.pushed dropped",
     ]);
+    expect(rows[1]!.textContent).toContain("Riffle-1.4.0-arm64.dmg (");
+    expect(within(rows[1]!).getByRole("link").getAttribute("href")).toBe(
+      "https://github.com/example/riffle/releases/tag/v1.4.0",
+    );
     // The words of the check on the commit, and no machine of ours.
-    expect(rows[2]!.textContent).toContain("Runs on GitHub Actions");
-    expect(rows[2]!.textContent).not.toContain("Cloudflare edge");
-    expect(within(rows[2]!).getByRole("link").getAttribute("href")).toContain("/actions/runs/1862");
-    expect(rows[4]!.textContent).toContain("Failed with exit code 2");
+    expect(rows[3]!.textContent).toContain("Runs on GitHub Actions");
+    expect(rows[3]!.textContent).not.toContain("Cloudflare edge");
+    expect(within(rows[3]!).getByRole("link").getAttribute("href")).toContain("/actions/runs/1862");
+    expect(rows[5]!.textContent).toContain("Failed with exit code 2");
   });
 
   it("shows each uploaded file with the state of its run, and why one waits", async () => {
@@ -133,13 +148,13 @@ describe("the events of a card", () => {
     expect(within(rows[0]!).getByRole("button", { name: "Cancel" })).toBeTruthy();
     expect(within(rows[0]!).queryByRole("button", { name: "Run again" })).toBeNull();
     // The op of dana passed.
-    expect(within(rows[3]!).queryByRole("button")).toBeNull();
-    expect(within(rows[5]!).getByRole("button", { name: "Run again" })).toBeTruthy();
-    await userEvent.click(within(rows[4]!).getByRole("button", { name: "Run again" }));
-    expect(source.replay).toHaveBeenCalledWith("dl-5");
+    expect(within(rows[4]!).queryByRole("button")).toBeNull();
+    expect(within(rows[6]!).getByRole("button", { name: "Run again" })).toBeTruthy();
+    await userEvent.click(within(rows[5]!).getByRole("button", { name: "Run again" }));
+    expect(source.replay).toHaveBeenCalledWith("dl-6");
     expect(await screen.findByRole("status")).toHaveProperty("textContent", "The delivery runs again.");
     const replayed = await deliveryRows();
-    expect(replayed[4]!.getAttribute("aria-label")).toBe("github.pushed pending");
+    expect(replayed[5]!.getAttribute("aria-label")).toBe("github.pushed pending");
     await userEvent.click(within(replayed[0]!).getByRole("button", { name: "Cancel" }));
     expect(source.cancel).toHaveBeenCalledWith("dl-1");
     expect((await deliveryRows())[0]!.getAttribute("aria-label")).toBe("github.pushed canceled");

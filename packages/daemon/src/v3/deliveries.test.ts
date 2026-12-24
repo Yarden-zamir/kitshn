@@ -7,7 +7,7 @@ import { commandHandler } from "./event-command.ts";
 import type { Checkouts } from "./event-checkout.ts";
 import type { EventFiles } from "./event-file.ts";
 import { type MachineOps, OpRefused } from "./machine-ops.ts";
-import { SHIM, holdTimers, tempFolder, testJobs } from "./testkit.ts";
+import { SHIM, holdTimers, tempFolder, testJobs, noPublish } from "./testkit.ts";
 
 const lease = (deliveryId: string, run: string, extra: Partial<Lease> = {}): Lease =>
   ({
@@ -97,7 +97,7 @@ describe("delivery worker", () => {
       const worker = new DeliveryWorker({
         ops,
         files: noFiles,
-        handlers: { command: commandHandler(jobs, noCheckout), recipe: noRecipe },
+        handlers: { command: commandHandler(jobs, noCheckout, noPublish), recipe: noRecipe },
         log: (text) => logs.push(text),
       });
       worker.wake();
@@ -177,7 +177,7 @@ describe("delivery worker", () => {
         const worker = new DeliveryWorker({
           ops,
           files: noFiles,
-          handlers: { command: commandHandler(testJobs().jobs, noCheckout), recipe: noRecipe },
+          handlers: { command: commandHandler(testJobs().jobs, noCheckout, noPublish), recipe: noRecipe },
           log: () => {},
           keepaliveMs: 50,
         });
@@ -226,6 +226,34 @@ describe("delivery worker", () => {
     expect(callsOf("deliveries.heartbeat")).toHaveLength(1);
     expect(callsOf("deliveries.complete")).toEqual([]);
     expect(logs.some((line) => line.includes("no heartbeat reached kitshn"))).toBe(true);
+  });
+
+  it("stops the time of a command when it ended, and asks for the token of a release only then", async () => {
+    const access = { fullName: "acme/shop", token: "wr1te", expiresAt: "x" };
+    const { ops, callsOf } = fakeOps([lease("d1", "x", { timeoutMs: 30 })], {
+      "deliveries.credentials": () => ({ secrets: {}, secretKeys: [], repo: access }),
+    });
+    const publishes: DeliveryHandler = async ({ commandEnded, releaseToken, signal }) => {
+      expect(callsOf("deliveries.credentials")).toEqual([]);
+      commandEnded();
+      expect(await releaseToken()).toEqual(access);
+      await new Promise((resolve) => setTimeout(resolve, 90));
+      return { _tag: "exited", code: signal.aborted ? null : 0, signal: null };
+    };
+    const worker = new DeliveryWorker({
+      ops,
+      files: noFiles,
+      handlers: { command: publishes, recipe: noRecipe },
+      log: () => {},
+    });
+    worker.wake();
+    await worker.idle();
+    expect(callsOf("deliveries.credentials").map((call) => call.input)).toEqual([
+      { deliveryId: "d1", attempt: 1, release: true },
+    ]);
+    expect(callsOf("deliveries.complete").map((call) => call.input["outcome"])).toEqual([
+      { _tag: "exited", code: 0, signal: null },
+    ]);
   });
 
   it("kills a run past its timeoutMs and completes it with retry", async () => {

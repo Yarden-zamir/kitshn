@@ -34,7 +34,7 @@ You need the event's level on the card, or a Wire that names `event:<type>` (`ev
 - **A function of your recipe** on a machine: `async (event, ctx) => ...` in `kitshn.recipe.ts`. The CLI pins the function to the full Git revision of the deploy. Each attempt runs in a separate process. The machine uses Bun if installed, then falls back to Node 24 or later, searching the daemon's service `PATH` and standard install folders (`~/.bun/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, or `C:\Program Files\nodejs` on Windows). For Node, avoid Bun APIs and use only TypeScript that Node can strip. Machines without Bun or Node 24+ skip claiming recipe-function deliveries so another machine in `runOn` can take them; if every authorized machine in `runOn` is online without a supported runtime (or a claimed attempt finds none), the delivery stops until you install one and replay it. A later push changes the event data only. Deploy again to change the function. If no branch or tag of the repo holds the revision, the callback stops. Return `ack()`, `retry("1m")`, `snooze("10m")` (wait without spending an attempt) or `term("reason")`; returning nothing is `ack()`. Call `ctx.heartbeat(checkpoint)` in long work: it keeps a small JSON checkpoint for the next attempt (`ctx.checkpoint`), and answers `fenced` or `canceled` when you must stop. It needs a deploy from the GitHub repository, not `kitshn apply`.
 - **An op**, with no machine: kitshn runs `{ op, input }` as you. It may not be an op that grants access, edits the map or reads secrets (the same list as an Active Site op button). An op that needs an approval does not run.
 
-A command or a function runs on a machine of `runOn` where you hold `events.run` with `control`. That right starts nothing by itself: you cannot open a terminal or run a command with it. But whoever holds it writes the command that an event starts, so give it like the right to run commands. `secrets` names cards whose keys it gets as variables, read under your Wires each time it runs and never written to disk.
+A command or a function runs on a machine of `runOn` where you hold `events.run` with `control`. That right starts nothing by itself: you cannot open a terminal or run a command with it. But whoever holds it writes the command that an event starts, so give it like the right to run commands. `secrets` names cards whose keys it gets as variables, read under your Wires each time it runs and never written to disk. `secrets: true` in a recipe means the keys that you set on the app itself.
 
 ## In a recipe
 
@@ -92,7 +92,7 @@ build: subscribe({
   on: "github.tagged",
   runOn: ["mac-1", "mac-2"],
   run: 'scripts/build.sh "$KITSHN_SHA" "$KITSHN_TAG"',
-  secrets: ["signing"],
+  secrets: true, // The keys on the card of this app. Or name vault cards: ["signing"].
 }),
 ```
 
@@ -155,6 +155,7 @@ jobs:
 - The inputs are `sha`, and `branch` for a push, `tag` for a tag or `pr` for a pull request. `kitshn check` and a deploy say when the file, the trigger or an input is missing.
 - GitHub runs the version of the workflow on the branch of the event, and for a tag the one on the default branch. The file must also be on the default branch.
 - Give the job another name than the check of kitshn. GitHub counts a skipped job as passed.
+- The workflow does the whole job. kitshn puts no `files` of it into a release.
 - `fallback` needs **Actions (write)** of the GitHub App. If you subscribe yourself, it also needs `control` on the card. It does not go with `catchUp`.
 
 ### Start something after a failed build
@@ -174,6 +175,33 @@ repair: subscribe({
 
 `failed` is the build that failed, on a machine or on GitHub Actions. An attempt that a machine gave back ends as `canceled`, and one that it lost as `lost`. A build that no machine could start has no Job, so this event does not come. Somebody who may see the app but not its commits gets the event without `sha`, `tag`, `branch` and `pr`.
 
+### Put the files into a release
+
+A tag can build your app, and kitshn puts the result into the GitHub release of that tag:
+
+```ts
+mac_app: subscribe({
+  on: "github.tagged",
+  runOn: "place:os-macos",
+  run: 'scripts/mac-build.sh "$KITSHN_SHA" "$KITSHN_TAG"',
+  files: ["release/*.dmg", "release/*.zip", "release/nightly-mac.yml"],
+}),
+```
+
+- **The script only builds.** It must not make the release, upload anything or ask for a GitHub token. kitshn does that after exit 0, once the script and all that it started are gone.
+- **`files` are patterns in the checkout.** They go up one after the other, in this order. Put an update feed last, so it appears only when everything that it names is there.
+- **Give each build its own file names,** for example with the version. Only the feed keeps its name and comes last. Then an old feed never names a file with other contents.
+- **The run fails** if a pattern finds no file, if two files get the same name in the release, or if a link leaves the checkout. Then nothing goes up.
+- **The release** is the one of the tag. If there is none, kitshn makes it, as a pre-release if the tag has a `-`, like `v1.2.0-nightly`. kitshn never touches a draft, and cannot add files to the published release of a repo with immutable releases.
+- **A file with the same name is replaced.** The old one stays until the new one is there.
+- **One run at a time for each tag.** A newer event of the same tag stops the older run, and a run that you start again waits for the one that goes on. With your own `concurrency`, a newer event does what you say there. Its `key` cannot be `sha`.
+- If GitHub has a fault, kitshn tries a few more times. After that the run fails and names the file. **Run again** in the Events section builds again.
+- `timeout` counts only for the script. An upload ends when nothing moves for two minutes.
+- If the tag moved to another commit since, nothing goes up.
+- In a release, spaces and some other characters of a name become a dot. If a feed names your files, use only letters, digits, `.`, `_` and `-`.
+
+The Events section of the card names the files with their size and links the release. A repo needs no share for its own releases. Anybody else needs `control` of the card.
+
 ## GitHub events
 
 The kitshn GitHub App tells kitshn of each push, tag and pull request of a repo. The event reaches every app that this repo deploys, so a subscription in its recipe needs no `where.subject` and no link. A card that is no app of the repo gets the events with `github.link_repo`. kitshn matches the repo by its numeric id, so a renamed repo stays connected, and a new repo with an old name reaches no card.
@@ -191,7 +219,7 @@ A workflow of a trusted repo may bring builds with no share at all. `kitshn depl
 - A share that needs several approvals starts no build, because nobody waits there to approve. An owner can share the machine with the repo directly.
 - A no holds until somebody starts a workflow run by hand, or until the recipe asks for something else.
 - A deploy that changes nothing asks only if a share is missing. If nobody gives it, the deploy says so and does not fail.
-- The repo needs no share for its own Check Runs, workflows and read tokens.
+- The repo needs no share for its own Check Runs, workflows, releases and read tokens.
 - Deploy from your own computer and you subscribe as yourself. kitshn then asks nobody, and refuses what you may not do. A build that you subscribe yourself needs a card that `github.link_repo` links, because only the repo itself gets its code without a link.
 
 - `github.pushed` carries `repo`, `repoId`, `ref`, `branch`, `sha`, `before` and `pusher`; `github.tagged` carries `repo`, `repoId`, `tag` and `sha`. For an annotated tag, `sha` is its commit.
@@ -215,7 +243,7 @@ kitshn op github.dispatch '{"cardId":"repo-1","workflow":"ci.yml","ref":"main","
 kitshn gives its GitHub App the address and the secret of the webhook itself: when you subscribe to a `github.*` event, and then once a day. This replaces the address and the secret that the App had before. Some things only a person can do on GitHub:
 
 - **Active** under Webhook, if the App never had a webhook. The deploy gives you the address to enter.
-- **Permissions & events:** the box Push for `github.pushed` and `github.tagged`, or Pull request for `github.pr_synced`. Checks (write) for the check of each commit and for `github.set_check_run`. Actions (write) for a `fallback` and for `github.dispatch`.
+- **Permissions & events:** the box Push for `github.pushed` and `github.tagged`, or Pull request for `github.pr_synced`. Contents (write) for `files`. Checks (write) for the check of each commit and for `github.set_check_run`. Actions (write) for a `fallback` and for `github.dispatch`.
 - **A new permission:** each account that installed the App has to accept it once.
 
 If something is missing, the deploy names it with a link and goes on, and so do `subscriptions.create`, `subscriptions.update` and `subscriptions.list` in `github` of their answer. For an owner, **Health** shows the same until it is repaired. Deploy again or open Health to check again, at most once a minute.

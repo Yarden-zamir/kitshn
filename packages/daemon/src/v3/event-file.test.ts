@@ -13,7 +13,7 @@ import { type DeliveryHandler, DeliveryWorker, type HandlerRun, type Lease } fro
 import { commandHandler } from "./event-command.ts";
 import { type EventFileOptions, copyName, eventFiles } from "./event-file.ts";
 import type { MachineOps } from "./machine-ops.ts";
-import { tempFolder, testJobs, until } from "./testkit.ts";
+import { tempFolder, testJobs, until, noPublish } from "./testkit.ts";
 
 const posix = process.platform !== "win32";
 const text = (value: string) => new TextEncoder().encode(value);
@@ -87,8 +87,10 @@ function world(leases: Lease[], answer: Answer, options: Partial<EventFileOption
     ...options,
   });
   const run = async (
-    command: DeliveryHandler = commandHandler(testJobs().jobs, async () =>
-      Promise.reject(new Error("no repo")),
+    command: DeliveryHandler = commandHandler(
+      testJobs().jobs,
+      async () => Promise.reject(new Error("no repo")),
+      noPublish,
     ),
   ) => {
     const worker = new DeliveryWorker({

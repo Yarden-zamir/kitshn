@@ -153,6 +153,15 @@ describe("sentenceOf", () => {
       "you tried to run a command on riffle: no such program: dff [Failed]",
     ],
     [
+      job({
+        kind: "exec.run",
+        state: "failed",
+        summary: "github.tagged: The build passed, but *.dmg found no file.",
+        exitCode: 0,
+      }),
+      "you tried to run a command on riffle: github.tagged: The build passed, but *.dmg found no file. [Failed]",
+    ],
+    [
       job({ kind: "action", state: "failed", summary: "action.ping: the call was refused" }),
       "you tried to run an Action on riffle: the call was refused [Failed]",
     ],

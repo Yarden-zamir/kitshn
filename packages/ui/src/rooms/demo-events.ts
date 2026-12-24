@@ -61,6 +61,13 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
       },
       "dana",
     ),
+    subscription("sub-mac", {
+      on: "github.tagged",
+      where: { subject: "riffle-gh" as CardId },
+      runOn: "t3-studio" as MemberId,
+      handler: { kind: "command", run: 'scripts/mac-build.sh "$KITSHN_SHA" "$KITSHN_TAG"' },
+      files: ["release/*.dmg", "release/latest-mac.yml"],
+    }),
     subscription("sub-crash", {
       on: "service.crashed",
       where: { subject: "riffle" as CardId },
@@ -155,6 +162,14 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
     fork: !trusted,
     trusted,
   });
+  const tagged = { repo: "example/riffle", repoId: "101", tag: "v1.4.0", sha: SHA, defaultBranch: "main" };
+  const release = {
+    url: "https://github.com/example/riffle/releases/tag/v1.4.0",
+    files: [
+      { name: "Riffle-1.4.0-arm64.dmg", size: 128_400_000 },
+      { name: "latest-mac.yml", size: 512 },
+    ],
+  };
   const photo = (filename: string, sizeBytes: number) => ({
     uploadId: `${filename.length}`,
     filename,
@@ -172,6 +187,15 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
       "leased",
       { placeId: "studio" as CardId, check: { title: "Runs on our own machine" } },
       pushed,
+    ),
+    delivery(
+      "sub-mac",
+      "github.tagged",
+      "riffle-gh",
+      6,
+      "succeeded",
+      { placeId: "studio" as CardId, release, check: { title: "Passed" } },
+      tagged,
     ),
     delivery(
       "sub-pr",
