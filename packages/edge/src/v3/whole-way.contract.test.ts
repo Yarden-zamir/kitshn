@@ -89,10 +89,13 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
   /** The port of the app. */
   let port: number;
   /** A step of a build asks this server, so a test decides whether the build fails and how long it takes. */
-  const step = { port: 0, fails: false, ms: 0, asked: 0 };
+  const step = { port: 0, fails: false, ms: 0, asked: 0, answered: 0 };
   const steps = createServer((_request, response) => {
     step.asked += 1;
-    setTimeout(() => response.writeHead(step.fails ? 500 : 200).end("x"), step.ms);
+    setTimeout(() => {
+      response.writeHead(step.fails ? 500 : 200).end("x");
+      step.answered += 1;
+    }, step.ms);
   });
 
   const get = async (path: string) => (await cloudflare.as(ANA, path)).json() as Promise<any>;
@@ -329,9 +332,13 @@ export default defineApps({
     const dead = once(daemon, "exit");
     daemon.kill("SIGKILL");
     await dead;
+    // Docker goes on with the build of the dead machine. The next deploy would share its layer, and could lose it.
+    step.fails = true;
+    await until("the end of that build", () => step.answered === step.asked || null);
+    step.fails = false;
+    step.ms = 0;
     await start();
     await fails(cut);
-    step.ms = 0;
     await live("six", deploy(BOB));
   });
 
