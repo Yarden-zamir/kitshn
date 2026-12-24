@@ -225,7 +225,6 @@ import {
   heardAs,
   isGone,
   followed,
-  releaseOf,
   somebodyCanAnswer,
   versionChanged,
 } from "./ask-state.ts";
@@ -2955,12 +2954,15 @@ export function reusable(
     requestedWire,
     callerProvedAt = 0,
     accepted = false,
+    started = false,
   }: {
     readonly requestedWire?: OpInput<"wire.set"> | undefined;
     /** When the caller that uses the approval now proved a passkey. */
     readonly callerProvedAt?: number;
     /** The call already runs on this approval, so the age of its passkey logins no longer counts. */
     readonly accepted?: boolean;
+    /** A release used it up when it started, and goes live later. */
+    readonly started?: boolean;
   } = {},
 ): boolean {
   const spec = decodeSpec(ask.spec);
@@ -2978,8 +2980,7 @@ export function reusable(
     !answer?.requirements ||
     spec.superseded ||
     spec.revoked ||
-    ask.expiresAt <= now ||
-    spec.usedAt !== null ||
+    (!started && (ask.expiresAt <= now || spec.usedAt !== null)) ||
     !graph.members.has(answer.by as MemberId)
   )
     return false;
@@ -3665,11 +3666,6 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
           reason: "jobUnavailable",
         });
       }
-      if (releaseOf(sql, ask))
-        return step("A release exists. Check its progress before continuing.", {
-          kind: "verify",
-          reason: spec.usedAt === null ? "unconfirmed" : "consumed",
-        });
       if (spec.usedAt !== null)
         return step("The approval was consumed. Check the outcome before retrying.", {
           kind: "verify",
@@ -3726,8 +3722,14 @@ const usedByCaller = (spec: AskSpec, now: number) => ({
   callerProvedAt: now,
 });
 /** Whether the call of this approval would make a new request, also right after a fresh passkey login. */
-export const approvalLapsed = (graph: Graph, ask: store.Ask, spec: AskSpec, now: number): boolean =>
-  !reusable(graph, ask, spec.requirements, now, { ...usedByCaller(spec, now), accepted: true });
+export const approvalLapsed = (
+  graph: Graph,
+  ask: store.Ask,
+  spec: AskSpec,
+  now: number,
+  started = false,
+): boolean =>
+  !reusable(graph, ask, spec.requirements, now, { ...usedByCaller(spec, now), accepted: true, started });
 
 /**
  * `ask.read`: the state of one Ask for its caller, its approvers and the holders of `ask.read` on the top Room. For anyone else it reads as

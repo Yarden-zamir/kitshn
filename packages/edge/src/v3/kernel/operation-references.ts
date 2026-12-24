@@ -1,4 +1,5 @@
 import { identityMapOperations as localNames, isJsonObject, type OpInput, type OpName } from "@kitshn/core";
+import type { CardId, AskLine, Requirement } from "@kitshn/core";
 import { getMember } from "../db/store.ts";
 import type { Identity } from "../requests/planning.ts";
 import type { Caller } from "./op.ts";
@@ -8,9 +9,26 @@ export const supportsOperation = (name: string) => localNames.some((op) => op ==
 export const isLocalCall = (call: { op: OpName; input: unknown }): call is LocalCall =>
   supportsOperation(call.op);
 export type LocalCall = { [K in LocalName]: { op: K; input: OpInput<K> } }[LocalName];
-export type Projection = { identity: Identity; review: LocalCall };
+/** A deploy to a Site that exists already: what it says, what it needs, and the state that it replaces (`siteState`). */
+export type SiteDeploy = {
+  op: "release.deploy";
+  input: {
+    cardId: CardId;
+    before: string;
+    text: string;
+    lines: readonly AskLine[];
+    requirements: readonly Requirement[];
+  };
+};
+export type Projection = { identity: Identity; review: LocalCall | SiteDeploy };
+/** The requests that this kernel keeps. `supportsOperation` names those that it also runs. */
+export const keepsRequest = (name: string) => supportsOperation(name) || name === "release.deploy";
 
-export function projectIdentity(caller: Caller): Identity {
+export type Asker = Pick<
+  Caller,
+  "memberId" | "preview" | "oidcRepoId" | "oidcPr" | "oidcEvent" | "oidcHeadRef" | "oidcRunId"
+>;
+export function projectIdentity(caller: Asker): Identity {
   const { memberId, preview, oidcRepoId, oidcPr, oidcEvent, oidcHeadRef, oidcRunId } = caller;
   return {
     memberId,

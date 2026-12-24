@@ -17,13 +17,14 @@ A share with one of them allows only these changes:
 - Setting a Card's tags.
 - Editing a Card's name, icon or notes.
 - Uploading a Card's icon.
+- Deploying to a Site that exists already and that kitshn hosts.
 - Sharing.
 - Removing a share.
 - Changing the default verification time.
 
-Each share allows the changes that fit it. A share of a Card never renames a Room, for example. Changing the default verification time takes an owner whose share needs no approval and no signed check. You can make all of these changes in the map.
+Each share allows the changes that fit it. A share of a Card never renames a Room, for example. Changing the default verification time takes an owner whose share needs no approval and no signed check. You can make all of these changes in the map, except a deploy.
 
-kitshn refuses every other operation of such a share at once, such as a deploy, a restart or reading a secret. It asks nobody.
+kitshn refuses every other operation of such a share at once, such as the first deploy of an app, a deploy to a machine, a restart or reading a secret. It asks nobody.
 
 A person can still see the shared Rooms and Cards on the map. An agent sees them only through another share.
 
@@ -47,7 +48,7 @@ If a machine is offline when you start, kitshn asks before it continues. That ma
 
 If a check fails while you wait, kitshn stops the start and leaves everything as it was. The History names the reason.
 
-To check it, share a Room with control and two approvals. Ask the recipient to rename the Room. The request should stay open until both people approve, and the Room should then get its new name once. Do not check it with a deploy, because kitshn refuses that at once.
+To check it, share a Room with control and two approvals. Ask the recipient to rename the Room. The request should stay open until both people approve, and the Room should then get its new name once. Do not check it with the first deploy of an app, because kitshn refuses that at once.
 
 ## Turn it off
 

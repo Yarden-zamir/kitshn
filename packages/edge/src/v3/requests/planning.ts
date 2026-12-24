@@ -82,6 +82,7 @@ export const decisionReasons = {
   "grant-above-caller": "more-than-you-hold",
   infeasible: "approvals-missing",
   "search-limit": "too-many-shares",
+  verification: "cannot-verify-here",
 } as const;
 
 export function index(source: Source, trustVersion: string) {

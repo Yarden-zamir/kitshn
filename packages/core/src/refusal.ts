@@ -202,6 +202,10 @@ const REASONS = {
     "You can't give more access than you have.",
     "Lower the level, or keep the conditions of your own share.",
   ),
+  "cannot-verify-here": says(
+    "Your own share here asks you to verify, and this call can't do that.",
+    "Ask an owner for a share that needs only approvals.",
+  ),
   "approvals-missing": says(
     "Your own share here needs approvals that nobody can give now.",
     "Ask an owner of this kitshn to change it.",

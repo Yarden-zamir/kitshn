@@ -31,7 +31,7 @@ type PruneBucket = Pick<R2Bucket, "list" | "delete">;
 type Uploads = ReadonlyMap<string, number>;
 type Row = {
   readonly request_id: string;
-  readonly approval: AskId | null;
+  readonly until: number | null;
   readonly consent: AskId | null;
   readonly revision: string;
   readonly caller: string;
@@ -69,7 +69,7 @@ function releasesOf(sql: SqlStorage, cardId: string, stored: ReadonlySet<string>
   const rows = sql
     .exec<Row>(
       `SELECT revision, caller, current, state, request_id, plan_type, json_extract(p,'$.cancelled') AS cancelled,
-         json_extract(p,'$.approvalId') AS approval, json_extract(p,'$.consentId') AS consent,
+         json_extract(p,'$.until') AS until, json_extract(p,'$.consentId') AS consent,
          json_extract(p,'$.liveAt') AS live_at, json_extract(p,'$.previous') AS previous,
          json_type(p,'$.previous') AS previous_type
        FROM (SELECT *, rowid AS staged, CASE WHEN json_valid(plan) THEN plan ELSE 'null' END AS p,
@@ -93,10 +93,8 @@ function releasesOf(sql: SqlStorage, cardId: string, stored: ReadonlySet<string>
     (row) => row !== live && row.state !== "staging" && row.state !== "activating",
   );
   /** The clean-up and `verify` of release.ts share this end, so no caller can use a draft whose files may be gone. */
-  const approved = ({ approval, consent, request_id }: Row) => {
-    const id = approval ?? consent;
-    return id ? approvalEnds(store.getAsk(sql, id), approval ? null : request_id) : Infinity;
-  };
+  const approved = ({ until, consent, request_id }: Row) =>
+    until ?? (consent ? approvalEnds(store.getAsk(sql, consent), request_id) : Infinity);
   const drafts = rows.flatMap((row, index) => {
     if (row === live || versions.includes(row)) return [];
     const replaced = live && (index > at || stagedAt(row.revision) < wentLive);

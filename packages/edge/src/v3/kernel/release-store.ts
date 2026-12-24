@@ -3,11 +3,13 @@ import {
   canonicalJson,
   compileAccess,
   workloadIngress,
+  type Card,
   type CardId,
   type Graph,
   type SiteReleaseState,
 } from "@kitshn/core";
 import type { KvKind } from "../db/moves.ts";
+import { digest } from "../identity/session.ts";
 import { currentProjection, type Projection } from "./external-projection.ts";
 import { loadGraph } from "./graph.ts";
 import { ingressOf, type daemonTunnels } from "./hosts.ts";
@@ -59,6 +61,18 @@ export const pruneAt = (sql: SqlStorage, cardId: string, at: number) =>
 export const activeSiteRevision = (sql: SqlStorage, cardId: string) =>
   sql.exec<{ revision: string }>("SELECT revision FROM site_heads WHERE card_id=?", cardId).toArray()[0]
     ?.revision ?? null;
+
+/** What a deploy to a Site that kitshn hosts replaces. */
+export const siteState = (sql: SqlStorage, card: Card) =>
+  digest(
+    canonicalJson([
+      card.placeId,
+      card.roomId,
+      card.capabilities.workload ?? null,
+      card.capabilities.data ?? null,
+      activeSiteRevision(sql, card.id),
+    ]),
+  );
 
 /** Only the current revision can resume its retirement. Keep it current until that work succeeds. */
 export const hasPendingRetirement = (sql: SqlStorage, cardId: string) =>

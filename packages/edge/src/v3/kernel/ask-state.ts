@@ -63,7 +63,7 @@ export function endOf(
   lines = false,
 ): Ended | null {
   // Work that started wins, whatever changed since.
-  if (ask.state === "approved" && started(sql, ask, spec)) return null;
+  if (ask.state === "approved" && started(spec)) return null;
   if (spec.newer !== undefined || spec.changed) return "changed";
   if (ask.state === "expired") return "time";
   if (ask.state === "denied") return null;
@@ -118,23 +118,12 @@ const waitsForMachine = (graph: Graph, { newApp, placeCriteria }: AskSpec) =>
   fittingPlaces(graph, placeCriteria, () => ({ online: false, version: null, os: null })).length === 0;
 
 /** Whether the call of an approval ran or may have run: it says itself how far it got. */
-export const started = (sql: SqlStorage, ask: store.Ask, spec: AskSpec) =>
-  spec.usedAt !== null || spec.run !== undefined || spec.client !== undefined || releaseOf(sql, ask);
+export const started = (spec: AskSpec) =>
+  spec.usedAt !== null || spec.run !== undefined || spec.client !== undefined;
 
 /** A one-time approval that waits for its call. */
 const usable = (ask: store.Ask, spec: AskSpec, now: number) =>
   spec.answer?.duration === "once" && !spec.revoked && !spec.superseded && ask.expiresAt > now;
-
-/** Whether a release started on this approval. */
-export const releaseOf = (sql: SqlStorage, ask: Pick<store.Ask, "id" | "caller" | "shape">): boolean =>
-  ask.shape === "release.deploy" &&
-  sql
-    .exec(
-      "SELECT 1 FROM site_releases WHERE caller=? AND json_extract(plan,'$.approvalId')=? LIMIT 1",
-      ask.caller,
-      ask.id,
-    )
-    .toArray().length > 0;
 
 /** The state that a reader sees. An approval that no longer runs its call reads as expired. */
 export const askState = (

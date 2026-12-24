@@ -328,6 +328,9 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
         steady(plan);
         if (!plan.decision) return { state: "refused", reason: plan.refused } as const;
         if (plan.decision.verdict === "run") return { state: "direct" } as const;
+        // Only a login of a person can verify.
+        if (!login && plan.requirements.some(({ kind }) => kind === "verification"))
+          return { state: "refused", reason: "verification" } as const;
         if (ref.kind === "command")
           s.sql.exec(
             "INSERT INTO command_receipts(scope,id,op,binding,accepted_at,outcome,result) VALUES(?,?,?,?,?,'unknown',NULL)",
@@ -559,6 +562,7 @@ export function requestMaintenance(s: Sessions, kernel: Kernel) {
     sweep: () => {
       if (kernel.enabled() === true) requests.sweep(s.now());
     },
+    holds: (id: string) => kernel.enabled() === true && requests.holds(id, s.now()),
     confirm: (id: string) => {
       steady(kernel.enabled() === true);
       return requests.confirm(id);

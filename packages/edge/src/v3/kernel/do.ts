@@ -21,7 +21,7 @@ import {
 } from "./external-projection.ts";
 import { uuid } from "../sharing/proposal.ts";
 import { supportsOperation } from "./operation-references.ts";
-import type { OperationRequest } from "./operation-requests.ts";
+import { siteRequests, type OperationRequest, type SiteRequests } from "./operation-requests.ts";
 import { hasLoginCookie, identityHttp, operationSession } from "../identity/http.ts";
 import { invalidate, transport, type IdentityBindings } from "../identity/transport.ts";
 import { recordDeployment, recoverServiceCalls } from "./workload-placement.ts";
@@ -730,6 +730,24 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     };
   }
 
+  /** Combined approvals for a deploy, whoever starts it. */
+  private siteRequests(): SiteRequests | null {
+    const runtime = requiresPolicyReader(this.ctx.storage.sql) ? this.identityRuntime() : null;
+    const policy = runtime?.bindings.runtime;
+    if (!runtime || policy?.enabled() !== true) return null;
+    const requests = siteRequests(operations(runtime.sessions, policy));
+    return {
+      ...requests,
+      start: (...call) => {
+        try {
+          return requests.start(...call);
+        } finally {
+          invalidate(this.ctx, runtime);
+          this.pushLater("identity request", () => this.pushRequests(runtime));
+        }
+      },
+    };
+  }
   private identityRuntime() {
     const bindings = this.identityBindings();
     if (!bindings || !store.identityEnabled(this.ctx.storage.sql)) return null;
@@ -2866,6 +2884,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       tunnelOf: (placeId) => this.cloudflare()?.tunnelOf(placeId) ?? null,
       account: () => this.accountApi(),
       bucket: this.releaseBucket(),
+      combined: () => this.siteRequests(),
       uploads: this.siteUploads,
       changesTime: (id) => this.goBacks.closed(id),
       checkShapes: (id, place, member, active) => this.checkSiteShapes(id, place, member, active),

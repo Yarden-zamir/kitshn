@@ -549,6 +549,17 @@ export class Requests {
     });
   }
 
+  /** Whether a request that ran still says what is true, of people who can still approve it. */
+  holds(id: string, now: number) {
+    const { review, closed } = this.load(id, now);
+    return (
+      closed === "consumed" &&
+      this.authority.origin(review) === true &&
+      this.authority.current(review) === true &&
+      this.authority.feasible(review) === true
+    );
+  }
+
   /** Called by the owning reconciler after it observes the effect of the persisted intent. */
   confirm(id: string) {
     return (
