@@ -97,8 +97,6 @@ export interface PlanInput {
    * `hookTokenCards` names the card: a hook calls it, the configurer still uses it, and kitshn is not paused.
    */
   readonly hookTokenIds?: ReadonlyMap<string, string>;
-  /** false: an address in the included domain opens only while everyone may open its page. */
-  readonly privatePages?: boolean;
 }
 
 /**
@@ -685,7 +683,6 @@ function planCloudflare(
     sessions = null,
     adminHost = null,
     hookTokenIds = new Map(),
-    privatePages = true,
   }: Omit<PlanInput, "exposures">,
   exposures: readonly Exposure[],
 ): Plan {
@@ -877,7 +874,7 @@ function planCloudflare(
         break;
       case "r2":
         if (!isIncluded(hostname)) objects.push(dns("AAAA", "100::"), route(edgeScript));
-        else if (privatePages || access?.bypass)
+        else
           objects.push({
             kind: "page_worker",
             key: hostname,

@@ -79,7 +79,6 @@ import {
   type MemberId,
   type Outcome,
   type Requirement,
-  type Target,
   REQUEST_HEADER,
   type OpError,
   type OpInput,
@@ -256,7 +255,6 @@ import { deployed, envChanged, removed, type DriftDeps } from "./drift.ts";
 import { EnvBindings, type EnvBindings as EnvBindingsType } from "../../../../kitshn/src/v3/env.ts";
 import {
   needsAccessRevocation,
-  NEEDS_DOMAIN,
   addressWaits,
   reconcileCloudflare,
   RELAY_TOKEN_NAME,
@@ -2268,13 +2266,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return zoneRequirements(graph, claimedHostnames(sql, graph), claim, op);
   }
 
-  /** `page`: whether the edge serves it, and whose audience counts. */
-  private validateCardHostname(
-    host: string,
-    managed: boolean,
-    retainedSite = false,
-    page: { readonly edge: boolean; readonly target: Target | null } = { edge: true, target: null },
-  ): void {
+  /** `edge`: kitshn serves it itself, not a machine or a Worker of its own. */
+  private validateCardHostname(host: string, managed: boolean, retainedSite = false, edge = true): void {
     const cf = this.cloudflare();
     // Only the daemon of a machine holds its session host (K-637), also where the reconciler is off.
     if (isSessionHost(host))
@@ -2300,15 +2293,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (problem !== null) throw new PluginError("refused", `Hostname ${host} is not allowed: ${problem}.`);
     }
     if (!managed || !isIncluded(host)) return;
-    const refusal =
-      includedRefusal(host, page.edge) ??
-      (cf?.privatePages === false &&
-      page.target !== null &&
-      !everyoneViews(effectiveAudience(loadGraph(this.ctx.storage.sql), page.target, Date.now()))
-        ? NEEDS_DOMAIN
-        : this.takenNames.has(host)
-          ? ADDRESS_IN_USE
-          : null);
+    const refusal = includedRefusal(host, edge) ?? (this.takenNames.has(host) ? ADDRESS_IN_USE : null);
     if (refusal !== null) throw new PluginError("refused", refusal);
   }
 
@@ -2360,10 +2345,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       siteRelease ||
       existing === undefined ||
       (workloadDriver(existing) === "site" && machinePlace(existing) === null);
-    const target = existing === undefined ? null : cardTarget(cardId);
     for (const raw of hostnames) {
       const host = raw.toLowerCase();
-      this.validateCardHostname(host, !external, retained.includes(host), { edge, target });
+      this.validateCardHostname(host, !external, retained.includes(host), edge);
       const owner = claimed.get(host);
       if (owner !== undefined && owner !== cardId)
         throw new PluginError("refused", hostTakenText(graph, { host, holder: owner }, viewer, Date.now()));
@@ -6165,8 +6149,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       },
       joinsMachines: this.accountApi() !== null,
       zones: this.effectiveZones(),
-      validateCardHostname: (host, managed, retainedSite, page) =>
-        this.validateCardHostname(host, managed, retainedSite, page),
+      validateCardHostname: (host, managed, retainedSite, edge) =>
+        this.validateCardHostname(host, managed, retainedSite, edge),
       capabilityRules: capabilityRulesFrom(bridge?.allReports() ?? []),
     });
     if (name === "machine.join" && outcome.result.ok) {

@@ -143,14 +143,7 @@ export const plan = (
   more: Partial<
     Pick<
       PlanInput,
-      | "teamName"
-      | "accessApps"
-      | "tunnels"
-      | "sessions"
-      | "adminHost"
-      | "hookTokenIds"
-      | "signedInOpen"
-      | "privatePages"
+      "teamName" | "accessApps" | "tunnels" | "sessions" | "adminHost" | "hookTokenIds" | "signedInOpen"
     >
   > = {},
 ) =>

@@ -7,7 +7,6 @@ import { PLACE_EDGE_ID, dropManifest, type SiteDrop } from "@kitshn/core";
 import { ADDRESS_IN_USE } from "@kitshn/core/publish";
 import * as store from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { NEEDS_DOMAIN } from "../src/v3/kernel/cloudflare.ts";
 import { INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { routeKernel } from "../src/v3/kernel/router.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
@@ -32,10 +31,9 @@ const settings: V3Env = {
 
 class MapObject extends ProductionKitshnV3 {
   cf = new FakeCloudflare();
-  static privatePages = true;
   override createCloudflare() {
     const config = super.createCloudflare();
-    return config && { ...config, client: this.cf, privatePages: MapObject.privatePages };
+    return config && { ...config, client: this.cf };
   }
   override accountApi() {
     return null;
@@ -52,12 +50,7 @@ const hash = async (text: string) =>
 
 afterEach(() => vi.restoreAllMocks());
 
-function fixture(
-  scenario: (ctx: Awaited<ReturnType<typeof setup>>) => Promise<void>,
-  overrides = {},
-  privatePages = true,
-) {
-  MapObject.privatePages = privatePages;
+function fixture(scenario: (ctx: Awaited<ReturnType<typeof setup>>) => Promise<void>, overrides = {}) {
   return runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_, state) => {
     store.deleteCard(state.storage.sql, "zone-example_com");
     await scenario(await setup(state, { ...settings, ...overrides }));
@@ -151,13 +144,14 @@ const workerPut = expect.objectContaining({
 
 describe("a page without an own domain", () => {
   it("gets an address that everyone opens, and loses it with its card", () =>
-    fixture(async ({ map, op, publish, visit, releaseState, sql }) => {
+    fixture(async ({ map, op, publish, visit, releaseState, stateOf, sql }) => {
       const cardId = await publish("open");
       expect(map.cf.calls).toContainEqual(workerPut);
       expect(
         map.cf.calls.some((call) => call.op === "put" && ["dns", "worker_route"].includes(call.kind)),
       ).toBe(false);
       expect(releaseState(cardId)).toBe("confirmed");
+      expect((await stateOf()).waits.address).toEqual({});
       const page = await visit();
       expect([page.status, await page.text()]).toEqual([200, PAGE]);
       map.cf.take();
@@ -235,22 +229,6 @@ describe("a page without an own domain", () => {
       );
       expect(() => map.validate([HOST], "edge")).not.toThrow();
     }));
-
-  it("refuses private pages and closes their address while they are switched off", () =>
-    fixture(
-      async ({ map, create, publish, stateOf, sql }) => {
-        expect((await create("team")).answer.error?.message).toBe(NEEDS_DOMAIN);
-        const cardId = await publish("open");
-        expect(map.cf.calls).toContainEqual(workerPut);
-        expect((await stateOf()).waits.address).toEqual({});
-        store.deleteWire(sql, "open");
-        await map.alarm();
-        expect(store.cfObjectsOfKind(sql, "page_worker")).toEqual([]);
-        expect((await stateOf()).waits.address).toEqual({ [cardId]: { text: NEEDS_DOMAIN } });
-      },
-      {},
-      false,
-    ));
 
   it("says on the card what keeps the address closed", () =>
     fixture(async ({ map, publish, stateOf, sql }) => {

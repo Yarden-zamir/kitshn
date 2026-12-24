@@ -637,7 +637,6 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
         [...adminHosts(env), ...libraryHosts(env.KITSHN_ZONE)].map((host) => host.toLowerCase()),
       ),
       adminHost: env.KITSHN_HOST.toLowerCase() || null,
-      privatePages: PRIVATE_PAGES,
     };
   }
 
@@ -1197,12 +1196,6 @@ const siteClosed = () =>
     { error: { code: "closed", message: "The app goes back to an earlier time. Try again in a moment." } },
     { status: 503, headers: { "retry-after": "5", "cache-control": "no-store" } },
   );
-
-/**
- * Whether a page that only some people may open can have an address at `workers.dev`. false: kitshn refuses such an
- * address and says that the page needs a domain.
- */
-const PRIVATE_PAGES = true;
 
 const toHttps = (request: Request) => Response.redirect(request.url.replace(/^http:/, "https:"), 308);
 

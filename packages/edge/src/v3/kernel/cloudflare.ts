@@ -92,12 +92,7 @@ export interface CloudflareConfig {
   readonly reservedHosts: ReadonlySet<string>;
   /** The admin host (`KITSHN_HOST`), lowercase: the people of `kitshn admin` and the `/public/op` Bypass follow the graph. */
   readonly adminHost?: string | null;
-  /** Whether a page that only some people may open can have an address in the included domain. Missing: yes. */
-  readonly privatePages?: boolean;
 }
-
-export const NEEDS_DOMAIN =
-  "An address at workers.dev is only for a page that everyone can open. Share the page with everyone, or give it an address on a domain of yours.";
 
 /** Why the address of a page in the included domain does not open as the map says, by card. null without that domain. */
 export function addressWaits(sql: SqlStorage, graph: Graph, config: CloudflareConfig | null, now: number) {
@@ -109,10 +104,9 @@ export function addressWaits(sql: SqlStorage, graph: Graph, config: CloudflareCo
     for (const host of cardHostnames(card).filter(isIncluded)) {
       const row = store.getCfObject(sql, "page_worker", host.toLowerCase());
       const error = decodeError(row?.error ?? null);
-      const open = everyoneViews(effectiveAudience(graph, cardTarget(card.id), now));
       if (error?.refused) waits.set(card.id, { text: error.message });
-      else if (!open && config.privatePages === false) waits.set(card.id, { text: NEEDS_DOMAIN });
-      else if (open && guarded && row?.applied) waits.set(card.id, ALL_WORKERS);
+      else if (guarded && row?.applied && everyoneViews(effectiveAudience(graph, cardTarget(card.id), now)))
+        waits.set(card.id, ALL_WORKERS);
     }
   return waits;
 }
@@ -815,7 +809,6 @@ export async function reconcileCloudflare(input: {
     accessApps,
     tunnels,
     adminHost: config.adminHost ?? null,
-    privatePages: config.privatePages ?? true,
     hookTokenIds: input.hookTokenIds ?? new Map(),
   });
   if (plan.missingTokens.length > 0)

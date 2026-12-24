@@ -642,7 +642,7 @@ export interface PluginRun {
     host: string,
     managed: boolean,
     retainedSite: boolean,
-    page?: { readonly edge: boolean; readonly target: Target | null },
+    edge?: boolean,
   ) => void;
   /** The rules of a capability, with what the plugin of an external capability declared (`PluginReport`). */
   readonly capabilityRules?: (key: CapabilityKey) => CapabilityRules;
@@ -1073,7 +1073,7 @@ async function run(
     }
     const own = { caller: caller.memberId, requestId: draft.siteDrop.requestId };
     for (const host of address) {
-      plugins.validateCardHostname?.(host, true, false, { edge: true, target: roomTarget(draft.roomId) });
+      plugins.validateCardHostname?.(host, true, false);
       if (claimed.has(host) || reservedAddress(sql, host, own, now))
         throw new OpFailure("refused", ADDRESS_IN_USE);
     }
@@ -1259,17 +1259,14 @@ async function run(
     const retained = siteHosts.length && claim?.cardId ? retainedSiteHosts(graph, claim.cardId) : [];
     const siteCard = siteHosts.length && claim?.cardId ? graph.cards.get(claim.cardId) : undefined;
     const localSite = siteCard !== undefined && workloadIngress(graph, siteCard) === "lan";
-    const created = call.op === "card.create" ? call.input : null;
-    const page = {
-      edge: ((siteCard ?? created)?.placeId ?? PLACE_EDGE_ID) === PLACE_EDGE_ID,
-      target: siteCard ? cardTarget(siteCard.id) : created && roomTarget(created.roomId),
-    };
+    const placeId = siteCard ? siteCard.placeId : call.op === "card.create" ? call.input.placeId : null;
+    const edge = (placeId ?? PLACE_EDGE_ID) === PLACE_EDGE_ID;
     for (const host of claim?.hostnames ?? [])
       plugins.validateCardHostname?.(
         host,
         siteHosts.includes(host) && !localSite,
         retained.includes(host),
-        page,
+        edge,
       );
     const taken = claim === null ? null : takenHost(claimed, claim.cardId, claim.hostnames);
     if (taken !== null) throw new OpFailure("refused", hostTakenText(graph, taken, caller.memberId, now));

@@ -80,16 +80,13 @@ function setup() {
   const cf = account();
   const store = new MemoryStore();
   const page = { ...exposure({ kind: "r2" }, HOST), zoneId: "included" };
-  const run = (
-    { at = 0, open = true, there = true, privatePages = true, maxCalls = 40 } = {},
-    from = store,
-  ) => {
+  const run = ({ at = 0, open = true, there = true, maxCalls = 40 } = {}, from = store) => {
     const graph = world([wire("a", { card: "site" }, "alice")], {
       publicSite: open,
       site: { workload: { driver: "site", hostname: HOST } },
     });
     return reconcile({
-      desired: plan(graph, there ? [page] : [], T0, "off", { privatePages }).objects,
+      desired: plan(graph, there ? [page] : [], T0).objects,
       store: from,
       client: cf.client,
       now: T0 + at * MINUTE,
@@ -257,16 +254,6 @@ describe("the Worker of a page", () => {
     await expect(
       full.put({ kind: "page_worker", key: HOST, body: { script: "report", service: "kitshn" } }, null),
     ).rejects.toMatchObject({ status: 403, message: NO_ROOM });
-  });
-
-  it("opens only for everyone while private pages are switched off", async () => {
-    const { cf, run } = setup();
-    await run({ open: false, privatePages: false });
-    expect(cf.workers.size).toBe(0);
-    await run({ privatePages: false });
-    expect(cf.workers.size).toBe(1);
-    await run({ open: false, privatePages: false });
-    expect([cf.workers.size, cf.access.size > 0]).toEqual([0, true]);
   });
 });
 
