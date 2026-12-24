@@ -14,14 +14,7 @@ import type {
   Review,
   Row,
 } from "./authority.ts";
-import type {
-  RequestAction,
-  RequestReceipt,
-  RequestRetry,
-  RequestResponse,
-  RequestState,
-  RequestView,
-} from "@kitshn/core/client";
+import type { RequestAction, RequestResponse, RequestState, RequestView } from "@kitshn/core/client";
 
 type Storage = Pick<DurableObjectStorage, "sql" | "transactionSync">;
 type Closed = Exclude<RequestState, "pending" | "ready">;
@@ -102,22 +95,23 @@ export class Requests {
   }
 
   /**
-   * Exact resends without a client request ID. Never infer a closed receipt from matching input. One whose time is over
-   * makes room for the next.
+   * The open request of exactly this call and caller, whatever request ID the call came with: the CLI makes a new one
+   * for each run. Never infer a closed receipt from matching input. One whose time is over makes room for the next.
    */
-  pending(op: string, origin: Origin, now: number): string | null {
-    const id =
-      this.sql
-        .exec<{ id: string }>(
-          `SELECT id FROM request_parents WHERE closed IS NULL AND caller=?
-        AND json_extract(frozen,'$.op')=? AND json_extract(frozen,'$.origin')=?`,
-          origin.caller,
-          op,
-          JSON.stringify(exactOrigin(origin)),
-        )
-        .toArray()[0]?.id ?? null;
-    const found = id === null ? null : this.load(id, now);
-    if (!found || now < found.review.expiresAt) return id;
+  pending(op: string, origin: Origin, now: number): { id: string; origin: Origin } | null {
+    const [row] = this.sql
+      .exec<{ id: string }>(
+        `SELECT id FROM request_parents WHERE closed IS NULL AND caller=?
+        AND json_extract(frozen,'$.op')=? AND json_extract(frozen,'$.origin.identity')=?`,
+        origin.caller,
+        op,
+        origin.identity,
+      )
+      .toArray();
+    const found = row && this.load(row.id, now);
+    if (!found) return null;
+    if (now < found.review.expiresAt)
+      return { id: row.id, origin: { ...origin, reference: found.review.origin.reference } };
     this.refresh(found);
     return null;
   }
@@ -496,13 +490,12 @@ export class Requests {
     return result.value || { reason: "request-changed" };
   }
 
-  private consume(review: Review): RequestReceipt {
+  private consume(review: Review) {
     check(review.rows.every(complete) && (!review.rows.some(verifies) || review.attempt !== null));
     const outcome = this.authority.commit(review);
     check(outcome === "confirmed" || outcome === "committed");
     this.sql.exec("INSERT INTO request_receipts(parent,outcome) VALUES(?,?)", review.id, outcome);
     this.close(review, "consumed");
-    return { requestId: review.id, acceptedAt: review.now, outcome };
   }
 
   private exact(id: string, origin: Origin, now: number) {
@@ -517,26 +510,11 @@ export class Requests {
     login: Login | null,
     now: number,
     pending?: (review: Review, verification: readonly Row[]) => void,
-  ): RequestRetry {
+  ): { state: RequestState } {
     return this.storage.transactionSync(() => {
       const snapshot = this.exact(id, origin, now);
-      const { review, closedAt } = snapshot;
+      const { review } = snapshot;
       const status = state(snapshot);
-      if (status === "consumed") {
-        check(
-          closedAt !== null &&
-            now < closedAt + RECEIPT_TTL &&
-            this.reserved(review) &&
-            this.authority.origin(review) === true,
-        );
-        const receipt = this.sql
-          .exec<{ outcome: RequestReceipt["outcome"] }>(
-            "SELECT outcome FROM request_receipts WHERE parent=?",
-            id,
-          )
-          .one();
-        return { state: status, receipt: { requestId: id, acceptedAt: closedAt, outcome: receipt.outcome } };
-      }
       if (snapshot.closed) return { state: status };
       if (review.rows.some(verifies)) {
         if (!login || this.authority.session(review, login.sessionRef) !== "live")
@@ -550,9 +528,16 @@ export class Requests {
             bound.rows.filter((row) => verifies(row) && !complete(row)),
           );
       }
-      if (status === "ready" && needsRetry(review))
-        return { state: "consumed", receipt: this.consume(review) };
       return { state: status };
+    });
+  }
+
+  /** Uses the approvals of a ready request up, in the transaction of the call that they are for. */
+  take(id: string, now: number) {
+    this.storage.transactionSync(() => {
+      const snapshot = this.refresh(this.load(id, now));
+      check(state(snapshot) === "ready");
+      this.consume(snapshot.review);
     });
   }
 
@@ -576,13 +561,13 @@ export class Requests {
     });
   }
 
-  /** Ends the open requests of this caller for the same op and target. */
-  replace(op: string, target: string, caller: string, now: number) {
+  /** Ends the open requests of this caller for the same target and one of these operations. */
+  replace(ops: readonly string[], target: string, caller: string, now: number) {
     const open = this.sql.exec<{ id: string }>(
       `SELECT id FROM request_parents WHERE closed IS NULL AND caller=?
-        AND json_extract(frozen,'$.op')=? AND json_extract(frozen,'$.target')=?`,
+        AND json_extract(frozen,'$.op') IN (SELECT value FROM json_each(?)) AND json_extract(frozen,'$.target')=?`,
       caller,
-      op,
+      JSON.stringify(ops),
       target,
     );
     for (const { id } of open.toArray()) this.stale(id, now);

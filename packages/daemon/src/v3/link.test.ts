@@ -3,7 +3,7 @@ import { ReachTable, linkTarget } from "./link.ts";
 import { C } from "./testkit.ts";
 
 const reachOf = (address: string) => {
-  const reach = new ReachTable();
+  const reach = new ReachTable(() => true);
   reach.replace([{ cardId: C("peer"), machineId: "m2", address }]);
   return reach;
 };
@@ -33,7 +33,7 @@ describe("linkTarget (the direct path)", () => {
 
 describe("linkTarget (Sessions)", () => {
   it("reaches the session host of a place for its session path, and nothing else", () => {
-    const reach = new ReachTable();
+    const reach = new ReachTable(() => true);
     const url = (path: string) => new URL(`http://link${path}`);
     expect(linkTarget(reach, url("/m1/session?pass=abc"), "https", "example.com")).toEqual({
       cardId: null,

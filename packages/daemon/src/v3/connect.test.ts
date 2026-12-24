@@ -183,7 +183,7 @@ async function setup(
   const policy = new MachinePolicy({
     grants,
     access,
-    reach: new ReachTable(),
+    reach: new ReachTable(() => true),
     close: () => {},
     sync: async () => {},
     log: () => {},
@@ -1058,7 +1058,7 @@ it("reports application only once the whole lease lands, and ignores a stale one
   let failed = false;
   const grants = new GrantTable(),
     access = new AccessTable(),
-    reach = new ReachTable();
+    reach = new ReachTable(() => true);
   const policy = new MachinePolicy({
     grants,
     access,

@@ -821,7 +821,7 @@ export class Connection {
     expectedRev?: string | null,
     scope: StateScope = "machine",
   ): Promise<void> {
-    if (this.#phase !== "accepted") return Promise.reject(new Error("the daemon is not connected to kitshn"));
+    if (this.#phase !== "accepted") return Promise.reject(new LinkClosedError());
     const requestId = `r${this.#nextRequest++}`;
     return new Promise((resolve, reject) => {
       this.#requests.set(requestId, { resolve, reject });
@@ -884,8 +884,7 @@ export class Connection {
     this.#unsubscribe();
     for (const controller of this.#calls) controller.abort();
     this.#calls.clear();
-    for (const pending of this.#requests.values())
-      pending.reject(new Error("the connection to kitshn closed"));
+    for (const pending of this.#requests.values()) pending.reject(new LinkClosedError());
     this.#requests.clear();
     for (const pending of this.#redeems.values()) pending.reject(new LinkClosedError());
     this.#redeems.clear();
@@ -913,6 +912,34 @@ export async function redeemOverLink(
       }
     if (Date.now() >= end)
       throw new Error("this machine has no connection to kitshn, so it cannot check the Pass");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+}
+
+/** A plugin waits this long for a connection that a deploy of kitshn dropped. */
+export const STATE_WAIT_MS = 10_000;
+
+/**
+ * Writes the state of a plugin on the current connection, or on the next one until `end`. A write that names its
+ * revision and lost its answer is not sent again: kitshn could have it, and would refuse the second one. Nor is one
+ * whose plugin is `gone`: it had no answer, so it writes again when it is back, and the old one must not come later.
+ */
+export async function setStateOverLink(
+  link: () => Pick<Connection, "accepted" | "setState"> | null,
+  write: Parameters<Connection["setState"]>,
+  end: number,
+  gone: () => boolean = () => false,
+): Promise<void> {
+  for (;;) {
+    if (gone()) throw new Error("the plugin closed its socket");
+    const connection = link();
+    if (connection?.accepted)
+      try {
+        return await connection.setState(...write);
+      } catch (error) {
+        if (!(error instanceof LinkClosedError) || write[2] !== undefined) throw error;
+      }
+    if (Date.now() >= end) throw new Error("the daemon is not connected to kitshn");
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
 }

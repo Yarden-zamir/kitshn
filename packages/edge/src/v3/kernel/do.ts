@@ -804,10 +804,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     };
     return {
       ...requests,
-      start: (...call) => requests.start(...call).finally(push),
-      ask: (...call) => {
+      gate: (...call) => {
         try {
-          return requests.ask(...call);
+          return requests.gate(...call);
         } finally {
           push();
         }

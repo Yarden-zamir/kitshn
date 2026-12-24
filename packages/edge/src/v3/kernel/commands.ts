@@ -15,12 +15,7 @@ import {
 } from "@kitshn/core";
 import { replacedBy } from "./ask-state.ts";
 import { getAsk, getMember, identityEnabled } from "../db/store.ts";
-import {
-  currentIdentity,
-  operationReference,
-  projectIdentity,
-  isMapOperation,
-} from "./operation-references.ts";
+import { currentIdentity, operationReference, projectIdentity } from "./operation-references.ts";
 import type { Caller, OpOutcome, PluginRun } from "./op.ts";
 
 export class CommandError extends Error {
@@ -98,16 +93,14 @@ export async function commandStatus(
         )
         .toArray()[0];
       if (request) {
-        if (isMapOperation(link.op)) {
-          const reference = operationReference(sql, link.id);
-          if (
-            !reference ||
-            caller.cause ||
+        const reference = operationReference(sql, link.id);
+        if (
+          reference &&
+          (caller.cause ||
             !currentIdentity(sql, reference.identity) ||
-            canonicalJson(reference.identity) !== canonicalJson(projectIdentity(caller))
-          )
-            throw new CommandError("not-found", "No receipt for this request.");
-        }
+            canonicalJson(reference.identity) !== canonicalJson(projectIdentity(caller)))
+        )
+          throw new CommandError("not-found", "No receipt for this request.");
         if (request.closed === "consumed" && request.outcome)
           return success({
             id: link.id,
@@ -212,6 +205,11 @@ export class Command {
         "refused",
         "This request already has an Ask. Read it before taking further action.",
       );
+  }
+
+  /** The call names the request that it runs on, so nothing else may let it run. */
+  goesOnWith(id: string) {
+    this.linkedAsk ??= id;
   }
 
   /** The run on its approval was taken back completely, so the next Ask of this request starts from nothing. */
