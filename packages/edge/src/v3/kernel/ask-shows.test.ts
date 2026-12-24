@@ -314,7 +314,6 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
     "action.run.secrets",
     "card.create.notes",
     "cf-app.deploy.compatibilityFlags",
-    "deploy.start.proxyAliases",
     "exec.run.env",
     "exec.run.secrets",
     "github.dispatch.inputs",

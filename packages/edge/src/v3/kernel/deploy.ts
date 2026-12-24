@@ -510,6 +510,9 @@ const StartInput = Schema.Struct({
   hostAccess: Schema.optionalKey(HostAccessInput),
 });
 type StartInput = typeof StartInput.Type;
+const activeRelease = (config: Readonly<Record<string, unknown>> | undefined) =>
+  Option.getOrNull(Schema.decodeUnknownOption(CardDeployStateSchema)(config?.["deploy"]))?.activeRelease ??
+  null;
 /**
  * What a Compose deploy compares until its app is live: the machine and its computer, the Room, the way in, the release,
  * and the settings that a deploy writes to the card. `release`: another one than the card names.
@@ -519,8 +522,7 @@ export function liveOf(sql: SqlStorage, cardId: CardId, release?: string | null)
   const card = graph.cards.get(cardId);
   if (card === undefined) return null;
   const config = card.capabilities.workload?.config ?? {};
-  const deployed = Schema.decodeUnknownOption(CardDeployStateSchema)(config["deploy"]);
-  const active = release === undefined ? (Option.getOrNull(deployed)?.activeRelease ?? null) : release;
+  const active = release === undefined ? activeRelease(config) : release;
   const proxies = proxyLinks(graph, card).map(({ toCardId, config }) => [toCardId, config["alias"] ?? null]);
   const place = [card.placeId, computerOf(graph, card.placeId), card.roomId, workloadIngress(graph, card)];
   const settings = [cardHostnames(card), hostAccessIn(config), proxies];
@@ -1897,7 +1899,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           startable(input, caller);
           const running = await workedOn(input.cardId, caller.memberId);
           const { key: _key, ...plan } = input;
-          return { plan, live: liveOf(sql, input.cardId), running };
+          const { files, commit: _commit, ...bundle } = input.bundle;
+          return {
+            plan,
+            live: liveOf(sql, input.cardId),
+            version: activeRelease(store.getCard(sql, input.cardId)?.capabilities.workload?.config),
+            content: files ?? bundle,
+            // The one who deploys sends them to the machine directly.
+            ...(Array.isArray(bundle["envNames"]) && bundle["envNames"].length === 0 ? {} : { values: null }),
+            running,
+          };
         },
         requires: (input) =>
           startNeeds(input).map(({ op, ...need }): Need => (op === START_OP ? need : { ...need, op })),

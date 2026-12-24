@@ -5,6 +5,7 @@ import {
   buildGraph,
   cardTarget,
   inputLines,
+  labeledLines,
   askText,
   renderAsk,
   said,
@@ -20,12 +21,14 @@ import { describe, expect, it } from "vitest";
 import type { ActiveConfig } from "@kitshn/core/active-site";
 import { M, card, onCard, onRoom, room, wire, world } from "../../../../core/src/testkit.ts";
 import { demoCallAsks } from "../../../../ui/src/ask/demo-calls.ts";
+import { demoChangeAsks } from "../../../../ui/src/ask/demo-changes.ts";
 import { demoDeployAsks } from "../../../../ui/src/ask/demo-deploy.ts";
 import { demoReleaseAsks } from "../../../../ui/src/ask/demo-releases.ts";
 import { contracts } from "../../../scripts/operations.ts";
 import { configureNeeds } from "../plugins/site-config.ts";
 import { SERVES_NOTHING, releaseLines, releaseTitle, type ReleaseView } from "../plugins/release-shows.ts";
 import { classified, decisionOf, proposedEffects, requirementsText, type AskSpec } from "./asks.ts";
+import { changedLines } from "./version-lines.ts";
 
 interface Contract {
   readonly input: Schema.Decoder<{ readonly cardId: string }>;
@@ -376,5 +379,49 @@ describe("the demo releases", () => {
       spots: [{ at: command.indexOf(label), length: label.length, is: "card" }],
       decision: decisionOf(classified(lines, { undo, access }) as never),
     });
+  });
+});
+
+const KEYS =
+  "API_URL CACHE_TTL CURRENCY DEFAULT_LANGUAGE FEATURE_CARDS FEATURE_GIFTS FEATURE_WISHLIST IMAGE_HOST LOG_LEVEL MAIL_FROM MAX_CART_ITEMS PAGE_SIZE PAYMENT_MODE REGION RETURN_DAYS SEARCH_URL SHIPPING_ZONES SUPPORT_MAIL TAX_REGION THEME".split(
+    " ",
+  );
+const hidden = (keys: readonly string[]) => Object.fromEntries(keys.map((key) => [key, "hidden"]));
+const SHOP = {
+  module: "export default {}",
+  hostnames: ["shop.example.com"],
+  crons: ["0 3 * * *"],
+  vars: hidden(KEYS),
+  secrets: hidden(["MAIL_PASSWORD", "PAYMENT_KEY", "SESSION_KEY"]),
+  kv: ["CARTS"],
+};
+/** What each deploy sends besides what runs. */
+const CHANGES: Readonly<Record<string, object>> = {
+  "ask-worker-changes": {
+    module: "export default { changed: true }",
+    crons: ["0 3 * * *", "0 15 * * *"],
+    vars: hidden([...KEYS.filter((key) => key !== "FEATURE_WISHLIST"), "FEATURE_REVIEWS"]),
+    compatibilityDate: "2026-12-01",
+  },
+  "ask-worker-same": {},
+};
+const changes = demoChangeAsks(Date.UTC(2026, 11, 21, 12));
+describe("the demo deploys to an app that runs", () => {
+  it("covers each deploy", () => {
+    expect(changes.map(({ id }) => id)).toEqual(Object.keys(CHANGES));
+  });
+  it.each(changes)("$id says what the Worker says", (ask) => {
+    const op = ops[ask.op]!;
+    const says = (more: object) => {
+      const input = Schema.decodeUnknownSync(op.input)({ cardId: ask.card!.id, ...SHOP, ...more });
+      return {
+        lines: labeledLines(op, input, names, false),
+        content: JSON.stringify({ ...SHOP, ...more }.module),
+      };
+    };
+    const now = says(CHANGES[ask.id]!);
+    expect(ask.decision.lines).toEqual(
+      changedLines(says({}), now, now.lines).map(({ text, kind }) => ({ text, kind })),
+    );
   });
 });

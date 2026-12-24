@@ -29,6 +29,9 @@ export class FakeWorkers implements CloudflareApi {
     this.scripts.set(script, { deployment: `deployment-${n}`, version, tag, module, metadata });
   }
 
+  /** Whether visitors get two versions at once, half of them each. */
+  split = false;
+
   /** An upload that waits for the files with these names. */
   session(jwt: string, names: readonly string[] = []) {
     this.sessions.set(jwt, names);
@@ -69,7 +72,14 @@ export class FakeWorkers implements CloudflareApi {
     if (!script) throw new CloudflareError(404, "This Worker does not exist.");
     if (rest === "deployments")
       return {
-        deployments: [{ id: script.deployment, versions: [{ percentage: 100, version_id: script.version }] }],
+        deployments: [
+          {
+            id: script.deployment,
+            versions: this.split
+              ? [script.version, "another"].map((version_id) => ({ percentage: 50, version_id }))
+              : [{ percentage: 100, version_id: script.version }],
+          },
+        ],
       };
     if (rest === `versions/${script.version}`)
       return { annotations: script.tag === undefined ? {} : { "workers/tag": script.tag } };

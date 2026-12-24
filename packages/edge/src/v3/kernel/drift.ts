@@ -16,6 +16,7 @@ import {
 import type { EnvBindings } from "../../../../kitshn/src/v3/env.ts";
 import { conventionStore } from "../../../../kitshn/src/v3/env-rules.ts";
 import * as store from "../db/store.ts";
+import { dropVersionLines, keepVersionLines, type Says } from "./version-lines.ts";
 import { kernelProdEnv, type StoresConfig } from "../plugins/stores.ts";
 
 export const ENV_FINGERPRINT_KIND = "deploy-env-fp";
@@ -110,11 +111,19 @@ export interface DriftDeps {
  * A deploy, rollback or redeploy of `cardId` succeeded: store its fingerprint and clear its drift. With `deploy`, the
  * release that runs now goes to `deploy` of the workload config.
  */
-export async function deployed(deps: DriftDeps, cardId: CardId, deploy: DeployMeta | null): Promise<void> {
+export async function deployed(
+  deps: DriftDeps,
+  cardId: CardId,
+  deploy: DeployMeta | null,
+  says?: Says,
+): Promise<void> {
   const { sql } = deps;
-  const card = appCard(sql, cardId);
-  if (card === null) return;
-  const fingerprint = deps.stores === null ? null : await currentFingerprint(deps.stores, cardId);
+  const card = store.getCard(sql, cardId);
+  if (card === null || !isAppCard(card)) return;
+  const fingerprint =
+    deps.stores === null || appCard(sql, cardId) === null
+      ? null
+      : await currentFingerprint(deps.stores, cardId);
   if (fingerprint !== null) writeFingerprint(sql, cardId, fingerprint);
   const changed = store.patchCapabilityConfig(sql, cardId, "workload", (config) => {
     const { configDrift: _drift, ...next } = config;
@@ -128,6 +137,7 @@ export async function deployed(deps: DriftDeps, cardId: CardId, deploy: DeployMe
     };
     return { ...next, deploy: state as unknown as JsonObject };
   });
+  if (deploy && says) keepVersionLines(sql, cardId, deploy.releaseTag, says);
   if (changed) deps.changed();
 }
 
@@ -138,6 +148,7 @@ export async function deployed(deps: DriftDeps, cardId: CardId, deploy: DeployMe
 export function removed(deps: DriftDeps, cardId: CardId): void {
   const { sql } = deps;
   store.deletePluginKv(sql, ENV_FINGERPRINT_KIND, cardId);
+  dropVersionLines(sql, cardId);
   const card = store.getCard(sql, cardId);
   if (card === null || !isAppCard(card)) return;
   const changed = store.patchCapabilityConfig(sql, cardId, "workload", (config) => {

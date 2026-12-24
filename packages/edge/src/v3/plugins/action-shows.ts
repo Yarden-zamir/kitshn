@@ -17,6 +17,7 @@ import {
   spanText,
   targetOf,
   type AskNames,
+  type InputLine,
   type Said,
 } from "@kitshn/core";
 import {
@@ -265,8 +266,10 @@ export const allActions = parts((actions: Actions | null | undefined, input: unk
   const { lines, gone, same } = actionChanges(before, after, input, names);
   const kept = stays(same.length === 0 ? [] : [said`the Actions ${same}`]);
   const says = [...lines, ...(gone.length === 0 ? [] : [deciding(said`Removes the Actions: ${gone}`)])];
-  if (actions === undefined || says.length > 0) return [...says, ...kept];
-  return kept.length === 0
-    ? [deciding(said`The app has no Actions after this.`)]
-    : [deciding(said`Changes no Action.`), ...kept];
+  const compared = (all: readonly InputLine[], how: "same" | "change") =>
+    all.map((each) => ({ ...each, compared: how }));
+  if (actions === undefined || says.length > 0)
+    return [...compared(says, "change"), ...compared(kept, "same")];
+  const none = kept.length === 0 ? said`The app has no Actions after this.` : said`Changes no Action.`;
+  return compared([deciding(none), ...kept], "same");
 });
