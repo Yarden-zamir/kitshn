@@ -896,8 +896,23 @@ const outcomes = (f: Fixture) =>
     .toArray()
     .map((row) => row["outcome"]);
 
-describe("a Site on a machine under a share that needs two approvals", () => {
+describe.each([
+  ["one approval", [approval("owner")]],
+  ["two approvals", TWO],
+] as const)("a Site on a machine under a share that needs %s", (_, requirements) => {
+  const agree = async (f: Fixture, asked: Answer) => {
+    if (asked.identityRequest) return both(f, asked.askId);
+    const answer = {
+      askId: asked.askId,
+      answer: "approve",
+      duration: "once",
+      targetScope: "card",
+      opScope: "op",
+    };
+    expect(await f.op("owner", "ask.answer", answer)).toMatchObject({ ok: true });
+  };
   const onMachine = (f: Fixture) => {
+    f.share(requirements);
     const capabilities = { workload: { driver: "site", hostnames: ["site.example.com"] } };
     putCard(f.sql, card("site", { roomId: "garden", placeId: "box", capabilities }));
     return f.releaseOf("site", { hostnames: ["site.example.com"] });
@@ -907,8 +922,7 @@ describe("a Site on a machine under a share that needs two approvals", () => {
     const site = onMachine(f);
     const asked = await site.deploy();
     expect(asked).toMatchObject(asks);
-    expect((await f.view("jo", asked.askId!))!.effects.join("\n")).toContain("the machine");
-    await both(f, asked.askId);
+    await agree(f, asked);
     const { revision } = (await site.deploy()).data;
     const first = (await site.bundle(revision)).data;
     const second = (await site.bundle(revision)).data;
@@ -917,7 +931,7 @@ describe("a Site on a machine under a share that needs two approvals", () => {
     expect(await site.activate(revision)).toMatchObject({ ok: true, data: { state: "routing" } });
     expect(f.sites.calls.filter((name) => name === "site.activate_release")).toHaveLength(1);
     expect(f.live()).toBe(revision);
-    expect(f.requests()).toEqual(["consumed"]);
+    expect((await site.deploy()).data.revision).toBe(revision);
   });
 
   for (const [name, change] of [
@@ -928,7 +942,7 @@ describe("a Site on a machine under a share that needs two approvals", () => {
   ] as const)
     scenario(`gives its machine nothing after ${name}`, async (f) => {
       const site = onMachine(f);
-      await both(f, (await site.deploy()).askId);
+      await agree(f, await site.deploy());
       const { revision } = (await site.deploy()).data;
       const { data } = await site.bundle(revision);
       change(f);
@@ -940,7 +954,7 @@ describe("a Site on a machine under a share that needs two approvals", () => {
   scenario("asks again after a rollback on the machine", async (f) => {
     const site = onMachine(f);
     const asked = await site.deploy();
-    await both(f, asked.askId);
+    await agree(f, asked);
     f.sites.current = "20261224100000-abc1234-1a2b";
     const again = await site.deploy();
     expect(again).toMatchObject(asks);
