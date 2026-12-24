@@ -1487,9 +1487,8 @@ describe.each(["direct", "daemon"])("a command that outlives its token (%s)", (w
       ok: true,
       data: { out: "", err: "", next: { out: 0, err: 0 }, done },
     });
-    const map = { ok: true, data: { places: [], cards: [], rooms: [] } };
     const job = { ok: true, data: { jobId: "j1", state: "succeeded", exitCode: 0 } };
-    const m = await agent([map, output(false), output(true), job], steps);
+    const m = await agent([output(false), output(true), job], steps);
     steps.push(async () => {
       m.pass(ATTEST_DEFAULT_TTL_MS + 1);
       await m.renew();
