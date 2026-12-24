@@ -56,7 +56,11 @@ function daemon(body: string, data = tempFolder()) {
     const { stdout } = spawnSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf8" });
     for (const line of stdout.split("\n")) {
       const [pid, parent] = line.trim().split(/\s+/).map(Number);
-      if (parent === child.pid) process.kill(pid!, "SIGKILL");
+      try {
+        if (parent === child.pid) process.kill(pid!, "SIGKILL");
+      } catch {
+        // It ended by itself just now.
+      }
     }
     child.kill("SIGKILL");
   });

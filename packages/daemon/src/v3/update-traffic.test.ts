@@ -28,6 +28,7 @@ import { isolatedEnv } from "./binary-fixture.ts";
 import {
   CONNECT_PING,
   CONNECT_PONG,
+  type DaemonV3Message,
   V3_PROTOCOL,
   decodeDaemonMessage,
   decodeWorkerMessage,
@@ -112,12 +113,14 @@ async function otherMachine(ports: Record<CardName, number>, key: string, cert: 
   servers.push(server);
 }
 
-/** kitshn, as far as one machine with one app sees it. */
+type OpAnswer = Extract<DaemonV3Message, { type: "result" }>;
+/** kitshn, as far as one machine sees it. */
 async function kitshn() {
   const key = await newMachineKey();
   const fingerprint = await fingerprintOf(key.x);
   const versions: string[] = [];
   const results: Array<{ ok: boolean; output: string }> = [];
+  const answers = new Map<string, (answer: OpAnswer) => void>();
   let socket: ServerWebSocket<unknown> | null = null;
   let revision = 0;
   const send = (message: object) => {
@@ -183,6 +186,8 @@ async function kitshn() {
             each.kind === "tunnel" ? [{ cardId: each.cardId, hostname: each.hostname }] : [],
           );
           send({ type: "exposure-result", plugin: message.plugin, accepted, dropped: [] });
+        } else if (message.type === "result") {
+          answers.get(message.id)?.(message);
         } else if (message.type === "jobResult") {
           results.push(message.result);
           send({ type: "result-ack", id: message.id });
@@ -192,7 +197,19 @@ async function kitshn() {
   });
   servers.push({ close: () => server.stop(true) });
   let job = 0;
+  /** What kitshn does for a person who runs an op on the machine. */
+  const op = async (name: string, input: object = {}) => {
+    const id = `op${++job}`;
+    const { promise, resolve } = Promise.withResolvers<OpAnswer>();
+    answers.set(id, resolve);
+    const caller = { leafId: "owner", verifier: "person", externalId: "owner@example.com" };
+    send({ type: "op", id, op: name, cardId: "bot", caller, input });
+    const answer = await Promise.race([promise, Bun.sleep(10_000).then(() => null)]);
+    if (answer?.ok !== true) throw new Error(`${name}: ${answer === null ? "no answer" : answer.error}`);
+    return answer.data;
+  };
   return {
+    op,
     url: `http://127.0.0.1:${server.port}`,
     key,
     versions,
@@ -511,6 +528,21 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
         const helper = helpers();
         expect(helper).toHaveLength(1);
 
+        const secret = "a-secret-of-the-app";
+        await server.op("service.apply", {
+          command: ["sh", "-c", 'i=0; while :; do i=$((i+1)); echo "line $i $TOKEN"; sleep 0.02; done'],
+          env: { TOKEN: secret },
+          secretKeys: ["TOKEN"],
+        });
+        const statusOfApp = async () =>
+          (
+            (await server.op("service.status")) as {
+              status: { state: string; pid: number; restarts: number };
+            }
+          ).status;
+        const app1 = await statusOfApp();
+        expect(app1).toMatchObject({ state: "running", restarts: 0 });
+
         const refusedBefore = plugin.refused.length;
         const asked = PACES.flatMap((pace) => [
           ask("mesh", pace, get({ ...mesh, agent: false }), stop.signal),
@@ -539,6 +571,13 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
           expect([name, closed, wrong, got]).toEqual([name, null, [], sent]);
           expect(sent).toBeGreaterThan(200);
         }
+        // The app of `service()` is the same process as in the beginning, and wrote each line once.
+        expect(await statusOfApp()).toEqual(app1);
+        const lines = readFileSync(join(data, "apps", "bot", "logs", "service.masked.log"), "utf8").split(
+          "\n",
+        );
+        expect(lines.length).toBeGreaterThan(100);
+        expect(lines.slice(0, -1)).toEqual(lines.slice(0, -1).map((_, at) => `line ${at + 1} [secret]`));
         // One process had all streams to the other machine, over every version, and it is still the first one.
         expect(helpers()).toEqual(helper);
         expect(readdirSync(data).filter((name) => name.startsWith("h."))).toHaveLength(1);
@@ -563,6 +602,9 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
         // A stop still ends it, and T3 takes the missing file for "no daemon".
         daemon.kill("SIGTERM");
         const [code] = await once(daemon, "exit");
+        expect(spawnSync("ps", ["-o", "stat=", "-p", String(app1.pid)], { encoding: "utf8" }).stdout).toBe(
+          "",
+        );
         expect([code, existsSync(pluginSocket)]).toEqual([0, false]);
       } catch (error) {
         console.log(log, JSON.stringify([server.versions, server.results]));
