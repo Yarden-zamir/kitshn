@@ -2,7 +2,8 @@
 # Runs scripts/checks.ts on a Mac of the owner, for `kitshn / checks` (docs/v3/WORKFLOW.md). It brings its own Node,
 # pnpm, Bun and Chromium, because the service of kitshn has another PATH. Bash 3.2 of macOS runs this.
 #
-# The real kitshn runs on the same Mac. So the checks get an empty home, and macOS keeps them out of the real one.
+# The real kitshn runs on the same Mac. So the checks get an empty home, and macOS keeps them out of the real one. That
+# stops a test that goes wrong, and not a person: whoever can push a branch here can also change this script.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 checkout="$(pwd -P)"
@@ -51,8 +52,8 @@ profile='(version 1)
 (allow file-read-data process-exec* (subpath (param "CACHE")) (subpath (param "GIT")))
 (allow file-read-data (subpath (string-append (param "HOME") "/Library/Fonts")))
 (allow file-read-data process-exec* network-outbound (subpath (param "CHECKOUT")))
-(allow file-write* (regex #"^/private/tmp/pnpm-[a-z-]+-locks") (subpath "/dev") (subpath "/private/var/folders") (subpath (param "WORK"))
-  (subpath (param "PNPM")) (subpath (param "BROWSERS")) (subpath (param "CHECKOUT")))
+(allow file-write* (regex #"^/private/tmp/pnpm-[a-z-]+-locks") (subpath "/dev") (subpath "/private/var/folders")
+  (subpath (param "WORK")) (subpath (param "PNPM")) (subpath (param "BROWSERS")) (subpath (param "CHECKOUT")))
 (allow signal (target same-sandbox))
 (deny process-exec* (literal "/usr/bin/security") (literal "/bin/launchctl"))
 (deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))'
