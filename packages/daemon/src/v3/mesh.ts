@@ -433,7 +433,7 @@ export async function serveMesh(
   };
   const listenOn = (host: string, listenPort: number) => {
     const entry = linkListener(resolveRequest, { ...options, admit });
-    return listen(entry.listener, { host, port: listenPort }, entry.requests).then(
+    return listen(entry.listener, { host, port: listenPort }, entry.lasting).then(
       () => {
         entry.listener.on("error", (error: Error) =>
           options.log(`the loopback mesh (${host}) failed: ${errorText(error)}`),
@@ -895,11 +895,11 @@ export class CardMeshSockets {
     path: string,
     resolve: Parameters<typeof linkListener>[0],
   ): Promise<{ readonly path: string; readonly stop: () => void }> {
-    const { listener, requests, stop } = linkListener(resolve, this.#listenerOptions(cardId));
+    const { listener, lasting, stop } = linkListener(resolve, this.#listenerOptions(cardId));
     // Bind under umask 0111 (0777 & ~0111 = 0666) instead of calling chmodSync after listen, so no symlink race can chmod another file.
     const priorUmask = process.umask(0o111);
     try {
-      await listen(listener, { path }, requests);
+      await listen(listener, { path }, lasting);
       listener.on("error", (error: Error) =>
         this.#options.log(`the mesh socket of ${cardId} failed: ${errorText(error)}`),
       );
@@ -917,7 +917,7 @@ export class CardMeshSockets {
     const scheme = this.#options.scheme ?? "https";
     const kept = again ? this.#kept[cardId] : undefined;
     const secret = kept?.secret ?? randomBytes(32).toString("base64url");
-    const { listener, requests, stop } = linkListener(
+    const { listener, lasting, stop } = linkListener(
       (request) =>
         this.#signed(
           cardId,
@@ -926,7 +926,7 @@ export class CardMeshSockets {
       this.#listenerOptions(cardId),
     );
     try {
-      await listen(listener, { host: "127.0.0.1", port: kept?.port ?? 0 }, requests);
+      await listen(listener, { host: "127.0.0.1", port: kept?.port ?? 0 }, lasting);
       listener.on("error", (error: Error) =>
         this.#options.log(`the proxy bridge of ${cardId} failed: ${errorText(error)}`),
       );

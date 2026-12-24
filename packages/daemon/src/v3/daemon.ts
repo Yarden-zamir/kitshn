@@ -536,15 +536,16 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     log,
   );
 
+  const until = opening(options.openingMs);
   const lanDoors = new LanDoors({
     allows: (id, port) => grants.get(id)?.lanPort === port,
     localService: (cardId) => host.localService(cardId),
     log,
+    until,
   });
   grants.validUntil = 0;
   const access = new AccessTable();
   const reach = new ReachTable();
-  const until = opening(options.openingMs);
   const states = new PluginStates();
   const exposures = new ExposureOutcomes();
   exposures.onChange((plugin, outcome) => {

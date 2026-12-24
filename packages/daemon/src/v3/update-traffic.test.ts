@@ -26,7 +26,11 @@ import {
 import { until } from "./testkit.ts";
 
 const [FIRST, BROKEN, SECOND] = ["111111111111", "bad000000bad", "222222222222"] as const;
-const HOST = "app.example.com";
+const HOSTS = { app: "app.example.com", t3: "t3.example.com" };
+type CardName = keyof typeof HOSTS;
+const CARDS = Object.keys(HOSTS) as CardName[];
+/** The real one, as a machine runs it. */
+const T3 = ["--yes", "t3@0.1.17"];
 const PLUGIN = "t3code";
 /** A request every 200 ms, as #926 asks, and quick ones that also meet the short moments. */
 const PACES = [200, 10];
@@ -85,11 +89,15 @@ async function kitshn() {
   };
   const policy = () => {
     const issuedAt = Date.now();
-    const local = { cardId: "app", machineId: "m1", address: HOST, slug: "app", local: true };
-    const own = { cardId: "app", public: true, tunnelHosts: [HOST], capabilities: [`external:${PLUGIN}`] };
     send({
       type: "grants",
-      tables: [{ ...own, rows: [] }],
+      tables: CARDS.map((cardId) => ({
+        cardId,
+        public: true,
+        tunnelHosts: [HOSTS[cardId]],
+        capabilities: [`external:${PLUGIN}`],
+        rows: [],
+      })),
       hash: String(++revision),
       places: [],
       policy: {
@@ -98,7 +106,13 @@ async function kitshn() {
         expiresAt: issuedAt + 120_000,
         teamDomain: null,
         cards: [],
-        peers: [local],
+        peers: CARDS.map((slug) => ({
+          cardId: slug,
+          machineId: "m1",
+          address: HOSTS[slug],
+          slug,
+          local: true,
+        })),
         transitions: [],
         revoked: [],
       },
@@ -154,11 +168,15 @@ async function kitshn() {
 }
 
 /** T3, as the daemon sees it: it comes back as soon as its socket closes. */
-function t3(port: number, stop: AbortSignal) {
+function plugged(ports: Record<CardName, number>, stop: AbortSignal) {
   const seen = { refused: [] as string[], lists: [] as unknown[] };
   const register = { type: "register", id: "r", plugin: PLUGIN, version: "1.0.0", ops: [] };
-  const service = { kind: "port", port };
-  const exposures = [{ kind: "tunnel", cardId: "app", hostname: HOST, service }];
+  const exposures = CARDS.map((cardId) => ({
+    kind: "tunnel",
+    cardId,
+    hostname: HOSTS[cardId],
+    service: { kind: "port", port: ports[cardId] },
+  }));
   const start = () => {
     if (stop.aborted) return;
     const socket = connect(pluginSocket);
@@ -216,6 +234,63 @@ const get = (options: RequestOptions) => () =>
     call.on("error", (error) => resolve(String(error)));
     call.end();
   });
+/** Starts a T3 server with a folder of its own, and gets a login for it. */
+async function t3Server() {
+  const free = createHttp();
+  const port = await portOf(free);
+  await new Promise((resolve) => free.close(resolve));
+  const env = { ...isolatedEnv(home), T3CODE_HOME: join(home, "t3"), T3CODE_NO_BROWSER: "1" };
+  const args = [...T3, "serve", "--host", "127.0.0.1", "--port", String(port)];
+  const running = spawn("npx", args, { cwd: home, env, stdio: "ignore", detached: true });
+  servers.push({ close: () => process.kill(-running.pid!, "SIGKILL") });
+  for (let up = false, tries = 0; !up; await Bun.sleep(250)) {
+    if (++tries > 480) throw new Error("the T3 server did not start");
+    up = await fetch(`http://127.0.0.1:${port}/`).then(
+      () => true,
+      () => false,
+    );
+  }
+  const login = [...T3, "auth", "session", "issue", "--token-only"];
+  const token = execFileSync("npx", login, { cwd: home, env, encoding: "utf8", stdio: "pipe" }).trim();
+  return { port, token };
+}
+
+/** A WebSocket that sends a line each 10 ms and notes each answer that is not the next one. */
+async function talk(
+  name: string,
+  url: string,
+  host: string,
+  line: (n: number) => string,
+  answer: (n: number) => string,
+) {
+  const seen = { name, sent: 0, got: 0, wrong: [] as string[], closed: null as string | null, longestMs: 0 };
+  const socket = new WebSocket(url, { headers: { host } } as never);
+  let last = performance.now();
+  socket.onclose = ({ code, reason }) => (seen.closed = `${code} ${reason}`);
+  socket.onmessage = ({ data: text }) => {
+    seen.longestMs = Math.round(Math.max(seen.longestMs, performance.now() - last));
+    last = performance.now();
+    if (String(text) !== answer(seen.got++)) seen.wrong.push(String(text).slice(0, 200));
+  };
+  // One line and its answer, so nothing is counted that never worked.
+  await until(() => socket.readyState === WebSocket.OPEN || seen.closed !== null, name, 10_000);
+  if (seen.closed === null) socket.send(line(seen.sent++));
+  await until(() => seen.got === 1 || seen.closed !== null, `the first answer of ${name}`, 10_000);
+  if (seen.closed !== null) throw new Error(`${name} closed at once: ${seen.closed}`);
+  last = performance.now();
+  const timer = setInterval(() => socket.send(line(seen.sent++)), 10);
+  return {
+    seen,
+    async end() {
+      clearInterval(timer);
+      await until(() => seen.got >= seen.sent || seen.closed !== null, `the last answers of ${name}`, 10_000);
+      const closed = seen.closed;
+      socket.close();
+      return { ...seen, closed };
+    },
+  };
+}
+
 /** What `kitshn status` asks for, on a connection of its own. The daemon answers every open one before the switch. */
 const status = () =>
   new Promise<string>((resolve) => {
@@ -300,9 +375,10 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
           if (new URL(incoming.url).pathname === "/slow") await Bun.sleep(400);
           return new Response("here");
         },
-        websocket: { open: (ws) => void ws.send("open"), message: (ws, text) => void ws.send(text) },
+        websocket: { message: (ws, text) => void ws.send(text) },
       });
       servers.push({ close: () => app.stop(true) });
+      const t3 = await t3Server();
       const { proxy, cert } = await github(files);
       const server = await kitshn();
       const machine = { server: server.url, machineId: "m1", clientId: "id", clientSecret: "secret" };
@@ -338,7 +414,7 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
       };
       try {
         await wait(seesVersion(FIRST), "the first daemon");
-        const plugin = t3(app.port!, alone.signal);
+        const plugin = plugged({ app: app.port!, t3: t3.port }, alone.signal);
         await wait(() => plugin.lists.length > 0, "the registration of T3");
         const mesh = {
           host: "127.0.0.1",
@@ -346,18 +422,44 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
           headers: { host: `app.kitshn.localhost:${meshPort}` },
         };
         const gatePort = Number(readFileSync(join(data, "gate-port"), "utf8"));
-        const gate = { host: "127.0.0.1", port: gatePort, headers: { host: HOST } };
+        const gate = { host: "127.0.0.1", port: gatePort, headers: { host: HOSTS.app } };
         const agent = () => new Agent({ keepAlive: true, maxSockets: 1 });
         // Both ways answer before the updates begin.
         let last = "";
         for (const way of [mesh, gate])
           for (let tries = 0; (last = await get(way)()) !== "200 here"; await Bun.sleep(100))
             if (++tries > 100) throw new Error(`${JSON.stringify(way)}: ${last}`);
-        const ended: Array<{ at: number; clean: boolean }> = [];
-        const stream = new WebSocket(`ws://127.0.0.1:${meshPort}/live`, { headers: mesh.headers } as never);
-        stream.onclose = ({ wasClean }) => ended.push({ at: Date.now(), clean: wasClean });
-        await once(stream, "message");
-
+        const ways = [
+          { way: "mesh", port: meshPort, hostOf: (card: CardName) => `${card}.kitshn.localhost:${meshPort}` },
+          { way: "tunnel gate", port: gatePort, hostOf: (card: CardName) => HOSTS[card] },
+        ];
+        const talks = await Promise.all(
+          ways.flatMap(({ way, port, hostOf }) => {
+            const at = `127.0.0.1:${port}`;
+            const ticket = async () => {
+              const headers = { host: hostOf("t3"), authorization: `Bearer ${t3.token}` };
+              const asks = { method: "POST", headers };
+              const answer = await fetch(`http://${at}/api/auth/websocket-ticket`, asks);
+              const text = await answer.text();
+              if (!answer.ok) throw new Error(`no ticket of T3 through the ${way}: ${answer.status} ${text}`);
+              return encodeURIComponent((JSON.parse(text) as { ticket: string }).ticket);
+            };
+            const pong = JSON.stringify({ _tag: "Pong" });
+            return [
+              talk(`app, ${way}`, `ws://${at}/live`, hostOf("app"), String, String),
+              ticket().then((value) =>
+                talk(
+                  `T3, ${way}`,
+                  // Its clients name the protocol of its release.
+                  `ws://${at}/ws?orchestrationProtocol=2&wsTicket=${value}`,
+                  hostOf("t3"),
+                  () => JSON.stringify({ _tag: "Ping" }),
+                  () => pong,
+                ),
+              ),
+            ];
+          }),
+        );
         const refusedBefore = plugin.refused.length;
         const asked = PACES.flatMap((pace) => [
           ask("mesh", pace, get({ ...mesh, agent: false }), stop.signal),
@@ -376,12 +478,16 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
         const back = server.versions.length;
         await wait(() => server.versions.length > back, "the daemon before the broken one");
         expect(server.versions.at(-1)).toBe(FIRST);
-        // The stream ended, and its caller knows.
-        expect(ended).toHaveLength(1);
         await Bun.sleep(1000);
         server.update(SECOND);
         await wait(seesVersion(SECOND), "the new version");
         await Bun.sleep(3000);
+        const streams = await Promise.all(talks.map((each) => each.end()));
+        console.log(JSON.stringify(streams, null, 1));
+        for (const { name, sent, got, wrong, closed } of streams) {
+          expect([name, closed, wrong, got]).toEqual([name, null, [], sent]);
+          expect(sent).toBeGreaterThan(200);
+        }
         stop.abort();
         const seen = await Promise.all(asked);
         alone.abort();
@@ -391,7 +497,7 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
           expect(answers).toBeGreaterThan(10);
         }
         expect(plugin.refused.slice(refusedBefore)).toEqual([]);
-        for (const list of plugin.lists) expect(list).toMatchObject([{ cardId: "app" }]);
+        for (const list of plugin.lists) expect(list).toMatchObject(CARDS.map((cardId) => ({ cardId })));
         // The service manager saw no end, and nothing that ended stays in the process table.
         expect(daemon.exitCode).toBeNull();
         const left = () =>

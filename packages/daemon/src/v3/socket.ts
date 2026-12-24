@@ -995,7 +995,7 @@ export function servePlugins(
     // Bind synchronously under umask 0077 and restore immediately so umask never spans async work.
     const prevUmask = !isPipe(path) && process.platform !== "win32" ? process.umask(0o077) : null;
     try {
-      listen(server, { path }, work).then(() => {
+      listen(server, { path }, { requests: work }).then(() => {
         if (!isPipe(path)) {
           try {
             // Lock to 0600 first, assign the group, then open to 0660 when requested.
