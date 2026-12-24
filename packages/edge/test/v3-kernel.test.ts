@@ -8388,28 +8388,31 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     });
     await inDb(object, (sql) => {
       putMeta(sql, VAPID_META_KEY, jwk);
-      // Both answer for acme, and the agent holds no Wire on the card.
+      // Both are in acme, and the agent holds no Wire on the card, so it can never say yes.
       deleteWire(sql, "w-agent-deployments");
       writeDevices(sql, "ana", [device("ana")]);
       writeDevices(sql, "agent", [device("agent")]);
     });
     expect((await op(object, shop, "secrets.set", storeSet)).status).toBe(202);
     const pushes = () => runInDurableObject(stub(object), (instance) => [...instance.pushes]);
-    await until(async () => (await pushes()).length === 2);
-    const pushed = new Map(
-      (await pushes()).map(({ endpoint, message }) => [
-        endpoint.split("/").at(-1),
-        (message as { title: string }).title,
-      ]),
-    );
-    expect(pushed.get("ana")).toMatch(/ wants to change the values in shop-vault$/);
-    expect(pushed.get("agent")).toMatch(/ wants to change the values in a card$/);
-    for (const who of ["ana", "agent"] as const) {
-      const bell = (await (await request(object, who, "/api/notifications")).json()) as {
+    await until(async () => (await pushes()).length > 0);
+    expect(await pushes()).toMatchObject([
+      {
+        endpoint: "https://push.example.com/ana",
+        message: { title: expect.stringMatching(/ wants to change the values in shop-vault$/) },
+      },
+    ]);
+    const bell = async (who: Who) => {
+      const { events } = (await (await request(object, who, "/api/notifications")).json()) as {
         events: { kind: string; title: string }[];
       };
-      expect(bell.events.find((event) => event.kind === "ask")?.title).toBe(pushed.get(who));
-    }
+      return events.find((event) => event.kind === "ask")?.title;
+    };
+    expect(await bell("ana")).toMatch(/ wants to change the values in shop-vault$/);
+    expect(await bell("agent")).toBeUndefined();
+    // kitshn asks everybody in the group when it cannot know who may say yes.
+    await inDb(object, (sql) => sql.exec("UPDATE asks SET spec=json_remove(spec,'$.answerable')"));
+    expect(await bell("agent")).toMatch(/ wants to change the values in a card$/);
   });
 
   it("reruns the waiting workflow run after any approved Ask of a GitHub Actions run", async () => {
