@@ -231,7 +231,6 @@ const get = (options: RequestOptions) => () =>
     call.on("error", (error) => resolve(String(error)));
     call.end();
   });
-<<<<<<< HEAD
 /** Starts a T3 server with a folder of its own, and gets a login for it. */
 async function t3Server() {
   const free = createHttp();
@@ -289,17 +288,12 @@ async function talk(
   };
 }
 
-/** What `kitshn status` asks for, on a connection of its own. */
-const status = () =>
-  new Promise<string>((resolve) => {
-=======
 /**
  * What `kitshn status` asks for, on a connection of its own. The daemon closes the open ones at the switch, and then
  * each client connects again. That must work at once.
  */
 const status = (again = true): Promise<string> =>
   new Promise((resolve) => {
->>>>>>> feat/update-keeps-sockets
     const client = connect(pluginSocket);
     client.on("connect", () => client.write(`${JSON.stringify({ type: "status", id: "s" })}\n`));
     client.once("data", () => (resolve("200 here"), client.destroy()));
