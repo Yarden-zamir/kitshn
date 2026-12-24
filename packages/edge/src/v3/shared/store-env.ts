@@ -476,6 +476,23 @@ export async function checkAppEnv(input: EnvCheckInput, stores: StoreView): Prom
   };
 }
 
+const resolvedFor = (
+  input: Omit<EnvCheckInput, "candidate" | "appKey" | "previews">,
+  key: string,
+  spec: Exclude<EnvSpec, { kind: "literal" }>,
+  stores: StoreView,
+  preview: boolean,
+) =>
+  resolveKey(
+    input.cardId,
+    key,
+    spec,
+    input.bindings,
+    stores,
+    preview ? input.previewSwap : null,
+    ownCardFor(input, key, spec, preview, stores),
+  );
+
 /**
  * The values that a deploy gives an app (`stores.env`): every key that a store gives, checked; `missing` for the CLI's
  * `KITSHN_<KEY>` fallback and the defaults; `problems` for every key that stops the deploy. `denied`: the caller may
@@ -501,15 +518,7 @@ export async function envValues(
       values[key] = spec.value;
       continue;
     }
-    const resolved = resolveKey(
-      input.cardId,
-      key,
-      spec,
-      input.bindings,
-      stores,
-      preview ? input.previewSwap : null,
-      ownCardFor(input, key, spec, preview, stores),
-    );
+    const resolved = resolvedFor(input, key, spec, stores, preview);
     // A binding that names a store which is missing, hidden, of the other kind or ambiguous stops the deploy, as it does
     // in `stores.check`, instead of falling back to the params.
     if (!recipeDecides(spec, preview) && resolved.trouble !== null) {
@@ -551,6 +560,29 @@ export async function envValues(
   }
   return { values, missing, reasons, problems };
 }
+
+/** Where `envValues` takes each key from, without a value: the card, the name there, its kind, and what stands in the way. */
+export const envSources = (
+  input: Omit<EnvCheckInput, "candidate" | "appKey" | "previews">,
+  stores: StoreView,
+  preview: boolean,
+) =>
+  Object.entries(input.env).map(([key, spec]) => {
+    if (spec.kind === "literal") return [key];
+    const { source, trouble, unread, param } = resolvedFor(input, key, spec, stores, preview);
+    return [
+      key,
+      source && [
+        source.storeId,
+        source.storeKey,
+        stores.readable(source.storeId, source.storeKey),
+        stores.keyKind(source.storeId, source.storeKey),
+      ],
+      trouble?.status ?? null,
+      unread,
+      param,
+    ];
+  });
 
 /** One app card that `storeConsumers` checks: its stored env and the bindings of the map. */
 export interface ConsumerApp extends Omit<EnvCheckInput, "candidate"> {

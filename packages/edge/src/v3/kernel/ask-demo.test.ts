@@ -63,6 +63,8 @@ const names: AskNames = {
   previousRelease: () => "20261218091500-4f0c2ab",
   starts: () => [],
   machine: () => null,
+  held: () => undefined,
+  setAt: () => null,
   backupTime: () => null,
 };
 

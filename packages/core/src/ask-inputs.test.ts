@@ -40,6 +40,8 @@ const names: AskNames = {
   previousRelease: () => null,
   starts: () => [],
   machine: () => null,
+  held: () => undefined,
+  setAt: () => null,
   backupTime: () => null,
 };
 const SECRET = "s3cret";

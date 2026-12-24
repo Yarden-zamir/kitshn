@@ -285,7 +285,7 @@ export interface LinkOptions {
   /** Lets a request wait for the first policy and for a local app after a start (opening.ts). */
   readonly until?: Until;
   /** Holds the TLS of a stream to another machine, so that it goes on over an update. */
-  readonly helper?: Pick<TlsHelper, "open">;
+  readonly helper?: Pick<TlsHelper, "open" | "idOf" | "goesOn">;
 }
 
 const isPipe = (path: string) => path.startsWith("\\\\.\\pipe\\");
@@ -364,8 +364,15 @@ const routeOf = ({ cardId, target, local }: LinkFound): LinkRoute => ({
 interface LinkStream {
   readonly request: RouteRequest;
   readonly route: LinkRoute;
+  /** Its name in the TLS helper. */
+  readonly helped: string | undefined;
 }
-const streamOf = ({ method, url, headers }: IncomingMessage, found: LinkFound): LinkStream => ({
+const streamOf = (
+  { method, url, headers }: IncomingMessage,
+  found: LinkFound,
+  helped: string | undefined,
+): LinkStream => ({
+  helped,
   request: {
     method,
     url,
@@ -649,7 +656,8 @@ export function linkListener(
       if (head.length > 0) upstream.write(head);
       tunnelAnswer(upstream, client, () => {
         client.unpipe(upstream);
-        if (!tls || helped) return stream(listener, streamOf(request, found), client, upstream);
+        if (!tls || helped)
+          return stream(listener, streamOf(request, found, options.helper?.idOf(upstream)), client, upstream);
         // Its keys are in this process, so it ends with this version.
         requests.streams(client);
         client.pipe(upstream).pipe(client);
@@ -674,7 +682,9 @@ export function linkListener(
     upstream.on("close", () => client.destroy());
   };
   /** A stream of the version before goes on if its request still leads to the same place. */
-  const resume = async ({ request, route }: LinkStream, client: Socket, upstream: Socket) => {
+  const resume = async (passed: LinkStream, client: Socket, upstream: Socket) => {
+    const { request, route, helped } = passed;
+    if (helped !== undefined) options.helper?.goesOn(helped, upstream);
     clients.add(client);
     client.once("close", () => clients.delete(client));
     await options.until?.(() => client.destroyed || leadsTo(request, route));
@@ -683,7 +693,7 @@ export function linkListener(
       "close",
       watch(request, route, () => client.destroy()),
     );
-    stream(listener, { request, route }, client, upstream);
+    stream(listener, passed, client, upstream);
   };
   const clients = new Set<Socket>();
   const admit = (socket: Socket): string | null => {

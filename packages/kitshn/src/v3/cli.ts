@@ -109,17 +109,17 @@ import { mcpStdio } from "./mcp-stdio.ts";
 import { syncRun } from "./sync-run.ts";
 import { fallbackProblems } from "./fallback-workflow.ts";
 import { syncSubscriptions } from "./subscription-sync.ts";
-import { toolArguments, toolCall, toolList, type McpTarget } from "./tool.ts";
+import { toolArguments, toolCall, toolDescriptors, toolList, type McpTarget } from "./tool.ts";
 import { send } from "./send.ts";
 import { clip, paste, systemClipboard } from "./clip.ts";
 import { isLocalSshAgent, sshAgentCommand } from "./ssh-agent.ts";
 import { vault } from "./vault.ts";
 import { access, type WaitForApproval } from "./access-cli.ts";
 import { listReadiness, ready } from "./ready.ts";
-import { discover } from "./discover.ts";
+import { discover, registering } from "./discover.ts";
 import { logLimitError, validateCommand, SHARE_FILE } from "./grammar.ts";
 import { publish } from "./publish.ts";
-import { commandHelp, overview, unknownCommand, usageHint } from "./help.ts";
+import { commandHelp, overview, unknownCommand, unknownOp, usageHint } from "./help.ts";
 import { commandFirst, COMMAND_SPECS, specsNamed, type Scope } from "./commands.ts";
 import {
   COMPLETE_COMMAND,
@@ -577,7 +577,6 @@ async function deployComposeBundle(
   actions: NonNullable<App["actions"]>,
   previewLimits: PreviewLimitsField,
   commit: string | undefined,
-  wait: DeployWait,
 ): Promise<string[]> {
   const builds = composeNeedsBuild(compose, readRepoFile(dir, compose.file));
   const [folder, paths] = builds
@@ -605,7 +604,7 @@ async function deployComposeBundle(
       ...previewLimits,
     };
     for (let tries = 0; ; tries++) {
-      const started = await sendDeploy(target, "deploy.start", input, wait);
+      const started = await callData(target.client, "deploy.start", input);
       const running = isRecord(started) ? started["running"] : undefined;
       if (!isRecord(running)) return openBundleSession(target, cardId, bundle, started, sessionKey, env);
       if (typeof running["jobId"] === "string") {
@@ -1063,46 +1062,38 @@ const waitForApproval =
     }
   };
 
-/** Sends a deploy, and sends it again after its approval if somebody waits for that here. */
-async function sendDeploy(
-  target: remote.Remote,
-  name: string,
-  input: object,
-  { approvalMs, label }: DeployWait,
-): Promise<unknown> {
+/** The same target for the calls of a deploy: each one that needs an approval waits for it up to `ms`, then goes on. */
+function waitingTarget(target: remote.Remote, ms: number | null, label: string): remote.Remote {
   const { client, io } = target;
-  const send = () => client.call(name, input);
-  let answer = await send();
   // GitHub Actions does not wait: kitshn starts the run again after the approval.
-  const waits = approvalMs !== null && io.env["GITHUB_ACTIONS"] !== "true" && !hasOidc(io.env);
-  if (waits && !answer.ok && "askId" in answer && !answer.identityRequest)
-    answer = await waitForApproval(target)(name, answer, {
-      ms: approvalMs,
+  if (ms === null || io.env["GITHUB_ACTIONS"] === "true" || hasOidc(io.env)) return target;
+  const call = async (name: string, input: unknown, options?: CallOptions) => {
+    const send = () => client.call(name, input, options);
+    const answer = await send();
+    if (answer.ok || !("askId" in answer) || answer.identityRequest) return answer;
+    return waitForApproval(target)(name, answer, {
+      ms,
       send,
       waiting: (askId, recoveryLost) =>
         io.err(
           `kitshn: ${label}${name} waits for approval: ${askLink(client.server, askId)}${recoveryLost ? "\n" + ASK_RECOVERY_LIMIT : ""}`,
         ),
     });
-  return dataOf(client, name, answer);
-}
-/** `approvalMs`: how long somebody waits here for an approval. null: not at all. */
-interface DeployWait {
-  readonly approvalMs: number | null;
-  readonly label: string;
+  };
+  return { ...target, client: { ...client, call: call as OpClient["call"] } };
 }
 
 /** The deploy of a Worker: the same call again goes on, after its approval and after each upload. */
 async function deployWorker(
   target: remote.Remote,
   payload: { readonly cardId: string; readonly assets?: { readonly files: readonly WorkerFile[] } },
-  { folder, approvalMs, label }: DeployWait & { folder: string },
+  { folder, label }: { readonly folder: string; readonly label: string },
 ): Promise<unknown> {
   const { client, io } = target;
   const name = FIELD_TARGETS["cf-app"].deploy;
   // The token of an upload can end before a slow upload does. Cloudflare keeps the files, so another round is short.
   for (let round = 0; round < 3; round++) {
-    const data = (await sendDeploy(target, name, payload, { approvalMs, label })) as {
+    const data = (await callData(client, name, payload)) as {
       readonly upload?: readonly (readonly string[])[];
     };
     if (!data.upload) return data;
@@ -1191,7 +1182,6 @@ async function deployApp(
   gh: GithubRunContext,
   deployParams: DeployParams,
   artifact: Artifact | null,
-  approvalMs: number | null,
   deployedCards: ReadonlyMap<string, string>,
 ): Promise<{ readonly cardId: string; readonly prodCardId: string; readonly lines: string[] } | null> {
   const { client, io } = target;
@@ -1314,7 +1304,6 @@ async function deployApp(
           actions,
           previewLimits,
           commit,
-          { approvalMs, label },
         ),
       );
     }
@@ -1386,7 +1375,6 @@ async function deployApp(
 
       const data = await deployWorker(target, payload, {
         folder: cfApp.assets?.folder === undefined ? dir : join(dir, cfApp.assets.folder),
-        approvalMs,
         label,
       });
       const script = isRecord(data) ? String(data["script"]) : "?";
@@ -1465,6 +1453,7 @@ async function deployApp(
       let result = plan;
       const sleep = io.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
       let waited = 0;
+      let copying = 0;
       for (let attempt = 0; result.state !== "confirmed"; attempt++) {
         // A live release only waits for its address, and a new address can need most of a minute. Each try can write
         // on the server, so the longer wait asks less often.
@@ -1483,6 +1472,13 @@ async function deployApp(
         })) as SiteRelease;
         if (result.revision !== plan.revision) return fail("The release reply names another revision.");
         if (result.state === "cleanup") break;
+        if (result.copying) {
+          // The Site moves to a machine, and works as before until all of its files are there.
+          if (result.copying !== copying)
+            io.err(`kitshn: ${label}The app moves to its machine. Files left: ${result.copying}.`);
+          copying = result.copying;
+          attempt = waited = 0;
+        }
       }
       const again = requestId ? "Run this workflow run again" : "Run the same command again";
       if (result.state === "cleanup")
@@ -1607,7 +1603,7 @@ async function deploy(
     }
     try {
       const deployed = await deployApp(
-        target,
+        waitingTarget(target, approvalMs, label),
         dir,
         key,
         label,
@@ -1615,7 +1611,6 @@ async function deploy(
         gh,
         deployParams,
         artifacts.get(key) ?? null,
-        approvalMs,
         await siblingCards(
           client,
           `${loaded.inputs.repo.owner}/${loaded.inputs.repo.name}`,
@@ -1648,7 +1643,7 @@ async function deploy(
   if (production) for (const line of await fallbackProblems(dir, apps)) io.err(`kitshn: warning: ${line}`);
   const synced = production
     ? await syncSubscriptions(
-        client,
+        waitingTarget(target, approvalMs, "").client,
         io,
         apps,
         cards,
@@ -1873,7 +1868,14 @@ async function inputText(io: CliIo, from: string): Promise<string> {
   return io.stdin();
 }
 
-async function op(client: OpClient, io: CliIo, name: string, json: string | undefined, options: CallOptions) {
+async function op(
+  client: OpClient,
+  mcp: McpTarget,
+  io: CliIo,
+  name: string,
+  json: string | undefined,
+  options: CallOptions,
+) {
   let input: unknown = {};
   if (json !== undefined) {
     try {
@@ -1883,7 +1885,17 @@ async function op(client: OpClient, io: CliIo, name: string, json: string | unde
       return usage(`The input of ${name} is not JSON: ${shown}`);
     }
   }
-  io.out(JSON.stringify(dataOf(client, name, await client.call(name, input, options)), null, 2));
+  const answer = await client.call(name, input, options);
+  if (!answer.ok && "error" in answer && answer.error.message === `No op ${name}.`) {
+    const { tools } = await toolDescriptors(mcp).catch(() => ({ tools: [] }));
+    return fail(
+      unknownOp(
+        name,
+        tools.map((tool) => tool.name),
+      ),
+    );
+  }
+  io.out(JSON.stringify(dataOf(client, name, answer), null, 2));
   return EXIT.ok;
 }
 
@@ -2266,14 +2278,14 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         return EXIT.ok;
       }
       case "access":
-        return await access(client, mcp, io, rest, values, waitForApproval(target), identity);
+        return await access(registering(client), mcp, io, rest, values, waitForApproval(target), identity);
       case "ready":
-        return await ready(client, mcp, io, rest, values);
+        return await ready(registering(client), mcp, io, rest, values);
       case "ls":
       case "show":
       case "whoami":
       case "draft":
-        return await discover(command, client, mcp, io, rest, values);
+        return await discover(command, registering(client), mcp, io, rest, values);
       case "deploy": {
         const wait = values["wait-for-approval"];
         const approvalMs = wait === undefined ? null : Math.round(Number(wait) * 1000);
@@ -2443,7 +2455,11 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       case "connection":
         return await (
           await import("./connection.ts")
-        ).connection(target, rest[0] ?? usage("connection needs a machine."), values.json ?? false);
+        ).connection(
+          { ...target, client: registering(client) },
+          rest[0] ?? usage("connection needs a machine."),
+          values.json ?? false,
+        );
       case "stats": {
         const name = rest[0] ?? usage("stats needs a machine or a Compose card.");
         const window = windowOf(values.window);
@@ -2479,7 +2495,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
           return usage("--input - reads stdin, so --body - cannot: give --body a file path.");
         const json = values.input === undefined ? rest[1] : await inputText(io, values.input);
         const body = values.body === undefined ? undefined : await openAsBlob(resolve(io.cwd, values.body));
-        return await op(client, io, name, json, body === undefined ? {} : { body });
+        return await op(client, mcp, io, name, json, body === undefined ? {} : { body });
       }
     }
   } catch (error) {

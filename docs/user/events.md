@@ -322,7 +322,11 @@ kitshn op subscriptions.create '{"on":"site.uploaded","where":{"subject":"inbox"
 - `debounce` keeps only the newest waiting file and **skips the others**. Leave it out to get every file.
 - If every machine of `runOn` is offline when a file comes, **its run waits until one is back**, and the Events section says so. `catchUp: false` skips the file instead. The upload stays on the page either way.
 - An op handler gets no copy. Its input can name `{event.uploadId}`.
-- A page on a machine keeps its files there. Its handler runs on that machine, so `runOn` names it. A command for a whole Room gets no files of such a page.
+- A page on a machine keeps its files there. Its handler runs on that machine, so `runOn` names it.
+- **A command for a whole Room gets no files of a page on a machine,** wherever it runs. Make one handler for each such page: `where.subject` names the page, and `runOn` its machine. kitshn says so where it matters:
+  - It refuses a new or changed command for a Room in which no other page takes uploads. If other pages do, it makes the command and answers with a `warning`.
+  - It moves a page into such a Room, and the answer has a `warning`. The card of the page and Health say it too, as long as it is so.
+  - An upload to such a page gets a run that ends as `dead` with this reason.
 - The page must take `uploads`. An import of data emits no event. If the upload is deleted before the run starts, the delivery ends as `dropped`.
 - The download counts toward `timeout`.
 

@@ -186,6 +186,8 @@ const AskSpec = Schema.Struct({
   newer: Schema.optionalKey(Schema.String),
   /** Tells the same call from another one where the binding of its approval holds more than the call. */
   sameCall: Schema.optionalKey(Schema.String),
+  /** A read of values: a digest of the cards that they came from when it asked. Other ones ask again. */
+  sources: Schema.optionalKey(Schema.String),
   /** The limit of open requests closed this one, after what it decides on changed. */
   changed: Schema.optionalKey(Schema.Boolean),
   /** One of its approvers could say yes when it was made. Without one it waits, and its page says what is missing. */

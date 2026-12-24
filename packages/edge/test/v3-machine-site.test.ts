@@ -236,6 +236,90 @@ describe("a Site on a machine", () => {
     expect(await claim(board.box)).toBeNull();
   });
 
+  it("says why a new file starts nothing when the handler belongs to its whole Room", async () => {
+    const board = await site("ms-far", { uploads: { enabled: true } });
+    const other = await site("ms-far-other", { state: true });
+    const roomId = await made("room.create", { name: "ms-far", parentRoomId: null }, "roomId");
+    const spec = (runOn: string, more: object = {}) => ({
+      on: "site.uploaded",
+      where: { subject: { room: roomId } },
+      runOn: [runOn],
+      handler: { kind: "command", run: 'mv "$KITSHN_FILE" ~/in' },
+      ...more,
+    });
+    const why = "ms-far keeps its new files on a machine";
+    const [here, there] = [await board.box.daemon(V3_PROTOCOL), await other.box.daemon(V3_PROTOCOL)];
+    const subscriptionId = await made("subscriptions.create", spec(other.box.id), "subscriptionId");
+    // The move is right for the Site, so it goes on and says what the handler loses.
+    const moved = await op("card.move", { cardId: "ms-far", toRoomId: roomId });
+    expect(moved, JSON.stringify(moved)).toMatchObject({
+      ok: true,
+      data: { warning: expect.stringContaining(why) },
+    });
+    const files = async () =>
+      ((await (await dev("/api/state")).json()) as { waits: { files?: string[] } }).waits.files ?? [];
+    expect(await files()).toEqual(["ms-far"]);
+
+    // Its machine hears that somebody waits for its files, so the upload gets a run that says why.
+    const told = () => here.messages.findLast(({ type }) => type === "events")?.["subscribed"];
+    await vi.waitFor(() => expect(told()).toEqual(["site.uploaded"]));
+    expect(there.messages.findLast(({ type }) => type === "events")?.["subscribed"]).toEqual([]);
+    const data = { uploadId: "u", filename: "scan.pdf", contentType: "application/pdf", sizeBytes: 4 };
+    const event = { type: "site.uploaded", subject: "ms-far", id: "far-1", data };
+    expect((await board.box.op("events.publish", event)).data).toMatchObject({ deliveries: 1 });
+    const runs = async () =>
+      (await op("deliveries.list", { subscriptionId })).data!["deliveries"] as { id: string }[];
+    const dead = [{ state: "dead", error: expect.stringContaining(why) }];
+    expect(await runs()).toMatchObject(dead);
+    const claim = async (box: typeof board.box) =>
+      (await box.op("deliveries.claim", { pinnedRecipes: true })).data?.["delivery"];
+    await op("deliveries.replay", { deliveryId: (await runs())[0]!.id });
+    for (const box of [other.box, board.box]) expect(await claim(box)).toBeNull();
+    expect((await runs()).every(({ error }: any) => error.includes(why))).toBe(true);
+
+    // Nothing else in the Room has files, so another such handler is refused, also on the machine of the Site.
+    for (const box of [other.box, board.box])
+      expect((await op("subscriptions.create", spec(box.id))).error?.message).toContain(why);
+    const recipe = { source: "ana/shop:kitshn.recipe.ts", name: "sort" };
+    const replace = {
+      source: recipe.source,
+      expected: [],
+      keep: [],
+      specs: [spec(other.box.id, { recipe })],
+    };
+    const replaced = await op("subscriptions.replace", replace);
+    expect(replaced, JSON.stringify(replaced)).toMatchObject({
+      ok: true,
+      data: { changed: 1, warning: expect.stringContaining(why) },
+    });
+    // With a Site at Cloudflare in the Room it has work.
+    const cloud = await made(
+      "card.create",
+      {
+        name: "cloud",
+        roomId,
+        placeId: null,
+        capabilities: { workload: { driver: "site", hostname: "ms-cloud.example.com" } },
+      },
+      "cardId",
+    );
+    await made("site.configure", { cardId: cloud, active: { uploads: { enabled: true } } }, "changeId");
+    const mixed = await op("subscriptions.create", spec(other.box.id));
+    expect(mixed, JSON.stringify(mixed)).toMatchObject({
+      ok: true,
+      data: { warning: expect.stringContaining(why) },
+    });
+    expect(JSON.stringify(mixed)).not.toContain(cloud);
+
+    // Without uploads, and for a handler that names the Site, there is nothing to say.
+    const own = { ...spec(board.box.id), where: { subject: "ms-far" } };
+    expect((await op("subscriptions.create", own)).data).not.toHaveProperty("warning");
+    expect(await op("site.configure", { cardId: "ms-far", active: { state: true } })).toMatchObject({
+      ok: true,
+    });
+    expect(await files()).toEqual([]);
+  });
+
   it("tells the machine at once of Sign out everywhere, and which logins a private Site has", async () => {
     const board = await site("ms-out", { state: true });
     // As the reconciler leaves the application of its address.
@@ -341,7 +425,7 @@ describe("a Site on a machine", () => {
     await vi.waitFor(() => expect(steps()).toEqual(all));
   });
 
-  it("releases a live Site only where it is, and says what works instead", async () => {
+  it("keeps a live Site on its machine, and says what works instead", async () => {
     const board = await site("ms-stay", { state: true });
     const other = await machine("ms-stay-other");
     const release = async (cardId: string, runsOn?: string[]) => {
@@ -351,10 +435,10 @@ describe("a Site on a machine", () => {
       return answer.error?.message ?? "planned";
     };
     const refused = await release("ms-stay", [other.id]);
-    expect(refused).toContain("runs on the machine ms-stay-box, and its runsOn names another place");
-    expect(refused).toContain("Remove runsOn from its recipe");
+    expect(refused).toContain("runs on the machine ms-stay-box, and only a Site at Cloudflare can move");
+    expect(refused).toContain("remove runsOn from its recipe");
     for (const runsOn of [undefined, [board.box.id], [other.id, board.box.id]])
-      expect(await release("ms-stay", runsOn), String(runsOn)).not.toContain("names another place");
+      expect(await release("ms-stay", runsOn), String(runsOn)).not.toContain("cannot move");
     // At Cloudflare and with nothing published, the map moves it, and the same deploy goes on.
     const create = {
       name: "New",
@@ -365,6 +449,6 @@ describe("a Site on a machine", () => {
     const fresh = await made("card.create", create, "cardId");
     expect(await release(fresh, [board.box.id])).toContain("choose its machine on the map");
     expect(await op("card.set_place", { cardId: fresh, placeId: board.box.id })).toMatchObject({ ok: true });
-    expect(await release(fresh, [board.box.id])).not.toContain("names another place");
+    expect(await release(fresh, [board.box.id])).not.toContain("cannot move");
   });
 });

@@ -928,6 +928,8 @@ it.each([
         if (!stays) reach.replace([]);
         return socket;
       },
+      idOf: () => "id",
+      goesOn: () => {},
     },
   });
   onTestFinished(() => mesh.stop());

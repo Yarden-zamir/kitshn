@@ -331,6 +331,13 @@ interface OpBase<I extends Schema.Top> {
    * (`key`) of an op that answers a Pass. The Pass binds that key instead.
    */
   readonly unbound?: readonly string[];
+  /**
+   * It only reads stored values, and an answer can get lost or be needed again: `kitshn deploy` reads the keys of an app
+   * in each run. So on several approvals the same caller may make exactly this call again for a day, while no stored
+   * value changed. It answers where each value comes from for this caller now, or null when the input says it all: a
+   * change of that asks again too. Never a value.
+   */
+  readsValues?(input: I["Type"], caller: PluginCaller): unknown;
   /** Op names that `requires` may name, as is or with one more segment, instead of this op, such as `values.read`. */
   readonly requirementOps?: readonly string[];
 }

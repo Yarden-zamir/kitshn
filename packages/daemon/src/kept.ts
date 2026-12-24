@@ -87,7 +87,6 @@ const symbols = {
   execve: { args: ["ptr", "ptr", "ptr"], returns: "i32" },
   pipe: { args: ["ptr"], returns: "i32" },
   ioctl: { args: ["i32", "u64"], returns: "i32" },
-  poll: { args: ["ptr", "u32", "i32"], returns: "i32" },
   waitpid: { args: ["i32", "ptr", "i32"], returns: "i32" },
 } as const;
 const mac = process.platform === "darwin";
@@ -112,19 +111,6 @@ const fdOf = (socket: Server | Socket): number | undefined => {
   const fd = (socket as unknown as { _handle?: { fd?: number } })._handle?.fd;
   return typeof fd === "number" && fd >= 0 ? fd : undefined;
 };
-/** Whether the other end stopped sending or is gone. The system knows it also while nobody reads the connection. */
-export function peerEnded(socket: Socket): boolean {
-  const fd = fdOf(socket);
-  if (fd === undefined) return true;
-  // struct pollfd: the file, the events that it asks for, and those that came. Linux has POLLRDHUP for this, and macOS
-  // says POLLHUP, but only to somebody who asks for POLLIN.
-  const asked = new DataView(new ArrayBuffer(8));
-  asked.setInt32(0, fd, true);
-  asked.setInt16(4, 0x2001, true);
-  libc()?.poll(new Uint8Array(asked.buffer), 1, 0);
-  // Also POLLERR and POLLHUP.
-  return (asked.getInt16(6, true) & 0x2018) !== 0;
-}
 /** Closes the file in every child, and in another `execve` (FIOCLEX). */
 const keepPrivate = (fd: number) => void libc()?.ioctl(fd, mac ? 0x20006601 : 0x5451);
 

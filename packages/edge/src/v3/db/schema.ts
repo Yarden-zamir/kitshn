@@ -221,6 +221,7 @@ export const TABLES = {
     key TEXT NOT NULL,
     value TEXT NOT NULL,
     ${bool("encrypted")},
+    set_at INTEGER,
     PRIMARY KEY (card_id, key)
   ) STRICT`,
   plugin_kv: `CREATE TABLE IF NOT EXISTS plugin_kv (
@@ -856,6 +857,11 @@ export const ADDITIONS: readonly Addition[] = [
       "ALTER TABLE deliveries ADD COLUMN debounce_key TEXT",
       "ALTER TABLE deliveries ADD COLUMN throttle_key TEXT",
     ],
+  },
+  // Whoever approves a change of a value reads which one goes. Another one in between asks again.
+  {
+    when: "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM pragma_table_info('values') WHERE name = 'set_at')",
+    run: ['ALTER TABLE "values" ADD COLUMN set_at INTEGER'],
   },
   "CREATE INDEX IF NOT EXISTS deliveries_concurrency ON deliveries (subscription_id, concurrency_key) WHERE state IN ('pending', 'leased') AND concurrency_key != ''",
   "CREATE INDEX IF NOT EXISTS deliveries_debounce ON deliveries (subscription_id, debounce_key) WHERE state = 'pending' AND attempt = 0 AND debounce_key IS NOT NULL",

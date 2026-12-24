@@ -46,6 +46,7 @@ type Row = {
   readonly current: number;
   readonly state: SiteReleaseState;
   readonly moved: number | null;
+  readonly leaves: number | null;
   readonly plan_type: string | null;
   readonly cancelled: number | string | null;
   readonly live_at: number | null;
@@ -75,7 +76,8 @@ function releasesOf(sql: SqlStorage, cardId: string, stored: ReadonlySet<string>
       `SELECT revision, caller, current, state, request_id, plan_type, json_extract(p,'$.cancelled') AS cancelled,
          coalesce(json_extract(p,'$.approvalId'),json_extract(p,'$.combinedId')) AS approval, json_extract(p,'$.consentId') AS consent,
          json_extract(p,'$.liveAt') AS live_at, json_extract(p,'$.previous') AS previous,
-         json_type(p,'$.previous') AS previous_type, json_type(p,'$.retire')='object' AS moved
+         json_type(p,'$.previous') AS previous_type, json_type(p,'$.retire')='object' AS moved,
+         json_extract(p,'$.retire.kind')='site' AS leaves
        FROM (SELECT *, rowid AS staged, CASE WHEN json_valid(plan) THEN plan ELSE 'null' END AS p,
          CASE WHEN json_valid(plan) THEN json_type(plan) END AS plan_type FROM site_releases WHERE card_id=?)
        ORDER BY substr(revision,1,17) DESC, staged DESC`,
@@ -97,8 +99,8 @@ function releasesOf(sql: SqlStorage, cardId: string, stored: ReadonlySet<string>
     (row) => row !== live && row.state !== "staging" && row.state !== "activating",
   );
   /** The clean-up and `verify` of release.ts share this end, so no caller can use a draft whose files may be gone. */
-  const approved = ({ revision, approval, consent, request_id }: Row) =>
-    approval
+  const approved = ({ revision, approval, leaves, consent, request_id }: Row) =>
+    approval || leaves
       ? startEnds(revision)
       : consent
         ? approvalEnds(store.getAsk(sql, consent), request_id)
@@ -108,8 +110,9 @@ function releasesOf(sql: SqlStorage, cardId: string, stored: ReadonlySet<string>
     const replaced = live && (index > at || stagedAt(row.revision) < wentLive);
     const ends = Math.min(
       row.cancelled ? 0 : Infinity,
-      // A machine can hold an activated release whose reply got lost, so only a newer one ends that.
-      row.state === "staging" ? approved(row) : Infinity,
+      // A machine can hold an activated release whose reply got lost, so only a newer one ends that. A move that did not
+      // switch its place left nothing there that serves.
+      row.state === "staging" || row.leaves ? approved(row) : Infinity,
       replaced ? wentLive + DAY_MS : Infinity,
     );
     return [{ row, ends }];

@@ -1366,11 +1366,196 @@ describe("a Compose app under a share that needs two approvals", () => {
     });
 });
 
+describe("secrets and values under a share that needs two approvals", () => {
+  const SECRET = "s3cret-4711";
+  const PLAIN = "plain-0815";
+  const of = (key: string) => ({ cardId: "api", key });
+  const text = async (f: Fixture, asked: Answer) => {
+    const seen = await f.view("jo", asked.askId!);
+    return [seen!.text, ...seen!.effects].join("\n");
+  };
+  /** Everything that the object keeps, except the values themselves. */
+  const kept = (f: Fixture) =>
+    f.sql
+      .exec<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name <> 'values'",
+      )
+      .toArray()
+      .map(({ name }) => name + JSON.stringify(f.sql.exec(`SELECT * FROM "${name}"`).toArray()))
+      .join("\n");
+  const send = async (f: Fixture, name: string, input: object, id?: string) =>
+    (
+      await f.post("bot", "/op/" + name, JSON.stringify(input), id ? { "x-kitshn-request-id": id } : {})
+    ).json<Answer>();
+
+  for (const id of [undefined, "mine"])
+    scenario(
+      `writes, reads and deletes once each, and keeps no value${id ? ", by its request ID" : ""}`,
+      async (f) => {
+        for (const [kind, value] of [
+          ["secrets", SECRET],
+          ["values", PLAIN],
+        ] as const) {
+          const write = { ...of("TOKEN"), value, preview: false };
+          const calls = [
+            [kind + ".set", write, {}],
+            [kind + ".read", of("TOKEN"), { value }],
+            ["secrets.inject", { cardId: "api", keys: ["TOKEN"] }, { values: { TOKEN: value } }],
+            [kind + ".delete", { ...of("TOKEN"), preview: false }, {}],
+          ] as const;
+          for (const [name, input, data] of calls) {
+            const requestId = id && `${id}-${name.replace(".", "-")}`;
+            const asked = await send(f, name, input, requestId);
+            expect(asked, name).toMatchObject({ ...asks, identityRequest: true });
+            expect(await text(f, asked)).not.toContain(value);
+            await f.approve("owner", asked.askId);
+            expect((await send(f, name, input, requestId)).askId, name).toBe(asked.askId);
+            await f.approve("jo", asked.askId);
+            expect(await send(f, name, input, requestId), name).toMatchObject({ ok: true, data });
+            const read = await f.op("bot", "ask.read", { askId: asked.askId });
+            expect(read.data).toMatchObject({ used: true });
+            const again = await send(f, name, input, requestId);
+            // Whoever got a value may read it again. Anything else asks again, and no kept answer holds the value.
+            if (name === "secrets.inject" || name.endsWith(".read"))
+              expect(again, name).toMatchObject({ ok: true, data });
+            else {
+              expect(again, name).not.toMatchObject({ ok: true });
+              expect(again.askId).not.toBe(asked.askId);
+            }
+            expect(kept(f)).not.toContain(value);
+          }
+        }
+      },
+    );
+
+  const write = (more: object = {}) => ({ ...of("TOKEN"), value: SECRET, preview: false, ...more });
+  const store = (f: Fixture, more: object = {}, kind = "secrets") =>
+    f.op("owner", kind + ".set", write(more)).then((done) => expect(done).toMatchObject({ ok: true }));
+
+  scenario("says what is there now, and asks again when that changed", async (f) => {
+    const fresh = await f.op("bot", "secrets.set", write());
+    expect(await text(f, fresh)).toContain("There is none now.");
+    await both(f, fresh.askId);
+    await store(f, { value: "from the owner" });
+    const next = await f.op("bot", "secrets.set", write());
+    expect(next).toMatchObject(asks);
+    expect(next.askId).not.toBe(fresh.askId);
+    expect(await text(f, next)).toMatch(/Replaces the one from \d+ \w+ \d{4}, [\d:]+ UTC\./);
+    // Another value is another call.
+    const other = await f.op("bot", "secrets.set", write({ value: "another" }));
+    expect(other.askId).not.toBe(next.askId);
+    await both(f, next.askId);
+    expect(await f.op("bot", "secrets.set", write())).toMatchObject({ ok: true });
+    expect((await f.op("owner", "secrets.read", of("TOKEN"))).data).toEqual({ value: SECRET });
+    // Only the value for previews: that one is not there yet.
+    const preview = await f.op("bot", "secrets.set", write({ preview: true }));
+    expect(await text(f, preview)).toMatch(/preview value: true[^]*There is none now\./);
+  });
+
+  /** A read on two approvals, which ran once. */
+  const readOnce = async (f: Fixture) => {
+    await store(f);
+    const read = () => f.op("bot", "secrets.inject", { cardId: "api", keys: ["TOKEN"] });
+    const got = { ok: true, data: { values: { TOKEN: SECRET } } };
+    const asked = await read();
+    await both(f, asked.askId);
+    expect(await read()).toMatchObject(got);
+    return { read, got, askId: asked.askId };
+  };
+
+  scenario("reads again for a day on the same approvals, and only exactly that", async (f) => {
+    const { read, got, askId } = await readOnce(f);
+    f.advance(DAY - HOUR);
+    expect(await read()).toMatchObject(got);
+    expect(await f.op("bot", "secrets.inject", { cardId: "api", keys: null })).toMatchObject(asks);
+    expect(await f.op("bot", "secrets.read", of("TOKEN"))).toMatchObject(asks);
+    // A repeat does not make the day longer.
+    f.advance(2 * HOUR);
+    const next = await read();
+    expect(next).toMatchObject(asks);
+    expect(next.askId).not.toBe(askId);
+  });
+
+  const ends: Record<string, (f: Fixture) => unknown> = {
+    "somebody replaced the value": (f) => store(f, { value: "newer" }),
+    "somebody wrote the same value again": (f) => store(f),
+    "the share is another one": (f) => f.share([approval("jo"), approval("kim")]),
+    "an approver lost their access": (f) => f.sql.exec("DELETE FROM wires WHERE id='jo'"),
+  };
+  for (const [why, change] of Object.entries(ends))
+    scenario(`does not read again when ${why}`, async (f) => {
+      const { read, askId } = await readOnce(f);
+      await change(f);
+      const next = await read();
+      expect(next.ok).toBe(false);
+      expect(JSON.stringify(next)).not.toContain(SECRET);
+      expect(next.askId).not.toBe(askId);
+    });
+
+  scenario(
+    "a deploy that reads its keys in each run asks once for the keys and once for the files",
+    async (f) => {
+      const { read, got } = await readOnce(f);
+      const asked = await f.deployWorker();
+      await both(f, asked.askId);
+      expect(await read()).toMatchObject(got);
+      expect(await f.deployWorker()).toMatchObject({ ok: true, data: { upload: expect.any(Array) } });
+      expect(f.requests()).toEqual(["consumed", "consumed"]);
+    },
+  );
+
+  scenario("says before anybody approves that it will fail", async (f) => {
+    for (const name of ["secrets.read", "secrets.delete"])
+      expect(
+        await text(
+          f,
+          await f.op("bot", name, {
+            ...of("TOKEN"),
+            ...(name === "secrets.delete" ? { preview: false } : {}),
+          }),
+        ),
+      ).toContain("This will fail: there is none now.");
+    await store(f, { value: PLAIN }, "values");
+    expect(await text(f, await f.op("bot", "secrets.set", write()))).toContain(
+      "This will fail: TOKEN is a plain value now.",
+    );
+  });
+
+  scenario("tells nobody about a name that one approver may not know", async (f) => {
+    await store(f);
+    // Jo may approve the write, but lists and reads no names.
+    f.sql.exec("DELETE FROM wires WHERE id='jo'");
+    f.grant("garden", "jo", { ops: ["secrets.set"] });
+    const send = () => f.op("bot", "secrets.set", write({ value: "another" }));
+    const asked = await send();
+    const page = await text(f, asked);
+    expect(page).toContain("Not everybody who reads this may know whether there is one now.");
+    expect(page).not.toContain("Replaces the one");
+    // The call still notices that the present one is another one by now.
+    await store(f, { value: "in between" });
+    expect((await send()).askId).not.toBe(asked.askId);
+  });
+
+  scenario("asks both for the keys and the bindings of an app", async (f) => {
+    const env = { TOKEN: { kind: "secret", from: "api" } };
+    for (const [name, input] of [
+      ["stores.env", { cardId: "api", env }],
+      ["stores.set_bindings", { cardId: "api", bindings: { stores: ["site"] } }],
+    ] as const) {
+      const asked = await f.op("bot", name, input);
+      expect(asked, name).toMatchObject({ ...asks, identityRequest: true });
+      await both(f, asked.askId);
+      expect(await f.op("bot", name, input), name).toMatchObject({ ok: true });
+      expect((await f.op("bot", name, input)).askId, name).not.toBe(asked.askId);
+    }
+  });
+});
+
 describe("a Worker under a share that needs two approvals", () => {
   scenario("asks nobody for what the list of refused kinds names", async (f) => {
     const cardId = "api";
     for (const [op, input] of [
-      ["secrets.set", { cardId, key: "TOKEN", value: "x", preview: false }],
+      ["site.kv_set", { cardId, key: "a", value: 1 }],
       ["cf-app.teardown", { cardId }],
       ["files.delete", { cardId, path: "a" }],
     ] as const) {
@@ -2407,6 +2592,26 @@ scenario("a newer move to a Site ends the approved deploy of the same app as a W
   expect({ state, runs: retry.ok }).toEqual({ state: "stale", runs: false });
 });
 
+scenario("a Worker deploy whose answer got lost says its files again, and goes live once", async (f) => {
+  const send = async () =>
+    (
+      await f.post("bot", "/op/cf-app.deploy", JSON.stringify(await f.workerPlan()), {
+        "x-kitshn-request-id": "worker1",
+      })
+    ).json<Answer>();
+  await both(f, (await send()).askId);
+  const started = await send();
+  expect(started).toMatchObject({ ok: true, data: { upload: expect.any(Array) } });
+  expect(await send()).toEqual(started);
+  await f.uploadWorker(started.data.upload);
+  const live = await send();
+  expect(live).toMatchObject({ ok: true, data: { observedVersion: expect.any(String) } });
+  // Now it is done, so its answer is kept.
+  expect(await send()).toEqual(live);
+  expect(f.workers.uploads).toHaveLength(1);
+  expect(f.requests()).toEqual(["consumed"]);
+});
+
 scenario("a waiting call says when its request ID cannot find the request", async (f) => {
   const send = async (name: string, input: object, requestId: string) =>
     (await f.post("bot", "/op/" + name, JSON.stringify(input), { "x-kitshn-request-id": requestId })).json<
@@ -2440,3 +2645,257 @@ scenario("a call with another request ID finishes the request that it names", as
   const done = await send("second", first.askId);
   expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
 });
+
+scenario(
+  "a Worker deploy that nobody could confirm does not run again under its request ID, also with an own right",
+  async (f) => {
+    const plan = JSON.stringify(await f.workerPlan());
+    const send = async () =>
+      (
+        await f.post("bot", "/op/cf-app.deploy", plan, { "x-kitshn-request-id": "lost-final" })
+      ).json<Answer>();
+    await both(f, (await send()).askId);
+    await f.uploadWorker((await send()).data.upload);
+    f.workers.fail = { at: "/versions/", status: 503 };
+    expect((await send()).data).toEqual({ script: "api" });
+    expect(f.workers.uploads).toHaveLength(1);
+    // The caller now also has a direct grant. The first command is still committed.
+    f.grant("garden", "bot");
+    await send();
+    expect(f.workers.uploads).toHaveLength(1);
+  },
+);
+
+scenario("deleting a value asks again when another one took its place", async (f) => {
+  const key = { cardId: "api", key: "COLOR", preview: false };
+  const write = (value: string) => f.op("owner", "values.set", { ...key, value });
+  expect(await write("red")).toMatchObject({ ok: true });
+  const remove = () => f.op("bot", "values.delete", key);
+  const asked = await remove();
+  await both(f, asked.askId);
+  expect(await write("blue")).toMatchObject({ ok: true });
+  expect(await remove()).toMatchObject(asks);
+});
+
+scenario("deleting a value asks again when it would take a new value for previews too", async (f) => {
+  const key = { cardId: "api", key: "COLOR", preview: false };
+  expect(await f.op("owner", "values.set", { ...key, value: "red" })).toMatchObject({ ok: true });
+  const remove = () => f.op("bot", "values.delete", key);
+  const asked = await remove();
+  await both(f, asked.askId);
+  expect(await f.op("owner", "values.set", { ...key, preview: true, value: "blue" })).toMatchObject({
+    ok: true,
+  });
+  expect(await remove()).toMatchObject(asks);
+});
+
+scenario(
+  "nobody is asked for a preview value without its value, when the caller may know that",
+  async (f) => {
+    f.grant("garden", "bot", { ops: ["secrets.list"] });
+    const result = await f.op("bot", "values.set", {
+      cardId: "api",
+      key: "COLOR",
+      value: "red",
+      preview: true,
+    });
+    expect(result.askId).toBeUndefined();
+    expect(f.requests()).toEqual([]);
+  },
+);
+
+scenario("reading the keys of an app asks again when the caller may read another source", async (f) => {
+  const value = { cardId: "site", key: "COLOR", value: "red", preview: false };
+  expect(await f.op("owner", "secrets.set", value)).toMatchObject({ ok: true });
+  const read = () =>
+    f.op("bot", "stores.env", {
+      cardId: "api",
+      env: { COLOR: { kind: "secret", from: "site" } },
+    });
+  const asked = await read();
+  expect(asked).toMatchObject(asks);
+  await both(f, asked.askId);
+  const first = await read();
+  expect(first).toMatchObject({ ok: true, data: { values: {} } });
+  expect(Object.keys(first.data.values)).toHaveLength(0);
+  f.shareWith("bot", { level: "control", ops: ["secrets.read.COLOR"] });
+  const next = await read();
+  expect(Object.keys(next.data?.values ?? {})).toHaveLength(0);
+  expect(next).toMatchObject(asks);
+});
+
+scenario(
+  "a Worker deploy without approvals that nobody could confirm does not run again under its request ID",
+  async (f) => {
+    const plan = JSON.stringify({ cardId: "api", module: "export default {}" });
+    const send = async () =>
+      (
+        await f.post("owner", "/op/cf-app.deploy", plan, { "x-kitshn-request-id": "lost-direct" })
+      ).json<Answer>();
+    f.workers.fail = { at: "/versions/", status: 503 };
+    expect((await send()).data).toEqual({ script: "api" });
+    expect(f.workers.uploads).toHaveLength(1);
+    await send();
+    expect(f.workers.uploads).toHaveLength(1);
+  },
+);
+
+scenario("reading the keys of an app asks again when they come from another card", async (f) => {
+  for (const id of ["site", "app"]) {
+    const value = { cardId: id, key: "COLOR", value: id, preview: false };
+    expect(await f.op("owner", "secrets.set", value)).toMatchObject({ ok: true });
+    f.grant(id, "bot", { targetKind: "card", ops: ["secrets.read.COLOR"] });
+  }
+  const bind = (id: string) =>
+    f.op("owner", "stores.set_bindings", {
+      cardId: "api",
+      bindings: { stores: [id] },
+    });
+  expect(await bind("site")).toMatchObject({ ok: true });
+  const read = () => f.op("bot", "stores.env", { cardId: "api", env: { COLOR: { kind: "secret" } } });
+  const asked = await read();
+  expect(asked).toMatchObject(asks);
+  await both(f, asked.askId);
+  const first = await read();
+  expect(first.ok && first.data.values.COLOR === "site").toBe(true);
+  expect(await bind("app")).toMatchObject({ ok: true });
+  const next = await read();
+  expect(next.data?.values?.COLOR === "app").toBe(false);
+  expect(next.askId).toEqual(expect.any(String));
+});
+
+for (const state of ["denied", "expired", "stale", "paused", "different caller"] as const)
+  scenario("a read does not repeat: " + state, async (f) => {
+    const key = { cardId: "api", key: "COLOR" };
+    const write = (value: string) => f.op("owner", "values.set", { ...key, preview: false, value });
+    await write("red");
+    const read = (who = "bot") => f.op(who, "values.read", key);
+    if (state === "different caller")
+      f.shareAll([{ id: "kim-share", targetId: "garden", who: "kim", requirements: TWO }]);
+    const asked = await read();
+    expect(asked).toMatchObject(asks);
+    if (state === "denied") {
+      const row = (await f.view("jo", asked.askId!))!.rows.find((r) => r.actions.includes("deny"))!;
+      await f.identity("jo", "respond", {
+        response: { requestId: asked.askId, rowId: row.id, nonce: row.nonce, action: "deny" },
+      });
+    } else {
+      await both(f, asked.askId);
+      if (state === "expired") f.advance(DAY + 10);
+      if (state === "stale") await f.op("owner", "values.delete", { ...key, preview: false });
+      if (state === "paused" || state === "different caller") expect((await read()).ok).toBe(true);
+      if (state === "paused") f.pause(true);
+    }
+    const next = await read(state === "different caller" ? "kim" : "bot");
+    expect(next.ok).toBe(false);
+    if (state === "paused") {
+      expect(next.error?.code).toBe("paused");
+      expect(f.requests()).toEqual(["consumed"]);
+    } else {
+      expect(next).toMatchObject(asks);
+      expect(next.askId).not.toBe(asked.askId);
+      if (state !== "different caller") expect(f.requests()).toContain(state);
+    }
+  });
+
+scenario("two calls at once change a value once", async (f) => {
+  const input = { cardId: "api", key: "COLOR", value: "red", preview: false };
+  const send = () => f.op("bot", "values.set", input);
+  await both(f, (await send()).askId);
+  const done = await Promise.all([send(), send()]);
+  expect(done.filter((r) => r.ok)).toHaveLength(1);
+  expect(f.requests().filter((r) => r === "consumed")).toHaveLength(1);
+});
+
+for (const n of [0, 1, 2]) {
+  scenario(`an old request ID does not go on with a newer Worker deploy (${n} approvals)`, async (f) => {
+    if (!n) f.grant("garden", "bot");
+    if (n === 1) f.share([approval("owner")]);
+    const send = async (id: string) =>
+      (
+        await f.post(
+          "bot",
+          "/op/cf-app.deploy",
+          JSON.stringify({ cardId: "api", module: "export default {}", vars: { COLOR: id } }),
+          { "x-kitshn-request-id": id },
+        )
+      ).json<Answer>();
+    const allow = async (id: string) => {
+      if (!n) return;
+      const { askId } = await send(id);
+      expect(askId).toBeDefined();
+      if (n === 2) await both(f, askId);
+      else
+        expect(
+          (
+            await f.op("owner", "ask.answer", {
+              askId,
+              answer: "approve",
+              duration: "once",
+              targetScope: "card",
+              opScope: "op",
+            })
+          ).ok,
+        ).toBe(true);
+    };
+    await allow("red");
+    f.workers.fail = { at: "/versions/", status: 503 };
+    expect((await send("red")).data).toEqual({ script: "api" });
+    await allow("blue");
+    f.workers.fail = { at: "PUT ", status: 400 };
+    expect((await send("blue")).ok).toBe(false);
+    expect(f.workers.uploads).toHaveLength(1);
+    await send("red");
+    expect(f.workers.uploads).toHaveLength(1);
+  });
+}
+
+scenario("a Worker deploy that waited a day ends, also while Cloudflare answers", async (f) => {
+  f.grant("garden", "bot");
+  const input = JSON.stringify(await f.workerPlan());
+  const send = async () =>
+    (await f.post("bot", "/op/cf-app.deploy", input, { "x-kitshn-request-id": "late" })).json<Answer>();
+  await f.uploadWorker((await send()).data.upload);
+  f.advance(DAY - 1000);
+  const call = f.workers.call;
+  Object.assign(f.workers, {
+    call: (...args: Parameters<typeof call>) => {
+      if (args[1].endsWith("/deployments")) f.advance(2000);
+      return call(...args);
+    },
+  });
+  await send();
+  expect(f.workers.uploads).toHaveLength(0);
+});
+
+for (const change of ["binding", "value"])
+  scenario(
+    `reading the keys of an app after the approvals: another ${change} ${change === "binding" ? "asks again" : "does not"}`,
+    async (f) => {
+      const set = (id: string, value: string) =>
+        f.op("owner", "values.set", {
+          cardId: id,
+          key: "COLOR",
+          value,
+          preview: false,
+        });
+      for (const id of ["site", "app"]) {
+        expect((await set(id, id)).ok).toBe(true);
+        f.grant(id, "bot", { targetKind: "card", ops: ["values.read.COLOR"] });
+      }
+      const bind = (id: string) =>
+        f.op("owner", "stores.set_bindings", { cardId: "api", bindings: { stores: [id] } });
+      expect((await bind("site")).ok).toBe(true);
+      const read = () =>
+        f.op("bot", "stores.env", { cardId: "api", env: { COLOR: { kind: "value", type: "string" } } });
+      const asked = await read();
+      await both(f, asked.askId);
+      expect((await (change === "binding" ? bind("app") : set("site", "blue"))).ok).toBe(true);
+      const next = await read();
+      // People approve names, and not the version of a value.
+      if (change === "value")
+        return expect(next).toMatchObject({ ok: true, data: { values: { COLOR: "blue" } } });
+      expect(next).toMatchObject(asks);
+      expect(next.askId).not.toBe(asked.askId);
+    },
+  );

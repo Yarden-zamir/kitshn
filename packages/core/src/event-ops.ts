@@ -182,6 +182,8 @@ export type SubscriptionSpec = typeof SubscriptionSpecSchema.Type;
 
 /** What a person still has to do on GitHub for the caller's own subscriptions, as whole sentences. Absent: nothing. */
 const GitHubGaps = { github: Schema.optionalKey(Schema.Array(Schema.String)) };
+/** What works only in part, and what to do. */
+export const Warned = { warning: Schema.optionalKey(Schema.String) };
 const Version = Schema.Int.check(Schema.isGreaterThan(0));
 const SubscriptionView = Schema.Struct({
   version: Version,
@@ -406,7 +408,7 @@ export const eventOps = {
   }),
   "subscriptions.create": defineEventOp({
     input: SubscriptionSpecSchema,
-    output: Schema.Struct({ subscriptionId: Id, ...GitHubGaps }),
+    output: Schema.Struct({ subscriptionId: Id, ...GitHubGaps, ...Warned }),
     description:
       "Subscribe to an event of a card or of every card of a Room. Needs event:<type> at the level of the event on the subject; a command or recipe handler needs events.run on at least one machine of runOn, and an op handler runs in kitshn as you.",
   }),
@@ -426,13 +428,14 @@ export const eventOps = {
       /** The change is live, and this request asks for one more machine of `runOn`. */
       askId: Schema.optionalKey(Id),
       ...GitHubGaps,
+      ...Warned,
     }),
     description:
       "Replace your recipe subscriptions together. Supply the ids and versions from subscriptions.list and keep the ids of skipped apps.",
   }),
   "subscriptions.update": defineEventOp({
     input: Schema.Struct({ subscriptionId: Id, spec: SubscriptionSpecSchema }),
-    output: Schema.Struct(GitHubGaps),
+    output: Schema.Struct({ ...GitHubGaps, ...Warned }),
     description: "Replace the spec of your own subscription, under the same checks as subscriptions.create.",
   }),
   "subscriptions.delete": defineEventOp({

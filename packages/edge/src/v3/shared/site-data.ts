@@ -1183,7 +1183,6 @@ export class SiteData {
 
   // ── Export and import ──────────────────────────────────────────────────────
 
-  /** Every KV key, row and upload (without bucket keys), or null when UTF-8 size exceeds `MAX_EXPORT_BYTES`. */
   /**
    * What the login `from` made here belongs from now on to `to`, the person behind it. A personal key that the person
    * already has stays with them. The one of the login goes to a scope that nobody reads, so a key that the person
@@ -1199,13 +1198,26 @@ export class SiteData {
     });
   }
 
-  exportSite(): SiteSnapshot | null {
+  /** About how many bytes `exportSite` holds. */
+  exportSize(): number {
     const [size] = this.sql.all<{ total: number }>(
       `SELECT (SELECT COALESCE(SUM(length(CAST(value_json AS BLOB)) + length(CAST(key AS BLOB)) + 128), 0) FROM kv) +
               (SELECT COALESCE(SUM(length(CAST(data_json AS BLOB)) + length(CAST(id AS BLOB)) + 160), 0) FROM rows) +
               (SELECT COALESCE(SUM(length(CAST(id || filename || content_type || COALESCE(created_by, '') AS BLOB)) + 128), 0) FROM uploads) AS total`,
     );
-    if ((size?.total ?? 0) > MAX_EXPORT_BYTES) return null;
+    return size?.total ?? 0;
+  }
+
+  /** What a move takes along: as `exportSite`, with the key of each file. */
+  exportMove(): MovingData | null {
+    const uploads = this.sql.all<UploadRecord>("SELECT * FROM uploads ORDER BY created_at, id").map(uploadOf);
+    const snapshot = this.exportSite();
+    return snapshot && { ...snapshot, uploads };
+  }
+
+  /** Every KV key, row and upload (without bucket keys), or null when UTF-8 size exceeds `MAX_EXPORT_BYTES`. */
+  exportSite(): SiteSnapshot | null {
+    if (this.exportSize() > MAX_EXPORT_BYTES) return null;
     const kv = this.sql
       .all<{
         scope: string;
@@ -1528,6 +1540,12 @@ export class SiteData {
     for (const socket of this.sockets()) if (receives(socket.viewer, message.scope)) send(socket, text);
   }
 }
+
+/** A Site on its way to a machine. A key names one stored file for good, so it stands for the bytes of the file. */
+export type MovingData = Omit<SiteSnapshot, "uploads"> & { readonly uploads: readonly SiteUpload[] };
+/** Two copies with the same digest hold the same keys, rows and uploads, with the same stored files. */
+export const snapshotDigest = (snapshot: MovingData) =>
+  createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
 
 /** Node and Bun both serve local SQLite. Each transport finishes its own WebSocket upgrade. */
 export abstract class DiskSiteBackend implements ActiveSiteBackend {

@@ -154,11 +154,39 @@ export function suggest(word: string, candidates: readonly string[]): string | n
   return best?.candidate ?? null;
 }
 
+const RECENT_CHANGES = "Did you mean kitshn op diagnostics.read for recent changes (owners only)?";
+
+/** The message of an op that kitshn does not have: the closest of `ops`, else the plain command for it. */
+export function unknownOp(name: string, ops: readonly string[]): string {
+  const [word = "", verb = ""] = name.split(".");
+  const command = commandNames("app").find((each) => [word, `${word}s`].includes(each));
+  // Each half on its own, so a guess never names an op that only looks alike, such as release.revise for release.list.
+  const kinds = [...new Set(ops.map((op) => op.split(".")[0]!))];
+  const kind = kinds.includes(word) ? word : suggest(word, kinds);
+  const verbs = ops.flatMap((op) => (op.startsWith(`${kind}.`) ? [op.slice(op.indexOf(".") + 1)] : []));
+  const close = suggest(verb, verbs) ?? verbs.find((each) => each.startsWith(`${verb}_`));
+  return [
+    `No op ${name}.`,
+    word === "history" || word === "changes"
+      ? RECENT_CHANGES
+      : close
+        ? `Did you mean:\n  kitshn op ${kind}.${close}`
+        : command
+          ? `The plain command for it:\n  kitshn ${command}`
+          : verbs.length > 0 && verbs.length <= 10
+            ? `The ops of ${kind}: ${verbs.join(", ")}.`
+            : null,
+    "Run kitshn ops to see all ops.",
+  ]
+    .filter((line) => line !== null)
+    .join("\n");
+}
+
 /** The message of an unknown command: the closest command, and where the list is. */
 export function unknownCommand(word: string, scope: Scope): string {
   switch (word) {
     case "history":
-      return "Did you mean kitshn op diagnostics.read for recent changes (owners only)?";
+      return RECENT_CHANGES;
     case "data":
       return `Did you mean kitshn op site.export '{"cardId":"<site-id>"}' for Active Site data?`;
   }
