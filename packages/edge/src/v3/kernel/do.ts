@@ -117,6 +117,7 @@ import {
   previewOf,
   withHostnames,
   isRecord,
+  LOCAL_ROUTE_HEADER,
 } from "@kitshn/core";
 import { ACCESS_WINDOW_MS, type CopiesForMachine } from "@kitshn/core/client";
 import { NOT_REGISTERED } from "@kitshn/core/discovery";
@@ -6271,6 +6272,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const ip = request.headers.get("cf-connecting-ip");
     const place = (id: unknown) => loadGraph(this.ctx.storage.sql).cards.get(id as CardId);
     if (data["kind"] === "session") {
+      if (!request.headers.has(LOCAL_ROUTE_HEADER)) return outcome;
       const card = place(data["placeId"]);
       const local = card && bridge.invite(card, ip);
       return local ? { ...outcome, result: { ok: true, data: { ...data, local } } } : outcome;

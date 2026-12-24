@@ -864,6 +864,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
               routes: mesh?.routes() ?? [],
             },
             composeGuard: true,
+            localRoute: true,
             lanDoors: lanDoors.list(),
           };
         },

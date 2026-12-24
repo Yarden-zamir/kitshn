@@ -61,6 +61,8 @@ export interface LocalRoute {
   readonly name: string;
   readonly certificate: string;
 }
+/** A caller that can use a `LocalRoute` says so. Nobody else gets an address, and the machine opens no port for them. */
+export const LOCAL_ROUTE_HEADER = "x-kitshn-local-route";
 /**
  * Whether a caller gets a `LocalRoute`, or why not. `off`: the switch of the machine. `old`: its daemon is too old.
  * `none`: it has no local address, or it turned the route off itself. `elsewhere`: another public address. `families`:

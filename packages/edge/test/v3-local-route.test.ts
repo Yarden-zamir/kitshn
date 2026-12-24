@@ -1,5 +1,5 @@
 import { runInDurableObject } from "cloudflare:test";
-import type { SessionGrant } from "@kitshn/core/client";
+import { LOCAL_ROUTE_HEADER, type SessionGrant } from "@kitshn/core/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { getCard, putCard, putWire } from "../src/v3/db/store.ts";
 import { stubAccessCerts } from "./access.ts";
@@ -11,7 +11,7 @@ import { kernel, setPause } from "./worker.ts";
 
 const HOME = "198.51.100.7";
 const AT = { addresses: ["192.168.7.21"], port: 50_123, certificate: "-----CERT OF THE DAEMON-----" };
-const from = (ip: string) => ({ "cf-connecting-ip": ip });
+const from = (ip: string) => ({ "cf-connecting-ip": ip, [LOCAL_ROUTE_HEADER]: "1" });
 let made = 0;
 
 beforeEach(() => stubAccessCerts());
@@ -96,6 +96,15 @@ describe("the direct route of a Session", () => {
     expect((await run("2001:db8:1:2::9")).local).toBeUndefined();
     expect(daemon.messages.some(({ type }) => type === "local-expect")).toBe(false);
     expect((await state("203.0.113.9")).route).toBe("elsewhere");
+  });
+
+  it("gives a browser or an older CLI no address, and opens no port for them", async () => {
+    const { id, caller, daemon } = await home();
+    const input = { cardId: id, argv: ["true"], key: "k".repeat(43) };
+    const answer = await caller.op("exec.run", input, { "cf-connecting-ip": HOME });
+    expect(answer).toMatchObject({ ok: true, data: { kind: "session" } });
+    expect(JSON.stringify(answer)).not.toContain(AT.addresses[0]);
+    expect(daemon.messages.some(({ type }) => type === "local-expect")).toBe(false);
   });
 
   it("compares the first 64 bits of IPv6, and learns both families from one more look of the machine", async () => {

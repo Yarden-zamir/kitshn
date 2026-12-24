@@ -1445,6 +1445,8 @@ export interface LocalStatus {
     readonly uidCheck?: UidCheckMode;
     readonly routes: readonly MeshRoute[];
   };
+  /** This daemon passes `LOCAL_ROUTE_HEADER` of an attested call on. */
+  readonly localRoute?: true;
   /** Whether this daemon enforces the Compose containment guard (`K-818`). */
   readonly composeGuard?: boolean;
   /** The LAN doors of a `lan` place (lan-doors.ts): each card that `everyone` reaches on the LAN, its port and problem. */
