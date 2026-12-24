@@ -111,7 +111,9 @@ function Disown({
   const [busy, wait] = useState(false);
   // On a phone it opens below the fold.
   const question = useRef<HTMLDivElement>(null);
-  useEffect(() => question.current?.scrollIntoView({ block: "nearest" }), []);
+  useEffect(() => {
+    question.current?.scrollIntoView({ block: "nearest" });
+  }, []);
   return (
     <div role="group" aria-label="This wasn’t me" ref={question}>
       <p>
