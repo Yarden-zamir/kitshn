@@ -1082,6 +1082,22 @@ describe("an app that turns into a Site under a share that needs two approvals",
     expect(await site.deploy()).toMatchObject({ ok: true, data: { revision: expect.any(String) } });
   });
 
+  scenario(
+    "asks both for the zone of a Site on a machine, also when its Card asks one of them",
+    async (f) => {
+      f.shareWith("bot", { level: "control", asks: "owner" });
+      f.shareWith("jo", { targetId: "zone-example_com" });
+      f.share(TWO, { targetKind: "card", targetId: "zone-example_com", level: "use" });
+      const capabilities = { workload: { driver: "site", hostnames: ["old.example.com"] } };
+      putCard(f.sql, card("site", { roomId: "garden", placeId: "box", capabilities }));
+      const site = f.releaseOf("site", { hostnames: ["site.example.com"] });
+      const asked = await site.deploy();
+      expect(asked).toMatchObject({ ...asks, identityRequest: true });
+      await both(f, asked.askId);
+      expect(await site.deploy()).toMatchObject({ ok: true, data: { revision: expect.any(String) } });
+    },
+  );
+
   scenario("asks nobody for a part of it", async (f) => {
     f.share(TWO, { who: "kim", ops: ["release.deploy"] });
     // One yes covers the removal of the Worker, but no request can hold a verification now.

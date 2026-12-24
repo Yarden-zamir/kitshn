@@ -823,8 +823,9 @@ export function releasePlugin(
     const artifactDigest = await jobSpecHash(
       manifest.files.map(({ path, sha256 }): SiteArtifactFile => ({ path, sha256 })),
     );
+    const page = placeId === PLACE_EDGE_ID && !retire && isPage(manifest);
     const asker = { caller: caller.memberId, passkey: caller.passkey ?? false };
-    const rule = askableVerdict(graph, asker, requirements, askable, Date.now());
+    const rule = askableVerdict(graph, asker, requirements, page ? askable : [], Date.now());
     // The share of the Card alone does not decide: a move or a new address needs more, which another share may cover.
     const combined =
       rule.verdict === "refuse" && rule.reason === "missing" && !rule.passkeyHelps ? several : null;
@@ -836,7 +837,6 @@ export function releasePlugin(
       const refused = { verdict: "refuse", reason: "missing", missing, passkeyHelps: false } as const;
       throw refusal(sql, graph, caller.memberId, refused, OP, Date.now());
     }
-    const page = placeId === PLACE_EDGE_ID && !retire && isPage(manifest);
     const library = page ? libraryAddress(sql, cardId, config.context?.().zone ?? null) : null;
     if (library && manifest.files.length > 1)
       throw new PluginError(
