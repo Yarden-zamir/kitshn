@@ -1003,6 +1003,23 @@ configs: { extra: { file: conf/app.conf } }
     expect(kept).toContain('"source": "${KITSHN_SOCKET_DIR}/long"');
   });
 
+  it("keeps the data of a release from before, which lies in its source folder, as long as the release", async () => {
+    const { deploy, host, folder, mount, releases, sources } = app();
+    const files = { "compose.yml": web("./data:/data") };
+    await deploy(files);
+    // The state that the daemon left before this change.
+    const [old] = sources();
+    mkdirSync(join(folder, old!, "data"));
+    writeFileSync(join(folder, old!, "data", "db.sqlite"), "rows");
+    const file = join(folder, "releases", releases()[0]!, "compose.yaml");
+    const kept = readFileSync(file, "utf8");
+    writeFileSync(file, kept.replace(/"[^"]*\/data",/, JSON.stringify(join(folder, old!, "data")) + ","));
+    await deploy(files);
+    expect(readdirSync(mount("/data"))).toEqual([]);
+    await host.call("compose.rollback", at("shop", {}));
+    expect(readFileSync(join(mount("/data"), "db.sqlite"), "utf8")).toBe("rows");
+  });
+
   it("opens to a rollback only the source of its own release", async () => {
     const { deploy, host, folder, releases } = app();
     const files = { "compose.yml": web("./conf:/conf:ro"), "conf/a": "a" };
