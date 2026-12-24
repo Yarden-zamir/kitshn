@@ -260,13 +260,14 @@ function callEffect(snapshot: RoomsSnapshot, call: Call, newId: string): RoomsSn
         }),
       });
     }
-    case "place.set_mesh": {
-      const { placeId, mesh } = call.input;
+    case "place.set_mesh":
+    case "place.set_local_network": {
+      const { placeId, ...setting } = call.input;
       return withGraph({
         cards: graph.cards.map((card) => {
           const place = card.capabilities.place;
           if (card.id !== placeId || place === undefined) return card;
-          const config: JsonObject = { ...place.config, mesh };
+          const config: JsonObject = { ...place.config, ...setting };
           return {
             ...card,
             capabilities: { ...card.capabilities, place: { ...place, version: place.version + 1, config } },

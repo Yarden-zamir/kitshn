@@ -4,13 +4,14 @@
 // machine direct, through the link proxy of its daemon for an attested user without machine.json, or through the
 // `/deploy/session` relay of the Worker for a GitHub Actions run. When a dial fails, `directProblem` or `relayProblem`
 // says why.
-import type { SessionGrant } from "@kitshn/core/client";
+import type { LocalRoute, SessionGrant } from "@kitshn/core/client";
 import {
   DEPLOY_SESSION_PATH,
   routeResponse,
   INITIAL_CREDIT_BYTES,
   PASS_PARAM,
   KEEPALIVE_MS,
+  SESSION_PATH,
   SESSION_CLOSE,
   SILENT_KEEPALIVES,
   STREAM_WINDOW_BYTES,
@@ -82,12 +83,16 @@ export async function dialOf(
 export interface SocketEvents {
   readonly text: (message: string) => void;
   readonly binary: (bytes: Uint8Array) => void;
+  /** The machine answered a `ping`. */
+  readonly heard?: () => void;
   /** Why the socket failed, when the runtime says it (Bun names the HTTP status; Node does not). */
   readonly failed: (message: string) => void;
   readonly closed: (code: number, reason: string) => void;
 }
 
 export interface SessionSocket {
+  /** Asks the machine for a sign of life below the frames. Only the WebSocket of Bun can. */
+  readonly ping?: () => void;
   readonly bufferedAmount?: number;
   send(data: string | Uint8Array<ArrayBuffer>): void;
   close(code?: number, reason?: string): void;
@@ -97,17 +102,39 @@ export type OpenSocket = (
   url: string,
   headers: Readonly<Record<string, string>>,
   events: SocketEvents,
+  /** The direct route: the machine must show exactly this certificate, for this name. */
+  local?: Pick<LocalRoute, "name" | "certificate">,
 ) => SessionSocket;
 
+/**
+ * What a direct dial trusts: this one certificate as a whole, whatever the system or a variable says. Bun checks the
+ * chain with `ca` alone, which leaves out every other authority, and then calls the comparison.
+ */
+const trustOnly = ({ name, certificate }: Pick<LocalRoute, "name" | "certificate">) => {
+  const expected = Buffer.from(certificate.replace(/-----[^-]+-----|\s/g, ""), "base64");
+  return {
+    ca: certificate,
+    servername: name,
+    rejectUnauthorized: true,
+    checkServerIdentity: (_host: string, shown: { readonly raw?: Uint8Array }) =>
+      shown.raw !== undefined && expected.equals(shown.raw)
+        ? undefined
+        : new Error("The machine shows another certificate."),
+  };
+};
+
 /** The global WebSocket of Node and Bun: both take `headers` in the second argument. */
-export const webSocket: OpenSocket = (url, headers, events) => {
-  const socket = new WebSocket(url, { headers: { ...headers } });
+export const webSocket: OpenSocket = (url, headers, events, local) => {
+  const options = { headers: { ...headers }, ...(local === undefined ? {} : { tls: trustOnly(local) }) };
+  const socket = new WebSocket(url, options);
   socket.binaryType = "arraybuffer";
   socket.addEventListener("message", (event) => {
     const data: unknown = event.data;
     if (typeof data === "string") events.text(data);
     else if (data instanceof ArrayBuffer) events.binary(new Uint8Array(data));
   });
+  const { ping } = socket as WebSocket & { ping?: () => void };
+  if (ping !== undefined) socket.addEventListener("pong", () => events.heard?.());
   socket.addEventListener("error", (event) => {
     const message = (event as { message?: unknown }).message;
     if (typeof message === "string" && message !== "") events.failed(message);
@@ -117,6 +144,7 @@ export const webSocket: OpenSocket = (url, headers, events) => {
     get bufferedAmount() {
       return socket.bufferedAmount;
     },
+    ...(ping === undefined ? {} : { ping: () => ping.call(socket) }),
     send: (data) => socket.send(data),
     close: (code, reason) => socket.close(code, reason),
   };
@@ -377,7 +405,21 @@ export class StreamWindows {
   }
 }
 
+/** How long the direct route is alone before the tunnel starts too. */
+const LOCAL_ALONE_MS = 100;
+/**
+ * The longest wait for an open Session, with every dial, the proof and the question why a dial failed. The machine waits
+ * up to 30 s for kitshn (`REDEEM_WAIT_MS` of the daemon) and then says why it refuses. Its own answer comes first, so
+ * this limit only ends the wait for a machine that says nothing at all.
+ */
+const OPEN_MS = 35_000;
+/** How long a direct dial may still answer after the tunnel failed. */
+const DIRECT_AFTER_TUNNEL_MS = 2000;
+const LOCAL_PING_MS = 5000;
+
 export class Session {
+  /** The Session goes straight to the machine over the local network. */
+  local = false;
   readonly diagnostics: SessionDiagnostics | undefined;
   #closing = false;
   readonly #socket: SessionSocket;
@@ -407,9 +449,13 @@ export class Session {
   /**
    * Opens the Session of `grant` and does the handshake: `nonce`, then `proof`, then `ready`. Rejects with a
    * `SessionError` when the socket closes before `ready`; `problem` names why a dial failed, if it can.
+   *
+   * A grant with a `local` route dials that first, and the tunnel as well when nothing came in 100 ms or it failed. The
+   * first `nonce` wins. Only the winner gets the proof, so the Pass opens one Session, and the others close as dials
+   * that came to nothing. A direct dial never fails the Session: then the tunnel says what is wrong.
    */
   static async open(
-    grant: Pick<SessionGrant, "pass" | "jobId" | "placeId" | "direct">,
+    grant: Pick<SessionGrant, "pass" | "jobId" | "placeId" | "direct" | "local">,
     key: SessionKey,
     route: SessionRoute,
     open: OpenSocket = webSocket,
@@ -417,70 +463,140 @@ export class Session {
       `the Session did not open${failure === null ? "" : `: ${failure}`}.`,
     diagnosticLog?: (line: string) => void,
   ): Promise<Session> {
-    const { url, headers } = await dialOf(grant, route);
+    // The WebSocket of Node takes no certificate, so there a Session keeps to the tunnel.
+    const local = open === webSocket && !process.versions.bun ? undefined : grant.local;
     return new Promise((resolve, reject) => {
-      let phase: "nonce" | "ready" | "open" = "nonce";
-      let failure: string | null = null;
-      // Set as soon as `open` returns; a socket fires no event before that.
-      let session: Session | null = null;
-      const refuse = (message: string) => {
-        if (phase === "open") return;
-        session?.close(SESSION_CLOSE.protocol, message);
-        reject(new SessionError(`the session endpoint ${message}.`));
+      /** The dials that may still answer first, until one did or the last one failed. */
+      const dials = new Set<SessionSocket>();
+      let decided = false;
+      /** The caller has its Session or its error. Nothing that still comes counts. */
+      let settled = false;
+      let tunnel: ReturnType<typeof setTimeout> | undefined;
+      let grace: ReturnType<typeof setTimeout> | undefined;
+      /** No direct dial can answer any more. */
+      const noDirect = Promise.withResolvers<void>();
+      const decide = (winner?: SessionSocket) => {
+        decided = true;
+        clearTimeout(tunnel);
+        clearTimeout(grace);
+        for (const socket of dials) if (socket !== winner) socket.close();
       };
-      const events: SocketEvents = {
-        text: (message) => {
-          if (session === null) return;
-          if (phase === "nonce") {
-            const hello = parseHandshake(message, "nonce");
-            if (hello === null) return refuse("sent no nonce");
-            phase = "ready";
-            const bound = {
-              passId: grant.pass,
-              jobId: grant.jobId,
-              placeId: grant.placeId,
-              nonce: hello.nonce,
+      const settle = (result: Session | Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(limit);
+        if (result instanceof Session) return resolve(result);
+        decide();
+        reject(result);
+      };
+      const limit = setTimeout(
+        () => settle(new SessionError(`the machine did not answer in ${OPEN_MS / 1000} s.`, true)),
+        OPEN_MS,
+      );
+      const dial = (url: string, headers: Readonly<Record<string, string>>, local?: LocalRoute) => {
+        let phase: "nonce" | "ready" | "open" = "nonce";
+        let failure: string | null = null;
+        // Set as soon as `open` returns; a socket fires no event before that.
+        let session: Session | null = null;
+        const refuse = (message: string) => {
+          if (phase === "open") return;
+          session?.close(SESSION_CLOSE.protocol, message);
+          if (phase === "nonce" && (local !== undefined || decided)) return;
+          settle(new SessionError(`the session endpoint ${message}.`));
+        };
+        const events: SocketEvents = {
+          text: (message) => {
+            if (session === null || (settled && phase !== "open")) return;
+            if (phase === "nonce") {
+              if (decided) return;
+              const hello = parseHandshake(message, "nonce");
+              if (hello === null) return refuse("sent no nonce");
+              decide(session.#socket);
+              session.local = local !== undefined;
+              phase = "ready";
+              const bound = {
+                passId: grant.pass,
+                jobId: grant.jobId,
+                placeId: grant.placeId,
+                nonce: hello.nonce,
+              };
+              void proveSession(key.pair, bound).then(
+                (proof) => settled || session!.#socket.send(JSON.stringify(proof)),
+                (error: unknown) => refuse(`cannot take the proof: ${errorText(error)}`),
+              );
+              return;
+            }
+            if (phase === "ready") {
+              if (parseHandshake(message, "ready") === null)
+                return refuse("answered the proof with no ready");
+              phase = "open";
+              session.#start();
+              return settle(session);
+            }
+            // After `ready` every message is a frame.
+            session.close(SESSION_CLOSE.protocol, "a text message after ready");
+          },
+          binary: (bytes) => {
+            if (phase === "open") session!.#receive(bytes);
+            else refuse("sent a frame before ready");
+          },
+          heard: () => {
+            if (session !== null) session.#silent = 0;
+          },
+          failed: (message) => {
+            failure = message;
+            if (session?.diagnostics) session.diagnostics.socketError = true;
+          },
+          closed: (code, reason) => {
+            if (phase === "open") return session!.#closed(code, reason);
+            if (phase === "nonce" && decided) return;
+            if (phase === "nonce" && local !== undefined) {
+              if (--direct > 0) return;
+              noDirect.resolve();
+              startTunnel();
+              return;
+            }
+            // 1006 before the nonce: the dial failed (no HTTP 101). After `nonce` (phase `ready`), the socket already
+            // upgraded and the daemon may have redeemed the Pass, so probing the relay would only see a spent Pass.
+            const fail = (text: string, passing: boolean) => {
+              if (phase === "nonce" && decided) return;
+              settle(new SessionError(text, passing));
             };
-            void proveSession(key.pair, bound).then(
-              (proof) => session!.#socket.send(JSON.stringify(proof)),
-              (error: unknown) => refuse(`cannot take the proof: ${errorText(error)}`),
+            if (code !== 1006 || phase !== "nonce") return fail(closeText(code, reason), isPassing(code));
+            // A slow direct dial can still win where the tunnel is down.
+            if (direct > 0) grace = setTimeout(noDirect.resolve, DIRECT_AFTER_TUNNEL_MS);
+            else noDirect.resolve();
+            void Promise.all([problem(failure), noDirect.promise]).then(
+              ([text]) => fail(text, isPassing(code)),
+              (error: unknown) => fail(errorText(error), false),
             );
-            return;
-          }
-          if (phase === "ready") {
-            if (parseHandshake(message, "ready") === null) return refuse("answered the proof with no ready");
-            phase = "open";
-            session.#start();
-            resolve(session);
-            return;
-          }
-          // After `ready` every message is a frame.
-          session.close(SESSION_CLOSE.protocol, "a text message after ready");
-        },
-        binary: (bytes) => {
-          if (phase === "open") session!.#receive(bytes);
-          else refuse("sent a frame before ready");
-        },
-        failed: (message) => {
-          failure = message;
-          if (session?.diagnostics) session.diagnostics.socketError = true;
-        },
-        closed: (code, reason) => {
-          if (phase === "open") return session!.#closed(code, reason);
-          // 1006 before the nonce: the dial failed (no HTTP 101). After `nonce` (phase `ready`), the socket already
-          // upgraded and the daemon may have redeemed the Pass, so probing the relay would only see a spent Pass.
-          if (code !== 1006 || phase !== "nonce")
-            return reject(new SessionError(closeText(code, reason), isPassing(code)));
-          void problem(failure).then(
-            (text) => reject(new SessionError(text, isPassing(code))),
-            (error: unknown) => reject(new SessionError(errorText(error))),
-          );
-        },
+          },
+        };
+        session = new Session(open(url, headers, events, local), diagnosticLog);
+        dials.add(session.#socket);
       };
+      let direct = local?.addresses.length ?? 0;
+      let started = false;
+      const startTunnel = () => {
+        if (started || decided) return;
+        started = true;
+        void dialOf(grant, route).then(({ url, headers }) => {
+          if (decided) return;
+          try {
+            dial(url, headers);
+          } catch {
+            settle(new SessionError("cannot open the Session socket."));
+          }
+        }, settle);
+      };
+      if (local === undefined) return startTunnel();
+      tunnel = setTimeout(startTunnel, LOCAL_ALONE_MS);
+      const { search } = new URL(grant.direct);
       try {
-        session = new Session(open(url, headers, events), diagnosticLog);
+        for (const address of local.addresses)
+          dial(`wss://${address}:${local.port}${SESSION_PATH}${search}`, {}, local);
       } catch {
-        reject(new SessionError("cannot open the Session socket."));
+        startTunnel();
       }
     });
   }
@@ -556,16 +672,27 @@ export class Session {
     this.#socket.close(code, reason);
   }
 
-  #start() {
+  /**
+   * Notices sooner that a direct route went silent, after 15 to 20 s. For a copy, which can go on through the tunnel. A
+   * terminal keeps the long time, so it survives a computer that sleeps for a moment.
+   */
+  watchClosely() {
+    if (!this.local || this.#socket.ping === undefined) return;
+    clearInterval(this.#keepalive);
+    this.#start(LOCAL_PING_MS);
+  }
+
+  #start(every = KEEPALIVE_MS) {
     this.#keepalive = setInterval(() => {
       if (this.#silent < SILENT_KEEPALIVES) {
         this.#silent += 1;
+        if (every !== KEEPALIVE_MS) this.#socket.ping?.();
         return this.send({ channel: "keepalive", stream: 0 });
       }
       // Nobody answers a close either, so the Session ends here at once.
       this.#closed(LOST, "the machine went silent");
       this.#socket.close();
-    }, KEEPALIVE_MS);
+    }, every);
   }
 
   #receive(bytes: Uint8Array) {

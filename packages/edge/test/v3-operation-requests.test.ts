@@ -612,6 +612,7 @@ const changes: Record<(typeof mapOperations)[number], object> = {
   "card.remove_capability": { cardId: "app", capability: "workload" },
   "place.set_ingress": { placeId: "box", ingress: "lan" },
   "place.set_mesh": { placeId: "box", mesh: "loopback" },
+  "place.set_local_network": { placeId: "box", localNetwork: "off" },
   "room.create": { name: "Pond", parentRoomId: null },
   "room.move": { roomId: "empty", toParentRoomId: "garden" },
   "room.turn_into_room": { roomId: "corner" },

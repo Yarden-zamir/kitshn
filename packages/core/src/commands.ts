@@ -21,6 +21,7 @@ export const mapOperations = [
   "card.remove_capability",
   "place.set_ingress",
   "place.set_mesh",
+  "place.set_local_network",
   "room.create",
   "room.move",
   "room.turn_into_room",

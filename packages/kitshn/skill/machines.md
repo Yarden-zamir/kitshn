@@ -9,6 +9,8 @@ Join a machine to run commands, host apps or connect a local plugin such as T3 C
 - **Check the map.** Review Wires on the destination Room and its parents. In **Who → Auto sets**, check grants to **Machines** (`all:machines`). The new machine joins that set automatically. Choose **Private** to avoid grants from a shared Room. Grants from the top Room still apply.
 - **On a shared host**, other local users can use the loopback mesh with the machine’s access. To disable it, set `KITSHN_MESH_PORT=off` in the daemon service environment. On Linux, you can create a user service override before the join.
 
+- **On a network that you do not trust**, the machine opens a port for a moment when you call it from the same network. Only that call gets in. To turn this off, set **Local network** to **Off** on the machine Card, or `KITSHN_LOCAL_NETWORK=off` in the daemon service environment.
+
 ### Disable the mesh on Linux
 
 ```sh

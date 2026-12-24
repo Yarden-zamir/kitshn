@@ -2,7 +2,7 @@
 // socket, for a user that cannot read machine.json, such as an agent user in the group of the socket. The daemon checks
 // the attestation and adds the machine's Access service token, so this process never holds the machine secrets.
 // It loads no `effect`, so the CLI starts fast.
-import { isRecord } from "@kitshn/core/client";
+import { LOCAL_ROUTE_HEADER, isRecord } from "@kitshn/core/client";
 import type { Fetch } from "kitshn/v3";
 import type { AttestSource } from "kitshn/attest-source";
 import { CliError, RefusedError } from "kitshn/cli-error";
@@ -15,8 +15,11 @@ const CHUNK_BYTES = 256 * 1024;
 /** Statuses whose `Response` takes no body. */
 const NO_BODY: ReadonlySet<number> = new Set([204, 205, 304]);
 
-/** A `fetch` of `POST` requests to `server`, sent by the daemon on `socket` as the subject of `attest`, read again for each. */
-export function daemonFetch(socket: string, server: string, attest: AttestSource): Fetch {
+/**
+ * A `fetch` of `POST` requests to `server`, sent by the daemon on `socket` as the subject of `attest`, read again for
+ * each. `local`: this daemon passes `LOCAL_ROUTE_HEADER` on. One before protocol 4.20 refuses a call that has it.
+ */
+export function daemonFetch(socket: string, server: string, attest: AttestSource, local = false): Fetch {
   const origin = new URL(server).origin;
   return async (url, init) => {
     if (url.origin !== origin)
@@ -24,6 +27,7 @@ export function daemonFetch(socket: string, server: string, attest: AttestSource
     const method = init.method ?? "GET";
     if (method !== "POST") throw new CliError(`the daemon on ${socket} forwards only POST, not ${method}.`);
     const headers = Object.fromEntries(new Headers(init.headers));
+    if (!local) delete headers[LOCAL_ROUTE_HEADER];
     if (init.signal?.aborted) throw new DOMException("The call was aborted.", "AbortError");
     const body = init.body === undefined || init.body === null ? null : new Response(init.body).body;
     const reader = body?.getReader();

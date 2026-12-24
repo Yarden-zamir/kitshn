@@ -109,6 +109,7 @@ export const CHANGE_WORDS: Readonly<Record<string, string>> = {
   "member.attest": "Identified caller",
   "place.set_ingress": "Set ingress",
   "place.set_mesh": "Set loopback mesh",
+  "place.set_local_network": "Set local network",
   "room.create": "Created Room",
   "organize.createRoomAndMove": "Created Room Folder",
   "room.rename": "Renamed",
