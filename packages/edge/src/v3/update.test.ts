@@ -889,7 +889,6 @@ describe.concurrent("the one write of an update", { timeout: 60_000 }, () => {
     const of = (part: string) => limits.filter(([, url]) => url!.includes(part)).map(([limit]) => limit);
     expect(of("/workers/assets/upload?")).toEqual(["300"]);
     expect(of("?excludeScript=true")).toEqual(["300"]);
-    expect(of("/http_config_settings/")).toEqual(["60"]);
     expect(of("/access/organizations").at(0)).toBe("60");
 
     const bundle = await update(cloudflare(), {

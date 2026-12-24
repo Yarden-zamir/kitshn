@@ -38,4 +38,3 @@ Passkeys survive the move, because they belong to the Access team domain. During
 1. Run the bootstrap with `KITSHN_OLD_HOST=none`. The Worker then takes only the new host and its audience tags.
 2. Remove the `kit.` Access applications, the `kit.` custom domain and its DNS record.
 3. Run `node scripts/host-move-check.ts kit.example.com Yarden-zamir` again. It passes.
-4. Turn on "Passes" in Settings (17.7). Check that `/.well-known/openid-configuration` names `https://kitshn.<zone>` as its issuer.
