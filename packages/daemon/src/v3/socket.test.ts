@@ -1,6 +1,6 @@
 import { signAttestation, verifyAttestation, verifyPluginCall } from "@kitshn/core/attest";
 import { newMachineKey, type MachinePrivateKey } from "@kitshn/core/machine";
-import { decodeFrame, encodeFrame } from "@kitshn/core/client";
+import { LOCAL_ROUTE_HEADER, decodeFrame, encodeFrame } from "@kitshn/core/client";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
 import { existsSync, mkdirSync, statSync, symlinkSync } from "node:fs";
 import { connect as connectSocket } from "node:net";
@@ -1379,6 +1379,19 @@ describe("plugin socket: forward of the CLI of a user that cannot read machine.j
     });
     expect(s.calls).toHaveLength(1);
     expect(s.calls[0]!.headers.get("x-kitshn-request-id")).toBe("create-room");
+  });
+
+  it("passes the wish for a direct route on, and an older daemon never gets it", async () => {
+    const s = await setup(null);
+    const { token } = await signAttestation(s.key!, claim, NOW);
+    const server = "https://kit.example";
+    for (const local of [true, false]) {
+      const fetch = daemonFetch(s.path, server, () => token, local);
+      const client = opClient(server, async () => ({}), fetch);
+      expect((await client.call("room.create", {})).ok).toBe(true);
+      // This test runs in Bun, as the installed CLI does, so the CLI says that it can use the route.
+      expect(s.calls.at(-1)!.headers.has(LOCAL_ROUTE_HEADER)).toBe(local);
+    }
   });
 
   it("forwards x-kitshn-no-ask, x-kitshn-intent and x-kitshn-ask-duration without letting caller headers override auth", async () => {

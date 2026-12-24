@@ -361,6 +361,7 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
       ];
     case "place.set_ingress":
     case "place.set_mesh":
+    case "place.set_local_network":
       return [control(cardTarget(call.input.placeId))];
     case "room.rename":
     case "room.delete":

@@ -227,6 +227,13 @@ export function placeMesh(place: HasCapabilities): PlaceMeshMode {
   const mesh = capabilityConfig(place, "place")?.["mesh"];
   return mesh === "off" ? "off" : "loopback";
 }
+
+/** Whether a Session may go straight to the machine on its local network (`direct`), or always through the tunnel (`off`). */
+export const LOCAL_NETWORK_MODES = ["direct", "off"] as const;
+export type LocalNetworkMode = (typeof LOCAL_NETWORK_MODES)[number];
+export const localNetworkOf = (place: HasCapabilities): LocalNetworkMode =>
+  capabilityConfig(place, "place")?.["localNetwork"] === "off" ? "off" : "direct";
+
 export const isZoneCard = (card: HasCapabilities) => hasCapability(card, "zone");
 
 /** The external plugins whose capability the card holds. */

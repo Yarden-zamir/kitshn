@@ -55,7 +55,10 @@ import {
   machinePlace,
   linksOf,
   workloadDriver,
+  localNetworkOf,
   placeMesh,
+  type LocalRoute,
+  type LocalRouteState,
   previewOf,
   type MeshProxyTarget,
   type DaemonGrants,
@@ -80,6 +83,8 @@ import {
   speaksUpdateReceipt,
   speaksIdentityProjection,
   speaksCopies,
+  speaksLocalNetwork,
+  type LocalDoorAt,
   BundleFiles,
   EnvNames,
   speaksBundleFiles,
@@ -102,6 +107,7 @@ import {
   type WaitingUpdate,
   type WorkerMessage,
 } from "../../../../daemon/src/v3/protocol.ts";
+import { ipBucket } from "@kitshn/core/active-site";
 import { connectText, newChallenge, verifyForHosts } from "@kitshn/core/machine";
 import { captureCapabilitySync, settleCapabilitySync, type CapabilityDispatch } from "./capability-sync.ts";
 import { sampleSql, storageKey } from "../db/cost.ts";
@@ -493,6 +499,10 @@ interface Attachment {
   readonly sshReady?: boolean | null;
   readonly sshAgain?: boolean;
   readonly mesh?: PlaceMeshMode;
+  /** Where the machine takes direct Sessions. Only `invite` tells it, together with a Pass. */
+  readonly local?: LocalDoorAt | null;
+  /** The public addresses of the machine (`ipBucket`), at most one of each family. */
+  readonly publicAt?: readonly string[];
   readonly uidCheck?: UidCheckMode;
   readonly composeGuard?: boolean;
   readonly plugins: readonly PluginReport[];
@@ -600,6 +610,8 @@ const AnswerMessage = Schema.Struct({
   protocol: Schema.optionalKey(Schema.String),
 });
 const decodeAnswer = Schema.decodeUnknownOption(AnswerMessage);
+
+const sameFamily = (a: string, b: string) => a.includes(":") === b.includes(":");
 
 const parse = (text: string): unknown => {
   try {
@@ -845,6 +857,26 @@ export class ConnectBridge {
     };
   }
 
+  /** Whether a caller at the public address `ip` gets a direct route to the machine, or why not. */
+  localRoute(place: Card, ip: string | null): LocalRouteState {
+    if (localNetworkOf(place) === "off") return "off";
+    const attachment = this.socketOf(place.id)?.attachment;
+    if (!attachment?.local) return speaksLocalNetwork(attachment?.protocol ?? "") ? "none" : "old";
+    const from = ipBucket(ip);
+    const known = attachment.publicAt ?? [];
+    if (ip !== null && known.includes(from)) return "ready";
+    return known.some((at) => sameFamily(at, from)) ? "elsewhere" : "families";
+  }
+
+  /** Tells the machine that one caller comes over its local network, and answers where. Null: this one cannot. */
+  invite(place: Card, ip: string | null): LocalRoute | null {
+    const found = this.socketOf(place.id);
+    if (!found?.attachment.local || this.localRoute(place, ip) !== "ready") return null;
+    const name = `${crypto.randomUUID().replaceAll("-", "")}.local.invalid`;
+    send(found.socket, { type: "local-expect", name });
+    return { ...found.attachment.local, name };
+  }
+
   /** What the machine last said, if it connected after `since`: whether SSH needs its command again. Else null. */
   heardSince(placeId: CardId, since: number): { readonly sshAgain: boolean } | null {
     const found = this.socketOf(placeId);
@@ -995,11 +1027,19 @@ export class ConnectBridge {
         { ok: false, error: { code: "refused", message: "This service token belongs to no place." } },
         { status: 403 },
       );
-    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
+    const from = ipBucket(request.headers.get("cf-connecting-ip"));
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+      // A daemon asks once over IPv4 and once over IPv6, so a caller of either family finds it.
+      const found = this.socketOf(place.placeId);
+      if (found !== null) {
+        const others = (found.attachment.publicAt ?? []).filter((at) => !sameFamily(at, from));
+        keep(found.socket, { ...found.attachment, publicAt: [...others, from] });
+      }
       return Response.json(
         { ok: false, error: { code: "invalid", message: "Expected a WebSocket." } },
         { status: 426 },
       );
+    }
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
     this.ctx.acceptWebSocket(server, [DAEMON_TAG, placeTag(place.placeId)]);
     const challenge = newChallenge();
@@ -1008,6 +1048,7 @@ export class ConnectBridge {
       challenge,
       phase: place.key === null ? "keyless" : "challenged",
       version: null,
+      publicAt: [from],
       plugins: [],
       updateSent: false,
     };
@@ -1250,6 +1291,8 @@ export class ConnectBridge {
         ]);
         return this.sendUpdate(socket);
       }
+      case "local-network":
+        return void keep(socket, { ...attachment, local: message.at });
       case "result": {
         const pending = this.calls.get(message.id);
         if (pending === undefined || pending.placeId !== attachment.placeId) return;
@@ -1995,7 +2038,8 @@ export class ConnectBridge {
       }
     const placeCard = graph.cards.get(placeId);
     // The desired loopback mesh of the machine; its local KITSHN_MESH_PORT=off still wins.
-    const mesh = placeCard !== undefined ? { mesh: placeMesh(placeCard) } : {};
+    const mesh =
+      placeCard !== undefined ? { mesh: placeMesh(placeCard), localNetwork: localNetworkOf(placeCard) } : {};
     const bindings = readRoutes(sql, placeId);
     const view = (at: number): PolicyView => {
       if (!graph.cards.has(placeId)) return { tables: [], places: [], peers: [], revoked: null, ...mesh };

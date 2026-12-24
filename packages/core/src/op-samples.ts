@@ -93,6 +93,7 @@ export const samples = {
   "ask.answer": { askId: "a1", answer: "approve", duration: "1h", targetScope: "card", opScope: "op" },
   "place.set_ingress": { placeId: "m1", ingress: "lan" },
   "place.set_mesh": { placeId: "m1", mesh: "off" },
+  "place.set_local_network": { placeId: "m1", localNetwork: "off" },
   "ask.cancel": { askId: "a1" },
   "command.status": { requestId: "request-1" },
   "ask.read": { askId: "a1" },

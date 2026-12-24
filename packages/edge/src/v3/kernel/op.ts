@@ -5065,18 +5065,19 @@ function execute(
       });
       return { changeId: done(`place.set_ingress ${placeId} ${ingress}`) };
     }
-    case "place.set_mesh": {
-      const { placeId, mesh } = call.input;
+    case "place.set_mesh":
+    case "place.set_local_network": {
+      const { placeId, ...setting } = call.input;
       if (placeId === PLACE_EDGE_ID)
-        throw invalid("place-edge is the Cloudflare edge: it has no loopback mesh.");
+        throw invalid("place-edge is the Cloudflare edge: it has no loopback mesh and no local network.");
       const card = found(store.getCard(sql, placeId), "card", placeId);
       const place = card.capabilities.place;
       if (place === undefined) throw invalid(`Card ${placeId} is not a place.`);
       writer.capability(placeId, "place", {
-        config: { ...place.config, mesh },
+        config: { ...place.config, ...setting },
         grantedBy: place.grantedBy,
       });
-      return { changeId: done(`place.set_mesh ${placeId} ${mesh}`) };
+      return { changeId: done(`${call.op} ${placeId} ${Object.values(setting)[0]}`) };
     }
     case "room.delete": {
       const { roomId } = call.input;

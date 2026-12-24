@@ -5,7 +5,7 @@ import type { CardId, CardIssue, PlaceMeshMode, UidCheckMode } from "@kitshn/cor
 import { fingerprintOf, parsePrivateKey, type MachinePrivateKey } from "@kitshn/core/machine";
 import { MachinePolicy } from "./policy.ts";
 import { tunnelGate } from "./tunnel-gate.ts";
-import { SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
+import { KEEPALIVE_MS, SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -44,9 +44,11 @@ import {
   FAST_RETRY_WINDOW_MS,
   connectLoop,
   redeemOverLink,
+  showPublicAddresses,
 } from "./connect.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { LanDoors, wantedDoors } from "./lan-doors.ts";
+import { LocalDoor } from "./local-door.ts";
 import { Jobs } from "./jobs.ts";
 import { ReachTable, serveLinks } from "./link.ts";
 import { CardMeshSockets, type MeshServer, meshPortOf, serveMesh } from "./mesh.ts";
@@ -96,6 +98,7 @@ import {
 import { PLUGIN_NAME, SESSION_EXPOSURE_PLUGIN, type Service, V3_PROTOCOL } from "./protocol.ts";
 import type { DaemonConfig } from "./main.ts";
 import { selfCommand } from "./self.ts";
+import { TlsHelper } from "./tls-helper.ts";
 import { UpdateHub, type UpdateSessions, UpdateWatch, nodeUpdateIo, selfUpdater } from "./update.ts";
 
 /** The jobs of the kernel `jobs` table: backups and restores through the plugin's hook, and the self-update. */
@@ -223,7 +226,10 @@ export function shimLauncher(log: (text: string) => void): () => Promise<Argv> {
  * A loopback port of this daemon, kept in the file `name` of the data folder. It stays the same across starts, because
  * the tunnel leads there. When another program has it by now, a new one takes its place, so the start goes on.
  */
-export async function keptPort(data: string, name: "session-port" | "gate-port"): Promise<number> {
+export async function keptPort(
+  data: string,
+  name: "session-port" | "gate-port" | "local-port",
+): Promise<number> {
   const file = join(data, name);
   const kept = existsSync(file) ? Number(readFileSync(file, "utf8").trim()) : 0;
   if (holds({ host: "127.0.0.1", port: kept })) return kept;
@@ -557,6 +563,13 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   const listen = options.sessionListen ?? { port: await keptPort(data, "session-port") };
   const sessionService: Service =
     "unix" in listen ? { kind: "unix", path: listen.unix } : { kind: "port", port: listen.port };
+  // The direct route on the local network (#930): on the map, and `KITSHN_LOCAL_NETWORK=off` wins.
+  const localDoor = new LocalDoor({
+    service: sessionService,
+    port: await keptPort(data, "local-port"),
+    wanted: () => process.env["KITSHN_LOCAL_NETWORK"] !== "off" && policy?.localNetwork() === "direct",
+    log,
+  });
   const sshAgent = sshAgentEnv(process.env);
   let current: Connection | null = null;
   const metrics = new Metrics({
@@ -783,7 +796,13 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     jobs.close();
   };
   const linkSocket = linkSocketPath(data, options.pluginSocket, pluginAccess);
+  // Windows has no update in place, so there a helper would only cost memory.
+  const helper =
+    process.platform === "win32"
+      ? null
+      : new TlsHelper({ data, command: selfCommand(), lease: () => grants.validUntil, log });
   const linkOptions = {
+    ...(helper === null ? {} : { helper }),
     reach,
     token: () => identity,
     log,
@@ -852,6 +871,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
               routes: mesh?.routes() ?? [],
             },
             composeGuard: true,
+            localRoute: true,
             lanDoors: lanDoors.list(),
           };
         },
@@ -860,6 +880,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     );
   } catch (err) {
     links.stop();
+    helper?.stop();
     stopSessions();
     throw err;
   }
@@ -903,6 +924,12 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     return meshSwitch;
   };
   await syncMesh();
+
+  const tellLocal = async () => {
+    if (await localDoor.tell(current)) showPublicAddresses(identity);
+  };
+  const localTimer = setInterval(() => void tellLocal(), KEEPALIVE_MS);
+  localTimer.unref?.();
 
   // Placement facts (`place:docker`, `place:gpu`): probed in the background, so a slow `docker info` never holds the
   // start; a change sends `status` again.
@@ -972,17 +999,24 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     access,
     log,
     cursor: recovery.cursor,
-    renewDoors: ports.syncDoors,
-    close: (ids, expired) =>
+    renewDoors: () => {
+      helper?.renew();
+      return ports.syncDoors();
+    },
+    close: (ids, expired) => {
+      if (ids === null) localDoor.close();
       sessions.close(
         ids,
         expired ? SESSION_CLOSE.lease : SESSION_CLOSE.revoked,
         expired ? "Machine policy expired." : "Access revoked.",
-      ),
+      );
+    },
     async sync() {
+      helper?.renew();
       const liveCards = new Set(grants.all().map((table) => table.cardId));
       cardIssues.pruneCards(liveCards);
       const wanted = wantedDoors(grants.all());
+      void tellLocal();
       await Promise.all([lanDoors.sync(wanted), cardMesh.sync(), ports.syncDoors(), syncMesh()]);
       if (lanDoors.list().some((door) => door.problem !== null)) throw new Error("A LAN door did not open.");
       if (
@@ -1073,6 +1107,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         localEvents.online(message.subscribed);
       },
       deliveries,
+      expectLocal: (name) => localDoor.expect(name),
       // A revoked or deleted machine stops its offline triggers at once.
       refused: () => {
         policy?.clear();
@@ -1103,10 +1138,13 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     gateway?.stop();
     current?.close();
     clearInterval(factsTimer);
+    clearInterval(localTimer);
+    localDoor.close();
     placeWatch.stop();
     localEvents.stop();
     deliveries.stop();
     links.stop();
+    helper?.stop();
     meshStopped = true;
     await meshSwitch;
     mesh?.stop();

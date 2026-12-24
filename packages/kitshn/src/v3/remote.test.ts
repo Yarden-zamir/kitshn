@@ -1045,6 +1045,72 @@ describe("kitshn cp", () => {
   };
   const runs = () => server!.calls.filter((call) => call.path === "/op/exec.run");
 
+  it.each([true, false])(
+    "goes on through the tunnel after the direct route broke, offered again: %s",
+    async (again) => {
+      const { machine, source, offsets } = fileMachine([{ after: 43007, code: 1006 }]);
+      let attempts = 0;
+      const tried: string[] = [];
+      const routed: FakeMachine = {
+        ...machine,
+        open(url, headers, events, local) {
+          tried.push(local ? "local" : "tunnel");
+          if (local && attempts > 1) {
+            setImmediate(() => events.closed(1006, ""));
+            return { send() {}, close() {} };
+          }
+          return machine.open(url, headers, events, local);
+        },
+      };
+      expect(
+        await copyFile(routed, (call) => {
+          const reply = machine.grant(call);
+          expect(call.headers["x-kitshn-local-route"]).toBeUndefined();
+          const data = (reply.json as { data: SessionGrant }).data;
+          if (++attempts === 1 || again)
+            return run({
+              ...data,
+              local: {
+                addresses: ["127.0.0.1"],
+                name: "demo.local.invalid",
+                certificate: "fixture",
+                port: 32101,
+              },
+            });
+          return reply;
+        }),
+      ).toBe(EXIT.ok);
+      expect(offsets).toEqual([0, 43007]);
+      expect(tried).toEqual(["local", "tunnel"]);
+      expect(readFileSync(join(dir, "result.bin")).equals(source)).toBe(true);
+      expect(lines.at(-1)).toContain("directly on your local network and through the tunnel");
+    },
+  );
+
+  it("uses up no tries on a direct route that opens each time and drops the file", async () => {
+    const cuts: { after: number; code: number }[] = [];
+    const { machine, source, offsets } = fileMachine(cuts);
+    const tried: string[] = [];
+    const routed: FakeMachine = {
+      ...machine,
+      open(url, headers, events, local) {
+        tried.push(local ? "local" : "tunnel");
+        if (local) cuts.push({ after: tried.length === 1 ? 43007 : 0, code: 1006 });
+        return machine.open(url, headers, events, local);
+      },
+    };
+    const status = await copyFile(routed, (call) => {
+      const data = (machine.grant(call).json as { data: SessionGrant }).data;
+      return run({
+        ...data,
+        local: { addresses: ["127.0.0.1"], name: "demo.local.invalid", certificate: "fixture", port: 32101 },
+      });
+    });
+    expect(status, JSON.stringify({ tried, offsets, last: lines.at(-1) })).toBe(EXIT.ok);
+    expect(tried).toEqual(["local", "tunnel"]);
+    expect(readFileSync(join(dir, "result.bin")).equals(source)).toBe(true);
+  });
+
   it("goes on by itself after each break, from the last verified byte and with a fresh Pass", async () => {
     const { machine, source, offsets } = fileMachine([
       { after: 43_007, code: 1006 },
@@ -2695,6 +2761,32 @@ describe("githubMasked", () => {
 });
 
 describe("kitshn connection", () => {
+  it("names only the state of the route in the JSON, never an address", async () => {
+    state = {
+      ...sample,
+      places: [{ ...sample.places[0], localRoute: "ready", addresses: ["192.168.7.21"] }],
+    };
+    await cli(["connection", "box", "--json"], () => refuse("never"), null, {
+      fetch: async (url, init) =>
+        url.hostname === "127.0.0.1" ? fetch(url, init) : new Response(null, { status: 503 }),
+    });
+    expect(JSON.parse(lines[0]!)).toMatchObject({ localRoute: "ready" });
+    expect(lines.join(" ")).not.toContain("192.168.7.21");
+  });
+  it.each([
+    ["off", "Local network switched off for this machine"],
+    ["families", "one of the two over IPv4 and the other over IPv6"],
+    ["elsewhere", "at different public addresses"],
+    ["ready", "Local network shared with this machine"],
+  ])("says why a Session goes straight to the machine or not: %s", async (localRoute, words) => {
+    state = { ...sample, places: [{ ...sample.places[0]!, localRoute }] } as never;
+    await cli(["connection", "box"], () => refuse("never"), null);
+    expect(lines.join(" ")).toContain(words);
+    await server?.close();
+    lines.length = 0;
+    await cli(["connection", "box", "--json"], () => refuse("never"), null);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ localRoute });
+  });
   const sample = {
     ...STATE,
     viewer: { memberId: "alice" },

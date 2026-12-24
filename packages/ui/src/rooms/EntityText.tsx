@@ -422,6 +422,10 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
     case "place.set_mesh":
       if (parts.length === 3) return ["Set loopback mesh of ", cardPart(parts[1]!), ` to ${parts[2]}`];
       break;
+    case "place.set_local_network":
+      if (parts.length === 3)
+        return ["Set the direct route on the local network of ", cardPart(parts[1]!), ` to ${parts[2]}`];
+      break;
     case "organize.createRoomAndMove":
       if (parts.length === 4)
         return [

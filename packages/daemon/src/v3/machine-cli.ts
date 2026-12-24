@@ -533,7 +533,7 @@ async function routeOf(
   const { daemonFetch } = await import("./daemon-fetch.ts");
   return {
     env: { ...io.env, KITSHN_SERVER: daemon.server },
-    fetch: daemonFetch(socket, daemon.server, attest),
+    fetch: daemonFetch(socket, daemon.server, attest, daemon.localRoute),
     credentials: async () => ({}),
     ...(daemon.linkSocket === undefined ? {} : { linkSocket: daemon.linkSocket }),
   };
