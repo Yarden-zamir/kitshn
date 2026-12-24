@@ -53,12 +53,13 @@ if (typeof Element !== "undefined")
 // package.json stays well above it.
 configure({ asyncUtilTimeout: 4000 });
 
-const { setImmediate: nextTurn } = globalThis;
-afterEach(async () => {
+// Work of a page can still reach React after the last test of its file. The runner removed `window` by then, and one such
+// error fails the whole run. So the name also stands behind the global object of the file.
+if (typeof window !== "undefined")
+  Object.setPrototypeOf(globalThis, Object.create(Object.prototype, { window: { value: window } }));
+
+afterEach(() => {
   cleanup();
-  // React has work left when an update came at the end of the test. After the last test of a file its browser goes, and
-  // then that work fails the whole run.
-  await new Promise((done) => nextTurn(done));
   resetReload();
   screenOf.shows = () => true;
   // Each test starts in a fresh browser. New storage and not `clear()`: happy-dom keeps a method on the storage from its
