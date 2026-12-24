@@ -6037,7 +6037,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         isOnline: (placeId) => this.machineStatus(placeId).online,
         canRunRecipes: (placeId) =>
           this.machineStatus(placeId).online && !(bridge?.declinedRecipes(placeId) ?? false),
-        takesRuns: (placeId) => bridge?.takesRuns(placeId) ?? false,
+        takesRuns: (placeId) => bridge?.takesRuns(placeId) ?? true,
         onRecipeCapability: (placeId, pinnedRecipes) => {
           if (bridge?.setPinnedRecipes(placeId, pinnedRecipes)) recipeCapabilityDropped = true;
         },

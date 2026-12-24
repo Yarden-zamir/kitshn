@@ -632,6 +632,12 @@ interface JobEnd {
 /** Marks a Job as `requestJobStop` does, until its machine says that the process is gone. */
 const STOPPING = "progress = json_set(progress, '$.stopped', json('true'))";
 
+/**
+ * What a Job says of a run that never started. Whoever sees the card reads its Jobs, and the reason can name a machine or
+ * a vault, so it stays with the delivery.
+ */
+const NOT_STARTED = "it did not start. The Events of the card say why.";
+
 /** The machines that had this run since it was published or started again. Each lease is in the log of attempts. */
 const hadIt = (row: DeliveryRow): ReadonlySet<CardId | null> =>
   new Set(attemptsOf(row).flatMap(({ attempt, owner }) => (attempt > row.attempt_base ? [owner] : [])));
@@ -648,7 +654,7 @@ interface AfterRun {
   readonly execution: "succeeded" | "failed" | "retry" | "snooze";
   readonly error: string | null;
   readonly nextAt?: number;
-  /** Why, on the Job. */
+  /** Why, on the Job: only what everybody who sees the card may read. */
   readonly reason?: string;
   /** Another machine comes first now. */
   readonly givenBack?: true;
@@ -662,7 +668,7 @@ function afterRun(row: DeliveryRow, spec: SubscriptionSpec, end: RunEnd, now: nu
   if (end._tag === "ack" || (end._tag === "exited" && end.code === 0))
     return { state: "succeeded", execution: "succeeded", error: null };
   if (end._tag === "term")
-    return { state: "dead", execution: "failed", error: end.reason, reason: end.reason };
+    return { state: "dead", execution: "failed", error: end.reason, reason: NOT_STARTED };
   if (end._tag === "snooze")
     return row.snoozes >= MAX_SNOOZES
       ? {
@@ -685,10 +691,14 @@ function afterRun(row: DeliveryRow, spec: SubscriptionSpec, end: RunEnd, now: nu
               ? "The machine lost the process of the command."
               : `The command ended by the signal ${exited.signal}.`
             : `The command ended with exit code ${exited.code}.`;
-  const reason = why === null ? {} : { reason: why };
   if (oneChance(spec)) {
     if (exited !== null && !notHere)
-      return { state: "failed", execution: "failed", error: why, ...(exited.code === null ? reason : {}) };
+      return {
+        state: "failed",
+        execution: "failed",
+        error: why,
+        ...(exited.code === null && why !== null ? { reason: why } : {}),
+      };
     const said = notHere
       ? `gave it back (exit ${NOT_HERE_EXIT})`
       : `could not start it: ${why ?? "no reason"}`;
@@ -698,7 +708,7 @@ function afterRun(row: DeliveryRow, spec: SubscriptionSpec, end: RunEnd, now: nu
       error: givenBack(row, said.replace(/\.$/, "")),
       nextAt: now,
       givenBack: true,
-      ...(notHere ? {} : reason),
+      ...(notHere ? {} : { reason: NOT_STARTED }),
     };
   }
   const spent = row.attempt - row.attempt_base - row.snoozes;
@@ -1002,7 +1012,7 @@ export class EventEngine {
     this.#noteJobs(
       exec(
         `UPDATE jobs SET ${STOPPING} WHERE state='running'
-           AND id IN (SELECT id || ':' || attempt FROM deliveries WHERE subscription_id=? AND state='leased') RETURNING id`,
+           AND id IN (SELECT id || '_' || attempt FROM deliveries WHERE subscription_id=? AND state='leased') RETURNING id`,
         id,
       ).rows,
     );
@@ -1291,7 +1301,8 @@ export class EventEngine {
    * subscriptions whose `runOn` names the machine, so a backlog of another machine never hides its own. Among the
    * machines on which the subscriber holds `events.run`, the first online one in priority order runs it;
    * `wait-for-place` keeps a delivery for its machine, and after a lost lease under `retry-elsewhere` or a "not here"
-   * that machine runs it again only when no other can. With one chance (`oneChance`), it never does. `concurrency` must have room. A subscriber that lost the event, or every
+   * that machine runs it again only when no other can. With one chance (`oneChance`), it never does.
+   * `concurrency` must have room. A subscriber that lost the event, or every
    * machine, makes the delivery dead. Each lease counts a new attempt, which is its fencing token. `place-edge` (the
    * Worker) claims the deliveries of `op` handlers this way, and no machine claims one. A machine that does not
    * `takesRuns` waits for its update. The lease of a command writes its Job in the same transaction.
@@ -1566,7 +1577,7 @@ export class EventEngine {
            WHERE id = ? AND state = ? AND attempt = ? RETURNING id`,
           state,
           error,
-          this.#finish(exec, row, execution, now, { reason: error }),
+          this.#finish(exec, row, execution, now),
           now,
           row.id,
           row.state,

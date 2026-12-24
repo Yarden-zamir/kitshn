@@ -76,14 +76,15 @@ export function deliveryCause(sql: SqlStorage, deliveryId: string): ExecutionCau
   };
 }
 
-export const deliveryExecutionId = (deliveryId: string, attempt: number) => `${deliveryId}:${attempt}`;
+/** The id of one attempt. It is also the id of the Job of that attempt, so it keeps to the characters of an id. */
+export const deliveryExecutionId = (deliveryId: string, attempt: number) => `${deliveryId}_${attempt}`;
 
 /**
  * The attempt of a delivery that a Job is the run of, or null for any other Job. kitshn makes every id: a delivery and
  * any other Job have a UUID or a number, so only the id of an attempt has this form.
  */
 export function runOfJob(jobId: string): { readonly deliveryId: string; readonly attempt: number } | null {
-  const [, deliveryId, attempt] = /^([^:]+):([1-9]\d*)$/.exec(jobId) ?? [];
+  const [, deliveryId, attempt] = /^([0-9a-f-]{36})_([1-9]\d*)$/.exec(jobId) ?? [];
   return deliveryId === undefined ? null : { deliveryId, attempt: Number(attempt) };
 }
 

@@ -12,7 +12,7 @@ import { SHIM, holdTimers, tempFolder, testJobs } from "./testkit.ts";
 const lease = (deliveryId: string, run: string, extra: Partial<Lease> = {}): Lease =>
   ({
     deliveryId,
-    execution: { id: `${deliveryId}:1`, target: "machine", attempt: 1, log: "jobs.output" },
+    execution: { id: `${deliveryId}_1`, target: "machine", attempt: 1, log: "jobs.output" },
     attempt: 1,
     leaseUntil: Date.now() + 120_000,
     event: {
@@ -110,8 +110,8 @@ describe("delivery worker", () => {
       );
       expect(readFileSync(out, "utf8")).toBe("s3cret d1 1");
       expect(logs.join("\n")).not.toContain("s3cret");
-      expect(jobs.output("d1:1" as JobId, { out: 0, err: 0 }, 1000).out).toBe("key [secret]\n");
-      expect(reports).toContainEqual({ jobId: "d2:1", event: { kind: "exit", code: 3, signal: null } });
+      expect(jobs.output("d1_1" as JobId, { out: 0, err: 0 }, 1000).out).toBe("key [secret]\n");
+      expect(reports).toContainEqual({ jobId: "d2_1", event: { kind: "exit", code: 3, signal: null } });
     },
     SHIM.timeout,
   );
@@ -136,7 +136,7 @@ describe("delivery worker", () => {
     worker.wake();
     await eventually(() => callsOf("deliveries.complete").length === 1);
     await worker.idle();
-    expect(held).toEqual(["d1:1"]);
+    expect(held).toEqual(["d1_1"]);
     expect(ended).toBe(callsOf("deliveries.claim").length);
     worker.stop();
   });

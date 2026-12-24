@@ -724,7 +724,7 @@ describe("the session endpoint", () => {
     const hub = new UpdateHub(files, () => {}, server);
     const run = server.openRun()!;
     let asked = 0;
-    run.started(J("d1:1"), () => asked++);
+    run.started(J("d1_1"), () => asked++);
     const reserved = Promise.withResolvers<boolean>();
     const update = {
       run: async () => {
@@ -733,11 +733,11 @@ describe("the session endpoint", () => {
       },
     };
     hub.enqueue(update, 7, { kind: "update", version: "aaaaaaaaaaaa" });
-    expect(hub.waits()).toMatchObject({ count: 1, open: [{ jobId: "d1:1" }] });
+    expect(hub.waits()).toMatchObject({ count: 1, open: [{ jobId: "d1_1" }] });
     expect(server.reserveUpdate()).toBe(false);
     // "Update now" makes the run ask kitshn, which canceled it. Closing the Sessions of somebody else leaves it alone.
     expect(server.close(["other"], 1000, "x")).toBe(0);
-    expect(server.close(["d1:1"], 1000, "x")).toBe(1);
+    expect(server.close(["d1_1"], 1000, "x")).toBe(1);
     expect(asked).toBe(1);
     run.ended();
     expect(await reserved.promise).toBe(true);

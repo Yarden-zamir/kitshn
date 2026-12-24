@@ -25,7 +25,7 @@ const lease = (
 ) =>
   ({
     deliveryId,
-    execution: { id: `${deliveryId}:${extra.attempt ?? 1}`, target: "machine", attempt: extra.attempt ?? 1 },
+    execution: { id: `${deliveryId}_${extra.attempt ?? 1}`, target: "machine", attempt: extra.attempt ?? 1 },
     attempt: extra.attempt ?? 1,
     leaseUntil: Date.now() + 120_000,
     event: {

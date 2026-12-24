@@ -46,7 +46,7 @@ function world(remote: string) {
     { secrets = {} as Record<string, string>, signal = new AbortController().signal } = {},
   ) => {
     runs += 1;
-    const id = `d${runs}:1` as JobId;
+    const id = `d${runs}_1` as JobId;
     const end = handler({
       lease: {
         deliveryId: `d${runs}`,
@@ -191,7 +191,7 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
          const jobs = new Jobs({ data: ${JSON.stringify(data)}, shimCommand: async () => ${JSON.stringify(selfCommand())}, log: () => {}, report: () => true });
          const argv = (name) => ["sh", "-c", "echo $$ > ${data}/" + name + "; exec sleep 60"];
          const rest = { cwd: "/", env: { PATH: process.env.PATH }, stdin: false };
-         await jobs.start("run:1", { argv: argv("run"), ...rest, endsWithDaemon: true });
+         await jobs.start("run_1", { argv: argv("run"), ...rest, endsWithDaemon: true });
          await jobs.start("other", { argv: argv("other"), ...rest });
          console.log("ready");
          setInterval(() => {}, 1000);`,
@@ -216,9 +216,9 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         report: (jobId, event) => reports.push({ jobId, event }) > 0,
       });
       onTestFinished(() => next.close());
-      await until(() => existsSync(join(next.folder("run:1"), "exit.json")), "the end on disk", SHIM.waitMs);
+      await until(() => existsSync(join(next.folder("run_1"), "exit.json")), "the end on disk", SHIM.waitMs);
       await next.recover();
-      expect(reports).toEqual([{ jobId: "run:1", event: { kind: "exit", code: null, signal: "KILL" } }]);
+      expect(reports).toEqual([{ jobId: "run_1", event: { kind: "exit", code: null, signal: "KILL" } }]);
     },
     SHIM.timeout,
   );

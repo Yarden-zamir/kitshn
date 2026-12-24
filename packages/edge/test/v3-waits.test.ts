@@ -442,6 +442,25 @@ describe("Update now", () => {
     ]);
   });
 
+  it("cancels the run of an event, so that nothing starts it again", async () => {
+    const { report, daemon, op: asMachine } = await connected("now-r", OLD, V3_PROTOCOL);
+    const handler = { kind: "command", run: "make" };
+    const spec = { on: "place.boot", where: { subject: "now-r" }, runOn: "now-r", handler };
+    const subscriptionId = await made("subscriptions.create", spec, "subscriptionId");
+    const data = { placeId: "now-r", bootId: "b" };
+    await asMachine("events.publish", { type: "place.boot", subject: "now-r", id: "now-r-boot", data });
+    const claimed = await asMachine("deliveries.claim", { pinnedRecipes: true });
+    const { deliveryId } = claimed.data?.["delivery"] as { deliveryId: string };
+    const jobId = `${deliveryId}_1`;
+    await report(waiting([jobId]));
+    expect(await op("place.update", { cardId: "now-r", jobIds: [jobId] })).toMatchObject({ ok: true });
+    expect(await daemon.until("sessions-close")).toMatchObject({ jobIds: [jobId] });
+    expect((await op("deliveries.list", { subscriptionId })).data?.["deliveries"]).toMatchObject([
+      { state: "canceled", executions: [{ id: jobId, state: "stopping" }] },
+    ]);
+    daemon.socket.close();
+  });
+
   it("names what it closes in a request only when the caller may see all of it", async () => {
     const { report, daemon } = await connected("now-d");
     await job("now-d-ssh", "now-d", "owner");
