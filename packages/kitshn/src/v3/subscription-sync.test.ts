@@ -274,9 +274,9 @@ describe("syncSubscriptions", () => {
     ).toBe("failed");
     const github = ["Tick Push."];
     const done = io();
-    const { client } = fake([], { ok: true, data: { changed: 2, github } });
+    const { client } = fake([], { ok: true, data: { changed: 2, github, warning: "club gets no files." } });
     expect(await syncSubscriptions(client, done.io, apps, { app: "app-card" }, APP, null)).toBe("ok");
-    expect(done.lines.err).toEqual(["kitshn: Tick Push."]);
+    expect(done.lines.err).toEqual(["kitshn: warning: club gets no files.", "kitshn: Tick Push."]);
   });
 
   it("marks a local apply with its machine card, and refuses a function, which needs GitHub", async () => {

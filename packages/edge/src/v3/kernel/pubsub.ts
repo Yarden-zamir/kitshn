@@ -17,6 +17,8 @@ import {
   SubscriptionSpecSchema,
   capabilityConfig,
   cardTarget,
+  missedFilesText,
+  missesFiles,
   startsFrom,
   decodeEventPayload,
   deployingRepo,
@@ -245,6 +247,7 @@ function rowProblem(graph: Graph, sub: Subscription, event: EventEnvelope, now: 
   const card = graph.cards.get(event.subject);
   const { repo, repoId } = event.data as EventPayload<"github.tagged">;
   if (oneChance(sub.spec) && card === undefined) return `The card ${event.subject} is gone.`;
+  if (missed(graph, sub, card)) return missedFilesText([event.subject]);
   // Somebody can link the card to another repository while its run waits or goes on.
   return oneChance(sub.spec) && card !== undefined && repoIdOf(card) !== repoId
     ? `${event.subject} belongs to another repository now, and this event is from ${repo}.`
@@ -665,6 +668,26 @@ export function specProblem(spec: SubscriptionSpec): string | null {
   return subscriptionShapeProblems(spec)[0]?.message ?? null;
 }
 
+/** Whether the card takes new files that this handler of its Room cannot get. */
+const missed = (graph: Graph, { spec }: Pick<Subscription, "spec">, card: Card | undefined): boolean =>
+  card !== undefined && activeConfigOf(card)?.uploads?.enabled === true && missesFiles(graph, card, spec);
+
+/**
+ * The Sites that a handler of a Room covers and whose new files it cannot get, as far as the subscriber may know them.
+ * `all`: it gets files of no other Site there.
+ */
+export function missedSites(graph: Graph, owner: MemberId, spec: SubscriptionSpec, now: number) {
+  const sites = [...graph.cards.values()].filter(
+    (card) =>
+      (missed(graph, { spec }, card) || isSubject(graph, spec, card.id)) &&
+      uploadProblem(graph, owner, card.id, now) === null,
+  );
+  const cardIds = sites.filter((card) => missed(graph, { spec }, card)).map(({ id }) => id);
+  return cardIds.length === 0
+    ? null
+    : { text: missedFilesText(cardIds), all: cardIds.length === sites.length };
+}
+
 /** Whether the card is the subject of the spec: the card itself, or a card of its Room or of a Folder of it. */
 export function isSubject(graph: Graph, spec: SubscriptionSpec, cardId: CardId): boolean {
   const card = graph.cards.get(cardId);
@@ -914,6 +937,10 @@ function* readSubscriptions(sql: SqlStorage, type: EventType | null): Generator<
 }
 /** The handlers of uploads, for a request that opens a Site to strangers. */
 export const uploadHandlers = (sql: SqlStorage) => [...readSubscriptions(sql, "site.uploaded")];
+
+/** What to say of a card whose new files start nothing in its Room, or null. */
+export const missedIn = (sql: SqlStorage, graph: Graph, card: Card) =>
+  uploadHandlers(sql).some((sub) => missed(graph, sub, card)) ? missedFilesText([card.id]) : null;
 
 export type PublishResult = { readonly deliveries: number; readonly skipped: number };
 
@@ -1200,7 +1227,10 @@ export class EventEngine {
     if (!isEventType(event.type)) throw new EventError("invalid", `No event type ${String(event.type)}.`);
     const taking = this.#subscriptions()
       .get(event.type)!
-      .filter((sub) => isSubject(graph, sub.spec, event.subject))
+      .filter(
+        (sub) =>
+          isSubject(graph, sub.spec, event.subject) || missed(graph, sub, graph.cards.get(event.subject)),
+      )
       .map((sub) => ({ sub, shown: shownTo(graph, sub.owner, event, now) }))
       .filter(({ sub, shown }) => matches(sub.spec, shown.data));
     if (taking.length === 0) return { deliveries: 0, skipped: 0 };
@@ -1336,6 +1366,8 @@ export class EventEngine {
     const ended = event.type === "job.ended" ? runOfJob(event.id) : null;
     if (ended !== null && this.#row(ended.deliveryId)?.subscription_id === sub.id) return null;
     let nobody = false;
+    if (missed(graph, sub, graph.cards.get(event.subject)))
+      return insert("dead", null, missedFilesText([event.subject]));
     if (event.depth >= MAX_EVENT_DEPTH)
       return insert("dead", null, `Loop guard: the event is ${event.depth} handlers deep.`);
     if (target === "machine") {
@@ -2653,6 +2685,21 @@ export class EventEngine {
     return row === null ? null : { depth: row.depth, placeId: row.place_id, state: row.state };
   }
 
+  /** The Sites among `cards` whose new files start nothing, for whoever manages the handler of their Room. */
+  missedFiles(graph: Graph, viewer: MemberId, now: number, cards: readonly Card[]): CardId[] {
+    const manages = ({ owner, spec }: Subscription) =>
+      owner === viewer ||
+      ruleProblem(
+        graph,
+        viewer,
+        [{ ...subjectTarget(spec), level: "control", op: "deliveries.list" }],
+        now,
+      ) === null;
+    return cards
+      .filter((card) => this.allSubscriptions().some((sub) => missed(graph, sub, card) && manages(sub)))
+      .map(({ id }) => id);
+  }
+
   /**
    * The event types that the daemon of `placeId` should report: the events that a machine publishes (`place.*`,
    * `service.crashed`, `app.event`) about a card that it runs, which some subscription takes. Any other event costs it no call.
@@ -2663,7 +2710,11 @@ export class EventEngine {
     for (const [type, subs] of this.#subscriptions())
       if (
         subs.some((sub) =>
-          cards.some((card) => fromMachine(type, card) && isSubject(graph, sub.spec, card.id)),
+          cards.some(
+            // One that gets no file still needs the event, which then says why.
+            (card) =>
+              fromMachine(type, card) && (isSubject(graph, sub.spec, card.id) || missed(graph, sub, card)),
+          ),
         )
       )
         types.add(type);

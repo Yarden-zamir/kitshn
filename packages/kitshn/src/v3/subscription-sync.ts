@@ -142,6 +142,8 @@ async function sync(
     io.out(
       `kitshn: one more machine can run the builds after an approval: ${askLink(client.server, answer["askId"])}`,
     );
+  if (isRecord(answer) && typeof answer["warning"] === "string")
+    io.err(`kitshn: warning: ${answer["warning"]}`);
   sayGitHub(answer);
   return "ok";
 }

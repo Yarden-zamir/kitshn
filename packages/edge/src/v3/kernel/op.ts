@@ -254,6 +254,7 @@ import {
   type Asked,
   type Inputs,
 } from "./ask-names.ts";
+import { missedIn } from "./pubsub.ts";
 import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { awaitRoutesAgain } from "./site-retention.ts";
 import { limitedShare } from "./limited-share.ts";
@@ -4856,7 +4857,10 @@ function execute(
       writer.card(cardId, { ...found(store.getCard(sql, cardId), "card", cardId), roomId: toRoomId });
       // Private safety (section 2.1): a card that enters Private loses its direct Wires; Undo brings them back.
       if (toRoomId === PRIVATE_ROOM_ID) writer.dropWires("cards", cardId);
-      return { changeId: done(`card.move ${cardId} to ${toRoomId}`) };
+      const changeId = done(`card.move ${cardId} to ${toRoomId}`);
+      // The move is right for the card, so it goes on. Its page and Health say the same.
+      const warning = missedIn(sql, graph, { ...getCard(graph, cardId), roomId: toRoomId });
+      return { changeId, ...(warning && { warning }) };
     }
     case "routes.configure": {
       const placeId = routeSource(graph, call.input);

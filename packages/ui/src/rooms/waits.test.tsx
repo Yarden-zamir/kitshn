@@ -212,6 +212,21 @@ describe("the address of a page", () => {
   });
 });
 
+it("says on the card of a Site that its new files start nothing, and what to do", () => {
+  render(
+    <CardWaits
+      card={machine("trek-site")}
+      graph={graph}
+      snapshot={{ viewer: "you", waits: { runs: [], closed: {}, files: ["trek-site"] } } as never}
+      now={NOW}
+      source={{} as RoomsSource}
+      gateOptions={{ complete: true, pauseMode: "off" }}
+    />,
+  );
+  expect(screen.getByText(/keeps its new files on a machine.*where\.subject names the Site/)).toBeTruthy();
+  expect(screen.getByText("New files")).toBeTruthy();
+});
+
 describe("Update now", () => {
   function show(
     viewer: string,

@@ -1277,13 +1277,15 @@ describe("the request of a move", () => {
       [{ room: "private" }, [old.id], true],
       // One machine would get the upload, and only the other has its bytes.
       [{ room: "private" }, [old.id, box.id], true],
+      // After the move it would start nothing, also on the new machine.
+      [{ room: "private" }, [box.id], true],
     ] as const) {
       const id = await handler(subject, [...runOn]);
       const said = await why();
       if (refused) expect(said).toContain("handler of its new files");
       expect(await op("subscriptions.delete", { subscriptionId: id })).toMatchObject({ ok: true });
     }
-    for (const subject of [site.cardId, { room: "private" }]) await handler(subject, [box.id]);
+    await handler(site.cardId, [box.id]);
 
     // A recipe that names no feature keeps those of the map, and their queries.
     const queries = { q: { sql: "WITH n AS (SELECT 1 AS a) SELECT a FROM n", read: "view" } };
