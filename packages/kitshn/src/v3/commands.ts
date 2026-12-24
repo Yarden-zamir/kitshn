@@ -456,7 +456,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         name: "wait-for-approval",
         value: "s",
         completes: { like: ["120", "600"] },
-        about: "wait up to this many seconds for the approval of a local Worker deploy (maximum 86400)",
+        about: "wait up to this many seconds for each approval of a local deploy (maximum 86400)",
       },
     ],
     notes: [

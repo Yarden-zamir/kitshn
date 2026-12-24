@@ -577,7 +577,6 @@ async function deployComposeBundle(
   actions: NonNullable<App["actions"]>,
   previewLimits: PreviewLimitsField,
   commit: string | undefined,
-  wait: DeployWait,
 ): Promise<string[]> {
   const builds = composeNeedsBuild(compose, readRepoFile(dir, compose.file));
   const [folder, paths] = builds
@@ -605,7 +604,7 @@ async function deployComposeBundle(
       ...previewLimits,
     };
     for (let tries = 0; ; tries++) {
-      const started = await sendDeploy(target, "deploy.start", input, wait);
+      const started = await callData(target.client, "deploy.start", input);
       const running = isRecord(started) ? started["running"] : undefined;
       if (!isRecord(running)) return openBundleSession(target, cardId, bundle, started, sessionKey, env);
       if (typeof running["jobId"] === "string") {
@@ -1063,46 +1062,38 @@ const waitForApproval =
     }
   };
 
-/** Sends a deploy, and sends it again after its approval if somebody waits for that here. */
-async function sendDeploy(
-  target: remote.Remote,
-  name: string,
-  input: object,
-  { approvalMs, label }: DeployWait,
-): Promise<unknown> {
+/** The same target for the calls of a deploy: each one that needs an approval waits for it up to `ms`, then goes on. */
+function waitingTarget(target: remote.Remote, ms: number | null, label: string): remote.Remote {
   const { client, io } = target;
-  const send = () => client.call(name, input);
-  let answer = await send();
   // GitHub Actions does not wait: kitshn starts the run again after the approval.
-  const waits = approvalMs !== null && io.env["GITHUB_ACTIONS"] !== "true" && !hasOidc(io.env);
-  if (waits && !answer.ok && "askId" in answer && !answer.identityRequest)
-    answer = await waitForApproval(target)(name, answer, {
-      ms: approvalMs,
+  if (ms === null || io.env["GITHUB_ACTIONS"] === "true" || hasOidc(io.env)) return target;
+  const call = async (name: string, input: unknown, options?: CallOptions) => {
+    const send = () => client.call(name, input, options);
+    const answer = await send();
+    if (answer.ok || !("askId" in answer) || answer.identityRequest) return answer;
+    return waitForApproval(target)(name, answer, {
+      ms,
       send,
       waiting: (askId, recoveryLost) =>
         io.err(
           `kitshn: ${label}${name} waits for approval: ${askLink(client.server, askId)}${recoveryLost ? "\n" + ASK_RECOVERY_LIMIT : ""}`,
         ),
     });
-  return dataOf(client, name, answer);
-}
-/** `approvalMs`: how long somebody waits here for an approval. null: not at all. */
-interface DeployWait {
-  readonly approvalMs: number | null;
-  readonly label: string;
+  };
+  return { ...target, client: { ...client, call: call as OpClient["call"] } };
 }
 
 /** The deploy of a Worker: the same call again goes on, after its approval and after each upload. */
 async function deployWorker(
   target: remote.Remote,
   payload: { readonly cardId: string; readonly assets?: { readonly files: readonly WorkerFile[] } },
-  { folder, approvalMs, label }: DeployWait & { folder: string },
+  { folder, label }: { readonly folder: string; readonly label: string },
 ): Promise<unknown> {
   const { client, io } = target;
   const name = FIELD_TARGETS["cf-app"].deploy;
   // The token of an upload can end before a slow upload does. Cloudflare keeps the files, so another round is short.
   for (let round = 0; round < 3; round++) {
-    const data = (await sendDeploy(target, name, payload, { approvalMs, label })) as {
+    const data = (await callData(client, name, payload)) as {
       readonly upload?: readonly (readonly string[])[];
     };
     if (!data.upload) return data;
@@ -1191,7 +1182,6 @@ async function deployApp(
   gh: GithubRunContext,
   deployParams: DeployParams,
   artifact: Artifact | null,
-  approvalMs: number | null,
   deployedCards: ReadonlyMap<string, string>,
 ): Promise<{ readonly cardId: string; readonly prodCardId: string; readonly lines: string[] } | null> {
   const { client, io } = target;
@@ -1314,7 +1304,6 @@ async function deployApp(
           actions,
           previewLimits,
           commit,
-          { approvalMs, label },
         ),
       );
     }
@@ -1386,7 +1375,6 @@ async function deployApp(
 
       const data = await deployWorker(target, payload, {
         folder: cfApp.assets?.folder === undefined ? dir : join(dir, cfApp.assets.folder),
-        approvalMs,
         label,
       });
       const script = isRecord(data) ? String(data["script"]) : "?";
@@ -1615,7 +1603,7 @@ async function deploy(
     }
     try {
       const deployed = await deployApp(
-        target,
+        waitingTarget(target, approvalMs, label),
         dir,
         key,
         label,
@@ -1623,7 +1611,6 @@ async function deploy(
         gh,
         deployParams,
         artifacts.get(key) ?? null,
-        approvalMs,
         await siblingCards(
           client,
           `${loaded.inputs.repo.owner}/${loaded.inputs.repo.name}`,
@@ -1656,7 +1643,7 @@ async function deploy(
   if (production) for (const line of await fallbackProblems(dir, apps)) io.err(`kitshn: warning: ${line}`);
   const synced = production
     ? await syncSubscriptions(
-        client,
+        waitingTarget(target, approvalMs, "").client,
         io,
         apps,
         cards,
