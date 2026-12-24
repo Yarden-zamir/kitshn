@@ -110,8 +110,9 @@ function releasesOf(sql: SqlStorage, cardId: string, stored: ReadonlySet<string>
     const replaced = live && (index > at || stagedAt(row.revision) < wentLive);
     const ends = Math.min(
       row.cancelled ? 0 : Infinity,
-      // A machine can hold an activated release whose reply got lost, so only a newer one ends that.
-      row.state === "staging" ? approved(row) : Infinity,
+      // A machine can hold an activated release whose reply got lost, so only a newer one ends that. A move that did not
+      // switch its place left nothing there that serves.
+      row.state === "staging" || row.leaves ? approved(row) : Infinity,
       replaced ? wentLive + DAY_MS : Infinity,
     );
     return [{ row, ends }];

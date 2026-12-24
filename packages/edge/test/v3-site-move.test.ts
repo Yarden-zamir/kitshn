@@ -569,15 +569,25 @@ describe("a move that does not finish", () => {
     await site.activate(first, "Two", [box.id]);
     box.scripts["site.activate_release"] = undefined;
     // A revision starts with its time.
-    const old = `20260101000000000-${first.slice(18)}`;
+    const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString().replaceAll(/[^0-9]/g, "");
+    const old = `${twoDaysAgo}-${first.slice(18)}`;
     await inKernel((sql) => sql.exec("UPDATE site_releases SET revision=? WHERE revision=?", old, first));
     expect((await site.activate(old, "Two", [box.id]))["ok"]).toBe(false);
     const again = await site.plan("Two", [box.id]);
     expect(again["data"], JSON.stringify(again)).toMatchObject({ state: "staging" });
     expect(again["data"].revision).not.toBe(old);
     // Nobody goes on with this one, so it ends too.
+    const ended = () =>
+      inKernel((sql) =>
+        sql
+          .exec("SELECT revision FROM site_releases WHERE json_extract(plan,'$.cancelled')='ended'")
+          .toArray()
+          .map(({ revision }) => revision),
+      );
+    expect(await ended()).not.toContain(old);
     expect((await snapshot())["siteReleases"][site.cardId].state).toBe("staging");
     await prune(1.1);
+    expect(await ended()).toEqual(expect.arrayContaining([old, again["data"].revision]));
     await goesOn(site);
   });
 

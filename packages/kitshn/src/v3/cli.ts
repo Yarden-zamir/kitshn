@@ -1489,7 +1489,7 @@ async function deployApp(
           if (result.copying !== copying)
             io.err(`kitshn: ${label}The app moves to its machine. Files left: ${result.copying}.`);
           copying = result.copying;
-          attempt = 0;
+          attempt = waited = 0;
         }
       }
       const again = requestId ? "Run this workflow run again" : "Run the same command again";

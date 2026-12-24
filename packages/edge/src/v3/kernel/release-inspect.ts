@@ -13,13 +13,7 @@ import type { DeployPluginConfig } from "./deploy.ts";
 import { askableVerdict, reusable } from "./op.ts";
 import { pageConsent } from "./page.ts";
 import { loadGraph } from "./graph.ts";
-import {
-  FAILED_MOVE,
-  routeEvidence,
-  activeSiteRevision,
-  startEnds,
-  type ReleaseRow,
-} from "./release-store.ts";
+import { routeEvidence, activeSiteRevision, startEnds, type ReleaseRow } from "./release-store.ts";
 import { getAsk } from "../db/store.ts";
 import { decodeSpec } from "./asks.ts";
 import { endOf } from "./ask-state.ts";
@@ -250,9 +244,7 @@ export function inspectReleases(
   // Exact receipts can still describe a superseded or expired release.
   const pending =
     input.requestId == null
-      ? " AND (current=1 OR state IN ('staging','activating')) AND state!='confirmed' AND json_extract(plan,'$.cancelled') IS NULL AND NOT (" +
-        FAILED_MOVE +
-        ")"
+      ? " AND (current=1 OR state IN ('staging','activating')) AND state!='confirmed' AND json_extract(plan,'$.cancelled') IS NULL"
       : "";
   // Without a Card, SQLite would read every confirmed release of the caller to find the few unfinished ones.
   const from = args.length === 1 ? "site_releases INDEXED BY site_visible" : "site_releases";

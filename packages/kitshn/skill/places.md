@@ -72,12 +72,51 @@ A site that is only on the local network (`ingress: "lan"`) can use hooks and cr
 
 Known limits:
 
-- `card.set_place` cannot transfer a deployed release or Active Site data. Back up the data with `site.export` on `place-edge` or a machine backup. See [Places on the map](cards.md#places-on-the-map) for placement and recovery.
+- `card.set_place` cannot transfer a deployed release or Active Site data. To take a live site to a machine, [deploy it with `runsOn`](places.md#move-a-live-site-to-your-machine). See [Places on the map](cards.md#places-on-the-map) for placement and recovery.
 - `site.kv_*`, `site.rows_list`, `site.rows_mutate` and `site.uploads_stats` work on both. `site.sql`, `site.export`, `site.import`, `site.upload_add` and `site.upload_read` work on `place-edge` only. A backup of the machine holds all data of its sites.
 - A machine gets its update of kitshn before it can take these features. Until then a deploy that uses them says which machine it waits for, and changes nothing.
-- A deploy cannot move a published site. If its `runsOn` names other machines than the one where it runs, the deploy stops and changes nothing. Without `runsOn`, the site stays where it is.
+- A published site cannot leave its machine. If its `runsOn` names other machines, the deploy stops and changes nothing. Without `runsOn`, the site stays where it is.
 - A person is one person on a machine, with all of their logins. What a login wrote before your machine knew this belongs to the person from the next visit with that login. Until then their other logins do not see it as theirs.
 - Only Members sign in to a site on a machine. It cannot have a Wire to **Anyone who signs in**.
+
+### Move a live site to your machine
+
+Add `runsOn` to the recipe of a site on `place-edge` and deploy again. The site then runs on that machine, with its keys, rows and files. Nothing else in the recipe or the page changes.
+
+```js
+site({ output: "public", runsOn: "bigmac", /* everything else as before */ });
+```
+
+1. You get one request. It names the machine and what leaves Cloudflare. You need `control` on the card and on the machine.
+2. The files go to the machine first, while the site works as before. The deploy shows how many are left.
+3. For up to a minute the site takes no change. Whoever saves something reads that nothing was saved, and can try again. Reading goes on.
+4. The machine compares every file, key and row with the original. Only then does the address go there.
+
+Hooks, waiting calls and crons do not move, because kitshn runs them at both places. Each one goes out once.
+
+**If something goes wrong,** the site goes on at Cloudflare by itself and takes changes again. Run the same deploy again within a day, and it goes on under the same approval. You can also remove `runsOn` and deploy as before. The machine deletes what it already has after about a day.
+
+**There is no way back.** kitshn cannot move the site back to Cloudflare, and `site.go_back` ends, because a machine keeps no history. Turn on backups of the machine first. They hold the data of its sites.
+
+**The copy at Cloudflare** stays for 7 days. Then kitshn deletes it, and at once when you delete the card. Whoever has `control` can read it in that time:
+
+```sh
+kitshn op site.export '{"cardId":"club","beforeMove":true}' > club.json
+kitshn op site.upload_read '{"cardId":"club","id":"cat-1","beforeMove":true}' | jq -r .base64 | base64 -d > cat.png
+```
+
+- The copy also holds what somebody deletes on the machine during these 7 days. If a person asks you to delete their data, remember this copy.
+- Cloudflare itself keeps the history of a database for [up to 30 days](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api). kitshn cannot shorten that, and does not read it after the move.
+
+kitshn refuses these moves before it asks anybody, and says what to do:
+
+- The keys, rows and list of files have more than 16 MiB together. Files themselves do not count.
+- The site has a Wire to **Anyone who signs in**, an address without a domain of yours, or an open preview.
+- A query uses `WITH`.
+- A handler for its new files can run on another machine. Only the machine of the site has the files then.
+- No machine of `runsOn` is connected, or the machine has no tunnel or waits for its update of kitshn.
+
+After the move, `_headers` and `_redirects` have no effect. Somebody who edits a row at the moment of the move can get one conflict (409) and has to save again.
 
 ## Move an app to a site
 
@@ -111,7 +150,7 @@ For revisioned edge Sites, kitshn reads the root `_redirects` and `_headers` fil
 - kitshn refuses the move while a preview card of the app runs: close those pull requests first.
 - The pull request that makes the change gets no preview: its deploy skips the app with a note, and its check passes.
 - An app with `card` set never moves: its deploy fails with a hint. Remove `card` from the app and deploy from a GitHub Actions run of the repo so that its deploy moves the card.
-- kitshn moves no Worker onto a machine, and no Compose app to another machine.
+- kitshn moves no Worker onto a machine, and no Compose app or site to another machine.
 
 ## Deploy a Site to an existing card
 

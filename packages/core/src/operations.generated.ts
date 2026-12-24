@@ -2096,7 +2096,7 @@ export type AdapterOperations = {
     };
   };
   readonly "site.export": {
-    readonly input: { readonly cardId: string };
+    readonly input: { readonly cardId: string; readonly beforeMove?: boolean };
     readonly output: {
       readonly version: 1;
       readonly kv: globalThis.ReadonlyArray<{
@@ -2358,7 +2358,12 @@ export type AdapterOperations = {
     readonly body: "bytes";
   };
   readonly "site.upload_read": {
-    readonly input: { readonly cardId: string; readonly id: string; readonly offset?: number };
+    readonly input: {
+      readonly cardId: string;
+      readonly id: string;
+      readonly offset?: number;
+      readonly beforeMove?: boolean;
+    };
     readonly output: { readonly base64: string; readonly next: number | null };
   };
   readonly "site.uploads_stats": {
