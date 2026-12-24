@@ -381,8 +381,13 @@ export default defineApps({
         expect(await op("deploy.ensure_card", card)).toMatchObject({ created: true });
         const { code, said } = await cli(ANA, "deploy", "--app", cardId);
         expect(code, said + log).toBe(0);
-        const wire = { wireId: null, targetKind: "card", targetId: cardId, who: bob.id, level: "use" };
-        await op("wire.set", { ...wire, ops: null, needsPasskey: false, asks: null, endsAt: null });
+        const wire = { wireId: null, targetKind: "card", targetId: cardId, ops: null, needsPasskey: false };
+        // Access lets the sender of a webhook through only where everyone may read.
+        for (const share of [
+          { who: "everyone", level: "view" },
+          { who: bob.id, level: "use" },
+        ])
+          await op("wire.set", { ...wire, ...share, asks: null, endsAt: null });
         // A machine hears of a new Wire a moment later.
         const seen = await until(`the page of ${cardId}`, () => browser.visit(`${cardId}.localhost`, BOB));
         expect(seen, cardId + log).toEqual(EXPECTED);

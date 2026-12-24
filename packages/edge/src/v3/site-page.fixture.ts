@@ -110,9 +110,9 @@ export class SiteBrowser {
     return new SiteBrowser(cloudflare, await chromium.launch({ args }), () => server.close());
   }
 
-  /** What the page of the Site says to this person, or null while the Site does not let them in yet. */
+  /** What the page of a public Site says to this person, or null while the Site does not know their Wire yet. */
   async visit(host: string, email: string) {
-    const app = this.cloudflare.lists["apps"]!.find((each) => each["domain"] === host);
+    const app = this.cloudflare.lists["apps"]!.find((each) => each["domain"] === `${host}/_kitshn/login`);
     if (app === undefined) return null;
     const context = await this.browser.newContext({ ignoreHTTPSErrors: true });
     const url = `https://${host}`;
@@ -123,7 +123,8 @@ export class SiteBrowser {
       if ((await page.goto(url))?.status() !== 200) return null;
       // As text, because Vitest rewrites the `import()` of a function.
       await page.evaluate(`import("/_kitshn/sdk.js").then((sdk) => void (globalThis.kitshn = sdk.default))`);
-      return await page.evaluate(visit, WEBHOOK_SECRET);
+      const level = await page.evaluate("kitshn.me().then((me) => me.level)");
+      return level === EXPECTED.me.level ? await page.evaluate(visit, WEBHOOK_SECRET) : null;
     } finally {
       await context.close();
     }
