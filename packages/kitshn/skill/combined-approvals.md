@@ -25,11 +25,13 @@ A share with one of them allows only these changes:
 - Removing a share.
 - Changing the default verification time.
 
+If a change needs access in several places, each approver needs that access only where a share asks for their approval.
+
 Each share allows the changes that fit it. A share of a Card never renames a Room, for example. Changing the default verification time takes an owner whose share needs no approval and no signed check. You can make all of these changes in the map, except a deploy and a new app.
 
 An agent that deploys gets a link for the approvers. `kitshn asks wait` waits until all of them answered. After that, the same deploy starts, and it can finish within a day without asking again. A workflow run on GitHub does not wait: kitshn starts it again after the last approval, as it does for one approval. A newer deploy of the same app ends the older request.
 
-A new app asks twice, once in its life: first for the app, then for its files. The first request says where the app runs, its addresses and who may open it. If the deployer lacks something else that the app needs, such as a machine, one of the approvers must hold it without a condition. The deployer gets no share of the new app, so each later deploy asks again, unless the deployer controls the Room without approvals. A Room that does not exist is not made.
+A new app asks twice, once in its life: first for the app, then for its files. The first request says where the app runs, its addresses and who may open it, also through its Room. If one person can approve all of it, kitshn asks only that person. If the deployer lacks something else that the app needs, such as a machine, one of the approvers must hold it without a condition. The deployer gets no share of the new app, so each later deploy asks again, unless the deployer controls the Room without approvals. A Room that does not exist is not made.
 
 kitshn refuses every other operation of such a share at once, such as making a Room, a deploy of a service, a restart or reading a secret. It asks nobody.
 
