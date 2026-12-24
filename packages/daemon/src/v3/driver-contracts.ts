@@ -32,6 +32,7 @@ import {
 import { BEAM_OP, MAX_BEAM_BYTES } from "kitshn/beam";
 import { SSH_IDENTITIES_OP, SSH_SIGN_OP } from "kitshn/ssh-agent";
 import {
+  BundleFiles,
   CommitSha,
   ComposeBundleInput,
   DeployReport,
@@ -50,7 +51,7 @@ export const DEFAULT_STRATEGY = "recreate" satisfies typeof DeployStrategy.Type;
 const Hostname = Schema.String.check(Schema.isPattern(HOSTNAME));
 const Command = Schema.Array(Text).check(Schema.isMinLength(1), Schema.isMaxLength(256));
 export const RESTART_POLICIES = ["always", "on-failure", "never"] as const;
-export const ServicePublishInput = Schema.Struct({
+const ServiceFields = {
   command: Command,
   restart: Schema.optionalKey(Schema.Literals(RESTART_POLICIES)),
   /** The loopback port that the service listens on, which its hostnames and the mesh reach. */
@@ -58,9 +59,14 @@ export const ServicePublishInput = Schema.Struct({
   hostnames: Schema.optionalKey(Schema.Array(Hostname).check(Schema.isMaxLength(5))),
   recipeKey: Schema.optionalKey(Schema.String),
   environment: Schema.optionalKey(Schema.String),
+};
+export const ServicePublishInput = Schema.Struct({
+  ...ServiceFields,
+  /** What the client is about to send. Missing: a CLI from before it. */
+  files: Schema.optionalKey(BundleFiles),
 });
 export const ApplyInput = Schema.Struct({
-  ...ServicePublishInput.fields,
+  ...ServiceFields,
   cwd: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024))),
   env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   secretKeys: Schema.optionalKey(Schema.Array(Schema.String)),
@@ -196,7 +202,11 @@ const stream = <F extends Schema.Struct.Fields>(
 const commandBefore = (label: string) =>
   decides(label, (argv: readonly string[] | null) => (argv === null ? null : command(argv)));
 type ServiceInput = typeof ServicePublishInput.Type;
-const serviceShows: Shows<typeof ServicePublishInput.Type> = {
+/** Beside the commit, which only says what the client calls these files. */
+const filesPlace = details("Files that it covers", (files: typeof BundleFiles.Type | undefined) =>
+  files === undefined ? null : said`${files.count}`,
+);
+const serviceShows: Shows<Omit<typeof ServicePublishInput.Type, "files">> = {
   command: decides("Command", command),
   hostnames: keptAddresses,
   port: decides("Port of the machine", (port: number | undefined, input: ServiceInput, names) =>
@@ -272,6 +282,7 @@ const composeShows: Shows<typeof DeployInput.Type> = {
 /** The `bundle` of `deploy.start`. Its source and its values go over the Session, which the request does not hold. */
 export const bundleShows: Shows<typeof ComposeBundleInput.Type> = {
   file: decides("Compose file"),
+  files: filesPlace,
   hostnames: leftOut("deploy.start names them."),
   port: decides("Port of the machine"),
   ...rolloutShows,
@@ -332,7 +343,12 @@ export const machineOps = {
     true,
   ),
   "service.publish": {
-    ...stream(ServicePublishInput, "Upload committed source and start a service.", serviceShows, BY_CALL),
+    ...stream(
+      ServicePublishInput,
+      "Upload committed source and start a service.",
+      { ...serviceShows, files: filesPlace },
+      BY_CALL,
+    ),
     level: "control",
   },
   "service.apply": call(

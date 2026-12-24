@@ -28,7 +28,8 @@ import type { MachinePlugin } from "../plugin.ts";
 import type { Exposure } from "../protocol.ts";
 import { PIPE_GRACE_MS } from "../job-shim.ts";
 import { KILL_GRACE_MS } from "../run.ts";
-import { receiveBundle, validateTarGz } from "./compose.ts";
+import { checkBundle, OTHER_FILES, readTarGz } from "@kitshn/core/bundle";
+import { receiveBundle } from "./compose.ts";
 import { withCardLock } from "./compose-release.ts";
 import { cardOf, decode, readJson, writeJson } from "./common.ts";
 
@@ -450,7 +451,7 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
         level: "control",
         async open(context, io) {
           const cardId = cardOf(context, "service.publish");
-          const settings = decode(ServicePublishInput, context.input);
+          const { files, ...settings } = decode(ServicePublishInput, context.input);
           return withCardLock(data, cardId, async () => {
             const { folder } = prepareAppFolders(data, cardId);
             const stage = mkdtempSync(join(folder, "source-"));
@@ -465,7 +466,7 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
                 record(cardId),
               );
               failure = "Invalid service archive. Check the committed source and remove symbolic links.";
-              validateTarGz(readFileSync(archive), { symlinks: false });
+              readTarGz(readFileSync(archive), { symlinks: false });
               failure =
                 "Cannot unpack the service archive. Check tar and available disk space on the machine.";
               const tar = Bun.spawn(
@@ -476,6 +477,8 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
               );
               if ((await tar.exited) !== 0 || io.signal.aborted)
                 throw new Error("Source upload interrupted.");
+              failure = OTHER_FILES;
+              checkBundle(stage, files);
               failure =
                 "Service activation failed. Check the command, executable permissions and service.status.";
               await activate(candidate, io.signal);

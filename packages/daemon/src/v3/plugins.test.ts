@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { PluginHost } from "./plugin.ts";
 import { gzipSync } from "node:zlib";
-import { composePlugin, deployComposeSession, receiveBundle, validateTarGz } from "./plugins/compose.ts";
+import { readTarGz } from "@kitshn/core/bundle";
+import { composePlugin, deployComposeSession, receiveBundle } from "./plugins/compose.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { DOOR_SECONDS } from "./driver-contracts.ts";
 import { portsPlugin } from "./plugins/ports.ts";
@@ -637,30 +638,30 @@ function makeTarGz(entries: ReadonlyArray<{ name: string; type?: string; link?: 
   return new Uint8Array(gzipSync(tar));
 }
 
-describe("validateTarGz", () => {
+describe("readTarGz", () => {
   it("accepts clean archives with internal symlinks and rejects traversal, escaping symlinks, and hardlinks", () => {
     expect(() =>
-      validateTarGz(
+      readTarGz(
         makeTarGz([
           { name: "compose.yml", body: "services: {}\n" },
           { name: "sub/link", type: "2", link: "../compose.yml" },
         ]),
       ),
     ).not.toThrow();
-    expect(() => validateTarGz(makeTarGz([{ name: "../escape.txt", body: "x" }]))).toThrow("path traversal");
-    expect(() => validateTarGz(makeTarGz([{ name: "/etc/passwd", body: "x" }]))).toThrow("unsafe path");
-    expect(() => validateTarGz(makeTarGz([{ name: "bad", type: "2", link: "../../outside" }]))).toThrow(
+    expect(() => readTarGz(makeTarGz([{ name: "../escape.txt", body: "x" }]))).toThrow("path traversal");
+    expect(() => readTarGz(makeTarGz([{ name: "/etc/passwd", body: "x" }]))).toThrow("unsafe path");
+    expect(() => readTarGz(makeTarGz([{ name: "bad", type: "2", link: "../../outside" }]))).toThrow(
       "escapes archive root",
     );
     expect(() =>
-      validateTarGz(
+      readTarGz(
         makeTarGz([
           { name: "dirlink", type: "2", link: "sub" },
           { name: "dirlink/file", body: "overwrite" },
         ]),
       ),
     ).toThrow("traverses symlink");
-    expect(() => validateTarGz(makeTarGz([{ name: "hard", type: "1", link: "compose.yml" }]))).toThrow(
+    expect(() => readTarGz(makeTarGz([{ name: "hard", type: "1", link: "compose.yml" }]))).toThrow(
       "disallowed tar entry type",
     );
   });
@@ -671,9 +672,9 @@ describe("validateTarGz", () => {
       { name: "d/d/d/d/d/x", type: "2", link: "../../../../.." },
       { name: "up", type: "2", link: "d/d/d/d/d/x/../../../.." },
     ]);
-    expect(() => validateTarGz(chain)).toThrow("climbs after a name");
+    expect(() => readTarGz(chain)).toThrow("climbs after a name");
     expect(() =>
-      validateTarGz(
+      readTarGz(
         makeTarGz([
           { name: "a/x", type: "2", link: ".." },
           { name: "up", type: "2", link: "a/x" },
@@ -681,19 +682,19 @@ describe("validateTarGz", () => {
       ),
     ).toThrow("passes through symlink 'a/x'");
     const inside = makeTarGz([{ name: "sub/link", type: "2", link: "../compose.yml" }]);
-    expect(() => validateTarGz(inside, { symlinks: false })).toThrow("contains a symlink");
+    expect(() => readTarGz(inside, { symlinks: false })).toThrow("contains a symlink");
     // A pax `size` record could override the ustar size and hide a later entry from the parser.
     const paxSize = makeTarGz([
       { name: "pax", type: "x", body: "13 size=1024\n" },
       { name: "a.txt", body: "ok" },
     ]);
-    expect(() => validateTarGz(paxSize)).toThrow("disallowed pax size header");
+    expect(() => readTarGz(paxSize)).toThrow("disallowed pax size header");
   });
 
   it("caps the bundle before and after gunzip, so a gzip bomb fails", async () => {
     // A small archive that unpacks to far more than the cap.
     const bomb = new Uint8Array(gzipSync(new Uint8Array(4 * 1024 * 1024)));
-    expect(() => validateTarGz(bomb, { maxTarBytes: 1024 * 1024 })).toThrow("unpacks to more than");
+    expect(() => readTarGz(bomb, { maxTarBytes: 1024 * 1024 })).toThrow("unpacks to more than");
     const archive = join(tempFolder(), "b.tar.gz");
     const stdin = (async function* () {
       yield new TextEncoder().encode('{"env":{}}\n');

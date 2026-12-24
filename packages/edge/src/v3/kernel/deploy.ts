@@ -426,7 +426,7 @@ export interface DeployPluginConfig {
   readonly askKey: () => Promise<Uint8Array<ArrayBuffer>>;
   /** Live daemon status of a machine, for the machine choice of `deploy.ensure_card`. */
   readonly machineStatus: (placeId: CardId) => PlaceRuntimeInfo;
-  readonly bridge: Pick<ConnectBridge, "sendJob" | "sessionOp" | "machineCall"> | null;
+  readonly bridge: Pick<ConnectBridge, "sendJob" | "sessionOp" | "machineCall" | "requireFiles"> | null;
   readonly publish: (events: readonly Broadcast[]) => void;
   /** Schedules Cloudflare reconciliation after a card/wire mutation. */
   readonly scheduleReconcile: () => Promise<void>;
@@ -1513,6 +1513,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           )
             needs.push({ ...cardTarget(card.placeId as CardId), level: "control", op: null });
           return needs;
+        },
+        beforeAsk(input, _memberId, asks) {
+          const placeId = store.getCard(sql, input.cardId)?.placeId;
+          if (asks && placeId != null && placeId !== PLACE_EDGE_ID)
+            bridge?.requireFiles(placeId as CardId, input.bundle);
         },
         // The bundle input names the env keys of the app, never their values: those go over the Session.
         unbound: ["key"],

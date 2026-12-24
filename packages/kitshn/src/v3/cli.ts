@@ -6,7 +6,19 @@ import { identityClient } from "./identity.ts";
 import { edgeSiteRulesProblem, siteFiles, siteOutputProblem } from "./site-output.ts";
 import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, openAsBlob, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  closeSync,
+  cpSync,
+  createReadStream,
+  existsSync,
+  mkdtempSync,
+  openAsBlob,
+  openSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { bundleFiles, readTarGz, type BundleFiles } from "@kitshn/core/bundle";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -19,6 +31,8 @@ import {
   type BuiltinOutput,
   type RunOnTarget,
   ASK_RECOVERY_LIMIT,
+  MAX_BUNDLE_BYTES,
+  storageText,
 } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
@@ -565,24 +579,27 @@ async function deployComposeBundle(
   commit: string | undefined,
 ): Promise<string[]> {
   const { client } = target;
-  const sessionKey = await newSessionKey();
-  const started = (await callData(client, "deploy.start", {
-    cardId,
-    key: sessionKey.thumbprint,
-    hostnames: [...hostnames],
-    bundle: {
-      file: compose.file,
-      port: compose.port ?? null,
-      environment,
-      recipeKey: key,
-      dump,
-      ...releaseFields(compose, commit),
-    },
-    actions,
-    ...composeAccessFields(compose),
-    ...previewLimits,
-  })) as { machine?: unknown };
-  await openBundleSession(target, cardId, dir, started, sessionKey, env);
+  await withBundle("compose", dir, undefined, async (bundle) => {
+    const sessionKey = await newSessionKey();
+    const started = (await callData(client, "deploy.start", {
+      cardId,
+      key: sessionKey.thumbprint,
+      hostnames: [...hostnames],
+      bundle: {
+        file: compose.file,
+        port: compose.port ?? null,
+        environment,
+        recipeKey: key,
+        dump,
+        files: bundle.files,
+        ...releaseFields(compose, commit),
+      },
+      actions,
+      ...composeAccessFields(compose),
+      ...previewLimits,
+    })) as { machine?: unknown };
+    await openBundleSession(target, cardId, bundle, started, sessionKey, env);
+  });
   return hostnames.map((h) => `https://${h}`);
 }
 
@@ -781,17 +798,23 @@ async function deployService(
   const { env, secretKeys, ...settings } = input;
   let result: unknown;
   if (app.service?.source) {
-    const sessionKey = await newSessionKey();
-    const grant = await callData(client, "service.publish", { ...settings, key: sessionKey.thumbprint });
-    await openBundleSession(
-      target,
-      input.cardId,
-      dir,
-      grant,
-      sessionKey,
-      { values: env, secretKeys: new Set(secretKeys) },
-      "service",
-    );
+    await withBundle("service", dir, undefined, async (bundle) => {
+      const sessionKey = await newSessionKey();
+      const grant = await callData(client, "service.publish", {
+        ...settings,
+        files: bundle.files,
+        key: sessionKey.thumbprint,
+      });
+      await openBundleSession(
+        target,
+        input.cardId,
+        bundle,
+        grant,
+        sessionKey,
+        { values: env, secretKeys: new Set(secretKeys) },
+        "service.publish",
+      );
+    });
     result = { started: true };
   } else {
     result = await callData(client, FIELD_TARGETS.service.deploy, input);
@@ -814,59 +837,99 @@ async function onMachine(client: OpClient, cardId: string): Promise<boolean> {
   return typeof card?.placeId === "string" && card.placeId !== PLACE_EDGE_ID;
 }
 
+/** How each deploy packs its files. A service takes only what is committed. */
+const PACK = {
+  // `.git` differs between two checkouts of one commit, and in a workflow it can hold the token of the run.
+  compose: (folder: string) => ({
+    command: "tar",
+    args: [
+      "-czf",
+      "-",
+      "--exclude=.git",
+      "--exclude=node_modules",
+      "--exclude=.env.local",
+      "-C",
+      folder,
+      ".",
+    ],
+  }),
+  // GNU tar would match a named `./file` with the pattern of a site too, and pack nothing.
+  site: (folder: string, paths?: readonly string[]) => ({
+    command: "tar",
+    args: ["-czf", "-", ...(paths ? ["-C", folder, ...paths] : ["--exclude=.?*", "-C", folder, "."])],
+  }),
+  service: (folder: string) => ({
+    command: "git",
+    args: [
+      ...["-C", folder, "archive", "--format=tar.gz", "HEAD", "--", "."],
+      ...[":(exclude,glob)**/.env", ":(exclude,glob)**/.env.*"],
+    ],
+  }),
+};
+interface Bundle {
+  readonly archive: string;
+  /** What a request for this deploy names, so an approval covers exactly what the machine gets. */
+  readonly files: BundleFiles;
+}
+
+/** Packs the files of a deploy before anything asks for it. The archive is gone once `deploy` ends. */
+async function withBundle<T>(
+  kind: keyof typeof PACK,
+  folder: string,
+  paths: readonly string[] | undefined,
+  deploy: (bundle: Bundle) => Promise<T>,
+): Promise<T> {
+  const work = mkdtempSync(join(tmpdir(), "kitshn-bundle-"));
+  try {
+    const archive = join(work, "bundle.tar.gz");
+    const out = openSync(archive, "wx", 0o600);
+    const { command, args } = PACK[kind](folder, paths);
+    try {
+      execFileSync(command, args, {
+        stdio: ["ignore", out, "inherit"],
+        // Else the tar of a Mac packs a second file for each one with extended attributes.
+        env: { ...process.env, COPYFILE_DISABLE: "1" },
+      });
+    } catch (error) {
+      fail(`${command} could not pack the bundle (${errorText(error)}).`);
+    } finally {
+      closeSync(out);
+    }
+    if (statSync(archive).size > MAX_BUNDLE_BYTES)
+      fail(
+        `The files of this deploy are larger than ${storageText(MAX_BUNDLE_BYTES)}, packed. Leave out what the build does not need.`,
+      );
+    const files = bundleFiles(readTarGz(readFileSync(archive), { symlinks: kind === "compose" }));
+    return await deploy({ archive, files });
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
 /**
- * Opens the Session of a `deploy.start` Pass and sends the bundle on its stdin: one JSON line with the env, then the
- * tar.gz of `folder` as tar packs it, or only of `paths` in it. The output of the machine prints as it comes; a failed deploy fails the command.
+ * Opens the Session of the Pass that `op` answered and sends the bundle on its stdin: one JSON line with the env, then
+ * the archive. The output of the machine prints as it comes; a failed deploy fails the command.
  */
 async function openBundleSession(
   target: remote.Remote,
   cardId: string,
-  folder: string,
+  { archive }: Bundle,
   started: unknown,
   sessionKey: Awaited<ReturnType<typeof newSessionKey>>,
   env: AppEnv,
-  kind: "compose" | "site" | "service" = "compose",
-  paths?: readonly string[],
+  op: "deploy.start" | "service.publish" = "deploy.start",
 ) {
-  const grant = remote.grantOf(kind === "service" ? "service.publish" : "deploy.start", started);
+  const grant = remote.grantOf(op, started);
   const machine = grant.placeId;
   target.io.err(`kitshn: sending ${cardId} to ${String(machine)}...`);
   const session = await remote.openSession(target, grant, sessionKey, await remote.sessionRoute(target));
-  const tar =
-    kind === "service"
-      ? spawn(
-          "git",
-          [
-            "archive",
-            "--format=tar.gz",
-            "HEAD",
-            "--",
-            ".",
-            ":(exclude,glob)**/.env",
-            ":(exclude,glob)**/.env.*",
-          ],
-          { cwd: folder, stdio: ["ignore", "pipe", "inherit"] },
-        )
-      : spawn(
-          "tar",
-          kind === "site"
-            ? // GNU tar would match a named `./file` with that pattern too, and pack nothing.
-              ["-czf", "-", ...(paths ? ["-C", folder, ...paths] : ["--exclude=.?*", "-C", folder, "."])]
-            : ["-czf", "-", "--exclude=node_modules", "--exclude=.env.local", "-C", folder, "."],
-          { stdio: ["ignore", "pipe", "inherit"] },
-        );
-  const tarDone = new Promise<number>((done, failed) => {
-    tar.once("error", failed);
-    tar.once("close", (code: number | null) => done(code ?? 1));
-  });
-  async function* bundle(): AsyncIterable<Uint8Array> {
+  async function* stdin(): AsyncIterable<Uint8Array> {
     yield new TextEncoder().encode(
       `${JSON.stringify({ env: env.values, secretKeys: [...env.secretKeys] })}\n`,
     );
-    for await (const chunk of tar.stdout!) yield chunk as Uint8Array;
-    if ((await tarDone) !== 0) throw new Error("tar could not pack the bundle.");
+    yield* createReadStream(archive) as AsyncIterable<Uint8Array>;
   }
-  const code = await remote.runJobSession(target.io, session, bundle());
+  const code = await remote.runJobSession(target.io, session, stdin());
   if (code !== 0) fail(`the deploy of ${cardId} failed (exit ${code}).`);
 }
 
@@ -1432,17 +1495,14 @@ async function deployApp(
             manifest,
             key: sessionKey.thumbprint,
           });
-          await openBundleSession(
-            target,
-            targetCardId,
-            built.folder,
-            started,
-            sessionKey,
-            { values: {}, secretKeys: new Set() },
-            "site",
-            // Beside the file of a `file` app lies whatever else the folder holds. `./` keeps tar from reading a name
-            // as an option.
-            site ? undefined : built.paths.map((path) => "./" + path),
+          // Beside the file of a `file` app lies whatever else the folder holds. `./` keeps tar from reading a name as
+          // an option.
+          const paths = site ? undefined : built.paths.map((path) => "./" + path);
+          await withBundle("site", built.folder, paths, (bundle) =>
+            openBundleSession(target, targetCardId, bundle, started, sessionKey, {
+              values: {},
+              secretKeys: new Set(),
+            }),
           );
         }
       }
