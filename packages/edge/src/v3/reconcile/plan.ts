@@ -48,8 +48,6 @@ export type ExposureTarget =
       readonly service: string;
       /** K-1108: the origin is down or a deploy job runs, so a route of the kitshn Worker answers first. */
       readonly offline: boolean;
-      /** K-1105: a dev server gets the Host header `localhost`. */
-      readonly httpHostHeader?: "localhost";
     }
   | { readonly kind: "worker"; readonly script: string }
   /** The kitshn Worker serves the file from R2. */
@@ -215,8 +213,6 @@ export type IngressRule = {
   /** K-1623: a cloudflared path expression (`ingressPath`). */
   readonly path?: string;
   readonly service: string;
-  /** K-1105 */
-  readonly httpHostHeader?: "localhost";
   readonly check: IngressCheck | null;
   /** The settings of a kept rule. They stay as they are, except for an Access check that `check` replaces. */
   readonly origin?: NonNullable<CloudflaredRule["originRequest"]>;
@@ -403,21 +399,16 @@ export function ingressPath(path: string): string {
  * rule and for settings that kitshn never writes, so a rule of kitshn plans the same body before and after a report.
  */
 const keptRule = (rule: CloudflaredRule, live: boolean): IngressRule => {
-  const { access, httpHostHeader, ...more } = rule.originRequest ?? {};
+  const { access, ...more } = rule.originRequest ?? {};
   const aud = access?.audTag[0];
   const plain =
     Object.keys(more).length === 0 &&
-    (httpHostHeader === undefined || httpHostHeader === "localhost") &&
     (access === undefined || (access.required === true && access.audTag.length === 1));
   return {
     hostname: rule.hostname,
     ...(rule.path === undefined ? {} : { path: rule.path }),
     service: rule.service,
-    ...(rule.originRequest !== undefined && (live || !plain)
-      ? { origin: rule.originRequest }
-      : httpHostHeader === undefined
-        ? {}
-        : { httpHostHeader: "localhost" as const }),
+    ...(rule.originRequest !== undefined && (live || !plain) ? { origin: rule.originRequest } : {}),
     check: aud === undefined ? null : { aud },
   };
 };
@@ -856,7 +847,6 @@ function planCloudflare(
           {
             hostname,
             service: target.service,
-            ...(target.httpHostHeader === undefined ? {} : { httpHostHeader: target.httpHostHeader }),
             // K-403: a Bypass application issues no token, so its rule gets no check.
             check:
               access === null

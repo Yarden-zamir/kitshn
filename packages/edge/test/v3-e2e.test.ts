@@ -4252,8 +4252,6 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       const sock = {
         ...tunnel("t3-app", "sock.example.com"),
         service: { kind: "unix", path: "/run/t3.sock" },
-        // K-1105: a dev server gets the Host header `localhost`.
-        httpHostHeader: "localhost",
       };
       daemon.send({
         type: "exposures",
@@ -4284,7 +4282,6 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
           cardId: "t3-app",
           hostname: "sock.example.com",
           service: { kind: "unix", path: "/run/t3.sock" },
-          httpHostHeader: "localhost",
         },
       ]);
       await runAlarm(v3Env.KITSHN.getByName("kitshn"));
@@ -4297,7 +4294,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
           {
             hostname: "sock.example.com",
             service: "unix:/run/t3.sock",
-            originRequest: { httpHostHeader: "localhost", access: { required: true, teamName: "team" } },
+            originRequest: { access: { required: true, teamName: "team" } },
           },
         ],
       });

@@ -3,7 +3,7 @@ import { createServer, request, type IncomingMessage, type ServerResponse } from
 import { connect, type Socket } from "node:net";
 import { jwtVerify } from "jose";
 import type { CardId } from "@kitshn/core/client";
-import { connectSafeUnixSocket, safeUnixAgent } from "./apphost.ts";
+import { connectSafeUnixSocket, loopback, safeUnixAgent } from "./apphost.ts";
 import {
   type AccessTable,
   type GrantTable,
@@ -16,6 +16,13 @@ import { T3_MCP_POST_PATHS, type Exposure } from "./protocol.ts";
 
 type Route = Extract<Exposure, { kind: "tunnel" }> & { readonly plugin: string };
 type Routes = () => readonly Route[];
+
+/**
+ * The server on a port of this machine. Only a shared dev server (`httpHostHeader`) may be on the other loopback address,
+ * and no connection to it stays open for the next request: an app of the machine could come back on 127.0.0.1 meanwhile.
+ */
+const serverOf = ({ httpHostHeader }: Route, port: number) =>
+  httpHostHeader ? { ...loopback(port), agent: false as const } : { host: "127.0.0.1", port };
 
 // T3 publishes the site and its optional MCP host together on one port.
 // The first-route fallback for extra card addresses cannot prove this pair.
@@ -148,8 +155,12 @@ export async function tunnelGate(
       socket.once("close", () => active.delete(socket));
     }
     active.get(socket)!.add(cardId);
-    if (route.httpHostHeader) req.headers.host = route.httpHostHeader;
-    return route.service;
+    if (route.httpHostHeader) {
+      // The server needs the public name for its links, and to compare it with the origin of a request.
+      req.headers["x-forwarded-host"] = hostname;
+      req.headers.host = route.httpHostHeader;
+    }
+    return route;
   };
   const forward = async (req: IncomingMessage, res: ServerResponse) => {
     const location = secureAddress(req);
@@ -158,12 +169,13 @@ export async function tunnelGate(
       res.end();
       return;
     }
-    const service = await authorize(req);
-    if (!service) {
+    const route = await authorize(req);
+    if (!route) {
       res.writeHead(403);
       res.end();
       return;
     }
+    const { service } = route;
     let unixSocket: Socket | null = null;
     if (service.kind === "unix") {
       try {
@@ -178,7 +190,7 @@ export async function tunnelGate(
       {
         ...(unixSocket !== null
           ? { agent: safeUnixAgent(unixSocket) }
-          : { host: "127.0.0.1", port: (service as { port: number }).port }),
+          : serverOf(route, (service as { port: number }).port)),
         method: req.method,
         path: req.url,
         headers: req.headers,
@@ -212,11 +224,12 @@ export async function tunnelGate(
       return;
     }
     void authorize(req)
-      .then(async (service) => {
-        if (!service || client.destroyed) {
+      .then(async (route) => {
+        if (!route || client.destroyed) {
           client.destroy();
           return;
         }
+        const { service } = route;
         let upstream: Socket;
         if (service.kind === "unix") {
           try {
@@ -230,7 +243,7 @@ export async function tunnelGate(
             return;
           }
         } else {
-          upstream = connect({ host: "127.0.0.1", port: service.port });
+          upstream = connect(serverOf(route, service.port));
         }
         upstream.on("error", () => client.destroy());
         upstream.on("close", () => client.destroy());

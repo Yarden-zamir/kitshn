@@ -3,6 +3,7 @@
 import type { CardId } from "@kitshn/core/client";
 import { connect } from "node:net";
 import { join } from "node:path";
+import { loopback } from "../apphost.ts";
 import type { MachinePlugin } from "../plugin.ts";
 import type { Exposure } from "../protocol.ts";
 import { cardOf, decode, readJson, writeJson } from "./common.ts";
@@ -17,7 +18,7 @@ interface Shared {
 /** Whether something accepts a TCP connection on the loopback port within one second. */
 export const probeLoopback = (port: number): Promise<boolean> =>
   new Promise((resolve) => {
-    const socket = connect({ host: "127.0.0.1", port });
+    const socket = connect(loopback(port));
     const done = (open: boolean) => {
       socket.destroy();
       resolve(open);
@@ -50,6 +51,8 @@ export function localhostPlugin({ data, probe = probeLoopback }: LocalhostOption
         cardId: entry.cardId,
         hostname: entry.hostname,
         service: { kind: "port", port: entry.port },
+        // A dev server such as Vite refuses a name that it does not know, and each one knows this one (K-1105).
+        httpHostHeader: "localhost",
       })),
     ops: {
       /** `kitshn share <port>` places the card; this op starts its exposure. */
