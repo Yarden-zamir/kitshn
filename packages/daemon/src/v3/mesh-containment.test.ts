@@ -3,13 +3,17 @@
 import { CARD_CALL_HEADER, verifyCardCall } from "@kitshn/core/attest";
 import type { MeshProxyTarget } from "@kitshn/core/client";
 import { newMachineKey, type MachinePrivateKey } from "@kitshn/core/machine";
-import { existsSync, statSync } from "node:fs";
+import { once } from "node:events";
+import { existsSync, mkdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
+import { createServer } from "node:net";
+import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { meshSocketOf } from "./apphost.ts";
 import { GrantTable, type PlacedGrants } from "./grants.ts";
 import { ReachTable, linkHeaders } from "./link.ts";
 import {
+  BRIDGES_FILE,
   CardMeshSockets,
   type ProcNet,
   cardMeshPeers,
@@ -186,7 +190,7 @@ const get = (port: number, host: string, path = "/") =>
 
 describe("serveMesh with the OS-user check", () => {
   const options = (procNet: ProcNet) => ({
-    reach: new ReachTable(),
+    reach: new ReachTable(() => true),
     token: () => ({ clientId: "id", clientSecret: "secret" }),
     log: () => {},
     scheme: "http" as const,
@@ -220,7 +224,7 @@ describe("serveMesh with the OS-user check", () => {
     "lets this test's own OS user through the real /proc/net/tcp",
     async () => {
       const mesh = await serveMesh(0, {
-        reach: new ReachTable(),
+        reach: new ReachTable(() => true),
         token: () => null,
         log: () => {},
         scheme: "http",
@@ -314,7 +318,7 @@ const send = (
     call.end(init.body);
   });
 
-async function world(platform: NodeJS.Platform) {
+async function world(platform: NodeJS.Platform, log: string[] = []) {
   const seen: Array<{ path: string; headers: Headers }> = [];
   const upstream = Bun.serve({
     port: 0,
@@ -331,19 +335,22 @@ async function world(platform: NodeJS.Platform) {
   const proxies = [target("llm", "claude", `127.0.0.1:${upstream.port}/proxy/llm`)];
   grants.replace([table("app", proxies), table("events", [])], "h1");
   const data = tempFolder();
-  const sockets = new CardMeshSockets({
-    data,
-    grants,
-    reach: new ReachTable(),
-    token: () => ({ clientId: "machine-id", clientSecret: "machine-secret" }),
-    log: () => {},
-    scheme: "http",
-    platform,
-    cardCall: { placeId: "place-1", key: () => key, now: () => 1_000_000 },
-  });
-  onTestFinished(() => sockets.stop());
-  await sockets.sync();
-  return { seen, key, grants, sockets, data, proxies };
+  const start = async () => {
+    const sockets = new CardMeshSockets({
+      data,
+      grants,
+      reach: new ReachTable(() => true),
+      token: () => ({ clientId: "machine-id", clientSecret: "machine-secret" }),
+      log: (text) => log.push(text),
+      scheme: "http",
+      platform,
+      cardCall: { placeId: "place-1", key: () => key, now: () => 1_000_000 },
+    });
+    onTestFinished(() => sockets.stop());
+    await sockets.sync();
+    return sockets;
+  };
+  return { seen, key, grants, sockets: await start(), data, proxies, start };
 }
 
 describe("CardMeshSockets proxy bridges", () => {
@@ -420,10 +427,72 @@ describe("CardMeshSockets proxy bridges", () => {
     await expect(send(at, `/${info.secret}/llm/v1/models`)).rejects.toThrow();
   });
 
+  it("keeps the port and the secret of a bridge over a restart, privately, until the card loses its proxies", async () => {
+    const log: string[] = [];
+    const { grants, sockets, data, proxies, start } = await world("darwin", log);
+    const file = join(data, BRIDGES_FILE);
+    const first = sockets.bridgeInfo(C("app"));
+    if (first?.mode !== "loopback") throw new Error("expected a loopback bridge");
+    const through = () => send({ port: first.port }, `/${first.secret}/llm/v1/models`);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    // The lease ends before the daemon does, and nothing is forgotten.
+    grants.authority = () => false;
+    grants.replace([], "");
+    await sockets.sync();
+    sockets.stop();
+    await expect(through()).rejects.toThrow();
+    const next = await start();
+    expect(next.bridges()).toEqual([]);
+    grants.authority = () => true;
+    grants.replace([table("app", proxies)], "h2");
+    await next.sync();
+    expect(next.bridgeInfo(C("app"))).toEqual(first);
+    expect((await through()).status).toBe(200);
+    expect(log.join()).not.toContain(first.secret);
+    grants.replace([table("web")], "h3");
+    await next.sync();
+    expect(readFileSync(file, "utf8")).toBe("{}");
+    grants.replace([table("app", proxies)], "h4");
+    await next.sync();
+    expect(next.bridgeInfo(C("app"))).not.toMatchObject({ secret: first.secret });
+  });
+
+  it("gives a bridge a new secret too when another program has its port, and starts with a broken file", async () => {
+    const { sockets, data, start } = await world("darwin");
+    const first = sockets.bridgeInfo(C("app"));
+    if (first?.mode !== "loopback") throw new Error("expected a loopback bridge");
+    sockets.stop();
+    const other = createServer().listen(first.port, "127.0.0.1");
+    await once(other, "listening");
+    onTestFinished(() => void other.close());
+    const second = (await start()).bridgeInfo(C("app"));
+    if (second?.mode !== "loopback") throw new Error("expected a loopback bridge");
+    expect(second.port).not.toBe(first.port);
+    expect(second.secret).not.toBe(first.secret);
+    writeFileSync(join(data, BRIDGES_FILE), '{"app":{"port":0,"secret":"x"}}');
+    expect((await start()).bridgeInfo(C("app"))).toMatchObject({
+      secret: expect.stringMatching(/^[\w-]{43}$/),
+    });
+  });
+
   it("serves no Unix socket on Windows, and still the loopback bridge", async () => {
     const { data, sockets } = await world("win32");
     expect(sockets.cards()).toEqual([]);
     expect(existsSync(proxySocketOf(data, C("app")))).toBe(false);
     expect(sockets.bridgeInfo(C("app"))?.mode).toBe("loopback");
+  });
+
+  it("counts a bridge only once its port and secret are on the disk, and opens it with the next sync", async () => {
+    const { grants, sockets, data, proxies } = await world("win32");
+    const file = join(data, BRIDGES_FILE);
+    const blocked = `${file}.${process.pid}.tmp`;
+    mkdirSync(blocked);
+    grants.replace([table("app", proxies), table("shop", proxies)], "h2");
+    await sockets.sync();
+    expect([sockets.bridges(), sockets.bridgeInfo(C("shop"))]).toEqual([["app"], null]);
+    rmdirSync(blocked);
+    await sockets.sync();
+    expect(sockets.bridges()).toEqual(["app", "shop"]);
+    expect(Object.keys(JSON.parse(readFileSync(file, "utf8")))).toEqual(["app", "shop"]);
   });
 });

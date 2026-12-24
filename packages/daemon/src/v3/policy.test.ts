@@ -1,12 +1,16 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { LEASE_MS, type ClientGrant, type JobId } from "@kitshn/core/client";
 import { MachinePolicy } from "./policy.ts";
-import { GrantTable, AccessTable } from "./grants.ts";
+import { ACCESS_TOKEN_HEADER, GrantTable, AccessTable } from "./grants.ts";
 import { ReachTable, linkTarget } from "./link.ts";
 import type { Policy, PolicyView } from "./protocol.ts";
-import { C, fakeRunner, owner, tempFolder } from "./testkit.ts";
+import { C, fakeRunner, owner, tempFolder, until } from "./testkit.ts";
+import { once } from "node:events";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { writeJsonFile } from "./job-shim.ts";
+import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
+import { opening } from "./opening.ts";
 import { portsPlugin } from "./plugins/ports.ts";
 import { tunnelGate } from "./tunnel-gate.ts";
 const cardId = C("app");
@@ -33,7 +37,7 @@ function setup(sync = async () => {}, renewDoors = async () => {}) {
   const clock = { now: Date.now(), elapsed: 0 };
   const grants = new GrantTable(),
     access = new AccessTable(),
-    reach = new ReachTable();
+    reach = new ReachTable(() => true);
   const closed: (readonly JobId[] | null)[] = [];
   const policy = new MachinePolicy(
     { grants, access, reach, sync, renewDoors, log: () => {}, close: (ids) => closed.push(ids) },
@@ -451,6 +455,100 @@ describe("machine policy", () => {
     expect((await fetch(origin.url)).status).toBe(200);
   });
 
+  it("lets a visitor wait for the policy and for the address of the app after a start", async () => {
+    const { grants, access, policy, initial, snapshot } = setup();
+    const origin = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("app") });
+    onTestFinished(() => void origin.stop(true));
+    const service = { kind: "port" as const, port: origin.port! };
+    const route = { plugin: "t3", kind: "tunnel" as const, cardId, hostname: "127.0.0.1", service };
+    let routes: (typeof route)[] = [];
+    const gate = await tunnelGate(grants, access, () => routes, 0, undefined, opening(5000));
+    onTestFinished(() => gate.stop());
+    let answer = 0;
+    const waits = fetch(`http://127.0.0.1:${gate.port}`, { keepalive: false }).then(
+      (response) => (answer = response.status),
+    );
+    await Bun.sleep(100);
+    await policy.apply(snapshot, initial);
+    // The plugin behind the card connects a moment after kitshn.
+    await Bun.sleep(100);
+    expect(answer).toBe(0);
+    routes = [route];
+    expect(await waits).toBe(200);
+  });
+
+  it("closes only the streams that lost their access when a card changes", async () => {
+    const grants = new GrantTable();
+    const access = new AccessTable();
+    const { privateKey, publicKey } = await generateKeyPair("RS256");
+    const keys = createLocalJWKSet({ keys: [{ ...(await exportJWK(publicKey)), kid: "k", alg: "RS256" }] });
+    const team = "team.example.com";
+    const origin = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (req, server) => (server.upgrade(req) ? undefined : new Response("app")),
+      websocket: { open: (ws) => void ws.send("ok"), message() {} },
+    });
+    onTestFinished(() => void origin.stop(true));
+    const hostname = "127.0.0.1";
+    const service = { kind: "port" as const, port: origin.port! };
+    const route = { plugin: "test", kind: "tunnel" as const, cardId, hostname, service };
+    const gate = await tunnelGate(
+      grants,
+      access,
+      () => [route],
+      0,
+      () => keys,
+    );
+    onTestFinished(() => gate.stop());
+    access.replace(team, [{ cardId, audiences: [{ aud: "app", passkey: false }] }]);
+    const row = (verifier: "person" | "token" | "place", externalId: string) =>
+      ({ ...owner, verifier, externalId, level: "view", needsPasskey: false }) as const;
+    const rows = [row("person", "ann@x.io"), row("person", "bob@x.io"), row("place", "studio")];
+    const table = { cardId, public: false, tunnelHosts: [hostname], rows };
+    const studio = { clientId: "c-studio", placeId: C("studio") };
+    grants.replace([table], "1", [studio]);
+    const live = async (claims: object) => {
+      const token = await new SignJWT({ ...claims })
+        .setProtectedHeader({ alg: "RS256", kid: "k" })
+        .setIssuer(`https://${team}`)
+        .setAudience("app")
+        .setExpirationTime("5m")
+        .sign(privateKey);
+      const ws = new WebSocket(`ws://127.0.0.1:${gate.port}`, {
+        headers: { [ACCESS_TOKEN_HEADER]: token },
+      } as never);
+      onTestFinished(() => ws.close());
+      const stream = { open: true };
+      ws.onclose = () => (stream.open = false);
+      await new Promise((resolve) => (ws.onmessage = resolve));
+      return stream;
+    };
+    const streams = [
+      await live({ email: "ann@x.io" }),
+      await live({ email: "bob@x.io" }),
+      await live({ common_name: "c-studio" }),
+    ];
+    const open = async () => {
+      await Bun.sleep(60);
+      return streams.map((stream) => stream.open);
+    };
+    // Another port, another capability, and another machine with a new token.
+    grants.replace([{ ...table, lanPort: 6789, capabilities: ["proxy"] }], "2", [
+      studio,
+      { clientId: "c-new", placeId: C("other") },
+    ]);
+    expect(await open()).toEqual([true, true, true]);
+    grants.replace([{ ...table, rows: rows.slice(1) }], "3", [studio]);
+    expect(await open()).toEqual([false, true, true]);
+    // The token belongs to no machine any more.
+    grants.replace([{ ...table, rows: rows.slice(1) }], "4", []);
+    expect(await open()).toEqual([false, true, false]);
+    // Whoever signed out everywhere has to prove it again.
+    access.replace(team, [{ cardId, audiences: [{ aud: "app", passkey: false, signedOutAt: 1 }] }]);
+    expect(await open()).toEqual([false, false, false]);
+  });
+
   it("reaches a shared dev server on the IPv6 loopback address alone, and no app there", async () => {
     const { grants, access, policy, initial, snapshot } = setup();
     const serve = (hostname: string, port = 0) => {
@@ -569,4 +667,49 @@ it("ends an upgraded tunnel stream at the local deadline", async () => {
   clock.now = snapshot.expiresAt;
   expect(policy.fresh()).toBe(false);
   await closed;
+});
+
+it("keeps a second response open after the first request on the connection finished", async () => {
+  const grants = new GrantTable();
+  const first = { cardId: C("one"), public: true, tunnelHosts: ["one.example.com"], rows: [] };
+  const second = { cardId: C("two"), public: true, tunnelHosts: ["two.example.com"], rows: [] };
+  grants.replace([first, second], "1");
+  const origin = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      if (new URL(req.url).pathname === "/first") return new Response("complete");
+      return new Response(
+        new ReadableStream({
+          start(c) {
+            c.enqueue(new TextEncoder().encode("ongoing"));
+          },
+        }),
+      );
+    },
+  });
+  onTestFinished(() => void origin.stop(true));
+  const routes = [first, second].map(({ cardId, tunnelHosts }) => ({
+    kind: "tunnel" as const,
+    cardId,
+    hostname: tunnelHosts[0]!,
+    plugin: "app",
+    service: { kind: "port" as const, port: origin.port! },
+  }));
+  const gate = await tunnelGate(grants, new AccessTable(), () => routes, 0);
+  onTestFinished(() => gate.stop());
+  const client = connect(gate.port, "127.0.0.1");
+  onTestFinished(() => void client.destroy());
+  let data = "";
+  client.on("data", (bytes) => {
+    data += bytes.toString();
+  });
+  await once(client, "connect");
+  client.write("GET /first HTTP/1.1\r\nHost: one.example.com\r\nConnection: keep-alive\r\n\r\n");
+  await until(() => data.includes("complete"));
+  client.write("GET /second HTTP/1.1\r\nHost: two.example.com\r\nConnection: keep-alive\r\n\r\n");
+  await until(() => data.includes("ongoing"));
+  grants.replace([second], "2");
+  await Bun.sleep(100);
+  expect(client.destroyed).toBe(false);
 });

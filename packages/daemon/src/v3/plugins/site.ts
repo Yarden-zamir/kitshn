@@ -383,9 +383,16 @@ export function sitePlugin({
         throw error;
       }
       backends.set(cardId, backend);
+      viewersOf.set(cardId, viewers(cardId));
     }
     return backend;
   };
+  /** What decides who sees the site and at which level. A new address or port of the card is none of it. */
+  const viewers = (cardId: CardId) => {
+    const { public: open, rows, activeSite } = grants.get(cardId) ?? {};
+    return JSON.stringify([open, rows, activeSite]);
+  };
+  const viewersOf = new Map<CardId, string>();
   const closeBackend = (cardId: CardId) => {
     backends.get(cardId)?.close();
     backends.delete(cardId);
@@ -402,7 +409,8 @@ export function sitePlugin({
       if (activeConfigOfGrants(grants, cardId) === null) closeBackend(cardId);
       else {
         settle(cardId, backend);
-        backend.closeSockets();
+        if (viewersOf.get(cardId) !== viewers(cardId)) backend.closeSockets();
+        viewersOf.set(cardId, viewers(cardId));
       }
     }
   });
