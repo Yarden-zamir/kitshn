@@ -87,6 +87,35 @@ it("isolates caller text, hides the nonce and locks every row until reconciliati
   expect(onClose).toHaveBeenCalledOnce();
 });
 
+it("shows a line of a kind that it does not know first, and promises no Undo", () => {
+  const decision = {
+    headline: "Rename Blog",
+    lines: [line.change("Takes a new name"), { text: "Costs 3 credits", kind: "costs" }],
+    undo: "history",
+    access: "none",
+  };
+  const show = (changes: object) =>
+    render(
+      <RequestPrompt
+        request={{ ...request, decision: { ...decision, ...changes } } as unknown as RequestView}
+        onRespond={async () => {}}
+        onClose={() => {}}
+      />,
+    );
+  const { container, unmount } = show({});
+  const first = screen.getByRole("region", { name: "Read this first" });
+  expect(first.textContent).toContain("Costs 3 credits");
+  expect(container.textContent!.indexOf("Costs 3 credits")).toBeLessThan(
+    container.textContent!.indexOf("Takes a new name"),
+  );
+  expect(screen.queryByText("Can be undone")).toBeNull();
+  unmount();
+  // The same for an Undo and an access that it cannot read.
+  show({ lines: [], undo: { within: 60 }, access: "sometimes" });
+  expect(screen.getByText("kitshn does not know if this can be undone.")).toBeTruthy();
+  expect(screen.getByText("Access time not stated")).toBeTruthy();
+});
+
 it("rechecks the deadline at click even while a background timer is suspended", async () => {
   vi.useFakeTimers();
   const onRespond = vi.fn();

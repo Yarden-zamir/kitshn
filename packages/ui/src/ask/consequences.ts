@@ -1,7 +1,14 @@
 // What the first screen of a request says, from the fields that the Worker sends (`AskDecision` of
 // packages/core/src/ask.ts). The kind of each line, Undo and the access come from there: nothing here reads a meaning
 // from a text. What the Worker does not state counts as "cannot be undone" and "access time not stated".
-import { labelOf, type Access, type AskDecision, type RequestView } from "@kitshn/core/client";
+import {
+  LINE_KINDS,
+  isRecord,
+  labelOf,
+  type Access,
+  type AskDecision,
+  type RequestView,
+} from "@kitshn/core/client";
 import type { ReactNode } from "react";
 import type { IconName } from "../primitives/Icons.tsx";
 import { targetName, wants, type AskView } from "./model.ts";
@@ -23,17 +30,28 @@ export const WHOLE = 0.9;
 
 const UNKNOWN = "kitshn does not know if this can be undone.";
 
-/** The decision of a request from an installation that does not send one yet: every line may be final. */
-export const decisionOf = (
+/**
+ * What the Worker decided to say. One that does not say it yet: every line may be final. One that is newer than this
+ * screen, such as for an older Kitshn Desktop: what the screen cannot read counts as not stated.
+ */
+export function decisionOf(
   request: Pick<RequestView, "decision"> & { readonly effects?: readonly string[] },
-) =>
-  request.decision ??
-  ({
-    headline: null,
-    lines: (request.effects ?? []).map((text) => ({ text, kind: "final" })),
-    undo: null,
-    access: null,
-  } satisfies AskDecision);
+): AskDecision {
+  const { decision, effects = [] } = request;
+  if (!decision)
+    return {
+      headline: null,
+      lines: effects.map((text) => ({ text, kind: "final" })),
+      undo: null,
+      access: null,
+    };
+  const { undo, access } = decision;
+  const knowsUndo = isRecord(undo) ? "lost" in undo : ["history", "call", "nothing"].includes(undo ?? "");
+  const knowsAccess = isRecord(access)
+    ? "until" in access || "ms" in access
+    : ["none", "forever"].includes(access ?? "");
+  return { ...decision, undo: knowsUndo ? undo : null, access: knowsAccess ? access : null };
+}
 
 export const isOpen = (lines: readonly string[]): Must => ({
   title: "Open to the internet",
@@ -45,13 +63,17 @@ export const isOpen = (lines: readonly string[]): Must => ({
 const linesOf = (decision: AskDecision, kind: AskDecision["lines"][number]["kind"]) =>
   decision.lines.filter((line) => line.kind === kind).map((line) => line.text);
 
-/** What cannot be undone, and what opens to people who did not sign in. */
+const isUnread = ({ kind }: AskDecision["lines"][number]) => !LINE_KINDS.includes(kind);
+
+/** What this screen has no place for, what cannot be undone, and what opens to people who did not sign in. */
 export function warningsOf(decision: AskDecision): Must[] {
   const { undo } = decision;
   const final = linesOf(decision, "final");
   if (final.length === 0)
     final.push(...(undo === null ? [UNKNOWN] : typeof undo === "object" ? [undo.lost] : []));
+  const unread = decision.lines.filter(isUnread).map(({ text }) => text);
   return [
+    { title: "Read this first", icon: "warn", tone: "warning", lines: unread },
     { title: "Cannot be undone", icon: "warn", tone: "coral", lines: final },
     isOpen(linesOf(decision, "public")),
   ];
@@ -140,7 +162,7 @@ export function mustsOf(ask: AskView): Must[] {
 
 /** Whether Undo in History takes all of the change back. */
 export const undoable = ({ undo, lines }: AskDecision) =>
-  undo === "history" && !lines.some((line) => line.kind === "final");
+  undo === "history" && !lines.some((line) => line.kind === "final" || isUnread(line));
 
 const HOUR = 3_600_000;
 const span = (ms: number) => {

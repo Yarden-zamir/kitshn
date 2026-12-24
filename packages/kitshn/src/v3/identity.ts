@@ -1,4 +1,4 @@
-import { RequestView, type RequestResponse } from "../../../core/src/request-contract.ts";
+import { DecisionSchema, RequestView, type RequestResponse } from "../../../core/src/request-contract.ts";
 import { REQUEST_ID, refusalIn } from "@kitshn/core/client";
 import { hostname } from "node:os";
 import { Schema } from "effect";
@@ -109,9 +109,21 @@ export async function connectIdentity(origin: string, token: string, fetcher: Fe
 
 const validTime = (time: number) => Number.isSafeInteger(time) && Number.isFinite(new Date(time).getTime());
 
+/** A newer kitshn can send a kind of line that this version does not know. It must not hide every other request. */
+const ReadRequest = Schema.Struct({
+  ...RequestView.fields,
+  decision: Schema.optionalKey(
+    Schema.Struct({
+      ...DecisionSchema.fields,
+      lines: Schema.Array(Schema.Struct({ text: Schema.String, kind: Schema.String })),
+      undo: Schema.Unknown,
+      access: Schema.Unknown,
+    }),
+  ),
+});
 const Inbox = Schema.Struct({
   person: Person,
-  requests: Schema.Array(RequestView),
+  requests: Schema.Array(ReadRequest),
 });
 const decodeInbox = Schema.decodeUnknownSync(Inbox);
 
@@ -297,7 +309,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     io.out(json ? '{"accepted":true}' : "Answer accepted.");
   }
 
-  function show(person: typeof Person.Type, requests: readonly RequestView[], json: boolean) {
+  function show(person: typeof Person.Type, requests: typeof Inbox.Type.requests, json: boolean) {
     const visible = requests.map((view) => ({
       ...view,
       rows: view.rows.map((row) => ({ ...row, nonce: undefined })),

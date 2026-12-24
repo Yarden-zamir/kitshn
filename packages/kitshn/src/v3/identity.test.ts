@@ -272,6 +272,23 @@ it("shows reviewed effects without disclosing nonces, extra fields or credential
   expect(f.out.join()).not.toContain("private");
   expect(f.calls[1]?.body).toEqual({ opened: "req" });
 });
+it("lists every request, also one with parts that only a newer kitshn knows", async () => {
+  const newer = {
+    ...view,
+    id: "newer",
+    effects: ["Costs 3 credits"],
+    decision: {
+      headline: null,
+      lines: [{ text: "Costs 3 credits", kind: "costs" }],
+      undo: { within: 60 },
+      access: "sometimes",
+    },
+  };
+  const f = fixture(() => Response.json({ person, requests: [newer, view] }));
+  expect(await f.run(["requests"])).toBe(0);
+  expect(f.out.join("\n")).toContain("Costs 3 credits");
+  expect(f.out.filter((text) => text.includes("  pending  "))).toHaveLength(2);
+});
 it.each(["approve", "deny"])("submits only an eligible %s against the fresh nonce", async (action) => {
   const f = fixture(
     inbox,
