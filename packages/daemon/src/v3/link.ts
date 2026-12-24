@@ -25,6 +25,7 @@ import { HOSTNAME, type Peer } from "./protocol.ts";
 import type { Until } from "./opening.ts";
 import { errorText } from "./run.ts";
 import { OWNER_ONLY, type SocketAccess } from "./socket.ts";
+import type { TlsHelper } from "./tls-helper.ts";
 
 /** The peer cards that this machine reaches, as the Worker pushed them. */
 export class ReachTable {
@@ -283,6 +284,8 @@ export interface LinkOptions {
   readonly admit?: (socket: Socket) => string | null;
   /** Lets a request wait for the first policy and for a local app after a start (opening.ts). */
   readonly until?: Until;
+  /** Holds the TLS of a stream to another machine, so that it goes on over an update. */
+  readonly helper?: Pick<TlsHelper, "open" | "idOf" | "goesOn">;
 }
 
 const isPipe = (path: string) => path.startsWith("\\\\.\\pipe\\");
@@ -361,8 +364,15 @@ const routeOf = ({ cardId, target, local }: LinkFound): LinkRoute => ({
 interface LinkStream {
   readonly request: RouteRequest;
   readonly route: LinkRoute;
+  /** Its name in the TLS helper. */
+  readonly helped: string | undefined;
 }
-const streamOf = ({ method, url, headers }: IncomingMessage, found: LinkFound): LinkStream => ({
+const streamOf = (
+  { method, url, headers }: IncomingMessage,
+  found: LinkFound,
+  helped: string | undefined,
+): LinkStream => ({
+  helped,
   request: {
     method,
     url,
@@ -593,6 +603,7 @@ export function linkListener(
     const port = Number(target.port || (tls ? 443 : 80));
     const unix = found.local?.unix;
     let upstream: Socket;
+    let helped = false;
     if (unix !== undefined) {
       try {
         upstream = await connectSafeUnixSocket(unix);
@@ -606,9 +617,29 @@ export function linkListener(
         return;
       }
     } else {
-      upstream = tls
-        ? connectTls({ host: target.hostname, port, servername: target.hostname })
-        : connectTcp({ host: target.hostname, port });
+      let through: Socket | null = null;
+      try {
+        if (tls) through = (await options.helper?.open(target.hostname, port)) ?? null;
+      } catch (error) {
+        options.log(`link: ${target.host} failed: ${errorText(error)}`);
+        const reason = JSON.stringify({ error: `the link to the other machine failed: ${errorText(error)}` });
+        client.end(
+          `HTTP/1.1 502 Bad Gateway\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(reason)}\r\nConnection: close\r\n\r\n${reason}`,
+        );
+        return;
+      }
+      // The access can end while the helper connects, and nobody watches the stream yet.
+      if (client.destroyed || !leadsTo(request, routeOf(found))) {
+        through?.destroy();
+        client.destroy();
+        return;
+      }
+      helped = through !== null;
+      upstream =
+        through ??
+        (tls
+          ? connectTls({ host: target.hostname, port, servername: target.hostname })
+          : connectTcp({ host: target.hostname, port }));
     }
     const sendUpgrade = () => {
       const lines = [
@@ -625,14 +656,16 @@ export function linkListener(
       if (head.length > 0) upstream.write(head);
       tunnelAnswer(upstream, client, () => {
         client.unpipe(upstream);
-        if (!tls) return stream(listener, streamOf(request, found), client, upstream);
+        if (!tls || helped)
+          return stream(listener, streamOf(request, found, options.helper?.idOf(upstream)), client, upstream);
         // Its keys are in this process, so it ends with this version.
         requests.streams(client);
         client.pipe(upstream).pipe(client);
       });
       client.pipe(upstream);
+      upstream.resume();
     };
-    if (unix !== undefined) sendUpgrade();
+    if (unix !== undefined || helped) sendUpgrade();
     else upstream.once(tls ? "secureConnect" : "connect", sendUpgrade);
     const close = () => {
       upstream.destroy();
@@ -649,7 +682,9 @@ export function linkListener(
     upstream.on("close", () => client.destroy());
   };
   /** A stream of the version before goes on if its request still leads to the same place. */
-  const resume = async ({ request, route }: LinkStream, client: Socket, upstream: Socket) => {
+  const resume = async (passed: LinkStream, client: Socket, upstream: Socket) => {
+    const { request, route, helped } = passed;
+    if (helped !== undefined) options.helper?.goesOn(helped, upstream);
     clients.add(client);
     client.once("close", () => clients.delete(client));
     await options.until?.(() => client.destroyed || leadsTo(request, route));
@@ -658,7 +693,7 @@ export function linkListener(
       "close",
       watch(request, route, () => client.destroy()),
     );
-    stream(listener, { request, route }, client, upstream);
+    stream(listener, passed, client, upstream);
   };
   const clients = new Set<Socket>();
   const admit = (socket: Socket): string | null => {

@@ -168,6 +168,37 @@ describe.skipIf(process.platform === "win32")(
       expect(state(stream)).toEqual(expected);
     });
 
+    it("of the mesh to another machine has the same name in the TLS helper as before", async () => {
+      const port = await freePort();
+      const reach = new ReachTable(() => true);
+      reach.replace([{ cardId: C("shop"), machineId: "m2", address: "shop.example.com" }]);
+      const host = `shop.kitshn.localhost:${port}`;
+      const stream = await handedOver(port, {
+        request: { method: "GET", url: "/live", headers: { host } },
+        route: { cardId: "shop", href: "https://shop.example.com/live", unix: null },
+        helped: "its-name",
+      });
+      const named: Array<[string, Socket]> = [];
+      const mesh = await serveMesh(port, {
+        reach,
+        token: () => null,
+        log: () => {},
+        helper: {
+          open: () => Promise.reject(new Error("no new stream")),
+          idOf: () => undefined,
+          goesOn: (id, socket) => void named.push([id, socket]),
+        },
+      });
+      onTestFinished(() => mesh.stop());
+      await settled();
+      expect(state(stream)).toEqual(["first early ", true]);
+      expect(named.map(([id, { destroyed }]) => [id, destroyed])).toEqual([["its-name", false]]);
+      // The visitor leaves, and the helper has to hear of it.
+      stream.caller.socket.destroy();
+      await settled();
+      expect(named[0]![1].destroyed).toBe(true);
+    });
+
     it.each([
       ["goes on through the door of its card", "web", ["first early ", true]],
       ["ends when the port belongs to another card now", "db", ["", false]],

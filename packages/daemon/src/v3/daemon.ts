@@ -96,6 +96,7 @@ import {
 import { PLUGIN_NAME, SESSION_EXPOSURE_PLUGIN, type Service, V3_PROTOCOL } from "./protocol.ts";
 import type { DaemonConfig } from "./main.ts";
 import { selfCommand } from "./self.ts";
+import { TlsHelper } from "./tls-helper.ts";
 import { UpdateHub, type UpdateSessions, UpdateWatch, nodeUpdateIo, selfUpdater } from "./update.ts";
 
 /** The jobs of the kernel `jobs` table: backups and restores through the plugin's hook, and the self-update. */
@@ -783,7 +784,13 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     jobs.close();
   };
   const linkSocket = linkSocketPath(data, options.pluginSocket, pluginAccess);
+  // Windows has no update in place, so there a helper would only cost memory.
+  const helper =
+    process.platform === "win32"
+      ? null
+      : new TlsHelper({ data, command: selfCommand(), lease: () => grants.validUntil, log });
   const linkOptions = {
+    ...(helper === null ? {} : { helper }),
     reach,
     token: () => identity,
     log,
@@ -860,6 +867,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     );
   } catch (err) {
     links.stop();
+    helper?.stop();
     stopSessions();
     throw err;
   }
@@ -972,7 +980,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     access,
     log,
     cursor: recovery.cursor,
-    renewDoors: ports.syncDoors,
+    renewDoors: () => {
+      helper?.renew();
+      return ports.syncDoors();
+    },
     close: (ids, expired) =>
       sessions.close(
         ids,
@@ -980,6 +991,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         expired ? "Machine policy expired." : "Access revoked.",
       ),
     async sync() {
+      helper?.renew();
       const liveCards = new Set(grants.all().map((table) => table.cardId));
       cardIssues.pruneCards(liveCards);
       const wanted = wantedDoors(grants.all());
@@ -1107,6 +1119,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     localEvents.stop();
     deliveries.stop();
     links.stop();
+    helper?.stop();
     meshStopped = true;
     await meshSwitch;
     mesh?.stop();

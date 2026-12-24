@@ -904,6 +904,49 @@ describe("the own mesh socket of a card", () => {
   });
 });
 
+it.each([
+  ["reaches the other machine through the helper", true],
+  ["sends nothing when the Wire went while the helper connected", false],
+])("a WebSocket to another machine %s", async (_, stays) => {
+  let got = "";
+  const other = createServer((socket) => void socket.on("data", (data) => (got += String(data))));
+  other.listen(0, "127.0.0.1");
+  await once(other, "listening");
+  onTestFinished(() => void other.close());
+  const { port } = other.address() as { port: number };
+  const reach = reachOf(peer("far", "far.example.com"));
+  const asked: string[] = [];
+  const mesh = await serveMesh(0, {
+    reach,
+    token: () => ({ clientId: "id", clientSecret: "secret" }),
+    log: () => {},
+    helper: {
+      async open(host, to) {
+        asked.push(`${host}:${to}`);
+        const socket = connect(port, "127.0.0.1");
+        await once(socket, "connect");
+        if (!stays) reach.replace([]);
+        return socket;
+      },
+      idOf: () => "id",
+      goesOn: () => {},
+    },
+  });
+  onTestFinished(() => mesh.stop());
+  const client = connect(mesh.port!, "127.0.0.1");
+  onTestFinished(() => void client.destroy());
+  client.on("error", () => {});
+  let closed = false;
+  client.on("close", () => (closed = true)).resume();
+  client.write(
+    `GET /live HTTP/1.1\r\nHost: far.kitshn.localhost:${mesh.port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`,
+  );
+  await Bun.sleep(200);
+  expect([asked, closed]).toEqual([["far.example.com:443"], !stays]);
+  if (stays) expect(got).toContain("CF-Access-Client-Secret: secret");
+  else expect(got).toBe("");
+});
+
 describe("mesh requests during startup", () => {
   async function starting() {
     const reach = new ReachTable(() => true);

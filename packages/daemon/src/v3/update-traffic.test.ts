@@ -6,11 +6,20 @@ import type { ServerWebSocket } from "bun";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { Agent, type RequestOptions, createServer as createHttp, request } from "node:http";
 import { createServer as createHttps } from "node:https";
+import { createServer as createTls } from "node:tls";
 import { type AddressInfo, type Server, connect } from "node:net";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { compileDaemon, releaseDefines } from "../../scripts/compile.ts";
@@ -29,6 +38,12 @@ const [FIRST, BROKEN, SECOND] = ["111111111111", "bad000000bad", "222222222222"]
 const HOSTS = { app: "app.example.com", t3: "t3.example.com" };
 type CardName = keyof typeof HOSTS;
 const CARDS = Object.keys(HOSTS) as CardName[];
+/**
+ * The same two on another machine. The workflow makes these names lead here, on Linux with an address of their own whose
+ * port 443 goes to this one, because a program of the runner can have the real one.
+ */
+const FAR_PORT = Number(process.env["KITSHN_FAR_PORT"] ?? 443);
+const FAR = { app: "far-app.example.com", t3: "far-t3.example.com" };
 /** The real one, as a machine runs it. */
 const T3 = ["--yes", "t3@0.1.17"];
 const PLUGIN = "t3code";
@@ -50,10 +65,15 @@ async function portOf(server: Server): Promise<number> {
   return (server.address() as AddressInfo).port;
 }
 
-/** The files of each release, behind a proxy that plays github.com. */
+/** The files of each release, behind a proxy that plays github.com, and a certificate for every name of this test. */
 async function github(files: ReadonlyMap<string, Buffer>) {
   const [key, cert] = [join(home, "tls.key"), join(home, "tls.crt")];
-  const name = ["-subj", "/CN=github.com", "-addext", "subjectAltName=DNS:github.com"];
+  const name = [
+    "-subj",
+    "/CN=github.com",
+    "-addext",
+    `subjectAltName=${["github.com", ...Object.values(FAR)].map((host) => `DNS:${host}`).join()}`,
+  ];
   const args = ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-keyout", key, "-out", cert];
   execFileSync("openssl", [...args, ...name], { stdio: "pipe" });
   const release = await portOf(
@@ -65,14 +85,31 @@ async function github(files: ReadonlyMap<string, Buffer>) {
   const proxy = createHttp((_, answer) => answer.writeHead(502).end());
   proxy.on("connect", ({ url }, client) => {
     client.on("error", () => client.destroy());
-    if (url !== "github.com:443") return void client.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
-    const target = connect(release, "127.0.0.1", () => {
+    const far = Object.values(FAR).some((host) => url === `${host}:443`);
+    if (!far && url !== "github.com:443") return void client.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+    const target = connect(far ? FAR_PORT : release, "127.0.0.1", () => {
       client.write("HTTP/1.1 200 OK\r\n\r\n");
       client.pipe(target).pipe(client);
     });
     target.on("error", () => client.destroy());
   });
-  return { proxy: `http://127.0.0.1:${await portOf(proxy)}`, cert };
+  return { proxy: `http://127.0.0.1:${await portOf(proxy)}`, cert, key };
+}
+
+/** The other machine: Cloudflare ends the TLS there, and sends each name to its app. */
+async function otherMachine(ports: Record<CardName, number>, key: string, cert: string) {
+  const server = createTls({ key: readFileSync(key), cert: readFileSync(cert) }, (client) => {
+    const card = CARDS.find((each) => FAR[each] === client.servername);
+    if (card === undefined) return void client.destroy();
+    const target = connect(ports[card], "127.0.0.1");
+    client.on("error", () => target.destroy()).on("close", () => target.destroy());
+    target.on("error", () => client.destroy()).on("close", () => client.destroy());
+    client.pipe(target).pipe(client);
+  });
+  // Every address, because a Mac lets a user have a low port only so.
+  server.listen(FAR_PORT, "0.0.0.0");
+  await once(server, "listening");
+  servers.push(server);
 }
 
 /** kitshn, as far as one machine with one app sees it. */
@@ -106,13 +143,10 @@ async function kitshn() {
         expiresAt: issuedAt + 120_000,
         teamDomain: null,
         cards: [],
-        peers: CARDS.map((slug) => ({
-          cardId: slug,
-          machineId: "m1",
-          address: HOSTS[slug],
-          slug,
-          local: true,
-        })),
+        peers: CARDS.flatMap((slug) => [
+          { cardId: slug, machineId: "m1", address: HOSTS[slug], slug, local: true },
+          { cardId: `far-${slug}`, machineId: "m2", address: FAR[slug], slug: `far-${slug}` },
+        ]),
         transitions: [],
         revoked: [],
       },
@@ -379,7 +413,8 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
       });
       servers.push({ close: () => app.stop(true) });
       const t3 = await t3Server();
-      const { proxy, cert } = await github(files);
+      const { proxy, cert, key } = await github(files);
+      await otherMachine({ app: app.port!, t3: t3.port }, key, cert);
       const server = await kitshn();
       const machine = { server: server.url, machineId: "m1", clientId: "id", clientSecret: "secret" };
       const config = join(home, "machine.json");
@@ -432,6 +467,11 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
         const ways = [
           { way: "mesh", port: meshPort, hostOf: (card: CardName) => `${card}.kitshn.localhost:${meshPort}` },
           { way: "tunnel gate", port: gatePort, hostOf: (card: CardName) => HOSTS[card] },
+          {
+            way: "mesh, to another machine",
+            port: meshPort,
+            hostOf: (card: CardName) => `far-${card}.kitshn.localhost:${meshPort}`,
+          },
         ];
         const talks = await Promise.all(
           ways.flatMap(({ way, port, hostOf }) => {
@@ -460,6 +500,17 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
             ];
           }),
         );
+        const helpers = () =>
+          spawnSync("ps", ["-axo", "pid=,ppid=,stat=,comm="], { encoding: "utf8" })
+            .stdout.split("\n")
+            .map((line) => line.trim().split(/\s+/))
+            .filter(([, parent, stat, name]) => {
+              return Number(parent) === daemon.pid && !stat!.startsWith("Z") && basename(name!) === "kitshn";
+            })
+            .map(([pid]) => Number(pid));
+        const helper = helpers();
+        expect(helper).toHaveLength(1);
+
         const refusedBefore = plugin.refused.length;
         const asked = PACES.flatMap((pace) => [
           ask("mesh", pace, get({ ...mesh, agent: false }), stop.signal),
@@ -488,6 +539,9 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
           expect([name, closed, wrong, got]).toEqual([name, null, [], sent]);
           expect(sent).toBeGreaterThan(200);
         }
+        // One process had all streams to the other machine, over every version, and it is still the first one.
+        expect(helpers()).toEqual(helper);
+        expect(readdirSync(data).filter((name) => name.startsWith("h."))).toHaveLength(1);
         stop.abort();
         const seen = await Promise.all(asked);
         alone.abort();
@@ -497,7 +551,8 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
           expect(answers).toBeGreaterThan(10);
         }
         expect(plugin.refused.slice(refusedBefore)).toEqual([]);
-        for (const list of plugin.lists) expect(list).toMatchObject(CARDS.map((cardId) => ({ cardId })));
+        for (const list of plugin.lists)
+          expect(list).toMatchObject(CARDS.flatMap((card) => [{ cardId: card }, { cardId: `far-${card}` }]));
         // The service manager saw no end, and nothing that ended stays in the process table.
         expect(daemon.exitCode).toBeNull();
         const left = () =>
