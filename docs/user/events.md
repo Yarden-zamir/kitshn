@@ -338,7 +338,7 @@ curl --unix-socket "$KITSHN_MESH_SOCKET" http://unix/_kitshn/event \
 kitshn publishes it as `app.event` about the app's card, with `cardId`, `name` and `data`. The socket names the card, so an app never speaks for another card, and a `cardId` in the body is refused.
 
 - `name`: 1 to 64 of `a-z`, `0-9`, `.`, `_` and `-`. `data`: an optional JSON object of at most 4096 characters. Never put a secret in it: every subscriber with `view` on the card reads it.
-- The answer is `202` with `deliveries`, the number of subscriptions that took it. `400`, `405`, `413` and `415` refuse a bad request, `429` (with `Retry-After`) a card that sends more than 20 signals at once and more than 1 a minute after that, `503` while kitshn is unreachable or paused. kitshn keeps no signal to send later: send it again, or let the next one say the same thing.
+- The answer is `202` with `deliveries`, the number of subscriptions that took it. `400`, `405`, `413` and `415` refuse a bad request, `429` (with `Retry-After`) a card that sends more than 20 signals at once and more than 1 a minute after that, `503` while kitshn is paused, or when it stays unreachable for 10 seconds. Give the request a longer timeout than that. kitshn keeps no signal to send later: send it again, or let the next one say the same thing. If no answer came back, the error says that kitshn may have the signal already. Then a second one can run your subscriptions twice.
 - Only the card's own socket takes a signal. The loopback mesh port (`4783`) never does, because any user of the machine can call it.
 
 Subscribe with `match` on the name. In the recipe of the app, `where.subject` is the app's card:

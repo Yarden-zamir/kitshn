@@ -21,14 +21,17 @@ import { Readable, type Writable } from "node:stream";
 import { connect as connectTls } from "node:tls";
 import { connectSafeUnixSocket, safeUnixAgent } from "./apphost.ts";
 import { HOSTNAME, type Peer } from "./protocol.ts";
+import type { Until } from "./opening.ts";
 import { errorText } from "./run.ts";
 import { OWNER_ONLY, type SocketAccess } from "./socket.ts";
 
 /** The peer cards that this machine reaches, as the Worker pushed them. */
 export class ReachTable {
-  authority = () => true;
   #peers = new Map<CardId, Peer>();
   readonly #listeners = new Set<(peers: readonly Peer[]) => void>();
+
+  /** Nobody knows the peers before the first policy (policy.ts), and an empty list would read like the truth. */
+  constructor(public authority: () => boolean = () => false) {}
 
   /** Replaces the list and tells the listeners when it changed. */
   replace(peers: readonly Peer[]) {
@@ -105,6 +108,8 @@ const extraHeadersOf = async (extra: ExtraHeaders | undefined): Promise<Readonly
 export interface LinkRefusal {
   readonly error: string;
   readonly status: number;
+  /** An app of this machine named no address yet. After a start it still does, so a request waits for that. */
+  readonly early?: true;
 }
 
 /**
@@ -275,6 +280,8 @@ export interface LinkOptions {
    * closes before any byte of it is read (the loopback mesh checks the OS user of the caller on Linux).
    */
   readonly admit?: (socket: Socket) => string | null;
+  /** Lets a request wait for the first policy and for a local app after a start (opening.ts). */
+  readonly until?: Until;
 }
 
 const isPipe = (path: string) => path.startsWith("\\\\.\\pipe\\");
@@ -353,6 +360,19 @@ export function linkListener(
     response.writeHead(status, { "content-type": "application/json" });
     response.end(JSON.stringify({ error }));
   };
+  const isEarly = (request: IncomingMessage) => {
+    try {
+      return "early" in resolve(request);
+    } catch {
+      return false;
+    }
+  };
+  /** Waits for the first policy, and for the app behind it, as the tunnel gate does. False: the caller left. */
+  const opened = async (request: IncomingMessage) => {
+    const { socket } = request;
+    await options.until?.(() => socket.destroyed || (options.reach.authority() && !isEarly(request)));
+    return !socket.destroyed;
+  };
   const active = new Set<() => void>();
   const watch = (request: IncomingMessage, found: LinkFound, close: () => void) => {
     const check = () => {
@@ -374,6 +394,7 @@ export function linkListener(
     return () => active.delete(check);
   };
   const forward = async (request: IncomingMessage, response: ServerResponse) => {
+    if (!(await opened(request))) return;
     let found: ReturnType<LinkResolve>;
     try {
       found = resolve(request);
@@ -508,7 +529,8 @@ export function linkListener(
     }
   };
   const server = createServer((request, response) => void forward(request, response));
-  server.on("upgrade", (request: IncomingMessage, client: Socket, head: Buffer) => {
+  server.on("upgrade", async (request: IncomingMessage, client: Socket, head: Buffer) => {
+    if (!(await opened(request))) return;
     let resolved: ReturnType<LinkResolve>;
     try {
       resolved = resolve(request);

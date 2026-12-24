@@ -1271,7 +1271,10 @@ describe("Asks", () => {
     const call = { cardId: "app", notes: "new" };
     const id = (await op(object, "agent", "card.set_data", call)).body.askId!;
     expect((await op(object, "ana", "ask.answer", { askId: id, ...once })).body.ok).toBe(true);
-    await inDb(object, (sql) => sql.exec("DELETE FROM wires WHERE who='ana'"));
+    await inDb(object, (sql) => {
+      sql.exec("DELETE FROM wires WHERE who='ana'");
+      putWire(sql, wire("other-owner", { targetId: KITSHN_ROOM_ID, who: "bob", level: "control" }));
+    });
     expect((await op(object, "agent", "card.set_data", call)).status).toBe(202);
   });
   it.each([true, false])(

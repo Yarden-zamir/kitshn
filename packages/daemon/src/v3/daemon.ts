@@ -58,6 +58,7 @@ import { recoverReleases, setComposeContainment } from "./plugins/compose-releas
 import { sitePlugin } from "./plugins/site.ts";
 import { servicePlugin, serviceActionContext } from "./plugins/service.ts";
 import { METRICS_INTERVAL_MS, Metrics, readHost } from "./metrics.ts";
+import { opening } from "./opening.ts";
 import { beamPlugin, desktopNotify, inboxOf, sweepStaleParts } from "./plugins/beam.ts";
 import { copiesRoot, copyKeeper } from "./copies.ts";
 import { dropDrainer } from "./drops.ts";
@@ -173,6 +174,8 @@ export interface DaemonOptions {
   readonly tunnelWatch?: TunnelWatch;
   /** How often the daemon checks direct Sessions and the tunnel. Missing: every minute. */
   readonly sessionCheckMs?: number;
+  /** How long a request waits for the first policy, `OPENING_MS` when missing. */
+  readonly openingMs?: number;
   /** Whether TCP to the tunnel edge connects (`probeEdge`); tests inject one. */
   readonly probeEdge?: () => Promise<boolean>;
 }
@@ -539,6 +542,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   grants.validUntil = 0;
   const access = new AccessTable();
   const reach = new ReachTable();
+  const until = opening(options.openingMs);
   const states = new PluginStates();
   const exposures = new ExposureOutcomes();
   exposures.onChange((plugin, outcome) => {
@@ -782,6 +786,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     log,
     zone: () => machine.get().zone,
     audit: (cardId: CardId, name: string, status: number) => current?.linkAudit(cardId, name, status),
+    until,
   };
   const links = await serveLinks(linkSocket, linkOptions, pluginAccess);
   /** Set once the plugin socket serves; `status` cannot run before. Null while the mesh is off. */
@@ -805,6 +810,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         grants,
         access,
         reach,
+        until,
         states,
         exposures,
         machine,
@@ -953,6 +959,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
               ),
         ),
     await keptPort(data, "gate-port"),
+    undefined,
+    until,
   );
   policy = new MachinePolicy({
     gateway,

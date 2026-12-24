@@ -2,12 +2,11 @@
 // only combined approvals can check. It explains a refusal that the rule already made and never decides one.
 import {
   asTarget,
-  combinedOperations,
   coversScope,
   deployOperations,
   effectiveAudience,
   EVERYONE_MEMBER_ID,
-  heldWireLimit,
+  notAsked,
   normalizeWireRequirements,
   refusalSentence,
   type Graph,
@@ -18,11 +17,9 @@ import {
 import { keepsRequest } from "./operation-references.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
-import { combinedRequirements, reviewGraph } from "./graph.ts";
+import { reviewGraph } from "./graph.ts";
 import { identitySwitchedOn } from "./identity-switch.ts";
 import { isEnrollment, type Share } from "./share.ts";
-
-/** These reasons name nobody. */
 
 /**
  * The reason to add to a refusal that misses `needs`, or null when the caller's own limited Wires would not cover all of
@@ -34,6 +31,7 @@ export function limitedShare(
   caller: MemberId,
   needs: readonly Requirement[],
   now: number,
+  op: string,
   share?: Share,
 ): string | null {
   if (share) needs = needs.filter((need) => !isEnrollment(need));
@@ -52,21 +50,12 @@ export function limitedShare(
   if (share) return shareLimit(sql, caller, share, [...held] as WireId[], now);
   // A deploy asks by itself, so this share is not why it was refused.
   if (needs.every(({ op }) => deployOperations.some((each) => each === op))) return null;
-  if (needs.every(({ op }) => combinedOperations.some((each) => each === op)))
-    return refusalSentence({
-      // The map asks for these by itself, except for a page that comes with files, a new Room with shares, and Undo that brings a share back.
-      reason: needs.some(({ op }) => keepsRequest(op ?? "")) ? "ask-owner-to-change" : "ask-in-map",
-    });
-  const limit = heldWireLimit(
-    [...review.wires.values()]
-      .filter(({ id }) => held.has(id))
-      .map(({ asks, needsPasskey, ...scope }) => ({
-        ...scope,
-        requirements:
-          combinedRequirements(graph, scope.id) ?? normalizeWireRequirements({ asks, needsPasskey }),
-      })),
-  );
-  return refusalSentence({ reason: "limited-share", limit });
+  const refused = notAsked(op);
+  if (refused) return refusalSentence({ reason: "limited-share", what: refused.what, why: refused.why });
+  return refusalSentence({
+    // The map asks for these by itself, except for a page that comes with files, a new Room with shares, and Undo that brings a share back.
+    reason: keepsRequest(op) ? "ask-owner-to-change" : "ask-in-map",
+  });
 }
 
 /**

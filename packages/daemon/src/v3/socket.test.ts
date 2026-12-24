@@ -8,10 +8,18 @@ import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { opClient } from "kitshn/v3";
 import { daemonFetch } from "./daemon-fetch.ts";
-import { ExposureOutcomes, MachineInfo, PluginStates, type Connection } from "./connect.ts";
+import {
+  ExposureOutcomes,
+  LinkClosedError,
+  MachineInfo,
+  PluginStates,
+  type Connection,
+  setStateOverLink,
+} from "./connect.ts";
 import { linkSocketPath } from "./daemon.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable, serveLinks } from "./link.ts";
+import { opening } from "./opening.ts";
 import { PluginHost } from "./plugin.ts";
 import { MachinePolicy } from "./policy.ts";
 import { decodeWorkerMessage, type LocalStatus, V3_PROTOCOL } from "./protocol.ts";
@@ -56,7 +64,7 @@ function pluginClient(path: string) {
 type Answer = { status: number; body: unknown };
 
 async function setup(
-  worker: Connection | null = null,
+  worker: Connection | null | (() => Connection | null) = null,
   options: {
     key?: MachinePrivateKey | null;
     answer?: Answer;
@@ -64,6 +72,8 @@ async function setup(
     respond?: () => Response;
     /** The machine facts; by default those of a daemon that kitshn accepted. */
     machine?: MachineInfo;
+    /** Lets a plugin wait for the first policy this long. */
+    openingMs?: number;
     allowedPlugins?: readonly string[];
   } = {},
 ) {
@@ -86,10 +96,12 @@ async function setup(
     machine,
     grants: new GrantTable(),
     access: new AccessTable(),
-    reach: new ReachTable(),
+    ...(options.openingMs === undefined
+      ? { reach: new ReachTable(() => true) }
+      : { reach: new ReachTable(), until: opening(options.openingMs) }),
     states: new PluginStates(),
     exposures: new ExposureOutcomes(),
-    worker: () => worker,
+    worker: typeof worker === "function" ? worker : () => worker,
     linkSocket: join(folder, "link.sock"),
     log: () => {},
     status: async (): Promise<LocalStatus> => ({
@@ -124,7 +136,7 @@ async function setup(
       .setAudience("aud-app")
       .setExpirationTime("5m")
       .sign(privateKey);
-  return { ...deps, path, token, key, calls };
+  return { ...deps, path, token, key, calls, server };
 }
 
 const t3 = {
@@ -137,6 +149,112 @@ const t3 = {
     { name: "t3code.logs_live", mode: "session", level: "use" },
   ],
 };
+
+describe("the first list of machines", () => {
+  const peers = [{ cardId: C("t3-two"), machineId: "two", address: "two.example.com" }];
+
+  it.each([
+    ["the machines", peers],
+    ["a list that is really empty", []],
+  ])("comes with the first policy: %s", async (_, list) => {
+    const { path, reach, host } = await setup(null, { openingMs: 5000 });
+    let policy = false;
+    reach.authority = () => policy;
+    const client = pluginClient(path);
+    client.send(t3);
+    await Bun.sleep(150);
+    expect([client.received, host.report()]).toEqual([[], []]);
+    policy = true;
+    reach.replace(list);
+    expect(await client.reply("1")).toMatchObject({ ok: true, data: { peers: list } });
+    expect(client.received.filter(({ type }) => type === "reach-changed")).toEqual([]);
+  });
+
+  it("is no empty list without a policy: the plugin hears why, and connects again", async () => {
+    const { path, reach, host } = await setup(null, { openingMs: 100 });
+    reach.authority = () => false;
+    const client = pluginClient(path);
+    client.send(t3);
+    const error = expect.stringContaining("did not say yet which machines");
+    expect(await client.reply("1")).toEqual({ type: "reply", id: "1", ok: false, error });
+    await client.closed;
+    expect(host.report()).toEqual([]);
+  });
+});
+
+it.skipIf(process.platform === "win32")(
+  "leaves no plugin socket after a stop, and the one of a crash refuses at once",
+  async () => {
+    const { path, server } = await setup();
+    const client = pluginClient(path);
+    client.send(t3);
+    await client.reply("1");
+    server.stop();
+    await client.closed;
+    expect(existsSync(path)).toBe(false);
+    const listens = `require("node:net").createServer().listen(${JSON.stringify(path)}, () => console.log("up"))`;
+    const crashed = Bun.spawn([process.execPath, "-e", listens], { stdout: "pipe" });
+    await crashed.stdout.getReader().read();
+    crashed.kill("SIGKILL");
+    await crashed.exited;
+    expect(existsSync(path)).toBe(true);
+    const refused = await new Promise((resolve) => connectSocket(path).on("error", resolve));
+    expect(refused).toMatchObject({ code: "ECONNREFUSED" });
+  },
+);
+
+describe("the state of a plugin while kitshn is away", () => {
+  const away = () => {
+    const writes: unknown[] = [];
+    let lost = 0;
+    const link = {
+      up: false,
+      accepted: true,
+      async setState(_plugin: string, blob: unknown) {
+        writes.push(blob);
+        if (lost-- > 0) throw new LinkClosedError();
+      },
+    };
+    const worker = () => (link.up ? (link as unknown as Connection) : null);
+    return { writes, worker, link, lose: (count: number) => (lost = count) };
+  };
+  const write = (blob: unknown, rev?: string) => ["t3code", blob, rev, "machine"] as const;
+
+  it("waits for the next connection, and is written again when its answer got lost", async () => {
+    const { writes, worker, link, lose } = away();
+    lose(1);
+    const done = setStateOverLink(worker, [...write("a")], Date.now() + 5000);
+    await Bun.sleep(50);
+    expect(writes).toEqual([]);
+    link.up = true;
+    await done;
+    expect(writes).toEqual(["a", "a"]);
+  });
+
+  it("is not written again when it names its revision, because kitshn could have it already", async () => {
+    const { writes, worker, link, lose } = away();
+    lose(1);
+    link.up = true;
+    await expect(setStateOverLink(worker, [...write("a", "4")], Date.now() + 5000)).rejects.toThrow("closed");
+    expect(writes).toEqual(["a"]);
+  });
+
+  it("fails after its time, and keeps the order of a plugin", async () => {
+    const { writes, worker, link, lose } = away();
+    await expect(setStateOverLink(worker, [...write("a")], Date.now())).rejects.toThrow("not connected");
+    // The older write goes out twice, and never after the newer one.
+    lose(1);
+    const { path } = await setup(worker);
+    const client = pluginClient(path);
+    client.send(t3);
+    await client.reply("1");
+    for (const blob of ["old", "new"]) client.send({ type: "state-set", id: blob, blob });
+    await Bun.sleep(50);
+    link.up = true;
+    await Promise.all([client.reply("old"), client.reply("new")]);
+    expect(writes).toEqual(["old", "old", "new"]);
+  });
+});
 
 describe("local plugin socket", () => {
   it("reports display metadata without granting new operations", async () => {
@@ -775,11 +893,6 @@ describe("local plugin socket", () => {
       error: expect.stringContaining("loopback port"),
     });
     expect(host.exposures()).toEqual([tunnel]);
-    client.send({ type: "state-set", id: "s1", blob: {} });
-    expect(await client.reply("s1")).toMatchObject({
-      ok: false,
-      error: "the daemon is not connected to kitshn",
-    });
   });
 });
 
@@ -970,6 +1083,7 @@ describe("plugin socket: machine name, groups, Ask status, error codes and share
   it("relays the shared state of the plugin and writes it with its scope", async () => {
     const writes: unknown[][] = [];
     const worker = {
+      accepted: true,
       setState: async (...args: unknown[]) => void writes.push(args),
     } as unknown as Connection;
     const { path, states } = await setup(worker);
@@ -1057,7 +1171,7 @@ describe("the link proxy (K-1609)", () => {
       },
     });
     onTestFinished(() => void peer.stop(true));
-    const reach = new ReachTable();
+    const reach = new ReachTable(() => true);
     reach.replace([{ cardId: C("peer"), machineId: "m2", address: `127.0.0.1:${peer.port}` }]);
     const audits: unknown[] = [];
     const socket = join(folder, "link.sock");
@@ -1145,7 +1259,7 @@ describe("the link proxy (K-1609)", () => {
       fetch: () => new Response("ok-group-link"),
     });
     onTestFinished(() => void peer.stop(true));
-    const reach = new ReachTable();
+    const reach = new ReachTable(() => true);
     reach.replace([{ cardId: C("peer"), machineId: "m2", address: `127.0.0.1:${peer.port}` }]);
     const links = await serveLinks(
       socket,
@@ -1453,5 +1567,106 @@ describe("plugin socket: Sessions of a session op", () => {
     plugin.close();
     await until(() => ends.length === 2, "the end of the second Session");
     expect(ends[1]).toContain("closed its socket");
+  });
+});
+
+describe("startup and plugin handover", () => {
+  it("waits when plugins.sock opens before the policy constructor runs", async () => {
+    const { path, reach, host, grants, access } = await setup(null, { openingMs: 2000 });
+    const client = pluginClient(path);
+    client.send(t3);
+    await Bun.sleep(100);
+    const early = client.received.length;
+    const policy = new MachinePolicy({
+      grants,
+      access,
+      reach,
+      sync: async () => {},
+      log: () => {},
+      close: () => {},
+    });
+    onTestFinished(() => policy.clear());
+    policy.clear();
+    const peers = [{ cardId: C("shop"), machineId: "two", address: "shop.example.com" }];
+    const now = Date.now();
+    await policy.apply(
+      {
+        revision: 1,
+        issuedAt: now,
+        expiresAt: now + 60_000,
+        teamDomain: null,
+        cards: [],
+        peers,
+        revoked: [],
+        transitions: [],
+      },
+      { tables: [], places: [], peers, revoked: [] },
+    );
+    expect(early).toBe(0);
+    expect(await client.reply("1")).toMatchObject({ ok: true, data: { peers } });
+    expect(host.report()).toHaveLength(1);
+  });
+
+  it("accepts register and the following state-set in one write", async () => {
+    const writes: unknown[] = [];
+    const worker = {
+      accepted: true,
+      async setState(_: string, blob: unknown) {
+        writes.push(blob);
+      },
+    };
+    const { path, reach } = await setup(worker as unknown as Connection, { openingMs: 2000 });
+    let ready = false;
+    reach.authority = () => ready;
+    const socket = connectSocket(path);
+    onTestFinished(() => void socket.destroy());
+    const next = { type: "state-set", id: "s", blob: "first" };
+    socket.write(JSON.stringify(t3) + "\n" + JSON.stringify(next) + "\n");
+    await Bun.sleep(100);
+    ready = true;
+    reach.replace([]);
+    await until(() => writes.length > 0 || socket.destroyed, "write or close");
+    expect(writes).toEqual(["first"]);
+  });
+
+  it("tells a plugin why it is refused, whatever it sent with its registration", async () => {
+    const { path } = await setup(null, { allowedPlugins: ["other"] });
+    const client = pluginClient(path);
+    client.send(t3);
+    client.send({ type: "state-set", id: "s", blob: "first" });
+    expect(await client.reply("1")).toMatchObject({ ok: false });
+    await client.closed;
+    expect(client.received).toHaveLength(1);
+  });
+
+  it("keeps writes in order across a plugin reconnect", async () => {
+    const writes: unknown[] = [];
+    const worker = {
+      accepted: true,
+      async setState(_: string, blob: unknown) {
+        writes.push(blob);
+      },
+    };
+    let up = false;
+    let tried = false;
+    const { path, host } = await setup(() => {
+      tried = true;
+      return up ? (worker as unknown as Connection) : null;
+    });
+    const a = pluginClient(path);
+    a.send(t3);
+    await a.reply("1");
+    a.send({ type: "state-set", id: "a", blob: "old" });
+    await until(() => tried, "old write waiting");
+    a.close();
+    await until(() => host.report().length === 0, "unregister");
+    const b = pluginClient(path);
+    b.send(t3);
+    await b.reply("1");
+    up = true;
+    b.send({ type: "state-set", id: "b", blob: "new" });
+    await b.reply("b");
+    await Bun.sleep(350);
+    expect(writes.at(-1)).toBe("new");
   });
 });

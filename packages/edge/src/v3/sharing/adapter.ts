@@ -359,9 +359,9 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
         save(s, h, ticket, fresh.binding, null);
         return { state: "committed" };
       }
-      if (response.state === "consumed") return { state: "committed" };
-      if (response.state === "pending" || response.state === "ready")
-        return { state: "pending", parent: response.id };
+      if (response.state === "ready") adapter.take(response.id);
+      if (response.state === "ready" || response.state === "consumed") return { state: "committed" };
+      if (response.state === "pending") return { state: "pending", parent: response.id };
       return stale;
     });
   }

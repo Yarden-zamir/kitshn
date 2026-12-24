@@ -3,7 +3,6 @@ import {
   canonicalJson,
   type MemberId,
   type RequestAction,
-  type RequestReceipt,
   type RequestResponse,
 } from "@kitshn/core";
 import type { BrowserVerifier } from "../identity/enrollment.ts";
@@ -49,7 +48,7 @@ export interface Kernel {
   reserve(locator: Locator): undefined;
   commit(
     ask: Pick<FrozenAsk, "id" | "completion" | "op" | "target" | "scopeDigest">,
-  ): RequestReceipt["outcome"];
+  ): "committed" | "confirmed";
   /** `ready`: everybody approved, and the call may come. */
   stage(
     change: Change & {
@@ -310,7 +309,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       const anonymous = identity.memberId === EVERYONE_MEMBER_ID;
       const continuation =
         anonymous && !id && call.continuation === undefined ? randomId() : call.continuation;
-      const origin = source.origin(identity, s.auth.installation, bound(call, continuation));
+      let origin = source.origin(identity, s.auth.installation, bound(call, continuation));
       const ref = origin.reference;
       if (ref.kind === "command") {
         const link = s.sql
@@ -322,7 +321,9 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
         } else
           steady(!s.sql.exec("SELECT id FROM command_receipts WHERE scope=?", ref.scope).toArray().length);
       }
-      id ??= requests.pending(call.op, origin, now) ?? undefined;
+      // Another ID of this caller can have made it: another page, or an earlier run of the CLI.
+      const open = requests.pending(call.op, origin, now);
+      if (open && (id === undefined || id === open.id)) ({ id, origin } = open);
       if (id === undefined) {
         steady(call.continuation === undefined);
         id = crypto.randomUUID();
@@ -346,7 +347,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
             now,
           );
         // A newer deploy of the same app ends the older request, or an old build could go live after a new one.
-        if (operation.replaces) requests.replace(call.op, operation.target, actor.leaf, now);
+        if (operation.replaces) requests.replace(operation.replaces, operation.target, actor.leaf, now);
         steady(kernel.reserve(locator) === undefined);
         // The request is about what was reserved, which can say more than what decided whether to ask.
         const reserved = kernel.operation({ ...locator, scope: source.scope });
@@ -386,6 +387,8 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       return {
         id,
         ...result,
+        /** Whether the request ID of this command finds the request. */
+        named: ref.kind === "command" && canonicalJson(origin.reference) === canonicalJson(ref),
         ...(continuation && result.state === "pending" ? { continuation } : {}),
       };
     });
@@ -496,7 +499,15 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
   }
   return {
     start,
+    /** Whether a request of exactly this call is open. */
+    waits: (call: Call) =>
+      requests.pending(
+        call.op,
+        authority.source().origin(identity, s.auth.installation, bound(call, call.continuation)),
+        s.now(),
+      ) !== null,
     issueProof,
+    take: (id: string) => requests.take(id, s.now()),
     submitProof,
     attest,
     signedChallenge: (response: RequestResponse, providerId: string) => signed(response, providerId).c,

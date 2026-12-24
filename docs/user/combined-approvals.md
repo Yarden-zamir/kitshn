@@ -2,37 +2,37 @@
 
 With combined approvals on, a share can need several approvals, a recent passkey check, or both. People can also approve from a device that they trust. This is off until an owner turns it on.
 
-## What these shares allow today
+## What these shares do not do yet
 
-These requirements limit what a share allows:
+These requirements limit what a share does:
 
 - Several approvals.
 - A signed check.
 - A verification on a trusted device only, without the Cloudflare passkey.
 - A verification from less than ten minutes ago.
 
-A share with one of them allows only these changes:
+A share with one of them works for changes of the map, for deploys, for a new app and for sharing. kitshn refuses these without asking anyone:
 
-- Making, changing, moving or deleting its Rooms and Cards.
-- Deploying to a Site that exists already, or turning another app into one.
-- Deploying to a Worker that exists already.
-- Deploying to a Compose app that exists already.
-- Making a new app.
-- Sharing.
-- Removing a share.
-- Changing the default verification time.
+- Commands, Actions and connections: no request can show what happens in them.
+- Previews: a pull request starts them, and nobody waits there for an answer.
+- Schedules, events and webhooks: they run later, when nobody can answer.
+- New people and machines, and Pause: only an owner decides that.
+- Reading logs and data: no request can show yet what that does.
+- Secrets, values and accounts: no request can show yet what that does.
+- Changes of settings, files and Site data: no request can show yet what that does.
+- Starting, stopping and removing apps: no request can show yet what that does.
 
 If a change needs access in several places, each approver needs that access only where a share asks for their approval.
 
-Each share allows the changes that fit it. A share of a Card never renames a Room, for example. Changing the default verification time takes an owner whose share needs no approval and no signed check. You can make all of these changes in the map, except a deploy and a new app.
+Changing the default verification time takes an owner whose share needs no approval and no signed check. You can make all of these changes in the map, except a deploy and a new app.
 
-A change of the map asks each person once, and it runs once. After the last approval, send the same change again. kitshn first checks that the change can work, so nobody is asked for one that cannot. If the map changes in the meantime in a way that the request shows, the request ends. These still need an owner: adding a page by dropping files, making a Room for Cards together with new shares, and Undo when it gives somebody access back.
+A change of the map asks each person once, and it runs once. After the last approval, send the same change again. kitshn first checks that the change can work, so nobody is asked for one that cannot. If the map changes in the meantime in a way that the request shows, nothing runs and the same change asks again. These still need an owner: adding a page by dropping files, making a Room for Cards together with new shares, and Undo when it gives somebody access back.
 
 An agent that deploys gets a link for the approvers. `kitshn asks wait` waits until all of them answered. After that, the same deploy starts, and it can finish within a day without asking again. A workflow run on GitHub does not wait: kitshn starts it again after the last approval, as it does for one approval. A newer deploy of the same app ends the older request.
 
 A new app asks twice, once in its life: first for the app, then for its files. The first request says where the app runs, its addresses and who may open it, also through its Room. If one person can approve all of it, kitshn asks only that person. If the deployer lacks something else that the app needs, such as a machine, one of the approvers must hold it without a condition. The deployer gets no share of the new app, so each later deploy asks again, unless the deployer controls the Room without approvals. A Room that does not exist is not made.
 
-kitshn refuses every other operation of such a share at once, such as running a command, a deploy of a service, a restart, reading a secret or connecting a machine. It asks nobody.
+A service can't ask several people yet either.
 
 A person can still see the shared Rooms and Cards on the map. An agent sees them only through another share.
 

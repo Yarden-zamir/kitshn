@@ -37,10 +37,10 @@ const execInPlace: Exec = (file, args) => process.execve?.(file, [file, ...args]
 /**
  * K-601: ends this run so that the daemon starts again from the file at its path.
  *
- * - Linux: it exits, and systemd starts it.
- * - macOS: it runs the file in this same process. A Mac with a service file from before the launcher (mac-launcher.ts)
- *   starts the program itself, and launchd kills the first start of another one, which it does not do here. If the file
- *   cannot run, the daemon exits and launchd starts it.
+ * - Linux and macOS: it runs the file in this same process, so the service manager sees no end and does not wait before
+ *   the next start (systemd: `RestartSec`). A Mac with a service file from before the launcher (mac-launcher.ts) starts
+ *   the program itself, and launchd kills the first start of another one, which it does not do here. If the file cannot
+ *   run, or ends, the service manager starts it.
  * - Windows (K-622): Task Scheduler does not start an action that ended, so a waiter outside the task starts it again
  *   once this run is over.
  */
@@ -76,12 +76,12 @@ export function restartSoon(
       if (!(await Promise.race([stopped, late])))
         log("the daemon did not close in time and starts again anyway");
     } finally {
-      if (platform === "darwin") {
+      if (platform !== "win32") {
         try {
           // In the compiled daemon, `argv` holds the runtime and the entry before the words of the command.
           exec(process.execPath, process.argv.slice(2));
         } catch (error) {
-          log(`the daemon could not start in place (${String(error)}); launchd starts it`);
+          log(`the daemon could not start in place (${String(error)}); the service manager starts it`);
         }
       }
       process.exit(0);

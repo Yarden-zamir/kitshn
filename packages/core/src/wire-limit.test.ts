@@ -1,102 +1,97 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { combinedOperations } from "./commands.ts";
-import { KITSHN_ROOM_ID, type RoomId } from "./model.ts";
+import { mapOperations, deployOperations } from "./commands.ts";
+import { OPERATION_LEVELS } from "./levels.generated.ts";
+import { opPatternCovers } from "./model.ts";
 import { M } from "./testkit.ts";
-import { COMBINED_LIMIT, heldWireLimit, wireLimit } from "./wire-limit.ts";
+import { COMBINED_LIMIT, NOT_ASKED, notAsked, wireLimit } from "./wire-limit.ts";
 import { ACCESS_WINDOW_MS, type WireRequirement } from "./wire-requirements.ts";
 
 const approval = (id: string, self = true) => ({ kind: "approval", memberId: M(id), self }) as const;
+const verification = (maxAgeMs: number | null, ...methods: string[]) =>
+  ({ kind: "verification", methods, maxAgeMs }) as const;
 const TWO = [approval("a"), approval("b")];
-const full = {
-  level: "control",
-  ops: null,
-  targetKind: "room",
-  targetId: "garden" as RoomId,
-  endsAt: null,
-} as const;
-type Scope = Omit<Parameters<typeof heldWireLimit>[0][number], "requirements" | "asks" | "needsPasskey">;
-const limit = (requirements: readonly WireRequirement[], scope: Scope = full) =>
+const full = { level: "control", ops: null } as const;
+const limit = (requirements: readonly WireRequirement[], scope: { level: any; ops: any } = full) =>
   wireLimit({ ...scope, requirements }, ACCESS_WINDOW_MS);
-const held = (...scopes: Scope[]) => heldWireLimit(scopes.map((scope) => ({ ...scope, requirements: TWO })));
 
-it("names every change that combined approvals can ask for, and nothing else", () => {
-  expect(limit(TWO)).toBe(
-    "With these requirements, this share allows only these changes: making, changing, moving or deleting its Rooms and Cards, deploying to a Site that exists already, or turning another app into one, deploying to a Worker that exists already, deploying to a Compose app that exists already, making a new app, sharing, and removing a share. kitshn refuses other operations, such as running a command, without asking anyone.",
-  );
-  expect(limit([approval("a")])).toBeNull();
-  expect(limit([])).toBeNull();
-  for (const scope of [
-    { ...full, level: "use" },
-    { ...full, ops: ["deploy.ensure_card"], targetKind: "card" },
-    { ...full, ops: ["room.rename"], targetKind: "card" },
-  ] as const) {
-    expect(limit(TWO, scope)).toContain("this share allows no changes.");
-    expect(held(scope)).toContain("allow no changes.");
+it("names each kind that kitshn refuses, only for requirements that need combined approvals", () => {
+  for (const { what } of NOT_ASKED) {
+    expect(limit(TWO)).toContain(what);
+    expect(COMBINED_LIMIT).toContain(what);
   }
+  for (const rows of [
+    [verification(0, "trusted-device")],
+    [verification(60_000, "access-passkey")],
+    [{ kind: "signed-check", predicate: "passed", subject: "build", issuers: ["ci"], parameters: {} }],
+  ] as const)
+    expect(limit(rows)).toBe(limit(TWO));
+  for (const rows of [[], [approval("a")], [approval("a"), verification(ACCESS_WINDOW_MS, "access-passkey")]])
+    expect(limit(rows)).toBeNull();
 });
 
-it("names no change of a Room for the share of a Card", () => {
-  const onCard = { ...full, targetKind: "card" } as const;
-  const changes =
-    "only these changes: changing, moving or deleting the Card, deploying to a Site that exists already, or turning another app into one, deploying to a Worker that exists already, deploying to a Compose app that exists already, sharing, and removing a share.";
-  expect(limit(TWO, onCard)).toContain(changes);
-  expect(held(onCard)).toContain(changes);
-});
-
-it("names what several shares allow together", () => {
-  const none = { ...full, ops: ["exec.run"] };
-  const tags = { ...full, ops: ["card.set_tags"] };
-  const sharing = { ...full, ops: ["wire.*"] };
-  for (const scopes of [
-    [none, tags, sharing],
-    [sharing, tags, none],
-  ])
-    expect(held(...scopes)).toBe(
-      "You hold shares here, but their requirements allow only these changes: setting a Card's tags, sharing, and removing a share. Nobody was asked.",
-    );
-});
-
-it("names the changes of a narrow share beside the phrase for a whole one", () => {
-  const card = { ...full, targetKind: "card" } as const;
-  const rename = { ...full, ops: ["room.rename", "card.set_tags"] };
-  const both =
-    "only these changes: changing, moving or deleting the Card, renaming a Room, setting a Card's tags, deploying";
-  expect(held(card, rename)).toContain(both);
-  expect(held(rename, card)).toContain(both);
-  expect(held(card, full)).toContain(
-    "only these changes: changing, moving or deleting the Card, making, changing, moving or deleting its Rooms and Cards, deploying",
+it("names only what the share covers", () => {
+  expect(
+    limit(TWO, { level: "control", ops: ["card.*", "room.rename", "release.deploy", "wire.*"] }),
+  ).toBeNull();
+  expect(limit(TWO, { level: "control", ops: ["card.*", "secrets.read"] })).toBe(
+    "With these requirements, kitshn refuses this without asking anyone: secrets, values and accounts.",
+  );
+  // A pattern that is wider or narrower than the one of the list.
+  expect(limit(TWO, { level: "control", ops: ["site.*"] })).toContain(
+    "changes of settings, files and Site data",
+  );
+  expect(limit(TWO, { level: "view", ops: null })).toBe(
+    "With these requirements, kitshn refuses this without asking anyone: schedules, events and webhooks; reading logs and data.",
   );
 });
 
-it("names the default verification time only for the share of an owner", () => {
-  const top = { ...full, targetId: KITSHN_ROOM_ID };
-  const device = { kind: "verification", methods: ["trusted-device"], maxAgeMs: null } as const;
-  const time = "changing the default verification time";
-  expect(limit([device], top)).toContain(time);
-  for (const [rows, scope] of [
-    [TWO, top],
-    [[device, approval("a")], top],
-    [[device], full],
-    [[device], { ...top, endsAt: 1 }],
-    [[device], { ...top, ops: ["*"] }],
-  ] as const)
-    expect(limit(rows, scope)).toMatch(/^(?!.*verification time).*sharing/);
+it("has each operation in one line at most, and none that asks", () => {
+  for (const op of NOT_ASKED.flatMap(({ ops }) => ops))
+    expect(
+      NOT_ASKED.filter(({ ops }) => ops.includes(op)),
+      op,
+    ).toHaveLength(1);
+  for (const op of [...mapOperations, ...deployOperations, "wire.set", "wire.delete", "identity.trust"])
+    expect(notAsked(op), op).toBeUndefined();
 });
 
-it("may still call running a command refused", () => {
-  expect<readonly string[]>(combinedOperations).not.toContain("exec.run");
-});
-
-it("lists the same changes in the guide", () => {
+it("lists the same kinds and reasons in the guide", () => {
   const guide = readFileSync(new URL("../../../docs/user/combined-approvals.md", import.meta.url), "utf8");
-  const changes = /these changes: (.*?)\. kitshn/.exec(COMBINED_LIMIT)![1]!;
-  const listed = [
-    ...guide
-      .split("allows only these changes:")[1]!
-      .split("\n\n")[1]!
-      .matchAll(/^- (.*)\.$/gm),
-  ];
-  const names = listed.map(([, name]) => name![0]!.toLowerCase() + name!.slice(1));
-  expect(new Intl.ListFormat("en", { type: "conjunction" }).format(names)).toBe(changes);
+  const listed = guide.split("refuses these without asking anyone:")[1]!.split("\n\n")[1]!;
+  expect(listed.split("\n")).toEqual(
+    NOT_ASKED.map(({ what, why }) => `- ${what[0]!.toUpperCase()}${what.slice(1)}: ${why}.`),
+  );
+});
+
+it("shows a kind only when the level is enough for an operation that the share covers", () => {
+  expect(limit(TWO, { level: "view", ops: ["jobs.output"] })).toBeNull();
+  expect(limit(TWO, { level: "control", ops: ["jobs.output"] })).toContain("reading logs and data");
+  // Names that only the installation knows.
+  expect(limit(TWO, { level: "view", ops: ["action.restart"] })).toBeNull();
+  expect(limit(TWO, { level: "use", ops: ["action.restart"] })).toContain(
+    "commands, Actions and connections",
+  );
+  expect(limit(TWO, { level: "use", ops: ["secrets.read.TOKEN"] })).toBeNull();
+  expect(limit(TWO, { level: "control", ops: ["secrets.read.TOKEN"] })).toContain("secrets, values");
+});
+
+it("names operations and patterns that exist", () => {
+  const known = Object.keys(OPERATION_LEVELS);
+  for (const pattern of NOT_ASKED.flatMap(({ ops }) => ops))
+    expect(
+      known.some((op) => opPatternCovers(pattern, op)),
+      pattern,
+    ).toBe(true);
+  expect(notAsked("github.resolve_repo")).toBe(notAsked("jobs.list"));
+});
+
+it("shows the limit for events from the level that each of them needs", () => {
+  for (const [level, op] of [
+    ["view", "event:job.ended"],
+    ["use", "event:site.submitted"],
+    ["view", "event:*"],
+  ] as const)
+    expect(limit(TWO, { level, ops: [op] }), op).toContain("schedules, events and webhooks");
+  expect(limit(TWO, { level: "view", ops: ["event:place.boot"] })).toBeNull();
 });

@@ -5,7 +5,6 @@ import {
   canonicalJson,
   effectiveAudience,
   EVERYONE_MEMBER_ID,
-  INITIAL_VERIFICATION_AGE_MS,
   isRestrictedVerifier,
   normalizeWireRequirements,
   principalOf,
@@ -54,7 +53,6 @@ export type Source = {
   /** Return only enabled providers authorized for these exact parameters and effects. */
   providers(row: SignedCheckRow, locator: Locator): readonly (CheckTrust & { leaf: MemberId })[];
 };
-export class LegacyApproval extends Error {}
 export type Operation = {
   spec: AskSpec & Classified;
   target: string;
@@ -69,10 +67,8 @@ export type Operation = {
   readers?: readonly MemberId[];
   /** Operation-specific versions including affected extended grants, trust and owner simulation. */
   revision: string;
-  /** A new request of the same caller for the same target ends the open one. */
-  replaces?: boolean;
-  /** Only new, plain approvals may return to the duration-capable Ask gate. */
-  allowDuration?: boolean;
+  /** A new request of the same caller for the same target ends its open ones for these operations. */
+  replaces?: readonly string[];
 };
 export type Locator = Pick<FrozenAsk, "id" | "op" | "origin">;
 export type Call = {
@@ -193,15 +189,6 @@ export function index(source: Source, trustVersion: string) {
     const same = (ids: readonly MemberId[]) => canonicalJson([...new Set(ids)].sort());
     if (operation.readers && same(operation.readers) !== same(whoReads(decision, caller)))
       return { refused: "infeasible" as const };
-    if (
-      operation.allowDuration &&
-      !frozen &&
-      decision.verdict === "pending" &&
-      decision.singleApproval &&
-      settings.defaultAgeMs === INITIAL_VERIFICATION_AGE_MS &&
-      input.wires.every((w) => !w.requirements)
-    )
-      throw new LegacyApproval();
     const paths = decision.selected.map((path) => path.wireId);
     const rows = new Map(decision.rows.map((row) => [rowId(row), row]));
     const eligible = [...decision.eligible].map(([id, leaves]) => [
