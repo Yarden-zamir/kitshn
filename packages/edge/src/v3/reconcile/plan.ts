@@ -7,6 +7,7 @@ import {
   accessPathOrder,
   CONTENT_MFA_MS,
   hasFullControl,
+  isIncluded,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   atLeast,
@@ -187,6 +188,7 @@ export interface AccessAppListing {
   readonly domain: string;
   readonly aud: string;
   readonly self_hosted_domains?: readonly string[];
+  readonly destinations?: { type: string; uri: string }[];
   /** The API lists the id and precedence of each policy too; the K-1623 cache keeps the decision only. */
   readonly policies?: ReadonlyArray<{
     readonly decision: string;
@@ -249,6 +251,8 @@ export type IngressBody = {
   readonly ingress: readonly IngressRule[];
 };
 export type RouteBody = { readonly zoneId: string; readonly pattern: string; readonly script: string };
+/** The Worker behind one address of the included domain (`isIncluded`). It hands each visit to `service`. */
+export type PageWorkerBody = { readonly script: string; readonly service: string };
 
 export type AccessRule =
   | { readonly email: { readonly email: string } }
@@ -289,6 +293,7 @@ interface Bodies {
   readonly tunnel_ingress: IngressBody;
   readonly dns: DnsBody;
   readonly worker_route: RouteBody;
+  readonly page_worker: PageWorkerBody;
 }
 export type CfKind = keyof Bodies;
 export type DesiredCfObject = {
@@ -302,6 +307,7 @@ export const PHASE: Record<CfKind, number> = {
   tunnel_ingress: 2,
   dns: 3,
   worker_route: 4,
+  page_worker: 5,
 };
 export const CF_KINDS = (Object.keys(PHASE) as CfKind[]).sort((a, b) => PHASE[a] - PHASE[b]);
 
@@ -868,7 +874,13 @@ function planCloudflare(
         objects.push(dns("AAAA", "100::"), route(target.script));
         break;
       case "r2":
-        objects.push(dns("AAAA", "100::"), route(edgeScript));
+        if (!isIncluded(hostname)) objects.push(dns("AAAA", "100::"), route(edgeScript));
+        else
+          objects.push({
+            kind: "page_worker",
+            key: hostname,
+            body: { script: hostname.split(".")[0]!, service: edgeScript },
+          });
         break;
     }
   }
@@ -994,6 +1006,10 @@ export function routesSite(
       (item) => item.kind === "access_app" && item.key === appKey(cardId, host) && item.body.domain === host,
     );
     if (!access) return false;
+    if (isIncluded(host))
+      return (
+        endpoint === null && plan.objects.some((item) => item.kind === "page_worker" && item.key === host)
+      );
     const route = plan.objects.find((item) => item.kind === "worker_route" && item.key === host);
     const dns = plan.objects.find((item) => item.kind === "dns" && item.key === host);
     if (dns?.kind !== "dns" || !dns.body.proxied) return false;

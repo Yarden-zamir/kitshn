@@ -1,6 +1,6 @@
 // The hostnames that cards hold: in their body, or as a tunnel exposure that the daemon of their place reported
 // (connect.ts). Every comparison uses lowercase, as DNS does, so `App.example.com` cannot pass as a second hostname.
-import { workloadDriver, cardHostnames, runsOn, type CardId, type Graph } from "@kitshn/core";
+import { workloadDriver, cardHostnames, isIncluded, runsOn, type CardId, type Graph } from "@kitshn/core";
 import { Schema } from "effect";
 import { Service } from "../../../../daemon/src/v3/protocol.ts";
 import { CardIdSchema } from "../plugins/contract.ts";
@@ -51,6 +51,27 @@ export function zoneIdForHost(
     if (host === name || host.endsWith(`.${name}`)) return zone.id;
   }
   return primaryZoneId;
+}
+
+/** The domain that Cloudflare gives the account: from the address of the map, else as long as a page has an address in it. */
+export function includedZone(sql: SqlStorage, fromMap: string | null): Zone[] {
+  const page = () =>
+    sql.exec<{ key: string }>("SELECT key FROM cf_objects WHERE kind='page_worker' LIMIT 1").toArray()[0]
+      ?.key;
+  const name = fromMap ?? page()?.replace(/^[^.]+\./, "");
+  // It has no zone at Cloudflare, so no call ever sends this id.
+  return name === undefined ? [] : [{ name, id: "included" }];
+}
+
+/** Why nothing can have this address in the included domain, or null. `edge`: it is for a page that kitshn serves itself. */
+export function includedRefusal(host: string, edge: boolean): string | null {
+  if (!isIncluded(host)) return null;
+  const domain = host.split(".").slice(-3).join(".");
+  if (!edge)
+    return `Only a page can have an address in ${domain}. An app, a Worker of your own or anything on a machine needs a domain of yours.`;
+  // kitshn names its own Workers so.
+  if (/^kitshn(?:-|\.)/.test(host)) return `${host} is a name of kitshn itself. Choose another one.`;
+  return host.split(".").length === 4 ? null : `Use one name before ${domain}, such as report.${domain}.`;
 }
 
 export const exposureScopeKey = (placeId: CardId, plugin: string): string => `${placeId}/${plugin}`;

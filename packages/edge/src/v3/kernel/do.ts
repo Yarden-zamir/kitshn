@@ -74,6 +74,7 @@ import {
   type Card,
   type CardId,
   type Graph,
+  isIncluded,
   machinePlace,
   type MemberId,
   type Outcome,
@@ -116,6 +117,7 @@ import {
   withHostnames,
 } from "@kitshn/core";
 import { ACCESS_WINDOW_MS, type CopiesForMachine } from "@kitshn/core/client";
+import { ADDRESS_IN_USE } from "@kitshn/core/publish";
 import { DurableObject } from "cloudflare:workers";
 import {
   ATTEST_HEADER,
@@ -234,7 +236,7 @@ import {
   type BucketLister,
 } from "./backup.ts";
 import { deployPlugin, liveOf, writeActions, type DeployPluginConfig } from "./deploy.ts";
-import { claimedHostnames } from "./hosts.ts";
+import { claimedHostnames, includedRefusal, includedZone } from "./hosts.ts";
 import {
   syncZoneCards,
   zoneClaimRefusal,
@@ -255,6 +257,7 @@ import { deployed, envChanged, removed, type DriftDeps } from "./drift.ts";
 import { EnvBindings, type EnvBindings as EnvBindingsType } from "../../../../kitshn/src/v3/env.ts";
 import {
   needsAccessRevocation,
+  addressWaits,
   reconcileCloudflare,
   RELAY_TOKEN_NAME,
   relayServiceToken,
@@ -718,6 +721,15 @@ const tellsIdentity = (path: string) =>
 
 const UNDO_ON_PAGE = "Use Undo on the page of the app.";
 const BLOCK_ON_PAGE = "Block or unblock the visitor on the page of the app.";
+
+/** The operations that can give a page a new address. */
+const NAMES_ADDRESS: ReadonlySet<string> = new Set([
+  "card.create",
+  "card.set_capability",
+  "deploy.ensure_card",
+  "deploy.preview_ensure",
+  "release.deploy",
+]);
 
 export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected identityBindings(): IdentityBindings | null {
@@ -2346,6 +2358,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return [];
   }
 
+  /** The domain that Cloudflare gives the account, when the map is there. As `zones`, it reads only `env`. */
+  protected includedDomain(): string | null {
+    return null;
+  }
+
   /** `use` on the zone card of each hostname that the card does not hold yet (zones.ts), for an op that can Ask. */
   protected deployZoneRequirements(claim: HostClaim, op: string): Requirement[] {
     const sql = this.ctx.storage.sql;
@@ -2353,7 +2370,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return zoneRequirements(graph, claimedHostnames(sql, graph), claim, op);
   }
 
-  private validateCardHostname(host: string, managed: boolean, retainedSite = false): void {
+  /** `edge`: kitshn serves it itself, not a machine or a Worker of its own. */
+  private validateCardHostname(host: string, managed: boolean, retainedSite = false, edge = true): void {
     const cf = this.cloudflare();
     // Only the daemon of a machine holds its session host (K-637), also where the reconciler is off.
     if (isSessionHost(host))
@@ -2378,6 +2396,39 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const problem = tunnelHostProblem(host, zone || null, reserved, extraZoneNames);
       if (problem !== null) throw new PluginError("refused", `Hostname ${host} is not allowed: ${problem}.`);
     }
+    if (!managed || !isIncluded(host)) return;
+    const refusal = includedRefusal(host, edge) ?? (this.takenNames.has(host) ? ADDRESS_IN_USE : null);
+    if (refusal !== null) throw new PluginError("refused", refusal);
+  }
+
+  /** The included domain, when pages of this kitshn can live there. */
+  protected includedName(): string | undefined {
+    return this.cloudflare()?.extraZones?.find(({ name }) => isIncluded(name))?.name;
+  }
+
+  /** New addresses in the included domain whose name another Worker of the account has. */
+  private readonly takenNames = new Set<string>();
+  /**
+   * Asks Cloudflare about each new address of a call in the included domain, so nobody approves one that is taken. Without
+   * an answer the call goes on: the Worker of a page never replaces another one.
+   */
+  private async lookUpNames(caller: Caller, name: string, input: unknown): Promise<void> {
+    if (!NAMES_ADDRESS.has(name) || caller.memberId === EVERYONE_MEMBER_ID) return;
+    const config = this.cloudflare();
+    const zone = this.includedName();
+    if (!config || !zone) return;
+    const sql = this.ctx.storage.sql;
+    const claimed = claimedHostnames(sql, loadGraph(sql));
+    const named = JSON.stringify(input ?? null).toLowerCase();
+    const hosts = [...new Set(named.match(/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.workers\.dev/g))].filter(
+      (host) => host.endsWith("." + zone) && !claimed.has(host),
+    );
+    for (const host of hosts.slice(0, 5)) {
+      if (includedRefusal(host, true) !== null) continue;
+      const found = await config.client.pageWorker(host.split(".")[0]!).catch(() => null);
+      if (found && !found.ours) this.takenNames.add(host);
+      else this.takenNames.delete(host);
+    }
   }
 
   /**
@@ -2392,6 +2443,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     siteRelease = false,
     lan?: boolean,
     viewer: MemberId | undefined = claimant?.memberId,
+    /** kitshn will serve it itself, as a page. Missing: as the card is. */
+    edge?: boolean,
   ): void {
     const sql = this.ctx.storage.sql;
     const graph = loadGraph(sql);
@@ -2400,9 +2453,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // A `lan` card makes no Cloudflare object, so its hostnames may live outside the zones, with DNS and TLS elsewhere.
     const existing = graph.cards.get(cardId);
     const external = lan ?? (existing !== undefined && workloadIngress(graph, existing) === "lan");
+    const page =
+      edge ??
+      (existing === undefined || (workloadDriver(existing) === "site" && machinePlace(existing) === null));
     for (const raw of hostnames) {
       const host = raw.toLowerCase();
-      this.validateCardHostname(host, !external, retained.includes(host));
+      this.validateCardHostname(host, !external, retained.includes(host), page);
       const owner = claimed.get(host);
       if (owner !== undefined && owner !== cardId)
         throw new PluginError("refused", hostTakenText(graph, { host, holder: owner }, viewer, Date.now()));
@@ -3041,8 +3097,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       bridge: this.deployBridge(),
       publish,
       scheduleReconcile: () => this.reconcileSoon(),
-      validateHostnames: (cardId, hostnames, claimant, lan, viewer) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant, false, lan, viewer),
+      validateHostnames: (cardId, hostnames, claimant, lan, viewer, edge) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, false, lan, viewer, edge),
       zoneRequirements: (claim, op) => this.deployZoneRequirements(claim, op),
       context: () => {
         const zone = this.deployment()?.zone ?? null;
@@ -3068,8 +3124,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const deploy = deployPlugin(deployConfig);
     const release = (this.release = releasePlugin({
       ...deployConfig,
-      validateHostnames: (cardId, hostnames, claimant, lan, viewer) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant, true, lan, viewer),
+      validateHostnames: (cardId, hostnames, claimant, lan, viewer, edge) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, true, lan, viewer, edge),
       tunnelOf: (placeId) => this.cloudflare()?.tunnelOf(placeId) ?? null,
       account: () => this.accountApi(),
       bucket: this.releaseBucket(),
@@ -3269,7 +3325,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private addedZones() {
     if (this.cachedZones) return this.cachedZones;
     const installed = this.zones();
-    return (this.cachedZones = runtimeZones(this.ctx.storage.sql).filter(
+    const { sql } = this.ctx.storage;
+    // The included domain comes last, so an own domain is the first suggestion.
+    return (this.cachedZones = [...runtimeZones(sql), ...includedZone(sql, this.includedDomain())].filter(
       (zone) => !installed.includes(zone.name),
     ));
   }
@@ -3295,7 +3353,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private bridge(): ConnectBridge | null {
     if (this.connectOnce === undefined) {
       const config = this.createConnect();
-      const currentZones = () => [...(config?.extraZones ?? []), ...this.addedZones().map((z) => z.name)];
+      const currentZones = () => [
+        ...(config?.extraZones ?? []),
+        // Behind an address of the included domain is a Worker, never the tunnel of a machine.
+        ...this.addedZones().flatMap(({ name }) => (isIncluded(name) ? [] : [name])),
+      ];
       this.connectOnce =
         config === null
           ? null
@@ -4915,6 +4977,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const requirements = [{ ...cardTarget(cardId), level: "control", op: "site.undo_go_back" } as const];
       return evaluateRule(graph, { caller: viewer, passkey: true, requirements }, now).verdict === "run";
     };
+    const address = addressWaits(sql, graph, this.cloudflare(), now);
     return {
       runs: this.events().waitingRuns(
         sql,
@@ -4930,6 +4993,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           .filter(([id]) => shown.has(id))
           .map(([id, wait]) => [id, mayUndo(id as CardId) ? wait : { ...wait, undo: null }]),
       ),
+      ...(address && { address: Object.fromEntries([...address].filter(([id]) => shown.has(id))) }),
     };
   }
 
@@ -5344,7 +5408,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (!member || !installation) return error(403, "refused", "Open Infrastructure as the owner.");
       return this.infrastructure.serve(
         this.ctx.storage,
-        { ...installation, enabled: this.cloudflare() !== null },
+        {
+          ...installation,
+          installed: [
+            ...installation.installed,
+            ...this.addedZones().flatMap(({ name }) => (isIncluded(name) ? [name] : [])),
+          ],
+          enabled: this.cloudflare() !== null,
+        },
         member,
         forwardedCaller.passkey,
         Option.getOrUndefined(input),
@@ -6142,6 +6213,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         registry: this.registry(),
         body,
       });
+    await this.lookUpNames(caller, name, input);
     const askKey = await this.askKey();
     const exec = this.execRuntime();
     const bridge = this.bridge();
@@ -6194,8 +6266,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       },
       joinsMachines: this.accountApi() !== null,
       zones: this.effectiveZones(),
-      validateCardHostname: (host, managed, retainedSite) =>
-        this.validateCardHostname(host, managed, retainedSite),
+      validateCardHostname: (host, managed, retainedSite, edge) =>
+        this.validateCardHostname(host, managed, retainedSite, edge),
       capabilityRules: capabilityRulesFrom(bridge?.allReports() ?? []),
     });
     if (name === "machine.join" && outcome.result.ok) {
@@ -6781,6 +6853,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const hookTokenIds = publishing
       ? await (projection ? projection.compileOffline(hooks) : hooks(graph))
       : new Map<CardId, string>();
+    const waits = () => JSON.stringify([...(addressWaits(sql, graph, config, now) ?? [])]);
+    const waited = waits();
     let result: Awaited<ReturnType<typeof reconcileCloudflare>>;
     try {
       if (currentProjection(sql) !== projection) throw new Error("Projection changed during hook setup");
@@ -6803,6 +6877,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       failCapabilitySync(sql, dispatched, "Cloudflare reconciliation failed.", now + 60_000);
       throw reconcileError;
     }
+    // The card of a page says why its address does not open, so every open map hears of it.
+    if (waits() !== waited) this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     const ready = dispatched.filter((row) => {
       const held = result.heldCards.get(row.cardId as CardId);
       if (held === undefined) return true;

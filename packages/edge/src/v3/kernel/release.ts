@@ -411,7 +411,7 @@ export function releasePlugin(
     viewer: MemberId,
   ) {
     const lan = placeId !== PLACE_EDGE_ID && workloadIngress(graph, { ...card, placeId }) === "lan";
-    config.validateHostnames?.(card.id, hostnames, undefined, lan, viewer);
+    config.validateHostnames?.(card.id, hostnames, undefined, lan, viewer, placeId === PLACE_EDGE_ID);
   }
   const grants = siteGrants({
     cards: sqlCards(sql),

@@ -8,6 +8,7 @@ import {
   type Graph,
   type RoomId,
   isMachineCard,
+  isIncluded,
 } from "@kitshn/core/client";
 import type { PluginsList } from "@kitshn/edge/reads";
 import { PluginOpRefused } from "../../lib/plugin-op.ts";
@@ -92,8 +93,11 @@ export function matchContextOf(
   };
 }
 
+/** An own domain comes before the one that Cloudflare gives the account, so it is the first suggestion. */
 export const visibleZones = (graph: Graph) =>
-  [...graph.cards.values()].flatMap((card) => (isZoneCard(card) ? [zoneOfCard(card.id)] : []));
+  [...graph.cards.values()]
+    .flatMap((card) => (isZoneCard(card) ? [zoneOfCard(card.id)] : []))
+    .sort((a, b) => Number(isIncluded(a)) - Number(isIncluded(b)));
 
 export const DEMO_DROP =
   "The demo map shows what a drop offers but deploys nothing. Run kitshn to deploy drops for real.";

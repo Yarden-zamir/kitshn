@@ -2,11 +2,16 @@ import { currentProjection, type Projection, type TimedWire } from "./external-p
 // The bridge from the graph and the plugin exposures (capability 3) to the single Cloudflare reconciler (WP2.2).
 import { observeSiteRoutes, pendingSiteRoutes } from "./release-store.ts";
 import {
+  cardTarget,
+  effectiveAudience,
+  everyoneViews,
+  isIncluded,
   isJsonObject,
   machinePlace,
   workloadDriver,
   workloadIngress,
   type Card,
+  type AddressWait,
   type CardId,
   type WireId,
   type Graph,
@@ -19,13 +24,14 @@ import type { CloudflareApi } from "../plugins/cf-app.ts";
 import { sqlWorkerScriptOwners } from "../plugins/sql.ts";
 import type { Registry } from "../plugins/registry.ts";
 import { partitionMcpStore } from "../reconcile/mcp-oauth.ts";
-import { sqlCfObjectStore } from "../reconcile/client.ts";
+import { NAME_TAKEN, NO_ROOM, sqlCfObjectStore } from "../reconcile/client.ts";
 import {
   BACKOFF_BASE_MS,
   CALLS_PER_RUN,
   CfApiError,
   backoffMs,
   cardsReachedBy,
+  decodeError,
   reconcile,
   revokeSessionsForExpiredWires,
   type CfApiClient,
@@ -58,6 +64,7 @@ import {
   ingressOf,
   cardHostnames,
   daemonTunnels,
+  includedRefusal,
   zoneIdForHost,
   type DaemonTunnel,
   type Zone,
@@ -86,6 +93,27 @@ export interface CloudflareConfig {
   readonly reservedHosts: ReadonlySet<string>;
   /** The admin host (`KITSHN_HOST`), lowercase: the people of `kitshn admin` and the `/public/op` Bypass follow the graph. */
   readonly adminHost?: string | null;
+}
+
+/** Why the address of a page in the included domain does not open as the map says, by card. null without that domain. */
+export function addressWaits(sql: SqlStorage, graph: Graph, config: CloudflareConfig | null, now: number) {
+  if (!config?.extraZones?.some(({ name }) => isIncluded(name))) return null;
+  const waits = new Map<string, AddressWait>();
+  const text = store.getMeta(sql, ACCESS_APPS_KEY);
+  const guarded =
+    pauseModeOf(sql) !== "lockdown" &&
+    text !== null &&
+    Option.getOrNull(decodeAppsCache(text))?.allWorkers === true;
+  for (const card of graph.cards.values())
+    for (const host of cardHostnames(card).filter(isIncluded)) {
+      const row = store.getCfObject(sql, "page_worker", host.toLowerCase());
+      const error = decodeError(row?.error ?? null);
+      // Any other refusal has the words of Cloudflare, which name the account. Health shows it to owners.
+      if (error && [NAME_TAKEN, NO_ROOM].includes(error.message)) waits.set(card.id, { text: error.message });
+      else if (guarded && row?.applied && everyoneViews(effectiveAudience(graph, cardTarget(card.id), now)))
+        waits.set(card.id, ALL_WORKERS);
+    }
+  return waits;
 }
 
 /**
@@ -172,6 +200,7 @@ function declaredExposures(graph: Graph, registry: Registry, config: CloudflareC
       }
       // Only the daemon of a machine holds its session host (K-637).
       if (isSessionHost(lower)) return [];
+      if (includedRefusal(lower, target.kind === "r2") !== null) return [];
       if (target.kind === "worker" || target.kind === "tunnel" || target.kind === "r2") {
         if (config.reservedHosts.has(lower)) return [];
         // Older Sites could claim the primary apex. Keep reconciling their R2 objects while
@@ -214,7 +243,9 @@ function declaredExposures(graph: Graph, registry: Registry, config: CloudflareC
 function placedHostnames(card: Card, config: CloudflareConfig): string[] {
   const extraZoneNames = (config.extraZones ?? []).map((zone) => zone.name);
   return cardHostnames(card).filter(
-    (hostname) => tunnelHostProblem(hostname, config.zone, config.reservedHosts, extraZoneNames) === null,
+    (hostname) =>
+      !isIncluded(hostname) &&
+      tunnelHostProblem(hostname, config.zone, config.reservedHosts, extraZoneNames) === null,
   );
 }
 
@@ -394,6 +425,10 @@ async function readTunnels(
 const ACCESS_APPS_KEY = "v3_cf_access_apps";
 /** K-1623: kitshn reads the Access applications again at most this often, as kitshn 2 did. */
 export const ACCESS_APPS_MS = 10 * 60_000;
+const ALL_WORKERS: AddressWait = {
+  text: "Everyone may open this page, but it can ask for a login: Access protects all Workers of your Cloudflare account. An owner of the account can turn that off, or make an exception for the Worker of this page.",
+  link: "https://dash.cloudflare.com/?to=/:account/workers-and-pages",
+};
 
 /** One Access application as kitshn keeps it in the cache. */
 const CachedApp = Schema.Struct({
@@ -420,7 +455,13 @@ const KitshnApp = Schema.Struct({
 });
 const decodeAppsCache = Schema.decodeUnknownOption(
   Schema.fromJsonString(
-    Schema.Struct({ at: Schema.Number, apps: Schema.Array(CachedApp), kitshn: Schema.Array(KitshnApp) }),
+    Schema.Struct({
+      at: Schema.Number,
+      apps: Schema.Array(CachedApp),
+      kitshn: Schema.Array(KitshnApp),
+      /** The owner protects every Worker of the account with one application. */
+      allWorkers: Schema.optionalKey(Schema.Boolean),
+    }),
   ),
 );
 
@@ -449,7 +490,8 @@ export async function listedAccessApps(
   });
   if (cached !== null && cached.at + ACCESS_APPS_MS > now) return lists(cached);
   try {
-    const all = (await client.listAccessApps()).flatMap((app) => Option.toArray(decodeApp(app)));
+    const listed = await client.listAccessApps();
+    const all = listed.flatMap((app) => Option.toArray(decodeApp(app)));
     const kitshn = all.flatMap(({ id, aud, name, domain }) =>
       id !== undefined && name.startsWith(ACCESS_NAME_PREFIX) ? [{ id, aud, name, domain }] : [],
     );
@@ -466,7 +508,12 @@ export async function listedAccessApps(
         ...(self_hosted_domains == null ? {} : { self_hosted_domains }),
         ...(policies == null ? {} : { policies: policies.map(({ decision }) => ({ decision })) }),
       }));
-    store.putMeta(sql, ACCESS_APPS_KEY, JSON.stringify({ at: now, apps, kitshn }));
+    const allWorkers = listed.some((app) => app.destinations?.some(({ type }) => type === "all_workers"));
+    store.putMeta(
+      sql,
+      ACCESS_APPS_KEY,
+      JSON.stringify({ at: now, apps, kitshn, ...(allWorkers && { allWorkers }) }),
+    );
     return { foreign: apps, kitshn };
   } catch (error) {
     console.warn(`v3 could not read the Access applications (K-1623): ${String(error)}`);
@@ -819,7 +866,7 @@ export async function reconcileCloudflare(input: {
     };
     objects.list = (kind) =>
       list(kind).filter((row) => {
-        if (kind === "dns" || kind === "worker_route") return managed(row.key);
+        if (kind === "dns" || kind === "worker_route" || kind === "page_worker") return managed(row.key);
         if (kind === "access_app") return row.key === PUBLIC_OP_KEY || managed(appHost(row.key));
         if (kind === "access_policy") {
           if (row.key === PUBLIC_OP_POLICY_KEY) return true;

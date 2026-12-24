@@ -41,6 +41,15 @@ function dnsFailure(
   throw new CfApiError(error.status, message + " " + reason, soon ? "soon" : "normal", holder);
 }
 
+/** For a person who looks at the account. `tagOf` says which kitshn made the Worker. */
+const PAGE_TAG = "kitshn-page";
+export const NAME_TAKEN =
+  "Another Worker of your Cloudflare account has this name. Give the page another address.";
+export const NO_ROOM =
+  "Your Cloudflare account has no room for another Worker, and each page without a domain needs one. Delete a page or a Worker that you do not need, or give this page an address on a domain of yours.";
+/** All that runs at the address of a page. kitshn answers, so a new version of the page changes nothing here. */
+const PAGE_CODE = "export default { fetch: (request, env) => env.KITSHN.fetch(request) };";
+
 const CATCH_ALL = { service: "http_status:404" } as const;
 
 const text = (body: Json | null, name: string): string => {
@@ -49,7 +58,14 @@ const text = (body: Json | null, name: string): string => {
   return value;
 };
 
-export function cloudflareClient(api: Api, accountId: string): CfApiClient {
+export function cloudflareClient(
+  api: Api,
+  accountId: string,
+  /** The ID of this kitshn. Another one in the same account has its own pages. */
+  installation: () => string = () => "",
+): CfApiClient {
+  /** kitshn changes and deletes a Worker for an address only with this tag. */
+  const tagOf = () => `kitshn-${installation()}`;
   const account = `/accounts/${accountId}`;
   const upsert = async (path: string, id: string | null, body: unknown) => {
     const result = await api<{ id: string; aud?: string }>(
@@ -58,6 +74,32 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
       body,
     );
     return { id: result.id, aud: result.aud ?? "" };
+  };
+  const workers = `${account}/workers/workers`;
+  const pageWorker = async (script: string) => {
+    try {
+      const { id, tags } = await api<{ id: string; tags?: readonly string[] }>("GET", `${workers}/${script}`);
+      return { id, ours: tags?.includes(tagOf()) === true };
+    } catch (error) {
+      if (error instanceof CfApiError && error.status === 404) return null;
+      throw error;
+    }
+  };
+  /** Makes the Worker of a page. Cloudflare refuses a name that exists, so this never replaces another Worker. */
+  const createPageWorker = async (script: string) => {
+    const subdomain = { enabled: true, previews_enabled: false };
+    try {
+      return (
+        await api<{ id: string }>("POST", workers, { name: script, tags: [PAGE_TAG, tagOf()], subdomain })
+      ).id;
+    } catch (error) {
+      if (!(error instanceof CfApiError)) throw error;
+      // The API description also names a 403 for a limit, without a code.
+      if (/\b10037:/.test(error.message) || (error.status === 403 && /limit/i.test(error.message)))
+        throw new CfApiError(403, NO_ROOM);
+      if (error.status !== 409) throw error;
+      return null;
+    }
   };
   const tunnelConfig = (tunnelId: string, ingress: readonly unknown[]) =>
     api("PUT", `${account}/cfd_tunnel/${tunnelId}/configurations`, {
@@ -205,6 +247,37 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
             return call(() => upsert(path, match.id, route));
           }
         }
+        case "page_worker": {
+          const { script, service } = request.body;
+          // Both calls or none, so the budget of a run never ends between them.
+          let worker = id ?? (await call(() => createPageWorker(script), false, 2));
+          if (worker === null) {
+            const found = await call(() => pageWorker(script), true);
+            if (!found?.ours) throw new CfApiError(409, NAME_TAKEN);
+            worker = found.id;
+          }
+          const version = {
+            main_module: "page.js",
+            compatibility_date: "2026-10-20",
+            bindings: [{ type: "service", name: "KITSHN", service }],
+            modules: [
+              {
+                name: "page.js",
+                content_type: "application/javascript+module",
+                content_base64: btoa(PAGE_CODE),
+              },
+            ],
+          };
+          await call(() => api("POST", `${workers}/${worker}/versions?deploy=true`, version)).catch(
+            (error) => {
+              // The Worker is there by now, whatever this answer says, so its removal must look for it.
+              if (error instanceof CfApiError && (id === null || error.status !== 404))
+                throw new CfApiError(0, error.message);
+              throw error;
+            },
+          );
+          return { id: worker, aud: "" };
+        }
         case "tunnel_ingress":
           // A remotely managed tunnel has one configuration; its id is the tunnel id.
           await tunnelConfig(request.body.tunnelId, request.body.ingress);
@@ -221,16 +294,24 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
           return void (await api("DELETE", `/zones/${text(applied, "zoneId")}/dns_records/${id}`));
         case "worker_route":
           return void (await api("DELETE", `/zones/${text(applied, "zoneId")}/workers/routes/${id}`));
+        case "page_worker":
+          return void (await api("DELETE", `${workers}/${id}`));
         case "tunnel_ingress":
           return void (await tunnelConfig(id, []));
       }
     },
+    pageWorker,
     readTunnel: (tunnelId) => api("GET", `${account}/cfd_tunnel/${tunnelId}/configurations`),
     async revokeSessions(appId: string) {
       await api("POST", `${account}/access/apps/${appId}/revoke_tokens`);
     },
     // Known limit: one page of 1000 applications, as kitshn 2 read them. Revisit if the account holds more.
-    listAccessApps: () => api<readonly AccessAppListing[]>("GET", `${account}/access/apps?per_page=1000`),
+    // An application for all Workers of the account has no domain.
+    listAccessApps: async () =>
+      (await api<readonly AccessAppListing[]>("GET", `${account}/access/apps?per_page=1000`)).map((app) => ({
+        ...app,
+        domain: app.domain ?? "",
+      })),
     // Known limit: one page of 1000 policies, as the bootstrap script reads them. Revisit if the account holds more.
     listAccessPolicies: () =>
       api<readonly AccessPolicyListing[]>("GET", `${account}/access/policies?per_page=1000`),

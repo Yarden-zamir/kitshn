@@ -23,6 +23,8 @@ import type { AccountApi, CloudflareConfig } from "./kernel/cloudflare.ts";
 import { DEVICE_JOIN_PATH, routeJoin } from "./kernel/join.ts";
 import { placeMachines, type ConnectConfig } from "./kernel/connect.ts";
 import { parseExtraZones } from "./kernel/hosts.ts";
+import { installationId } from "./kernel/machine-copies.ts";
+import type { Fetcher as SiteFetcher } from "./kernel/site-meta.ts";
 import { ACCESS_KIND } from "./kernel/kinds.ts";
 import { appKey } from "./reconcile/plan.ts";
 import { KitshnV3 } from "./kernel/do.ts";
@@ -84,7 +86,7 @@ import {
   type ShapeChange,
   type SiteIndex,
 } from "@kitshn/core/active-site";
-import { EVERYONE_MEMBER_ID, type CardId, type MemberId } from "@kitshn/core";
+import { EVERYONE_MEMBER_ID, includedDomain, isIncluded, type CardId, type MemberId } from "@kitshn/core";
 import {
   deployRepositories,
   githubAppClient,
@@ -583,6 +585,22 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return env.KITSHN_ZONE ? [env.KITSHN_ZONE.toLowerCase(), ...extra] : extra;
   }
 
+  protected override includedDomain(): string | null {
+    // Without the reconciler nothing makes the Worker of a page.
+    return this.createCloudflare() === null ? null : includedDomain(this.env.KITSHN_HOST);
+  }
+
+  /** Cloudflare lets no Worker fetch another `workers.dev` address of its account, so kitshn reads its own pages here. */
+  protected override siteFetch(): SiteFetcher {
+    return async (input, init) => {
+      const own = this.includedName();
+      if (!own || !new URL(input).hostname.endsWith(`.${own}`)) return fetch(input, init);
+      const response = await serveHost(new Request(input, init), this.env, this.env.KITSHN.get(this.ctx.id));
+      // A visitor meets the login of Access before this answer. The reader stops there and never opens it.
+      return response.status === 403 ? Response.redirect("https://login.cloudflareaccess.com/") : response;
+    };
+  }
+
   protected override deployment(): Deployment {
     return {
       version: this.env.KITSHN_VERSION,
@@ -600,7 +618,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     const extraZones = parseExtraZones(env.KITSHN_ZONE, env.KITSHN_ZONES);
     if (!env.KITSHN_ZONE || !env.CLOUDFLARE_ZONE_ID) {
       if (
-        !/^kitshn\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$/i.test(env.KITSHN_HOST) ||
+        includedDomain(env.KITSHN_HOST) === null ||
         env.KITSHN_ZONE !== "" ||
         env.CLOUDFLARE_ZONE_ID !== "" ||
         extraZones.length > 0 ||
@@ -610,7 +628,9 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     }
     const machines = () => placeMachines(externalFacts(this.ctx.storage.sql));
     return {
-      client: cloudflareClient(tokenApi(env.CLOUDFLARE_API_TOKEN), env.CLOUDFLARE_ACCOUNT_ID),
+      client: cloudflareClient(tokenApi(env.CLOUDFLARE_API_TOKEN), env.CLOUDFLARE_ACCOUNT_ID, () =>
+        installationId(this.ctx.storage.sql),
+      ),
       zoneId: env.CLOUDFLARE_ZONE_ID,
       extraZones,
       edgeScript: EDGE_SCRIPT,
@@ -1389,6 +1409,8 @@ function noFile(how: string | null) {
 }
 
 async function serveOrigin(request: Request, hostname: string, env: V3Env) {
+  // The Worker of a page sent the visit here, so nothing else answers at this address.
+  if (isIncluded(hostname)) return text("There is no page here.", 404);
   const origin = await fetch(request).catch(() => null);
   if (origin !== null && !ORIGIN_DOWN.has(origin.status)) return origin;
   await origin?.body?.cancel();

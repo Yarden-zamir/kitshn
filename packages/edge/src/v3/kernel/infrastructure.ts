@@ -1,5 +1,6 @@
 import {
   checkK105,
+  isIncluded,
   isZoneCard,
   PRIVATE_ROOM_ID,
   workloadDriver,
@@ -192,7 +193,12 @@ async function inventory(
       name,
       installed: installed.includes(name),
       dependents: dependents(sql, name, graph, claimed),
-      observed: zones.available.some((z) => z.name === name) ? true : zones.zoneProblem ? null : false,
+      observed:
+        isIncluded(name) || zones.available.some((z) => z.name === name)
+          ? true
+          : zones.zoneProblem
+            ? null
+            : false,
     })),
     zoneProblem: installation.enabled ? zones.zoneProblem : "unsupported",
     available: !installation.enabled
