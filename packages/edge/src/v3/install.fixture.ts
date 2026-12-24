@@ -140,7 +140,7 @@ export const migratedRoutes = {
   }),
   "GET /accounts/acc/r2/buckets": ok({ buckets: [{ name: "kitshn" }] }),
   "GET /accounts/acc/r2/buckets/kitshn/lifecycle": ok({ rules: [{ id: "kitshn deploys" }] }),
-  "GET /accounts/acc/workers/scripts": ok([{ id: "kitshn", migration_tag: "v1" }]),
+  "GET /accounts/acc/workers/scripts": ok([{ id: "kitshn", migration_tag: "v2" }]),
   ...latestVersion(MIGRATED_SECRETS),
   "GET /accounts/acc/workers/domains": ok(
     [HOST, "pages.example.com", "files.example.com"].map((hostname) => ({ hostname, service: "kitshn" })),

@@ -404,11 +404,17 @@ describe("what is there before the copy", { timeout: 240_000 }, () => {
 
 describe("the file", { timeout: 60_000 }, () => {
   const text = readFileSync(COPY, "utf8");
-  it.each([
+  it.each<[string, string | RegExp, string | null]>([
     ["nothing", "KITSHN_IMPORT names no readable file", null],
     ["a part", "is no whole copy of a kitshn", text.slice(0, -200)],
     ["another JSON file", "is no whole copy of a kitshn", "{}"],
     ["a newer form", "comes from a newer kitshn", text.replace('{"form":1', '{"form":2')],
+    [
+      "an old schema",
+      /from before 18 December 2026, and .*\n1\. .*:\n {2}curl .*edge-7cd5d3534c44\/kitshn-install\.sh .*\n2\. Open the map once, then run this setup again without KITSHN_IMPORT\./,
+      text.replace('"schema":21', '"schema":18'),
+    ],
+    ["no schema", "is no whole copy of a kitshn", text.replace('"schema":21,', "")],
     ["no seal", "has no seal", text.replace(/,"seal":"[^"]*"/, "")],
   ])("stops the installer before any change: %s", async (_, message, content) => {
     await account();
@@ -417,7 +423,7 @@ describe("the file", { timeout: 60_000 }, () => {
     else writeFileSync(file, content);
     const run = await cloudflare.install({ KITSHN_IMPORT: file, KITSHN_IMPORT_KEY: KEY });
     expect(run.status).toBe(1);
-    expect(run.text).toContain(message);
+    expect(run.text).toMatch(message);
     expect(cloudflare.writes).toEqual([]);
   });
 

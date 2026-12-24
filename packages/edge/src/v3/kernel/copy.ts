@@ -363,7 +363,7 @@ function parseCopy(bytes: Uint8Array): Copy {
     const copy = JSON.parse(new TextDecoder().decode(bytes)) as Partial<Copy>;
     if (
       Number.isSafeInteger(copy.schema) &&
-      // kitshn wrote its first copy after this version.
+      // The installer refuses an older one first, and names the version that brings it back.
       copy.schema! >= OLDEST_SCHEMA_VERSION &&
       typeof copy.account === "string" &&
       typeof copy.address === "string" &&

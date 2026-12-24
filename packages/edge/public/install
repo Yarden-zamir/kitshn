@@ -53,6 +53,19 @@ die() {
   exit 1
 }
 
+# too_old WHAT HOW ARGUMENTS...: stops, because WHAT holds data that this version cannot read, and names the version that
+# can. HOW: how the run after it differs. ARGUMENTS: those of this script.
+too_old() {
+  release=https://github.com/Yarden-zamir/kitshn/releases/download/edge-7cd5d3534c44
+  step="curl -fsSL $release/kitshn-install.sh | KITSHN_BUNDLE=$release/kitshn-edge.tar.gz sh${3:+ -s -- $3}"
+  # Only the entry for Windows brings jq as a function. That entry downloads the installer of the rolling release.
+  [ "$(command -v jq)" != jq ] || step="\$env:KITSHN_BUNDLE='$release/kitshn-edge.tar.gz'; & ([scriptblock]::Create([Net.WebClient]::new().DownloadString('$release/kitshn-install.ps1').Replace('/edge/', '/${release##*/}/'))); \$env:KITSHN_BUNDLE=\$null"
+  die "$1, and this version cannot read data that old. Nothing changed. Take two steps:
+1. Install the version of 24 December 2026, with the same settings:
+  $step
+2. Open the map once, then run this setup again$2."
+}
+
 # install_hint PACKAGE...: the command that installs the packages with the package manager of this machine.
 install_hint() {
   sudo=sudo
@@ -197,11 +210,13 @@ copy='{}'
 if [ "${KITSHN_IMPORT:-none}" != none ]; then
   [ -f "$KITSHN_IMPORT" ] && [ -r "$KITSHN_IMPORT" ] || die "KITSHN_IMPORT names no readable file: $KITSHN_IMPORT"
   [ "$(jq -Rs utf8bytelength <"$KITSHN_IMPORT")" -le 40000000 ] || die "$KITSHN_IMPORT is no copy of a kitshn: it is larger than 40 MB."
-  copy=$(jq -ce 'select(type == "object" and (.form | type == "number") and (.account | type == "string") and
-    (.at | type == "string")) | {form, account, at, address, seal}' "$KITSHN_IMPORT" 2>/dev/null) ||
+  copy=$(jq -ce 'select(type == "object" and (.form | type == "number") and (.schema | type == "number") and
+    (.account | type == "string") and (.at | type == "string")) | {form, schema, account, at, address, seal}' "$KITSHN_IMPORT" 2>/dev/null) ||
     die "$KITSHN_IMPORT is no whole copy of a kitshn. Use the file as kitshn wrote it."
   printf '%s' "$copy" | jq -e '.form <= 1' >/dev/null ||
     die "$KITSHN_IMPORT comes from a newer kitshn. Get the newest installer and run it again."
+  printf '%s' "$copy" | jq -e '.schema >= 19' >/dev/null ||
+    too_old "$KITSHN_IMPORT is a copy from before 18 December 2026" " without KITSHN_IMPORT" "$@"
   printf '%s' "$copy" | jq -e '.seal | strings | test("^[0-9a-f]{64}$")' >/dev/null ||
     die "$KITSHN_IMPORT has no seal at its end. Use the file as kitshn wrote it."
   [ "${KITSHN_IMPORT_WITHOUT_KEY:-0}" = 0 ] || [ -z "${KITSHN_IMPORT_KEY:-}" ] ||
@@ -466,14 +481,7 @@ check_worker() {
 CHECK_KEY=$(printf '%s' "$settings" | jq -r '[.bindings[]? | select(.name == "KITSHN_CHECK_KEY" and .type == "plain_text") | .text][0] // ""')
 # Each upload since 22 December 2026 brings that key. An older kitshn can hold data that no version reads any more.
 if [ "$settings" != "{}" ] && [ -z "$CHECK_KEY" ] && [ "${1:-}" != --google-login ]; then
-  release=https://github.com/Yarden-zamir/kitshn/releases/download/edge-7cd5d3534c44
-  step="curl -fsSL $release/kitshn-install.sh | KITSHN_BUNDLE=$release/kitshn-edge.tar.gz sh${1:+ -s -- $1}"
-  # Only the entry for Windows brings jq as a function. That entry downloads the installer of the rolling release.
-  [ "$(command -v jq)" != jq ] || step="\$env:KITSHN_BUNDLE='$release/kitshn-edge.tar.gz'; & ([scriptblock]::Create([Net.WebClient]::new().DownloadString('$release/kitshn-install.ps1').Replace('/edge/', '/${release##*/}/'))); \$env:KITSHN_BUNDLE=\$null"
-  die "this kitshn is from before 22 December 2026, and this version cannot read data that old. Nothing changed. Update in two steps:
-1. Install the version of 24 December 2026, with the same settings:
-  $step
-2. Run this setup again."
+  too_old "this kitshn is from before 22 December 2026" "" "$@"
 fi
 OLD_NAME=$(printf '%s' "$settings" | jq -r '[.bindings[]? | select(.name == "KITSHN_VERSION") | .text][0] // "the previous version"')
 # BACK: the version from before this run. NEW: the version that this run made, as the answer of the upload names it.
@@ -1477,8 +1485,9 @@ for bucket in $(printf '%s' "$session" | jq -r '.buckets[]? | join(",")'); do
   next=$(jq -r '.result.jwt // empty' "$WORK/out")
   if [ -n "$next" ]; then assets_jwt=$next; fi
 done
-# v1 made the kernel class Kitshn; v2 adds SiteDO, the object of each Active Site. A new script gets both at once.
-migrations='{"new_tag":"v2","new_sqlite_classes":["Kitshn","SiteDO"]}'
+# The kernel, and the object of each Active Site. Every kitshn that this script updates has both classes.
+migrations=null
+[ "$settings" != "{}" ] || migrations='{"new_tag":"v2","new_sqlite_classes":["Kitshn","SiteDO"]}'
 # K-1111, K-817: the further zones that kitshn publishes on, as JSON of zone name to id. A second run keeps them
 # when KITSHN_ZONES is not set. Known limit: the check reads DNS only; a token without DNS edit fails at the deploy.
 ZONES_JSON=$(printf "%s" "$settings" | jq -r '[.bindings[]? | select(.name == "KITSHN_ZONES") | .text][0] // ""')
@@ -1494,13 +1503,6 @@ if [ -n "${KITSHN_ZONES:-}" ]; then
   done
   kept "further zones $KITSHN_ZONES"
 fi
-# Any tag means that the class Kitshn exists already. v2 holds SiteDO too; an older tag (v1) gets only SiteDO.
-migration_tag=$(printf '%s' "$worker" | jq -r '.migration_tag // empty')
-case "$migration_tag" in
-  "") ;;
-  v2) migrations=null ;;
-  *) migrations=$(jq -nc --arg old "$migration_tag" '{old_tag: $old, new_tag: "v2", new_sqlite_classes: ["SiteDO"]}') ;;
-esac
 # binding_type NAME: the type of the binding NAME of the running Worker, or nothing.
 binding_type() { printf '%s' "$settings" | jq -r --arg n "$1" '[.bindings[]? | select(.name == $n) | .type][0] // empty'; }
 # The upload keeps the secret_text bindings, and an operator may set the variables below as secrets.
@@ -1692,7 +1694,6 @@ elif [ -n "$COPY" ]; then no_way="a copy comes back"
 elif [ -z "$needs" ]; then no_way="the version to install does not know the check"
 elif [ -z "$BACK" ]; then no_way="Cloudflare does not name one version that runs"
 elif ! jq -e .good "$WORK/before" >/dev/null 2>&1; then no_way="the version that runs does not answer the check"
-elif [ "$migrations" != null ]; then no_way="the Durable Object classes change"
 elif [ "$new_stores_key" = true ]; then no_way="the master key changes"
 elif ! jq -e --argjson needs "$needs" '.reads >= $needs' "$WORK/before" >/dev/null; then no_way="the version that runs cannot read the data of the new one"
 fi

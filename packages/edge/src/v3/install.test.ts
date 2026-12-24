@@ -999,8 +999,8 @@ describe("a second bootstrap run on a migrated account (K-1205)", () => {
     ]);
   });
 
-  it("keeps the Durable Object, adds SiteDO, and sends no plain_text binding that clashes with a secret", () => {
-    expect(metadata.migrations).toEqual({ old_tag: "v1", new_tag: "v2", new_sqlite_classes: ["SiteDO"] });
+  it("keeps the Durable Objects, and sends no plain_text binding that clashes with a secret", () => {
+    expect(metadata.migrations).toBeUndefined();
     expect(MIGRATED_SECRETS.filter((name) => plain.has(name))).toEqual([]);
     expect(DEAD_V2_BINDINGS.filter((name) => plain.has(name))).toEqual([]);
     expect(plain.get("ACCESS_DEVICE_AUD")).toBe(aud(`${HOST}/device`));
