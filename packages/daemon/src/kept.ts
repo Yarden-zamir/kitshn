@@ -39,6 +39,8 @@ interface Parcel {
   /** A resting connection, and what its caller sent after the old version stopped reading (base64). */
   readonly resting: ReadonlyArray<readonly [key: string, fd: number, sent: string]>;
   readonly streams?: readonly HeldStream[];
+  /** The daemon's own connections to a program that stays (`carry`). */
+  readonly own?: ReadonlyArray<readonly [name: string, info: unknown, fd: number]>;
   /** Children of the old version. Nobody else would take their end, and each would stay in the process table. */
   readonly children: readonly number[];
 }
@@ -112,6 +114,7 @@ const unused = new Set<number>();
 const listeners = new Map<string, number>();
 const resting = new Map<string, Array<{ readonly fd: number; readonly sent: Buffer }>>();
 let held: HeldStream[] = [];
+let own: NonNullable<Parcel["own"]> = [];
 
 /** What the owner of a server does for an update. */
 export interface Lasting {
@@ -132,6 +135,8 @@ interface Stream {
 }
 /** The open streams by their near end. */
 const streams = new Map<Socket, Stream>();
+/** The connections of `carry`. */
+const carrying = new Map<Socket, { readonly name: string; readonly info: unknown }>();
 /** The connections that go along. Their owners must not close them. */
 const going = new Set<Socket>();
 /** Those of them that rest, with the key of their server, and the quiet streams. */
@@ -167,6 +172,7 @@ export function adopt(env: NodeJS.ProcessEnv = process.env): void {
     resting.set(key, [...(resting.get(key) ?? []), { fd, sent: Buffer.from(sent, "base64") }]);
   // A version from before the streams names none.
   held = [...(parcel.streams ?? [])];
+  own = [...(parcel.own ?? [])];
   reap(new Set(parcel.children));
   // A caller must not wait at a door that this version does not have, or that its policy does not open.
   setTimeout(() => {
@@ -175,6 +181,7 @@ export function adopt(env: NodeJS.ProcessEnv = process.env): void {
     listeners.clear();
     resting.clear();
     held = [];
+    own = [];
   }, OPENING_MS).unref();
 }
 
@@ -290,6 +297,22 @@ export class Requests implements Work {
     }
     return taken;
   }
+}
+
+/** Keeps a connection of the daemon itself open over updates, such as the one to its TLS helper. */
+export function carry(name: string, info: unknown, socket: Socket): void {
+  carrying.set(socket, { name, info });
+  socket.once("close", () => carrying.delete(socket));
+}
+
+/** The connections that the old version kept under this name. */
+export function carried(name: string): Array<{ readonly info: unknown; readonly socket: Socket }> {
+  const mine = own.filter(([each]) => each === name);
+  own = own.filter(([each]) => each !== name);
+  return mine.flatMap(([, info, fd]) => {
+    const socket = opened(fd, Buffer.alloc(0));
+    return socket === null ? [] : [{ info, socket }];
+  });
 }
 
 /** Whether this connection goes along to the next version, so its owner leaves it alone. */
@@ -566,6 +589,13 @@ export function replace(file: string, args: readonly string[]): void {
         const [near, far] = [endOf(socket), endOf(other)];
         if (near === null || far === null) return [];
         return [{ key, info, near: [give(near[0]), near[1]], far: [give(far[0]), far[1]] } as const];
+      }),
+    ],
+    own: [
+      ...own.map(([name, info, fd]) => [name, info, give(fd)] as const),
+      ...[...carrying].flatMap(([socket, { name, info }]) => {
+        const fd = socket.destroyed ? undefined : fdOf(socket);
+        return fd === undefined ? [] : [[name, info, give(fd)] as const];
       }),
     ],
     children,
