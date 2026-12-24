@@ -57,6 +57,20 @@ it("rereads protected inventory on focus and offers renewal for either passkey r
   expect(screen.getByText("Test upload").hasAttribute("disabled")).toBe(true);
 });
 
+it("says that the domain of the Cloudflare account is only for pages", async () => {
+  const included = { name: "studio.workers.dev", installed: true, observed: true, dependents: [] };
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    inventory({ zones: [included, { ...included, name: "a.example" }] }),
+  );
+  render(<Infrastructure />);
+  const item = within(await screen.findByRole("listitem", { name: "studio.workers.dev" }));
+  expect(item.getByText("Included")).toBeTruthy();
+  expect(item.getByText(/It is only for pages/)).toBeTruthy();
+  expect(item.queryByRole("button")).toBeNull();
+  const own = within(screen.getByRole("listitem", { name: "a.example" }));
+  expect([own.queryByText("Installed") !== null, own.queryByText(/only for pages/)]).toEqual([true, null]);
+});
+
 it("offers no deployment step under drift and checks a zone before passkey consent", async () => {
   const user = userEvent.setup();
   const send = vi

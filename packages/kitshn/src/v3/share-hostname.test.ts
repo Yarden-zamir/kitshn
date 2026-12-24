@@ -53,6 +53,7 @@ it.each([
   { cards: [renamed], override: "demo.example.com", expected: "demo.example.com" },
   { cards: [], fallback: null, override: "custom.example.com", expected: "custom.example.com" },
   { cards: [{ ...renamed, look: "plain" }], expected: "5173-laptop.example.com" },
+  { cards: [zone("zone-studio_workers_dev"), renamed], expected: "5173-laptop.example.com" },
 ])("shares at $expected from creation through output", async ({ cards, override, expected, fallback }) => {
   const { code, calls, out } = await share(cards, override, undefined, fallback);
   expect(code).toBe(EXIT.ok);
@@ -72,6 +73,8 @@ it.each([
   { cards: [zone("fake-example_com")] },
   { cards: [], fallback: "Bad name" },
   { cards: [], fallback: null },
+  // The domain of the Cloudflare account takes only pages.
+  { cards: [zone("zone-studio_workers_dev")], fallback: null },
 ])(
   "rejects an unusable address before creating a card %j",
   async ({ cards, override, machine, fallback }) => {

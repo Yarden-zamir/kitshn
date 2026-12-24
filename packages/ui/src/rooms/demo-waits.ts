@@ -1,6 +1,6 @@
 // What the cards of `?demo=1` wait for: `/?demo=1&waits=<state>` with one of `WAIT_STATES`, such as
 // `/?demo=1&waits=update`. Open the machine `studio` or `pi`, or the app `trek-site`.
-import type { CardId, OpenWork, UpdateWait } from "@kitshn/core/client";
+import type { AddressWait, CardId, OpenWork, UpdateWait } from "@kitshn/core/client";
 import type { RoomsSnapshot } from "./source.ts";
 
 const MINUTE = 60_000;
@@ -28,6 +28,9 @@ export const WAIT_STATES = [
   /** `trek-site`, while the data comes back, and when it does not open. */
   "closed",
   "closed-stuck",
+  /** `trek-site`: its address at `workers.dev` can ask for a login, or has no room. */
+  "address-login",
+  "address-full",
 ] as const;
 export type WaitState = (typeof WAIT_STATES)[number];
 
@@ -66,6 +69,16 @@ export function demoWaits(state: WaitState | null = stateOf()) {
   const update = state === null ? undefined : updates[state];
   const single = state === "tunnel" ? 10 * MINUTE : state === "tunnel-long" ? 2 * HOUR : null;
   const stuck = state === "closed-stuck";
+  const addresses: Partial<Record<WaitState, AddressWait>> = {
+    "address-login": {
+      text: "Everyone may open this page, but it can ask for a login: Access protects all Workers of your Cloudflare account. An owner of the account can turn that off, or make an exception for the Worker of this page.",
+      link: "https://dash.cloudflare.com/?to=/:account/workers-and-pages",
+    },
+    "address-full": {
+      text: "Your Cloudflare account has no room for another Worker, and each page without a domain needs one. Delete a page or a Worker that you do not need, or give this page an address on a domain of yours.",
+    },
+  };
+  const address = state === null ? undefined : addresses[state];
   return {
     /** The snapshot with the waits of the state. */
     in(snapshot: RoomsSnapshot): RoomsSnapshot {
@@ -106,6 +119,7 @@ export function demoWaits(state: WaitState | null = stateOf()) {
                   },
                 }
               : {},
+          ...(address && { address: { "trek-site": address } }),
         },
       };
     },

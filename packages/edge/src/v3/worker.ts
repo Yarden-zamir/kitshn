@@ -584,7 +584,8 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   }
 
   protected override includedDomain(): string | null {
-    return includedDomain(this.env.KITSHN_HOST);
+    // Without the reconciler nothing makes the Worker of a page.
+    return this.createCloudflare() === null ? null : includedDomain(this.env.KITSHN_HOST);
   }
 
   protected override deployment(): Deployment {

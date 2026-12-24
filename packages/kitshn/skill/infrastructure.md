@@ -4,6 +4,22 @@ Open **Settings → Infrastructure**. From a blocked drop, choose **Review Site 
 
 An owner with permanent control of the top Room can make changes with a fresh passkey while Pause is off. Other Members can ask an owner to check storage or add a domain. No one needs to send credentials.
 
+## Publish without a domain
+
+If your map is at `kitshn.<account>.workers.dev`, you need no domain for a page. Drop it or run `kitshn publish`, and it gets an address such as `report.<account>.workers.dev`. It opens for the people who can open the page. Site storage must be on, as for every page.
+
+- **Only pages:** a Site or a file at Cloudflare. An app, a Worker of your own and anything on a machine need a domain.
+- **How many:** each address uses one Worker of your Cloudflare account. The free plan has [100 for everything](https://developers.cloudflare.com/workers/platform/limits/#number-of-workers), and kitshn is one of them. A preview with its own address counts too. If there is no room, the card says so.
+- **Names:** one name before the domain, with letters, digits and dashes. A name that another Worker of your account has counts as taken. kitshn never changes that Worker, so do not give a Worker of your own the tag `kitshn-page`. Names that start with `kitshn-` are for kitshn itself.
+- **Time:** a new address can take two minutes to answer.
+- **A script that opens the page** must send a `User-Agent` of its own. Cloudflare [refuses some defaults](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/#browser-integrity-check-on-workersdev), such as the one of Python.
+
+Cloudflare means these addresses for [personal projects](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/). Add a domain for more.
+
+**If a public page asks for a login,** somebody turned on Access for all Workers of the Cloudflare account. The card says so and links the setting. kitshn does not change it.
+
+**If you add a domain later,** each page keeps its address, and new pages get the domain as first suggestion. You can give an old page a second address on the domain. If you remove the first one, its Worker goes away and nothing redirects. A recipe that builds its address from `zone` moves to the new domain with its next deploy.
+
 ## Add a publishing domain
 
 Choose **Check** beside an active zone in the same Cloudflare account. This read needs no change approval. Kitshn checks the zone, DNS read access, Worker routes and custom domains. An overlapping zone, existing Worker route or custom domain blocks attachment. The map lists up to 50 visible active zones. A scope-limited token can hide others.
