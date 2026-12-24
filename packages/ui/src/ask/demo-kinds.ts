@@ -14,7 +14,7 @@ import {
   type CardId,
   type MemberId,
   type RoomId,
-  type UploadHandler,
+  type UploadRun,
 } from "@kitshn/core/client";
 import type { AskView } from "./model.ts";
 import { demoDeployAsks } from "./demo-deploy.ts";
@@ -34,9 +34,7 @@ const SCRIPT = [
   "docker image prune --all --force --filter until=168h",
 ].join("\\n");
 
-const SORTS: UploadHandler = {
-  on: "site.uploaded",
-  where: {},
+const SORTS: UploadRun = {
   runOn: "studio",
   handler: { kind: "command", run: '~/bin/sort-files "$KITSHN_FILE"' },
 };

@@ -6,7 +6,6 @@ import {
   GraphError,
   MissingError,
   type AskId,
-  type AskNames,
   type Graph,
   type MemberId,
 } from "@kitshn/core";
@@ -50,17 +49,6 @@ const saysTheSame = (sql: SqlStorage, graph: Graph, ask: store.Ask, { names }: A
   names === undefined ||
   names.heard ===
     heardAs(ask, heardNow(sql, graph, ask.approver as MemberId, now, ask.caller as MemberId, names.asked));
-
-/**
- * Whether strangers can start something with this call that its page did not name (`access/stranger-starts`). A deploy
- * asks it on its own, because another audience alone keeps an approval of the same person (ask-keep.ts).
- */
-export function startsMore(sql: SqlStorage, graph: Graph, ask: store.Ask, now: number): boolean {
-  const { names, effects = [] } = decodeSpec(ask.spec);
-  const asked = names?.asked.filter((key) => (JSON.parse(key) as string[])[0] === "starts") ?? [];
-  const starts = heardNow(sql, graph, ask.approver as MemberId, now, ask.caller as MemberId, asked);
-  return (starts as ReturnType<AskNames["starts"]>[]).flat().some(({ text }) => !effects.includes(text));
-}
 
 /**
  * Why no answer and no approval of this request leads to its call any more, or null while one can. `lines`: also when the

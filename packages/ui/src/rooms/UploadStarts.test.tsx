@@ -24,7 +24,7 @@ const noWait = () => Promise.resolve();
 const SITE = "trek-site" as CardId;
 const SAYS = "Anyone who signs in can start this command.";
 const starts = (who: string) =>
-  `${who} can start "~/bin/sort-files \\"$KITSHN_FILE\\"" on studio, with each file that they upload.`;
+  `${who} can start "~/bin/sort-files \\"$KITSHN_FILE\\"" on studio, with a file that they upload.`;
 const CAN = /can start/;
 const input = demoGraph(NOW);
 /** The demo map, where trek-site takes uploads and `sub-upload` runs a command for each. `uploads`: other rules. */
@@ -91,22 +91,33 @@ describe("the form of a Wire", () => {
     expect(await screen.findByText(starts("Anyone on the internet"))).toBeTruthy();
   });
 
-  it("names no command that only its subscriber reads", async () => {
+  /** The demo Events, where each handler has other parts. */
+  const eventsWith = (more: object): EventsSource => {
     const source = demoEvents(noWait, NOW);
-    form({
+    return {
       ...source,
       list: async () => {
         const read = await source.list();
-        const hide = (each: (typeof read.subscriptions)[number]) => ({
+        const subscriptions = read.subscriptions.map((each) => ({
           ...each,
-          spec: { ...each.spec, handler: { kind: "command" as const, run: HIDDEN_RUN } },
-        });
-        return { ...read, subscriptions: read.subscriptions.map(hide) };
+          spec: { ...each.spec, ...more },
+        }));
+        return { ...read, subscriptions };
       },
-    });
+    };
+  };
+
+  it("finds a machine by its name in any case, as a run does", async () => {
+    form(eventsWith({ runOn: "T3 on Studio" }));
+    await pick(KERNEL_SETS.signedIn.name);
+    expect(await screen.findByText(starts("Anyone who signs in"))).toBeTruthy();
+  });
+
+  it("names no command that the viewer may not read", async () => {
+    form(eventsWith({ handler: { kind: "command", run: HIDDEN_RUN } }));
     await pick(KERNEL_SETS.signedIn.name);
     expect((await screen.findByText(CAN)).textContent).toContain(
-      "can start a command on studio that only its subscriber can read",
+      "can start a command on studio that you cannot read",
     );
   });
 

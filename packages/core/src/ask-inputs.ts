@@ -7,7 +7,7 @@
 import type { ActiveConfig } from "./active-site.ts";
 import { HIDDEN, line, saysValue, showValue, type AskLine, type AskTemplate, type LineKind } from "./ask.ts";
 import { storageText } from "./size.ts";
-import type { StartChange } from "./stranger-starts.ts";
+import type { MachineName, StartChange } from "./stranger-starts.ts";
 
 /** Text that is safe to show: words of kitshn around values that `said` escaped. Only `said` makes one. */
 export class Said {
@@ -120,6 +120,8 @@ export interface AskNames {
    * `StartChange` as JSON, because a request keeps what its lines asked for.
    */
   starts(change: string): readonly Said[];
+  /** What an entry of `runOn` names. */
+  readonly machine: MachineName;
   /** The config of a capability of a card, or null. For what the call changes about it. */
   config(cardId: string, capability: string): Readonly<Record<string, unknown>> | null;
   /** The addresses that a deploy keeps when the call names none. */

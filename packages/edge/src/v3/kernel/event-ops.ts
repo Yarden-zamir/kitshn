@@ -49,6 +49,7 @@ import {
   deliveryProblem,
   keySubscriptionProblem,
   manages,
+  readsCommand,
   showsEvent,
   showsSubscription,
   specProblem,
@@ -292,9 +293,9 @@ async function credentials(
   return { secrets, secretKeys: [...secretKeys], repo };
 }
 
-/** A subscription as `caller` sees it: the whole spec for its subscriber, the spec with no command for anyone else. */
-const viewFor = (caller: Caller, sub: Subscription): SubscriptionView =>
-  sub.owner === caller.memberId || sub.spec.handler.kind !== "command"
+/** A subscription as `caller` sees it: without its command, unless they may read that. */
+const viewFor = (graph: Graph, caller: Caller, sub: Subscription, now: number): SubscriptionView =>
+  sub.spec.handler.kind !== "command" || readsCommand(graph, caller.memberId, sub, now)
     ? view(sub)
     : view({ ...sub, spec: { ...sub.spec, handler: { kind: "command", run: HIDDEN_RUN } } });
 
@@ -492,7 +493,7 @@ function run(
         ? []
         : all.filter((sub) => !shown.includes(sub) && shows(sub, true)).map((sub) => sub.spec.where.subject);
       return plain({
-        subscriptions: shown.map((sub) => viewFor(caller, sub)),
+        subscriptions: shown.map((sub) => viewFor(graph, caller, sub, now)),
         ...(locked.length > 0 && {
           locked: [...new Map(locked.map((subject) => [JSON.stringify(subject), subject])).values()],
         }),

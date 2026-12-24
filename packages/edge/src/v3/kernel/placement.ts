@@ -10,15 +10,16 @@ import {
   type MemberId,
   type RunOnTarget,
   capabilityConfig,
-  isMachineCard,
   previewOf,
   runtimeConfig,
   isRecord,
+  machineLeaf,
+  resolveRunOnRef,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { PluginError } from "../plugins/contract.ts";
 import { joinedMachine } from "./gateway-routes.ts";
-import { cardTitle, findLeaf } from "./graph.ts";
+import { cardTitle } from "./graph.ts";
 
 /** Direct deploys also accept legacy keys starting with a digit or ending in a hyphen. */
 export const DeployAppKey = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]*$/));
@@ -50,12 +51,6 @@ export function placeOrder(body: unknown): number {
   return typeof order === "number" && Number.isFinite(order) ? order : 999;
 }
 
-/** The leaf of a machine: the `place` leaf that names its place card. null for `place-edge` and for a non-place. */
-export function machineLeaf(graph: Graph, card: Card): MemberId | null {
-  if (!isMachineCard(card)) return null;
-  return findLeaf(graph, "place", card.id);
-}
-
 /** The names of the sets that hold the leaf, through other sets too. */
 export function setsOf(graph: Graph, leafId: MemberId | null): string[] {
   if (leafId === null) return [];
@@ -75,31 +70,6 @@ export function describePlace(graph: Graph, card: Card, runtime: PlaceRuntimeInf
     order: placeOrder(capabilityConfig(card, "place")),
     sets: setsOf(graph, machineLeaf(graph, card)),
     ...(runtime.composeGuard === undefined ? {} : { composeGuard: runtime.composeGuard }),
-  };
-}
-
-/**
- * The Member that one entry of a `RunOnTarget` names: its id, the id of a machine's place card, or else its name in
- * any case. A name that two Members share names neither, so a typo never picks a machine by accident.
- */
-export function resolveRunOnRef(
-  graph: Graph,
-  ref: string,
-): { readonly member: MemberId } | { readonly problem: string } {
-  if (graph.members.has(ref as MemberId)) return { member: ref as MemberId };
-  const card = graph.cards.get(ref as CardId);
-  const leaf = card === undefined ? null : machineLeaf(graph, card);
-  if (leaf !== null) return { member: leaf };
-  const wanted = ref.trim().toLowerCase();
-  const named = [...graph.members.values()].filter(
-    (member) => member.kind !== "identity" && member.name.toLowerCase() === wanted,
-  );
-  if (named.length === 1) return { member: named[0]!.id };
-  return {
-    problem:
-      named.length === 0
-        ? `No Member or machine is named "${ref}".`
-        : `${named.length} Members are named "${ref}": name one by its id (${named.map((member) => member.id).join(", ")}).`,
   };
 }
 

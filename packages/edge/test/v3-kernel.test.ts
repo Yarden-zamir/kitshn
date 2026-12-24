@@ -10271,12 +10271,14 @@ describe("events, subscriptions and deliveries (event ops)", () => {
 
   it("shows a controller of the subject the subscription without its command, and lets only the subscriber replay", async () => {
     const object = await seedEvents();
-    await inDb(object, (sql) => putWire(sql, wire("w-bob-team", { who: "bob" })));
+    // bob controls the app and may run no command on its machine.
+    const app = { targetKind: "card", targetId: "svc", who: "bob" } as const;
+    await inDb(object, (sql) => putWire(sql, wire("w-bob-app", app)));
     expect((await op(object, "ana", "subscriptions.create", crashed)).body.ok).toBe(true);
     const listed = (await op(object, "bob", "subscriptions.list", {})).body.data?.["subscriptions"] as {
       spec: { handler: { run?: string } };
     }[];
-    expect(listed[0]?.spec.handler.run).toBe("(only its subscriber reads the command)");
+    expect(listed[0]?.spec.handler.run).toBe("(a command that you cannot read)");
     const own = (await op(object, "ana", "subscriptions.list", {})).body.data?.["subscriptions"] as {
       spec: { handler: { run?: string } };
     }[];

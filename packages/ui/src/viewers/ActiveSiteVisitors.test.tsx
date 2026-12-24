@@ -106,9 +106,9 @@ describe("the visitors of a Site", () => {
 });
 
 describe("an entry in Data", () => {
-  const data = async (state: string) => {
+  const data = async (state: string, viewer?: string) => {
     window.history.replaceState(null, "", `/?visitors=${state}`);
-    const calls = show();
+    const calls = show(undefined, viewer);
     await userEvent.click(
       within(screen.getByRole("group", { name: "Active Site section" })).getByRole("button", {
         name: "Data",
@@ -149,6 +149,13 @@ describe("an entry in Data", () => {
     await userEvent.click(button);
     await waitFor(() => expect(notice).toHaveBeenCalledWith(expect.stringContaining("Press Block again")));
     expect(document.contains(button)).toBe(true);
+  });
+
+  it("offers neither without control of the Site", async () => {
+    // dana views the Room of the Site.
+    const { rows } = await data("some", "dana");
+    expect(within(rows).getAllByRole("listitem")).toHaveLength(4);
+    expect(within(rows).queryAllByRole("button", { name: /lock/ })).toEqual([]);
   });
 
   it("offers neither when kitshn does not say who is blocked", async () => {

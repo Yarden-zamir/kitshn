@@ -3,15 +3,13 @@
 import {
   STRANGERS,
   coversCard,
+  machineNames,
   openUploads,
   said,
   startSaid,
   strangersStart,
   type Card,
-  type CardId,
   type Graph,
-  type MachineName,
-  type MemberId,
   type StartChange,
   type SubscriptionView,
 } from "@kitshn/core/client";
@@ -45,15 +43,6 @@ export function UploadStarts(props: {
   );
 }
 
-const machineIn =
-  (graph: Graph): MachineName =>
-  (ref) => {
-    const member = graph.members.get(ref as MemberId);
-    const id = member?.kind === "leaf" ? member.externalId.split("/")[0]! : ref;
-    const name = (member?.kind === "set" ? null : graph.cards.get(id as CardId)?.name) ?? member?.name;
-    return name === undefined ? null : { name: said`${name}`, group: member?.kind === "set" };
-  };
-
 function Starts(props: {
   readonly graph: Graph;
   readonly now: number;
@@ -79,11 +68,13 @@ function Starts(props: {
     change,
   );
   const inRoom = "grant" in change && change.grant.targetKind === "room";
-  const texts = starts.map(
-    (start) =>
-      startSaid(start, machineIn(graph), inRoom ? said`${graph.cards.get(start.cardId)?.name ?? ""}` : null)
-        .text,
-  );
+  const nameIn = (all: ReadonlyMap<string, { readonly name: string }>) => (id: string) => {
+    const name = all.get(id)?.name;
+    return name === undefined ? null : said`${name}`;
+  };
+  const cardName = nameIn(graph.cards);
+  const machine = machineNames(graph, cardName, nameIn(graph.members));
+  const texts = starts.map((start) => startSaid(start, machine, inRoom ? cardName(start.cardId) : null).text);
   return (
     <>
       {[...new Set(texts)].map((text) => (

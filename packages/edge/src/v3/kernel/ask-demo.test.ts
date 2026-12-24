@@ -55,6 +55,7 @@ const names: AskNames = {
   proxies: () => [],
   previousRelease: () => "20261218091500-4f0c2ab",
   starts: () => [],
+  machine: () => null,
   backupTime: () => null,
 };
 

@@ -4,9 +4,12 @@ import { KERNEL_SETS } from "./auto-sets.ts";
 import { EVERYONE_MEMBER_ID, buildGraph, type Graph, type GraphInput, type Level } from "./client.ts";
 import {
   HIDDEN_RUN,
+  machineNames,
   openUploads,
+  recipeStartSaid,
   startSaid,
   strangersStart,
+  type MachineName,
   type StartChange,
   type UploadHandler,
 } from "./stranger-starts.ts";
@@ -135,12 +138,6 @@ describe("a change", () => {
     const starts = (graph: Graph, change?: StartChange) =>
       strangersStart(graph, NOW, () => all, change).map((each) => all.indexOf(each.handler as UploadHandler));
     expect(starts(map(ON, [[SIGNED_IN, "use"]]))).toEqual([0, 1, 2]);
-    // A new card takes the handlers of its Room, and those that its recipe brings.
-    const own = { on: "site.uploaded", where: {}, handler: { kind: "op", op: "y" } } as const;
-    const wires = [{ who: [SIGNED_IN as string], level: "use" as const }];
-    const card = { roomId: "files", create: "use" as const, wires, handlers: [own] };
-    expect(starts(map(undefined), { card })).toEqual([1, 2, -1]);
-    expect(starts(map(undefined), { card: { ...card, wires: [] } })).toEqual([]);
   });
 });
 
@@ -153,6 +150,54 @@ it("reads no handler while strangers upload nowhere", () => {
   expect(() => strangersStart(map(ON), NOW, read, grant(SIGNED_IN))).toThrow("read");
 });
 
+describe("the name of a machine", () => {
+  const input = {
+    rooms: [{ id: "work", parentRoomId: null, name: "Work" }],
+    cards: [
+      {
+        id: "p-1",
+        name: "Studio",
+        roomId: "work",
+        placeId: null,
+        links: [],
+        capabilities: { place: { version: 1, config: {}, grantedBy: null } },
+      },
+    ],
+    members: [
+      { id: "m-1", name: "studio-leaf", kind: "leaf", verifier: "place", externalId: "p-1" },
+      { id: "fast", name: "Fast", kind: "set", memberIds: ["m-1"] },
+      { id: "two", name: "twin", kind: "set", memberIds: [] },
+      { id: "three", name: "Twin", kind: "set", memberIds: [] },
+    ],
+    wires: [],
+  };
+  const nameIn = (members: readonly object[], hidden = "") => {
+    const graph = buildGraph({ ...input, members } as unknown as GraphInput);
+    const of = (all: ReadonlyMap<string, { readonly name: string }>) => (id: string) =>
+      id === hidden ? null : said`${all.get(id)!.name}`;
+    const machine = machineNames(graph, of(graph.cards), of(graph.members));
+    return (ref: string) => {
+      const found = machine(ref);
+      return found && [found.name.text, found.group];
+    };
+  };
+  it.each([
+    ["m-1", ["Studio", false]],
+    ["p-1", ["Studio", false]],
+    [" STUDIO-Leaf", ["Studio", false]],
+    ["fast ", ["Fast", true]],
+    ["twin", null],
+    ["gone", null],
+  ])("of %j is the one that a run finds", (ref, name) => {
+    expect(nameIn(input.members)(ref)).toEqual(name);
+  });
+  it("is there for a map that holds the machine without its Member, and not for a hidden machine", () => {
+    expect(nameIn([])("p-1")).toEqual(["Studio", false]);
+    expect(nameIn(input.members, "p-1")("studio-leaf")).toBeNull();
+    expect(nameIn(input.members, "fast")("fast")).toBeNull();
+  });
+});
+
 describe("the sentence", () => {
   const says = (handler: object, runOn?: unknown, more: object = {}) =>
     startSaid(
@@ -163,8 +208,7 @@ describe("the sentence", () => {
       (ref) => (ref === "secret" ? null : { name: said`${ref}`, group: ref.startsWith("group") }),
     ).text;
   const command = { kind: "command", run: "sort" };
-  const UNSEEN =
-    "Anyone who signs in can start something that you cannot see, with each file that they upload.";
+  const UNSEEN = "Anyone who signs in can start something that you cannot see, with a file that they upload.";
   it.each([
     [command, "studio", "sort on studio"],
     [{ kind: "command", run: 'a "b"\n; rm -rf ~' }, "studio", '"a \\"b\\"\\n; rm -rf ~" on studio'],
@@ -176,20 +220,28 @@ describe("the sentence", () => {
     [command, { allOf: ["group-a", "group-b"] }, "sort on a machine of group-a and group-b"],
     [{ kind: "op", op: "github.dispatch" }, undefined, "the operation github.dispatch in kitshn"],
   ])("names %j", (handler, runOn, what) => {
-    expect(says(handler, runOn)).toBe(
-      `Anyone who signs in can start ${what}, with each file that they upload.`,
-    );
+    expect(says(handler, runOn)).toBe(`Anyone who signs in can start ${what}, with a file that they upload.`);
   });
   it("is whole for a long command, and names what runs while every machine is offline", () => {
     const run = "x".repeat(4_000);
     expect(says({ kind: "command", run }, "studio")).toContain(run);
     expect(says(command, "studio", { fallback: { when: "all-offline", op: "github.dispatch" } })).toBe(
-      "Anyone who signs in can start sort on studio, or the operation github.dispatch in kitshn while no machine is online, with each file that they upload.",
+      "Anyone who signs in can start sort on studio, or the operation github.dispatch in kitshn while no machine is online, with a file that they upload.",
     );
   });
-  it("names the machine of a command that only its subscriber reads", () => {
+  it("names the machine of a command that the reader may not read", () => {
     expect(says({ kind: "command", run: HIDDEN_RUN }, "studio")).toBe(
-      "Anyone who signs in can start a command on studio that only its subscriber can read, with each file that they upload.",
+      "Anyone who signs in can start a command on studio that you cannot read, with a file that they upload.",
+    );
+  });
+  it("says it of a recipe whoever may upload", () => {
+    const run = { handler: { kind: "command", run: "sort" }, runOn: "studio" } as const;
+    const of = (name: MachineName) => recipeStartSaid(run, name).text;
+    expect(of(() => ({ name: said`studio`, group: false }))).toBe(
+      "A file that somebody uploads to this Site can start sort on studio.",
+    );
+    expect(of(() => null)).toBe(
+      "A file that somebody uploads to this Site can start something that you cannot see.",
     );
   });
   it("names neither the handler nor the machine when the reader may not see one of them", () => {

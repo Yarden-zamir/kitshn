@@ -4,7 +4,7 @@ import { card } from "../src/v3/db/testkit.ts";
 /** A Site `site` that takes uploads, and the handler of `owner` that runs a command on the machine `studio` for each. */
 
 export const RUN = "sort-files";
-export const SAYS = `Anyone who signs in can start ${RUN} on studio, with each file that they upload.`;
+export const SAYS = `Anyone who signs in can start ${RUN} on studio, with a file that they upload.`;
 
 export function opensToStrangers(sql: SqlStorage, owner: string): void {
   const capabilities = {

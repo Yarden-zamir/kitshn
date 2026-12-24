@@ -649,12 +649,9 @@ describe("kitshn deploy", () => {
     };
     site("uploads: { enabled: true },");
     expect(await sent()).toMatchObject({
-      uploads: {
-        create: "use",
-        handlers: [
-          { on: "site.uploaded", where: {}, runOn: "box", handler: { kind: "command", run: "sort-files" } },
-        ],
-      },
+      uploads: [
+        { on: "site.uploaded", where: {}, runOn: "box", handler: { kind: "command", run: "sort-files" } },
+      ],
     });
     site("");
     expect(await sent()).toMatchObject({ key: "web" });

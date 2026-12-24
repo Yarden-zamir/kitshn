@@ -1,5 +1,5 @@
 // `access/signed-in`: a request that lets strangers start a command says which one, through the real request and its page.
-import { EVERYONE_MEMBER_ID, KERNEL_SETS, kernelOps, type MemberId } from "@kitshn/core";
+import { EVERYONE_MEMBER_ID, HIDDEN_RUN, KERNEL_SETS, kernelOps, type MemberId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import { getCard, putCard, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
 import { legacyCard } from "../src/v3/db/testkit.ts";
@@ -15,13 +15,12 @@ const agent = { verifier: "token", externalId: "agent.access" };
 const shop = { verifier: "repo", externalId: "acme/shop", oidcRepoId: "777", oidcRunId: "9001" };
 const SHOP = "repo:acme/shop";
 const RUN = '~/bin/sort-files "$KITSHN_FILE"';
-const STARTS = `can start ${JSON.stringify(RUN)} on studio, with each file that they upload`;
+const STARTS = `can start ${JSON.stringify(RUN)} on studio, with a file that they upload`;
 const SIGNED_IN = `Anyone who signs in ${STARTS}.`;
 const INTERNET = `Anyone on the internet ${STARTS}.`;
-const UNSEEN =
-  "Anyone who signs in can start something that you cannot see, with each file that they upload.";
+const UNSEEN = "Anyone who signs in can start something that you cannot see, with a file that they upload.";
 const HIDDEN =
-  "Anyone who signs in can start a command on studio that only its subscriber can read, with each file that they upload.";
+  "Anyone who signs in can start a command on studio that you cannot read, with a file that they upload.";
 const ON = { enabled: true };
 
 /** ana owns kitshn, and the agent and the repo ask her. `site` is a Site in the Room Work. */
@@ -136,7 +135,8 @@ const settings = (object: string, uploads: object) =>
     const data = { version: 1, config: { uploads }, grantedBy: null };
     putCard(sql, { ...card, capabilities: { ...card.capabilities, data } } as never);
   });
-const deploy = (object: string, extra: object = {}, uploads: object | null = {}) =>
+const sorts = { on: "site.uploaded", where: {}, runOn: "box", handler: { kind: "command", run: RUN } };
+const deploy = (object: string, extra: object = {}) =>
   op(object, shop, "deploy.ensure_card", {
     key: "app",
     driver: "site",
@@ -145,13 +145,7 @@ const deploy = (object: string, extra: object = {}, uploads: object | null = {})
       room: "Work",
       wires: [{ who: { kind: "member", name: KERNEL_SETS.signedIn.name }, level: "use" }],
     },
-    ...(uploads && {
-      uploads: {
-        create: "use",
-        handlers: [{ on: "site.uploaded", where: {}, runOn: "box", handler: { kind: "command", run: RUN } }],
-        ...uploads,
-      },
-    }),
+    uploads: [sorts],
     ...extra,
   });
 const yes = { targetScope: "room", opScope: "level" };
@@ -177,29 +171,6 @@ describe("the page of a request says which command strangers can start", () => {
     expect(await starts(object, asked)).toEqual([INTERNET.replace("upload.", "upload to Trip.")]);
   });
 
-  it("for the first deploy of a recipe that brings both", async () => {
-    const object = await seed();
-    expect(await starts(object, await deploy(object))).toEqual([SIGNED_IN]);
-    const suggest = { room: "Work", wires: [{ who: { kind: "everyone" }, level: "use" }] };
-    expect(await starts(object, await deploy(object, { suggest, key: "two" }))).toEqual([INTERNET]);
-    // A handler of the Room starts for the new Site too.
-    await handle(object, {
-      where: { subject: { room: "work" } },
-      handler: { kind: "op", op: "github.dispatch", input: {} },
-      runOn: undefined,
-    });
-    const both = await deploy(object, { key: "three" });
-    expect(await starts(object, both)).toEqual([
-      "Anyone who signs in can start the operation github.dispatch in kitshn, with each file that they upload.",
-      SIGNED_IN,
-    ]);
-    for (const quiet of [
-      { suggest: { room: "Work", wires: [] } },
-      { uploads: { create: "control", handlers: [] } },
-    ])
-      expect(await starts(object, await deploy(object, { key: "four", ...quiet }))).toEqual([]);
-  });
-
   it("with the function, the operation, each machine and what runs while they are offline", async () => {
     const object = await seed();
     await handle(object, {
@@ -215,8 +186,8 @@ describe("the page of a request says which command strangers can start", () => {
       fallback: { when: "all-offline", op: "github.dispatch", input: {} },
     });
     expect(await starts(object, await open(object, ANYONE))).toEqual([
-      "Anyone who signs in can start the operation github.dispatch in kitshn, with each file that they upload.",
-      "Anyone who signs in can start sort on studio or a machine of Fast, or the operation github.dispatch in kitshn while no machine is online, with each file that they upload.",
+      "Anyone who signs in can start the operation github.dispatch in kitshn, with a file that they upload.",
+      "Anyone who signs in can start sort on studio or a machine of Fast, or the operation github.dispatch in kitshn while no machine is online, with a file that they upload.",
     ]);
   });
 });
@@ -242,42 +213,90 @@ describe("the line", () => {
       putWire(sql, wire("w-agent", { targetId: "work", who: "agent", asks: "eli" }));
       putWire(sql, wire("w-eli-box", { targetKind: "card", targetId: "box", who: "eli", ops: ["exec.run"] }));
     });
-    // Only the subscriber reads a command. eli controls the Site, so they read that there is one, and where.
-    const other = await handle(object);
-    expect(await starts(object, await open(object, ANYONE), eli)).toEqual([HIDDEN]);
-    expect((await op(object, ana, "subscriptions.delete", { subscriptionId: other })).ok).toBe(true);
     await handle(object, {}, eli);
     expect(await starts(object, await open(object, ANYONE), eli)).toEqual([SIGNED_IN]);
     await inDb(object, (sql) => sql.exec("DELETE FROM wires WHERE id = 'w-eli-box'").toArray());
     expect(await starts(object, await open(object, ANYONE), eli)).toEqual([UNSEEN]);
   });
 
+  it("names the command to whoever may run commands on each machine of it, and to nobody else", async () => {
+    const object = await seed();
+    const box = { targetKind: "card", targetId: "box", who: "eli" } as const;
+    await inDb(object, (sql) => {
+      putCard(
+        sql,
+        legacyCard({ id: "nas", kind: "place", placeId: null, roomId: "shed", body: { name: "attic" } }),
+      );
+      putMember(sql, {
+        id: "nas",
+        kind: "leaf",
+        verifier: "place",
+        externalId: "nas",
+        body: { name: "nas" },
+      });
+      putWire(sql, wire("w-eli", { targetId: "work", who: "eli" }));
+      putWire(sql, wire("w-agent", { targetId: "work", who: "agent", asks: "eli" }));
+      putWire(sql, wire("w-eli-box", { ...box, level: "view" }));
+    });
+    const may = (over: object) =>
+      inDb(object, (sql) => putWire(sql, wire("w-eli-box", { ...box, ops: ["exec.run"], ...over })));
+    // The page and Events say the same.
+    const reads = async () => {
+      const listed = await op(object, eli, "subscriptions.list", {});
+      const [sub] = listed.data!["subscriptions"] as { spec: { handler: { run: string } } }[];
+      const says = await starts(object, await open(object, ANYONE), eli);
+      expect(sub!.spec.handler.run).toBe(says[0] === SIGNED_IN ? RUN : HIDDEN_RUN);
+      return says;
+    };
+    const first = await handle(object);
+    expect(await reads()).toEqual([HIDDEN]);
+    await may({});
+    expect(await reads()).toEqual([SIGNED_IN]);
+    await may({ needsPasskey: true });
+    expect(await reads()).toEqual([SIGNED_IN]);
+    await may({ asks: "ana" });
+    expect(await reads()).toEqual([HIDDEN]);
+    await may({ ops: ["exec.logs"] });
+    expect(await reads()).toEqual([HIDDEN]);
+    // Another machine may run it too, and eli may not run commands there.
+    await may({});
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-eli-nas", { ...box, targetId: "nas", level: "view", ops: null })),
+    );
+    expect((await op(object, ana, "subscriptions.delete", { subscriptionId: first })).ok).toBe(true);
+    await handle(object, { runOn: ["box", "nas"] });
+    expect(await reads()).toEqual([HIDDEN.replace("studio", "studio or attic")]);
+    // Its subscriber may run it nowhere any more, so no machine shows it.
+    await inDb(object, (sql) => {
+      sql.exec("UPDATE event_subscriptions SET owner = 'agent', spec = replace(spec, ',\"nas\"', '')");
+    });
+    expect(await starts(object, await open(object, ANYONE), eli)).toEqual([HIDDEN]);
+  });
+
   it("ends the request when a handler comes in between, and also an approval that nobody used", async () => {
     const calls = {
       wire: (object: string) => open(object, ANYONE),
       share: (object: string) => share(object, ANYONE),
-      deploy: (object: string) => deploy(object, {}, { handlers: [] }),
     };
     for (const [name, call] of Object.entries(calls)) {
       const object = await seed();
-      const answer = name === "deploy" ? yes : {};
       const asked = await call(object);
       expect(await starts(object, asked), name).toEqual([]);
       const first = await handle(object, { where: { subject: { room: "work" } } });
       expect((await page(object, asked.askId)).state, name).toBe("expired");
-      expect((await approve(object, asked.askId, answer)).ok, name).toBe(false);
+      expect((await approve(object, asked.askId)).ok, name).toBe(false);
       const again = await call(object);
       expect(again.askId, name).not.toBe(asked.askId);
       expect(await starts(object, again), name).toEqual([SIGNED_IN]);
 
-      expect((await approve(object, again.askId, answer)).ok, name).toBe(true);
+      expect((await approve(object, again.askId)).ok, name).toBe(true);
       const handler = { kind: "command", run: "another" };
       await handle(object, { where: { subject: { room: "work" } }, handler });
       const third = await call(object);
       expect(third.ok, name).toBe(false);
       expect(await starts(object, third), name).toHaveLength(2);
       // The page that its approver reads now is the one that counts.
-      expect((await approve(object, third.askId, answer)).ok, name).toBe(true);
+      expect((await approve(object, third.askId)).ok, name).toBe(true);
       expect((await call(object)).ok, name).toBe(true);
       expect((await op(object, ana, "subscriptions.delete", { subscriptionId: first })).ok).toBe(true);
     }
@@ -292,6 +311,22 @@ describe("the line", () => {
     await settings(object, ON);
     expect((await page(object, asked.askId)).state).toBe("expired");
     expect(await starts(object, await open(object, ANYONE))).toEqual([SIGNED_IN]);
+  });
+
+  it("ends a request whose page asked something that this version does not know", async () => {
+    const object = await seed();
+    const asked = await open(object, "eli");
+    expect((await page(object, asked.askId)).state).toBe("pending");
+    await inDb(object, (sql) =>
+      sql.exec(
+        "UPDATE asks SET spec = json_set(spec, '$.names.asked[#]', ?, '$.names.heard', 'what it said') WHERE id = ?",
+        JSON.stringify(["ofALaterVersion", "site"]),
+        asked.askId!,
+      ),
+    );
+    expect((await page(object, asked.askId)).state).toBe("expired");
+    expect((await approve(object, asked.askId)).error?.message).toContain("changed");
+    expect((await open(object, "eli")).askId).not.toBe(asked.askId);
   });
 
   it("costs no read for a request that opens nothing to strangers", async () => {
@@ -326,27 +361,61 @@ describe("the line", () => {
   });
 });
 
-describe("what a recipe says of its uploads", () => {
+describe("the first deploy of a recipe", () => {
+  /** What the page says first about uploads, whoever may upload. */
+  const says = async (object: string, extra: object = {}) =>
+    (await page(object, (await deploy(object, extra)).askId)).decision.lines.flatMap(({ text, kind }) =>
+      kind === "decides" && text.includes("can start") ? [text] : [],
+    );
+  const LINE = `A file that somebody uploads to this Site can start ${JSON.stringify(RUN)} on studio.`;
+
+  it("says what an upload starts, whatever its approver chooses for the Wires and the Room", async () => {
+    const object = await seed();
+    const everyone = [{ who: { kind: "everyone" }, level: "view" }];
+    expect(await says(object)).toEqual([LINE]);
+    expect(await says(object, { key: "two", suggest: { room: "Work", wires: everyone } })).toEqual([LINE]);
+    expect(await says(object, { key: "three", suggest: null })).toEqual([LINE]);
+    const more = [
+      { ...sorts, runOn: "STUDIO" },
+      { ...sorts, where: { subject: "app" } },
+      {
+        ...sorts,
+        where: { subject: { room: "shed" } },
+        handler: { kind: "op", op: "github.dispatch", input: {} },
+      },
+      { ...sorts, where: { subject: "site" }, handler: { kind: "command", run: "of another Site" } },
+      { ...sorts, on: "site.submitted", handler: { kind: "command", run: "of another event" } },
+    ];
+    await inDb(object, (sql) =>
+      putMember(sql, {
+        id: "box",
+        kind: "leaf",
+        verifier: "place",
+        externalId: "box",
+        body: { name: "Studio" },
+      }),
+    );
+    expect(await says(object, { cardId: "app", uploads: more })).toEqual([
+      LINE,
+      "A file that somebody uploads to this Site can start the operation github.dispatch in kitshn.",
+    ]);
+    expect(await says(object, { key: "four", uploads: [] })).toEqual([]);
+  });
+
   it("is bound by the approval, so another handler asks again", async () => {
     const object = await seed();
     const asked = await deploy(object);
     expect((await approve(object, asked.askId, yes)).ok).toBe(true);
-    const other = {
-      handlers: [
-        { on: "site.uploaded", where: {}, runOn: "box", handler: { kind: "command", run: "rm -rf ~/in" } },
-      ],
-    };
-    const second = await deploy(object, {}, other);
-    expect(second.askId).toBeTypeOf("string");
-    expect(await starts(object, second)).toEqual([SIGNED_IN.replace(JSON.stringify(RUN), '"rm -rf ~/in"')]);
+    const uploads = [{ ...sorts, handler: { kind: "command", run: "rm -rf ~/in" } }];
+    expect(await says(object, { uploads })).toEqual([LINE.replace(JSON.stringify(RUN), '"rm -rf ~/in"')]);
     expect((await deploy(object)).ok).toBe(true);
   });
 
-  it("is no need: an older CLI sends none, and a server takes a deploy with an input that it does not know", async () => {
+  it("needs no such input: an older CLI sends none, and a server takes a deploy with an input that it does not know", async () => {
     const object = await seed();
-    const old = await deploy(object, {}, null);
-    expect(await starts(object, old)).toEqual([]);
-    const next = await deploy(object, { ofALaterVersion: { any: "thing" } }, null);
+    const old = await deploy(object, { uploads: undefined });
+    expect(await says(object, { uploads: undefined })).toEqual([]);
+    const next = await deploy(object, { uploads: undefined, ofALaterVersion: { any: "thing" } });
     expect(next.askId).toBe(old.askId);
   });
 });

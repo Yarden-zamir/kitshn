@@ -410,13 +410,8 @@ function RowsBrowser({
     }),
   );
   const blockOf = (id: string | null) =>
-    id !== null && VISITOR_ID.test(id) && page?.blocked !== undefined ? (
-      <BlockButton
-        id={id}
-        blocked={page.blocked.includes(id)}
-        disabled={busy || gates.control.kind === "deny"}
-        change={change}
-      />
+    id !== null && VISITOR_ID.test(id) && page?.blocked !== undefined && gates.control.kind !== "deny" ? (
+      <BlockButton id={id} blocked={page.blocked.includes(id)} disabled={busy} change={change} />
     ) : null;
 
   const remove = (id: string, ifVersion: string | number) =>

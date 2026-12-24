@@ -371,7 +371,7 @@ export async function check(
 }
 
 /**
- * The apps as a deploy stores them: without `subscriptions`, whose handlers only their subscriber reads (K-2111),
+ * The apps as a deploy stores them: without `subscriptions`, whose commands not every viewer may read (K-2111),
  * while anyone who sees the card of an app reads its stored recipe.
  */
 const storedApps = (apps: Apps): Apps =>

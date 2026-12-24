@@ -476,7 +476,7 @@ it("says which command strangers can start once new settings of a Site let them 
       const asked = await ask("site.configure", { cardId, active });
       return { ...asked, starts: texts(asked, "public").filter((text) => text.includes("can start")) };
     };
-    const SAYS = "Anyone who signs in can start sort-files on box, with each file that they upload.";
+    const SAYS = "Anyone who signs in can start sort-files on box, with a file that they upload.";
     const on = { uploads: { enabled: true } };
     const onlyControl = { uploads: { enabled: true, create: "control" } };
     await handle("sort-files");

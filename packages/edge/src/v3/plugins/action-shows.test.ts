@@ -22,6 +22,7 @@ function page(op: string, actions: Actions | null | undefined, before: Actions =
     proxies: () => [],
     previousRelease: () => null,
     starts: () => [],
+    machine: () => null,
     backupTime: () => null,
   };
   const { shows } = all[op]!;

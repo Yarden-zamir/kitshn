@@ -568,8 +568,8 @@ test("a share says which command strangers can start, and ends when another hand
   await expect(bob.review({ ...base(), viewer: "bob", wires })).rejects.toMatchObject({
     refusal: { reason: "more-than-you-hold" },
   });
-  // Only its subscriber reads a command.
+  // bob may run commands on no machine, so the handler has none whose rights would show its command.
   expect(starts(await to(EVERYONE_MEMBER_ID))).toEqual([
-    "Anyone on the internet can start a command on studio that only its subscriber can read, with each file that they upload.",
+    "Anyone on the internet can start a command on studio that you cannot read, with a file that they upload.",
   ]);
 });

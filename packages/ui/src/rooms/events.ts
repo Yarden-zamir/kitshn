@@ -1,6 +1,6 @@
 // The Events of a card (docs/v3/architecture.md section 1.6): the subscriptions about it, or about its Room, and their
 // deliveries. `subscriptions.list` and `deliveries.list` answer only what the viewer subscribes to or controls, and a
-// command shows only to its subscriber (K-2111), so this module never decides who sees what.
+// command shows only to who may read it (K-2111), so this module never decides who sees what.
 import type {
   Card,
   DeliveryState,

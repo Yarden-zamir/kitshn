@@ -511,6 +511,29 @@ export function authorizedPlaces(
 }
 
 /**
+ * K-2111: who reads the command that a subscription runs: its subscriber, with each of their logins, and whoever may run
+ * commands on each machine that may run it, because they see it in the process list there. A passkey counts as given.
+ */
+export function readsCommand(
+  graph: Graph,
+  reader: MemberId,
+  { owner, spec }: Pick<Subscription, "owner" | "spec">,
+  now: number,
+): boolean {
+  const person = (id: MemberId) => graph.identityOf.get(id) ?? id;
+  if (person(reader) === person(owner)) return true;
+  if (!runsOnMachine(spec.handler)) return false;
+  const found = authorizedPlaces(graph, owner, spec, now);
+  return (
+    "places" in found &&
+    found.places.every((place) => {
+      const requirements = [{ ...cardTarget(place), level: "control", op: "exec.run" }] as const;
+      return evaluateRule(graph, { caller: reader, passkey: true, requirements }, now).verdict === "run";
+    })
+  );
+}
+
+/**
  * The rule of a subscriber, checked when it subscribes and again at each publish, lease and heartbeat: it may take the
  * event (`eventProblem`), and a machine handler has a machine to run on (`authorizedPlaces`), or `place` is one of
  * them. Null when it holds, else what it lacks.
