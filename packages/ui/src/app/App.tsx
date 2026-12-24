@@ -12,6 +12,7 @@ import {
   type Card,
   type AskId,
   type CardId,
+  type JobId,
   type ChangeId,
   type Graph,
   type KernelCall,
@@ -845,6 +846,30 @@ export function App({
   useEffect(() => {
     if (toAdd && toAdd.cardId !== openCard) setToAdd(null);
   }, [toAdd, openCard]);
+  /** The Job of the run that the check of a commit links to. */
+  const [linkedJob, setLinkedJob] = useState<{ readonly cardId: CardId; readonly jobId: JobId } | null>(null);
+  const loaded = ready !== null;
+  useEffect(() => {
+    if (route.run === undefined || !loaded) return;
+    let gone = false;
+    source.jobs.ofRun(route.run).then(
+      ({ cardId, jobId }) => {
+        if (gone) return;
+        setPanel(null);
+        setSelection(new Set([cardId]));
+        setLinkedJob(jobId === null ? null : { cardId, jobId });
+        setOpenCard(cardId);
+        if (jobId === null)
+          store.setNotice("This run has no log yet. The Events of its card show how it goes.");
+      },
+      (error: unknown) => {
+        if (!gone) store.setNotice(messageOf(error));
+      },
+    );
+    return () => {
+      gone = true;
+    };
+  }, [route.run, loaded, source]);
   const iconCard = iconTarget === null ? undefined : ready?.cards.get(iconTarget);
   function iconGates(cardId: CardId) {
     if (!ready || !snapshot) return null;
@@ -1664,6 +1689,7 @@ export function App({
                 source={source}
                 activity={cardActivity.get(card.id)}
                 toAdd={toAdd?.cardId === card.id ? toAdd : null}
+                linkedJob={linkedJob?.cardId === card.id ? linkedJob.jobId : null}
                 layout={layout}
                 onLayout={setLayout}
                 nav={entityNav}
@@ -2212,6 +2238,7 @@ interface CardPanelProps {
   readonly activity: Activity | undefined;
   /** The keys that a link asks for: Secrets & values opens with their form. */
   readonly toAdd: AddRequest | null;
+  readonly linkedJob: JobId | null;
   /** The map layout, for the card's Display settings and tile size. */
   readonly layout: Layout;
   readonly onLayout: (update: (current: Layout) => Layout) => void;
@@ -2241,6 +2268,7 @@ function CardPanel({
   source,
   activity,
   toAdd,
+  linkedJob,
   layout,
   onLayout,
   nav,
@@ -2575,6 +2603,8 @@ function CardPanel({
           saves={snapshot.admin}
         />
         <CardOps
+          key={linkedJob ?? ""}
+          linked={linkedJob}
           card={card}
           source={source.apps}
           jobs={source.jobs}

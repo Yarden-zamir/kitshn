@@ -9,6 +9,7 @@ import {
   everyoneViews,
   inputLines,
   leavesOf,
+  line,
   machineNames,
   machinePlace,
   previewOf,
@@ -178,6 +179,23 @@ export function askNames(
   ) as unknown as AskNames;
 }
 
+/** What strangers can start once `finished` is the map, as `starts` says it for one share. */
+export const startsOnceFinished = (
+  sql: SqlStorage,
+  graph: Graph,
+  finished: Graph,
+  approver: MemberId | readonly MemberId[],
+  now: number,
+  caller: MemberId,
+): readonly AskLine[] =>
+  [
+    ...new Set(
+      plainNames(sql, graph, approver, now, caller)
+        .starts(finished)
+        .map(({ text }) => text),
+    ),
+  ].map(line.open);
+
 /** When nobody can answer, nobody reads it, and nothing shows. */
 export const allSee =
   (graph: Graph, approver: MemberId | readonly MemberId[], now: number) =>
@@ -192,7 +210,7 @@ function plainNames(
   approver: MemberId | readonly MemberId[],
   now: number,
   caller: MemberId,
-): AskNames {
+): AskNames & { starts(change: string | Graph): readonly Said[] } {
   const readers = [approver].flat().flatMap((each) => [...leavesOf(graph, each)]);
   /** Whether everybody who reads this passes. When nobody can answer, nobody reads it, and nothing shows. */
   const all = (test: (leaf: MemberId) => boolean) => readers.length > 0 && readers.every(test);
@@ -249,9 +267,14 @@ function plainNames(
         : named(member.name, id, graph.members.values());
     },
     starts(json) {
-      const change = JSON.parse(json) as StartChange;
-      const inRoom = "grant" in change && change.grant.targetKind === "room";
-      const siteOf = (id: CardId) => (inRoom ? (card(id) ?? said`${id}`) : null);
+      const change = typeof json === "string" ? (JSON.parse(json) as StartChange) : json;
+      const finished = "cards" in change ? change : null;
+      const inRoom = finished !== null || ("grant" in change && change.grant.targetKind === "room");
+      const siteOf = (id: CardId) => {
+        if (!inRoom) return null;
+        const fresh = graph.cards.has(id) ? undefined : finished?.cards.get(id);
+        return fresh ? said`${cardTitle(fresh)}` : (card(id) ?? said`${id}`);
+      };
       return [
         // The page of a new app says itself what its uploads start (`recipeStartSaid`).
         ...("newSite" in change

@@ -76,10 +76,17 @@ export interface SiteWait {
   /** Undo opens the app again with its data of `at`. null: it cannot now. */
   readonly undo: { readonly change: number; readonly at: number } | null;
 }
+/** Why the address of a page does not open as the map says. `link`: where an owner of the account changes that. */
+export interface AddressWait {
+  readonly text: string;
+  readonly link?: string;
+}
 /** What the cards of one viewer wait for, except the update of a machine (`MachineConnection.update`). */
 export interface CardWaits {
   readonly runs: readonly RunsWait[];
   readonly closed: Readonly<Record<string, SiteWait>>;
+  /** Only a kitshn whose pages can live at `workers.dev` sends it. */
+  readonly address?: Readonly<Record<string, AddressWait>>;
 }
 
 const WORK_WORDS: Readonly<Record<OpenWork, readonly [state: string, name: string]>> = {

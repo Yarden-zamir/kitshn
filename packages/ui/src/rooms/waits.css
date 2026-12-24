@@ -40,3 +40,7 @@
   display: grid;
   gap: 8px;
 }
+
+.card-waits a {
+  color: inherit;
+}

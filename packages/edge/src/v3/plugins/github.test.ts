@@ -101,6 +101,14 @@ describe("github OIDC verifier", () => {
     expect(await run(claims({ ref, environment: "preview" }))).toMatchObject({ verdict: "invalid" });
   });
 
+  it("passes on the commit of the run, and nothing that is no commit", async () => {
+    const { run } = await setup();
+    const sha = "a".repeat(40);
+    expect(await run(claims({ sha }))).toMatchObject({ identity: { oidcSha: sha } });
+    for (const other of [{}, { sha: "main" }, { sha: `${sha}/../..` }])
+      expect(await run(claims(other))).toMatchObject({ identity: { oidcSha: null } });
+  });
+
   it("rejects malformed deployment grants as a unit", () => {
     for (const raw of [
       "{",
@@ -791,7 +799,10 @@ describe("resolveRepo", () => {
     const at = "/repos/Ann/Site/actions/runs/123";
     const access = {
       "GET /app/installations": [200, [{ id: 5 }]],
-      "POST /app/installations/5/access_tokens": [201, { token: "ghs_actions", expires_at: "x" }],
+      "POST /app/installations/5/access_tokens": [
+        201,
+        { token: "ghs_actions", expires_at: "2100-01-01T00:00:00Z" },
+      ],
       "GET /installation/repositories": [
         200,
         { repositories: [{ id: 42, full_name: "Ann/Site", default_branch: "trunk" }] },
@@ -805,7 +816,12 @@ describe("resolveRepo", () => {
         [`POST ${at}/rerun`]: [201, {}],
       });
       const run = workflowRun(await app(), "42", "123");
-      expect(await run.read()).toEqual({ attempt: 2, ended: true, succeeded: false });
+      expect(await run.read()).toEqual({
+        attempt: 2,
+        ended: true,
+        succeeded: false,
+        conclusion: "failure",
+      });
       expect(await run.start()).toBe(true);
       expect(seen.map(({ method, path }) => `${method} ${path}`)).toEqual([
         ...Object.keys(access),
@@ -824,7 +840,12 @@ describe("resolveRepo", () => {
       };
       github(answers);
       const run = workflowRun(await app(), "42", "123");
-      expect(await run.read()).toEqual({ attempt: 1, ended: false, succeeded: false });
+      expect(await run.read()).toEqual({
+        attempt: 1,
+        ended: false,
+        succeeded: false,
+        conclusion: null,
+      });
       expect(await run.start()).toBe(false);
       answers[`POST ${at}/rerun`] = [403, { message: "Resource not accessible by integration" }];
       await expect(run.start()).rejects.toMatchObject({

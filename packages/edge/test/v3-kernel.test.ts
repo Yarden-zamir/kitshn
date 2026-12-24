@@ -81,6 +81,7 @@ import {
   type AskId,
   type CardId,
   type MemberId,
+  type AskDecision,
 } from "@kitshn/core";
 import { seedDemoV3, DEMO_OWNER_EMAIL } from "../src/v3/demo/seed.ts";
 import { fingerprintOf, newMachineKey, openJoin } from "@kitshn/core/machine";
@@ -933,15 +934,196 @@ describe("Asks", () => {
         return { ok: true };
       });
     const { askId } = (await attempt()) as { askId: AskId };
-    expect((await op(object, "ana", "ask.read", { askId })).body.data?.effects).toEqual(
-      expect.arrayContaining([expect.stringContaining("Move app"), expect.stringContaining("Move vault")]),
-    );
+    expect((await op(object, "ana", "ask.read", { askId })).body.data).toMatchObject({
+      effects: expect.arrayContaining(["control on app.txt · card.move", "control on vault · card.move"]),
+      // The gate got no finished map here, so nobody computed who gets in, and the page may not look harmless.
+      decision: { access: null },
+    });
     expect(
       (await op(object, "ana", "ask.answer", { ...once, askId, duration: "1h" })).body.error?.message,
     ).toContain("one-time");
     expect((await op(object, "ana", "ask.answer", { ...once, askId })).body.ok).toBe(true);
     expect(await attempt()).toEqual({ ok: true });
     expect(await attempt()).toMatchObject({ ok: false, askId: expect.not.stringMatching(askId) });
+  });
+  const page = async (object: string, name: string, input: object) => {
+    const { askId, error } = (await op(object, "agent", name, input)).body;
+    expect(error?.message).toBeUndefined();
+    const read = await op(object, "ana", "ask.read", { askId });
+    const { decision } = read.body.data as unknown as { decision: AskDecision };
+    const says = (kind: string) =>
+      decision.lines.filter((each) => each.kind === kind).map(({ text }) => text);
+    return { askId: askId!, says, access: decision.access };
+  };
+  it("says who opens a Card again when somebody asks to undo a move, and asks anew when that is another one", async () => {
+    const { object } = await prepareMove();
+    await inDb(object, (sql) =>
+      putWire(sql, wire("all", { targetId: "lab", who: "everyone", level: "view" })),
+    );
+    const moved = await op(object, "ana", "card.move", { cardId: "site", toRoomId: "team" });
+    const input = { changeId: moved.body.data?.changeId };
+    const asked = await page(object, "change.undo", input);
+    expect(asked.says("change")).toContain("Move site.txt → lab");
+    expect(asked.says("public")).toEqual(["Everyone gains view via Everyone on lab"]);
+    expect(asked.access).toBe("forever");
+    const again = await page(object, "change.undo", input);
+    expect([again.askId, again.access, again.says("public")]).toEqual([
+      asked.askId,
+      "forever",
+      asked.says("public"),
+    ]);
+    // The page names the wrong people by now, so its approval runs nothing.
+    await inDb(object, (sql) => deleteWire(sql, "all"));
+    expect((await op(object, "ana", "ask.answer", { askId: asked.askId, ...once })).body.ok).toBe(true);
+    const next = await page(object, "change.undo", input);
+    expect(next.askId).not.toBe(asked.askId);
+    expect(next.says("public")).toEqual([]);
+    expect(await inDb(object, (sql) => getCard(sql, "site")?.roomId)).toBe("team");
+    expect((await op(object, "ana", "ask.answer", { askId: next.askId, ...once })).body.ok).toBe(true);
+    expect((await op(object, "agent", "change.undo", input)).body.ok).toBe(true);
+    expect(await inDb(object, (sql) => getCard(sql, "site")?.roomId)).toBe("lab");
+  });
+  it("says who opens a Card that Undo brings back, and who gets a share again", async () => {
+    const { object } = await prepareMove();
+    await inDb(object, (sql) => {
+      putWire(sql, wire("all", { targetId: "lab", who: "everyone", level: "view" }));
+      putWire(sql, wire("ci-site", { targetKind: "card", targetId: "site", who: "ci", level: "use" }));
+    });
+    const gone = await op(object, "ana", "card.delete", { cardId: "site" });
+    const back = await page(object, "change.undo", { changeId: gone.body.data?.changeId });
+    expect(back.says("change")).toEqual(
+      expect.arrayContaining(["Bring back site.txt.", "ci gains full use on site.txt permanently."]),
+    );
+    expect(back.says("public")).toEqual(["Everyone inherits view via Everyone on lab"]);
+    expect(await inDb(object, (sql) => getCard(sql, "site"))).toBeNull();
+  });
+  it("says in the words of the change itself what Undo sets back", async () => {
+    const { object } = await prepareMove();
+    const undone = async (name: string, input: object) => {
+      const done = await op(object, "ana", name, input);
+      expect(done.body.error?.message).toBeUndefined();
+      const { says } = await page(object, "change.undo", { changeId: done.body.data?.changeId });
+      return ["change", "decides", "detail"].flatMap(says).filter((text) => !text.startsWith("control on"));
+    };
+    const keys = (allowInPreviews: boolean) => ({
+      cardId: "vault",
+      capability: "values_meta",
+      config: { allowInPreviews },
+    });
+    await op(object, "ana", "card.set_capability", keys(true));
+    const asked = await page(object, "card.set_capability", keys(true));
+    const settings = "Settings (values hidden): allowInPreviews (capability values_meta)";
+    expect(asked.says("detail")).toEqual([settings]);
+    expect(await undone("card.set_capability", keys(false))).toEqual([
+      "Set the values_meta capability of the card vault to (hidden)",
+      settings,
+    ]);
+    expect(await undone("card.set_data", { cardId: "app", name: "Notes", notes: "x" })).toEqual([
+      "Change the card Notes: name app.txt",
+      'Notes: ""',
+    ]);
+    expect(await undone("card.set_tags", { cardId: "app", tags: ["archived"] })).toEqual([
+      "Set the tags of the card Notes to (none)",
+    ]);
+    expect(await undone("room.rename", { roomId: "team", name: "Crew" })).toEqual([
+      "Rename the Room Crew to team",
+    ]);
+  });
+  it("says who gets into a new Room for Cards, by its name", async () => {
+    const { object } = await prepareMove();
+    await inDb(object, (sql) =>
+      putWire(sql, wire("agent-create", { who: "agent", targetId: KITSHN_ROOM_ID, asks: "ana" })),
+    );
+    const share = { who: "ci", level: "view", ops: null, needsPasskey: false, asks: "ana", endsAt: null };
+    const { says } = await page(object, "organize.createRoomAndMove", {
+      requestId: crypto.randomUUID(),
+      name: "Herbs",
+      parentRoomId: null,
+      cards: [{ cardId: "app", fromRoomId: "team" }],
+      wires: [share],
+      promoteWireIds: [],
+    });
+    expect(says("change")).toEqual(
+      expect.arrayContaining([
+        "Move app.txt → Herbs",
+        "ci gains full view with approval from ana on Herbs permanently.",
+        "ci loses control via ci on team on app.txt",
+      ]),
+    );
+  });
+  it("tries a change only for a new request, and asks nobody for one that cannot work", async () => {
+    const { object, input } = await prepareMove();
+    const tried = (who: Who, name: string, args: object) =>
+      runInDurableObject(stub(object), async (_, { storage }) => {
+        let writes = 0;
+        const run = storage.transactionSync.bind(storage);
+        const spy = vi.spyOn(storage, "transactionSync").mockImplementation((work) =>
+          run(() => {
+            const before = getMeta(storage.sql, "graph_revision");
+            try {
+              return work();
+            } finally {
+              if (getMeta(storage.sql, "graph_revision") !== before) writes += 1;
+            }
+          }),
+        );
+        try {
+          const { body } = await op(object, who, name, args);
+          return { writes, askId: body.askId, error: body.error?.message };
+        } finally {
+          spy.mockRestore();
+        }
+      });
+    const worker = { cardId: "worker", toRoomId: "lab" };
+    expect(await tried("agent", "card.move", input)).toMatchObject({ writes: 0 });
+    const first = await tried("agent", "card.move", worker);
+    expect(first).toEqual({ writes: 1, askId: expect.any(String), error: undefined });
+    expect(await tried("agent", "card.move", worker)).toEqual({ ...first, writes: 0 });
+    expect(await tried("ana", "card.move", worker)).toMatchObject({ writes: 1, askId: undefined });
+    expect(await tried("agent", "room.delete", { roomId: "team" })).toEqual({
+      writes: 0,
+      askId: undefined,
+      error: expect.stringContaining("holds cards"),
+    });
+  });
+  it("names nothing in a reason that the caller may not see", async () => {
+    const { object } = await prepareMove();
+    const uses = (from: string) =>
+      inDb(object, (sql) =>
+        putCard(sql, { ...getCard(sql, from)!, links: [{ relation: "uses", toCardId: "app", config: {} }] }),
+      );
+    const reason = async (who: Who, name: string, args: object) => {
+      const { ok, askId, error } = (await op(object, who, name, args)).body;
+      expect([ok, askId]).toEqual([false, undefined]);
+      return error!.message;
+    };
+    const remove = { cardId: "app" };
+    await inDb(object, (sql) => {
+      putRoom(sql, { id: "den", parentRoomId: null, name: "Den" });
+      putCard(sql, fixture("payroll", { roomId: "den" }));
+    });
+    await uses("payroll");
+    expect(await reason("agent", "card.delete", remove)).toMatch(
+      /^A Card that you do not see still uses app\./,
+    );
+    expect(await reason("ana", "card.delete", remove)).toContain("payroll (uses)");
+    await uses("worker");
+    const both = await reason("agent", "card.delete", remove);
+    expect(both).toContain("worker (uses), and from a Card that you do not see");
+    expect(both).not.toContain("payroll");
+
+    // The share that Undo would bring back is for somebody who is gone.
+    await inDb(object, (sql) => {
+      putMember(sql, { id: "secret-guest", kind: "leaf", verifier: "token", externalId: "g", body: {} });
+      const share = { targetId: "site", targetKind: "card", who: "secret-guest", level: "use" } as const;
+      putWire(sql, wire("gone", share));
+    });
+    const deleted = await op(object, "ana", "card.delete", { cardId: "site" });
+    await inDb(object, (sql) => sql.exec("DELETE FROM members WHERE id='secret-guest'"));
+    const undo = { changeId: deleted.body.data?.changeId };
+    expect(await reason("agent", "change.undo", undo)).toContain("An owner can read what.");
+    expect(await reason("agent", "change.undo", undo)).not.toContain("secret-guest");
+    expect(await reason("ana", "change.undo", undo)).toContain("secret-guest");
   });
   it("refuses a partial revoke when the approver has lost control of one target", async () => {
     const { object, askId } = await prepareMove();
@@ -10640,7 +10822,7 @@ describe("events, subscriptions and deliveries (event ops)", () => {
   });
   const deleteApp = { op: "files.delete", input: { cardId: "app", path: null } };
 
-  it("publishes a GitHub webhook to the repo cards of its repo id only, and runs an untrusted fork's fallback in kitshn", async () => {
+  it("publishes a GitHub webhook to the repo cards of its repo id only, and starts nothing for an untrusted fork", async () => {
     const object = await seedEvents();
     await inDb(object, (sql) => {
       putCard(
@@ -10659,24 +10841,24 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       runOn: "mac",
       handler: { kind: "command", run: "make test" },
     };
-    const withFallback = { ...prs, fallback: { when: "untrusted-fork", ...deleteApp } };
-    expect((await op(object, "ana", "subscriptions.create", withFallback)).body.ok).toBe(true);
+    const inKitshn = { ...prs, runOn: undefined, handler: { kind: "op", ...deleteApp } };
+    expect((await op(object, "ana", "subscriptions.create", inKitshn)).body.ok).toBe(true);
     expect((await op(object, "ana", "subscriptions.create", prs)).body.ok).toBe(true);
     await runInDurableObject(stub(object), (instance) => instance.online.add("mac"));
-    // A branch of the repo itself: trusted, so both handlers run on mac.
+    // A branch of the repo itself: trusted, so both handlers run.
     expect(await stub(object).githubWebhook("d-same", pullRequest({ fork: false }))).toEqual({
       cards: 1,
       deliveries: 2,
       budget: false,
     });
-    // A fork of an author whom nothing trusts: only the fallback runs, in kitshn.
+    // A fork of an author whom nothing trusts starts nothing, on a machine or in kitshn.
     expect(await stub(object).githubWebhook("d-fork", pullRequest())).toEqual({
       cards: 1,
-      deliveries: 1,
+      deliveries: 0,
       budget: false,
     });
     // GitHub redelivers with the same id, and no subscriber gets it twice.
-    expect(await stub(object).githubWebhook("d-fork", pullRequest())).toEqual({
+    expect(await stub(object).githubWebhook("d-same", pullRequest({ fork: false }))).toEqual({
       cards: 1,
       deliveries: 0,
       budget: false,
@@ -10686,19 +10868,11 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       deliveries: 0,
       budget: false,
     });
-    await until(async () =>
-      (await deliveriesOf(object)).some((each) => each.fallback && each.state !== "pending"),
-    );
+    await until(async () => (await deliveriesOf(object)).some((each) => each.state === "succeeded"));
     const rows = await deliveriesOf(object);
-    expect(
-      rows.filter((each) => each.fallback).map((each) => [each.state, each.event.data["trusted"]]),
-    ).toEqual([["succeeded", false]]);
-    expect(
-      rows.filter((each) => !each.fallback).map((each) => [each.state, each.event.data["trusted"]]),
-    ).toEqual([
-      ["pending", true],
-      ["pending", true],
-    ]);
+    expect(rows).toHaveLength(2);
+    expect(rows.every((each) => each.event.data["trusted"] === true)).toBe(true);
+    expect(new Set(rows.map((each) => each.state))).toEqual(new Set(["pending", "succeeded"]));
   });
 
   it("carries the delivery of an op handler through the Job that it starts, and stops the chain at depth 4", async () => {
@@ -10757,7 +10931,6 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       on: "github.pr_synced",
       where: { subject: "app" },
       handler: { kind: "op", op: "files.delete", input: { cardId: "app", path: "{event.headRef}" } },
-      trustedAuthorsOnly: false,
     });
     expect([refused.body.error?.code, refused.body.error?.message]).toEqual([
       "invalid",

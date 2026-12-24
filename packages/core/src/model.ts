@@ -63,6 +63,12 @@ export function zoneCardIdsOf(hostname: string): CardId[] {
   return labels.flatMap((_, index) => zoneCardId(labels.slice(index).join(".")) ?? []);
 }
 
+/** `<account>.workers.dev`, the domain that Cloudflare gives each account, when the map has its address there. */
+export const includedDomain = (mapHost: string): string | null =>
+  /^kitshn\.([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev)$/.exec(mapHost.toLowerCase())?.[1] ?? null;
+/** Whether a domain or an address belongs to it. Each address there is one Worker, so it takes only pages. */
+export const isIncluded = (host: string) => host.toLowerCase().endsWith(".workers.dev");
+
 /** The Room that holds cards nobody else reaches. It holds no Wires and stays a private top-level Room. */
 export const PRIVATE_ROOM_ID = "private" as RoomId;
 /**

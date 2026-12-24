@@ -23,11 +23,12 @@ import { M, card, onCard, onRoom, room, wire, world } from "../../../../core/src
 import { demoCallAsks } from "../../../../ui/src/ask/demo-calls.ts";
 import { demoChangeAsks } from "../../../../ui/src/ask/demo-changes.ts";
 import { demoDeployAsks } from "../../../../ui/src/ask/demo-deploy.ts";
+import { demoMapAsks } from "../../../../ui/src/ask/demo-map.ts";
 import { demoReleaseAsks } from "../../../../ui/src/ask/demo-releases.ts";
 import { contracts } from "../../../scripts/operations.ts";
 import { configureNeeds } from "../plugins/site-config.ts";
 import { SERVES_NOTHING, releaseLines, releaseTitle, type ReleaseView } from "../plugins/release-shows.ts";
-import { classified, decisionOf, proposedEffects, requirementsText, type AskSpec } from "./asks.ts";
+import { accessOf, classified, decisionOf, proposedEffects, requirementsText, type AskSpec } from "./asks.ts";
 import { changedLines } from "./version-lines.ts";
 
 interface Contract {
@@ -382,6 +383,35 @@ describe("the demo releases", () => {
   });
 });
 
+it("the demo Undo says what the Worker says", () => {
+  const mapWith = (roomId: string) =>
+    buildGraph(
+      world(
+        [
+          wire("owner", onRoom("kitshn"), "alice", { level: "control" }),
+          wire("open", onRoom("family"), "everyone"),
+          wire("ci", onRoom("home-lab"), "ci", { level: "use" }),
+        ],
+        {
+          rooms: [
+            { ...room("family"), name: "Family" },
+            { ...room("home-lab"), name: "Home lab" },
+          ],
+          cards: [{ ...card("photos", roomId), name: "Holiday photos" }],
+        },
+      ),
+    );
+  const [ask] = demoMapAsks(Date.UTC(2026, 11, 21, 12));
+  const need = { ...onCard("photos"), level: "control", op: "change.undo" };
+  const spec = { op: "change.undo", requirements: [need] } as unknown as AskSpec;
+  const { lines, gained } = proposedEffects(mapWith("home-lab"), spec, 1, undefined, mapWith("family"));
+  // The map of the tests writes its Members small.
+  const said = lines.map((each) => ({ ...each, text: each.text.replaceAll("everyone", "Everyone") }));
+  expect(ask!.decision).toEqual(
+    decisionOf(classified(said, { undo: "history", access: accessOf(gained) }) as never),
+  );
+});
+
 const KEYS =
   "API_URL CACHE_TTL CURRENCY DEFAULT_LANGUAGE FEATURE_CARDS FEATURE_GIFTS FEATURE_WISHLIST IMAGE_HOST LOG_LEVEL MAIL_FROM MAX_CART_ITEMS PAGE_SIZE PAYMENT_MODE REGION RETURN_DAYS SEARCH_URL SHIPPING_ZONES SUPPORT_MAIL TAX_REGION THEME".split(
     " ",
@@ -395,6 +425,7 @@ const SHOP = {
   secrets: hidden(["MAIL_PASSWORD", "PAYMENT_KEY", "SESSION_KEY"]),
   kv: ["CARTS"],
 };
+const NEXT_COMMIT = "b81d3c5e0f2a49675d1e8c3b7a90f4d26e5c1b08";
 /** What each deploy sends besides what runs. */
 const CHANGES: Readonly<Record<string, object>> = {
   "ask-worker-changes": {
@@ -417,6 +448,11 @@ describe("the demo deploys to an app that runs", () => {
       return {
         lines: labeledLines(op, input, names, false),
         content: JSON.stringify({ ...SHOP, ...more }.module),
+        commit: {
+          repoId: "7",
+          repo: "example/shop",
+          sha: more === CHANGES["ask-worker-changes"] ? NEXT_COMMIT : COMMIT,
+        },
       };
     };
     const now = says(CHANGES[ask.id]!);

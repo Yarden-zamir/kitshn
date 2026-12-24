@@ -39,6 +39,8 @@ let requests: Request[];
 let combined: boolean;
 /** The caller sees no Card. */
 let hidden: boolean;
+/** Without one, the map runs at `workers.dev`. */
+let mainZone: string | null;
 let cards: {
   id: string;
   name: string;
@@ -126,7 +128,7 @@ function answer(call: Recorded): Reply {
     case "state.read":
       return run({
         viewer: { memberId: "me", name: "Me" },
-        zone: "example.com",
+        zone: mainZone,
         rooms,
         cards: (hidden ? [] : cards).map(({ host, ...card }) => ({
           ...card,
@@ -253,6 +255,7 @@ beforeEach(async () => {
   [out, err, lose, requests, cards] = [[], [], [], [], []];
   asks = hidden = combined = false;
   rooms = ROOMS;
+  mainZone = "example.com";
   viewers = { everyone: false, people: 2 };
   refuseNext = {};
   before = () => {};
@@ -288,8 +291,11 @@ async function publish(args: string[], env: Record<string, string> = {}) {
     err: (line) => err.push(line),
     write: () => {},
     sleep: async () => {},
+    // The fake kitshn also answers as a map without an own domain.
+    fetch: (input, init) => fetch(String(input).replace(INCLUDED, server.url), init),
   });
 }
+const INCLUDED = "https://kitshn.studio.workers.dev";
 const calls = (name: string) => server.calls.filter((call) => call.path === "/op/" + name);
 const REPORT = { "report/index.html": "one", "report/style.css": "blue" };
 
@@ -304,6 +310,22 @@ describe("kitshn publish", () => {
       "Left out: .env, docs/.git/, hosts, node_modules/. A page takes no hidden files, links or dependencies.",
     ]);
     expect(Object.fromEntries(requests[0]!.sent)).toEqual({ "index.html": "one", "style.css": "blue" });
+  });
+
+  it("uses the domain of the Cloudflare account when kitshn has no other", async () => {
+    mainZone = null;
+    files({ ...REPORT, "kitshn notes/index.html": "x" });
+    const at = { KITSHN_SERVER: INCLUDED };
+    expect(await publish(["report"], at), err.join("\n")).toBe(EXIT.ok);
+    expect(out).toEqual(["https://report.studio.workers.dev"]);
+    // Names that start with `kitshn-` are for kitshn's own Workers.
+    expect(await publish(["kitshn notes"], at)).toBe(EXIT.ok);
+    expect([out, err]).toEqual([
+      ["https://page-kitshn-notes.studio.workers.dev"],
+      ['New page "kitshn notes" in Private. 2 people can open it.'],
+    ]);
+    expect(await publish(["report", "--new"])).toBe(EXIT.usage);
+    expect(err.join()).toContain("kitshn has no domain");
   });
 
   it("updates the page of the same folder, and never the page of another folder", async () => {

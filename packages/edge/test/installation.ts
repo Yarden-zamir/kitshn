@@ -262,6 +262,7 @@ function theRest(sql: SqlStorage) {
     LEAK,
   );
   sql.exec("INSERT INTO job_causes VALUES ('job', ?, 0)", LEAK);
+  sql.exec("INSERT INTO commit_checks VALUES ('delivery', json_object('name', ?), NULL)", LEAK);
   sql.exec("INSERT INTO asks VALUES ('ask', 'agent', 'op', ?, '{}', 'h', 'ana', 'pending', 1, 2)", LEAK);
   sql.exec(
     "INSERT INTO run_restarts(request,run,restart) VALUES ('ask', json_object('repo', ?), '{}')",

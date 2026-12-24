@@ -5,6 +5,7 @@
 import {
   capabilityConfig,
   coversCard,
+  repoIdOf,
   type Card,
   type CardId,
   type EventType,
@@ -12,13 +13,15 @@ import {
   type MemberId,
   type SubscriptionSpec,
 } from "@kitshn/core";
+import { buildsCommit } from "@kitshn/core/subscription-rules";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
 import { AppAnswer, setUpWebhook, type GitHubApp, type Grants } from "../plugins/github-app.ts";
 import { GITHUB_WEBHOOK_PATH, webhookSecret } from "../plugins/github-webhook.ts";
 import type { InstallationRead } from "../shared/reads.ts";
 import { sha256Hex } from "../shared/sha256.ts";
-import type { Subscription } from "./pubsub.ts";
+import { cardTitle, repoNumberOf } from "./graph.ts";
+import { repoProblem, type Subscription } from "./pubsub.ts";
 import { visibleGraph } from "./state.ts";
 
 const DAY = 24 * 60 * 60_000;
@@ -79,43 +82,63 @@ const OP_NEEDS: Readonly<Record<string, Need>> = {
   "github.set_check_run": { permission: "checks", label: "Checks", write: true, may: "write checks" },
   "github.dispatch": { permission: "actions", label: "Actions", write: true, may: "start workflows" },
 };
+const CHECKS = OP_NEEDS["github.set_check_run"]!;
+const ACTIONS = OP_NEEDS["github.dispatch"]!;
 
 /** For the `files` of a build. */
 const RELEASE: Need = { permission: "contents", label: "Contents", write: true, may: "write releases" };
 
+interface WantedRepo {
+  /** null: nobody whom kitshn trusts with it said the name. */
+  repo: string | null;
+  /** The name of an app that it deploys. */
+  readonly app: string;
+  readonly needs: Set<Need>;
+}
 interface Wanted {
   readonly needs: Set<Need>;
-  readonly repos: Map<string, { readonly repo: string; readonly needs: Set<Need> }>;
+  readonly repos: Map<string, WantedRepo>;
 }
 
 /** `cards`: those that the reader of the answer may see. */
 function wantedBy(
-  specs: readonly SubscriptionSpec[],
+  subs: readonly Pick<Subscription, "owner" | "spec">[],
   graph: Graph,
   cards: readonly Card[] = [...graph.cards.values()],
 ): Wanted {
   const wanted: Wanted = { needs: new Set(), repos: new Map() };
-  const want = (need: Need, held: readonly Card[]) => {
-    wanted.needs.add(need);
-    for (const card of held) {
-      const { repo, repoId } = capabilityConfig(card, "repo") ?? {};
-      if (typeof repo !== "string" || typeof repoId !== "string") continue;
-      const entry = wanted.repos.get(repoId) ?? { repo, needs: new Set<Need>() };
-      wanted.repos.set(repoId, entry);
-      entry.needs.add(need);
-    }
-  };
-  for (const spec of specs) {
+  for (const { owner, spec } of subs) {
+    const member = graph.members.get(owner);
+    const want = (need: Need, held: readonly Card[]) => {
+      wanted.needs.add(need);
+      for (const card of held) {
+        const repoId = repoIdOf(card);
+        // Whoever gets no event of this app learns nothing of its repository (`events/unlinked-app`).
+        if (repoId === null || repoProblem(graph, owner, { type: spec.on, subject: card.id }, Date.now()))
+          continue;
+        const link = capabilityConfig(card, "repo")?.["repo"];
+        const name =
+          typeof link === "string"
+            ? link
+            : member?.kind === "leaf" && repoNumberOf(member) === repoId
+              ? member.externalId
+              : null;
+        const entry = wanted.repos.get(repoId) ?? { repo: null, app: cardTitle(card), needs: new Set() };
+        wanted.repos.set(repoId, entry);
+        entry.repo ??= name;
+        entry.needs.add(need);
+      }
+    };
     const subjects = cards.filter((card) => coversCard(graph, card, spec.where.subject));
     const event = EVENT_NEEDS[spec.on];
     if (event) want(event, subjects);
     if (spec.files !== undefined) want(RELEASE, subjects);
-    for (const each of [spec.handler, spec.fallback]) {
-      const need = each && "op" in each ? OP_NEEDS[each.op] : undefined;
-      if (!each || !("op" in each) || !need) continue;
-      const { cardId } = each.input as { readonly cardId?: unknown };
-      want(need, graph.cards.has(cardId as CardId) ? cards.filter(({ id }) => id === cardId) : subjects);
-    }
+    if (buildsCommit(spec)) want(CHECKS, subjects);
+    if (spec.fallback !== undefined) want(ACTIONS, subjects);
+    const need = spec.handler.kind === "op" ? OP_NEEDS[spec.handler.op] : undefined;
+    if (spec.handler.kind !== "op" || !need) continue;
+    const { cardId } = spec.handler.input as { readonly cardId?: unknown };
+    want(need, graph.cards.has(cardId as CardId) ? cards.filter(({ id }) => id === cardId) : subjects);
   }
   return wanted;
 }
@@ -168,11 +191,14 @@ function gapsOf(state: State | null, { needs, repos }: Wanted, address: string):
       url: `${app.page}/permissions`,
     });
   }
-  for (const [repoId, { repo, needs: own }] of repos) {
+  for (const [repoId, { repo, app: title, needs: own }] of repos) {
     const held = app.repos[repoId];
     if (held === undefined) continue;
     if (held === null)
-      gaps.push({ text: `The GitHub App has no access to ${repo}. Give it access on`, url: app.install });
+      gaps.push({
+        text: `The GitHub App has no access to ${repo ?? `the repository of ${title}`}. Give it access on`,
+        url: app.install,
+      });
     else if (held.suspended)
       gaps.push({ text: `The GitHub App is suspended for ${held.account}. Change that on`, url: held.page });
     // What the page of the App lacks too is in the entry above. Nobody can accept it yet.
@@ -232,30 +258,29 @@ export class GitHubHook {
   #state = (): State | null =>
     Option.getOrNull(decodeState(store.getMeta(this.ports.sql(), store.GITHUB_WEBHOOK_KEY)));
 
-  #specs = (owner?: MemberId) =>
+  #subs = (owner?: MemberId) =>
     this.ports
       .subscriptions()
-      .filter((sub) => aboutGitHub(sub.spec) && (owner === undefined || sub.owner === owner))
-      .map((sub) => sub.spec);
+      .filter((sub) => aboutGitHub(sub.spec) && (owner === undefined || sub.owner === owner));
 
   /** What a check needs, or null when kitshn has nothing to ask GitHub. */
   #setting() {
     const app = this.ports.app();
     const host = this.ports.host();
-    if (app === null || !host || !this.ports.ready() || this.#specs().length === 0) return null;
+    if (app === null || !host || !this.ports.ready() || this.#subs().length === 0) return null;
     return { app, address: `https://${host}${GITHUB_WEBHOOK_PATH}` };
   }
 
   /** What is missing for this Member, who reads only names of cards that they may see. No Member: for everybody. */
   #gaps(owner?: MemberId): Gap[] {
-    const specs = this.#specs(owner);
-    if (specs.length === 0) return [];
+    const subs = this.#subs(owner);
+    if (subs.length === 0) return [];
     if (this.ports.app() === null) return [NO_APP];
     const setting = this.#setting();
     if (setting === null) return [];
     const graph = this.ports.graph();
     const cards = owner === undefined ? undefined : visibleGraph(graph, owner, Date.now()).cards;
-    return gapsOf(this.#state(), wantedBy(specs, graph, cards), setting.address);
+    return gapsOf(this.#state(), wantedBy(subs, graph, cards), setting.address);
   }
 
   /** Asks GitHub again while something is missing, at most once a minute, so what a person just repaired goes away. */
@@ -292,7 +317,7 @@ export class GitHubHook {
     // From before the calls, because GitHub can send its first message before it answers them.
     const started = Date.now();
     this.#tried = started;
-    const { repos } = wantedBy(this.#specs(), this.ports.graph());
+    const { repos } = wantedBy(this.#subs(), this.ports.graph());
     const asked = this.#state()?.asked ?? {};
     const next = [...repos]
       .map(([id, { repo }]) => [id, repo] as const)
@@ -332,7 +357,7 @@ export class GitHubHook {
 
   /** For the answer of a subscription op: what is still missing for the subscriptions of this Member. */
   async subscribed(owner: MemberId, changed: boolean): Promise<string[]> {
-    if (this.#specs(owner).length === 0) return [];
+    if (this.#subs(owner).length === 0) return [];
     if (changed || (this.nextDue() ?? Infinity) <= Date.now()) {
       await this.check();
       await this.ports.plan();
@@ -343,7 +368,7 @@ export class GitHubHook {
   /** The same for a list of subscriptions, which asks GitHub only while something is missing. */
   async listed(owner: MemberId): Promise<string[]> {
     const lines = (await this.#missing(owner)).map(said);
-    const asks = this.#specs(owner).length > 0 && this.#setting() !== null;
+    const asks = this.#subs(owner).length > 0 && this.#setting() !== null;
     if (asks && this.#state()?.outcome === "failed")
       lines.push("GitHub did not answer, so kitshn could not check its webhook. It tries again in an hour.");
     return lines;

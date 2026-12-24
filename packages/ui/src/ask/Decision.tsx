@@ -1,6 +1,6 @@
 // The one decision screen: the request page, the Inbox and a pending move on the map all show a request through it.
 // Top to bottom: who asks, one sentence, pills, what must be read, and Details. The bar with the buttons never scrolls.
-import type { Verifier } from "@kitshn/core/client";
+import { compareLink, type Verifier } from "@kitshn/core/client";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
@@ -102,14 +102,29 @@ export interface DecisionProps {
 }
 
 /** A line in pieces that fit on any screen, so a long command is not read at its first word. */
-const piecesOf = ({ render }: Must, line: string) =>
-  render ? [line] : (line.match(/[^\n]{1,80}\n?|\n/gu) ?? []);
+/** Only in a line of kitshn. A command is whatever the caller sends. */
+const linkOf = ({ mono }: Must, line: string) => (mono ? null : compareLink(line));
+const piecesOf = (must: Must, line: string) => {
+  if (must.render) return [line];
+  const link = linkOf(must, line);
+  return [...((link?.words ?? line).match(/[^\n]{1,80}\n?|\n/gu) ?? []), ...(link ? [link.url] : [])];
+};
 const pieceId = (must: Must, line: number, at: number, piece: string) =>
   JSON.stringify([must.title, line, at, piece]);
 function MustLine({ must, index }: { readonly must: Must; readonly index: number }) {
-  return piecesOf(must, must.lines[index]!).map((piece, at) => (
+  const line = must.lines[index]!;
+  const url = linkOf(must, line)?.url;
+  return piecesOf(must, line).map((piece, at) => (
     <span key={at} data-must={pieceId(must, index, at, piece)}>
-      {must.render ? must.render(piece) : piece}
+      {must.render ? (
+        must.render(piece)
+      ) : piece === url ? (
+        <a href={url} target="_blank" rel="noreferrer">
+          Compare on GitHub
+        </a>
+      ) : (
+        piece
+      )}
     </span>
   ));
 }

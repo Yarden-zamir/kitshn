@@ -50,6 +50,7 @@ import {
   MissingError,
   RunOnTargetSchema,
   SIGNED_IN_LINE,
+  signedInLevel,
   canUsePasskey,
   callerLeaves,
   cardTarget,
@@ -1383,35 +1384,23 @@ export function requestedWireEffects(
   return { headline, lines };
 }
 
-/** Whether `grant` gives its leaf more than it held: another way to the same access is no new access. */
-const widens = (graph: Graph, held: readonly Grant[], grant: Grant) =>
+/** Whether `grant` gives its leaf more than it held in `before`: another way to the same access is no new access. */
+const widens = (before: Graph, held: readonly Grant[], after: Graph, grant: Grant) =>
   !held.some(
     (each) =>
       each.leafId === grant.leafId &&
       LEVELS.indexOf(each.level) >= LEVELS.indexOf(grant.level) &&
       (each.ops === null || canonicalJson(each.ops) === canonicalJson(grant.ops)) &&
-      asksNoMore(graph, each, grant) &&
+      asksNoMore(before, each, after, grant) &&
       (each.endsAt === null || (grant.endsAt !== null && each.endsAt >= grant.endsAt)),
   );
 /** `asks` and `needsPasskey` only describe a combined Wire, so its exact requirements decide here. */
-function asksNoMore(graph: Graph, held: Grant, grant: Grant) {
-  const requirements = requirementsOf(graph, held);
+function asksNoMore(before: Graph, held: Grant, after: Graph, grant: Grant) {
+  const requirements = requirementsOf(before, held);
   return requirements
-    ? canonicalJson(requirements) === canonicalJson(requirementsOf(graph, grant) ?? null)
-    : (held.asks === null || approversOf(graph, grant).includes(held.asks)) &&
+    ? canonicalJson(requirements) === canonicalJson(requirementsOf(after, grant) ?? null)
+    : (held.asks === null || approversOf(after, grant).includes(held.asks)) &&
         (!held.needsPasskey || grant.needsPasskey);
-}
-
-/** The Wires that go with this change. History restores each of them, except the Wire of a connected app. */
-function droppedWires(graph: Graph, spec: AskSpec): readonly Wire[] {
-  const [from, to] = spec.requirements;
-  if (spec.op === "wire.delete") {
-    const wire = graph.wires.get(spec.wire as WireId);
-    return wire ? [wire] : [];
-  }
-  return from && (spec.op.endsWith(".delete") || (spec.op === "card.move" && !to))
-    ? (graph.wiresOn.get(targetKey(from)) ?? [])
-    : [];
 }
 
 /** What a change of the map does, as lines, and the access that it adds. */
@@ -1420,6 +1409,126 @@ export interface Proposal {
   readonly lines: readonly AskLine[];
   readonly gained: readonly { readonly endsAt: number | null }[];
 }
+
+/** The changes whose page compares the map before and after them. The others say what they do from their call. */
+export const COMPARES_MAP: ReadonlySet<string> = new Set([
+  "card.create",
+  "card.move",
+  "card.set_place",
+  "card.delete",
+  "room.move",
+  "room.turn_into_room",
+  "room.delete",
+  "organize.createRoomAndMove",
+  "change.undo",
+]);
+
+const isOnMap = (graph: Graph, on: Target) =>
+  on.targetKind === "room" ? graph.rooms.has(on.targetId) : graph.cards.has(on.targetId);
+/** The Room that something is in, or null for a top-level Room and for what is not on the map. */
+const roomOf = (graph: Graph, on: Target) =>
+  (on.targetKind === "room"
+    ? graph.rooms.get(on.targetId)?.parentRoomId
+    : graph.cards.get(on.targetId)?.roomId) ?? null;
+/** Who may open and use what, before a change and after it. Only the finished map shows that for each kind of change. */
+function mapEffects(before: Graph, after: Graph, op: string, now: number) {
+  const lines: AskLine[] = [];
+  const add = (text: string) => lines.push(line.change(text));
+  const gained: { readonly endsAt: number | null }[] = [];
+  const terms = (graph: Graph, wire: Wire | undefined) =>
+    canonicalJson(wire ? [wire, combinedRequirements(graph, wire.id) ?? null] : null);
+  /** Everything about a place itself that decides who gets in: where it is, its Wires and whom they reach. */
+  const access = (graph: Graph, on: Target) =>
+    canonicalJson([
+      isOnMap(graph, on),
+      roomOf(graph, on),
+      (graph.wiresOn.get(targetKey(on)) ?? [])
+        .map((wire) => terms(graph, wire) + [...leavesOf(graph, wire.who)].sort().join())
+        .sort(),
+    ]);
+  const places = [before, after].flatMap((graph): Target[] => [
+    ...[...graph.rooms.keys()].map(roomTarget),
+    ...[...graph.cards.keys()].map(cardTarget),
+  ]);
+  const changed = [...new Map(places.map((on) => [targetKey(on), on])).values()].filter(
+    (on) => access(before, on) !== access(after, on),
+  );
+  // A Wire that is new or gets other terms says all of itself below, once. One whose time is over gives nothing.
+  const written = [...after.wires.values()].filter(
+    (wire) => isActive(wire, now) && terms(before, before.wires.get(wire.id)) !== terms(after, wire),
+  );
+  const saysItself = new Set(written.map(({ id }) => id));
+  for (const on of changed) {
+    const was = isOnMap(before, on);
+    const is = isOnMap(after, on);
+    const room = roomOf(after, on);
+    const moves = was && is && roomOf(before, on) !== room;
+    const name = label(is ? after : before, on);
+    if (moves) add(`Move ${name} → ${room === null ? "top level" : label(after, roomTarget(room))}`);
+    if (moves && room === PRIVATE_ROOM_ID) add("Remove all direct Wires on this card.");
+    if (!was && op === "change.undo") add(`Bring back ${name}.`);
+    if (!is) add(`Delete ${name} and its direct Wires.`);
+    if (!is && on.targetKind === "card" && workloadDriver(before.cards.get(on.targetId)!) === "site")
+      lines.push(
+        line.final(
+          `Undo restores this Site for ${SITE_RETENTION_MS / 86_400_000} days. Then its data goes for good.`,
+        ),
+      );
+    const direct = (grant: Grant) => targetKey(grant.source.on) === targetKey(on);
+    // What the Room of a deleted Card gives stays, and a new Room opens nothing yet.
+    const inherits = is && (was || on.targetKind === "card");
+    const [held, next] = [before, after].map((graph) =>
+      isOnMap(graph, on)
+        ? effectiveAudience(graph, on, now).grants.filter(
+            (grant) => !saysItself.has(grant.source.wireId) && (inherits || direct(grant)),
+          )
+        : [],
+    ) as [Grant[], Grant[]];
+    const which = (grant: Grant) => (changed.length > 1 && !direct(grant) ? ` on ${name}` : "");
+    const without = (all: readonly Grant[], others: readonly Grant[]) => {
+      const same = new Set(others.map(canonicalJson));
+      return all.filter((grant) => !same.has(canonicalJson(grant)));
+    };
+    for (const grant of without(held, next))
+      add(`${showValue(nameOf(before, grant.leafId))} loses ${source(before, grant)}${which(grant)}`);
+    for (const grant of without(next, held)) {
+      const more = widens(before, held, after, grant);
+      if (more) gained.push(grant);
+      lines.push(
+        line[more && grant.leafId === EVERYONE_MEMBER_ID ? "open" : "change"](
+          `${showValue(nameOf(after, grant.leafId))} ${was ? "gains" : "inherits"} ${source(after, grant)}${which(grant)}`,
+        ),
+      );
+    }
+    // Whoever signs in has no Member, so no grant names them.
+    const signedIn = (graph: Graph) =>
+      on.targetKind === "card" ? signedInLevel(graph, on.targetId, now) : null;
+    const [had, has] = [signedIn(before), signedIn(after)];
+    if (had !== null && had !== has) add(`${KERNEL_SETS.signedIn.name} loses ${had} on ${name}`);
+    if (moves && on.targetKind === "room")
+      for (const card of after.cards.values())
+        if (card.roomId === on.targetId) add(`Also affects ${showValue(cardTitle(card))}`);
+  }
+  for (const { id, placeId } of after.cards.values()) {
+    const was = before.cards.get(id);
+    if (!was || was.placeId === placeId) continue;
+    const [from, to] = [was.placeId, placeId].map((at) =>
+      at === null ? "No machine" : label(after, cardTarget(at)),
+    );
+    add(`${from} → ${to}. Routing changes immediately. No release or data is copied.`);
+  }
+  for (const wire of written) {
+    const was = before.wires.get(wire.id);
+    if (was) add(previousWireEffect(before, was, "Replace"));
+    const terms = { ...wire, wireId: null };
+    lines.push(...requestedWireEffects(after, terms, combinedRequirements(after, wire.id)).lines);
+    gained.push(wire);
+  }
+  const gone = [...before.wires.values()].filter(({ id }) => !after.wires.has(id));
+  if (gone.some(({ who }) => isOAuth(before.members.get(who)))) lines.push(OAUTH_STAYS_OUT);
+  return { lines, gained };
+}
+const OAUTH_STAYS_OUT = line.final("Undo cannot give a connected app its access back.");
 
 /** What becomes of an app that turns into a Site on `place`. */
 export const moveLines = (
@@ -1432,99 +1541,30 @@ export const moveLines = (
   ...(from === "compose" ? [line.change("Keep the volumes.")] : []),
 ];
 
-/** The authority computes access changes from the same grants as the rule. A move to Private also drops direct Wires. */
 export function proposedEffects(
   ordinary: Graph,
   spec: AskSpec,
   now: number,
   /** The Wire of a `wire.set`, also when the approval does not end with it. */
   wireChange = spec.requestedWire,
+  /** The map with the change in it, for one that `COMPARES_MAP` names. */
+  finished?: Graph,
 ): Proposal {
   // The effects of a page (`pageAsk`) name what it adds and who can open it.
   if (spec.publish) return { lines: [], gained: [] };
   const graph = reviewGraph(ordinary);
   if (spec.share) return shareEffects(graph, spec.share);
-  const lines: AskLine[] = [];
-  const gained: Grant[] = [];
-  let headline: string | undefined;
+  const map = finished && mapEffects(graph, reviewGraph(finished), spec.op, now);
+  const lines: AskLine[] = [...(map?.lines ?? [])];
+  let headline = map && moves.has(spec.op) ? map.lines[0]?.text : undefined;
   const add = (...texts: string[]) => lines.push(...texts.map(line.change));
-  const lose = (before: readonly Grant[], after: readonly Grant[], suffix = "") => {
-    const same = new Set(after.map(canonicalJson));
-    for (const grant of before)
-      if (!same.has(canonicalJson(grant)))
-        add(`${showValue(nameOf(graph, grant.leafId))} loses ${source(graph, grant)}${suffix}`);
-  };
-  const gain = (before: readonly Grant[], after: readonly Grant[], verb: string, suffix = "") => {
-    const same = new Set(before.map(canonicalJson));
-    for (const grant of after) {
-      if (same.has(canonicalJson(grant))) continue;
-      const more = widens(graph, before, grant);
-      if (more) gained.push(grant);
-      lines.push(
-        line[more && grant.leafId === EVERYONE_MEMBER_ID ? "open" : "change"](
-          `${showValue(nameOf(graph, grant.leafId))} ${verb} ${source(graph, grant)}${suffix}`,
-        ),
-      );
-    }
-  };
-  const [from, to] = spec.requirements;
-  if (from && moves.has(spec.op)) {
-    const destination = to ?? roomTarget(PRIVATE_ROOM_ID);
-    const before = effectiveAudience(graph, from, now).grants;
-    const direct = before.filter((g) => targetKey(g.source.on) === targetKey(from));
-    const after = [...(to ? direct : []), ...effectiveAudience(graph, destination, now).grants];
-    const move = `${label(graph, from)} → ${spec.op === "room.turn_into_room" ? "top level" : label(graph, destination)}`;
-    headline = `Move ${move}`;
-    add(headline);
-    if (!to) add("Remove all direct Wires on this card.");
-    lose(before, after);
-    gain(before, after, "gains");
-    if (from.targetKind === "room")
-      for (const card of graph.cards.values())
-        if (card.roomId === from.targetId) add(`Also affects ${showValue(cardTitle(card))}`);
-  } else if (spec.op === "organize.createRoomAndMove") {
-    const parent =
-      spec.requirements.find((need) => need.targetKind === "room" && need.op === "room.create") ??
-      roomTarget(KITSHN_ROOM_ID);
-    const next = effectiveAudience(graph, parent, now).grants;
-    for (const need of spec.requirements) {
-      if (need.targetKind !== "card") continue;
-      const inherited = effectiveAudience(graph, need, now).grants.filter(
-        (g) => g.source.on.targetKind === "room",
-      );
-      add(`Move ${label(graph, need)} into the new Room. Keep direct Wires.`);
-      const suffix = ` on ${label(graph, need)}`;
-      lose(inherited, next, suffix);
-      gain(inherited, next, "gains", suffix);
-    }
-  } else if (spec.deploy?.transition) {
+  if (spec.deploy?.transition) {
     const move = spec.deploy.transition;
     lines.push(...moveLines(move, showValue(placeTitle(graph, move.toPlaceId))));
   } else if (spec.deploy) {
     add("Give the deployer permanent control of the new card.");
   } else if (spec.run)
     lines.push(line.final("Start a detached Job immediately. Approval cannot undo its effects."));
-  else if (spec.op === "card.delete" || spec.op === "room.delete") {
-    add("Remove the resource and its direct Wires.");
-    const card = from?.targetKind === "card" ? graph.cards.get(from.targetId) : undefined;
-    if (card && workloadDriver(card) === "site")
-      lines.push(
-        line.final(
-          `Undo restores this Site for ${SITE_RETENTION_MS / 86_400_000} days. Then its data goes for good.`,
-        ),
-      );
-    if (from)
-      for (const g of effectiveAudience(graph, from, now).grants)
-        if (targetKey(g.source.on) === targetKey(from))
-          add(`${showValue(nameOf(graph, g.leafId))} loses ${source(graph, g)}`);
-  } else if (spec.op === "card.create" && from) {
-    gain([], effectiveAudience(graph, from, now).grants, "inherits");
-  } else if (spec.op === "card.set_place" && from?.targetKind === "card" && to) {
-    const place = graph.cards.get(from.targetId)?.placeId;
-    add(
-      `${place ? label(graph, cardTarget(place)) : "No machine"} → ${label(graph, to)}. Routing changes immediately. No release or data is copied.`,
-    );
-  }
   if (wireChange) {
     const wire = requestedWireEffects(graph, wireChange);
     headline = wire.headline;
@@ -1537,10 +1577,9 @@ export function proposedEffects(
       const text = previousWireEffect(graph, wire, spec.op === "wire.delete" ? "Remove" : "Replace");
       if (spec.op === "wire.delete") headline = text;
       add(text);
+      if (spec.op === "wire.delete" && isOAuth(graph.members.get(wire.who))) lines.push(OAUTH_STAYS_OUT);
     }
   }
-  if (droppedWires(graph, spec).some((wire) => isOAuth(graph.members.get(wire.who))))
-    lines.push(line.final("Undo cannot give a connected app its access back."));
   // What a new app needs is what its approver holds. The repository gets none of it.
   // A release says in words what it does with that access.
   if (spec.requirements.length > 1 && !moves.has(spec.op) && !spec.newApp)
@@ -1550,7 +1589,11 @@ export function proposedEffects(
           `${need.level} on ${label(graph, need)} · ${need.op ?? "full level"}`,
         ),
       );
-  return { ...(headline === undefined ? {} : { headline }), lines, gained };
+  return {
+    ...(headline === undefined ? {} : { headline }),
+    lines,
+    gained: map?.gained ?? [],
+  };
 }
 
 export const UNCONFIRMED_JOB = "Start unconfirmed. Check Jobs before retrying.";

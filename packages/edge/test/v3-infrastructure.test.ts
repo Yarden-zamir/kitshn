@@ -376,11 +376,17 @@ it("keeps unconfirmed zones distinct from inactive zones and refuses attachment 
     restart();
     expect((await call(await change("attach"))).status).toBe(200);
     status.partial = true;
-    expect(await read()).toMatchObject({ zones: [{ observed: null }], zoneProblem: "partial" });
+    expect(await read()).toMatchObject({
+      zones: [{ installed: true, observed: true }, { observed: null }],
+      zoneProblem: "partial",
+    });
     status.zoneError = true;
-    expect(await read()).toMatchObject({ zones: [{ observed: null }], zoneProblem: "unavailable" });
+    expect(await read()).toMatchObject({
+      zones: [{ installed: true, observed: true }, { observed: null }],
+      zoneProblem: "unavailable",
+    });
     status.zoneError = status.partial = false;
-    expect(await read()).toMatchObject({ zones: [{ observed: true }] });
+    expect(await read()).toMatchObject({ zones: [{ installed: true, observed: true }, { observed: true }] });
   }));
 
 it("reports the binding alone to a member even without an upload receipt", () =>

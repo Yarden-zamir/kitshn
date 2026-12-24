@@ -67,6 +67,7 @@ import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { readAllNeed } from "../plugins/stores.ts";
 import { RequirementSchema, requirementsText } from "./asks.ts";
+import { checkView } from "./commit-checks.ts";
 import { decodeOr } from "./decode.ts";
 import { executionContext, jobAudience, runOfJob, type Broadcast } from "./events.ts";
 import { httpActionGrants, runHttpCheck, type HttpActionRuntime } from "./http-action.ts";
@@ -809,25 +810,36 @@ function planOf(
       if (job === null) throw new OpFailure("not-found", `Card ${card.id} has no Job ${input.jobId}.`);
       if (job.placeId === null) throw invalid(`The Job ${job.id} runs on no machine.`);
       if (job.placeId === PLACE_EDGE_ID) {
-        // An `http` Action: the call ended inside the Worker, and its summary is all of its output.
-        if (op !== "jobs.output") throw invalid(`The Job ${job.id} ran in kitshn itself: it has no process.`);
+        // An `http` Action: the call ended inside the Worker, and its summary is all of its output. A run of GitHub
+        // Actions keeps its log there, and a stop cancels it there.
+        const run = runOfJob(job.id);
+        const check = run === null ? null : checkView(sql, run.deliveryId);
+        if (op === "jobs.attach" || (op === "jobs.stop" && check === null))
+          throw invalid(`The Job ${job.id} ran in kitshn itself: it has no process.`);
         const requirements: readonly Requirement[] =
           job.caller === caller.memberId && caller.memberId !== EVERYONE_MEMBER_ID
             ? []
             : [need(card.id, def.level, op)];
-        const from = (input as ExecOpInput<"jobs.output">).from;
+        const from = op === "jobs.output" ? (input as ExecOpInput<"jobs.output">).from : 0;
+        const read = typeof from === "number" ? from : from.out;
+        const out = check === null || read > 0 ? "" : `${check.title}\n${check.url ?? ""}\n`;
         return {
           op,
           requirements,
           text: textOf(input, card, [need(card.id, def.level, op)]),
           bound: input,
-          read: true,
-          lowersAccess: false,
+          read: op === "jobs.output",
+          lowersAccess: op === "jobs.stop",
           runsOnApproval: null,
           session: null,
           check: () => {},
-          write: () => {},
-          finish: async () => ({ out: "", err: "", next: from, done: true }),
+          write: () => {
+            if (op === "jobs.stop") stopRun(plugins, job.id, now);
+          },
+          finish: async () =>
+            op === "jobs.stop"
+              ? {}
+              : { out, err: "", next: { out: read + out.length, err: 0 }, done: job.endedAt !== null },
         };
       }
       const runtime = machines();

@@ -1,8 +1,10 @@
 import {
+  KERNEL_SETS,
   KITSHN_ROOM_ID,
   mapOperations,
   type MemberId,
   type RequestAction,
+  type SubscriptionSpec,
   type WireRequirement,
 } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
@@ -16,6 +18,7 @@ import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts
 import { Sessions } from "../src/v3/identity/session.ts";
 import { askNames } from "../src/v3/kernel/ask-names.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { EventEngine } from "../src/v3/kernel/pubsub.ts";
 import {
   NO_ASK_HINT,
   renderCardText,
@@ -706,6 +709,63 @@ test("names a Room and a person only when both people may see them", async (f) =
   const hidden = says(pending(await call("card.move", move)));
   expect(hidden.effects.join("\n")).not.toContain("Rob");
   expect(hidden.text).toContain("Apple");
+  // Rob gets in only once the Card is there, through the Room around it, which Jo does not see either.
+  f.sql.exec("UPDATE cards SET room_id='empty' WHERE id='apple'");
+  f.sql.exec("UPDATE wires SET target_id='corner' WHERE id='jo-shed'");
+  const gains = says(pending(await call("card.move", { ...move, toRoomId: "corner" }))).effects.join("\n");
+  expect(gains).toMatch(/repo gains .* on garden/);
+  expect(gains).not.toMatch(/Rob|Garden/);
+});
+
+test("runs nothing when the finished map is not the one that both people read about", async (f) => {
+  const { call, yes, says } = await twoPeople(f);
+  store.putCard(f.sql, {
+    ...store.getCard(f.sql, "apple")!,
+    placeId: "place-edge",
+    capabilities: {
+      workload: { version: 1, config: { driver: "site" }, grantedBy: null },
+      data: { version: 1, config: { uploads: { enabled: true, create: "view" } }, grantedBy: null },
+    },
+  });
+  store.putWire(f.sql, {
+    ...f.grant,
+    id: "all",
+    who: "everyone",
+    targetId: "shed",
+    level: "view",
+    asks: null,
+    needsPasskey: false,
+  });
+  const move = { cardId: "apple", toRoomId: "shed" };
+  const id = pending(await call("card.move", move));
+  expect(says(id).effects.join("\n")).not.toContain("can start");
+  expect([yes("owner", id), yes("jo", id)]).toEqual([true, true]);
+  // Strangers could now start this command too. No Wire and no Card changed, so only the run itself can tell.
+  new EventEngine(f.storage).putSubscription(
+    "sorts",
+    member("owner"),
+    {
+      on: "site.uploaded",
+      where: { subject: "apple" },
+      runOn: "box",
+      handler: { kind: "command", run: "sort-files" },
+    } as SubscriptionSpec,
+    now,
+    now,
+  );
+  const before = f.count("changes");
+  expect(await call("card.move", move)).toMatchObject({
+    ok: false,
+    error: { message: expect.stringMatching(/decides on changed.*Send it again/) },
+  });
+  expect(f.count("changes")).toBe(before);
+  expect(store.getCard(f.sql, "apple")?.roomId).toBe("garden");
+  // The same call asks again, and its page says the command.
+  const next = pending(await call("card.move", move));
+  expect(next).not.toBe(id);
+  expect(says(next).effects.join("\n")).toContain(
+    "Anyone on the internet can start a command on box that you cannot read",
+  );
 });
 
 test("a request ends when its icon is gone, for two approvers and for one", async ({
@@ -787,4 +847,198 @@ test("a text names a Card only to people who see it, and shows nothing when nobo
     "vault",
     "owner",
   ]);
+});
+
+/** The same map where one or two people say yes. */
+async function people(f: Awaited<ReturnType<typeof setup>>, count: number) {
+  const { call, yes, says } = await twoPeople(f);
+  const one = { ...f.grant, id: "one", who: "svc", targetId: KITSHN_ROOM_ID, needsPasskey: false } as const;
+  if (count === 1) store.putWire(f.sql, { ...one, asks: "owner" });
+  const send = (op: string, args: unknown, requestId?: string) =>
+    call(op, args, count === 1 ? "svc" : "sam", requestId);
+  const page = (id: string): readonly string[] =>
+    count === 2
+      ? says(id).effects
+      : JSON.parse(f.sql.exec<{ spec: string }>("SELECT spec FROM asks WHERE id=?", id).one().spec).effects;
+  const approveAll = async (id: string) => {
+    if (count === 2) expect([yes("owner", id), yes("jo", id)]).toEqual([true, true]);
+    else {
+      const answer = { answer: "approve", duration: "once", targetScope: "card", opScope: "op", askId: id };
+      expect(await call("ask.answer", answer, "owner")).toMatchObject({ ok: true });
+    }
+  };
+  /** The next request after an approval that no longer fits. Several people read that it ended first. */
+  const anew = async (op: string, args: unknown, requestId?: string) => {
+    if (count === 2)
+      expect(await send(op, args, requestId)).toMatchObject({
+        error: { message: expect.stringMatching(/decides on changed.*Send it again/) },
+      });
+    return pending(await send(op, args, requestId));
+  };
+  const own = async (op: string, args: unknown) => {
+    const done = await call(op, args, "owner");
+    if (!("data" in done)) throw Error(JSON.stringify(done));
+    return (done.data as { changeId: string }).changeId;
+  };
+  return { send, page, approveAll, anew, own };
+}
+const share = (f: Awaited<ReturnType<typeof setup>>, id: string, more: object) =>
+  store.putWire(f.sql, { ...f.grant, id, level: "view", asks: null, needsPasskey: false, ...more } as never);
+const site = (f: Awaited<ReturnType<typeof setup>>, uploads: object | null) =>
+  store.putCard(f.sql, {
+    ...store.getCard(f.sql, "apple")!,
+    placeId: "place-edge",
+    capabilities: {
+      workload: { version: 1, config: { driver: "site" }, grantedBy: null },
+      ...(uploads && { data: { version: 1, config: { uploads: { ...uploads } }, grantedBy: null } }),
+    },
+  });
+const TO_SHED = { cardId: "apple", toRoomId: "shed" };
+
+for (const count of [1, 2]) {
+  const by = count === 1 ? "one person" : "two people";
+  for (const requestId of [undefined, "mine"])
+    test(`undoes notes and settings once, after ${by}${requestId ? ", by its request ID" : ""}`, async (f) => {
+      const { send, approveAll, own } = await people(f, count);
+      const keys = (allowInPreviews: boolean) => ({
+        cardId: "apple",
+        capability: "values_meta",
+        config: { allowInPreviews },
+      });
+      await own("card.set_capability", keys(true));
+      for (const changeId of [
+        await own("card.set_data", { cardId: "apple", notes: "ripe" }),
+        await own("card.set_capability", keys(false)),
+      ]) {
+        const id = requestId && requestId + changeId;
+        const asked = pending(await send("change.undo", { changeId }, id));
+        await approveAll(asked);
+        expect(await send("change.undo", { changeId }, id)).toMatchObject({ ok: true });
+      }
+      expect(store.getCard(f.sql, "apple")).toMatchObject({
+        notes: "",
+        capabilities: { values_meta: { config: { allowInPreviews: true } } },
+      });
+    });
+
+  const outdated = {
+    "a Card arrived in the Room": async (f: Awaited<ReturnType<typeof setup>>, own: Own) => {
+      const changeId = await own("room.turn_into_room", { roomId: "corner" });
+      return {
+        call: ["change.undo", { changeId }] as const,
+        meanwhile: () => own("card.create", { ...changes["card.create"], roomId: "corner" }),
+        says: "Also affects Pear",
+      };
+    },
+    "somebody switched uploads on": async (f: Awaited<ReturnType<typeof setup>>) => {
+      site(f, null);
+      share(f, "all", { targetId: "shed", who: "everyone" });
+      return {
+        call: ["card.move", TO_SHED] as const,
+        meanwhile: () => site(f, { enabled: true, create: "view" }),
+        says: "Anyone on the internet can upload files to Apple",
+      };
+    },
+    "somebody joined the group": async (f: Awaited<ReturnType<typeof setup>>, own: Own) => {
+      if (count === 2) return null;
+      store.putMember(f.sql, { id: "crew", kind: "set", body: { name: "Crew" } });
+      store.addMemberEdge(f.sql, "crew", "repo");
+      share(f, "crews", { targetKind: "card", targetId: "apple", who: "crew" });
+      const changeId = await own("wire.delete", { wireId: "crews" });
+      return {
+        call: ["change.undo", { changeId }] as const,
+        meanwhile: () => store.addMemberEdge(f.sql, "crew", "jo"),
+        says: "Current recipients (2)",
+      };
+    },
+  };
+  type Own = Awaited<ReturnType<typeof people>>["own"];
+  for (const [why, prepare] of Object.entries(outdated))
+    test(`runs nothing that ${by} did not read about: ${why}`, async (f) => {
+      const { page, send, approveAll, anew, own } = await people(f, count);
+      const made = await prepare(f, own);
+      if (!made) return;
+      const [op, args] = made.call;
+      const id = pending(await send(op, args, "mine"));
+      expect(page(id).join("\n")).not.toContain(made.says);
+      await Promise.resolve(made.meanwhile());
+      await approveAll(id);
+      const before = f.count("changes");
+      // The same request ID starts anew, because nothing of the first run stayed.
+      const next = await anew(op, args, "mine");
+      expect(f.count("changes")).toBe(before);
+      expect(next).not.toBe(id);
+      expect(page(next).join("\n")).toContain(made.says);
+      await approveAll(next);
+      expect(await send(op, args, "mine")).toMatchObject({ ok: true });
+      expect(f.count("changes")).toBe(before + 1);
+    });
+
+  test(`says to ${by} what an upload starts in the new Room, also for a Site that is public already`, async (f) => {
+    const { page, send, approveAll } = await people(f, count);
+    site(f, { enabled: true, create: "view" });
+    share(f, "all", { targetKind: "card", targetId: "apple", who: "everyone" });
+    const handler = { kind: "command", run: "sort-files" };
+    new EventEngine(f.storage).putSubscription(
+      "sorts",
+      member("owner"),
+      {
+        on: "site.uploaded",
+        where: { subject: { room: "shed" } },
+        runOn: "box",
+        handler,
+      } as SubscriptionSpec,
+      now,
+      now,
+    );
+    const id = pending(await send("card.move", TO_SHED));
+    expect(page(id).join("\n")).toMatch(/Anyone on the internet can start .* on box/);
+    await approveAll(id);
+    expect(await send("card.move", TO_SHED)).toMatchObject({ ok: true });
+  });
+
+  test(`says to ${by} that whoever signs in loses a Site`, async (f) => {
+    const { page, send } = await people(f, count);
+    site(f, null);
+    share(f, "login", { targetKind: "card", targetId: "apple", who: KERNEL_SETS.signedIn.id });
+    for (const [op, args] of [
+      ["card.delete", { cardId: "apple" }],
+      ["card.move", { cardId: "apple", toRoomId: "private" }],
+    ] as const)
+      expect(page(pending(await send(op, args)))).toContain("Anyone who signs in loses view on Apple");
+  });
+}
+
+test("says nothing about access when Undo brings back a share whose time is over", async (f) => {
+  const { page, send, own } = await people(f, 1);
+  share(f, "old", { targetKind: "card", targetId: "apple", who: "repo", endsAt: now - 1000 });
+  const id = pending(await send("change.undo", { changeId: await own("wire.delete", { wireId: "old" }) }));
+  expect(page(id).join("\n")).not.toMatch(/gains|recipients/);
+  expect(f.sql.exec("SELECT json_extract(spec,'$.access') AS a FROM asks WHERE id=?", id).one()["a"]).toBe(
+    "none",
+  );
+});
+
+test("runs a new Room with several shares, whose ids are others with each try", async (f) => {
+  const { send, approveAll } = await people(f, 1);
+  for (let turn = 0; turn < 6; turn++) {
+    const wires = ["jo", "repo", "sam", "owner"].map((who) => ({
+      who,
+      level: "view",
+      ops: null,
+      needsPasskey: false,
+      asks: "owner",
+      endsAt: null,
+    }));
+    const room = {
+      ...samples["organize.createRoomAndMove"],
+      requestId: crypto.randomUUID(),
+      name: "Room " + turn,
+      parentRoomId: null,
+      cards: [],
+      wires,
+    };
+    await approveAll(pending(await send("organize.createRoomAndMove", room)));
+    expect(await send("organize.createRoomAndMove", room)).toMatchObject({ ok: true });
+  }
 });

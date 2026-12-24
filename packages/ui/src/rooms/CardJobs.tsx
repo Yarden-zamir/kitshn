@@ -4,7 +4,7 @@
 // too) and exit code, its output in the Session viewer, and Attach and Stop where the viewer may use them.
 import type { Card, CardId, Graph, JobId, JobView, MemberId } from "@kitshn/core/client";
 import { ASK_RECOVERY_LIMIT, formatDoDraft, type DoDraft } from "@kitshn/core/client";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { OpTransportError, type PluginOpResult } from "../lib/op.ts";
 import { BACKGROUND, resultNotice } from "../lib/plugin-op.ts";
 import { grantOf, type StreamSource } from "../lib/stream.ts";
@@ -602,6 +602,8 @@ export interface CardJobsProps {
   /** The Job whose output shows, such as the one that an Action just started. */
   readonly open: JobId | null;
   readonly onOpen: (jobId: JobId | null) => void;
+  /** The Job that a link opened, so its output scrolls into view. */
+  readonly linked?: JobId | null;
   /** A stop changed the list. */
   readonly onChanged: () => void;
   /** The Jobs that the list shows; the rest show elsewhere (the Deployments of an app card). Default: every Job. */
@@ -616,7 +618,7 @@ export function CardJobs(props: CardJobsProps) {
   // A Job that an Action just started is not in the list yet: its caller is the viewer, who needs no gate.
   const gate =
     openJob === null ? ALLOW : jobGate(graph, viewer, card, openJob, outputOp(openJob), now, gateOptions);
-  const view = openJob === null || isActiveJob(openJob) ? "live" : "spool";
+  const view = openJob === null || outputOp(openJob) === "jobs.attach" ? "live" : "spool";
   /** What the viewer opened. When a live Job ends, its spool follows by itself, so that read never prompts. */
   const [opened, setOpened] = useState({ open, view });
   if (opened.open !== open) setOpened({ open, view });
@@ -640,6 +642,7 @@ export function CardJobs(props: CardJobsProps) {
           job={openJob}
           gate={gate}
           interactive={opened.view === view}
+          linked={props.linked === open}
           onClose={() => onOpen(null)}
           cardId={card.id}
         />
@@ -705,7 +708,7 @@ function JobRow({
         <div className="card-panel-row">
           {canOpen && (
             <Button size="sm" onClick={() => onOpen(job.jobId)}>
-              {live ? "Attach" : "Output"}
+              {outputOp(job) === "jobs.attach" ? "Attach" : "Output"}
             </Button>
           )}
           {canStopIt && (
@@ -732,6 +735,7 @@ export function JobOutput({
   job,
   gate,
   interactive = true,
+  linked = false,
   onClose,
 }: Pick<CardJobsProps, "source"> & {
   readonly cardId: CardId;
@@ -742,11 +746,20 @@ export function JobOutput({
   readonly gate: Gate;
   /** False: no click opened this output. */
   readonly interactive?: boolean;
+  /** A link opened it, and the panel starts above it. */
+  readonly linked?: boolean;
   readonly onClose: () => void;
 }) {
+  const place = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // Only the panel: `scrollIntoView` would move the whole map under it.
+    const panel = linked ? place.current?.closest(".panel-body") : null;
+    if (panel)
+      panel.scrollTop += place.current!.getBoundingClientRect().top - panel.getBoundingClientRect().top;
+  }, [linked]);
   const [streams] = useState(() => {
     const streamOf = (opts: Parameters<JobsSource["attach"]>[3]): StreamSource =>
-      job === null || isActiveJob(job)
+      job === null || outputOp(job) === "jobs.attach"
         ? attachStream(source, cardId, jobId, opts)
         : spoolStream(source, cardId, job, opts);
     return {
@@ -756,7 +769,7 @@ export function JobOutput({
     };
   });
   return (
-    <div className="job-output">
+    <div className="job-output" ref={place}>
       <div className="card-panel-row">
         <span className="label">Output</span>
         <span className="mono clip grow">{job?.summary ?? jobId}</span>

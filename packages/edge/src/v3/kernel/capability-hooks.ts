@@ -68,8 +68,8 @@ export function checkWorkerScriptClaim(
 ): void {
   const script = config?.["driver"] === "cf-worker" ? config["script"] : undefined;
   if (typeof script !== "string") return;
-  const other = sqlWorkerScriptOwners(sql)(script).find((owner) => owner !== cardId);
-  if (other !== undefined) throw new CapabilityError(`The Worker script ${script} belongs to card ${other}.`);
+  const taken = sqlWorkerScriptOwners(sql)(script).some((owner) => owner !== cardId);
+  if (taken) throw new CapabilityError(`The Worker script ${script} belongs to another Card.`);
 }
 
 /** A workload runs only where its driver can run (`workloadPlaceProblem`). */

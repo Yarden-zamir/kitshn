@@ -73,6 +73,9 @@ import type { JWTPayload } from "jose";
  *
  * Minor 4.15 puts the `files` of a run into the GitHub release of its tag. A run waits for a daemon that can do this too.
  *
+ * Minor 4.16 takes the commit of an annotated tag as the `sha` of its event. Daemon 4.15 compares that with the object of
+ * the tag, so it would publish none. It also sends the end of the log for the check of the commit (`printed`).
+ *
  * Minor 4.17 passes the calls of hooks, op buttons and notifications of its Sites on to kitshn. A Site with such a
  * feature waits for a daemon that can do this (`speaksSiteCalls`).
  */
@@ -102,8 +105,8 @@ function atLeast(protocol: string, major: number, minor: number): boolean {
   );
 }
 
-/** Whether a daemon that named `protocol` runs the command of an event as a Job, and publishes its files (4.15 or later). */
-export const speaksEventJobs = (protocol: string) => atLeast(protocol, 4, 15);
+/** Whether a daemon that named `protocol` runs the command of an event as a Job, and publishes its files, also of an annotated tag (4.16 or later). */
+export const speaksEventJobs = (protocol: string) => atLeast(protocol, 4, 16);
 
 /** Whether a daemon that named `protocol` serves a Site with hooks, op buttons, webhooks, notifications or crons (4.17). */
 export const speaksSiteCalls = (protocol: string) => atLeast(protocol, 4, 17);

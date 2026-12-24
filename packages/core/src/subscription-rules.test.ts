@@ -3,16 +3,16 @@ import { EVENT_TYPES, eventFields } from "./events.ts";
 import {
   TEMPLATE_FIELDS,
   eventInput,
+  matchesEvent,
+  startsNothing,
   subscriptionShapeProblems,
   type SubscriptionShape,
 } from "./subscription-rules.ts";
 
-const fallbackOf = (input: Record<string, unknown>): SubscriptionShape => ({
+const dispatchOf = (input: Record<string, unknown>): SubscriptionShape => ({
   on: "github.pr_synced",
   where: {},
-  runOn: "mac",
-  handler: { kind: "command" },
-  fallback: { when: "untrusted-fork", op: "github.dispatch", input },
+  handler: { kind: "op", op: "github.dispatch", input },
 });
 
 describe("{event.<field>} in an op input", () => {
@@ -22,14 +22,14 @@ describe("{event.<field>} in an op input", () => {
       workflow: "pr.yml",
       inputs: { pr: "{event.pr}", sha: "{event.headSha}" },
     };
-    expect(subscriptionShapeProblems(fallbackOf(input))).toEqual([]);
+    expect(subscriptionShapeProblems(dispatchOf(input))).toEqual([]);
     for (const field of ["headRef", "author", "action", "nope"])
-      expect(subscriptionShapeProblems(fallbackOf({ inputs: { x: `ref {event.${field}}` } }))).toEqual([
-        { path: "fallback.input.inputs.x", message: expect.stringContaining(`{event.${field}}`) },
+      expect(subscriptionShapeProblems(dispatchOf({ inputs: { x: `ref {event.${field}}` } }))).toEqual([
+        { path: "handler.input.inputs.x", message: expect.stringContaining(`{event.${field}}`) },
       ]);
     // tag is safe, but github.pr_synced has none.
-    expect(subscriptionShapeProblems(fallbackOf({ tags: ["{event.tag}"] }))[0]?.path).toBe(
-      "fallback.input.tags.0",
+    expect(subscriptionShapeProblems(dispatchOf({ tags: ["{event.tag}"] }))[0]?.path).toBe(
+      "handler.input.tags.0",
     );
     expect(
       subscriptionShapeProblems({
@@ -80,5 +80,60 @@ describe("{event.<field>} in an op input", () => {
     ).toEqual({ cardId: "repo-1", inputs: { pr: "7", sha: "abc", ref: "{event.headRef}" }, n: 3 });
     expect(eventInput({ pr: "{event.pr}" }, { pr: { number: 7 } })).toEqual({ pr: "{event.pr}" });
     expect(eventInput({ place: "on {event.placeId}" }, { placeId: null })).toEqual({ place: "on " });
+    expect(eventInput({ tag: "{event.tag}" }, { sha: "abc" })).toEqual({ tag: "" });
+  });
+});
+
+describe("where.match", () => {
+  it.each([
+    ["release/*", "release/1.2", true],
+    ["release/*", "release/", true],
+    ["release/*", "prerelease/1", false],
+    ["*-rc", "v1-rc", true],
+    ["v*.*-rc", "v1.2-rc", true],
+    ["v*.*-rc", "v1-rc", false],
+    ["a*a", "a", false],
+    ["*", "main", true],
+    ["main", "main", true],
+    ["main", "main2", false],
+    ["v1.2", "v1x2", false],
+  ])("%s takes %s: %s", (wanted, name, takes) => {
+    for (const field of ["branch", "tag", "baseRef", "headRef"])
+      expect(matchesEvent({ [field]: wanted }, { [field]: name })).toBe(takes);
+  });
+  it("takes * only in the name of a branch or a tag, and needs every field", () => {
+    expect(matchesEvent({ collection: "a*" }, { collection: "ab" })).toBe(false);
+    expect(matchesEvent({ collection: "a*" }, { collection: "a*" })).toBe(true);
+    expect(matchesEvent({ branch: "*", pusher: "ann" }, { branch: "main", pusher: "bo" })).toBe(false);
+    expect(matchesEvent({ branch: "*" }, {})).toBe(false);
+    expect(matchesEvent(undefined, {})).toBe(true);
+  });
+});
+
+describe("the pull request of a stranger", () => {
+  const pull = (data: object) => ({ type: "github.pr_synced" as const, data });
+  it("starts nothing, whatever runs it", () => {
+    for (const kind of ["command", "recipe", "op"] as const) {
+      expect(startsNothing({ kind }, pull({ trusted: false, fork: true }))).toBe(true);
+      expect(startsNothing({ kind }, pull({ fork: false }))).toBe(true);
+      expect(startsNothing({ kind }, pull({ trusted: true, fork: false }))).toBe(false);
+    }
+    // No branch of the repo holds the code of a fork, so no machine could check it out.
+    expect(startsNothing({ kind: "command" }, pull({ trusted: true, fork: true }))).toBe(true);
+    expect(startsNothing({ kind: "op" }, pull({ trusted: true, fork: true }))).toBe(false);
+  });
+});
+
+describe("fallback", () => {
+  const command = { on: "github.pushed", where: {}, runOn: "mac", handler: { kind: "command" } } as const;
+  const of = (more: object) =>
+    subscriptionShapeProblems({ ...command, fallback: "mac.yml", ...more } as SubscriptionShape).map(
+      ({ path }) => path,
+    );
+  it("is for a command that builds a commit, and never waits for a machine", () => {
+    for (const on of ["github.pushed", "github.tagged", "github.pr_synced"]) expect(of({ on })).toEqual([]);
+    expect(of({ on: "job.ended" })).toEqual(["fallback"]);
+    expect(of({ handler: { kind: "op", op: "github.dispatch" }, runOn: undefined })).toEqual(["fallback"]);
+    expect(of({ catchUp: true })).toEqual(["catchUp"]);
   });
 });

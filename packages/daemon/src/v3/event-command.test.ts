@@ -1,5 +1,6 @@
 // A command of an event with real git repositories and real job-shims: which commit it gets, who gets keys, and what
 // becomes of it when its daemon or its lease goes.
+import type { Printed } from "@kitshn/core";
 import type { JobId } from "@kitshn/core/client";
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -55,7 +56,9 @@ function world(remote: string, runner: Runner = bunRunner, publish: Publish = no
   ) => {
     runs += 1;
     const id = `d${runs}_1` as JobId;
+    let printed: Printed | null = null;
     const end = handler({
+      printed: (said: Printed) => void (printed = said),
       lease: {
         deliveryId: `d${runs}`,
         attempt: 1,
@@ -82,7 +85,7 @@ function world(remote: string, runner: Runner = bunRunner, publish: Publish = no
         return { fullName: "acme/shop", token: "wr1te", expiresAt: "x" };
       },
     } as unknown as HandlerRun);
-    return { id, end, log: () => jobs.output(id, { out: 0, err: 0 }, 10_000).out };
+    return { id, end, printed: () => printed, log: () => jobs.output(id, { out: 0, err: 0 }, 10_000).out };
   };
   const left = () => (existsSync(join(data, "event-runs")) ? readdirSync(join(data, "event-runs")) : []);
   return { data, jobs, reports, start, left };
@@ -131,6 +134,33 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
       });
       await other.end;
       expect(other.log()).toBe(`${process.env["HOME"]}\nsha=\n`);
+    },
+    SHIM.timeout,
+  );
+
+  it(
+    "gives the commit the end of its masked log and its notes, and only an event of a commit has them",
+    async () => {
+      const repo = source();
+      const { start } = world(repo.dir);
+      const run = start(
+        "github.pushed",
+        pushed(repo.main, "main"),
+        'echo "at $PWD/src/a.ts with $API_KEY in $HOME"; echo "::error file=$PWD/src/a.ts,line=3::$API_KEY is wrong" >&2; exit 4',
+        { secrets: { API_KEY: "s3cret-value" } },
+      );
+      expect(await run.end).toEqual({ ...passed, code: 4 });
+      const { log, notes } = run.printed()!;
+      expect(log.split("\n").toSorted()).toEqual([
+        "::error file=src/a.ts,line=3::[secret] is wrong",
+        "at src/a.ts with [secret] in ~",
+      ]);
+      expect(notes).toEqual([
+        { level: "failure", path: "src/a.ts", startLine: 3, endLine: 3, message: "[secret] is wrong" },
+      ]);
+      const other = start("job.ended", {}, "echo hello");
+      await other.end;
+      expect(other.printed()).toBeNull();
     },
     SHIM.timeout,
   );
@@ -268,13 +298,12 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
       const { start, left } = world(
         repo.dir,
         bunRunner,
-        async ({ folder, files, tag, sha, commit, token, holds }) => {
+        async ({ folder, files, tag, commit, token, holds }) => {
           pid = Number(readFileSync(join(folder, "pid"), "utf8"));
           await until(() => gone(pid), "the end of what the command left", SHIM.waitMs);
           steps.push(
-            `publish ${files.join()} of ${tag} ${sha} ${readFileSync(join(folder, "app.dmg"), "utf8")}`,
+            `publish ${files.join()} of ${tag} ${commit} ${readFileSync(join(folder, "app.dmg"), "utf8")}`,
           );
-          expect(commit).toBe(repo.main);
           expect(await holds()).toBe(true);
           await token();
           return { url: "https://github.com/x", files: [{ name: "app.dmg", size: 4 }] };
@@ -288,10 +317,10 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
         release: { url: "https://github.com/x", files: [{ name: "app.dmg", size: 4 }] },
       });
       expect(pid).toBeGreaterThan(0);
-      // The release compares the tag with what the event named, which is the object of an annotated tag.
+      // The commit behind the annotated tag.
       expect(steps).toEqual([
         "the time of the command stops",
-        `publish *.dmg of v1 ${repo.tag} dmg `,
+        `publish *.dmg of v1 ${repo.main} dmg `,
         "token",
       ]);
       expect(run.log()).not.toContain("wr1te");

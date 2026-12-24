@@ -14,9 +14,7 @@ export interface ReleaseJob {
   readonly folder: string;
   readonly files: readonly string[];
   readonly tag: string;
-  /** What the tag named when the run started: a commit, or the object of an annotated tag. */
-  readonly sha: string;
-  /** The commit that was built. */
+  /** The commit that was built, which the tag must still name. */
   readonly commit: string;
   /** A short-lived token that may write the contents of this one repo. */
   readonly token: () => Promise<NonNullable<Credentials["repo"]>>;
@@ -161,7 +159,7 @@ export function releasePublisher({
   retryMs = RETRY_MS,
   idleMs = IDLE_MS,
 }: PublishOptions = {}): Publish {
-  return async ({ folder, files, tag, sha, commit, token, holds, signal }) => {
+  return async ({ folder, files, tag, commit, token, holds, signal }) => {
     /** One step, with a few more tries while the fault may pass. */
     const tries = async <T>(step: () => Promise<T>): Promise<T> => {
       for (let tried = 0; ; tried++) {
@@ -284,9 +282,15 @@ export function releasePublisher({
     const release = async () => {
       const path = tag.split("/").map(encodeURIComponent).join("/");
       const ref = await call("GET", `/git/ref/tags/${path}`).catch(missing);
-      const now = isRecord(ref) && isRecord(ref["object"]) ? ref["object"]["sha"] : null;
+      const named = (answer: unknown) =>
+        isRecord(answer) && isRecord(answer["object"]) ? answer["object"] : null;
+      let object = named(ref);
+      // An annotated tag is an object of its own, and names the commit.
+      while (object?.["type"] === "tag")
+        object = named(await call("GET", `/git/tags/${String(object["sha"])}`));
+      const now = object?.["sha"] ?? null;
       // GitHub would make a missing tag again, on the default branch.
-      if (now !== sha)
+      if (now !== commit)
         throw new Problem(
           `The build passed, but the tag ${tag} ${now === null ? "is gone" : "names another commit now"}, so nothing went into its release.`,
         );

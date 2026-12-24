@@ -37,7 +37,6 @@ export interface UploadRun {
     | { readonly kind: "recipe"; readonly export: string }
     | { readonly kind: "op"; readonly op: string };
   readonly runOn?: SubscriptionSpec["runOn"] | undefined;
-  readonly fallback?: { readonly when: string; readonly op: string } | undefined;
 }
 /** What decides about a handler that stands on the map. */
 export interface UploadHandler extends UploadRun {
@@ -72,7 +71,9 @@ export type StartChange =
       };
     };
 
-function after(graph: Graph, change: StartChange): Graph {
+/** `change`: also the finished map itself. */
+function after(graph: Graph, change: StartChange | Graph): Graph {
+  if ("cards" in change) return change;
   if ("uploads" in change) {
     const { cardId, create, maxTotalBytes } = change.uploads;
     const card = graph.cards.get(cardId as CardId);
@@ -139,7 +140,7 @@ function reached(graph: Graph, now: number, unlimited: boolean): Map<CardId, Str
 export function openUploads(
   graph: Graph,
   now: number,
-  change?: StartChange,
+  change?: StartChange | Graph,
   unlimited = false,
 ): ReadonlyMap<CardId, Strangers> {
   const before = reached(graph, now, unlimited);
@@ -187,15 +188,26 @@ export function strangersStart<H extends UploadHandler>(
   now: number,
   /** Runs only when strangers can upload: it reads the database. */
   handlers: () => readonly H[],
-  change?: StartChange,
+  change?: StartChange | Graph,
 ): readonly StrangerStart<H>[] {
-  const sites = openUploads(graph, now, change);
+  const next = change ? after(graph, change) : graph;
+  const sites = reached(next, now, false);
   if (sites.size === 0) return [];
   const uploads = handlers().filter(({ on }) => on === "site.uploaded");
-  return [...sites].flatMap(([cardId, who]) =>
-    uploads
-      .filter((handler) => startsFrom(graph, graph.cards.get(cardId)!, handler))
-      .map((handler) => ({ cardId, who, handler })),
+  const starts = (map: Graph, open: ReadonlyMap<CardId, Strangers>) =>
+    [...open].flatMap(([cardId, who]) =>
+      uploads
+        .filter((handler) => startsFrom(map, map.cards.get(cardId)!, handler))
+        .map((handler) => ({ cardId, who, handler })),
+    );
+  // A Site can also come to a Room whose handler it did not start before, with the same people.
+  const had = next === graph ? [] : starts(graph, reached(graph, now, false));
+  return starts(next, sites).filter(
+    (each) =>
+      !had.some(
+        ({ cardId, who, handler }) =>
+          cardId === each.cardId && handler === each.handler && (who === "everyone" || who === each.who),
+      ),
   );
 }
 
@@ -243,18 +255,15 @@ function machines(runOn: UploadRun["runOn"], nameOf: MachineName): Said | null {
       );
 }
 
-function starts({ handler, runOn, fallback }: UploadRun, nameOf: MachineName): Said {
+function starts({ handler, runOn }: UploadRun, nameOf: MachineName): Said {
   if (handler.kind === "op") return said`the operation ${handler.op} in kitshn`;
   const where = machines(runOn, nameOf);
   if (where === null) return said`something that you cannot see`;
-  const run =
-    handler.kind === "recipe"
-      ? said`the recipe function ${handler.export} on ${where}`
-      : handler.run === HIDDEN_RUN
-        ? said`a command on ${where} that you cannot read`
-        : said`${handler.run} on ${where}`;
-  const offline = said`, or the operation ${fallback?.op ?? ""} in kitshn while no machine is online`;
-  return fallback?.when === "all-offline" ? said`${run}${offline}` : run;
+  return handler.kind === "recipe"
+    ? said`the recipe function ${handler.export} on ${where}`
+    : handler.run === HIDDEN_RUN
+      ? said`a command on ${where} that you cannot read`
+      : said`${handler.run} on ${where}`;
 }
 
 export const STRANGERS: Readonly<Record<Strangers, string>> = {
@@ -277,7 +286,7 @@ export function startSaid(
 export const unlimitedSaid = (
   graph: Graph,
   now: number,
-  change: StartChange,
+  change: StartChange | Graph,
   siteOf: (id: CardId) => Said | null,
 ): readonly Said[] =>
   [...openUploads(graph, now, change, true)].map(([id, who]) => {

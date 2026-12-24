@@ -20,10 +20,12 @@ import {
   startsFrom,
   decodeEventPayload,
   deployingRepo,
+  repoIdOf,
   eventOpName,
   evaluateRule,
   isEventType,
   machinePlace,
+  namesCommit,
   namesItem,
   workloadDriver,
   type Card,
@@ -56,23 +58,34 @@ import {
 } from "@kitshn/core";
 import { deliveryCause, deliveryExecutionId, jobCause, runOfJob, type ExecutionCause } from "./events.ts";
 import {
+  buildsCommit,
   concurrencyOf,
   deliveryTarget,
   type DeliveryTarget,
+  matchesEvent,
   oneChance,
+  startsNothing,
   subscriptionShapeProblems,
 } from "@kitshn/core/subscription-rules";
 import { activeConfigOf, uploadRulesOf } from "@kitshn/core/active-site";
 import { Schema } from "effect";
 import { sampleSql } from "../db/cost.ts";
 import * as store from "../db/store.ts";
+import { commitOf, oweCheck, oweWorkflow } from "./commit-checks.ts";
 import { ownRepoId, resolveRunOn } from "./placement.ts";
 
 /** A lease lasts 2 minutes; the daemon heartbeats on its 30 s `/connect` keepalive. */
 export const LEASE_MS = 120_000;
+/** GitHub Actions holds a run this long after the last look that saw it, so it survives a GitHub that is down for days. */
+const WORKFLOW_LEASE_MS = 3 * 24 * 60 * 60_000;
+const leaseMs = (target: ExecutionTarget) => (target === "edge-fallback" ? WORKFLOW_LEASE_MS : LEASE_MS);
+/** The machines have this long to start a run before its fallback does. */
+export const FALLBACK_AFTER_MS = 5 * 60_000;
 export const DEFAULT_MAX_ATTEMPTS = 4;
 const RETRY_BASE_MS = 30_000;
 const RETRY_MAX_MS = 60 * 60_000;
+/** The final states that `deliveries.replay` runs again. */
+const REPLAYABLE: ReadonlySet<DeliveryState> = new Set(["failed", "dead", "canceled", "dropped"]);
 /** Final deliveries stay a week for `deliveries.list` and `deliveries.replay`, then the alarm deletes them. */
 export const DELIVERIES_KEPT_MS = 7 * 24 * 60 * 60_000;
 /** With a `key`, a claim looks past this many waiting runs of busy keys in one subscription. */
@@ -95,8 +108,6 @@ export const EVENT_ROWS_PER_DAY = 50_000;
  */
 export const ROWS_PER_DELIVERY = 6;
 const BUDGET_PREFIX = "event_rows:";
-/** The final states that `deliveries.replay` runs again. */
-export const REPLAYABLE: ReadonlySet<DeliveryState> = new Set(["failed", "dead", "canceled", "dropped"]);
 
 const SpecJson = Schema.fromJsonString(SubscriptionSpecSchema);
 const decodeSpec = Schema.decodeUnknownSync(SpecJson);
@@ -185,28 +196,16 @@ export const subjectTarget = (spec: SubscriptionSpec): Target =>
 const triggerId = (sub: Subscription) => (sub.version === 1 ? sub.id : `${sub.id}_v${sub.version}`);
 const runsOnMachine = (handler: Handler) => handler.kind === "command" || handler.kind === "recipe";
 
-/**
- * Whether the subscription skips this event as a pull request whose author the repo card does not trust: a
- * `github.pr_synced` that does not say `trusted: true`, unless the subscription says `trustedAuthorsOnly: false`.
- */
-const untrustedPullRequest = (spec: SubscriptionSpec, event: EventEnvelope) =>
-  event.type === "github.pr_synced" &&
-  spec.trustedAuthorsOnly !== false &&
-  (event.data as { readonly trusted?: unknown } | null)?.trusted !== true;
+/** When a run that no machine started leaves the line: `startTimeout` counts from when it may first run. */
+const startBy = (spec: SubscriptionSpec, from: number): number | null => {
+  const wait = spec.startTimeout ?? (spec.fallback === undefined ? undefined : FALLBACK_AFTER_MS);
+  return wait === undefined ? null : from + wait;
+};
 
 const targetOf = (row: DeliveryRow, sub: Subscription) =>
   row.subscription_version === sub.version
     ? deliveryTarget(row.target, sub.spec, JSON.parse(row.event) as EventEnvelope)
     : null;
-
-export function edgeOpOf(
-  row: DeliveryRow,
-  spec: SubscriptionSpec,
-): { readonly op: string; readonly input: Readonly<Record<string, unknown>> } | null {
-  const target = deliveryTarget(row.target, spec, JSON.parse(row.event) as EventEnvelope);
-  if (!target || target.kind === "machine") return null;
-  return { op: target.handler.op, input: target.handler.input };
-}
 
 /** The subscriber, or a caller with `control` on the subject (for this op), manages a subscription. */
 export const manages = (
@@ -235,10 +234,29 @@ export const deliveryProblem = (
   now: number,
   place: CardId,
 ): string | null =>
-  privateProblem(graph, sub.owner, JSON.parse(row.event) as EventEnvelope, now) ??
+  rowProblem(graph, sub, JSON.parse(row.event) as EventEnvelope, now) ??
   (row.target !== "machine"
     ? eventProblem(graph, sub.owner, sub.spec, now)
     : subscriberProblem(graph, sub.owner, sub.spec, now, place));
+
+/** What the subscriber lacks for the event of a run, which is older than the run. */
+function rowProblem(graph: Graph, sub: Subscription, event: EventEnvelope, now: number): string | null {
+  const card = graph.cards.get(event.subject);
+  const { repo, repoId } = event.data as EventPayload<"github.tagged">;
+  if (oneChance(sub.spec) && card === undefined) return `The card ${event.subject} is gone.`;
+  // Somebody can link the card to another repository while its run waits or goes on.
+  return oneChance(sub.spec) && card !== undefined && repoIdOf(card) !== repoId
+    ? `${event.subject} belongs to another repository now, and this event is from ${repo}.`
+    : privateProblem(graph, sub.owner, event, now);
+}
+
+/** The end of a build without its commit, for a subscriber who may not see the commits of the app (`events/unlinked-app`). */
+function shownTo(graph: Graph, owner: MemberId, event: EventEnvelope, now: number): EventEnvelope {
+  if (event.type !== "job.ended" || !isRecord(event.data) || event.data["sha"] === undefined) return event;
+  if (repoProblem(graph, owner, { ...event, type: "github.pushed" }, now) === null) return event;
+  const { sha: _sha, tag: _tag, branch: _branch, pr: _pr, ...data } = event.data;
+  return { ...event, data };
+}
 
 /** What the subscriber lacks for the data of this one event: the name of a key, or an upload. Null when nothing. */
 const privateProblem = (graph: Graph, owner: MemberId, event: EventEnvelope, now: number): string | null =>
@@ -255,7 +273,12 @@ const eventLevel = (graph: Graph, type: EventType, subject: string): Level => {
   return type.startsWith("github.") && !linked ? "control" : BUILT_IN_EVENTS[type].level;
 };
 /** The same for a subscription on a Room, which says nothing about each of its cards. */
-const repoProblem = (graph: Graph, owner: MemberId, { type, subject }: EventEnvelope, now: number) => {
+export const repoProblem = (
+  graph: Graph,
+  owner: MemberId,
+  { type, subject }: Pick<EventEnvelope, "type" | "subject">,
+  now: number,
+) => {
   const level = isEventType(type) && eventLevel(graph, type, subject);
   return !level || level === BUILT_IN_EVENTS[type].level
     ? null
@@ -440,12 +463,9 @@ const keyOf = (data: unknown, field: string | undefined): string =>
     ? ""
     : JSON.stringify((data as Record<string, unknown>)[field] ?? null);
 
-/** The key that a delivery stores for `debounce` or `throttle`. A fork never shares one with a trusted pull request. */
-const policyKey = (
-  policy: { readonly key?: string } | undefined,
-  data: unknown,
-  untrusted: boolean,
-): string | null => (policy === undefined ? null : (untrusted ? "!" : "") + keyOf(data, policy.key));
+/** The key that a delivery stores for `debounce` or `throttle`. */
+const policyKey = (policy: { readonly key?: string } | undefined, data: unknown): string | null =>
+  policy === undefined ? null : keyOf(data, policy.key);
 
 /** Exponential backoff of a retry: 30 s, 1 min, 2 min, ... at most 1 hour. */
 export const backoffMs = (spent: number) =>
@@ -498,6 +518,9 @@ export function eventProblem(
       level: spec.files === undefined ? "use" : "control",
       op: "github.mint_token",
     });
+  // The workflow runs with the rights and the secrets of the repo.
+  if (spec.fallback !== undefined && ownRepoId(graph, owner, subject.targetId) === null)
+    requirements.push({ ...subject, level: "control", op: "github.dispatch" });
   return ruleProblem(graph, owner, requirements, now);
 }
 
@@ -648,11 +671,17 @@ function isSubject(graph: Graph, spec: SubscriptionSpec, cardId: CardId): boolea
   return card === undefined ? spec.where.subject === cardId : startsFrom(graph, card, spec);
 }
 
-const matches = (spec: SubscriptionSpec, data: unknown) =>
-  Object.entries(spec.where.match ?? {}).every(
-    ([field, value]) =>
-      typeof data === "object" && data !== null && (data as Record<string, unknown>)[field] === value,
-  );
+const matches = (spec: SubscriptionSpec, data: unknown) => matchesEvent(spec.where.match, data);
+
+/** Whether the commit of a run may show how it goes. */
+const writesCheck = (graph: Graph, owner: MemberId, cardId: CardId, now: number) =>
+  ownRepoId(graph, owner, cardId) !== null ||
+  ruleProblem(
+    graph,
+    owner,
+    [{ ...cardTarget(cardId), level: "control", op: "github.set_check_run" }],
+    now,
+  ) === null;
 
 type Attempt = Pick<
   Execution,
@@ -948,7 +977,7 @@ export class EventEngine {
       cardId,
       sub.owner,
       JSON.stringify(progress),
-      sub.spec.recipe?.name ?? sub.spec.on,
+      `${sub.spec.recipe?.name ?? sub.spec.on}${placeId === PLACE_EDGE_ID ? " on GitHub Actions" : ""}`,
       now,
     );
     exec("INSERT INTO job_causes (job_id, delivery_id, depth) VALUES (?, ?, ?)", id, row.id, row.depth);
@@ -1161,7 +1190,9 @@ export class EventEngine {
     if (!isEventType(event.type)) throw new EventError("invalid", `No event type ${String(event.type)}.`);
     const taking = this.#subscriptions()
       .get(event.type)!
-      .filter((sub) => isSubject(graph, sub.spec, event.subject) && matches(sub.spec, event.data));
+      .filter((sub) => isSubject(graph, sub.spec, event.subject))
+      .map((sub) => ({ sub, shown: shownTo(graph, sub.owner, event, now) }))
+      .filter(({ sub, shown }) => matches(sub.spec, shown.data));
     if (taking.length === 0) return { deliveries: 0, skipped: 0 };
     if (this.rowsToday(now) + taking.length * ROWS_PER_DELIVERY > EVENT_ROWS_PER_DAY) {
       console.error(
@@ -1182,9 +1213,9 @@ export class EventEngine {
     let skipped = 0;
     this.#atomic(() =>
       this.#write(now, (exec) => {
-        for (const sub of taking) {
-          const written = this.#deliver(exec, graph, sub, event, now, isOnline, cause);
-          if (written) deliveries += 1;
+        for (const { sub, shown } of taking) {
+          const written = this.#deliver(exec, graph, sub, shown, now, isOnline, cause);
+          if (written !== null) deliveries += 1;
           else skipped += 1;
         }
       }),
@@ -1192,7 +1223,10 @@ export class EventEngine {
     return { deliveries, skipped };
   }
 
-  /** One subscription takes one event: the policies decide whether a row is written. Returns whether one was. */
+  /**
+   * One subscription takes one event: the policies decide whether a row is written. Returns the id of the run, or null.
+   * `again`: a person starts it, so neither `debounce` nor `throttle` counts it.
+   */
   #deliver(
     exec: Exec,
     graph: Graph,
@@ -1201,8 +1235,11 @@ export class EventEngine {
     now: number,
     isOnline: IsOnline,
     cause: ExecutionCause,
-  ): boolean {
+    again = false,
+  ): string | null {
     const { spec } = sub;
+    if (startsNothing(spec.handler, event)) return null;
+    const { debounce, throttle }: Pick<SubscriptionSpec, "debounce" | "throttle"> = again ? {} : spec;
     const concurrency = concurrencyOf(spec);
     // Guard against a cached subscription whose row was cascade-deleted by a card/Room/Member delete trigger.
     if (
@@ -1215,17 +1252,14 @@ export class EventEngine {
         .toArray().length === 0
     ) {
       this.invalidate();
-      return false;
+      return null;
     }
     // A subscriber that lost the event, or that may not learn what it names, gets nothing and costs no row.
-    if (eventProblem(graph, sub.owner, spec, now) !== null) return false;
-    if (privateProblem(graph, sub.owner, event, now) !== null) return false;
+    if (eventProblem(graph, sub.owner, spec, now) !== null) return null;
+    if (privateProblem(graph, sub.owner, event, now) !== null) return null;
     let target: ExecutionTarget = runsOnMachine(spec.handler) ? "machine" : "edge-op";
-    const untrusted = untrustedPullRequest(spec, event);
-    const debounceKey = policyKey(spec.debounce, event.data, untrusted);
-    const throttleKey = policyKey(spec.throttle, event.data, untrusted);
-    // Policies separate untrusted pull requests from trusted events so a stranger's fork never debounces, cancels or
-    // throttles trusted runs, while an `all-offline` fallback (trusted) still shares policies with its handler.
+    const debounceKey = policyKey(debounce, event.data);
+    const throttleKey = policyKey(throttle, event.data);
     const open = (where: string, ...bindings: unknown[]) =>
       this.#sql
         .exec<DeliveryRow>(
@@ -1234,8 +1268,7 @@ export class EventEngine {
           sub.version,
           ...bindings,
         )
-        .toArray()
-        .filter((row) => untrustedPullRequest(spec, JSON.parse(row.event) as EventEnvelope) === untrusted);
+        .toArray();
     const insert = (state: DeliveryState, nextAt: number | null, error: string | null) => {
       const id = crypto.randomUUID();
       const json = JSON.stringify(event);
@@ -1252,8 +1285,7 @@ export class EventEngine {
           json,
           state,
           nextAt,
-          // `startTimeout` counts from when the delivery may first run, so a debounce never eats it.
-          spec.startTimeout === undefined || nextAt === null ? null : nextAt + spec.startTimeout,
+          target === "edge-fallback" || nextAt === null ? null : startBy(spec, nextAt),
           event.causationId,
           event.depth,
           keyOf(event.data, concurrency?.key),
@@ -1267,8 +1299,18 @@ export class EventEngine {
           now,
           now,
         ).rowsWritten > 0;
-      if (written) this.#noteEnd(sub, id, json, state);
-      return written;
+      if (!written) return null;
+      if (buildsCommit(spec))
+        oweCheck(
+          exec,
+          id,
+          event,
+          spec.recipe?.name ?? spec.on,
+          !writesCheck(graph, sub.owner, event.subject as CardId, now),
+          now,
+        );
+      this.#noteEnd(sub, id, json, state);
+      return id;
     };
     // The inbox: a second publish of the same event reaches the subscriber once.
     const seen = this.#sql
@@ -1279,54 +1321,59 @@ export class EventEngine {
         event.id,
       )
       .toArray();
-    if (seen.length > 0) return false;
-    // Fail closed: the handler never runs for a pull request whose author the repo card does not trust. Its
-    // `untrusted-fork` fallback runs in kitshn instead, else the event costs no row.
+    if (seen.length > 0) return null;
     // The Job of a run ends too. Its own subscription never takes that, or each run would start the next one.
     const ended = event.type === "job.ended" ? runOfJob(event.id) : null;
-    if (ended !== null && this.#row(ended.deliveryId)?.subscription_id === sub.id) return false;
-    if (untrustedPullRequest(spec, event)) {
-      if (spec.fallback?.when !== "untrusted-fork") return false;
-      target = "edge-fallback";
-    }
+    if (ended !== null && this.#row(ended.deliveryId)?.subscription_id === sub.id) return null;
+    let nobody = false;
     if (event.depth >= MAX_EVENT_DEPTH)
       return insert("dead", null, `Loop guard: the event is ${event.depth} handlers deep.`);
     if (target === "machine") {
       const authorized = authorizedPlaces(graph, sub.owner, spec, now);
       // No machine may run it: a dead letter that says why, never a silent drop.
       if ("problem" in authorized) return insert("dead", null, authorized.problem);
-      if (spec.fallback?.when === "all-offline" && !authorized.places.some((place) => isOnline(place)))
-        target = "edge-fallback";
-      else if (!authorized.places.some((place) => isOnline(place))) {
+      if (authorized.places.some((place) => isOnline(place))) {
+        // One of them takes it.
+      } else if (spec.fallback !== undefined) target = "edge-fallback";
+      else if (buildsCommit(spec) && spec.catchUp !== true) nobody = true;
+      else {
         // Every machine is offline. A run about one item waits for a machine, and every item gets its own. Any other
         // event is skipped, or keeps one run, of the newest event.
         const waits = namesItem(event.type);
-        if (waits ? spec.catchUp === false : spec.catchUp !== true) return false;
+        if (waits ? spec.catchUp === false : spec.catchUp !== true) return null;
         const [kept] = waits ? [] : open("target = 'machine' AND state = 'pending' AND attempt = 0");
-        if (kept !== undefined)
-          return (
-            exec(
-              `UPDATE deliveries SET event = ?, event_source = ?, event_id = ?, causation_id = ?, depth = ?,
-                 concurrency_key = ?, debounce_key = ?, throttle_key = ?, start_by = ?, command_id=?, parent_execution_id=?, updated_at = ?
-               WHERE id = ? AND state = 'pending' AND attempt = 0`,
-              JSON.stringify(event),
-              event.source,
-              event.id,
-              event.causationId,
-              event.depth,
-              keyOf(event.data, concurrency?.key),
-              debounceKey,
-              throttleKey,
-              spec.startTimeout === undefined ? null : now + spec.startTimeout,
-              cause.commandId,
-              cause.parentExecutionId,
-              now,
-              kept.id,
-            ).rowsWritten > 0
+        // Each commit shows its own run.
+        if (kept !== undefined && buildsCommit(spec))
+          exec(
+            "UPDATE deliveries SET state = 'dropped', next_at = NULL, error = ?, updated_at = ? WHERE id = ?",
+            `The newer event ${event.id} took its place.`,
+            now,
+            kept.id,
           );
+        else if (kept !== undefined)
+          return exec(
+            `UPDATE deliveries SET event = ?, event_source = ?, event_id = ?, causation_id = ?, depth = ?,
+               concurrency_key = ?, debounce_key = ?, throttle_key = ?, start_by = ?, command_id=?, parent_execution_id=?, updated_at = ?
+             WHERE id = ? AND state = 'pending' AND attempt = 0`,
+            JSON.stringify(event),
+            event.source,
+            event.id,
+            event.causationId,
+            event.depth,
+            keyOf(event.data, concurrency?.key),
+            debounceKey,
+            throttleKey,
+            spec.startTimeout === undefined ? null : now + spec.startTimeout,
+            cause.commandId,
+            cause.parentExecutionId,
+            now,
+            kept.id,
+          ).rowsWritten > 0
+            ? kept.id
+            : null;
       }
     }
-    if (spec.throttle !== undefined) {
+    if (throttle !== undefined) {
       const recent = this.#sql
         .exec(
           `SELECT 1 FROM deliveries WHERE subscription_id = ? AND throttle_key = ? AND subscription_version = ?
@@ -1334,11 +1381,11 @@ export class EventEngine {
           sub.id,
           throttleKey,
           sub.version,
-          now - spec.throttle.period,
-          spec.throttle.limit,
+          now - throttle.period,
+          throttle.limit,
         )
         .toArray();
-      if (recent.length >= spec.throttle.limit) return false;
+      if (recent.length >= throttle.limit) return null;
     }
     // `queue` counts only leases, and only when a machine claims.
     if (concurrency !== undefined && concurrency.mode !== "queue") {
@@ -1348,7 +1395,7 @@ export class EventEngine {
         `state IN ('pending', 'leased') AND ${key === "" ? "" : "concurrency_key != '' AND "}concurrency_key = ?`,
         key,
       );
-      if (concurrency.mode === "drop" && running.length >= (concurrency.limit ?? 1)) return false;
+      if (concurrency.mode === "drop" && running.length >= (concurrency.limit ?? 1)) return null;
       if (concurrency.mode === "cancel-previous")
         for (const row of running)
           exec(
@@ -1363,7 +1410,7 @@ export class EventEngine {
           );
     }
     let nextAt = now;
-    if (spec.debounce !== undefined) {
+    if (debounce !== undefined) {
       // Only a delivery that never ran is superseded; a retry keeps its turn.
       exec(
         `UPDATE deliveries SET state = 'dropped', next_at = NULL, error = ?, updated_at = ?
@@ -1374,9 +1421,11 @@ export class EventEngine {
         debounceKey,
         sub.version,
       );
-      nextAt = now + spec.debounce.period;
+      nextAt = now + debounce.period;
     }
-    return insert("pending", nextAt, null);
+    return nobody
+      ? insert("failed", null, "No machine is online that can run it.")
+      : insert("pending", nextAt, null);
   }
 
   // ── Leases ─────────────────────────────────────────────────────────────────
@@ -1486,12 +1535,11 @@ export class EventEngine {
         continue;
       }
       const rowEvent = JSON.parse(row.event) as EventEnvelope;
-      const hidden = privateProblem(graph, sub.owner, rowEvent, now);
+      const hidden = rowProblem(graph, sub, rowEvent, now);
       if (hidden !== null) {
         this.#end(row, "dead", hidden, now);
         continue;
       }
-      const rowUntrusted = untrustedPullRequest(sub.spec, rowEvent);
       if (row.place_id === null) {
         const eligible = sub.spec.handler.kind === "recipe" ? canRunRecipes : isOnline;
         const online = machines.places.filter(
@@ -1509,36 +1557,22 @@ export class EventEngine {
       }
       const limit = sub.spec.concurrency?.mode === "queue" ? (sub.spec.concurrency.limit ?? 1) : null;
       if (limit !== null) {
-        const room = JSON.stringify([sub.id, rowUntrusted, row.concurrency_key]);
+        const room = JSON.stringify([sub.id, row.concurrency_key]);
         let busy = leasedOf.get(room);
         if (busy === undefined) {
-          busy = this.#sql
-            .exec<{ event: string }>(
-              "SELECT event FROM deliveries WHERE subscription_id = ? AND state = 'leased' AND concurrency_key IS ?",
-              sub.id,
-              row.concurrency_key,
-            )
-            .toArray()
-            .filter(
-              (each) =>
-                untrustedPullRequest(sub.spec, JSON.parse(each.event) as EventEnvelope) === rowUntrusted,
-            ).length;
+          busy = this.#leasedBeside(row);
           leasedOf.set(room, busy);
         }
         if (busy >= limit) {
-          // With no key every row waits for the same room, except that a fork never takes the room of a trusted run.
+          // With no key every row waits for the same room.
           const skipped = (busyRuns.get(sub.id) ?? 0) + 1;
           busyRuns.set(sub.id, skipped);
-          if (
-            (sub.spec.concurrency?.key === undefined && rowEvent.type !== "github.pr_synced") ||
-            skipped >= MAX_BUSY
-          )
-            due.skip(sub.id);
+          if (sub.spec.concurrency?.key === undefined || skipped >= MAX_BUSY) due.skip(sub.id);
           continue;
         }
       }
       if (sub.spec.files !== undefined && this.#writesTag(sub.id, rowEvent)) continue;
-      const leaseUntil = now + LEASE_MS;
+      const leaseUntil = now + leaseMs(target.kind);
       const attempt: Attempt = {
         owner: placeId,
         authority: sub.owner,
@@ -1548,7 +1582,8 @@ export class EventEngine {
         startedAt: now,
         endedAt: null,
         state: "running",
-        ...(target.kind === "machine" && target.handler.kind === "command"
+        ...(target.kind === "edge-fallback" ||
+        (target.kind === "machine" && target.handler.kind === "command")
           ? { log: "jobs.output" as const }
           : {}),
         ...(sub.spec.files === undefined ? {} : { publishes: true as const }),
@@ -1571,12 +1606,32 @@ export class EventEngine {
         if (leased === undefined || attempt.log === undefined) return;
         const cardId = graph.cards.has(rowEvent.subject) ? rowEvent.subject : null;
         this.#startJob(exec, sub, leased, placeId, cardId, now);
+        if (target.kind === "edge-fallback") oweWorkflow(exec, row.id, rowEvent, target.workflow, now);
       };
       this.#atomic(() => this.#write(now, lease));
       if (leased !== undefined)
         return { row: leased, sub, target, execution: executionOf(leased, attempt), leaseUntil };
     }
     return null;
+  }
+
+  /** The runs that go on with the `concurrency.key` of this one. */
+  #leasedBeside(row: DeliveryRow): number {
+    return this.#sql
+      .exec(
+        "SELECT 1 FROM deliveries WHERE subscription_id = ? AND state = 'leased' AND concurrency_key IS ?",
+        row.subscription_id,
+        row.concurrency_key,
+      )
+      .toArray().length;
+  }
+
+  /** Whether an older run still has the room of this one: its `queue` is full, or the release of its tag is taken. */
+  #waitsForRoom(row: DeliveryRow, { concurrency, files }: SubscriptionSpec): boolean {
+    return (
+      (concurrency?.mode === "queue" && this.#leasedBeside(row) >= (concurrency.limit ?? 1)) ||
+      (files !== undefined && this.#writesTag(row.subscription_id, JSON.parse(row.event) as EventEnvelope))
+    );
   }
 
   /**
@@ -1675,8 +1730,8 @@ export class EventEngine {
   /** Ends an open delivery as `state`, only while it is in the state and attempt that the caller read. */
   #end(
     row: DeliveryRow,
-    state: "dead" | "failed" | "dropped",
-    error: string,
+    state: Exclude<DeliveryState, "pending" | "leased">,
+    error: string | null,
     now: number,
     execution: Execution["state"] = "stopping",
   ): boolean {
@@ -1721,7 +1776,11 @@ export class EventEngine {
         ? "The subscription is gone."
         : deliveryProblem(graph, sub, row, now, placeId);
     if (problem !== null) return this.#end(row, "dead", problem, now) ? "canceled" : "fenced";
-    if (lease.checkpoint === undefined && row.lease_until !== null && row.lease_until - now > LEASE_MS / 2)
+    if (
+      lease.checkpoint === undefined &&
+      row.lease_until !== null &&
+      row.lease_until - now > leaseMs(row.target) / 2
+    )
       return "ok";
     let changed = false;
     this.#write(now, (exec) => {
@@ -1729,7 +1788,7 @@ export class EventEngine {
         exec(
           `UPDATE deliveries SET lease_until = ?, checkpoint = COALESCE(?, checkpoint), updated_at = ?
            WHERE id = ? AND state = 'leased' AND attempt = ? AND place_id = ? RETURNING id`,
-          now + LEASE_MS,
+          now + leaseMs(row.target),
           lease.checkpoint === undefined ? null : JSON.stringify(lease.checkpoint),
           now,
           row.id,
@@ -1792,7 +1851,7 @@ export class EventEngine {
       changed =
         exec(
           `UPDATE deliveries SET state = ?, lease_until = NULL, next_at = ?, snoozes = ?, checkpoint = ?, error = ?, receipt=?, attempts=?,
-             place_id = ?, last_place_id = ?, updated_at = ?
+             place_id = ?, last_place_id = ?, start_by = ?, updated_at = ?
            WHERE id = ? AND state = 'leased' AND attempt = ? AND place_id = ? RETURNING id`,
           next.state,
           next.nextAt ?? null,
@@ -1807,6 +1866,7 @@ export class EventEngine {
           }),
           next.givenBack === true ? null : placeId,
           next.givenBack === true ? placeId : null,
+          next.givenBack === true && sub.spec.fallback !== undefined ? startBy(sub.spec, now) : null,
           now,
           row.id,
           lease.attempt,
@@ -1922,6 +1982,16 @@ export class EventEngine {
     return "ended";
   }
 
+  /** The build that this Job is a run of, so that something else can start after it failed. Empty for any other Job. */
+  buildOf(jobId: string): Partial<EventPayload<"job.ended">> {
+    const row = this.#row(runOfJob(jobId)?.deliveryId ?? "");
+    const event = row && (JSON.parse(row.event) as EventEnvelope);
+    if (!event || !namesCommit(event.type)) return {};
+    const name = this.subscription(row.subscription_id)?.spec.recipe?.name;
+    const { sha, about } = commitOf(event);
+    return { sha, ...about, ...(name === undefined ? {} : { name }) };
+  }
+
   /** Whether this Job is a run whose lease its machine still holds. */
   leasedJob(jobId: string): boolean {
     const run = runOfJob(jobId);
@@ -1931,7 +2001,7 @@ export class EventEngine {
 
   /**
    * Ends each run that had its chances and that no machine is left for: every machine of `runOn` had it, or is offline.
-   * With `catchUp`, it waits for one that is offline. This is the one place where a run ends without a machine.
+   * With `catchUp`, it waits for one that is offline. GitHub Actions takes one with a fallback.
    */
   endStranded(now: number, graph: () => Graph, isOnline: IsOnline): void {
     for (const sub of this.allSubscriptions()) {
@@ -1949,10 +2019,32 @@ export class EventEngine {
         const had = hadIt(row);
         const left = "problem" in machines ? [] : machines.places.filter((place) => !had.has(place));
         if (left.some((place) => sub.spec.catchUp === true || isOnline(place))) continue;
+        if (sub.spec.fallback !== undefined) {
+          this.#write(now, (exec) => this.#toGitHub(exec, row, now));
+          continue;
+        }
         const offline = left.map((place) => ` ${place} is offline.`).join("");
         this.#end(row, "failed", `No machine is left that can run it. ${row.error ?? ""}${offline}`, now);
       }
     }
+  }
+
+  /** Gives a run that no machine started to GitHub Actions. `place-edge` claims it, as it claims an op. */
+  #toGitHub(exec: Exec, row: Pick<DeliveryRow, "id" | "attempt">, now: number) {
+    exec(
+      `UPDATE deliveries SET target = 'edge-fallback', place_id = NULL, last_place_id = NULL, next_at = ?, start_by = NULL,
+         updated_at = ? WHERE id = ? AND state = 'pending' AND attempt = ?`,
+      now,
+      now,
+      row.id,
+      row.attempt,
+    );
+  }
+
+  /** GitHub Actions says how the run ended that it has. */
+  endWorkflow(id: string, state: "succeeded" | "failed" | "canceled", error: string | null, now: number) {
+    const row = this.#row(id);
+    if (row?.state === "leased" && row.target === "edge-fallback") this.#end(row, state, error, now, state);
   }
 
   // ── Offline triggers ───────────────────────────────────────────────────────
@@ -2142,10 +2234,7 @@ export class EventEngine {
       )
       .toArray();
     const stale = sql
-      .exec<{ id: string; attempt: number }>(
-        "SELECT id, attempt FROM deliveries WHERE state = 'pending' AND start_by <= ? LIMIT 200",
-        now,
-      )
+      .exec<DeliveryRow>("SELECT * FROM deliveries WHERE state = 'pending' AND start_by <= ? LIMIT 200", now)
       .toArray();
     const stopped = sql
       .exec<DeliveryRow>(`SELECT * FROM deliveries WHERE ${STILL_STOPPING} AND next_at <= ? LIMIT 200`, now)
@@ -2166,7 +2255,9 @@ export class EventEngine {
                   "failed",
                   row.place_id,
                   null,
-                  `The lease on ${row.place_id} ran out${outOfAttempts ? " on the last attempt" : ""}.`,
+                  row.target === "edge-fallback"
+                    ? "GitHub Actions never said how it ended."
+                    : `The lease on ${row.place_id} ran out${outOfAttempts ? " on the last attempt" : ""}.`,
                 ]
               : onLost === "retry-elsewhere"
                 ? [
@@ -2184,7 +2275,7 @@ export class EventEngine {
         const changed =
           exec(
             `UPDATE deliveries SET state = ?, lease_until = NULL, next_at = ?, place_id = ?, last_place_id = ?, error = ?, attempts=?,
-                 updated_at = ?
+                 start_by = ?, updated_at = ?
                WHERE id = ? AND state = 'leased' AND attempt = ? AND lease_until <= ? RETURNING id`,
             state,
             state !== "pending"
@@ -2196,6 +2287,7 @@ export class EventEngine {
             lastPlaceId,
             error,
             this.#finish(exec, row, "lost", now),
+            state === "pending" && sub?.spec.fallback !== undefined ? startBy(sub.spec, now) : null,
             now,
             row.id,
             row.attempt,
@@ -2211,15 +2303,29 @@ export class EventEngine {
           row.id,
           row.attempt,
         );
-      for (const row of stale)
-        exec(
-          `UPDATE deliveries SET state = 'dropped', next_at = NULL, error = 'No machine took it before startTimeout.',
+      for (const row of stale) {
+        const spec = this.subscription(row.subscription_id)?.spec;
+        // The time does not run while an older run has its room. Each look costs a write, so not one each second.
+        if (spec?.fallback !== undefined && this.#waitsForRoom(row, spec))
+          exec(
+            "UPDATE deliveries SET start_by = max(?, ?) WHERE id = ?",
+            startBy(spec, now),
+            now + 60_000,
+            row.id,
+          );
+        else if (spec?.fallback !== undefined) this.#toGitHub(exec, row, now);
+        else
+          exec(
+            `UPDATE deliveries SET state = ?, next_at = NULL, error = 'No machine took it before startTimeout.',
                updated_at = ?
              WHERE id = ? AND state = 'pending' AND attempt = ?`,
-          now,
-          row.id,
-          row.attempt,
-        );
+            // A commit without its build is no success, also not by silence.
+            spec !== undefined && buildsCommit(spec) ? "failed" : "dropped",
+            now,
+            row.id,
+            row.attempt,
+          );
+      }
       pruned = exec(
         `DELETE FROM deliveries WHERE id IN (
              SELECT id FROM deliveries WHERE state NOT IN ('pending', 'leased') AND updated_at < ? LIMIT ${PRUNE_BATCH})
@@ -2474,6 +2580,41 @@ export class EventEngine {
         ).rows.length > 0;
     });
     return changed;
+  }
+
+  /**
+   * Builds the commit of a run that ended once more. The same event reaches its subscription again under the id `key`, so
+   * the build is a run of its own, with its own check, log and workflow, and a second call with this `key` starts none.
+   * Answers the id of the new run.
+   */
+  again(graph: Graph, id: string, key: string, now: number, isOnline: IsOnline): string {
+    const refuse = (why: string) => new EventError("invalid", why);
+    const row = this.#row(id);
+    const sub = row === null ? null : this.subscription(row.subscription_id);
+    if (row === null || sub === null) throw refuse(`The subscription of delivery ${id} is gone.`);
+    if (row.state === "pending" || row.state === "leased")
+      throw refuse(`Delivery ${id} is ${row.state}; only one that ended runs again.`);
+    if (attemptsOf(row).at(-1)?.state === "stopping")
+      throw refuse(`Delivery ${id} still stops. Try again when it ended.`);
+    const event = { ...(JSON.parse(row.event) as EventEnvelope), id: key };
+    if (!buildsCommit(sub.spec) || startsNothing(sub.spec.handler, event) || !matches(sub.spec, event.data))
+      throw refuse(`The subscription of delivery ${id} no longer takes its event.`);
+    const problem = eventProblem(graph, sub.owner, sub.spec, now) ?? rowProblem(graph, sub, event, now);
+    if (problem !== null) throw refuse(problem);
+    const cause = { commandId: null, parentExecutionId: null };
+    let run = null as string | null;
+    this.#atomic(() =>
+      this.#write(now, (exec) => {
+        run = this.#deliver(exec, graph, sub, event, now, isOnline, cause, true);
+      }),
+    );
+    if (run === null) throw refuse(`Delivery ${id} runs again already, or another run goes on.`);
+    return run;
+  }
+
+  /** Counts the rows that the check of a commit wrote. */
+  count(now: number, rows: number): void {
+    this.#spend(now, rows);
   }
 
   /** Cancels an open delivery. A running handler gets `canceled` at its next heartbeat. */

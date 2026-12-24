@@ -75,6 +75,7 @@ import {
   type CardId,
   type Graph,
   cardHostnames,
+  isIncluded,
   machinePlace,
   type MemberId,
   type Outcome,
@@ -106,6 +107,7 @@ import {
   decodeEventPayload,
   type EventEnvelope,
   type EventPayload,
+  type Printed,
   type EventType,
   evaluateProxyTokenRule,
   holdsGrant,
@@ -116,6 +118,7 @@ import {
   withHostnames,
 } from "@kitshn/core";
 import { ACCESS_WINDOW_MS, type CopiesForMachine } from "@kitshn/core/client";
+import { ADDRESS_IN_USE } from "@kitshn/core/publish";
 import { DurableObject } from "cloudflare:workers";
 import {
   ATTEST_HEADER,
@@ -192,7 +195,8 @@ import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.t
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
 import { actionsOf, deployOf, endJob, isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
 import { isStatsOp, seesCard } from "./stats.ts";
-import { EventEngine, EventError, LEASE_MS, edgeOpOf, type EndedDelivery } from "./pubsub.ts";
+import { nextCheck, runsOfChecks, tellGitHub } from "./commit-checks.ts";
+import { EventEngine, EventError, LEASE_MS, type EndedDelivery } from "./pubsub.ts";
 import { eventInput } from "@kitshn/core/subscription-rules";
 import { isMachineEventOp, opHandlerOutcome, subscriberCaller } from "./event-ops.ts";
 import { prunePasses, redeemPass, type StoreEnv } from "./passes.ts";
@@ -234,7 +238,7 @@ import {
   type BucketLister,
 } from "./backup.ts";
 import { deployPlugin, liveOf, writeActions, type DeployPluginConfig } from "./deploy.ts";
-import { claimedHostnames } from "./hosts.ts";
+import { claimedHostnames, includedRefusal, includedZone } from "./hosts.ts";
 import {
   syncZoneCards,
   zoneClaimRefusal,
@@ -255,6 +259,7 @@ import { deployed, envChanged, removed, type DriftDeps } from "./drift.ts";
 import { EnvBindings, type EnvBindings as EnvBindingsType } from "../../../../kitshn/src/v3/env.ts";
 import {
   needsAccessRevocation,
+  addressWaits,
   reconcileCloudflare,
   RELAY_TOKEN_NAME,
   relayServiceToken,
@@ -401,7 +406,15 @@ import {
 import { newerRequest } from "./first-deploy.ts";
 import { awaitsCall, nextRestart, restartOf, runRestarts } from "./run-restarts.ts";
 import { awaitsRetry } from "../requests/lifecycle.ts";
-import type { GitHubApp, WorkflowRun } from "../plugins/github-app.ts";
+import {
+  dispatchWorkflow,
+  findCheckRun,
+  type GitHubApp,
+  type Tokens,
+  workflowRun,
+  type WorkflowRun,
+  writeCheckRun,
+} from "../plugins/github-app.ts";
 import type { PlaceRuntimeInfo } from "./placement.ts";
 import { discoveryScope, handleMcp, mcpCall, mcpTools, rawBodyTools } from "./mcp.ts";
 import {
@@ -713,6 +726,15 @@ const tellsIdentity = (path: string) =>
 const UNDO_ON_PAGE = "Use Undo on the page of the app.";
 const BLOCK_ON_PAGE = "Block or unblock the visitor on the page of the app.";
 
+/** The operations that can give a page a new address. */
+const NAMES_ADDRESS: ReadonlySet<string> = new Set([
+  "card.create",
+  "card.set_capability",
+  "deploy.ensure_card",
+  "deploy.preview_ensure",
+  "release.deploy",
+]);
+
 export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected identityBindings(): IdentityBindings | null {
     return null;
@@ -865,6 +887,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     live: (cardId) => this.bridge()?.copiesLive(cardId) ?? null,
     wake: (cardId) => this.bridge()?.wakeCopies(cardId),
   });
+  private gitHubTurn: Promise<boolean> = Promise.resolve(false);
+  private readonly gitHubTokens: Tokens = new Map();
+  /** What runs printed, until GitHub has it. */
+  private readonly printed = new Map<string, Printed>();
   private readonly githubHook = new GitHubHook({
     sql: () => this.ctx.storage.sql,
     app: () => this.githubApp(),
@@ -1129,6 +1155,27 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
   }
 
+  /** Whoever presses "Re-run" on GitHub may push to the repo, so the same commit runs again. */
+  private buildAgain(key: string, { repoId, check, sha }: Extract<WebhookFact, { kind: "again" }>) {
+    const { sql } = this.ctx.storage;
+    const isOnline = (placeId: CardId) => this.machineStatus(placeId).online;
+    let deliveries = 0;
+    for (const run of runsOfChecks(sql, repoId, sha, check))
+      try {
+        this.events().again(unattendedGraph(sql), run, key, Date.now(), isOnline);
+        deliveries += 1;
+      } catch (error) {
+        // It still goes on, or nobody may run it any more.
+        if (!(error instanceof EventError)) throw error;
+      }
+    if (deliveries > 0) {
+      this.notifyEnded();
+      this.deliveriesDue();
+      this.planInBackground(null);
+    }
+    return { cards: 0, deliveries, budget: false };
+  }
+
   /** RPC of the Worker: GitHub sent a message with a correct signature that says nothing about a repo. */
   githubHeard(): void {
     this.githubHook.heard(Date.now());
@@ -1147,6 +1194,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     fact: WebhookFact,
   ): { readonly cards: number; readonly deliveries: number; readonly budget: boolean } {
     this.githubHeard();
+    if (fact.kind === "again") return this.buildAgain(deliveryId, fact);
     const type =
       fact.kind === "pushed"
         ? "github.pushed"
@@ -1257,6 +1305,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           state: job.state,
           exitCode: job.exitCode ?? null,
           placeId: (job.placeId ?? null) as CardId | null,
+          ...this.events().buildOf(job.id),
         },
         store.getJobCause(sql, job.id),
         jobCause(job),
@@ -1461,24 +1510,26 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         parentExecutionId: leased.execution.id,
         commandId: leased.execution.commandId,
       };
-      // The `op` handler, or the `fallback` op of a fallback row (an untrusted pull request, every machine offline).
-      const run = edgeOpOf(leased.row, leased.sub.spec);
+      // GitHub Actions runs it. `tellGitHub` starts the workflow and follows it.
+      if (leased.target.kind !== "edge-op") {
+        this.notifyEnded();
+        continue;
+      }
+      const run = leased.target.handler;
       // The op runs with the delivery as its cause, so a Job that it starts or an event that it publishes carries the
       // delivery at `depth + 1` and the loop guard sees the chain (K-2106). A subscription stored before a rule change
       // must not run an op that an op handler may no longer run.
       const outcome: Outcome =
-        run === null
-          ? { _tag: "term", reason: "The subscription has no fallback op any more." }
-          : opButtonOpProblem(run.op) === null
-            ? await this.runOpHandler(
-                leased.sub.owner,
-                run.op,
-                // `{event.<field>}` in a string of the input takes that field of the event (`eventInput`).
-                eventInput(run.input, (JSON.parse(leased.row.event) as EventEnvelope).data),
-                lease,
-                leased.row.depth,
-              )
-            : { _tag: "term", reason: `An op handler may not run ${run.op}.` };
+        opButtonOpProblem(run.op) === null
+          ? await this.runOpHandler(
+              leased.sub.owner,
+              run.op,
+              // `{event.<field>}` in a string of the input takes that field of the event (`eventInput`).
+              eventInput(run.input, (JSON.parse(leased.row.event) as EventEnvelope).data),
+              lease,
+              leased.row.depth,
+            )
+          : { _tag: "term", reason: `An op handler may not run ${run.op}.` };
       try {
         engine.complete(PLACE_EDGE_ID, lease, outcome, Date.now());
       } catch (completeError) {
@@ -1518,12 +1569,75 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** Shows each Job of a run that changed, and pushes each delivery that ended to its subscriber (`deliveryPush`). */
-  private notifyEnded(): void {
+  private notifyEnded(tell = true): void {
+    if (tell && (this.checkDue() ?? Infinity) <= Date.now())
+      this.ctx.waitUntil(this.tellGitHub().then(() => this.scheduleAlarm(null)));
     const jobs = [...new Set(this.eventsOnce?.takeJobs() ?? [])];
     if (jobs.length > 0)
       this.publish(jobs.flatMap((id) => store.getJob(this.ctx.storage.sql, id) ?? []).map(jobEvent));
     for (const ended of this.eventsOnce?.takeEnded() ?? [])
       this.pushLater(`the end of delivery ${ended.deliveryId}`, () => this.pushDelivery(ended));
+  }
+
+  /** When GitHub has something to hear about a commit. A copy that waits for Resume leaves GitHub to the other kitshn. */
+  private checkDue(): number | null {
+    return this.returned !== null || this.githubApp() === null ? null : nextCheck(this.ctx.storage.sql);
+  }
+
+  /** Tells GitHub how the runs go, one turn at a time. It never throws. false: nothing was due. */
+  private tellGitHub(): Promise<boolean> {
+    this.gitHubTurn = this.gitHubTurn
+      .then(async () => {
+        const app = this.githubApp();
+        if (app === null || (this.checkDue() ?? Infinity) > Date.now()) return false;
+        const { sql } = this.ctx.storage;
+        const tokens = this.gitHubTokens;
+        const engine = this.events();
+        /** The next run of its queue or of its tag can start. */
+        let room = false;
+        const attemptOf = (run: string) => ({
+          deliveryId: run,
+          attempt: engine.delivery(run)?.row.attempt ?? 0,
+        });
+        await tellGitHub({
+          sql,
+          clock: Date.now,
+          calls: {
+            writeCheck: (repoId, request) => writeCheckRun(app, repoId, request, tokens),
+            findCheck: (repoId, sha, name, id) => findCheckRun(app, repoId, sha, name, id, tokens),
+            start: async (repoId, { file, ref, inputs }, before) =>
+              (await dispatchWorkflow(app, repoId, ref, file, inputs, tokens, before)).run,
+            run: (repoId, id) => workflowRun(app, repoId, String(id), tokens),
+          },
+          paused: () => pauseModeOf(sql) !== "off",
+          page: (run) => {
+            const host = this.deployment()?.host;
+            return host ? `https://${host}/#run/${run}` : null;
+          },
+          printed: this.printed,
+          wrote: (rows) => engine.count(Date.now(), rows),
+          deliveries: {
+            keep: (run) =>
+              engine.heartbeat(unattendedGraph(sql), PLACE_EDGE_ID, attemptOf(run), Date.now()) === "ok",
+            end: (run, state, error) => {
+              engine.endWorkflow(run, state, error, Date.now());
+              room = true;
+            },
+            stopped: (run) => {
+              engine.stopped(PLACE_EDGE_ID, attemptOf(run), Date.now());
+              room = true;
+            },
+          },
+        });
+        this.notifyEnded(false);
+        if (room) this.deliveriesDue();
+        return true;
+      })
+      .catch((error: unknown) => {
+        console.error("v3 GitHub not told of the runs", error);
+        return false;
+      });
+    return this.gitHubTurn;
   }
 
   private async pushDelivery(ended: EndedDelivery): Promise<void> {
@@ -2247,6 +2361,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return [];
   }
 
+  /** The domain that Cloudflare gives the account, when the map is there. As `zones`, it reads only `env`. */
+  protected includedDomain(): string | null {
+    return null;
+  }
+
   /** `use` on the zone card of each hostname that the card does not hold yet (zones.ts), for an op that can Ask. */
   protected deployZoneRequirements(claim: HostClaim, op: string): Requirement[] {
     const sql = this.ctx.storage.sql;
@@ -2254,7 +2373,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return zoneRequirements(graph, claimedHostnames(sql, graph), claim, op);
   }
 
-  private validateCardHostname(host: string, managed: boolean, retainedSite = false): void {
+  /** `edge`: kitshn serves it itself, not a machine or a Worker of its own. */
+  private validateCardHostname(host: string, managed: boolean, retainedSite = false, edge = true): void {
     const cf = this.cloudflare();
     // Only the daemon of a machine holds its session host (K-637), also where the reconciler is off.
     if (isSessionHost(host))
@@ -2279,6 +2399,39 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const problem = tunnelHostProblem(host, zone || null, reserved, extraZoneNames);
       if (problem !== null) throw new PluginError("refused", `Hostname ${host} is not allowed: ${problem}.`);
     }
+    if (!managed || !isIncluded(host)) return;
+    const refusal = includedRefusal(host, edge) ?? (this.takenNames.has(host) ? ADDRESS_IN_USE : null);
+    if (refusal !== null) throw new PluginError("refused", refusal);
+  }
+
+  /** The included domain, when pages of this kitshn can live there. */
+  protected includedName(): string | undefined {
+    return this.cloudflare()?.extraZones?.find(({ name }) => isIncluded(name))?.name;
+  }
+
+  /** New addresses in the included domain whose name another Worker of the account has. */
+  private readonly takenNames = new Set<string>();
+  /**
+   * Asks Cloudflare about each new address of a call in the included domain, so nobody approves one that is taken. Without
+   * an answer the call goes on: the Worker of a page never replaces another one.
+   */
+  private async lookUpNames(caller: Caller, name: string, input: unknown): Promise<void> {
+    if (!NAMES_ADDRESS.has(name) || caller.memberId === EVERYONE_MEMBER_ID) return;
+    const config = this.cloudflare();
+    const zone = this.includedName();
+    if (!config || !zone) return;
+    const sql = this.ctx.storage.sql;
+    const claimed = claimedHostnames(sql, loadGraph(sql));
+    const named = JSON.stringify(input ?? null).toLowerCase();
+    const hosts = [...new Set(named.match(/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.workers\.dev/g))].filter(
+      (host) => host.endsWith("." + zone) && !claimed.has(host),
+    );
+    for (const host of hosts.slice(0, 5)) {
+      if (includedRefusal(host, true) !== null) continue;
+      const found = await config.client.pageWorker(host.split(".")[0]!).catch(() => null);
+      if (found && !found.ours) this.takenNames.add(host);
+      else this.takenNames.delete(host);
+    }
   }
 
   /**
@@ -2293,6 +2446,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     siteRelease = false,
     lan?: boolean,
     viewer: MemberId | undefined = claimant?.memberId,
+    /** kitshn will serve it itself, as a page. Missing: as the card is. */
+    edge?: boolean,
   ): void {
     const sql = this.ctx.storage.sql;
     const graph = loadGraph(sql);
@@ -2301,9 +2456,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // A `lan` card makes no Cloudflare object, so its hostnames may live outside the zones, with DNS and TLS elsewhere.
     const existing = graph.cards.get(cardId);
     const external = lan ?? (existing !== undefined && workloadIngress(graph, existing) === "lan");
+    const page =
+      edge ??
+      (existing === undefined || (workloadDriver(existing) === "site" && machinePlace(existing) === null));
     for (const raw of hostnames) {
       const host = raw.toLowerCase();
-      this.validateCardHostname(host, !external, retained.includes(host));
+      this.validateCardHostname(host, !external, retained.includes(host), page);
       const owner = claimed.get(host);
       if (owner !== undefined && owner !== cardId)
         throw new PluginError("refused", hostTakenText(graph, { host, holder: owner }, viewer, Date.now()));
@@ -2942,8 +3100,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       bridge: this.deployBridge(),
       publish,
       scheduleReconcile: () => this.reconcileSoon(),
-      validateHostnames: (cardId, hostnames, claimant, lan, viewer) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant, false, lan, viewer),
+      validateHostnames: (cardId, hostnames, claimant, lan, viewer, edge) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, false, lan, viewer, edge),
       zoneRequirements: (claim, op) => this.deployZoneRequirements(claim, op),
       context: () => {
         const zone = this.deployment()?.zone ?? null;
@@ -2969,8 +3127,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const deploy = deployPlugin(deployConfig);
     const release = (this.release = releasePlugin({
       ...deployConfig,
-      validateHostnames: (cardId, hostnames, claimant, lan, viewer) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant, true, lan, viewer),
+      validateHostnames: (cardId, hostnames, claimant, lan, viewer, edge) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, true, lan, viewer, edge),
       tunnelOf: (placeId) => this.cloudflare()?.tunnelOf(placeId) ?? null,
       account: () => this.accountApi(),
       bucket: this.releaseBucket(),
@@ -3170,7 +3328,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private addedZones() {
     if (this.cachedZones) return this.cachedZones;
     const installed = this.zones();
-    return (this.cachedZones = runtimeZones(this.ctx.storage.sql).filter(
+    const { sql } = this.ctx.storage;
+    // The included domain comes last, so an own domain is the first suggestion.
+    return (this.cachedZones = [...runtimeZones(sql), ...includedZone(sql, this.includedDomain())].filter(
       (zone) => !installed.includes(zone.name),
     ));
   }
@@ -3196,7 +3356,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private bridge(): ConnectBridge | null {
     if (this.connectOnce === undefined) {
       const config = this.createConnect();
-      const currentZones = () => [...(config?.extraZones ?? []), ...this.addedZones().map((z) => z.name)];
+      const currentZones = () => [
+        ...(config?.extraZones ?? []),
+        // Behind an address of the included domain is a Worker, never the tunnel of a machine.
+        ...this.addedZones().flatMap(({ name }) => (isIncluded(name) ? [] : [name])),
+      ];
       this.connectOnce =
         config === null
           ? null
@@ -4880,6 +5044,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const requirements = [{ ...cardTarget(cardId), level: "control", op: "site.undo_go_back" } as const];
       return evaluateRule(graph, { caller: viewer, passkey: true, requirements }, now).verdict === "run";
     };
+    const address = addressWaits(sql, graph, this.cloudflare(), now);
     return {
       runs: this.events().waitingRuns(
         sql,
@@ -4895,6 +5060,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           .filter(([id]) => shown.has(id))
           .map(([id, wait]) => [id, mayUndo(id as CardId) ? wait : { ...wait, undo: null }]),
       ),
+      ...(address && { address: Object.fromEntries([...address].filter(([id]) => shown.has(id))) }),
     };
   }
 
@@ -5309,7 +5475,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (!member || !installation) return error(403, "refused", "Open Infrastructure as the owner.");
       return this.infrastructure.serve(
         this.ctx.storage,
-        { ...installation, enabled: this.cloudflare() !== null },
+        {
+          ...installation,
+          installed: [
+            ...installation.installed,
+            ...this.addedZones().flatMap(({ name }) => (isIncluded(name) ? [name] : [])),
+          ],
+          enabled: this.cloudflare() !== null,
+        },
         member,
         forwardedCaller.passkey,
         Option.getOrUndefined(input),
@@ -5394,6 +5567,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ...(forwardedCaller.oidcRunAttempt === undefined
         ? {}
         : { oidcRunAttempt: forwardedCaller.oidcRunAttempt }),
+      ...(forwardedCaller.oidcSha === undefined ? {} : { oidcSha: forwardedCaller.oidcSha }),
       ask: { ...hint, labels, noAsk: passive || hint.noAsk },
       plugin,
     };
@@ -6106,6 +6280,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         registry: this.registry(),
         body,
       });
+    await this.lookUpNames(caller, name, input);
     const askKey = await this.askKey();
     const exec = this.execRuntime();
     const bridge = this.bridge();
@@ -6147,6 +6322,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         canRunRecipes: (placeId) =>
           this.machineStatus(placeId).online && !(bridge?.declinedRecipes(placeId) ?? false),
         takesRuns: (placeId) => bridge?.takesRuns(placeId) ?? true,
+        // An end that comes twice finds its check told already, and nothing would take the log out of memory.
+        onPrinted: (run, printed) => {
+          if (this.checkDue() !== null) this.printed.set(run, printed);
+        },
         onRecipeCapability: (placeId, pinnedRecipes) => {
           if (bridge?.setPinnedRecipes(placeId, pinnedRecipes)) recipeCapabilityDropped = true;
         },
@@ -6154,8 +6333,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       },
       joinsMachines: this.accountApi() !== null,
       zones: this.effectiveZones(),
-      validateCardHostname: (host, managed, retainedSite) =>
-        this.validateCardHostname(host, managed, retainedSite),
+      validateCardHostname: (host, managed, retainedSite, edge) =>
+        this.validateCardHostname(host, managed, retainedSite, edge),
       capabilityRules: capabilityRulesFrom(bridge?.allReports() ?? []),
     });
     if (name === "machine.join" && outcome.result.ok) {
@@ -6654,6 +6833,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const syncPending = identity && store.getMeta(sql, SHARING_SYNC_KEY) !== null;
     const requestDue = identity?.requests?.nextDue() ?? null;
     const github = this.githubHook.nextDue();
+    const check = this.checkDue();
     const promptDue =
       identity?.requests?.deliveries && identity.bindings.runtime?.enabled() ? nextPromptDue(sql) : null;
     const times = [
@@ -6669,6 +6849,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       keys === null || keys > now ? keys : late,
       measure === null || measure > now ? measure : late,
       github === null || github > now ? github : late,
+      check === null || check > now ? check : late,
       drop === null || drop > now ? drop : late,
       purge === null || purge > now ? purge : late,
       goBack === null || goBack > now ? goBack : late,
@@ -6739,6 +6920,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const hookTokenIds = publishing
       ? await (projection ? projection.compileOffline(hooks) : hooks(graph))
       : new Map<CardId, string>();
+    const waits = () => JSON.stringify([...(addressWaits(sql, graph, config, now) ?? [])]);
+    const waited = waits();
     let result: Awaited<ReturnType<typeof reconcileCloudflare>>;
     try {
       if (currentProjection(sql) !== projection) throw new Error("Projection changed during hook setup");
@@ -6761,6 +6944,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       failCapabilitySync(sql, dispatched, "Cloudflare reconciliation failed.", now + 60_000);
       throw reconcileError;
     }
+    // The card of a page says why its address does not open, so every open map hears of it.
+    if (waits() !== waited) this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     const ready = dispatched.filter((row) => {
       const held = result.heldCards.get(row.cardId as CardId);
       if (held === undefined) return true;
@@ -6850,6 +7035,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // A wake of its own, because the reconciler needs most of the 50 calls that the free plan allows for one.
       if ((this.githubHook.nextDue() ?? Infinity) <= now) {
         await this.githubHook.check();
+        await this.scheduleAlarm(now);
+        return;
+      }
+      if ((this.checkDue() ?? Infinity) <= now && (await this.tellGitHub())) {
         await this.scheduleAlarm(now);
         return;
       }

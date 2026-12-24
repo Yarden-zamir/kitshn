@@ -97,6 +97,8 @@ export interface CfApiClient {
   readTunnel(tunnelId: string): Promise<unknown>;
   /** K-1723: every reusable Access policy of the account, also those that kitshn did not make. */
   listAccessPolicies(): Promise<readonly AccessPolicyListing[]>;
+  /** The Worker of this name, and whether kitshn made it for a page. null: the name is free. */
+  pageWorker(script: string): Promise<{ readonly id: string; readonly ours: boolean } | null>;
 }
 
 /** An Access application with a kitshn name as Cloudflare lists it (#348). */
@@ -389,6 +391,24 @@ export async function reconcile({
       throw new Error(`The plan holds ${object.kind} ${object.key} and wants it too`);
     row.desired = object;
   }
+  // Another card took the address before the application of the first one went. Cloudflare refuses a second application for
+  // it, and the first one would stay as long as the address is there. So the new card gets it, without its old sessions.
+  for (const row of rows.values()) {
+    if (row.kind !== "access_app" || !row.desired || row.applied || row.broken) continue;
+    const domain = field(asJson(row.desired.body), "domain");
+    const old = [...rows.values()].find(
+      (each) =>
+        each.kind === "access_app" && !each.desired && field(each.applied?.body ?? null, "domain") === domain,
+    );
+    if (!old) continue;
+    Object.assign(row, {
+      applied: { ...old.applied, revoke: true },
+      error: null,
+      retryAt: null,
+      dirty: true,
+    });
+    Object.assign(old, { applied: null, error: null, retryAt: null, dirty: true });
+  }
   // Self-heal any access_app row whose stored AUD drifted from the live Access app of the same id (for example after
   // a 404 recreation prior to the AUD fix), so the tunnel_ingress phase updates audTag in the same run.
   if (kitshnApps.length > 0) {
@@ -657,6 +677,7 @@ export async function reconcile({
   const reachable = () => {
     const hosts = new Set<string>();
     for (const row of [...ofKind("dns"), ...ofKind("worker_route")]) if (row.applied) hosts.add(row.key);
+    for (const row of ofKind("page_worker")) if (row.applied || row.error?.unclear) hosts.add(row.key);
     for (const row of ofKind("tunnel_ingress"))
       for (const host of ingressHosts(row.applied?.body ?? null)) hosts.add(host);
     return hosts;
@@ -705,7 +726,7 @@ export async function reconcile({
     });
   }
   // The record comes last. Its path is there by then, so one run can also take the address over from another Worker.
-  for (const kind of ["tunnel_ingress", "worker_route", "dns"] as const) {
+  for (const kind of ["tunnel_ingress", "worker_route", "dns", "page_worker"] as const) {
     const guarded = appliedDomains();
     for (const row of ofKind(kind)) {
       const object = row.desired;
@@ -732,6 +753,16 @@ export async function reconcile({
       if (row.desired === null && applied !== null && !row.held)
         await attempt(row, () => remove(row, applied));
     }
+  for (const row of ofKind("page_worker")) {
+    const { applied } = row;
+    if (row.desired !== null || (applied === null && !row.error?.unclear)) continue;
+    await attempt(row, async () => {
+      if (applied) return remove(row, applied);
+      // The answer to its create got lost, so only Cloudflare knows whether it is there.
+      const found = await call(() => client.pageWorker(row.key.split(".")[0]!), true);
+      if (found?.ours) await remove(row, { id: found.id, aud: "", body: null, revoke: false });
+    });
+  }
   const stillReached = reachable();
   for (const row of ofKind("access_app")) {
     const applied = row.applied;
@@ -812,6 +843,8 @@ export async function reconcile({
   };
   /** Whether a visitor of `host` gets to its target. null: something decides that kitshn does not know. */
   const answers = (host: string): boolean | null => {
+    const page = rows.get(rowId("page_worker", host));
+    if (page) return agreed(mayHold(page).map((body) => body !== null));
     const dns = rows.get(rowId("dns", host));
     const routed = agreed(mayHold(rows.get(rowId("worker_route", host))).map((body) => body !== null));
     if (dns?.error && heldBody(dns) === null) {
@@ -840,7 +873,7 @@ export async function reconcile({
         : [row.key];
     return worstEffect(
       hosts.map((host) => {
-        const dns = rows.get(rowId("dns", host));
+        const dns = rows.get(rowId("dns", host)) ?? rows.get(rowId("page_worker", host));
         const up = answers(host);
         // An address that must go counts as open until it is closed.
         if (!dns?.held && !dns?.desired) return up === false ? "stale" : "exposed";
@@ -912,7 +945,8 @@ export async function reconcile({
       ((row.desired === null) !== (row.applied === null) ||
         (row.applied && (row.applied.revoke || !holds(row, body))))
     ) {
-      if (row.kind === "dns" || row.kind === "worker_route") pendingHosts.add(row.key);
+      if (row.kind === "dns" || row.kind === "worker_route" || row.kind === "page_worker")
+        pendingHosts.add(row.key);
       else sharedReady = false;
     }
     if (!row.dirty) continue;
