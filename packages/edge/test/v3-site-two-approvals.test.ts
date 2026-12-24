@@ -198,12 +198,16 @@ async function fixture(state: DurableObjectState) {
       };
       return bridge;
     }
-    protected override async dispatchWorkflow(repoId: string, branch: string | null, allowed?: () => void) {
+    protected override dispatchWorkflow(repoId: string, branch: string | null, allowed?: () => void) {
       // As the real one does: it looks up the installation first.
-      await github.onResolve?.();
+      github.onResolve?.();
       allowed?.();
       github.started.push(repoId);
-      return { repo: "acme/shop", branch: branch ?? "main", url: "https://github.com/acme/shop/actions" };
+      return Promise.resolve({
+        repo: "acme/shop",
+        branch: branch ?? "main",
+        url: "https://github.com/acme/shop/actions",
+      });
     }
     protected override workflowRun(_repoId: string, runId: string): WorkflowRun {
       const attempt = () => github.attempts.get(runId) ?? 1;
