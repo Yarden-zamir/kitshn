@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Agent, type RequestOptions, request } from "node:http";
-import { type AddressInfo, createServer } from "node:net";
+import { type AddressInfo, connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -112,6 +112,33 @@ describe.skipIf(process.platform === "win32")("a real update that crashes at its
     return done;
   }
 
+  /** A caller that sends a known row of bytes, and compares each one that comes back. */
+  function talk(path: string) {
+    const socket = connect(path);
+    const byte = (at: number) => (at * 7 + (at >> 8)) & 0xff;
+    const seen = {
+      socket,
+      sent: 0,
+      got: 0,
+      wrong: false,
+      closed: false,
+      send(count: number) {
+        if (seen.closed) return;
+        const from = seen.sent;
+        seen.sent += count;
+        socket.write(Uint8Array.from({ length: count }, (_, at) => byte(from + at)));
+      },
+    };
+    socket.on("data", (data: Buffer) => {
+      for (const value of data) if (value !== byte(seen.got++)) seen.wrong = true;
+    });
+    socket.on("error", () => socket.destroy());
+    socket.on("close", () => (seen.closed = true));
+    onTestFinished(() => void socket.destroy());
+    return seen;
+  }
+  type Talk = ReturnType<typeof talk>;
+
   it("brings the version before it back in the same process, and no caller hears of it", async () => {
     const folder = mkdtempSync(join(tmpdir(), "k3-"));
     onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
@@ -123,6 +150,12 @@ describe.skipIf(process.platform === "win32")("a real update that crashes at its
     await once(free, "listening");
     const { port } = free.address() as AddressInfo;
     await new Promise((resolve) => free.close(resolve));
+    // What the streams of the daemon lead to: it sends each byte back.
+    const echo = createServer((socket) => void socket.on("error", () => socket.destroy()).pipe(socket));
+    echo.listen(0, "127.0.0.1");
+    await once(echo, "listening");
+    onTestFinished(() => void echo.close());
+    const echoPort = (echo.address() as AddressInfo).port;
     // The start of a daemon, with the real gate, the real marker, the real sockets and the real restart.
     writeFileSync(
       source,
@@ -130,9 +163,9 @@ describe.skipIf(process.platform === "win32")("a real update that crashes at its
       import { appendFileSync, copyFileSync, existsSync, renameSync } from "node:fs";
       import { once } from "node:events";
       import { createServer as createHttp } from "node:http";
-      import { createServer } from "node:net";
+      import { connect, createServer } from "node:net";
       import { exitLog, updateGate } from ${from("boot.ts")};
-      import { Requests, adopt, listen } from ${from("kept.ts")};
+      import { Requests, adopt, listen, stream } from ${from("kept.ts")};
       import { restartSoon } from ${from("restart.ts")};
       import { writeMarker } from ${from("update.ts")};
       const version = process.env.TEST_VERSION, folder = process.argv[2];
@@ -145,6 +178,13 @@ describe.skipIf(process.platform === "win32")("a real update that crashes at its
         const listener = createServer((socket) => void server.emit("connection", socket));
         await listen(listener, place, { requests: new Requests(server) });
       };
+      const serveStreams = async (place, resume) => {
+        const server = createServer((near) => {
+          near.on("error", () => near.destroy());
+          stream(server, { of: version }, near, connect(${echoPort}, "127.0.0.1").on("error", () => {}));
+        });
+        await listen(server, place, { resume: (info, near, far) => resume(server, info, near, far) });
+      };
       const children = async () => {
         const child = spawn("ls", ["/dev/fd"], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
         const [data] = await once(child.stdout, "data");
@@ -156,6 +196,9 @@ describe.skipIf(process.platform === "win32")("a real update that crashes at its
         if (version === "v2") throw new Error("broken");
         await serve({ host: "127.0.0.1", port: ${port} });
         await serve({ path: folder + "/s" });
+        // Each stream waits a while for its answer, as for the policy. The access to the second door ended meanwhile.
+        await serveStreams({ path: folder + "/on" }, (server, info, near, far) => setTimeout(() => stream(server, info, near, far), 300));
+        await serveStreams({ path: folder + "/off" }, (server, info, near) => setTimeout(() => near.destroy(), 300));
         await children();
         log("serves");
         const timer = setInterval(() => {
@@ -193,11 +236,30 @@ describe.skipIf(process.platform === "win32")("a real update that crashes at its
       { ...tcp, agent },
       { socketPath, agent: false as const },
     ].map((options) => ask(options, stop.signal));
+    const [numbers, bulk, refused] = ["on", "on", "off"].map((name) => talk(join(folder, name))) as [
+      Talk,
+      Talk,
+      Talk,
+    ];
+    const counting = setInterval(() => (numbers.send(20), refused.send(20)), 1);
+    // More than the queues of the system take, and a caller that reads slowly.
+    bulk.send(30_000_000);
+    const slow = setInterval(() => (bulk.socket.pause(), setTimeout(() => bulk.socket.resume(), 15)), 20);
     await Bun.sleep(200);
     writeFileSync(join(folder, "update"), "");
     await until(serves(2), "the daemon that came back", 30_000);
     await Bun.sleep(500);
     stop.abort();
+    clearInterval(counting);
+    clearInterval(slow);
+    await until(() => numbers.got === numbers.sent, "the last numbers");
+    // Not one byte less, more or twice, over five switches.
+    expect([numbers.wrong, numbers.closed, numbers.sent > 20_000]).toEqual([false, false, true]);
+    // A stream that is never quiet closes, or it goes on. It has no gap in either case.
+    await until(() => bulk.closed || bulk.got === bulk.sent, "the end of the bulk", 10_000);
+    expect([bulk.wrong, bulk.got > 0]).toEqual([false, true]);
+    // Nobody hears a byte after the access ended, and the caller learns that the stream is over.
+    expect([refused.wrong, refused.closed]).toEqual([false, true]);
     const pid = daemon.pid;
     expect(lines().filter((line) => line.endsWith(" starts"))).toEqual(
       // The service manager sees no end, so nobody waits for it.
