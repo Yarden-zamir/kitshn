@@ -73,10 +73,10 @@ import type { JWTPayload } from "jose";
  *
  * Minor 4.15 puts the `files` of a run into the GitHub release of its tag. A run waits for a daemon that can do this too.
  *
- * Minor 4.16 passes the calls of hooks, op buttons and notifications of its Sites on to kitshn. A Site with such a
+ * Minor 4.17 passes the calls of hooks, op buttons and notifications of its Sites on to kitshn. A Site with such a
  * feature waits for a daemon that can do this (`speaksSiteCalls`).
  */
-export const V3_PROTOCOL = "4.16.0";
+export const V3_PROTOCOL = "4.17.0";
 /** The `installation` of a machine that joined before its daemon named one. */
 export const FIRST_INSTALLATION = "first";
 /**
@@ -105,8 +105,8 @@ function atLeast(protocol: string, major: number, minor: number): boolean {
 /** Whether a daemon that named `protocol` runs the command of an event as a Job, and publishes its files (4.15 or later). */
 export const speaksEventJobs = (protocol: string) => atLeast(protocol, 4, 15);
 
-/** Whether a daemon that named `protocol` serves a Site with hooks, op buttons, webhooks, notifications or crons (4.16). */
-export const speaksSiteCalls = (protocol: string) => atLeast(protocol, 4, 16);
+/** Whether a daemon that named `protocol` serves a Site with hooks, op buttons, webhooks, notifications or crons (4.17). */
+export const speaksSiteCalls = (protocol: string) => atLeast(protocol, 4, 17);
 
 /** Whether a daemon that named `protocol` says that it has an `update` job (4.10 or later). */
 export const speaksUpdateReceipt = (protocol: string) => atLeast(protocol, 4, 10);

@@ -26,7 +26,6 @@ import {
 import {
   OUTBOX_SCHEMA,
   drainSubmissions,
-  nextSubmission,
   recordSubmission,
   recordUploadEvent,
   type OutboxSql,
@@ -99,14 +98,13 @@ function folderBucket(folder: string, cardId: CardId): UploadBucket {
   };
 }
 
-/** The way of a new row or file to its handlers: kitshn matches the subscriptions. */
+/** The way of a new row or file to its handlers. kitshn matches the subscriptions. */
 export interface SiteEvents {
   /** Whether some subscription takes this type now; null while kitshn is unreachable, so the event waits. */
   takes(type: "site.submitted" | "site.uploaded"): boolean | null;
   publish(event: SiteSubmission): Promise<SubmissionReply>;
 }
 const NO_EVENTS: SiteEvents = { takes: () => false, publish: async () => "ack" };
-const EVENTS_PER_DRAIN = 20;
 
 /** The data of one Active Site on this machine: `site.db`, its upload folder and its live sockets. */
 export class MachineSiteBackend extends DiskSiteBackend {
@@ -115,8 +113,7 @@ export class MachineSiteBackend extends DiskSiteBackend {
   readonly #sockets = new Set<SiteSocket>();
   readonly bucket: UploadBucket;
   readonly #outbox: OutboxSql;
-  #draining: Promise<void> | null = null;
-  #timer: ReturnType<typeof setTimeout> | undefined;
+  #draining = false;
   #closed = false;
   /** The logins whose rows and keys belong to the person behind them already. */
   readonly #adopted = new Set<string>();
@@ -147,7 +144,6 @@ export class MachineSiteBackend extends DiskSiteBackend {
       },
     };
     db.exec(OUTBOX_SCHEMA);
-    this.drain();
   }
 
   /** A person can have several logins. What this login made before kitshn told this machine who is behind it is theirs. */
@@ -160,36 +156,27 @@ export class MachineSiteBackend extends DiskSiteBackend {
   protected override noteRow(...[row, cause]: Parameters<DiskSiteBackend["noteRow"]>): void {
     if (this.events.takes("site.submitted") === false) return;
     recordSubmission(this.#outbox, this.cardId, row, cause);
-    queueMicrotask(() => this.drain());
+    queueMicrotask(() => void this.drain());
   }
   protected override noteUpload(upload: SiteUpload): void {
     if (this.events.takes("site.uploaded") === false) return;
     recordUploadEvent(this.#outbox, upload);
-    queueMicrotask(() => this.drain());
+    queueMicrotask(() => void this.drain());
   }
 
-  /** Sends the events that wait, oldest first. One that does not arrive stays for the next try. */
-  drain(): void {
-    if (this.#draining !== null || this.#closed) return;
-    const due = nextSubmission(this.#outbox);
-    clearTimeout(this.#timer);
-    // Without kitshn they wait for the next connection (`sitePlugin.wake`).
-    if (due === null || this.events.takes("site.submitted") === null) return;
-    if (due > Date.now()) {
-      this.#timer = setTimeout(() => this.drain(), Math.min(due - Date.now(), 3_600_000));
-      this.#timer.unref?.();
-      return;
-    }
-    const publish = (event: SiteSubmission) =>
-      this.events.takes(event.upload === undefined ? "site.submitted" : "site.uploaded") === false
-        ? Promise.resolve("ack" as const)
-        : this.events.publish(event);
-    this.#draining = drainSubmissions(this.#outbox, publish, EVENTS_PER_DRAIN, () => this.#closed).finally(
-      () => {
-        this.#draining = null;
-        this.drain();
-      },
-    );
+  /** Sends the events that wait, oldest first, until one does not arrive. That one stays first in line. */
+  async drain(): Promise<void> {
+    if (this.#draining || this.#closed || this.events.takes("site.submitted") === null) return;
+    this.#draining = true;
+    const send = (event: SiteSubmission) => this.events.publish(event);
+    await drainSubmissions(this.#outbox, send, Infinity, () => this.#closed).finally(() => {
+      this.#draining = false;
+    });
+  }
+
+  /** What became of a queued call, for whoever made it and has the page open here. */
+  async hookChanged(...[message, principal]: Parameters<SiteData["broadcastHook"]>): Promise<void> {
+    this.data.broadcastHook(message, principal);
   }
 
   /** Admits the socket now; the site server finishes the upgrade when it sees the answer (`upgradeOf`). */
@@ -231,7 +218,6 @@ export class MachineSiteBackend extends DiskSiteBackend {
 
   close(): void {
     this.#closed = true;
-    clearTimeout(this.#timer);
     this.data.closeAll(1001, "site stopped");
     this.#sockets.clear();
     this.#db.close();
@@ -362,9 +348,7 @@ export async function visitOf(
   return { visit, login };
 }
 
-const NO_KITSHN = "This Site has no kitshn that runs its hooks, op buttons and notifications.";
-
-/** What the routes need on a machine: its own storage, and kitshn for the rest (`SiteCalls`). */
+/** What the routes need on a machine: its own storage. kitshn answers the rest before they get to it (`atKitshn`). */
 export function machineRuntime(
   backend: MachineSiteBackend,
   login: ContentLogin | null = null,
@@ -374,10 +358,10 @@ export function machineRuntime(
     login,
     backend: () => backend,
     bucket: backend.bucket,
-    unavailable: NO_KITSHN,
-    ...(calls === null ? {} : { kitshn: (request) => calls.answer(backend.cardId, request) }),
+    behindKitshn: calls !== null,
+    unavailable: "This Site has no kitshn that runs its hooks, op buttons and notifications.",
     inboundSecretMatches: async (name, token) =>
-      (await calls?.secretMatches(backend.cardId, name, token)) === true,
+      calls !== null && calls.secretMatches(backend.cardId, { name, token }),
   };
 }
 

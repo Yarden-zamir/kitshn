@@ -17,7 +17,7 @@ import {
   SubscriptionSpecSchema,
   capabilityConfig,
   cardTarget,
-  coversCard,
+  startsFrom,
   decodeEventPayload,
   deployingRepo,
   eventOpName,
@@ -25,6 +25,8 @@ import {
   isEventType,
   machinePlace,
   namesItem,
+  workloadDriver,
+  type Card,
   namesUpload,
   roomTarget,
   secretReadOp,
@@ -234,10 +236,6 @@ export const deliveryProblem = (
   place: CardId,
 ): string | null =>
   privateProblem(graph, sub.owner, JSON.parse(row.event) as EventEnvelope, now) ??
-  (row.target === "machine" &&
-  whereFileIs(graph, JSON.parse(row.event) as EventEnvelope, [place]).length === 0
-    ? FILE_ELSEWHERE
-    : null) ??
   (row.target !== "machine"
     ? eventProblem(graph, sub.owner, sub.spec, now)
     : subscriberProblem(graph, sub.owner, sub.spec, now, place));
@@ -291,35 +289,16 @@ function uploadProblem(graph: Graph, owner: MemberId, cardId: CardId, now: numbe
     : lacks;
 }
 
-const FILE_ELSEWHERE =
-  "The page keeps its files on its own machine, so only a handler there gets them. Set runOn to that machine.";
-/** The machines that can get the file of this event: a page on a machine keeps its files there. */
-const whereFileIs = (
-  graph: Graph,
-  { type, subject }: Pick<EventEnvelope, "type" | "subject">,
-  places: readonly CardId[],
-): readonly CardId[] => {
-  const card = namesUpload(type) ? graph.cards.get(subject as CardId) : undefined;
-  const home = card && machinePlace(card);
-  return home ? places.filter((place) => place === home) : places;
-};
-
 /** A subscription on a page that can never send the event is refused at once. A Room can get such a page later. */
 export const uploadSubscriptionProblem = (
   graph: Graph,
   member: MemberId,
   spec: SubscriptionSpec,
   now: number,
-): string | null => {
-  const { subject } = spec.where;
-  if (!namesUpload(spec.on) || typeof subject !== "string") return null;
-  const resolved = runsOnMachine(spec.handler) ? resolveRunOn(graph, spec.runOn, null, "without") : null;
-  return resolved !== null &&
-    "places" in resolved &&
-    whereFileIs(graph, { type: spec.on, subject: subject as CardId }, resolved.places).length === 0
-    ? FILE_ELSEWHERE
-    : uploadProblem(graph, member, subject as CardId, now);
-};
+): string | null =>
+  namesUpload(spec.on) && typeof spec.where.subject === "string"
+    ? uploadProblem(graph, member, spec.where.subject as CardId, now)
+    : null;
 
 /** Whether `member` may see this event in a list: it can hold the name of a key or of a visitor's file. */
 export const showsEvent = (
@@ -522,6 +501,17 @@ export function eventProblem(
   return ruleProblem(graph, owner, requirements, now);
 }
 
+/** The machine that keeps the files of the page of this subscription, or null when kitshn does. */
+function homeOfFile(graph: Graph, { on, where: { subject } }: SubscriptionSpec): CardId | null {
+  const page =
+    namesUpload(on) && typeof subject === "string" ? graph.cards.get(subject as CardId) : undefined;
+  return page === undefined ? null : (machinePlace(page) as CardId | null);
+}
+
+/** Whether a machine publishes this event about a card that it runs: a new row or file of a Site comes from there too. */
+export const fromMachine = (type: EventType, card: Card): boolean =>
+  BUILT_IN_EVENTS[type].publishedBy === "place" || (namesItem(type) && workloadDriver(card) === "site");
+
 /**
  * The machines of `runOn` that may run a delivery, in priority order: those on which the subscriber holds `events.run`.
  * A machine where it does not is no candidate, so it never takes or blocks a delivery that another machine runs.
@@ -534,9 +524,12 @@ export function authorizedPlaces(
 ): { readonly places: readonly CardId[] } | { readonly problem: string } {
   const resolved = resolveRunOn(graph, spec.runOn, null, "without");
   if ("problem" in resolved) return { problem: `runOn: ${resolved.problem}` };
+  const home = homeOfFile(graph, spec);
+  if (home !== null && !resolved.places.includes(home))
+    return { problem: "The page keeps its files on its own machine. Set runOn to that machine." };
   const places: CardId[] = [];
   let passkeyProblem: string | null = null;
-  for (const place of resolved.places) {
+  for (const place of home === null ? resolved.places : [home]) {
     const problem = ruleProblem(
       graph,
       owner,
@@ -652,7 +645,7 @@ export function specProblem(spec: SubscriptionSpec): string | null {
 /** Whether the card is the subject of the spec: the card itself, or a card of its Room or of a Folder of it. */
 function isSubject(graph: Graph, spec: SubscriptionSpec, cardId: CardId): boolean {
   const card = graph.cards.get(cardId);
-  return card === undefined ? spec.where.subject === cardId : coversCard(graph, card, spec.where.subject);
+  return card === undefined ? spec.where.subject === cardId : startsFrom(graph, card, spec);
 }
 
 const matches = (spec: SubscriptionSpec, data: unknown) =>
@@ -1227,12 +1220,6 @@ export class EventEngine {
     // A subscriber that lost the event, or that may not learn what it names, gets nothing and costs no row.
     if (eventProblem(graph, sub.owner, spec, now) !== null) return false;
     if (privateProblem(graph, sub.owner, event, now) !== null) return false;
-    if (
-      runsOnMachine(spec.handler) &&
-      uploadSubscriptionProblem(graph, sub.owner, { ...spec, where: { subject: event.subject } }, now) !==
-        null
-    )
-      return false;
     let target: ExecutionTarget = runsOnMachine(spec.handler) ? "machine" : "edge-op";
     const untrusted = untrustedPullRequest(spec, event);
     const debounceKey = policyKey(spec.debounce, event.data, untrusted);
@@ -1449,12 +1436,6 @@ export class EventEngine {
           : onEdge
             ? { places: [PLACE_EDGE_ID] }
             : authorizedPlaces(graph, sub.owner, sub.spec, now);
-      const { subject } = sub.spec.where;
-      const elsewhere =
-        !onEdge &&
-        typeof subject === "string" &&
-        whereFileIs(graph, { type: sub.spec.on, subject: subject as CardId }, [placeId]).length === 0;
-      if (elsewhere) continue;
       if (
         !onEdge &&
         sub.spec.handler.kind === "recipe" &&
@@ -1510,11 +1491,10 @@ export class EventEngine {
         this.#end(row, "dead", hidden, now);
         continue;
       }
-      if (!onEdge && whereFileIs(graph, rowEvent, [placeId]).length === 0) continue;
       const rowUntrusted = untrustedPullRequest(sub.spec, rowEvent);
       if (row.place_id === null) {
         const eligible = sub.spec.handler.kind === "recipe" ? canRunRecipes : isOnline;
-        const online = whereFileIs(graph, rowEvent, machines.places).filter(
+        const online = machines.places.filter(
           (place) => place === placeId || (eligible(place) && takesRuns(place)),
         );
         const once = oneChance(sub.spec);
@@ -2533,8 +2513,9 @@ export class EventEngine {
     const types = new Set<EventType>();
     for (const [type, subs] of this.#subscriptions())
       if (
-        BUILT_IN_EVENTS[type].publishedBy === "place" &&
-        subs.some((sub) => cards.some((card) => isSubject(graph, sub.spec, card.id)))
+        subs.some((sub) =>
+          cards.some((card) => fromMachine(type, card) && isSubject(graph, sub.spec, card.id)),
+        )
       )
         types.add(type);
     return [...types].toSorted();

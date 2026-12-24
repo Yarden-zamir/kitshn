@@ -146,14 +146,23 @@ describe("a Site on a machine", () => {
     const good = await board.token(board.laptop);
     const refused = { status: 403, answered: false, text: "No Site of this machine." };
     expect(await board.call("hook/now", good, {}, { from: other.box })).toMatchObject(refused);
-    for (const [path, body] of [
-      ["secret", { cardId: "ms-lock", name: "in", token: "x" }],
-      ["event", { id: "e", time: 1, siteId: "ms-lock", cause: null, collection: "c", rowId: "r" }],
-    ] as const) {
-      const init = { method: "POST", body: JSON.stringify(body) };
-      expect((await other.box.send(`/connect/site/${path}`, init)).status, path).toBe(403);
-      expect((await board.box.send(`/connect/site/${path}`, init)).status, path).toBe(200);
-    }
+    const secret = (from: typeof board.box) =>
+      from.send("/connect/site", {
+        method: "POST",
+        headers: {
+          [SITE_CALL_HEADER]: btoa(
+            JSON.stringify({
+              cardId: "ms-lock",
+              url: `https://${board.host}/_kitshn/in/in`,
+              method: "POST",
+              headers: {},
+              webhook: { name: "in", token: "x" },
+            } satisfies SiteCall),
+          ),
+        },
+      });
+    expect((await secret(other.box)).status).toBe(403);
+    expect(await (await secret(board.box)).json()).toEqual({ matches: false });
     const nobody = { status: 401, answered: true, body: { error: { code: "sign-in" } } };
     for (const [why, login] of Object.entries({
       forged: await board.token(board.laptop, undefined, { key: strangerKeys.privateKey }),
@@ -169,25 +178,46 @@ describe("a Site on a machine", () => {
     expect(seen).toHaveLength(1);
   });
 
-  it("leaves an older machine what it can do, and says what waits for its update", async () => {
+  it("asks an older machine to get its update first", async () => {
     await app("ms-old-app");
     const board = await site("ms-old", { state: true });
-    const grants = async (protocol: string) => {
-      const daemon = await board.box.daemon(protocol);
-      const { tables } = (await daemon.until("grants")) as unknown as {
-        tables: { cardId: string; activeSite?: { config: object } }[];
-      };
-      return { daemon, config: tables.find(({ cardId }) => cardId === "ms-old")?.activeSite?.config };
-    };
-    const old = await grants("4.14.0");
+    const daemon = await board.box.daemon("4.16.0");
     const active = { state: true, hooks: { now: calls("ms-old-app") } };
     const refused = await op("site.configure", { cardId: "ms-old", active });
-    expect(refused.error?.message).toContain("cannot run hooks for a Site yet");
-    old.daemon.socket.close();
+    expect(refused.error?.message).toContain("gets its update of kitshn first");
+    daemon.socket.close();
+    await board.box.daemon(V3_PROTOCOL);
     await vi.waitFor(async () =>
       expect(await op("site.configure", { cardId: "ms-old", active })).toMatchObject({ ok: true }),
     );
-    expect((await grants("4.14.0")).config).toEqual({ state: true });
-    expect((await grants(V3_PROTOCOL)).config).toMatchObject({ hooks: { now: {} } });
+  });
+
+  it("starts the handler of a new file on the machine of the Site, and only there", async () => {
+    const board = await site("ms-file", { uploads: { enabled: true } });
+    const other = await site("ms-file-other", { state: true });
+    const spec = (runOn: string[], subject: unknown = "ms-file") => ({
+      on: "site.uploaded",
+      where: { subject },
+      runOn,
+      handler: { kind: "command", run: 'mv "$KITSHN_FILE" ~/in' },
+    });
+    const elsewhere = await op("subscriptions.create", spec([other.box.id]));
+    expect(elsewhere.error?.message).toContain("Set runOn to that machine");
+    await made("subscriptions.create", spec([other.box.id, board.box.id]), "subscriptionId");
+    // Both machines are there, and only the one with the Site hears that somebody wants its files.
+    const [here, there] = [await board.box.daemon(V3_PROTOCOL), await other.box.daemon(V3_PROTOCOL)];
+    expect((await here.until("events"))!["subscribed"]).toEqual(["site.uploaded"]);
+    expect((await there.until("events"))!["subscribed"]).toEqual([]);
+    const data = { uploadId: "u", filename: "scan.pdf", contentType: "application/pdf", sizeBytes: 4 };
+    const event = { type: "site.uploaded", subject: "ms-file", id: "event-1", data };
+    expect((await other.box.op("events.publish", event)).ok).toBe(false);
+    // A lost answer: the same event again starts nothing twice.
+    expect((await board.box.op("events.publish", event)).data).toMatchObject({ deliveries: 1 });
+    expect((await board.box.op("events.publish", event)).ok).toBe(true);
+    const claim = async (box: typeof board.box) =>
+      (await box.op("deliveries.claim", { pinnedRecipes: true })).data?.["delivery"];
+    expect(await claim(other.box)).toBeNull();
+    expect(await claim(board.box)).toMatchObject({ event: { subject: "ms-file", data } });
+    expect(await claim(board.box)).toBeNull();
   });
 });

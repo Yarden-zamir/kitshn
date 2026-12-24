@@ -31,10 +31,9 @@ import {
   releaseHeaders,
   siteIndexes,
   INBOUND_ROUTE,
-  type HookMessage,
   type ShapeChange,
 } from "@kitshn/core/active-site";
-import { MACHINE_DATA_CALLS } from "@kitshn/edge/site-machine";
+import { MACHINE_CALLS } from "@kitshn/edge/site-machine";
 import { OLD_ASSET_MS, isHashedAsset, siteFallback, siteNavigation, type SiteSpa } from "@kitshn/core/paths";
 import type { BackupHook } from "../backup.ts";
 import type { ExitStatus, MachinePlugin, SessionIo } from "../plugin.ts";
@@ -43,6 +42,7 @@ import { errorText } from "../run.ts";
 import { Hostname, cardOf, decode, readJson, writeJson } from "./common.ts";
 import { SiteRollbackInput as RollbackInput } from "../driver-contracts.ts";
 import { newReleaseTag } from "./compose-release.ts";
+import { atKitshn } from "@kitshn/edge/site-router";
 import { unpackBundle } from "@kitshn/core/bundle";
 import { receiveBundle } from "./compose.ts";
 import { readFileSync } from "node:fs";
@@ -316,16 +316,16 @@ export interface SitePluginOptions {
   readonly keys?: (teamDomain: string) => JWTVerifyGetKey;
   /** What kitshn answers for these Sites. Missing: only their own data answers. */
   readonly calls?: SiteCalls;
-  /** Whether some subscription takes this event now; null while kitshn is unreachable. */
-  readonly takes?: SiteEvents["takes"];
+  /** The way of new rows and files to their handlers. */
+  readonly events?: SiteEvents;
   readonly log?: (text: string) => void;
   /** A deploy or a rollback changed what a site serves, so the host reads its exposures again. */
   readonly onChanged?: () => void;
 }
 
 export interface SitePlugin extends MachinePlugin {
-  /** kitshn is there again: the events that waited go out. */
-  wake(): void;
+  /** Sends the events that wait. The daemon calls it every minute, so also after a restart or without kitshn. */
+  drain(): void;
   /** Where the bytes of an upload of a Site on this machine are, or null when no Site here has it. */
   uploadFile(cardId: CardId, uploadId: string): string | null;
 }
@@ -342,7 +342,7 @@ export function sitePlugin({
   access,
   keys,
   calls,
-  takes,
+  events,
   log = () => {},
   onChanged = () => {},
 }: SitePluginOptions): SitePlugin {
@@ -367,11 +367,7 @@ export function sitePlugin({
   const backendOf = (cardId: CardId) => {
     let backend = backends.get(cardId);
     if (backend === undefined) {
-      backend = new MachineSiteBackend(
-        siteDataOf(siteFolderOf(data, cardId)),
-        cardId,
-        calls && takes && { takes, publish: (event) => calls.publish(event) },
-      );
+      backend = new MachineSiteBackend(siteDataOf(siteFolderOf(data, cardId)), cardId, events);
       try {
         const pending = pendingEmpty(cardId);
         if (pending) {
@@ -421,6 +417,8 @@ export function sitePlugin({
     const config = activeConfigOfGrants(grants, cardId);
     if (config === null) return null;
     const visible = visitorRequest(request);
+    // kitshn reads who calls. This machine neither checks the login nor its level for these.
+    if (calls && (await atKitshn(visible))) return calls.answer(cardId, visible);
     const found = await visitOf(grants, access, cardId, config, visible, keys);
     if (found === null) return null;
     const backend = backendOf(cardId);
@@ -602,10 +600,10 @@ export function sitePlugin({
   }
 
   return {
-    wake() {
+    drain() {
       for (const { cardId } of records())
         if (activeConfigOfGrants(grants, cardId) && hasDatabase(siteDataOf(siteFolderOf(data, cardId))))
-          backendOf(cardId).drain();
+          void backendOf(cardId).drain();
     },
     uploadFile(cardId, uploadId) {
       const folder = siteDataOf(siteFolderOf(data, cardId));
@@ -726,20 +724,10 @@ export function sitePlugin({
           const cardId = cardOf(context, "site.data");
           if (activeConfigOfGrants(grants, cardId) === null) throw new Error("This Site keeps no data here.");
           const { call, args } = decode(
-            Schema.Struct({ call: Schema.Literals(MACHINE_DATA_CALLS), args: Schema.Array(Schema.Unknown) }),
+            Schema.Struct({ call: Schema.Literals(MACHINE_CALLS), args: Schema.Array(Schema.Unknown) }),
             context.input,
           );
           return (backendOf(cardId)[call] as (...args: readonly unknown[]) => Promise<unknown>)(...args);
-        },
-      },
-      "site.hook_changed": {
-        mode: "call",
-        level: "control",
-        async run(context) {
-          const cardId = cardOf(context, "site.hook_changed");
-          const { message, principal } = context.input as { message: HookMessage; principal: string | null };
-          backends.get(cardId)?.data.broadcastHook(message, principal);
-          return {};
         },
       },
       "site.release_ready": {

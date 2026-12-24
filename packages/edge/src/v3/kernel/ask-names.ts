@@ -10,6 +10,7 @@ import {
   inputLines,
   leavesOf,
   machineNames,
+  machinePlace,
   previewOf,
   roomTarget,
   said,
@@ -271,6 +272,10 @@ function plainNames(
     features(cardId) {
       const card = graph.cards.get(cardId as CardId);
       return (card && activeConfigOf(card)) ?? {};
+    },
+    onMachine(cardId) {
+      const card = graph.cards.get(cardId as CardId);
+      return card !== undefined && machinePlace(card) !== null;
     },
     config(cardId, capability) {
       const card = graph.cards.get(cardId as CardId);

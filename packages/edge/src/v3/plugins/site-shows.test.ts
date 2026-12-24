@@ -1,5 +1,5 @@
 import { said, type AskNames } from "@kitshn/core";
-import type { ActiveConfig } from "@kitshn/core/active-site";
+import { MACHINE_VISITORS, type ActiveConfig } from "@kitshn/core/active-site";
 import { expect, it } from "vitest";
 import { siteFeatures } from "./site-shows.ts";
 
@@ -63,4 +63,27 @@ it("says what limits all uploads together, and that nothing does", () => {
   const limited = { enabled: true, maxTotalBytes: 5_000_000_000 };
   expect(first({ enabled: true }, limited)).toEqual(["Uploads: all files at most: no limit (before: 5 GB)"]);
   expect(first(limited, { enabled: true })).toEqual(["Uploads: all files at most: 5 GB (before: no limit)"]);
+});
+
+it("says what the machine of a Site may do as its visitors, once and only where a machine runs it", () => {
+  const says = (active: ActiveConfig, before: ActiveConfig, onMachine: boolean) =>
+    siteFeatures
+      .lines(
+        active,
+        { cardId: "site" } as never,
+        {
+          card: (id: string) => said`${id}`,
+          member: (id: string) => said`${id}`,
+          features: () => before,
+          caller: () => "alice",
+          open: () => false,
+          onMachine: () => onMachine,
+        } as unknown as AskNames,
+      )
+      .some(({ kind, text }) => kind !== "detail" && text === MACHINE_VISITORS);
+  const ops = { ops: { go: { op: "actions.run", input: {} } } } as unknown as ActiveConfig;
+  expect(says(ops, {}, true)).toBe(true);
+  expect(says(ops, {}, false)).toBe(false);
+  expect(says(ops, ops, true)).toBe(false);
+  expect(says({ state: true }, {}, true)).toBe(false);
 });

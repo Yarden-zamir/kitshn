@@ -78,12 +78,11 @@ describe("who of the strangers can upload to a Site", () => {
       ],
       { trip: "everyone" },
     ],
-    // A Site on a machine sends no event.
     [
       "a Room",
       ON,
       [[EVERYONE_MEMBER_ID, "use", { targetKind: "room", targetId: "work" }]],
-      { trip: "everyone" },
+      { trip: "everyone", local: "everyone" },
     ],
     [
       "view",
@@ -115,7 +114,10 @@ describe("a change", () => {
       trip: "everyone",
     } as never);
     const room = { targetKind: "room", targetId: "work" };
-    expect(reach(map(ON), grant("all", "use", room))).toEqual({ trip: "everyone" } as never);
+    expect(reach(map(ON), grant("all", "use", room))).toEqual({
+      trip: "everyone",
+      local: "everyone",
+    } as never);
     expect(reach(map(ON), grant("dana"))).toEqual({});
     expect(reach(map(ON), grant("gone"))).toEqual({});
     const uploads: StartChange = { uploads: { cardId: "trip", create: "use" } };
@@ -139,6 +141,8 @@ describe("a change", () => {
     const starts = (graph: Graph, change?: StartChange) =>
       strangersStart(graph, NOW, () => all, change).map((each) => all.indexOf(each.handler as UploadHandler));
     expect(starts(map(ON, [[SIGNED_IN, "use"]]))).toEqual([0, 1, 2]);
+    // The files of a Site on a machine stay there, so a command for a whole Room does not get them.
+    expect(starts(map(ON, [[EVERYONE_MEMBER_ID, "use", { targetId: "local" }]]))).toEqual([3]);
   });
 });
 

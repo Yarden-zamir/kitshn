@@ -288,6 +288,7 @@ import {
   type CronFire,
   type CronSchedule,
   type HookMessage,
+  type SiteCall,
   type HookResolution,
   type Json,
   type SecretRef,
@@ -3456,73 +3457,57 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return answer.kind === "site" && this.goBacks.closed(answer.cardId) ? { kind: "closed" } : answer;
   }
 
-  // ── A Site on a machine (`/connect/site`, machine-site.ts) ─────────────────
-  // The machine passes on what kitshn answers for its Site. It proves only itself: kitshn checks each login for the host
-  // of the Site, so a login for another host, or a Site of another machine, gets nothing.
+  // ── A Site on a machine (`/connect/site`) ──────────────────────────────────
 
   /** The Site `cardId`, if the machine of `clientId` runs it now. */
   private siteOfMachine(clientId: string, cardId: string): Card | null {
     const placeId = this.dropPlace(clientId);
     const card = loadGraph(this.ctx.storage.sql).cards.get(cardId as CardId);
-    return card !== undefined &&
-      placeId !== null &&
-      machinePlace(card) === placeId &&
-      workloadDriver(card) === "site"
-      ? card
-      : null;
+    const runs = card !== undefined && placeId !== null && machinePlace(card) === placeId;
+    return runs && workloadDriver(card) === "site" ? card : null;
   }
 
-  /** RPC of the Worker: whose tokens prove a visitor of this Site at `hostname`, or null for another machine. */
-  machineSiteAuth(clientId: string, cardId: string, hostname: string) {
-    return this.usage.run("content.auth", { host: hostname }, () => {
-      const card = this.siteOfMachine(clientId, cardId);
-      if (card === null) return null;
-      const audiences = cardHostnames(card).some((host) => host.toLowerCase() === hostname.toLowerCase())
-        ? accessAudiences(this.ctx.storage.sql, hostname, card)
-        : { login: [], passkey: [] };
-      return { audiences, signedOutAt: this.signedOutAt() };
-    });
-  }
-
-  /** RPC of the Worker: the Site and who calls it. The login passed `machineSiteAuth`. */
-  machineSite(clientId: string, cardId: string, login: ContentLogin | null): ActiveSiteAnswer {
+  /**
+   * RPC of the Worker: the Site and who calls it. The Worker checked `login` for `hostname`, so it counts only at an
+   * address of this Site. The machine proves itself and never its visitor.
+   */
+  machineSite(
+    clientId: string,
+    cardId: string,
+    hostname: string,
+    login: ContentLogin | null,
+  ): ActiveSiteAnswer {
     return this.usage.run("activeSite", { card: cardId }, () => {
       const card = this.siteOfMachine(clientId, cardId);
       if (card === null) return { kind: "none" };
       const now = Date.now();
-      const passkey =
-        login !== null && this.bridge()?.provesPasskey(machinePlace(card)!, card.id, login, now) === true;
+      if (!cardHostnames(card).some((host) => host.toLowerCase() === hostname)) login = null;
+      if (login !== null) {
+        const passkey = this.bridge()?.provesPasskey(machinePlace(card)!, card.id, login, now) === true;
+        login = { ...login, passkey };
+      }
       this.noteSignIn(login);
-      return siteVisit(this.ctx.storage.sql, card, { login: login && { ...login, passkey }, now });
+      return siteVisit(this.ctx.storage.sql, card, { login, now });
     });
   }
 
   /** RPC of the Worker: whether `token` is the secret of a webhook that the machine got. Null for another machine. */
-  async machineSiteSecret(clientId: string, cardId: string, name: string, token: string) {
-    return this.siteOfMachine(clientId, cardId) === null
-      ? null
-      : this.inboundSecretMatches(cardId, name, token);
-  }
-
-  /** RPC of the Worker: a new row or file of a Site on this machine. Null for another machine. */
-  machineSubmission(clientId: string, event: SiteSubmission): SubmissionReply | null {
-    return this.siteOfMachine(clientId, event.siteId) === null ? null : this.publishSiteSubmission(event);
+  async machineSiteSecret(
+    clientId: string,
+    cardId: string,
+    { name, token }: NonNullable<SiteCall["webhook"]>,
+  ) {
+    return this.siteOfMachine(clientId, cardId) && this.inboundSecretMatches(cardId, name, token);
   }
 
   /** RPC of `SiteDO`: the pages of a Site on a machine have their live sockets there. */
-  async siteHookChanged(siteId: string, message: HookMessage, principal: string | null): Promise<void> {
-    const card = store.getCard(this.ctx.storage.sql, siteId as CardId);
+  async siteHookChanged(siteId: string, ...args: [message: HookMessage, principal: string | null]) {
+    const card = loadGraph(this.ctx.storage.sql).cards.get(siteId as CardId);
     const placeId = card && machinePlace(card);
-    const grantedBy = activeConfigOf(card ?? undefined)?.hooks?.[message.delivery.hook]?.grantedBy;
-    if (placeId === null || grantedBy === undefined || !this.machineStatus(placeId).online) return;
-    const input = { message, principal };
-    await this.deployBridge()?.machineCall(
-      placeId,
-      siteId as CardId,
-      "site.hook_changed",
-      grantedBy as MemberId,
-      input,
-    );
+    const grantedBy = activeConfigOf(card)?.hooks?.[args[0].delivery.hook]?.grantedBy as MemberId | undefined;
+    if (!placeId || grantedBy === undefined || !this.machineStatus(placeId).online) return;
+    const input = { call: "hookChanged", args };
+    await this.deployBridge()?.machineCall(placeId, card.id, "site.data", grantedBy, input);
   }
 
   /** The `active` config of a site card now, or null. */

@@ -1,10 +1,12 @@
-// What kitshn answers for a Site on this machine (`SITE_CALLS_PATH`, machine-site.ts of the edge): its hooks, op buttons,
-// notifications and their queue, the secret of an inbound webhook, and the events of new rows and files. This machine
-// proves itself with its own service token and hands on the login of the visitor, which kitshn checks itself.
+// What kitshn answers for a Site on this machine (`SITE_CALLS_PATH`): its hooks, op buttons, notifications and their
+// queue, and whether the secret of an inbound webhook is right. This machine proves itself with its own service token and
+// hands on the login of the visitor, which kitshn checks itself.
 import { stepCookie } from "@kitshn/edge/content-login";
 import type { SiteSubmission, SubmissionReply } from "@kitshn/edge/site-submissions";
 import {
+  ACTIVE_PREFIX,
   HOP_HEADER,
+  INBOUND_ROUTE,
   SITE_ANSWER_HEADER,
   SITE_CALL_HEADER,
   SITE_CALLS_PATH,
@@ -13,13 +15,14 @@ import {
 } from "@kitshn/core/active-site";
 import { REQUEST_HEADER, type CardId } from "@kitshn/core/client";
 import type { MachineIdentity } from "./connect.ts";
+import { isTransient, type MachineOps } from "./machine-ops.ts";
+import { errorText } from "./run.ts";
 
 export interface SiteCalls {
-  /** The answer of kitshn to a visitor, or a 503 that says that nothing happened. Never throws. */
+  /** The answer of kitshn to a visitor, or one that says whether the call can have arrived. Never throws. */
   answer(cardId: CardId, request: Request): Promise<Response>;
   /** Throws when kitshn cannot say it, so a webhook is never refused for a wrong secret then. */
-  secretMatches(cardId: CardId, name: string, token: string): Promise<boolean>;
-  publish(event: SiteSubmission): Promise<SubmissionReply>;
+  secretMatches(cardId: CardId, webhook: NonNullable<SiteCall["webhook"]>): Promise<boolean>;
 }
 
 /** A hook that answers at once can take 10 seconds, and an op button waits for a machine. */
@@ -40,31 +43,32 @@ const HEADERS = [
 ];
 const COOKIES = ["CF_Authorization", stepCookie("passkey"), stepCookie("login"), "__Host-kitshn-recovery"];
 
-export const siteAway = () =>
+const away = (status: number, code: string, message: string) =>
   Response.json(
-    {
-      error: {
-        code: "kitshn-away",
-        message:
-          "The machine of this site cannot reach kitshn now. Nothing was saved. Try again in a moment.",
-      },
-    },
-    { status: 503, headers: { "cache-control": "no-store", "retry-after": "10" } },
+    { error: { code, message } },
+    { status, headers: { "cache-control": "no-store", "retry-after": "10" } },
   );
+export const siteAway = () =>
+  away(503, "kitshn-away", "This site cannot reach kitshn now, so nothing happened. Try again in a moment.");
+/** The call went out and no answer came back. The hook or the button can have done its work. */
+const unconfirmed = () =>
+  away(502, "unconfirmed", "kitshn did not answer. Check whether it worked before you send it again.");
+/** No connection, so kitshn never saw the call. */
+const NOT_SENT = new Set(["ConnectionRefused", "FailedToOpenSocket", "ENOTFOUND", "ECONNREFUSED"]);
 
-function callOf(cardId: CardId, request: Request): string {
+/** What kitshn reads of the visitor's request. */
+function headersOf(request: Request): Record<string, string> {
   const headers: Record<string, string> = {};
   for (const name of HEADERS) {
     const value = request.headers.get(name);
     if (value !== null) headers[name] = value;
   }
-  const cookies = (request.headers.get("cookie") ?? "")
+  headers["cookie"] = (request.headers.get("cookie") ?? "")
     .split(";")
     .map((part) => part.trim())
-    .filter((part) => COOKIES.includes(part.split("=")[0]!));
-  if (cookies.length > 0) headers["cookie"] = cookies.join("; ");
-  const call: SiteCall = { cardId, url: request.url, method: request.method, headers };
-  return Buffer.from(JSON.stringify(call)).toString("base64");
+    .filter((part) => COOKIES.includes(part.split("=")[0]!))
+    .join("; ");
+  return headers;
 }
 
 export function siteCalls(
@@ -72,58 +76,70 @@ export function siteCalls(
   log: (text: string) => void,
   fetcher: typeof fetch = fetch,
 ): SiteCalls {
-  const send = (path: string, body: string | ReadableStream | null, headers: Record<string, string>) =>
-    fetcher(new URL(SITE_CALLS_PATH + path, identity.server), {
+  const send = (call: SiteCall, body: ReadableStream | null = null) =>
+    fetcher(new URL(SITE_CALLS_PATH, identity.server), {
       method: "POST",
       headers: {
         "CF-Access-Client-Id": identity.clientId,
         "CF-Access-Client-Secret": identity.clientSecret,
-        ...headers,
+        [SITE_CALL_HEADER]: Buffer.from(JSON.stringify(call)).toString("base64"),
       },
       body,
       redirect: "manual",
       signal: AbortSignal.timeout(ANSWER_TIMEOUT_MS),
     });
-  const ask = async (path: string, input: unknown): Promise<unknown> => {
-    const response = await send(path, JSON.stringify(input), { "content-type": "application/json" });
-    if (!response.ok) throw new Error(`kitshn answered HTTP ${response.status} for a Site`);
-    return response.json();
-  };
   return {
     async answer(cardId, request) {
       try {
-        const response = await send("", request.body, { [SITE_CALL_HEADER]: callOf(cardId, request) });
+        const { url, method, body } = request;
+        const response = await send({ cardId, url, method, headers: headersOf(request) }, body);
+        // Without it Access, a daily limit or a crash answered, and none of them speaks to a visitor.
         if (!response.headers.has(SITE_ANSWER_HEADER)) {
           await response.body?.cancel();
-          throw new Error(`kitshn answered HTTP ${response.status}`);
-        }
-        const headers = new Headers();
-        for (const name of [
-          "content-type",
-          "cache-control",
-          "retry-after",
-          "etag",
-          "x-content-type-options",
-        ]) {
-          const value = response.headers.get(name);
-          if (value !== null) headers.set(name, value);
+          log(`kitshn answered HTTP ${response.status} for the site ${cardId}`);
+          return response.status < 500 ? siteAway() : unconfirmed();
         }
         // Access can add a cookie of this machine's own login. Only those of the routes go to the visitor.
-        for (const cookie of response.headers.getSetCookie())
-          if (cookie.startsWith("__Host-kitshn-")) headers.append("set-cookie", cookie);
+        const cookies = response.headers
+          .getSetCookie()
+          .filter((cookie) => cookie.startsWith("__Host-kitshn-"));
+        const headers = new Headers(response.headers);
+        for (const name of ["set-cookie", "content-encoding", "content-length", SITE_ANSWER_HEADER])
+          headers.delete(name);
+        for (const cookie of cookies) headers.append("set-cookie", cookie);
         return new Response(response.body, { status: response.status, headers });
       } catch (error) {
-        log(
-          `a call of the site ${cardId} did not reach kitshn: ${error instanceof Error ? error.message : "?"}`,
-        );
-        return siteAway();
+        log(`kitshn did not answer for the site ${cardId}: ${errorText(error)}`);
+        return NOT_SENT.has(String((error as { code?: unknown }).code)) ? siteAway() : unconfirmed();
       }
     },
-    async secretMatches(cardId, name, token) {
-      return ((await ask("/secret", { cardId, name, token })) as { matches?: unknown }).matches === true;
-    },
-    async publish(event) {
-      return ((await ask("/event", event)) as { reply: SubmissionReply }).reply;
+    async secretMatches(cardId, webhook) {
+      const url = `https://site${ACTIVE_PREFIX}${INBOUND_ROUTE}`;
+      const response = await send({ cardId, url, method: "POST", headers: {}, webhook });
+      if (!response.ok) throw new Error(`kitshn answered HTTP ${response.status} for a webhook`);
+      return ((await response.json()) as { matches?: unknown }).matches === true;
     },
   };
+}
+
+/** Sends a new row or file of a Site as an event. kitshn refuses one for good when nobody can take it any more. */
+export async function publishSubmission(
+  ops: MachineOps,
+  { id, siteId, cause, upload, collection, rowId }: SiteSubmission,
+): Promise<SubmissionReply> {
+  const event = upload
+    ? { type: "site.uploaded" as const, data: upload }
+    : { type: "site.submitted" as const, data: { collection, rowId } };
+  try {
+    await ops("events.publish", {
+      ...event,
+      id,
+      subject: siteId as CardId,
+      ...(cause && { causationId: cause.deliveryId }),
+    });
+  } catch (error) {
+    if (isTransient(error)) throw error;
+    if (errorText(error).includes("event rows of today")) return "budget";
+  }
+  return "ack";
 }

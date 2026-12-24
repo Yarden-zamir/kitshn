@@ -74,7 +74,7 @@ import { Outbox } from "./outbox.ts";
 import { PlaceWatch, osProbes } from "./place-events.ts";
 import { recipeHandler, spawnEventRun } from "./recipe-handler.ts";
 import { releasePublisher } from "./release-files.ts";
-import { siteCalls } from "./site-calls.ts";
+import { publishSubmission, siteCalls } from "./site-calls.ts";
 import { Triggers } from "./triggers.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { sshAgentEnv, sshAgentPlugin } from "./plugins/ssh-agent.ts";
@@ -580,7 +580,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     access,
     log,
     calls: siteCalls(identity, log),
-    takes: (type) => localEvents.takes(type),
+    events: {
+      takes: (type) => localEvents.takes(type),
+      publish: (event) => publishSubmission(ops, event),
+    },
     onChanged: () => host.refreshExposures(),
   });
   const host = new PluginHost([
@@ -753,7 +756,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   exposures.onChange((plugin) => {
     if (plugin === SESSION_EXPOSURE_PLUGIN) void checkSessions();
   });
-  const sessionCheck = setInterval(() => void checkSessions(), options.sessionCheckMs ?? 60_000);
+  const sessionCheck = setInterval(() => {
+    sites.drain();
+    void checkSessions();
+  }, options.sessionCheckMs ?? 60_000);
   const prune = () => {
     void jobs.prune().catch(() => log("Could not prune old Jobs. Will retry next hour."));
   };
@@ -1053,7 +1059,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       events: (message) => {
         triggers.replace(message.triggers);
         localEvents.online(message.subscribed);
-        sites.wake();
       },
       deliveries,
       // A revoked or deleted machine stops its offline triggers at once.

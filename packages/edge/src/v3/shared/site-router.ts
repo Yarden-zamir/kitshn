@@ -390,8 +390,8 @@ export type SiteRuntime = {
   readonly bucket: UploadBucket | null;
   /** Keeps work running after the client disconnects. A process that never cancels a request omits it. */
   readonly waitUntil?: (work: Promise<unknown>) => void;
-  /** A machine: kitshn answers this request with the same routes, where the hooks, their keys and their queue are. */
-  readonly kitshn?: (request: Request) => Promise<Response>;
+  /** A machine: kitshn answers some requests of this Site (`atKitshn`), with these same routes. */
+  readonly behindKitshn?: boolean;
   /** The kernel: whether `token` is the secret of an inbound webhook (compared in constant time). */
   readonly inboundSecretMatches: (name: string, token: string) => Promise<boolean>;
 } & (
@@ -1655,18 +1655,19 @@ function logout(request: Request): Response {
   return new Response(null, { status: 302, headers });
 }
 
-const AT_KITSHN = /^(op|ask|hook|delivery|recovery\/(op|hook))\//;
+const AT_KITSHN = /^(notify$|(op|ask|hook|delivery|recovery\/(op|hook))\/)/;
 
-/** The request as kitshn should answer it for a machine, or null for a route that the machine answers itself. */
-async function forKitshn(request: Request, path: string): Promise<Request | null> {
-  if (AT_KITSHN.test(path) || path === NOTIFY_PATH) return request;
-  if (path !== "recovery/prepare" && path !== "recovery/check") return null;
+/** Whether kitshn answers this request for a Site on a machine, because the hooks, their keys and their queue are there. */
+export async function atKitshn(request: Request): Promise<boolean> {
+  const path = new URL(request.url).pathname.slice(ACTIVE_PREFIX.length);
+  if (path !== "recovery/prepare" && path !== "recovery/check") return AT_KITSHN.test(path);
+  // Which action it recovers stands in the body.
   const bytes = await readLimited(request.clone().body, 1024);
   try {
     const { action } = JSON.parse(new TextDecoder().decode(bytes ?? undefined)) as { action?: unknown };
-    return action === "hook" || action === "op" ? request : null;
+    return action === "hook" || action === "op";
   } catch {
-    return null;
+    return false;
   }
 }
 
@@ -1677,7 +1678,7 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
   const path = url.pathname.slice(ACTIVE_PREFIX.length);
   if (path === "me")
     return request.method === "GET"
-      ? me(site, url, runtime.kitshn !== undefined || !("unavailable" in runtime))
+      ? me(site, url, runtime.behindKitshn === true || !("unavailable" in runtime))
       : fail(405, "invalid", "Use GET.");
   if (path === SDK_PATH) return sdk(request);
   // Everybody else goes on in this turn: an upload must register its cleanup before its client can go away.
@@ -1699,8 +1700,6 @@ async function routeFeature(
 ): Promise<Response> {
   const { backend } = runtime;
   const { config } = site;
-  const passed = runtime.kitshn && (await forKitshn(request, path));
-  if (passed) return runtime.kitshn!(passed);
   if (path === "recovery/init" || path === "recovery/status")
     return recovery(request, url, site, runtime, path === "recovery/init", true);
   if (path === "recovery/prepare" || path === "recovery/check")

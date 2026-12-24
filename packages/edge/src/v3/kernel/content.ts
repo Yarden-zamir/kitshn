@@ -505,12 +505,7 @@ export function resolveContent(
  * very host's Active Site (`siteLogins`, K-415), the one app that never holds a plain policy, and only by its exact
  * key. An AUD that any other row also holds stays plain.
  */
-export function accessAudiences(
-  sql: SqlStorage,
-  hostname: string,
-  /** The card of the host. Missing: the one that kitshn itself serves there. */
-  card: ReturnType<typeof cardOfHost> = cardOfHost(sql, hostname),
-): ContentAudiences {
+export function accessAudiences(sql: SqlStorage, hostname: string): ContentAudiences {
   const host = hostname.toLowerCase();
   const rows = sql
     .exec<{ kind: string; key: string; aud: string }>(
@@ -520,6 +515,7 @@ export function accessAudiences(
     )
     .toArray();
   if (!rows.length) return { login: [], passkey: [] };
+  const card = cardOfHost(sql, hostname);
   const site =
     card !== null &&
     !("broken" in card) &&

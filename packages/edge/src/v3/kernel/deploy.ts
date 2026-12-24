@@ -78,6 +78,7 @@ import {
   said,
   withHostnames,
 } from "@kitshn/core";
+import { MACHINE_VISITORS } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
 import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";
 import { CARD_BUSY, composeEnvProblem, type PluginReport } from "../../../../daemon/src/v3/protocol.ts";
@@ -1188,9 +1189,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const explain = (error: unknown) => explained(error, hint);
           // Its approver may still change the Wires and the Room, so the page says this whoever may upload now.
           const starts = (input.uploads ?? []).filter(
-            ({ on, where: { subject = cardId } }) =>
-              // A Site on a machine sends no event.
-              onEdge && on === "site.uploaded" && (typeof subject !== "string" || subject === cardId),
+            ({ on, where: { subject = cardId }, handler }) =>
+              on === "site.uploaded" &&
+              // As `startsFrom`, for a Site that is not on the map yet.
+              (typeof subject === "string" ? subject === cardId : onEdge || handler.kind === "op"),
           );
           /** What uploads start, and that strangers can fill the Site with these Wires or through its Room. */
           const uploadsSaid = (wires: readonly ApprovedWire[]) => (names: AskNames) => {
@@ -1483,6 +1485,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   ...(suggestsSignedIn(suggestion.wires.filter(({ index }) => given.has(index)))
                     ? [SIGNED_IN_LINE]
                     : []),
+                  ...(input.driver === "site" && !onEdge ? [line.decides(MACHINE_VISITORS)] : []),
                   ...uploadsSaid(made.wires)(names),
                 ],
               },
@@ -1533,6 +1536,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               askable: zoneNeeds,
               placeCriteria: criteria,
               ...suggestedUploads,
+              ...(input.driver === "site" ? { lines: [line.decides(MACHINE_VISITORS)] } : {}),
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
               first: {

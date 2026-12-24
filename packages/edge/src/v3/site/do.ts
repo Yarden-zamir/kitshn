@@ -168,7 +168,7 @@ interface HookResolver {
   resolveHook(siteId: string, hook: string, withTurnstile: boolean): Promise<HookResolution>;
   resolveCron(siteId: string, name: string, scheduledAt: number): Promise<CronFire | "paused" | null>;
   /** Tells the pages of a Site on a machine what became of a call. */
-  siteHookChanged(siteId: string, message: HookMessage, principal: string | null): Promise<void>;
+  siteHookChanged(siteId: string, message: HookMessage, principal: string | null): Promise<unknown>;
 }
 
 /** A socket attachment stays far below the 16 KiB limit: V8 may keep a string at 2 bytes per UTF-16 unit. */

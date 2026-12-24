@@ -1,5 +1,6 @@
 // `access/signed-in`: a request that lets strangers start a command says which one, through the real request and its page.
 import { EVERYONE_MEMBER_ID, HIDDEN_RUN, KERNEL_SETS, kernelOps, type MemberId } from "@kitshn/core";
+import { MACHINE_VISITORS } from "@kitshn/core/active-site";
 import { describe, expect, it } from "vitest";
 import { getCard, putCard, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card as storeCard } from "../src/v3/db/testkit.ts";
@@ -396,6 +397,20 @@ describe("the first deploy of a recipe", () => {
       "A file that somebody uploads to this Site can start the operation github.dispatch in kitshn.",
     ]);
     expect(await says(object, { key: "four", uploads: [] })).toEqual([]);
+  });
+
+  it("says for a Site on a machine what an upload starts there, and what the machine may do", async () => {
+    const object = await seed();
+    const texts = async (extra: object) =>
+      (await page(object, (await deploy(object, extra)).askId)).decision.lines.flatMap(({ text, kind }) =>
+        kind === "decides" ? [text] : [],
+      );
+    const uploads = [sorts, { ...sorts, where: { subject: { room: "work" } } }];
+    const local = await texts({ key: "local", runsOn: ["box"], uploads: uploads.slice(0, 1) });
+    expect(local).toEqual(expect.arrayContaining([LINE, MACHINE_VISITORS]));
+    // A command for a whole Room gets no file of a Site on a machine.
+    expect(await texts({ key: "room", runsOn: ["box"], uploads: uploads.slice(1) })).not.toContain(LINE);
+    expect(await texts({ key: "edge" })).not.toContain(MACHINE_VISITORS);
   });
 
   it("is bound by the approval, so another handler asks again", async () => {

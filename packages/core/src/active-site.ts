@@ -1134,6 +1134,8 @@ export interface SiteCall {
   readonly url: string;
   readonly method: string;
   readonly headers: Readonly<Record<string, string>>;
+  /** Asks only whether this is the secret of the webhook. The machine answers the webhook itself. */
+  readonly webhook?: { readonly name: string; readonly token: string };
 }
 
 /**
@@ -1166,6 +1168,10 @@ export interface JobCause {
   readonly deliveryId: string;
   readonly depth: number;
 }
+
+/** What the approver of a machine for a Site reads: kitshn cannot tell its visitor from whoever controls the machine. */
+export const MACHINE_VISITORS =
+  "The machine gets the login of each visitor. Whoever controls it can send hooks and press buttons of this app as that visitor, for as long as the login is valid.";
 
 /** The features that kitshn itself runs, also for a Site on a machine (`SITE_CALLS_PATH`). */
 export const KITSHN_FEATURES = ["hooks", "ops", "inbound", "notify", "crons"] as const;
@@ -1381,7 +1387,7 @@ export interface HookDispatch {
 }
 
 export type HookResolution = {
-  /** The Site runs on a machine, so its pages hear of the call there (`site.hook_changed`). */
+  /** The Site runs on a machine, so its pages hear of the call there (`hookChanged`). */
   readonly onMachine?: true;
 } & (
   | {

@@ -40,7 +40,6 @@ import {
   ownerPlace,
   placeGrantTable,
   runsOn,
-  type JsonObject,
   type Card,
   type CardId,
   type CardIssue,
@@ -2001,9 +2000,6 @@ export class ConnectBridge {
           ...(projection?.tables(placeId, at, mode) ?? placeGrantTable(graph, placeId, at, mode)).values(),
         ].map((table) => ({
           ...table,
-          ...(table.activeSite && !speaksSiteCalls(attachment.protocol ?? "")
-            ? { activeSite: { ...table.activeSite, config: withoutSiteCalls(table.activeSite.config) } }
-            : {}),
           ...(table.cardId === placeId && bindings.length
             ? {
                 gatewayRoutes: projection
@@ -2703,14 +2699,14 @@ export class ConnectBridge {
     return true;
   }
 
-  /** A machine that waits for its update cannot serve these features of a Site. An offline one gets them once it has it. */
+  /** Every machine updates itself, so this only covers a call that comes before that. */
   requireSiteCalls(placeId: CardId, active: ActiveConfig): void {
     const socket = this.socketOf(placeId);
-    const asked = KITSHN_FEATURES.filter((feature) => active[feature] !== undefined);
-    if (asked.length > 0 && socket !== null && !speaksSiteCalls(socket.attachment.protocol ?? ""))
+    const asks = KITSHN_FEATURES.some((feature) => active[feature] !== undefined);
+    if (asks && socket !== null && !speaksSiteCalls(socket.attachment.protocol ?? ""))
       throw new PluginError(
-        "invalid",
-        `The machine ${placeId} cannot run ${asked.join(", ")} for a Site yet. Its next update of kitshn brings them. Then deploy again.`,
+        "offline",
+        `The machine ${placeId} gets its update of kitshn first. Try again in a few minutes.`,
       );
   }
 
@@ -2938,12 +2934,6 @@ function accessRows(sql: SqlStorage) {
   if (epoch !== null) accessByStorage.set(key, { epoch, rows });
   return rows;
 }
-
-/** What an older daemon can serve of a Site, so that its state, rows and files go on. */
-const withoutSiteCalls = (config: JsonObject): JsonObject =>
-  Object.fromEntries(
-    Object.entries(config).filter(([key]) => !(KITSHN_FEATURES as readonly string[]).includes(key)),
-  );
 
 /** Only a reconciled binding can grant card access. A stale row can still conflict with a path. */
 export function cardAccess(

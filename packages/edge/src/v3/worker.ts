@@ -33,7 +33,7 @@ import { serveProxy, serveProxyToken } from "./kernel/proxy.ts";
 import { PROXY_TOKEN_ROUTE } from "./kernel/proxy-tokens.ts";
 import { PROXY_ROUTE } from "./plugins/proxy.ts";
 import { CardIdSchema, PluginError } from "./plugins/contract.ts";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import type { Deployment } from "./kernel/introspect.ts";
 import { authorOf, loadGraph } from "./kernel/graph.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
@@ -77,11 +77,12 @@ import {
   type SiteServices,
   type UploadBucket,
 } from "./shared/site-router.ts";
-import { serveMachineSite } from "./machine-site.ts";
 import { machineSiteData } from "./site/machine.ts";
 import {
   ACTIVE_PREFIX,
   SDK_PATH,
+  SITE_ANSWER_HEADER,
+  SITE_CALL_HEADER,
   SITE_CALLS_PATH,
   releaseHeaders,
   INBOUND_ROUTE,
@@ -1522,6 +1523,70 @@ async function handleMachineBackups(
   return serveRestic(env.BUCKET, repository, slash < 0 ? "" : rest.slice(slash), request);
 }
 
+const decodeSiteCall = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      cardId: Schema.String,
+      url: Schema.String.check(Schema.isPattern(/^https?:\/\/[^/?#@]+\/_kitshn\//)),
+      method: Schema.String,
+      headers: Schema.Record(Schema.String, Schema.String),
+      webhook: Schema.optionalKey(Schema.Struct({ name: Schema.String, token: Schema.String })),
+    }),
+  ),
+);
+
+/**
+ * What kitshn answers for a Site on a machine (`SiteCall`): its hooks, op buttons, notifications and their queue run on
+ * the same routes and the same `SiteDO` as those of a Site at Cloudflare, so no key of a hook goes to a machine. The
+ * service token proves the machine and never the visitor: kitshn checks the login of the request itself.
+ */
+async function handleMachineSite(
+  request: Request,
+  env: V3Env,
+  stub: DurableObjectStub<ProductionKitshnV3>,
+  verify: Verify,
+): Promise<Response> {
+  const identity = await verify(request);
+  if (identity?.verifier !== "token") return text("Only a machine's service token calls for a Site.", 403);
+  const header = Buffer.from(request.headers.get(SITE_CALL_HEADER) ?? "", "base64").toString();
+  const call = Option.getOrNull(decodeSiteCall(header));
+  if (request.method !== "POST" || call === null) return text("POST the call of a visitor.", 400);
+  const { cardId, method, headers } = call;
+  if (call.webhook) {
+    const matches = await stub.machineSiteSecret(identity.externalId, cardId, call.webhook);
+    return matches === null ? text(NOT_YOUR_SITE, 403) : Response.json({ matches });
+  }
+  const url = new URL(call.url);
+  const body = method === "GET" || method === "HEAD" ? null : request.body;
+  const visitor = new Request(url, { method, headers, body });
+  const { viewer } = await contentViewer(
+    contentTokens(visitor),
+    url,
+    env,
+    null,
+    stub,
+    isolateSites.freshAuth,
+  );
+  const site = (await stub.machineSite(
+    identity.externalId,
+    cardId,
+    url.hostname,
+    viewer,
+  )) as ActiveSiteAnswer;
+  if (site.kind !== "site") return text(NOT_YOUR_SITE, 403);
+  const sites = env.SITE_DO;
+  const answered = await routeActiveSite(visitor, site, {
+    login: viewer,
+    backend: () => (sites === undefined ? null : cloudflareSiteBackend(sites, site.cardId)),
+    bucket: null,
+    ...siteServices(stub, site),
+  });
+  const marked = new Response(answered.body, answered);
+  marked.headers.set(SITE_ANSWER_HEADER, "1");
+  return marked;
+}
+const NOT_YOUR_SITE = "No Site of this machine.";
+
 /** A drop id as `files.drop_offline` makes it (`crypto.randomUUID`); anything else never reaches the object. */
 const isDropId = (text: string) =>
   text.length === 36 && [...text].every((char) => "0123456789abcdef-".includes(char));
@@ -1967,24 +2032,7 @@ const routes = {
     }
     if (url.pathname.startsWith(BACKUPS_ROUTE))
       return handleMachineBackups(request, env, stub, verify, url.pathname.slice(BACKUPS_ROUTE.length));
-    if (url.pathname === SITE_CALLS_PATH || url.pathname.startsWith(`${SITE_CALLS_PATH}/`))
-      return serveMachineSite(request, url.pathname.slice(SITE_CALLS_PATH.length + 1), {
-        verify,
-        kernel: stub,
-        login: (tokens, auth) =>
-          verifyContentLogin(tokens, {
-            teamDomain: env.ACCESS_TEAM_DOMAIN,
-            keys: teamKeys(env.ACCESS_TEAM_DOMAIN),
-            ...auth,
-          }),
-        answer: (visitor, site, login) =>
-          routeActiveSite(visitor, site, {
-            login,
-            backend: () => (env.SITE_DO ? cloudflareSiteBackend(env.SITE_DO, site.cardId) : null),
-            bucket: null,
-            ...siteServices(stub, site),
-          }),
-      });
+    if (url.pathname === SITE_CALLS_PATH) return handleMachineSite(request, env, stub, verify);
     if (url.pathname === DROPS_PATH || url.pathname.startsWith(`${DROPS_PATH}/`))
       return handleMachineDrops(request, env, stub, verify, url.pathname.slice(DROPS_PATH.length + 1));
     if (url.pathname === COPIES_PATH || url.pathname.startsWith(`${COPIES_PATH}/`))

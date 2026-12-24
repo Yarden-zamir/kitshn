@@ -13,6 +13,7 @@ import {
   atLeast,
   cardTarget,
   isMachineCard,
+  machinePlace,
   targetKey,
   type Card,
   type CardId,
@@ -115,16 +116,15 @@ function after(graph: Graph, change: StartChange): Graph {
 }
 
 /**
- * The Sites that strangers can upload to, with the widest group of them. Only kitshn itself sends `site.uploaded`, so
- * a Site on a machine counts only for `unlimited`: the Sites where nothing limits all uploads together.
+ * The Sites that strangers can upload to, with the widest group of them. `unlimited`: only those where nothing limits
+ * all uploads together.
  */
 function reached(graph: Graph, now: number, unlimited: boolean): Map<CardId, Strangers> {
   const sites = new Map<CardId, Strangers>();
   for (const card of graph.cards.values()) {
     const uploads = capabilityConfig(card, "data")?.["uploads"] as UploadsConfig | undefined;
     if (uploads?.enabled !== true) continue;
-    if (unlimited ? uploads.maxTotalBytes !== undefined : !takesSignedIn(graph, cardTarget(card.id)))
-      continue;
+    if (unlimited && uploads.maxTotalBytes !== undefined) continue;
     const { create } = uploadRulesOf(uploads);
     const may = (level: Level | null) => level !== null && atLeast(level, create);
     const { grants } = effectiveAudience(graph, cardTarget(card.id), now);
@@ -159,6 +159,23 @@ export function coversCard(
   return roomId === subject.room || graph.rooms.get(roomId)?.parentRoomId === subject.room;
 }
 
+/** Whether an event of the card can start the handler. */
+export function startsFrom(
+  graph: Graph,
+  card: Card,
+  {
+    on,
+    where: { subject },
+    handler,
+  }: Pick<UploadHandler, "on" | "where"> & {
+    readonly handler: { readonly kind: string };
+  },
+): boolean {
+  // One `runOn` cannot follow the files of a whole Room to the machine of each Site.
+  const away = on === "site.uploaded" && handler.kind !== "op" && machinePlace(card) !== null;
+  return (typeof subject === "string" || !away) && coversCard(graph, card, subject);
+}
+
 export interface StrangerStart<H> {
   readonly cardId: CardId;
   readonly who: Strangers;
@@ -177,7 +194,7 @@ export function strangersStart<H extends UploadHandler>(
   const uploads = handlers().filter(({ on }) => on === "site.uploaded");
   return [...sites].flatMap(([cardId, who]) =>
     uploads
-      .filter(({ where }) => coversCard(graph, graph.cards.get(cardId)!, where.subject))
+      .filter((handler) => startsFrom(graph, graph.cards.get(cardId)!, handler))
       .map((handler) => ({ cardId, who, handler })),
   );
 }

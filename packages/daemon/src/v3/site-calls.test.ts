@@ -1,13 +1,14 @@
 import { SITE_ANSWER_HEADER, SITE_CALL_HEADER, type SiteCall } from "@kitshn/core/active-site";
+import { Database } from "bun:sqlite";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
 import { mkdirSync, readFileSync } from "node:fs";
 import { describe, expect, it, onTestFinished } from "vitest";
-import type { SiteSubmission } from "../../../edge/src/v3/site/submissions.ts";
 import { AccessTable, GrantTable, type PlacedGrants } from "./grants.ts";
 import { PluginHost } from "./plugin.ts";
 import { siteDataOf, visitOf } from "./plugins/site-active.ts";
 import { siteFolderOf, sitePlugin, siteSocketOf } from "./plugins/site.ts";
-import { siteCalls } from "./site-calls.ts";
+import { publishSubmission, siteCalls } from "./site-calls.ts";
+import { machineOps } from "./machine-ops.ts";
 import { C, owner, tempFolder, until } from "./testkit.ts";
 
 /** A Site on this machine and the kitshn behind it: what stays here, what goes there, and what a visitor gets without it. */
@@ -87,17 +88,17 @@ async function board(answer: Answer = () => new Response("down", { status: 502 }
     return answer(input.pathname, request);
   }) as unknown as typeof fetch;
   const events = { takes: true as boolean | null };
+  const identity = { server: "https://kit.example.com", clientId: "m", clientSecret: "s" };
   const plugin = sitePlugin({
     data,
     grants,
     access,
     keys: () => jwks,
-    calls: siteCalls(
-      { server: "https://kit.example.com", clientId: "m", clientSecret: "s" },
-      () => {},
-      fetcher,
-    ),
-    takes: () => events.takes,
+    calls: siteCalls(identity, () => {}, fetcher),
+    events: {
+      takes: () => events.takes,
+      publish: (event) => publishSubmission(machineOps(identity, fetcher), event),
+    },
   });
   const host = new PluginHost([plugin]);
   onTestFinished(() => void host.call("site.remove", { cardId: id, caller: owner, input: {} }));
@@ -145,6 +146,7 @@ async function board(answer: Answer = () => new Response("down", { status: 502 }
   return { data, id, grants, access, grant, sent, events, plugin, host, call, post };
 }
 
+const callOf = (request: Request) => JSON.parse(atob(request.headers.get(SITE_CALL_HEADER)!)) as SiteCall;
 const answered = (value: unknown, status = 200, headers = {}) =>
   Response.json(value, { status, headers: { [SITE_ANSWER_HEADER]: "1", ...headers } });
 
@@ -153,7 +155,6 @@ describe("a Site on a machine and its kitshn", () => {
     const site = await board(() =>
       answered({ status: "delivered" }, 200, {
         "set-cookie": "CF_Authorization=of-the-machine; Path=/",
-        "x-other": "1",
       }),
     );
     const login = await token("laptop@x.io");
@@ -164,11 +165,11 @@ describe("a Site on a machine and its kitshn", () => {
 
     const hook = await site.post("hook/go", login, { a: 1 });
     expect([hook.status, hook.body]).toEqual([200, { status: "delivered" }]);
-    expect([hook.headers.get("set-cookie"), hook.headers.get("x-other")]).toEqual([null, null]);
+    expect(hook.headers.get("set-cookie")).toBeNull();
     const { request, text } = site.sent.at(-1)!;
     expect(text).toBe('{"a":1}');
     expect(request.headers.get("cf-access-client-id")).toBe("m");
-    const passed = JSON.parse(atob(request.headers.get(SITE_CALL_HEADER)!)) as SiteCall;
+    const passed = callOf(request);
     expect(passed).toMatchObject({
       cardId: "board",
       url: "https://board.example.com/_kitshn/hook/go",
@@ -189,15 +190,24 @@ describe("a Site on a machine and its kitshn", () => {
     });
   });
 
-  it("says that nothing happened while kitshn is away, and then that nobody can be let in", async () => {
-    const site = await board();
+  it("says whether a call can have arrived when kitshn does not answer", async () => {
+    let answer: Answer = () => new Response("down", { status: 502 });
+    const site = await board((path, request) => answer(path, request));
     const login = await token("laptop@x.io");
-    const hook = await site.post("hook/go", login, {});
-    expect([hook.status, hook.body["error"].code, hook.headers.get("retry-after")]).toEqual([
-      503,
-      "kitshn-away",
-      "10",
-    ]);
+    const hook = async () => {
+      const { status, headers, body } = await site.post("hook/go", login, {});
+      return [status, body["error"].code, headers.get("retry-after")];
+    };
+    // The hook can have gone out before the answer got lost.
+    expect(await hook()).toEqual([502, "unconfirmed", "10"]);
+    answer = () => Promise.reject(new Error("The socket connection was closed unexpectedly."));
+    expect(await hook()).toEqual([502, "unconfirmed", "10"]);
+    // The daily limit of Cloudflare, or no way to kitshn at all.
+    answer = () => new Response("<html>1027</html>", { status: 429 });
+    expect(await hook()).toEqual([503, "kitshn-away", "10"]);
+    answer = () => Promise.reject(Object.assign(new Error("no"), { code: "ConnectionRefused" }));
+    expect(await hook()).toEqual([503, "kitshn-away", "10"]);
+    // Its own data goes on, until this machine can no longer know who still has access.
     expect((await site.post("data/notes", login, {})).status).toBe(201);
     site.grants.authority = () => false;
     const state = await site.call("state", login, { method: "GET" });
@@ -206,9 +216,9 @@ describe("a Site on a machine and its kitshn", () => {
 
   it("writes the row of a webhook here once kitshn knows its secret, and nothing without an answer", async () => {
     let up = true;
-    const site = await board(async (_path, request) =>
+    const site = await board((_path, request) =>
       up
-        ? Response.json({ matches: ((await request.json()) as { token: string }).token === "right" })
+        ? Response.json({ matches: callOf(request).webhook?.token === "right" })
         : new Response("<html>limit</html>", { status: 429 }),
     );
     site.events.takes = false;
@@ -216,8 +226,11 @@ describe("a Site on a machine and its kitshn", () => {
       site.post("in/in", null, { text: "private" }, { authorization: `Bearer ${secret}` });
     expect((await send("right")).status).toBe(201);
     expect((await send("wrong")).status).toBe(401);
-    expect(site.sent.map(({ path }) => path)).toEqual(["/connect/site/secret", "/connect/site/secret"]);
-    expect(site.sent.map(({ text }) => text).join()).not.toContain("private");
+    // kitshn hears the secret and the name of the webhook, and nothing of what came with it.
+    expect(site.sent.map(({ request, text }) => [callOf(request).webhook?.name, text])).toEqual([
+      ["in", ""],
+      ["in", ""],
+    ]);
     up = false;
     expect((await send("right")).status).toBe(503);
     const { body } = await site.call("data/notes", null, { method: "GET" });
@@ -246,37 +259,44 @@ describe("a Site on a machine and its kitshn", () => {
     expect((await site.call("kv/me/color", phone, { method: "GET" })).body).toMatchObject({ value: "blue" });
   });
 
-  it("reports a new row or file only while somebody wants it, and again until kitshn has it", async () => {
-    let reply: Response | null = null;
-    const site = await board(() => reply?.clone() ?? new Response("down", { status: 502 }));
+  it("tells kitshn of a new row or file only while somebody wants it, and again until it arrives", async () => {
+    let answer: () => Response = () => new Response("down", { status: 502 });
+    const site = await board(() => answer());
     const login = await token("laptop@x.io");
     const events = () =>
       site.sent
-        .filter(({ path }) => path === "/connect/site/event")
-        .map(({ text }) => JSON.parse(text) as SiteSubmission);
+        .filter(({ path }) => path === "/op/events.publish")
+        .map(({ text }) => JSON.parse(text) as Record<string, unknown>);
     site.events.takes = false;
     await site.post("data/notes?id=unwanted", login, {});
-    // Without kitshn it waits, also over a restart of the daemon.
+    // Without kitshn it waits in site.db, also over a restart of the daemon.
     site.events.takes = null;
     await site.post("data/notes?id=one", login, {});
+    site.plugin.drain();
     expect(events()).toEqual([]);
     site.events.takes = true;
-    site.plugin.wake();
+    site.plugin.drain();
     await until(() => events().length === 1);
-    expect(events()[0]).toMatchObject({ siteId: "board", collection: "notes", rowId: "one", cause: null });
-    // The answer got lost, so the same event goes again later. A new one waits behind it.
-    reply = Response.json({ reply: "ack" });
+    const one = { type: "site.submitted", subject: "board", data: { collection: "notes", rowId: "one" } };
+    expect(events()).toMatchObject([one]);
+    // It did not arrive, so it goes first again a minute later, under the same id. Then the file behind it.
+    answer = () => Response.json({ ok: true, data: { id: "e", deliveries: 1, skipped: 0 } });
     const file = await site.call("uploads?filename=scan.pdf", login, {
       body: "%PDF",
       headers: { "content-type": "application/pdf", "content-length": "4" },
     });
-    expect(file.status).toBe(201);
-    const { id } = file.body as unknown as { id: string };
-    const path = site.plugin.uploadFile(site.id, id)!;
-    expect(readFileSync(path, "utf8")).toBe("%PDF");
-    expect(path.startsWith(siteDataOf(siteFolderOf(site.data, site.id)))).toBe(true);
+    expect([file.status, events().length]).toEqual([201, 1]);
+    const db = new Database(`${siteDataOf(siteFolderOf(site.data, site.id))}/site.db`);
+    db.run("UPDATE site_outbox SET due = 0");
+    db.close();
+    site.plugin.drain();
+    await until(() => events().length === 3);
+    const uploadId = String(file.body["id"]);
+    expect(events()[1]).toEqual(events()[0]!);
+    expect(events()[2]).toMatchObject({ type: "site.uploaded", data: { uploadId, filename: "scan.pdf" } });
+    // Its handler on this machine reads the bytes from the folder of the Site.
+    expect(readFileSync(site.plugin.uploadFile(site.id, uploadId)!, "utf8")).toBe("%PDF");
     expect(site.plugin.uploadFile(site.id, "gone")).toBeNull();
-    expect(events()).toHaveLength(1);
   });
 
   it("takes the passkey login of a public Site, and answers the calls of kitshn itself", async () => {
