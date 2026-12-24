@@ -104,8 +104,10 @@ export const suggestShows: Shows<Suggest> = {
 };
 
 /** A new app whose share needs several approvals. An ordinary approver chooses these on a screen of its own. */
-export interface NewApp extends Pick<DeployExtras, "hostAccess" | "proxies"> {
+export interface NewApp {
   readonly placeId: string;
+  readonly hostAccess: readonly string[];
+  readonly proxies: readonly string[];
   readonly hostnames: readonly string[];
   readonly env: readonly { readonly key: string; readonly kind: "secret" | "value" | "literal" }[];
   readonly wires: readonly SuggestedWire[];
@@ -120,12 +122,13 @@ export const newAppLines = (app: NewApp, names: AskNames): readonly AskLine[] =>
     ).text,
   ),
   ...(app.lan ? [line.decides("Only its own network reaches it. Cloudflare gets no address for it.")] : []),
-  ...inside(
-    null,
-    { hostnames: addresses, hostAccess: deployExtras.hostAccess, proxies: deployExtras.proxies },
-    { hostnames: app.hostnames, hostAccess: app.hostAccess ?? [], proxies: app.proxies ?? [] },
-    names,
-  ),
+  ...inside(null, { hostnames: addresses }, { hostnames: app.hostnames }, names),
+  ...(app.hostAccess.length > 0
+    ? [line.decides(said`Its containers may use of the machine: ${app.hostAccess}`.text)]
+    : []),
+  ...(app.proxies.length > 0
+    ? [line.decides(said`Calls outside APIs through: ${app.proxies.map((id) => names.card(id))}`.text)]
+    : []),
   ...app.wires.map((wire) =>
     (wire.who.kind === "everyone" ? line.open : line.decides)(mayText(wire, said`it`).text + "."),
   ),

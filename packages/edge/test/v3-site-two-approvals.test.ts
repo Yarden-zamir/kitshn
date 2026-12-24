@@ -1318,6 +1318,7 @@ describe("a new app under a share that needs two approvals", () => {
       const page = await effects(f, asked);
       expect(page).toContain(driver === "compose" ? "It runs on the machine box." : "It runs on Cloudflare.");
       expect(page).toContain("Its first deploy asks again, for the files.");
+      expect(page).not.toMatch(/containers|outside APIs/);
       await f.approve("owner", asked.askId);
       expect((await make()).askId).toBe(asked.askId);
       expect(place(f)).toBeUndefined();
