@@ -49,7 +49,7 @@ import {
 } from "node:fs";
 import { request } from "node:http";
 import { connect, createServer, type Server, type Socket } from "node:net";
-import { join, relative } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { PROXY_SOCKET, type BridgeInfo } from "../mesh.ts";
 import type { PreviewPlan } from "../preview-limits.ts";
 import type { DeployReport, Healthcheck, Service } from "../protocol.ts";
@@ -66,6 +66,7 @@ import {
   sourceRisks,
   unapproved,
   under,
+  withKitshnVars,
 } from "./compose-guard.ts";
 
 /** The socket file that a Compose app serves in `$KITSHN_SOCKET_DIR` (`$KITSHN_DEFAULT_SOCKET`). */
@@ -301,6 +302,8 @@ export interface GuardInput {
   /** `docker compose config`, interpolated, before kitshn adds its own mounts and sidecar. */
   readonly interpolated: unknown;
   readonly roots: Roots;
+  /** The folder of the Compose file, where its relative paths start. */
+  readonly from?: string;
   /** The kitshn variables of the slot, which alone fill a `$` in the path of an env file. */
   readonly kitshnVars: Readonly<Record<string, string>>;
   /** Env files outside the source that the app may read: its params file. */
@@ -318,13 +321,14 @@ export interface GuardInput {
 export function containmentRisks(input: GuardInput): string[] {
   const real = input.real ?? realpathOnDisk;
   assertNotForbidden(input.interpolated);
+  // Compose cleans a path before it fills the variable at its start, so only the file itself says what it reads.
+  const envFiles = [input.uninterpolated, Bun.YAML.parse(input.rawText)].flatMap((config) =>
+    envFileRisks(config, input.roots, real, input),
+  );
   return [
     ...new Set([
       ...rawRisks(input.rawText),
-      ...envFileRisks(input.uninterpolated, input.roots, real, {
-        kitshnVars: input.kitshnVars,
-        allowedFiles: input.allowedFiles,
-      }),
+      ...envFiles,
       ...composeRisks(input.interpolated, input.projects, input.roots, real, {
         ownPorts: input.ownPorts ?? [],
         ...(input.bindRoots === undefined ? {} : { bindRoots: input.bindRoots }),
@@ -976,7 +980,18 @@ async function rolloutIn(
   };
   const release = source.release ?? newReleaseTag(new Date(), plan.commit);
   const parsed = JSON.parse(await source.config(project, env)) as unknown;
-  const kept = await source.keep(project);
+  const kitshnVars: Record<string, string> = Object.fromEntries(
+    Object.entries(env).filter(([name]) => name.startsWith("KITSHN_")),
+  );
+  // `--no-interpolate` joins a path to the folder of the file, also if a variable at its start holds a whole path.
+  const from = realpathOnDisk(source.projectDir);
+  const alone = (text: string) => {
+    const rest = text.startsWith(`${from}/$`) ? text.slice(from.length + 1) : text;
+    return isAbsolute(withKitshnVars(rest, kitshnVars)) ? rest : text;
+  };
+  const kept = JSON.parse(JSON.stringify(await source.keep(project)), (_key, value: unknown) =>
+    typeof value === "string" ? alone(value) : value,
+  ) as unknown;
   const appFolder = appFolderOf(data, cardId);
   const dataDir = join(appFolder, "data");
   const logDir = join(appFolder, "logs");
@@ -1005,9 +1020,6 @@ async function rolloutIn(
   const extraWritable = stopRecreateForBlueGreen
     ? allRunningWritable.filter((each) => realpathOnDisk(each) !== realSockets)
     : allRunningWritable;
-  const kitshnVars: Record<string, string> = Object.fromEntries(
-    Object.entries(env).filter(([name]) => name.startsWith("KITSHN_")),
-  );
   const risks = containmentRisks({
     cardId,
     projects: [project, projectOf(cardId)],
@@ -1015,6 +1027,7 @@ async function rolloutIn(
     uninterpolated: kept ?? (Bun.YAML.parse(rawText) as unknown),
     interpolated,
     roots,
+    from,
     bindRoots,
     extraWritable,
     kitshnVars,

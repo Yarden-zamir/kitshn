@@ -16,6 +16,7 @@ import { PluginHost } from "./plugin.ts";
 import { gzipSync } from "node:zlib";
 import { bundleFiles, OTHER_FILES, readTarGz } from "@kitshn/core/bundle";
 import { execFileSync } from "node:child_process";
+import { setComposeContainment } from "./plugins/compose-release.ts";
 import { composePlugin, deployComposeSession, receiveBundle } from "./plugins/compose.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { DOOR_SECONDS } from "./driver-contracts.ts";
@@ -821,7 +822,10 @@ describe("the data and the source of a Compose app (#868)", () => {
       plain ? text : text.replaceAll(/\$\{(\w+)\}/g, (_, name: string) => options?.env?.[name] ?? "");
     const at = (path: string) => (path.startsWith("/") ? path : join(from, path));
     const model = Bun.YAML.parse(fill(readFileSync(file, "utf8"))) as {
-      services: Record<string, { volumes?: unknown[]; env_file?: string | Array<{ path: string }> }>;
+      services: Record<
+        string,
+        { volumes?: unknown[]; env_file?: string | Array<{ path: string }>; label_file?: string | string[] }
+      >;
       configs?: Record<string, { file: string }>;
     };
     for (const each of Object.values(model.configs ?? {})) each.file = at(each.file);
@@ -839,6 +843,7 @@ describe("the data and the source of a Compose app (#868)", () => {
       });
       const files = typeof service.env_file === "string" ? [{ path: service.env_file }] : service.env_file;
       if (files !== undefined) service.env_file = files.map(({ path }) => ({ path: at(path) }));
+      if (typeof service.label_file === "string") service.label_file = [at(service.label_file)];
       if (plain) continue;
       delete service.env_file;
       for (const { path } of files ?? [])
@@ -1058,6 +1063,51 @@ configs: { extra: { file: conf/app.conf } }
     expect(readdirSync(mount("/data"))).toEqual([]);
     await host.call("compose.rollback", at("shop", {}));
     expect(readFileSync(join(mount("/data"), "db.sqlite"), "utf8")).toBe("rows");
+  });
+
+  it("starts and goes back with an env file outside of the source only with its exact approval", async () => {
+    const { data, deploy, folder, host, releases, sources } = app();
+    const compose = (envFile: string, labelFile: string) =>
+      `services:\n  web:\n    image: nginx\n    env_file: ${envFile}\n    label_file: ${labelFile}\n    configs: [c]\nconfigs: { c: { file: "\${KITSHN_DATA_DIR}/c.conf" } }\n`;
+    const names = ["app.env", "web.labels", "c.conf"];
+    mkdirSync(join(folder, "data"), { recursive: true });
+    for (const name of names) writeFileSync(join(folder, "data", name), "A=1");
+    const own = compose("${KITSHN_ENVIRONMENT}.env", "../web.labels");
+    const files = { "deploy/prod.env": "A=1", "web.labels": "a=1" };
+    const start = (text: string) => deploy({ ...files, "deploy/compose.yml": text }, "deploy/compose.yml");
+    const back = () => host.call("compose.rollback", at("shop", { releaseTag: releases()[1] }));
+    // Both files in the source.
+    for (let count = 0; count < 2; count++) expect((await start(own)).out).toContain("runs release");
+    await back();
+
+    const risks = [
+      `env_file:${join(folder, "data", "app.env")}`,
+      `label_file:${join(folder, "data", "web.labels")}`,
+    ];
+    const outside = compose("${KITSHN_DATA_DIR}/app.env", "${KITSHN_DATA_DIR}/web.labels");
+    const refused = `(K-818): ${risks.join(", ")}.`;
+    expect(await start(outside)).toMatchObject({ code: 1, out: expect.stringContaining(refused) });
+    const climbing = compose("${KITSHN_DATA_DIR}/../data/app.env", "../web.labels");
+    expect(await start(climbing)).toMatchObject({ code: 1, out: expect.stringContaining(`: ${risks[0]}.`) });
+    expect(sources()).toHaveLength(2);
+
+    const allow = (hostAccess: readonly string[]) =>
+      setComposeContainment(data, {
+        hostAccess: () => hostAccess,
+        meshProxies: () => [],
+        bridge: () => null,
+        places: () => false,
+      });
+    const drop = allow(risks);
+    for (let count = 0; count < 2; count++) expect(await start(outside)).toMatchObject({ code: 0 });
+    await back();
+    drop();
+    await expect(back()).rejects.toThrow(refused);
+
+    // Without a build, the data folder lies in the folder of the Compose file.
+    const plain = (text: string) => host.call("compose.deploy", at("shop", { ...input, compose: text }));
+    await expect(plain(outside)).rejects.toThrow(refused);
+    await expect(plain(compose("./data/app.env", "data/web.labels"))).rejects.toThrow("env_file:");
   });
 
   it("opens to a rollback only the source of its own release", async () => {
