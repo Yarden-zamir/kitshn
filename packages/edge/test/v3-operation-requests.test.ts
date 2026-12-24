@@ -325,7 +325,6 @@ test("Pause, stale effects, disabled routes and noAsk prevent writes", async ({
   sql,
   run,
   allow,
-  hooks,
   approve,
   state,
   count,
@@ -349,11 +348,8 @@ test("Pause, stale effects, disabled routes and noAsk prevent writes", async ({
   store.putMeta(sql, "pause_mode", "pause");
   expect(await run("sam")).toMatchObject({ error: { code: "paused" } });
   store.putMeta(sql, "pause_mode", "off");
-  const opts = { requestId: "second", identityRequest: hooks };
-  const second = pending(await run("sam", opts));
-  approve(second);
   store.putRoom(sql, { id: "garden", parentRoomId: null, name: "Other" });
-  expect(pending(await run("sam", opts))).not.toBe(second);
+  expect(pending(await run("sam"))).not.toBe(id);
   expect(count("request_receipts")).toBe(0);
 });
 
@@ -1087,3 +1083,80 @@ test("runs a new Room with several shares, whose ids are others with each try", 
     expect(await send("organize.createRoomAndMove", room)).toMatchObject({ ok: true });
   }
 });
+
+test("asks nobody for a Folder in a Folder", async (f) => {
+  const { call } = await twoPeople(f);
+  const args = { name: "Nested", parentRoomId: "corner" };
+  expect(await call("room.create", args, "owner")).toMatchObject({ ok: false, error: expect.anything() });
+  expect(await call("room.create", args)).toMatchObject({ ok: false, error: expect.anything() });
+  expect(f.count("request_parents")).toBe(0);
+});
+
+test("asks nobody to change the network of a Card that is no machine", async (f) => {
+  const { call } = await twoPeople(f);
+  const args = { placeId: "apple", mesh: "loopback" };
+  expect(await call("place.set_mesh", args, "owner")).toMatchObject({ ok: false, error: expect.anything() });
+  expect(await call("place.set_mesh", args)).toMatchObject({ ok: false, error: expect.anything() });
+  expect(f.count("request_parents")).toBe(0);
+});
+
+for (const requestId of ["first", undefined])
+  test(`an approved request survives when the default verification time goes back, ${requestId ? "by" : "without"} its request ID`, async (f) => {
+    store.putWire(f.sql, { ...f.grant, id: "legacy", who: "sam", asks: "owner", needsPasskey: false });
+    const age = (defaultAgeMs: number) => {
+      const { revision, trust } = identitySnapshot(f.sql);
+      changeIdentity(
+        f.storage,
+        { revision, trust: { ...trust, defaultAgeMs } },
+        { extendedWrites: true, supported: () => true, authorize: () => true },
+      );
+    };
+    age(3_600_000);
+    const options = { requestId, identityRequest: { ...f.hooks, login: await f.login() } };
+    const id = pending(await f.run("sam", options));
+    expect(f.approve(id)).toBe(true);
+    age(600_000);
+    const result = await f.run("sam", options);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(f.room()).toBe("Orchard");
+  });
+
+test("the open request of a visitor survives another default verification time", async (f) => {
+  store.putWire(f.sql, { ...f.grant, id: "legacy", who: "everyone", asks: "owner", needsPasskey: false });
+  const first = await f.run("everyone");
+  if (!("continuation" in first) || first.continuation?.length !== 36)
+    throw Error("Expected ordinary request");
+  const { revision, trust } = identitySnapshot(f.sql);
+  changeIdentity(
+    f.storage,
+    { revision, trust: { ...trust, defaultAgeMs: 3_600_000 } },
+    { extendedWrites: true, supported: () => true, authorize: () => true },
+  );
+  const retry = await f.run("everyone", {}, {}, "room.rename", {
+    ...input,
+    _continuation: first.continuation,
+  });
+  expect(retry, JSON.stringify("error" in retry ? retry.error : retry.ok)).toMatchObject({
+    askId: first.askId,
+  });
+});
+
+for (const page of [true, false])
+  test(`a change finds its approvals with another request ID, ${page ? "from a page" : "from the CLI"}`, async (f) => {
+    const { call, yes } = await twoPeople(f);
+    const args = { cardId: "apple", tags: ["archived"] };
+    const send = (requestId: string = crypto.randomUUID()) =>
+      page
+        ? f.run("sam", { requestId }, {}, "card.set_tags", args)
+        : call("card.set_tags", args, "sam", requestId);
+    const id = pending(await send("first"));
+    expect(pending(await send())).toBe(id);
+    expect([yes("owner", id), yes("jo", id)]).toEqual([true, true]);
+    const done = await send("second");
+    expect(done).toMatchObject({ ok: true });
+    // The run that did it answers again. The one that only asked does not run on the same approvals.
+    expect(await send("second")).toEqual(done);
+    expect(await send("first")).not.toMatchObject({ ok: true });
+    expect(pending(await send())).not.toBe(id);
+    expect(f.count("changes")).toBe(1);
+  });

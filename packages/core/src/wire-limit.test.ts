@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { mapOperations, deployOperations } from "./commands.ts";
+import { OPERATION_LEVELS } from "./levels.generated.ts";
+import { opPatternCovers } from "./model.ts";
 import { M } from "./testkit.ts";
 import { COMBINED_LIMIT, NOT_ASKED, notAsked, wireLimit } from "./wire-limit.ts";
 import { ACCESS_WINDOW_MS, type WireRequirement } from "./wire-requirements.ts";
@@ -60,4 +62,26 @@ it("lists the same kinds and reasons in the guide", () => {
   expect(listed.split("\n")).toEqual(
     NOT_ASKED.map(({ what, why }) => `- ${what[0]!.toUpperCase()}${what.slice(1)}: ${why}.`),
   );
+});
+
+it("shows a kind only when the level is enough for an operation that the share covers", () => {
+  expect(limit(TWO, { level: "view", ops: ["jobs.output"] })).toBeNull();
+  expect(limit(TWO, { level: "control", ops: ["jobs.output"] })).toContain("reading logs and data");
+  // Names that only the installation knows.
+  expect(limit(TWO, { level: "view", ops: ["action.restart"] })).toBeNull();
+  expect(limit(TWO, { level: "use", ops: ["action.restart"] })).toContain(
+    "commands, Actions and connections",
+  );
+  expect(limit(TWO, { level: "use", ops: ["secrets.read.TOKEN"] })).toBeNull();
+  expect(limit(TWO, { level: "control", ops: ["secrets.read.TOKEN"] })).toContain("secrets, values");
+});
+
+it("names operations and patterns that exist", () => {
+  const known = Object.keys(OPERATION_LEVELS);
+  for (const pattern of NOT_ASKED.flatMap(({ ops }) => ops).filter((each) => each !== "event:*"))
+    expect(
+      known.some((op) => opPatternCovers(pattern, op)),
+      pattern,
+    ).toBe(true);
+  expect(notAsked("github.resolve_repo")).toBe(notAsked("jobs.list"));
 });

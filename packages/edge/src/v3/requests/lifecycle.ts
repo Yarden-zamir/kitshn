@@ -95,22 +95,23 @@ export class Requests {
   }
 
   /**
-   * Exact resends without a client request ID. Never infer a closed receipt from matching input. One whose time is over
-   * makes room for the next.
+   * The open request of exactly this call and caller, whatever request ID the call came with: the CLI makes a new one
+   * for each run. Never infer a closed receipt from matching input. One whose time is over makes room for the next.
    */
-  pending(op: string, origin: Origin, now: number): string | null {
-    const id =
-      this.sql
-        .exec<{ id: string }>(
-          `SELECT id FROM request_parents WHERE closed IS NULL AND caller=?
-        AND json_extract(frozen,'$.op')=? AND json_extract(frozen,'$.origin')=?`,
-          origin.caller,
-          op,
-          JSON.stringify(exactOrigin(origin)),
-        )
-        .toArray()[0]?.id ?? null;
-    const found = id === null ? null : this.load(id, now);
-    if (!found || now < found.review.expiresAt) return id;
+  pending(op: string, origin: Origin, now: number): { id: string; origin: Origin } | null {
+    const [row] = this.sql
+      .exec<{ id: string }>(
+        `SELECT id FROM request_parents WHERE closed IS NULL AND caller=?
+        AND json_extract(frozen,'$.op')=? AND json_extract(frozen,'$.origin.identity')=?`,
+        origin.caller,
+        op,
+        origin.identity,
+      )
+      .toArray();
+    const found = row && this.load(row.id, now);
+    if (!found) return null;
+    if (now < found.review.expiresAt)
+      return { id: row.id, origin: { ...origin, reference: found.review.origin.reference } };
     this.refresh(found);
     return null;
   }
@@ -560,13 +561,13 @@ export class Requests {
     });
   }
 
-  /** Ends the open requests of this caller for the same op and target. */
-  replace(op: string, target: string, caller: string, now: number) {
+  /** Ends the open requests of this caller for the same target and one of these operations. */
+  replace(ops: readonly string[], target: string, caller: string, now: number) {
     const open = this.sql.exec<{ id: string }>(
       `SELECT id FROM request_parents WHERE closed IS NULL AND caller=?
-        AND json_extract(frozen,'$.op')=? AND json_extract(frozen,'$.target')=?`,
+        AND json_extract(frozen,'$.op') IN (SELECT value FROM json_each(?)) AND json_extract(frozen,'$.target')=?`,
       caller,
-      op,
+      JSON.stringify(ops),
       target,
     );
     for (const { id } of open.toArray()) this.stale(id, now);

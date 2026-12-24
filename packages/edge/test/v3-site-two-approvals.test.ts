@@ -208,6 +208,8 @@ async function fixture(state: DurableObjectState) {
               expiresAt: Math.floor(Date.now() / 1000) + 300,
             },
           ),
+          // The CLI makes a new one for each call.
+          "x-kitshn-request-id": crypto.randomUUID(),
           ...headers,
         },
       }),
@@ -404,7 +406,11 @@ async function fixture(state: DurableObjectState) {
     const response = await map.fetch(
       new Request(origin + "/op/" + (other?.name ?? "release.deploy"), {
         method: "POST",
-        headers: { "content-type": "application/json", [CALLER_HEADER]: JSON.stringify(caller) },
+        headers: {
+          "content-type": "application/json",
+          [CALLER_HEADER]: JSON.stringify(caller),
+          "x-kitshn-request-id": crypto.randomUUID(),
+        },
         body: JSON.stringify(
           other?.input ?? { cardId: "site", requestId: "github-" + runId, manifest: await manifest(files) },
         ),
@@ -2329,7 +2335,7 @@ describe("a new app under a share that needs two approvals", () => {
     expect(alone.error!.message).toContain("An owner can share it with the repository directly.");
     expect(f.requests()).toEqual([]);
     const asked = await f.run("6", FILES, build(["box", "attic"]));
-    expect(asked).toEqual({ ok: false, askId: expect.any(String) });
+    expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
     const [ask] = f.sql.exec<{ spec: string }>("SELECT spec FROM asks WHERE id=?", asked.askId!).toArray();
     expect(JSON.parse(ask!.spec).requirements).toEqual([
       { targetKind: "card", targetId: "attic", level: "control", op: "events.run" },
@@ -2345,4 +2351,58 @@ describe("a new app under a share that needs two approvals", () => {
     expect(await ensure(f)).toMatchObject({ ok: false, error: { code: "refused" } });
     expect(f.requests()).toEqual([]);
   });
+});
+
+scenario(
+  "a Worker deploy finds its approvals with another request ID, as each run of the CLI has",
+  async (f) => {
+    const input = JSON.stringify(await f.workerPlan());
+    const deploy = async () =>
+      (
+        await f.post("bot", "/op/cf-app.deploy", input, {
+          "x-kitshn-request-id": crypto.randomUUID(),
+        })
+      ).json<Answer>();
+    const first = await deploy();
+    expect(first).toMatchObject(asks);
+    await both(f, first.askId);
+    const next = await deploy();
+    expect({ answer: next, states: f.requests() }).toMatchObject({
+      answer: { ok: true, data: { upload: expect.any(Array) } },
+      states: ["consumed"],
+    });
+  },
+);
+
+scenario("a Worker deploy with the same request ID asks again when another version went live", async (f) => {
+  const input = JSON.stringify(await f.workerPlan());
+  const deploy = async () =>
+    (
+      await f.post("bot", "/op/cf-app.deploy", input, {
+        "x-kitshn-request-id": "worker1",
+      })
+    ).json<Answer>();
+  const first = await deploy();
+  expect(first).toMatchObject(asks);
+  await both(f, first.askId);
+  f.workers.live("api", "somebody-else");
+  const next = await deploy();
+  expect(next, JSON.stringify(next)).toMatchObject(asks);
+  expect(next.askId).not.toBe(first.askId);
+  expect((await deploy()).askId).toBe(next.askId);
+  expect(f.workers.uploads).toHaveLength(0);
+});
+
+scenario("a newer move to a Site ends the approved deploy of the same app as a Worker", async (f) => {
+  const hostnames = ["api.example.com"];
+  const capabilities = { workload: { driver: "cf-worker", script: "api", hostnames } };
+  putCard(f.sql, card("api", { roomId: "garden", placeId: "place-edge", capabilities }));
+  const worker = await f.deployWorker();
+  expect(worker).toMatchObject(asks);
+  await both(f, worker.askId);
+  const site = await f.releaseOf("api", { move: true, hostnames }).deploy();
+  expect(site).toMatchObject(asks);
+  const state = (await f.view("jo", worker.askId!))?.state;
+  const retry = await f.deployWorker();
+  expect({ state, runs: retry.ok }).toEqual({ state: "stale", runs: false });
 });

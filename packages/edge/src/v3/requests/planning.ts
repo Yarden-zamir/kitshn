@@ -67,8 +67,8 @@ export type Operation = {
   readers?: readonly MemberId[];
   /** Operation-specific versions including affected extended grants, trust and owner simulation. */
   revision: string;
-  /** A new request of the same caller for the same target ends the open one. */
-  replaces?: boolean;
+  /** A new request of the same caller for the same target ends its open ones for these operations. */
+  replaces?: readonly string[];
 };
 export type Locator = Pick<FrozenAsk, "id" | "op" | "origin">;
 export type Call = {
