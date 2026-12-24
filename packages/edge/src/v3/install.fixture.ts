@@ -90,6 +90,12 @@ export const MIGRATED_SECRETS = [
   "KITSHN_STORES_KEY",
 ];
 
+/** Each kitshn that was updated since 22 December 2026 has it. */
+export const checkKey = {
+  type: "plain_text",
+  name: "KITSHN_CHECK_KEY",
+  text: "a-key-of-the-check-that-no-log-may-show-0001",
+};
 export const migratedRoutes = {
   ...commonRoutes,
   "GET /accounts/acc/access/apps": ok([
@@ -127,7 +133,7 @@ export const migratedRoutes = {
     bindings: [
       { type: "durable_object_namespace", name: "KITSHN", class_name: "Kitshn" },
       { type: "plain_text", name: "KITSHN_HOST", text: HOST },
-      { type: "plain_text", name: "KITSHN_CHECK_KEY", text: "a-key-of-the-check-that-no-log-may-show-0001" },
+      checkKey,
       { type: "plain_text", name: "KITSHN_V3_BACKUP", text: "1" },
       ...MIGRATED_SECRETS.map((name) => ({ type: "secret_text", name })),
     ],
