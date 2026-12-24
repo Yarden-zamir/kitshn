@@ -614,7 +614,7 @@ async function deployComposeBundle(
       const since = new Date(Number(running["since"])).toISOString();
       if (tries === 0)
         target.io.err(
-          `kitshn: another deploy of ${cardId} runs since ${since}. This one starts after it, and waits for an hour at most.`,
+          `kitshn: another deploy of ${cardId} runs since ${since}. This one starts after it, and waits for 70 minutes at most.`,
         );
       if (tries * AFTER_ANOTHER_MS >= AFTER_ANOTHER_MOST_MS)
         fail(
@@ -902,7 +902,8 @@ async function openBundleSession(
 const TRY_AGAIN = " Run the same command again to try it once more: it needs no new approval for 24 hours.";
 /** How long a deploy waits before it asks again whether another one of the same app is over. */
 const AFTER_ANOTHER_MS = 10_000;
-const AFTER_ANOTHER_MOST_MS = 60 * 60 * 1000;
+/** A machine stops a deploy that hangs after an hour. */
+const AFTER_ANOTHER_MOST_MS = 70 * 60 * 1000;
 
 /** Prints the output of a deploy that goes on at its machine, until it ends. */
 async function followDeploy(target: remote.Remote, cardId: string, jobId: string) {

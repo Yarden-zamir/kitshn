@@ -2552,10 +2552,10 @@ describe("a Compose deploy that goes on at its machine (#728)", () => {
     expect(bundles).toHaveLength(1);
   });
 
-  it("gives up after an hour of another deploy, and says what to do", async () => {
+  it("gives up when another deploy does not end, a while after its machine would have stopped it, and says what to do", async () => {
     const other = { running: { since: Date.UTC(2026, 11, 24, 10) } };
-    const { code, said, waits } = await deploy(Array.from({ length: 400 }, () => other));
-    expect([code, waits]).toEqual([EXIT.failed, 360]);
+    const { code, said, waits } = await deploy(Array.from({ length: 500 }, () => other));
+    expect([code, waits]).toEqual([EXIT.failed, 420]);
     expect(said).toContain("another deploy of web still runs, since 2026-12-24T10:00:00.000Z");
     expect(said).toContain("Run the same command again when it is over.");
     expect(bundles).toEqual([]);

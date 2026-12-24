@@ -245,7 +245,7 @@ The deploy starts with the approval, and you have 24 hours to finish it:
 
 - **The connection breaks.** The deploy goes on at the machine, and the CLI follows its output. If the CLI stopped too, run the same command again. It follows the deploy that runs, and starts no second one.
 - **The build fails.** The previous version stays. Run the same command again. It needs no new approval, as long as the files and settings are the same.
-- **Another deploy of the app runs.** The CLI waits for it, for an hour at most, and then starts yours. Nobody is asked before that.
+- **Another deploy of the app runs.** The CLI waits for it, for 70 minutes at most, and then starts yours. A deploy that hangs ends by itself after an hour. Nobody is asked before that.
 - **The machine started again in the middle.** Run the same command again. If the previous version still runs, it tries again. If another version runs, it says so, and you check the app before the next deploy, which asks again.
 
 If somebody deployed another version meanwhile, moved the app, or changed its addresses, its proxies or its host access, kitshn asks again.
