@@ -712,7 +712,7 @@ export function composePlugin({
       },
     },
     /**
-     * K-1811: the named volumes of the app and its data folder; K-1816: pause only a running app. A volume carries the
+     * K-1811: the named volumes of the app, its data folder and `mounts`; K-1816: pause only a running app. A volume carries the
      * label of the project that made it, which can be any slot, so the list takes each project of the app.
      */
     async backup(cardId): Promise<BackupHook | null> {
@@ -735,8 +735,9 @@ export function composePlugin({
           names.add(name);
       }
       const paths: BackupPath[] = [...names].map((volume) => ({ name: `volume-${volume}`, volume }));
-      const dataFolder = join(appFolder(cardId), "data");
-      if (existsSync(dataFolder)) paths.push({ name: "data", folder: dataFolder });
+      for (const name of ["data", "mounts"])
+        if (existsSync(join(appFolder(cardId), name)))
+          paths.push({ name, folder: join(appFolder(cardId), name) });
       const running =
         (
           await must(runner, "docker compose ps", [...compose(cardId, "ps", "-q", "--status", "running")])

@@ -282,12 +282,9 @@ export class ContainmentRefused extends Error {
     preview: boolean,
   ) {
     super(
-      (preview
+      preview
         ? `kitshn refused to start ${cardId}: a pull request preview never gets host access (K-830), and its Compose settings need ${risks.join(", ")}.`
-        : `kitshn refused to start ${cardId}: its Compose settings need host access that the owner did not approve (K-818): ${risks.join(", ")}. Approve these exact settings on the card, or remove them from the Compose file.`) +
-        (risks.some((risk) => risk.startsWith("nested:"))
-          ? " A nested: folder is inside another folder that the app can write to. kitshn keeps ./uploads in ./data, so an app that mounts ./data can use that one folder for both."
-          : ""),
+        : `kitshn refused to start ${cardId}: its Compose settings need host access that the owner did not approve (K-818): ${risks.join(", ")}. Approve these exact settings on the card, or remove them from the Compose file.`,
     );
   }
 }
@@ -708,20 +705,23 @@ export function releaseSettings(
 
 /**
  * A relative folder that the source of a deploy does not have is data of the app: `./data` becomes its data folder, and
- * `./uploads` the folder `uploads` in it. Changes the settings of `up` and of the release to keep. A missing path that
- * is named like a file stays: Compose does not say which of the two it is.
+ * `./uploads` becomes `mounts/uploads` beside it, because no folder that the app can write to may hold another mount.
+ * Changes the settings of `up` and of the release to keep. A missing path that is named like a file stays: Compose does
+ * not say which of the two it is.
  */
 function placeFolders(
   [settings, kept]: readonly unknown[],
   source: Source,
-  [data, logs]: readonly [string, string],
+  [data, mounts, logs]: readonly [string, string, string],
   emit: (text: string) => void,
 ): void {
   const [root, from] = [realpathOnDisk(source.cwd), realpathOnDisk(source.projectDir)];
   const volumesOf = (config: unknown, service: string) =>
     (recordOf(recordOf(recordOf(config)["services"])[service])["volumes"] ?? []) as unknown[];
-  const place = (path: string) => join(data, relative(from, path).replace(/^(\.\.\/)*(data(\/|$))?/, ""));
-  const placed = new Map<string, string>();
+  const place = (path: string) =>
+    under(path, join(from, "data"))
+      ? join(data, relative(join(from, "data"), path))
+      : join(mounts, relative(root, path));
   for (const service of Object.keys(recordOf(recordOf(settings)["services"])))
     for (const [index, volume] of volumesOf(settings, service).map(recordOf).entries()) {
       if (volume["type"] !== "bind" || typeof volume["source"] !== "string") continue;
@@ -734,19 +734,15 @@ function placeFolders(
       const bind = { ...recordOf(twin["bind"]), create_host_path: true };
       if (twin["type"] === "volume") Object.assign(twin, { type: "bind", bind, volume: undefined });
       if (own && raw.startsWith(`${from}/$`)) twin["source"] = raw.slice(from.length + 1);
-      const stays = own || found !== undefined || /\/(\.env[^/]*|[^/]+\.[^/.]+)$/.test(path);
-      const to = stays ? path : place(path);
-      const other = placed.get(realpathOnDisk(to)) ?? path;
-      const [name, taken] = [relative(from, path), relative(from, other)];
-      if (other !== path)
-        throw new Error(`kitshn would keep ${taken} and ${name} in one folder, ${to}. Rename one of them.`);
-      placed.set(realpathOnDisk(to), path);
+      // Without a build, the source is the folder of the app: `./mounts` in it gets a folder like any other name.
+      const taken = found !== undefined || /\/(\.env[^/]*|[^/]+\.[^/.]+)$/.test(path);
+      const stays = own || (taken && !under(path, realpathOnDisk(mounts)));
       if (!stays) {
-        volume["source"] = to.replaceAll("$", "$$$$");
+        volume["source"] = place(path).replaceAll("$", "$$$$");
         if (under(realpathOnDisk(raw), root)) twin["source"] = place(realpathOnDisk(raw));
       } else if (!own && source.build && volume["read_only"] !== true && found?.isDirectory())
         emit(
-          `kitshn: warning: ${service} can write to ./${name}, which comes with the source, so the next deploy does not get those changes. Add :ro, or mount a folder that the source does not have.\n`,
+          `kitshn: warning: ${service} can write to ./${relative(from, path)}, which comes with the source, so the next deploy does not get those changes. Add :ro, or mount a folder that the source does not have.\n`,
         );
     }
 }
@@ -984,17 +980,18 @@ async function rolloutIn(
   const appFolder = appFolderOf(data, cardId);
   const dataDir = join(appFolder, "data");
   const logDir = join(appFolder, "logs");
-  if (source.release === null) placeFolders([parsed, kept], source, [dataDir, logDir], emit);
+  const mounts = join(appFolder, "mounts");
+  if (source.release === null) placeFolders([parsed, kept], source, [dataDir, mounts, logDir], emit);
   const settings = JSON.stringify(parsed);
 
   // K-818: the full guard, before anything of this rollout starts or stops.
   const interpolated = withoutPreviewParent(parsed, plan.record.preview ?? null);
-  // K-818: `apps/<cardId>` holds kitshn.json and releases/, so it is never a bind root; only data, logs, sockets and the
-  // `src-*` folder of this release may be bound without hostAccess approval. A kept release names its folder in its text.
+  // K-818: `apps/<cardId>` holds kitshn.json and releases/, so it is never a bind root; only data, mounts, logs, sockets
+  // and the `src-*` folder of this release may be bound without hostAccess approval. The text of a kept release names it.
   const named = sourceFolders(appFolder).filter((each) => rawText.includes(each));
   const keptSource = named.length === 1 ? join(appFolder, named[0]!) : appFolder;
   const sourceFolder = source.release === null ? source.cwd : keptSource;
-  const roots: Roots = [sourceFolder, dataDir, logDir, sockets];
+  const roots: Roots = [sourceFolder, dataDir, mounts, logDir, sockets];
   const bindRoots = sourceFolder === appFolder ? roots.slice(1) : roots;
   const { projects: running, writable: allRunningWritable } = await runningProjects(runner, claims, cardId);
   // The slot of now, and any other one: its stop failed, or somebody deleted the data folder of the daemon.
