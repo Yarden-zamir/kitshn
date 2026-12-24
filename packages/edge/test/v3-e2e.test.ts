@@ -5876,7 +5876,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
   });
 
   describe("the files that a deploy names (#728)", () => {
-    const files = { count: 12, digest: "a".repeat(64), executable: "b".repeat(64) };
+    const files = { count: 12, digest: "a".repeat(64) };
     /** One deploy of each kind that sends its files later. The owner approves what partner asks for. */
     async function sender(protocol?: string) {
       const daemon = await execDaemon(
@@ -6242,7 +6242,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         "service.apply": (who: Who, hostnames?: string[], cardId = "svc", requestId?: string) =>
           op(who, "service.apply", { cardId, command, ...(hostnames && { hostnames }) }, requestId),
         "service.publish": (who: Who, hostnames?: string[], cardId = "svc", requestId?: string) => {
-          const files = { count: 1, digest: "a".repeat(64), executable: "b".repeat(64) };
+          const files = { count: 1, digest: "a".repeat(64) };
           const input = { cardId, command, files, key: thumbprint, ...(hostnames && { hostnames }) };
           return op(who, "service.publish", input, requestId);
         },

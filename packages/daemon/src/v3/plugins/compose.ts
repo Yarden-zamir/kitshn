@@ -3,7 +3,7 @@
 // a free loopback port instead. Releases, blue/green slots and rollbacks are in compose-release.ts (#384).
 import { type CardId, MAX_BUNDLE_BYTES, storageText } from "@kitshn/core/client";
 import { createSecretScrubber, expandSecretVariants, scrubSecrets, secretValuesOf } from "@kitshn/core";
-import { checkBundle, readTarGz } from "@kitshn/core/bundle";
+import { unpackBundle } from "@kitshn/core/bundle";
 import { Schema } from "effect";
 import {
   closeSync,
@@ -376,16 +376,9 @@ export async function deployComposeSession(
         const { env, secretKeys, bytes } = await receiveBundle(io.stdin, archiveFile);
         scrubber = createSecretScrubber(secretValuesOf(env, secretKeys));
         emit(`kitshn: received the source bundle of ${cardId} (${storageText(bytes)}).\n`);
-        // Known limit: the check reads the whole archive (at most MAX_BUNDLE_BYTES) and its tar (at most
-        // MAX_BUNDLE_TAR_BYTES) into memory. Revisit if bundles grow past a few hundred MB.
-        readTarGz(readFileSync(archiveFile));
-        const extractArgs: [string, ...string[]] =
-          process.platform === "linux"
-            ? ["tar", "--no-same-owner", "--no-same-permissions", "-xzf", archiveFile, "-C", stage]
-            : ["tar", "-xzf", archiveFile, "-C", stage];
-        await must(deps.runner, "tar extract", extractArgs);
-        rmSync(archiveFile, { force: true });
-        checkBundle(stage, input.files);
+        // Known limit: it holds the whole archive (at most MAX_BUNDLE_BYTES) and its tar (at most MAX_BUNDLE_TAR_BYTES)
+        // in memory. Revisit if bundles grow past a few hundred MB.
+        await unpackBundle(archiveFile, stage, input.files);
 
         const candidate = resolve(stage, input.file);
         if (!existsSync(candidate)) throw new Error(`compose file ${input.file} does not exist in bundle.`);

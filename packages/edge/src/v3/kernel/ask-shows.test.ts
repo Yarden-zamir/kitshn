@@ -233,7 +233,6 @@ describe("the page of a request", () => {
         "secrets.set.value",
         "service.apply.env{}.value",
         "service.publish.files.digest",
-        "service.publish.files.executable",
         "site.configure.active.crons{}.value.payload",
         "site.configure.active.hooks{}.value.grantedBy",
         "site.configure.active.inbound{}.value.grantedBy",

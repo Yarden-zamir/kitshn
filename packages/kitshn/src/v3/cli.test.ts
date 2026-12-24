@@ -877,7 +877,7 @@ describe("kitshn deploy", () => {
       cardId: "web",
       command: ["web"],
       hostnames: [],
-      files: { count: 1, digest: expect.any(String), executable: expect.any(String) },
+      files: { count: 1, digest: expect.any(String) },
       key: expect.any(String),
     });
     expect(op("service.publish")?.input).not.toHaveProperty("env");

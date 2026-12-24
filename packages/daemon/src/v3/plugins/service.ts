@@ -28,7 +28,7 @@ import type { MachinePlugin } from "../plugin.ts";
 import type { Exposure } from "../protocol.ts";
 import { PIPE_GRACE_MS } from "../job-shim.ts";
 import { KILL_GRACE_MS } from "../run.ts";
-import { checkBundle, OTHER_FILES, readTarGz } from "@kitshn/core/bundle";
+import { OTHER_FILES, unpackBundle } from "@kitshn/core/bundle";
 import { receiveBundle } from "./compose.ts";
 import { withCardLock } from "./compose-release.ts";
 import { cardOf, decode, readJson, writeJson } from "./common.ts";
@@ -465,20 +465,13 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
                 { ...settings, env, secretKeys, cwd: basename(stage) },
                 record(cardId),
               );
-              failure = "Invalid service archive. Check the committed source and remove symbolic links.";
-              readTarGz(readFileSync(archive), { symlinks: false });
               failure =
-                "Cannot unpack the service archive. Check tar and available disk space on the machine.";
-              const tar = Bun.spawn(
-                process.platform === "linux"
-                  ? ["tar", "--no-same-owner", "--no-same-permissions", "-xzf", archive, "-C", stage]
-                  : ["tar", "-xzf", archive, "-C", stage],
-                { stdin: "ignore", stdout: "ignore", stderr: "ignore" },
-              );
-              if ((await tar.exited) !== 0 || io.signal.aborted)
-                throw new Error("Source upload interrupted.");
-              failure = OTHER_FILES;
-              checkBundle(stage, files);
+                "Invalid service archive. Check the committed source, remove symbolic links, and check the disk space on the machine.";
+              await unpackBundle(archive, stage, files, { symlinks: false }).catch((error: unknown) => {
+                if (error instanceof Error && error.message === OTHER_FILES) failure = OTHER_FILES;
+                throw error;
+              });
+              if (io.signal.aborted) throw new Error("Source upload interrupted.");
               failure =
                 "Service activation failed. Check the command, executable permissions and service.status.";
               await activate(candidate, io.signal);

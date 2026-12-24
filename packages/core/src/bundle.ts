@@ -1,90 +1,91 @@
-// The source bundle of a deploy, and which files a request for it names. The client reads the archive that it is about to
-// send, and the machine reads its own disk after it unpacked that archive: only what lies there gets built.
+// The source bundle of a deploy, and which files a request for it names. One reader serves both sides: the client names
+// what it is about to send, and the machine writes exactly what it read. No second program reads the archive in between.
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
-import { join, posix } from "node:path";
+import { chmod, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { dirname, join, posix } from "node:path";
 import { gunzipSync } from "node:zlib";
 
 /** The files of a bundle, as the request for the deploy names them. */
 export interface BundleFiles {
   /** Files and links, without the folders. */
   readonly count: number;
-  /** Of every path with its content. Times, owners and other mode bits differ between two checkouts of one commit. */
+  /**
+   * Of every path with its content or link target, and whether it is executable. Times, owners and other mode bits
+   * differ between two checkouts of one commit.
+   */
   readonly digest: string;
-  /** Of the paths that are executable. The disk of a Windows machine does not keep that. */
-  readonly executable: string;
 }
 
 /** A folder has only its path. */
 export interface BundleEntry {
   readonly path: string;
-  readonly sha256?: string;
+  readonly data?: Uint8Array;
   readonly executable?: boolean;
   readonly link?: string;
 }
 
 const sha256 = (data: Uint8Array | string) => createHash("sha256").update(data).digest("hex");
 
-/** Throws for two entries with one path, because a disk holds only one of them. */
-export function bundleFiles(read: readonly BundleEntry[]): BundleFiles {
-  // The tar of a Mac writes the letters of a name in another Unicode form than it read.
-  const entries = read.map((entry) => ({ ...entry, path: entry.path.normalize("NFC") }));
-  const named = new Set<string>();
-  for (const { path } of entries) {
-    if (named.has(path)) throw new Error(`source bundle contains '${path}' twice.`);
-    named.add(path);
-  }
-  // Not every archive names the folders that its files are in, and a disk always has them.
-  const folders = new Set(
-    entries.flatMap(({ path }) => path.split("/").map((_, at, parts) => parts.slice(0, at).join("/"))),
-  );
-  const all = [
-    ...entries,
-    ...[...folders].filter((path) => path !== "" && !named.has(path)).map((path): BundleEntry => ({ path })),
-  ];
-  const lines = (of: readonly BundleEntry[], show: (entry: BundleEntry) => unknown) =>
-    sha256(JSON.stringify(of.map((entry) => JSON.stringify(show(entry))).sort()));
-  return {
-    count: entries.filter((entry) => entry.sha256 !== undefined || entry.link !== undefined).length,
-    digest: lines(all, (entry) => [
-      entry.path,
-      entry.sha256 !== undefined ? "file" : entry.link !== undefined ? "link" : "folder",
-      entry.sha256 ?? entry.link ?? null,
-    ]),
-    executable: lines(
-      entries.filter((entry) => entry.executable === true),
-      ({ path }) => path,
+/** With the folders that the archive only implies, each before what is in it. */
+const foldersOf = (entries: readonly BundleEntry[]) =>
+  [
+    ...new Set(
+      entries.flatMap(({ path, data, link }) => {
+        const parts = path.split("/");
+        const own = data === undefined && link === undefined ? parts.length : parts.length - 1;
+        return parts.slice(0, own).map((_, at) => parts.slice(0, at + 1).join("/"));
+      }),
     ),
-  };
-}
+  ].sort();
 
-/** Everything below `root`, as it lies on the disk. */
-export function readBundleFolder(root: string, folder = ""): BundleEntry[] {
-  return readdirSync(join(root, folder)).flatMap((name): BundleEntry[] => {
-    const path = folder === "" ? name : `${folder}/${name}`;
-    const at = join(root, path);
-    const stat = lstatSync(at);
-    if (stat.isDirectory()) return [{ path }, ...readBundleFolder(root, path)];
-    if (stat.isSymbolicLink()) return [{ path, link: readlinkSync(at) }];
-    if (!stat.isFile())
-      throw new Error(`source bundle contains '${path}', which is no file, folder or link.`);
-    return [{ path, sha256: sha256(readFileSync(at)), executable: (stat.mode & 0o100) !== 0 }];
-  });
+export function bundleFiles(entries: readonly BundleEntry[]): BundleFiles {
+  const files = entries.filter(({ data, link }) => data !== undefined || link !== undefined);
+  const lines = [
+    ...foldersOf(entries).map((path) => [path]),
+    ...files.map(({ path, data, link, executable }) =>
+      link === undefined ? [path, sha256(data!), executable === true] : [path, link],
+    ),
+  ];
+  return {
+    count: files.length,
+    digest: sha256(JSON.stringify(lines.map((line) => JSON.stringify(line)).sort())),
+  };
 }
 
 export const OTHER_FILES =
   "The files that arrived are not the files that the request names. Nothing was started.";
 
-/** Throws unless `root` holds exactly the files of `named`. A client from before this names none. */
-export function checkBundle(
-  root: string,
+/**
+ * Writes the bundle at `archive` into `folder`, which is new and empty, and removes the archive. It writes nothing
+ * unless the bundle holds the files of `named`. A client from before this names none.
+ */
+export async function unpackBundle(
+  archive: string,
+  folder: string,
   named: BundleFiles | undefined,
-  windows = process.platform === "win32",
-) {
-  if (named === undefined) return;
-  const arrived = bundleFiles(readBundleFolder(root));
-  if (arrived.digest !== named.digest || (!windows && arrived.executable !== named.executable))
-    throw new Error(OTHER_FILES);
+  options?: Parameters<typeof readTarGz>[1],
+): Promise<void> {
+  const entries = readTarGz(await readFile(archive), options);
+  await rm(archive);
+  const { count, digest } = bundleFiles(entries);
+  if (named !== undefined && (named.count !== count || named.digest !== digest)) throw new Error(OTHER_FILES);
+  // Each step refuses a name that is taken, also when only this disk treats two names as one.
+  for (const path of foldersOf(entries)) await mkdir(join(folder, path), { mode: 0o755 });
+  for (const { path, data, executable } of entries) {
+    if (data === undefined) continue;
+    const mode = executable === true ? 0o755 : 0o644;
+    await writeFile(join(folder, path), data, { flag: "wx", mode });
+    await chmod(join(folder, path), mode);
+  }
+  // Last, so nothing is ever written through a link. Not even another link, in a spelling that this disk accepts.
+  const root = await realpath(folder);
+  for (const { path, link } of entries) {
+    if (link === undefined) continue;
+    const parent = dirname(join(root, path));
+    if ((await realpath(parent)) !== parent)
+      throw new Error(`source bundle link '${path}' leads through another link.`);
+    await symlink(link, join(root, path));
+  }
 }
 
 /** The most bytes of a bundle after gunzip, so a gzip bomb fails before it fills memory or the disk. */
@@ -243,7 +244,7 @@ export function readTarGz(
       else
         entries.push({
           path: normalized,
-          sha256: sha256(tar.subarray(dataStart, dataEnd)),
+          data: tar.subarray(dataStart, dataEnd),
           executable: (Number.parseInt(readStr(offset + 100, 8).trim() || "0", 8) & 0o100) !== 0,
         });
     }

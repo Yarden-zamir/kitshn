@@ -40,7 +40,7 @@ import { type Runner, errorText, must } from "../run.ts";
 import { Hostname, cardOf, decode, readJson, writeJson } from "./common.ts";
 import { SiteRollbackInput as RollbackInput } from "../driver-contracts.ts";
 import { newReleaseTag } from "./compose-release.ts";
-import { readTarGz } from "@kitshn/core/bundle";
+import { unpackBundle } from "@kitshn/core/bundle";
 import { receiveBundle } from "./compose.ts";
 import { readFileSync } from "node:fs";
 import type { JWTVerifyGetKey } from "jose";
@@ -502,14 +502,7 @@ export function sitePlugin({
         const { bytes } = await receiveBundle(io.stdin, archive);
         await say(`kitshn: received the site of ${cardId} (${storageText(bytes)}).\n`);
         // A site is files only: no symlink, so no link in a release can point at another folder of the machine.
-        readTarGz(readFileSync(archive), { symlinks: false });
-        await must(
-          runner,
-          "tar extract",
-          process.platform === "linux"
-            ? ["tar", "--no-same-owner", "--no-same-permissions", "-xzf", archive, "-C", folder]
-            : ["tar", "-xzf", archive, "-C", folder],
-        );
+        await unpackBundle(archive, folder, undefined, { symlinks: false });
       } finally {
         rmSync(archive, { force: true });
       }

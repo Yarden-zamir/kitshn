@@ -356,11 +356,7 @@ describe("compose plugin", () => {
 
   it("builds a compose source bundle that the client streams over a Session, and answers its release", async () => {
     const data = tempFolder();
-    const { runner, calls } = composeRunner((command, call) => {
-      if (command.startsWith("tar ")) {
-        const stageDir = call.argv[call.argv.indexOf("-C") + 1]!;
-        writeFileSync(join(stageDir, "compose.yml"), "services: { app: { build: . } }\n");
-      }
+    const { runner, calls } = composeRunner((command) => {
       if (command.includes(" up ")) return { stdout: "Building app...\nwith top-secret\nStarted\n" };
     });
     const host = new PluginHost([composePlugin({ data, runner })]);
@@ -718,10 +714,7 @@ describe("readTarGz", () => {
 describe("compose.deploy_bundle", () => {
   it("builds nothing when other files arrive than the request names", async () => {
     const data = tempFolder();
-    const { runner, calls } = composeRunner((command, call) => {
-      if (command.startsWith("tar "))
-        execFileSync("tar", ["-xzf", call.argv.at(-3)!, "-C", call.argv.at(-1)!]);
-    });
+    const { runner, calls } = composeRunner();
     const pack = (files: Record<string, string>) => {
       const folder = tempFolder();
       for (const [name, body] of Object.entries(files)) writeFileSync(join(folder, name), body);

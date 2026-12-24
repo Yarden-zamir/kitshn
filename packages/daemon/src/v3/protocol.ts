@@ -73,7 +73,7 @@ import { Schema } from "effect";
  * Minor 4.11 adds the copies of kitshn on a machine: the Worker sends `copies.ready` only to the chosen machine, and
  * nobody can choose one with an older daemon (`speaksCopies`).
  *
- * Minor 4.12 compares the files of a bundle with the digest in its request (`files` of a deploy, core/src/bundle.ts).
+ * Minor 4.12 compares the files of a bundle with the number and digest in its request (`files` of a deploy, core/src/bundle.ts).
  * The Worker asks nobody to approve a deploy for an older daemon, which would build whatever arrives
  * (`speaksBundleFiles`).
  */
@@ -470,7 +470,6 @@ const Sha256Hex = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
 export const BundleFiles = Schema.Struct({
   count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   digest: Sha256Hex,
-  executable: Sha256Hex,
 });
 export const ComposeBundleInput = Schema.Struct({
   file: Text,
