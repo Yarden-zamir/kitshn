@@ -77,6 +77,7 @@ export const BUILT_IN_ISSUE_KINDS = [
   "runtime_unconfigured",
   "reconcile_off",
   "copies_failing",
+  "copies_machine",
   "return_left",
   "update_waits",
   "tunnel_single",

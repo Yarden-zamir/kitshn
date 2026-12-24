@@ -326,3 +326,89 @@ describe("the calls behind it", () => {
     await expect(httpCopies.read(copy, () => {})).rejects.toThrow("This copy is gone.");
   });
 });
+
+describe("the machine that also keeps them", () => {
+  const chosen = {
+    online: true,
+    looked: true,
+    folder: "~/copies/x",
+    newest: 1,
+    lacksSince: null,
+    problem: null,
+  };
+  const withMachine = (over: object) => async () => {
+    const demo = demoCopies(async () => {}, "machine");
+    const status = () => ({
+      ...demo.status(),
+      machine: { cardId: "studio", name: "studio", ...chosen, ...over },
+    });
+    const view = render(<Section source={demo.source} status={status} />);
+    await screen.findByText("Last copy");
+    return view;
+  };
+
+  it("names everybody who can read the files before an owner chooses it, and then what lies there", async () => {
+    const { source, status } = demoCopies(async () => {}, "normal");
+    const keepOn = vi.spyOn(source, "keepOn");
+    render(<Section source={source} status={status} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Choose a machine" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Keep the copies on a machine" }));
+    await userEvent.click(await dialog.findByRole("button", { name: "studio" }));
+    const text = dialog.getByRole("status").textContent!;
+    expect(text).toContain("studio keeps the last 14 copies.");
+    expect(text).toContain("can run commands on studio can read them: Dana and the group family.");
+    expect(text).toContain("After an approval also claude-laptop.");
+    expect(text).toContain("The secrets stay locked without the recovery key.");
+    expect(keepOn).not.toHaveBeenCalled();
+    await userEvent.click(dialog.getByRole("button", { name: "Keep them on studio" }));
+    expect(keepOn.mock.calls).toEqual([["studio"]]);
+    expect(await screen.findByText("It fetches the copies now.")).toBeTruthy();
+    expect(screen.getByText("On studio")).toBeTruthy();
+  });
+
+  it("says why a machine cannot do it, and nobody can choose it", async () => {
+    await show("normal");
+    await userEvent.click(button("Choose a machine"));
+    const dialog = within(await screen.findByRole("dialog"));
+    for (const [name, why] of [
+      ["pi", "It is offline. Turn it on first."],
+      ["vps", "kitshn there is too old for this. Update it first."],
+    ] as const) {
+      const choice = await dialog.findByRole<HTMLButtonElement>("button", { name });
+      expect(choice.disabled).toBe(true);
+      expect(choice.closest("li")!.textContent).toContain(why);
+    }
+    expect(dialog.getAllByRole<HTMLButtonElement>("button", { name: "Choose a machine" })[0]!.disabled).toBe(
+      true,
+    );
+  });
+
+  it("says after Stop where the files lie", async () => {
+    await show("machine");
+    expect(row("On studio").getByText(/^The newest one there: (today|yesterday) 0?3:00/)).toBeTruthy();
+    await userEvent.click(row("On studio").getByRole("button", { name: "Stop" }));
+    expect(
+      await screen.findByText(/^Stopped\. The copies stay on studio in ~\/Library.+kitshn-copies/),
+    ).toBeTruthy();
+    expect(screen.getByText("Also keep them on a machine")).toBeTruthy();
+  });
+
+  it.each([
+    ["disk-full", "The disk of studio is full."],
+    ["folder", "studio cannot write into its folder for the copies, ~/copies/x."],
+    ["download", "studio could not load the newest copy."],
+    ["other-computer", "Another computer took the place of studio and gets no copies."],
+    ["cut-off", "studio was cut off from kitshn."],
+    ["old-program", "kitshn on studio is too old to keep copies."],
+    ["a-later-reason", "studio did not take the newest copy."],
+  ])("says what is wrong: %s", async (problem, words) => {
+    await withMachine({ problem })();
+    expect(screen.getByText(new RegExp(words.replace(/[.~/]/g, "\\$&")))).toBeTruthy();
+  });
+
+  it("says that a removed machine gets nothing, and offers another one", async () => {
+    await withMachine({ cardId: null, name: null, online: false, problem: "removed" })();
+    expect(row("The machine is gone").getByText(/Choose another one/)).toBeTruthy();
+    expect(button("Change")).toBeTruthy();
+  });
+});

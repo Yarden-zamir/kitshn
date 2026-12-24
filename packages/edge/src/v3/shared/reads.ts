@@ -10,6 +10,7 @@ import {
   PROBLEM_EFFECTS,
   UPDATE_WAITS,
   VERIFIERS,
+  type CopiesProblem,
 } from "@kitshn/core/client";
 import { Schema } from "effect";
 import { KEY_STATUSES, KEY_VIA } from "../../../../kitshn/src/v3/env-rules.ts";
@@ -125,6 +126,23 @@ export interface InstallationRead {
     } | null;
     /** Whether an owner ever looked at the recovery key. Without it, no secret comes back. */
     readonly keySeen: boolean;
+    /** The machine that also keeps them, or null when no owner chose one. */
+    readonly machine: {
+      /** null: the machine was removed. */
+      readonly cardId: string | null;
+      readonly name: string | null;
+      readonly online: boolean;
+      /** Whether it looked for copies since kitshn last told it about one. */
+      readonly looked: boolean;
+      /** When kitshn made the newest copy there. null: none that kitshn knows of. */
+      readonly newest: number | null;
+      /** The folder of the copies there, as the machine names it. */
+      readonly folder: string | null;
+      /** When kitshn made the oldest copy that the machine still lacks and that is newer than each one there. */
+      readonly lacksSince: number | null;
+      /** Why the newest one is not there, or null. */
+      readonly problem: CopiesProblem | null;
+    } | null;
   };
 }
 const CardName = { cardId: Schema.String, name: Schema.String };

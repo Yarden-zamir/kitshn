@@ -106,6 +106,9 @@ export const META_FATES = {
   site_visitor_key: "moves",
   /** Which computer a machine is. Without it, each machine would count as replaced and its apps as missing. */
   "daemon-installation:*": "moves",
+  /** The folder of the copies on a machine, and which machine that is: it comes back under its own card. */
+  installation_id: "moves",
+  copies_machine: "moves",
   /** A daemon refuses rules that are older than its own, so the count goes on (kernel/copy.ts). */
   "machine-policy:*": "moves",
   /** With the zone ids of the account. The names stay as Zone Cards. */
@@ -131,6 +134,7 @@ export const META_FATES = {
   machine_offline_since: "again",
   "machine-path-audiences": "again",
   "machine-access-observation": "again",
+  copies_machine_seen: "again",
   "daemon-boot:*": "again",
   "daemon-update:*": "again",
   pages_dirty: "again",
