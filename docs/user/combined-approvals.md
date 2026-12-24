@@ -60,7 +60,7 @@ Each approver of a share has the choice **May approve their own requests**. It s
 - **On:** a person can approve what they, or an agent or token of theirs, asked for. They do it from a login of their own. A token can never approve a request of its own person.
 - **Off:** somebody else has to approve. If nobody else can, kitshn refuses to save the share and says so.
 
-Who may not approve a request gets no message about it, no count in the Inbox and no **Approve** button. They can still open it and deny it, and the page says who has to approve.
+A person in the group who can't approve a request gets no message about it, no count in the Inbox and no **Approve** button. That is so if they asked themselves and the choice is off, or if their own access is too low for it. They can still open the request and deny it, and the page says why. If the approver still has to choose something, such as the machine of a new app, kitshn can't know this before. Then it asks everybody in the group and checks the access when somebody approves.
 
 The choice stays when you turn combined approvals off again: access shows it as "never for their own request". A new Room that somebody makes through such a share keeps it. If you give the same share again, kitshn keeps the one that exists, with its choice.
 

@@ -57,6 +57,7 @@ import {
   evaluateAnswer,
   evaluateRule,
   leavesOf,
+  allowsOwnRequest,
   mayApprove,
   principalOf,
   refusalSentence,
@@ -92,7 +93,7 @@ import { isOAuth } from "./oauth-members.ts";
 import { SITE_RETENTION_MS } from "./site-retention.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { SuggestedWireView, cardRooms, suggestsSignedIn } from "./suggest.ts";
-import { isPerson } from "./person-gate.ts";
+import { canAnswer, isPerson } from "./person-gate.ts";
 import { READ_MAP, holdsTopRoom } from "./top-room.ts";
 import { recipientViews, shareEffects, shareGrant, shareHolders } from "./share.ts";
 
@@ -962,7 +963,32 @@ export function approvesAsk(graph: Graph, ask: store.Ask, viewer: MemberId, now:
   return readsAsk(graph, ask, viewer, now) && approvalProblem(graph, ask, viewer, now) === null;
 }
 
-/** Why the rule does not let this reader approve `ask`, in words, or null. */
+/** Whether one of these logins could say yes to `ask` as it is now, also with a passkey that they do not have yet. */
+export const leafCanAnswer = (
+  graph: Graph,
+  logins: readonly MemberId[],
+  ask: Pick<store.Ask, "caller" | "approver">,
+  spec: AskSpec,
+  now: number,
+) =>
+  canAnswer(
+    graph,
+    logins,
+    {
+      caller: ask.caller as MemberId,
+      passkey: spec.callerPasskey ?? false,
+      approverId: ask.approver as MemberId,
+      requestedWire: requestedGrant(spec),
+    },
+    [spec.requirements],
+    now,
+  );
+
+/**
+ * Why the rule does not let this reader approve `ask`, in words, or null. Their own access counts only for a request
+ * that somebody could answer as it stood (`answerable`). Another one depends on what the approver picks, such as a
+ * machine, so everybody in the group is asked.
+ */
 export function approvalProblem(
   graph: Graph,
   ask: store.Ask,
@@ -974,6 +1000,7 @@ export function approvalProblem(
   const spec = decodeSpec(ask.spec);
   const refusal = approvalRefusal(
     graph,
+    () => spec.answerable !== true || leafCanAnswer(graph, [viewer], ask, spec, now),
     {
       caller: ask.caller as MemberId,
       passkey: spec.callerPasskey ?? false,
@@ -988,15 +1015,18 @@ export function approvalProblem(
 
 function approvalRefusal(
   graph: Graph,
+  holdsEnough: () => boolean,
   approval: AnswerRequest["ask"],
   viewer: MemberId,
   now: number,
 ): Refusal | null {
   try {
-    if (mayApprove(graph, viewer, approval, now)) return null;
+    if (mayApprove(graph, viewer, approval, now))
+      return holdsEnough() ? null : { reason: "approver-lacks-level" };
     if (principalOf(graph, viewer).id !== principalOf(graph, approval.caller).id)
       return { reason: "not-an-approver" };
-    if (!isPerson(graph, viewer)) return { reason: "app-cannot-approve" };
+    // Another login helps only if the share lets this person approve their own requests.
+    if (allowsOwnRequest(graph, approval, now)) return { reason: "app-cannot-approve" };
     const approver = graph.members.get(approval.approverId);
     // The request names its approver to each reader. One that is this person alone names nobody else.
     return { reason: "own-request", approver: approver?.kind === "set" ? approver.name : null };
@@ -1522,9 +1552,12 @@ export function proposedEffects(
 export const UNCONFIRMED_JOB = "Start unconfirmed. Check Jobs before retrying.";
 
 type Origin = NonNullable<NonNullable<AskSpec["answer"]>["grants"]>[number];
-export function grantOrigin(wire: store.Wire): Origin {
-  const { id, targetKind, targetId, who, endsAt } = wire;
-  return { id, targetKind, targetId, who, endsAt, revision: fingerprint(id, wire) };
+/** `requirements`: all of them, of a combined Wire (`combinedRequirements`). */
+export function grantOrigin(wire: store.Wire, requirements?: readonly WireRequirement[]): Origin {
+  const { id, targetKind, targetId, who, endsAt, level, ops } = wire;
+  // An ordinary Wire keeps the form that stored approvals name.
+  const all = requirements ? { id, targetKind, targetId, who, endsAt, level, ops, requirements } : wire;
+  return { id, targetKind, targetId, who, endsAt, revision: fingerprint(id, all) };
 }
 
 export function grantStatus(ordinary: Graph, spec: AskSpec, now: number): OpOutput<"ask.read">["grants"] {
@@ -1553,7 +1586,7 @@ export function grantStatus(ordinary: Graph, spec: AskSpec, now: number): OpOutp
     const id = origin.id as WireId;
     const current = graph.wires.get(id);
     if (!current) continue;
-    if (combinedRequirements(graph, id) || grantOrigin(current).revision !== origin.revision)
+    if (grantOrigin(current, combinedRequirements(ordinary, id)).revision !== origin.revision)
       changed.push(id);
     else if (isActive(current, now)) {
       active.push(id);

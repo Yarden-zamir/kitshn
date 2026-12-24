@@ -79,7 +79,7 @@ import type { Registry } from "../plugins/registry.ts";
 import { readsAsk, grantOrigin, askView, pendingAsks } from "./asks.ts";
 import { answerableAsks, callerAsks } from "./ask-state.ts";
 import type { MachineReport } from "./connect.ts";
-import { cardTitle, loadGraph, nameOf, wholeGraph } from "./graph.ts";
+import { cardTitle, combinedRequirements, loadGraph, nameOf, wholeGraph } from "./graph.ts";
 import { claimedHostnames, daemonTunnels } from "./hosts.ts";
 import { validReport } from "./plugin-capabilities.ts";
 import { ACCESS_KIND } from "./kinds.ts";
@@ -593,7 +593,7 @@ function readAccess(
     });
     // Withdrawal is a separate, all-grants operation. Only link the original approver to a readable Ask.
     if ("previous" in result && result.previous && input.call.op === "wire.delete") {
-      const origin = grantOrigin(result.previous);
+      const origin = grantOrigin(result.previous, combinedRequirements(graph, result.previous.id));
       const row = sql
         .exec<{ id: string }>(
           `SELECT a.id FROM asks a, json_each(a.spec, '$.answer.grants') g

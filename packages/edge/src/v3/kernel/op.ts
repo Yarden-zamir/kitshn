@@ -148,6 +148,7 @@ import {
   isRecord,
   approverText,
   legacyConditions,
+  mayApprove,
   normalizeWireRequirements,
   principalOf,
   refusalSentence,
@@ -2823,12 +2824,34 @@ export function askableVerdict(
   };
 }
 
+/** The map for the caller of an Ask: a combined Wire that needs a proof opens only while the proof of the caller holds. */
+const askerGraph = (full: Graph, spec: AskSpec, now: number, provedAt: number) =>
+  spec.callerPasskey ? graphForProof(full, Math.max(provedAt, spec.callerPasskeyAt ?? 0), now) : full;
+
+/** Whether the shares that the caller could ask through now still let the person who approved it give the approval. */
+export const approverStillMay = (
+  full: Graph,
+  ask: store.Ask,
+  spec: AskSpec,
+  now: number,
+  provedAt: number,
+): boolean =>
+  mayApprove(
+    askerGraph(full, spec, now, provedAt),
+    spec.answer!.by as MemberId,
+    {
+      caller: ask.caller as MemberId,
+      passkey: spec.callerPasskey ?? false,
+      approverId: ask.approver as MemberId,
+      requirements: spec.answer!.requirements ?? spec.requirements,
+    },
+    now,
+  );
+
 /** The caller of an `again` Ask may still make the call, itself or through the same approver. */
 function requesterAsksAgain(full: Graph, ask: store.Ask, spec: AskSpec, now: number, provedAt: number) {
   const caller = { memberId: ask.caller as MemberId, passkey: spec.callerPasskey ?? false };
-  const graph = caller.passkey
-    ? graphForProof(full, Math.max(provedAt, spec.callerPasskeyAt ?? 0), now)
-    : full;
+  const graph = askerGraph(full, spec, now, provedAt);
   const verdict = askableVerdict(
     graph,
     { caller: caller.memberId, passkey: caller.passkey },
@@ -2867,9 +2890,7 @@ function askNewApp(
 /** `provedAt`: a later passkey login of the same caller, which renews the one of the Ask. */
 export function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, now: number, provedAt = 0) {
   if (spec.again) return requesterAsksAgain(full, ask, spec, now, provedAt);
-  const graph = spec.callerPasskey
-    ? graphForProof(full, Math.max(provedAt, spec.callerPasskeyAt ?? 0), now)
-    : full;
+  const graph = askerGraph(full, spec, now, provedAt);
   const rule = askableVerdict(
     graph,
     { caller: ask.caller as MemberId, passkey: spec.callerPasskey ?? false },
@@ -2962,7 +2983,8 @@ export function reusable(
   if (
     (answer.duration === "once" || answer.until !== undefined) &&
     (canonicalJson(requirements) !== canonicalJson(spec.requirements) ||
-      !requesterStillAsks(graph, ask, spec, now, accepted ? now : callerProvedAt))
+      !requesterStillAsks(graph, ask, spec, now, accepted ? now : callerProvedAt) ||
+      !approverStillMay(graph, ask, spec, now, accepted ? now : callerProvedAt))
   )
     return false;
   // A lasting approval already took effect with its Wires. Its other choices must not lapse before them, or a first
@@ -3048,7 +3070,10 @@ export function recordApprovalGrants(sql: SqlStorage, askId: AskId, writer: Writ
   }
   recordAnswer(sql, askId, {
     ...answer,
-    grants: [...(answer.grants ?? []), ...added.map(grantOrigin)],
+    grants: [
+      ...(answer.grants ?? []),
+      ...added.map((wire) => grantOrigin(wire, combinedRequirements(graph, wire.id))),
+    ],
     existing: [...existing],
   });
 }
@@ -3078,12 +3103,14 @@ function revokeApproval(
       events: [{ event: { type: "graph.changed", changeId: null }, to: "all" }],
     };
   }
-  const owned = status.wireIds.filter((id) => graph.wires.has(id) && !status.changed.includes(id));
+  // The ordinary graph leaves out a Wire that it cannot enforce, and that one goes too.
+  const { wires } = reviewGraph(graph);
+  const owned = status.wireIds.filter((id) => wires.has(id) && !status.changed.includes(id));
   if (owned.length === 0 && spec.revoked)
     return { result: { ok: true, data: { grants: status } }, events: [] };
   // The caller needs current authority for every original grant. No partial revoke.
   for (const id of owned) {
-    const wire = graph.wires.get(id)!;
+    const wire = wires.get(id)!;
     if (!holdsGrant(graph, caller.memberId, caller.passkey, wire, now)) {
       if (!caller.passkey && holdsGrant(graph, caller.memberId, true, wire, now))
         throw new OpFailure("passkey", "Confirm with a passkey to revoke access.");

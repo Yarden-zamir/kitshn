@@ -12,12 +12,13 @@ import { ana, bob, op, respond, send } from "./new-app.ts";
 
 const web = { verifier: "person", externalId: "ana@work.example.com" };
 const laptop = { verifier: "token", externalId: "laptop" };
-const people = { ana, web, laptop, bob };
+const eve = { verifier: "person", externalId: "eve@example.com" };
+const people = { ana, web, laptop, bob, eve };
 type Who = keyof typeof people;
 const FROM_AN_APP =
   "A request of your own needs you, not this app. Open it in a browser where you are signed in.";
 
-/** Two logins and a paired token of one person, and bob. All of them are Owners, and each can change the Card. */
+/** Two logins and a paired token of one person, bob and eve. All of them are Owners. eve can only view the Card. */
 async function seed() {
   const object = crypto.randomUUID();
   const jwk = await generateVapidJwk();
@@ -27,13 +28,14 @@ async function seed() {
     putMember(sql, { id: "person", kind: "identity", body: { name: "Ana" } });
     for (const id of ["ana", "web", "laptop"]) addMemberEdge(sql, "person", id);
     putMember(sql, { id: "owners", kind: "set", body: { name: "Owners" } });
-    for (const id of ["person", "bob"]) addMemberEdge(sql, "owners", id);
+    for (const id of ["person", "bob", "eve"]) addMemberEdge(sql, "owners", id);
     putCard(sql, card("app"));
     const app = { targetKind: "card", targetId: "app" } as const;
     putWire(sql, wire("w-ask", { ...app, who: "ana", asks: "owners" }));
     putWire(sql, wire("w-bob-asks", { ...app, who: "bob", asks: "owners" }));
     for (const who of ["web", "laptop", "bob"])
       putWire(sql, wire(`w-${who}`, { ...app, who, level: "control" }));
+    putWire(sql, wire("w-eve", { ...app, who: "eve", level: "view" }));
     putMeta(sql, VAPID_META_KEY, jwk);
     for (const who of Object.keys(people))
       writeDevices(sql, who, [
@@ -104,7 +106,23 @@ it("still asks a token for the request of somebody else", async () => {
   const object = await seed();
   await inDb(object, (sql) => sql.exec("DELETE FROM wires WHERE id='w-bob'"));
   const askId = await asks(object, "bob");
-  await messaged(object).toEqual(["ana", "laptop", "web"]);
+  // ana's own login can only ask, so it could never say yes.
+  await messaged(object).toEqual(["laptop", "web"]);
   expect(await queue(object, "laptop")).toEqual([askId]);
   expect(await respond(object, askId, {}, laptop)).toMatchObject({ ok: true });
+});
+
+it("asks nobody in the group whose own access is too low, and says so to who opens it", async () => {
+  const object = await seed();
+  const askId = await asks(object, "ana");
+  await messaged(object).toEqual(["bob", "web"]);
+  expect(await queue(object, "eve")).toEqual([]);
+  const cannotApprove =
+    "You can't approve more than your own access allows. Ask an owner for more access, or to change who approves this.";
+  expect(await read(object, "eve", askId)).toMatchObject({ cannotApprove });
+  expect(await respond(object, askId, {}, eve)).toEqual({
+    ok: false,
+    error: { code: "refused", message: cannotApprove },
+  });
+  expect(await op(object, eve, "ask.answer", { askId, answer: "deny" })).toMatchObject({ ok: true });
 });

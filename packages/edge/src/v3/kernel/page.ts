@@ -28,7 +28,7 @@ import { createHash } from "node:crypto";
 import * as store from "../db/store.ts";
 import { approvalEnds, decodeSpec, type AskSpec, type Proposal } from "./asks.ts";
 import { graphForProof, nameOf } from "./graph.ts";
-import { askableVerdict } from "./op.ts";
+import { approverStillMay, askableVerdict } from "./op.ts";
 import { some } from "../plugins/entry-shows.ts";
 import { NAMES_SHOWN } from "../plugins/release-shows.ts";
 
@@ -231,6 +231,8 @@ export function pageConsent(
       canonicalJson(publish.addresses) === canonicalJson(release.addresses) &&
       !newViewers(spec, viewers).length &&
       verdict.pending.every((entry) => entry.approvers.includes(ask.approver as MemberId)) &&
+      // A release that started on this approval goes on.
+      (release.consent !== undefined || approverStillMay(graph, ask, spec, now, caller.passkey ? now : 0)) &&
       evaluateAnswer(
         answerGraph,
         {
