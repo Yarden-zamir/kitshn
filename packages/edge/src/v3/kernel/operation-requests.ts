@@ -340,12 +340,7 @@ export function deployRequests(hooks: OperationHooks) {
      */
     async start(
       caller: Asker & { noAsk?: boolean; oidcRunAttempt?: string | null },
-      {
-        op,
-        cardId,
-        text,
-        requirements,
-      }: Pick<Deploy, "op"> & Omit<Deploy["input"], "before" | "lines" | "names">,
+      deploy: Pick<Deploy, "op"> & Omit<Deploy["input"], "before" | "lines" | "names">,
       /** What the approvals bind besides the page. */
       bind: { readonly key: Uint8Array<ArrayBuffer>; readonly [part: string]: unknown },
       linesOf: (names: AskNames) => readonly AskLine[],
@@ -353,16 +348,17 @@ export function deployRequests(hooks: OperationHooks) {
       started = () => false,
     ) {
       const { sql } = sessions;
+      const { op, ...plan } = deploy;
+      const { cardId, text } = plan;
       const graph = loadGraph(sql);
       const card = graph.cards.get(cardId);
-      const readers = readersOf(caller.memberId, requirements);
+      const readers = readersOf(caller.memberId, plan.requirements);
       if (!card || !readers) return;
       const before = siteState(sql, card);
       const asked: Asked = new Map();
       const lines = linesOf(askNames(sql, graph, readers, sessions.now(), caller.memberId, asked));
       const heard = heardAs({ argsHash: before }, [...asked.values()]);
-      const names = { readers, asked: [...asked.keys()], heard };
-      const input = { cardId, before, text, lines, requirements, names };
+      const input = { ...plan, before, lines, names: { readers, asked: [...asked.keys()], heard } };
       const { key, ...more } = bind;
       const argsHash = await askBinding(key, text, { deploy: input, ...more });
       if (started()) return;

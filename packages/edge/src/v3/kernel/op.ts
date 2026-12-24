@@ -602,7 +602,7 @@ export interface PluginRun {
   readonly off?: readonly PluginOff[];
   /** The last deploy of each card that runs now, so two of them never go live at once (`inTurn`). */
   readonly turns?: Map<string, Promise<unknown>>;
-  /** Combined approvals for an op with \`starts\`. null while they are off, or no share of this kitshn needs them. */
+  /** Combined approvals for an op with `starts`. null while they are off, or no share of this kitshn needs them. */
   readonly combined?: () => DeployRequests | null;
   /** The raw body of a `body: "bytes"` op, else null. */
   readonly body: ReadableStream<Uint8Array> | null;
@@ -1834,15 +1834,14 @@ async function runPlugin(
   if (!op.starts) return runPrepared(storage, caller, call, rawInput, now, plugins, op.continues ? {} : null);
   const { cardId } = call.input as { readonly cardId: CardId };
   return inTurn(plugins.turns, cardId, async () => {
-    const rule = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
-    const verdict = evaluateRule(loadGraph(storage.sql), rule, now);
+    const asker = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
+    const rule = evaluateRule(loadGraph(storage.sql), asker, now);
     // The ordinary rule leaves out a share that needs several approvals.
-    const refuses = verdict.verdict === "refuse";
-    const other = refuses && verdict.reason === "missing" && !verdict.passkeyHelps;
-    const asksSelf = !caller.preview && !caller.cause && !caller.siteAction;
-    const combined = (other && asksSelf && plugins.combined?.()) || null;
+    const left = rule.verdict === "refuse" && rule.reason === "missing" && !rule.passkeyHelps;
+    const waits = left && !caller.preview && !caller.cause && !caller.siteAction;
+    const combined = waits ? plugins.combined?.() : null;
     await combined?.prepare();
-    if (refuses && !combined?.readers(caller.memberId, call.requirements))
+    if (rule.verdict === "refuse" && !combined?.readers(caller.memberId, call.requirements))
       return runPrepared(storage, caller, call, rawInput, now, plugins, {});
     const { plan, live } = await op.starts!(call.input, pluginCaller(caller));
     const deploy = { plan: digest(canonicalJson(plan)), live, combined };
@@ -1887,11 +1886,7 @@ async function runPrepared(
   now: number,
   plugins: PluginRun,
   /** The deploy of this call: what its approval covers and what is live now. {}: whichever its caller started. */
-  deploy: {
-    readonly plan?: string;
-    readonly live?: string | null;
-    readonly combined?: DeployRequests | null;
-  } | null,
+  deploy: { plan?: string; live?: string | null; combined?: DeployRequests | null | undefined } | null,
 ): Promise<OpOutcome> {
   const { name } = call;
   const { text, spots } = pluginAskText(loadGraph(storage.sql), call, rawInput);
@@ -1966,7 +1961,8 @@ async function runPrepared(
     const rule = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
     const { verdict } = evaluateRule(graph, rule, now);
     // Whoever may not upload at all reads why from the gate.
-    if (verdict === "ask" || (verdict === "run" && !found)) throw refused({ reason: "no-open-deploy" });
+    if (verdict === "ask" || (verdict === "run" && (!found || found.approval)))
+      throw refused({ reason: "no-open-deploy" });
   }
   const after = afterOf(call.op.after ?? UNSTATED, call.input);
   // An op with no place for its inputs cannot ask at this gate (`callOp`). Were one to, the page would name them all.
@@ -2038,7 +2034,8 @@ async function runPrepared(
       : chosenRelease(sql, graph, target.targetId, name, rawInput);
   const siteConfig = name === "site.configure";
   // Used before the first await, so a second re-send cannot run on the same approval.
-  if (used === null) started ??= found;
+  // Whoever needs no approval any more starts again.
+  if (used === null && !found?.approval) started ??= found;
   if (!siteConfig && (used !== null || plugins.command || deploy))
     storage.transactionSync(() => {
       if (used !== null) markUsed(sql, used.id as AskId, now);

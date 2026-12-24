@@ -361,6 +361,13 @@ describe("a Worker deploy that stops half way", () => {
     expect((await deploy(other.at, agent, other.plan)).askId).toEqual(expect.any(String));
   });
 
+  it("starts again for a caller who needs no approval any more", async () => {
+    const { at, plan } = await ready();
+    await inDb(at.object, (sql) => putWire(sql, wire("ask-agent", { targetId: "team", who: "agent" })));
+    expect(await deploy(at, agent, plan)).toMatchObject({ ok: true, data: { script: "api" } });
+    expect(await inCloudflare(at, ({ uploads }) => uploads.length)).toBe(1);
+  });
+
   it("goes on when the token of the upload is too old, and ends after a day", async () => {
     const { at, plan } = await ready();
     const now = Date.now();
