@@ -96,7 +96,7 @@ Route results stay in the current tab or CLI process. After 60 seconds, a reconn
 
 A machine updates itself, but only while nothing is open there. Until then its card says what it waits for, such as "The update waits for 1 open terminal of Alex, since 09:12". It names a person only to somebody who may see their work.
 
-- **Update now** closes what the card names, and the update starts. It asks once. You need `control` of the machine. Commands and terminals that it closes stop. Apps keep running, and so do detached commands that somebody only watches. What somebody opens after you read the question stays open.
+- **Update now** closes what the card names, and the update starts. It asks once. You need `control` of the machine. Commands and terminals that it closes stop. Apps keep running, and so do detached commands that somebody only watches. A deploy that has its files goes on too, and the update waits for its end. What somebody opens after you read the question stays open.
 - An agent reads the same in `connection.update` of `state.read` and calls `place.update` with the `jobIds` that it found there.
 - A machine with an older version can only say that its update waits.
 - While a machine is offline, its card says how many runs of [events](events.md) wait for it. Turn it on, and they start.
