@@ -213,7 +213,7 @@ describe("ConnectBridge requests", () => {
       );
       const socket = {
         readyState: WebSocket.OPEN,
-        deserializeAttachment: () => ({ placeId: "vps", phase: "v3", protocol: "4.4.0" }),
+        deserializeAttachment: () => ({ placeId: "vps", phase: "v3", protocol: "4.8.0" }),
         send,
       } as unknown as WebSocket;
       const report = (releaseTag: string) =>
@@ -418,7 +418,7 @@ describe("withMeshProxies", () => {
     const links = (options.links ?? ["llm", "other", "vault", "gone"]).map((toCardId) => ({
       relation: "uses" as const,
       toCardId,
-      config: {},
+      config: { grantedBy: "m-vps" },
     }));
     return buildGraph({
       rooms: [
@@ -471,8 +471,12 @@ describe("withMeshProxies", () => {
       ).map((table) => [table.cardId, table.meshProxies]),
     );
 
-  it("gives each Compose card the proxies that it links and that its machine calls, and nothing to other cards", () => {
-    expect(meshOf(meshGraph())).toEqual({ app: ["llm"], web: undefined, vps: undefined });
+  it("gives each Compose card the proxies that it links and that whoever linked them calls, and nothing to other cards", () => {
+    expect(meshOf(meshGraph())).toEqual({
+      app: [{ cardId: "llm", slug: "llm", address: "kit.example.com/proxy/llm" }],
+      web: undefined,
+      vps: undefined,
+    });
   });
 
   it("drops a proxy when its uses link or the Wire of the machine goes", () => {

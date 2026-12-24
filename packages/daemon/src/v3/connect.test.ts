@@ -143,6 +143,27 @@ const demo: MachinePlugin = {
   },
 };
 
+/** The `grants` message of a Worker, with a lease of two minutes. */
+function snapshot(tables: readonly object[], revision = 1) {
+  const issuedAt = Date.now();
+  return {
+    type: "grants",
+    tables,
+    places: [],
+    hash: String(revision),
+    policy: {
+      revision,
+      issuedAt,
+      expiresAt: issuedAt + 120_000,
+      teamDomain: null,
+      cards: [],
+      peers: [],
+      transitions: [],
+      revoked: [],
+    },
+  };
+}
+
 async function setup(
   options: {
     key?: MachinePrivateKey | null;
@@ -158,6 +179,16 @@ async function setup(
   const key = options.key === undefined ? await newMachineKey() : options.key;
   const grants = new GrantTable();
   const states = new PluginStates();
+  const access = new AccessTable();
+  const policy = new MachinePolicy({
+    grants,
+    access,
+    reach: new ReachTable(),
+    close: () => {},
+    sync: async () => {},
+    log: () => {},
+  });
+  onTestFinished(() => policy.clear());
   const deps: ConnectionDeps = {
     identity: options.identity?.(worker.server) ?? {
       server: worker.server,
@@ -172,9 +203,8 @@ async function setup(
     os: "test",
     user: "kitshn",
     host: options.host ?? new PluginHost([demo]),
-    grants,
-    access: new AccessTable(),
-    reach: new ReachTable(),
+    access,
+    policy,
     states,
     jobs: options.jobs ?? { run: async () => ({ ok: true, output: "done" }) },
     log: () => {},
@@ -240,7 +270,7 @@ describe("/connect handshake (K-1704)", () => {
     await until(() => !keyless.connection().handshaking, "the challenge to arrive");
     deadline.fire();
     // The link still lives: the daemon reads the next message, and refuses it as it came before `accepted`.
-    keyless.worker.send({ type: "grants", tables: [], hash: "h" });
+    keyless.worker.send(snapshot([]));
     expect(await keyless.closed).toBe(PROTOCOL_ERROR);
   });
 
@@ -272,7 +302,7 @@ describe("/connect handshake (K-1704)", () => {
   it("sends no status or answer without a key and closes on grants before acceptance", async () => {
     const { worker, closed } = await setup({ key: null });
     worker.send({ type: "challenge", challenge: "c", fingerprint: null });
-    worker.send({ type: "grants", tables: [], hash: "h" });
+    worker.send(snapshot([]));
     expect(await closed).toBe(PROTOCOL_ERROR);
     expect(worker.texts).toEqual([]);
   });
@@ -345,9 +375,8 @@ describe("/connect after accepted", () => {
   it("syncs the grant table and the plugin state", async () => {
     const { worker, grants, states } = await setup();
     await handshake(worker);
-    worker.send({
-      type: "grants",
-      tables: [
+    worker.send(
+      snapshot([
         {
           cardId: "app",
           public: false,
@@ -355,12 +384,11 @@ describe("/connect after accepted", () => {
             { leafId: "ann", verifier: "person", externalId: "ann@x.io", level: "use", needsPasskey: false },
           ],
         },
-      ],
-      hash: "h1",
-    });
+      ]),
+    );
     worker.send({ type: "state", plugin: "demo", blob: { want: 1 }, rev: "r1" });
     worker.send({ type: "state", plugin: "demo", blob: { all: 1 }, rev: "s1", scope: "shared" });
-    await until(() => grants.hash === "h1" && states.get("demo", "shared") !== null);
+    await until(() => grants.hash === "1" && states.get("demo", "shared") !== null);
     expect(
       grants.check(C("app"), { verifier: "person", externalId: "ann@x.io", passkey: false }, "use").allowed,
     ).toBe(true);
@@ -506,17 +534,6 @@ describe("/connect after accepted", () => {
     ]);
   });
 
-  it("reads a reach push with the kind and level of each peer, and one from before them", async () => {
-    const { worker, closed } = await setup();
-    await handshake(worker);
-    const peer = { cardId: "peer", machineId: "m2", address: "peer.example.com" };
-    worker.send({ type: "reach", peers: [{ ...peer, kind: "t3-app", level: "use" }], hash: "r1" });
-    worker.send({ type: "reach", peers: [peer], hash: "r2" });
-    worker.send({ type: "op", id: "after", op: "demo.echo", cardId: null, caller: owner, input: null });
-    await worker.next("result");
-    expect(await Promise.race([closed, Promise.resolve("open")])).toBe("open");
-  });
-
   it("keeps the connection on grants and callers with the member ids of the v2 import", async () => {
     const { worker, grants, closed } = await setup();
     await handshake(worker);
@@ -526,18 +543,16 @@ describe("/connect after accepted", () => {
       { leafId: "actor-123/login:dev@yarden-zamir.com", externalId: "dev@yarden-zamir.com" },
       { leafId: "circle:owner", externalId: "o@x.io" },
     ];
-    worker.send({
-      type: "grants",
-      tables: [
+    worker.send(
+      snapshot([
         {
           cardId: "mac-bbec10",
           public: false,
           rows: leaves.map((leaf) => ({ ...leaf, verifier: "person", level: "use", needsPasskey: false })),
         },
-      ],
-      hash: "imported",
-    });
-    await until(() => grants.hash === "imported", "the imported grants");
+      ]),
+    );
+    await until(() => grants.hash === "1", "the imported grants");
     for (const { externalId } of leaves)
       expect(
         grants.check(C("mac-bbec10"), { verifier: "person", externalId, passkey: false }, "use").allowed,
@@ -789,7 +804,7 @@ describe("/connect Jobs and Sessions", () => {
   });
 });
 
-describe("/connect metrics and health (protocol 4.1)", () => {
+describe("/connect metrics and health", () => {
   const oom = { state: "oom-killed", since: 1000, service: "web", restarts: 0, exitCode: 137 } as const;
   const metrics = (calls: unknown[]) => ({
     stats: (target: unknown, windowMs: number, maxPoints: number) => {
@@ -810,26 +825,6 @@ describe("/connect metrics and health (protocol 4.1)", () => {
     expect(calls).toEqual([{ target: { kind: "place" }, windowMs: 3_600_000, maxPoints: 120 }]);
     connection().cardHealth(C("shop"), null);
     expect(await worker.next("card-health")).toEqual({ type: "card-health", cardId: "shop", health: null });
-  });
-
-  it("sends no health to a Worker of protocol 4.0, which cannot read it", async () => {
-    const { worker, connection } = await setup({ extra: { metrics: metrics([]) } });
-    worker.send({ type: "challenge", challenge: "c-123", fingerprint: "fp" });
-    await worker.next("answer");
-    worker.send({ type: "accepted", fingerprint: "fp", protocol: "4.0.0" });
-    await worker.next("exposures");
-    connection().reportTunnel({ sample: { state: "ready", observedAt: 100 } });
-    connection().cardHealth(C("shop"), oom);
-    connection().refreshStatus();
-    await worker.next(
-      "status",
-      worker.texts.findIndex((message) => message.type === "exposures"),
-    );
-    expect(
-      worker.texts.some(
-        (message) => message.type.startsWith("card-health") || message.type === "session-health",
-      ),
-    ).toBe(false);
   });
 });
 
@@ -860,8 +855,8 @@ describe("/connect copies of kitshn (protocol 4.11)", () => {
   });
 });
 
-describe("/connect offline drops (protocol 4.2)", () => {
-  it("pulls on accepted by a Worker of 4.2 and on each drops.ready, never from an older Worker", async () => {
+describe("/connect offline drops", () => {
+  it("pulls on accepted and on each drops.ready", async () => {
     let pulls = 0;
     const drops = { ready: () => void (pulls += 1) };
     const current = await setup({ extra: { drops } });
@@ -869,11 +864,6 @@ describe("/connect offline drops (protocol 4.2)", () => {
     expect(pulls).toBe(1);
     current.worker.send({ type: "drops.ready" });
     await until(() => pulls === 2, "a pull on drops.ready");
-
-    pulls = 0;
-    const older = await setup({ extra: { drops } });
-    await handshake(older.worker, { protocol: "4.1.0" });
-    expect(pulls).toBe(0);
   });
 });
 
@@ -1060,32 +1050,7 @@ it("points managed tunnel traffic at the lease gate and keeps Sessions at their 
   expect((await worker.next("exposures", worker.texts.indexOf(first) + 1)).exposures).toEqual([session]);
 });
 
-it("never installs an identity projection as a split grant table", async () => {
-  const { worker, closed, grants } = await setup();
-  await handshake(worker);
-  const issuedAt = Date.now();
-  worker.send({
-    type: "grants",
-    hash: "unsafe",
-    places: [],
-    tables: [{ cardId: "app", public: true, rows: [] }],
-    policy: {
-      identityProjection: true,
-      revision: 1,
-      issuedAt,
-      expiresAt: issuedAt + 60000,
-      teamDomain: null,
-      cards: [],
-      peers: [],
-      transitions: [],
-      revoked: [],
-    },
-  });
-  expect(await closed).toBe(PROTOCOL_ERROR);
-  expect(grants.size).toBe(0);
-});
-
-it("reports application only once the whole lease lands, and ignores stale or split messages", async () => {
+it("reports application only once the whole lease lands, and ignores a stale one", async () => {
   const wait = Promise.withResolvers<void>();
   let failed = false;
   const grants = new GrantTable(),
@@ -1103,7 +1068,7 @@ it("reports application only once the whole lease lands, and ignores stale or sp
     },
   });
   onTestFinished(() => policy.clear());
-  const { worker } = await setup({ extra: { grants, reach, access, policy } });
+  const { worker } = await setup({ extra: { access, policy } });
   await handshake(worker);
   const issuedAt = Date.now();
   const snapshot = {
@@ -1149,9 +1114,6 @@ it("reports application only once the whole lease lands, and ignores stale or sp
   worker.send({ type: "policy-lease", revision: 7, expiresAt });
   await until(() => grants.validUntil === expiresAt, "lease extended");
   worker.send({ ...snapshot, tables: [], policy: { ...snapshot.policy, revision: 6 } });
-  worker.send({ type: "reach", peers: [], hash: "stale" });
-  worker.send({ type: "access", teamDomain: "stale", cards: [], hash: "stale" });
-  worker.send({ type: "grants", tables: [], hash: "stale" });
   worker.send({ type: "op", id: "done", op: "demo.fail", cardId: null, caller: owner, input: null });
   await worker.next("result");
   expect(grants.size).toBe(1);

@@ -72,7 +72,6 @@ export type ScheduleOutcome =
   | "skipped:paused"
   | "skipped:unauthorized"
   | "skipped:offline"
-  | "skipped:update-daemon"
   | "skipped:running"
   | "skipped:off";
 
@@ -833,8 +832,6 @@ async function runOne(
   }
   if (!isCommandAction(action) || placeId === null) return null;
   if (deps.runtime === undefined || !deps.runtime.connected(placeId)) return { outcome: "skipped:offline" };
-  if (workloadDriver(card) === "service" && !deps.runtime.serviceActions?.(placeId))
-    return { outcome: "skipped:update-daemon" };
   if (!busy && activeServiceAction(deps.sql, card, actionName, now)) return { outcome: "skipped:running" };
   if (previous !== null && busy) {
     const prevId = previous.id as JobId;

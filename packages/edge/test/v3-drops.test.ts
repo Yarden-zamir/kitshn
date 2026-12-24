@@ -6,9 +6,9 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { putCard, putMember, putMeta } from "../src/v3/db/store.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
+import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import worker, { type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
-import { received } from "./background.ts";
 import { card } from "../src/v3/db/testkit.ts";
 
 /** `files.drop_offline` and the `/connect/drops` routes of a machine, through the production Worker. */
@@ -303,9 +303,9 @@ describe("/connect/drops", () => {
     expect(await rows(gone.id)).toEqual([]);
   });
 
-  it("wakes a connected daemon of protocol 4.2, and never an older one", async () => {
+  it("wakes a connected daemon", async () => {
     const box = await machine("drop-wake");
-    const daemon = async (protocol: string) => {
+    const daemon = async () => {
       const response = await box.send("/connect", { headers: { upgrade: "websocket" } });
       const socket = response.webSocket!;
       socket.accept();
@@ -320,17 +320,11 @@ describe("/connect/drops", () => {
       };
       const challenge = await until("challenge");
       const signature = await signText(box.key, connectText(HOST, box.id, String(challenge?.challenge)));
-      socket.send(JSON.stringify({ type: "answer", signature, protocol }));
+      socket.send(JSON.stringify({ type: "answer", signature, protocol: V3_PROTOCOL }));
       expect(await until("accepted")).toBeDefined();
       return { socket, messages, until };
     };
-    const old = await daemon("4.1.0");
-    await drop({ cardId: box.id, filename: "a.txt" }, bytesOf("a"));
-    await received(old.socket);
-    expect(old.messages.map((message) => message.type)).not.toContain("drops.ready");
-    old.socket.close(1000);
-
-    const current = await daemon("4.2.0");
+    const current = await daemon();
     await drop({ cardId: box.id, filename: "b.txt" }, bytesOf("b"));
     expect(await current.until("drops.ready")).toEqual({ type: "drops.ready" });
     current.socket.close(1000);

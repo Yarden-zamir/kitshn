@@ -598,28 +598,6 @@ describe("/connect", () => {
     pending.socket.close();
   });
 
-  it("gives a daemon of protocol 2 only its update job (K-627)", async () => {
-    const key = await seedWithMachine();
-    const daemon = await connect();
-    await answer(daemon, key);
-    daemon.send({ type: "status", status: { version: "2.9.0", os: "linux" } });
-    const job = await daemon.next("job");
-    expect(job["command"]).toEqual({ kind: "update", version: v3Env.KITSHN_VERSION });
-    expect(daemon.messages.some((message) => message.type === "grants")).toBe(false);
-    daemon.socket.close();
-  });
-
-  it("gives a daemon of protocol 3, from before Sessions, only its update job", async () => {
-    const key = await seedWithMachine();
-    const daemon = await connect();
-    await answer(daemon, key, "3.1.0");
-    daemon.send({ type: "status", version: "0123456789ab", os: "linux", plugins: [] });
-    const job = await daemon.next("job");
-    expect(job["command"]).toEqual({ kind: "update", version: v3Env.KITSHN_VERSION });
-    expect(daemon.messages.some((message) => message.type === "grants")).toBe(false);
-    daemon.socket.close();
-  });
-
   it("refuses a daemon whose answer carries a wrong signature", async () => {
     await seedWithMachine();
     const daemon = await connect();
@@ -1239,18 +1217,6 @@ const updatesSent = () =>
       .map((socket) => (socket.deserializeAttachment() as { updateSent: boolean | string }).updateSent),
   );
 
-/** Waits until the Worker kept the `status` of a legacy daemon that reports `version`. */
-const statusKept = (version: string) =>
-  vi.waitFor(async () =>
-    expect(
-      await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) =>
-        durable
-          .getWebSockets(DAEMON_TAG)
-          .map((socket) => (socket.deserializeAttachment() as { version: string | null }).version),
-      ),
-    ).toEqual([version]),
-  );
-
 /** The connect config that the production Worker builds from its env. */
 const connectConfig = (overrides: Partial<V3Env>) =>
   (
@@ -1279,67 +1245,25 @@ async function withBridge(config: ConnectConfig, scenario: () => Promise<void>) 
   }
 }
 
-describe("K-627 legacy daemon update", () => {
-  it("sends one update job per release and socket, and again to a socket that hibernated before the release was kept", async () => {
-    const key = await seedWithMachine();
-    const daemon = await connect();
-    await answer(daemon, key);
-    daemon.send({ type: "status", status: { version: "2.9.0", os: "linux" } });
-    await daemon.next("job");
-    expect(await updatesSent()).toEqual([v3Env.KITSHN_VERSION]);
-
-    daemon.send({ type: "status", status: { version: "2.9.1", os: "linux" } });
-    await statusKept("2.9.1");
-    expect(daemon.messages.filter((message) => message.type === "job")).toHaveLength(1);
-
-    // The attachment shape of a socket that hibernated before this change.
-    await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => {
-      for (const socket of durable.getWebSockets(DAEMON_TAG))
-        socket.serializeAttachment({ ...(socket.deserializeAttachment() as object), updateSent: true });
-    });
-    const seen = daemon.messages.length;
-    daemon.send({ type: "status", status: { version: "2.9.0", os: "linux" } });
-    expect((await daemon.next("job", seen))["command"]).toEqual({
-      kind: "update",
-      version: v3Env.KITSHN_VERSION,
-    });
-    expect(await updatesSent()).toEqual([v3Env.KITSHN_VERSION]);
-    daemon.socket.close();
-  });
-
-  it("sends no update job with KITSHN_V3_DAEMON_UPGRADE=0", async () => {
-    expect(connectConfig({ KITSHN_V3_DAEMON_UPGRADE: "0" }).upgradeLegacy).toBe(false);
-    expect(connectConfig({}).upgradeLegacy).toBe(true);
-    expect(connectConfig({ KITSHN_V3_DAEMON_UPGRADE: "1" }).upgradeLegacy).toBe(true);
-
-    const key = await seedWithMachine();
-    await withBridge(connectConfig({ KITSHN_V3_DAEMON_UPGRADE: "0" }), async () => {
-      const daemon = await connect();
-      await answer(daemon, key);
-      daemon.send({ type: "status", status: { version: "2.9.0", os: "linux" } });
-      await statusKept("2.9.0");
-      expect(daemon.messages.some((message) => message.type === "job")).toBe(false);
-      expect(await updatesSent()).toEqual([false]);
-      daemon.socket.close();
-    });
-  });
-});
-
-describe("K-627 v3 daemon update", () => {
+describe("K-627 daemon update", () => {
   const OLD = "111111111111";
   const NEW = "abc123def456";
   const onRelease = (overrides: Partial<V3Env> = {}) => connectConfig({ KITSHN_VERSION: NEW, ...overrides });
   type Daemon = Awaited<ReturnType<typeof connect>>;
   const jobsOf = (daemon: Daemon) => daemon.messages.filter((message) => message.type === "job");
 
-  /** Sends a v3 `status` and waits until the Worker kept it. `os` makes each status of a test distinct. */
+  /**
+   * Sends a `status` and waits until the Worker kept it. `os` makes each status of a test distinct. From a daemon before
+   * protocol 4.8 the Worker keeps only the version.
+   */
   async function report(daemon: Daemon, version: string, os: string) {
     daemon.send({ type: "status", version, os, plugins: [] });
     const kept = () =>
       runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) =>
         durable
           .getWebSockets(DAEMON_TAG)
-          .some((socket) => (socket.deserializeAttachment() as { os?: string | null }).os === os),
+          .map((socket) => socket.deserializeAttachment() as { phase: string; version: string; os?: string })
+          .some((kept) => (kept.phase === "legacy" ? kept.version === version : kept.os === os)),
       );
     for (let i = 0; i < 200 && !(await kept()); i++) await new Promise((resolve) => setTimeout(resolve, 10));
     expect(await kept()).toBe(true);
@@ -1361,6 +1285,70 @@ describe("K-627 v3 daemon update", () => {
       const kept = getMeta(durable.storage.sql, "daemon-update:vps-1");
       return kept === null ? null : (JSON.parse(kept) as { release: string; id: number });
     });
+
+  /** The first use of the Durable Object after a wake. */
+  const wake = () =>
+    runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (instance) =>
+      (instance as unknown as { connectOnce: ConnectBridge }).connectOnce.updateDaemons(),
+    );
+
+  it.each(["2.0.0", "3.1.0", "4.0.0", "4.7.0", "5.0.0"])(
+    "gives a daemon of protocol %s no rights until it has its update, and the update as often as any other",
+    async (protocol) => {
+      const key = await seedWithMachine();
+      const only = ["challenge", "accepted", "job"];
+      await withBridge(onRelease(), async () => {
+        // The first try fails, for example because the network is not there yet after months in a drawer.
+        for (const ok of [false, true]) {
+          const daemon = await v3Daemon(key, protocol);
+          // What a daemon of 4.7 says after `accepted`. An older one says less, and protocol 2 says it in `status`.
+          const generation = crypto.randomUUID();
+          const status = { version: OLD, os: "linux x64" };
+          daemon.send({
+            type: "status",
+            ...(protocol === "2.0.0" ? { status } : { ...status, plugins: [], generation }),
+          });
+          daemon.send({ type: "exposures", plugin: "compose", exposures: [] });
+          daemon.send({ type: "card-health-sync", cards: {} });
+          daemon.send({ type: "card-issue-sync", cards: {} });
+          daemon.send({ type: "policy-refresh", checkAccess: true });
+          daemon.send({ type: "session-health", sample: { state: "ready", observedAt: 1 } });
+          const job = await daemon.next("job");
+          expect(job["command"]).toEqual({ kind: "update", version: NEW });
+          expect(await attempt()).toEqual({ release: NEW, id: job["id"] });
+          daemon.send({
+            type: "jobResult",
+            id: job["id"],
+            result: { ok, output: ok ? "Installed" : "No network" },
+            ...(ok ? {} : { updateVersion: NEW }),
+          });
+          if (!ok) await vi.waitFor(async () => expect(await attempt()).toBeNull());
+          // Every other machine gets a change of the map.
+          expect((await op("owner", "room.create", { name: "Attic", parentRoomId: null })).status).toBe(200);
+          expect(daemon.messages.map(({ type }) => type)).toEqual(only);
+          expect(daemon.socket.readyState).toBe(WebSocket.OPEN);
+          daemon.socket.close();
+        }
+        // The release did not run there, so the machine went back to its old one. It does not come again.
+        const back = await v3Daemon(key, protocol);
+        await report(back, OLD, "went back");
+        await wake();
+        expect(jobsOf(back)).toHaveLength(0);
+        // The connection stays open while kitshn gets its next release.
+        const next = "222222222222";
+        await withBridge(onRelease({ KITSHN_VERSION: next }), async () => {
+          await wake();
+          expect((await back.next("job"))["command"]).toEqual({ kind: "update", version: next });
+          await wake();
+          expect(back.messages.map(({ type }) => type)).toEqual(only);
+        });
+        back.socket.close();
+        const updated = await v3Daemon(key);
+        expect(await updated.next("grants")).toHaveProperty("policy");
+        updated.socket.close();
+      });
+    },
+  );
 
   it("sends the update again when it went into a dead connection, until the machine says that it has it", async () => {
     const key = await seedWithMachine();
@@ -1591,15 +1579,20 @@ describe("K-627 v3 daemon update", () => {
     });
   });
 
-  it("sends no update job with KITSHN_V3_DAEMON_UPGRADE=0", async () => {
-    const key = await seedWithMachine();
-    await withBridge(onRelease({ KITSHN_V3_DAEMON_UPGRADE: "0" }), async () => {
-      const daemon = await v3Daemon(key);
-      await report(daemon, OLD, "first");
-      expect(jobsOf(daemon)).toHaveLength(0);
-      daemon.socket.close();
-    });
-  });
+  it.each([V3_PROTOCOL, "4.7.0"])(
+    "sends protocol %s no update job with KITSHN_V3_DAEMON_UPGRADE=0",
+    async (protocol) => {
+      expect(connectConfig({}).upgradeLegacy).toBe(true);
+      expect(connectConfig({ KITSHN_V3_DAEMON_UPGRADE: "1" }).upgradeLegacy).toBe(true);
+      const key = await seedWithMachine();
+      await withBridge(onRelease({ KITSHN_V3_DAEMON_UPGRADE: "0" }), async () => {
+        const daemon = await v3Daemon(key, protocol);
+        await report(daemon, OLD, "first");
+        expect(jobsOf(daemon)).toHaveLength(0);
+        daemon.socket.close();
+      });
+    },
+  );
 
   it("sends the update job to a socket that hibernated through a release, once", async () => {
     const key = await seedWithMachine();
@@ -1608,10 +1601,6 @@ describe("K-627 v3 daemon update", () => {
     await withBridge(onRelease({ KITSHN_VERSION: OLD }), () => report(daemon, OLD, "before"));
     expect(jobsOf(daemon)).toHaveLength(0);
     await withBridge(onRelease(), async () => {
-      const wake = () =>
-        runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (instance) =>
-          (instance as unknown as { connectOnce: ConnectBridge }).connectOnce.updateDaemons(),
-        );
       await wake();
       expect((await daemon.next("job"))["command"]).toEqual({ kind: "update", version: NEW });
       await wake();
@@ -7898,14 +7887,6 @@ describe("machine metrics and Compose health (protocol 4.1)", () => {
       503,
       "offline",
     ]);
-  });
-
-  it("answers offline for a daemon of protocol 4.0 and sends it no stats request", async () => {
-    const daemon = await statsDaemon("4.0.0");
-    const stats = await op("owner", "compose.stats", { cardId: "groceries" });
-    expect(stats.status).toBe(503);
-    expect(daemon.messages.some((message) => message.type === "stats")).toBe(false);
-    daemon.socket.close();
   });
 
   it("keeps a problem in plugin_kv, shows it in /api/state, pushes it to tabs that see the card, and writes nothing for the same state", async () => {

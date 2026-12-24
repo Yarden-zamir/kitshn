@@ -844,7 +844,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     log(`the loopback mesh is off: ${errorText(error)}`);
   }
   // K-701: the place turns the mesh on (`loopback`, the default) or `off` on the map; `KITSHN_MESH_PORT=off` wins. A
-  // lease that names no mode (a Worker before protocol 4.5, or no lease yet) keeps the last one.
+  // lease that names no mode keeps the last one.
   let meshMode: PlaceMeshMode = "loopback";
   let meshStopped = false;
   let meshSwitch: Promise<void> = Promise.resolve();
@@ -1011,9 +1011,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       os: `${process.platform} ${process.arch}`,
       ...osUser(),
       host,
-      grants,
       access,
-      reach,
       states,
       exposures,
       jobs: jobRunner(host, env, (version) => options.update(version, updates.admission())),
@@ -1034,7 +1032,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       }),
       health,
       ...(options.keepaliveMs === undefined ? {} : { keepaliveMs: options.keepaliveMs }),
-      sessionProblem: () => problems.session,
       sshProblem: () => problems.ssh,
       drops,
       copies,

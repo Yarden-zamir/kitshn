@@ -1,5 +1,5 @@
 // Offline drops (`files.drop_offline` of the edge): files that wait in kitshn for this machine while it was offline.
-// On each accepted connection to a Worker of protocol 4.2, and on each `drops.ready`, the daemon lists its drops at
+// On each accepted connection, and on each `drops.ready`, the daemon lists its drops at
 // `/connect/drops` with its own service token, writes each one into the inbox of `beam.send` (plugins/beam.ts) with
 // the same checks, and acks it only after the file sits there, synced, under its name. A failure only logs: the drop
 // stays in kitshn until its expiry, and the next connection or wakeup tries it again.

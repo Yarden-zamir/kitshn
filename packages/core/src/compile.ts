@@ -231,7 +231,7 @@ export interface DaemonGrants {
    * Compose cards only: the proxy cards this card may call (`CardId` for pre-4.5 daemons, `MeshProxyTarget` for 4.5+
    * daemons so no host-machine Wire is needed).
    */
-  readonly meshProxies?: readonly (CardId | MeshProxyTarget)[];
+  readonly meshProxies?: readonly MeshProxyTarget[];
   /** Compose cards only (`K-818`): exact owner-approved host-access risk strings allowed for this card. */
   readonly hostAccess?: readonly string[];
   /**
