@@ -374,7 +374,7 @@ export async function deployComposeSession(
   };
   try {
     projectOf(cardId);
-    const deploy = await withCardLock(deps.data, cardId, async () => {
+    const run = async () => {
       const folders = prepareAppFolders(deps.data, cardId);
       const stage = mkdtempSync(join(folders.folder, "src-"));
       const archiveFile = join(stage, ".kitshn-bundle.tar.gz");
@@ -422,10 +422,14 @@ export async function deployComposeSession(
         await removeFolder(deps.runner, stage).catch(() => {});
         throw error;
       }
+    };
+    return await withCardLock(deps.data, cardId, async () => {
+      const deploy = await run();
+      emit(`kitshn: ${cardId} runs release ${deploy.releaseTag}.\n`);
+      // A client can read slowly. kitshn hears of this release before anything else can happen to the app.
+      await end();
+      return { code: 0, signal: null, deploy };
     });
-    emit(`kitshn: ${cardId} runs release ${deploy.releaseTag}.\n`);
-    await end();
-    return { code: 0, signal: null, deploy };
   } catch (error) {
     emit(`${errorText(error)}\n`);
     await end();

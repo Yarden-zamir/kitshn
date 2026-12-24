@@ -539,8 +539,8 @@ const StartInput = Schema.Struct({
 });
 type StartInput = typeof StartInput.Type;
 /**
- * What a Compose deploy compares until its app is live: the machine and its computer, the Room, the release, and the
- * settings that a deploy writes to the card. `release`: another one than the card names.
+ * What a Compose deploy compares until its app is live: the machine and its computer, the Room, the way in, the release,
+ * and the settings that a deploy writes to the card. `release`: another one than the card names.
  */
 export function liveOf(sql: SqlStorage, cardId: CardId, release?: string | null): string | null {
   const graph = loadGraph(sql);
@@ -550,7 +550,7 @@ export function liveOf(sql: SqlStorage, cardId: CardId, release?: string | null)
   const deployed = Schema.decodeUnknownOption(CardDeployStateSchema)(config["deploy"]);
   const active = release === undefined ? (Option.getOrNull(deployed)?.activeRelease ?? null) : release;
   const proxies = proxyLinks(graph, card).map(({ toCardId, config }) => [toCardId, config["alias"] ?? null]);
-  const place = [card.placeId, computerOf(graph, card.placeId), card.roomId, ownWorkloadIngress(card)];
+  const place = [card.placeId, computerOf(graph, card.placeId), card.roomId, workloadIngress(graph, card)];
   const settings = [cardHostnames(card), hostAccessIn(config), proxies];
   return digest(canonicalJson([...place, active, ...settings]));
 }
@@ -611,8 +611,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
    * more ends here as lost.
    */
   async function workedOn(cardId: CardId, memberId: MemberId) {
-    // The report of a normal end can still be on its way, so one more look comes before the word lost.
-    for (let looks = 0; looks < 2; looks++) {
+    for (;;) {
       const opened = openedDeploy(sql, cardId);
       const placeId = store.getCard(sql, cardId)?.placeId as CardId | null | undefined;
       if (!opened || !placeId) return undefined;
@@ -624,11 +623,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         if (error instanceof PluginError && error.message.includes(CARD_BUSY)) return opened;
         throw error;
       }
+      // A machine reports the end of a deploy before it gives this answer.
+      const lost = endJob(sql, opened.job, "lost", Date.now());
+      if (lost) publish([jobEvent(lost)]);
     }
-    const { job } = openedDeploy(sql, cardId) ?? {};
-    const lost = job === undefined ? null : endJob(sql, job, "lost", Date.now());
-    if (lost) publish([jobEvent(lost)]);
-    return undefined;
   }
 
   /** The app of a Compose deploy, or why nobody can deploy it like this. No approval changes any of these. */

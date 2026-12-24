@@ -6271,6 +6271,12 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       ["somebody removed its host access", setting("json_remove(config,'$.hostAccess')")],
       ["somebody removed its addresses", setting("json_remove(config,'$.hostnames')")],
       ["the app went to the LAN", setting("json_set(config,'$.ingress','lan')")],
+      [
+        "its machine went to the LAN",
+        change(
+          "UPDATE card_capabilities SET config=json_set(config,'$.ingress','lan') WHERE card_id='vps-1' AND capability='place'",
+        ),
+      ],
     ] as const;
     for (const [name, changed] of CHANGES)
       scenario(`until ${name}, for the next call and for an open Pass`, async (f) => {
