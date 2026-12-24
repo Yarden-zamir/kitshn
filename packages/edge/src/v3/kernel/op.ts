@@ -3472,7 +3472,7 @@ async function answer(
     recordAnswer(sql, askId, { ...answer, review: reviewKey(graph, ask, spec, now, answer) });
     keepRepoLine(sql, graph, ask);
     if (spec.app !== undefined) replaceApprovals(sql, spec.app, askId, now);
-    if (restarts) oweRestart(sql, askId, now);
+    if (restarts) oweRestart(sql, askId, spec.repoRun!, now);
     if (origins.length)
       commit(
         sql,

@@ -36,7 +36,7 @@ import {
   type PlaceCandidate,
   type PlaceRuntimeInfo,
 } from "./placement.ts";
-import { awaitsCall } from "./run-restarts.ts";
+import { awaitsCall, endRestart } from "./run-restarts.ts";
 import { defaultWires, suggestedWires } from "./suggest.ts";
 
 /** How each text of a first deploy starts. It names the card, so it finds every request for the same app. */
@@ -332,11 +332,10 @@ export function replaceApprovals(
   now: number,
 ): void {
   for (const { id } of unusedApprovals(sql, app, now))
-    if (id !== except)
-      sql.exec(
-        "UPDATE asks SET spec=json_set(json_remove(spec,'$.restart.due'),'$.superseded',json('true')) WHERE id=?",
-        id,
-      );
+    if (id !== except) {
+      sql.exec("UPDATE asks SET spec=json_set(spec,'$.superseded',json('true')) WHERE id=?", id);
+      endRestart(sql, id);
+    }
 }
 
 /**
@@ -372,7 +371,7 @@ function byHand(sql: SqlStorage, { key, run, dispatched }: RepoApp) {
   const requests = sql
     .exec<{ app: string | null; attempt: number; started: number | null }>(
       `SELECT json_extract(spec,'$.app') AS app, coalesce(json_extract(spec,'$.repoRun.attempt'),1) AS attempt,
-         json_extract(spec,'$.restart.attempt') AS started
+         (SELECT json_extract(restart,'$.attempt') FROM run_restarts WHERE request=asks.id) AS started
          FROM asks WHERE json_extract(spec,'$.repoRun.runId') = ?`,
       run.runId,
     )

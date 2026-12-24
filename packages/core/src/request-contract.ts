@@ -61,6 +61,14 @@ export const RequestView = Schema.Struct({
   decision: Schema.optionalKey(DecisionSchema),
   expiresAt: Schema.Number,
   state: RequestState,
+  /** The workflow run that asked, once everybody approved: what kitshn does to start it again. */
+  run: Schema.optionalKey(
+    Schema.Struct({
+      state: Schema.Literals(["starts", "started", "waits", "retries", "failed", "byHand"]),
+      why: Schema.NullOr(Schema.String),
+      url: Schema.String,
+    }),
+  ),
   rows: Schema.Array(
     Schema.Struct({
       id: Schema.String,

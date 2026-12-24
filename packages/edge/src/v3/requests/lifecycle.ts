@@ -63,6 +63,18 @@ function check(ok: boolean): asserts ok {
   if (ok !== true) throw new Error("Request unavailable");
 }
 
+/** Everybody approved, and the call has not come yet. */
+export const awaitsRetry = (sql: SqlStorage, id: string, now: number) =>
+  sql
+    .exec(
+      `SELECT 1 FROM request_parents p WHERE id=? AND closed IS NULL AND expires_at>? AND NOT EXISTS (
+        SELECT 1 FROM request_rows r LEFT JOIN request_answers a ON a.parent=r.parent AND a.row_id=r.id
+        WHERE r.parent=p.id AND a.parent IS NULL)`,
+      id,
+      now,
+    )
+    .toArray().length > 0;
+
 /** One synchronous SQLite transaction per transition. No network effects or secret results cross this boundary. */
 export class Requests {
   private readonly sql: SqlStorage;
@@ -553,6 +565,18 @@ export class Requests {
       this.close(review, "cancelled");
       return { value: review.startedBy ?? null };
     });
+  }
+
+  /** Ends the open requests of this caller for the same op and target. */
+  replace(op: string, target: string, caller: string, now: number) {
+    const open = this.sql.exec<{ id: string }>(
+      `SELECT id FROM request_parents WHERE closed IS NULL AND caller=?
+        AND json_extract(frozen,'$.op')=? AND json_extract(frozen,'$.target')=?`,
+      caller,
+      op,
+      target,
+    );
+    for (const { id } of open.toArray()) this.close(this.load(id, now).review, "stale");
   }
 
   /** Whether a request that ran still says what is true, of people who can still approve it. */

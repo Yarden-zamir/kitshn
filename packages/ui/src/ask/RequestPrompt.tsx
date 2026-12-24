@@ -13,7 +13,7 @@ import {
   warningsOf,
 } from "./consequences.ts";
 import { Decision, Pill } from "./Decision.tsx";
-import { countdown } from "./model.ts";
+import { countdown, runNeedsYou, runText } from "./model.ts";
 import "./request.css";
 
 export interface RequestPromptProps {
@@ -161,7 +161,9 @@ function Review(props: RequestPromptProps) {
   const locked = useRef(false);
   const ended =
     request.state !== "pending"
-      ? outcomes[request.state]
+      ? request.run
+        ? runText(request.run)
+        : outcomes[request.state]
       : now >= request.expiresAt
         ? outcomes.expired
         : !(now < validThrough(request))
@@ -268,7 +270,20 @@ function Review(props: RequestPromptProps) {
       }
       outcome={
         text
-          ? { key: text, content: <strong>{text}</strong>, actions: leave }
+          ? {
+              key: text,
+              content: <strong>{text}</strong>,
+              actions: (
+                <>
+                  {request.run && runNeedsYou(request.run) && (
+                    <a className="btn" href={request.run.url} target="_blank" rel="noreferrer">
+                      Open the run
+                    </a>
+                  )}
+                  {leave}
+                </>
+              ),
+            }
           : onLookAgain
             ? {
                 key: "changed",

@@ -4,7 +4,7 @@ import { devicesOf, viewerMutes, type PushDeviceTarget } from "../kernel/parity.
 import { CALLS_PER_RUN } from "../reconcile/engine.ts";
 import type { Kernel } from "./adapter.ts";
 
-type Change = Parameters<Kernel["stage"]>[0];
+type Change = Omit<Parameters<Kernel["stage"]>[0], "ready">;
 type Prompt = { parent: string; row_id: string; member: MemberId; nonce: string; pending: string };
 
 // Store device IDs, never subscription credentials. Retain a sent marker until the row

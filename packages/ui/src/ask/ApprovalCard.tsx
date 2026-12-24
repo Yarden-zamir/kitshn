@@ -25,6 +25,7 @@ import {
   countdown,
   effectiveChoice,
   initialChoice,
+  runNeedsYou,
   runText,
   statusAt,
   targetName,
@@ -250,8 +251,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
   const newer = state.status === "replaced" || state.status === "outdated" ? state.newer : null;
   // The new request came with a run of its own.
   const run = "run" in state && newer === null ? state.run : undefined;
-  // The other states need nothing from the owner.
-  const openRun = run && ["retries", "failed", "byHand"].includes(run.state);
+  const openRun = run && runNeedsYou(run);
   const outcome = sent
     ? {
         key: "sent",

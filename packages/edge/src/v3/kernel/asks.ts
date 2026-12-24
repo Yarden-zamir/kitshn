@@ -80,7 +80,7 @@ import { automaticMemberships } from "../db/schema.ts";
 import type { Approval } from "./changes.ts";
 import { cardTitle, combinedRequirements, nameOf, reviewGraph, reviewMember } from "./graph.ts";
 import { PluginError } from "../plugins/contract.ts";
-import { runView } from "./run-restarts.ts";
+import { endRestart, runView, type Restart } from "./run-restarts.ts";
 import { bindsOf, boundCard } from "./ask-binds.ts";
 import {
   fittingPlaces,
@@ -298,24 +298,6 @@ const AskSpec = Schema.Struct({
       attempt: Schema.optionalKey(Schema.Number),
     }),
   ),
-  /** How kitshn starts `repoRun` again after the approval (run-restarts.ts). Missing: there is no GitHub App. */
-  restart: Schema.optionalKey(
-    Schema.Struct({
-      /** When kitshn gives up. */
-      until: Schema.Number,
-      /** The next try. Missing: kitshn is done with it. */
-      due: Schema.optionalKey(Schema.Number),
-      /** The attempt that kitshn started or tries to start, so it is no start by hand (first-deploy.ts). */
-      attempt: Schema.optionalKey(Schema.Number),
-      started: Schema.optionalKey(Schema.Boolean),
-      /** The run still went on at the last try. */
-      runs: Schema.optionalKey(Schema.Boolean),
-      /** The run ended well on the access that this approval gives, so nothing waits for a new attempt. */
-      succeeded: Schema.optionalKey(Schema.Boolean),
-      /** Why the last try failed. */
-      why: Schema.optionalKey(Schema.String),
-    }),
-  ),
   /** The new app of a repository that this first deploy is for (`RepoApp.key`): it has one open request at a time. */
   app: Schema.optionalKey(Schema.String),
   /** A newer request for `app` took the place of this one. */
@@ -512,11 +494,8 @@ export function keepRepoLine(sql: SqlStorage, graph: Graph, ask: store.Ask): voi
 
 /** The call came, so its run needs no other start. */
 export function markUsed(sql: SqlStorage, id: AskId, now: number): void {
-  sql.exec(
-    "UPDATE asks SET spec = json_set(json_remove(spec, '$.restart.due'), '$.usedAt', ?) WHERE id = ?",
-    now,
-    id,
-  );
+  sql.exec("UPDATE asks SET spec = json_set(spec, '$.usedAt', ?) WHERE id = ?", now, id);
+  endRestart(sql, id);
 }
 
 /** Records who answered and with which window, in the same transaction as the answer. */
@@ -571,6 +550,8 @@ export interface AskViewOptions {
   readonly machineStatus?: (placeId: CardId) => PlaceRuntimeInfo;
   /** The request that took the place of this one, when the viewer may read it. */
   readonly newer?: string | null;
+  /** How kitshn starts the workflow run again (`restartOf`). Missing: it does not, or this is a list. */
+  readonly restart?: Restart | undefined;
   /** Why nothing leads to the call any more (`endOf`). A list of open requests leaves it out. */
   readonly ended?: "changed" | "time" | null;
 }
@@ -755,7 +736,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     run:
       viewer === undefined || viewer === ask.caller
         ? null
-        : runView(ask, spec, now, options?.ended === "changed"),
+        : runView(ask, spec, options?.restart, now, options?.ended === "changed"),
   };
   const own = ownRequest(ask, spec, viewer);
   // A repository that asks learns nothing about the map from its own request.
