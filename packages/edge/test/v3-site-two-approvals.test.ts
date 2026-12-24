@@ -720,6 +720,14 @@ describe.each([
     },
     "the Site moved to another Room": (f) => f.op("owner", "card.move", { cardId: "site", toRoomId: "shed" }),
     "the share was removed": async (f) => f.unshare(),
+    "the share got an end": async (f) => f.share(requirements, { endsAt: Date.now() + HOUR }),
+    "the share got another condition": async (f) =>
+      f.share(requirements.map((row) => ({ ...row, self: false }))),
+    "the share covers fewer operations": async (f) => f.share(requirements, { ops: ["release.*"] }),
+    "another share took its place": async (f) => {
+      f.unshare();
+      f.shareAll([{ id: "other", targetId: "garden", requirements }]);
+    },
     "an approver lost their access": async (f) => f.dropOwner(),
   };
   for (const [what, happens] of Object.entries(meanwhile))
