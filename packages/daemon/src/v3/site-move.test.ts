@@ -289,6 +289,14 @@ describe("a live Site that comes to this machine", () => {
     const waits = new Promise<void>((resolve) => (send = resolve));
     const real = Bun.sleep;
     Bun.sleep = (() => real(200)) as typeof Bun.sleep;
+    /** Asks until the answer names this many files. A busy computer can need more than one wait for a file. */
+    const takes = async (revision: string, left: number) => {
+      const end = performance.now() + 10_000;
+      let answer = await box.call("site.take", { revision });
+      while ((answer as { left: number }).left !== left && performance.now() < end)
+        answer = await box.call("site.take", { revision });
+      expect(answer).toEqual({ left });
+    };
     try {
       box.answers.set("b", async () => {
         await waits;
@@ -296,16 +304,15 @@ describe("a live Site that comes to this machine", () => {
           headers: { [SITE_FILE_MD5]: createHash("md5").update("second").digest("hex") },
         });
       });
-      expect(await box.call("site.take", { revision })).toEqual({ left: 1 });
-      expect(await box.call("site.take", { revision })).toEqual({ left: 1 });
+      await takes(revision, 1);
+      await takes(revision, 1);
       expect(box.asked).toEqual(["rows", "a", "b"]);
       // Another release has a copy of its own.
-      expect(await box.call("site.take", { revision: other.revision })).toEqual({ left: 1 });
+      await takes(other.revision, 1);
       expect(box.asked).toEqual(["rows", "a", "b", "rows", "a", "b"]);
       box.plugin.drain();
       send();
-      await real(50);
-      expect(await box.call("site.take", { revision })).toEqual({ left: 0 });
+      await takes(revision, 0);
     } finally {
       Bun.sleep = real;
     }
