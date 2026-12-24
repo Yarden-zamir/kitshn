@@ -2606,3 +2606,37 @@ scenario("a Worker deploy whose answer got lost says its files again, and goes l
   expect(f.workers.uploads).toHaveLength(1);
   expect(f.requests()).toEqual(["consumed"]);
 });
+
+scenario("a waiting call says when its request ID cannot find the request", async (f) => {
+  const send = async (name: string, input: object, requestId: string) =>
+    (await f.post("bot", "/op/" + name, JSON.stringify(input), { "x-kitshn-request-id": requestId })).json<
+      Answer & { requestRecovery?: string }
+    >();
+  const status = async (requestId: string) => (await f.op("bot", "command.status", { requestId })).data;
+  const plan = await send("cf-app.deploy", await f.workerPlan(), "worker");
+  expect(plan).toMatchObject({ ...asks, requestRecovery: "unavailable" });
+  const rename = { roomId: "garden", name: "Orchard" };
+  const first = await send("room.rename", rename, "first");
+  expect(first).toMatchObject(asks);
+  expect(first.requestRecovery).toBeUndefined();
+  expect(await status("first")).toMatchObject({ outcome: "ask", askId: first.askId });
+  expect(await send("room.rename", rename, "second")).toMatchObject({
+    askId: first.askId,
+    requestRecovery: "unavailable",
+  });
+});
+scenario("a call with another request ID finishes the request that it names", async (f) => {
+  const send = async (requestId: string, parent?: string) =>
+    (
+      await f.post("bot", "/op/room.rename", JSON.stringify({ roomId: "garden", name: "Orchard" }), {
+        "x-kitshn-request-id": requestId,
+        ...(parent ? { "x-kitshn-request-parent": parent } : {}),
+      })
+    ).json<Answer>();
+  const first = await send("first");
+  expect(first).toMatchObject(asks);
+  expect((await send("second")).askId).toBe(first.askId);
+  await both(f, first.askId);
+  const done = await send("second", first.askId);
+  expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+});

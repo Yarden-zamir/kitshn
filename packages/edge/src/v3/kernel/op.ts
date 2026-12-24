@@ -950,7 +950,9 @@ async function run(
       text,
       route
         ? { input: call.input, generations: route.generations }
-        : (reviewed ?? (binding === null ? call.input : { input: call.input, binding })),
+        : (reviewed ??
+            // The request ID in the input of a new Room belongs to the command, so another one is the same change.
+            (binding === null ? call.input : { input: withoutFields(call.input, ["requestId"]), binding })),
     ),
     call.op === "machine.join" ? newJoinCode() : null,
     moves.length ? checkSiteMoves(storage.sql, plugins.checkSiteFiles, moves) : null,

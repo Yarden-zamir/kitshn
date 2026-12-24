@@ -1160,3 +1160,47 @@ for (const page of [true, false])
     expect(pending(await send())).not.toBe(id);
     expect(f.count("changes")).toBe(1);
   });
+
+test("a second page finishes the request that another one made", async (f) => {
+  const { yes } = await twoPeople(f);
+  const login = await f.login();
+  const page = (requestId: string, parentId?: string) =>
+    f.run("sam", { requestId, identityRequest: { ...f.hooks, login, ...(parentId ? { parentId } : {}) } });
+  const id = pending(await page("one"));
+  expect(pending(await page("two"))).toBe(id);
+  expect([yes("owner", id), yes("jo", id)]).toEqual([true, true]);
+  const result = await page("two", id);
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+  expect(f.count("changes")).toBe(1);
+});
+
+test("a new Room for Cards finds its approvals with another request ID", async (f) => {
+  const { call, yes } = await twoPeople(f);
+  const op = "organize.createRoomAndMove";
+  const send = (requestId: string) => call(op, { ...changes[op], requestId });
+  const id = pending(await send("first"));
+  expect([yes("owner", id), yes("jo", id)]).toEqual([true, true]);
+  const result = await send("second");
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+  expect(f.count("changes")).toBe(1);
+});
+
+test("a named request that is about something else is refused", async (f) => {
+  const { yes } = await twoPeople(f);
+  const login = await f.login();
+  const page = (requestId: string, args: object, parentId?: string) =>
+    f.run(
+      "sam",
+      { requestId, identityRequest: { ...f.hooks, login, ...(parentId ? { parentId } : {}) } },
+      {},
+      "room.rename",
+      args,
+    );
+  const id = pending(await page("one", input));
+  expect([yes("owner", id), yes("jo", id)]).toEqual([true, true]);
+  expect(await page("two", { ...input, name: "Other" }, id)).toMatchObject({
+    ok: false,
+    error: { code: "refused" },
+  });
+  expect(f.count("changes")).toBe(0);
+});

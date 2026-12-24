@@ -390,7 +390,7 @@ export function gateSeveral(
     return {
       kind: "ask",
       outcome: {
-        ...(reference || app ? { storedAskReference: true as const } : {}),
+        ...(outcome.named ? { storedAskReference: true as const } : {}),
         result: {
           ok: false,
           identityRequest: true,

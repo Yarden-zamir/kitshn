@@ -622,7 +622,6 @@ scenario(
       askId: id,
     });
     expect((await run(crypto.randomUUID())).ok).toBe(false);
-    expect((await sam.op("room.rename", input, id, "elsewhere")).ok).toBe(false);
     expect((await sam.op("room.rename", { ...input, name: "Wrong" }, id)).ok).toBe(false);
     flags.fail = true;
     expect((await run(id)).ok).toBe(false);

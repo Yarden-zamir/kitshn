@@ -42,7 +42,7 @@ it("names only what the share covers", () => {
     "changes of settings, files and Site data",
   );
   expect(limit(TWO, { level: "view", ops: null })).toBe(
-    "With these requirements, kitshn refuses this without asking anyone: reading logs and data.",
+    "With these requirements, kitshn refuses this without asking anyone: schedules, events and webhooks; reading logs and data.",
   );
 });
 
@@ -78,10 +78,20 @@ it("shows a kind only when the level is enough for an operation that the share c
 
 it("names operations and patterns that exist", () => {
   const known = Object.keys(OPERATION_LEVELS);
-  for (const pattern of NOT_ASKED.flatMap(({ ops }) => ops).filter((each) => each !== "event:*"))
+  for (const pattern of NOT_ASKED.flatMap(({ ops }) => ops))
     expect(
       known.some((op) => opPatternCovers(pattern, op)),
       pattern,
     ).toBe(true);
   expect(notAsked("github.resolve_repo")).toBe(notAsked("jobs.list"));
+});
+
+it("shows the limit for events from the level that each of them needs", () => {
+  for (const [level, op] of [
+    ["view", "event:job.ended"],
+    ["use", "event:site.submitted"],
+    ["view", "event:*"],
+  ] as const)
+    expect(limit(TWO, { level, ops: [op] }), op).toContain("schedules, events and webhooks");
+  expect(limit(TWO, { level: "view", ops: ["event:place.boot"] })).toBeNull();
 });
