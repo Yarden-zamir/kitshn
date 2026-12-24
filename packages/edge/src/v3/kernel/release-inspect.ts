@@ -79,6 +79,7 @@ export function inspectReleases(
     const plan = row
       ? (JSON.parse(row.plan) as {
           retire?: unknown;
+          finishes?: boolean;
           managesData?: boolean;
           principal?: string;
           preview: boolean;
@@ -148,7 +149,7 @@ export function inspectReleases(
     else if (
       row?.current &&
       card &&
-      (plan?.retire || plan?.managesData || plan?.placeId !== PLACE_EDGE_ID) &&
+      (plan?.retire || plan?.finishes || plan?.managesData || plan?.placeId !== PLACE_EDGE_ID) &&
       row.state !== "confirmed" &&
       routeEvidence(graph, card.id, Date.now()) !== row.activated
     )

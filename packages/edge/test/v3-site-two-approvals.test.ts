@@ -1123,6 +1123,26 @@ describe("an app that turns into a Site under a share that needs two approvals",
     expect(again.askId).not.toBe(asked.askId);
   });
 
+  scenario("removes the Worker with the approvals of the move, also after a newer version", async (f) => {
+    const site = mover(f);
+    await both(f, (await site.deploy()).askId);
+    const { revision } = (await site.deploy()).data;
+    await site.upload(revision);
+    expect(await site.activate(revision)).toMatchObject({ ok: true, data: { state: "routing" } });
+    const next = f.releaseOf("api", { hostnames }, { "index.html": "new" });
+    const asked = await next.deploy();
+    // People read only what is new. They approved the removal before.
+    expect((await f.view("jo", asked.askId!))!.effects.join("\n")).not.toContain("Retire");
+    await both(f, asked.askId);
+    const { revision: second } = (await next.deploy()).data;
+    await next.upload(second);
+    expect(await next.activate(second)).toMatchObject({ ok: true, data: { state: "routing" } });
+    expect(f.workers.scripts.has("api")).toBe(true);
+    next.route();
+    expect(await next.activate(second)).toMatchObject({ ok: true, data: { state: "confirmed" } });
+    expect(f.workers.scripts.has("api")).toBe(false);
+  });
+
   scenario("asks both when the deployer holds the Card itself, and only the Room asks", async (f) => {
     f.shareWith("bot", { targetId: "api", level: "control" });
     const site = mover(f);

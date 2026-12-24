@@ -81,14 +81,20 @@ export const siteState = (sql: SqlStorage, card: Card) =>
     ]),
   );
 
-/** Only the current revision can resume its retirement. Keep it current until that work succeeds. */
-export const hasPendingRetirement = (sql: SqlStorage, cardId: string) =>
+/**
+ * The moves of a Card whose app from before is still there, also when a newer version is live. Each names what its own
+ * approval covers. A machine that left the map took its app along.
+ */
+export const openMoves = (sql: SqlStorage, cardId: string) =>
   sql
-    .exec(
-      "SELECT 1 FROM site_releases WHERE card_id=? AND current=1 AND state!='confirmed' AND json_extract(plan, '$.retire') IS NOT NULL",
+    .exec<ReleaseRow>(
+      `SELECT * FROM site_releases WHERE card_id=? AND state IN ('routing','cleanup')
+        AND json_extract(plan,'$.retire') IS NOT NULL
+        AND ifnull(json_extract(plan,'$.retire.placeId') IN (SELECT id FROM cards), 1) ORDER BY revision`,
       cardId,
     )
-    .toArray().length > 0;
+    .toArray();
+export const hasPendingRetirement = (sql: SqlStorage, cardId: string) => openMoves(sql, cardId).length > 0;
 
 /** Snapshot before the provider call. A late observation cannot confirm another release on the same hostname. */
 export function pendingSiteRoutes(sql: SqlStorage) {
@@ -136,11 +142,12 @@ export function observeSiteRoutes(
   const current = currentProjection(sql);
   const fresh = current?.facts ?? loadGraph(sql);
   for (const row of pending) {
-    const { hostnames, retire, tunnelId, placeId, managesData } = JSON.parse(row.plan) as {
+    const { hostnames, retire, finishes, tunnelId, placeId, managesData } = JSON.parse(row.plan) as {
       hostnames: string[];
       placeId: CardId;
       managesData: boolean;
       retire: unknown;
+      finishes?: boolean;
       tunnelId: string | null;
     };
     const card = graph.cards.get(row.card_id);
@@ -178,6 +185,7 @@ export function observeSiteRoutes(
       evidence &&
       hostnames.length &&
       !retire &&
+      !finishes &&
       !managesData &&
       placeId === PLACE_EDGE_ID &&
       fresh.cards.get(row.card_id)?.placeId === PLACE_EDGE_ID &&
