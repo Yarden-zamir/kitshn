@@ -2451,7 +2451,7 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
 it("sends the source of an app that builds, and only the Compose file of one that does not", async () => {
   const app = (more: string) =>
     recipe(`{ web: compose({ card: "web", file: "deploy/compose.yml", hostname: "web"${more} }) }`);
-  const builds = "services: { web: { build: . } }\n";
+  const builds = "services:\n  web:\n    build: .\n";
   const plain = "services: { web: { image: nginx } }\n";
   for (const [more, text, expected] of [
     ["", builds, { file: "deploy/compose.yml", names: ["./deploy/compose.yml", "./src/main.ts"] }],

@@ -1033,8 +1033,8 @@ describe("compose containment (K-818)", () => {
     });
     const host = new PluginHost([composePlugin({ data, runner })]);
     const failed = await deployApp(host, at("shop", deployInput)).catch((error: Error) => error);
-    expect(String(failed)).toContain("docker compose up failed");
-    expect(String(failed)).not.toContain(secret);
+    expect(String((failed as Error).message)).toContain("docker compose up failed");
+    expect(String((failed as Error).message)).not.toContain(secret);
     const stdin = JSON.parse(upOf(calls).at(-1)?.options?.stdin ?? "{}") as {
       services: Record<string, Record<string, unknown>>;
     };
@@ -1119,7 +1119,9 @@ describe("compose containment (K-818)", () => {
     const err = await deployApp(host, at("shop", { ...deployInput, strategy: "blue-green" })).catch(
       (error: Error) => error,
     );
-    expect(String(err)).toContain("was stopped for the blue/green switch and is not running");
-    expect(String(err)).not.toContain("still serves");
+    expect(String((err as Error).message)).toContain(
+      "was stopped for the blue/green switch and is not running",
+    );
+    expect(String((err as Error).message)).not.toContain("still serves");
   });
 });

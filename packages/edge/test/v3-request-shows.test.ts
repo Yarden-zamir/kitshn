@@ -383,8 +383,13 @@ it("names what a deploy keeps when the call does not name it", async () => {
     });
     const files = { count: 1, digest: "a".repeat(64) };
     const bundle = {
-      ...{ file: "compose.yaml", port: null, environment: "prod", recipeKey: "shop", dump: null },
-      ...{ files, envNames: ["TOKEN"] },
+      file: "compose.yaml",
+      port: null,
+      environment: "prod",
+      recipeKey: "shop",
+      dump: null,
+      files,
+      envNames: ["TOKEN"],
     };
     const deploy = { key: "k".repeat(43), hostnames: ["shop.example.com"], bundle };
     const kept = await lines("deploy.start", deploy);
