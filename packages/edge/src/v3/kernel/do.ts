@@ -165,6 +165,8 @@ import { SiteGoBacks, lastChange, type GoBackRecord } from "./site-go-back.ts";
 import {
   claimSitePurge,
   deletedSites,
+  dueMovedCopies,
+  forgetMovedCopy,
   forgetPurgedSite,
   nextSitePurge,
   releaseSites,
@@ -184,7 +186,7 @@ import {
 } from "../plugins/github.ts";
 import { RegistryError, createRegistry, retiredOp, type Registry } from "../plugins/registry.ts";
 import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
-import { releasePlugin } from "./release.ts";
+import { endHandover, releasePlugin, type MovingSite } from "./release.ts";
 import { activeSiteRevision, pendingSiteRoutes, reserveSite } from "./release-store.ts";
 import { COMPOSE_BUNDLE_OP, endOldStarts, endStart, startOf, type Landing } from "./starts.ts";
 import { nextPrune, pruneSites } from "./site-prune.ts";
@@ -3137,6 +3139,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       account: () => this.accountApi(),
       bucket: this.releaseBucket(),
       uploads: this.siteUploads,
+      object: (id) => this.siteObject(id),
       changesTime: (id) => this.goBacks.closed(id),
       checkShapes: (id, place, member, active) => this.checkSiteShapes(id, place, member, active),
       applyData: async (cardId, active) => {
@@ -4137,6 +4140,29 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** RPC of `SiteDO`, once per start of its object: whether its data may send and run its schedules by itself. */
   siteMayAct(siteId: string, change: number): boolean {
     return this.usage.run("site.wake", { card: siteId }, () => !this.goBacks.closed(siteId, change));
+  }
+
+  /** RPC of `SiteDO`: who owns its data. The one place that ends a move, so no switch can come after this answer. */
+  siteOwner(siteId: string): "cloudflare" | "machine" | "wait" {
+    const { sql } = this.ctx.storage;
+    const card = store.getCard(sql, siteId);
+    // Undo can bring a deleted Card back.
+    if (card === null) return "wait";
+    if (machinePlace(card) !== null) return "machine";
+    return endHandover(sql, siteId, Date.now()) ? "cloudflare" : "wait";
+  }
+
+  /** RPC of the Worker: whether this machine may read the data of the Site that moves there. */
+  async siteMovesTo(clientId: string, cardId: string, revision: string): Promise<boolean> {
+    const placeId = this.dropPlace(clientId);
+    // A message can wake kitshn, and then nothing else has made the plugins yet.
+    this.registry();
+    return placeId !== null && this.release!.takes(placeId, { cardId, revision });
+  }
+
+  /** Subclasses with a `SITE_DO` binding reach the object of the Site. */
+  protected siteObject(_cardId: CardId): MovingSite | null {
+    return null;
   }
 
   /** What the `site` plugin asks and starts. */
@@ -6525,7 +6551,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** Subclasses with a `SITE_DO` binding override this to delete the `SiteDO` data and R2 uploads of a card. */
-  protected purgeSite(_cardId: CardId): Promise<void> {
+  protected purgeSite(_cardId: CardId, _moved = false): Promise<void> {
     return Promise.resolve();
   }
 
@@ -6536,6 +6562,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   async purgeDeletedSites(now: number): Promise<string[]> {
     const sql = this.ctx.storage.sql;
     const purged: string[] = [];
+    // The copy at Cloudflare of a Site that moved. One that stays by a failure is tried again.
+    for (const cardId of dueMovedCopies(sql, now))
+      await this.purgeSite(cardId, true).then(
+        () => forgetMovedCopy(sql, cardId),
+        (error: unknown) => console.error(`v3 old copy of ${cardId} not purged; it runs again`, error),
+      );
     for (const { cardId } of deletedSites(sql)) {
       if (this.releaseBucket() && pagesPending(sql, cardId, now)) continue;
       if (!claimSitePurge(sql, cardId, now)) continue;

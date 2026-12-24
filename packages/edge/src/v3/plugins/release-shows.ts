@@ -11,7 +11,7 @@ import {
   type Said,
   type SiteArtifactFile,
 } from "@kitshn/core";
-import type { ActiveConfig } from "@kitshn/core/active-site";
+import { MACHINE_VISITORS, visitorsReachKitshn, type ActiveConfig } from "@kitshn/core/active-site";
 import { siteFallback, type SiteSpa } from "@kitshn/core/paths";
 import { some, stays } from "./entry-shows.ts";
 import { featureChanges } from "./site-shows.ts";
@@ -46,6 +46,8 @@ export interface ReleaseView {
   /** The machine that serves the Site, or null for kitshn itself. */
   readonly machine: string | null;
   readonly moves: boolean;
+  /** The live Site goes from Cloudflare to its machine, with its data. */
+  readonly leaves?: boolean;
   /** The app before the release, or null for its first version. */
   readonly before: {
     /** null: kitshn does not know them, as for an imported app. */
@@ -210,20 +212,43 @@ function fileChanges({ before, manifest }: ReleaseView): FilesPart {
 
 /** The text of a release, which is also its title. `shown` names the app. */
 export function releaseTitle(
-  { moves, before, hostnames }: Pick<ReleaseView, "moves" | "before" | "hostnames">,
+  { moves, leaves, before, hostnames }: Pick<ReleaseView, "moves" | "leaves" | "before" | "hostnames">,
   shown: string,
 ): string {
   const [host, ...others] = hostnames;
   const what = moves
     ? `move ${shown} to a Site`
-    : `${before === null ? "publish" : "release a new version of"} ${shown}`;
+    : leaves
+      ? `move ${shown} to a machine`
+      : `${before === null ? "publish" : "release a new version of"} ${shown}`;
   if (host === undefined) return what;
   return `${what} at https://${host}${others.length === 0 ? "" : ` and ${others.length} more`}`;
 }
 
+/** What the move of a live Site from Cloudflare to a machine takes along, ends and leaves behind. */
+function leaveLines({ machine, before, manifest }: ReleaseView, names: AskNames): readonly AskLine[] {
+  const rules = Object.keys(RULES).filter((name) =>
+    [...(before?.files ?? []), ...manifest.files].some(({ path }) => path === name),
+  );
+  return [
+    deciding(
+      said`Moves the app to the machine ${names.card(machine!)}. Its keys, rows and files leave Cloudflare.`,
+    ),
+    deciding(
+      said`For up to a minute the app takes no change and says that nothing was saved. Reading goes on.`,
+    ),
+    ...(rules.length === 0 ? [] : [deciding(said`A machine does not read ${rules}, so they end.`)]),
+    ...(visitorsReachKitshn(manifest.active ?? {}) ? [deciding(said`${MACHINE_VISITORS}`)] : []),
+    deciding(
+      said`Cloudflare keeps its copy for 7 days, for site.export and site.upload_read. It also holds what somebody deletes on the machine in that time.`,
+    ),
+    deciding(said`kitshn cannot move the app back, and it can no longer go back to an earlier time.`),
+  ];
+}
+
 /** What the page of a release says. The title names the app and its address, or its move. */
 export function releaseLines(release: ReleaseView, names: AskNames): readonly AskLine[] {
-  const { cardId, machine, moves, before, manifest, artifactDigest } = release;
+  const { cardId, machine, moves, leaves, before, manifest, artifactDigest } = release;
   const features = featureChanges(manifest.active, cardId, names);
   const hosts = addressChanges(release, names);
   const serves = serveChanges(release);
@@ -252,6 +277,7 @@ export function releaseLines(release: ReleaseView, names: AskNames): readonly As
             .map((name) => said`the header ${name} (value hidden)`),
         ];
   return [
+    ...(leaves ? leaveLines(release, names) : []),
     ...decides,
     ...summary,
     ...what.filter(({ kind }) => kind === "detail"),
@@ -264,7 +290,7 @@ export function releaseLines(release: ReleaseView, names: AskNames): readonly As
       ...hosts.same,
       ...serves.same,
       ...all.same,
-      ...(before === null || moves ? [] : [said`where it runs, on ${place}`]),
+      ...(before === null || moves || leaves ? [] : [said`where it runs, on ${place}`]),
     ]),
     ...(before === null && !moves ? [detail(said`Runs on ${place}`)] : []),
     ...(manifest.commit === undefined ? [] : [detail(said`Commit: ${manifest.commit}`)]),

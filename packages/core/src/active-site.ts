@@ -1125,6 +1125,10 @@ export interface ShapeChange {
 
 /** What a machine passes on to kitshn for a visitor of its Site, below the path that Access opens to machines. */
 export const SITE_CALLS_PATH = "/connect/site";
+/** Below it a machine reads the data of a Site that moves there: `<cardId>/<revision>`, then `/<uploadId>` for a file. */
+export const SITE_MOVE_PATH = `${SITE_CALLS_PATH}/move/`;
+/** The MD5 of such a file in hex, as the storage of kitshn knows it. */
+export const SITE_FILE_MD5 = "x-kitshn-md5";
 /** The request of the visitor (`SiteCall`) as base64 of JSON. Its body is the body of the call. */
 export const SITE_CALL_HEADER = "x-kitshn-site-call";
 /** On each answer of a Site: anything without it (Access, a daily limit, an older kitshn) is no answer to a visitor. */

@@ -43,6 +43,8 @@ import {
   said,
   withHostnames,
   type AskNames,
+  signedInLevel,
+  storageText,
 } from "@kitshn/core";
 import {
   activeConfigOf,
@@ -50,6 +52,7 @@ import {
   ActiveConfigSchema,
   SiteSpaSchema,
   machineDataProblem,
+  MAX_EXPORT_BYTES,
   type ActiveConfig,
 } from "@kitshn/core/active-site";
 import { EDGE_SITE_RULES_MAX_BYTES, siteFallback, hasSiteRewrite } from "@kitshn/core/paths";
@@ -83,6 +86,7 @@ import { moveLines, approvalEnds, askAudience, callerRepo, decodeSpec, markUsed,
 import { setCapability } from "./capability-hooks.ts";
 import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
+import type { SiteDO } from "../site/do.ts";
 import { askState, replacedBy } from "./ask-state.ts";
 import { loadGraph, daemonCaller } from "./graph.ts";
 import { configHostnames, daemonTunnels } from "./hosts.ts";
@@ -109,6 +113,9 @@ import {
   spendApproval,
 } from "./op.ts";
 import { DeployAppKey, deriveAppCardId, matchingPlaces, resolveRunOn } from "./placement.ts";
+import { uploadHandlers } from "./pubsub.ts";
+import { timeout } from "./site-go-back.ts";
+import { keepMovedCopy, SITE_RETENTION_MS } from "./site-retention.ts";
 import { moveProblem } from "./workload-placement.ts";
 import {
   siteIngress,
@@ -145,7 +152,14 @@ export const releaseRevision = Schema.String.check(Schema.isPattern(RELEASE_TAG)
 const ref = { cardId: CardIdSchema, revision: releaseRevision };
 type Ref = typeof Ref.Type;
 const Ref = Schema.Struct(ref);
-type Retirement = RetiredWorker | { kind: "compose"; placeId: CardId; project: string; release: string };
+type Retirement =
+  | RetiredWorker
+  | { kind: "compose"; placeId: CardId; project: string; release: string }
+  /** The Site itself, whose data goes from Cloudflare to its machine. */
+  | { kind: "site" };
+export type MovingSite = Pick<SiteDO, "holdChanges" | "settleMove" | "dataSize" | "closeSockets">;
+/** A Site that moves takes no change for so long at most. Then it goes on at Cloudflare, whatever happened. */
+export const HANDOVER_MS = 60_000;
 interface Plan {
   mapDrop?: boolean;
   /** A page (page.ts): `version` counts from its first activation, `only` is the one file of a page with one file. */
@@ -179,6 +193,8 @@ interface Plan {
   job?: string;
   before: string;
   retire: Retirement | null;
+  /** The Site moves now and takes no change. Only a move that still has this time may switch the place. */
+  until?: number;
   /** Set when it went live: it has an address to verify, and its caller may remove what an older move left. */
   finishes?: boolean;
   requirements: Requirement[];
@@ -195,6 +211,8 @@ interface ReleaseConfig extends DeployPluginConfig {
   /** How many files arrive now for each revision, so the clean-up leaves it alone. */
   readonly uploads: Map<string, number>;
   readonly applyData: (id: CardId, active: ActiveConfig) => Promise<void>;
+  /** The object of a Site at Cloudflare, or null without one. */
+  readonly object: (id: CardId) => MovingSite | null;
   /** The app goes back to an earlier time now, with the settings that it has. */
   readonly changesTime: (id: CardId) => boolean;
   readonly checkShapes: (
@@ -208,6 +226,17 @@ interface ReleaseConfig extends DeployPluginConfig {
 function changed(): never {
   throw new PluginError("refused", RELEASE_CHANGED);
 }
+const tooLarge = (cardId: string, bytes: number) =>
+  `${cardId} cannot move, so nothing changed. Its rows and keys have ${storageText(bytes)}, and a move takes at most ${storageText(MAX_EXPORT_BYTES)}. Delete what it no longer needs and deploy again, or remove runsOn from its recipe.`;
+/** The files can take as long as they need, and the last rows only until the Site takes changes again. */
+const within = <T>(work: Promise<T>, until: number): Promise<T> =>
+  until === Infinity
+    ? work
+    : timeout(
+        work,
+        until - Date.now(),
+        new PluginError("offline", "The machine took too long, so the Site goes on at Cloudflare."),
+      );
 const hostlessStatic = (plan: Plan) =>
   plan.placeId === PLACE_EDGE_ID && !plan.hostnames.length && !plan.retire && !plan.managesData;
 const planOf = (row: ReleaseRow) => JSON.parse(row.plan) as Plan;
@@ -272,26 +301,60 @@ function notReleasable(card: Card, from: ReturnType<typeof workloadDriver>, call
   return `${card.id} runs ${from}, and kitshn moves only Compose and Worker apps to a Site. ${siteCard}`;
 }
 
-/** `runsOn` picks the machine of a new Site. The move of a live one comes later (#912). */
-function staysWhereItIs(sql: SqlStorage, card: Card, placeId: CardId) {
-  const here = placeId === PLACE_EDGE_ID ? "at Cloudflare" : `on the machine ${placeId}`;
-  const free = moveProblem(sql, card, "another machine") === null;
-  return (
-    `${card.id} runs ${here}, and its runsOn names another place. A deploy cannot move a Site yet, so nothing changed. ` +
-    (free
-      ? `Nothing is published there, so you can choose its machine on the map and deploy again.`
-      : `Remove runsOn from its recipe to release it where it is, or give the app a new key to start an empty Site there.`)
-  );
+/**
+ * The machine that takes a live Site from Cloudflare (#912). `chosen`: the one that its request named. A Site leaves no
+ * machine yet.
+ */
+function newHome(
+  config: ReleaseConfig,
+  graph: Graph,
+  card: Card,
+  caller: PluginCaller,
+  manifest: Manifest,
+  chosen?: CardId,
+): CardId {
+  const refuse = (why: string): never => {
+    throw new PluginError("invalid", `${card.id} cannot move, so nothing changed. ${why}`);
+  };
+  const stay = "Or remove runsOn from its recipe to release it where it is.";
+  if (moveProblem(config.sql, card, "another machine") === null)
+    refuse("Nothing is published there, so you can choose its machine on the map and deploy again.");
+  if (card.placeId !== PLACE_EDGE_ID)
+    refuse(`It runs on the machine ${card.placeId}, and only a Site at Cloudflare can move. ${stay}`);
+  if (caller.preview) refuse("A pull request run never moves a Site. The merge run does.");
+  const places = matchingPlaces(graph, manifest.runsOn, config.machineStatus);
+  const home = places.find(({ id, online }) => (chosen ? id === chosen : online))?.id;
+  if (!home) return refuse(`No machine of its runsOn is connected now. Start one and deploy again. ${stay}`);
+  if ([...graph.cards.values()].some((each) => previewOf(each) === card.id))
+    refuse(`It has open previews. Close them first.`);
+  if (signedInLevel(graph, card.id, Date.now()) !== null)
+    refuse(
+      `Anyone who signs in can open it, and only Cloudflare can do that. Remove that share first. ${stay}`,
+    );
+  const elsewhere = uploadHandlers(config.sql).some(({ spec }) => {
+    const found = resolveRunOn(graph, spec.runOn, null, "without");
+    return spec.where.subject === card.id && !("places" in found && found.places.includes(home));
+  });
+  if (elsewhere)
+    refuse(`A handler of its new files runs on another machine. Add ${home} to the runOn of that handler.`);
+  return home;
 }
 
-function target(config: ReleaseConfig, graph: Graph, card: Card, caller: PluginCaller, manifest: Manifest) {
+function target(
+  config: ReleaseConfig,
+  graph: Graph,
+  card: Card,
+  caller: PluginCaller,
+  manifest: Manifest,
+  chosen?: CardId,
+) {
   const from = workloadDriver(card);
   if (from === "site" && (!siteFile(card) || isPage(manifest))) {
     const placeId = card.placeId ?? PLACE_EDGE_ID;
     const named = manifest.runsOn && resolveRunOn(graph, manifest.runsOn, null, "without");
-    if (named && !("places" in named && named.places.includes(placeId)))
-      throw new PluginError("invalid", staysWhereItIs(config.sql, card, placeId));
-    return placeId;
+    return named && !("places" in named && named.places.includes(placeId))
+      ? newHome(config, graph, card, caller, manifest, chosen)
+      : placeId;
   }
   if (!manifest.move || (from !== "compose" && from !== "cf-worker") || caller.preview)
     throw new PluginError("invalid", notReleasable(card, from, caller));
@@ -324,21 +387,27 @@ function workerNamespaces(sql: SqlStorage, id: CardId) {
 }
 
 /** What it takes to remove the app that a Site replaces, on the Card and in the Room where it is now. */
-const removalNeeds = (card: Card, retire: Retirement): Requirement[] => [
-  {
-    ...cardTarget(card.id),
-    level: "control",
-    op: retire.kind === "compose" ? "compose.remove" : "cf-app.teardown",
-  },
-  { ...roomTarget(card.roomId), level: "control", op: OP },
-];
+const removalNeeds = (card: Card, retire: Retirement, placeId: CardId): Requirement[] =>
+  retire.kind === "site"
+    ? [card.id, placeId].map((id) => ({ ...cardTarget(id), level: "control", op: "card.set_place" }))
+    : [
+        {
+          ...cardTarget(card.id),
+          level: "control",
+          op: retire.kind === "compose" ? "compose.remove" : "cf-app.teardown",
+        },
+        { ...roomTarget(card.roomId), level: "control", op: OP },
+      ];
 
 async function predecessor(
   config: ReleaseConfig,
   card: Card,
   caller: PluginCaller,
+  placeId: CardId,
 ): Promise<Retirement | null> {
   const body = capabilityConfig(card, "workload") ?? {};
+  if (workloadDriver(card) === "site")
+    return placeId === (card.placeId ?? PLACE_EDGE_ID) ? null : { kind: "site" };
   if (workloadDriver(card) === "cf-worker") {
     const script = validateWorkerScript(
       card.id,
@@ -408,10 +477,25 @@ export type InspectRelease = (
 
 /** Whether the release whose bundle this Job sends still goes on (`RedeemDeps.goesOn`). */
 type ReleaseGoesOn = (job: string, passkey: boolean) => boolean;
+/** Whether the machine may read the data of a Site that moves there with this release. */
+type ReleaseTakes = (
+  placeId: CardId,
+  input: { readonly cardId: string; readonly revision: string },
+) => boolean;
+
+/**
+ * Whether no move of this Site can still switch its place. A move whose time is over `at` ends here, and the switch
+ * needs that time.
+ */
+export function endHandover(sql: SqlStorage, cardId: string, at: number): boolean {
+  const open = "card_id=? AND current=0 AND json_extract(plan,'$.until')";
+  sql.exec(`UPDATE site_releases SET plan=json_remove(plan,'$.until') WHERE ${open}<=?`, cardId, at);
+  return sql.exec(`SELECT 1 FROM site_releases WHERE ${open} IS NOT NULL`, cardId).toArray().length === 0;
+}
 
 export function releasePlugin(
   config: ReleaseConfig,
-): Plugin & { inspect: InspectRelease; goesOn: ReleaseGoesOn } {
+): Plugin & { inspect: InspectRelease; goesOn: ReleaseGoesOn; takes: ReleaseTakes } {
   const { sql, storage, bridge, bucket } = config;
   const notify = () => config.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
   /** The tunnel that serves the card on `placeId`; null on the edge and for a `lan` card (`workloadIngress`). */
@@ -498,7 +582,7 @@ export function releasePlugin(
     const { graph, card } = getCard(caller, move.card_id);
     const now = Date.now();
     const old = planOf(move);
-    const plan = { ...old, requirements: removalNeeds(card, old.retire!) };
+    const plan = { ...old, requirements: removalNeeds(card, old.retire!, old.placeId) };
     const own = started(caller, move, plan, graph);
     if (own && passes(() => approved(caller, { ...move, current: 1 }, plan, graph, now))) return true;
     const { memberId, passkey = false } = caller;
@@ -869,18 +953,31 @@ export function releasePlugin(
       // A lost machine reply can leave the daemon ahead of the graph. Resume the dispatched
       // revision before asking the daemon for a new predecessor.
       if (!row) return null;
+      const { retire, previousMachineSite } = planOf(row);
       if (row.state === "activating") {
+        // The approval of a move can end after a try that failed. The next call asks again.
+        if (retire?.kind === "site" && !stands(caller, row)) return null;
         verify(caller, row);
         return outcome(row);
       }
-      const { retire, previousMachineSite } = planOf(row);
       const same = found && canonicalJson({ retire, previousMachineSite }) === canonicalJson(found);
       return same && stands(caller, row) ? outcome(row) : null;
     };
     const begun = startedRow();
     if (begun) return begun;
-    const retire = await predecessor(config, card, caller);
-    if (retire) requirements.push(...removalNeeds(card, retire));
+    const retire = await predecessor(config, card, caller, placeId);
+    if (retire) requirements.push(...removalNeeds(card, retire, placeId));
+    const leaves = retire?.kind === "site";
+    if (leaves) {
+      bridge?.requireSiteCalls(placeId, {}, true);
+      if (tunnelOf(graph, placeId, card) === null)
+        throw new PluginError(
+          "refused",
+          `The machine ${placeId} has no tunnel yet, so the address cannot go there.`,
+        );
+      const bytes = (await config.object(cardId)?.dataSize()) ?? 0;
+      if (bytes > MAX_EXPORT_BYTES) throw new PluginError("invalid", tooLarge(cardId, bytes));
+    }
     const artifactDigest = await jobSpecHash(
       manifest.files.map(({ path, sha256 }): SiteArtifactFile => ({ path, sha256 })),
     );
@@ -923,7 +1020,7 @@ export function releasePlugin(
     // A rollback on the machine changes no row here.
     const started = startedRow({ retire, previousMachineSite });
     if (started) return started;
-    const liveRelease = previousMachineSite ?? head;
+    const liveRelease = leaves ? head : (previousMachineSite ?? head);
     const live = liveRelease ? findRow(cardId, liveRelease) : undefined;
     const now = !moving && (head !== "" || previousMachineSite !== null) ? servedBy(live) : null;
     const serves = servesAfter(manifest, placeId === PLACE_EDGE_ID ? null : (now?.serves ?? SERVES_NOTHING));
@@ -954,23 +1051,24 @@ export function releasePlugin(
       repoId: caller.oidcRepoId ?? null,
       preview: caller.preview,
     };
-    const transition = retire && {
-      from: retire.kind,
-      fromPlaceId: card.placeId,
-      toPlaceId: placeId,
-      hostnames,
-      retire:
-        retire.kind === "compose"
-          ? `Compose project ${showValue(retire.project)} (${retire.release})`
-          : `Worker script ${showValue(retire.script)} (${retire.deployment})`,
-      deletes:
-        retire.kind === "compose"
-          ? []
-          : [
-              ...retire.namespaces.map((ns) => `KV namespace ${showValue(ns.name)} (${ns.namespaceId})`),
-              "any Durable Object data of the Worker",
-            ],
-    };
+    const transition = retire &&
+      retire.kind !== "site" && {
+        from: retire.kind,
+        fromPlaceId: card.placeId,
+        toPlaceId: placeId,
+        hostnames,
+        retire:
+          retire.kind === "compose"
+            ? `Compose project ${showValue(retire.project)} (${retire.release})`
+            : `Worker script ${showValue(retire.script)} (${retire.deployment})`,
+        deletes:
+          retire.kind === "compose"
+            ? []
+            : [
+                ...retire.namespaces.map((ns) => `KV namespace ${showValue(ns.name)} (${ns.namespaceId})`),
+                "any Durable Object data of the Worker",
+              ],
+      };
     const repoRun = repoRunOf(graph, caller);
     const key = await config.askKey();
     const reference = id
@@ -995,6 +1093,7 @@ export function releasePlugin(
       cardId,
       machine: placeId === PLACE_EDGE_ID ? null : placeId,
       moves: moving,
+      leaves,
       before: now,
       hostnamesBefore: now === null && !moving ? [] : present,
       hostnames,
@@ -1011,7 +1110,8 @@ export function releasePlugin(
         : null;
     if (consentId) plan.consentId = consentId;
     const bind = { plan, digest, requestId: id ?? null };
-    const after = retire && lost("Undo cannot restore a retired workload.");
+    const after =
+      retire && lost(leaves ? "kitshn cannot move the app back." : "Undo cannot restore a retired workload.");
     const gateResult: { approvalId?: AskId } =
       consentId || combined
         ? {}
@@ -1203,7 +1303,7 @@ export function releasePlugin(
       const fresh = verify(caller, current);
       if (
         snapshot(fresh.graph, fresh.card) !== before ||
-        target(config, fresh.graph, fresh.card, caller, manifest) !== placeId
+        target(config, fresh.graph, fresh.card, caller, manifest, placeId) !== placeId
       )
         changed();
       validateDestination(fresh.graph, fresh.card, placeId, hostnames, caller.memberId);
@@ -1216,11 +1316,27 @@ export function releasePlugin(
     let socket: string | null = null;
     const rules = placeId === PLACE_EDGE_ID ? await ready(row, manifest) : {};
     let deadline = Infinity;
+    const leaves = plan.retire?.kind === "site";
+    /** What the machine must hold when the place switches, and what it holds. */
+    let digest: string | null = null;
+    let taken: string | null | undefined = null;
     const prepareShapes = async () => {
       if (!manifest.active) return;
       check();
-      deadline = await config.checkShapes(card.id, placeId, caller.memberId, manifest.active);
+      const place = leaves ? PLACE_EDGE_ID : placeId;
+      const until = await config.checkShapes(card.id, place, caller.memberId, manifest.active);
+      // The rows of a Site that moves cannot change after this check.
+      if (!leaves) deadline = until;
     };
+    /** Without `digest` the machine takes the files that it lacks, in the background, and says how many are left. */
+    const take = async (digest?: string) =>
+      (await within(
+        bridge!.machineCall(placeId, card.id, "site.take", caller.memberId, {
+          revision: row.revision,
+          ...(digest === undefined ? {} : { digest }),
+        }),
+        deadline,
+      )) as { left?: number; digest?: string } | null;
     if (plan.retire?.kind === "cf-worker") {
       const api = config.account();
       if (
@@ -1235,6 +1351,11 @@ export function releasePlugin(
       if (plan.retire && !plan.tunnelId)
         throw new PluginError("refused", "A move to a machine Site needs a tunnel to verify its route.");
       check();
+      if (leaves) {
+        const left = (await take())?.left;
+        // The files go first, while the Site works as before.
+        if (typeof left !== "number" || left > 0) return left ?? changed();
+      }
       if (row.state === "staging") {
         const ready = (await bridge.machineCall(
           placeId,
@@ -1245,7 +1366,7 @@ export function releasePlugin(
         )) as { ready?: string };
         if (ready?.ready !== row.revision) throw new PluginError("invalid", "The Site bundle is not ready.");
       }
-      await prepareShapes();
+      if (!leaves) await prepareShapes();
       check();
       if (Date.now() >= deadline) changed();
       if (
@@ -1255,12 +1376,24 @@ export function releasePlugin(
         ).rowsWritten
       )
         notify();
-      const reply = (await bridge.machineCall(
-        placeId,
-        card.id,
-        "site.activate_release",
-        caller.memberId,
-        identity(row),
+      if (leaves) {
+        const object = config.object(card.id);
+        if (!object) throw new PluginError("offline", "Site storage is unavailable.");
+        deadline = Date.now() + HANDOVER_MS;
+        // Stored before the changes stop, so `siteOwner` finds it.
+        sql.exec(
+          "UPDATE site_releases SET plan=json_set(plan,'$.until',?) WHERE revision=? AND current=0",
+          deadline,
+          row.revision,
+        );
+        digest = await object.holdChanges(card.id, deadline);
+        if (digest === null) throw new PluginError("invalid", tooLarge(card.id, await object.dataSize()));
+        await prepareShapes();
+        taken = (await take(digest))?.digest;
+      }
+      const reply = (await within(
+        bridge.machineCall(placeId, card.id, "site.activate_release", caller.memberId, identity(row)),
+        deadline,
       )) as Record<string, unknown>;
       if (
         !reply ||
@@ -1275,6 +1408,8 @@ export function releasePlugin(
     if (plan.combinedId) await config.combined?.()?.prepare();
     storage.transactionSync(() => {
       if (Date.now() >= deadline) changed();
+      if (leaves && (planOf(rowOf(input)).until !== deadline || digest === null || taken !== digest))
+        changed();
       // The passkey settings of the account are no change of the database.
       held = null;
       const { card: fresh, active } = check();
@@ -1322,8 +1457,11 @@ export function releasePlugin(
         summary,
         now,
         null,
-        "Deploy the previous files as a new release. Undo cannot restore a retired workload.",
+        leaves
+          ? "kitshn cannot move the app back. Cloudflare keeps its data from before for 7 days (site.export)."
+          : "Deploy the previous files as a new release. Undo cannot restore a retired workload.",
       );
+      if (leaves) keepMovedCopy(sql, card.id, now + SITE_RETENTION_MS);
       const after = loadGraph(sql);
       const activated = routeEvidence(after, card.id, now);
       sql.exec(
@@ -1365,6 +1503,7 @@ export function releasePlugin(
       if (plan.combinedId) config.combined?.()?.confirm(plan.combinedId);
     });
     notify();
+    return 0;
   }
 
   /** Removes exactly the app that the approval of this move names. What somebody deployed again since then stays. */
@@ -1383,7 +1522,10 @@ export function releasePlugin(
           still();
           validateWorkerScript(move.card_id, old.script, sqlWorkerScriptOwners(sql));
         });
-    } else {
+    } else if (old.kind === "site")
+      // An open page still listens at Cloudflare. It connects again, now to the machine.
+      await config.object(move.card_id)?.closeSockets();
+    else {
       still();
       const result = (await bridge?.machineCall(
         old.placeId,
@@ -1404,8 +1546,20 @@ export function releasePlugin(
     }
     if (row.state === "staging" || row.state === "activating") {
       if (!manifest) throw new PluginError("invalid", "Resend the approved release manifest to activate.");
-      await activate(caller, input, manifest);
+      const moves = planOf(row).retire?.kind === "site";
+      const left = await activate(caller, input, manifest).catch(async (error: unknown) => {
+        if (moves) {
+          // Nothing switched, or `siteOwner` says that it did. An app that does not hear this asks at its end time.
+          endHandover(sql, input.cardId, Infinity);
+          await config
+            .object(input.cardId)
+            ?.settleMove()
+            .catch(() => {});
+        }
+        throw error;
+      });
       row = owned(caller, input);
+      if (left > 0) return { ...outcome(row), copying: left };
     }
     const { plan, card } = verify(caller, row);
     if (!row.current) changed();
@@ -1562,29 +1716,39 @@ export function releasePlugin(
     return { cardId: drop.card_id };
   }
 
+  /** Whether the release still holds for who started it, when a machine asks. */
+  function holdsFor(row: ReleaseRow, passkey: boolean, inspectOnly = false) {
+    held = null;
+    const { preview, repoId } = planOf(row);
+    const card = store.getCard(sql, row.card_id);
+    const pr = preview && card ? previewLink(card)?.config["pr"] : undefined;
+    const caller = {
+      memberId: row.caller as MemberId,
+      preview,
+      passkey,
+      ...(repoId ? { oidcRepoId: repoId } : {}),
+      ...(typeof pr === "number" ? { oidcPr: pr } : {}),
+    };
+    return passes(() => verify(caller, row, inspectOnly));
+  }
+
   const inFlight = new Set<CardId>();
   return {
     kind: "release",
     goesOn(job, passkey) {
-      held = null;
       const row = sql
         .exec<ReleaseRow>(
           "SELECT * FROM site_releases WHERE state='staging' AND json_extract(plan,'$.job')=?",
           job,
         )
         .toArray()[0];
-      if (!row) return false;
-      const { preview, repoId } = planOf(row);
-      const card = store.getCard(sql, row.card_id);
-      const pr = preview && card ? previewLink(card)?.config["pr"] : undefined;
-      const caller = {
-        memberId: row.caller as MemberId,
-        preview,
-        passkey,
-        ...(repoId ? { oidcRepoId: repoId } : {}),
-        ...(typeof pr === "number" ? { oidcPr: pr } : {}),
-      };
-      return passes(() => verify(caller, row));
+      return row !== undefined && holdsFor(row, passkey);
+    },
+    takes(placeId, { cardId, revision }) {
+      const row = findRow(cardId as CardId, revision);
+      if (!row || (row.state !== "staging" && row.state !== "activating")) return false;
+      const plan = planOf(row);
+      return plan.retire?.kind === "site" && plan.placeId === placeId && holdsFor(row, false, true);
     },
     async inspect(caller, input) {
       const row = findRow(input.cardId, input.revision);
@@ -1808,8 +1972,8 @@ export function releasePlugin(
           const task = resume(caller, input, input.manifest);
           inFlight.add(input.cardId);
           try {
-            await task;
-            return report(caller, rowOf(input));
+            const { copying } = await task;
+            return { ...report(caller, rowOf(input)), ...(copying ? { copying } : {}) };
           } finally {
             inFlight.delete(input.cardId);
           }

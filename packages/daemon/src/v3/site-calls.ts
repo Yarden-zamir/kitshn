@@ -10,6 +10,7 @@ import {
   SITE_ANSWER_HEADER,
   SITE_CALL_HEADER,
   SITE_CALLS_PATH,
+  SITE_MOVE_PATH,
   TURNSTILE_HEADER,
   type SiteCall,
 } from "@kitshn/core/active-site";
@@ -23,6 +24,8 @@ export interface SiteCalls {
   answer(cardId: CardId, request: Request): Promise<Response>;
   /** Throws when kitshn cannot say it, so a webhook is never refused for a wrong secret then. */
   secretMatches(cardId: CardId, webhook: NonNullable<SiteCall["webhook"]>): Promise<boolean>;
+  /** The data of a Site that moves here with this release, or one of its files. */
+  moving(cardId: CardId, revision: string, uploadId?: string): Promise<Response>;
 }
 
 /** A hook that answers at once can take 10 seconds, and an op button waits for a machine. */
@@ -76,12 +79,15 @@ export function siteCalls(
   log: (text: string) => void,
   fetcher: typeof fetch = fetch,
 ): SiteCalls {
+  const login = {
+    "CF-Access-Client-Id": identity.clientId,
+    "CF-Access-Client-Secret": identity.clientSecret,
+  };
   const send = (call: SiteCall, body: ReadableStream | null = null) =>
     fetcher(new URL(SITE_CALLS_PATH, identity.server), {
       method: "POST",
       headers: {
-        "CF-Access-Client-Id": identity.clientId,
-        "CF-Access-Client-Secret": identity.clientSecret,
+        ...login,
         [SITE_CALL_HEADER]: Buffer.from(JSON.stringify(call)).toString("base64"),
       },
       body,
@@ -118,6 +124,12 @@ export function siteCalls(
       const response = await send({ cardId, url, method: "POST", headers: {}, webhook });
       if (!response.ok) throw new Error(`kitshn answered HTTP ${response.status} for a webhook`);
       return ((await response.json()) as { matches?: unknown }).matches === true;
+    },
+    async moving(...path) {
+      const url = new URL(SITE_MOVE_PATH + path.filter(Boolean).join("/"), identity.server);
+      const response = await fetcher(url, { headers: login, redirect: "manual" });
+      if (response.status !== 200) throw new Error(`kitshn answered HTTP ${response.status} for a move`);
+      return response;
     },
   };
 }

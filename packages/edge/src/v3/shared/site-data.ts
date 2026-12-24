@@ -1199,13 +1199,18 @@ export class SiteData {
     });
   }
 
-  exportSite(): SiteSnapshot | null {
+  /** About how many bytes `exportSite` holds. */
+  exportSize(): number {
     const [size] = this.sql.all<{ total: number }>(
       `SELECT (SELECT COALESCE(SUM(length(CAST(value_json AS BLOB)) + length(CAST(key AS BLOB)) + 128), 0) FROM kv) +
               (SELECT COALESCE(SUM(length(CAST(data_json AS BLOB)) + length(CAST(id AS BLOB)) + 160), 0) FROM rows) +
               (SELECT COALESCE(SUM(length(CAST(id || filename || content_type || COALESCE(created_by, '') AS BLOB)) + 128), 0) FROM uploads) AS total`,
     );
-    if ((size?.total ?? 0) > MAX_EXPORT_BYTES) return null;
+    return size?.total ?? 0;
+  }
+
+  exportSite(): SiteSnapshot | null {
+    if (this.exportSize() > MAX_EXPORT_BYTES) return null;
     const kv = this.sql
       .all<{
         scope: string;
@@ -1528,6 +1533,10 @@ export class SiteData {
     for (const socket of this.sockets()) if (receives(socket.viewer, message.scope)) send(socket, text);
   }
 }
+
+/** Two copies of the data of a Site with the same digest hold the same keys, rows and uploads. */
+export const snapshotDigest = (snapshot: SiteSnapshot) =>
+  createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
 
 /** Node and Bun both serve local SQLite. Each transport finishes its own WebSocket upgrade. */
 export abstract class DiskSiteBackend implements ActiveSiteBackend {

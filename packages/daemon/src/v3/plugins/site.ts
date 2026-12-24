@@ -20,7 +20,7 @@ import {
   statSync,
   symlinkSync,
 } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import {
   ACTIVE_PREFIX,
   SiteSpaSchema,
@@ -32,7 +32,10 @@ import {
   siteIndexes,
   INBOUND_ROUTE,
   visitorsReachKitshn,
+  SITE_FILE_MD5,
+  uploadKey,
   type ShapeChange,
+  type SiteSnapshot,
 } from "@kitshn/core/active-site";
 import { MACHINE_CALLS } from "@kitshn/edge/site-machine";
 import { OLD_ASSET_MS, isHashedAsset, siteFallback, siteNavigation, type SiteSpa } from "@kitshn/core/paths";
@@ -45,6 +48,8 @@ import { SiteRollbackInput as RollbackInput } from "../driver-contracts.ts";
 import { newReleaseTag } from "./compose-release.ts";
 import { atKitshn } from "@kitshn/edge/site-router";
 import { unpackBundle } from "@kitshn/core/bundle";
+import { snapshotDigest } from "@kitshn/edge/site-data";
+import { BEAM_CLOSE_WAIT_MS, BEAM_IDLE_TIMEOUT_MS, receive } from "./beam.ts";
 import { receiveBundle } from "./compose.ts";
 import { readFileSync } from "node:fs";
 import type { JWTVerifyGetKey } from "jose";
@@ -118,6 +123,16 @@ async function artifactOf(folder: string) {
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return jobSpecHash(files);
 }
+
+/** Without `digest`: only the files, while the Site still works at Cloudflare. */
+const TakeInput = Schema.Struct({
+  revision: ReleaseIdentity.fields.revision,
+  digest: Schema.optionalKey(ReleaseIdentity.fields.artifactDigest),
+});
+/** One call for the files answers after so long at most, and they go on coming. */
+const TAKE_STEP_MS = 20_000;
+/** An approval holds for a day, so an older copy belongs to a move that ended. */
+const OLD_COPY_MS = 24 * 60 * 60 * 1000;
 
 export const SiteBundleInput = Schema.Struct({
   hostnames: Schema.Array(Hostname).check(Schema.isMinLength(1), Schema.isMaxLength(5)),
@@ -365,10 +380,50 @@ export function sitePlugin({
     if (latest && pending.policyRevision !== undefined && grants.policyRevision > pending.policyRevision)
       backend.data.settleShapes(pending, rowShapes(latest), grants.policyIssuedAt);
   }
+  const incomingOf = (cardId: CardId) => join(siteFolderOf(data, cardId), "incoming");
+  /** The data of a Site. What came with its move counts from the moment that kitshn says that the Site is here. */
+  const dataOf = (cardId: CardId) => {
+    const folder = siteDataOf(siteFolderOf(data, cardId));
+    const came = join(incomingOf(cardId), currentRelease(data, cardId) ?? "none");
+    if (grants.get(cardId) !== null && existsSync(join(came, "site.db"))) {
+      rmSync(folder, { recursive: true, force: true });
+      renameSync(came, folder);
+    }
+    return folder;
+  };
+  /** The Sites whose files come now, and how many are left. */
+  const taking = new Map<CardId, { left: number; readonly done: Promise<unknown> }>();
+  /** Gets each file that is not here yet and compares it with the checksum at kitshn. Answers the data of now. */
+  async function takeFiles(cardId: CardId, revision: string, left = (_files: number) => {}) {
+    const folder = join(incomingOf(cardId), revision, "uploads");
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    const snapshot = (await (await calls!.moving(cardId, revision)).json()) as SiteSnapshot;
+    const uploads = snapshot.uploads.map((each) => ({
+      ...each,
+      r2Key: uploadKey(cardId, each.id, each.filename),
+    }));
+    // Somebody can have deleted a file since it came.
+    for (const id of readdirSync(folder))
+      if (!uploads.some((each) => each.id === id)) rmSync(join(folder, id), { recursive: true });
+    for (const [index, { id, r2Key, sizeBytes }] of uploads.entries()) {
+      left(uploads.length - index);
+      const path = uploadPath(folder, cardId, r2Key);
+      if (existsSync(path)) continue;
+      const { body, headers } = await calls!.moving(cardId, revision, id);
+      const part = `${path}.part`;
+      rmSync(part, { force: true });
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+      await receive(part, body!, sizeBytes, BEAM_IDLE_TIMEOUT_MS, BEAM_CLOSE_WAIT_MS);
+      const md5 = new Bun.CryptoHasher("md5").update(await Bun.file(part).arrayBuffer()).digest("hex");
+      if (md5 !== headers.get(SITE_FILE_MD5)) throw new Error("A file of the Site did not arrive whole.");
+      renameSync(part, path);
+    }
+    return { ...snapshot, uploads };
+  }
   const backendOf = (cardId: CardId) => {
     let backend = backends.get(cardId);
     if (backend === undefined) {
-      backend = new MachineSiteBackend(siteDataOf(siteFolderOf(data, cardId)), cardId, events);
+      backend = new MachineSiteBackend(dataOf(cardId), cardId, events);
       try {
         const pending = pendingEmpty(cardId);
         if (pending) {
@@ -603,12 +658,23 @@ export function sitePlugin({
 
   return {
     drain() {
+      // A move that did not finish leaves its copy.
+      for (const incoming of new Bun.Glob("*/incoming/*").scanSync({
+        cwd: join(data, "sites"),
+        onlyFiles: false,
+      })) {
+        const cardId = incoming.split(sep)[0] as CardId;
+        const folder = join(data, "sites", incoming);
+        dataOf(cardId);
+        if (existsSync(folder) && !taking.has(cardId) && statSync(folder).mtimeMs < Date.now() - OLD_COPY_MS)
+          rmSync(folder, { recursive: true, force: true });
+      }
       for (const { cardId } of records())
-        if (activeConfigOfGrants(grants, cardId) && hasDatabase(siteDataOf(siteFolderOf(data, cardId))))
+        if (activeConfigOfGrants(grants, cardId) && hasDatabase(dataOf(cardId)))
           void backendOf(cardId).drain();
     },
     uploadFile(cardId, uploadId) {
-      const folder = siteDataOf(siteFolderOf(data, cardId));
+      const folder = dataOf(cardId);
       const upload = hasDatabase(folder) ? backendOf(cardId).data.getUpload(uploadId) : null;
       return upload && uploadPath(join(folder, "uploads"), cardId, upload.r2Key);
     },
@@ -646,7 +712,7 @@ export function sitePlugin({
     async backup(cardId): Promise<BackupHook | null> {
       const current = currentRelease(data, cardId);
       if (record(cardId) === null || current === null) return null;
-      const dataFolder = siteDataOf(siteFolderOf(data, cardId));
+      const dataFolder = dataOf(cardId);
       backends.get(cardId)?.checkpoint();
       return {
         paths: [
@@ -699,7 +765,7 @@ export function sitePlugin({
           )
             throw new Error("Invalid Site validation request.");
           const change = request;
-          if (!hasDatabase(siteDataOf(siteFolderOf(data, cardId)))) {
+          if (!hasDatabase(dataOf(cardId))) {
             const prior = pendingEmpty(cardId);
             if (
               prior &&
@@ -730,6 +796,45 @@ export function sitePlugin({
             context.input,
           );
           return (backendOf(cardId)[call] as (...args: readonly unknown[]) => Promise<unknown>)(...args);
+        },
+      },
+      "site.take": {
+        mode: "call",
+        level: "control",
+        async run(context) {
+          const cardId = cardOf(context, "site.take");
+          const { revision, digest } = decode(TakeInput, context.input);
+          if (digest === undefined) {
+            let run = taking.get(cardId);
+            if (!run) {
+              const files = takeFiles(cardId, revision, (left) => void (run!.left = left));
+              run = { left: 1, done: files.finally(() => taking.delete(cardId)) };
+              taking.set(cardId, run);
+            }
+            // Whoever deploys asks again until all files are here.
+            const { done } = run;
+            return {
+              left: await Promise.race([done.then(() => 0), Bun.sleep(TAKE_STEP_MS).then(() => run.left)]),
+            };
+          }
+          const { kv, rows, uploads } = await takeFiles(cardId, revision);
+          const folder = join(incomingOf(cardId), revision);
+          for (const end of ["", "-wal", "-shm"]) rmSync(join(folder, `site.db${end}`), { force: true });
+          const copy = new MachineSiteBackend(folder, cardId);
+          try {
+            const problem = copy.data.importSite({ version: 1, kv, rows });
+            if (problem) throw new Error(problem.problem);
+            for (const upload of uploads) copy.data.recordUpload(upload);
+            const here = snapshotDigest(copy.data.exportSite()!);
+            if (here !== digest) throw new Error("The copy of the Site on this machine is not the same.");
+            return { digest: here };
+          } catch (error) {
+            // `dataOf` takes a database that is here for a whole one.
+            rmSync(join(folder, "site.db"), { force: true });
+            throw error;
+          } finally {
+            copy.close();
+          }
         },
       },
       "site.release_ready": {

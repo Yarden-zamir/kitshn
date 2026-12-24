@@ -240,6 +240,19 @@ function siteKeys(prefix: string, pathname: string): string[] {
 }
 
 /**
+ * The version that Cloudflare still shows of a Site that went to a machine, until its address goes there too, or null
+ * for any other Site. Its data is there for reading, and the object of the Site takes no change.
+ */
+const leftVersion = (sql: SqlStorage, cardId: string) =>
+  sql
+    .exec<{ revision: string }>(
+      `SELECT ifnull(json_extract(plan,'$.previous'),'') AS revision FROM site_releases
+       WHERE card_id=? AND current=1 AND state='routing' AND json_extract(plan,'$.retire.kind')='site'`,
+      cardId,
+    )
+    .toArray()[0]?.revision ?? null;
+
+/**
  * The edge `file` or `site` card that owns a hostname, null for none, or `broken` when several claim it. Matches
  * `siteHostnames` of `files.ts` (`hostnames` wins when set, else `hostname`) and skips sites placed on a machine,
  * whose daemon serves them over the tunnel instead of R2 / SiteDO.
@@ -248,7 +261,6 @@ function cardOfHost(sql: SqlStorage, hostname: string): Card | null | { readonly
   const host = hostname.toLowerCase();
   let match: Card | null = null;
   for (const card of (currentProjection(sql)?.facts ?? loadGraph(sql)).cards.values()) {
-    if (card.placeId !== null && card.placeId !== PLACE_EDGE_ID) continue;
     const data = capabilityConfig(card, "workload");
     if (!data || (data.driver !== "site" && data.driver !== "file")) continue;
     const hosts = Array.isArray(data.hostnames)
@@ -257,6 +269,8 @@ function cardOfHost(sql: SqlStorage, hostname: string): Card | null | { readonly
         ? [data.hostname]
         : [];
     if (!hosts.some((name) => typeof name === "string" && name.toLowerCase() === host)) continue;
+    if (card.placeId !== null && card.placeId !== PLACE_EDGE_ID && leftVersion(sql, card.id) === null)
+      continue;
     if (match) return { broken: "several cards claim " + hostname };
     match = card;
   }
@@ -327,8 +341,10 @@ function hostContent(
             previous: string | null;
           }>(
             `SELECT h.revision, json_extract(r.plan,'$.only') AS only, json_extract(r.plan,'$.fallback') AS fallback, json_extract(r.plan,'$._headers') AS headers, json_extract(r.plan,'$._redirects') AS redirects, json_extract(r.plan,'$.liveAt') AS live_at, json_extract(r.plan,'$.previous') AS previous
-  FROM site_heads h LEFT JOIN site_releases r ON h.revision=r.revision AND h.card_id=r.card_id WHERE h.card_id=?`,
+  FROM (SELECT card_id, coalesce(?2, revision) AS revision FROM site_heads WHERE card_id=?1) h
+  LEFT JOIN site_releases r ON h.revision=r.revision AND h.card_id=r.card_id`,
             card.id,
+            leftVersion(sql, card.id),
           )
           .toArray()[0]
       : undefined;

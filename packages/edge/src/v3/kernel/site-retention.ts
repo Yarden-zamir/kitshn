@@ -13,6 +13,27 @@ export const DELETED_SITES_KIND = "deleted-sites";
 const MACHINE_SITE_IDS = "machine-site-ids";
 export const SITE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
+/** Until when Cloudflare keeps the data of each Site that moved to a machine. Nothing writes there any more. */
+const MOVED_SITES = "moved-sites";
+export const keepMovedCopy = (sql: SqlStorage, cardId: string, until: number) =>
+  store.putPluginKv(sql, MOVED_SITES, cardId, new TextEncoder().encode(String(until)).buffer as ArrayBuffer);
+export const forgetMovedCopy = (sql: SqlStorage, cardId: string) =>
+  store.deletePluginKv(sql, MOVED_SITES, cardId);
+export const hasMovedCopy = (sql: SqlStorage, cardId: string) =>
+  store.getPluginKv(sql, MOVED_SITES, cardId) !== null;
+/** A safety copy of kitshn can still need the data, as for a deleted Site (`purgeAt`). */
+const movedCopies = (sql: SqlStorage) =>
+  sql
+    .exec<{ id: string; until: number }>(
+      `SELECT scope_key AS id, CAST(CAST(blob AS TEXT) AS INTEGER) AS until FROM plugin_kv WHERE plugin_kind = ?
+         AND scope_key NOT IN (SELECT scope_key FROM plugin_kv WHERE plugin_kind = ?)`,
+      MOVED_SITES,
+      KEPT_KIND,
+    )
+    .toArray();
+export const dueMovedCopies = (sql: SqlStorage, now: number) =>
+  movedCopies(sql).flatMap(({ id, until }) => (until <= now ? [id as CardId] : []));
+
 /** All drivers share the card id. Only Undo can reclaim one that still owns Site data. */
 export function reservedSiteId(sql: SqlStorage, id: string) {
   return (
@@ -116,6 +137,7 @@ export function trackSiteCard(
 ): void {
   if (before !== null && next === null && workloadDriver(before) === "site") {
     if (machinePlace(before)) store.putPluginKv(sql, MACHINE_SITE_IDS, cardId, new ArrayBuffer(0));
+    if (hasMovedCopy(sql, cardId)) keepMovedCopy(sql, cardId, now);
     const release = sql
       .exec<KeptRelease>(`SELECT ${KEPT.join()} FROM site_releases WHERE card_id=? AND current=1`, cardId)
       .toArray()[0];
@@ -205,7 +227,8 @@ const purgeAt = (sql: SqlStorage, site: DeletedSite) =>
   site.retryAt ?? (keptOf(sql, site.cardId).length > 0 ? Infinity : site.deletedAt + SITE_RETENTION_MS);
 
 export function nextSitePurge(sql: SqlStorage): number | null {
-  const next = Math.min(Infinity, ...deletedSites(sql).map((site) => purgeAt(sql, site)));
+  const moved = movedCopies(sql).map(({ until }) => until);
+  const next = Math.min(Infinity, ...deletedSites(sql).map((site) => purgeAt(sql, site)), ...moved);
   return next === Infinity ? null : next;
 }
 
