@@ -146,6 +146,13 @@ import {
   VALUES_READ_ALL,
   PLACE_EDGE_ID,
   isRecord,
+  approverText,
+  legacyConditions,
+  mayApprove,
+  normalizeWireRequirements,
+  principalOf,
+  refusalSentence,
+  type WireRequirement,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { BARE_PLUGIN_OPS } from "@kitshn/core/attest";
@@ -165,6 +172,7 @@ import {
   ASK_TTL_MS,
   UNCONFIRMED_JOB,
   answerVerdict,
+  approvalProblem,
   displayReview,
   decisionDetails,
   requestedGrant,
@@ -178,8 +186,9 @@ import {
   type Proposal,
   memberReview,
   fingerprint,
-  answersAsk,
+  readsAsk,
   askAudience,
+  askedAudience,
   askUrl,
   decodeSpec,
   ownRequest,
@@ -231,6 +240,7 @@ import { addMachineText, fittingPlaces, runOnText, type PlaceRuntimeInfo } from 
 import { oweRestart } from "./run-restarts.ts";
 import {
   cardTitle,
+  combinedRequirements,
   findLeaf,
   graphForProof,
   reviewGraph,
@@ -274,6 +284,7 @@ import {
   shareVerdict,
   writeShare,
   type Share,
+  stricterTwin,
 } from "./share.ts";
 import {
   APP_EXISTS,
@@ -2214,7 +2225,13 @@ function refusal(
   now: number,
   share?: OpInput<"wire.share">,
 ): OpFailure {
-  if (verdict.reason !== "missing") return new OpFailure("refused", `Refused: ${verdict.reason}.`);
+  if (verdict.reason !== "missing")
+    return new OpFailure(
+      "refused",
+      refusalSentence({
+        reason: verdict.reason === "grant-above-caller" ? "more-than-you-hold" : verdict.reason,
+      }),
+    );
   if (verdict.passkeyHelps)
     return new OpFailure("passkey", `This op needs a passkey: retry on /op/passkey/${name}.`);
   const needs = verdict.missing.map(
@@ -2526,7 +2543,7 @@ export function createAsk(
   const askId = created.ask.id as AskId;
   const events: Broadcast[] =
     created.kind === "created"
-      ? [{ event: { type: "ask.created", askId }, to: askAudience(graph, created.ask, now) }]
+      ? [{ event: { type: "ask.created", askId }, to: askedAudience(graph, created.ask, now) }]
       : [];
   // An open page of a request that ended leads to the new one.
   if (ended.length + gone.length > 0)
@@ -2809,12 +2826,34 @@ export function askableVerdict(
   };
 }
 
+/** The map for the caller of an Ask: a combined Wire that needs a proof opens only while the proof of the caller holds. */
+const askerGraph = (full: Graph, spec: AskSpec, now: number, provedAt: number) =>
+  spec.callerPasskey ? graphForProof(full, Math.max(provedAt, spec.callerPasskeyAt ?? 0), now) : full;
+
+/** Whether the shares that the caller could ask through now still let the person who approved it give the approval. */
+export const approverStillMay = (
+  full: Graph,
+  ask: store.Ask,
+  spec: AskSpec,
+  now: number,
+  provedAt: number,
+): boolean =>
+  mayApprove(
+    askerGraph(full, spec, now, provedAt),
+    spec.answer!.by as MemberId,
+    {
+      caller: ask.caller as MemberId,
+      passkey: spec.callerPasskey ?? false,
+      approverId: ask.approver as MemberId,
+      requirements: spec.answer!.requirements ?? spec.requirements,
+    },
+    now,
+  );
+
 /** The caller of an `again` Ask may still make the call, itself or through the same approver. */
 function requesterAsksAgain(full: Graph, ask: store.Ask, spec: AskSpec, now: number, provedAt: number) {
   const caller = { memberId: ask.caller as MemberId, passkey: spec.callerPasskey ?? false };
-  const graph = caller.passkey
-    ? graphForProof(full, Math.max(provedAt, spec.callerPasskeyAt ?? 0), now)
-    : full;
+  const graph = askerGraph(full, spec, now, provedAt);
   const verdict = askableVerdict(
     graph,
     { caller: caller.memberId, passkey: caller.passkey },
@@ -2846,16 +2885,14 @@ function askNewApp(
   const machines = machinesFor(graph, { ...spec, full });
   const asked = newAppVerdict(graph, caller, spec.requirements, machines, now);
   return "refused" in asked || asked.owner !== owner
-    ? { verdict: "refuse", reason: "not-approver" }
+    ? { verdict: "refuse", reason: "not-an-approver" }
     : { verdict: "ask", pending: asked.pending };
 }
 
 /** `provedAt`: a later passkey login of the same caller, which renews the one of the Ask. */
 export function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, now: number, provedAt = 0) {
   if (spec.again) return requesterAsksAgain(full, ask, spec, now, provedAt);
-  const graph = spec.callerPasskey
-    ? graphForProof(full, Math.max(provedAt, spec.callerPasskeyAt ?? 0), now)
-    : full;
+  const graph = askerGraph(full, spec, now, provedAt);
   const rule = askableVerdict(
     graph,
     { caller: ask.caller as MemberId, passkey: spec.callerPasskey ?? false },
@@ -2948,7 +2985,8 @@ export function reusable(
   if (
     (answer.duration === "once" || answer.until !== undefined) &&
     (canonicalJson(requirements) !== canonicalJson(spec.requirements) ||
-      !requesterStillAsks(graph, ask, spec, now, accepted ? now : callerProvedAt))
+      !requesterStillAsks(graph, ask, spec, now, accepted ? now : callerProvedAt) ||
+      !approverStillMay(graph, ask, spec, now, accepted ? now : callerProvedAt))
   )
     return false;
   // A lasting approval already took effect with its Wires. Its other choices must not lapse before them, or a first
@@ -2965,6 +3003,7 @@ export function reusable(
         passkey: answer.passkey === true,
         ask: {
           caller: ask.caller as MemberId,
+          passkey: spec.callerPasskey ?? false,
           approverId: ask.approver as MemberId,
           requirements: answer.requirements,
           requestedWire: requestedGrant(spec),
@@ -3033,7 +3072,10 @@ export function recordApprovalGrants(sql: SqlStorage, askId: AskId, writer: Writ
   }
   recordAnswer(sql, askId, {
     ...answer,
-    grants: [...(answer.grants ?? []), ...added.map(grantOrigin)],
+    grants: [
+      ...(answer.grants ?? []),
+      ...added.map((wire) => grantOrigin(wire, combinedRequirements(graph, wire.id))),
+    ],
     existing: [...existing],
   });
 }
@@ -3063,12 +3105,14 @@ function revokeApproval(
       events: [{ event: { type: "graph.changed", changeId: null }, to: "all" }],
     };
   }
-  const owned = status.wireIds.filter((id) => graph.wires.has(id) && !status.changed.includes(id));
+  // The ordinary graph leaves out a Wire that it cannot enforce, and that one goes too.
+  const { wires } = reviewGraph(graph);
+  const owned = status.wireIds.filter((id) => wires.has(id) && !status.changed.includes(id));
   if (owned.length === 0 && spec.revoked)
     return { result: { ok: true, data: { grants: status } }, events: [] };
   // The caller needs current authority for every original grant. No partial revoke.
   for (const id of owned) {
-    const wire = graph.wires.get(id)!;
+    const wire = wires.get(id)!;
     if (!holdsGrant(graph, caller.memberId, caller.passkey, wire, now)) {
       if (!caller.passkey && holdsGrant(graph, caller.memberId, true, wire, now))
         throw new OpFailure("passkey", "Confirm with a passkey to revoke access.");
@@ -3117,7 +3161,7 @@ async function answer(
       return outcome;
     });
   const asked = store.getAsk(sql, input.askId);
-  if (asked && answersAsk(graph, asked, caller.memberId, now)) {
+  if (asked && readsAsk(graph, asked, caller.memberId, now)) {
     if (appExists(graph, asked)) throw new OpFailure("invalid", APP_EXISTS);
     if (
       asked.state === "pending" &&
@@ -3135,8 +3179,8 @@ async function answer(
   });
 
   if (input.answer === "deny") {
-    if (!answersAsk(graph, ask, caller.memberId, now))
-      throw new OpFailure("refused", "Refused: not-approver.");
+    if (!readsAsk(graph, ask, caller.memberId, now))
+      throw new OpFailure("refused", refusalSentence({ reason: "not-an-approver" }));
     if (caller.memberId === askCaller)
       throw new OpFailure("refused", "Refused: self-approval. Use ask.cancel.");
     storage.transactionSync(() => {
@@ -3297,6 +3341,7 @@ async function answer(
         passkey,
         ask: {
           caller: askCaller,
+          passkey: spec.callerPasskey ?? false,
           approverId,
           requirements: allRequirements,
           requestedWire: requestedGrant(spec),
@@ -3305,6 +3350,8 @@ async function answer(
       spec.client?.wires ?? grants.map((grant) => grant.shape),
       now,
     );
+  const problem = approvalProblem(graph, ask, caller.memberId, now, allRequirements);
+  if (problem !== null) throw new OpFailure("refused", problem);
   const verdict = check(caller.passkey);
   if (verdict.verdict === "refuse") {
     if (!caller.passkey && check(true).verdict === "run")
@@ -3452,7 +3499,12 @@ async function answer(
               {
                 approver: caller.memberId,
                 passkey: caller.passkey,
-                ask: { caller: askCaller, approverId, requirements: allRequirements },
+                ask: {
+                  caller: askCaller,
+                  passkey: spec.callerPasskey ?? false,
+                  approverId,
+                  requirements: allRequirements,
+                },
               },
               [],
               now,
@@ -3692,7 +3744,7 @@ function readAsk(
     ask !== null &&
     caller.memberId !== EVERYONE_MEMBER_ID &&
     (ask.caller === caller.memberId ||
-      answersAsk(graph, ask, caller.memberId, now) ||
+      readsAsk(graph, ask, caller.memberId, now) ||
       holdsTopRoom(graph, caller.memberId, "ask.read", now));
   if (!reads) throw new OpFailure("not-found", `No Ask ${askId}.`);
   const spec = decodeSpec(ask.spec);
@@ -4084,11 +4136,17 @@ function creatorGrants(graph: Graph, caller: Caller, roomId: RoomId, now: number
 const runsEveryOp = (grant: Grant) =>
   covers(grant, { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: EVERY_OP }, true);
 
+type CreatorWire = Pick<Wire, "needsPasskey" | "endsAt" | "asks"> & {
+  readonly requirements?: readonly WireRequirement[];
+};
+
 /**
  * The direct `control` Wire that the creator of a new top-level Room gets, or null. It is capped to one grant that
  * actually covered `room.create` in this session: its approver, `needsPasskey` and `endsAt` all come from that grant, so
  * mixed grants never add up to more than one of them gives. A grant that asks nobody wins. Else it is one that asks
  * `approver`, who gets the request.
+ *
+ * The Wire keeps every condition of that grant, also one that only combined requirements can say.
  *
  * A creator gets none when the top Room gives as much already: without a request any access to every op, timed or not,
  * and with one only the right to ask the same approver for every op, for as long and with no stricter passkey.
@@ -4099,7 +4157,7 @@ function creatorWire(
   roomId: RoomId,
   now: number,
   approver: MemberId | null,
-): Pick<Wire, "needsPasskey" | "endsAt" | "asks"> | null {
+): CreatorWire | null {
   const mine = creatorGrants(graph, caller, roomId, now);
   const create: Requirement = { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: "room.create" };
   const authorizing = mine.filter((grant) => covers(grant, create, caller.passkey));
@@ -4112,18 +4170,35 @@ function creatorWire(
     if (a.endsAt !== b.endsAt) return (a.endsAt ?? Infinity) > (b.endsAt ?? Infinity) ? a : b;
     return !a.needsPasskey ? a : b;
   });
-  const { needsPasskey, endsAt, asks } = best;
+  const { needsPasskey, endsAt, asks, self } = best;
   const reaches = (grant: Grant) =>
     grant.asks === asks &&
     runsEveryOp(grant) &&
     (asks === null ||
-      ((needsPasskey || !grant.needsPasskey) && (grant.endsAt ?? Infinity) >= (endsAt ?? Infinity)));
-  return mine.some(reaches) ? null : { needsPasskey, endsAt, asks };
+      ((self === false || grant.self !== false) &&
+        (needsPasskey || !grant.needsPasskey) &&
+        (grant.endsAt ?? Infinity) >= (endsAt ?? Infinity)));
+  if (mine.some(reaches)) return null;
+  const requirements =
+    combinedRequirements(graph, best.source.wireId) ??
+    normalizeWireRequirements({ needsPasskey, asks, ...(self === false && { self }) });
+  return {
+    needsPasskey,
+    endsAt,
+    asks,
+    ...(legacyConditions({ requirements }) === null && { requirements }),
+  };
 }
 
 function approvedCreatorWire(sql: SqlStorage, approvalId: AskId): ReturnType<typeof creatorWire> {
   const { creatorWire: wire } = decodeSpec(found(store.getAsk(sql, approvalId), "Ask", approvalId).spec);
-  return wire === undefined ? null : { ...wire, asks: wire.asks as MemberId | null };
+  if (wire === undefined) return null;
+  const { requirements, ...rest } = wire;
+  return {
+    ...rest,
+    asks: wire.asks as MemberId | null,
+    ...(requirements && { requirements: parseWireRequirements(requirements) }),
+  };
 }
 
 /** What the approver of a `room.create` reads about the access of its creator to the new Room. */
@@ -4136,13 +4211,14 @@ function creatorEffects(
   const lines: AskLine[] = [];
   if (extra !== null && extra.asks !== null) {
     const approver = showValue(nameOf(graph, extra.asks));
+    const self = !extra.requirements?.some((row) => row.kind === "approval" && !row.self);
     const end = extra.endsAt === null ? ", permanently" : ` until ${new Date(extra.endsAt).toISOString()}`;
     lines.push(
       line.change(
-        `The creator can ask to do anything in the new Room${end}. Each request needs ${extra.needsPasskey ? "a passkey and " : ""}an approval from ${approver}.`,
+        `The creator can ask to do anything in the new Room${end}. Each request needs ${extra.needsPasskey ? "a passkey and " : ""}an approval from ${approverText(approver, self)}.`,
       ),
     );
-    if (!answersEveryOp(graph, caller.memberId, extra.asks, now))
+    if (!answersEveryOp(graph, caller, extra.asks, self, now))
       lines.push(
         line.change(
           `${approver} does not control the new Room and can approve only what their own access allows. An owner can change this on the map.`,
@@ -4161,7 +4237,13 @@ function creatorEffects(
 }
 
 /** Whether anybody can answer for `approver` whatever `caller` asks in a new top-level Room, which only inherits. */
-function answersEveryOp(graph: Graph, caller: MemberId, approver: MemberId, now: number): boolean {
+function answersEveryOp(
+  graph: Graph,
+  { memberId: caller, passkey: proved }: Caller,
+  approver: MemberId,
+  self: boolean,
+  now: number,
+): boolean {
   const requirements = [
     { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: EVERY_OP },
   ] as const satisfies readonly Requirement[];
@@ -4169,7 +4251,8 @@ function answersEveryOp(graph: Graph, caller: MemberId, approver: MemberId, now:
   return [...(approvers.has(EVERYONE_MEMBER_ID) ? graph.members.keys() : approvers)].some((id) => {
     const leaf = graph.members.get(id);
     if (id === EVERYONE_MEMBER_ID || leaf?.kind !== "leaf") return false;
-    const ask = { caller, approverId: approver, requirements };
+    if (!self && principalOf(graph, id).id === principalOf(graph, caller).id) return false;
+    const ask = { caller, passkey: proved, approverId: approver, requirements };
     const passkey = canUsePasskey(leaf.verifier);
     return evaluateAnswer(graph, { approver: id, passkey, ask, grant: null }, now).verdict === "run";
   });
@@ -4506,6 +4589,8 @@ function execute(
         throw invalid("The Private room holds no Wires.");
       found(graph.members.get(input.who) ?? null, "member", input.who);
       if (input.asks !== null) found(graph.members.get(input.asks) ?? null, "member", input.asks);
+      if (input.wireId === null && stricterTwin(graph, input, input.who) !== null)
+        throw invalid(refusalSentence({ reason: "already-shared" }));
       const wireId = input.wireId ?? (crypto.randomUUID() as WireId);
       editableWire(sql, wireId);
       writer.wire(wireId, {
@@ -4714,7 +4799,9 @@ function memberDelete(
     throw invalid(
       `${member.name} is a token. Revoke it with device.revoke, which also deletes its Access service token.`,
     );
-  const approves = approvedWires(sql, graph).filter((wire) => wire.approvers.includes(memberId));
+  const approves = approvedWires(sql, graph).filter((wire) =>
+    wire.approvals.some((each) => each.memberId === memberId),
+  );
   if (approves.length > 0)
     throw invalid(
       `${member.name} approves the Wires ${approves.map((wire) => wire.id).join(", ")}. Change their approver first.`,

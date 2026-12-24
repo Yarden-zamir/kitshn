@@ -128,8 +128,12 @@
 .requirement-item:has(.approver-choice) {
   display: flex;
   align-items: center;
-  flex-direction: row-reverse;
+  flex-flow: row-reverse wrap;
   padding: 9px 10px;
+}
+/* The choice of this approver has its own line under them. */
+.requirement-item:has(.approver-choice) > .toggle {
+  flex: 0 0 100%;
 }
 .requirement-item:has(.approver-choice) .pick {
   flex: 1;

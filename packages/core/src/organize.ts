@@ -58,8 +58,9 @@ export function organizeRequirements(graph: Graph, input: Organization): Require
   return needs;
 }
 
-const key = ({ who, level, ops, needsPasskey, asks, endsAt }: Fields) =>
-  canonicalJson({ who, level, ops, needsPasskey, asks, endsAt });
+// A new Wire here cannot name `self`, so a Wire that says no never matches one.
+const key = ({ who, level, ops, needsPasskey, asks, endsAt, self = true }: Fields & { self?: boolean }) =>
+  canonicalJson({ who, level, ops, needsPasskey, asks, endsAt, self });
 
 /** Bind the actual access paths and set memberships, without card contents, credentials or generated ids. */
 export function organizeEffects(graph: Graph, input: Organization, now: number) {

@@ -12,16 +12,16 @@ import {
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import {
-  answersAsk,
+  approvesAsk,
   decodeSpec,
   fingerprint,
+  leafCanAnswer,
   pendingAsks,
-  requestedGrant,
   reviewKey,
   type AskSpec,
 } from "./asks.ts";
 import { heardNow } from "./ask-names.ts";
-import { canAnswer, loginsOf } from "./person-gate.ts";
+import { loginsOf } from "./person-gate.ts";
 import { OpFailure, approvalLapsed, checkShare, requesterStillAsks, validateRequestedWire } from "./op.ts";
 import { clientStands } from "./client-grants.ts";
 import { fittingPlaces } from "./placement.ts";
@@ -115,15 +115,11 @@ export const somebodyCanAnswer = (
   spec: AskSpec,
   now: number,
 ) =>
-  canAnswer(
+  leafCanAnswer(
     graph,
     loginsOf(graph, ask.approver as MemberId).filter((login) => login !== ask.caller),
-    {
-      caller: ask.caller as MemberId,
-      approverId: ask.approver as MemberId,
-      requestedWire: requestedGrant(spec),
-    },
-    [spec.requirements],
+    ask,
+    spec,
     now,
   );
 
@@ -167,7 +163,7 @@ const open = (sql: SqlStorage, graph: Graph, now: number, of: (ask: store.Ask) =
 
 /** The pending Asks that this viewer can answer: the queue of the Approval UI and the count of `/api/state`. */
 export const answerableAsks = (sql: SqlStorage, graph: Graph, viewer: MemberId, now: number): store.Ask[] =>
-  open(sql, graph, now, (ask) => ask.caller !== viewer && answersAsk(graph, ask, viewer, now));
+  open(sql, graph, now, (ask) => ask.caller !== viewer && approvesAsk(graph, ask, viewer, now));
 
 /**
  * The viewer's own pending Asks, for `/api/asks/mine` and `state.read`. Every visitor with no login shares

@@ -8,11 +8,9 @@ import {
   EVERYONE_MEMBER_ID,
   heldWireLimit,
   normalizeWireRequirements,
-  refusalLine,
-  refusalText,
+  refusalSentence,
   type Graph,
   type MemberId,
-  type Refusal,
   type Requirement,
   type WireId,
 } from "@kitshn/core";
@@ -23,7 +21,6 @@ import { identitySwitchedOn } from "./identity-switch.ts";
 import { isEnrollment, type Share } from "./share.ts";
 
 /** These reasons name nobody. */
-const sentence = (refusal: Refusal) => refusalLine(refusalText(refusal, () => null));
 
 /**
  * The reason to add to a refusal that misses `needs`, or null when the caller's own limited Wires would not cover all of
@@ -49,10 +46,10 @@ export function limitedShare(
     if (!grants.some((grant) => coversScope(grant, need.level, need.op))) return null;
     for (const { source } of grants) held.add(source.wireId);
   }
-  if (!identitySwitchedOn(sql)) return sentence({ reason: "share-is-off" });
+  if (!identitySwitchedOn(sql)) return refusalSentence({ reason: "share-is-off" });
   if (share) return shareLimit(sql, caller, share, [...held] as WireId[], now);
   if (needs.every((need) => combinedOperations.some((op) => op === need.op)))
-    return sentence({ reason: "ask-in-map" });
+    return refusalSentence({ reason: "ask-in-map" });
   const limit = heldWireLimit(
     [...review.wires.values()]
       .filter(({ id }) => held.has(id))
@@ -62,7 +59,7 @@ export function limitedShare(
           combinedRequirements(graph, scope.id) ?? normalizeWireRequirements({ asks, needsPasskey }),
       })),
   );
-  return sentence({ reason: "limited-share", limit });
+  return refusalSentence({ reason: "limited-share", limit });
 }
 
 /**
@@ -86,6 +83,6 @@ function shareLimit(
         held.includes(wire.id) &&
         normalizeWireRequirements(wire).every((row) => row.kind !== "approval" || visible.has(row.memberId)),
     );
-  if (share.who.some((who) => "create" in who)) return sentence({ reason: "ask-owner-to-add", inMap });
-  return sentence({ reason: inMap ? "ask-in-map" : "ask-owner-to-share" });
+  if (share.who.some((who) => "create" in who)) return refusalSentence({ reason: "ask-owner-to-add", inMap });
+  return refusalSentence({ reason: inMap ? "ask-in-map" : "ask-owner-to-share" });
 }

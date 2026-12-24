@@ -182,6 +182,8 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "copies.make": ["make a copy of", "made a copy of"],
   "copies.read": ["download a copy of", "downloaded a copy of"],
   "copies.recovery_key": ["see the recovery key of", "saw the recovery key of"],
+  "copies.machines": ["read which machine keeps the copies of", "read which machine keeps the copies of"],
+  "copies.keep_on": ["choose the machine for the copies of", "chose the machine for the copies of"],
   "identity.set": ["change how people approve in", "changed how people approve in"],
   "identity.status": ["read how people approve in", "read how people approve in"],
   "pause.set": ["pause or resume", "paused or resumed"],

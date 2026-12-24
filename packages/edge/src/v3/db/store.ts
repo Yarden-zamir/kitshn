@@ -700,7 +700,7 @@ export const labelOf = ({ id, body }: Pick<Member, "id" | "body">): string =>
 /** Whether some Wire asks this Member itself for approval. */
 export const approves = (sql: SqlStorage, memberId: string): boolean =>
   sql.exec("SELECT 1 FROM wires WHERE asks = ? LIMIT 1", memberId).toArray().length > 0 ||
-  extendedWires(sql).some((wire) => (wire.approvers as readonly string[]).includes(memberId));
+  extendedWires(sql).some((wire) => wire.approvals.some((each) => each.memberId === memberId));
 
 /** The identity that holds the leaf `leafId`, or null. */
 export const identityHolding = (sql: SqlStorage, leafId: string): string | null =>
@@ -724,6 +724,8 @@ export interface Wire {
   readonly needsPasskey: boolean;
   /** null = run at once; else the Member that answers the Ask. */
   readonly asks: string | null;
+  /** false: the person who asks may not give that approval. Only combined requirements can say so. */
+  readonly self?: false;
   /** Epoch ms; null = permanent. */
   readonly endsAt: number | null;
 }
@@ -822,10 +824,8 @@ export const extendedWires = (sql: SqlStorage) =>
         .toArray()
         .map((row) => {
           const wire = recorded(row);
-          const approvers = (wire.requirements ?? []).flatMap((each) =>
-            each.kind === "approval" ? [each.memberId] : [],
-          );
-          return { ...wire, approvers };
+          const approvals = (wire.requirements ?? []).filter((each) => each.kind === "approval");
+          return { ...wire, approvals };
         })
     : [];
 
@@ -844,7 +844,8 @@ export function wiresOfRow(sql: SqlStorage, table: "rooms" | "cards" | "members"
         );
   const ids = new Set(own.toArray().map((row) => row.id));
   if (table === "members")
-    for (const wire of extendedWires(sql)) if (wire.approvers.includes(id as MemberId)) ids.add(wire.id);
+    for (const wire of extendedWires(sql))
+      if (wire.approvals.some((each) => each.memberId === id)) ids.add(wire.id);
   return [...ids];
 }
 

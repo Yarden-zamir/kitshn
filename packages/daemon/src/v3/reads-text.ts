@@ -1,6 +1,7 @@
 // The terminal text of `kitshn state`, `kitshn plugins` and `kitshn inspect`: short, aligned lines that an agent or a
 // person scans without the JSON. `--json` prints the op answer instead.
 import type { Diagnostics, PluginsList, StateSummary } from "@kitshn/edge/reads";
+import { approverText } from "@kitshn/core/client";
 import { nameWithId, safeText } from "kitshn/v3";
 
 type Wire = StateSummary["rooms"][number]["wires"][number];
@@ -13,12 +14,15 @@ type Job = Extract<Diagnostics, { scope: "card" }>["jobs"][number];
 const time = (at: number) => new Date(at).toISOString().slice(0, 16).replace("T", " ");
 const label = (name: string) => name.padEnd(11);
 
+const asksText = ({ asks, self }: Pick<Wire, "asks" | "self">, members: ReadonlyMap<string, string>) =>
+  asks === null ? "" : ` asks ${approverText(nameWithId(members.get(asks), asks), self)}`;
+
 function wireText(wire: Wire, members: ReadonlyMap<string, string>): string {
   return [
     `${safeText(wire.whoName || wire.who)} ${wire.level}`,
     wire.ops === null ? "" : ` (${wire.ops.join(", ")})`,
     wire.needsPasskey ? " passkey" : "",
-    wire.asks === null ? "" : ` asks ${nameWithId(members.get(wire.asks), wire.asks)}`,
+    asksText(wire, members),
     wire.endsAt === null ? "" : ` until ${time(wire.endsAt)}`,
   ].join("");
 }
@@ -173,7 +177,7 @@ export function diagnosticsText(diagnosis: Diagnostics): string {
       "grants",
       card.grants.map(
         (grant) =>
-          `${safeText(grant.name || grant.leafId)} (${grant.verifier}) ${grant.level}${grant.ops === null ? "" : ` (${grant.ops.join(", ")})`}${grant.asks === null ? "" : ` asks ${nameWithId(members.get(grant.asks), grant.asks)}`} via ${nameWithId(targets.get(grant.on), grant.on)}`,
+          `${safeText(grant.name || grant.leafId)} (${grant.verifier}) ${grant.level}${grant.ops === null ? "" : ` (${grant.ops.join(", ")})`}${asksText(grant, members)} via ${nameWithId(targets.get(grant.on), grant.on)}`,
       ),
     );
     section(lines, "cloudflare", diagnosis.cloudflare.map(cfText));

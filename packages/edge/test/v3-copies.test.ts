@@ -160,6 +160,7 @@ const OPS = [
   ["copies.make", {}],
   ["copies.read", { name: "2026-12-22T03-00-00-000Z-daily.json" }],
   ["copies.recovery_key", {}],
+  ["copies.keep_on", { cardId: null }],
 ] as const;
 
 describe("who gets a copy or the key", () => {
@@ -183,6 +184,16 @@ describe("who gets a copy or the key", () => {
           },
         });
     expect(await inDb(object, (sql) => sql.exec("SELECT id FROM asks").toArray())).toEqual([]);
+  });
+
+  it("copies.machines: only an owner reads who could read the files on a machine", async () => {
+    const object = await seed();
+    expect(await op(object, "ana", "copies.machines", {}, {})).toEqual({ ok: true, data: { machines: [] } });
+    for (const who of ["bob", "agent", "ci", "eve"] as const)
+      expect(await op(object, who, "copies.machines"), who).toMatchObject({
+        ok: false,
+        error: { code: "refused", message: "Only an owner of kitshn reads this." },
+      });
   });
 
   it("works while kitshn is paused", async () => {
@@ -255,7 +266,7 @@ describe("who gets a copy or the key", () => {
           revision: identitySnapshot(sql).revision,
           wires: [
             owns("bob", [{ kind: "verification", methods: ["access-passkey"], maxAgeMs: 60_000 }]),
-            owns("eve", [{ kind: "approval", memberId: "ana" as never }]),
+            owns("eve", [{ kind: "approval", memberId: "ana" as never, self: true }]),
           ],
         },
         { extendedWrites: true, supported: () => true, authorize: () => true },
@@ -302,6 +313,7 @@ describe("the daily copy", () => {
       last: { at: NOW, bytes: first!.bytes.length, unknown: [] },
       problem: null,
       keySeen: false,
+      machine: null,
     });
     const quiet = await inDb(object, (sql) => store.totalChanges(sql));
     await daily(object, NOW + DAY);

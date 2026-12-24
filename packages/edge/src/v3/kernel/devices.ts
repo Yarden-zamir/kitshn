@@ -337,7 +337,9 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
           if (leaf === undefined) throw new PluginError("not-found", `No member ${input.memberId}.`);
           if (leaf.kind !== "leaf" || leaf.verifier !== "token")
             throw new PluginError("invalid", `Member ${input.memberId} is no token.`);
-          const approves = approvedWires(sql, graph).filter((wire) => wire.approvers.includes(leafId));
+          const approves = approvedWires(sql, graph).filter((wire) =>
+            wire.approvals.some((each) => each.memberId === leafId),
+          );
           if (approves.length > 0)
             throw new PluginError(
               "invalid",

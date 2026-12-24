@@ -1,14 +1,29 @@
 // The copies of the installation (copy.ts) that kitshn keeps in its own bucket: one a day if something changed, and one
 // before a new version changes the form of the stored data. Copies older than 30 days go, but never the newest.
 // Nothing here may stop a start or the alarm: a bucket that fails or hangs only leaves a note for Settings.
-import { ACCESS_WINDOW_MS, checkK105, utcTime, type MemberId } from "@kitshn/core";
-import type { ReturnedCopy } from "@kitshn/core/client";
+import { ACCESS_WINDOW_MS, checkK105, utcTime, type CardId, type MemberId } from "@kitshn/core";
+import { COPIES_ON_MACHINE, type CopiesForMachine, type ReturnedCopy } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
+import { createHash } from "node:crypto";
 import * as store from "../db/store.ts";
-import { callOp, PluginError, type OpContext, type Plugin } from "../plugins/contract.ts";
+import { callOp, CardIdSchema, PluginError, type OpContext, type Plugin } from "../plugins/contract.ts";
 import { ReturnedCopyView, type InstallationRead } from "../shared/reads.ts";
 import { captureCopy, CopyError, sealCopy, type Captured, type CopyOrigin } from "./copy.ts";
 import { loadGraph } from "./graph.ts";
+import {
+  choose,
+  copiesMachine,
+  getsCopies,
+  installationId,
+  machineConnected,
+  machineSaid,
+  machineState,
+  machinesToChoose,
+  newestThere,
+  type MachineLive,
+  type MachineSays,
+} from "./machine-copies.ts";
+import { pauseModeOf } from "./op.ts";
 
 export const COPIES_PREFIX = "installation-copies/";
 export const COPIES_KEPT_MS = 30 * 24 * 60 * 60 * 1000;
@@ -18,6 +33,10 @@ export const COPY_WAIT_MS = 10_000;
 const UNKNOWN_SHOWN = 20;
 const STATE_KEY = "installation_copy";
 export const RECOVERY_KEY_SEEN = "recovery_key_seen";
+/** With each file in the bucket, so that the machine can check what arrived. */
+const SHA256 = "sha256";
+/** Which kitshn made the file. After a return, the bucket also holds the state of another one that was there before. */
+const MADE_BY = "installation";
 
 export type CopyBucket = Pick<R2Bucket, "put" | "get" | "list" | "delete">;
 
@@ -28,7 +47,7 @@ const Name = Schema.String.check(
   Schema.isPattern(/^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-(daily|update|asked|return)\.json$/),
 );
 const isName = Schema.is(Name);
-const nameOf = (at: number, reason: Reason) =>
+const fileName = (at: number, reason: Reason) =>
   `${new Date(at).toISOString().replace(/[:.]/g, "-")}-${reason}.json`;
 const timeOf = (name: string) =>
   Date.parse(name.replace(/T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z.*$/, "T$1:$2:$3.$4Z"));
@@ -36,7 +55,7 @@ const timeOf = (name: string) =>
 function made(name: string): Pick<StoredCopy, "at" | "reason"> | null {
   const at = timeOf(name);
   const reason = REASONS.find((each) => name.endsWith(`-${each}.json`));
-  return reason && Number.isFinite(at) && nameOf(at, reason) === name ? { at, reason } : null;
+  return reason && Number.isFinite(at) && fileName(at, reason) === name ? { at, reason } : null;
 }
 
 const StoredCopy = Schema.Struct({
@@ -54,6 +73,8 @@ const State = Schema.Struct({
       unknown: Schema.Array(Schema.String),
     }),
   ),
+  /** The first copy since the newest one on the chosen machine, as it was when kitshn made the last copy. */
+  lacks: Schema.optionalKey(Schema.Number),
   problem: Schema.NullOr(
     Schema.Struct({
       at: Schema.Number,
@@ -65,7 +86,24 @@ const State = Schema.Struct({
   ),
 });
 type State = typeof State.Type;
+/** A copy of this kitshn, with the ID that stands in it. */
+type OwnCopy = Captured & { readonly installation: string };
 const decodeState = Schema.decodeUnknownOption(Schema.fromJsonString(State));
+
+const MachineToChoose = Schema.Struct({
+  cardId: CardIdSchema,
+  name: Schema.String,
+  /** Why nobody can choose it now, or null. */
+  cannot: Schema.NullOr(Schema.Literals(["offline", "old-program"])),
+  /** Everybody whom a share lets run commands there. `asks`: only after somebody else approves it. */
+  readers: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      kind: Schema.Literals(["everybody", "group", "machine", "member"]),
+      asks: Schema.Boolean,
+    }),
+  ),
+});
 
 export interface CopiesSource {
   sql(): SqlStorage;
@@ -81,6 +119,10 @@ export interface CopiesSource {
   record(memberId: MemberId, did: string): void;
   /** Tells every owner on their devices what one of them did. */
   tellOwners(memberId: MemberId, did: string): void;
+  /** What the connection of a machine says, or null for an offline one. */
+  live(cardId: CardId): MachineLive | null;
+  /** Tells a machine that there are copies for it. */
+  wake(cardId: CardId): void;
 }
 
 /** The answer of the bucket, or an error after `COPY_WAIT_MS`. */
@@ -138,14 +180,21 @@ export class Copies {
     at: number,
     beforeUpdate = this.state().problem?.beforeUpdate ?? false,
   ): void {
-    const { last, problem } = this.state();
+    const { problem, ...state } = this.state();
     const since = problem?.since ?? problem?.at ?? at;
-    this.write({ last, problem: { at, since, beforeUpdate, message } });
+    this.write({ ...state, problem: { at, since, beforeUpdate, message } });
+  }
+
+  private capture(): OwnCopy {
+    const sql = this.source.sql();
+    // Before the read, so that the copy holds it.
+    const installation = installationId(sql);
+    return { ...captureCopy(sql, this.source.origin()), installation };
   }
 
   /** Seals and stores a captured copy. A write that ends after the wait still counts. */
   private async keep(
-    captured: Captured,
+    captured: OwnCopy,
     reason: Reason,
     at: number,
     waitMs = COPY_WAIT_MS,
@@ -154,18 +203,22 @@ export class Copies {
     if (needs === null) throw new CopyError("This kitshn has no storage or no recovery key.");
     const chunks = await sealCopy(captured, needs.masterKey, at);
     const bytes = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
-    const copy = { name: nameOf(at, reason), at, bytes, reason };
+    const copy = { name: fileName(at, reason), at, bytes, reason };
+    const sha256 = createHash("sha256");
+    for (const chunk of chunks) sha256.update(chunk);
     // The start of the object holds back the events that a stream waits for, so a copy during a start goes as a whole.
     const body = reason === "return" ? new Blob([...chunks]) : streamOf(chunks, bytes);
     const stored = needs.bucket
       .put(COPIES_PREFIX + copy.name, body, {
         httpMetadata: { contentType: "application/json" },
+        customMetadata: { [SHA256]: sha256.digest("hex"), [MADE_BY]: captured.installation },
       })
       .then(() => {
         // One that took long can end after a newer one, or after a newer one failed.
-        const { last, problem } = this.state();
+        const { last, problem, lacks } = this.state();
         if (last !== null && last.at > at) return;
         this.write({
+          lacks: lacks !== undefined && lacks > this.newestThere() ? lacks : at,
           last: {
             ...copy,
             digest: captured.digest,
@@ -173,7 +226,8 @@ export class Copies {
           },
           problem: problem !== null && problem.at > at ? { ...problem, since: problem.at } : null,
         });
-      });
+      })
+      .then(() => this.wakeMachine());
     await within(stored, waitMs);
     return copy;
   }
@@ -192,7 +246,7 @@ export class Copies {
         sql.exec("SELECT 1 FROM members WHERE verifier != 'everyone' LIMIT 1").toArray().length === 0
       )
         return null;
-      const captured = captureCopy(sql, this.source.origin());
+      const captured = this.capture();
       return () => {
         const at = Date.now();
         try {
@@ -215,7 +269,7 @@ export class Copies {
   /** The present state, just before an older copy takes its place. Its name, once it is in the bucket. */
   async beforeReturn(waitMs: number): Promise<string> {
     try {
-      const captured = captureCopy(this.source.sql(), this.source.origin());
+      const captured = this.capture();
       return (await this.keep(captured, "return", Date.now(), waitMs)).name;
     } catch (error) {
       throw new CopyError(`No copy of the present state: ${String(error)}`, "safety-copy");
@@ -237,11 +291,11 @@ export class Copies {
     if (needs === null) return;
     try {
       const copies = await within(this.stored(needs.bucket));
-      const captured = captureCopy(this.source.sql(), this.source.origin());
+      const captured = this.capture();
       const { last, problem } = this.state();
       const kept = last !== null && copies.some(({ name }) => name === last.name);
       if (!kept || last.digest !== captured.digest) await this.keep(captured, "daily", now);
-      else if (problem !== null) this.write({ last, problem: null });
+      else if (problem !== null) this.write({ ...this.state(), problem: null });
       // Without a new copy the newest of the list stays, however old it is.
       const old = copies.slice(kept && last.digest === captured.digest ? 1 : 0);
       // The bucket takes 1,000 names in one call.
@@ -254,15 +308,29 @@ export class Copies {
   }
 
   /** The copies in the bucket, the newest first. */
-  private async stored(bucket: CopyBucket): Promise<StoredCopy[]> {
-    const found: StoredCopy[] = [];
+  private async stored(bucket: CopyBucket) {
+    const found: (StoredCopy & {
+      readonly sha256: string | undefined;
+      readonly installation: string | undefined;
+    })[] = [];
     let cursor: string | undefined;
     do {
-      const page = await bucket.list({ prefix: COPIES_PREFIX, ...(cursor === undefined ? {} : { cursor }) });
-      for (const { key, size } of page.objects) {
+      const page = await bucket.list({
+        prefix: COPIES_PREFIX,
+        include: ["customMetadata"],
+        ...(cursor === undefined ? {} : { cursor }),
+      });
+      for (const { key, size, customMetadata } of page.objects) {
         const name = key.slice(COPIES_PREFIX.length);
         const by = made(name);
-        if (by !== null) found.push({ name, bytes: size, ...by });
+        if (by !== null)
+          found.push({
+            name,
+            bytes: size,
+            ...by,
+            sha256: customMetadata?.[SHA256],
+            installation: customMetadata?.[MADE_BY],
+          });
       }
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor !== undefined);
@@ -278,7 +346,79 @@ export class Copies {
       last: last && { at: last.at, bytes: last.bytes, unknown: last.unknown },
       problem: problem && { ...problem, since: problem.since ?? problem.at },
       keySeen: store.getMeta(this.source.sql(), RECOVERY_KEY_SEEN) !== null,
+      machine: this.machine(),
     };
+  }
+
+  // ── The one machine that also keeps them ──────────────────────────────────
+
+  /** When kitshn made the newest copy on the machine. */
+  private newestThere(): number {
+    const name = newestThere(this.source.sql());
+    return (name === null ? null : made(name)?.at) ?? 0;
+  }
+
+  private machine(): InstallationRead["copies"]["machine"] {
+    const sql = this.source.sql();
+    const machine = machineState(sql, loadGraph(sql), (cardId) => this.source.live(cardId));
+    if (machine === null) return null;
+    const newest = this.newestThere();
+    const { last, lacks } = this.state();
+    return {
+      ...machine,
+      newest: newest || null,
+      // During a Pause no copy leaves, so the machine can do nothing about it.
+      lacksSince:
+        last === null || last.at <= newest || pauseModeOf(sql) !== "off"
+          ? null
+          : lacks !== undefined && lacks > newest
+            ? lacks
+            : last.at,
+    };
+  }
+
+  /** Tells the chosen machine to look, when it gets copies now. */
+  wakeMachine(): void {
+    try {
+      const sql = this.source.sql();
+      const cardId = copiesMachine(sql, loadGraph(sql));
+      if (cardId !== null) this.source.wake(cardId);
+    } catch (error) {
+      // The copy itself is safe, and the machine also looks when it connects.
+      console.error("v3 the machine does not know yet that there is a new copy", error);
+    }
+  }
+
+  machineConnected(cardId: CardId, computer: string | undefined): void {
+    const sql = this.source.sql();
+    const graph = loadGraph(sql);
+    machineConnected(sql, graph, cardId, computer);
+    if (copiesMachine(sql, graph) === cardId) this.source.wake(cardId);
+  }
+
+  machineSaid(cardId: CardId, says: MachineSays): void {
+    const sql = this.source.sql();
+    machineSaid(sql, loadGraph(sql), cardId, says);
+  }
+
+  /** Whether the machine of this login gets copies now. */
+  servesMachine(clientId: string): boolean {
+    const sql = this.source.sql();
+    return getsCopies(sql, loadGraph(sql), clientId);
+  }
+
+  /** The copies for the chosen machine, the newest first. null: this login gets none. */
+  async forMachine(clientId: string): Promise<CopiesForMachine | null> {
+    const bucket = this.source.bucket();
+    if (bucket === null || !this.servesMachine(clientId)) return null;
+    const stored = await within(this.stored(bucket));
+    if (!this.servesMachine(clientId)) return null;
+    const installation = installationId(this.source.sql());
+    const copies = stored.flatMap(({ name, bytes, sha256, installation: madeBy }) =>
+      // The machine takes no file that it cannot check. A copy from before this rule has no sum.
+      sha256 === undefined || madeBy !== installation ? [] : [{ name, bytes, sha256 }],
+    );
+    return { installation, copies: copies.slice(0, COPIES_ON_MACHINE) };
   }
 
   /** The file of a `copies.read` that ran. */
@@ -316,6 +456,12 @@ export class Copies {
         throw new PluginError("passkey", "Confirm with your passkey first. This works only on /op/passkey/.");
       return caller.memberId;
     };
+    /** Only an owner, on the plain login: it opens no copy. */
+    const reader = ({ caller, authorized }: OpContext) => {
+      const owners = checkK105(loadGraph(sql), Date.now());
+      if (authorized?.() === false || !owners.ok || !owners.owners.includes(caller.memberId))
+        throw new PluginError("refused", "Only an owner of kitshn reads this.");
+    };
     const bucket = () => {
       const found = this.source.bucket();
       if (found === null) throw new PluginError("offline", "This kitshn has no storage for copies.");
@@ -340,6 +486,68 @@ export class Copies {
     return {
       kind: "copies",
       ops: {
+        machines: callOp({
+          description:
+            "List the machines that can also keep the copies of kitshn, with everybody who can run commands there and so read the files. Only an owner can call it.",
+          input: Schema.Struct({}),
+          output: Schema.Struct({ machines: Schema.Array(MachineToChoose) }),
+          level: "control",
+          read: "caller",
+          requires: () => [],
+          run: async (context) => {
+            reader(context);
+            return { machines: machinesToChoose(loadGraph(sql), Date.now(), (id) => this.source.live(id)) };
+          },
+        }),
+        keep_on: callOp({
+          ...inPerson,
+          description:
+            "Also keep the copies of this installation on one machine of kitshn. cardId null stops it and deletes nothing. Everybody who can run commands on that machine can read the files. Only an owner in person with a fresh passkey can call it. Every owner hears of it.",
+          input: Schema.Struct({ cardId: Schema.NullOr(CardIdSchema) }),
+          output: Schema.Struct({ cardId: Schema.NullOr(CardIdSchema) }),
+          run: async (context, { cardId }) => {
+            const memberId = owner(context);
+            const graph = loadGraph(sql);
+            let name = this.machine()?.name ?? "a machine that is gone";
+            if (cardId !== null) {
+              if (this.needs() === null)
+                throw new PluginError("offline", "This kitshn can make no copies yet.");
+              const machine = machinesToChoose(graph, Date.now(), (id) => this.source.live(id)).find(
+                (each) => each.cardId === cardId,
+              );
+              if (machine === undefined) throw new PluginError("not-found", `No machine ${cardId}.`);
+              if (machine.cannot !== null)
+                throw new PluginError(
+                  machine.cannot === "offline" ? "offline" : "invalid",
+                  machine.cannot === "offline"
+                    ? `${machine.name} is offline. Turn it on first.`
+                    : `kitshn on ${machine.name} is too old for this. Update it first.`,
+                );
+              name = machine.name;
+            }
+            if (!choose(sql, graph, cardId)) return { cardId };
+            const stops = cardId === null;
+            this.source.record(
+              memberId,
+              `${stops ? "Stopped keeping" : "Keeps"} the copies of this kitshn on ${name}`,
+            );
+            this.source.tellOwners(
+              memberId,
+              `${stops ? "stopped keeping" : "keeps"} the copies of this kitshn on ${name}`,
+            );
+            if (!stops) {
+              this.wakeMachine();
+              // This one also holds the choice, and it has a sum when the older ones have none.
+              const at = Date.now();
+              this.source.background(
+                (async () => void (await this.keep(this.capture(), "asked", at)))().catch((error: unknown) =>
+                  this.failed(error, at),
+                ),
+              );
+            }
+            return { cardId };
+          },
+        }),
         returned: callOp({
           description:
             "Read what a copy brought back. Before Resume: who comes back and who controls everything, for the owners that the installer named. Before and after it: what each machine, Action, secret and Site still needs. null: nothing waits and nothing is left. Only an owner can call it.",
@@ -348,10 +556,8 @@ export class Copies {
           level: "control",
           read: "caller",
           requires: () => [],
-          run: async ({ caller, authorized }) => {
-            const owners = checkK105(loadGraph(sql), Date.now());
-            if (authorized?.() === false || !owners.ok || !owners.owners.includes(caller.memberId))
-              throw new PluginError("refused", "Only an owner of kitshn reads this.");
+          run: async (context) => {
+            reader(context);
             return { returned: returned() };
           },
         }),
@@ -365,7 +571,7 @@ export class Copies {
             owner(context);
             const copies = await reached(this.stored(bucket()));
             owner(context);
-            return { copies };
+            return { copies: copies.map(({ name, at, bytes, reason }) => ({ name, at, bytes, reason })) };
           },
         }),
         make: callOp({
@@ -377,9 +583,7 @@ export class Copies {
           run: async (context) => {
             const memberId = owner(context);
             bucket();
-            const copy = await reached(
-              (async () => this.keep(captureCopy(sql, this.source.origin()), "asked", Date.now()))(),
-            );
+            const copy = await reached((async () => this.keep(this.capture(), "asked", Date.now()))());
             this.source.record(memberId, "Made a copy of this kitshn");
             return copy;
           },

@@ -319,11 +319,11 @@ const opsHold = (ops: Wire["ops"], other: Wire["ops"]) =>
   ops === null ||
   (other !== null && other.every((op) => ops.some((pattern) => opPatternCovers(pattern, op))));
 
-/** Whether the grant of `wire` gives at least what the grant of `other` gives: ops, passkey, approver and end. */
+/** Whether the grant of `wire` gives at least what the grant of `other` gives: ops, passkey, approver, own requests and end. */
 export const atLeastAsWide = (wire: Wire, other: Wire) =>
   opsHold(wire.ops, other.ops) &&
   (!wire.needsPasskey || other.needsPasskey) &&
-  (wire.asks === null || wire.asks === other.asks) &&
+  (wire.asks === null || (wire.asks === other.asks && (wire.self !== false || other.self === false))) &&
   (wire.endsAt === null || (other.endsAt !== null && wire.endsAt >= other.endsAt));
 
 /** Whether the grants of `wires` together give at least what those of `others` give. */

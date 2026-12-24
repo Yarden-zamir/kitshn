@@ -274,6 +274,8 @@ export interface ConnectionDeps {
   };
   /** Protocol 4.2: pulls the offline drops of this machine (drops.ts). Missing: the daemon pulls none. */
   readonly drops?: { ready(): void };
+  /** Protocol 4.11: looks for new copies of kitshn (copies.ts). Missing: the daemon keeps none. */
+  readonly copies?: { ready(): void };
   /** Protocol 4.6: active plugin-reported card issues for `card-issue-sync` on reconnect; null skips syncing during startup grace. */
   readonly cardIssues?: () => Readonly<Record<CardId, readonly CardIssue[]>> | null;
   /**
@@ -718,6 +720,9 @@ export class Connection {
         return;
       case "drops.ready":
         deps.drops?.ready();
+        return;
+      case "copies.ready":
+        deps.copies?.ready();
         return;
       case "events":
         deps.events?.(message);

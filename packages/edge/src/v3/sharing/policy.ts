@@ -32,10 +32,10 @@ import {
   type AskLine,
 } from "@kitshn/core";
 import { toPolicyWire, type identitySnapshot } from "../db/identity-store.ts";
-import { allow, wellFormed, type Sessions } from "../identity/session.ts";
+import { allow, Refused, wellFormed, type Sessions } from "../identity/session.ts";
 import { askNames } from "../kernel/ask-names.ts";
 import { classified, fingerprint } from "../kernel/asks.ts";
-import { answerable } from "../kernel/changes.ts";
+import { answerable, type Approval } from "../kernel/changes.ts";
 import { ordinaryGraph } from "../kernel/graph.ts";
 import { onTopRoom } from "../kernel/state.ts";
 import type { Kernel } from "../requests/adapter.ts";
@@ -122,7 +122,7 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
   const problem = signedInWireProblem(graph, { ...scope, asks: null, needsPasskey: conditions.length > 0 });
   allow(problem === null, { reason: "not-for-sign-in", problem: problem! });
   const leaves = eligible(w.who, "cannot-hold");
-  const approvals: MemberId[] = [];
+  const approvals: Approval[] = [];
   const { settings } = next.source;
   for (const row of conditions) {
     switch (row.kind) {
@@ -156,7 +156,7 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
           reason: "cannot-approve",
           who: row.memberId,
         });
-        approvals.push(row.memberId);
+        approvals.push(row);
         break;
       case "signed-check":
         allow(
@@ -173,7 +173,19 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
         );
     }
   }
-  allow(answerable(graph, leaves, approvals), { reason: "nobody-can-approve", approvers: approvals });
+  if (!answerable(graph, leaves, approvals)) {
+    // The choice alone can stand in the way, and then the advice is another one.
+    const anyway = answerable(
+      graph,
+      leaves,
+      approvals.map((row) => ({ ...row, self: true })),
+    );
+    const theirs = approvals.filter(({ self }) => !anyway || !self);
+    throw new Refused({
+      reason: anyway ? "only-they-can-approve" : "nobody-can-approve",
+      approvers: theirs.map(({ memberId }) => memberId),
+    });
+  }
   return leaves;
 }
 const list = (items: string[]) => items.sort().join(", ") || "none";

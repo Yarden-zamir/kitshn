@@ -108,6 +108,8 @@ export function grantChanges(graph: Graph, was: Wire, is: Wire): string[] {
           ? `no longer asks ${name(was.asks)}`
           : `asked ${name(was.asks)} before`,
     );
+  if (was.asks === is.asks && was.self !== is.self)
+    changes.push(is.self === false ? "never for their own request now" : "also for their own request now");
   if (was.needsPasskey !== is.needsPasskey) changes.push(is.needsPasskey ? "new passkey" : "no passkey now");
   if (was.endsAt !== is.endsAt)
     changes.push(

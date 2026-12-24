@@ -15,7 +15,7 @@ async function show(read: Partial<InstallationRead> | Error, runtime: Partial<Ru
   const { panels } = demoRoomsSource({ latencyMs: 0, live: false });
   const plugins = await panels.plugins();
   const onBackups = vi.fn();
-  const copies = { missing: null, last: null, problem: null, keySeen: false };
+  const copies = { missing: null, last: null, problem: null, keySeen: false, machine: null };
   render(
     <InstallationSection
       source={{

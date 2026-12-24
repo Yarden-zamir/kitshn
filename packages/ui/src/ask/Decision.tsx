@@ -89,6 +89,8 @@ export interface DecisionProps {
   readonly progress?: { readonly done: number; readonly total: number };
   /** Why Approve cannot work yet. Details open on it. */
   readonly blocked?: string | null;
+  /** Why this person can never approve it. The bar then has no Approve, and nothing to read first. */
+  readonly cannotApprove?: string | undefined;
   readonly notice?: ReactNode;
   readonly actions: readonly DecisionAction[];
   /** Takes the place of the buttons: sent, decided, expired or changed. `key` names the state. */
@@ -168,7 +170,7 @@ function useSettled(offer: string, arriving: boolean) {
 }
 
 export function Decision(props: DecisionProps) {
-  const { arriving = false, who, title, pills, details, blocked, outcome, progress } = props;
+  const { arriving = false, who, title, pills, details, blocked, cannotApprove, outcome, progress } = props;
   const musts = merged(props.musts ?? []);
   const changes = props.changes ?? [];
   const body = useRef<HTMLDivElement>(null);
@@ -176,7 +178,7 @@ export function Decision(props: DecisionProps) {
   const result = useRef<HTMLDivElement>(null);
   const [detailsOpen, setDetailsOpen] = useState(Boolean(blocked));
   const { unread, measured, readOn } = useReading(body, musts);
-  const showUnread = unread && measured;
+  const showUnread = unread && measured && !cannotApprove;
 
   const offer = outcome?.key ?? "decide";
   const rested = useSettled(offer, arriving);
@@ -195,6 +197,7 @@ export function Decision(props: DecisionProps) {
     if (blocked) setDetailsOpen(true);
   }, [Boolean(blocked)]);
 
+  const actions = cannotApprove ? props.actions.filter((action) => !action.needsReading) : props.actions;
   // It stays after your own approval, while the request waits for the others.
   const shared = progress && progress.total > 1 ? progress : null;
   const lines = musts
@@ -327,9 +330,9 @@ export function Decision(props: DecisionProps) {
                 </Button>
               </div>
             )}
-            {blocked && (
+            {(cannotApprove ?? blocked) && (
               <p className="decision-unread" role="note">
-                {blocked}
+                {cannotApprove ?? blocked}
               </p>
             )}
             {(props.counts !== null || shared) && (
@@ -349,7 +352,7 @@ export function Decision(props: DecisionProps) {
               </div>
             )}
             <div className="decision-actions">
-              {props.actions.map((action, index) => (
+              {actions.map((action, index) => (
                 <Button
                   key={index}
                   variant={action.variant ?? "default"}

@@ -39,6 +39,7 @@ import {
 import { cardTitle, combinedRequirements, omittedWires, wholeGraph } from "./graph.ts";
 import { identitySwitchedOn } from "./identity-switch.ts";
 import { retireMachine } from "./join.ts";
+import { KEPT_CHOICE } from "./machine-copies.ts";
 import { PAUSE_MODE_KEY } from "./op.ts";
 import { OWNERS_SET_ID } from "./owners.ts";
 import { activeSiteRevision, reserveSite, revisionPrefix, siteHeads } from "./release-store.ts";
@@ -543,7 +544,7 @@ function clear(sql: SqlStorage): void {
 
 /**
  * What the running kitshn knows better than its older copy: which objects it holds in Cloudflare, the credentials of its
- * machines, and the keys that it made for itself. With the objects, the next run of the reconciler removes what was made
+ * machines, which of them keeps its copies, and the keys that it made for itself. With the objects, the next run of the reconciler removes what was made
  * after the copy, and nothing of it stays open.
  */
 const KEPT_KINDS = [
@@ -559,6 +560,7 @@ const KEPT_META = [
   "publishing_zones",
   "push_vapid_jwk",
   RECOVERY_KEY_SEEN,
+  ...KEPT_CHOICE,
 ] as const satisfies readonly MetaKey[];
 /** Kept only when the copy has none: the copy brings the blocked visitors, and their IDs belong to its own key. */
 const VISITOR_KEY = "site_visitor_key" satisfies MetaKey;
@@ -614,7 +616,9 @@ function giveBack(sql: SqlStorage, kept: Kept, before: string, now: number): voi
   const { rows, visitorKey, machines, sites } = kept;
   sql.exec("DELETE FROM cf_objects");
   sql.exec(`DELETE FROM plugin_kv WHERE plugin_kind IN (${sqlList(KEPT_KINDS)})`);
-  sql.exec(`DELETE FROM meta WHERE key IN ('publishing_zones', '${RECOVERY_KEY_SEEN}')`);
+  sql.exec(
+    `DELETE FROM meta WHERE key IN (${sqlList(["publishing_zones", RECOVERY_KEY_SEEN, ...KEPT_CHOICE])})`,
+  );
   for (const [table, list] of Object.entries(rows))
     for (const row of list) {
       const columns = Object.keys(row);

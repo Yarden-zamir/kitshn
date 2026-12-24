@@ -8,6 +8,7 @@ const refusal = (reason: string) =>
   ({
     reason,
     who,
+    approver: "Owners",
     approvers: [who],
     devices: ["trusted device"],
     passkey: null,

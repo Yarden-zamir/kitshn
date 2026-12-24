@@ -109,8 +109,11 @@ function Disown({
   readonly onKeep: () => void;
 }) {
   const [busy, wait] = useState(false);
+  // On a phone it opens below the fold.
+  const question = useRef<HTMLDivElement>(null);
+  useEffect(() => question.current?.scrollIntoView({ block: "nearest" }), []);
   return (
-    <div role="group" aria-label="This wasn’t me">
+    <div role="group" aria-label="This wasn’t me" ref={question}>
       <p>
         Close this request and sign out <RequestText value={device} />?
         {shared && " This signs you out here too, because both use the same Cloudflare sign-in."}

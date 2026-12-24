@@ -106,7 +106,16 @@ import {
 import { sqlAllowedRuns, sqlCards, sqlCfKv, sqlWorkerScriptOwners } from "./plugins/sql.ts";
 import { valuesPlugins } from "./plugins/stores.ts";
 import { cloudflareClient, tokenApi } from "./reconcile/client.ts";
-import { DEPLOY_SESSION_PATH, PASS_PARAM, SESSION_PATH, probeSession } from "@kitshn/core";
+import {
+  COPIES_PATH,
+  COPY_NAME,
+  DEPLOY_SESSION_PATH,
+  NO_COPIES_HEADER,
+  PASS_PARAM,
+  SESSION_PATH,
+  probeSession,
+} from "@kitshn/core";
+import { COPIES_PREFIX } from "./kernel/copies.ts";
 
 import { isRelease } from "../../../daemon/src/v3/protocol.ts";
 import { DAEMON_STAMP } from "./daemon-version.ts";
@@ -1538,6 +1547,48 @@ async function handleMachineDrops(
 }
 
 /**
+ * The copies of kitshn for the one machine that an owner chose: `GET /connect/copies` lists them and
+ * `GET /connect/copies/<name>` is one of them. The object decides by the service token, again right before the first
+ * byte. Any other login learns no name.
+ */
+async function handleMachineCopies(
+  request: Request,
+  env: V3Env,
+  stub: DurableObjectStub<ProductionKitshnV3>,
+  verify: Verify,
+  name: string,
+): Promise<Response> {
+  const identity = await verify(request);
+  if (identity === null) return text("Sign in with the machine's service token.", 401);
+  const refused = () => {
+    const answer = text("kitshn has no copies for this login.", 403);
+    answer.headers.set(NO_COPIES_HEADER, "1");
+    return answer;
+  };
+  if (identity.verifier !== "token") return refused();
+  if (request.method !== "GET") return text("Use GET.", 405);
+  if (name === "") {
+    const copies = await stub.machineCopies(identity.externalId);
+    return copies === null ? refused() : Response.json(copies, { headers: { "cache-control": "no-store" } });
+  }
+  if (!(await stub.servesCopies(identity.externalId))) return refused();
+  const object = COPY_NAME.test(name) ? await env.BUCKET?.get(COPIES_PREFIX + name) : null;
+  if (!(await stub.servesCopies(identity.externalId))) {
+    await object?.body.cancel();
+    return refused();
+  }
+  if (!object) return text("No such copy.", 404);
+  return new Response(object.body, {
+    headers: {
+      "content-type": "application/json",
+      "content-length": String(object.size),
+      "x-content-type-options": "nosniff",
+      "cache-control": "no-store",
+    },
+  });
+}
+
+/**
  * The headers of a WebSocket upgrade that the relay passes on. Every other header stays behind: the Access cookie, and
  * the `Authorization` of a GitHub Actions run.
  */
@@ -1889,6 +1940,8 @@ const routes = {
       return handleMachineBackups(request, env, stub, verify, url.pathname.slice(BACKUPS_ROUTE.length));
     if (url.pathname === DROPS_PATH || url.pathname.startsWith(`${DROPS_PATH}/`))
       return handleMachineDrops(request, env, stub, verify, url.pathname.slice(DROPS_PATH.length + 1));
+    if (url.pathname === COPIES_PATH || url.pathname.startsWith(`${COPIES_PATH}/`))
+      return handleMachineCopies(request, env, stub, verify, url.pathname.slice(COPIES_PATH.length + 1));
     const lease = fileLease(url.pathname);
     if (lease !== null) {
       const { SITE_DO: sites, BUCKET: bucket } = env;

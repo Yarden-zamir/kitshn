@@ -1,6 +1,7 @@
 import { effectiveAudience, type Audience, type Grant } from "./audience.ts";
 import { mayHoldDuty } from "./guest.ts";
 import {
+  EVERYONE_MEMBER_ID,
   asTarget,
   atLeast,
   callerLeaves,
@@ -9,10 +10,15 @@ import {
   opPatternCovers,
   targetKey,
   type Graph,
+  type LeafMember,
   type Level,
+  type Member,
   type MemberId,
+  principalOf,
 } from "./model.ts";
-import type { Requirement } from "./rule.ts";
+import type { CallRequest, Requirement } from "./rule.ts";
+
+const isLeaf = (member: Member): member is LeafMember => member.kind === "leaf";
 
 /** `op: null` is the full level, which only an `ops: null` Wire covers: `ops: ["*"]` covers every op, not the level. */
 const opsCover = (ops: readonly string[] | null, op: string | null) =>
@@ -50,9 +56,55 @@ export function ruleScope(
   };
 }
 
-/** Whether `leaf` answers for the approver `approval`. A guest can only confirm a request of their own (`access/guest`). */
-export function isApprover(graph: Graph, leaf: MemberId, approval: MemberId, caller: MemberId) {
-  if (leaf !== caller && !mayHoldDuty(getLeaf(graph, leaf))) return false;
+/**
+ * Whom this call can ask, for each of its requirements: the approvers of the shares that let this caller ask with the
+ * proof that they have, and whether one of those shares lets them approve it themselves. null: they need no approval.
+ */
+export const askable = (
+  graph: Graph,
+  { caller, passkey, requirements }: CallRequest,
+  now: number,
+): readonly (ReadonlyMap<MemberId, boolean> | null)[] =>
+  ruleScope(graph, requirements, now, passkey)
+    .candidates(caller)
+    .map((mine) => {
+      const approvers = new Map<MemberId, boolean>();
+      for (const { asks, self } of mine) {
+        if (asks === null) return null;
+        approvers.set(asks, approvers.get(asks) === true || self !== false);
+      }
+      return approvers;
+    });
+
+/**
+ * Whether `leaf` may give the approval of `approval`. For a request of their own, a person may only if `self` says so,
+ * and from a login of theirs, never from a token. A guest can only confirm a request of their own (`access/guest`).
+ */
+export function isApprover(
+  graph: Graph,
+  leaf: MemberId,
+  approval: MemberId,
+  caller: MemberId,
+  self: boolean,
+) {
+  const member = getLeaf(graph, leaf);
+  const own = principalOf(graph, leaf).id === principalOf(graph, caller).id;
+  if (own ? !self || member.verifier !== "person" : !mayHoldDuty(member)) return false;
   const members = leavesOf(graph, approval);
   return [...callerLeaves(graph, leaf)].some((id) => members.has(id));
+}
+
+/** Whether the choice `self` of this approver can matter for the people who get the share. */
+export function mayAskThemselves(graph: Graph, who: MemberId, approver: MemberId) {
+  // `everyone` stands for each login.
+  const loginsOf = (id: MemberId) => {
+    const leaves = leavesOf(graph, id);
+    return leaves.has(EVERYONE_MEMBER_ID)
+      ? [...graph.members.values()].filter(isLeaf)
+      : [...leaves].map((leaf) => getLeaf(graph, leaf));
+  };
+  const asking = new Set(loginsOf(who).map(({ id }) => principalOf(graph, id).id));
+  return loginsOf(approver).some(
+    ({ id, verifier }) => verifier === "person" && asking.has(principalOf(graph, id).id),
+  );
 }

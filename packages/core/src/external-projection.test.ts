@@ -25,7 +25,7 @@ function grant(key: string, who: string, ...requirements: WireRequirement[]): Po
 }
 describe("external Wire projection", () => {
   it.each([
-    { kind: "approval", memberId: M("bob") } as const,
+    { kind: "approval", memberId: M("bob"), self: true } as const,
     {
       kind: "signed-check",
       predicate: "ci",

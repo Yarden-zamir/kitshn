@@ -4,6 +4,7 @@ import { decodeOpInput } from "@kitshn/core";
 import {
   canonicalJson,
   legacyConditions,
+  approverText,
   normalizeWireRequirements,
   type PolicyWire,
   parseWireRequirements,
@@ -99,7 +100,7 @@ function conditions(w: Omit<Card["wires"][number], "id" | "targetKind" | "target
       ? parseWireRequirements(w.requirements).map((row) => {
           switch (row.kind) {
             case "approval":
-              return "approval by " + row.memberId;
+              return "approval by " + approverText(row.memberId, row.self);
             case "signed-check":
               return `signed check ${row.predicate} for ${row.subject} by ${row.issuers.join(" or ")} ${canonicalJson(row.parameters)}`;
             case "verification": {
@@ -115,7 +116,9 @@ function conditions(w: Omit<Card["wires"][number], "id" | "targetKind" | "target
           }
         })
       : [
-          w.asks ? "approval by " + w.asks : "no approver",
+          w.asks
+            ? "approval by " + approverText(w.asks, "self" in w && w.self === false ? false : undefined)
+            : "no approver",
           w.needsPasskey ? "passkey required" : "no passkey required",
         ];
   return [

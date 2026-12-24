@@ -83,6 +83,7 @@ import {
   speaksIdentityProjection,
   speaksPolicy,
   speaksContainment,
+  speaksCopies,
   speaksServiceActions,
   type PolicyView,
   speaksStats,
@@ -148,6 +149,7 @@ import {
   type StatsRuntime,
 } from "./stats.ts";
 import { gatewayRoutes, readRoutes } from "./gateway-routes.ts";
+import type { MachineLive, MachineSays } from "./machine-copies.ts";
 import type { MachineUpdate } from "./waits.ts";
 import { machineZoneRefusal, pauseModeOf } from "./op.ts";
 import {
@@ -483,6 +485,8 @@ interface Attachment {
    * passed, and its protocol chose the path.
    */
   readonly phase: "challenged" | "keyless" | "v3" | "legacy";
+  /** Protocol 4.11: what the machine said about the copies of kitshn. Missing: nothing since the last wake. */
+  readonly copies?: MachineSays;
   /** The protocol of the `answer`. Missing on a socket that hibernated before it was kept; it reads as 3.0. */
   readonly protocol?: string;
   readonly version: string | null;
@@ -713,7 +717,7 @@ const IN_DAEMON_JOB_KINDS: readonly JobKind[] = ["exec.ssh", "exec.forward", "po
 /** The `meta` key of the `bootId` that the daemon of a place sent last. */
 const bootKey = (placeId: CardId) => `daemon-boot:${placeId}` as const;
 /** The `meta` key of the `installation` that the daemon of a place sent last. */
-const installationKey = (placeId: CardId) => `daemon-installation:${placeId}` as const;
+export const installationKey = (placeId: CardId) => `daemon-installation:${placeId}` as const;
 
 /** A single statement fences graph writes and all other policy inputs, even after hibernation. */
 function policyEpoch(sql: SqlStorage) {
@@ -775,6 +779,12 @@ export class ConnectBridge {
     private readonly onCardIssues: (
       entries: readonly { readonly cardId: CardId; readonly added: readonly CardIssue[] }[],
     ) => void = () => {},
+    /** The copies of kitshn on the one chosen machine (machine-copies.ts). */
+    private readonly copies: {
+      /** A machine connected. `computer`: the ID that its daemon gave itself. */
+      connected(placeId: CardId, computer: string | undefined): void;
+      said(placeId: CardId, says: MachineSays): void;
+    } = { connected() {}, said() {} },
   ) {
     if (config.listAccessApps)
       this.machineAccess = new MachineAccess(this.ctx.storage.sql, config.listAccessApps, (read) => {
@@ -1202,8 +1212,16 @@ export class ConnectBridge {
           ...(message.update === undefined
             ? {}
             : { update: message.update && waitingSince(message.update, now) }),
+          ...(message.copies === undefined ? {} : { copies: message.copies }),
         });
         this.publishConnection(next);
+        // The daemon says it each minute, so only something new reads a row.
+        const { copies: said } = attachment;
+        if (
+          message.copies &&
+          (message.copies.newest !== said?.newest || message.copies.folder !== said?.folder)
+        )
+          this.copies.said(attachment.placeId, message.copies);
         return;
       }
       case "status": {
@@ -1226,6 +1244,8 @@ export class ConnectBridge {
         };
         keep(socket, { ...nextBase, plugins: fitAttachment(message.plugins) });
         this.booted(attachment.placeId, message.bootId, message.installation);
+        if (attachment.version === null && speaksCopies(attachment.protocol ?? ""))
+          this.copies.connected(attachment.placeId, message.installation);
         // The `place` sets follow the report; a change is a change of the map, so every tab reloads its Members.
         const facts = { os: message.os, ...message.facts };
         if (
@@ -2886,6 +2906,25 @@ export class ConnectBridge {
     if (connected === null || !speaksDrops(connected.attachment.protocol ?? "3.0.0")) return false;
     send(connected.socket, { type: "drops.ready" });
     return true;
+  }
+
+  /** Protocol 4.11: tells the chosen machine that there are copies of kitshn for it. What it said before is old then. */
+  wakeCopies(placeId: CardId): void {
+    const connected = this.socketOf(placeId);
+    if (connected === null || !speaksCopies(connected.attachment.protocol ?? "")) return;
+    const { copies: _, ...rest } = connected.attachment;
+    connected.socket.serializeAttachment(rest);
+    send(connected.socket, { type: "copies.ready" });
+  }
+
+  /** What the connection of a machine says about the copies of kitshn, or null for an offline one. */
+  copiesLive(placeId: CardId): MachineLive | null {
+    for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
+      const attachment = attachmentOf(socket);
+      if (socket.readyState === WebSocket.OPEN && attachment !== null && attachment.phase !== "challenged")
+        return { protocol: attachment.protocol ?? "", problem: attachment.copies?.problem };
+    }
+    return null;
   }
 
   /**

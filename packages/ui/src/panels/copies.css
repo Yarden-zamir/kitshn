@@ -29,3 +29,46 @@
     font-size: 0.9rem;
   }
 }
+
+/* The machine that also keeps the copies. */
+.copies-machine-buttons {
+  display: inline-flex;
+  gap: 8px;
+}
+/* Two buttons go below the words on a phone, because a problem needs more than a few of them. */
+.copies .row-line:has(.copies-machine-buttons) .row-hit {
+  flex-basis: 15rem;
+}
+.copies-dialog {
+  max-width: min(34rem, calc(100vw - 24px));
+}
+.copies-choose,
+.copies-machines,
+.copies-readers {
+  display: grid;
+  gap: 12px;
+}
+.copies-choose p,
+.copies-machines {
+  margin: 0;
+}
+.copies-machines {
+  padding: 0;
+  list-style: none;
+  gap: 8px;
+}
+.copies-machines > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 0.9rem;
+}
+.copies-dialog > .panel-foot {
+  flex-wrap: wrap;
+}
+.copies-failed {
+  flex: 1 0 100%;
+  margin: 0;
+  font-weight: 600;
+}

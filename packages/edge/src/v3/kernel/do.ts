@@ -107,7 +107,7 @@ import {
   previewOf,
   withHostnames,
 } from "@kitshn/core";
-import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
+import { ACCESS_WINDOW_MS, type CopiesForMachine } from "@kitshn/core/client";
 import { DurableObject } from "cloudflare:workers";
 import {
   ATTEST_HEADER,
@@ -176,7 +176,7 @@ import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
 import { releasePlugin } from "./release.ts";
 import { activeSiteRevision, pendingSiteRoutes, reserveSite } from "./release-store.ts";
 import { nextPrune, pruneSites } from "./site-prune.ts";
-import { askAudience, answersAsk, askUrl, askView, sha256Hex, decodeSpec } from "./asks.ts";
+import { askAudience, readsAsk, askUrl, askView, sha256Hex, decodeSpec } from "./asks.ts";
 import { answerableAsks, askState, callerAsks, endOf } from "./ask-state.ts";
 import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "./secrets.ts";
 import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
@@ -807,6 +807,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         const { targets, message } = ownersPush(sql, loadGraph(sql), memberId, did, Date.now());
         await this.deliverPush(targets, message, { urgency: "high", event: message.id });
       }),
+    live: (cardId) => this.bridge()?.copiesLive(cardId) ?? null,
+    wake: (cardId) => this.bridge()?.wakeCopies(cardId),
   });
   /** A copy of kitshn that comes back (return.ts). */
   private readonly returns = new Returns({
@@ -3192,6 +3194,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   }
                 });
               },
+              {
+                connected: (placeId, computer) => this.copies.machineConnected(placeId, computer),
+                said: (placeId, says) => this.copies.machineSaid(placeId, says),
+              },
             );
       // K-627: the first use after a wake. A socket that hibernated through a deploy sends no new `status`.
       this.connectOnce?.updateDaemons();
@@ -4492,6 +4498,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     for (const drop of stale) deleteDrop(sql, drop.id);
   }
 
+  /** RPC of the Worker (`GET /connect/copies`): the copies of kitshn, when the machine of `clientId` keeps them. */
+  machineCopies(clientId: string): Promise<CopiesForMachine | null> {
+    return this.usage.run("copies.machine", null, () => this.copies.forMachine(clientId));
+  }
+
+  /** RPC of the Worker (`GET /connect/copies/<name>`): whether this login still gets the copies of kitshn. */
+  servesCopies(clientId: string): boolean {
+    return this.usage.run("copies.machine", null, () => this.copies.servesMachine(clientId));
+  }
+
   /** RPC of the Worker (`GET /connect/drops`): the drops that wait for the machine of `clientId`, or null for none. */
   machineDrops(clientId: string): Promise<PendingDrop[] | null> {
     return this.usage.run("drops", null, () => this.machineDropsServed(clientId));
@@ -5361,7 +5377,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (
         ask === null ||
         memberId === EVERYONE_MEMBER_ID ||
-        (ask.caller !== memberId && !answersAsk(graph, ask, memberId, now))
+        (ask.caller !== memberId && !readsAsk(graph, ask, memberId, now))
       )
         return error(404, "not-found", "No such Ask.");
       const newer = newerRequest(sql, ask);
@@ -5371,7 +5387,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           machineStatus: (id) => this.machineStatus(id),
           ended: endOf(sql, graph, ask, decodeSpec(ask.spec), now, true),
           newer:
-            newer !== null && (newer.caller === memberId || answersAsk(graph, newer, memberId, now))
+            newer !== null && (newer.caller === memberId || readsAsk(graph, newer, memberId, now))
               ? newer.id
               : null,
         }),
@@ -5959,7 +5975,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       bridge
     )
       this.ctx.waitUntil(bridge.pushSubscriptions(loadGraph(this.ctx.storage.sql), Date.now()));
-    if (name === "pause.set") this.returned = awaitsResume(this.ctx.storage.sql);
+    if (name === "pause.set") {
+      this.returned = awaitsResume(this.ctx.storage.sql);
+      // No copy left during the Pause.
+      if (outcome.result.ok) this.copies.wakeMachine();
+    }
     const impact = this.impactOf(outcome.events);
     this.publish(outcome.events, impact);
     if (name === "files.delete") this.startPages();

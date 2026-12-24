@@ -142,6 +142,7 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "pause.set": ITSELF,
   "copies.make": ITSELF,
   "copies.recovery_key": ITSELF,
+  "copies.keep_on": ITSELF,
 
   // Change a machine.
   "machine.join": to("place"),
