@@ -144,7 +144,7 @@ type DeliveryRow = {
 /** An expected refusal of the engine, with the code of the `/op` answer. */
 export class EventError extends Error {
   constructor(
-    readonly code: "invalid" | "refused" | "not-found" | "paused",
+    readonly code: "invalid" | "refused" | "not-found" | "paused" | "budget",
     message: string,
   ) {
     super(message);
@@ -1173,7 +1173,7 @@ export class EventEngine {
         }),
       );
       throw new EventError(
-        "refused",
+        "budget",
         `kitshn wrote its ${EVENT_ROWS_PER_DAY} event rows of today (UTC), so it delivers no event until midnight UTC.`,
       );
     }
@@ -2009,7 +2009,8 @@ export class EventEngine {
   report(graph: Graph, placeId: CardId, runs: readonly ReportedRun[], now: number): ReportResult[] {
     if (this.rowsToday(now) + runs.length * ROWS_PER_DELIVERY > EVENT_ROWS_PER_DAY)
       throw new EventError(
-        "refused",
+        "budget",
+        // A daemon before 4.17 knows this refusal by the words "event rows of today".
         `kitshn wrote its ${EVENT_ROWS_PER_DAY} event rows of today (UTC), so it records no offline run until midnight UTC.`,
       );
     const results: ReportResult[] = [];

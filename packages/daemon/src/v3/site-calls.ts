@@ -15,7 +15,7 @@ import {
 } from "@kitshn/core/active-site";
 import { REQUEST_HEADER, type CardId } from "@kitshn/core/client";
 import type { MachineIdentity } from "./connect.ts";
-import { isTransient, type MachineOps } from "./machine-ops.ts";
+import { OpRefused, isTransient, type MachineOps } from "./machine-ops.ts";
 import { errorText } from "./run.ts";
 
 export interface SiteCalls {
@@ -122,7 +122,10 @@ export function siteCalls(
   };
 }
 
-/** Sends a new row or file of a Site as an event. kitshn refuses one for good when nobody can take it any more. */
+/**
+ * Sends a new row or file of a Site as an event. Only a refusal of kitshn itself ends it: an answer without a code comes
+ * from Access or from the daily limit of Cloudflare, so the event waits.
+ */
 export async function publishSubmission(
   ops: MachineOps,
   { id, siteId, cause, upload, collection, rowId }: SiteSubmission,
@@ -138,8 +141,8 @@ export async function publishSubmission(
       ...(cause && { causationId: cause.deliveryId }),
     });
   } catch (error) {
-    if (isTransient(error)) throw error;
-    if (errorText(error).includes("event rows of today")) return "budget";
+    if (isTransient(error) || !(error instanceof OpRefused) || error.code === null) throw error;
+    if (error.code === "budget") return "budget";
   }
   return "ack";
 }

@@ -299,12 +299,7 @@ describe("local events", () => {
       (op, input) => {
         if (op !== "deliveries.report") return { id: "x", deliveries: 0, skipped: 0 };
         const runs = (input as { runs: { subscriptionId: string }[] }).runs;
-        if (budgetSpent)
-          return refusal(
-            403,
-            "refused",
-            "kitshn wrote its 50000 event rows of today (UTC), so it records no offline run",
-          );
+        if (budgetSpent) return refusal(429, "budget", "Not today.");
         if (runs.some((run) => run.subscriptionId === "bad"))
           return refusal(400, "invalid", "a run of the report does not fit");
         return { results: runs.map(() => "recorded") };

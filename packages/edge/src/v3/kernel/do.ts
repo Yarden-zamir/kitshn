@@ -623,6 +623,7 @@ const STATUS: Record<OpError["code"], number> = {
   k105: 409,
   paused: 423,
   offline: 503,
+  budget: 429,
   "not-found": 404,
   internal: 500,
 };
@@ -1122,7 +1123,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return deliveries;
     } catch (publishError) {
       console.error(`v3 event ${type} of ${subject} not published`, publishError);
-      if (publishError instanceof EventError && publishError.code === "refused") return "budget";
+      if (publishError instanceof EventError && publishError.code === "budget") return "budget";
       if (type === "site.submitted" || type === "site.uploaded") throw publishError;
       return 0;
     }

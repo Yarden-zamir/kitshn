@@ -5,6 +5,7 @@ import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { putCard } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
+import { EVENT_ROWS_PER_DAY } from "../src/v3/kernel/pubsub.ts";
 import { secretsKey, writeSecret } from "../src/v3/kernel/secrets.ts";
 import type { SiteDO } from "../src/v3/site/do.ts";
 import { putMeta } from "../src/v3/db/store.ts";
@@ -216,6 +217,12 @@ describe("a Site on a machine", () => {
     const data = { uploadId: "u", filename: "scan.pdf", contentType: "application/pdf", sizeBytes: 4 };
     const event = { type: "site.uploaded", subject: "ms-file", id: "event-1", data };
     expect((await other.box.op("events.publish", event)).ok).toBe(false);
+    // The machine keeps an event of a spent day, and knows it by the code.
+    const spent = (rows: number) =>
+      inKernel((sql) => putMeta(sql, `event_rows:${new Date().toISOString().slice(0, 10)}`, String(rows)));
+    await spent(EVENT_ROWS_PER_DAY);
+    expect((await board.box.op("events.publish", event)).error?.code).toBe("budget");
+    await spent(0);
     // A lost answer: the same event again starts nothing twice.
     expect((await board.box.op("events.publish", event)).data).toMatchObject({ deliveries: 1 });
     expect((await board.box.op("events.publish", event)).ok).toBe(true);

@@ -10,6 +10,7 @@ import { siteFolderOf, sitePlugin, siteSocketOf } from "./plugins/site.ts";
 import { publishSubmission, siteCalls } from "./site-calls.ts";
 import { machineOps } from "./machine-ops.ts";
 import { C, owner, tempFolder, until } from "./testkit.ts";
+import { tunnelGate } from "./tunnel-gate.ts";
 
 /** A Site on this machine and the kitshn behind it: what stays here, what goes there, and what a visitor gets without it. */
 
@@ -237,6 +238,45 @@ describe("a Site on a machine and its kitshn", () => {
     expect(body["rows"]).toHaveLength(1);
   });
 
+  it("gets a webhook through its tunnel only where everybody may read, as Access does at Cloudflare", async () => {
+    const site = await board((_, request) =>
+      Response.json({ matches: callOf(request).webhook?.token === "right" }),
+    );
+    const hostname = "board.example.com";
+    const service = { kind: "unix" as const, path: siteSocketOf(site.data, site.id) };
+    const route = { plugin: "site", kind: "tunnel" as const, cardId: site.id, hostname, service };
+    const gate = await tunnelGate(
+      site.grants,
+      site.access,
+      () => [route],
+      0,
+      () => jwks,
+    );
+    onTestFinished(() => gate.stop());
+    const table = site.grants.get(site.id)!;
+    const send = async (isPublic: boolean, secret: string) => {
+      const activeSite = { ...table.activeSite!, everyoneLevel: isPublic ? ("view" as const) : null };
+      const tunnelHosts = [hostname];
+      site.grants.replace([{ ...table, public: isPublic, activeSite, tunnelHosts }], `${isPublic}`);
+      const response = await fetch(`http://127.0.0.1:${gate.port}/_kitshn/in/in`, {
+        method: "POST",
+        headers: {
+          host: hostname,
+          "x-forwarded-proto": "https",
+          "content-type": "application/json",
+          authorization: `Bearer ${secret}`,
+        },
+        body: '{"text":"hi"}',
+        keepalive: false,
+      });
+      return response.status;
+    };
+    expect([await send(true, "wrong"), await send(true, "right")]).toEqual([401, 201]);
+    const asked = site.sent.length;
+    expect(await send(false, "right")).toBe(403);
+    expect(site.sent).toHaveLength(asked);
+  });
+
   it("gives a person what the login that they use wrote before", async () => {
     const site = await board();
     site.events.takes = false;
@@ -297,6 +337,32 @@ describe("a Site on a machine and its kitshn", () => {
     // Its handler on this machine reads the bytes from the folder of the Site.
     expect(readFileSync(site.plugin.uploadFile(site.id, uploadId)!, "utf8")).toBe("%PDF");
     expect(site.plugin.uploadFile(site.id, "gone")).toBeNull();
+  });
+
+  it("ends an event only when kitshn itself refuses it, and keeps it over a spent day", async () => {
+    const refusal = (status: number, code: string) =>
+      Response.json({ ok: false, error: { code, message: "Any words." } }, { status });
+    const login = await token("laptop@x.io");
+    for (const [why, answer, waits] of [
+      ["the day is spent", () => refusal(429, "budget"), "midnight"],
+      ["the daily limit of Cloudflare", () => new Response("<html>1027</html>", { status: 429 }), "a minute"],
+      ["Access", () => new Response("<html></html>", { status: 403 }), "a minute"],
+      ["kitshn refuses it", () => refusal(403, "refused"), "gone"],
+    ] as const) {
+      const site = await board(answer);
+      await site.post("data/notes?id=one", login, {});
+      const db = new Database(`${siteDataOf(siteFolderOf(site.data, site.id))}/site.db`);
+      onTestFinished(() => db.close());
+      const kept = () => {
+        const [row] = db.query<{ due: number }, []>("SELECT due FROM site_outbox").all();
+        if (row === undefined) return "gone";
+        // Before the answer it is due at once.
+        if (row.due <= Date.now()) return null;
+        return row.due % 86_400_000 === 0 ? "midnight" : "a minute";
+      };
+      await until(() => kept() !== null);
+      expect(kept(), why).toBe(waits);
+    }
   });
 
   it("takes the passkey login of a public Site, and answers the calls of kitshn itself", async () => {
