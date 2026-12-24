@@ -1646,7 +1646,7 @@ for (const requirements of [[approval], [approval, verification]])
       expect(other).toMatchObject({
         caller: "sam",
         originDevice: null,
-        names: { caller: "sam", target: "Room garden" },
+        names: { caller: "sam", target: "Room Garden" },
       });
       expect(other).not.toHaveProperty("login");
       expect(await disown(admin, askId)).toMatchObject([409, { error: { reason: "request-gone" } }]);
