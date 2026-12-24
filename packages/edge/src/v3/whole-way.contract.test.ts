@@ -459,7 +459,7 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       const visitors = [
         watch("page", 20, () => visit("/")),
         watch("rows", 20, () => visit("/_kitshn/data/notes")),
-        watch("change", 300, async () => {
+        watch("change", 100, async () => {
           const text = `note ${++count}`;
           const answer = await visit("/_kitshn/in/in", text);
           if (answer.status === 201) saved.push(text);
@@ -473,21 +473,25 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       expect(code, said + log).toBe(0);
       expect(tunnelOf(host)).not.toBeNull();
 
-      /** The longest time in which `what` got no good answer. */
+      /** The longest time from an answer that was not good to the next good one. */
       const longest = (what: string) => {
         let since: number | null = null;
         let most = 0;
         for (const { at, status } of seen.filter((each) => each.what === what)) {
-          if (status < 400 && status > 0) since = null;
-          else most = Math.max(most, at - (since ??= at));
+          if (status >= 400 || status === 0) since ??= at;
+          else if (since !== null) {
+            most = Math.max(most, at - since);
+            since = null;
+          }
         }
+        expect(since, `${what} answers again`).toBeNull();
         return most;
       };
       const times = Object.fromEntries(["page", "rows", "change"].map((what) => [what, longest(what)]));
-      console.log(
-        `The move of a Site: milliseconds without a good answer ${JSON.stringify(times)}, all ${Date.now() - moveStarts}`,
-      );
       const bad = seen.filter(({ status }) => status >= 400 || status === 0);
+      console.log(
+        `The move of a Site: milliseconds without a good answer ${JSON.stringify(times)}, all ${Date.now() - moveStarts}; ${count} changes, ${bad.length} refused`,
+      );
       expect(bad.filter(({ what }) => what !== "change")).toEqual([]);
       // Whatever was not saved said so.
       for (const { status, body } of bad)
