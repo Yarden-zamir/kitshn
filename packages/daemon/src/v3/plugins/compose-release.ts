@@ -703,8 +703,9 @@ export function releaseSettings(
 /**
  * A relative folder that the source of a deploy does not have is data of the app: `./data` becomes its data folder,
  * `./logs` its log folder, and `./uploads` becomes `mounts/uploads` beside them, because no folder that the app can
- * write to may hold another mount. Changes the settings of `up`. A missing path that is named like a file stays:
- * Compose does not say which of the two it is.
+ * write to may hold another mount. Git keeps no empty folder, so one with only a `.gitkeep` counts as missing too.
+ * Changes the settings of `up`. A missing path that is named like a file stays: Compose does not say which of the two
+ * it is.
  */
 function placeFolders(
   settings: unknown,
@@ -724,7 +725,11 @@ function placeFolders(
       const path = realpathOnDisk(volume["source"].replaceAll("$$", "$"));
       if (!under(path, root)) continue;
       const found = lstatSync(path, { throwIfNoEntry: false });
-      const taken = found !== undefined || /\/(\.env[^/]*|[^/]+\.[^/.]+)$/.test(path);
+      const empty =
+        source.build &&
+        found?.isDirectory() === true &&
+        readdirSync(path).every((entry) => /^\.(git)?(keep|ignore)$/.test(entry));
+      const taken = found === undefined ? /\/(\.env[^/]*|[^/]+\.[^/.]+)$/.test(path) : !empty;
       // Without a build, the source is the folder of the app: `./mounts` in it gets a folder like any other name.
       if (!taken || under(path, realpathOnDisk(mounts)))
         volume["source"] = place(path).replaceAll("$", "$$$$");

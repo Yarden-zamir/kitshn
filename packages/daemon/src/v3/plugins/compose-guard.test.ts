@@ -331,6 +331,15 @@ describe("envFileRisks (K-818)", () => {
     expect(risks("${KITSHN_DATA_DIR}/../src/a.env")).toEqual([`env_file:${join(source, "a.env")}`]);
     expect(risks("${KITSHN_RECIPE}/a.env")).toEqual([`env_file:${join(homedir(), "a.env")}`]);
   });
+
+  it("names an env file in a folder of the source that a running release can write to", () => {
+    const { roots, source } = app();
+    const config = { services: { web: { env_file: ["conf/a.env", "a.env"] } } };
+    expect(envFileRisks(config, roots, realpathOnDisk)).toEqual([]);
+    expect(envFileRisks(config, roots, realpathOnDisk, { extraWritable: [join(source, "conf")] })).toEqual([
+      `env_file:${join(source, "conf", "a.env")}`,
+    ]);
+  });
 });
 
 describe("rawRisks (K-818)", () => {

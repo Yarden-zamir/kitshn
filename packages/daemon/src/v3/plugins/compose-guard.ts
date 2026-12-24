@@ -247,11 +247,16 @@ export function envFileRisks(
     readonly kitshnVars?: Readonly<Record<string, string>>;
     readonly allowedFiles?: readonly string[];
     readonly from?: string;
+    /** What a running release of the app can write to. */
+    readonly extraWritable?: readonly string[];
   } = {},
 ): Array<string> {
   const from = options.from ?? roots[0];
-  // Without a build, the source is the folder of the app, and the folders that the app can write to are in it.
-  const [source, ...writable] = roots.map(real) as [string, ...string[]];
+  // The app can write to some folders in its source, and it could change a file there after this check.
+  const [source, ...writable] = [...roots, ...(options.extraWritable ?? [])].map(real) as [
+    string,
+    ...string[],
+  ];
   const inSource = (path: string) => under(path, source) && !writable.some((each) => under(path, each));
   const allowed = new Set((options.allowedFiles ?? []).map(real));
   const risks = new Set<string>();

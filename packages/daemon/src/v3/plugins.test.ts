@@ -973,6 +973,20 @@ describe("the data and the source of a Compose app (#868)", () => {
       expect(await deploy(own)).toMatchObject({ code: 0, out: expect.not.stringContaining("warning") });
       expect(mount("/u")).toBe(join(folder, "mounts", "uploads"));
       expect(mount("/c")).toBe(join(folder, "mounts", "jellyfin", "config"));
+
+      // Git keeps no empty folder, so such a file only holds its place.
+      const held = {
+        "compose.yml": web("./data:/data", "./db:/db"),
+        "data/.gitkeep": "",
+        "db/.gitignore": "*",
+      };
+      expect(await deploy(held)).toMatchObject({ code: 0, out: expect.not.stringContaining("warning") });
+      expect(readFileSync(join(mount("/data"), "db.sqlite"), "utf8")).toBe("rows");
+      expect(mount("/db")).toBe(join(folder, "mounts", "db"));
+      expect(await deploy({ ...held, "db/init.sql": "" })).toMatchObject({
+        code: 0,
+        out: expect.stringContaining("web can write to ./db"),
+      });
     });
 
   it("keeps the folders of an app without a build where they are, and puts a new one in mounts", async () => {
