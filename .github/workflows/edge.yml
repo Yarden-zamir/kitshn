@@ -112,6 +112,9 @@ jobs:
       - if: matrix.of == 'edge'
         run: pnpm --filter @kitshn/edge run test --project node --maxWorkers=2
         env: *oldest-jq
+      # As in the job `browser`, for the page of a Site.
+      - if: matrix.of == 'whole-way'
+        run: pnpm --filter @kitshn/edge exec playwright install --only-shell chromium
       - if: matrix.of == 'whole-way'
         run: pnpm --filter @kitshn/edge run test --project node src/v3/whole-way
         env:

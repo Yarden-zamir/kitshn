@@ -275,6 +275,9 @@ importers:
       miniflare:
         specifier: 5.20261216.0
         version: 5.20261216.0(@types/node@24.19.5)
+      playwright:
+        specifier: 1.66.1
+        version: 1.66.1
       vitest:
         specifier: 5.1.2
         version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1))
