@@ -168,7 +168,7 @@ async function fixture(state: DurableObjectState) {
       };
     }
   }
-  const map = new Integrated(state, settings);
+  let map = new Integrated(state, settings);
   const bindings = { ...settings, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
   const post = async (who: string, path: string, body: BodyInit, headers: Record<string, string> = {}) =>
     worker.fetch(
@@ -330,7 +330,7 @@ async function fixture(state: DurableObjectState) {
       ...more,
     });
   /** What the machine of the app sends: the Session of a Pass opens, and the Job starts or ends. */
-  const machine = map.machine();
+  let machine = map.machine();
   const opens = async (grant: { pass: string; jobId: string }) => {
     const nonce = crypto.randomUUID();
     const proof = await proveSession(session, {
@@ -415,6 +415,11 @@ async function fixture(state: DurableObjectState) {
     /** An ordinary share of a Room for one person. */
     grant: (targetId: string, who: string, more: object = {}) =>
       putWire(sql, { ...plain, id: `${targetId}-${who}`, targetId, who, ...more }),
+    /** kitshn restarts, and a message of the machine wakes it. */
+    restart: () => {
+      map = new Integrated(state, settings);
+      machine = map.machine();
+    },
     /** kim owns kitshn instead of the owner. */
     dropOwner: () => putWire(sql, { ...plain, id: "admin", targetId: KITSHN_ROOM_ID, who: "kim" }),
     pause: (on: boolean) => putMeta(sql, PAUSE_MODE_KEY, on ? "pause" : "off"),
@@ -907,6 +912,34 @@ const outcomes = (f: Fixture) =>
     .map((row) => row["outcome"]);
 
 describe.each([
+  ["no approval", []],
+  ["one approval", [approval("owner")]],
+  ["two approvals", TWO],
+] as const)("a restart before the machine opens the files of a Site that needs %s", (_, requirements) => {
+  scenario("lets the machine open them", async (f) => {
+    f.share(requirements);
+    const hostnames = ["site.example.com"];
+    const capabilities = { workload: { driver: "site", hostnames } };
+    putCard(f.sql, card("site", { roomId: "garden", placeId: "box", capabilities }));
+    const site = f.releaseOf("site", { hostnames });
+    const asked = await site.deploy();
+    if (asked.identityRequest) await both(f, asked.askId);
+    else if (asked.askId)
+      await f.op("owner", "ask.answer", {
+        askId: asked.askId,
+        answer: "approve",
+        duration: "once",
+        targetScope: "card",
+        opScope: "op",
+      });
+    const { revision } = (asked.ok ? asked : await site.deploy()).data;
+    const { data } = await site.bundle(revision);
+    f.restart();
+    expect(await f.opens(data)).toMatchObject({ ok: true });
+  });
+});
+
+describe.each([
   ["one approval", [approval("owner")]],
   ["two approvals", TWO],
 ] as const)("a Site on a machine under a share that needs %s", (_, requirements) => {
@@ -1004,6 +1037,26 @@ describe("an app that turns into a Site under a share that needs two approvals",
     expect(f.requests()).toEqual(["consumed"]);
   });
 
+  scenario("ends a Compose app the same way, and keeps its volumes", async (f) => {
+    const deploy = { activeRelease: "20261224100000-1a2b", retainedReleases: [], strategy: "recreate" };
+    const capabilities = { workload: { driver: "compose", hostnames: ["app.example.com"], deploy } };
+    putCard(f.sql, card("app", { roomId: "garden", placeId: "box", capabilities }));
+    const site = f.releaseOf("app", { move: true, hostnames: ["app.example.com"] });
+    const asked = await site.deploy();
+    expect(asked).toMatchObject(asks);
+    const { effects } = (await f.view("jo", asked.askId!))!;
+    expect(effects.join("\n")).toMatch(/compose → site on kitshn itself.*\nRetire Compose/);
+    expect(effects).toContain("Keep the volumes.");
+    await both(f, asked.askId);
+    const { revision } = (await site.deploy()).data;
+    await site.upload(revision);
+    expect(await site.activate(revision)).toMatchObject({ ok: true, data: { state: "routing" } });
+    expect(f.sites.calls).not.toContain("compose.retire_release");
+    site.route();
+    expect(await site.activate(revision)).toMatchObject({ ok: true, data: { state: "confirmed" } });
+    expect(f.sites.calls.filter((name) => name === "compose.retire_release")).toHaveLength(1);
+  });
+
   scenario("asks again when the app from before is another one", async (f) => {
     const site = mover(f);
     const asked = await site.deploy();
@@ -1012,6 +1065,64 @@ describe("an app that turns into a Site under a share that needs two approvals",
     const again = await site.deploy();
     expect(again).toMatchObject(asks);
     expect(again.askId).not.toBe(asked.askId);
+  });
+
+  scenario("asks both when the deployer holds the Card itself, and only the Room asks", async (f) => {
+    f.shareWith("bot", { targetId: "api", level: "control" });
+    const site = mover(f);
+    const asked = await site.deploy();
+    expect(asked).toMatchObject({ ...asks, identityRequest: true });
+    await both(f, asked.askId);
+    const { revision } = (await site.deploy()).data;
+    await site.upload(revision);
+    expect(await site.activate(revision)).toMatchObject({ ok: true, data: { state: "routing" } });
+    site.route();
+    expect(await site.activate(revision)).toMatchObject({ ok: true, data: { state: "confirmed" } });
+    expect(f.workers.scripts.has("api")).toBe(false);
+  });
+
+  scenario("asks both for a new address in a zone that only their share covers", async (f) => {
+    f.shareWith("bot", { level: "control" });
+    f.shareWith("jo", { targetId: "zone-example_com" });
+    f.share(TWO, { targetKind: "card", targetId: "zone-example_com", level: "use" });
+    const site = f.releaseOf("site", { hostnames: ["site.example.com"] });
+    const asked = await site.deploy();
+    expect(asked).toMatchObject({ ...asks, identityRequest: true });
+    await both(f, asked.askId);
+    expect(await site.deploy()).toMatchObject({ ok: true, data: { revision: expect.any(String) } });
+  });
+
+  scenario("asks nobody for a part of it", async (f) => {
+    f.share(TWO, { who: "kim", ops: ["release.deploy"] });
+    // One yes covers the removal of the Worker, but no request can hold a verification now.
+    f.shareWith("kim", {
+      targetId: "api",
+      level: "control",
+      ops: ["cf-app.teardown"],
+      needsPasskey: true,
+      asks: "owner",
+    });
+    f.flags.passkeys = false;
+    mover(f);
+    const manifest = await manifestOf(FILES, { hostnames, move: true });
+    const at = Math.floor(Date.now() / 1000);
+    const step = {
+      "cf-access-jwt-assertion": await accessToken(
+        "step",
+        { email: "kim@example.com" },
+        { issuedAt: at, expiresAt: at + 300 },
+      ),
+    };
+    const answer = await f.post(
+      "kim",
+      "/op/passkey/release.deploy",
+      JSON.stringify({ cardId: "api", manifest }),
+      step,
+    );
+    const refused = await answer.json<Answer>();
+    expect(refused.error?.message).toContain("needs control on card:api");
+    expect(f.sql.exec("SELECT id FROM asks").toArray()).toEqual([]);
+    expect(f.requests()).toEqual([]);
   });
 
   scenario("needs the Room too, and says so", async (f) => {

@@ -3174,6 +3174,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                         const { sql } = this.ctx.storage;
                         const requests = this.deployRequests();
                         await requests?.prepare();
+                        // A message can wake kitshn, and then nothing else has made the plugins yet.
+                        this.registry();
                         return () => {
                           const start = startOf(sql, job);
                           if (!start) return this.release!.goesOn(job, passkey);

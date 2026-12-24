@@ -2342,7 +2342,7 @@ function targetLabel(graph: Graph, viewer: MemberId, target: Target, now: number
   return title === card.id ? targetKey(target) : `"${title}" (${targetKey(target)})`;
 }
 
-function refusal(
+export function refusal(
   sql: SqlStorage,
   graph: Graph,
   viewer: MemberId,
