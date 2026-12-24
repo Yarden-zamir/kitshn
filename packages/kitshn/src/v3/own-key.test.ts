@@ -7,8 +7,10 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
 import type { BuiltinOutput } from "@kitshn/core/client";
+import { GRANT, machine } from "./machine.testkit.ts";
 import { fakeKitshn, refuse, run, type FakeKitshn } from "./testkit.ts";
 
+const bundles = machine();
 const GUIDE = readFileSync(new URL("../../../../docs/user/agent-guide.md", import.meta.url), "utf8");
 const [, SHOP, KEY] = /kitshn vault set (\S+) (\S+)/.exec(GUIDE)!;
 const ENV = /# In the recipe: (env: .+)/.exec(GUIDE)![1]!;
@@ -103,6 +105,7 @@ async function kitshn({ inActions = true, params = [] as readonly string[] } = {
         myAsks: [],
         asksToAnswer: [],
       });
+    if (name === "deploy.start") return GRANT;
     if (name === "subscriptions.list") return run({ subscriptions: [] });
     if (name === "deploy.recipe_read")
       return params.length === 0
@@ -155,12 +158,13 @@ it("names the missing key of a new app with the way to give it, and the next dep
   expect(refusal).toContain(`then deploy again: ${server.url}/#card/${CARD}`);
   const command = `kitshn vault set ${CARD} ${KEY}`;
   expect(refusal).toContain(command);
-  expect(inputs("compose.deploy")).toEqual([]);
+  expect(inputs("deploy.start")).toEqual([]);
 
   // The command of the refusal, as it stands there.
   expect(await cli(command.split(" ").slice(1), VALUE), err.join("\n")).toBe(EXIT.ok);
   expect(await cli(["deploy"]), err.join("\n")).toBe(EXIT.ok);
-  expect(inputs("compose.deploy")).toMatchObject([{ cardId: CARD, env: { [KEY!]: VALUE } }]);
+  expect(inputs("deploy.start")).toMatchObject([{ cardId: CARD, bundle: { envNames: [KEY] } }]);
+  expect(bundles).toMatchObject([{ env: { [KEY!]: VALUE } }]);
   expect(shown()).not.toContain(VALUE);
 });
 
@@ -194,7 +198,8 @@ it("the guide says that a deploy from a laptop needs card, which the server and 
   expect(err.join("\n")).toContain(`kitshn vault set ${CARD} ${KEY}`);
   expect(await cli(["vault", "set", SHOP!, KEY!], VALUE), err.join("\n")).toBe(EXIT.ok);
   expect(await cli(["deploy"]), err.join("\n")).toBe(EXIT.ok);
-  expect(inputs("compose.deploy")).toMatchObject([{ cardId: CARD, env: { [KEY!]: VALUE } }]);
+  expect(inputs("deploy.start")).toMatchObject([{ cardId: CARD, bundle: { envNames: [KEY] } }]);
+  expect(bundles).toMatchObject([{ env: { [KEY!]: VALUE } }]);
 });
 
 it("check --server says that a param of the workflow wins over the card, also from a laptop", async () => {

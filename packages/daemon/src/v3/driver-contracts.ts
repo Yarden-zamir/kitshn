@@ -33,17 +33,14 @@ import { BEAM_OP, MAX_BEAM_BYTES } from "kitshn/beam";
 import { SSH_IDENTITIES_OP, SSH_SIGN_OP } from "kitshn/ssh-agent";
 import {
   BundleFiles,
-  CommitSha,
+  EnvNames,
   ComposeBundleInput,
-  DeployReport,
   DeployStrategy,
   DnsRecord,
   Healthcheck,
   HOSTNAME,
   Port,
-  Service,
   Text,
-  previewDeployFields,
 } from "./protocol.ts";
 
 /** How a Compose app switches to a new release when the call does not say it. */
@@ -64,6 +61,7 @@ export const ServicePublishInput = Schema.Struct({
   ...ServiceFields,
   /** What the client is about to send. Missing: a CLI from before it. */
   files: Schema.optionalKey(BundleFiles),
+  envNames: Schema.optionalKey(EnvNames),
 });
 export const ApplyInput = Schema.Struct({
   ...ServiceFields,
@@ -74,35 +72,6 @@ export const ApplyInput = Schema.Struct({
 export const ServiceLogsInput = Schema.Struct({
   lines: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5000 }))),
 });
-const Env = Schema.Record(Schema.String, Schema.String);
-/** The keys of `env` that are secrets, whose values the output and the error of a deploy mask (K-1834). Missing: none. */
-const SecretKeys = Schema.optionalKey(Schema.Array(Schema.String));
-export const DeployInput = Schema.Struct({
-  compose: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024 * 1024)),
-  /**
-   * The app's own values (store values and params). They go to `docker compose` in its environment, never to disk;
-   * each service gets them (K-822), and `${VAR}` in the Compose file reads them too.
-   */
-  env: Env,
-  secretKeys: SecretKeys,
-  /** `KITSHN_RECIPE` and `KITSHN_ENVIRONMENT`. Optional, so a CLI from before them still deploys. */
-  recipeKey: Schema.optionalKey(Text),
-  environment: Schema.optionalKey(Text),
-  hostname: Hostname,
-  /** Optional full hostname list (first is primary); overrides `[hostname]` when set. */
-  hostnames: Schema.optionalKey(Schema.Array(Hostname).check(Schema.isMinLength(1), Schema.isMaxLength(5))),
-  /** null: the app serves `$KITSHN_DEFAULT_SOCKET`. A port: the app listens on this loopback port. */
-  port: Schema.NullOr(Port),
-  /** Capability 7: a zero-downtime dump, such as `sqlite3 /data/app.db ".backup /data/dump.db"`. */
-  dump: Schema.NullOr(Schema.Struct({ service: Text, command: Command })),
-  /** #384. Missing: `recreate`, as from a CLI before it. */
-  strategy: Schema.optionalKey(DeployStrategy),
-  healthcheck: Schema.optionalKey(Healthcheck),
-  commit: Schema.optionalKey(CommitSha),
-  /** K-906: only for a preview card (preview-limits.ts). */
-  ...previewDeployFields,
-});
-
 export const ComposeLogsInput = Schema.Struct({
   tail: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5000 })),
 });
@@ -206,7 +175,10 @@ type ServiceInput = typeof ServicePublishInput.Type;
 const filesPlace = details("Files that it covers", (files: typeof BundleFiles.Type | undefined) =>
   files === undefined ? null : said`${files.count}`,
 );
-const serviceShows: Shows<Omit<typeof ServicePublishInput.Type, "files">> = {
+const envPlace = decides("Variables", (names: readonly string[] | undefined) =>
+  names === undefined || names.length === 0 ? null : said`${names}`,
+);
+const serviceShows: Shows<Omit<typeof ServicePublishInput.Type, "files" | "envNames">> = {
   command: decides("Command", command),
   hostnames: keptAddresses,
   port: decides("Port of the machine", (port: number | undefined, input: ServiceInput, names) =>
@@ -223,13 +195,13 @@ const serviceShows: Shows<Omit<typeof ServicePublishInput.Type, "files">> = {
   recipeKey: details("App of the recipe"),
   environment: details("Environment"),
 };
-type Dump = (typeof DeployInput.Type)["dump"];
+type Dump = (typeof ComposeBundleInput.Type)["dump"];
 const dumpPlace = decides("Command before each backup", (dump: Dump) =>
   dump === null ? null : said`in the service ${dump.service}: ${command(dump.command)}`,
 );
 const healthPlace = details(
   "Counts as started",
-  (given: Healthcheck | undefined, { strategy }: Pick<typeof DeployInput.Type, "strategy">) => {
+  (given: Healthcheck | undefined, { strategy }: Pick<typeof ComposeBundleInput.Type, "strategy">) => {
     // Only a switch between two copies checks the new one, also when the call names no check.
     const check = given ?? (strategy === "blue-green" ? {} : null);
     if (check === null) return null;
@@ -247,7 +219,7 @@ const previewShows = {
     "Shares its limits with the previews of",
     (id: string | undefined, _input: unknown, names) => (id === undefined ? null : names.card(id)),
   ),
-  previewLimits: details("Limits", (limits: (typeof DeployInput.Type)["previewLimits"]) =>
+  previewLimits: details("Limits", (limits: (typeof ComposeBundleInput.Type)["previewLimits"]) =>
     limits === undefined
       ? null
       : said`${[
@@ -260,7 +232,7 @@ const rolloutShows = {
   dump: dumpPlace,
   strategy: details(
     "Switches over by",
-    (strategy: (typeof DeployInput.Type)["strategy"]) => said`${strategy ?? DEFAULT_STRATEGY}`,
+    (strategy: (typeof ComposeBundleInput.Type)["strategy"]) => said`${strategy ?? DEFAULT_STRATEGY}`,
   ),
   healthcheck: healthPlace,
   commit: details("Commit"),
@@ -268,21 +240,12 @@ const rolloutShows = {
   environment: details("Environment"),
   ...previewShows,
 };
-const composeShows: Shows<typeof DeployInput.Type> = {
-  compose: decides.content("Compose file"),
-  hostname: leftOut("The addresses hold it."),
-  hostnames: parts((hosts: readonly string[] | undefined, input: typeof DeployInput.Type, names) =>
-    addresses.lines(hosts ?? input.hostname, input, names),
-  ),
-  port: decides("Port of the machine"),
-  env: decides.names("Variables"),
-  secretKeys: MASKS,
-  ...rolloutShows,
-};
 const { commit, ...rolloutBesides } = rolloutShows;
 /** The `bundle` of `deploy.start`. Its source and its values go over the Session, which the request does not hold. */
 export const bundleShows: Shows<typeof ComposeBundleInput.Type> = {
   file: decides("Compose file"),
+  envNames: envPlace,
+  build: details("Builds its images", (build: boolean | undefined) => (build === false ? said`no` : null)),
   hostnames: leftOut("deploy.start names them."),
   port: decides("Port of the machine"),
   files: filesPlace,
@@ -311,14 +274,6 @@ const backupShows: Shows<NonNullable<(typeof SetInput.Type)["backup"]>> = {
 };
 
 export const machineOps = {
-  "compose.deploy": call(
-    "control",
-    DeployInput,
-    Schema.Struct({ service: Service, deploy: DeployReport, warning: Schema.optionalKey(Schema.String) }),
-    "Deploy a Compose app on its machine.",
-    composeShows,
-    BY_CALL,
-  ),
   "compose.restart": { ...composeOps["compose.restart"], mode: "call", lowersAccess: false },
   "compose.rollback": { ...composeOps["compose.rollback"], mode: "call", lowersAccess: false },
   "compose.logs": call(
@@ -348,7 +303,7 @@ export const machineOps = {
     ...stream(
       ServicePublishInput,
       "Upload committed source and start a service.",
-      { ...serviceShows, files: filesPlace },
+      { ...serviceShows, files: filesPlace, envNames: envPlace },
       BY_CALL,
     ),
     level: "control",
@@ -514,6 +469,8 @@ export const RELEASE_CALLS: ReadonlySet<string> = new Set([
 
 /** A report only announces a contract. It cannot lower its level, claim another mode or exempt it from Pause. */
 export function validMachineOp(spec: Omit<import("./protocol.ts").OpSpec, "ask">) {
+  // A machine from before protocol 4.13 still announces it. Nothing calls it (`retiredOp`).
+  if (spec.name === "compose.deploy") return true;
   if (RELEASE_CALLS.has(spec.name))
     return spec.mode === "call" && spec.level === "control" && !spec.lowersAccess;
   if (spec.name === "site.deploy_bundle" || spec.name === "compose.deploy_bundle")

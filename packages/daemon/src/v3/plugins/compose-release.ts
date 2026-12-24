@@ -704,20 +704,26 @@ export function releaseSettings(
  * A relative folder that the source of a deploy does not have is data of the app: `./data` becomes its data folder,
  * `./logs` its log folder, and `./uploads` becomes `mounts/uploads` beside them, because no folder that the app can
  * write to may hold another mount. Git keeps no empty folder, so one with only a `.gitkeep` counts as missing too.
- * Changes the settings of `up`. A missing path that is named like a file stays: Compose does not say which of the two
- * it is.
+ * Changes the settings of `up`. A missing path that is named like a file stays, unless it lies in `./data` or `./logs`
+ * or the app has it already: Compose does not say which of the two it is.
  */
 function placeFolders(
   settings: unknown,
   source: Source,
   appFolder: string,
+  allowed: readonly string[],
   emit: (text: string) => void,
 ): void {
   const [root, from] = [realpathOnDisk(source.cwd), realpathOnDisk(source.projectDir)];
-  const mounts = join(appFolder, "mounts");
+  const isOwn = (path: string) => ["data", "logs"].some((name) => under(path, join(from, name)));
   const place = (path: string) => {
-    const own = ["data", "logs"].some((name) => under(path, join(from, name)));
-    return own ? join(appFolder, relative(from, path)) : join(mounts, relative(root, path));
+    // Before every deploy sent a bundle, an app without a build had its folders right here, each with an approval.
+    const before = join(appFolder, relative(root, path));
+    const approved = [before, realpathOnDisk(before)].find((each) => allowed.includes(`bind:${each}`));
+    if (approved !== undefined) return approved;
+    return isOwn(path)
+      ? join(appFolder, relative(from, path))
+      : join(appFolder, "mounts", relative(root, path));
   };
   for (const [name, service] of Object.entries(recordOf(recordOf(settings)["services"])))
     for (const volume of ((recordOf(service)["volumes"] ?? []) as unknown[]).map(recordOf)) {
@@ -729,10 +735,9 @@ function placeFolders(
         source.build &&
         found?.isDirectory() === true &&
         readdirSync(path).every((entry) => /^\.(git)?(keep|ignore)$/.test(entry));
-      const taken = found === undefined ? /\/(\.env[^/]*|[^/]+\.[^/.]+)$/.test(path) : !empty;
-      // Without a build, the source is the folder of the app: `./mounts` in it gets a folder like any other name.
-      if (!taken || under(path, realpathOnDisk(mounts)))
-        volume["source"] = place(path).replaceAll("$", "$$$$");
+      const looksLikeFile = /\/(\.env[^/]*|[^/]+\.[^/.]+)$/.test(path);
+      const taken = found ? !empty : looksLikeFile && !isOwn(path) && !existsSync(place(path));
+      if (!taken) volume["source"] = place(path).replaceAll("$", "$$$$");
       else if (source.build && volume["read_only"] !== true && found?.isDirectory())
         emit(
           `kitshn: warning: ${name} can write to ./${relative(from, path)}, which comes with the source, so the next deploy does not get those changes. Add :ro, or mount a folder that the source does not have.\n`,
@@ -991,26 +996,13 @@ async function rolloutIn(
     ...(meshFolder === null ? {} : { KITSHN_MESH_SOCKET: MESH_CONTAINER_SOCKET }),
   };
   const release = source.release ?? newReleaseTag(new Date(), plan.commit);
-  const parsed = JSON.parse(await source.config(project, env)) as unknown;
   const kitshnVars: Record<string, string> = Object.fromEntries(
     Object.entries(env).filter(([name]) => name.startsWith("KITSHN_")),
   );
-  // `--no-interpolate` joins a path to the folder of the file, also if a variable at its start holds a whole path.
   const from = realpathOnDisk(source.projectDir);
-  const kept = JSON.parse(JSON.stringify(await source.keep(project)), (_key, value: unknown) => {
-    const rest =
-      typeof value === "string" && value.startsWith(`${from}/$`) ? value.slice(from.length + 1) : "";
-    return isAbsolute(withKitshnVars(rest, kitshnVars)) ? rest : value;
-  }) as unknown;
   const appFolder = appFolderOf(data, cardId);
   const dataDir = join(appFolder, "data");
   const logDir = join(appFolder, "logs");
-  if (source.release === null) placeFolders(parsed, source, appFolder, emit);
-  keepMounts(kept, parsed, kitshnVars);
-  const settings = JSON.stringify(parsed);
-
-  // K-818: the full guard, before anything of this rollout starts or stops.
-  const interpolated = withoutPreviewParent(parsed, plan.record.preview ?? null);
   // K-818: `apps/<cardId>` holds kitshn.json and releases/, so it is never a bind root; only data, mounts, logs, sockets
   // and the `src-*` folder of this release may be bound without hostAccess approval. The text of a kept release names it.
   const named = sourceFolders(appFolder).filter((each) => rawText.includes(each));
@@ -1018,6 +1010,28 @@ async function rolloutIn(
   const sourceFolder = source.release === null ? source.cwd : keptSource;
   const roots: Roots = [sourceFolder, dataDir, join(appFolder, "mounts"), logDir, sockets];
   const bindRoots = sourceFolder === appFolder ? roots.slice(1) : roots;
+  const allowedFiles = [kitshnVars["KITSHN_PARAMS_FILE"]].filter((each) => each !== undefined);
+  // `docker compose config` reads the env files, so their paths pass first.
+  const files = envFileRisks(Bun.YAML.parse(rawText), roots, realpathOnDisk, {
+    from,
+    kitshnVars,
+    allowedFiles,
+  });
+  const early = unapproved(files, allowed);
+  if (early.length > 0) throw new ContainmentRefused(cardId, early, previewGroup !== null);
+  const parsed = JSON.parse(await source.config(project, env)) as unknown;
+  // `--no-interpolate` joins a path to the folder of the file, also if a variable at its start holds a whole path.
+  const kept = JSON.parse(JSON.stringify(await source.keep(project)), (_key, value: unknown) => {
+    const rest =
+      typeof value === "string" && value.startsWith(`${from}/$`) ? value.slice(from.length + 1) : "";
+    return isAbsolute(withKitshnVars(rest, kitshnVars)) ? rest : value;
+  }) as unknown;
+  if (source.release === null) placeFolders(parsed, source, appFolder, allowed, emit);
+  keepMounts(kept, parsed, kitshnVars);
+  const settings = JSON.stringify(parsed);
+
+  // K-818: the full guard, before anything of this rollout starts or stops.
+  const interpolated = withoutPreviewParent(parsed, plan.record.preview ?? null);
   const { projects: running, writable: allRunningWritable } = await runningProjects(runner, claims, cardId);
   // The slot of now, and any other one: its stop failed, or somebody deleted the data folder of the daemon.
   const others = running.filter((each) => each !== project);
@@ -1041,7 +1055,7 @@ async function rolloutIn(
     bindRoots,
     extraWritable,
     kitshnVars,
-    allowedFiles: kitshnVars["KITSHN_PARAMS_FILE"] === undefined ? [] : [kitshnVars["KITSHN_PARAMS_FILE"]],
+    allowedFiles,
     ownPorts: slotPort === null ? [] : [slotPort],
   });
   const refused = unapproved(risks, allowed);
@@ -1105,7 +1119,7 @@ async function rolloutIn(
     [
       ...compose(project, "--project-directory", source.projectDir, "-f", "-", "up", "-d"),
       ...(blueGreen ? ["--wait", "--wait-timeout", String(timeoutSeconds)] : []),
-      ...(source.build ? ["--build"] : []),
+      source.build ? "--build" : "--no-build",
       "--remove-orphans",
     ],
     (chunk) => emit(decoder.decode(chunk, { stream: true })),

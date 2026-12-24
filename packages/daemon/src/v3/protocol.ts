@@ -66,9 +66,10 @@ import { Schema } from "effect";
  *
  * Minor 4.12 compares the files of a bundle with the number and digest in its request (`files` of a deploy, core/src/bundle.ts).
  * The Worker asks nobody to approve a deploy for an older daemon, which would build whatever arrives
- * (`speaksBundleFiles`).
+ *
+ * Minor 4.13 compares the names of the variables too (`envNames`), so an approval covers them (`speaksBundleFiles`).
  */
-export const V3_PROTOCOL = "4.12.0";
+export const V3_PROTOCOL = "4.13.0";
 /** The `installation` of a machine that joined before its daemon named one. */
 export const FIRST_INSTALLATION = "first";
 /**
@@ -103,8 +104,8 @@ export const speaksUpdateReceipt = (protocol: string) => atLeast(protocol, 4, 10
 /** Whether a daemon that named `protocol` keeps the copies of kitshn when an owner chose it (4.11 or later). */
 export const speaksCopies = (protocol: string) => atLeast(protocol, 4, 11);
 
-/** Whether a daemon that named `protocol` compares the files of a bundle with its request (4.12 or later). */
-export const speaksBundleFiles = (protocol: string) => atLeast(protocol, 4, 12);
+/** Whether a daemon compares the files and the variable names of a bundle with its request (4.13 or later). */
+export const speaksBundleFiles = (protocol: string) => atLeast(protocol, 4, 13);
 
 export const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 /**
@@ -407,11 +408,6 @@ export const PreviewLimitsWire = Schema.Struct({
     Schema.Int.check(Schema.isBetween({ minimum: 16 * 1024 * 1024, maximum: 512 * 1024 ** 3 })),
   ),
 });
-/** The fields of a preview deploy, on both deploy paths. */
-export const previewDeployFields = {
-  previewGroup: Schema.optionalKey(CardId),
-  previewLimits: Schema.optionalKey(PreviewLimitsWire),
-};
 /** How a Compose app checks that a new slot serves. */
 export const Healthcheck = HealthcheckSchema;
 export type Healthcheck = typeof Healthcheck.Type;
@@ -445,10 +441,15 @@ export const BundleFiles = Schema.Struct({
   count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   digest: Sha256Hex,
 });
+/** The names of the variables that the header of a bundle brings. Their values reach only the machine. */
+export const EnvNames = Schema.Array(Text).check(Schema.isUnique());
 export const ComposeBundleInput = Schema.Struct({
   file: Text,
   /** What the client is about to send. Missing: a CLI from before it. */
   files: Schema.optionalKey(BundleFiles),
+  envNames: Schema.optionalKey(EnvNames),
+  /** false: the images exist already. */
+  build: Schema.optionalKey(Schema.Boolean),
   hostnames: Schema.Array(Text).check(Schema.isMinLength(1)),
   port: Schema.NullOr(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }))),
   environment: Text,
@@ -456,7 +457,8 @@ export const ComposeBundleInput = Schema.Struct({
   dump: Schema.NullOr(
     Schema.Struct({ service: Text, command: Schema.Array(Text).check(Schema.isMinLength(1)) }),
   ),
-  ...previewDeployFields,
+  previewGroup: Schema.optionalKey(CardId),
+  previewLimits: Schema.optionalKey(PreviewLimitsWire),
   /** Missing: `recreate`. */
   strategy: Schema.optionalKey(DeployStrategy),
   healthcheck: Schema.optionalKey(Healthcheck),

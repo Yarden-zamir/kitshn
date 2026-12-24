@@ -27,9 +27,9 @@ import type { AccessTable } from "../grants.ts";
 import type { MachinePlugin } from "../plugin.ts";
 import type { Exposure } from "../protocol.ts";
 import { PIPE_GRACE_MS } from "../job-shim.ts";
-import { KILL_GRACE_MS } from "../run.ts";
+import { KILL_GRACE_MS, errorText } from "../run.ts";
 import { OTHER_FILES, unpackBundle } from "@kitshn/core/bundle";
-import { receiveBundle } from "./compose.ts";
+import { OTHER_ENV, receiveBundle } from "./compose.ts";
 import { withCardLock } from "./compose-release.ts";
 import { cardOf, decode, readJson, writeJson } from "./common.ts";
 
@@ -451,14 +451,17 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
         level: "control",
         async open(context, io) {
           const cardId = cardOf(context, "service.publish");
-          const { files, ...settings } = decode(ServicePublishInput, context.input);
+          const { files, envNames, ...settings } = decode(ServicePublishInput, context.input);
           return withCardLock(data, cardId, async () => {
             const { folder } = prepareAppFolders(data, cardId);
             const stage = mkdtempSync(join(folder, "source-"));
             const archive = join(folder, basename(stage) + ".tar.gz");
             let failure = "Service upload failed. Check the connection and the bundle header.";
             try {
-              const { env, secretKeys } = await receiveBundle(io.stdin, archive, { requireSecretKeys: true });
+              const { env, secretKeys } = await receiveBundle(io.stdin, archive, {
+                requireSecretKeys: true,
+                envNames,
+              });
               failure = "Invalid service settings. Check the command and keep secret values in env.";
               const candidate = serviceOf(
                 cardId,
@@ -467,10 +470,7 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
               );
               failure =
                 "Invalid service archive. Check the committed source, remove symbolic links, and check the disk space on the machine.";
-              await unpackBundle(archive, stage, files, { symlinks: false }).catch((error: unknown) => {
-                if (error instanceof Error && error.message === OTHER_FILES) failure = OTHER_FILES;
-                throw error;
-              });
+              await unpackBundle(archive, stage, files, { symlinks: false });
               if (io.signal.aborted) throw new Error("Source upload interrupted.");
               failure =
                 "Service activation failed. Check the command, executable permissions and service.status.";
@@ -486,8 +486,10 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
                 await io.write(new TextEncoder().encode(warning + "\n"), "stderr").catch(() => {});
               }
               return { code: 0, signal: null };
-            } catch {
-              // Header errors can contain secrets. A committed generation may still be needed for restart.
+            } catch (error) {
+              const said = errorText(error);
+              if (said === OTHER_FILES || said === OTHER_ENV) failure = said;
+              // Other header errors can contain secrets. A committed generation may still be needed for restart.
               if (record(cardId)?.cwd !== basename(stage)) rmSync(stage, { recursive: true, force: true });
               await io.write(
                 new TextEncoder().encode(

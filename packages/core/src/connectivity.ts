@@ -112,17 +112,13 @@ export function closable<T extends Pick<UpdateWait, "count" | "open">>(update: T
   const open = update.open.filter(({ stays }) => stays === undefined);
   return { ...update, open, count: update.count - update.open.length + open.length };
 }
-/** What "Update now" leaves alone, or an empty text. */
+/** What "Update now" leaves alone, or an empty text: `the deploys of riffle and shop`. */
 export function staysText({ open }: Pick<UpdateWait, "open">): string {
   const apps = open.flatMap(({ stays }) => (stays === undefined ? [] : [stays]));
   if (apps.length === 0) return "";
-  const one = apps.length === 1;
-  const what = apps.includes(null)
-    ? one
-      ? "A deploy that you can't see"
-      : `${apps.length} deploys`
-    : `The deploy${one ? "" : "s"} of ${andList(apps as string[])}`;
-  return `${what} ${one ? "goes" : "go"} on, and the update starts by itself after ${one ? "it" : "them"}.`;
+  if (apps.includes(null))
+    return apps.length === 1 ? "a deploy that you can't see" : `${apps.length} deploys`;
+  return `the deploy${apps.length === 1 ? "" : "s"} of ${andList(apps as string[])}`;
 }
 /** What "Update now" closes: `the terminal`, `2 commands`, `1 terminal and 1 command`. It closes only what has a name. */
 export function closesText({ count, open }: Pick<UpdateWait, "count" | "open">): string {

@@ -40,7 +40,6 @@ export const builtinOperations: ReadonlySet<string> = new Set([
   "clipboard.read",
   "clipboard.write",
   "command.status",
-  "compose.deploy",
   "compose.logs",
   "compose.logs_live",
   "compose.remove",

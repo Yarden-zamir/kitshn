@@ -559,9 +559,9 @@ function prepareArtifact(
 type PreviewLimitsField = { readonly previewLimits?: NonNullable<NonNullable<App["previews"]>["limits"]> };
 
 /**
- * A Compose deploy from the source of the repo: `deploy.start` answers the Pass of a Session to the machine of the card,
- * and this streams the bundle over it (one JSON line with the env, then the tar.gz), and prints the output of the
- * build. No copy rests in kitshn, and no size cap of a request applies.
+ * A Compose deploy: `deploy.start` answers the Pass of a Session to the machine of the card, and this streams the bundle
+ * over it (one JSON line with the env, then the tar.gz), and prints the output of the machine. The bundle holds the
+ * source, or only the Compose file of an app that builds nothing. No copy rests in kitshn.
  */
 async function deployComposeBundle(
   target: remote.Remote,
@@ -578,19 +578,25 @@ async function deployComposeBundle(
   commit: string | undefined,
 ): Promise<string[]> {
   const { client } = target;
-  await withBundle("compose", dir, undefined, async (bundle) => {
+  const builds = composeNeedsBuild(compose, readRepoFile(dir, compose.file));
+  const [folder, paths] = builds
+    ? [dir, undefined]
+    : [dirname(join(dir, compose.file)), [basename(compose.file)]];
+  await withBundle("compose", folder, paths, async (bundle) => {
     const sessionKey = await newSessionKey();
     const started = (await callData(client, "deploy.start", {
       cardId,
       key: sessionKey.thumbprint,
       hostnames: [...hostnames],
       bundle: {
-        file: compose.file,
+        file: paths?.[0] ?? compose.file,
+        ...(compose.build === false ? { build: false } : {}),
         port: compose.port ?? null,
         environment,
         recipeKey: key,
         dump,
         files: bundle.files,
+        envNames: Object.keys(env.values).sort(),
         ...releaseFields(compose, commit),
       },
       actions,
@@ -802,6 +808,7 @@ async function deployService(
       const grant = await callData(client, "service.publish", {
         ...settings,
         files: bundle.files,
+        envNames: Object.keys(env).sort(),
         key: sessionKey.thumbprint,
       });
       await openBundleSession(
@@ -1220,50 +1227,27 @@ async function deployApp(
       const dump = backup?.dump && backup.service ? { service: backup.service, command: backup.dump } : null;
       // Always sent, so an Action that the recipe drops leaves the card body too.
       const actions = app.actions ?? {};
-      const text = readRepoFile(dir, compose.file);
       // K-906: only a preview sends its cap; the Worker forwards it only for a preview card too.
       const limits = app.previews?.limits;
       const previewLimits: PreviewLimitsField =
         previewHostname !== null && limits !== undefined ? { previewLimits: limits } : {};
       const commit = commitOf(dir, io.env);
-      if (composeNeedsBuild(compose, text)) {
-        return done(
-          await deployComposeBundle(
-            target,
-            dir,
-            targetCardId,
-            key,
-            environment,
-            compose,
-            hostnames,
-            env,
-            dump,
-            actions,
-            previewLimits,
-            commit,
-          ),
-        );
-      }
-      const deployed = await callData(client, FIELD_TARGETS.compose.deploy, {
-        cardId: targetCardId,
-        compose: text,
-        env: env.values,
-        secretKeys: [...env.secretKeys],
-        recipeKey: key,
-        environment,
-        hostname: hostnames[0]!,
-        ...(hostnames.length > 1 ? { hostnames: [...hostnames] } : {}),
-        port: compose.port ?? null,
-        dump,
-        actions,
-        ...composeAccessFields(compose),
-        ...previewLimits,
-        ...releaseFields(compose, commit),
-      });
-      // K-906: the daemon says when the previews do not share one cap (`compose-divided`).
-      if (isRecord(deployed) && typeof deployed["warning"] === "string")
-        io.err(`kitshn: warning: ${deployed["warning"]}`);
-      return done(hostnames.map((h) => `https://${h}`));
+      return done(
+        await deployComposeBundle(
+          target,
+          dir,
+          targetCardId,
+          key,
+          environment,
+          compose,
+          hostnames,
+          env,
+          dump,
+          actions,
+          previewLimits,
+          commit,
+        ),
+      );
     }
     case "cf-app": {
       const cfApp = app["cf-app"]!;

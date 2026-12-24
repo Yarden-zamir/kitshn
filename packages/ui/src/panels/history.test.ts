@@ -98,7 +98,7 @@ describe("categories", () => {
       state: "denied",
       canceled: true,
       readable: true,
-      op: "compose.deploy",
+      op: "deploy.start",
       text: "",
       intent: null,
       approverId: "you",

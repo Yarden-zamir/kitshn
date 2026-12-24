@@ -3,8 +3,10 @@ import type { CardId } from "@kitshn/core/client";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { onTestFinished } from "vitest";
-import type { Caller } from "./protocol.ts";
+import type { PluginHost } from "./plugin.ts";
+import type { Caller, DeployReport } from "./protocol.ts";
 import type { Argv, Ran, RunOptions, Runner } from "./run.ts";
 
 export const C = (id: string) => id as CardId;
@@ -55,6 +57,77 @@ export function fakeRunner(answer: (command: string, call: Call) => Partial<Ran>
     },
   };
   return { runner, calls, commands: () => calls.map((call) => call.argv.join(" ")) };
+}
+
+export function makeTarGz(
+  entries: ReadonlyArray<{ name: string; type?: string; link?: string; body?: string }>,
+) {
+  const blocks: Uint8Array[] = [];
+  for (const entry of entries) {
+    const header = new Uint8Array(512);
+    const data = new TextEncoder().encode(entry.body ?? "");
+    header.set(new TextEncoder().encode(entry.name), 0);
+    header.set(new TextEncoder().encode(data.length.toString(8).padStart(11, "0") + "\0"), 124);
+    header[156] = (entry.type ?? "0").charCodeAt(0);
+    if (entry.link) header.set(new TextEncoder().encode(entry.link), 157);
+    header.set(new TextEncoder().encode("ustar\0"), 257);
+    blocks.push(header);
+    if (data.length > 0) {
+      const padded = new Uint8Array(Math.ceil(data.length / 512) * 512);
+      padded.set(data);
+      blocks.push(padded);
+    }
+  }
+  blocks.push(new Uint8Array(1024));
+  const total = blocks.reduce((sum, b) => sum + b.length, 0);
+  const tar = new Uint8Array(total);
+  let off = 0;
+  for (const b of blocks) {
+    tar.set(b, off);
+    off += b.length;
+  }
+  return new Uint8Array(gzipSync(tar));
+}
+
+/**
+ * Deploys an app of one Compose file through the Session op, as the CLI does. Rejects with the output of a deploy that
+ * failed. `compose` is the text of that file, and `hostname` a short form of `hostnames`.
+ */
+export async function deployApp(
+  host: PluginHost,
+  { cardId, caller, input }: { cardId: CardId | null; caller: Caller; input: unknown },
+) {
+  const { compose, env, secretKeys, hostname, ...rest } = input as Record<string, unknown>;
+  const route = host.session("compose.deploy_bundle");
+  if (route.kind !== "builtIn") throw new Error("compose is built in");
+  let out = "";
+  const { code, deploy } = await route.open(
+    {
+      cardId,
+      caller,
+      // As it comes over the wire, where a missing value has no key.
+      input: JSON.parse(
+        JSON.stringify({
+          file: "compose.yaml",
+          hostnames: [hostname],
+          recipeKey: "app",
+          environment: "prod",
+          envNames: Object.keys(env as object),
+          ...rest,
+        }),
+      ) as unknown,
+    },
+    {
+      write: async (bytes) => void (out += new TextDecoder().decode(bytes)),
+      stdin: (async function* () {
+        yield new TextEncoder().encode(`${JSON.stringify({ env, secretKeys })}\n`);
+        yield makeTarGz([{ name: "compose.yaml", body: compose as string }]);
+      })(),
+      signal: new AbortController().signal,
+    },
+  );
+  if (code !== 0) throw new Error(out);
+  return { deploy: deploy as DeployReport, out };
 }
 
 /**

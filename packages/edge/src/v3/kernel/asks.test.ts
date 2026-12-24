@@ -10,7 +10,7 @@ import {
   type Wire,
 } from "@kitshn/core";
 import { M, W, card, onCard, onRoom, set, wire, world } from "../../../../core/src/testkit.ts";
-import { machineContracts } from "../plugins/machine-contracts.ts";
+import { machineOps } from "../../../../daemon/src/v3/driver-contracts.ts";
 import { accountsPlugin } from "../plugins/accounts.ts";
 import { actionsPlugin } from "../plugins/actions.ts";
 import { cfAppPlugin } from "../plugins/cf-app.ts";
@@ -194,7 +194,7 @@ describe("what each operation leaves behind", () => {
   const ops: Record<string, { readonly after?: unknown }> = {
     ...kernelOps,
     ...execOps,
-    ...machineContracts,
+    ...machineOps,
     ...Object.fromEntries([...registry.ops].map(([name, { op }]) => [name, op])),
   };
   const after = (name: string, input: unknown): Aftermath =>

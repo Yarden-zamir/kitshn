@@ -13,7 +13,6 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
-  writeFileSync,
   writeSync,
 } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
@@ -43,12 +42,7 @@ import {
   prepareAppFolders,
 } from "../apphost.ts";
 import { Text, cardOf, decode } from "./common.ts";
-import {
-  DEFAULT_STRATEGY,
-  DeployInput,
-  ComposeLogsInput as LogsInput,
-  RemoveInput,
-} from "../driver-contracts.ts";
+import { DEFAULT_STRATEGY, ComposeLogsInput as LogsInput, RemoveInput } from "../driver-contracts.ts";
 import {
   type AppRecord,
   type RolloutPlan,
@@ -255,6 +249,8 @@ const KEEP = () => keepReleases(process.env["KITSHN_KEEP_RELEASES"]);
 /** The most bytes of the header line of the stdin of `compose.deploy_bundle` (`{ "env": {...} }`). */
 const BUNDLE_HEADER_MAX_BYTES = 1024 * 1024;
 
+export const OTHER_ENV = "Other variables arrived than the request names. Nothing started. Deploy again.";
+
 /**
  * How long `receiveBundle` waits for the next chunk. A client that stops sending without closing its Session (a dead
  * network) would else hold the card lock of the deploy for good.
@@ -273,7 +269,14 @@ export async function receiveBundle(
     maxBytes = MAX_BUNDLE_BYTES,
     idleMs = BUNDLE_IDLE_MS,
     requireSecretKeys = false,
-  }: { maxBytes?: number; idleMs?: number; requireSecretKeys?: boolean } = {},
+    envNames,
+  }: {
+    maxBytes?: number;
+    idleMs?: number;
+    requireSecretKeys?: boolean;
+    /** The names in the request, which an approver read. */
+    envNames?: readonly string[] | undefined;
+  } = {},
 ): Promise<{
   readonly env: Readonly<Record<string, string>>;
   readonly secretKeys: readonly string[];
@@ -325,6 +328,10 @@ export async function receiveBundle(
     }
     if (header === null) throw new Error("the Session ended before the bundle header.");
     if (bytes === 0) throw new Error("the Session sent no bundle.");
+    const same = [envNames ?? Object.keys(header.env), Object.keys(header.env)].map((names) =>
+      JSON.stringify(names.toSorted()),
+    );
+    if (same[0] !== same[1]) throw new Error(OTHER_ENV);
     if (requireSecretKeys && header.secretKeys === undefined) throw new Error("Missing secret key metadata.");
     received = true;
     return { env: header.env, secretKeys: header.secretKeys ?? [], bytes };
@@ -372,7 +379,9 @@ export async function deployComposeSession(
       const stage = mkdtempSync(join(folders.folder, "src-"));
       const archiveFile = join(stage, ".kitshn-bundle.tar.gz");
       try {
-        const { env, secretKeys, bytes } = await receiveBundle(io.stdin, archiveFile);
+        const { env, secretKeys, bytes } = await receiveBundle(io.stdin, archiveFile, {
+          envNames: input.envNames,
+        });
         scrubber = createSecretScrubber(secretValuesOf(env, secretKeys));
         emit(`kitshn: received the source bundle of ${cardId} (${storageText(bytes)}).\n`);
         // Known limit: it holds the whole archive (at most MAX_BUNDLE_BYTES) and its tar (at most MAX_BUNDLE_TAR_BYTES)
@@ -404,7 +413,7 @@ export async function deployComposeSession(
             deps.runner,
             cardId,
             realCompose,
-            { projectDir: dirname(realCompose), cwd: stage, build: true, release: null },
+            { projectDir: dirname(realCompose), cwd: stage, build: input.build !== false, release: null },
             preview,
           ),
         );
@@ -490,43 +499,6 @@ export function composePlugin({
         })),
       ),
     ops: {
-      "compose.deploy": {
-        mode: "call",
-        level: "control",
-        async run(context) {
-          const cardId = cardOf(context, "compose.deploy");
-          const input = decode(DeployInput, context.input);
-          projectOf(cardId);
-          return withCardLock(data, cardId, async () => {
-            const folders = prepareAppFolders(data, cardId);
-            const { folder } = folders;
-            writeFileSync(join(folder, "compose.yaml"), input.compose);
-            const hostnames = input.hostnames ?? [input.hostname];
-            const preview = await planPreview(cgroup, data, cardId, input);
-            const plan = planOf(access, cardId, folders, { ...input, hostnames, preview });
-            let output = "";
-            // The record goes last, so a failed `up` leaves no exposure to an app that never came up.
-            const deploy = await rollout(
-              rolloutDeps(cardId, (text) => (output = (output + text).slice(-MAX_OUTPUT_CHARS))),
-              plan,
-              sourceOf(
-                runner,
-                cardId,
-                "compose.yaml",
-                { projectDir: folder, cwd: folder, build: false, release: null },
-                preview,
-              ),
-            ).catch((error: unknown) => {
-              throw failedRollout(error, output, input);
-            });
-            return {
-              service: plan.record.service,
-              deploy,
-              ...(preview?.warning ? { warning: preview.warning } : {}),
-            };
-          });
-        },
-      },
       "compose.rollback": {
         mode: "call",
         level: "control",

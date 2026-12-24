@@ -92,7 +92,7 @@ const MAX_OPS = 50;
  * Op names to offer before any Wire names one. Limit: the browser cannot read the plugin registry, so this list can
  * miss ops. Revisit when `/api/state` lists the op names of the installed plugins.
  */
-const COMMON_OPS = ["exec.run", "compose.logs", "compose.deploy", "secrets.read.*"] as const;
+const COMMON_OPS = ["exec.run", "compose.logs", "deploy.start", "secrets.read.*"] as const;
 
 /** The op names to offer: the common ones and every op that a Wire of the graph names. */
 export function opSuggestions(graph: Graph): string[] {

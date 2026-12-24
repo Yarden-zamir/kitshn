@@ -178,7 +178,7 @@ describe("WhoPanel", () => {
     await open("sam");
     expect(inspector.textContent).toContain("ops bot wants to deploy riffle");
     await open("dana");
-    expect(inspector.textContent).not.toContain("compose.deploy");
+    expect(inspector.textContent).not.toContain("deploy.start");
   });
 
   it("shows where a Member reaches by Room, with inherited Wires and their tags", async () => {

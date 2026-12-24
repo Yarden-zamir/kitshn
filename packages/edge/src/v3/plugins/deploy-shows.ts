@@ -1,5 +1,4 @@
-// What a Compose deploy changes about its card besides the app itself, for the page of its request: `compose.deploy`
-// (a call to the machine) and `deploy.start` (a Session) take the same settings.
+// What a Compose deploy changes about its card besides the app itself, for the page of its request.
 import {
   PRIVATE_ROOM_ID,
   decides,
@@ -97,18 +96,21 @@ export const suggestShows: Shows<Suggest> = {
   wires: decides.line((wires: Suggest["wires"]) => (wires ?? []).map(mayText)),
 };
 
+interface BundleCall {
+  readonly bundle: Readonly<Record<string, unknown>>;
+  readonly hostnames: readonly string[];
+}
+/** What the machine gets, and what the page reads. The preview fields come only from the card (`previewDeployOf`). */
+export function bundleOf({ bundle, hostnames }: BundleCall): Readonly<Record<string, unknown>> {
+  const { previewGroup: _group, previewLimits: _limits, ...own } = bundle;
+  return { ...own, hostnames: [...hostnames] };
+}
 const decodeBundle = Schema.decodeUnknownOption(ComposeBundleInput);
 /** The machine decodes the bundle, so here it can hold anything. What kitshn does not know shows by its name. */
-export const bundlePlace = parts(
-  (
-    bundle: Readonly<Record<string, unknown>>,
-    { hostnames }: { readonly hostnames: readonly string[] },
-    names,
-  ) => {
-    // The addresses come beside the bundle, and the machine gets them in it.
-    const known = Option.getOrNull(decodeBundle({ ...bundle, hostnames }));
-    return known === null
-      ? inside(null, {}, bundle, names)
-      : inside(null, bundleShows, { ...bundle, ...known }, names);
-  },
-);
+export const bundlePlace = parts((_bundle: BundleCall["bundle"], call: BundleCall, names) => {
+  const bundle = bundleOf(call);
+  const known = Option.getOrNull(decodeBundle(bundle));
+  return known === null
+    ? inside(null, {}, bundle, names)
+    : inside(null, bundleShows, { ...bundle, ...known }, names);
+});

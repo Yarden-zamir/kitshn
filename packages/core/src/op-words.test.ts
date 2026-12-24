@@ -6,13 +6,13 @@ const room = { kind: "room" } as const;
 
 describe("wantWords", () => {
   it("says the action before the name of the target", () => {
-    expect(wantWords("compose.deploy", card)).toBe("deploy");
+    expect(wantWords("deploy.start", card)).toBe("deploy");
     expect(wantWords("wire.set", room)).toBe("change who can use");
   });
 
   it("does not say that a Room or a machine itself is deployed or moved", () => {
     expect(wantWords("release.deploy", room)).toBe("deploy an app to");
-    expect(wantWords("compose.deploy", { ...card, part: true })).toBe("deploy an app to");
+    expect(wantWords("deploy.start", { ...card, part: true })).toBe("deploy an app to");
     expect(wantWords("card.move", room)).toBe("move a card to");
     expect(wantWords("card.create", room)).toBe("create a card in");
     expect(wantWords("card.create", { ...card, part: true })).toBe("create a card on");

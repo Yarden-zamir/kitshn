@@ -111,7 +111,7 @@ describe("view nav", () => {
     renderApp();
     await screen.findByText(/no feed/);
     const page = document.querySelector(".view")!;
-    const names = [...opNames, ...execOpNames, "compose.deploy", "values.set"];
+    const names = [...opNames, ...execOpNames, "deploy.start", "values.set"];
     for (const lane of ["All", "Deploys", "Problems"]) {
       await userEvent.click(
         within(page as HTMLElement).getByRole("button", { name: new RegExp(`^${lane}`) }),

@@ -8,8 +8,9 @@ import { errorText, fail } from "../cli-error.ts";
 
 /** How each deploy packs its files. A service takes only what is committed. */
 const PACK = {
-  // `.git` differs between two checkouts of one commit, and in a workflow it can hold the token of the run.
-  compose: (folder: string) => ({
+  // `.git` differs between two checkouts of one commit, and in a workflow it can hold the token of the run. A named
+  // file can be a link, and the machine gets nothing that it could point to.
+  compose: (folder: string, paths?: readonly string[]) => ({
     command: "tar",
     args: [
       "-czf",
@@ -17,9 +18,10 @@ const PACK = {
       "--exclude=.git",
       "--exclude=node_modules",
       "--exclude=.env.local",
+      ...(paths ? ["-h"] : []),
       "-C",
       folder,
-      ".",
+      ...(paths ?? ["."]),
     ],
   }),
   // GNU tar would match a named `./file` with the pattern of a site too, and pack nothing.

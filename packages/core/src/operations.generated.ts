@@ -255,76 +255,6 @@ export type AdapterOperations = {
       readonly slot: "principal" | "card";
     };
   };
-  readonly "compose.deploy": {
-    readonly input: {
-      readonly cardId: string;
-      readonly compose: string;
-      readonly env: { readonly [x: string]: string };
-      readonly secretKeys?: globalThis.ReadonlyArray<string>;
-      readonly recipeKey?: string;
-      readonly environment?: string;
-      readonly hostname: string;
-      readonly hostnames?: globalThis.ReadonlyArray<string>;
-      readonly port: number | null;
-      readonly dump: { readonly service: string; readonly command: globalThis.ReadonlyArray<string> } | null;
-      readonly strategy?: "recreate" | "blue-green";
-      readonly healthcheck?: {
-        readonly path?: string;
-        readonly timeoutMs?: number;
-        readonly intervalMs?: number;
-      };
-      readonly commit?: string;
-      readonly previewLimits?: { readonly cpus?: number; readonly memory?: string };
-      readonly actions?: {
-        readonly [x: string]: {
-          readonly kind?: "command" | "http";
-          readonly title: string;
-          readonly level: "use" | "control";
-          readonly hidden?: boolean;
-          readonly run?: globalThis.ReadonlyArray<string>;
-          readonly service?: string;
-          readonly params?: {
-            readonly [x: string]:
-              | { readonly type: "int"; readonly min: number; readonly max: number }
-              | { readonly type: "enum"; readonly values: globalThis.ReadonlyArray<string> }
-              | { readonly type: "string"; readonly pattern: string; readonly maxLength?: number };
-          };
-          readonly url?: string;
-          readonly method?: "GET" | "POST" | "HEAD";
-          readonly headers?: { readonly [x: string]: string };
-          readonly body?: string;
-          readonly expectStatus?: number | globalThis.ReadonlyArray<number>;
-          readonly expectJsonPath?: { readonly path: string; readonly equals: string | number | boolean };
-          readonly schedule?: string;
-          readonly notify?: "on-fail" | "always" | "never";
-          readonly trigger?: "login" | "wake" | "webhook";
-          readonly concurrency?: "forbid" | "replace";
-          readonly timeoutMs?: number;
-          readonly cwd?: string;
-          readonly secrets?: globalThis.ReadonlyArray<string>;
-          readonly grantedBy?: string;
-          readonly webhookNonce?: string;
-        };
-      };
-      readonly proxies?: globalThis.ReadonlyArray<string>;
-      readonly proxyAliases?: { readonly [x: string]: string };
-      readonly hostAccess?: globalThis.ReadonlyArray<string>;
-    };
-    readonly output: {
-      readonly service:
-        { readonly kind: "unix"; readonly path: string } | { readonly kind: "port"; readonly port: number };
-      readonly deploy: {
-        readonly releaseTag: string;
-        readonly previousReleaseTag: string | null;
-        readonly commit: string | null;
-        readonly imageDigest: string | null;
-        readonly strategy: "recreate" | "blue-green";
-        readonly slot: "b" | "g" | null;
-        readonly retainedReleases: globalThis.ReadonlyArray<string>;
-      };
-      readonly warning?: string;
-    };
-  };
   readonly "compose.logs": {
     readonly input: { readonly cardId: string; readonly tail: number };
     readonly output: { readonly text: string };
@@ -1965,6 +1895,7 @@ export type AdapterOperations = {
       readonly recipeKey?: string;
       readonly environment?: string;
       readonly files?: { readonly count: number; readonly digest: string };
+      readonly envNames?: globalThis.ReadonlyArray<string>;
       readonly key: string;
     };
     readonly output: {

@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readTarGz } from "@kitshn/core/bundle";
@@ -10,6 +18,24 @@ const git = (folder: string, ...args: string[]) =>
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-C", folder, ...args], {
     env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
   });
+
+it("packs the text of a named Compose file that is a link", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "kitshn-link-"));
+  try {
+    writeFileSync(join(folder, "common.yml"), "services: {}\n");
+    symlinkSync("common.yml", join(folder, "compose.yml"));
+    await withBundle("compose", folder, ["compose.yml"], async ({ archive }) => {
+      const [file, ...others] = readTarGz(readFileSync(archive));
+      expect([file!.path, new TextDecoder().decode(file!.data), others]).toEqual([
+        "compose.yml",
+        "services: {}\n",
+        [],
+      ]);
+    });
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
 
 it("packs the same files from two checkouts, without git's own, and cleans up", async () => {
   const work = mkdtempSync(join(tmpdir(), "kitshn-checkouts-"));

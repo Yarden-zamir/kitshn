@@ -168,10 +168,10 @@ describe("what is open on a machine", () => {
       ),
     ).toEqual([
       "",
-      "The deploy of riffle goes on, and the update starts by itself after it.",
-      "The deploys of riffle and shop go on, and the update starts by itself after them.",
-      "A deploy that you can't see goes on, and the update starts by itself after it.",
-      "2 deploys go on, and the update starts by itself after them.",
+      "the deploy of riffle",
+      "the deploys of riffle and shop",
+      "a deploy that you can't see",
+      "2 deploys",
     ]);
   });
 });

@@ -196,7 +196,7 @@ it("says what an operation does and never its name", () => {
   expect(said({ op: "acme.frobnicate" })).toBe("Change riffle");
   expect(said({ op: "release.deploy", ...room })).toBe("Deploy an app to Room Sites");
   // Only the machine of the deploy waits for this approver.
-  expect(said({ op: "compose.deploy", part: true })).toBe("Deploy an app to riffle");
+  expect(said({ op: "deploy.start", part: true })).toBe("Deploy an app to riffle");
 });
 
 it("gives an access time only to a request that changes access", () => {

@@ -1,6 +1,6 @@
 // The operations of this kitshn, from the same factories as the Worker.
 import { eventOps, execOps, kernelOps, statsOps } from "@kitshn/core";
-import { machineContracts } from "../src/v3/plugins/machine-contracts.ts";
+import { machineOps } from "../../daemon/src/v3/driver-contracts.ts";
 import { backups } from "../src/v3/kernel/backup.ts";
 import { releasePlugin } from "../src/v3/kernel/release.ts";
 import { deployPlugin } from "../src/v3/kernel/deploy.ts";
@@ -49,7 +49,7 @@ export function contracts(storage: Pick<DurableObjectStorage, "sql" | "transacti
   for (const kind of registry.plugins.keys())
     if (!EDGE_BUILT_IN_PLUGINS.includes(kind)) throw new Error(`Unreserved edge provider ${kind}`);
   const edge = Object.fromEntries([...registry.ops].map(([name, { op }]) => [name, op]));
-  const adapters = { ...machineContracts, ...edge };
+  const adapters = { ...machineOps, ...edge };
   /** Every built-in operation, with those that a machine runs. */
   const all = { ...kernelOps, ...statsOps, ...execOps, ...eventOps, ...adapters };
   return { registry, edge, adapters, all };

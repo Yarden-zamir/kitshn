@@ -114,7 +114,7 @@ import { askNames, type Asked } from "./ask-names.ts";
 import type { AskSpec } from "./asks.ts";
 import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
-import { bundlePlace, deployExtras, hostAccessIn, suggestShows } from "../plugins/deploy-shows.ts";
+import { bundleOf, bundlePlace, deployExtras, hostAccessIn, suggestShows } from "../plugins/deploy-shows.ts";
 import { holdsTopRoom } from "./state.ts";
 import type { HostClaim, HostClaimant } from "./zones.ts";
 import {
@@ -351,7 +351,7 @@ export function syncProxyLinks(
       sql,
       writer,
       caller.memberId,
-      `compose.deploy ${cardId}: proxies ${wanted.join(", ") || "none"}`,
+      `deploy.start ${cardId}: proxies ${wanted.join(", ") || "none"}`,
       now,
       null,
     );
@@ -404,9 +404,6 @@ export function withHostAccess(config: JsonObject, next: readonly string[] | und
   const { hostAccess: _old, ...rest } = config;
   return next.length === 0 ? rest : { ...rest, hostAccess: [...next] };
 }
-
-/** The `actions` of a deploy input: missing keeps the Actions of the card, `{}` removes them. */
-export const DeployActions = Schema.Struct({ actions: Schema.optionalKey(RecipeActions) });
 
 /**
  * K-906: the preview fields of a Compose deploy. Production is never limited: a card that is no preview gets neither
@@ -493,6 +490,7 @@ export interface DeployPluginConfig {
   };
 }
 
+const START_OP = "deploy.start";
 const EnvSummary = Schema.Array(
   Schema.Struct({
     key: Schema.String,
@@ -519,6 +517,27 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
   /** The deployer keeps control of the new card, which goes again when somebody deletes it. */
   const FIRST_DEPLOY: Aftermath = { undo: "call", access: "forever" };
   const ENSURE_OP = `${DEPLOY_PLUGIN}.ensure_card`;
+  /** What a Compose deploy needs. The Pass of its Session names the same needs, because an approval covers exactly these. */
+  function startNeeds(input: {
+    readonly cardId: CardId;
+    readonly hostnames: readonly string[];
+    readonly hostAccess?: readonly string[] | undefined;
+  }): Requirement[] {
+    const card = store.getCard(sql, input.cardId);
+    const placeId = card?.placeId as CardId | null | undefined;
+    return [
+      { ...cardTarget(input.cardId), level: "control", op: START_OP },
+      // A host-access setting that the card does not hold yet also needs `control` on its machine (K-818).
+      ...(card && placeId && placeId !== PLACE_EDGE_ID && addedHostAccess(card, input.hostAccess).length > 0
+        ? [{ ...cardTarget(placeId), level: "control" as const, op: null }]
+        : []),
+      ...(config.zoneRequirements?.(
+        { ...input, previewOf: card && (previewOf(card) as CardId | null) },
+        START_OP,
+      ) ?? []),
+    ];
+  }
+
   function requireFreeId(id: CardId) {
     if (reservedSiteId(sql, id))
       throw new PluginError(
@@ -1529,25 +1548,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         }),
         output: Schema.Struct({ ...execOps["exec.forward"].output.fields, machine: Schema.String }),
         level: "control",
-        // A host-access setting that the card does not hold yet also needs `control` on its machine (K-818).
-        requires: (input) => {
-          const needs: Need[] = [{ ...cardTarget(input.cardId), level: "control" }];
-          const card = store.getCard(sql, input.cardId);
-          if (
-            card !== null &&
-            card.placeId !== null &&
-            card.placeId !== PLACE_EDGE_ID &&
-            addedHostAccess(card, input.hostAccess).length > 0
-          )
-            needs.push({ ...cardTarget(card.placeId as CardId), level: "control", op: null });
-          return needs;
-        },
-        beforeAsk(input, _memberId, asks) {
+        requires: (input) =>
+          startNeeds(input).map(({ op, ...need }): Need => (op === START_OP ? need : { ...need, op })),
+        beforeAsk(input, memberId, asks) {
+          // No approval gives an address that the card may not hold, so such a call never asks.
+          config.validateHostnames?.(input.cardId, input.hostnames, undefined, undefined, memberId);
           const placeId = store.getCard(sql, input.cardId)?.placeId;
           if (asks && placeId != null && placeId !== PLACE_EDGE_ID)
             bridge?.requireFiles(placeId as CardId, input.bundle);
         },
-        // The bundle input names the env keys of the app, never their values: those go over the Session.
+        // `bundle.envNames` names the variables of the app. Their values go over the Session.
         unbound: ["key"],
         shows: {
           cardId: TARGET,
@@ -1580,20 +1590,23 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               );
             checkPrMatch(pr, caller);
           }
-          config.validateHostnames?.(input.cardId, input.hostnames, {
-            memberId: caller.memberId,
-            passkey: caller.passkey ?? false,
-            op: `${DEPLOY_PLUGIN}.start`,
-            now: context.now,
-            previewOf: previewOf(card) as CardId | null,
-          });
+          // The zone of a new address is a need of this call. A preview borrows the zones of its app, so it checks here.
+          const app = previewOf(card) as CardId | null;
+          const { memberId, passkey = false } = caller;
+          const claimant = app && { memberId, passkey, op: START_OP, now: context.now, previewOf: app };
+          config.validateHostnames?.(
+            input.cardId,
+            input.hostnames,
+            claimant ?? undefined,
+            undefined,
+            memberId,
+          );
+          const requirements = startNeeds(input);
           const hostProblem = hostAccessProblem(card, input.hostAccess);
           if (hostProblem !== null) throw new PluginError("refused", hostProblem);
-          if (isRecord(input.bundle["env"])) {
-            for (const name of Object.keys(input.bundle["env"])) {
-              const problem = composeEnvProblem(name);
-              if (problem !== null) throw new PluginError("invalid", `env.${name}: ${problem}.`);
-            }
+          for (const name of Array.isArray(input.bundle["envNames"]) ? input.bundle["envNames"] : []) {
+            const problem = composeEnvProblem(String(name));
+            if (problem !== null) throw new PluginError("invalid", `env.${String(name)}: ${problem}.`);
           }
           // Plan #401, section 5: a deploy defines the Actions of its card, with the checks of actions.configure.
           if (input.actions !== undefined)
@@ -1618,8 +1631,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             );
           }
           const op = "compose.deploy_bundle";
-          // The preview fields come from the card alone (`previewDeployOf`), never from the caller's bundle.
-          const { previewGroup: _group, previewLimits: _limits, ...bundle } = input.bundle;
           // Opens the Session first, so an offline machine fails before anything changes on the card.
           const grant = await bridge.sessionOp(
             placeId,
@@ -1632,15 +1643,14 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               preview: caller.preview,
               passkey: caller.passkey ?? false,
               ...(caller.approvalId ? { approvalId: caller.approvalId } : {}),
-              requirements: [{ ...cardTarget(input.cardId), level: "control", op: `${DEPLOY_PLUGIN}.start` }],
+              requirements,
               spec: {
                 kind: "op",
                 op,
                 cardId: input.cardId,
                 caller: daemonCaller(loadGraph(sql), caller.memberId),
                 input: {
-                  ...bundle,
-                  hostnames: [...input.hostnames],
+                  ...bundleOf(input),
                   ...previewDeployOf(card, input.previewLimits),
                 },
               },
