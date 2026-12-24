@@ -290,7 +290,7 @@ export interface ConnectionDeps {
 
 /** The target of a `stats` request of the Worker. */
 export type StatsTarget = Extract<WorkerMessage, { type: "stats" }>["target"];
-/** The `events` message of a Worker of protocol 4.3. */
+/** The `events` message. */
 export type EventsMessage = Extract<WorkerMessage, { type: "events" }>;
 
 type Place = Pick<MachineIdentity, "server" | "machineId">;

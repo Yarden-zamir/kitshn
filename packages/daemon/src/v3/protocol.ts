@@ -44,11 +44,11 @@ import { Schema } from "effect";
 
 /**
  * The protocol that the daemon names in its `answer`. A Worker that sees another major, or a version before 4.8, uses the
- * upgrade subset only (`UpgradeDaemonMessage`). Major 4 (the exec redesign, #401) drops the stream messages and the binary frames and
- * adds Sessions, Jobs and the keepalive.
+ * upgrade subset only (`UpgradeDaemonMessage`). Major 4 (the exec redesign, #401) drops the stream messages and the
+ * binary frames and adds Sessions, Jobs and the keepalive.
  *
- * Version skew: a daemon of protocol 3, or of 4.0 to 4.7, still upgrades. The Worker accepts it, reads only the `version` of its `status`
- * (`UpgradeDaemonMessage`, which reads the status of protocol 2 and 3) and sends one `update` job to its own release.
+ * Version skew: a daemon of protocol 3, or of 4.0 to 4.7, still upgrades. The Worker accepts it, reads only the
+ * `version` of its `status` (`UpgradeDaemonMessage`, which reads the status of protocol 2 and 3) and sends one `update` job to its own release.
  * The `challenge`, `accepted` and `job` `update` shapes stay as protocol 2 and 3 read them (`LegacyWorkerMessage`),
  * so the old daemon decodes them and swaps its binary. Until then it gets no grants, ops or Sessions, and the machine's
  * own sshd stays as it is. A new daemon on an old Worker is the other way round: the old Worker sends it an `update`

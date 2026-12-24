@@ -115,7 +115,7 @@ export const JOBS_LIST_MAX = 50;
 
 /** What the exec ops need from the Durable Object: the daemons, the stores and the SSH CA. */
 export interface ExecRuntime extends SessionHosts, RedeemDeps {
-  /** Whether a daemon of protocol 4 of the place is connected now. */
+  /** Whether a daemon of the place is connected now. */
   readonly connected: (placeId: CardId) => boolean;
   /** `job-start`: resolves with the `result` data of the daemon (`WaitResult` with `wait`). */
   readonly startJob: (

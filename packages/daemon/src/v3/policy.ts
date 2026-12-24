@@ -56,7 +56,7 @@ export class MachinePolicy {
   #timer?: ReturnType<typeof setTimeout>;
   #index = 0;
   #application: Promise<void> = Promise.resolve();
-  /** K-701: the loopback mesh mode of the place in the lease (protocol 4.5), or null when no lease names one. */
+  /** K-701: the loopback mesh mode of the place in the lease, or null when no lease names one. */
   #mesh: PlaceMeshMode | null = null;
 
   constructor(
@@ -89,7 +89,7 @@ export class MachinePolicy {
 
   /**
    * K-701: the loopback mesh mode that the lease of this place asks for now (`place.mesh`), or null when no lease named
-   * one (a Worker before protocol 4.5, or no lease yet). Local `KITSHN_MESH_PORT=off` wins over it (daemon.ts).
+   * one. Local `KITSHN_MESH_PORT=off` wins over it (daemon.ts).
    */
   mesh(): PlaceMeshMode | null {
     this.fresh();
