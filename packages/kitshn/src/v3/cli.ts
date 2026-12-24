@@ -576,6 +576,7 @@ async function deployComposeBundle(
   actions: NonNullable<App["actions"]>,
   previewLimits: PreviewLimitsField,
   commit: string | undefined,
+  wait: DeployWait,
 ): Promise<string[]> {
   const { client } = target;
   const builds = composeNeedsBuild(compose, readRepoFile(dir, compose.file));
@@ -603,15 +604,23 @@ async function deployComposeBundle(
       ...composeAccessFields(compose),
       ...previewLimits,
     };
-    for (let told = false; ; told = true) {
-      const started = await callData(client, "deploy.start", input);
-      if (!isRecord(started) || typeof started["running"] !== "string")
-        return openBundleSession(target, cardId, bundle, started, sessionKey, env);
-      if (started["same"] === true) {
+    for (let tries = 0; ; tries++) {
+      const started = await sendDeploy(target, "deploy.start", input, wait);
+      const running = isRecord(started) ? started["running"] : undefined;
+      if (!isRecord(running)) return openBundleSession(target, cardId, bundle, started, sessionKey, env);
+      if (typeof running["jobId"] === "string") {
         target.io.err(`kitshn: this deploy of ${cardId} runs already. Its output from the start:`);
-        return followDeploy(target, cardId, started["running"]);
+        return followDeploy(target, cardId, running["jobId"]);
       }
-      if (!told) target.io.err(`kitshn: another deploy of ${cardId} runs. This one starts after it.`);
+      const since = new Date(Number(running["since"])).toISOString();
+      if (tries === 0)
+        target.io.err(
+          `kitshn: another deploy of ${cardId} runs since ${since}. This one starts after it, and waits for an hour at most.`,
+        );
+      if (tries * AFTER_ANOTHER_MS >= AFTER_ANOTHER_MOST_MS)
+        fail(
+          `another deploy of ${cardId} still runs, since ${since}, so this one did not start. Run the same command again when it is over. If it hangs, run kitshn service restart on the machine of the app.`,
+        );
       await (target.io.sleep ?? remote.wait)(AFTER_ANOTHER_MS);
     }
   });
@@ -894,6 +903,7 @@ async function openBundleSession(
 const TRY_AGAIN = " Run the same command again to try it once more: it needs no new approval for 24 hours.";
 /** How long a deploy waits before it asks again whether another one of the same app is over. */
 const AFTER_ANOTHER_MS = 10_000;
+const AFTER_ANOTHER_MOST_MS = 60 * 60 * 1000;
 
 /** Prints the output of a deploy that goes on at its machine, until it ends. */
 async function followDeploy(target: remote.Remote, cardId: string, jobId: string) {
@@ -1048,30 +1058,48 @@ const waitForApproval =
     }
   };
 
+/** Sends a deploy, and sends it again after its approval if somebody waits for that here. */
+async function sendDeploy(
+  target: remote.Remote,
+  name: string,
+  input: object,
+  { approvalMs, label }: DeployWait,
+): Promise<unknown> {
+  const { client, io } = target;
+  const send = () => client.call(name, input);
+  let answer = await send();
+  // GitHub Actions does not wait: kitshn starts the run again after the approval.
+  const waits = approvalMs !== null && io.env["GITHUB_ACTIONS"] !== "true" && !hasOidc(io.env);
+  if (waits && !answer.ok && "askId" in answer && !answer.identityRequest)
+    answer = await waitForApproval(target)(name, answer, {
+      ms: approvalMs,
+      send,
+      waiting: (askId, recoveryLost) =>
+        io.err(
+          `kitshn: ${label}${name} waits for approval: ${askLink(client.server, askId)}${recoveryLost ? "\n" + ASK_RECOVERY_LIMIT : ""}`,
+        ),
+    });
+  return dataOf(client, name, answer);
+}
+/** `approvalMs`: how long somebody waits here for an approval. null: not at all. */
+interface DeployWait {
+  readonly approvalMs: number | null;
+  readonly label: string;
+}
+
 /** The deploy of a Worker: the same call again goes on, after its approval and after each upload. */
 async function deployWorker(
   target: remote.Remote,
   payload: { readonly cardId: string; readonly assets?: { readonly files: readonly WorkerFile[] } },
-  { folder, approvalMs, label }: { folder: string; approvalMs: number | null; label: string },
+  { folder, approvalMs, label }: DeployWait & { folder: string },
 ): Promise<unknown> {
   const { client, io } = target;
   const name = FIELD_TARGETS["cf-app"].deploy;
-  const send = () => client.call(name, payload);
   // The token of an upload can end before a slow upload does. Cloudflare keeps the files, so another round is short.
   for (let round = 0; round < 3; round++) {
-    let answer = await send();
-    // GitHub Actions does not wait: kitshn starts the run again after the approval.
-    const waits = approvalMs !== null && io.env["GITHUB_ACTIONS"] !== "true" && !hasOidc(io.env);
-    if (waits && !answer.ok && "askId" in answer && !answer.identityRequest)
-      answer = await waitForApproval(target)(name, answer, {
-        ms: approvalMs,
-        send,
-        waiting: (askId, recoveryLost) =>
-          io.err(
-            `kitshn: ${label}${name} waits for approval: ${askLink(client.server, askId)}${recoveryLost ? "\n" + ASK_RECOVERY_LIMIT : ""}`,
-          ),
-      });
-    const data = dataOf(client, name, answer) as { readonly upload?: readonly (readonly string[])[] };
+    const data = (await sendDeploy(target, name, payload, { approvalMs, label })) as {
+      readonly upload?: readonly (readonly string[])[];
+    };
     if (!data.upload) return data;
     await sendWorkerFiles(client, payload.cardId, folder, payload.assets?.files ?? [], data.upload, {
       ...(io.sleep ? { sleep: io.sleep } : {}),
@@ -1281,6 +1309,7 @@ async function deployApp(
           actions,
           previewLimits,
           commit,
+          { approvalMs, label },
         ),
       );
     }

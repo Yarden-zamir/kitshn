@@ -28,7 +28,7 @@ export interface Binds {
   readonly audience: "none" | "approver" | "anyone";
   /** It deletes the files of a Site, so another live version ends the request too. */
   readonly version?: true;
-  /** Its deploy changes these parts itself, so once it started, it compares only what is live (`OpBase.starts`). */
+  /** Its deploy changes these parts itself, so once it started, its record compares them (`OpBase.starts`). */
   readonly untilStart?: true;
 }
 

@@ -53,7 +53,7 @@ import { connect, createServer, type Server, type Socket } from "node:net";
 import { isAbsolute, join, relative } from "node:path";
 import { PROXY_SOCKET, type BridgeInfo } from "../mesh.ts";
 import type { PreviewPlan } from "../preview-limits.ts";
-import type { DeployReport, Healthcheck, Service } from "../protocol.ts";
+import { CARD_BUSY, type DeployReport, type Healthcheck, type Service } from "../protocol.ts";
 import { type Runner, errorText, must } from "../run.ts";
 import { readJson, writeJson } from "./common.ts";
 import {
@@ -397,7 +397,7 @@ const busy = new Set<string>();
 /** Runs `run` while no other deploy, rollback, restart or remove of the card runs; else fails at once. */
 export async function withCardLock<T>(data: string, cardId: CardId, run: () => Promise<T>): Promise<T> {
   const key = `${data}\0${cardId}`;
-  if (busy.has(key)) throw new Error(`invalid: an op on ${cardId} is in progress; try again when it ends.`);
+  if (busy.has(key)) throw new Error(`invalid: an op on ${cardId} ${CARD_BUSY}`);
   busy.add(key);
   try {
     return await run();

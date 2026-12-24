@@ -22,6 +22,8 @@ import {
   type ApprovedRoom,
   type ApprovedWire,
   callerLeaves,
+  canonicalJson,
+  cardHostnames,
   cardTarget,
   effectiveAudience,
   evaluateRule,
@@ -77,7 +79,7 @@ import {
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";
-import { composeEnvProblem, type PluginReport } from "../../../../daemon/src/v3/protocol.ts";
+import { CARD_BUSY, composeEnvProblem, type PluginReport } from "../../../../daemon/src/v3/protocol.ts";
 import {
   COMPOSE_PROXIES_MAX,
   RecipeActions,
@@ -113,8 +115,9 @@ import {
 } from "./suggest.ts";
 import { askNames, type Asked } from "./ask-names.ts";
 import type { AskSpec } from "./asks.ts";
+import { digest } from "../identity/session.ts";
 import { computerOf } from "./ask-binds.ts";
-import { COMPOSE_BUNDLE_OP, runningDeploy } from "./starts.ts";
+import { COMPOSE_BUNDLE_OP, openedDeploy } from "./starts.ts";
 import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { bundleOf, bundlePlace, deployExtras, hostAccessIn, suggestShows } from "../plugins/deploy-shows.ts";
@@ -140,7 +143,7 @@ import type { Broadcast } from "./events.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
 import { hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { reservedSiteId, trackSiteCard } from "./site-retention.ts";
-import { actionsOf } from "./exec.ts";
+import { actionsOf, endJob, jobEvent } from "./exec.ts";
 import { checkActions, definerHolds, stampActions } from "./schedules.ts";
 import type { ReservedTargets } from "./http-action.ts";
 import type { StoreEnv } from "./passes.ts";
@@ -535,14 +538,22 @@ const StartInput = Schema.Struct({
   hostAccess: Schema.optionalKey(HostAccessInput),
 });
 type StartInput = typeof StartInput.Type;
-/** What the approval of a Compose deploy compares until the app is live. `release`: another one than the card names. */
-const liveOf = (graph: Graph, card: store.Card, release?: string | null) => {
-  const deployed = Schema.decodeUnknownOption(CardDeployStateSchema)(
-    card.capabilities.workload?.config["deploy"],
-  );
-  const active = release === undefined ? Option.getOrNull(deployed)?.activeRelease : release;
-  return JSON.stringify([card.placeId, computerOf(graph, card.placeId), card.roomId, active ?? null]);
-};
+/**
+ * What a Compose deploy compares until its app is live: the machine and its computer, the Room, the release, and the
+ * settings that a deploy writes to the card. `release`: another one than the card names.
+ */
+export function liveOf(sql: SqlStorage, cardId: CardId, release?: string | null): string | null {
+  const graph = loadGraph(sql);
+  const card = graph.cards.get(cardId);
+  if (card === undefined) return null;
+  const config = card.capabilities.workload?.config ?? {};
+  const deployed = Schema.decodeUnknownOption(CardDeployStateSchema)(config["deploy"]);
+  const active = release === undefined ? (Option.getOrNull(deployed)?.activeRelease ?? null) : release;
+  const proxies = proxyLinks(graph, card).map(({ toCardId, config }) => [toCardId, config["alias"] ?? null]);
+  const place = [card.placeId, computerOf(graph, card.placeId), card.roomId, ownWorkloadIngress(card)];
+  const settings = [cardHostnames(card), hostAccessIn(config), proxies];
+  return digest(canonicalJson([...place, active, ...settings]));
+}
 const EnvSummary = Schema.Array(
   Schema.Struct({
     key: Schema.String,
@@ -588,6 +599,36 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         START_OP,
       ) ?? []),
     ];
+  }
+
+  const identityOf = async (placeId: CardId, cardId: CardId, memberId: MemberId) =>
+    (await bridge!.machineCall(placeId, cardId, "compose.release_identity", memberId, {})) as {
+      readonly release: string | null;
+    };
+
+  /**
+   * The deploy that the machine of the app works on now. Only the machine knows, so a Job that it does not work on any
+   * more ends here as lost.
+   */
+  async function workedOn(cardId: CardId, memberId: MemberId) {
+    // The report of a normal end can still be on its way, so one more look comes before the word lost.
+    for (let looks = 0; looks < 2; looks++) {
+      const opened = openedDeploy(sql, cardId);
+      const placeId = store.getCard(sql, cardId)?.placeId as CardId | null | undefined;
+      if (!opened || !placeId) return undefined;
+      if (!bridge?.connected(placeId))
+        throw new PluginError("offline", refusalSentence({ reason: "deploy-offline" }));
+      try {
+        await identityOf(placeId, cardId, memberId);
+      } catch (error) {
+        if (error instanceof PluginError && error.message.includes(CARD_BUSY)) return opened;
+        throw error;
+      }
+    }
+    const { job } = openedDeploy(sql, cardId) ?? {};
+    const lost = job === undefined ? null : endJob(sql, job, "lost", Date.now());
+    if (lost) publish([jobEvent(lost)]);
+    return undefined;
   }
 
   /** The app of a Compose deploy, or why nobody can deploy it like this. No approval changes any of these. */
@@ -1630,25 +1671,21 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       }),
       start: callOp({
         description:
-          'Start a deploy of a source bundle on the machine of the card (a Compose app). Answers the Pass of a Session: send one JSON line {"env":{...}} and then the tar.gz bundle on its stdin, and read the output; the exit code is the result. Fails at once when the machine is offline. While a deploy of the app runs, it starts nothing and answers with its Job: read jobs.output when it is the same deploy, else send the call again after it.',
+          'Start a deploy of a source bundle on the machine of the card (a Compose app). Answers the Pass of a Session: send one JSON line {"env":{...}} and then the tar.gz bundle on its stdin, and read the output; the exit code is the result. Fails at once when the machine is offline. While a deploy of the app runs, it starts nothing and answers `running`: read jobs.output of its jobId when it is the same deploy, else send the call again later.',
         input: StartInput,
         output: Schema.Union([
           Schema.Struct({ ...execOps["exec.forward"].output.fields, machine: Schema.String }),
-          /** The Job of a deploy that the machine works on now, and whether it is this one. Nothing started. */
-          Schema.Struct({ running: Text, same: Schema.Boolean }),
+          /** The machine works on a deploy of the app now, so nothing started. `jobId`: it is this same deploy. */
+          Schema.Struct({
+            running: Schema.Struct({ since: Schema.Number, jobId: Schema.optionalKey(Text) }),
+          }),
         ]),
         level: "control",
         async starts(input, caller) {
-          const { card } = startable(input, caller);
-          const running = runningDeploy(sql, input.cardId, Date.now());
-          if (running && !bridge?.connected(running.place))
-            throw new PluginError("offline", refusalSentence({ reason: "deploy-offline" }));
+          startable(input, caller);
+          const running = await workedOn(input.cardId, caller.memberId);
           const { key: _key, ...plan } = input;
-          return {
-            plan,
-            live: liveOf(loadGraph(sql), card),
-            ...(running ? { running: running.id } : {}),
-          };
+          return { plan, live: liveOf(sql, input.cardId), running };
         },
         requires: (input) =>
           startNeeds(input).map(({ op, ...need }): Need => (op === START_OP ? need : { ...need, op })),
@@ -1675,30 +1712,39 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const start = context.start!;
           const { card, placeId } = startable(input, caller);
           const requirements = startNeeds(input);
-          const proxyCaller = { memberId: caller.memberId, passkey: caller.passkey ?? false };
-          if (start.seen !== liveOf(loadGraph(sql), card))
-            throw new PluginError("refused", refusalSentence({ reason: "interrupted" }));
           // The machine started again in the middle, so only its release says whether the deploy went live.
           if (store.getJob(sql, start.job)?.state === "lost") {
-            const { release } = (await bridge.machineCall(
-              placeId,
-              input.cardId,
-              "compose.release_identity",
-              caller.memberId,
-              {},
-            )) as { readonly release: string | null };
-            if (liveOf(loadGraph(sql), card, release) !== start.live) {
+            const { release } = await identityOf(placeId, input.cardId, caller.memberId);
+            if (liveOf(sql, input.cardId, release) !== start.live) {
               start.end();
               throw new PluginError("refused", refusalSentence({ reason: "deploy-unconfirmed" }));
             }
           }
           if (start.approved) bridge.requireFiles(placeId, input.bundle);
-          // A try that fails leaves the Actions of the version that runs.
-          const actions = input.actions === undefined ? null : JSON.stringify(input.actions);
-          const job = start.attempt(actions, context.now);
-          if (job === null) throw new PluginError("refused", refusalSentence({ reason: "deploy-replaced" }));
           const op = COMPOSE_BUNDLE_OP;
-          // Opens the Session first, so an offline machine fails before anything changes on the card.
+          /** The settings of the app, before it starts: its mesh socket finds the proxies, and the reconciler each address. */
+          const writeSettings = () => {
+            const { proxies, proxyAliases } = input;
+            const now = store.getCard(sql, input.cardId)!;
+            const proxyCaller = { memberId: caller.memberId, passkey: caller.passkey ?? false };
+            const linked =
+              proxies !== undefined &&
+              syncProxyLinks(storage, input.cardId, proxies, proxyCaller, context.now, false, proxyAliases);
+            const wrote = writeDeployedCapability(sql, input.cardId, "workload", {
+              config: withHostAccess(
+                {
+                  ...withHostnames(capabilityConfig(now, "workload") ?? {}, input.hostnames),
+                  project: input.cardId,
+                  status: "online",
+                },
+                input.hostAccess,
+              ),
+              grantedBy: now.capabilities.workload?.grantedBy ?? null,
+            });
+            return wrote || !!linked;
+          };
+          let changed = false;
+          // An offline machine fails before anything changes on the card.
           const grant = await bridge.sessionOp(
             placeId,
             input.cardId,
@@ -1709,7 +1755,17 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               machineClient: caller.machineClient,
               preview: caller.preview,
               passkey: caller.passkey ?? false,
-              start: { job, approved: start.approved },
+              approved: start.approved,
+              // In one step with the Pass. Whoever changes these settings later has the last word.
+              withPass: (job) => {
+                if (start.seen !== liveOf(sql, input.cardId))
+                  throw new PluginError("refused", refusalSentence({ reason: "interrupted" }));
+                changed = writeSettings();
+                // A try that fails leaves the Actions of the version that runs.
+                const actions = input.actions === undefined ? null : JSON.stringify(input.actions);
+                if (!start.attempt({ job, live: liveOf(sql, input.cardId), actions }, Date.now()))
+                  throw new PluginError("refused", refusalSentence({ reason: "deploy-replaced" }));
+              },
               requirements,
               spec: {
                 kind: "op",
@@ -1726,32 +1782,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ...(caller.cause === undefined ? {} : { cause: caller.cause }),
             },
           );
-          // After the Session opened (the machine is online), before the app starts: its mesh socket finds them.
-          const proxiesChanged =
-            input.proxies !== undefined &&
-            syncProxyLinks(
-              storage,
-              input.cardId,
-              input.proxies,
-              proxyCaller,
-              context.now,
-              false,
-              input.proxyAliases,
-            ) !== null;
-          // The hostnames and address of the workload, so the reconciler and claimedHostnames cover every hostname
-          // (extra zones too).
-          const workloadChanged = writeDeployedCapability(sql, input.cardId, "workload", {
-            config: withHostAccess(
-              {
-                ...withHostnames(capabilityConfig(card, "workload") ?? {}, input.hostnames),
-                project: input.cardId,
-                status: "online",
-              },
-              input.hostAccess,
-            ),
-            grantedBy: card.capabilities.workload?.grantedBy ?? null,
-          });
-          if (workloadChanged || proxiesChanged) {
+          if (changed) {
             publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
             // New hostnames need their DNS records and Access apps; the op returns no `graph.changed` event.
             await config.scheduleReconcile();

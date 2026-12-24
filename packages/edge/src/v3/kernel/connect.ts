@@ -2522,13 +2522,13 @@ export class ConnectBridge {
       /** The kind of its Job: `session` for a plugin op, `deploy` for `deploy.start`. */
       readonly jobKind?: Extract<JobKind, "session" | "deploy">;
       readonly approvalId?: import("@kitshn/core").AskId;
-      /** The Job of a deploy that started. `approved`: it goes on with the approval that it used up. */
-      readonly start?: { readonly job: string; readonly approved: boolean };
+      /** A deploy that started: whether it goes on with the approval that it used up. */
+      readonly approved?: boolean;
       readonly commandId?: string;
       /** The delivery of an `op` handler that makes the call: its Job keeps it for `job.ended` (K-2106). */
       readonly cause?: store.JobCause;
       /** Runs in the write that stores the Pass. A refusal here leaves no Job and no Pass. */
-      readonly withPass?: () => void;
+      readonly withPass?: (jobId: JobId) => void;
     },
   ): Promise<import("@kitshn/core").SessionGrant> {
     const key =
@@ -2547,7 +2547,7 @@ export class ConnectBridge {
     if (!this.connected(placeId)) throw new PluginError("offline", `The machine ${placeId} is offline.`);
     const now = Date.now();
     const job: store.Job = {
-      id: call.start?.job ?? crypto.randomUUID(),
+      id: crypto.randomUUID(),
       placeId,
       cardId,
       kind: call.jobKind ?? "session",
@@ -2567,7 +2567,7 @@ export class ConnectBridge {
         throw new PluginError("refused", "The configured place changed. Retry the deploy.");
       const serviceRefusal = name === SERVICE_PUBLISH_OP ? serviceProblem(sql, cardId, placeId) : null;
       if (serviceRefusal) throw new PluginError("refused", serviceRefusal);
-      call.withPass?.();
+      call.withPass?.(job.id as JobId);
       store.putJob(sql, job);
       if (call.cause !== undefined) store.putJobCause(sql, job.id, call.cause);
       return storePass(
@@ -2586,7 +2586,7 @@ export class ConnectBridge {
             passkey: call.passkey,
             stores: [],
             preview: call.preview,
-            ...(call.start?.approved ? { start: true } : {}),
+            ...(call.approved === undefined ? {} : { start: call.approved }),
           },
         },
         urls,

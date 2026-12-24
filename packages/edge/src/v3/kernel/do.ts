@@ -180,7 +180,7 @@ import { RegistryError, createRegistry, retiredOp, type Registry } from "../plug
 import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
 import { releasePlugin } from "./release.ts";
 import { activeSiteRevision, pendingSiteRoutes, reserveSite } from "./release-store.ts";
-import { approvalOf, COMPOSE_BUNDLE_OP, endOldStarts, endStart } from "./starts.ts";
+import { COMPOSE_BUNDLE_OP, endOldStarts, endStart, startOf } from "./starts.ts";
 import { nextPrune, pruneSites } from "./site-prune.ts";
 import { askAudience, readsAsk, askUrl, askView, sha256Hex, decodeSpec } from "./asks.ts";
 import { answerableAsks, askState, callerAsks, endOf } from "./ask-state.ts";
@@ -229,7 +229,7 @@ import {
   type Backups,
   type BucketLister,
 } from "./backup.ts";
-import { deployPlugin, writeActions, type DeployPluginConfig } from "./deploy.ts";
+import { deployPlugin, liveOf, writeActions, type DeployPluginConfig } from "./deploy.ts";
 import { claimedHostnames } from "./hosts.ts";
 import {
   syncZoneCards,
@@ -414,7 +414,7 @@ import {
   OpFailure,
   type OpOutcome,
   type PluginCaller,
-  startHolds,
+  startGoesOn,
 } from "./op.ts";
 import { deviceMachines, devicePlugin, exchangeDevice, type DeviceMachine } from "./devices.ts";
 import {
@@ -3167,16 +3167,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                     Date.now(),
                     {
                       inject: (caller, stores) => this.injectStores(caller, stores),
-                      holds: async (job) => {
+                      goesOn: async (job, approved) => {
                         const { sql } = this.ctx.storage;
                         const requests = this.deployRequests();
                         await requests?.prepare();
                         return () => {
-                          const approval = approvalOf(sql, job);
-                          const at = Date.now();
-                          return (
-                            approval !== null && startHolds(sql, approval, loadGraph(sql), at, () => requests)
-                          );
+                          const start = startOf(sql, job);
+                          if (!start) return false;
+                          const live = liveOf(sql, start.card_id);
+                          const [graph, at] = [loadGraph(sql), Date.now()];
+                          return startGoesOn(sql, start, approved, live, graph, at, () => requests);
                         };
                       },
                     },

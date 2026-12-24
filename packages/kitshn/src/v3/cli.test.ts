@@ -2506,7 +2506,7 @@ describe("a Compose deploy that goes on at its machine (#728)", () => {
   const calls = (name: string) => server.calls.filter(({ path }) => path === `/op/${name}`);
 
   it("follows the same deploy when it runs already, and sends no files", async () => {
-    const { code, said } = await deploy([{ running: "j-1", same: true }]);
+    const { code, said } = await deploy([{ running: { since: 0, jobId: "j-1" } }]);
     expect(code, said).toBe(EXIT.ok);
     expect(calls("jobs.output")[0]!.input).toMatchObject({ cardId: "web", jobId: "j-1" });
     expect(bytes).toContain("built");
@@ -2514,12 +2514,21 @@ describe("a Compose deploy that goes on at its machine (#728)", () => {
   });
 
   it("starts after another deploy of the app, and says so once", async () => {
-    const other = { running: "j-1", same: false };
+    const other = { running: { since: Date.UTC(2026, 11, 24, 10) } };
     const { code, said, waits } = await deploy([other, other]);
     expect(code, said).toBe(EXIT.ok);
     expect([waits, calls("deploy.start").length]).toEqual([2, 3]);
     expect(said.match(/This one starts after it/g)).toHaveLength(1);
     expect(bundles).toHaveLength(1);
+  });
+
+  it("gives up after an hour of another deploy, and says what to do", async () => {
+    const other = { running: { since: Date.UTC(2026, 11, 24, 10) } };
+    const { code, said, waits } = await deploy(Array.from({ length: 400 }, () => other));
+    expect([code, waits]).toEqual([EXIT.failed, 360]);
+    expect(said).toContain("another deploy of web still runs, since 2026-12-24T10:00:00.000Z");
+    expect(said).toContain("kitshn service restart");
+    expect(bundles).toEqual([]);
   });
 
   it("follows the Job when the connection breaks, and fails with it", async () => {

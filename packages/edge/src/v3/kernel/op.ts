@@ -196,6 +196,7 @@ import {
   ownRequest,
   encodeSpec,
   markUsed,
+  bindPeople,
   pendingAsks,
   keepRepoLine,
   recordAnswer,
@@ -240,7 +241,7 @@ import { limitedShare } from "./limited-share.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
 import { addMachineText, fittingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { oweRestart } from "./run-restarts.ts";
-import { beginStart, findStart, startHandle } from "./starts.ts";
+import { beginStart, findStart, startHandle, startOf, stillOpen, type StartRow } from "./starts.ts";
 import { digest } from "../identity/session.ts";
 import {
   cardTitle,
@@ -1846,8 +1847,13 @@ async function runPlugin(
     const { plan, live, running } = await op.starts!(call.input, pluginCaller(caller));
     const deploy = { plan: digest(canonicalJson(plan)), live, combined };
     if (running !== undefined) {
-      const own = { card_id: cardId, op: name, caller: caller.memberId, ...deploy };
-      return pluginResult(call, { running, same: findStart(storage.sql, own, now)?.job === running });
+      if (isPaused(storage.sql)) throw new OpFailure("paused", PAUSED_MESSAGE);
+      // Another deploy can be the one of somebody else, so its Job stays unnamed.
+      const own = startOf(storage.sql, running.job);
+      const same = own?.caller === caller.memberId && own.plan === deploy.plan;
+      return pluginResult(call, {
+        running: { since: running.since, ...(same ? { jobId: running.job } : {}) },
+      });
     }
     return runPrepared(storage, caller, call, rawInput, now, plugins, deploy);
   });
@@ -1954,9 +1960,11 @@ async function runPrepared(
   const found = same && findStart(sql, { ...same, ...deploy }, now);
   // A pull request run has the Member of the main run, and nobody approved its env values.
   const spent = caller.siteAction || caller.preview ? null : found?.approval;
-  const holds = (id: string, current: Graph, at: number) =>
-    startHolds(sql, id, current, at, () => plugins.combined?.() ?? null);
-  const goesOn = !!spent && holds(spent, graph, now);
+  const holds = (start: StartRow, current: Graph, at: number) =>
+    startGoesOn(sql, start, true, deploy?.plan ? deploy.live : start.live, current, at, () =>
+      plugins.combined?.(),
+    );
+  const goesOn = !!found && !!spent && holds(found, graph, now);
   if (call.op.continues && !goesOn) {
     const rule = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
     const { verdict } = evaluateRule(graph, rule, now);
@@ -2040,6 +2048,7 @@ async function runPrepared(
   if (!siteConfig && (used !== null || plugins.command || deploy))
     storage.transactionSync(() => {
       if (used !== null) markUsed(sql, used.id as AskId, now);
+      if (used !== null && bindsOf(name).untilStart) bindPeople(sql, graph, used.id as AskId, now);
       if (deploy?.plan) started ??= begin(used?.id ?? null);
       plugins.command?.dispatch(used?.id ?? started?.approval ?? undefined);
     });
@@ -2048,7 +2057,7 @@ async function runPrepared(
     if (caller.current?.() === false || (waitsForResume && isPaused(sql))) return false;
     const current = loadGraph(sql);
     const at = Date.now();
-    if (started?.approval && !used) return holds(started.approval, current, at);
+    if (started?.approval && !used) return holds(started, current, at);
     if (!used)
       return (
         unchecked ||
@@ -2124,16 +2133,27 @@ async function runPrepared(
   return outcome;
 }
 
-/** Whether the approval that a deploy used up still says what is true, of people who can still approve it. */
-export function startHolds(
+/**
+ * Whether a deploy that started still goes on, for the next call and for the Session of its Job. `live`: what is live
+ * now (`OpBase.starts`). `approved`: it goes on with the approval that it used up, which must still say what is true, of
+ * people who can still approve it.
+ */
+export function startGoesOn(
   sql: SqlStorage,
-  id: string,
+  start: StartRow,
+  approved: boolean,
+  live: string | null | undefined,
   graph: Graph,
   now: number,
-  combined: () => Pick<DeployRequests, "holds"> | null,
-) {
-  const ask = store.getAsk(sql, id);
-  return ask ? !approvalLapsed(graph, ask, decodeSpec(ask.spec), now, true) : combined()?.holds(id) === true;
+  combined: () => Pick<DeployRequests, "holds"> | null | undefined,
+): boolean {
+  if (!stillOpen(start, live, now)) return false;
+  if (!approved) return true;
+  if (start.approval === null) return false;
+  const ask = store.getAsk(sql, start.approval);
+  return ask
+    ? !approvalLapsed(graph, ask, decodeSpec(ask.spec), now, true)
+    : combined()?.holds(start.approval) === true;
 }
 
 /** A handler that checks its card itself refuses in its own words. The caller's limited Wire only adds its reason. */
@@ -3097,8 +3117,7 @@ export function reusable(
   )
     return false;
   if (answer.duration !== "once" && !spec.deploy && answer.until === undefined) return false;
-  if (!(started && bindsOf(spec.op).untilStart) && answer.review !== reviewKey(graph, ask, spec, now, answer))
-    return false;
+  if (answer.review !== reviewKey(graph, ask, spec, now, answer)) return false;
   if (
     (answer.duration === "once" || answer.until !== undefined) &&
     (canonicalJson(requirements) !== canonicalJson(spec.requirements) ||

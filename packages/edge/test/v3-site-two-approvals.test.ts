@@ -28,7 +28,8 @@ import type { WorkflowRun } from "../src/v3/plugins/github-app.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
 import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
 import type { ConnectBridge } from "../src/v3/kernel/connect.ts";
-import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
+import { CARD_BUSY, V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
+import { PluginError } from "../src/v3/plugins/contract.ts";
 import { cfAppPlugin } from "../src/v3/plugins/cf-app.ts";
 import { sqlCards } from "../src/v3/plugins/sql.ts";
 import { FakeWorkers } from "../src/v3/plugins/workers.fixture.ts";
@@ -100,6 +101,8 @@ async function fixture(state: DurableObjectState) {
   const workers = new FakeWorkers();
   workers.live("api");
   class Integrated extends ProductionKitshnV3 {
+    /** Whether the machine of the app works on it. */
+    private busy = false;
     protected override createPlugins(sql: SqlStorage) {
       const cloudflare = cfAppPlugin({
         accountId: "acct",
@@ -113,6 +116,10 @@ async function fixture(state: DurableObjectState) {
     protected override deployBridge() {
       const bridge = super.deployBridge() as ConnectBridge;
       bridge.connected = () => true;
+      bridge.machineCall = async () => {
+        if (this.busy) throw new PluginError("internal", "box: invalid: an op on app " + CARD_BUSY);
+        return { project: "app", release: null };
+      };
       return bridge;
     }
     protected override workflowRun(_repoId: string, runId: string): WorkflowRun {
@@ -132,6 +139,9 @@ async function fixture(state: DurableObjectState) {
         sessions: { redeem(placeId: string, message: object, protocol: string): Promise<{ ok: boolean }> };
         jobReport(placeId: string, message: object): void;
       };
+    }
+    works(on: boolean) {
+      this.busy = on;
     }
     protected override identityActivation() {
       return {
@@ -296,8 +306,10 @@ async function fixture(state: DurableObjectState) {
     });
     return machine.sessions.redeem("box", { passId: grant.pass, nonce, proof }, V3_PROTOCOL);
   };
-  const report = (jobId: string, event: object) =>
+  const report = (jobId: string, event: { kind: string; [more: string]: unknown }) => {
+    map.works(event.kind === "start");
     machine.jobReport("box", { type: "job-report", jobId, event });
+  };
   /** A workflow run of acme/shop deploys, or makes another call. */
   const run = async (runId: string, files = FILES, other?: { name: string; input: object }) => {
     const caller = {
@@ -884,8 +896,8 @@ describe("a Compose app under a share that needs two approvals", () => {
     const first = (await f.deployApp()).data;
     expect(await f.opens(first)).toMatchObject({ ok: true });
     f.report(first.jobId, { kind: "start" });
-    expect(await f.deployApp()).toMatchObject({ ok: true, data: { running: first.jobId, same: true } });
-    expect((await f.deployApp("b")).data).toEqual({ running: first.jobId, same: false });
+    expect((await f.deployApp()).data).toMatchObject({ running: { jobId: first.jobId } });
+    expect((await f.deployApp("b")).data).toEqual({ running: { since: expect.any(Number) } });
     f.report(first.jobId, { kind: "exit", code: 1, signal: null });
     expect(outcomes(f)).toEqual(["committed"]);
 
@@ -910,6 +922,32 @@ describe("a Compose app under a share that needs two approvals", () => {
     ["the share goes", (f: Fixture) => f.unshare()],
     ["an approver leaves", (f: Fixture) => f.dropOwner()],
     ["kitshn pauses", (f: Fixture) => f.pause(true)],
+    [
+      "another login takes the place of an approver",
+      (f: Fixture) => f.sql.exec("UPDATE members SET external_id='new@example.com' WHERE id='jo'"),
+    ],
+    ["a day", (f: Fixture) => f.advance(24 * 60 * 60 * 1000 + 1)],
+    [
+      "another release went live",
+      (f: Fixture) =>
+        f.sql.exec(
+          "UPDATE card_capabilities SET config=json_set(config,'$.deploy',json(?)) WHERE card_id='app' AND capability='workload'",
+          JSON.stringify({
+            activeRelease: "r-2",
+            retainedReleases: [],
+            commit: null,
+            strategy: "recreate",
+            at: 1,
+          }),
+        ),
+    ],
+    [
+      "somebody changed its addresses",
+      (f: Fixture) =>
+        f.sql.exec(
+          "UPDATE card_capabilities SET config=json_set(config,'$.hostnames',json('[\"b.example.com\"]')) WHERE card_id='app' AND capability='workload'",
+        ),
+    ],
   ] as const)
     scenario(`gives its machine nothing after ${name}`, async (f) => {
       await both(f, (await f.deployApp()).askId);

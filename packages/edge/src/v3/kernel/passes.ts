@@ -48,8 +48,8 @@ const SessionGate = Schema.Struct({
   requirements: Schema.Array(RequirementSchema),
   passkey: Schema.Boolean,
   /**
-   * A deploy that goes on with an approval that it used up. It holds when the Session opens (`RedeemDeps.holds`). From
-   * then on the deploy goes on, whatever becomes of a share: a stop could leave the app half replaced.
+   * The Job of a deploy that started (`RedeemDeps.goesOn` checks it when the Session opens). true: it has an approval,
+   * and from then on it goes on, whatever becomes of a share: a stop could leave the app half replaced.
    */
   start: Schema.optionalKey(Schema.Boolean),
   /**
@@ -256,8 +256,8 @@ export interface RedeemDeps {
     caller: { readonly memberId: MemberId; readonly preview: boolean },
     stores: readonly CardId[],
   ) => Promise<StoreEnv>;
-  /** For a Pass of a started deploy: whether its approval still holds, asked again right before the Session opens. */
-  readonly holds: (jobId: string) => Promise<() => boolean>;
+  /** For the Pass of a deploy that started: whether it still goes on, asked again right before the Session opens. */
+  readonly goesOn: (jobId: string, approved: boolean) => Promise<() => boolean>;
 }
 
 export type RedeemResult =
@@ -304,11 +304,12 @@ export async function redeemPass(
     !speaksBundleFiles(protocol)
   )
     return refuse(BUNDLE_FILES_UPDATE);
-  const holds = context.start === true ? await deps.holds(pass.jobId) : () => true;
+  const goesOn = context.start === undefined ? () => true : await deps.goesOn(pass.jobId, context.start);
   /** The Job of the Pass while the Pause, the rule and the state of the Job let the Session open, else why not. */
   const check = (graph: Graph): store.Job | string => {
     if (pauseModeOf(sql) !== "off") return "kitshn is paused, so it opens no Session.";
-    if (!gatePasses(graph, context, now) || !holds()) return "The Wire of this Session is gone.";
+    if (!gatePasses(graph, context, now)) return "The Wire of this Session is gone.";
+    if (!goesOn()) return "This deploy no longer goes on. Run the same command again.";
     const job = store.getJob(sql, pass.jobId);
     if (job === null || !(ACTIVE_JOB_STATES as readonly string[]).includes(job.state))
       return "The Job of this Pass is not running.";

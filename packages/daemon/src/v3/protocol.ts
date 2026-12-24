@@ -107,6 +107,9 @@ export const speaksCopies = (protocol: string) => atLeast(protocol, 4, 11);
 /** Whether a daemon compares the files and the variable names of a bundle with its request (4.13 or later). */
 export const speaksBundleFiles = (protocol: string) => atLeast(protocol, 4, 13);
 
+/** How a machine refuses an op of an app while another one works on it. An older daemon says the same words. */
+export const CARD_BUSY = "is in progress; try again when it ends.";
+
 export const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 /**
  * An id that the Worker stores. The core op schemas give new ids a short pattern, but the v2 import keeps the ids of

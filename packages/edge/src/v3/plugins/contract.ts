@@ -203,10 +203,11 @@ export interface Start {
   /** The version from before is still live, so the next call sends everything again. */
   back(): void;
   /**
-   * The ID for the Job of a new try on a machine. The one before can no longer start. `actions`: what the card gets once
-   * the app runs. null: a newer deploy took its place.
+   * A new try on a machine, with a Job of its own. The one before can no longer start. `live`: what is live now, with
+   * the settings that this deploy just wrote. `actions`: what the card gets once the app runs. false: a newer deploy
+   * took its place.
    */
-  attempt(actions: string | null, now: number): string | null;
+  attempt(next: { job: string; live: string | null; actions: string | null }, now: number): boolean;
   end(): void;
 }
 
@@ -265,12 +266,16 @@ interface OpBase<I extends Schema.Top> {
    * A deploy that goes live some time after its approval. The approval binds `plan` instead of the whole input. The same
    * plan again goes on with the deploy that started, and needs no second approval. It refuses what no approval can
    * grant, and names the version that is live now. The kernel asks it only for a caller who can run the op or ask.
-   * `running`: the Job of a deploy that works on the card now. The call answers with it and asks nobody.
+   * `running`: the Job of a deploy that works on the card now, and since when. The call answers that and asks nobody.
    */
   starts?(
     input: I["Type"],
     caller: PluginCaller,
-  ): Promise<{ readonly plan: unknown; readonly live: string | null; readonly running?: string }>;
+  ): Promise<{
+    readonly plan: unknown;
+    readonly live: string | null;
+    readonly running?: { readonly job: string; readonly since: number } | undefined;
+  }>;
   /** The op with `starts` whose open deploy on this card the call belongs to. Whoever may start it may call this. */
   readonly continues?: string;
   /**
