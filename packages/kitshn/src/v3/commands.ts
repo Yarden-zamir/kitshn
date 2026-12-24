@@ -497,7 +497,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     server: true,
     arity: 1,
     usage: ["redeploy <card> [--rebuild]"],
-    args: ["card"],
+    args: [{ look: ["compose", "service", "cf-worker", "site"] }],
     flags: [{ name: "rebuild", about: "build the images again" }],
     examples: ["kitshn redeploy my-app-prod", "kitshn redeploy my-app-prod --rebuild"],
   },
@@ -543,7 +543,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     server: true,
     arity: 1,
     usage: ["logs <card> [--plugin <kind>] [--live | --tail <n>] [--dir <app>]"],
-    args: ["card"],
+    args: [{ look: ["compose", "service", "cf-worker"] }],
     flags: [
       {
         name: "plugin",

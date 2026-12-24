@@ -34,26 +34,34 @@ export interface Source {
   readonly credentials: () => Credentials;
 }
 
+/** By name, as a person looks through a list: `log 9` stands before `log 10`. */
+const byLabel = (a: { readonly label: string }, b: { readonly label: string }) =>
+  a.label.localeCompare(b.label, "en", { numeric: true, sensitivity: "base" });
+
 /** Only labels, ids and declared inputs leave the state: no config, no value and no Member. */
 export function namesOf(state: Awaited<ReturnType<typeof readState>>, tools: readonly unknown[]): Names {
   const rooms = new Map(state.rooms.map(({ id, name }) => [id, name]));
   return {
-    machines: state.places.map(({ placeId: id, name: label, connected: online }) => ({ id, label, online })),
-    cards: state.cards.map((card) => {
-      const actions = (describeTarget(state, card.id)?.actions ?? []).flatMap(({ id, label }) => {
-        const action = describeTarget(state, { kind: "action", cardId: card.id, id });
-        return action === null ? [] : [{ id, label, params: action.params }];
-      });
-      return {
-        id: card.id,
-        label: card.title,
-        look: card.look,
-        room: rooms.get(card.roomId) ?? card.roomId,
-        ...(isVault(card) ? { vault: true as const } : {}),
-        ...(actions.length > 0 ? { actions } : {}),
-      };
-    }),
-    rooms: state.rooms.map(({ id, name: label }) => ({ id, label })),
+    machines: state.places
+      .map(({ placeId: id, name: label, connected: online }) => ({ id, label, online }))
+      .toSorted(byLabel),
+    cards: state.cards
+      .map((card) => {
+        const actions = (describeTarget(state, card.id)?.actions ?? []).flatMap(({ id, label }) => {
+          const action = describeTarget(state, { kind: "action", cardId: card.id, id });
+          return action === null ? [] : [{ id, label, params: action.params }];
+        });
+        return {
+          id: card.id,
+          label: card.title,
+          look: card.look,
+          room: rooms.get(card.roomId) ?? card.roomId,
+          ...(isVault(card) ? { vault: true as const } : {}),
+          ...(actions.length > 0 ? { actions } : {}),
+        };
+      })
+      .toSorted(byLabel),
+    rooms: state.rooms.map(({ id, name: label }) => ({ id, label })).toSorted(byLabel),
     ops: tools.flatMap((tool) => {
       if (!isRecord(tool) || typeof tool["name"] !== "string") return [];
       const text = typeof tool["description"] === "string" ? tool["description"].split("\n")[0]! : "";
@@ -171,7 +179,7 @@ export async function liveNames(
       }
     }
     const state = await passiveState(client, support);
-    const members = state.members.map(({ id, name }) => ({ id, label: name }));
+    const members = state.members.map(({ id, name }) => ({ id, label: name })).toSorted(byLabel);
     switch (wants.kind) {
       case "member": {
         const words = wordsFor(members);
