@@ -22,7 +22,10 @@ const parts: Readonly<Record<string, Part>> = {
       pnpm run check:static && bun test scripts/delivery.test.ts &&
       sh -n packages/edge/public/install && sh -n packages/edge/public/join`,
   },
-  packages: { takes: 3, run: "pnpm --filter './packages/*' --filter '!@kitshn/edge' --filter '!@kitshn/daemon' run test" },
+  packages: {
+    takes: 3,
+    run: "pnpm --filter './packages/*' --filter '!@kitshn/edge' --filter '!@kitshn/daemon' run test",
+  },
   edge: { takes: 2, run: "pnpm --filter @kitshn/edge run test --project node --maxWorkers=2" },
   ...Object.fromEntries(
     Array.from({ length: WORKERS }, (_, i) => [
@@ -41,7 +44,8 @@ const parts: Readonly<Record<string, Part>> = {
 
 const names = process.argv.slice(2);
 const wrong = names.filter((name) => !Object.hasOwn(parts, name));
-if (wrong.length > 0) throw new Error(`No part ${wrong.join(", ")}. The parts: ${Object.keys(parts).join(", ")}`);
+if (wrong.length > 0)
+  throw new Error(`No part ${wrong.join(", ")}. The parts: ${Object.keys(parts).join(", ")}`);
 const waiting = names.length > 0 ? names : Object.keys(parts);
 const alone = waiting.length === 1;
 
@@ -55,7 +59,9 @@ function start(name: string) {
   const since = performance.now();
   free -= takes;
   // Parts that run together would mix their lines, so each one shows its output when it ends.
-  const child = spawn("sh", ["-c", run], { stdio: ["ignore", alone ? "inherit" : "pipe", alone ? "inherit" : "pipe"] });
+  const child = spawn("sh", ["-c", run], {
+    stdio: ["ignore", alone ? "inherit" : "pipe", alone ? "inherit" : "pipe"],
+  });
   const output: Buffer[] = [];
   child.stdout?.on("data", (data: Buffer) => output.push(data));
   child.stderr?.on("data", (data: Buffer) => output.push(data));
@@ -81,10 +87,15 @@ const began = performance.now();
 process.on("exit", () => {
   for (const { name, said } of failed) {
     // The notes on the lines were printed already.
-    const lines = said.trimEnd().split("\n").filter((line) => !line.startsWith("::"));
+    const lines = said
+      .trimEnd()
+      .split("\n")
+      .filter((line) => !line.startsWith("::"));
     console.log(`\nFAILED  ${name}\n${lines.slice(-30).join("\n")}`);
   }
-  console.log(`\n${failed.length === 0 ? "All parts passed" : `${failed.length} failed`} in ${seconds(began)}.`);
+  console.log(
+    `\n${failed.length === 0 ? "All parts passed" : `${failed.length} failed`} in ${seconds(began)}.`,
+  );
   if (failed.length > 0) process.exitCode = 1;
 });
 next();
