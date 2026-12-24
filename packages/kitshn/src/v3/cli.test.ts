@@ -2113,19 +2113,18 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
     it("names the card and the key of from, and the app card only for the other keys", async () => {
       files(
         env(
-          'STRIPE_KEY: secret.string({ from: "shop", key: "OTHER" }), MODE: value.string({ from: "flags" }), OWN: secret.string()',
+          'STRIPE_KEY: secret.string({ from: "shop", key: "OTHER" }), URL: value.string({ from: "shop" }), MODE: value.string({ from: "flags" }), OWN: secret.string()',
         ),
       );
       const reasons = { STRIPE_KEY: "shop has no key OTHER", MODE: "flags has no key MODE" };
-      expect(await cli(["deploy"], answers({ missing: ["STRIPE_KEY", "MODE", "OWN"], reasons }))).toBe(
-        EXIT.failed,
-      );
+      const missing = ["STRIPE_KEY", "URL", "MODE", "OWN"];
+      expect(await cli(["deploy"], answers({ missing, reasons }))).toBe(EXIT.failed);
       const [, ...help] = err.join("\n").split("\n");
       expect(help).toEqual([
-        `Add OTHER under "Secrets & values" on the card shop, then deploy again: ${server.url}/#card/shop`,
+        `Add OTHER, URL to the card shop, then deploy again: ${server.url}/#card/shop?add=OTHER,URL:plain`,
         "For OTHER you can also pipe the value into: kitshn vault set shop OTHER",
-        `Add MODE under "Secrets & values" on the card flags, then deploy again: ${server.url}/#card/flags`,
-        `Add OWN under "Secrets & values" on the card of the app, then deploy again: ${server.url}/#card/web`,
+        `Add MODE to the card flags, then deploy again: ${server.url}/#card/flags?add=MODE:plain`,
+        `Add OWN to the card of the app, then deploy again: ${server.url}/#card/web?add=OWN`,
         "For OWN you can also pipe the value into: kitshn vault set web OWN",
       ]);
     });

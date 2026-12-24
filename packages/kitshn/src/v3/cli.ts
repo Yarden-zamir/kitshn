@@ -364,14 +364,15 @@ function missingPlace(app: App, key: string, spec: EnvSpec, preview: boolean): M
 /** The shortest way to give the keys that a deploy misses. `prodCardId`: only for a preview, which has a card of its own. */
 function missingHelp(
   client: OpClient,
-  keys: readonly MissingKey[],
+  missing: readonly MissingKey[],
   prodCardId: string | null,
   cardId: string,
 ): string {
   const lines: string[] = [];
-  for (const from of new Set(keys.map((each) => each.from))) {
-    const here = keys.filter((each) => each.from === from);
-    const names = [...new Set(here.map((each) => each.key))].join(", ");
+  for (const from of new Set(missing.map((each) => each.from))) {
+    const here = missing.filter((each) => each.from === from);
+    const keys = [...new Set(here.map((each) => each.key))];
+    const names = keys.join(", ");
     if (from === null && prodCardId !== null) {
       lines.push(
         `To share ${names} with previews, add from: ${JSON.stringify(prodCardId)} to it in the recipe.`,
@@ -379,9 +380,13 @@ function missingHelp(
       continue;
     }
     const target = from ?? cardId;
-    const link = new URL(`/#card/${encodeURIComponent(target)}`, client.server).href;
+    // The map opens the form for these keys (`routeOfHash`). The link never holds a value.
+    const add = keys.map((key) =>
+      here.some((each) => each.key === key && each.secret) ? key : `${key}:plain`,
+    );
+    const link = new URL(`/#card/${encodeURIComponent(target)}?add=${add.join(",")}`, client.server).href;
     lines.push(
-      `Add ${names} under "Secrets & values" on ${from === null ? "the card of the app" : `the card ${from}`}, then deploy again: ${link}`,
+      `Add ${names} to ${from === null ? "the card of the app" : `the card ${from}`}, then deploy again: ${link}`,
       ...here
         .filter((each) => each.secret)
         .map(

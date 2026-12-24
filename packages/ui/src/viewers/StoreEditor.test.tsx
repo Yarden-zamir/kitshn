@@ -7,7 +7,7 @@ import { demoGraph, demoRoomsSource } from "../rooms/demo.ts";
 import { DEMO_KEY_ACTIONS } from "../rooms/demo-keys.ts";
 import type { RunAction } from "../rooms/actions.ts";
 import { presetAction, presetOf, type PresetDraft } from "./key-health.ts";
-import { StoreEditor } from "./StoreEditor.tsx";
+import { StoreEditor, type AddRequest } from "./StoreEditor.tsx";
 
 beforeEach(() => localStorage.clear());
 
@@ -30,9 +30,9 @@ function renderStore(cardId: string, usage = (answer: StoreConsumers) => answer)
   const del = vi.spyOn(source.stores, "delete");
   const set = vi.spyOn(source.stores, "set");
   const configureActions = vi.spyOn(source.stores, "configureActions");
-  const editor = (secret?: boolean) => (
+  const editor = (addRequest: AddRequest | null) => (
     <StoreEditor
-      addRequest={secret === undefined ? null : { secret }}
+      addRequest={addRequest}
       card={card}
       stores={source.stores}
       run={run as never}
@@ -43,10 +43,19 @@ function renderStore(cardId: string, usage = (answer: StoreConsumers) => answer)
       now={now}
     />
   );
-  const { rerender } = render(editor());
+  const { rerender } = render(editor(null));
   return {
     consumers,
-    start: (secret: boolean) => rerender(editor(secret)),
+    start: (secret: boolean) => rerender(editor({ secret })),
+    link: (...names: string[]) =>
+      rerender(
+        editor({
+          keys: names.map((name) => ({
+            key: name.replace(":plain", ""),
+            secret: !name.endsWith(":plain"),
+          })),
+        }),
+      ),
     setBindings,
     read,
     del,
@@ -58,6 +67,72 @@ function renderStore(cardId: string, usage = (answer: StoreConsumers) => answer)
 }
 
 const key = (name: string) => screen.findByRole("listitem", { name });
+
+describe("the keys that a link asks for", () => {
+  const form = () => within(screen.getByRole("form", { name: "Add a key" }));
+  const name = () => form().getByLabelText("Key") as HTMLInputElement;
+  const value = () => form().getByLabelText("Value") as HTMLInputElement;
+  const secret = () => (form().getByRole("switch", { name: "Secret" }) as HTMLInputElement).checked;
+  const save = () => userEvent.click(form().getByRole("button", { name: "Add key" }));
+  const asks = async (wanted: string, sealed: boolean) => {
+    await waitFor(() => expect(name().value).toBe(wanted));
+    await waitFor(() => expect(document.activeElement).toBe(value()));
+    expect([secret(), value().value, value().type]).toEqual([sealed, "", sealed ? "password" : "text"]);
+  };
+
+  it("come one after the other, with the cursor in the value, and only Save saves", async () => {
+    const { link, set } = renderStore("secrets");
+    link("STRIPE_KEY", "CF_API_TOKEN", "SITE_URL:plain");
+    await asks("STRIPE_KEY", true);
+    expect(set).not.toHaveBeenCalled();
+    await userEvent.type(value(), "sk");
+    await save();
+    // The card holds CF_API_TOKEN.
+    await asks("SITE_URL", false);
+    expect(screen.queryByText(/That was all/)).toBeNull();
+    await userEvent.type(value(), "https://example.com");
+    await save();
+    await screen.findByText("That was all. The deploy can run again.");
+    expect(name().value).toBe("");
+    expect(set.mock.calls).toEqual([
+      ["secrets", "STRIPE_KEY", "sk", false, true],
+      ["secrets", "SITE_URL", "https://example.com", false, false],
+    ]);
+  });
+
+  it("say so when the card holds all of them", async () => {
+    const { link } = renderStore("secrets");
+    link("CF_API_TOKEN");
+    await screen.findByText("This card holds these keys already. The deploy can run again.");
+    expect(name().value).toBe("");
+  });
+
+  it("leave a draft as it is, and come after it", async () => {
+    const { link } = renderStore("secrets");
+    await key("CF_API_TOKEN");
+    await userEvent.type(name(), "MINE");
+    await userEvent.type(value(), "draft");
+    link("SITE_URL:plain");
+    await screen.findByText("Your draft stays. Save it, and the form asks for SITE_URL.");
+    expect([name().value, value().value, value().type]).toEqual(["MINE", "draft", "password"]);
+    await save();
+    await asks("SITE_URL", false);
+  });
+
+  it("stay after a save that failed, and start over with another link", async () => {
+    const { link, set } = renderStore("secrets");
+    link("STRIPE_KEY", "SITE_URL:plain");
+    await asks("STRIPE_KEY", true);
+    set.mockRejectedValueOnce(new Error("needs an approval"));
+    await userEvent.type(value(), "sk");
+    await save();
+    await screen.findByText("needs an approval");
+    expect([name().value, value().value]).toEqual(["STRIPE_KEY", "sk"]);
+    await userEvent.clear(value());
+    link("OTHER");
+    await asks("OTHER", true);
+  });
+});
 
 describe("Store editor consumers", () => {
   it("seals a draft immediately and never exposes it through the Value shortcut", async () => {

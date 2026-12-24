@@ -126,7 +126,7 @@ import { FileViewer } from "../viewers/FileViewer.tsx";
 import { AskToast, InboxPanel, type OpenedAsk } from "../viewers/Inbox.tsx";
 import type { InPlace } from "../lib/open.ts";
 import { SessionViewer } from "../viewers/SessionViewer.tsx";
-import { StoreEditor } from "../viewers/StoreEditor.tsx";
+import { StoreEditor, type AddRequest } from "../viewers/StoreEditor.tsx";
 import { EndpointEditor } from "../viewers/EndpointEditor.tsx";
 import { ActiveSitePanel } from "../viewers/ActiveSitePanel.tsx";
 import { AppTabs, CardTabBar, type AppTab } from "../viewers/AppTabs.tsx";
@@ -467,7 +467,8 @@ export function App({
     if (next.view === "map" && next.cardId === null) return;
     setPaletteOpen(false);
     setPanel(null);
-    setOpenCard(null);
+    // The form of an open card can hold a draft.
+    setOpenCard((open) => (next.add && open === next.cardId ? open : null));
     setSelection(NO_CARDS);
     setSpotlight(null);
   }, []);
@@ -751,7 +752,7 @@ export function App({
     return {
       leaves: hashOfRoute(target) !== hashOfRoute(route),
       show: () => {
-        if (hashOfRoute(target) === hashOfRoute(route)) return;
+        if (!target.add && hashOfRoute(target) === hashOfRoute(route)) return;
         clearFor(target);
         go(target);
       },
@@ -823,6 +824,27 @@ export function App({
   useEffect(() => {
     if (linkedRoom) map.current?.focusRoom(linkedRoom);
   }, [linkedId, linkedRoom]);
+  /** The keys that the link of a deploy asks for, while the panel of their card is open. */
+  const [toAdd, setToAdd] = useState<{
+    readonly cardId: CardId;
+    readonly keys: NonNullable<ViewRoute["add"]>;
+  } | null>(null);
+  useEffect(() => {
+    if (!linked || !route.add || !ready || !snapshot) return;
+    const options = { complete: snapshot.admin, requireVisibleWire: true, pauseMode };
+    if (cardOpGate(ready, snapshot.viewer, linked, "control", "secrets.set", now, options).kind !== "deny") {
+      setOpenCard(linked.id);
+      setToAdd({ cardId: linked.id, keys: route.add });
+    }
+    // The address names the card alone from here, so a reload or Back does not ask again.
+    const plain = { view: route.view, cardId: route.cardId };
+    setRoute(plain);
+    const { pathname, search } = window.location;
+    window.history.replaceState(null, "", `${pathname}${search}${hashOfRoute(plain)}`);
+  }, [linked, route]);
+  useEffect(() => {
+    if (toAdd && toAdd.cardId !== openCard) setToAdd(null);
+  }, [toAdd, openCard]);
   const iconCard = iconTarget === null ? undefined : ready?.cards.get(iconTarget);
   function iconGates(cardId: CardId) {
     if (!ready || !snapshot) return null;
@@ -1641,6 +1663,7 @@ export function App({
                 store={store}
                 source={source}
                 activity={cardActivity.get(card.id)}
+                toAdd={toAdd?.cardId === card.id ? toAdd : null}
                 layout={layout}
                 onLayout={setLayout}
                 nav={entityNav}
@@ -2187,6 +2210,8 @@ interface CardPanelProps {
   readonly store: ReturnType<typeof useRooms>;
   readonly source: RoomsSource;
   readonly activity: Activity | undefined;
+  /** The keys that a link asks for: Secrets & values opens with their form. */
+  readonly toAdd: AddRequest | null;
   /** The map layout, for the card's Display settings and tile size. */
   readonly layout: Layout;
   readonly onLayout: (update: (current: Layout) => Layout) => void;
@@ -2215,6 +2240,7 @@ function CardPanel({
   store,
   source,
   activity,
+  toAdd,
   layout,
   onLayout,
   nav,
@@ -2272,7 +2298,10 @@ function CardPanel({
   const [siteTab, setSiteTab] = useState<SiteTab>("overview");
   const siteTabs = useId();
   const [section, setSection] = useState<"data" | "automation" | undefined>();
-  const [addRequest, setAddRequest] = useState<{ secret: boolean } | null>(null);
+  const [addRequest, setAddRequest] = useState<AddRequest | null>(null);
+  useEffect(() => {
+    if (toAdd) setAddRequest(toAdd);
+  }, [toAdd]);
   const [proxyRequest, setProxyRequest] = useState(0);
 
   const [editingName, editName] = useState(false);

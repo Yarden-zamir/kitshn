@@ -44,6 +44,7 @@ import {
   bindingsOf,
   storeData,
   withKeyMeta,
+  type MissingKey,
   type StoreList,
   type StoresSource,
 } from "./stores.ts";
@@ -53,6 +54,7 @@ import { useHold } from "../lib/reload.ts";
 const MASK = "••••••••";
 const GUARD_DEBOUNCE_MS = 300;
 const UNDO_MS = 7000;
+const DEPLOY_AGAIN = "The deploy can run again.";
 
 interface Edit {
   readonly key: string;
@@ -71,8 +73,11 @@ const breaks = (now: readonly Consumer[], then: readonly Consumer[]) =>
     return ["missing", "invalid"].includes(each.status) && was?.status !== each.status;
   });
 
+/** What the form for a new key starts with: secret or plain, or the keys that a link names, one after the other. */
+export type AddRequest = { readonly secret: boolean } | { readonly keys: readonly MissingKey[] };
+
 export interface StoreEditorProps {
-  readonly addRequest?: { secret: boolean } | null;
+  readonly addRequest?: AddRequest | null;
   readonly card: Card;
   readonly stores: StoresSource;
   readonly run: ReturnType<typeof useRooms>["run"];
@@ -134,7 +139,7 @@ export function StoreEditor({
   const valueInput = useRef<HTMLDivElement>(null);
   const keyInput = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => {
-    if (!addRequest) return;
+    if (!addRequest || "keys" in addRequest) return;
     // Never reveal an existing secret draft just because the user navigated to Value.
     if (addRequest.secret || !valueInput.current?.querySelector("input")?.value)
       setSealNew(addRequest.secret);
@@ -142,7 +147,7 @@ export function StoreEditor({
       setNotice("Your draft is still secret. Clear it before adding a plain value.");
   }, [addRequest]);
   useEffect(() => {
-    if (addRequest) keyInput.current?.focus();
+    if (addRequest && !("keys" in addRequest)) keyInput.current?.focus();
   }, [addRequest]);
   const [notice, setNotice] = useState<string | null>(null);
   /** The key whose metadata editor is open. */
@@ -158,6 +163,29 @@ export function StoreEditor({
   const newSecret = sealNew ?? sealedByDefault;
   const data = storeData(card);
   const at = now ?? Date.now();
+
+  /** The keys of a link that the form still asks for. The first one is in the form, unless a draft is. */
+  const [asked, setAsked] = useState<readonly MissingKey[]>([]);
+  const askFor = (missing: readonly MissingKey[]) => {
+    const [next] = missing;
+    setAsked(missing);
+    setNewKey(next?.key ?? "");
+    setNewValue("");
+    setSealNew(next?.secret ?? null);
+    if (next) requestAnimationFrame(() => valueInput.current?.querySelector("input")?.focus());
+  };
+  /** Only the list of the keys says which ones the card lacks. Who may not read it gets the empty form. */
+  const taken = useRef<AddRequest | null>(null);
+  useEffect(() => {
+    if (load.status !== "ready" || !addRequest || !("keys" in addRequest)) return;
+    if (taken.current === addRequest) return;
+    taken.current = addRequest;
+    const missing = addRequest.keys.filter(({ key }) => !load.data.keys.some((each) => each.key === key));
+    if (missing.length === 0) return setNotice(`This card holds these keys already. ${DEPLOY_AGAIN}`);
+    if (newValue === "" && (newKey === "" || newKey === asked[0]?.key)) return askFor(missing);
+    setAsked(missing);
+    setNotice(`Your draft stays. Save it, and the form asks for ${missing[0]!.key}.`);
+  }, [addRequest, load]);
 
   const reload = () => {
     keys.reload();
@@ -355,9 +383,9 @@ export function StoreEditor({
   const addKey = () =>
     void change(async () => {
       await stores.set(card.id, newKey, newValue, false, newSecret);
-      setNewKey("");
-      setNewValue("");
-      setSealNew(null);
+      const rest = asked.filter(({ key }) => key !== newKey);
+      askFor(rest);
+      if (asked.length > 0 && rest.length === 0) setNotice(`That was all. ${DEPLOY_AGAIN}`);
     });
 
   /** A preview takes no key from the card of the production app, whatever the switch of the key says. */
