@@ -214,6 +214,12 @@ export class Command {
       );
   }
 
+  /** The run on its approval was taken back completely, so the next Ask of this request starts from nothing. */
+  startAnew() {
+    this.sql.exec("DELETE FROM command_receipts WHERE scope=?", askScope(this.scope));
+    this.linkedAsk = undefined;
+  }
+
   /** Whether an earlier try of this request made an Ask, which decides it. */
   get asked() {
     return this.linkedAsk !== undefined;

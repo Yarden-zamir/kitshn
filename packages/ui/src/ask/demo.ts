@@ -12,6 +12,7 @@ import {
 import { DURATIONS, type AskView } from "./model.ts";
 import { demoCallAsks } from "./demo-calls.ts";
 import { demoChangeAsks } from "./demo-changes.ts";
+import { demoMapAsks } from "./demo-map.ts";
 import { demoAnsweredAsks, demoDeployAsks } from "./demo-deploy.ts";
 import { CHANGES_ON_TAP, demoEndedAsks, demoReleaseAsks } from "./demo-releases.ts";
 import { demoKindAsks } from "./demo-kinds.ts";
@@ -259,6 +260,7 @@ export function demoSource({ moves = true }: { readonly moves?: boolean } = {}):
             ...demoCallAsks(now),
             ...demoReleaseAsks(now),
             ...demoChangeAsks(now),
+            ...demoMapAsks(now),
             ...demoEndedAsks(now, tapped),
           ].filter((ask) => ask.id === askId),
           ...demoAsks(now),

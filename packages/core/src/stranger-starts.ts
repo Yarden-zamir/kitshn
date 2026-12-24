@@ -71,7 +71,9 @@ export type StartChange =
       };
     };
 
-function after(graph: Graph, change: StartChange): Graph {
+/** `change`: also the finished map itself. */
+function after(graph: Graph, change: StartChange | Graph): Graph {
+  if ("cards" in change) return change;
   if ("uploads" in change) {
     const { cardId, create, maxTotalBytes } = change.uploads;
     const card = graph.cards.get(cardId as CardId);
@@ -139,7 +141,7 @@ function reached(graph: Graph, now: number, unlimited: boolean): Map<CardId, Str
 export function openUploads(
   graph: Graph,
   now: number,
-  change?: StartChange,
+  change?: StartChange | Graph,
   unlimited = false,
 ): ReadonlyMap<CardId, Strangers> {
   const before = reached(graph, now, unlimited);
@@ -170,15 +172,26 @@ export function strangersStart<H extends UploadHandler>(
   now: number,
   /** Runs only when strangers can upload: it reads the database. */
   handlers: () => readonly H[],
-  change?: StartChange,
+  change?: StartChange | Graph,
 ): readonly StrangerStart<H>[] {
-  const sites = openUploads(graph, now, change);
+  const next = change ? after(graph, change) : graph;
+  const sites = reached(next, now, false);
   if (sites.size === 0) return [];
   const uploads = handlers().filter(({ on }) => on === "site.uploaded");
-  return [...sites].flatMap(([cardId, who]) =>
-    uploads
-      .filter(({ where }) => coversCard(graph, graph.cards.get(cardId)!, where.subject))
-      .map((handler) => ({ cardId, who, handler })),
+  const starts = (map: Graph, open: ReadonlyMap<CardId, Strangers>) =>
+    [...open].flatMap(([cardId, who]) =>
+      uploads
+        .filter(({ where }) => coversCard(map, map.cards.get(cardId)!, where.subject))
+        .map((handler) => ({ cardId, who, handler })),
+    );
+  // A Site can also come to a Room whose handler it did not start before, with the same people.
+  const had = next === graph ? [] : starts(graph, reached(graph, now, false));
+  return starts(next, sites).filter(
+    (each) =>
+      !had.some(
+        ({ cardId, who, handler }) =>
+          cardId === each.cardId && handler === each.handler && (who === "everyone" || who === each.who),
+      ),
   );
 }
 
@@ -260,7 +273,7 @@ export function startSaid(
 export const unlimitedSaid = (
   graph: Graph,
   now: number,
-  change: StartChange,
+  change: StartChange | Graph,
   siteOf: (id: CardId) => Said | null,
 ): readonly Said[] =>
   [...openUploads(graph, now, change, true)].map(([id, who]) => {
