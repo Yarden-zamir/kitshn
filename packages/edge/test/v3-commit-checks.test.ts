@@ -261,6 +261,12 @@ async function stop(object: string, deliveryId: string) {
   expect(await op(object, ana, "deliveries.cancel", { deliveryId })).toMatchObject({ ok: true });
   await settle(object);
 }
+/** Somebody links the card to another repository. */
+const relink = (sql: SqlStorage) =>
+  putCard(
+    sql,
+    card("shop", { roomId: "team", capabilities: { repo: { repo: "acme/other", repoId: "778" } } }),
+  );
 /** Does `work` once, while GitHub hears a call that `during` takes. */
 function meanwhile(during: (path: string, body: string) => boolean, work: () => Promise<unknown>) {
   let done = false;
@@ -621,6 +627,48 @@ describe("the check of a commit", () => {
     await passes(object, MINUTE);
     await complete(object, first, 0, { log: "FIRST", notes: [] });
     expect(await runInDurableObject(stub(object), (instance) => instance["printed"].size)).toBe(0);
+  });
+
+  it("writes no first check of an older run above the one of a newer run", async () => {
+    const object = await seed();
+    github.down = true;
+    await tag(object);
+    const first = (await claim(object))!;
+    await complete(object, first, 0);
+    github.down = false;
+    const second = await again(object, first.deliveryId);
+    await complete(object, (await claim(object))!, 1);
+    for (let looks = 0; looks < 3; looks++) await passes(object, 5 * MINUTE);
+    expect(github.checks).toMatchObject([{ external_id: second, conclusion: "failure" }]);
+    expect(await checksDue(object)).toEqual([null, null]);
+    // Also not when its delivery goes after a week.
+    await passes(object, 8 * 24 * 60 * MINUTE);
+    expect(github.checks).toHaveLength(1);
+  });
+
+  it("starts with Re-run all no run whose check GitHub refused", async () => {
+    const object = await seed();
+    github.refuses = { path: /POST .*check-runs/, status: 403, message: "refused" };
+    await tag(object);
+    await complete(object, (await claim(object))!, 0);
+    github.refuses = null;
+    const rerun = { action: "rerequested", check_suite: { head_sha: SHA } };
+    expect(await sends(object, "check_suite", rerun)).toBe(0);
+  });
+
+  it("starts no other handler that took the place of the build", async () => {
+    const object = await seed();
+    await tag(object);
+    await complete(object, (await claim(object))!, 0);
+    const { subscription_id: subscriptionId } = await inDb(object, (sql) =>
+      sql.exec<{ subscription_id: string }>("SELECT subscription_id FROM deliveries").one(),
+    );
+    const handler = { kind: "op", op: "sites.read", input: { cardId: "notes" } };
+    const spec = { on: "github.tagged", where: { subject: "shop" }, handler };
+    const { error } = await op(object, ana, "subscriptions.update", { subscriptionId, spec });
+    expect(error?.message).toBeUndefined();
+    const check = { external_id: github.checks[0]!.external_id, head_sha: SHA };
+    expect(await sends(object, "check_run", { action: "rerequested", check_run: check })).toBe(0);
   });
 
   it("stops without a second try when GitHub refuses the check itself, and keeps no claim of a call", async () => {
@@ -1036,14 +1084,7 @@ describe("the fallback on GitHub Actions", () => {
           }),
         ),
     ],
-    [
-      "the card belongs to another repository",
-      (sql: SqlStorage) =>
-        putCard(
-          sql,
-          card("shop", { roomId: "team", capabilities: { repo: { repo: "acme/other", repoId: "778" } } }),
-        ),
-    ],
+    ["the card belongs to another repository", relink],
   ])("starts nothing once %s", async (_, change) => {
     const object = await seed(FALLBACK, false);
     github.refuses = { path: /dispatches/, status: 502, message: "not now" };
@@ -1074,21 +1115,102 @@ describe("the fallback on GitHub Actions", () => {
     expect(await checksDue(object)).toEqual([null]);
   });
 
-  it("says that GitHub did not stop the workflow, and follows it to its end", async () => {
+  it.each([409, 403, 404, 500])("follows a workflow to its end after a %i for its stop", async (status) => {
+    const object = await seed({ ...FALLBACK, files: ["*.dmg"] }, false);
+    await tag(object);
+    github.refuses = { path: /cancel/, status, message: "refused" };
+    await tag(object);
+    await passes(object, MINUTE);
+    // The older one can still write the release of the tag.
+    expect(github.runs).toHaveLength(1);
+    github.end("success");
+    await passes(object, 5 * MINUTE);
+    expect(github.runs).toHaveLength(2);
+    expect(github.said).not.toContain("success: Passed on GitHub Actions");
+  });
+
+  it("says Cancelled also when the App may no longer read the workflow", async () => {
     const object = await seed(FALLBACK, false);
     await tag(object);
-    const message = "Resource not accessible by integration";
-    github.refuses = { path: /cancel/, status: 403, message };
+    github.refuses = { path: /GET .*actions\/runs\//, status: 403, message: "refused" };
     await stop(object, (await deliveries(object))[0]!.id);
-    const summary = () => github.checks[0]!.output.summary;
-    expect(summary()).toContain(`It still runs on GitHub Actions, which did not stop it: ${message}`);
-    expect(await jobs(object)).toMatchObject([{ state: "running" }]);
-    github.end("success");
-    await passes(object, 60 * MINUTE);
-    expect(await jobs(object)).toMatchObject([{ state: "canceled" }]);
     expect(github.said.at(-1)).toBe("cancelled: Cancelled");
-    expect(summary()).not.toContain("still runs");
-    expect(await checksDue(object)).toEqual([null]);
+    // It still looks for the end.
+    github.refuses = null;
+    await passes(object, 5 * MINUTE);
+    expect(github.runs).toMatchObject([{ conclusion: "cancelled" }]);
+  });
+
+  it("never turns green after the run lost its right, whatever its workflow says later", async () => {
+    const object = await seed(FALLBACK, false);
+    await tag(object);
+    await inDb(object, (sql) => relink(sql));
+    github.refuses = { path: /cancel/, status: 403, message: "refused" };
+    await passes(object, MINUTE);
+    expect(await deliveries(object)).toMatchObject([{ state: "dead" }]);
+    github.end("success");
+    await passes(object, 5 * MINUTE);
+    expect(github.said.at(-1)).toBe("cancelled: Cancelled");
+    expect(github.said).not.toContain("success: Passed on GitHub Actions");
+  });
+
+  it("starts nothing after a Pause that was longer than its lease", async () => {
+    const object = await seed(FALLBACK, false);
+    github.down = true;
+    await tag(object);
+    await op(object, ana, "pause.set", { paused: true });
+    github.down = false;
+    await passes(object, MINUTE);
+    offset += 4 * 24 * 60 * MINUTE;
+    await op(object, ana, "pause.set", { paused: false });
+    await settle(object);
+    await passes(object, 6 * MINUTE);
+    expect(github.runs).toEqual([]);
+  });
+
+  it("starts nothing once the card is gone, also for a subscription to its Room", async () => {
+    const object = await seed({ ...FALLBACK, where: { subject: { room: "team" } } }, false);
+    const gone = meanwhile(
+      (path, body) => path.includes("access_tokens") && body.includes("actions"),
+      () => inDb(object, (sql) => void sql.exec("DELETE FROM cards WHERE id = 'shop'")),
+    );
+    await tag(object);
+    expect(gone()).toBe(true);
+    await passes(object, 6 * MINUTE);
+    expect(github.runs).toEqual([]);
+  });
+
+  it("never takes the result of a run that somebody else may have started", async () => {
+    const object = await seed(FALLBACK, false);
+    github.end("success", github.start("build.yml", "main", { sha: "b".repeat(40), tag: "v0" }));
+    github.loses = /dispatches/;
+    await tag(object);
+    github.end("failure");
+    for (let looks = 0; looks < 4; looks++) await passes(object, MINUTE);
+    expect(await deliveries(object)).toMatchObject([{ state: "leased" }]);
+    // It cannot know which one is its own, so it starts one that it knows.
+    await passes(object, 2 * MINUTE);
+    expect(github.runs).toHaveLength(3);
+    github.end("failure");
+    await passes(object, 60 * MINUTE);
+    expect(github.said.at(-1)).toBe("failure: Failed on GitHub Actions");
+  });
+
+  it("never takes the run of another start that looks for its own", async () => {
+    const object = await seed(FALLBACK, false);
+    // This one never reached GitHub, and the next one did.
+    github.refuses = { path: /dispatches/, status: 502, message: "unavailable" };
+    await tag(object);
+    github.refuses = null;
+    github.loses = /dispatches/;
+    await tag(object, "v2", "c".repeat(40));
+    expect(github.runs.map(({ inputs }) => inputs["tag"])).toEqual(["v2"]);
+    github.end("success");
+    for (let looks = 0; looks < 3; looks++) await passes(object, MINUTE);
+    expect(github.said.join()).not.toContain("success");
+    // The first commit gets a run of its own.
+    await passes(object, 6 * MINUTE);
+    expect(github.runs.filter(({ inputs }) => inputs["sha"] === SHA)).toHaveLength(1);
   });
 
   it("gives the run that a person starts a workflow of its own, and stops the newer one", async () => {

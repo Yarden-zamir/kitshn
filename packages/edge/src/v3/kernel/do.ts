@@ -1603,7 +1603,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           wrote: (rows) => engine.count(Date.now(), rows),
           deliveries: {
             keep: (run) =>
-              void engine.heartbeat(unattendedGraph(sql), PLACE_EDGE_ID, attemptOf(run), Date.now()),
+              engine.heartbeat(unattendedGraph(sql), PLACE_EDGE_ID, attemptOf(run), Date.now()) === "ok",
             end: (run, state, error) => {
               engine.endWorkflow(run, state, error, Date.now());
               room = true;
