@@ -67,6 +67,8 @@ export function hostAccessText(setting: string): Said {
 export interface Inherited {
   readonly id: MemberId;
   readonly level: Level;
+  /** Only some operations, or each call asks somebody first. */
+  readonly limited: boolean;
 }
 export interface NewApp {
   readonly roomId: string;
@@ -107,9 +109,9 @@ export function newAppPage(
     return { open: wire.open, text: text + more };
   });
   // Whom somebody who reads this may not see only counts.
-  const known = app.inherited.slice(0, INHERITED_SHOWN).flatMap(({ id, level }) => {
+  const known = app.inherited.slice(0, INHERITED_SHOWN).flatMap(({ id, level, limited }) => {
     const name = names.member(id);
-    return name.text === id ? [] : [said`${name} (${said`${level}`})`];
+    return name.text === id ? [] : [said`${name} (${said`${level}`}${limited ? said`, limited` : said``})`];
   });
   const more = app.inherited.length - known.length;
   return {

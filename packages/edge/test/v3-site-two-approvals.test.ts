@@ -1924,6 +1924,11 @@ describe("a new app under a share that needs two approvals", () => {
       wire("Crowd", { needsPasskey: true }),
       wire("Crowd", { asks: "Guest" }),
     ];
+    // Kim may open all of it, but controls one operation only. The guest has to ask each time.
+    f.sql.exec("UPDATE members SET body=json_set(body,'$.name','Kim') WHERE id='kim'");
+    f.grant("garden", "kim", { level: "view" });
+    f.grant("garden", "guest", { level: "use", asks: "owner" });
+    f.shareAll([{ id: "kim-exec", who: "kim", targetId: "garden", ops: ["compose.exec"], requirements: [] }]);
     const asked = await ensure(f, "site", {
       suggest: { room: "Garden", wires },
       envSummary: [{ key: "TOKEN", kind: "secret", optional: true }],
@@ -1935,6 +1940,8 @@ describe("a new app under a share that needs two approvals", () => {
     ]);
     const page = await effects(f, asked);
     expect(page).toMatch(/Who gets in through its Room: .*Jo \(control\)/);
+    expect(page).toContain("Kim (control, limited)");
+    expect(page).toContain("Guest (use, limited)");
     expect(page).toContain("with a passkey.");
     expect(page).toMatch(/Left out: the Wire for Crowd: The approver .*[^.]\.$/m);
     expect(page).toContain("Gets the secrets: TOKEN (if it is set)");
