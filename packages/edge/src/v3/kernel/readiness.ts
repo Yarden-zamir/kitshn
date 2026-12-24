@@ -1,6 +1,8 @@
 import { Schema } from "effect";
 import {
   EVERYONE_MEMBER_ID,
+  UNSEEN_APPROVER,
+  UNSEEN_RECIPIENT,
   canUsePasskey,
   canCheckRoute,
   cardTarget,
@@ -215,11 +217,15 @@ export const readiness = (source: IntrospectSource) =>
         });
         if (call.impactId !== undefined && "impactId" in view && call.impactId !== view.impactId)
           return answer("stale", ["control"], ["access"]);
-        if (view.kind === "approval")
-          return { ...answer("approval", ["control"], ["access"]), ...approver(view.approverId) };
-        return view.kind === "unavailable"
-          ? answer("unavailable")
-          : answer(view.kind === "blocked" ? view.reason : view.kind, ["control"], ["access"]);
+        if (view.kind === "unavailable") return answer("unavailable");
+        if (view.kind === "blocked") return answer(view.reason, ["control"], ["access"]);
+        const result = answer(view.kind, ["control"], ["access"]);
+        const notes = view.effects.filter((each) => each === UNSEEN_RECIPIENT || each === UNSEEN_APPROVER);
+        return {
+          ...result,
+          message: [result.message, ...notes].join(" "),
+          ...(view.kind === "approval" && approver(view.approverId)),
+        };
       }
       const { cardId } = call.input;
       if (!seesCard(graph, memberId, cardId, now)) return answer("unavailable");

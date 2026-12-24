@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildGraph, type OpInput, type Wire } from "@kitshn/core";
+import { buildGraph, UNSEEN_APPROVER, UNSEEN_RECIPIENT, type OpInput, type Wire } from "@kitshn/core";
 import { C, M, W, card, leaf, onCard, onRoom, set, wire, world } from "../../../../core/src/testkit.ts";
 import { previewWire } from "./wire-preview.ts";
 import { reviewKey, encodeSpec, proposedEffects, type AskSpec } from "./asks.ts";
@@ -321,12 +321,23 @@ describe("read-only Wire preview", () => {
     for (const call of [
       withdraw("hidden"),
       withdraw("missing"),
-      propose({ who: M("private-person") }),
-      propose({ who: M("missing") }),
       propose(onCard("box")),
       propose(onCard("missing")),
     ])
       expect(previewWire(graph, call, caller)).toEqual({ kind: "unavailable" });
+    for (const [field, note] of [
+      ["who", UNSEEN_RECIPIENT],
+      ["asks", UNSEEN_APPROVER],
+    ] as const) {
+      const [hidden, missing] = ["private-person", "missing"].map((id) => {
+        const view = previewWire(graph, propose({ [field]: M(id) }), caller);
+        expect(view).toMatchObject({ kind: "direct", effects: [note] });
+        return JSON.stringify(view)
+          .replaceAll(id, "x")
+          .replace(/"impactId":"[^"]*"/, "");
+      });
+      expect(hidden).toBe(missing);
+    }
   });
 
   it("keeps approver proof separate from the caller's and checks the login projection for an op filter alone", () => {

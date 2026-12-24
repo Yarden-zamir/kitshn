@@ -196,6 +196,8 @@ const AskSpec = Schema.Struct({
   /** The version of the Site that was live when the call asked, for a call that replaces or deletes it. */
   release: Schema.optionalKey(Schema.Struct({ cardId: Schema.String, live: Schema.NullOr(Schema.String) })),
   oneUse: Schema.optionalKey(Schema.Boolean),
+  /** An approval gives a share for each pending requirement and nothing more, so once makes no sense (builds.ts). */
+  lasting: Schema.optionalKey(Schema.Literal(true)),
   /** Only a person with a passkey can approve it (`personPasskey` of the op). */
   personPasskey: Schema.optionalKey(Schema.Boolean),
   /** The caller holds the level itself and asks only because a person decides (`personPasskey: "asks"`). */
@@ -298,6 +300,8 @@ const AskSpec = Schema.Struct({
       repoId: Schema.String,
       runId: Schema.String,
       attempt: Schema.optionalKey(Schema.Number),
+      /** The run goes on without the approval, so nothing starts it again. */
+      done: Schema.optionalKey(Schema.Literal(true)),
     }),
   ),
   /** The new app of a repository that this first deploy is for (`RepoApp.key`): it has one open request at a time. */
@@ -670,6 +674,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
         : null,
     // The approver of a page can also allow new versions for a day, so once is not the only choice.
     oneUse: spec.oneUse === true && spec.publish === undefined,
+    lasting: spec.lasting === true,
     newVersions: spec.publish !== undefined,
     id: ask.id,
     caller: ask.caller,

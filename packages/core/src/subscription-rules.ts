@@ -5,7 +5,7 @@ import { canonicalJson } from "./ask.ts";
 import type { Handler, MachineHandler, SubscriptionSpec, SubscriptionView } from "./event-ops.ts";
 import type { ExecutionTarget } from "./jobs.ts";
 import { opButtonOpProblem } from "./active-site.ts";
-import { EVENT_TYPES, EventRegistry, eventFields, type EventType } from "./events.ts";
+import { EVENT_TYPES, EventRegistry, eventFields, namesCommit, type EventType } from "./events.ts";
 
 /** An edge operation has no process, checkout or credentials. Only a machine target carries a machine handler. */
 export type DeliveryTarget =
@@ -51,6 +51,7 @@ export interface SubscriptionShape {
     | { readonly kind: "op"; readonly op: string; readonly input?: unknown };
   readonly runOn?: unknown;
   readonly onLost?: unknown;
+  readonly retry?: unknown;
   readonly catchUp?: unknown;
   readonly offline?: boolean;
   readonly secrets?: readonly unknown[];
@@ -123,6 +124,10 @@ export function eventInput(input: unknown, data: unknown): Readonly<Record<strin
   return fill(input) as Readonly<Record<string, unknown>>;
 }
 
+/** Whether each machine gets one chance to run it, and a failure is the result: a command that builds a commit. */
+export const oneChance = (spec: Pick<SubscriptionShape, "on" | "handler">): boolean =>
+  spec.handler.kind === "command" && namesCommit(spec.on);
+
 /** The fields that only a handler on a machine takes. */
 const MACHINE_ONLY = ["runOn", "onLost", "catchUp", "offline", "secrets", "timeout"] as const;
 
@@ -160,6 +165,21 @@ export function subscriptionShapeProblems(
     problems.push({
       path: "runOn",
       message: `A ${handler.kind} handler needs runOn: the machines that may run it.`,
+    });
+  // The same commit gives the same result, so nothing runs it again (events/one-chance).
+  if (oneChance(spec))
+    for (const field of ["retry", "onLost"] as const)
+      if (spec[field] !== undefined)
+        problems.push({
+          path: field,
+          message: `A command of a GitHub event gets one chance on each machine of runOn, so it takes no ${field}.`,
+        });
+  // The author of a pull request writes the code that would read them.
+  if (spec.on === "github.pr_synced" && spec.secrets !== undefined)
+    problems.push({
+      path: "secrets",
+      message:
+        "A subscription to pull requests gets no keys. They go only to a commit on the default branch: use github.pushed or github.tagged.",
     });
   if (spec.trustedAuthorsOnly !== undefined && spec.on !== "github.pr_synced")
     problems.push({
@@ -236,13 +256,13 @@ export type SubscriptionStep =
 export function recipeSubscriptions(
   existing: readonly SubscriptionView[],
   owner: string,
-  scope: { repo: string; source: string },
+  scope: { readonly repo?: string | undefined; readonly source: string },
 ) {
   return existing.filter(
     (each) =>
       each.owner === owner &&
-      each.spec.recipe?.repo === scope.repo &&
-      each.spec.recipe.source === scope.source,
+      each.spec.recipe?.source === scope.source &&
+      each.spec.recipe.repo === scope.repo,
   );
 }
 

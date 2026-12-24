@@ -9,6 +9,7 @@ import {
   externalPluginsOf,
   hasCapability,
   linksOf,
+  previewOf,
   siteFile,
   workloadDriver,
   type CapabilityKey,
@@ -105,6 +106,17 @@ export function withHostnames(config: JsonObject, hostnames: readonly string[]):
  * their release state here (`deploy`, `repoId`, `appKey`).
  */
 export const runtimeConfig = (card: HasCapabilities): JsonObject | null => addressConfigs(card)[0] ?? null;
+
+type RepoCard = HasCapabilities & { readonly links: readonly CardLink[] };
+const text = (value: unknown) => (typeof value === "string" ? value : null);
+/** The GitHub number of the repository that deploys this card, or null. A preview holds the number of its app too. */
+export const deployingRepo = (card: RepoCard): string | null =>
+  previewOf(card) === null ? text(runtimeConfig(card)?.["repoId"]) : null;
+/** The number of the one repository that GitHub operations on this card use: its link (`repo`), else its deployer. */
+export const repoIdOf = (card: RepoCard): string | null => {
+  const link = capabilityConfig(card, "repo");
+  return link === null ? deployingRepo(card) : text(link["repoId"]);
+};
 
 /** The key of the capability that `runtimeConfig` reads, or null. */
 export const runtimeCapability = (card: HasCapabilities): CapabilityKey | null =>

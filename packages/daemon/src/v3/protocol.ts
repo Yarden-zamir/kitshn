@@ -55,9 +55,6 @@ import { Schema } from "effect";
  * own sshd stays as it is. A new daemon on an old Worker is the other way round: the old Worker sends it an `update`
  * to the old release, so release the Worker first (CI does).
  *
- * Minor 4.9 adds the file of an event: a run of `site.uploaded` waits for a daemon of 4.9 or later, which downloads the
- * file before it starts the handler (`speaksEventFiles`). An older one would run the handler with no file.
- *
  * Minor 4.10 adds the receipt of an update: the daemon says at once that it has the `update` job (`jobProgress` with
  * `updateVersion`), and the Worker counts it as sent only then (`speaksUpdateReceipt`).
  *
@@ -68,8 +65,11 @@ import { Schema } from "effect";
  * The Worker asks nobody to approve a deploy for an older daemon, which would build whatever arrives
  *
  * Minor 4.13 compares the names of the variables too (`envNames`), so an approval covers them (`speaksBundleFiles`).
+ *
+ * Minor 4.14 runs the command of an event as a Job, for a GitHub event in a checkout of its commit. An older daemon gets
+ * no run of an event until it has its update (`speaksEventJobs`): it would run the command in the home folder.
  */
-export const V3_PROTOCOL = "4.13.0";
+export const V3_PROTOCOL = "4.14.0";
 /** The `installation` of a machine that joined before its daemon named one. */
 export const FIRST_INSTALLATION = "first";
 /**
@@ -95,8 +95,8 @@ function atLeast(protocol: string, major: number, minor: number): boolean {
   );
 }
 
-/** Whether a daemon that named `protocol` downloads the file of a run (4.9 or later). */
-export const speaksEventFiles = (protocol: string) => atLeast(protocol, 4, 9);
+/** Whether a daemon that named `protocol` runs the command of an event as a Job (4.14 or later). */
+export const speaksEventJobs = (protocol: string) => atLeast(protocol, 4, 14);
 
 /** Whether a daemon that named `protocol` says that it has an `update` job (4.10 or later). */
 export const speaksUpdateReceipt = (protocol: string) => atLeast(protocol, 4, 10);

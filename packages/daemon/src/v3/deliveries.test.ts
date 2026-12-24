@@ -1,16 +1,18 @@
+import type { JobId } from "@kitshn/core/client";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { type DeliveryHandler, DeliveryWorker, type Lease } from "./deliveries.ts";
 import { commandHandler } from "./event-command.ts";
+import type { Checkouts } from "./event-checkout.ts";
 import type { EventFiles } from "./event-file.ts";
 import { type MachineOps, OpRefused } from "./machine-ops.ts";
-import { holdTimers, tempFolder } from "./testkit.ts";
+import { SHIM, holdTimers, tempFolder, testJobs } from "./testkit.ts";
 
 const lease = (deliveryId: string, run: string, extra: Partial<Lease> = {}): Lease =>
   ({
     deliveryId,
-    execution: { target: "machine", attempt: 1 },
+    execution: { id: `${deliveryId}_1`, target: "machine", attempt: 1, log: "jobs.output" },
     attempt: 1,
     leaseUntil: Date.now() + 120_000,
     event: {
@@ -54,6 +56,9 @@ function fakeOps(leases: Lease[], answers: Partial<Record<string, Answer>> = {})
   return { ops, calls, callsOf: (name: string) => calls.filter((call) => call.op === name) };
 }
 
+const noCheckout: Checkouts = async () => {
+  throw new Error("no repo in this test");
+};
 const noFiles: EventFiles = { take: async () => null };
 const noRecipe: DeliveryHandler = async () => ({ _tag: "term", reason: "no recipe in this test" });
 /** A handler that runs until its signal aborts, then answers `ack` (which a killed run never reports). */
@@ -73,36 +78,68 @@ async function eventually(check: () => boolean, ms = 10_000) {
 
 describe("delivery worker", () => {
   it.skipIf(process.platform === "win32")(
-    "acks exit 0 and retries any other exit, with the secrets and the event in the environment",
+    "runs a command as the Job of its attempt, keeps its output with the keys masked, and reports its exit",
     async () => {
       const folder = tempFolder();
       const out = join(folder, "env");
       const { ops, callsOf } = fakeOps([
-        lease("d1", `printf '%s %s %s' "$API_KEY" "$KITSHN_DELIVERY_ID" "$KITSHN_ATTEMPT" > ${out}`, {
-          credentials: true,
-        }),
+        lease(
+          "d1",
+          `echo "key $API_KEY"; printf '%s %s %s' "$API_KEY" "$KITSHN_DELIVERY_ID" "$KITSHN_ATTEMPT" > ${out}`,
+          {
+            credentials: true,
+          },
+        ),
         lease("d2", "exit 3"),
       ]);
       const logs: string[] = [];
+      const { jobs, reports } = testJobs();
       const worker = new DeliveryWorker({
         ops,
         files: noFiles,
-        handlers: { command: commandHandler((text) => logs.push(text)), recipe: noRecipe },
+        handlers: { command: commandHandler(jobs, noCheckout), recipe: noRecipe },
         log: (text) => logs.push(text),
       });
       worker.wake();
       await worker.idle();
       expect(callsOf("deliveries.complete").map((call) => call.input)).toEqual(
         expect.arrayContaining([
-          { deliveryId: "d1", attempt: 1, outcome: { _tag: "ack" } },
-          { deliveryId: "d2", attempt: 1, outcome: { _tag: "retry" } },
+          { deliveryId: "d1", attempt: 1, outcome: { _tag: "exited", code: 0, signal: null } },
+          { deliveryId: "d2", attempt: 1, outcome: { _tag: "exited", code: 3, signal: null } },
         ]),
       );
       expect(readFileSync(out, "utf8")).toBe("s3cret d1 1");
-      // Only the exit reaches the log, never a secret.
       expect(logs.join("\n")).not.toContain("s3cret");
+      expect(jobs.output("d1_1" as JobId, { out: 0, err: 0 }, 1000).out).toBe("key [secret]\n");
+      expect(reports).toContainEqual({ jobId: "d2_1", event: { kind: "exit", code: 3, signal: null } });
     },
+    SHIM.timeout,
   );
+
+  it("holds a place for each claim, and claims nothing while the daemon replaces itself", async () => {
+    const { ops, callsOf } = fakeOps([lease("d1", "x")]);
+    let updating = true;
+    const held: (string | null)[] = [];
+    let ended = 0;
+    const worker = new DeliveryWorker({
+      ops,
+      files: noFiles,
+      handlers: { command: async () => ({ _tag: "ack" }), recipe: noRecipe },
+      log: () => {},
+      openRun: () =>
+        updating ? null : { started: (jobId) => void held.push(jobId), ended: () => void ended++ },
+    });
+    worker.wake();
+    await worker.idle();
+    expect(callsOf("deliveries.claim")).toEqual([]);
+    updating = false;
+    worker.wake();
+    await eventually(() => callsOf("deliveries.complete").length === 1);
+    await worker.idle();
+    expect(held).toEqual(["d1_1"]);
+    expect(ended).toBe(callsOf("deliveries.claim").length);
+    worker.stop();
+  });
 
   for (const status of ["fenced", "canceled"] as const)
     it.skipIf(process.platform === "win32")(
@@ -119,7 +156,7 @@ describe("delivery worker", () => {
         const worker = new DeliveryWorker({
           ops,
           files: noFiles,
-          handlers: { command: commandHandler(() => {}), recipe: noRecipe },
+          handlers: { command: commandHandler(testJobs().jobs, noCheckout), recipe: noRecipe },
           log: () => {},
           keepaliveMs: 50,
         });
@@ -243,7 +280,7 @@ describe("delivery worker", () => {
     again.wake();
     await again.idle();
     expect(down.callsOf("deliveries.complete").map((call) => call.input["outcome"])).toEqual([
-      { _tag: "retry" },
+      { _tag: "not-started", reason: "fetch failed" },
     ]);
   });
 

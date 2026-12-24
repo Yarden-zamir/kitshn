@@ -65,7 +65,7 @@ kitshn ready release.activate menu revision-id --json
 ~~~
 
 - **Session** checks machine access and the agent connection. The server cannot verify the route from your device. When offered, choose **Check again** on the machine Card or run `kitshn connection <machine>` separately. A relay response does not confirm execution. Never send command contents, keys or environment values to a readiness check.
-- **Wire** checks the proposed grant or removal by Wire ID. Specify the level and either `--until` or `--permanent`. Use the same conditions and exact Member IDs as the intended `access grant`. Use the Wire editor or `kitshn access` to review the exact terms and audience.
+- **Wire** checks the proposed grant or removal by Wire ID. Specify the level and either `--until` or `--permanent`. Use the same conditions and exact Member IDs as the intended `access grant`. For a recipient that you do not see, the answer says so, and only the request itself tells whether that Member exists. Use the Wire editor or `kitshn access` to review the exact terms and audience.
 - **Activation** checks the original caller and the stored release plan. Continue the same revision in the original client. Never send a manifest or artifact to this check.
 
 **Ready to attempt** reserves nothing. Execution checks authority again. If a check fails or the answer is unknown, resolve the missing condition before acting. Repeating a check has no effect on the operation.
@@ -87,13 +87,13 @@ kitshn access edit wire-123 --require-passkey --preview
 kitshn access revoke wire-123 --preview
 ```
 
-Replace the example IDs and choose an end time. `--until` takes `3d`, `friday`, `"friday 18:00"` or an exact time with a time zone. With an email address, [the person can be new](cards.md#share-with-someone-who-has-never-signed-in), and `--preview` shows whom the address means in your view. Use `--permanent` only when access should have no expiry. A grant without `--op` covers every operation at that level. Repeat `--op` to name several operations. Site editor sign-in lets a named Member use their own access on a public Site through its login button. An operation filter alone does not grant that sign-in.
+Replace the example IDs and choose an end time. `--until` takes `3d`, `friday`, `"friday 18:00"` or an exact time with a time zone. With an email address, [the person can be new](cards.md#share-with-someone-who-has-never-signed-in), and `--preview` shows whom the address means in your view. Use `--permanent` only when access should have no expiry. A grant without `--op` covers every operation at that level. Repeat `--op` to name several operations. Name a repository in full, `repo:<owner>/<name>`, also when you do not see it. Site editor sign-in lets a named Member use their own access on a public Site through its login button. An operation filter alone does not grant that sign-in.
 
 With personal sharing enabled, a grant to a Member ID, an edit and a removal need a confirmation. A share by address does not. Check the account, installation, recipients and effects. Replace `--preview` with the printed `--confirm <review>` on the same command. Without confirmation the CLI only shows the review. The value binds the change to this login and review. A changed review needs a fresh preview. Personal sharing does not accept `--intent`. Use the map to edit requirements the CLI cannot represent.
 
 Keep the request ID printed before submission. After an interruption, run `kitshn requests sharing-status <id>` under the same login. If pending, resume with the same confirmed command. If committed, check `kitshn access <card>`. A missing or stale receipt cannot rule out a prior commit. Check current access before starting another change.
 
-On older installations, remove `--preview` to submit one change. A new grant creates a separate Wire. Edits and revocations require the exact ID of a direct card Wire. Inherited Room Wires are read-only here. If your view hides the committed Wire, ask a card controller to verify the result before retrying. If the Wire changed, look up access again. Finish and verify one change before requesting the next on the same target. A grant to one recipient can invalidate an outstanding Ask for another. Other Wires can still grant access.
+On older installations, remove `--preview` to submit one change. A new grant creates a separate Wire. Edits and revocations require the exact ID of a direct card Wire. Inherited Room Wires are read-only here. If the command fails after the commit because your view hides the Wire, ask a card controller to verify the result before retrying. If the Wire changed, look up access again. Finish and verify one change before requesting the next on the same target. A grant to one recipient can invalidate an outstanding Ask for another. Other Wires can still grant access.
 
 ## Verify and answer requests
 

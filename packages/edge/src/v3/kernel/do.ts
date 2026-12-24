@@ -91,6 +91,8 @@ import {
   siteFile,
   isJsonObject,
   capabilityConfig,
+  deployingRepo,
+  repoIdOf,
   keyMetas,
   externalCapability,
   runtimeCapability,
@@ -365,6 +367,7 @@ import {
 import {
   executionContext,
   jobCause,
+  runOfJob,
   type ExecutionCause,
   jobAudience,
   type Broadcast,
@@ -523,6 +526,8 @@ const startsDeliveries = (name: string, data: unknown) =>
   name === "events.publish"
     ? (data as { readonly deliveries: number }).deliveries > 0
     : name === "deliveries.replay" ||
+      // The machine can have given its run back, or left room for the next one.
+      name === "deliveries.complete" ||
       (name === "pause.set" && (data as { readonly paused: boolean }).paused === false);
 
 /** Every tab socket has this tag, so live events never go to daemon sockets. A colon cannot be part of a Member id. */
@@ -1125,10 +1130,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * RPC of the Worker: one GitHub webhook delivery that the Worker proved with its signature (K-2118). It publishes the
-   * fact as a typed event about each `repo` card whose `repoId` is the repo of the delivery: by the numeric id only, so
-   * a rename, a transfer or a new repo with an old name reaches no card. A pull request says whether its author passes
-   * the trust rules of that card. The delivery id of GitHub is the event id, so a redelivery reaches no subscriber
-   * twice. Returns the cards that it reached and the deliveries that it wrote.
+   * fact as a typed event about each card that the repo of the delivery deploys or that is linked to it: by the numeric
+   * id only, so a rename, a transfer or a new repo with an old name reaches no card. A pull request says whether its
+   * author passes the trust rules of that card, else those of another card that is linked to the repo. The delivery id
+   * of GitHub is the event id, so a redelivery reaches no subscriber twice. Returns the cards that it reached and the
+   * deliveries that it wrote.
    */
   githubWebhook(
     deliveryId: string,
@@ -1148,8 +1154,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     let deliveries = 0;
     let budget = false;
     for (const card of graph.cards.values()) {
-      const config = capabilityConfig(card, "repo");
-      if (config === null || config["repoId"] !== fact.repoId) continue;
+      if (repoIdOf(card) !== fact.repoId && deployingRepo(card) !== fact.repoId) continue;
       cards += 1;
       const published =
         fact.kind === "pushed"
@@ -1188,7 +1193,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   headSha: fact.headSha,
                   fork: fact.fork,
                   author: fact.author,
-                  trusted: pullRequestTrusted(fact, this.authorTrust(), repoPolicyFromBody(config, repo)),
+                  trusted: pullRequestTrusted(
+                    fact,
+                    this.authorTrust(),
+                    repoPolicyFromBody(capabilityConfig(card, "repo"), repo) ??
+                      this.repoPolicy(this.ctx.storage.sql, repo),
+                  ),
                 },
                 null,
               );
@@ -1382,12 +1392,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (ended.length > 0) this.publish(ended.map(jobEvent));
   }
 
-  /** Sends `deliveries.wake` to each connected daemon of 4.3 that may have a due delivery. */
+  /**
+   * Ends the runs that no machine is left for, and sends `deliveries.wake` to each connected daemon that may have a due
+   * delivery.
+   */
   private wakeDaemons(now: number): void {
+    const graph = () => unattendedGraph(this.ctx.storage.sql);
+    if (pauseModeOf(this.ctx.storage.sql) === "off")
+      this.events().endStranded(now, graph, (placeId) => this.machineStatus(placeId).online);
+    this.notifyEnded();
     const bridge = this.bridge();
     if (bridge === null) return;
-    for (const placeId of this.events().wakePlaces(now, () => unattendedGraph(this.ctx.storage.sql)))
-      bridge.wakeDeliveries(placeId);
+    for (const placeId of this.events().wakePlaces(now, graph)) bridge.wakeDeliveries(placeId);
   }
 
   /** Runs the due deliveries of `op` handlers, one drain at a time; a call during a drain makes it look once more. */
@@ -1495,8 +1511,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
   }
 
-  /** Pushes each delivery that ended to its subscriber, as its `notify` asks (`deliveryPush`). */
+  /** Shows each Job of a run that changed, and pushes each delivery that ended to its subscriber (`deliveryPush`). */
   private notifyEnded(): void {
+    const jobs = [...new Set(this.eventsOnce?.takeJobs() ?? [])];
+    if (jobs.length > 0)
+      this.publish(jobs.flatMap((id) => store.getJob(this.ctx.storage.sql, id) ?? []).map(jobEvent));
     for (const ended of this.eventsOnce?.takeEnded() ?? [])
       this.pushLater(`the end of delivery ${ended.deliveryId}`, () => this.pushDelivery(ended));
   }
@@ -2031,7 +2050,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (caller.verifier !== "repo") return { ok: true, caller };
     const moved = this.repoIdRefusal(sql, caller, discovery);
     if (moved !== null) return { ok: false, status: 403, message: moved };
-    const policy = this.repoPolicy(sql, caller);
+    const policy = this.repoPolicy(sql, { repoId: caller.oidcRepoId ?? "", repo: caller.externalId });
     const admitted =
       caller.oidcEvent == null
         ? caller
@@ -2125,8 +2144,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
-  /** The preview policy of the `repo` card of a GitHub run (`repoPolicyFromBody`), or null with none. */
-  private repoPolicy(sql: SqlStorage, caller: typeof ForwardedCaller.Type): RepoPreviewPolicy | null {
+  /** The preview policy of the `repo` card of a GitHub repository (`repoPolicyFromBody`), or null with none. */
+  private repoPolicy(
+    sql: SqlStorage,
+    repo: { readonly repoId: string; readonly repo: string },
+  ): RepoPreviewPolicy | null {
     for (const row of sql.exec<{ config: string }>(
       "SELECT config FROM card_capabilities WHERE capability = 'repo'",
     )) {
@@ -2136,7 +2158,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       } catch {
         continue;
       }
-      const found = repoPolicyFromBody(parsed, { repoId: caller.oidcRepoId ?? "", repo: caller.externalId });
+      const found = repoPolicyFromBody(parsed, repo);
       if (found !== null) return found;
     }
     return null;
@@ -6050,7 +6072,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         isOnline: (placeId) => this.machineStatus(placeId).online,
         canRunRecipes: (placeId) =>
           this.machineStatus(placeId).online && !(bridge?.declinedRecipes(placeId) ?? false),
-        takesFiles: (placeId) => bridge?.takesFiles(placeId) ?? false,
+        takesRuns: (placeId) => bridge?.takesRuns(placeId) ?? true,
         onRecipeCapability: (placeId, pinnedRecipes) => {
           if (bridge?.setPinnedRecipes(placeId, pinnedRecipes)) recipeCapabilityDropped = true;
         },
@@ -6157,7 +6179,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     for (const { event } of broadcasts) {
       if (event.type !== "job.updated") continue;
       if ((ACTIVE_JOB_STATES as readonly string[]).includes(event.state)) continue;
-      const quiet = this.actionJobEnded(event.jobId);
+      // A run of an event pushes once, at the end of its delivery.
+      const quiet = this.actionJobEnded(event.jobId) || runOfJob(event.jobId) !== null;
       if (event.state === "failed" && !quiet)
         this.pushLater(`the failed job ${event.jobId}`, () => this.pushFailedJob(event.jobId));
       this.pushLater(`the end of job ${event.jobId}`, () => this.pushJobEnd(event.jobId));

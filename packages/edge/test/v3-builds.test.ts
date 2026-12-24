@@ -1,0 +1,585 @@
+// The builds of a repository ask once (`events/builds-ask-once`): who gets the question, what a yes makes, when it comes
+// again, and what a repository may do with itself (`events/own-repo`).
+import { runInDurableObject } from "cloudflare:test";
+import { beforeEach, describe, expect, it } from "vitest";
+import { deleteWire, getCard, putCard, putMember, putWire } from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { ownRepoId } from "../src/v3/kernel/placement.ts";
+import type { WebhookFact } from "../src/v3/plugins/github-webhook.ts";
+import { DEPLOY_SET_ID, type CardId, type MemberId } from "@kitshn/core";
+import { inDb, stub, wire } from "./kernel.ts";
+import {
+  CARD,
+  SHOP,
+  addMachine,
+  ana,
+  asked,
+  bob,
+  count,
+  deny,
+  deploy,
+  op,
+  pending,
+  refused,
+  reruns,
+  respond,
+  run,
+  seed,
+  settled,
+  view,
+  wireRepo,
+  wiresOfRepo,
+} from "./new-app.ts";
+
+const SOURCE = "acme/shop";
+const build = (over: object = {}) => ({
+  on: "github.tagged",
+  where: { subject: CARD },
+  runOn: ["m-a", "m-b"],
+  handler: { kind: "command", run: "make mac" },
+  secrets: ["mac-signing"],
+  recipe: { source: SOURCE, name: "mac" },
+  ...over,
+});
+/** What `kitshn deploy` sends for its recipe, after the app is live. */
+const sync = async (object: string, who: object = run(2), specs: object[] = [build()]) => {
+  const { data } = await op(object, who, "subscriptions.list", {});
+  const expected = ((data?.["subscriptions"] ?? []) as { id: string; version: number }[]).map(
+    ({ id, version }) => ({ id, version }),
+  );
+  return op(object, who, "subscriptions.replace", { source: SOURCE, expected, keep: [], specs });
+};
+/** Whether a deploy that changes nothing has a share to ask for (`subscriptions.list`). */
+const lacks = async (object: string, who: object = run(9)) =>
+  (await op(object, who, "subscriptions.list", {})).data?.["lacks"] !== undefined;
+const asks = async (object: string, who?: object, specs?: object[]) => {
+  const answer = await sync(object, who, specs);
+  expect(answer).toEqual({ ok: false, askId: expect.any(String) });
+  return answer.askId!;
+};
+const yes = async (object: string, askId: string, extra = {}, who: object = ana) =>
+  respond(
+    object,
+    askId,
+    {
+      duration: "forever",
+      review: (await view(object, askId, who))!.review,
+      ...extra,
+    },
+    who,
+  );
+const vault = (object: string, id: string) =>
+  inDb(object, (sql) => putCard(sql, card(id, { roomId: "team", capabilities: { values_meta: {} } })));
+
+const APP = `card:${CARD} control all`;
+const RUN_A = "card:m-a control events.run";
+const RUN_B = "card:m-b control events.run";
+const STORE = "card:store-login control secrets.read.*";
+const KEYS = "card:mac-signing control secrets.read.*";
+
+const SHA = "d".repeat(40);
+const tag = (repoId: string) =>
+  ({
+    kind: "tagged",
+    repoId,
+    repo: "acme/shop",
+    owner: "acme",
+    tag: "v1",
+    sha: SHA,
+  }) as unknown as WebhookFact;
+
+let object: string;
+/** acme/shop has its app. ana controls the map with two machines, which both sleep, and the keys. */
+beforeEach(async () => {
+  object = await seed();
+  await respond(object, await asked(object));
+  expect(await deploy(object, run(1, 2))).toMatchObject({ ok: true });
+  await addMachine(object, "m-a");
+  await addMachine(object, "m-b");
+  await vault(object, "mac-signing");
+});
+
+describe("one request", () => {
+  it("asks one person once for everything, and the same deploy then passes with exactly these shares", async () => {
+    const askId = await asks(object);
+    const page = (await view(object, askId))!;
+    expect(page).toMatchObject({
+      approver: "ana",
+      oneUse: false,
+      lasting: true,
+      requestedDuration: "forever",
+    });
+    expect(page.effects).toEqual([
+      "Run the builds of acme/shop on your machines",
+      "acme/shop already has shop here, under the same GitHub number 777.",
+      "Starts when somebody pushes a tag to acme/shop.",
+      "Runs on: m-a or m-b",
+      "The code of acme/shop runs there as the user of kitshn, and can do what that user can. New code and other commands do not ask again.",
+      "Gets all keys of: mac-signing",
+    ]);
+    expect(await yes(object, askId)).toMatchObject({ ok: true });
+    expect(await wiresOfRepo(object)).toEqual([APP, RUN_A, RUN_B, KEYS]);
+    // The run that waits starts again by itself.
+    await settled(object);
+    expect(await reruns(object)).toContain("777 2");
+    expect(await sync(object, run(2, 2))).toMatchObject({ ok: true, data: { changed: 1 } });
+    expect(await lacks(object)).toBe(false);
+    // The next deploy, and one with another command, ask nobody.
+    const requests = await count(object);
+    expect(await sync(object, run(3))).toMatchObject({ ok: true, data: { changed: 0 } });
+    const other = build({ handler: { kind: "command", run: "make all" } });
+    expect(await sync(object, run(4), [other])).toMatchObject({ ok: true, data: { changed: 1 } });
+    expect(await count(object)).toBe(requests);
+    expect(await wiresOfRepo(object)).toEqual([APP, RUN_A, RUN_B, KEYS]);
+  });
+
+  it("names every start, a filter and the workflow of the fallback", async () => {
+    const dispatch = { cardId: CARD, workflow: "mac-build.yml" };
+    const askId = await asks(object, run(2), [
+      build({ secrets: undefined, where: { subject: CARD, match: { tag: "v1" } } }),
+      build({
+        on: "github.pushed",
+        secrets: undefined,
+        fallback: { when: "all-offline", op: "github.dispatch", input: dispatch },
+        recipe: { source: SOURCE, name: "main" },
+      }),
+    ]);
+    const { effects } = (await view(object, askId))!;
+    expect(effects).toContain("Starts when somebody pushes a tag to acme/shop, only if tag is v1.");
+    expect(effects).toContain("Starts when somebody pushes to acme/shop.");
+    expect(effects).toContain("GitHub runs the workflow mac-build.yml while no machine is online.");
+    expect(effects.join()).not.toContain("keys");
+  });
+
+  it("asks once more for a new key card only", async () => {
+    await yes(object, await asks(object));
+    expect(await sync(object, run(2, 2))).toMatchObject({ ok: true });
+    await vault(object, "store-login");
+    const more = [build({ secrets: ["mac-signing", "store-login"] })];
+    const askId = await asks(object, run(4), more);
+    expect((await view(object, askId))!.effects).toEqual([
+      "Give the builds of acme/shop more keys",
+      "acme/shop already has shop here, under the same GitHub number 777.",
+      "Starts when somebody pushes a tag to acme/shop.",
+      "Gets all keys of: store-login",
+    ]);
+    await yes(object, askId);
+    expect(await sync(object, run(4, 2), more)).toMatchObject({ ok: true });
+    expect(await wiresOfRepo(object)).toEqual([APP, RUN_A, RUN_B, KEYS, STORE]);
+  });
+
+  it("asks for a machine that joined later, and a no to it stops no build on the others", async () => {
+    const set = [build({ runOn: DEPLOY_SET_ID })];
+    await yes(object, await asks(object, run(2), set));
+    expect(await sync(object, run(2, 2), set)).toMatchObject({ ok: true });
+    await addMachine(object, "m-c");
+    const online = (place: CardId) =>
+      runInDurableObject(stub(object), (instance) => {
+        instance.online.clear();
+        instance.online.add(place);
+      });
+    // The next deploy of the repository learns that, and nobody else does.
+    expect([await lacks(object), await lacks(object, ana)]).toEqual([true, false]);
+    // Until somebody says yes, it is passed over like a machine that is gone.
+    await online("m-c" as CardId);
+    expect(await stub(object).githubWebhook("d-c", tag("777"))).toMatchObject({ deliveries: 0 });
+    await online("m-a" as CardId);
+    expect(await stub(object).githubWebhook("d-a", tag("777"))).toMatchObject({ deliveries: 1 });
+    // The change goes live at once, and the answer carries the request.
+    const other = [build({ runOn: DEPLOY_SET_ID, handler: { kind: "command", run: "make all" } })];
+    const answer = await sync(object, run(3), other);
+    expect(answer).toMatchObject({ ok: true, data: { changed: 1, askId: expect.any(String) } });
+    const askId = answer.data!["askId"] as string;
+    const page = (await view(object, askId))!;
+    expect(page.effects).toContain("Can now run on: m-c");
+    expect(page.effects.join()).not.toMatch(/m-a|m-b|mac-signing/);
+    // Nobody answers, and the same request waits.
+    expect(await sync(object, run(4), other)).toMatchObject({ ok: true, data: { changed: 0, askId } });
+    await deny(object, askId);
+    const after = await sync(object, run(5), set);
+    expect(after).toMatchObject({ ok: true, data: { changed: 1 } });
+    expect(after.data).not.toHaveProperty("askId");
+    // One more is another question. Its yes counts from the next event on, and starts no run again.
+    await addMachine(object, "m-d");
+    const next = await sync(object, run(6), set);
+    const started = await reruns(object);
+    expect(await yes(object, next.data!["askId"] as string)).toMatchObject({ ok: true });
+    await settled(object);
+    expect(await reruns(object)).toEqual(started);
+    expect((await view(object, next.data!["askId"] as string))!.run).toBeNull();
+    await online("m-d" as CardId);
+    expect(await stub(object).githubWebhook("d-d", tag("777"))).toMatchObject({ deliveries: 1 });
+  });
+
+  it("asks again when no machine of runOn may run it any more", async () => {
+    await yes(object, await asks(object));
+    expect(await sync(object, run(2, 2))).toMatchObject({ ok: true });
+    await inDb(object, (sql) => {
+      for (const each of loadGraph(sql).wires.values())
+        if (each.who === SHOP && each.ops?.includes("events.run")) deleteWire(sql, each.id);
+    });
+    expect(await lacks(object)).toBe(true);
+    expect((await view(object, await asks(object, run(4))))!.effects).toContain("Runs on: m-a or m-b");
+  });
+
+  it("keeps every machine whatever the answer picks, also next to an app whose machine somebody picked", async () => {
+    const app = { key: "api", driver: "compose" };
+    const first = await asked(object, run(2), app);
+    expect(await respond(object, first, { choice: "m-a" })).toMatchObject({ ok: true });
+    expect(await deploy(object, run(2, 2), app)).toMatchObject({ ok: true, data: { placeId: "m-a" } });
+    const askId = await asks(object, run(2, 2));
+    expect(await yes(object, askId, { choice: "m-a" })).toMatchObject({ ok: true });
+    expect(await wiresOfRepo(object)).toEqual(expect.arrayContaining([RUN_A, RUN_B, KEYS]));
+  });
+
+  it("offers no answer that counts once or gives more, and takes an end", async () => {
+    const askId = await asks(object);
+    for (const wrong of [{ duration: "once" }, { targetScope: "room" }, { opScope: "level" }])
+      expect(await yes(object, askId, wrong)).toMatchObject({
+        ok: false,
+        error: { code: "invalid", message: expect.stringContaining("exactly what it names") },
+      });
+    expect(await wiresOfRepo(object)).toEqual([APP]);
+    expect(await yes(object, askId, { duration: "24h" })).toMatchObject({ ok: true });
+    const ends = await inDb(object, (sql) =>
+      [...loadGraph(sql).wires.values()]
+        .filter(({ who }) => who === SHOP)
+        .map(({ endsAt }) => endsAt !== null),
+    );
+    expect(ends.filter(Boolean)).toHaveLength(3);
+    expect(ends).toHaveLength(4);
+  });
+
+  it("holds a no until somebody starts a run by hand, also with another command", async () => {
+    await deny(object, await asks(object));
+    const other = build({ handler: { kind: "command", run: "make all" } });
+    expect(await sync(object, run(3))).toMatchObject(refused("the owner said no to this"));
+    expect(await sync(object, run(4), [other])).toMatchObject(refused("the owner said no to this"));
+    await asks(object, run(5, 1, "workflow_dispatch"));
+  });
+
+  it("goes to the approver that a Wire names, for the machines that this person controls", async () => {
+    await wireRepo(object, "w-asks", { targetKind: "card", targetId: "m-a", asks: "bob" });
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-bob", { who: "bob", targetKind: "card", targetId: "m-a" })),
+    );
+    const askId = await asks(object, run(2), [build({ secrets: undefined })]);
+    expect(await view(object, askId, ana)).toBeNull();
+    expect((await view(object, askId, bob))!.effects).toContain("Runs on: m-a");
+    expect(await yes(object, askId, {}, bob)).toMatchObject({ ok: true });
+    expect(await wiresOfRepo(object)).toContain(RUN_A);
+    expect(await wiresOfRepo(object)).not.toContain(RUN_B);
+  });
+});
+
+describe("nobody is asked", () => {
+  const nobody = async (answer: object, expected: object) => {
+    const before = await pending(object);
+    expect(answer).toMatchObject(expected);
+    expect(await pending(object)).toEqual(before);
+    expect(await wiresOfRepo(object)).toEqual([APP]);
+  };
+  it("when no one person can say yes to all of it, and the answer names what does not fit", async () => {
+    // bob decides about the keys, and holds no machine.
+    await wireRepo(object, "w-keys-ask", { targetKind: "card", targetId: "mac-signing", asks: "bob" });
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-bob-keys", { who: "bob", targetKind: "card", targetId: "mac-signing" })),
+    );
+    const before = await count(object);
+    const refusal = await sync(object);
+    expect(refusal).toMatchObject(
+      refused("an approver for a build on m-a, then m-b, and that approver cannot"),
+    );
+    expect(refusal.error!.message).not.toContain("bob");
+    // Two people with one store each.
+    await vault(object, "store-login");
+    await wireRepo(object, "w-store-ask", { targetKind: "card", targetId: "store-login", asks: "ana" });
+    expect(await sync(object, run(2), [build({ secrets: ["mac-signing", "store-login"] })])).toMatchObject(
+      refused("a build with the keys of store-login"),
+    );
+    expect(await count(object)).toBe(before);
+  });
+  it("when no machine is there", async () => {
+    await nobody(
+      await sync(object, run(2), [build({ runOn: "place:os-windows" })]),
+      refused("no machine is in runOn"),
+    );
+  });
+  it("for a card that holds no keys, or is not there", async () => {
+    for (const secret of ["m-a", "gone"])
+      await nobody(
+        await sync(object, run(2), [build({ secrets: [secret] })]),
+        refused(`secrets: ${secret} holds no keys here.`),
+      );
+  });
+  it("for a function from another repository", async () => {
+    const link = { repo: { repo: "acme/tools", repoId: "778" } };
+    await inDb(object, (sql) => putCard(sql, card("tools", { roomId: "team", capabilities: link })));
+    const revision = "d".repeat(40);
+    const handler = { kind: "recipe", repo: "tools", export: "build", revision };
+    await nobody(
+      await sync(object, run(2), [build({ handler, secrets: undefined })]),
+      refused("github.mint_token on card tools"),
+    );
+  });
+  it("for a build that kitshn refuses after the approval too", async () => {
+    const spec = build({ on: "site.uploaded", secrets: undefined });
+    await nobody(await sync(object, run(2), [spec]), refused("takes no uploads"));
+  });
+  it("for a run of a pull request", async () => {
+    const preview = { ...run(2), preview: true, oidcEvent: "pull_request", oidcPr: 4 };
+    await nobody(await sync(object, preview), refused("pull request run"));
+  });
+  it("for the card of another repository", async () => {
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        card("other", {
+          roomId: "deployments",
+          capabilities: { workload: { driver: "cf-worker", repoId: "778", appKey: "app" } },
+        }),
+      ),
+    );
+    await nobody(
+      await sync(object, run(2), [build({ where: { subject: "other" } })]),
+      refused("The subscriber lacks event:github.tagged"),
+    );
+  });
+  it("for a person who may do all of it, or one who may not", async () => {
+    // No token reads the code for somebody else until the card is linked, so no build could run.
+    expect(await sync(object, ana)).toMatchObject(
+      refused("names no GitHub repo. Deploy from its repository"),
+    );
+    const linked = { repo: { repo: "acme/shop", repoId: "777" } };
+    await inDb(object, (sql) => putCard(sql, card("code", { roomId: "team", capabilities: linked })));
+    expect(await sync(object, ana, [build({ where: { subject: "code" } })])).toMatchObject({ ok: true });
+    await nobody(await sync(object, bob), refused("The subscriber lacks"));
+  });
+});
+
+it("a deploy leaves what the same person applied on two machines alone", async () => {
+  await inDb(object, (sql) =>
+    putCard(
+      sql,
+      card("code", { roomId: "team", capabilities: { repo: { repo: "acme/shop", repoId: "777" } } }),
+    ),
+  );
+  const of = (repo?: string) =>
+    build({ where: { subject: "code" }, recipe: { ...(repo && { repo }), source: SOURCE, name: "mac" } });
+  const replace = (repo?: string) =>
+    op(object, ana, "subscriptions.replace", {
+      ...(repo && { repo }),
+      source: SOURCE,
+      expected: [],
+      keep: [],
+      specs: [of(repo)],
+    });
+  for (const scope of ["m-a", "m-b", undefined])
+    expect(await replace(scope)).toMatchObject({ ok: true, data: { changed: 1 } });
+  const { data } = await op(object, ana, "subscriptions.list", {});
+  expect(data!["subscriptions"]).toHaveLength(3);
+});
+
+/** What the machine gets for the build that it claims now. */
+async function credentials(object: string, externalId: string) {
+  const box = { verifier: "place", externalId };
+  const { delivery } = (await op(object, box, "deliveries.claim", { pinnedRecipes: true })).data as {
+    delivery: { deliveryId: string; attempt: number };
+  };
+  const { deliveryId, attempt } = delivery;
+  return op(object, box, "deliveries.credentials", { deliveryId, attempt });
+}
+
+it("takes the keys that an app holds itself, and an empty vault", async () => {
+  const api = { workload: { driver: "cf-worker" } };
+  await inDb(object, (sql) => putCard(sql, card("api", { roomId: "team", capabilities: api })));
+  const specs = [build({ secrets: ["api", "mac-signing"] })];
+  // The app itself holds no key yet.
+  expect(await sync(object, run(2), specs)).toMatchObject(refused("secrets: api holds no keys here."));
+  const key = { cardId: "api", key: "TOKEN", value: "s3cret", preview: false };
+  expect(await op(object, ana, "secrets.set", key)).toMatchObject({ ok: true });
+  const askId = await asks(object, run(2), specs);
+  const { effects } = (await view(object, askId))!;
+  expect(effects).toContain("Gets all keys of: api and mac-signing");
+  expect(effects.join()).not.toContain("s3cret");
+  await yes(object, askId);
+  expect(await sync(object, run(2, 2), specs)).toMatchObject({ ok: true });
+  await runInDurableObject(stub(object), (instance) => instance.online.add("m-a"));
+  expect(await stub(object).githubWebhook("d-key", tag("777"))).toMatchObject({ deliveries: 1 });
+  expect(await credentials(object, "m-a")).toMatchObject({
+    ok: true,
+    data: { secrets: { TOKEN: "s3cret" }, secretKeys: ["TOKEN"] },
+  });
+});
+
+describe("its own repository", () => {
+  it("sends a tag to the card of its app with no link", async () => {
+    await yes(object, await asks(object));
+    expect(await sync(object, run(2, 2))).toMatchObject({ ok: true });
+    await runInDurableObject(stub(object), (instance) => instance.online.add("m-b"));
+    expect(await stub(object).githubWebhook("d-1", tag("777"))).toMatchObject({ cards: 1, deliveries: 1 });
+    // The machine gets the code of the repository, by its number, although the card names none.
+    expect(await credentials(object, "m-b")).toMatchObject({
+      ok: true,
+      data: { repo: { fullName: "acme/shop", token: "t", defaultBranch: "main" } },
+    });
+    expect(await runInDurableObject(stub(object), (instance) => [...instance.githubCalls])).toEqual([
+      "777 token read",
+    ]);
+    // The same name with another number is another repository.
+    expect(await stub(object).githubWebhook("d-2", tag("778"))).toMatchObject({ cards: 0, deliveries: 0 });
+  });
+
+  it("shows the commits of an app without a link only to who controls it", async () => {
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-view", { who: "bob", targetKind: "card", targetId: CARD, level: "view" })),
+    );
+    const mine = {
+      on: "github.tagged",
+      handler: { kind: "op", op: "files.delete", input: { cardId: CARD, path: null } },
+    };
+    expect(
+      await op(object, bob, "subscriptions.create", { ...mine, where: { subject: CARD } }),
+    ).toMatchObject(refused("event:github.tagged"));
+    // A share of the Room says nothing about each app in it.
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-room", { who: "bob", targetId: "deployments", level: "view" })),
+    );
+    const room = { ...mine, where: { subject: { room: "deployments" } } };
+    expect(await op(object, bob, "subscriptions.create", room)).toMatchObject({ ok: true });
+    expect(await stub(object).githubWebhook("d-3", tag("777"))).toMatchObject({ cards: 1, deliveries: 0 });
+    // Only a link to this repository shows them. One to another repository does not.
+    const link = (repoId: string) =>
+      inDb(object, (sql) => {
+        const workload = { driver: "cf-worker", repoId: "777", appKey: "app" };
+        const capabilities = { workload, repo: { repo: "acme/other", repoId } };
+        putCard(sql, card(CARD, { roomId: "deployments", capabilities }));
+      });
+    await link("778");
+    expect(await stub(object).githubWebhook("d-7", tag("777"))).toMatchObject({ cards: 1, deliveries: 0 });
+    await link("777");
+    expect(await stub(object).githubWebhook("d-8", tag("777"))).toMatchObject({ cards: 1, deliveries: 1 });
+  });
+
+  it("needs no share for its own workflows, and gives nobody else a token through its app", async () => {
+    // All that is left to the repository is to hear of its tags.
+    await inDb(object, (sql) => {
+      for (const each of loadGraph(sql).wires.values()) if (each.who === SHOP) deleteWire(sql, each.id);
+      const ops = ["event:github.tagged"];
+      putWire(sql, wire("w-hears", { who: SHOP, targetKind: "card", targetId: CARD, ops }));
+      putWire(sql, wire("w-app", { who: "bob", targetKind: "card", targetId: CARD }));
+    });
+    const start = (cardId: string) => ({ op: "github.dispatch", input: { cardId, workflow: "ci.yml" } });
+    const own = build({ handler: { kind: "op", ...start(CARD) }, runOn: undefined, secrets: undefined });
+    expect(await sync(object, run(2), [own])).toMatchObject({ ok: true });
+    expect(await stub(object).githubWebhook("d-4", tag("777"))).toMatchObject({ deliveries: 1 });
+    const calls = () => runInDurableObject(stub(object), (instance) => [...instance.githubCalls]);
+    await expect.poll(calls).toEqual(["777 ci.yml"]);
+    // The repository itself, outside a subscription, and a person who controls the app need what they needed before.
+    expect(await op(object, run(2), "github.dispatch", start(CARD).input)).toMatchObject({ ok: false });
+    for (const permission of ["read", "write"])
+      expect(await op(object, bob, "github.mint_token", { cardId: CARD, permission })).toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining("no repo capability") },
+      });
+    expect(await calls()).toEqual(["777 ci.yml"]);
+  });
+
+  it("applies the trust settings of the card that is linked to the repository", async () => {
+    const trusted = async (id: string) => {
+      const request = {
+        ...tag("777"),
+        kind: "pr_synced",
+        pr: 7,
+        action: "opened",
+        baseRef: "main",
+        headRef: "x",
+        headSha: SHA,
+        fork: false,
+        author: "eve",
+        authorId: "99",
+        headOwner: { login: "acme", id: "7" },
+      } as unknown as WebhookFact;
+      await stub(object).githubWebhook(id, request);
+      return inDb(object, (sql) =>
+        sql
+          .exec<{ trusted: number }>("SELECT json_extract(event,'$.data.trusted') AS trusted FROM deliveries")
+          .toArray()
+          .map((row) => row.trusted === 1),
+      );
+    };
+    const any = build({
+      on: "github.pr_synced",
+      handler: { kind: "op", op: "github.dispatch", input: { cardId: CARD, workflow: "ci.yml" } },
+      trustedAuthorsOnly: false,
+      runOn: undefined,
+      secrets: undefined,
+    });
+    expect(await sync(object, run(2), [any])).toMatchObject({ ok: true });
+    expect(await trusted("d-5")).toEqual([true]);
+    await inDb(object, (sql) => {
+      const repo = { repo: "acme/shop", repoId: "777", blockedActors: ["eve"] };
+      putCard(sql, card("code", { roomId: "team", capabilities: { repo } }));
+    });
+    expect((await trusted("d-6")).filter((each) => !each)).toHaveLength(1);
+  });
+
+  it("lets only a deploy say which repository an app belongs to", async () => {
+    await inDb(object, (sql) => putWire(sql, wire("w-team", { who: "bob", targetId: "team", ops: null })));
+    const create = (capabilities: object) =>
+      op(object, bob, "card.create", { name: "Fake", roomId: "team", placeId: null, capabilities });
+    const only = refused("Only a deploy sets or changes repoId and appKey.");
+    const claim = { driver: "cf-worker", repoId: "777", appKey: "api" };
+    expect(await create({ workload: claim })).toMatchObject(only);
+    expect(await create({ "external:thing": { repoId: "777" } })).toMatchObject(only);
+    const made = await create({ workload: { driver: "cf-worker" } });
+    expect(made).toMatchObject({ ok: true });
+    const { cardId } = made.data as { cardId: string };
+    const set = (id: string, capability: string, config: object, who: object = bob) =>
+      op(object, who, "card.set_capability", { cardId: id, capability, config });
+    expect(await set(cardId, "workload", claim)).toMatchObject(only);
+    expect(await set(cardId, "external:thing", { appKey: "api" })).toMatchObject(only);
+    // bob listens to all cards of the Room. The app of the repository is still the only one that hears of its tags.
+    const listens = {
+      on: "github.tagged",
+      where: { subject: { room: "team" } },
+      handler: { kind: "op", op: "files.delete", input: { cardId, path: null } },
+    };
+    expect(await op(object, bob, "subscriptions.create", listens)).toMatchObject({ ok: true });
+    expect(await stub(object).githubWebhook("d-9", tag("777"))).toMatchObject({ cards: 1, deliveries: 0 });
+    // The same values may stay.
+    const config = await inDb(
+      object,
+      (sql) => getCard(sql, CARD)!.capabilities["workload"]!.config as object,
+    );
+    expect(await set(CARD, "workload", config, ana)).toMatchObject({ ok: true });
+    expect(await set(CARD, "workload", { ...config, repoId: "778" }, ana)).toMatchObject(only);
+    expect(await stub(object).githubWebhook("d-10", tag("778"))).toMatchObject({ cards: 0 });
+    expect(await stub(object).githubWebhook("d-11", tag("777"))).toMatchObject({ cards: 1 });
+  });
+
+  it("is the one with the same number, whatever the name or a link says", () =>
+    runInDurableObject(stub(object), (_, state) => {
+      const { sql } = state.storage;
+      const own = (id: string) => ownRepoId(loadGraph(sql), SHOP as MemberId, id);
+      const put = (id: string, capabilities: object, links: object[] = []) =>
+        putCard(sql, card(id, { roomId: "deployments", capabilities, links } as never));
+      expect(own(CARD)).toBe("777");
+      put("linked", { repo: { repo: "old/name", repoId: "777" } });
+      put("by-name", { repo: { repo: "acme/shop" } });
+      put("moved", {
+        repo: { repo: "acme/shop", repoId: "778" },
+        workload: { driver: "site", repoId: "777" },
+      });
+      expect(["linked", "by-name", "moved", "m-a", "gone"].map(own)).toEqual(["777", null, null, null, null]);
+      putMember(sql, {
+        id: "again",
+        kind: "leaf",
+        verifier: "repo",
+        externalId: "acme/again",
+        body: { name: "x" },
+      });
+      expect(ownRepoId(loadGraph(sql), "again" as MemberId, "by-name")).toBeNull();
+    }));
+});

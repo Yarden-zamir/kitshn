@@ -168,14 +168,14 @@ export const SubscriptionSpecSchema = Schema.Struct({
   /** One op that the kernel runs instead of the handler when `when` holds, such as `github.dispatch`. */
   fallback: Schema.optionalKey(FallbackSchema),
   /**
-   * The recipe that declared it: `kitshn deploy` of the repo card `repo` (or `kitshn apply` on the machine card `repo`,
-   * for a recipe with no repo card) keeps the subscription `name` in step.
+   * The recipe that declared it: `kitshn deploy` keeps the subscription `name` in step, and so does `kitshn apply` on
+   * the machine `repo`.
    */
   recipe: Schema.optionalKey(
     Schema.Struct({
-      repo: CardId,
+      repo: Schema.optionalKey(CardId),
       /**
-       * Which recipe of `repo`: `owner/name` of a GitHub repo, or the folder of a local `kitshn apply`. Two recipes
+       * Which recipe: `owner/name` of a GitHub repo, or the folder of a local `kitshn apply`. Two recipes
        * applied on one machine keep each other's subscriptions.
        */
       source: RecipeSource,
@@ -254,6 +254,24 @@ export const OutcomeSchema = Schema.Union([
 ]);
 export type Outcome = typeof OutcomeSchema.Type;
 
+/** The exit code with which a command says "not on this machine", for example on battery (EX_TEMPFAIL of sysexits.h). */
+export const NOT_HERE_EXIT = 75;
+/** How the command of a run ended. kitshn decides what follows from it. A signal has no code. */
+const Exited = Schema.Struct({
+  _tag: Schema.Literal("exited"),
+  code: Schema.NullOr(Schema.Int),
+  signal: Schema.NullOr(Schema.String.check(Schema.isMaxLength(20))),
+  timedOut: Schema.optionalKey(Schema.Literal(true)),
+});
+/** The machine could not start the command: no checkout, no keys, no process. */
+const NotStarted = Schema.Struct({
+  _tag: Schema.Literal("not-started"),
+  reason: Schema.String.check(Schema.isMaxLength(1000)),
+});
+/** What a machine reports at the end of a run: the outcome of a function, or how a command ended. */
+export const RunEndSchema = Schema.Union([...OutcomeSchema.members, Exited, NotStarted]);
+export type RunEnd = typeof RunEndSchema.Type;
+
 /** Where the machine that holds an attempt downloads the file of its event, with its own service token. */
 export const DELIVERY_FILES_PATH = "/connect/deliveries";
 export const deliveryFilePath = (lease: { readonly deliveryId: string; readonly attempt: number }) =>
@@ -285,7 +303,7 @@ export const OfflineTriggerSchema = Schema.Struct({
   /** How long one run may take (the subscription's `timeout`, else `DEFAULT_HANDLER_TIMEOUT_MS`). */
   timeoutMs: HandlerTimeout,
   /**
-   * When the subscriber's covering Wire ends (the earliest end among the Wires that give it the event and `exec.run`),
+   * When the subscriber's covering Wire ends (the earliest end among the Wires that give it the event and `events.run`),
    * or null for none: from then on the daemon runs the trigger no more, even offline.
    */
   until: Schema.NullOr(Time),
@@ -346,11 +364,12 @@ export const eventOps = {
     input: SubscriptionSpecSchema,
     output: Schema.Struct({ subscriptionId: Id, ...GitHubGaps }),
     description:
-      "Subscribe to an event of a card or of every card of a Room. Needs event:<type> at the level of the event on the subject; a command or recipe handler needs exec.run on at least one machine of runOn, and an op handler runs in kitshn as you.",
+      "Subscribe to an event of a card or of every card of a Room. Needs event:<type> at the level of the event on the subject; a command or recipe handler needs events.run on at least one machine of runOn, and an op handler runs in kitshn as you.",
   }),
   "subscriptions.replace": defineEventOp({
     input: Schema.Struct({
-      repo: CardId,
+      /** The machine of a local `kitshn apply`. A deploy names none, and never touches those of an apply. */
+      repo: Schema.optionalKey(CardId),
       source: RecipeSource,
       expected: Schema.Array(Schema.Struct({ id: Id, version: Version })).check(
         Schema.isMaxLength(MAX_SUBSCRIPTIONS_PER_MEMBER),
@@ -358,7 +377,12 @@ export const eventOps = {
       keep: Schema.Array(Id).check(Schema.isUnique(), Schema.isMaxLength(MAX_SUBSCRIPTIONS_PER_MEMBER)),
       specs: Schema.Array(SubscriptionSpecSchema).check(Schema.isMaxLength(MAX_SUBSCRIPTIONS_PER_MEMBER)),
     }),
-    output: Schema.Struct({ changed: Count, ...GitHubGaps }),
+    output: Schema.Struct({
+      changed: Count,
+      /** The change is live, and this request asks for one more machine of `runOn`. */
+      askId: Schema.optionalKey(Id),
+      ...GitHubGaps,
+    }),
     description:
       "Replace your recipe subscriptions together. Supply the ids and versions from subscriptions.list and keep the ids of skipped apps.",
   }),
@@ -380,6 +404,11 @@ export const eventOps = {
       subscriptions: Schema.Array(SubscriptionView),
       /** What the subscriptions are about that only a passkey shows, each subject once. Absent when there are none. */
       locked: Schema.optionalKey(Schema.Array(SubjectSchema)),
+      /**
+       * For a workflow run of a repository: its own builds that lack the keys, or the share of a machine that `runOn`
+       * names now. `subscriptions.replace` asks for it. Absent: nothing.
+       */
+      lacks: Schema.optionalKey(Schema.Array(Id)),
       ...GitHubGaps,
     }),
     description: "List your subscriptions and those about the cards and Rooms that you control.",
@@ -419,7 +448,7 @@ export const eventOps = {
           handler: MachineHandlerSchema,
           execution: ExecutionSchema,
           checkpoint: Schema.NullOr(Schema.Json),
-          /** The handler needs `deliveries.credentials`: its subscription names `secrets`, or it is a `recipe`. */
+          /** The run needs `deliveries.credentials`: its subscription names `secrets`, or it needs code of a repo. */
           credentials: Schema.Boolean,
           /** How long the run may take before the machine kills it (the subscription's `timeout`, else 15 minutes). */
           timeoutMs: HandlerTimeout,
@@ -448,9 +477,15 @@ export const eventOps = {
       secrets: Schema.Record(Schema.String, Schema.String),
       /** The keys of `secrets` that are secrets (encrypted rows), whose values a handler masks (K-1834). */
       secretKeys: Schema.Array(Schema.String),
-      /** For a `recipe` handler: its repo and a short-lived read token of it; else null. */
+      /** For a `recipe` handler, or a command of a GitHub event: the repo and a short-lived read token of it; else null. */
       repo: Schema.NullOr(
-        Schema.Struct({ fullName: Schema.String, token: Schema.String, expiresAt: Schema.String }),
+        Schema.Struct({
+          fullName: Schema.String,
+          token: Schema.String,
+          expiresAt: Schema.String,
+          /** The branch of now, not of the time of the event: only its commits get keys. */
+          defaultBranch: Schema.String,
+        }),
       ),
     }),
     machineOnly: true,
@@ -478,12 +513,13 @@ export const eventOps = {
   "deliveries.complete": defineEventOp({
     input: Schema.Struct({
       ...Lease.fields,
-      outcome: OutcomeSchema,
+      outcome: RunEndSchema,
       checkpoint: Schema.optionalKey(Checkpoint),
     }),
     output: Schema.Struct({ status: Schema.Literals(["ok", "fenced"]) }),
     machineOnly: true,
-    description: "For a machine: end the lease of a delivery with ack, retry, snooze or term.",
+    description:
+      "For a machine: end the lease of a delivery with the outcome of its function, or with how its command ended.",
   }),
 };
 

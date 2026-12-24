@@ -7,7 +7,7 @@ import {
   type Readiness,
   type ReadinessCall,
 } from "@kitshn/core/client";
-import { grantInput, parseAccess, type AccessFlags } from "./access.ts";
+import { grantInput, parseAccess, repositoryId, type AccessFlags } from "./access.ts";
 import { fail, usage } from "../cli-error.ts";
 import type { OpClient } from "./client.ts";
 import { EXIT, pickNamed, safeText, type CliIo } from "./common.ts";
@@ -97,13 +97,17 @@ export async function ready(
     accessAvailable = catalog.passive && supportsPassive(catalog, "state.access");
     const check = () => client.call("state.readiness", { _passive: true, call });
     let result = await check();
-    // kitshn knows no such target or Member, so a word can be a name.
-    const unknown = result.ok ? readinessResult(result.data).reason === "unavailable" : "error" in result;
+    // A word can be a name: of a target that kitshn does not know, or of a Member, which this check never says.
+    const unknown =
+      op === "wire.set" ||
+      (result.ok ? readinessResult(result.data).reason === "unavailable" : "error" in result);
     const state =
       unknown && op !== "wire.delete" ? await passiveState(client, catalog).catch(() => null) : null;
     if (state !== null) {
       const member = (word: string) =>
-        pickNamed(state.members, word, "Members", ({ id, name: label }) => ({ id, label }))?.id ?? word;
+        repositoryId(word) ??
+        pickNamed(state.members, word, "Members", ({ id, name: label }) => ({ id, label }))?.id ??
+        word;
       const named = proposal(
         op,
         findCard(state, id)?.id ?? id,

@@ -156,7 +156,7 @@ export function approverAgain(
 
 // ── A new app of a trusted repository (`deploys/new-app`) ───────────────────────────────
 
-/** A first deploy by a production run of a trusted repository, of an app that kitshn finds by repository and app key. */
+/** What a production run of a trusted repository asks for: the app of this key, or the builds of a recipe (builds.ts). */
 export const appOf = (repoId: string, key: string) => `${repoId}:${key}`;
 
 /** Whether the app of this request exists, so no answer changes anything any more. */
@@ -282,17 +282,19 @@ function namedApprovers(
   });
 }
 
+/** Whether the caller could ask for this only through shares that no single answer satisfies. */
+export const severalDecide = (graph: Graph, caller: MemberId, need: Requirement, now: number): boolean =>
+  namedApprovers(graph, caller, [need], now).some((approvers) => approvers.length === 0);
+
 /** What a repository reads when nobody gets its question. It names no Member, Room or card. */
 export function newAppRefusal(
   reason: "no-machine" | "named" | "nobody",
-  { placeCriteria }: Pick<AskSpec, "placeCriteria">,
+  { placeCriteria, what = "this new app" }: Pick<AskSpec, "placeCriteria"> & { readonly what?: string },
 ): string {
   const why = {
-    "no-machine": `no machine of ${DEPLOY_SET_NAME} for runsOn ${runOnText(placeCriteria?.runsOn)} can run this new app. ${addMachineText(placeCriteria?.lan)}`,
-    named:
-      "a Wire of this repository names an approver for this new app, and that approver cannot say yes to everything that it needs. An owner can give the approver what is missing, or remove that Wire.",
-    nobody:
-      "no person here can say yes to everything that this new app needs. An owner can check who controls the Room kitshn.",
+    "no-machine": `no machine of ${DEPLOY_SET_NAME} for runsOn ${runOnText(placeCriteria?.runsOn)} can run ${what}. ${addMachineText(placeCriteria?.lan)}`,
+    named: `a Wire of this repository names an approver for ${what}, and that approver cannot say yes to everything that it needs. An owner can give the approver what is missing, or remove that Wire.`,
+    nobody: `no person here can say yes to everything that ${what} needs. An owner can check who controls the Room kitshn.`,
   }[reason];
   return `Refused: ${why} Nobody was asked.`;
 }
@@ -395,9 +397,9 @@ export function askRefusal(sql: SqlStorage, app: RepoApp, owner: boolean, now: n
   const newer = (spec: AskSpec) => spec.repoRun !== undefined && newerRun(spec.repoRun, app.run);
   if (!hand.now) {
     if (open.some(newer))
-      return "Refused: a newer run of this repository already asks for this app. A yes starts that run.";
+      return "Refused: a newer run of this repository already asks. A yes starts that run.";
     if (unusedApprovals(sql, app.key, now).some((ask) => newer(decodeSpec(ask.spec))))
-      return "Refused: a newer run of this repository already has the approval for this app.";
+      return "Refused: a newer run of this repository already has the approval.";
   }
   if (!owner || open.some((spec) => spec.newApp?.asked === app.asked)) return null;
   const [last] = sql
@@ -414,4 +416,4 @@ export function askRefusal(sql: SqlStorage, app: RepoApp, owner: boolean, now: n
 }
 
 export const NO_HOLDS =
-  "the owner said no to this app, so a new push does not ask again. Start the run again by hand, or change what the recipe asks for.";
+  "the owner said no to this, so a new push does not ask again. Start the run again by hand, or change what the recipe asks for.";

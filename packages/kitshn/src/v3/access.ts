@@ -179,7 +179,15 @@ export interface AccessAdapter<View, Impact> {
   review(mutation: AccessMutation): Promise<AccessReview<Impact>>;
 }
 
+/** The Member ID of a repository, or null when `text` is no full one. The server decides, also for a hidden one. */
+export const repositoryId = (text: string) =>
+  /^repo:[\w.-]+\/[\w.-]+$/i.test(text) ? text.toLowerCase() : null;
+const NAME_REPOSITORY = "Name a repository in full: repo:owner/name.";
+
 export function exact(state: VisibleState, kind: "card" | "member", text: string) {
+  // Before the names, so that nobody gets the share by taking the name of a repository.
+  const repository = kind === "member" ? repositoryId(text) : null;
+  if (repository !== null) return repository;
   const match = findTargets(state, { kind, text }).exact;
   if (!match || match.kind !== kind) {
     // Several of one name: this names them all.
@@ -189,15 +197,14 @@ export function exact(state: VisibleState, kind: "card" | "member", text: string
         label: "title" in card ? card.title : card.name,
       }));
     else pickNamed(state.members ?? [], text, "Members", ({ id, name: label }) => ({ id, label }));
-    if (kind === "member" && text.toLowerCase().startsWith("repo:"))
-      return fail(
-        "No exact visible repository Member. Check the lowercase repo:owner/name ID with kitshn ls --kind member. The first trusted GitHub Actions call registers the repository. If it already ran, check which Members this caller can see.",
-      );
+    if (kind === "member" && text.toLowerCase().startsWith("repo:")) return fail(NAME_REPOSITORY);
     if (kind === "card" && state.rooms.some((room) => room.id === text))
       return fail(
         "This is a Room. kitshn access takes a Card ID. For a Room grant, review the Room and its inherited access before proposing wire.set with targetKind room.",
       );
-    return fail(`Choose an exact visible ${kind} ID with kitshn ls --kind ${kind}.`);
+    return fail(
+      `Choose an exact visible ${kind} ID with kitshn ls --kind ${kind}.${kind === "member" ? " " + NAME_REPOSITORY : ""}`,
+    );
   }
   return match.id;
 }

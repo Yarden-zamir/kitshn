@@ -23,7 +23,7 @@ import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
-import { isMachineCard, workloadIngress, type JsonObject } from "@kitshn/core";
+import { UNSEEN_RECIPIENT, isMachineCard, workloadIngress, type JsonObject } from "@kitshn/core";
 import {
   HISTORY_CATEGORIES,
   HISTORY_STATUSES,
@@ -486,7 +486,11 @@ describe("recovering a command", () => {
         cardId,
       );
     const read = (cardId: string) => op(object, "ana", "state.access", { _passive: true, cardId });
-    expect((await preview("app")).body.data).toMatchObject({ kind: "unavailable", partial: true });
+    expect((await preview("app")).body.data).toMatchObject({
+      kind: "approval",
+      partial: true,
+      effects: [UNSEEN_RECIPIENT],
+    });
     // A visible approver on another Wire is a known Member even with a partial map.
     await inDb(object, (sql) =>
       putWire(
@@ -6714,6 +6718,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
     const byName = new Map(data.edgePlugins.map((plugin) => [plugin.name, plugin]));
     expect([...byName.keys()]).toEqual([
       "kernel",
+      "github",
       "secrets",
       "values",
       "stores",
@@ -6783,7 +6788,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       daemonUpgradeEnabled: false,
       storesConfigured: true,
       backupConfigured: false,
-      githubAppConfigured: false,
+      githubAppConfigured: true,
       cloudflareApiConfigured: true,
       connectedMachines: 0,
       totalMachines: 1,
@@ -10076,7 +10081,7 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     catchUp: true,
   };
 
-  it("subscribes under event:<type> and exec.run, fans out on a machine's publish, and runs a fenced lease", async () => {
+  it("subscribes under event:<type> and events.run, fans out on a machine's publish, and runs a fenced lease", async () => {
     const object = await seedEvents();
     // bob holds nothing on team; an op namespace never grants an event.
     expect((await op(object, "bob", "subscriptions.create", crashed)).body.error?.code).toBe("refused");
@@ -10515,7 +10520,10 @@ describe("events, subscriptions and deliveries (event ops)", () => {
 
     // bob runs on mac and takes the event, but reads nothing of the vault.
     await inDb(object, (sql) => {
-      putWire(sql, wire("w-bob-mac", { who: "bob", targetKind: "card", targetId: "mac", ops: ["exec.run"] }));
+      putWire(
+        sql,
+        wire("w-bob-mac", { who: "bob", targetKind: "card", targetId: "mac", ops: ["events.run"] }),
+      );
       putWire(sql, wire("w-bob-svc", { who: "bob", targetKind: "card", targetId: "svc", level: "view" }));
     });
     expect((await op(object, "bob", "subscriptions.create", withSecrets)).body.ok).toBe(true);
@@ -10532,6 +10540,34 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       code: "refused",
       message: expect.stringContaining("secrets.inject on vault"),
     });
+  });
+
+  it("pushes once for a run that fails, not for its Job too", async () => {
+    const object = await seedEvents();
+    const jwk = await generateVapidJwk();
+    await inDb(object, (sql) => {
+      putMeta(sql, VAPID_META_KEY, jwk);
+      const keys = { p256dh: "p-key", auth: "a-key" };
+      writeDevices(sql, "ana", [
+        { id: "phone", endpoint: "https://push.example.com/phone", keys, label: null, createdAt: 1 },
+      ]);
+    });
+    await op(object, "ana", "subscriptions.create", { ...crashed, retry: { maxAttempts: 1 } });
+    await op(object, mac, "events.publish", crash("c1"));
+    const { deliveryId } = (await op(object, mac, "deliveries.claim", {})).body.data!["delivery"] as {
+      deliveryId: string;
+    };
+    const outcome = { _tag: "exited", code: 1, signal: null };
+    await op(object, mac, "deliveries.complete", { deliveryId, attempt: 1, outcome });
+    const job = await inDb(object, (sql) => store.getJob(sql, `${deliveryId}_1`));
+    expect(job).toMatchObject({ state: "failed", exitCode: 1, cardId: "svc" });
+    const titles = () =>
+      runInDurableObject(stub(object), (instance) =>
+        instance.pushes.map(({ message }) => (message as { title: string }).title),
+      );
+    await until(async () => (await titles()).length > 0);
+    await deliveriesOf(object);
+    expect(await titles()).toEqual(["service.crashed handler failed on svc"]);
   });
 
   it("records the offline runs of a machine during a Pause, and pushes a failure unless notify is never", async () => {

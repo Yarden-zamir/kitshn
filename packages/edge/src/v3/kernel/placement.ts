@@ -10,7 +10,8 @@ import {
   type MemberId,
   type RunOnTarget,
   capabilityConfig,
-  previewOf,
+  deployingRepo,
+  repoIdOf,
   runtimeConfig,
   isRecord,
   machineLeaf,
@@ -19,7 +20,7 @@ import {
 import { Schema } from "effect";
 import { PluginError } from "../plugins/contract.ts";
 import { joinedMachine } from "./gateway-routes.ts";
-import { cardTitle } from "./graph.ts";
+import { cardTitle, repoNumberOf } from "./graph.ts";
 
 /** Direct deploys also accept legacy keys starting with a digit or ending in a hyphen. */
 export const DeployAppKey = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]*$/));
@@ -81,11 +82,13 @@ const byOrder = (graph: Graph) => (a: CardId, b: CardId) =>
  * The machines that a `RunOnTarget` names, in priority order: one Member's machines by order (K-609), a list group by
  * group, or the machines in every Member of `allOf`. Only machines of the Member `within` count (null: every
  * machine); with no target, every machine of `within`. `{ problem }` names an entry that resolves to no Member.
+ * `without`: leaves such an entry out of a list instead, so a machine that is gone takes nothing from the others.
  */
 export function resolveRunOn(
   graph: Graph,
   target: RunOnTarget | undefined,
   within: MemberId | null,
+  gone: "refuse" | "without" = "refuse",
 ): { readonly places: readonly CardId[] } | { readonly problem: string } {
   const allowed = within === null ? null : (graph.leavesOf.get(within) ?? new Set<MemberId>());
   const machines = [...graph.cards.values()].flatMap((card) => {
@@ -110,7 +113,8 @@ export function resolveRunOn(
   if (target === undefined) return { places: machines.map((machine) => machine.id).toSorted(byOrder(graph)) };
   if (typeof target === "string" || Array.isArray(target)) {
     const refs: readonly string[] = typeof target === "string" ? [target] : target;
-    const resolved = resolveAll(refs);
+    const known = refs.filter((ref) => gone === "refuse" || !("problem" in resolveRunOnRef(graph, ref)));
+    const resolved = resolveAll(known);
     if ("problem" in resolved) return resolved;
     const places: CardId[] = [];
     for (const member of resolved.members)
@@ -200,7 +204,7 @@ export function deriveAppCardId(repoId: string, repo: string, key = "app"): Card
 /** The names of the apps that this repository has here, by its GitHub number. */
 export const appsOfRepo = (graph: Graph, repoId: string): string[] =>
   [...graph.cards.values()]
-    .filter((card) => previewOf(card) === null && runtimeConfig(card)?.["repoId"] === repoId)
+    .filter((card) => deployingRepo(card) === repoId)
     .map(cardTitle)
     .toSorted((a, b) => a.localeCompare(b));
 
@@ -221,10 +225,18 @@ export function knownRepo(
 
 /** A repo rename keeps the production card. Site previews also record the repo ID and app key on activation. */
 export function findCardByRepoKey(graph: Graph, repoId: string, key: string): CardId | null {
-  for (const card of graph.cards.values()) {
-    if (previewOf(card) !== null) continue;
-    const config = runtimeConfig(card);
-    if (config !== null && config["repoId"] === repoId && config["appKey"] === key) return card.id;
-  }
+  for (const card of graph.cards.values())
+    if (deployingRepo(card) === repoId && runtimeConfig(card)?.["appKey"] === key) return card.id;
   return null;
+}
+
+/**
+ * The number of the repository of a card, when this Member is that repository, or null. The number decides, because a
+ * name can move. A repository needs no share for its own checks, workflows and read tokens (`events/own-repo`): its
+ * workflows can do all of that already.
+ */
+export function ownRepoId(graph: Graph, memberId: MemberId, cardId: string): string | null {
+  const card = graph.cards.get(cardId as CardId);
+  const repoId = repoNumberOf(graph.members.get(memberId));
+  return card !== undefined && repoIdOf(card) === repoId ? repoId : null;
 }
