@@ -198,7 +198,10 @@ async function ask(name: string, pace: number, one: () => Promise<string>, stop:
     const answer = await one();
     seen.longestMs = Math.round(Math.max(seen.longestMs, performance.now() - begun));
     if (answer === "200 here") seen.answers += 1;
-    else seen.failures.push(`${new Date().toISOString()} ${answer}`);
+    else {
+      const waited = Math.round(performance.now() - begun);
+      seen.failures.push(`${new Date().toISOString()} after ${waited} ms: ${answer}`);
+    }
     await Bun.sleep(pace);
   }
   return seen;
@@ -324,6 +327,8 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
       });
       for (const out of [daemon.stdout, daemon.stderr]) out.on("data", (chunk) => (log += String(chunk)));
       const stop = new AbortController();
+      // T3 leaves after the last caller. A request that finds no T3 so soon after a start waits for it to come back.
+      const alone = new AbortController();
       const seesVersion = (version: string) => () => server.versions.at(-1) === version;
       const refused = () => server.results.find(({ ok }) => !ok)?.output;
       const wait = async (check: () => boolean, what: string, ms = 60_000) => {
@@ -333,7 +338,7 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
       };
       try {
         await wait(seesVersion(FIRST), "the first daemon");
-        const plugin = t3(app.port!, stop.signal);
+        const plugin = t3(app.port!, alone.signal);
         await wait(() => plugin.lists.length > 0, "the registration of T3");
         const mesh = {
           host: "127.0.0.1",
@@ -379,6 +384,7 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
         await Bun.sleep(3000);
         stop.abort();
         const seen = await Promise.all(asked);
+        alone.abort();
         console.log(JSON.stringify(seen, null, 1), plugin.lists.length, "registrations");
         for (const { name, pace, answers, failures } of seen) {
           expect(failures, `${name} each ${pace} ms`).toEqual([]);
@@ -402,6 +408,7 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
         throw error;
       } finally {
         stop.abort();
+        alone.abort();
         daemon.kill("SIGKILL");
       }
     }, 240_000);
