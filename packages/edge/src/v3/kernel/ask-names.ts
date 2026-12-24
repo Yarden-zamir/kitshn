@@ -11,12 +11,14 @@ import {
   leavesOf,
   line,
   machineNames,
+  machinePlace,
   previewOf,
   roomTarget,
   said,
   startSaid,
   strangersStart,
   unlimitedSaid,
+  workloadIngress,
   type AnyShows,
   type AskLine,
   type AskNames,
@@ -308,6 +310,10 @@ function plainNames(
     features(cardId) {
       const card = graph.cards.get(cardId as CardId);
       return (card && activeConfigOf(card)) ?? {};
+    },
+    onMachine(cardId) {
+      const card = graph.cards.get(cardId as CardId);
+      return card !== undefined && machinePlace(card) !== null && workloadIngress(graph, card) !== "lan";
     },
     config(cardId, capability) {
       const card = graph.cards.get(cardId as CardId);

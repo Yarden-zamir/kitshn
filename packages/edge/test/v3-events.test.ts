@@ -2213,13 +2213,8 @@ describe("a command as a Job", () => {
       const problem = (extra: object = {}) =>
         specProblem({ ...spec, ...extra } as unknown as SubscriptionSpec);
       expect(problem()).toBeNull();
-      for (const other of [
-        { on: "github.pushed" },
-        { on: "github.pr_synced" },
-        { on: "job.ended" },
-        { handler: { kind: "recipe", export: "x", repo: "app", revision: SHA } },
-      ])
-        expect(problem(other)).toContain("only a command of github.tagged takes them");
+      for (const other of [{ on: "github.pushed" }, { on: "github.pr_synced" }, { on: "job.ended" }])
+        expect(problem(other)).toContain("only a build of github.tagged takes them");
       expect(problem({ handler: { kind: "op", op: "job.run", input: {} }, runOn: undefined })).toContain(
         "it takes no files",
       );
@@ -2346,6 +2341,65 @@ describe("a run that no machine takes", () => {
       expect(only(world)).toMatchObject({ target: "edge-fallback", state: "pending" });
       expect(claim(world, MAC, NOW + FALLBACK_AFTER_MS)).toBeNull();
       expect(claim(world, PLACE_EDGE_ID, NOW + FALLBACK_AFTER_MS)).not.toBeNull();
+    }));
+
+  const why = (said: string) => ({ _tag: "exited", code: 75, signal: null, why: said }) as const;
+
+  it("builds with a function under the rules of a command, also on a machine without Bun and Node", () =>
+    withWorld((world) => {
+      const handler = { kind: "recipe", repo: "app", export: "build", revision: SHA };
+      build(world, { handler, files: ["*.zip"] });
+      world.publish(tagged());
+      // It says so, and gives the run to the next one. A function of any other event is not offered to it.
+      const mac = world.engine.claim(loadGraph(world.sql), MAC, NOW, world.isOnline, "missing", () => false)!;
+      expect(mac.execution).toMatchObject({ log: "jobs.output", revision: SHA });
+      expect(store.getJob(world.sql, `${mac.row.id}_1`)?.state).toBe("running");
+      world.engine.complete(MAC, leaseOf(mac), { _tag: "not-started", reason: "No Bun." }, NOW);
+      expect(claim(world, MAC)).toBeNull();
+      const pi = claim(world, PI)!;
+      const threw = { _tag: "exited", code: 1, signal: null, why: "no Xcode" } as const;
+      world.engine.complete(PI, leaseOf(pi), threw, NOW);
+      expect(only(world)).toMatchObject({ state: "failed", error: "The build failed: no Xcode" });
+      // The check says only what a commit may show to everybody.
+      expect(told(world, pi.row.id)).toBe("Failed with exit code 1");
+      const spec = { ...world.engine.allSubscriptions()[0]!.spec, fallback: "build.yml" };
+      expect(specProblem(spec)).toBeNull();
+      expect(specProblem({ ...spec, retry: { maxAttempts: 2 } })).toContain("takes no retry");
+      expect(specProblem({ ...spec, on: "job.ended" })).toContain("so only a build of github.tagged");
+    }));
+
+  it("says why each machine gave it back: with its name to who controls the card, without it on the commit", () =>
+    withWorld((world) => {
+      build(world);
+      world.publish(tagged());
+      world.engine.complete(MAC, leaseOf(claim(world, MAC)!), why("on battery."), NOW);
+      expect(only(world)["error"]).toBe("mac gave it back: on battery.");
+      world.engine.complete(PI, leaseOf(claim(world, PI)!), why("no Xcode"), NOW);
+      world.engine.endStranded(NOW, () => loadGraph(world.sql), world.isOnline);
+      const { view } = world.engine.delivery(only(world).id)!;
+      expect(view).toMatchObject({
+        state: "failed",
+        error: "No machine is left that can run it. mac gave it back: on battery. pi gave it back: no Xcode.",
+      });
+      expect(view.executions[0]).not.toHaveProperty("why");
+    }));
+
+  it("keeps why no machine built it after GitHub Actions did", () =>
+    withWorld((world) => {
+      const ends = [
+        ["succeeded", null, "mac gave it back: on battery."],
+        ["failed", "Failed on GitHub Actions.", "mac gave it back: on battery. Failed on GitHub Actions."],
+      ] as const;
+      build(world, { ...FALLBACK, runOn: "mac" }, "s");
+      for (const [state, error, says] of ends) {
+        world.publish(tagged(state));
+        const run = claim(world, MAC)!;
+        world.engine.complete(MAC, leaseOf(run), why("on battery"), NOW);
+        world.engine.endStranded(NOW, () => loadGraph(world.sql), world.isOnline);
+        claim(world, PLACE_EDGE_ID);
+        world.engine.endWorkflow(run.row.id, state, error, NOW);
+        expect(world.row(run.row.id)).toMatchObject({ state, error: says });
+      }
     }));
 
   it("goes there after each machine gave it back or was lost, and never after the command failed", () =>

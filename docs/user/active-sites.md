@@ -4,7 +4,7 @@ An Active Site is a `site` card with a small backend at `/_kitshn/*` on its own 
 
 ## How it works
 
-- Each `site` card with Active Site features gets one SQLite database: a Durable Object (`SiteDO`) on `place-edge`, or `site.db` on the disk of its machine. A plain static site gets none. A site on a machine has state, KV, live, collections, queries and uploads; hooks, op buttons, inbound webhooks, notify and crons run on `place-edge` only (see [where a card runs](places.md)).
+- Each `site` card with Active Site features gets one SQLite database: a Durable Object (`SiteDO`) on `place-edge`, or `site.db` on the disk of its machine. A plain static site gets none. A page works the same at both places. kitshn runs the hooks, op buttons, notifications and crons of both, so a site on a machine needs the connection to kitshn for them (see [an Active Site on a machine](places.md#an-active-site-on-a-machine)).
 - For plain HTML, import one module from the Site host with `import kitshn from "/_kitshn/sdk.js"`. For a bundled client, see [React, Vite and TypeScript](#react-vite-and-typescript).
 - Cloudflare Access signs people in, as on every kitshn card. The Wires of the card decide the level of each caller: `view`, `use` or `control`.
 - A caller is a principal. When an identity Member (an account) holds your email login and your phone token, both leaves are the same principal. Rows that you add on your phone are yours on your laptop too, and `:me` in a query is the same.
@@ -14,8 +14,8 @@ An Active Site is a `site` card with a small backend at `/_kitshn/*` on its own 
   - `everyone` with `use`: anyone writes. An anonymous visitor has no principal, so `author` rules and personal keys (`kv/me/*`) never match them.
   - No `everyone` Wire: the whole host is private behind Access.
 - `kitshn deploy` stages the files and activates the Active Site fields with the same release. A recipe with no Active Site field leaves the config of the card as it is.
-- On the edge, a new collection row and its `site.submitted` event share one transaction, and so do a finished upload and its `site.uploaded` event. A successful write confirms the row or the file. [Event handlers](events.md#work-on-an-uploaded-file) run separately.
-- If delivery to the kernel stops, the site retries with the original event ID and time. If the event budget runs out, the site resumes at midnight UTC. Machine sites and local previews publish neither event.
+- A new collection row and its `site.submitted` event share one transaction, and so do a finished upload and its `site.uploaded` event. A successful write confirms the row or the file. [Event handlers](events.md#work-on-an-uploaded-file) run separately.
+- If delivery to the kernel stops, the site retries with the original event ID and time. For a site on a machine, the time of the event is when it arrives at kitshn. If the event budget runs out, the site resumes at midnight UTC. Local previews publish neither event.
 - `kitshn try` runs the same routes on your computer with local data. See [Try it locally](#try-it-locally).
 
 ## The recipe

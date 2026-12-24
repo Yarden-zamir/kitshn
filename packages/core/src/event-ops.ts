@@ -273,6 +273,8 @@ const Exited = Schema.Struct({
   code: Schema.NullOr(Schema.Int),
   signal: Schema.NullOr(Schema.String.check(Schema.isMaxLength(20))),
   timedOut: Schema.optionalKey(Schema.Literal(true)),
+  /** Why a build is not for this machine (`NOT_HERE_EXIT`) or failed, in its own words. */
+  why: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(300))),
   /** What became of the `files` of the subscription after exit 0. A `problem` is a whole sentence. */
   release: Schema.optionalKey(
     Schema.Union([ReleaseSchema, Schema.Struct({ problem: Schema.String.check(Schema.isMaxLength(1000)) })]),
@@ -376,6 +378,14 @@ interface EventOpDef<I extends Schema.Top, O extends Schema.Top> {
   readonly machineOnly?: true;
 }
 const defineEventOp = <I extends Schema.Top, O extends Schema.Top>(def: EventOpDef<I, O>) => def;
+
+const RepoAccess = Schema.Struct({
+  fullName: Schema.String,
+  token: Schema.String,
+  expiresAt: Schema.String,
+  /** The branch of now, not of the time of the event: only its commits get keys. */
+  defaultBranch: Schema.String,
+});
 
 export const eventOps = {
   "events.publish": defineEventOp({
@@ -517,16 +527,13 @@ export const eventOps = {
       secrets: Schema.Record(Schema.String, Schema.String),
       /** The keys of `secrets` that are secrets (encrypted rows), whose values a handler masks (K-1834). */
       secretKeys: Schema.Array(Schema.String),
-      /** For a `recipe` handler, or a command of a GitHub event: the repo and a short-lived read token of it; else null. With `release`, the token may write the contents. */
-      repo: Schema.NullOr(
-        Schema.Struct({
-          fullName: Schema.String,
-          token: Schema.String,
-          expiresAt: Schema.String,
-          /** The branch of now, not of the time of the event: only its commits get keys. */
-          defaultBranch: Schema.String,
-        }),
-      ),
+      /**
+       * The repo and a short-lived read token of it: of the commit for a build, else of the code of a function, else null.
+       * With `release`, the token may write the contents.
+       */
+      repo: Schema.NullOr(RepoAccess),
+      /** For a function that builds a commit of another card: the repo of its own code. */
+      code: Schema.optionalKey(RepoAccess),
     }),
     machineOnly: true,
     description:

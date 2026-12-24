@@ -449,5 +449,29 @@ it("opens a passkey site on the first visit after sign-in, and never redirects a
     const before = reads;
     for (let i = 0; i < 5; i++) await open(Date.parse(updated_at) - 1000);
     expect(reads - before).toBeLessThanOrEqual(2);
+    // The same for a Site on a machine, which passes the login on (`/connect/site`).
+    putCard(
+      sql,
+      card(place, {
+        capabilities: {
+          place: {
+            machine: { clientId: "box.access", key: { kind: "public", publicKey: "k", fingerprint: "f" } },
+          },
+        },
+      }),
+    );
+    putCard(
+      sql,
+      card(id, {
+        placeId: place,
+        capabilities: { workload: { driver: "site", hostname: host }, data: { state: true } },
+      }),
+    );
+    // Another object, so no earlier observation of the application helps.
+    const cold = new Observed(ctx, env as unknown as V3Env);
+    const passed = (hostname: string) =>
+      cold.machineSite("box.access", id, hostname, login(Math.floor(Date.now() / 1000)));
+    expect(await passed(host)).toMatchObject({ caller: { passkey: true, level: "use" } });
+    expect(await passed("other.example.com")).toMatchObject({ caller: { signedIn: false } });
   });
 });

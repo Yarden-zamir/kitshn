@@ -275,6 +275,7 @@ describe("daemon grant tables", () => {
       config: { kv: true },
       everyoneLevel: "use",
       paused: false,
+      people: {},
     });
     expect(daemonGrants(active, C("board"), 0, "pause").activeSite).toMatchObject({ paused: true });
     // Lockdown drops everyone, as it drops every Bypass.

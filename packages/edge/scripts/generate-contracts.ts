@@ -121,6 +121,16 @@ await emit(
 export const receiptOperations: ReadonlySet<string> = new Set(${JSON.stringify(entries.map(([name]) => name).filter((name) => tracks(name, { registry })))});
 `,
 );
+await emit(
+  "packages/core/src/levels.generated.ts",
+  `// ${origin}
+import type { Level } from "./model.ts";
+/** The lowest level that each operation asks for. Without one, its contract decides by the call. */
+export const OPERATION_LEVELS: Readonly<Record<string, Level>> = ${JSON.stringify(
+    Object.fromEntries(entries.map(([name, op]) => [name, ("level" in op && op.level) || "control"])),
+  )};
+`,
+);
 const operations = types(
   "AdapterOperations",
   Schema.Struct(

@@ -1,5 +1,6 @@
 import {
   EVERYONE_MEMBER_ID,
+  deployOperations,
   canonicalJson,
   cardTarget,
   evaluateRule,
@@ -18,7 +19,7 @@ import {
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { identityEnabled } from "../db/store.ts";
 import { Refused, type Sessions } from "../identity/session.ts";
-import { ASK_TTL_MS, askUrl, fingerprint, repoRunOf } from "./asks.ts";
+import { ASK_TTL_MS, COMPARES_MAP, askUrl, fingerprint, repoRunOf } from "./asks.ts";
 import type { Command } from "./commands.ts";
 import { requestAdapter, requestMaintenance, type Authenticated, type Kernel } from "../requests/adapter.ts";
 import { methods } from "../requests/evidence.ts";
@@ -227,7 +228,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       if (names && heardAs({ argsHash: op }, heard()) !== names.heard) return null;
       return {
         target: targetKey(app ? cardTarget(app.cardId) : spec.requirements[0]!),
-        ...(app ? { replaces: true } : {}),
+        ...(app ? { replaces: deployOperations } : {}),
         completion: "retry",
         revision: "one-description",
         lent,
@@ -266,6 +267,20 @@ export type SeveralCall = Describing & {
   readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
 };
 type Asking = Asker & Partial<Pick<Caller, "ask">> & { noAsk?: boolean; oidcRunAttempt?: string | null };
+
+/** Whether combined approvals keep an open request of exactly this call. They answer it, whatever changed since. */
+export function severalWaits(hooks: OperationRequest, caller: Asking, call: SeveralCall): boolean {
+  const { sessions: s, login } = hooks;
+  const identity = projectIdentity(caller);
+  const continuation = caller.ask?.continuation;
+  if (!hooks.enabled() || !currentIdentity(s.sql, identity)) return false;
+  if (caller.memberId === EVERYONE_MEMBER_ID && !continuation) return false;
+  return requestAdapter(s, operationKernel(hooks), { identity, login }).waits({
+    op: call.op,
+    argsHash: call.hash,
+    ...(continuation ? { continuation } : {}),
+  });
+}
 
 /** `gate` for the people whom only combined approvals can ask. null: no share of theirs covers the call. */
 export function gateSeveral(
@@ -310,7 +325,8 @@ export function gateSeveral(
     ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),
   });
   const projection = project();
-  const reference = command?.requestReference();
+  // Another version can go live between two calls with one ID, so a deploy is known by its plan only.
+  const reference = app ? null : command?.requestReference();
   const { tryOut } = call;
   const kernel = operationKernelFor(hooks, { projection, finish: tryOut && (() => project(tryOut())) });
   if (!kernel.enabled() || !currentIdentity(sql, projection.identity))
@@ -353,14 +369,14 @@ export function gateSeveral(
   const { spec } = operationReference(sql, id)!.review;
   const same =
     canonicalJson(spec.requirements) === canonicalJson(call.requirements) &&
-    // The run compares a change of the map with what it really did.
-    (tryOut !== undefined || saysOnPage(spec) === saysOnPage(projection.review.spec));
+    // The run compares such a change of the map with what it really did.
+    (COMPARES_MAP.has(op) || saysOnPage(spec) === saysOnPage(projection.review.spec));
   if (!same) return again();
   if (state === "pending")
     return {
       kind: "ask",
       outcome: {
-        ...(reference ? { storedAskReference: true as const } : {}),
+        ...(reference || app ? { storedAskReference: true as const } : {}),
         result: {
           ok: false,
           identityRequest: true,

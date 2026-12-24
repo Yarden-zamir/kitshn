@@ -124,6 +124,11 @@ try {
     .filter((code) => code.includes("export default"));
   assert.ok(recipes.length, "The app skill has no recipe examples");
   writeFileSync(join(home, "compose.yaml"), "services:\n  app:\n    image: alpine\n");
+  mkdirSync(join(home, ".github", "workflows"), { recursive: true });
+  writeFileSync(
+    join(home, ".github", "workflows", "mac-build.yml"),
+    "on: { workflow_dispatch: { inputs: { sha: {}, tag: {} } } }\n",
+  );
   for (const recipe of recipes) {
     writeFileSync(join(home, "kitshn.recipe.ts"), recipe);
     execFileSync(process.execPath, [cli, "check"], options);

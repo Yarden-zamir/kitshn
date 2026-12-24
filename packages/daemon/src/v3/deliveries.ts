@@ -8,7 +8,7 @@
 // Otherwise it ends with `deliveries.complete`; a complete that fails a few times is left, so the lease runs out and
 // `onLost` decides on the Worker (K-2105).
 import type { EventOpInput, EventOpOutput, Printed, RunEnd } from "@kitshn/core";
-import { namesUpload } from "@kitshn/core";
+import { NO_RECIPE_RUNTIME, namesCommit, namesUpload } from "@kitshn/core";
 import { KEEPALIVE_MS, LEASE_MS, type JobId } from "@kitshn/core/client";
 import { CommitRefused } from "./event-checkout.ts";
 import type { EventFile, EventFiles } from "./event-file.ts";
@@ -310,6 +310,10 @@ export class DeliveryWorker {
         (lease.event.data as { trusted?: unknown } | null)?.trusted !== true)
     )
       return { _tag: "term", reason: "this event or execution cannot run on a machine" };
+    const job = handler.kind === "command" || namesCommit(lease.event.type);
+    // The next machine gets a build at once, and this one never sees its keys.
+    if (job && handler.kind === "recipe" && this.options.canRunRecipes?.() === false)
+      return notStarted(NO_RECIPE_RUNTIME);
     let credentials = NO_CREDENTIALS;
     if (lease.credentials)
       try {
@@ -327,7 +331,7 @@ export class DeliveryWorker {
     let file: EventFile | null = null;
     try {
       file = await this.#file(lease, signal, heartbeat);
-      return await this.options.handlers[handler.kind]({
+      return await this.options.handlers[job ? "command" : "recipe"]({
         lease,
         credentials,
         file: file?.path ?? null,

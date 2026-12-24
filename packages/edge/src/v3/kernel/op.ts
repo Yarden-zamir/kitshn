@@ -9,6 +9,7 @@ import { isDeploy, isLocalCall, supportsOperation, type LocalCall } from "./oper
 import {
   OtherMap,
   gateSeveral,
+  severalWaits,
   saysOnPage,
   tryOut,
   type OperationRequest,
@@ -1335,8 +1336,9 @@ async function run(
     !draft &&
     !(call.op === "change.undo" && bringsAccessBack(sql, call.input.changeId)) &&
     !(call.op === "organize.createRoomAndMove" && planned!.wires.length > 0);
-  const compares =
-    COMPARES_MAP.has(call.op) && !draft
+  // It runs once and is taken back, so nobody is asked for a change that cannot work.
+  const attempt =
+    isLocalCall(call) && !draft
       ? () =>
           tryOut(storage, () => {
             check(true);
@@ -1350,7 +1352,7 @@ async function run(
           storage,
           graph,
           caller,
-          { ...request, tryOut: compares },
+          { ...request, tryOut: attempt },
           paused,
           now,
           plugins.command,
@@ -1422,7 +1424,7 @@ async function run(
     return storage.transactionSync(() => {
       gated.use(now);
       const outcome = write(used);
-      if (gated.page && compares) {
+      if (gated.page && attempt && COMPARES_MAP.has(call.op)) {
         const { spec, readers } = gated.page;
         const page = describeAsk(sql, graph, caller, request, readers, hash, now, loadGraph(sql));
         // This throws inside the transaction, so nothing of it stays.
@@ -1637,6 +1639,25 @@ const allowed = (
   again,
 });
 
+/** Whether an ordinary Ask of exactly this call is open, or approved and not used yet. */
+function ordinaryWaits(sql: SqlStorage, caller: Caller, { op, hash }: SeveralCall): boolean {
+  const { continuation } = caller.ask;
+  const argsHash =
+    caller.memberId === EVERYONE_MEMBER_ID && continuation ? fingerprint(hash, continuation) : hash;
+  return (
+    sql
+      .exec(
+        `SELECT 1 FROM asks WHERE caller=? AND shape=? AND args_hash=? AND expires_at>? AND (state='pending' OR
+          state='approved' AND json_extract(spec,'$.usedAt') IS NULL) LIMIT 1`,
+        caller.memberId,
+        op,
+        argsHash,
+        Date.now(),
+      )
+      .toArray().length > 0
+  );
+}
+
 type Rule = ReturnType<typeof askableVerdict>;
 /** Combined approvals, for a call that the ordinary rule does not simply run. null: they do not serve this caller. */
 function severalOf(
@@ -1649,11 +1670,17 @@ function severalOf(
   const isMissing = (rule: Rule) => rule.verdict === "refuse" && rule.reason === "missing";
   // The page of a login verifies people in place, also whoever gives the only approval.
   if (login) {
+    const { sql } = login.sessions;
     const verifies = () =>
-      hasCombinedWires(graph) ||
-      trustSettings(login.sessions.sql).defaultAgeMs !== INITIAL_VERIFICATION_AGE_MS;
+      hasCombinedWires(graph) || trustSettings(sql).defaultAgeMs !== INITIAL_VERIFICATION_AGE_MS;
+    // A request that exists is answered where it was made. Only a new one chooses.
+    const keeps = (call: SeveralCall, rule: Rule) => {
+      if (isMissing(rule) || command?.asked) return true;
+      if (verifies()) return !ordinaryWaits(sql, caller, call);
+      return severalWaits(login, caller, call);
+    };
     return (call: SeveralCall, rule: Rule) =>
-      isMissing(rule) || verifies() ? gateSeveral(login, caller, call, command) : null;
+      keeps(call, rule) ? gateSeveral(login, caller, call, command) : null;
   }
   if (caller.plugin !== null || caller.siteButton || caller.siteAction || caller.preview || caller.cause)
     return null;
@@ -1691,7 +1718,7 @@ export function gate(
     spots?: readonly AskSpot[];
     named?: (names: AskNames) => string;
     oneTimeReview?: () => readonly AskLine[];
-    /** The map as this call would leave it, for a page that compares both. Only a new request runs it. */
+    /** The map as this call would leave it, or why it cannot work. Only a new request runs it. */
     tryOut?: (() => Graph) | undefined;
     /** The app of a deploy. */
     deploys?: SeveralCall["deploys"];
@@ -1880,8 +1907,8 @@ function askOne(
       callerProvedAt: caller.passkey ? now : 0,
     }) &&
     !versionChanged(storage.sql, decodeSpec(approval.spec)) &&
-    // The run compares all of the page with what really happens (`OtherMap`).
-    (call.tryOut !== undefined ||
+    // The run compares all of such a page with what really happens (`OtherMap`).
+    ((call.tryOut !== undefined && COMPARES_MAP.has(call.op)) ||
       saysTheSame(
         approval,
         call.inputs,
@@ -2268,7 +2295,6 @@ async function runPrepared(
     const current = loadGraph(sql);
     const at = Date.now();
     if (started?.approval && !used) return holds(started, current, at);
-    if (gated.id !== null && !used) return plugins.combined?.()?.holds(gated.id) === true;
     if (!used)
       return (
         unchecked ||

@@ -309,7 +309,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       const anonymous = identity.memberId === EVERYONE_MEMBER_ID;
       const continuation =
         anonymous && !id && call.continuation === undefined ? randomId() : call.continuation;
-      const origin = source.origin(identity, s.auth.installation, bound(call, continuation));
+      let origin = source.origin(identity, s.auth.installation, bound(call, continuation));
       const ref = origin.reference;
       if (ref.kind === "command") {
         const link = s.sql
@@ -321,7 +321,8 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
         } else
           steady(!s.sql.exec("SELECT id FROM command_receipts WHERE scope=?", ref.scope).toArray().length);
       }
-      id ??= requests.pending(call.op, origin, now) ?? undefined;
+      const open = id === undefined ? requests.pending(call.op, origin, now) : null;
+      if (open) ({ id, origin } = open);
       if (id === undefined) {
         steady(call.continuation === undefined);
         id = crypto.randomUUID();
@@ -345,7 +346,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
             now,
           );
         // A newer deploy of the same app ends the older request, or an old build could go live after a new one.
-        if (operation.replaces) requests.replace(call.op, operation.target, actor.leaf, now);
+        if (operation.replaces) requests.replace(operation.replaces, operation.target, actor.leaf, now);
         steady(kernel.reserve(locator) === undefined);
         // The request is about what was reserved, which can say more than what decided whether to ask.
         const reserved = kernel.operation({ ...locator, scope: source.scope });
@@ -495,6 +496,13 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
   }
   return {
     start,
+    /** Whether a request of exactly this call is open. */
+    waits: (call: Call) =>
+      requests.pending(
+        call.op,
+        authority.source().origin(identity, s.auth.installation, bound(call, call.continuation)),
+        s.now(),
+      ) !== null,
     issueProof,
     take: (id: string) => requests.take(id, s.now()),
     submitProof,

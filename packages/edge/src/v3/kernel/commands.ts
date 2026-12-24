@@ -168,6 +168,8 @@ export class Command {
     private readonly binding: string,
     private readonly now: number,
     private readonly askRecovery: "no-id" | "eligible" | "unavailable",
+    /** The same call again goes on with what started (`OpBase.starts`), so a lost answer comes again. */
+    private readonly goesOn = false,
   ) {}
 
   // Check before planning and again after an async gate. The first call may have removed its own targets.
@@ -181,6 +183,7 @@ export class Command {
       this.linkedAsk = record.id;
       return;
     }
+    if (row.result === null && this.goesOn) return;
     if (row.result === null)
       throw new CommandError(
         "refused",
@@ -264,7 +267,8 @@ export class Command {
 
   private writeReceipt(scope: string, id: string, outcome: Receipt["outcome"], result: string | null) {
     this.sql.exec(
-      "INSERT INTO command_receipts (scope,id,op,binding,accepted_at,outcome,result) VALUES (?,?,?,?,?,?,?)",
+      `INSERT ${this.goesOn ? "OR REPLACE " : ""}INTO command_receipts (scope,id,op,binding,accepted_at,outcome,result)
+        VALUES (?,?,?,?,?,?,?)`,
       scope,
       id,
       this.name,
@@ -368,7 +372,7 @@ export async function prepareCommand(
     !op?.unbound?.length &&
     plugins.body === null;
   const recovery = !hasId ? "no-id" : recoverAsk ? "eligible" : "unavailable";
-  return new Command(sql, scope, name, binding, now, recovery);
+  return new Command(sql, scope, name, binding, now, recovery, op?.starts !== undefined);
 }
 
 const DAY = 86_400_000;

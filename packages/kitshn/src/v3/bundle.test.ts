@@ -76,3 +76,18 @@ it("packs the same files from two checkouts, without git's own, and cleans up", 
     rmSync(work, { recursive: true, force: true });
   }
 });
+
+it("packs exactly the named files of a site", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "kitshn-site-"));
+  try {
+    mkdirSync(join(folder, "assets"));
+    const names = ["-C", "assets/a b.js", "index.html"];
+    for (const name of [...names, ".env", "assets/.hidden"]) writeFileSync(join(folder, name), name);
+    await withBundle("site", folder, names, async ({ archive }) => {
+      const files = readTarGz(readFileSync(archive), { symlinks: false });
+      expect(files.map(({ path }) => path)).toEqual(names);
+    });
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});

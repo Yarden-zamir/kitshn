@@ -3,11 +3,9 @@
 import { createRemoteJWKSet, type JWTVerifyGetKey } from "jose";
 import { accessClaims } from "../access-token.ts";
 import type { Plugin, VerifiedIdentity } from "./contract.ts";
-import { stepCookie, type ContentLogin } from "../shared/content-login.ts";
+import { ACCESS_JWT_HEADER, bestLogin, contentTokens, type ContentLogin } from "../shared/content-login.ts";
 
-export type { ContentLogin };
-
-export const ACCESS_JWT_HEADER = "cf-access-jwt-assertion";
+export { ACCESS_JWT_HEADER, contentTokens, type ContentLogin };
 
 export interface CfAccessConfig {
   /** The team domain, such as `team.cloudflareaccess.com`. */
@@ -62,29 +60,6 @@ export const accessKeys = (teamDomain: string): JWTVerifyGetKey =>
 
 // ── content logins (K-1004) ─────────────────────────────────────────────────
 
-/** Every value of a cookie: a browser can send two with the same name (another path or a parent domain). */
-const cookieValues = (header: string | null, name: string) =>
-  (header ?? "")
-    .split(";")
-    .map((part) => part.trim())
-    .filter((part) => part.startsWith(`${name}=`))
-    .map((part) => part.slice(name.length + 1));
-
-/**
- * The Access tokens of a site/content request: the header, the step cookies, then the session cookie. Content reads
- * (GET/HEAD) and CSRF-guarded Active Site writes (`shared/site-router.ts`) use these cookies.
- */
-export function contentTokens(request: Request): string[] {
-  const header = request.headers.get(ACCESS_JWT_HEADER);
-  const cookies = request.headers.get("cookie");
-  return [
-    ...(header ? [header] : []),
-    ...[stepCookie("passkey"), stepCookie("login"), "CF_Authorization"].flatMap((name) =>
-      cookieValues(cookies, name),
-    ),
-  ].filter((token) => token !== "");
-}
-
 /** The Access apps whose tokens prove a content visitor. The audience of a token sets the level, never its cookie. */
 export interface ContentAudiences {
   readonly login: readonly string[];
@@ -93,10 +68,8 @@ export interface ContentAudiences {
 }
 
 /**
- * The best content login of a request, independent of token order: pick the person with the newest token (so a stale
- * passkey cookie of one person never outranks a fresh login of another), and for that person prefer a passkey login
- * over a plain one (K-1004). A token from before the last "Sign out everywhere" (`signedOutAt`, in ms, K-110) counts
- * as no token, so a stale cookie never hides a fresh login. Null: an anonymous visitor.
+ * The best content login of a request (`bestLogin`). A token from before the last "Sign out everywhere" (`signedOutAt`,
+ * in ms, K-110) counts as no token, so a stale cookie never hides a fresh login. Null: an anonymous visitor.
  */
 export async function verifyContentLogin(
   tokens: readonly string[],
@@ -110,7 +83,7 @@ export async function verifyContentLogin(
   const { login, passkey } = config.audiences;
   const audience = [...login, ...passkey];
   if (audience.length === 0) return null;
-  const byEmail = new Map<string, { newest: number; best: ContentLogin }>();
+  const logins: ContentLogin[] = [];
   for (const token of tokens) {
     const payload = await accessClaims(token, config, audience);
     if (payload === null) continue;
@@ -125,27 +98,9 @@ export async function verifyContentLogin(
       expiresAt: payload.exp ?? 0,
       token,
     };
-    if (visitor.issuedAt * 1000 < config.signedOutAt) continue;
-    const seen = byEmail.get(email);
-    if (seen === undefined) {
-      byEmail.set(email, { newest: visitor.issuedAt, best: visitor });
-      continue;
-    }
-    const newest = Math.max(seen.newest, visitor.issuedAt);
-    const better =
-      visitor.passkey !== seen.best.passkey ? visitor.passkey : visitor.issuedAt > seen.best.issuedAt;
-    byEmail.set(email, { newest, best: better ? visitor : seen.best });
+    if (visitor.issuedAt * 1000 >= config.signedOutAt) logins.push(visitor);
   }
-  let winner: { newest: number; best: ContentLogin } | null = null;
-  for (const entry of byEmail.values()) {
-    if (
-      winner === null ||
-      entry.newest > winner.newest ||
-      (entry.newest === winner.newest && entry.best.email < winner.best.email)
-    )
-      winner = entry;
-  }
-  return winner?.best ?? null;
+  return bestLogin(logins);
 }
 
 /**
