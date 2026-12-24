@@ -1360,11 +1360,136 @@ describe("a Compose app under a share that needs two approvals", () => {
     });
 });
 
+describe("secrets and values under a share that needs two approvals", () => {
+  const SECRET = "s3cret-4711";
+  const PLAIN = "plain-0815";
+  const of = (key: string) => ({ cardId: "api", key });
+  const text = async (f: Fixture, asked: Answer) => {
+    const seen = await f.view("jo", asked.askId!);
+    return [seen!.text, ...seen!.effects].join("\n");
+  };
+  /** Everything that the object keeps, except the values themselves. */
+  const kept = (f: Fixture) =>
+    f.sql
+      .exec<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name <> 'values'",
+      )
+      .toArray()
+      .map(({ name }) => name + JSON.stringify(f.sql.exec(`SELECT * FROM "${name}"`).toArray()))
+      .join("\n");
+  const send = async (f: Fixture, name: string, input: object, id?: string) =>
+    (
+      await f.post("bot", "/op/" + name, JSON.stringify(input), id ? { "x-kitshn-request-id": id } : {})
+    ).json<Answer>();
+
+  for (const id of [undefined, "mine"])
+    scenario(
+      `writes, reads and deletes once each, and keeps no value${id ? ", by its request ID" : ""}`,
+      async (f) => {
+        for (const [kind, value] of [
+          ["secrets", SECRET],
+          ["values", PLAIN],
+        ] as const) {
+          const write = { ...of("TOKEN"), value, preview: false };
+          const calls = [
+            [kind + ".set", write, {}],
+            [kind + ".read", of("TOKEN"), { value }],
+            ["secrets.inject", { cardId: "api", keys: ["TOKEN"] }, { values: { TOKEN: value } }],
+            [kind + ".delete", { ...of("TOKEN"), preview: false }, {}],
+          ] as const;
+          for (const [name, input, data] of calls) {
+            const requestId = id && `${id}-${name.replace(".", "-")}`;
+            const asked = await send(f, name, input, requestId);
+            expect(asked, name).toMatchObject({ ...asks, identityRequest: true });
+            expect(await text(f, asked)).not.toContain(value);
+            await f.approve("owner", asked.askId);
+            expect((await send(f, name, input, requestId)).askId, name).toBe(asked.askId);
+            await f.approve("jo", asked.askId);
+            expect(await send(f, name, input, requestId), name).toMatchObject({ ok: true, data });
+            const read = await f.op("bot", "ask.read", { askId: asked.askId });
+            expect(read.data).toMatchObject({ used: true });
+            // The approvals are used up, and nothing that kitshn keeps answers with the value.
+            const again = await send(f, name, input, requestId);
+            expect(again, name).not.toMatchObject({ ok: true });
+            expect(JSON.stringify(again)).not.toContain(value);
+            expect(again.askId).not.toBe(asked.askId);
+            expect(kept(f)).not.toContain(value);
+          }
+        }
+      },
+    );
+
+  const write = (more: object = {}) => ({ ...of("TOKEN"), value: SECRET, preview: false, ...more });
+  const store = (f: Fixture, more: object = {}, kind = "secrets") =>
+    f.op("owner", kind + ".set", write(more)).then((done) => expect(done).toMatchObject({ ok: true }));
+
+  scenario("says what is there now, and asks again when that changed", async (f) => {
+    const fresh = await f.op("bot", "secrets.set", write());
+    expect(await text(f, fresh)).toContain("There is none now.");
+    await both(f, fresh.askId);
+    await store(f, { value: "from the owner" });
+    const next = await f.op("bot", "secrets.set", write());
+    expect(next).toMatchObject(asks);
+    expect(next.askId).not.toBe(fresh.askId);
+    expect(await text(f, next)).toContain("Replaces the one that is there now.");
+    // Another value is another call.
+    const other = await f.op("bot", "secrets.set", write({ value: "another" }));
+    expect(other.askId).not.toBe(next.askId);
+    await both(f, next.askId);
+    expect(await f.op("bot", "secrets.set", write())).toMatchObject({ ok: true });
+    expect((await f.op("owner", "secrets.read", of("TOKEN"))).data).toEqual({ value: SECRET });
+    // Only the value for previews: that one is not there yet.
+    const preview = await f.op("bot", "secrets.set", write({ preview: true }));
+    expect(await text(f, preview)).toMatch(/Only for previews\.[^]*There is none now\./);
+  });
+
+  scenario("says before anybody approves that it will fail", async (f) => {
+    for (const name of ["secrets.read", "secrets.delete"])
+      expect(
+        await text(
+          f,
+          await f.op("bot", name, {
+            ...of("TOKEN"),
+            ...(name === "secrets.delete" ? { preview: false } : {}),
+          }),
+        ),
+      ).toContain("This will fail: there is none now.");
+    await store(f, { value: PLAIN }, "values");
+    expect(await text(f, await f.op("bot", "secrets.set", write()))).toContain(
+      "This will fail: TOKEN is a plain value now.",
+    );
+  });
+
+  scenario("tells nobody about a name that one approver may not know", async (f) => {
+    await store(f);
+    // Jo may approve the write, but lists and reads no names.
+    f.sql.exec("DELETE FROM wires WHERE id='jo'");
+    f.grant("garden", "jo", { ops: ["secrets.set"] });
+    const page = await text(f, await f.op("bot", "secrets.set", write({ value: "another" })));
+    expect(page).toContain("Not everybody who reads this may know whether there is one now.");
+    expect(page).not.toContain("Replaces the one");
+  });
+
+  scenario("asks both for the keys and the bindings of an app", async (f) => {
+    const env = { TOKEN: { kind: "secret", from: "api" } };
+    for (const [name, input] of [
+      ["stores.env", { cardId: "api", env }],
+      ["stores.set_bindings", { cardId: "api", bindings: { stores: ["site"] } }],
+    ] as const) {
+      const asked = await f.op("bot", name, input);
+      expect(asked, name).toMatchObject({ ...asks, identityRequest: true });
+      await both(f, asked.askId);
+      expect(await f.op("bot", name, input), name).toMatchObject({ ok: true });
+      expect((await f.op("bot", name, input)).askId, name).not.toBe(asked.askId);
+    }
+  });
+});
+
 describe("a Worker under a share that needs two approvals", () => {
   scenario("asks nobody for what the list of refused kinds names", async (f) => {
     const cardId = "api";
     for (const [op, input] of [
-      ["secrets.set", { cardId, key: "TOKEN", value: "x", preview: false }],
+      ["github.link_repo", { cardId, repo: "acme/shop" }],
       ["cf-app.teardown", { cardId }],
       ["files.delete", { cardId, path: "a" }],
     ] as const) {

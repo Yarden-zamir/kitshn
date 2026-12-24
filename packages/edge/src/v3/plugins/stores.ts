@@ -31,6 +31,7 @@ import {
   type AskNames,
   type Said,
   TARGET,
+  always,
   decides,
   details,
   said,
@@ -68,7 +69,7 @@ import {
 
 /** The row key of a preview override. Keys cannot hold `:`, so an override never clashes with a key. */
 export const PREVIEW_PREFIX = "preview:";
-const overrideKey = (key: string) => `${PREVIEW_PREFIX}${key}`;
+export const overrideKey = (key: string) => `${PREVIEW_PREFIX}${key}`;
 
 /** An environment variable name, because `inject` hands keys to workloads as variables. */
 const Key = Schema.String.check(Schema.isPattern(SECRET_KEY_PATTERN));
@@ -492,6 +493,22 @@ const KeyEntry = Schema.Struct({
 });
 
 /** The `secrets`, `values` and `stores` plugins over the values of every card. */
+const KIND = { secret: said`secret`, value: said`plain value` };
+type OfKey = { readonly cardId: string; readonly key: string; readonly preview?: boolean };
+/** What the call meets under its name. `there`: what it does with one of its own kind, `none`: when there is none. */
+const meets = (secret: boolean, there: Said | null, none: Said) =>
+  always(
+    decides.line((_: unknown, { cardId, key, preview }: OfKey, names) => {
+      const held = names.held(cardId, key, "app");
+      if (held === undefined) return said`Not everybody who reads this may know whether there is one now.`;
+      if (held !== null && (held === "secret") !== secret)
+        return said`This will fail: ${key} is a ${KIND[held]} now.`;
+      const own = preview === true ? held && names.held(cardId, key, "previews") : held;
+      return own ? there : none;
+    }),
+  );
+const FAILS = said`This will fail: there is none now.`;
+
 export function valuesPlugins(config: StoresConfig): Plugin[] {
   const { rows } = config;
   const access = valueAccess(config);
@@ -541,12 +558,12 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
         secret: ["value"],
       },
       shows: {
-        cardId: TARGET,
         key: decides(secret ? "Secret" : "Value"),
         value: decides("New value (kitshn does not show it)", (value: string) =>
           sizeText(new TextEncoder().encode(value).length),
         ),
         preview: decides.when("Only for previews.", "For the app itself."),
+        cardId: meets(secret, said`Replaces the one that is there now.`, said`There is none now.`),
       },
       after: lost("A value that this replaces goes for good."),
       async run(context, input) {
@@ -587,9 +604,9 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
         text: `delete the ${secret ? "secret" : "value"} {key} of {card} (only its preview value: {preview})`,
       },
       shows: {
-        cardId: TARGET,
         key: decides(secret ? "Deletes the secret" : "Deletes the value"),
         preview: decides.when("Only the value for previews.", "Also the value for previews."),
+        cardId: meets(secret, null, FAILS),
       },
       after: lost("The value goes for good."),
       async run(context, input) {
@@ -627,7 +644,10 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
       requires: (input: { readonly cardId: CardId; readonly key: string }): readonly Need[] => [
         { ...cardTarget(input.cardId), level: "control", op: readOp(secret, input.key) },
       ],
-      shows: { cardId: TARGET, key: decides(secret ? "Reads the secret" : "Reads the value") },
+      shows: {
+        key: decides(secret ? "Reads the secret" : "Reads the value"),
+        cardId: meets(secret, null, FAILS),
+      },
       after: secret ? KEEPS : READS,
       async run(context, input) {
         return { value: await valueFor(context, input.cardId, input.key, secret) };

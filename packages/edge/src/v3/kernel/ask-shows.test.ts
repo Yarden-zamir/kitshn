@@ -59,6 +59,7 @@ const NAMES: AskNames = {
   previousRelease: () => "20261221100000-abc1234",
   starts: () => [],
   machine: () => null,
+  held: () => undefined,
   backupTime: () => Date.UTC(2026, 11, 21, 10),
 };
 

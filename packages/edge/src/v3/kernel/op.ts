@@ -1999,16 +1999,24 @@ async function runPlugin(
     call = { ...call, requirements: [] };
     caller = { ...caller, ownRepoId: repoId };
   }
-  if (!op.starts) return runPrepared(storage, caller, call, rawInput, now, plugins, op.continues ? {} : null);
-  const { cardId } = call.input as { readonly cardId: CardId };
-  return inTurn(plugins.turns, cardId, async () => {
+  /** The rule for this call now, and combined approvals where only they can check a share that it leaves out. */
+  const ruled = async () => {
     const asker = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
     const rule = evaluateRule(loadGraph(storage.sql), asker, now);
-    // The ordinary rule leaves out a share that needs several approvals.
     const left = rule.verdict === "refuse" && rule.reason === "missing" && !rule.passkeyHelps;
     const waits = left && !caller.preview && !caller.cause && !caller.siteAction;
     const combined = waits ? plugins.combined?.() : null;
+    // Until this ran, a share that needs a verification counts as not there.
     await combined?.prepare();
+    return { rule, combined };
+  };
+  if (!op.starts) {
+    if (call.requirements.length > 0 && !notAsked(name)) await ruled();
+    return runPrepared(storage, caller, call, rawInput, now, plugins, op.continues ? {} : null);
+  }
+  const { cardId } = call.input as { readonly cardId: CardId };
+  return inTurn(plugins.turns, cardId, async () => {
+    const { rule, combined } = await ruled();
     if (rule.verdict === "refuse" && !combined?.readers(caller.memberId, call.requirements))
       return runPrepared(storage, caller, call, rawInput, now, plugins, {});
     const { plan, live, version, content, values, running } = await op.starts!(
@@ -2031,7 +2039,7 @@ async function runPlugin(
     const goes = findStart(storage.sql, { card_id: cardId, op: name, caller: caller.memberId }, now);
     // Once this deploy itself went live, the version from before is gone, and its record says what the page said.
     const same = before ? before.values === hidden.values : goes?.plan === planOf(true);
-    const deploy = { plan: planOf(same), live, before, hidden, combined };
+    const deploy = { plan: planOf(same), live, before, hidden };
     if (running !== undefined) {
       if (isPaused(storage.sql)) throw new OpFailure("paused", PAUSED_MESSAGE);
       // Another deploy can be the one of somebody else, so its Job stays unnamed.
@@ -2097,11 +2105,10 @@ async function runPrepared(
     live?: string | null;
     before?: Says | null | undefined;
     hidden?: Omit<Says, "lines">;
-    combined?: DeployRequests | null | undefined;
   } | null,
 ): Promise<OpOutcome> {
   const { name } = call;
-  const { text, spots } = pluginAskText(loadGraph(storage.sql), call, rawInput);
+  const { text, spots, named } = pluginAskText(loadGraph(storage.sql), call, rawInput);
   // The existing request binding includes the module. Keep its lookup stable across upgrades.
   const reviewText =
     name === "cf-app.deploy" && isRecord(call.input) && typeof call.input["module"] === "string"
@@ -2208,6 +2215,7 @@ async function runPrepared(
             op: name,
             text: reviewText,
             ...(spots.length > 0 ? { spots } : {}),
+            ...(reviewText === text ? { named } : {}),
             hash,
             requirements: call.requirements,
             after,
@@ -2236,7 +2244,7 @@ async function runPrepared(
   if (previewProblem) throw invalid(previewProblem);
   const used = gated.approval;
   // The gate made this check for an approved call. A refusal here starts no Job, and no receipt says that it may have run.
-  if (used === null) call.op.beforeAsk?.(call.input, caller.memberId, false);
+  if (gated.id === null) call.op.beforeAsk?.(call.input, caller.memberId, false);
   // In the same turn as the check of the approval, and before the Job of this call exists: a rollback that runs hides
   // which release is live.
   const target = call.requirements.find((need) => need.targetKind === "card");
@@ -2248,11 +2256,11 @@ async function runPrepared(
   // Used before the first await, so a second re-send cannot run on the same approval.
   // Whoever needs no approval any more goes on by their own right.
   if (used === null && found) started ??= { ...found, approval: null };
-  if (!siteConfig && (used !== null || plugins.command || deploy))
+  if (!siteConfig && (gated.id !== null || plugins.command || deploy))
     storage.transactionSync(() => {
       gated.use(now);
       if (deploy?.plan) started ??= begin(gated.id);
-      plugins.command?.dispatch(used?.id ?? started?.approval ?? undefined);
+      plugins.command?.dispatch(gated.id ?? started?.approval ?? undefined);
     });
   const start = started && startHandle(sql, started, deploy?.live ?? null, says);
   const authorized = () => {
@@ -2260,6 +2268,7 @@ async function runPrepared(
     const current = loadGraph(sql);
     const at = Date.now();
     if (started?.approval && !used) return holds(started, current, at);
+    if (gated.id !== null && !used) return plugins.combined?.()?.holds(gated.id) === true;
     if (!used)
       return (
         unchecked ||

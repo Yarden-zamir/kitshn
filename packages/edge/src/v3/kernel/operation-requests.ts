@@ -28,7 +28,7 @@ import {
   currentIdentity,
   operationReference,
   type Described,
-  isDeploy,
+  isMapOperation,
   projectIdentity,
   type Projection,
 } from "./operation-references.ts";
@@ -246,8 +246,8 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
     },
     commit({ id, op }) {
       endRestart(s.sql, id);
-      // A deploy only starts here. It confirms once it is live.
-      return isDeploy(op) && op !== MAKES_APP ? "committed" : "confirmed";
+      // Only a change of the map is done in this transaction. Anything else starts here.
+      return isMapOperation(op) || op === MAKES_APP ? "confirmed" : "committed";
     },
   };
   return kernel;
@@ -335,24 +335,11 @@ export function gateSeveral(
   );
   if (outcome.state === "direct")
     return { kind: "run", id: null, approval: null, page: null, use: () => {}, again: () => null };
-  if (outcome.state === "pending")
-    return {
-      kind: "ask",
-      outcome: {
-        ...(reference ? { storedAskReference: true as const } : {}),
-        result: {
-          ok: false,
-          identityRequest: true,
-          askId: outcome.id as AskId,
-          ...(outcome.continuation ? { continuation: outcome.continuation } : {}),
-        },
-        events: [],
-      },
-    };
   if (outcome.state === "refused") throw refused({ reason: decisionReasons[outcome.reason] });
   const { id, state } = outcome;
+  const open = state === "ready" || state === "pending";
   const again = () => {
-    if (state === "ready") s.store.transactionSync(() => maintenance.stale(id));
+    if (open) s.store.transactionSync(() => maintenance.stale(id));
     // Nobody but this visitor holds the continuation, and it names the request that ended.
     if (caller.memberId === EVERYONE_MEMBER_ID) return null;
     command?.startAnew();
@@ -362,13 +349,27 @@ export function gateSeveral(
   // Another deploy took the place of this one, or another version is live.
   const anew = state === "stale" && !app ? again() : null;
   if (anew) return anew;
-  if (state !== "ready") throw refused({ reason: "request-closed", state });
+  if (!open) throw refused({ reason: "request-closed", state });
   const { spec } = operationReference(sql, id)!.review;
   const same =
     canonicalJson(spec.requirements) === canonicalJson(call.requirements) &&
     // The run compares a change of the map with what it really did.
     (tryOut !== undefined || saysOnPage(spec) === saysOnPage(projection.review.spec));
   if (!same) return again();
+  if (state === "pending")
+    return {
+      kind: "ask",
+      outcome: {
+        ...(reference ? { storedAskReference: true as const } : {}),
+        result: {
+          ok: false,
+          identityRequest: true,
+          askId: id as AskId,
+          ...(outcome.continuation ? { continuation: outcome.continuation } : {}),
+        },
+        events: [],
+      },
+    };
   return {
     kind: "run",
     id,

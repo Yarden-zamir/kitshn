@@ -143,6 +143,11 @@ export interface AskNames {
   proxies(cardId: string): readonly string[];
   /** The release that a rollback starts when the call names none, or null when kitshn cannot tell. */
   previousRelease(cardId: string): string | null;
+  /**
+   * What the card holds under this name: a secret or a plain value. undefined: not everybody who reads the request may
+   * know.
+   */
+  held(cardId: string, key: string, use: "app" | "previews"): "secret" | "value" | null | undefined;
   /** When a backup run started, or null when kitshn keeps no such run. */
   backupTime(cardId: string, runId: string): number | null;
 }

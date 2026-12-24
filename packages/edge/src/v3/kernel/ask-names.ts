@@ -43,7 +43,8 @@ import { actionsOf } from "./exec.ts";
 import { manages, readsCommand, uploadHandlers, type Subscription } from "./pubsub.ts";
 import { definerHolds, stampActions } from "./schedules.ts";
 import { keptHostnames } from "../plugins/cf-app.ts";
-import { READ_MAP, holdsTopRoom, seesTarget, visibleGraph } from "./state.ts";
+import { READ_MAP, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
+import { overrideKey } from "../plugins/stores.ts";
 
 /** The lines of what a call sends. `titled`: a title of its own takes the place of the `ask` text. */
 export type Inputs = (
@@ -329,6 +330,11 @@ function plainNames(
             .sort();
     },
     previousRelease: (cardId) => previousRelease(sql, graph, cardId as CardId),
+    held(cardId, key, use) {
+      if (!all((leaf) => seesKey(graph, leaf, cardId as CardId, key, now, true))) return undefined;
+      const row = store.getValue(sql, cardId, use === "app" ? key : overrideKey(key));
+      return row && (row.encrypted ? "secret" : "value");
+    },
     backupTime: (cardId, runId) =>
       restorePoints(sql, cardId as CardId).find((point) => point.runId === runId)?.at ?? null,
   };

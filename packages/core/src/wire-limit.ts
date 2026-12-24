@@ -46,15 +46,15 @@ export const NOT_ASKED: readonly {
     level: "view",
     ops: ops(`state.* plugins.list diagnostics.read identity.status place.stats jobs.get jobs.list jobs.output
       compose.stats compose.logs compose.logs_live service.status service.logs cf-app.logs cf-app.logs_live
-      stores.check stores.consumers backup.list actions.schedules deploy.context deploy.recipe_list deploy.recipe_read
+      stores.check stores.consumers secrets.list secrets.names backup.list actions.schedules deploy.context deploy.recipe_list deploy.recipe_read
       ssh-agent.identities site.deliveries site.export site.kv_get site.releases site.rows_list site.sql site.time
       site.upload_read site.uploads_stats site.visitors`),
   },
   {
-    what: "secrets, values and accounts",
+    what: "accounts",
     why: NO_PAGE,
     level: "use",
-    ops: ops("secrets.* values.* accounts.* stores.env stores.set_bindings"),
+    ops: ops("accounts.*"),
   },
   {
     what: "changes of settings, files and Site data",
