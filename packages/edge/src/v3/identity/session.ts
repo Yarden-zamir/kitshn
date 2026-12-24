@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Refusal } from "@kitshn/core";
-import { base64url, errors, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { base64url, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { isTokenError } from "../access-token.ts";
 
 export const randomId = () => randomBytes(32).toString("base64url");
 export const digest = (text: string) => createHash("sha256").update(text).digest("base64url");
@@ -32,19 +33,6 @@ export function steady(condition: unknown): asserts condition {
   allow(condition, { reason: "interrupted" });
 }
 export const accessWindow = 600_000;
-
-/** What `jose` finds wrong with a token itself. Any other error says nothing about it, such as keys that did not load. */
-const TOKEN_ERRORS: ReadonlySet<string> = new Set(
-  [
-    errors.JWTExpired,
-    errors.JWTClaimValidationFailed,
-    errors.JWTInvalid,
-    errors.JWSInvalid,
-    errors.JWSSignatureVerificationFailed,
-    errors.JOSEAlgNotAllowed,
-    errors.JWKSNoMatchingKey,
-  ].map((each) => each.code),
-);
 
 export interface Authority {
   readonly installation: string;
@@ -152,7 +140,7 @@ export class Sessions {
       currentDate: new Date(this.now()),
       requiredClaims: ["iat", "exp", "email"],
     }).catch((error: unknown) => {
-      if (error instanceof errors.JOSEError && TOKEN_ERRORS.has(error.code)) throw new Refused(ended);
+      if (isTokenError(error)) throw new Refused(ended);
       throw error;
     });
     const signature = token.split(".")[2];

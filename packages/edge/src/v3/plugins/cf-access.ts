@@ -1,6 +1,7 @@
 // The `cf-access` edge plugin: capability 8 for the `person` and `token` leaves, from the Cloudflare Access JWT that
 // Access puts on every request it lets through.
-import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { createRemoteJWKSet, type JWTVerifyGetKey } from "jose";
+import { accessClaims } from "../access-token.ts";
 import type { Plugin, VerifiedIdentity } from "./contract.ts";
 import { stepCookie, type ContentLogin } from "../shared/content-login.ts";
 
@@ -22,7 +23,10 @@ export interface CfAccessConfig {
   readonly keys?: JWTVerifyGetKey;
 }
 
-/** The identity in an Access JWT, or null when the token is missing, not valid, or names nobody. */
+/**
+ * The identity in an Access JWT, or null when the token is missing, not valid, or names nobody. Like each check here it
+ * throws `LoginUnchecked` when the keys did not load.
+ */
 export async function verifyAccess(
   request: Request,
   config: CfAccessConfig & { readonly keys: JWTVerifyGetKey },
@@ -30,17 +34,8 @@ export async function verifyAccess(
   const token = request.headers.get(ACCESS_JWT_HEADER);
   if (!token) return null;
   const passkey = config.passkeyAudiences;
-  let payload;
-  try {
-    ({ payload } = await jwtVerify(token, config.keys, {
-      issuer: `https://${config.teamDomain}`,
-      audience: [...config.audiences, ...passkey],
-      // Access and the Worker clocks can differ by a second; without slack a fresh token fails its nbf.
-      clockTolerance: 60,
-    }));
-  } catch {
-    return null;
-  }
+  const payload = await accessClaims(token, config, [...config.audiences, ...passkey]);
+  if (payload === null) return null;
   const tokenAudiences = typeof payload.aud === "string" ? [payload.aud] : (payload.aud ?? []);
   const email = typeof payload["email"] === "string" ? payload["email"] : "";
   // A service token has no email; Access puts its client id in `common_name`.
@@ -117,16 +112,8 @@ export async function verifyContentLogin(
   if (audience.length === 0) return null;
   const byEmail = new Map<string, { newest: number; best: ContentLogin }>();
   for (const token of tokens) {
-    let payload;
-    try {
-      ({ payload } = await jwtVerify(token, config.keys, {
-        issuer: `https://${config.teamDomain}`,
-        audience,
-        clockTolerance: 60,
-      }));
-    } catch {
-      continue;
-    }
+    const payload = await accessClaims(token, config, audience);
+    if (payload === null) continue;
     const email = typeof payload["email"] === "string" ? payload["email"].toLowerCase() : "";
     // A service token has no email; content opens to people only.
     if (email === "") continue;
@@ -175,18 +162,11 @@ export async function verifyServiceLogin(
 ): Promise<string | null> {
   if (config.audiences.length === 0) return null;
   for (const token of tokens) {
-    try {
-      const { payload } = await jwtVerify(token, config.keys, {
-        issuer: `https://${config.teamDomain}`,
-        audience: [...config.audiences],
-        clockTolerance: 60,
-      });
-      const email = typeof payload["email"] === "string" ? payload["email"] : "";
-      const clientId = typeof payload["common_name"] === "string" ? payload["common_name"] : "";
-      if (email === "" && clientId !== "") return clientId;
-    } catch {
-      continue;
-    }
+    const payload = await accessClaims(token, config, config.audiences);
+    if (payload === null) continue;
+    const email = typeof payload["email"] === "string" ? payload["email"] : "";
+    const clientId = typeof payload["common_name"] === "string" ? payload["common_name"] : "";
+    if (email === "" && clientId !== "") return clientId;
   }
   return null;
 }
