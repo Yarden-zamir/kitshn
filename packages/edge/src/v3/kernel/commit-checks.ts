@@ -2,7 +2,7 @@
 // (docs/internals/events.md `events/commit-check`, `events/fallback`). A row of `commit_checks` belongs to one delivery
 // and outlives it, so the check of a run whose card went still ends. Its `due` is set by a trigger in the transaction that
 // changes the delivery. One call at a time tells GitHub the state of that moment, so an older state never follows a newer
-// one. Each note of a call comes before the call, so an object that stops in between looks at GitHub first.
+// one. The note of a check comes before its call, so an object that stops in between looks at GitHub first.
 import type { EventEnvelope, EventPayload, Printed, RunEnd } from "@kitshn/core";
 import type { CheckRunRequest, StartedRun, WorkflowRun } from "../plugins/github-app.ts";
 import { GitHubError, NotInstalled } from "../plugins/github-app.ts";
@@ -14,13 +14,12 @@ interface Workflow {
   readonly ref: string | null;
   readonly inputs: Readonly<Record<string, string>>;
   readonly since: number;
-  /** kitshn asked GitHub to start it then. Without `id`, the answer did not come. */
-  readonly asked?: number;
+  /** The run that GitHub named in the answer to the start. kitshn believes no other one. */
   readonly id?: number;
   readonly url?: string;
   /** Since when kitshn wants it to stop. */
   readonly stop?: number;
-  /** How it ended, in the words of GitHub, or `refused`. */
+  /** How it ended, in the words of GitHub, `refused`, or `unnamed`. */
   readonly conclusion?: string;
   /** Why GitHub refused to start it. */
   readonly why?: string;
@@ -52,10 +51,6 @@ type Delivery = {
 /** The longest time between two looks at a workflow run, and at a GitHub that does not answer. */
 const LONGEST_WAIT_MS = 60 * 60_000;
 const FIRST_WAIT_MS = 30_000;
-/** A dispatch whose answer got lost shows up as a run within this time, or it never started one. */
-const FIND_FOR_MS = 5 * 60_000;
-/** The clocks of kitshn and GitHub differ by less than this. */
-const CLOCK_MS = 10_000;
 /** While a call runs, the row is not due. An object that stops tries again after this. */
 const TURN_MS = 5 * 60_000;
 /** About three days, as long as `WORKFLOW_LEASE_MS`. */
@@ -179,6 +174,8 @@ function workflowWords({ conclusion, why }: Workflow): Words {
       return ended("timed_out", "Took too long on GitHub Actions");
     case "refused":
       return ended("failure", "GitHub Actions could not start it", why);
+    case "unnamed":
+      return ended("failure", "GitHub started it, but did not say which run it is");
     case "skipped":
       return ended("failure", "GitHub Actions skipped it", "The workflow ran none of its jobs.");
     default:
@@ -277,8 +274,6 @@ export interface CheckCalls {
     workflow: Pick<Workflow, "file" | "ref" | "inputs">,
     before: () => void,
   ): Promise<StartedRun | null>;
-  /** The runs of a workflow that somebody started by hand or by a call since then, oldest first. */
-  started(repoId: string, file: string, ref: string | null, since: number): Promise<readonly StartedRun[]>;
   run(repoId: string, id: number): Pick<WorkflowRun, "read" | "cancel">;
 }
 
@@ -375,44 +370,38 @@ class Turn {
     return wait;
   }
 
-  /** One step of the run on GitHub Actions: start it, find it after a lost answer, or look how it goes. */
+  /** One step of the run on GitHub Actions: start it, or look how it goes. */
   async #follow(workflow: Workflow): Promise<number | null> {
-    const { repoId } = this.kept;
     const { clock, deliveries } = this.ports;
     if (workflow.conclusion !== undefined) return this.#ended();
     if (workflow.id === undefined) {
-      if (
-        workflow.asked !== undefined &&
-        !(await this.#find(workflow)) &&
-        clock() - workflow.asked < FIND_FOR_MS
-      )
-        return FIRST_WAIT_MS;
-      if (this.kept.workflow?.id === undefined) {
-        if (this.ports.paused()) return null;
-        let started: StartedRun | null;
-        try {
-          started = await this.ports.calls.start(repoId, workflow, () => {
-            // Each change of a run makes it due.
-            if (
-              !deliveries.keep(this.run) ||
-              this.ports.paused() ||
-              rowOf(this.ports.sql, this.run)?.due !== this.due
-            )
-              throw new Overtaken();
-            this.#note({ asked: clock() });
-          });
-        } catch (error) {
-          if (!refuses(error)) throw error;
-          const gone = error instanceof GitHubError && error.status === 404;
-          this.#note({
-            conclusion: "refused",
-            why: gone ? `GitHub found no workflow ${workflow.file} there.` : reasonOf(error),
-          });
-          return this.#ended();
-        }
-        // An older GitHub names no run. The next look finds it.
-        if (started !== null) this.#note({ id: started.id, url: started.url });
+      if (this.ports.paused()) return null;
+      let started: StartedRun | null;
+      try {
+        started = await this.ports.calls.start(this.kept.repoId, workflow, () => {
+          // Each change of a run makes it due.
+          if (
+            !deliveries.keep(this.run) ||
+            this.ports.paused() ||
+            rowOf(this.ports.sql, this.run)?.due !== this.due
+          )
+            throw new Overtaken();
+        });
+      } catch (error) {
+        // After a lost answer kitshn starts it again. A search could find the run of another commit.
+        if (!refuses(error)) throw error;
+        const gone = error instanceof GitHubError && error.status === 404;
+        this.#note({
+          conclusion: "refused",
+          why: gone ? `GitHub found no workflow ${workflow.file} there.` : reasonOf(error),
+        });
+        return this.#ended();
       }
+      if (started === null) {
+        this.#note({ conclusion: "unnamed" });
+        return this.#ended();
+      }
+      this.#note({ id: started.id, url: started.url });
       return FIRST_WAIT_MS;
     }
     const state = await this.#read(workflow.id);
@@ -433,38 +422,15 @@ class Turn {
   }
 
   /**
-   * Finds the run of a start whose answer got lost. GitHub does not say who started a run, so a commit must not take the
-   * result of another one: only the one run that nobody knows counts, and only while no other start looks for its run.
-   */
-  async #find({ file, ref, asked }: Workflow): Promise<boolean> {
-    const { repoId } = this.kept;
-    const has = (where: string, ...values: (string | number)[]) =>
-      this.ports.sql.exec(`SELECT 1 FROM commit_checks WHERE ${where} LIMIT 1`, ...values).toArray().length >
-      0;
-    const looks = `run != ? AND json_extract(record, '$.repoId') = ? AND json_extract(record, '$.workflow.file') = ?
-      AND json_type(record, '$.workflow.asked') IS NOT NULL AND json_type(record, '$.workflow.id') IS NULL
-      AND json_type(record, '$.workflow.conclusion') IS NULL`;
-    if (has(looks, this.run, repoId, file)) return false;
-    const found = await this.ports.calls.started(repoId, file, ref, asked! - CLOCK_MS);
-    const [own, ...more] = found.filter(({ id }) => !has("json_extract(record, '$.workflow.id') = ?", id));
-    if (own === undefined || more.length > 0) return false;
-    this.#note({ id: own.id, url: own.url });
-    return true;
-  }
-
-  /**
    * The delivery ended before the workflow: somebody stopped it, or a newer commit took its place. GitHub needs a while
    * for that, and the run can hold the release of its tag until then, so it counts as stopped when GitHub says so.
    */
   async #stop(workflow: Workflow, known: boolean): Promise<number | null> {
-    if (workflow.conclusion !== undefined) return null;
     const { clock, calls, deliveries } = this.ports;
-    const lost = workflow.asked !== undefined && workflow.id === undefined;
-    if (lost && !(await this.#find(workflow)) && clock() - workflow.asked! < FIND_FOR_MS)
-      return FIRST_WAIT_MS;
-    const id = this.kept.workflow?.id;
-    let conclusion = "cancelled";
-    if (id !== undefined) {
+    const { id } = workflow;
+    // It can have ended while somebody stopped it.
+    let { conclusion = "cancelled" } = workflow;
+    if (id !== undefined && workflow.conclusion === undefined) {
       const run = calls.run(this.kept.repoId, id);
       const state = await this.#read(id);
       if (!state.ended) {

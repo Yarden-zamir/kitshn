@@ -339,30 +339,6 @@ const startedRun = (answer: Record<string, unknown>): StartedRun | null => {
   return typeof id === "number" && typeof url === "string" ? { id, url } : null;
 };
 
-/** The runs of a workflow that a dispatch started since then (ms), oldest first. `branch` null: the default branch. */
-export const dispatchedRuns = (
-  app: GitHubApp,
-  repoId: string,
-  workflow: string,
-  branch: string | null,
-  since: number,
-  tokens: Tokens,
-): Promise<StartedRun[]> =>
-  withRepo(app, repoId, ACTIONS, tokens, async ({ token, name, defaultBranch }) => {
-    const query = new URLSearchParams({
-      event: "workflow_dispatch",
-      branch: branch ?? defaultBranch,
-      created: `>=${new Date(since).toISOString().slice(0, 19)}Z`,
-      per_page: "100",
-    });
-    const path = `/repos/${name}/actions/workflows/${encodeURIComponent(workflow)}/runs?${query.toString()}`;
-    const { workflow_runs: runs } = record(await call(token, "GET", path));
-    return (Array.isArray(runs) ? runs : [])
-      .map(record)
-      .flatMap((run) => startedRun({ ...run, workflow_run_id: run["id"] }) ?? [])
-      .toSorted((a, b) => a.id - b.id);
-  });
-
 /** One line of a Check Run that GitHub shows on the diff of a pull request. */
 export interface CheckAnnotation {
   readonly path: string;
