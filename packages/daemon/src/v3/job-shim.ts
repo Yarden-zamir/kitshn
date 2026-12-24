@@ -78,6 +78,8 @@ export interface ShimSpec {
   readonly maskValues?: readonly string[];
   /** Kill the program when the daemon goes, or never comes. Any other program outlives it. */
   readonly endsWithDaemon?: true;
+  /** Kill what the program left in the background when it ends. Known limit: not a child with a group of its own. */
+  readonly leavesNothing?: true;
   /** `windowsVerbatimArguments` of the program. */
   readonly verbatim?: true;
 }
@@ -427,6 +429,7 @@ export async function runJobShim(folder: string): Promise<void> {
   await connected;
   const pumps = Promise.all([pump(child.stdout, "out"), pump(child.stderr, "err")]);
   await child.exited;
+  if (posix && spec.leavesNothing === true) signalGroup(child.pid, "KILL");
   exited = true;
   for (const grace of reading) grace();
   reading.clear();

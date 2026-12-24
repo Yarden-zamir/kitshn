@@ -95,6 +95,13 @@ export function exitText(job: Pick<JobView, "exitCode" | "signal">): string | nu
   return job.signal === null ? null : `signal ${job.signal}`;
 }
 
+/**
+ * A failed Job whose summary says why, because no process failed: it never started, or it passed and its files did not
+ * get into their release.
+ */
+export const summarySaysWhy = (job: Pick<JobView, "state" | "exitCode" | "signal">) =>
+  job.state === "failed" && !job.exitCode && job.signal === null;
+
 /** What a `lost` Job means for people. */
 export const LOST_TEXT = "Its machine restarted and found the process gone, so the exit code is unknown.";
 
@@ -135,7 +142,7 @@ export const attachStream = (
 export function spoolStream(
   source: JobsSource,
   cardId: CardId,
-  job: Pick<JobView, "jobId" | "state" | "exitCode" | "signal">,
+  job: Pick<JobView, "jobId" | "state" | "exitCode" | "signal" | "summary">,
   opts: Options = {},
   now: () => number = Date.now,
 ): StreamSource {
@@ -163,6 +170,7 @@ export function spoolStream(
         out.flush();
         err.flush();
         if (job.state === "lost") return onEnd({ kind: "done", text: LOST_TEXT });
+        if (summarySaysWhy(job) && job.summary !== null) return onEnd({ kind: "failed", text: job.summary });
         if (job.exitCode === null && job.signal === null)
           return onEnd({ kind: "done", text: "This is all the output that the machine kept." });
         onEnd({ kind: "exit", code: job.exitCode, signal: job.signal, error: null });

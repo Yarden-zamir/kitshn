@@ -17,7 +17,7 @@ import { card } from "../src/v3/db/testkit.ts";
 import { LOOK_AGAIN_MS } from "../src/v3/kernel/github-hook.ts";
 import { githubWebhook } from "../src/v3/worker.ts";
 import { inDb, stub, wire } from "./kernel.ts";
-import { ana, bob, op, seed as seedMap, send } from "./new-app.ts";
+import { addMachine, ana, bob, op, seed as seedMap, send } from "./new-app.ts";
 
 const HOUR = 60 * 60_000;
 const DAY = 24 * HOUR;
@@ -320,6 +320,29 @@ describe("what a person reads", () => {
     const check = { op: "github.set_check_run", input: { cardId: "shop" } };
     expect(await subscribe(object, { ...pushes, handler: { kind: "op", ...check } })).toEqual([
       `The GitHub App may not write checks yet. Set Checks to Read and write on ${SETTINGS}/permissions.`,
+    ]);
+  });
+
+  it("asks for the right to write a release only for a build with files", async () => {
+    const object = await seed();
+    github.app = { events: [], permissions: {} };
+    await addMachine(object, "mac");
+    const tagged = {
+      on: "github.tagged",
+      where: { subject: "shop" },
+      runOn: "mac",
+      handler: { kind: "command", run: "make" },
+    };
+    const says = (todo: string) =>
+      `GitHub does not tell kitshn about pushes yet.${todo} and tick Push on ${SETTINGS}/permissions.`;
+    expect(await subscribe(object, tagged)).toEqual([says(" Set Contents to Read-only")]);
+    expect(await subscribe(object, { ...tagged, files: ["*.dmg"] })).toEqual([
+      says(" The GitHub App may not write releases yet. Set Contents to Read and write"),
+    ]);
+    github.app = { ...ENOUGH, permissions: { ...ENOUGH.permissions, contents: "read" } };
+    passes(LOOK_AGAIN_MS);
+    expect(await listed(object)).toEqual([
+      `The GitHub App may not write releases yet. Set Contents to Read and write on ${SETTINGS}/permissions.`,
     ]);
   });
 

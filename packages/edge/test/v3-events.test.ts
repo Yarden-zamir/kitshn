@@ -1839,13 +1839,16 @@ describe("a command as a Job", () => {
   });
   const strand = (world: World, now = NOW) =>
     world.engine.endStranded(now, () => loadGraph(world.sql), world.isOnline);
-  const build = (world: World, spec: object = {}) =>
-    world.subscribe({
-      on: "github.tagged",
-      runOn: ["mac", "pi"],
-      handler: { kind: "command", run: "make" },
-      ...spec,
-    });
+  const build = (world: World, spec: object = {}, id?: string) =>
+    world.subscribe(
+      {
+        on: "github.tagged",
+        runOn: ["mac", "pi"],
+        handler: { kind: "command", run: "make" },
+        ...spec,
+      },
+      id,
+    );
 
   it("takes any exit but 0 and 75 as the result, and never builds the same commit again", () =>
     withWorld((world) => {
@@ -1997,16 +2000,17 @@ describe("a command as a Job", () => {
         world.sql,
         fixture("app", { roomId: "team", capabilities: { repo: { repo: "ann/site", repoId: "42" } } }),
       );
-      build(world);
+      build(world, { files: ["*.dmg"] });
       world.publish(tagged());
       const run = claim(world, MAC)!;
       const asked: unknown[] = [];
-      const credentials = (place: string) =>
+      let meanwhile = () => {};
+      const credentials = (place: string, release = false) =>
         runEventOp(
           world.storage,
           subscriberCaller(`leaf-${place}` as MemberId),
           "deliveries.credentials",
-          leaseOf(run),
+          { ...leaseOf(run), ...(release && { release }) },
           NOW,
           {
             askKey: new Uint8Array(32),
@@ -2015,6 +2019,7 @@ describe("a command as a Job", () => {
               isOnline: world.isOnline,
               runAs: async (member, op, input) => {
                 asked.push([member, op, input]);
+                meanwhile();
                 return {
                   result: { ok: true, data: { token: "t0k", expiresAt: "x", repo: "ann/site" } },
                   events: [],
@@ -2030,6 +2035,163 @@ describe("a command as a Job", () => {
       });
       expect(asked).toEqual([[ANA, "github.mint_token", { cardId: "app", permission: "read" }]]);
       await expect(credentials("pi")).rejects.toThrow("Fenced");
+      // Somebody links the card to another repository, once while GitHub makes the token and once before that.
+      const link = () => {
+        const repo = { repo: "ann/other", repoId: "43" };
+        store.putCard(world.sql, fixture("app", { roomId: "team", capabilities: { repo } }));
+      };
+      meanwhile = link;
+      const other = "app belongs to another repository now, and this event is from ann/site";
+      for (const release of [false, true]) await expect(credentials("mac", release)).rejects.toThrow(other);
+      expect(asked).toHaveLength(2);
+    }));
+
+  it("ends with the release of its files, or as failed when they are not in it", () =>
+    withWorld((world) => {
+      build(world, { files: ["release/*.dmg"] });
+      const release = {
+        url: "https://github.com/ann/site/releases/tag/v1",
+        files: [{ name: "app.dmg", size: 9 }],
+      };
+      const problem = "The build passed, but release/*.dmg found no file.";
+      for (const [id, how, state, error] of [
+        ["t1", { ...exited(0), release }, "succeeded", null],
+        ["t2", { ...exited(0), release: { problem } }, "failed", problem],
+        ["t3", exited(0), "failed", expect.stringContaining("did not say what became of the files")],
+        ["t4", exited(3), "failed", "The command ended with exit code 3."],
+      ] as const) {
+        world.publish(tagged(id));
+        const run = claim(world, MAC)!;
+        expect(end(world, run, how)).toBe("ok");
+        const { view } = world.engine.delivery(run.row.id)!;
+        expect(view).toMatchObject({ state, error });
+        expect(view.release).toEqual(state === "succeeded" ? release : undefined);
+        const job = jobs(world).find((each) => each["id"] === `${run.row.id}_1`)!;
+        expect(job).toMatchObject({ state, exit_code: how.code });
+        if (error === problem) expect(job["summary"]).toBe(`github.tagged: ${problem}`);
+        // The same commit gives the same files, so no other machine builds it.
+        expect(claim(world, PI)).toBeNull();
+      }
+    }));
+
+  const moved = (id: string, tag = "v1"): Partial<EventEnvelope> => ({
+    ...tagged(id),
+    data: { repo: "ann/site", repoId: "42", tag, sha: id.padEnd(40, "0") },
+  });
+  const files = ["release/*.dmg"];
+
+  it("puts the files of one tag into its release one run at a time, and the newest event wins", () =>
+    withWorld((world) => {
+      build(world, { files });
+      world.publish(moved("a1"));
+      const old = claim(world, MAC)!;
+      world.publish(moved("a2"));
+      const beat = () => world.engine.heartbeat(loadGraph(world.sql), MAC, leaseOf(old), NOW);
+      expect(beat()).toBe("canceled");
+      // Another tag has another release.
+      world.publish(moved("b1", "v2"));
+      expect(claim(world, MAC)?.row.event).toContain('"v2"');
+      // The old run can be in the middle of an upload until its machine says that it is gone.
+      expect(claim(world, MAC)).toBeNull();
+      expect(world.engine.stopped(MAC, leaseOf(old), NOW)).toBe("ok");
+      const newest = claim(world, MAC)!;
+      expect(newest.row.event_id).toBe("a2");
+      // "Run again" during a run waits for it too.
+      expect(world.engine.replay(old.row.id, NOW)).toBe(true);
+      expect(claim(world, MAC)).toBeNull();
+      end(world, newest, exited(1));
+      expect(claim(world, MAC)?.row.id).toBe(old.row.id);
+    }));
+
+  it("waits for a run that never answers only as long as its lease", () =>
+    withWorld((world) => {
+      build(world, { files });
+      world.publish(moved("a1"));
+      claim(world, MAC);
+      world.publish(moved("a2"));
+      const later = NOW + LEASE_MS;
+      world.engine.tick(later - 1, () => loadGraph(world.sql));
+      expect(claim(world, MAC, later - 1)).toBeNull();
+      world.engine.tick(later, () => loadGraph(world.sql));
+      expect(claim(world, MAC, later)?.row.event_id).toBe("a2");
+    }));
+
+  it("keeps the concurrency of the recipe, unless two commits of a tag could write at once", () =>
+    withWorld((world) => {
+      build(world, { files, concurrency: { mode: "queue", limit: 5 } });
+      world.publish(moved("a1"));
+      const first = claim(world, MAC)!;
+      world.publish(moved("a2"));
+      expect(world.row(first.row.id)["state"]).toBe("leased");
+      expect(claim(world, MAC)).toBeNull();
+      end(world, first, exited(1));
+      expect(claim(world, MAC)?.row.event_id).toBe("a2");
+      const spec = { ...world.engine.allSubscriptions()[0]!.spec };
+      const keyed = (key: string) =>
+        specProblem({ ...spec, concurrency: { mode: "queue", key } } as SubscriptionSpec);
+      expect(keyed("sha")).toContain("Two commits of one tag");
+      expect(["tag", "repo"].map(keyed)).toEqual([null, null]);
+      const { files: _, ...plain } = spec;
+      expect(specProblem({ ...plain, concurrency: { mode: "drop", key: "sha" } })).toBeNull();
+    }));
+
+  it("gives a stopped run with files one end, whatever its command said before", () =>
+    withWorld((world) => {
+      const url = "https://github.com/ann/site/releases/tag/v1";
+      const all = { ...exited(0), release: { url, files: [{ name: "app.dmg", size: 9 }] } };
+      build(world, { files }, "s");
+      const ends = {
+        t1: (run: ReturnType<typeof claim> & object) => end(world, run, all),
+        t2: (run: ReturnType<typeof claim> & object) => world.engine.stopped(MAC, leaseOf(run), NOW),
+      };
+      for (const [id, finish] of Object.entries(ends)) {
+        world.publish(tagged(id));
+        const run = claim(world, MAC)!;
+        const jobId = `${run.row.id}_1`;
+        world.engine.cancel(run.row.id, NOW, "stop");
+        // The machine sends the exit again after a cut. It may still upload.
+        expect(world.engine.exited(jobId, { code: 0 }, NOW)).toBe("leased");
+        expect(store.getJob(world.sql, jobId)?.state).toBe("running");
+        finish(run);
+        expect(store.getJob(world.sql, jobId)?.state).toBe("canceled");
+        expect(world.engine.delivery(run.row.id)?.view).toMatchObject({
+          state: "canceled",
+          executions: [{ state: "canceled" }],
+        });
+        expect(world.engine.delivery(run.row.id)?.view.executions[0]).not.toHaveProperty("publishes");
+      }
+      // Without files, the exit is the end.
+      build(world, {}, "s");
+      world.publish(tagged("t3"));
+      const plain = claim(world, MAC)!;
+      world.engine.cancel(plain.row.id, NOW, "stop");
+      expect(world.engine.exited(`${plain.row.id}_1`, { code: 0 }, NOW)).toBe("ended");
+    }));
+
+  it("takes files only for a command of a tag, and only inside the checkout", () =>
+    withWorld(() => {
+      const spec = {
+        on: "github.tagged",
+        where: { subject: "app" },
+        runOn: "mac",
+        handler: { kind: "command", run: "make" },
+        files: ["release/**/*.dmg", "release/latest..yml"],
+      } as const;
+      const problem = (extra: object = {}) =>
+        specProblem({ ...spec, ...extra } as unknown as SubscriptionSpec);
+      expect(problem()).toBeNull();
+      for (const other of [
+        { on: "github.pushed" },
+        { on: "github.pr_synced" },
+        { on: "job.ended" },
+        { handler: { kind: "recipe", export: "x", repo: "app", revision: SHA } },
+      ])
+        expect(problem(other)).toContain("only a command of github.tagged takes them");
+      expect(problem({ handler: { kind: "op", op: "job.run", input: {} }, runOn: undefined })).toContain(
+        "it takes no files",
+      );
+      for (const file of ["../secret", "release/../../x", "/etc/passwd", "C:/x", "release\\..\\x"])
+        expect(problem({ files: [file] })).toContain(`${file} leaves the checkout`);
     }));
 
   it("needs the token of the repo, and takes no keys for a pull request, no retry and no onLost", () =>

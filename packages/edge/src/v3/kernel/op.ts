@@ -1944,7 +1944,7 @@ const forOwnRepo = ({ name, input }: PreparedCall): string | null =>
   isRecord(input) &&
   (name === "github.set_check_run" ||
     name === "github.dispatch" ||
-    (name === "github.mint_token" && input["permission"] === "read"))
+    (name === "github.mint_token" && input["permission"] !== "write"))
     ? String(input["cardId"])
     : null;
 

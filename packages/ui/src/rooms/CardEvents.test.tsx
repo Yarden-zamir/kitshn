@@ -66,7 +66,13 @@ describe("the events of a card", () => {
         },
       ],
     });
-    expect(shown.subscriptions.map((each) => each.id)).toEqual(["sub-ci", "sub-pr", "sub-check", "sub-room"]);
+    expect(shown.subscriptions.map((each) => each.id)).toEqual([
+      "sub-ci",
+      "sub-pr",
+      "sub-check",
+      "sub-mac",
+      "sub-room",
+    ]);
     expect(shown.deliveries.some((each) => each.id === "other")).toBe(false);
     expect(shown.deliveries.map((each) => each.createdAt)).toEqual(
       shown.deliveries.map((each) => each.createdAt).toSorted((a, b) => b - a),
@@ -82,7 +88,11 @@ describe("the events of a card", () => {
       "Subscription to github.pushed",
       "Subscription to github.pr_synced",
       "Subscription to github.pr_synced",
+      "Subscription to github.tagged",
     ]);
+    expect(subscriptions[3]!.textContent).toContain(
+      "Into the release: release/*.dmg, release/latest-mac.yml",
+    );
     expect(subscriptions[0]!.textContent).toContain("recipe function ci");
     expect(subscriptions[0]!.textContent).toContain("fallback all-offline");
     expect(subscriptions[0]!.textContent).toContain("on Docker · by you");
@@ -93,6 +103,7 @@ describe("the events of a card", () => {
     const rows = await deliveryRows();
     expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
       "github.pushed running",
+      "github.tagged succeeded",
       "github.pr_synced pending",
       "github.pr_synced succeeded",
       "github.pr_synced succeeded",
@@ -101,11 +112,15 @@ describe("the events of a card", () => {
       "github.pr_synced canceled",
       "github.pushed dropped",
     ]);
-    expect(rows[2]!.textContent).toContain("fallback");
+    expect(rows[1]!.textContent).toContain("Riffle-1.4.0-arm64.dmg (");
+    expect(within(rows[1]!).getByRole("link").getAttribute("href")).toBe(
+      "https://github.com/example/riffle/releases/tag/v1.4.0",
+    );
+    expect(rows[3]!.textContent).toContain("fallback");
     // The machine of a delivery shows by its title on the map, as every card does.
-    expect(rows[2]!.textContent).toContain("on Cloudflare edge");
-    expect(rows[4]!.textContent).toContain("4 attempts · 2 snoozes");
-    expect(rows[4]!.textContent).toContain("Failed after 4 attempts.");
+    expect(rows[3]!.textContent).toContain("on Cloudflare edge");
+    expect(rows[5]!.textContent).toContain("4 attempts · 2 snoozes");
+    expect(rows[5]!.textContent).toContain("Failed after 4 attempts.");
   });
 
   it("shows each uploaded file with the state of its run, and why one waits", async () => {
@@ -133,12 +148,12 @@ describe("the events of a card", () => {
     // Running and pending cancel; a final one of yours replays; one that succeeded does neither.
     expect(within(rows[0]!).getByRole("button", { name: "Cancel" })).toBeTruthy();
     expect(within(rows[0]!).queryByRole("button", { name: "Replay" })).toBeNull();
-    expect(within(rows[2]!).queryByRole("button")).toBeNull();
-    await userEvent.click(within(rows[4]!).getByRole("button", { name: "Replay" }));
-    expect(source.replay).toHaveBeenCalledWith("dl-5");
+    expect(within(rows[3]!).queryByRole("button")).toBeNull();
+    await userEvent.click(within(rows[5]!).getByRole("button", { name: "Replay" }));
+    expect(source.replay).toHaveBeenCalledWith("dl-6");
     expect(await screen.findByRole("status")).toHaveProperty("textContent", "The delivery runs again.");
     const replayed = await deliveryRows();
-    expect(replayed[4]!.getAttribute("aria-label")).toBe("github.pushed pending");
+    expect(replayed[5]!.getAttribute("aria-label")).toBe("github.pushed pending");
     await userEvent.click(within(replayed[0]!).getByRole("button", { name: "Cancel" }));
     expect(source.cancel).toHaveBeenCalledWith("dl-1");
     expect((await deliveryRows())[0]!.getAttribute("aria-label")).toBe("github.pushed canceled");
