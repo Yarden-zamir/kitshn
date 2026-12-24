@@ -111,7 +111,9 @@ async function cli(...argv: string[]) {
 /** What a Tab offers besides flags, as values alone. */
 const names = async (...words: string[]) => {
   const { out, ...rest } = await cli("__complete", "--shell", "bash", "--", ...words);
-  return { ...rest, out: out.filter((line) => !line.startsWith("--")) };
+  const [header = "", ...found] = out;
+  const values = found.map((line) => line.split("\t")[0]!).filter((value) => !value.startsWith("--"));
+  return { ...rest, out: [header, ...values] };
 };
 describe("passive readiness", () => {
   it("lists generated checks without a configured server", async () => {
@@ -155,7 +157,7 @@ describe("passive readiness", () => {
     );
     expect(result.code).toBe(EXIT.ok);
     expect(result.out.join("\n")).not.toMatch(/kitshn connection|passkey|http/);
-    expect(server.calls[2]?.input).toEqual({
+    expect(server.calls[1]?.input).toEqual({
       _passive: true,
       call: {
         op: "wire.set",
@@ -244,15 +246,22 @@ describe("passive readiness", () => {
       observedAt: null,
       action: "check-route",
     });
-    expect(server.calls.map((c) => c.path)).toEqual(["/mcp", "/op/state.read", "/op/state.readiness"]);
-    expect(server.calls[2]?.input).toEqual({
+    expect(server.calls.map((c) => c.path)).toEqual(["/mcp", "/op/state.readiness"]);
+    expect(server.calls[1]?.input).toEqual({
       _passive: true,
       call: { op: "exec.forward", input: { cardId: "box", port: 8080 } },
     });
     expect((await cli("ready", "exec.run", "box", "private")).code).toBe(EXIT.usage);
-    expect(server.calls).toHaveLength(3);
-    // The name of a card or a machine stands for its id.
+    expect(server.calls).toHaveLength(2);
+    // kitshn knows no such target, so the word may be a name. A map that says nothing leaves that answer.
+    decision = { decision: "unavailable", reason: "unavailable" };
     await cli("ready", "exec.run", "kitchen");
+    expect(server.calls.slice(2).map((c) => c.path)).toEqual([
+      "/mcp",
+      "/op/state.readiness",
+      "/op/state.read",
+      "/op/state.readiness",
+    ]);
     expect(server.calls.at(-1)?.input).toMatchObject({ call: { input: { cardId: "box" } } });
   });
 });

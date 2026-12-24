@@ -1,8 +1,9 @@
 // The command registry of the CLI: one entry per command, with its group, synopsis, flags, examples and what each
 // word completes to. `kitshn --help`, `kitshn <command> --help`, the "did you mean" of an unknown command and the shell
-// completion (completion.ts) all read it. It imports nothing, so the daemon binary loads it for `--help` with no app
-// CLI (K-629). The flags of the app commands must match `OPTIONS` of cli.ts and `SSH_AGENT_OPTIONS` of ssh-agent.ts:
+// completion (completion.ts) all read it. It imports only a generated list, so the daemon binary loads it for `--help`
+// with no app CLI (K-629). The flags of the app commands must match `OPTIONS` of cli.ts and `SSH_AGENT_OPTIONS` of ssh-agent.ts:
 // help.test.ts checks both ways.
+import { readinessOperations } from "@kitshn/core/readiness";
 
 /** The commands of a binary: `app` for the `kitshn` npm CLI, `daemon` for the daemon binary, which runs both. */
 export type Scope = "app" | "daemon";
@@ -155,8 +156,7 @@ export const HELP_FLAG: FlagSpec = { name: "help", short: "h", about: "show this
 
 const SHELLS = ["zsh", "bash", "fish"] as const;
 
-/** The operations of `kitshn ready` (`readinessOperations` of the core) and the guides of `kitshn skill show`. */
-const READY_OPS = ["wire.set", "wire.delete", "exec.run", "exec.forward", "release.activate"];
+/** The guides of `kitshn skill show`. No binary holds the folder, so help.test.ts compares them with it. */
 const SKILL_GUIDES = [
   "accounts",
   "actions",
@@ -327,7 +327,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       { name: "wire.set", arity: 2, args: ["card", "member"], about: "check an explicit Card grant" },
       { name: "wire.delete", arity: 1, args: ["wire"], about: "check the removal of a Wire" },
     ],
-    args: [{ values: READY_OPS }, "card", { text: "a TCP port, a release or a Member" }],
+    args: [{ values: readinessOperations }, "card", { text: "a TCP port, a release or a Member" }],
     usage: [
       "ready wire.set <card-id> <member-id> --level <level> (--until <time> | --permanent) [flags]",
       "ready [<operation> <card-id> [<value>]] [--json]",

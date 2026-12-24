@@ -29,8 +29,8 @@ export { WINDOWS_DAEMON_CLOUDFLARED, findCloudflared, machineDataDir } from "./c
 export {
   SSH_PROXY_FLAG,
   UID_CHECK_LABELS,
-  cardIdOf,
   containmentLines,
+  idBehind,
   noCommand,
   type ContainmentStatus,
 } from "./remote.ts";

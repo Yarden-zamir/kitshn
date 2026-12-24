@@ -7,7 +7,7 @@
 // (`forward` of socket.ts), with its attestation, and opens Sessions through the link proxy (`linkSocket`).
 import { NO_ASK_HEADER, isRecord } from "@kitshn/core/client";
 import { planMessage, planReset } from "@kitshn/core/usage";
-import type { CliIo, Credentials, Fetch, OpAnswer, OpClient } from "kitshn/v3";
+import type { CliIo, Credentials, Fetch, OpClient } from "kitshn/v3";
 import { attestOf, type AttestSource } from "kitshn/attest-source";
 import { CliError, UsageError, errorText } from "kitshn/cli-error";
 import { expiredLoginMessage, shellLine, wantsColor } from "kitshn/help";
@@ -657,19 +657,25 @@ async function read(command: ReadCall, io: MachineIo): Promise<number> {
       print(await readOp(command, io, "plugins.list", {}, PluginsList), text.pluginsText);
       return 0;
     case "inspect": {
-      const { cardIdOf } = await import("kitshn/v3");
-      const client = {
-        server: "",
-        call: async (name: string, input: unknown) =>
-          // The read of the card itself says who it acts as.
-          (await callKitshn(command, { ...io, err: () => {} }, `/op/${name}`, {
+      const { cardId } = command;
+      const find = (id: string | null, to: MachineIo) =>
+        readOp(command, to, "diagnostics.read", id === null ? {} : { cardId: id }, Diagnostics);
+      const found = await find(cardId, io).catch(async (error: unknown) => {
+        if (cardId === null || !(error instanceof CliError)) throw error;
+        const { idBehind } = await import("kitshn/v3");
+        // The first read said already who it acts as.
+        const quiet = { ...io, err: () => {} };
+        const call = (name: string, input: unknown) =>
+          callKitshn(command, quiet, `/op/${name}`, {
             method: "POST",
             body: JSON.stringify(input),
             headers: { [NO_ASK_HEADER]: "1" },
-          })) as OpAnswer,
-      } as OpClient;
-      const input = command.cardId === null ? {} : { cardId: await cardIdOf(client, command.cardId) };
-      print(await readOp(command, io, "diagnostics.read", input, Diagnostics), text.diagnosticsText);
+          });
+        const id = await idBehind({ server: "", call } as unknown as OpClient, cardId, error.message);
+        if (id === null) throw error;
+        return find(id, quiet);
+      });
+      print(found, text.diagnosticsText);
       return 0;
     }
   }

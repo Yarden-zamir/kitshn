@@ -34,6 +34,12 @@ export function nameWithId(name: string | undefined, id: string): string {
   return safeText(title && title !== id ? `${title} (${id})` : id);
 }
 
+/** What a word can name where a command takes a card: every machine, by the name that `run` takes, and every other card. */
+export const cardsAndMachines = <M extends object, C extends { readonly look: string }>(
+  machines: readonly M[],
+  cards: readonly C[],
+): readonly (M | C)[] => [...machines, ...cards.filter((card) => card.look !== "place")];
+
 /**
  * The one thing that `word` names, by its id or its name (`named`), or null. A name of several never picks one: the
  * command stops and lists them. `of` reads a thing; its `where` tells two of the same name apart.

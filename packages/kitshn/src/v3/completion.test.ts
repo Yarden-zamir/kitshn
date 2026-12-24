@@ -14,12 +14,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
 import { GROUPS, commandNames, flagsFor, specsOf, type CommandSpec, type Completes } from "./commands.ts";
 import type { CliIo } from "./common.ts";
 import {
   FRESH_MS,
+  REFRESH_MS,
   answerTab,
   cacheDir,
   callerOf,
@@ -549,6 +550,9 @@ describe("names from kitshn", () => {
       expect((await tab(["logs", typed])).names, typed).toEqual(["climbing-log"]);
     // fish matches again by itself, so an id that somebody types stays one.
     expect((await tab(["logs", "x7f"], {}, noLogin, "fish")).names).toEqual(["x7fk2p9q"]);
+    // Only the id of that very card may stand for it, never its title: two cards are named so.
+    expect((await tab(["logs", "we"], {}, noLogin, "fish")).names).toEqual(["q1w2e3r4", "z9y8x7w6"]);
+    expect((await tab(["access", "revoke", "sam"], {}, noLogin, "fish")).names).toEqual(["wire-1"]);
     expect((await tab(["logs", "climb"])).found).toEqual(["climbing-log\tClimbing Log · compose\tCards\t"]);
     expect((await tab(["logs", "nothing"])).note).toBe("No match for nothing.");
   });
@@ -799,6 +803,69 @@ describe("the kept names", () => {
     expect(readdirSync(dirname(file))).toEqual(["a.json"]);
   });
 
+  it.skipIf(process.platform === "win32")("touch nothing in a folder that is not ours", async () => {
+    const theirs = join(dir, "theirs");
+    mkdirSync(theirs);
+    symlinkSync(theirs, join(dir, "cache"));
+    const planted = JSON.stringify({ names: of("planted"), stamp: null, who: null, until: null });
+    writeFileSync(join(theirs, "a.json"), planted);
+    let reads = 0;
+    expect(await keptNames(caller(), noLogin, async () => reads++)).toBe("no-folder");
+    expect(reads).toBe(0);
+    expect(readdirSync(theirs)).toEqual(["a.json"]);
+    expect(readFileSync(join(theirs, "a.json"), "utf8")).toBe(planted);
+  });
+
+  it("are read by one process at a time, and the other Tabs wait for it or say so", async () => {
+    let reads = 0;
+    let end = () => {};
+    const refresh = () => (
+      reads++,
+      new Promise<void>((done) => {
+        end = () => (write(of("read")), done());
+      })
+    );
+    // The first Tab gave up, and its read goes on.
+    expect(await keptNames(caller(), noLogin, refresh, 30)).toBe("slow");
+    expect(await keptNames(caller(), noLogin, refresh, 30)).toBe("slow");
+    const waiting = keptNames(caller(), noLogin, refresh, 5000);
+    setTimeout(() => end(), 30);
+    expect(await waiting).toEqual(of("read"));
+    expect(reads).toBe(1);
+    // A read that ended without a word, such as in a crash, holds nobody up for longer than a read may take.
+    rmSync(caller().file);
+    writeFileSync(`${caller().file}.lock`, "");
+    expect(await keptNames(caller(), noLogin, refresh, 30)).toBe("slow");
+    expect(reads).toBe(1);
+    utimesSync(`${caller().file}.lock`, 1, 1);
+    expect(await keptNames(caller(), noLogin, async () => (reads++, write(of("next"))))).toEqual(of("next"));
+    expect(reads).toBe(2);
+  });
+
+  it("are checked against the caller also right after they were read", async () => {
+    const { store } = loginOf(() => token("alex@example.com"));
+    const who = caller({ stamp: "alex" });
+    // Somebody else signed in between the Tab and the read.
+    const other = async () => keep(who.file, { names: of("of sam"), stamp: "sam", who: "sam", until: null });
+    expect(await keptNames(who, store, other)).toBe("slow");
+  });
+
+  it("end their read for sure, whatever holds it", async () => {
+    vi.useFakeTimers();
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => {}) as never);
+    try {
+      const refresh = tabOf(["__complete", "--refresh"], "app");
+      expect(await quickTab(refresh, {}, () => null, ["/none"], noLogin)).toBeNull();
+      vi.advanceTimersByTime(REFRESH_MS - 1);
+      expect(exit).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(exit).toHaveBeenCalledOnce();
+    } finally {
+      exit.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("belong to one server and one credential", () => {
     const env = { XDG_CACHE_HOME: dir, KITSHN_SERVER: "https://a.example", KITSHN_TOKEN: "id:secret" };
     const line = { server: null, asMachine: false };
@@ -828,6 +895,9 @@ describe("the kept names", () => {
     );
     for (const file of files) expect(file).not.toContain("secret");
     expect(callerOf(line, {}, null)).toBeNull();
+    // Two repositories on one runner look the same, and nobody presses Tab there.
+    const workflow = { ACTIONS_ID_TOKEN_REQUEST_URL: "https://x", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "t" };
+    expect(callerOf(line, { ...env, KITSHN_TOKEN: undefined, ...workflow }, null)).toBeNull();
     expect(callerOf({ ...line, server: "https://me:pw@a.example" }, env, null)).toBeNull();
   });
 

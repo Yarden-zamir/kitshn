@@ -23,6 +23,7 @@
     "./photo-place": "./src/photo-place.ts",
     "./plugin-names": "./src/plugin-names.ts",
     "./publish": "./src/publish.ts",
+    "./readiness": "./src/readiness.generated.ts",
     "./subscription-rules": "./src/subscription-rules.ts",
     "./usage": "./src/usage.ts"
   },
