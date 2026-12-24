@@ -498,66 +498,63 @@ export type AdapterOperations = {
       }>;
       readonly hostAccess?: globalThis.ReadonlyArray<string>;
       readonly proxies?: globalThis.ReadonlyArray<string>;
-      readonly uploads?: {
-        readonly create: "use" | "control";
-        readonly handlers: globalThis.ReadonlyArray<{
-          readonly on:
-            | "place.login"
-            | "place.wake"
-            | "place.boot"
-            | "job.ended"
-            | "service.crashed"
-            | "github.pushed"
-            | "github.pr_synced"
-            | "github.tagged"
-            | "site.submitted"
-            | "site.uploaded"
-            | "app.event"
-            | "action.failed"
-            | "action.recovered"
-            | "value.expiring"
-            | "value.expired"
-            | "accounts.logged_out"
-            | "accounts.stale"
-            | "accounts.expiring"
-            | "accounts.ready";
-          readonly runOn?:
-            string | globalThis.ReadonlyArray<string> | { readonly allOf: globalThis.ReadonlyArray<string> };
-          readonly concurrency?: {
-            readonly mode: "queue" | "cancel-previous" | "drop";
-            readonly limit?: number;
-            readonly key?: string;
-          };
-          readonly debounce?: { readonly key?: string; readonly period: number };
-          readonly throttle?: { readonly key?: string; readonly limit: number; readonly period: number };
-          readonly retry?: { readonly maxAttempts?: number };
-          readonly onLost?: "wait-for-place" | "retry-elsewhere" | "fail";
-          readonly catchUp?: boolean;
-          readonly startTimeout?: number;
-          readonly timeout?: number;
-          readonly offline?: boolean;
-          readonly secrets?: globalThis.ReadonlyArray<string>;
-          readonly notify?: "on-fail" | "always" | "never";
-          readonly trustedAuthorsOnly?: boolean;
-          readonly fallback?: {
-            readonly when: "all-offline" | "untrusted-fork";
-            readonly op: string;
-            readonly input: { readonly [x: string]: Schema.Json };
-          };
-          readonly where: {
-            readonly subject?: string | { readonly room: string };
-            readonly match?: { readonly [x: string]: string | number | boolean | null };
-          };
-          readonly handler:
-            | { readonly kind: "command"; readonly run: string }
-            | { readonly kind: "recipe"; readonly export: string }
-            | {
-                readonly kind: "op";
-                readonly op: string;
-                readonly input: { readonly [x: string]: Schema.Json };
-              };
-        }>;
-      };
+      readonly uploads?: globalThis.ReadonlyArray<{
+        readonly on:
+          | "place.login"
+          | "place.wake"
+          | "place.boot"
+          | "job.ended"
+          | "service.crashed"
+          | "github.pushed"
+          | "github.pr_synced"
+          | "github.tagged"
+          | "site.submitted"
+          | "site.uploaded"
+          | "app.event"
+          | "action.failed"
+          | "action.recovered"
+          | "value.expiring"
+          | "value.expired"
+          | "accounts.logged_out"
+          | "accounts.stale"
+          | "accounts.expiring"
+          | "accounts.ready";
+        readonly runOn?:
+          string | globalThis.ReadonlyArray<string> | { readonly allOf: globalThis.ReadonlyArray<string> };
+        readonly concurrency?: {
+          readonly mode: "queue" | "cancel-previous" | "drop";
+          readonly limit?: number;
+          readonly key?: string;
+        };
+        readonly debounce?: { readonly key?: string; readonly period: number };
+        readonly throttle?: { readonly key?: string; readonly limit: number; readonly period: number };
+        readonly retry?: { readonly maxAttempts?: number };
+        readonly onLost?: "wait-for-place" | "retry-elsewhere" | "fail";
+        readonly catchUp?: boolean;
+        readonly startTimeout?: number;
+        readonly timeout?: number;
+        readonly offline?: boolean;
+        readonly secrets?: globalThis.ReadonlyArray<string>;
+        readonly notify?: "on-fail" | "always" | "never";
+        readonly trustedAuthorsOnly?: boolean;
+        readonly fallback?: {
+          readonly when: "all-offline" | "untrusted-fork";
+          readonly op: string;
+          readonly input: { readonly [x: string]: Schema.Json };
+        };
+        readonly where: {
+          readonly subject?: string | { readonly room: string };
+          readonly match?: { readonly [x: string]: string | number | boolean | null };
+        };
+        readonly handler:
+          | { readonly kind: "command"; readonly run: string }
+          | { readonly kind: "recipe"; readonly export: string }
+          | {
+              readonly kind: "op";
+              readonly op: string;
+              readonly input: { readonly [x: string]: Schema.Json };
+            };
+      }>;
       readonly releaseDigest?: string;
       readonly ingress?: "lan";
       readonly existingPlace?: string;
