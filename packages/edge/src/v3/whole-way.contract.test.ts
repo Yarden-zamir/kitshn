@@ -85,7 +85,9 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
   let sessionPort: number;
   let daemon: ChildProcess;
   let placeId: string;
-  let cardId: string;
+  const cardId = "shop";
+  /** What the first deploy asks for. */
+  const first = { cardId, key: "shop", driver: "compose", hostnames: ["shop.localhost"] };
   /** The port of the app. */
   let port: number;
   /** A step of a build asks this server, so a test decides whether the build fails and how long it takes. */
@@ -261,8 +263,11 @@ export default defineApps({
       const join = [DAEMON, "join", code.data.token, "--server", kitshn];
       placeId = /Joined as machine (\S+)/.exec((await promisify(execFile)("bun", join, { env })).stdout)![1]!;
       await start();
-      const capabilities = { workload: { driver: "compose" } };
-      ({ cardId } = await op("card.create", { name: "Shop", roomId: "private", placeId, capabilities }));
+      const { members } = await get("/api/state");
+      const machine: any = Object.values(members).find(({ externalId }: any) => externalId === placeId);
+      const set = { memberId: "label:deploy", kind: "set", name: "Deploy machines" };
+      await op("member.set", { ...set, memberIds: [machine.id] });
+      expect(await op("deploy.ensure_card", first)).toMatchObject({ created: true, placeId });
       write("one");
       await live("one", deploy());
       expect(await read("data/deep/log")).toBe("one hello\n");
@@ -295,7 +300,10 @@ export default defineApps({
       endsAt: null,
     };
     await op("wire.set", { ...wire, level: "use", ops: ["*"], asks: null });
-    await op("wire.set", { ...wire, level: "control", ops: ["deploy.start"], asks: viewer });
+    await op("wire.set", { ...wire, level: "control", ops: ["deploy.*"], asks: viewer });
+    // It only finds the app, so the one request is the one of the deploy.
+    const found = await cloudflare.as(BOB, "/op/deploy.ensure_card", first);
+    expect(await found.json()).toMatchObject({ ok: true, data: { cardId, created: false } });
     writeSlow("three");
     step.fails = true;
     await approve(deploy(BOB));
