@@ -84,6 +84,8 @@ const REAP_MS = 30_000;
 
 const symbols = {
   dup: { args: ["i32"], returns: "i32" },
+  fcntl: { args: ["i32", "i32"], returns: "i32" },
+  getpgid: { args: ["i32"], returns: "i32" },
   execve: { args: ["ptr", "ptr", "ptr"], returns: "i32" },
   pipe: { args: ["ptr"], returns: "i32" },
   ioctl: { args: ["i32", "u64"], returns: "i32" },
@@ -175,10 +177,18 @@ export function adopt(env: NodeJS.ProcessEnv = process.env): void {
   try {
     const bytes = Buffer.alloc(fstatSync(file).size);
     readSync(file, bytes, 0, bytes.length, 0);
-    closeSync(file);
     parcel = JSON.parse((key === undefined ? bytes : opensWith(key, bytes)).toString()) as Parcel;
   } catch {
+    // Nobody knows what came along. The apps end, because this version starts its own. A Job has its own group.
+    const c = libc()!;
+    endNow(childrenOf(process.pid).filter((pid) => c.getpgid(pid) === c.getpgid(0)));
+    // Only what came along has no FD_CLOEXEC (1), and this version opens the ports itself.
+    for (const fd of readdirSync("/dev/fd").map(Number))
+      if (fd > 2 && c.fcntl(fd, 1) === 0 && fstatSync(fd).isSocket()) drop(fd);
     return;
+  } finally {
+    drop(file);
+    if (key !== undefined) drop(key);
   }
   for (const fd of parcel.files) {
     keepPrivate(fd);
@@ -191,6 +201,8 @@ export function adopt(env: NodeJS.ProcessEnv = process.env): void {
   held = [...(parcel.streams ?? [])];
   own = [...(parcel.own ?? [])];
   programs = parcel.programs ?? [];
+  // Their owner comes later than the first callers, and an app without its pipe breaks.
+  for (const fd of programs.flatMap(({ files }) => files)) unused.delete(fd);
   reap(new Set(parcel.children));
   // A caller must not wait at a door that this version does not have, or that its policy does not open.
   setTimeout(() => {
@@ -206,7 +218,6 @@ export function adopt(env: NodeJS.ProcessEnv = process.env): void {
 function opensWith(pipe: number, sealed: Buffer): Buffer {
   const key = Buffer.alloc(32);
   readSync(pipe, key, 0, key.length, null);
-  closeSync(pipe);
   const decipher = createDecipheriv("aes-256-gcm", key, sealed.subarray(0, 12));
   decipher.setAuthTag(sealed.subarray(-16));
   return Buffer.concat([decipher.update(sealed.subarray(12, -16)), decipher.final()]);
@@ -235,7 +246,6 @@ export function takePrograms(now: () => readonly Program[]): readonly Program[] 
   const mine = programs;
   programs = [];
   running = now;
-  for (const fd of mine.flatMap(({ files }) => files)) unused.delete(fd);
   return mine;
 }
 
@@ -612,13 +622,21 @@ export function stopForGood(): void {
 }
 export const stopsForGood = () => ending;
 
-/** Runs `file` in this process, with the sockets. Returns only when it cannot run. */
+/** Runs `file` in this process, with the sockets. It only comes back when that fails, and then no app is left. */
 export function replace(file: string, args: readonly string[]): void {
   if (ending) throw new Error("the daemon stops for good");
+  try {
+    handOver(file, args);
+  } finally {
+    endNow([...programs, ...running()].flatMap(({ pid }) => pid ?? []));
+  }
+}
+
+function handOver(file: string, args: readonly string[]): void {
   const c = libc();
   if (c === null || (leaving === null && !understands(file))) {
     // Nobody took these apps yet, and that version starts its own.
-    for (const { pid } of programs) if (pid !== null) endNow(childOf(pid));
+    endNow(programs.flatMap(({ pid }) => pid ?? []));
     process.execve?.(file, [file, ...args], process.env);
     return;
   }
@@ -700,11 +718,14 @@ function endOf(socket: Socket): readonly [fd: number, sent: string] | null {
   return fd === undefined ? null : [fd, Buffer.concat(pieces).toString("base64")];
 }
 
-function endNow(child: Child) {
-  child.kill("SIGTERM");
-  for (const end = Date.now() + 5000; child.ended() === undefined && Date.now() < end;) Bun.sleepSync(20);
-  child.kill("SIGKILL");
-  while (child.ended() === undefined) Bun.sleepSync(20);
+/** Ends children, and waits for that. An app has one owner until it ended. */
+function endNow(children: readonly number[]) {
+  // An error says that it is no child any more.
+  const left = () => children.filter((pid) => libc()?.waitpid(pid, new Int32Array(1), 1) === 0);
+  for (const pid of left()) process.kill(pid, "SIGTERM");
+  for (const end = Date.now() + 5000; left().length > 0 && Date.now() < end;) Bun.sleepSync(20);
+  for (const pid of left()) process.kill(pid, "SIGKILL");
+  while (left().length > 0) Bun.sleepSync(20);
 }
 
 function childrenOf(pid: number): number[] {

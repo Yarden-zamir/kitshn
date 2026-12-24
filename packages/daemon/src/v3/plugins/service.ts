@@ -116,8 +116,8 @@ export function serviceActionContext(data: string, cardId: CardId) {
 function trimSpool(file: string) {
   if (!existsSync(file) || statSync(file).size <= 2 * SPOOL_KEEP_BYTES) return;
   const bytes = readFileSync(file);
-  const end = bytes.subarray(bytes.byteLength - SPOOL_KEEP_BYTES);
-  writeFileSync(file, end.subarray(end.indexOf(10) + 1), { mode: 0o600 });
+  const before = bytes.byteLength - SPOOL_KEEP_BYTES - 1; // A line can begin exactly at the cut.
+  writeFileSync(file, bytes.subarray(bytes.indexOf(10, before) + 1), { mode: 0o600 });
 }
 
 export interface ServicePluginOptions {
@@ -210,17 +210,18 @@ type Outputs = ReadonlyArray<ReadableStream<Uint8Array>>;
 async function spoolOutput(
   child: AppProcess,
   outputs: Outputs,
-  { file, out }: { readonly file: string; readonly out: number },
+  spool: { readonly file: string; readonly out: number } | null,
   masks: Supervised["masks"],
   onError: () => void,
 ) {
   const readers = outputs.map((output) => output.getReader());
+  if (spool === null) onError();
   let failed = false;
   const keep = (bytes: Uint8Array) => {
-    if (failed || !bytes.length) return;
+    if (failed || spool === null || !bytes.length) return;
     try {
-      writeFileSync(out, bytes);
-      trimSpool(file);
+      writeFileSync(spool.out, bytes);
+      trimSpool(spool.file);
     } catch {
       // Keep draining both pipes even if the disk fills.
       failed = true;
@@ -250,7 +251,7 @@ async function spoolOutput(
   } finally {
     clearTimeout(grace);
     try {
-      for (const fd of [out, ...child.files]) closeSync(fd);
+      for (const fd of [...(spool ? [spool.out] : []), ...child.files]) closeSync(fd);
     } catch {
       onError();
     }
@@ -338,7 +339,7 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
   function follow(
     entry: Supervised,
     child: AppProcess,
-    spool: ReturnType<typeof openSpool>,
+    spool: ReturnType<typeof openSpool> | null,
     outputs: Outputs = child.files.map((fd) => Bun.file(fd).stream()),
     held: readonly string[] = [],
   ) {
@@ -439,14 +440,28 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
     if (env !== undefined) envs.set(cardId, env);
     if (entry === undefined) continue;
     running.set(cardId, entry);
-    if (pid !== null) follow(entry, { ...childOf(pid, code), files }, openSpool(cardId), undefined, held);
-    else if (entry.status.restartAt !== null) later(entry, Math.max(0, entry.status.restartAt - now()));
+    if (pid !== null) {
+      let spool = null;
+      try {
+        spool = openSpool(cardId);
+      } catch {
+        // It runs, so it keeps its owner, and its output still has to go somewhere.
+      }
+      follow(entry, { ...childOf(pid, code), files }, spool, undefined, held);
+      // The version before crashed in the middle of this. The new stop is a whole one.
+      if (entry.stopping) {
+        entry.stopping = false;
+        void stop(cardId);
+      }
+    } else if (entry.status.restartAt !== null) later(entry, Math.max(0, entry.status.restartAt - now()));
   }
 
-  // A service that should run starts again with the daemon, unless it had an env: that went with the old process, and
-  // a service never starts without its secrets. It waits for the next `service.apply`.
-  for (const service of records())
-    if (service.running && service.hasEnv !== true && !running.has(service.cardId)) launch(service, emptyEnv);
+  // A service that should run starts again with the daemon, unless its env went with the old process: a service never
+  // starts without its secrets. It waits for the next `service.apply`. An update brings the env along.
+  for (const service of records()) {
+    const env = envs.get(service.cardId) ?? (service.hasEnv ? undefined : emptyEnv);
+    if (service.running && env !== undefined && !running.has(service.cardId)) launch(service, env);
+  }
 
   const statusOf = (cardId: CardId): ServiceStatus =>
     running.get(cardId)?.status ?? {
