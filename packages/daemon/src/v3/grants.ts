@@ -269,6 +269,17 @@ function preservesAccess(before: CardAccess["audiences"], after: CardAccess["aud
   );
 }
 
+const sameLogins = (before: CardAccess | null | undefined, after: CardAccess | undefined) =>
+  !!before &&
+  !!after &&
+  JSON.stringify(before.paths) === JSON.stringify(after.paths) &&
+  preservesAccess(before.audiences, after.audiences);
+
+export interface AccessRules {
+  readonly teamDomain: string | null;
+  readonly card: CardAccess | null;
+}
+
 /** The Access settings of this machine's cards, as the Worker pushes them. */
 export class AccessTable {
   teamDomain: string | null = null;
@@ -318,17 +329,9 @@ export class AccessTable {
       );
     const changed = changedCards(this.#cards, next, () => teamDomain !== this.teamDomain);
     if (teamDomain === this.teamDomain && changed.length === 0) return;
-    const removed = changed.filter((id) => {
-      const before = this.#cards.get(id);
-      const after = next.get(id);
-      return (
-        teamDomain !== this.teamDomain ||
-        !before ||
-        !after ||
-        JSON.stringify(before.paths) !== JSON.stringify(after.paths) ||
-        !preservesAccess(before.audiences, after.audiences)
-      );
-    });
+    const removed = changed.filter(
+      (id) => teamDomain !== this.teamDomain || !sameLogins(this.#cards.get(id), next.get(id)),
+    );
     this.teamDomain = teamDomain;
     this.#cards = next;
     this.#wake?.();
@@ -337,6 +340,18 @@ export class AccessTable {
 
   audiences(cardId: CardId): CardAccess["audiences"] {
     return this.#cards.get(cardId)?.audiences ?? [];
+  }
+
+  /** What the logins of a card depend on, for a stream that goes on in the next version of the daemon. */
+  rulesOf(cardId: CardId): AccessRules {
+    return { teamDomain: this.teamDomain, card: this.#cards.get(cardId) ?? null };
+  }
+
+  /** Whether a login that counted under `rules` still does. */
+  keeps(cardId: CardId, { teamDomain, card }: AccessRules): boolean {
+    const now = this.#cards.get(cardId);
+    // A card without a login of its own had none to lose.
+    return teamDomain === this.teamDomain && ((card === null && now === undefined) || sameLogins(card, now));
   }
 
   /** K-414: the client id of the hook token that kitshn's Sites use to call the card, or null. */

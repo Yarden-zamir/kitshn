@@ -55,7 +55,7 @@ it("waits for the running request, and not for a connection that rests", async (
   const server = createHttp((_, response) => (finish = () => void response.end("done")));
   const requests = new Requests(server);
   const listener = createServer((socket) => void server.emit("connection", socket));
-  await listen(listener, { host: "127.0.0.1", port: 0 }, requests);
+  await listen(listener, { host: "127.0.0.1", port: 0 }, { requests });
   onTestFinished(() => void listener.close());
   const { port } = listener.address() as { port: number };
   const client = connect(port, "127.0.0.1");

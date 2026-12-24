@@ -143,7 +143,7 @@ describe.skipIf(process.platform === "win32")("a real update that crashes at its
       const serve = async (place) => {
         const server = createHttp((_, answer) => answer.end(version));
         const listener = createServer((socket) => void server.emit("connection", socket));
-        await listen(listener, place, new Requests(server));
+        await listen(listener, place, { requests: new Requests(server) });
       };
       const children = async () => {
         const child = spawn("ls", ["/dev/fd"], { detached: true, stdio: ["ignore", "pipe", "ignore"] });

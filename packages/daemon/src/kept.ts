@@ -1,7 +1,8 @@
 // An update keeps the listening sockets of the daemon open (K-601). The old version stops taking connections, lets the
 // running requests end, and starts the new one in the same process (`replace`). The sockets go along, so a new caller
 // waits in the queue of the system until the new version listens on the same socket (`listen`). A connection that rests
-// between two requests goes along too. Without `bun:ffi`, all of them close and the new version opens them again.
+// between two requests goes along too, and so do both ends of a stream (`stream`), such as a WebSocket. Without `bun:ffi`,
+// all of them close and the new version opens the listening ones again.
 import { dlopen, ptr } from "bun:ffi";
 import { spawnSync } from "node:child_process";
 import {
@@ -29,8 +30,16 @@ interface Parcel {
   readonly listeners: ReadonlyArray<readonly [key: string, fd: number]>;
   /** A resting connection, and what its caller sent after the old version stopped reading (base64). */
   readonly resting: ReadonlyArray<readonly [key: string, fd: number, sent: string]>;
+  readonly streams: readonly HeldStream[];
   /** Children of the old version. Nobody else would take their end, and each would stay in the process table. */
   readonly children: readonly number[];
+}
+/** A stream: what its owner wants to know again, and each end with the bytes that came from it and went nowhere yet. */
+interface HeldStream {
+  readonly key: string;
+  readonly info: unknown;
+  readonly near: readonly [fd: number, sent: string];
+  readonly far: readonly [fd: number, sent: string];
 }
 /** Names the open file with the parcel. The parcel itself can hold the login of a caller, so no variable has it. */
 const VARIABLE = "KITSHN_KEPT";
@@ -44,6 +53,8 @@ const understands = (file: string) => {
 };
 /** The running requests get this long to end once the daemon takes no new ones. */
 const LAST_REQUESTS_MS = 2000;
+/** What a stream already read has to be on its way in this time. A stream never goes on with a gap, so it closes else. */
+const QUIET_MS = 1000;
 const REAP_MS = 30_000;
 
 const symbols = {
@@ -76,14 +87,32 @@ const keepPrivate = (fd: number) => void libc()?.ioctl(fd, mac ? 0x20006601 : 0x
 /** What came from the old version and nobody took yet. */
 const listeners = new Map<string, number>();
 const resting = new Map<string, Array<{ readonly fd: number; readonly sent: Buffer }>>();
+let held: HeldStream[] = [];
 
-interface Door {
+/** What the owner of a server does for an update. */
+export interface Lasting {
+  readonly requests?: Requests;
+  /** Goes on with a stream of the old version (`stream`), once this version knows that it may. Else it closes both ends. */
+  readonly resume?: (info: never, near: Socket, far: Socket) => void;
+}
+interface Door extends Lasting {
   readonly key: string;
-  readonly requests: Requests | undefined;
 }
 const doors = new Map<Server, Door>();
+interface Stream {
+  readonly server: Server;
+  readonly info: unknown;
+  readonly far: Socket;
+  /** Its bytes move: this version knows that it may go on. */
+  readonly open: boolean;
+}
+/** The open streams by their near end. */
+const streams = new Map<Socket, Stream>();
 /** The connections that go along. Their owners must not close them. */
-const going = new Map<Socket, string>();
+const going = new Set<Socket>();
+/** Those of them that rest, with the key of their server, and the quiet streams. */
+const rested = new Map<Socket, string>();
+const quiet = new Map<Socket, Stream & { readonly key: string }>();
 let leaving: Array<readonly [string, number]> | null = null;
 let count = 0;
 
@@ -109,13 +138,20 @@ export function adopt(env: NodeJS.ProcessEnv = process.env): void {
     keepPrivate(fd);
     resting.set(key, [...(resting.get(key) ?? []), { fd, sent: Buffer.from(sent, "base64") }]);
   }
+  for (const stream of parcel.streams) for (const [fd] of [stream.near, stream.far]) keepPrivate(fd);
+  held = [...parcel.streams];
   reap(new Set(parcel.children));
   // A caller must not wait at a door that this version does not have, or that its policy does not open.
   setTimeout(() => {
-    for (const fd of [...listeners.values(), ...[...resting.values()].flat().map((each) => each.fd)])
-      closeSync(fd);
+    const unused = [
+      ...listeners.values(),
+      ...[...resting.values()].flat().map((each) => each.fd),
+      ...held.flatMap(({ near, far }) => [near[0], far[0]]),
+    ];
+    for (const fd of unused) closeSync(fd);
     listeners.clear();
     resting.clear();
+    held = [];
   }, OPENING_MS).unref();
 }
 
@@ -152,7 +188,16 @@ export class Requests {
         state.started = false;
       });
     });
-    server.on("upgrade", ({ socket }) => this.#sockets.delete(socket));
+    // An upgrade that waits or connects works too, until it is a stream.
+    server.on("upgrade", ({ socket }) => {
+      const state = this.#sockets.get(socket);
+      if (state !== undefined) state.open += 1;
+    });
+  }
+
+  /** From here on the connection is a stream, and no request that ends. */
+  streams(socket: Socket) {
+    this.#sockets.delete(socket);
   }
 
   get working() {
@@ -180,7 +225,7 @@ export const isLeaving = () => leaving !== null;
  * Listens at `place`: on the socket that the old version left, or on a new one. The file of a Unix socket goes when the
  * server closes, except when the next version takes it.
  */
-export function listen(server: Server, place: Place, requests?: Requests): Promise<void> {
+export function listen(server: Server, place: Place, lasting: Lasting = {}): Promise<void> {
   const inherited = listeners.get(keyOf(place));
   listeners.delete(keyOf(place));
   const path = "path" in place ? place.path : null;
@@ -190,7 +235,7 @@ export function listen(server: Server, place: Place, requests?: Requests): Promi
     const fail = (error: Error) => {
       if (inherited === undefined) return reject(error);
       closeSync(inherited);
-      resolve(listen(server, place, requests));
+      resolve(listen(server, place, lasting));
     };
     server.once("error", fail);
     const up = () => {
@@ -201,25 +246,93 @@ export function listen(server: Server, place: Place, requests?: Requests): Promi
         path === null && typeof address === "object" && address !== null
           ? keyOf({ host: (place as { host: string }).host, port: address.port })
           : keyOf(place);
-      doors.set(server, { key, requests });
+      doors.set(server, { key, ...lasting });
       const close = server.close.bind(server);
       server.close = (done) => {
         doors.delete(server);
         if (first !== null && leaving === null) rmSync(path!, { force: true });
         return close(done);
       };
-      for (const { fd, sent } of resting.get(key) ?? []) {
-        const socket = new Socket({ fd, readable: true, writable: true });
-        if (sent.length > 0) socket.unshift(sent);
-        server.emit("connection", socket);
-      }
+      for (const { fd, sent } of resting.get(key) ?? []) server.emit("connection", opened(fd, sent));
       resting.delete(key);
+      const { resume } = lasting;
+      if (resume !== undefined) {
+        const mine = held.filter((stream) => stream.key === key);
+        held = held.filter((stream) => stream.key !== key);
+        for (const { info, near, far } of mine) {
+          const [one, other] = [near, far].map(([fd, sent]) => opened(fd, Buffer.from(sent, "base64"))) as [
+            Socket,
+            Socket,
+          ];
+          // It belongs to this version now, and can still go to another one before anybody lets it go on.
+          hold(server, info, one, other);
+          resume(info as never, one, other);
+        }
+      }
       resolve();
     };
     if (inherited !== undefined) return void server.listen({ fd: inherited }, up);
     if (first !== null) rmSync(first, { force: true });
     server.listen(first === null ? place : { path: first }, up);
   });
+}
+
+function opened(fd: number, sent: Buffer): Socket {
+  const socket = new Socket({ fd, readable: true, writable: true });
+  // A stream waits for the policy, and its end can come before that.
+  socket.on("error", () => socket.destroy());
+  if (sent.length > 0) socket.unshift(sent);
+  return socket;
+}
+
+/** Both ends close together, and only streams that both ends still have go along. */
+function hold(server: Server, info: unknown, near: Socket, far: Socket) {
+  streams.set(near, { server, info, far, open: false });
+  near.once("close", () => {
+    streams.delete(near);
+    far.destroy();
+  });
+  far.once("close", () => near.destroy());
+}
+
+/**
+ * Copies the bytes between both ends, over updates too. `info` is what `resume` needs to find out whether the stream may
+ * go on: the next version starts with no memory of who got it.
+ */
+export function stream(server: Server, info: unknown, near: Socket, far: Socket): void {
+  if (near.destroyed || far.destroyed) {
+    near.destroy();
+    far.destroy();
+    return;
+  }
+  if (!streams.has(near)) hold(server, info, near, far);
+  streams.set(near, { server, info, far, open: true });
+  doors.get(server)?.requests?.streams(near);
+  near.pipe(far).pipe(near);
+}
+
+/** Stops the streams that can go along. */
+function takeStreams(all: ReadonlyMap<Server, Door>, which: (stream: Stream) => boolean = () => true) {
+  for (const [near, stream] of streams) {
+    const door = all.get(stream.server);
+    if (door?.resume === undefined || !which(stream)) continue;
+    near.unpipe(stream.far);
+    stream.far.unpipe(near);
+    near.pause();
+    stream.far.pause();
+    quiet.set(near, { ...stream, key: door.key });
+    going.add(near).add(stream.far);
+  }
+}
+
+/** Waits until what the stopped streams already read is on its way, and closes the others. */
+async function quieten() {
+  const busy = (near: Socket, far: Socket) => near.writableLength > 0 || far.writableLength > 0;
+  const end = performance.now() + QUIET_MS;
+  while ([...quiet].some(([near, { far }]) => !near.destroyed && busy(near, far)) && performance.now() < end)
+    await Bun.sleep(5);
+  for (const [near, { far }] of quiet)
+    if (busy(near, far) || near.readableEnded || far.readableEnded) near.destroy();
 }
 
 /** Waits for a moment without a running request, at most `ms`. A stream of another protocol does not count. */
@@ -242,7 +355,11 @@ function takeListeners() {
   }
 }
 const takeResting = (all: Iterable<Door>) => {
-  for (const { key, requests } of all) for (const socket of requests?.take() ?? []) going.set(socket, key);
+  for (const { key, requests } of all)
+    for (const socket of requests?.take() ?? []) {
+      rested.set(socket, key);
+      going.add(socket);
+    }
 };
 const work = (all: Iterable<Door>) => [...all].some(({ requests }) => (requests?.working ?? 0) > 0);
 
@@ -250,11 +367,14 @@ const work = (all: Iterable<Door>) => [...all].some(({ requests }) => (requests?
 export async function leave(): Promise<void> {
   if (leaving !== null || libc() === null || !understands(process.execPath)) return;
   takeListeners();
-  const all = [...doors.values()];
-  for (const server of Array.from(doors.keys())) server.close();
+  const before = new Map(doors);
+  const all = [...before.values()];
+  for (const server of before.keys()) server.close();
   const end = performance.now() + LAST_REQUESTS_MS;
   while (work(all) && performance.now() < end) await Bun.sleep(5);
   takeResting(all);
+  takeStreams(before);
+  await quieten();
 }
 
 /** Runs `file` in this process, with the sockets. Returns only when it cannot run. */
@@ -267,6 +387,8 @@ export function replace(file: string, args: readonly string[]): void {
   if (leaving === null) {
     takeListeners();
     takeResting(doors.values());
+    // This version crashed. Only a stream that it never touched is sure to have no gap.
+    takeStreams(doors, ({ open }) => !open);
   }
   const children = childrenOf(process.pid);
   const parcel: Parcel = {
@@ -275,10 +397,20 @@ export function replace(file: string, args: readonly string[]): void {
       ...[...resting].flatMap(([key, all]) =>
         all.map(({ fd, sent }) => [key, c.dup(fd), sent.toString("base64")] as const),
       ),
-      ...[...going].flatMap(([socket, key]) => {
-        const sent = (socket.read() as Buffer | null) ?? Buffer.alloc(0);
-        const fd = socket.destroyed ? null : copyOf(socket);
-        return fd === null ? [] : [[key, fd, sent.toString("base64")] as const];
+      ...[...rested].flatMap(([socket, key]) => {
+        const end = endOf(socket);
+        return end === null ? [] : [[key, ...end] as const];
+      }),
+    ],
+    streams: [
+      ...held.map(({ near, far, ...stream }) => ({
+        ...stream,
+        near: [c.dup(near[0]), near[1]] as const,
+        far: [c.dup(far[0]), far[1]] as const,
+      })),
+      ...[...quiet].flatMap(([socket, { key, info, far: other }]) => {
+        const [near, far] = [endOf(socket), endOf(other)];
+        return near === null || far === null ? [] : [{ key, info, near, far }];
       }),
     ],
     children,
@@ -297,6 +429,13 @@ export function replace(file: string, args: readonly string[]): void {
   const variables = texts(Object.entries(env).map(([name, value]) => `${name}=${value}`));
   c.execve(program, argv.list, variables.list);
   throw new Error(`${file} cannot run (${argv.held.length + variables.held.length} texts)`);
+}
+
+/** A connection that goes along, and what came from it since nobody reads it. Null: it closed. */
+function endOf(socket: Socket): readonly [fd: number, sent: string] | null {
+  const sent = (socket.read() as Buffer | null) ?? Buffer.alloc(0);
+  const fd = socket.destroyed ? null : copyOf(socket);
+  return fd === null ? null : [fd, sent.toString("base64")];
 }
 
 function childrenOf(pid: number): number[] {
