@@ -1055,6 +1055,12 @@ export function deferRetention(sql: SqlStorage, now: number) {
 /** Run inside the alarm transaction. At most four batches per rolling day, including across restarts. */
 export function pruneHistory(sql: SqlStorage, now: number) {
   if (Number(getMeta(sql, RETENTION)) > now) return;
+  // A Pass lives for minutes, so a Job that did not start within a day never starts. Nobody else ends it.
+  sql.exec(
+    "UPDATE jobs SET state='lost', ended_at=? WHERE state='queued' AND created_at < ?",
+    now,
+    now - DAY,
+  );
   const jobs = pruneJobs(sql, now);
   const changes = pruneChanges(sql, now);
   if (jobs === BATCH || changes === BATCH) deferRetention(sql, now);
