@@ -70,6 +70,7 @@ type Review = KernelAsk & {
   readonly oneUse?: boolean;
   readonly decision?: AskDecision;
   readonly newVersions?: boolean;
+  readonly lasting?: boolean;
   readonly spots?: AskView["spots"];
   readonly review?: string;
   readonly effects?: readonly string[];
@@ -160,6 +161,7 @@ export function toAskView(ask: Review): AskView {
     id: ask.id,
     ...(ask.oneUse && { oneUse: true }),
     ...(ask.newVersions === true && { newVersions: true }),
+    ...(ask.lasting === true && { lasting: true }),
     decision: decisionOf(ask),
     ...(ask.review && { review: ask.review }),
     ...(ask.pendingGrants && { pendingGrants: ask.pendingGrants }),

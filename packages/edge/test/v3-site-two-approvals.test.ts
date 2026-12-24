@@ -2165,6 +2165,42 @@ describe("a new app under a share that needs two approvals", () => {
     expect(await deploy()).toMatchObject({ ok: true });
   });
 
+  byRun("lets no share with several approvals start a build, and asks for the other machines", async (f) => {
+    machines(f, "box", "attic");
+    const capabilities = { workload: { driver: "site", repoId: "777", appKey: "app" } };
+    putCard(f.sql, card("code", { roomId: "shed", capabilities }));
+    f.grant("code", "shop", { targetKind: "card" });
+    f.share(TWO, { targetKind: "card", targetId: "box", who: "shop" });
+    const build = (runOn: string[]) => ({
+      name: "subscriptions.replace",
+      input: {
+        source: "acme/shop",
+        expected: [],
+        keep: [],
+        specs: [
+          {
+            on: "github.tagged",
+            where: { subject: "code" },
+            runOn,
+            handler: { kind: "command", run: "make" },
+            recipe: { repo: "code", source: "acme/shop", name: "build" },
+          },
+        ],
+      },
+    });
+    const alone = await f.run("5", FILES, build(["box"]));
+    expect(alone).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(alone.error!.message).toContain("needs several approvals");
+    expect(alone.error!.message).toContain("An owner can share it with the repository directly.");
+    expect(f.requests()).toEqual([]);
+    const asked = await f.run("6", FILES, build(["box", "attic"]));
+    expect(asked).toEqual({ ok: false, askId: expect.any(String) });
+    const [ask] = f.sql.exec<{ spec: string }>("SELECT spec FROM asks WHERE id=?", asked.askId!).toArray();
+    expect(JSON.parse(ask!.spec).requirements).toEqual([
+      { targetKind: "card", targetId: "attic", level: "control", op: "events.run" },
+    ]);
+  });
+
   scenario("is refused without such a share, and for a service", async (f) => {
     machines(f, "box");
     const service = { ok: false, error: { message: expect.stringContaining("can't approve a service yet") } };

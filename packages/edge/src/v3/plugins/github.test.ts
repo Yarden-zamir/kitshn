@@ -15,7 +15,7 @@ import {
   resolveRepo,
   workflowRun,
   type CheckRunRequest,
-  repoToken,
+  repoIdToken,
 } from "./github-app.ts";
 import { createRegistry } from "./registry.ts";
 import {
@@ -375,9 +375,10 @@ describe("github ops", () => {
       verify: { audiences: [AUDIENCE], ownerIds: ["7"], keys },
       cards: cardsOf(card),
       app: {
-        mintToken: async (repo, permission) => {
-          calls.push(`mint ${repo.repoId} ${permission}`);
-          return { token: "ghs_x", expiresAt: "2026-12-01T01:00:00Z", defaultBranch: "main" };
+        mintToken: async (repoId, permission) => {
+          calls.push(`mint ${repoId} ${permission}`);
+          const [token, expiresAt] = ["ghs_x", "2026-12-01T01:00:00Z"];
+          return { token, expiresAt, repo: "Ann/Site", defaultBranch: "main" };
         },
         rerun: async (repo, runId) => void calls.push(`rerun ${repo.repoId} ${runId}`),
         resolveRepo: async (repo) => {
@@ -386,12 +387,12 @@ describe("github ops", () => {
             throw new NotInstalled("The kitshn GitHub App is not installed on ann/missing.");
           return { repo: "Ann/Site", repoId: "42", private: true, defaultBranch: "main" };
         },
-        setCheckRun: async (repo, request) => {
-          checkRuns.push({ repoId: repo.repoId, request });
+        setCheckRun: async (repoId, request) => {
+          checkRuns.push({ repoId, request });
           return { checkRunId: request.checkRunId ?? 9, url: "https://github.com/ann/site/runs/9" };
         },
-        dispatch: async (repo, workflow, ref, inputs) => {
-          calls.push(`dispatch ${repo.repoId} ${workflow} ${ref} ${JSON.stringify(inputs ?? null)}`);
+        dispatch: async (repoId, workflow, ref, inputs) => {
+          calls.push(`dispatch ${repoId} ${workflow} ${ref} ${JSON.stringify(inputs ?? null)}`);
           return { repo: "Ann/Site", branch: ref ?? "main", url: "https://github.com/ann/site/actions" };
         },
         deleteRunLogs: async (repo, runId) => {
@@ -422,6 +423,7 @@ describe("github ops", () => {
       token: "ghs_x",
       defaultBranch: "main",
       expiresAt: "2026-12-01T01:00:00Z",
+      repo: "Ann/Site",
     });
     await expect(
       callPlugin(github, "github.mint_token", { cardId: "repo1", permission: "write" }, { preview: true }),
@@ -747,7 +749,7 @@ describe("resolveRepo", () => {
   it("names the default branch of now with a repo token, from its answer or with one more call", async () => {
     const repo = { id: 42, full_name: "Ann/Site", default_branch: "trunk" };
     const answers = (repositories?: object[]) => ({
-      "GET /repos/ann/site/installation": [200, { id: 5 }],
+      "GET /app/installations": [200, [{ id: 5 }]],
       "POST /app/installations/5/access_tokens": [201, { token: "ghs", expires_at: "x", repositories }],
       "GET /installation/repositories": [200, { repositories: [{ ...repo, id: 7 }, repo] }],
     });
@@ -757,8 +759,9 @@ describe("resolveRepo", () => {
       [undefined, 3],
     ] as const) {
       const seen = github(answers(held as object[] | undefined) as never);
-      expect(await repoToken(await app(), "ann/site", "read", null, "42")).toMatchObject({
+      expect(await repoIdToken(await app(), "42", { contents: "read" })).toMatchObject({
         token: "ghs",
+        name: "Ann/Site",
         defaultBranch: "trunk",
       });
       expect(seen).toHaveLength(calls);
@@ -769,7 +772,10 @@ describe("resolveRepo", () => {
     const seen = github({
       "GET /app/installations": [200, [{ id: 5 }]],
       "POST /app/installations/5/access_tokens": [201, { token: "ghs_actions", expires_at: "x" }],
-      "GET /installation/repositories": [200, { repositories: [{ id: 42, full_name: "Ann/Site" }] }],
+      "GET /installation/repositories": [
+        200,
+        { repositories: [{ id: 42, full_name: "Ann/Site", default_branch: "trunk" }] },
+      ],
       "DELETE /repos/Ann/Site/actions/runs/123/logs": [204, null],
     });
     expect(await deleteWorkflowRunLogs(await app(), "42", 123)).toBe("Ann/Site");
@@ -785,8 +791,11 @@ describe("resolveRepo", () => {
     const at = "/repos/Ann/Site/actions/runs/123";
     const access = {
       "GET /app/installations": [200, [{ id: 5 }]],
-      "POST /app/installations/5/access_tokens": [201, { token: "ghs_actions" }],
-      "GET /installation/repositories": [200, { repositories: [{ id: 42, full_name: "Ann/Site" }] }],
+      "POST /app/installations/5/access_tokens": [201, { token: "ghs_actions", expires_at: "x" }],
+      "GET /installation/repositories": [
+        200,
+        { repositories: [{ id: 42, full_name: "Ann/Site", default_branch: "trunk" }] },
+      ],
     } as const;
 
     it("reads a run and starts it again with one Actions: write token", async () => {

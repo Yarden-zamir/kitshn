@@ -11,9 +11,9 @@ An event is a fact about a card: a machine booted, a person logged in, a service
 | `place.wake` | a machine | `control` | when the machine wakes from sleep |
 | `service.crashed` | a service card | `view` | when its process ends on its own |
 | `job.ended` | any card | `view` | when a Job of the card ends |
-| `github.pushed` | a repo card | `view` | when commits are pushed to a branch |
-| `github.tagged` | a repo card | `view` | when a tag is pushed |
-| `github.pr_synced` | a repo card | `view` | when a pull request is opened, updated or reopened |
+| `github.pushed` | an app or a repo card | [`view`](events.md#github-events) | when commits are pushed to a branch |
+| `github.tagged` | an app or a repo card | [`view`](events.md#github-events) | when a tag is pushed |
+| `github.pr_synced` | an app or a repo card | [`view`](events.md#github-events) | when a pull request is opened, updated or reopened |
 | `site.submitted` | an edge Active Site | `use` | when a row is added |
 | `site.uploaded` | an edge Active Site | `use`, or `control` if only `control` reads the uploads | when a visitor finished an upload ([below](events.md#work-on-an-uploaded-file)) |
 | `app.event` | a Compose card | `view` | when its app sends a signal on its own mesh socket ([below](events.md#signals-from-a-compose-app)) |
@@ -31,7 +31,7 @@ You need the event's level on the card, or a Wire that names `event:<type>` (`ev
   - Exit 0 is done. **Exit 75 means "not on this machine"**, for example on battery: the next machine of `runOn` gets it. After any other exit, kitshn runs it again later. A GitHub event has [stricter rules](events.md#build-a-commit).
   - A Mac does not fall asleep by itself during a run, and an update of kitshn on the machine waits for its end.
   - A machine runs commands only after its own update to a version that can do this. Until then the run waits, and the Events section says so.
-- **A function of your recipe** on a machine: `async (event, ctx) => ...` in `kitshn.recipe.ts`. The CLI pins the function to the full Git revision of the deploy. Each attempt runs in a separate process. The machine uses Bun if installed, then falls back to Node 24 or later, searching the daemon's service `PATH` and standard install folders (`~/.bun/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, or `C:\Program Files\nodejs` on Windows). For Node, avoid Bun APIs and use only TypeScript that Node can strip. Machines without Bun or Node 24+ skip claiming recipe-function deliveries so another machine in `runOn` can take them; if every authorized machine in `runOn` is online without a supported runtime (or a claimed attempt finds none), the delivery stops until you install one and replay it. A later push changes the event data only. Deploy again to change the function. If no branch or tag of the linked repo holds the revision, the callback stops. Return `ack()`, `retry("1m")`, `snooze("10m")` (wait without spending an attempt) or `term("reason")`; returning nothing is `ack()`. Call `ctx.heartbeat(checkpoint)` in long work: it keeps a small JSON checkpoint for the next attempt (`ctx.checkpoint`), and answers `fenced` or `canceled` when you must stop. The repo card must be linked (`github.link_repo`).
+- **A function of your recipe** on a machine: `async (event, ctx) => ...` in `kitshn.recipe.ts`. The CLI pins the function to the full Git revision of the deploy. Each attempt runs in a separate process. The machine uses Bun if installed, then falls back to Node 24 or later, searching the daemon's service `PATH` and standard install folders (`~/.bun/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, or `C:\Program Files\nodejs` on Windows). For Node, avoid Bun APIs and use only TypeScript that Node can strip. Machines without Bun or Node 24+ skip claiming recipe-function deliveries so another machine in `runOn` can take them; if every authorized machine in `runOn` is online without a supported runtime (or a claimed attempt finds none), the delivery stops until you install one and replay it. A later push changes the event data only. Deploy again to change the function. If no branch or tag of the repo holds the revision, the callback stops. Return `ack()`, `retry("1m")`, `snooze("10m")` (wait without spending an attempt) or `term("reason")`; returning nothing is `ack()`. Call `ctx.heartbeat(checkpoint)` in long work: it keeps a small JSON checkpoint for the next attempt (`ctx.checkpoint`), and answers `fenced` or `canceled` when you must stop. It needs a deploy from the GitHub repository, not `kitshn apply`.
 - **An op**, with no machine: kitshn runs `{ op, input }` as you. It may not be an op that grants access, edits the map or reads secrets (the same list as an Active Site op button). An op that needs an approval does not run.
 
 A command or a function runs on a machine of `runOn` where you hold `events.run` with `control`. That right starts nothing by itself: you cannot open a terminal or run a command with it. But whoever holds it writes the command that an event starts, so give it like the right to run commands. `secrets` names vault cards whose keys it gets as variables, read under your Wires each time it runs and never written to disk.
@@ -56,7 +56,7 @@ export default defineApp(
       // A function of this repo, on a machine with Docker, at most one per branch.
       build: subscribe({
         on: "github.pushed",
-        where: { subject: "repo-1", match: { ref: "refs/heads/main" } },
+        where: { match: { ref: "refs/heads/main" } },
         runOn: "place:docker",
         debounce: { key: "ref", period: "30s" },
         secrets: ["registry"],
@@ -105,10 +105,26 @@ build: subscribe({
 
 ## GitHub events
 
-The kitshn GitHub App tells kitshn of each push, tag and pull request of a repo that a repo card links (`github.link_repo`). kitshn matches the repo by its numeric id, so a renamed repo, or a new repo with an old name, reaches no card.
+The kitshn GitHub App tells kitshn of each push, tag and pull request of a repo. The event reaches every app that this repo deploys, so a subscription in its recipe needs no `where.subject` and no link. A card that is no app of the repo gets the events with `github.link_repo`. kitshn matches the repo by its numeric id, so a renamed repo stays connected, and a new repo with an old name reaches no card.
+
+`view` shows the events of a linked card. An app without a link shows them only to those who control it, because whoever may open an app does not have to see its commits.
+
+### The first deploy asks once
+
+A workflow of a trusted repo may bring builds with no share at all. `kitshn deploy` first puts the app live. Then it asks a person once for what the builds need: to run on the machines of `runOn`, and the keys of `secrets`. The page says what starts a build, where it runs and which keys it gets. After the yes, kitshn starts the workflow run again by itself.
+
+- The approval gives one lasting share for each machine and each vault card, and nothing else. It covers each machine of `runOn` that the approver controls, also one that sleeps now. The approver can choose an end, and can withdraw it on the same page.
+- The code of the repo runs on these machines as the user of kitshn. So new code or another command does not ask again.
+- A later deploy asks only for what is new: a vault card, or a machine that joined `runOn` since. One more machine holds nothing back: the deploy is done, its changes are live, and it prints the link of the request. Until somebody says yes, no build runs on that machine.
+- One person must be able to say yes to everything. Else the deploy fails and names what does not fit.
+- A share that needs several approvals starts no build, because nobody waits there to approve. An owner can share the machine with the repo directly.
+- A no holds until somebody starts a workflow run by hand, or until the recipe asks for something else.
+- A deploy that changes nothing asks only if a share is missing. If nobody gives it, the deploy says so and does not fail.
+- The repo needs no share for its own Check Runs, workflows and read tokens.
+- Deploy from your own computer and you subscribe as yourself. kitshn then asks nobody, and refuses what you may not do. A build that you subscribe yourself needs a card that `github.link_repo` links, because only the repo itself gets its code without a link.
 
 - `github.pushed` carries `repo`, `repoId`, `ref`, `branch`, `sha`, `before` and `pusher`; `github.tagged` carries `repo`, `repoId`, `tag` and `sha`. For an annotated tag, `sha` is the tag itself, and `$KITSHN_SHA` is its commit.
-- `github.pr_synced` carries `repo`, `repoId`, `pr`, `action`, `baseRef`, `headRef`, `headSha`, `fork`, `author` and `trusted`. `trusted` follows the trust settings of the repo card, as for a preview: a branch of the repo itself is trusted in `same-repo` mode (the default), and a fork only when both its author and the owner of the fork are the repo owner, an owner id or in `trustedActors`. `blockedActors` is never trusted.
+- `github.pr_synced` carries `repo`, `repoId`, `pr`, `action`, `baseRef`, `headRef`, `headSha`, `fork`, `author` and `trusted`. `trusted` follows the trust settings of the card that is linked to the repo, as for a preview: a branch of the repo itself is trusted in `same-repo` mode (the default), and a fork only when both its author and the owner of the fork are the repo owner, an owner id or in `trustedActors`. `blockedActors` is never trusted.
 - A subscription to `github.pr_synced` skips an untrusted pull request (`trustedAuthorsOnly`, default `true`). Only an op may say `trustedAuthorsOnly: false`: the code of a pull request from an untrusted fork never runs on your machines.
 
 `fallback` runs one op in kitshn instead of the handler, as the subscriber and under the rules of an op handler:

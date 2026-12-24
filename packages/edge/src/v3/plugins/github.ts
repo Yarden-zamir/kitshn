@@ -33,7 +33,7 @@ import {
   deleteWorkflowRunLogs,
   dispatchWorkflow,
   parseRepoName,
-  repoToken,
+  repoIdToken,
   rerunWorkflowRun,
   resolveRepo,
   writeCheckRun,
@@ -50,6 +50,7 @@ import {
   type CardReader,
   type IdentityVerifier,
   type Plugin,
+  type PluginCaller,
   type VerifiedIdentity,
 } from "./contract.ts";
 
@@ -446,18 +447,24 @@ export function repoPolicyFromBody(
 
 /** The GitHub App calls of the ops. Tests pass a fake. */
 export interface GitHubAppClient {
+  /** `repo`: its `owner/name` as GitHub names it now. */
   mintToken(
-    repo: RepoData,
+    repoId: string,
     permission: "read" | "write",
-  ): Promise<{ readonly token: string; readonly expiresAt: string; readonly defaultBranch: string }>;
+  ): Promise<{
+    readonly token: string;
+    readonly expiresAt: string;
+    readonly repo: string;
+    readonly defaultBranch: string;
+  }>;
   rerun(repo: RepoData, runId: string): Promise<void>;
   /** The repo `owner/name` as GitHub names it now. Throws `NotInstalled` when the App does not hold it. */
   resolveRepo(repo: string): Promise<ResolvedRepo>;
   /** Creates or changes a Check Run, with a token of Checks: write only. */
-  setCheckRun(repo: RepoData, request: CheckRunRequest): Promise<{ checkRunId: number; url: string }>;
+  setCheckRun(repoId: string, request: CheckRunRequest): Promise<{ checkRunId: number; url: string }>;
   /** Starts a workflow with a `workflow_dispatch` trigger, with a token of Actions: write only. */
   dispatch(
-    repo: RepoData,
+    repoId: string,
     workflow: string,
     ref: string | null,
     inputs: Readonly<Record<string, string>> | undefined,
@@ -468,16 +475,16 @@ export interface GitHubAppClient {
 
 /** The App client over the GitHub calls of kitshn 2. Known limit: it moves here when the kitshn 2 Worker goes. */
 export const githubAppClient = (app: GitHubApp): GitHubAppClient => ({
-  async mintToken(repo, permission) {
-    const { installationId: _, ...token } = await repoToken(app, repo.repo, permission, null, repo.repoId);
-    return token;
+  async mintToken(repoId, permission) {
+    const { name: repo, ...token } = await repoIdToken(app, repoId, TOKEN_PERMISSIONS[permission]);
+    return { ...token, repo };
   },
   async rerun(repo, runId) {
     await rerunWorkflowRun(app, repo.repoId, runId);
   },
   resolveRepo: (repo) => resolveRepo(app, repo),
-  setCheckRun: (repo, request) => writeCheckRun(app, repo.repoId, request),
-  dispatch: (repo, workflow, ref, inputs) => dispatchWorkflow(app, repo.repoId, ref, workflow, inputs),
+  setCheckRun: (repoId, request) => writeCheckRun(app, repoId, request),
+  dispatch: (repoId, workflow, ref, inputs) => dispatchWorkflow(app, repoId, ref, workflow, inputs),
   deleteRunLogs: (repo, runId) => deleteWorkflowRunLogs(app, repo.repoId, runId),
 });
 
@@ -660,6 +667,8 @@ export function githubPlugin(config: GithubConfig): Plugin {
       );
     }
   };
+  const numberOf = ({ ownRepoId }: PluginCaller, cardId: typeof CardIdSchema.Type) =>
+    ownRepoId ?? repoOf(cardId).repoId;
   return {
     kind: "github",
     cards: [{ look: "repo", title: "Repo", icon: "github" }],
@@ -671,6 +680,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
         output: Schema.Struct({
           token: Schema.String,
           expiresAt: Schema.String,
+          repo: Schema.String,
           defaultBranch: Schema.String,
         }),
         // Reading the code is `use`; pushing to it is `control`.
@@ -691,7 +701,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
         async run(context, input) {
           if (context.caller.preview && input.permission === "write")
             throw new PluginError("refused", "A pull request preview gets no write token.");
-          return config.app.mintToken(repoOf(input.cardId), input.permission);
+          return config.app.mintToken(numberOf(context.caller, input.cardId), input.permission);
         },
       }),
       rerun_on_allow: callOp({
@@ -848,7 +858,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
             annotations.length > 0;
           const title = input.title ?? input.name;
           try {
-            return await config.app.setCheckRun(repoOf(input.cardId), {
+            return await config.app.setCheckRun(numberOf(context.caller, input.cardId), {
               checkRunId: input.checkRunId ?? null,
               name: input.name,
               headSha: input.headSha ?? null,
@@ -904,7 +914,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
             throw new PluginError("refused", "A pull request run starts no workflow.");
           try {
             return await config.app.dispatch(
-              repoOf(input.cardId),
+              numberOf(context.caller, input.cardId),
               input.workflow,
               input.ref ?? null,
               input.inputs,

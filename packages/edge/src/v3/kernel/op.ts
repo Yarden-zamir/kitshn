@@ -49,6 +49,7 @@ import {
   type CapabilityKey,
   type CapabilityRules,
   type Card,
+  externalPluginOf,
   type JsonObject,
   isJsonObject,
   capabilityConfig,
@@ -238,7 +239,7 @@ import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release
 import { awaitRoutesAgain } from "./site-retention.ts";
 import { limitedShare } from "./limited-share.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
-import { addMachineText, fittingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
+import { addMachineText, fittingPlaces, ownRepoId, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { oweRestart } from "./run-restarts.ts";
 import { beginStart, findStart, startHandle, startOf, stillOpen, type StartRow } from "./starts.ts";
 import { digest } from "../identity/session.ts";
@@ -367,6 +368,10 @@ export interface Caller {
    * carry the delivery as `causationId` at `depth + 1`, so the loop guard stops a chain of handlers.
    */
   readonly cause?: store.JobCause & Partial<ExecutionCause>;
+  /** A subscription makes this call as its subscriber (`subscriberCaller`). */
+  readonly subscriber?: true;
+  /** `PluginCaller.ownRepoId`. */
+  readonly ownRepoId?: string;
 }
 
 /**
@@ -1861,8 +1866,14 @@ async function runPlugin(
   now: number,
   plugins: PluginRun,
 ): Promise<OpOutcome> {
-  const call = plugins.registry.prepare(name, rawInput);
+  let call = plugins.registry.prepare(name, rawInput);
   const { op } = call;
+  const own = caller.subscriber ? forOwnRepo(call) : null;
+  const repoId = own === null ? null : ownRepoId(loadGraph(storage.sql), caller.memberId, own);
+  if (repoId !== null) {
+    call = { ...call, requirements: [] };
+    caller = { ...caller, ownRepoId: repoId };
+  }
   if (!op.starts) return runPrepared(storage, caller, call, rawInput, now, plugins, op.continues ? {} : null);
   const { cardId } = call.input as { readonly cardId: CardId };
   return inTurn(plugins.turns, cardId, async () => {
@@ -1917,7 +1928,17 @@ const pluginCaller = (caller: Caller, approvalId?: AskId): OpContext["caller"] =
   ...(caller.oidcRunAttempt === undefined ? {} : { oidcRunAttempt: caller.oidcRunAttempt }),
   ...(caller.commandId === undefined ? {} : { commandId: caller.commandId }),
   ...(caller.cause === undefined ? {} : { cause: caller.cause }),
+  ...(caller.ownRepoId === undefined ? {} : { ownRepoId: caller.ownRepoId }),
 });
+
+/** What a subscription may do with its own repository without a share (`events/own-repo`). */
+const forOwnRepo = ({ name, input }: PreparedCall): string | null =>
+  isRecord(input) &&
+  (name === "github.set_check_run" ||
+    name === "github.dispatch" ||
+    (name === "github.mint_token" && input["permission"] === "read"))
+    ? String(input["cardId"])
+    : null;
 
 async function runPrepared(
   storage: Storage,
@@ -2487,6 +2508,7 @@ export interface Describing {
   fields?: AskSpec["fields"];
   publish?: AskSpec["publish"];
   oneUse?: boolean;
+  lasting?: true;
   personPasskey?: boolean;
   personAsks?: boolean;
   after: Aftermath;
@@ -2543,6 +2565,7 @@ export function describeAsk(
       ask.again === true ||
       op === "release.deploy" ||
       op === "organize.createRoomAndMove",
+    ...(ask.lasting ? { lasting: true } : {}),
     ...(ask.personPasskey ? { personPasskey: true } : {}),
     ...(ask.personAsks ? { personAsks: true } : {}),
     ...(ask.askable ? { askable: ask.askable } : {}),
@@ -2846,6 +2869,9 @@ export async function gateDeployEnsure(
     readonly first?: FirstDeploy;
     /** The new app of a trusted repository, which may ask with no Wire at all (`deploys/new-app`). */
     readonly app?: RepoApp;
+    readonly headline?: string;
+    /** `AskSpec.lasting` */
+    readonly lasting?: true;
     /** Input that the approval binds besides `text`, such as the suggestion of a first deploy. */
     readonly bind?: Readonly<Record<string, unknown>>;
     /**
@@ -2884,7 +2910,11 @@ export async function gateDeployEnsure(
     passkey,
     ...(passkeyAt === undefined ? {} : { passkeyAt }),
     preview: false,
-    ask: options.noAsk ? { ...NO_ASK_HINT, noAsk: true } : NO_ASK_HINT,
+    ask: {
+      ...NO_ASK_HINT,
+      noAsk: options.noAsk === true,
+      ...(options.lasting ? { requestedDuration: "forever" } : {}),
+    },
     plugin: null,
   };
   let verdict = askableVerdict(
@@ -2962,7 +2992,9 @@ export async function gateDeployEnsure(
       ...(options.spots ? { spots: options.spots } : {}),
       lead: [...(app && newApp?.owner ? [line.change(app.creates)] : []), ...(changed ? [changed.line] : [])],
       ...(app ? { app: app.key } : {}),
-      ...(newApp ? { newApp, oneUse: true } : {}),
+      ...(newApp ? { newApp, oneUse: !options.lasting } : {}),
+      ...(options.lasting ? { lasting: true } : {}),
+      ...(options.headline ? { headline: options.headline } : {}),
       ...(verdict.verdict === "run" ? { again: true } : {}),
       ...(options.onAsk ? { onAsk: options.onAsk } : {}),
       ...(options.release ? { release: options.release } : {}),
@@ -3245,6 +3277,13 @@ function planOrganization(sql: SqlStorage, input: OpInput<"organize.createRoomAn
   return organizeBinding(graph, organizeEffects(graph, input, now));
 }
 
+/** Events, the next deploy and the page of a request all trust these two to say whose app a card is. */
+function keepsDeployer(capability: string, before: JsonObject | null, after: JsonObject) {
+  if (capability !== "workload" && externalPluginOf(capability) === null) return;
+  if (["repoId", "appKey"].some((field) => (before?.[field] ?? null) !== (after[field] ?? null)))
+    throw new OpFailure("refused", "Only a deploy sets or changes repoId and appKey.");
+}
+
 /** The input of these ops cannot name combined requirements, so an edit here would drop them unseen. */
 function editableWire(sql: SqlStorage, wireId: WireId) {
   if (store.isExtendedWire(sql, wireId))
@@ -3405,6 +3444,8 @@ async function answer(
         ? "Approve this version once, or new versions of the page for 24h."
         : "This request needs a one-time approval.",
     );
+  if (spec.lasting && (input.duration === "once" || input.targetScope !== "card" || input.opScope !== "op"))
+    throw invalid("This request gives lasting access to exactly what it names. Choose how long it lasts.");
   if ((spec.personPasskey || spec.newApp?.owner) && !isPerson(graph, caller.memberId))
     throw refused({ reason: "person-only" });
   if (spec.personPasskey && !caller.passkey)
@@ -3610,7 +3651,8 @@ async function answer(
       : input.review !== displayReview(graph, ask, spec, now)
   )
     throw refused({ reason: "request-changed" });
-  const restarts = spec.repoRun !== undefined && plugins.restartsRun?.(spec.repoRun) === true;
+  const restarts =
+    spec.repoRun !== undefined && !spec.repoRun.done && plugins.restartsRun?.(spec.repoRun) === true;
   // One transaction: the Wires and the approval land together, or neither does. An approval that starts its Job is
   // used in the same transaction, so a re-send of the call cannot run it a second time.
   const { recorded, data } = storage.transactionSync(() => {
@@ -4605,6 +4647,7 @@ function execute(
         throw invalid(
           "card.create sets no ingress: opt in to LAN ingress through deploy.ensure_card instead.",
         );
+      for (const [key, config] of Object.entries(capabilities)) keepsDeployer(key, null, config);
       checkWorkerScriptClaim(sql, null, capabilities["workload"]);
       if (capabilities["values_meta"] !== undefined)
         validateValuesMetaActions(null, capabilities["values_meta"]);
@@ -4678,6 +4721,7 @@ function execute(
           );
       }
       setCapability(sql, writer, cardId, capability, { config, grantedBy: null }, rulesFor);
+      keepsDeployer(capability, card === undefined ? null : capabilityConfig(card, capability), config);
       return { changeId: done(`card.set_capability ${cardId} ${capability}`) };
     }
     case "card.remove_capability": {

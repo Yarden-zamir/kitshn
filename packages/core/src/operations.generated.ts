@@ -1113,7 +1113,12 @@ export type AdapterOperations = {
   };
   readonly "github.mint_token": {
     readonly input: { readonly cardId: string; readonly permission: "read" | "write" };
-    readonly output: { readonly token: string; readonly expiresAt: string; readonly defaultBranch: string };
+    readonly output: {
+      readonly token: string;
+      readonly expiresAt: string;
+      readonly repo: string;
+      readonly defaultBranch: string;
+    };
   };
   readonly "github.rerun_on_allow": {
     readonly input: { readonly cardId: string; readonly runId: string };

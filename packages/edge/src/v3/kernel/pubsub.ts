@@ -19,6 +19,7 @@ import {
   cardTarget,
   coversCard,
   decodeEventPayload,
+  deployingRepo,
   eventOpName,
   evaluateRule,
   isEventType,
@@ -61,7 +62,7 @@ import { activeConfigOf, uploadRulesOf } from "@kitshn/core/active-site";
 import { Schema } from "effect";
 import { sampleSql } from "../db/cost.ts";
 import * as store from "../db/store.ts";
-import { resolveRunOn } from "./placement.ts";
+import { ownRepoId, resolveRunOn } from "./placement.ts";
 
 /** A lease lasts 2 minutes; the daemon heartbeats on its 30 s `/connect` keepalive. */
 export const LEASE_MS = 120_000;
@@ -238,7 +239,24 @@ export const deliveryProblem = (
 /** What the subscriber lacks for the data of this one event: the name of a key, or an upload. Null when nothing. */
 const privateProblem = (graph: Graph, owner: MemberId, event: EventEnvelope, now: number): string | null =>
   keyNameProblem(graph, owner, event, now) ??
+  repoProblem(graph, owner, event, now) ??
   (namesUpload(event.type) ? uploadProblem(graph, owner, event.subject, now) : null);
+
+/** Whoever sees an app does not see the commits of its repository, unless somebody linked it to the card for that. */
+const eventLevel = (graph: Graph, type: EventType, subject: string): Level => {
+  const card = graph.cards.get(subject as CardId);
+  const link = card && capabilityConfig(card, "repo")?.["repoId"];
+  // A link to another repository says nothing about the one that deploys the app.
+  const linked = card === undefined || (link !== undefined && [null, link].includes(deployingRepo(card)));
+  return type.startsWith("github.") && !linked ? "control" : BUILT_IN_EVENTS[type].level;
+};
+/** The same for a subscription on a Room, which says nothing about each of its cards. */
+const repoProblem = (graph: Graph, owner: MemberId, { type, subject }: EventEnvelope, now: number) => {
+  const level = isEventType(type) && eventLevel(graph, type, subject);
+  return !level || level === BUILT_IN_EVENTS[type].level
+    ? null
+    : ruleProblem(graph, owner, [{ ...cardTarget(subject), level, op: eventOpName(type) }], now);
+};
 
 /** The level that reads the uploads of a page now, and so its `site.uploaded`. Without uploads only `control` is left. */
 const uploadLevel = (graph: Graph, cardId: CardId): Level => {
@@ -468,17 +486,11 @@ export function eventProblem(
   if (!exists) return `The subject ${subject.targetKind} ${subject.targetId} is gone.`;
   if (!graph.members.has(owner)) return `The subscriber ${owner} is gone.`;
   const requirements: Requirement[] = [
-    { ...subject, level: BUILT_IN_EVENTS[spec.on].level, op: eventOpName(spec.on) },
+    { ...subject, level: eventLevel(graph, spec.on, subject.targetId), op: eventOpName(spec.on) },
   ];
-  // A command of a GitHub event runs in a checkout of its commit, which needs the same token on the card of the event.
-  if (oneChance(spec)) requirements.push({ ...subject, level: "use", op: "github.mint_token" });
-  if (spec.handler.kind === "recipe") {
-    const repo = graph.cards.get(spec.handler.repo as CardId);
-    if (repo !== undefined && capabilityConfig(repo, "repo") === null)
-      return `The repo card ${repo.id} names no GitHub repo (the repo capability).`;
-    // The daemon clones the repo with a read token of `github.mint_token` (`deliveries.credentials`).
-    requirements.push({ ...cardTarget(spec.handler.repo as CardId), level: "use", op: "github.mint_token" });
-  }
+  const code = codeOf(spec);
+  if (code !== null && ownRepoId(graph, owner, code.targetId) === null)
+    requirements.push({ ...code, level: "use", op: "github.mint_token" });
   return ruleProblem(graph, owner, requirements, now);
 }
 
@@ -513,6 +525,24 @@ export function authorizedPlaces(
           passkeyProblem ??
           "The subscriber holds events.run on no machine of runOn, so no machine may run its handler.",
       };
+}
+
+/** The card whose repo gives the code of a machine handler, with a read token (`deliveries.credentials`), or null. */
+const codeOf = (spec: SubscriptionSpec): Target | null =>
+  spec.handler.kind === "recipe"
+    ? cardTarget(spec.handler.repo as CardId)
+    : oneChance(spec)
+      ? subjectTarget(spec)
+      : null;
+
+/** Why no token could read the code of a new subscription, so that no run of it could ever start. */
+export function codeProblem(graph: Graph, owner: MemberId, spec: SubscriptionSpec): string | null {
+  const card = graph.cards.get((codeOf(spec)?.targetId ?? "") as CardId);
+  return card === undefined ||
+    ownRepoId(graph, owner, card.id) !== null ||
+    capabilityConfig(card, "repo") !== null
+    ? null
+    : `The card ${card.id} names no GitHub repo. Deploy from its repository, or link the card first (github.link_repo).`;
 }
 
 /** Why a new `runOn` names no machine that anybody knows. A run leaves out what went away since (`authorizedPlaces`). */

@@ -47,6 +47,7 @@ const DURATION_OPTIONS: readonly SegmentedOption<Duration>[] = DURATION_ORDER.ma
   label: DURATIONS[value].label,
   ariaLabel: DURATIONS[value].spoken,
 }));
+const LASTING_OPTIONS = DURATION_OPTIONS.filter(({ value }) => value !== "once");
 const VERSION_OPTIONS: readonly SegmentedOption<Duration>[] = [
   { value: "once", label: "This version" },
   { value: "24h", label: "New versions for a day" },
@@ -382,7 +383,9 @@ export function ApprovalCard(props: ApprovalCardProps) {
   const { decision } = ask;
   const share = shareParts(ask);
   const level = ask.share?.level ?? ask.level;
-  const access = share?.access ?? accessText(decision.access, ask.op);
+  const { ms } = DURATIONS[choice.duration];
+  const lasts = ask.lasting ? (ms === null ? "forever" : { ms }) : decision.access;
+  const access = share?.access ?? accessText(lasts, ask.op);
 
   const screen = (parts: DecisionParts) => (
     <Decision
@@ -393,9 +396,12 @@ export function ApprovalCard(props: ApprovalCardProps) {
       why={ask.intent}
       pills={
         <>
-          <Pill icon={ask.card ? "card" : "folder"} open={openTarget}>
-            {targetName(ask)}
-          </Pill>
+          {/* The lines name each machine and key. One of them, or its level alone, would say too little and too much. */}
+          {!ask.lasting && (
+            <Pill icon={ask.card ? "card" : "folder"} open={openTarget}>
+              {targetName(ask)}
+            </Pill>
+          )}
           {parts.pills}
           {place && (
             <Pill icon="machine" tone={place.online ? "plain" : "warning"}>
@@ -403,9 +409,11 @@ export function ApprovalCard(props: ApprovalCardProps) {
               {!place.online && " · offline"}
             </Pill>
           )}
-          <Pill icon={level === "view" ? "eye" : "bolt"} tone={LEVEL_TONE[level]}>
-            {ask.share ? `Can ${level}` : level}
-          </Pill>
+          {!ask.lasting && (
+            <Pill icon={level === "view" ? "eye" : "bolt"} tone={LEVEL_TONE[level]}>
+              {ask.share ? `Can ${level}` : level}
+            </Pill>
+          )}
           {access && (
             <Pill icon="clock" tone="info">
               {access}
@@ -447,7 +455,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
         ) : (
           <Segmented
             label="Approval counts"
-            options={ask.newVersions ? VERSION_OPTIONS : DURATION_OPTIONS}
+            options={ask.newVersions ? VERSION_OPTIONS : ask.lasting ? LASTING_OPTIONS : DURATION_OPTIONS}
             value={choice.duration}
             disabled={!open || ask.oneUse === true || ask.caller.verifier === "everyone"}
             onChange={(duration) => setChoice({ ...choice, duration })}
@@ -558,7 +566,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
             onApprove: () => onAnswer(approveInput(ask, choice)),
             children: !fixed && !once && !ask.cannotApprove && status === "pending" && (
               <section className="ask-strips" aria-label="What the approval covers">
-                {!ask.newVersions && (
+                {!ask.newVersions && !ask.lasting && (
                   <div className="ask-scope">
                     <Segmented
                       label="Target scope"

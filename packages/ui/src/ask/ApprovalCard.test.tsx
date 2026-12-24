@@ -131,6 +131,28 @@ describe("ApprovalCard", () => {
     expect(onAnswer).toHaveBeenCalledWith(expect.objectContaining({ answer: "approve", duration: "24h" }));
   });
 
+  it("offers builds no Once and no wider access, and says how long the access lasts", () => {
+    const onAnswer = renderCard(
+      makeAsk({ op: "subscriptions.replace", lasting: true, requested: "forever" }),
+    );
+    const strip = screen.getByRole("group", { name: "Approval counts" });
+    expect([...strip.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+      "15m",
+      "1h",
+      "24h",
+      "∞",
+    ]);
+    expect(preview()).toBe("This counts until you withdraw it.");
+    expect(screen.queryByRole("button", { name: "Whole Room" })).toBeNull();
+    press("24 hours");
+    expect(preview()).toContain("ends after 24 hours");
+    expect(screen.getByText("Access for 1 day")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Approve/ }));
+    expect(onAnswer).toHaveBeenCalledWith(
+      expect.objectContaining({ duration: "24h", targetScope: "card", opScope: "op" }),
+    );
+  });
+
   it("lets the approver end a day of new versions", () => {
     const choice = { duration: "24h", targetScope: "card", opScope: "op" } as const;
     const grants = (fields: { revoked: boolean; endsAt: number }) => ({

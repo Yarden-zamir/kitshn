@@ -80,6 +80,34 @@ export function demoKindAsks(now: number): AskView[] {
   return [
     {
       ...base,
+      id: "ask-builds" as AskId,
+      caller: { id: "repo:acme/notes" as MemberId, name: "acme/notes", verifier: "repo" },
+      card: { id: "studio" as CardId, name: "Studio" },
+      room: homeLab,
+      op: "subscriptions.replace",
+      lasting: true,
+      requested: "forever",
+      review: "demo-builds",
+      command: "Run the builds of acme/notes on your machines: studio, laptop, mac-signing",
+      decision: {
+        headline: "Run the builds of acme/notes on your machines",
+        lines: [
+          line.change("Run the builds of acme/notes on your machines"),
+          line.change("acme/notes already has Notes here, under the same GitHub number 81240193."),
+          line.decides("Starts when somebody pushes a tag to acme/notes."),
+          line.decides("Runs on: Studio or Laptop"),
+          line.decides(
+            "The code of acme/notes runs there as the user of kitshn, and can do what that user can. New code and other commands do not ask again.",
+          ),
+          line.decides("Gets all keys of: Mac signing"),
+          line.decides("GitHub runs the workflow mac-build.yml while no machine is online."),
+        ],
+        undo: "call",
+        access: "forever",
+      },
+    },
+    {
+      ...base,
       id: "ask-wire" as AskId,
       caller: agent,
       card: journal,

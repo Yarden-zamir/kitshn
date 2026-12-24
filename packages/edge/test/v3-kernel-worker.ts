@@ -19,6 +19,7 @@ import { PluginError, type Plugin } from "../src/v3/plugins/contract.ts";
 import type { DeployPluginConfig } from "../src/v3/kernel/deploy.ts";
 import { filesPlugin, type Bucket } from "../src/v3/plugins/files.ts";
 import type { GitHubApp, WorkflowRun } from "../src/v3/plugins/github-app.ts";
+import { githubPlugin } from "../src/v3/plugins/github.ts";
 import { sqlCards, sqlCfKv, sqlWorkerScriptOwners } from "../src/v3/plugins/sql.ts";
 import { FakeWorkers } from "../src/v3/plugins/workers.fixture.ts";
 import { valuesPlugins } from "../src/v3/plugins/stores.ts";
@@ -482,9 +483,43 @@ export class TestKitshnV3 extends KitshnV3 {
     return { accountId: "acct", call: this.account.call };
   }
 
+  /** `<number of the repository> <what>` of each call that an operation makes to GitHub. */
+  readonly githubCalls: string[] = [];
   protected override createPlugins(sql: SqlStorage): readonly Plugin[] {
     const cards = sqlCards(sql);
+    const unused = () => Promise.reject(new Error("not in these tests"));
     return [
+      githubPlugin({
+        verify: { audiences: ["https://kit.example.com"], ownerIds: ["7"] },
+        cards,
+        app: {
+          mintToken: (repoId, permission) => {
+            this.githubCalls.push(`${repoId} token ${permission}`);
+            return Promise.resolve({
+              token: "t",
+              expiresAt: "2026-12-01T01:00:00Z",
+              repo: "acme/shop",
+              defaultBranch: "main",
+            });
+          },
+          dispatch: (repoId, workflow) => {
+            this.githubCalls.push(`${repoId} ${workflow}`);
+            return Promise.resolve({
+              repo: "acme/shop",
+              branch: "main",
+              url: "https://github.com/acme/shop",
+            });
+          },
+          rerun: unused,
+          resolveRepo: unused,
+          setCheckRun: unused,
+          deleteRunLogs: unused,
+        },
+        runs: { allow: () => {} },
+        linkRepo: unused,
+        verifierOf: () => null,
+        recordChange: () => "",
+      }),
       ...valuesPlugins(this.storesConfig(sql)!),
       filesPlugin({
         bucket: this.bucket,

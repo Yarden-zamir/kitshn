@@ -256,13 +256,13 @@ export type SubscriptionStep =
 export function recipeSubscriptions(
   existing: readonly SubscriptionView[],
   owner: string,
-  scope: { repo: string; source: string },
+  scope: { readonly repo?: string | undefined; readonly source: string },
 ) {
   return existing.filter(
     (each) =>
       each.owner === owner &&
-      each.spec.recipe?.repo === scope.repo &&
-      each.spec.recipe.source === scope.source,
+      each.spec.recipe?.source === scope.source &&
+      each.spec.recipe.repo === scope.repo,
   );
 }
 

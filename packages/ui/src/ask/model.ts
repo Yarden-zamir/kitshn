@@ -234,6 +234,8 @@ export interface AskView {
   readonly oneUse?: boolean;
   /** A page: the approver can also allow new versions of it for a day. No other window and no Wire applies. */
   readonly newVersions?: boolean;
+  /** An approval gives exactly the access that the page names, until an end that the approver chooses. Never once. */
+  readonly lasting?: boolean;
   /** What the approval does and leaves behind, as the Worker states it (consequences.ts). */
   readonly decision: AskDecision;
   readonly review?: string;
@@ -359,6 +361,10 @@ export function wirePreview(ask: AskView, choice: Choice): string {
     return choice.duration === "once"
       ? "Approves this version only. The next one asks again."
       : `${ask.caller.name} can publish new versions of this page for 24 hours. It asks again if somebody else can open the page.`;
+  if (ask.lasting)
+    return choice.duration === "forever"
+      ? "This counts until you withdraw it."
+      : `This ends after ${DURATIONS[choice.duration].spoken}. Then nothing starts any more, and the next deploy asks again.`;
   if (choice.duration === "once") return "Approves this call once.";
   if (ask.pendingGrants?.length) {
     const targets = ask.pendingGrants.map(
