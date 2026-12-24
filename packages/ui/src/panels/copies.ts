@@ -1,6 +1,6 @@
 // The copies of kitshn itself (packages/edge/src/v3/kernel/copies.ts): who may have one, what is wrong with them, and
 // the calls behind the section in Settings. Health reads the same state.
-import { checkK105, isRecord, type Graph, type MemberId } from "@kitshn/core/client";
+import { checkK105, isRecord, type CannotKeepCopies, type Graph, type MemberId } from "@kitshn/core/client";
 import { probePasskeySession } from "../lib/op.ts";
 import { callPluginFile, callPluginOp, pluginData } from "../lib/plugin-op.ts";
 import { dayLabel } from "./history.ts";
@@ -19,7 +19,20 @@ export interface StoredCopy {
   readonly reason: "daily" | "update" | "asked" | "return" | (string & {});
 }
 
-/** Each call needs a passkey, asks for it by itself and never becomes a request. */
+/** A machine in the dialog, and everybody who can read the files there. */
+export interface MachineToChoose {
+  readonly cardId: string;
+  readonly name: string;
+  readonly cannot: CannotKeepCopies | null;
+  readonly readers: readonly {
+    readonly name: string;
+    readonly kind: "everybody" | "group" | "machine" | "member";
+    /** Only after somebody else approves it. */
+    readonly asks: boolean;
+  }[];
+}
+
+/** Each call but `machines` needs a passkey, asks for it by itself and never becomes a request. */
 export interface CopiesSource {
   /** Looks whether the passkey is still fresh, so that the first tap can open its window at once. */
   readonly prepare: () => void;
@@ -29,6 +42,9 @@ export interface CopiesSource {
   /** The whole file. One that stops before its end throws. */
   readonly read: (copy: StoredCopy, onBytes: (received: number) => void) => Promise<Blob>;
   readonly recoveryKey: () => Promise<string>;
+  readonly machines: () => Promise<readonly MachineToChoose[]>;
+  /** null: no machine any more. */
+  readonly keepOn: (cardId: string | null) => Promise<void>;
 }
 
 type Copies = InstallationRead["copies"];
@@ -76,6 +92,71 @@ export function copiesFailing(
     : null;
 }
 
+type Machine = NonNullable<Copies["machine"]>;
+
+/** Why nobody can choose a machine now. */
+export const CANNOT_KEEP: Readonly<Record<CannotKeepCopies, string>> = {
+  offline: "It is offline. Turn it on first.",
+  "old-program": "kitshn there is too old for this. Update it first.",
+};
+
+/** Why the newest copy is not on the machine and what helps, or null. */
+export function machineProblem({ name, folder, problem }: Machine): string | null {
+  const there = name ?? "The machine";
+  switch (problem) {
+    case null:
+      return null;
+    case "disk-full":
+      return `The disk of ${there} is full. Make space there. kitshn tries again each hour.`;
+    case "folder":
+      return `${there} cannot write into its folder for the copies${folder === null ? "" : `, ${folder}`}. Check who may write there.`;
+    case "download":
+      return `${there} could not load the newest copy. It tries again each hour.`;
+    case "removed":
+      return "The machine was removed from kitshn, so it gets no copies. Choose another one.";
+    case "cut-off":
+      return `${there} was cut off from kitshn. Connect it again or choose another machine.`;
+    case "other-computer":
+      return `Another computer took the place of ${there} and gets no copies. Choose it again if it may have them.`;
+    case "old-program":
+      return `kitshn on ${there} is too old to keep copies. Update it.`;
+    default:
+      return `${there} did not take the newest copy. Restart kitshn there.`;
+  }
+}
+
+/** With these no copy goes there again until an owner does something. */
+const ENDED: readonly (Machine["problem"] | undefined)[] = ["removed", "cut-off", "other-computer"];
+
+/**
+ * What Health says about the machine, or null: the copies ended there, or it is online and lacks a copy that is older
+ * than a day. A machine that is only offline has a line of its own.
+ */
+export function machineBehind(
+  { machine }: Copies,
+  now: number,
+): { readonly name: string | null; readonly since: number | null; readonly text: string } | null {
+  // An older server leaves it out.
+  if (!machine) return null;
+  const { online, looked, lacksSince, problem } = machine;
+  // Without a problem and a look it looks at this moment.
+  const behind = online && lacksSince !== null && now - lacksSince > DAY && (problem !== null || looked);
+  if (!behind && !ENDED.includes(problem)) return null;
+  return {
+    name: machine.name,
+    since: lacksSince,
+    text: machineProblem({ ...machine, problem: problem ?? "" })!,
+  };
+}
+
+const isMachine = (value: unknown): value is MachineToChoose =>
+  isRecord(value) &&
+  typeof value.cardId === "string" &&
+  typeof value.name === "string" &&
+  (value.cannot === null || (typeof value.cannot === "string" && value.cannot in CANNOT_KEEP)) &&
+  Array.isArray(value.readers) &&
+  value.readers.every((reader) => isRecord(reader) && typeof reader.name === "string");
+
 const isCopy = (value: unknown): value is StoredCopy =>
   isRecord(value) &&
   typeof value.name === "string" &&
@@ -89,8 +170,8 @@ const inWords = (error: unknown): never => {
     ? new Error("Your passkey login ended. Try again.")
     : error;
 };
-const call = (name: `copies.${string}`) =>
-  callPluginOp(name, {}, null, { passkey: true }).then(pluginData).catch(inWords);
+const call = (name: `copies.${string}`, input: object = {}) =>
+  callPluginOp(name, input, null, { passkey: true }).then(pluginData).catch(inWords);
 
 export const httpCopies: CopiesSource = {
   prepare: () => void probePasskeySession(),
@@ -110,5 +191,15 @@ export const httpCopies: CopiesSource = {
     const data = await call("copies.recovery_key");
     if (!isRecord(data) || typeof data.key !== "string") throw new Error("copies.recovery_key: bad answer");
     return data.key;
+  },
+  async machines() {
+    const data = pluginData(await callPluginOp("copies.machines", {}));
+    // A short list would hide who can read the files.
+    if (!isRecord(data) || !Array.isArray(data.machines) || !data.machines.every(isMachine))
+      throw new Error("copies.machines: bad answer");
+    return data.machines;
+  },
+  async keepOn(cardId) {
+    await call("copies.keep_on", { cardId });
   },
 };

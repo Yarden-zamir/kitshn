@@ -16,7 +16,7 @@ import { requestAdapter } from "../src/v3/requests/adapter.ts";
 import type { V3Env } from "../src/v3/worker.ts";
 
 const member = (id: string) => id as MemberId;
-const approval = { kind: "approval", memberId: member("reviewers") } as const;
+const approval = { kind: "approval", memberId: member("reviewers"), self: true } as const;
 const verification = { kind: "verification", methods: ["access-passkey"], maxAgeMs: null } as const;
 const input = { roomId: "garden", name: "Orchard" };
 const now = 1800000000000;

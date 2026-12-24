@@ -221,7 +221,7 @@ describe("who gets the question", () => {
     expect(await view(object, askId, robot)).toBeNull();
     expect(await respond(object, askId, {}, robot)).toMatchObject(refused("Only a person"));
     expect(await op(object, robot, "ask.answer", { askId, answer: "deny" })).toMatchObject(
-      refused("not-approver"),
+      refused("This request doesn't need your answer."),
     );
     expect(await respond(object, askId)).toMatchObject({ ok: true });
   });

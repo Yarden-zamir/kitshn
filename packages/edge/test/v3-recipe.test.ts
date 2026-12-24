@@ -1690,7 +1690,7 @@ describe("the suggest of a first deploy (K-819)", () => {
       asks: null,
       expiresIn: null,
     };
-    const lacks = "Refused: approver-lacks-level.";
+    const lacks = "You can't approve more than your own access allows.";
     const tries: [Record<string, unknown>, string][] = [
       [{ room: { create: "Apps" }, wires: [] }, lacks],
       // With no room, the approval creates the missing Room that the Ask suggests.

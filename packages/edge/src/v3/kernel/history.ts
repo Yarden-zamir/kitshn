@@ -39,7 +39,7 @@ import {
   type HistoryStatus,
   type LinkedAsk,
 } from "@kitshn/core/history";
-import { decisionDetails, answersAsk, askTarget, decodeSpec, ownRequest } from "./asks.ts";
+import { decisionDetails, readsAsk, askTarget, decodeSpec, ownRequest } from "./asks.ts";
 import { askState } from "./ask-state.ts";
 import {
   decodePatch,
@@ -530,7 +530,7 @@ function askItems(
       if (ask.state === "approved" && scope.shownAsChange(row.id)) return null;
       // The rule of `GET /api/asks/<askId>`: the caller and those who answer it; an admin reads every Ask.
       const own = ask.caller === viewer && viewer !== EVERYONE_MEMBER_ID;
-      const readable = own || answersAsk(graph, ask, viewer, now);
+      const readable = own || readsAsk(graph, ask, viewer, now);
       if (!includeChanges && !readable) return null;
       const spec = safely(() => decodeSpec(ask.spec), null, `Ask ${ask.id}`);
       if (spec === null) return null;

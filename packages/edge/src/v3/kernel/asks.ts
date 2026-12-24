@@ -57,6 +57,10 @@ import {
   evaluateAnswer,
   evaluateRule,
   leavesOf,
+  allowsOwnRequest,
+  mayApprove,
+  principalOf,
+  refusalSentence,
   targetKey,
   type AnswerRequest,
   type AskId,
@@ -65,6 +69,7 @@ import {
   type Graph,
   type MemberId,
   type RoomId,
+  type Refusal,
   type Refuse,
   type Requirement,
   type Run,
@@ -72,6 +77,7 @@ import {
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
 import { automaticMemberships } from "../db/schema.ts";
+import type { Approval } from "./changes.ts";
 import { cardTitle, combinedRequirements, nameOf, reviewGraph, reviewMember } from "./graph.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { runView } from "./run-restarts.ts";
@@ -87,7 +93,7 @@ import { isOAuth } from "./oauth-members.ts";
 import { SITE_RETENTION_MS } from "./site-retention.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { SuggestedWireView, cardRooms, suggestsSignedIn } from "./suggest.ts";
-import { isPerson } from "./person-gate.ts";
+import { canAnswer, isPerson } from "./person-gate.ts";
 import { READ_MAP, holdsTopRoom } from "./top-room.ts";
 import { recipientViews, shareEffects, shareGrant, shareHolders } from "./share.ts";
 
@@ -232,6 +238,8 @@ const AskSpec = Schema.Struct({
       needsPasskey: Schema.Boolean,
       endsAt: Schema.NullOr(Schema.Number),
       asks: Schema.NullOr(Schema.String),
+      /** Every condition, when `asks` and `needsPasskey` do not say them all. */
+      requirements: Schema.optionalKey(Schema.Array(Schema.Unknown)),
     }),
   ),
   job: Schema.optionalKey(Schema.String),
@@ -648,6 +656,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
           approver: viewer,
           ask: {
             caller: ask.caller as MemberId,
+            passkey: spec.callerPasskey ?? false,
             approverId: ask.approver as MemberId,
             requirements: spec.requirements,
             requestedWire: requestedGrant(spec),
@@ -698,6 +707,11 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
               full: isValueReadOp(op) ? [SECRETS_READ_ALL, VALUES_READ_ALL].join(", ") : "full " + need.level,
             };
           }),
+    /** Why this viewer cannot approve it, although they read it and can deny it. */
+    cannotApprove:
+      viewer !== undefined && ask.state === "pending" && graph.members.get(viewer)?.kind === "leaf"
+        ? approvalProblem(graph, ask, viewer, now)
+        : null,
     /** The viewer's approval goes through the passkey route (K-1723): its own Wires or the pending ones need one. */
     needsPasskey:
       spec.personPasskey === true || approverNeedsPasskey || spec.pending.some((entry) => entry.needsPasskey),
@@ -924,11 +938,12 @@ const placeTitle = (graph: Graph, placeId: string | null) => {
 export type AskView = ReturnType<typeof askView>;
 
 /**
- * Whether `viewer` reads and may answer `ask`: a leaf of its approver Member. When the approver holds `everyone`, a
+ * Whether `viewer` reads `ask` and may deny it: a leaf of its approver Member. Closing a request is always safe, so
+ * who may not approve it (`approvesAsk`) still can. When the approver holds `everyone`, a
  * signed-in leaf whose Wires run the call at once also does (Guardrail 2: only such a leaf can answer), so the Ask
  * reaches only those who can answer it. `everyone` itself, a visitor with no login, never reads or answers an Ask.
  */
-export function answersAsk(graph: Graph, ask: store.Ask, viewer: MemberId, now: number): boolean {
+export function readsAsk(graph: Graph, ask: store.Ask, viewer: MemberId, now: number): boolean {
   const leaf = graph.members.get(viewer);
   if (viewer === EVERYONE_MEMBER_ID || leaf?.kind !== "leaf" || isOAuth(leaf)) return false;
   if (viewer !== ask.caller && !mayHoldDuty(leaf)) return false;
@@ -940,13 +955,99 @@ export function answersAsk(graph: Graph, ask: store.Ask, viewer: MemberId, now: 
   return evaluateRule(graph, request, now).verdict === "run";
 }
 
-/** Who hears of an Ask: its caller and every leaf that `answersAsk`. Never `everyone`, which has no tab. */
+/**
+ * Whether `ask` waits for `viewer`: they read it and the rule lets them approve it. Whoever gets a message, a count or
+ * an Approve button passes here, so nobody is asked for an answer that kitshn then refuses.
+ */
+export function approvesAsk(graph: Graph, ask: store.Ask, viewer: MemberId, now: number): boolean {
+  return readsAsk(graph, ask, viewer, now) && approvalProblem(graph, ask, viewer, now) === null;
+}
+
+/** Whether one of these logins could say yes to `ask` as it is now, also with a passkey that they do not have yet. */
+export const leafCanAnswer = (
+  graph: Graph,
+  logins: readonly MemberId[],
+  ask: Pick<store.Ask, "caller" | "approver">,
+  spec: AskSpec,
+  now: number,
+) =>
+  canAnswer(
+    graph,
+    logins,
+    {
+      caller: ask.caller as MemberId,
+      passkey: spec.callerPasskey ?? false,
+      approverId: ask.approver as MemberId,
+      requestedWire: requestedGrant(spec),
+    },
+    [spec.requirements],
+    now,
+  );
+
+/**
+ * Why the rule does not let this reader approve `ask`, in words, or null. Their own access counts only for a request
+ * that somebody could answer as it stood (`answerable`). Another one depends on what the approver picks, such as a
+ * machine, so everybody in the group is asked.
+ */
+export function approvalProblem(
+  graph: Graph,
+  ask: store.Ask,
+  viewer: MemberId,
+  now: number,
+  /** What the answer adds, such as the machine that the approver picks. */
+  added: readonly Requirement[] = [],
+): string | null {
+  const spec = decodeSpec(ask.spec);
+  const refusal = approvalRefusal(
+    graph,
+    () => spec.answerable !== true || leafCanAnswer(graph, [viewer], ask, spec, now),
+    {
+      caller: ask.caller as MemberId,
+      passkey: spec.callerPasskey ?? false,
+      approverId: ask.approver as MemberId,
+      requirements: [...spec.requirements, ...added],
+    },
+    viewer,
+    now,
+  );
+  return refusal === null ? null : refusalSentence(refusal);
+}
+
+function approvalRefusal(
+  graph: Graph,
+  holdsEnough: () => boolean,
+  approval: AnswerRequest["ask"],
+  viewer: MemberId,
+  now: number,
+): Refusal | null {
+  try {
+    if (mayApprove(graph, viewer, approval, now))
+      return holdsEnough() ? null : { reason: "approver-lacks-level" };
+    if (principalOf(graph, viewer).id !== principalOf(graph, approval.caller).id)
+      return { reason: "not-an-approver" };
+    // Another login helps only if the share lets this person approve their own requests.
+    if (allowsOwnRequest(graph, approval, now)) return { reason: "app-cannot-approve" };
+    const approver = graph.members.get(approval.approverId);
+    // The request names its approver to each reader. One that is this person alone names nobody else.
+    return { reason: "own-request", approver: approver?.kind === "set" ? approver.name : null };
+  } catch (error) {
+    // Its Card or Room is gone, so the request ends (`endOf`).
+    if (error instanceof MissingError) return { reason: "request-gone" };
+    throw error;
+  }
+}
+
+/** Who hears of an Ask: its caller and every leaf that `readsAsk`. Never `everyone`, which has no tab. */
 export function askAudience(graph: Graph, ask: store.Ask, now: number): MemberId[] {
   const approvers = leavesOf(graph, ask.approver as MemberId);
   const candidates = approvers.has(EVERYONE_MEMBER_ID) ? graph.members.keys() : approvers;
-  const leaves = [...candidates].filter((id) => answersAsk(graph, ask, id, now));
+  const leaves = [...candidates].filter((id) => readsAsk(graph, ask, id, now));
   return [...new Set([...leaves, ask.caller as MemberId])].filter((id) => id !== EVERYONE_MEMBER_ID);
 }
+
+/** Who hears that `ask` waits for an answer: its caller and who can give it. */
+export const askedAudience = (graph: Graph, ask: store.Ask, now: number): MemberId[] =>
+  askAudience(graph, ask, now).filter((id) => id === ask.caller || approvesAsk(graph, ask, id, now));
 
 /** Synchronous so no request interleaves the graph check and the write. Keep the keyed input binding private. */
 export const fingerprint = (binding: string, value: unknown) =>
@@ -957,7 +1058,7 @@ const title = (graph: Graph, target: Target) =>
     ? (graph.rooms.get(target.targetId)?.name ?? target.targetId)
     : graph.cards.get(target.targetId)?.name || target.targetId;
 const label = (graph: Graph, target: Target) => showValue(title(graph, target));
-type Permission = Pick<Grant, "level" | "ops" | "needsPasskey" | "asks" | "endsAt"> & {
+type Permission = Pick<Grant, "level" | "ops" | "needsPasskey" | "asks" | "self" | "endsAt"> & {
   readonly id?: WireId;
   readonly source?: Grant["source"];
   readonly requirements?: readonly WireRequirement[] | undefined;
@@ -967,13 +1068,18 @@ const requirementsOf = (graph: Graph, grant: Permission) => {
   const id = grant.source?.wireId ?? grant.id;
   return id === undefined ? undefined : combinedRequirements(graph, id);
 };
-/** Everybody whose approval a Wire needs. A combined Wire can need several. */
-const approversOf = (graph: Graph, wire: Permission): readonly MemberId[] =>
-  requirementsOf(graph, wire)?.flatMap((row) => (row.kind === "approval" ? [row.memberId] : [])) ??
-  (wire.asks === null ? [] : [wire.asks]);
+/** Every approval that a Wire needs. A combined Wire can need several. */
+const approvalsOf = (graph: Graph, wire: Permission): readonly Approval[] =>
+  requirementsOf(graph, wire)?.filter((row) => row.kind === "approval") ??
+  (wire.asks === null ? [] : [{ memberId: wire.asks, self: wire.self !== false }]);
+const approversOf = (graph: Graph, wire: Permission) =>
+  approvalsOf(graph, wire).map(({ memberId }) => memberId);
 const ageText = (ms: number) => (ms % 60_000 === 0 ? `${ms / 60_000} min` : `${ms / 1000} s`);
 const permission = (graph: Graph, grant: Permission) => {
-  const approvers = approversOf(graph, grant).map((id) => showValue(nameOf(graph, id)));
+  const approvers = approvalsOf(graph, grant).map(
+    ({ memberId, self }) =>
+      showValue(nameOf(graph, memberId)) + (self ? "" : " (never for their own request)"),
+  );
   return [
     grant.level,
     grant.ops?.join(", "),
@@ -1446,9 +1552,12 @@ export function proposedEffects(
 export const UNCONFIRMED_JOB = "Start unconfirmed. Check Jobs before retrying.";
 
 type Origin = NonNullable<NonNullable<AskSpec["answer"]>["grants"]>[number];
-export function grantOrigin(wire: store.Wire): Origin {
-  const { id, targetKind, targetId, who, endsAt } = wire;
-  return { id, targetKind, targetId, who, endsAt, revision: fingerprint(id, wire) };
+/** `requirements`: all of them, of a combined Wire (`combinedRequirements`). */
+export function grantOrigin(wire: store.Wire, requirements?: readonly WireRequirement[]): Origin {
+  const { id, targetKind, targetId, who, endsAt, level, ops } = wire;
+  // An ordinary Wire keeps the form that stored approvals name.
+  const all = requirements ? { id, targetKind, targetId, who, endsAt, level, ops, requirements } : wire;
+  return { id, targetKind, targetId, who, endsAt, revision: fingerprint(id, all) };
 }
 
 export function grantStatus(ordinary: Graph, spec: AskSpec, now: number): OpOutput<"ask.read">["grants"] {
@@ -1477,7 +1586,7 @@ export function grantStatus(ordinary: Graph, spec: AskSpec, now: number): OpOutp
     const id = origin.id as WireId;
     const current = graph.wires.get(id);
     if (!current) continue;
-    if (combinedRequirements(graph, id) || grantOrigin(current).revision !== origin.revision)
+    if (grantOrigin(current, combinedRequirements(ordinary, id)).revision !== origin.revision)
       changed.push(id);
     else if (isActive(current, now)) {
       active.push(id);
@@ -1558,7 +1667,7 @@ export function decisionDetails(
   const mine = viewer !== undefined && viewer === spec.answer?.by;
   const privileged =
     viewer !== undefined &&
-    (viewer !== ask.caller || (requestedGrant(spec) !== undefined && answersAsk(graph, ask, viewer, now))) &&
+    (viewer !== ask.caller || (requestedGrant(spec) !== undefined && readsAsk(graph, ask, viewer, now))) &&
     // The request of a new app names the other apps of its repository.
     [
       ...spec.requirements,
@@ -1578,8 +1687,7 @@ export function decisionDetails(
   const decides =
     viewer !== undefined &&
     (mine ||
-      ((viewer !== ask.caller || requestedGrant(spec) !== undefined) &&
-        answersAsk(graph, ask, viewer, now)) ||
+      ((viewer !== ask.caller || requestedGrant(spec) !== undefined) && readsAsk(graph, ask, viewer, now)) ||
       (privileged && holdsTopRoom(graph, viewer, READ_MAP, now)));
   const full = decisionOf(withKnownRepo(graph, spec));
   const lines = full.lines.filter(({ kind }) => (isInputLine(kind) ? decides : privileged));

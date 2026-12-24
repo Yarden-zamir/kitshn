@@ -5981,7 +5981,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     );
 
     it("ask nobody while the machine cannot compare them", async () => {
-      const { send: deploys, close } = await sender("4.10.0");
+      const { send: deploys, close } = await sender("4.11.0");
       try {
         const before = await asked();
         for (const deploy of Object.values(deploys)) {

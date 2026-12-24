@@ -267,6 +267,8 @@ export interface AskView {
   readonly requested: Duration;
   /** The approval must go through the passkey route (K-1723). */
   readonly needsPasskey: boolean;
+  /** Why this viewer cannot approve it, although they can deny it. */
+  readonly cannotApprove?: string;
   readonly expiresAt: number;
   readonly state: AskState;
   /** The `runsOn` of the deploy as text, such as `Docker`; null: the Ask does not pick a machine. */

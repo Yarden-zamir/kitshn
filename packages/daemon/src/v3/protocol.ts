@@ -8,6 +8,7 @@ import {
   TUNNEL_STATES,
   COMMIT_SHA,
   COMPOSE_HOST_ACCESS_MAX,
+  COPY_NAME,
   DAEMON_VERIFIERS,
   DEPLOY_SLOTS,
   DEPLOY_STRATEGIES,
@@ -69,11 +70,14 @@ import { Schema } from "effect";
  * Minor 4.10 adds the receipt of an update: the daemon says at once that it has the `update` job (`jobProgress` with
  * `updateVersion`), and the Worker counts it as sent only then (`speaksUpdateReceipt`).
  *
- * Minor 4.11 compares the files of a bundle with the digest in its request (`files` of a deploy, core/src/bundle.ts).
+ * Minor 4.11 adds the copies of kitshn on a machine: the Worker sends `copies.ready` only to the chosen machine, and
+ * nobody can choose one with an older daemon (`speaksCopies`).
+ *
+ * Minor 4.12 compares the files of a bundle with the digest in its request (`files` of a deploy, core/src/bundle.ts).
  * The Worker asks nobody to approve a deploy for an older daemon, which would build whatever arrives
  * (`speaksBundleFiles`).
  */
-export const V3_PROTOCOL = "4.11.0";
+export const V3_PROTOCOL = "4.12.0";
 /** The `installation` of a machine that joined before its daemon named one. */
 export const FIRST_INSTALLATION = "first";
 /** 4.8 validates the identity projection across the entire lease, including future views. */
@@ -122,8 +126,11 @@ export const speaksEventFiles = (protocol: string) => atLeast(protocol, 4, 9);
 /** Whether a daemon that named `protocol` says that it has an `update` job (4.10 or later). */
 export const speaksUpdateReceipt = (protocol: string) => atLeast(protocol, 4, 10);
 
-/** Whether a daemon that named `protocol` compares the files of a bundle with its request (4.11 or later). */
-export const speaksBundleFiles = (protocol: string) => atLeast(protocol, 4, 11);
+/** Whether a daemon that named `protocol` keeps the copies of kitshn when an owner chose it (4.11 or later). */
+export const speaksCopies = (protocol: string) => atLeast(protocol, 4, 11);
+
+/** Whether a daemon that named `protocol` compares the files of a bundle with its request (4.12 or later). */
+export const speaksBundleFiles = (protocol: string) => atLeast(protocol, 4, 12);
 
 export const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 /**
@@ -849,6 +856,8 @@ export const WorkerMessage = Schema.Union([
   Schema.Struct({ type: Schema.Literal("pong") }),
   /** Protocol 4.2: offline drops wait in `/connect/drops` for this machine, so the daemon pulls them now. */
   Schema.Struct({ type: Schema.Literal("drops.ready") }),
+  /** Protocol 4.11: `/connect/copies` has copies of kitshn for this machine, so the daemon looks what it lacks. */
+  Schema.Struct({ type: Schema.Literal("copies.ready") }),
   /** Capability 5: the opaque desired state of one plugin on this machine, or of the plugin on every machine. */
   Schema.Struct({
     type: Schema.Literal("state"),
@@ -1037,6 +1046,8 @@ export const WaitingUpdate = Schema.Struct({
   ).check(Schema.isMaxLength(OPEN_MAX)),
 });
 export type WaitingUpdate = typeof WaitingUpdate.Type;
+/** The Worker keeps the folder with the connection, where space is short. A daemon leaves out a longer one. */
+export const MAX_COPIES_FOLDER = 512;
 /** Messages from the daemon to the Worker. */
 export const DaemonV3Message = Schema.Union([
   Schema.Struct({
@@ -1046,6 +1057,17 @@ export const DaemonV3Message = Schema.Union([
     singleMs: Schema.optionalKey(Elapsed),
     /** null: no update waits. An older daemon leaves it out. */
     update: Schema.optionalKey(Schema.NullOr(WaitingUpdate)),
+    /**
+     * Protocol 4.11: what the last look for copies of kitshn found (copies.ts). `newest` and `folder` stand here only when
+     * the daemon could read its folder. `problem`: why the newest copy of kitshn is not there.
+     */
+    copies: Schema.optionalKey(
+      Schema.Struct({
+        newest: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isPattern(COPY_NAME)))),
+        folder: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(MAX_COPIES_FOLDER))),
+        problem: Schema.NullOr(Schema.String.check(Schema.isPattern(/^[a-z-]{1,40}$/))),
+      }),
+    ),
   }),
   Schema.Struct({ type: Schema.Literal("answer"), signature: Text, protocol: Text }),
   Schema.Struct({

@@ -31,6 +31,7 @@ export const receiptOperations: ReadonlySet<string> = new Set([
   "client.revoke",
   "clipboard.clear",
   "clipboard.write",
+  "copies.keep_on",
   "copies.make",
   "deliveries.cancel",
   "deliveries.replay",

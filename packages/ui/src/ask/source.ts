@@ -177,6 +177,7 @@ export function toAskView(ask: Review): AskView {
     intent: ask.intent,
     requested: view.requested,
     needsPasskey: ask.needsPasskey,
+    ...(ask.cannotApprove && { cannotApprove: ask.cannotApprove }),
     expiresAt: ask.expiresAt,
     state: stateOf(ask, view),
     placeRunsOn: ask.placeRunsOn,

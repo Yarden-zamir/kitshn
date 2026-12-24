@@ -833,6 +833,33 @@ describe("/connect metrics and health (protocol 4.1)", () => {
   });
 });
 
+describe("/connect copies of kitshn (protocol 4.11)", () => {
+  it("looks for copies on each copies.ready and never by itself, and says what it found with the session health", async () => {
+    let looks = 0;
+    const current = await setup({ extra: { copies: { ready: () => void (looks += 1) } } });
+    await handshake(current.worker);
+    expect(looks).toBe(0);
+    current.worker.send({ type: "copies.ready" });
+    await until(() => looks === 1, "a look on copies.ready");
+    const newest = "2026-12-22T03-00-00-000Z-daily.json";
+    for (const copies of [
+      { newest, folder: "~/copies", problem: null },
+      { newest: null, folder: "~/copies", problem: "disk-full" },
+      { problem: "folder" },
+    ]) {
+      const message = { type: "session-health", sample: { state: "ready", observedAt: 1 }, copies };
+      expect(decodeDaemonMessage(message)).toEqual(message);
+    }
+    for (const copies of [
+      { newest: "../x", problem: null },
+      { newest, problem: "Full disk!" },
+    ])
+      expect(() =>
+        decodeDaemonMessage({ type: "session-health", sample: { state: "ready", observedAt: 1 }, copies }),
+      ).toThrow();
+  });
+});
+
 describe("/connect offline drops (protocol 4.2)", () => {
   it("pulls on accepted by a Worker of 4.2 and on each drops.ready, never from an older Worker", async () => {
     let pulls = 0;

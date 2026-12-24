@@ -597,7 +597,7 @@ it("keeps explicit passkey grants narrow and refuses an edit that would lose the
       wires: [
         {
           requirements: [
-            { kind: "approval", memberId: "sam" },
+            { kind: "approval", memberId: "sam", self: true },
             { kind: "verification", methods: ["access-passkey"], maxAgeMs: null },
           ],
         },

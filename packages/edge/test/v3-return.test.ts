@@ -1,5 +1,5 @@
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
-import { KITSHN_ROOM_ID, REQUEST_HEADER } from "@kitshn/core";
+import { KITSHN_ROOM_ID, REQUEST_HEADER, type CardId } from "@kitshn/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as store from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
@@ -420,6 +420,59 @@ it("in another account says which machines connect again and which Sites have no
   expect(await inside(object, (sql) => rights(sql))).toEqual(before);
 });
 
+/** The ID of an installation, and the machine that keeps its copies. */
+const keepsCopies = (sql: SqlStorage, installation: string) => {
+  store.putMeta(sql, "installation_id", installation);
+  store.putMeta(
+    sql,
+    "copies_machine",
+    JSON.stringify({ cardId: "box", computer: "computer-of-box", clientId: `client-box-${OLD}` }),
+  );
+};
+
+it("goes on in its folder on the same machine after Resume, and an empty new kitshn makes its own ID", async () => {
+  const { bytes } = await fullCopy(false, undefined, (sql) => keepsCopies(sql, "the-id"));
+  const object = crypto.randomUUID();
+  await install(bytes);
+  expect(await status(object)).toEqual(DONE);
+  await quiet(object);
+  const serves = (clientId: string) =>
+    runInDurableObject(stub(object), (instance) => instance["copies"].servesMachine(clientId));
+  /** The computer joins again, so its card has another login, and then it connects. */
+  const joins = (clientId: string, computer: string) =>
+    runInDurableObject(stub(object), (instance, { storage: { sql } }) => {
+      const box = store.getCard(sql, "box")!;
+      const machine = { ...(box.capabilities.place!.config["machine"] as object), clientId };
+      const key = { kind: "public", publicKey: "k", fingerprint: "f" };
+      const config = { ...box.capabilities.place!.config, machine: { ...machine, key } };
+      store.putCard(sql, {
+        ...box,
+        capabilities: { ...box.capabilities, place: { ...box.capabilities.place!, config } },
+      });
+      instance["copies"].machineConnected("box" as CardId, computer);
+    });
+  await joins("client-again", "computer-of-box");
+  expect(await serves("client-again")).toBe(false);
+  await resume(object);
+  expect(await serves("client-again")).toBe(true);
+  await joins("client-other", "another-computer");
+  expect(await serves("client-other")).toBe(false);
+  expect(await inside(object, (sql) => store.getMeta(sql, "installation_id"))).toBe("the-id");
+
+  Object.assign(testInstaller, { asked: undefined, owners: [] });
+  const own = await Promise.all(
+    [crypto.randomUUID(), crypto.randomUUID()].map((name) =>
+      runInDurableObject(stub(name), async (instance, { storage: { sql } }) => {
+        await instance["copies"].daily(COPIED_AT);
+        return store.getMeta(sql, "installation_id");
+      }),
+    ),
+  );
+  expect(own[0]).toMatch(/^[0-9a-f-]{36}$/);
+  expect(own[1]).toMatch(/^[0-9a-f-]{36}$/);
+  expect(own[0]).not.toBe(own[1]);
+});
+
 describe("the owners that the installer names", () => {
   it("become owners when the copy does not know them, or knows them as a guest", async () => {
     const { bytes } = await fullCopy();
@@ -821,6 +874,7 @@ describe("a kitshn with data", () => {
     const { object } = await running();
     const older = await fullCopy(false, undefined, (sql) => {
       store.putLayout(sql, "map", { zoom: 9 });
+      keepsCopies(sql, "the-id-of-then");
       store.putCard(
         sql,
         card("cut", {
@@ -834,6 +888,9 @@ describe("a kitshn with data", () => {
       );
     });
     await inside(object, (sql) => {
+      // An owner stopped it since.
+      store.putMeta(sql, "installation_id", "the-id-of-now");
+      store.deleteMeta(sql, "copies_machine");
       // A computer that connected again after the copy, and a machine that joined after it.
       sql.exec(
         "UPDATE card_capabilities SET config = json_set(config, '$.machine.clientId', 'client-new') WHERE card_id = 'box' AND capability = 'place'",
@@ -870,6 +927,9 @@ describe("a kitshn with data", () => {
       // The reconciler finds what was made after the copy, and the alarm ends the credentials of the lost machine.
       expect(store.getCfObject(sql, "access_app", "later:later.example.com")?.applied).toHaveProperty("id");
       expect(store.getSecret(sql, "ssh-ca")).toBe("the-ca");
+      // The same installation, and no copy goes where no owner wants it any more.
+      expect(store.getMeta(sql, "installation_id")).toBe("the-id-of-now");
+      expect(store.getMeta(sql, "copies_machine")).toBeNull();
     });
     await vi.waitFor(async () =>
       expect(await runInDurableObject(stub(object), (instance) => instance.account.calls)).toEqual(
@@ -1322,7 +1382,7 @@ describe("a kitshn in which nobody did anything yet", () => {
     const object = await visited();
     await inside(object, (sql) => store.putLayout(sql, "map", { zoom: 7 }));
     expect(await status(object)).toEqual({ state: "empty", code: null });
-    await install((await fullCopy()).bytes);
+    await install((await fullCopy(false, undefined, (sql) => keepsCopies(sql, "the-id"))).bytes);
     await evictDurableObject(stub(object));
     expect(await status(object)).toEqual(DONE);
     await quiet(object);
@@ -1334,6 +1394,16 @@ describe("a kitshn in which nobody did anything yet", () => {
     );
     const layout = (await openCopy(saved, OWN_KEY)).tables["ui_layout"]!.rows;
     expect(JSON.stringify(layout)).toContain('zoom\\":7');
+    // It is the state of another kitshn, so the machine never gets it into the folder of the one that came back.
+    await resume(object);
+    await runInDurableObject(stub(object), async (instance) => {
+      const names = async () =>
+        (await instance["copies"].forMachine(`client-box-${OLD}`))!.copies.map(({ name }) => name);
+      const own = await names();
+      expect(own).not.toContain(before);
+      await instance["copies"].daily(Date.now() + 1000);
+      expect(await names()).toEqual([expect.stringMatching(/-daily\.json$/), ...own]);
+    });
   });
 
   it("waits for the storage when it cannot keep that copy", async () => {

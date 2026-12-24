@@ -1,6 +1,7 @@
 // K-621: who serves a named pipe, and who this process is, as Windows account SIDs. Node has no call for either, so
 // they go through `bun:ffi` to kernel32 and advapi32. Windows only; nothing loads the DLLs on another platform.
 import { FFIType, dlopen, ptr, read } from "bun:ffi";
+import { spawnSync } from "node:child_process";
 const TOKEN_QUERY = 0x0008;
 const TOKEN_USER = 1;
 type Calls = ReturnType<typeof load>;
@@ -69,3 +70,20 @@ function sidOf(process: bigint): string | null {
 
 /** K-623: the account SID of this process. */
 export const ownSid = (): string | null => sidOf(windows().GetCurrentProcess());
+
+/**
+ * K-623: Windows ignores file modes, so only the user and SYSTEM get the folder and what comes into it, with no
+ * inherited access. SIDs, not names: SYSTEM has another name in some languages, and a bare user name can match a domain
+ * account.
+ */
+export function onlyForThisUser(folder: string): void {
+  const sid = ownSid();
+  if (sid === null) throw new Error("kitshn cannot read the SID of this Windows account (K-623).");
+  const grant = spawnSync(
+    "icacls",
+    [folder, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`, "/grant:r", "*S-1-5-18:(OI)(CI)F"],
+    { encoding: "utf8", windowsHide: true },
+  );
+  if (grant.status !== 0)
+    throw new Error(`icacls could not protect ${folder}: ${grant.stdout}${grant.stderr}`);
+}

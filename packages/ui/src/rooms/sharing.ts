@@ -1,4 +1,5 @@
 import {
+  approverText,
   canonicalJson,
   distinctName,
   type BuiltinOutput,
@@ -51,11 +52,12 @@ export const lifetime = (endsAt: number | null) =>
       }).format(endsAt);
 export function conditions(
   graph: Graph,
-  wire: Pick<Lookup["wires"][number], "ops" | "asks" | "endsAt" | "needsPasskey">,
+  wire: Pick<Lookup["wires"][number], "ops" | "asks" | "endsAt" | "needsPasskey"> &
+    Partial<Pick<Wire, "self">>,
 ) {
   return [
     wire.ops?.join(", "),
-    wire.asks && "Approval by " + nameOf(graph, wire.asks),
+    wire.asks && "Approval by " + approverText(nameOf(graph, wire.asks), wire.self),
     wire.needsPasskey && "Passkey",
     lifetime(wire.endsAt),
   ]

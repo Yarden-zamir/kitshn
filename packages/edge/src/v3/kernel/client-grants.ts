@@ -508,7 +508,7 @@ function apply(sql: SqlStorage, graph: Graph, c: Connection, writer: Writer, now
   for (const w of created) writer.wire(w.id, w);
   c.state = "approved";
   save(sql, c);
-  return created.map(grantOrigin);
+  return created.map((wire) => grantOrigin(wire));
 }
 
 // A map edit can remove a consent Wire or its Member independently of client.revoke.

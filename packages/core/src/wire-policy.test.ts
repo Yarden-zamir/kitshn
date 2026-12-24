@@ -20,7 +20,7 @@ import {
   type WireRequirement,
 } from "./wire-requirements.ts";
 
-const approval = (id: string) => ({ kind: "approval", memberId: M(id) }) as const;
+const approval = (id: string, self = true) => ({ kind: "approval", memberId: M(id), self }) as const;
 const verify = (maxAgeMs: number | null = null, ...methods: string[]): VerificationRow => ({
   kind: "verification",
   methods: methods.length ? methods : ["access-passkey", "trusted-device"],

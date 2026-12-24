@@ -3,7 +3,7 @@ import { leaf, M } from "./testkit.ts";
 import { ACCESS_WINDOW_MS, type WireRequirement } from "./wire-requirements.ts";
 import { describeOperations, describeRequirements, distinctName } from "./wire-text.ts";
 
-const approval = (id: string) => ({ kind: "approval", memberId: M(id) }) as const;
+const approval = (id: string, self = true) => ({ kind: "approval", memberId: M(id), self }) as const;
 const describe = (requirements: readonly WireRequirement[], methods?: []) =>
   describeRequirements({ requirements }, ACCESS_WINDOW_MS, (id) => id.toUpperCase(), methods);
 

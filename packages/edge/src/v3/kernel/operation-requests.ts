@@ -13,9 +13,7 @@ import {
   type VerificationMethod,
   line,
   type AskLine,
-  refusalLine,
-  refusalText,
-  type Refusal,
+  refusalSentence,
 } from "@kitshn/core";
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { identityEnabled } from "../db/store.ts";
@@ -237,7 +235,6 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
 }
 
 /** An operation answers with one text, and these reasons name nobody. */
-const sentence = (refusal: Refusal) => refusalLine(refusalText(refusal, () => null));
 
 /** For answer, inbox and maintenance. These contexts can never execute an originating call. */
 export function operationKernel(hooks: OperationHooks): Kernel {
@@ -316,7 +313,7 @@ export function runOperationRequest(
           ok: false,
           error: {
             code: "refused",
-            message: sentence(
+            message: refusalSentence(
               outcome.state === "refused"
                 ? { reason: decisionReasons[outcome.reason] }
                 : { reason: "request-closed", state: outcome.state },
@@ -328,9 +325,9 @@ export function runOperationRequest(
     });
   } catch (error) {
     if (error instanceof LegacyApproval) return;
-    if (error instanceof Refused) throw new OpFailure("refused", sentence(error.refusal));
+    if (error instanceof Refused) throw new OpFailure("refused", refusalSentence(error.refusal));
     if (error instanceof Error && error.message === "Request unavailable")
-      throw new OpFailure("refused", sentence({ reason: "request-gone" }));
+      throw new OpFailure("refused", refusalSentence({ reason: "request-gone" }));
     throw error;
   }
 }

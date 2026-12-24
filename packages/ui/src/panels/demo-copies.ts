@@ -1,5 +1,5 @@
 // The copies of `?demo=1`. `&copies=<state>` shows one of `COPY_STATES`, such as `/?demo=1&copies=failed`.
-import type { CopiesSource, StoredCopy } from "./copies.ts";
+import type { CopiesSource, MachineToChoose, StoredCopy } from "./copies.ts";
 import { REFUSED_INSTALLATION, type InstallationRead } from "./source.ts";
 
 const HOUR = 60 * 60_000;
@@ -21,6 +21,11 @@ export const COPY_STATES = [
   "many",
   "slow",
   "not-now",
+  "machine",
+  "machine-offline",
+  "machine-behind",
+  "machine-other",
+  "no-machines",
 ] as const;
 export type CopyState = (typeof COPY_STATES)[number];
 
@@ -28,6 +33,24 @@ const stateOf = (): CopyState => {
   const asked = new URLSearchParams(window.location.search).get("copies");
   return COPY_STATES.find((state) => state === asked) ?? "normal";
 };
+
+/** The machines of the demo that the dialog lists. */
+const MACHINES: readonly MachineToChoose[] = [
+  {
+    cardId: "studio",
+    name: "studio",
+    cannot: null,
+    readers: [
+      { name: "Dana", kind: "member", asks: false },
+      { name: "family", kind: "group", asks: false },
+      { name: "claude-laptop", kind: "member", asks: true },
+    ],
+  },
+  { cardId: "attic", name: "attic", cannot: null, readers: [{ name: "Dana", kind: "member", asks: false }] },
+  { cardId: "vps", name: "vps", cannot: "old-program", readers: [] },
+  { cardId: "pi", name: "pi", cannot: "offline", readers: [] },
+];
+const FOLDER = "~/Library/Application Support/kitshn-copies/5f0c2a4e-8d1b-4c7a-9e21-3b6f7d90c1aa";
 
 const SLOW_MS = 6_000;
 
@@ -68,6 +91,19 @@ export function demoCopies(wait: () => Promise<unknown>, state: CopyState = stat
         beforeUpdate: state === "update-failed",
         message: state === "failed" ? "The storage refused the copy." : "It did not reach the storage.",
       };
+  let machine: Copies["machine"] = !state.startsWith("machine")
+    ? null
+    : {
+        cardId: "studio",
+        name: "studio",
+        online: state !== "machine-offline",
+        looked: true,
+        folder: FOLDER,
+        newest: night(state === "machine" ? 0 : 3),
+        lacksSince: state === "machine" ? null : night(2),
+        problem:
+          state === "machine-behind" ? "disk-full" : state === "machine-other" ? "other-computer" : null,
+      };
   const work = async () => {
     await wait();
     if (state === "slow") await new Promise((done) => setTimeout(done, SLOW_MS));
@@ -101,6 +137,26 @@ export function demoCopies(wait: () => Promise<unknown>, state: CopyState = stat
       keySeen = true;
       return "demo-only-not-a-real-key-0123456789abcdefghi=";
     },
+    async machines() {
+      await wait();
+      return state === "no-machines" ? [] : MACHINES;
+    },
+    async keepOn(cardId) {
+      await work();
+      const chosen = MACHINES.find((each) => each.cardId === cardId);
+      machine = chosen
+        ? {
+            cardId: chosen.cardId,
+            name: chosen.name,
+            online: true,
+            looked: false,
+            folder: null,
+            newest: null,
+            lacksSince: copies[0]?.at ?? null,
+            problem: null,
+          }
+        : null;
+    },
   };
   return {
     source,
@@ -118,6 +174,7 @@ export function demoCopies(wait: () => Promise<unknown>, state: CopyState = stat
           : null,
         problem,
         keySeen,
+        machine,
       };
     },
   };

@@ -91,6 +91,11 @@ const COPIES: Readonly<Record<CopyState, true>> = {
   many: true,
   slow: true,
   "not-now": true,
+  machine: true,
+  "machine-offline": true,
+  "machine-behind": true,
+  "machine-other": true,
+  "no-machines": true,
 };
 /** Every state of kitshn after it came back from a copy that the demo has. */
 const RETURNS: Readonly<Record<ReturnState, true>> = {
@@ -797,6 +802,13 @@ const CHECKS: readonly Check[] = [
       }
     },
   })),
+  map("copies-choose", async (page) => {
+    const copies = (await openPanel(page, "Settings")).getByRole("region", { name: "Copies" });
+    await copies.getByRole("button", { name: "Choose a machine" }).click();
+    const dialog = page.getByRole("dialog", { name: "Keep the copies on a machine" });
+    await dialog.getByRole("button", { name: "studio", exact: true }).click();
+    await dialog.getByText("studio keeps the last 14 copies.").waitFor();
+  }),
   ...Object.keys(RETURNS).map((state): Check => ({
     name: `returned-${state}`,
     path: `?demo=1&returned=${state}`,

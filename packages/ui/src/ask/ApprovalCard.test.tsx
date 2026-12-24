@@ -203,6 +203,17 @@ describe("ApprovalCard", () => {
     expect(screen.getByRole("group", { name: "Your decision" }).textContent).toContain("Passkey");
   });
 
+  it("offers no Approve to a person who cannot give it, says why, and still lets them deny", () => {
+    const cannotApprove = "A request of your own needs you, not this app.";
+    const onAnswer = renderCard(makeAsk({ needsPasskey: true, cannotApprove }));
+    const bar = screen.getByRole("group", { name: "Your decision" });
+    expect(bar.textContent).toContain(cannotApprove);
+    expect(bar.textContent).not.toContain("Passkey");
+    for (const name of [/^Approve/, "1 hour"]) expect(screen.queryByRole("button", { name })).toBeNull();
+    press("Deny");
+    expect(onAnswer).toHaveBeenCalledWith({ askId: "ask-1", answer: "deny" });
+  });
+
   it("says that an Ask expired where the buttons were", () => {
     renderCard(makeAsk({ expiresAt: NOW - 1 }));
     expect(screen.getByRole("status").textContent).toContain("EXPIRED");

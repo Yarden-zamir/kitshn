@@ -149,7 +149,7 @@ export function approverAgain(
   );
   const calls = machines ? machines.map((machine) => [...requirements, machine]) : [requirements];
   const canApprove = (approverId: MemberId) =>
-    canAnswer(graph, loginsOf(graph, approverId), { caller: memberId, approverId }, calls, now);
+    canAnswer(graph, loginsOf(graph, approverId), { caller: memberId, passkey, approverId }, calls, now);
   const order = named.includes(earlier) ? [earlier, ...named] : [...named, earlier];
   return [...new Set(order)].find(canApprove) ?? null;
 }
@@ -223,7 +223,7 @@ export function newAppVerdict(
   const pick = (approvers: readonly MemberId[], owner: boolean) => {
     const able = approvers.filter((approverId) => {
       const logins = loginsOf(graph, approverId).filter((id) => !owner || isPerson(graph, id));
-      return canAnswer(graph, logins, { caller, approverId }, calls, now);
+      return canAnswer(graph, logins, { caller, passkey: false, approverId }, calls, now);
     });
     return able.length === 0
       ? { refused: owner ? ("nobody" as const) : ("named" as const) }

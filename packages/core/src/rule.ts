@@ -24,13 +24,12 @@ import {
   type WireId,
 } from "./model.ts";
 import type { OpInput, OpName } from "./ops.ts";
-import { mayHoldDuty } from "./guest.ts";
 import { rulesOf } from "./capability-rules.ts";
-import { coversScope, isApprover, ruleScope } from "./rule-scope.ts";
+import { askable, coversScope, isApprover, ruleScope } from "./rule-scope.ts";
 import { preservesRequirements } from "./wire-requirements.ts";
 import { organizeRequirements } from "./organize.ts";
 
-export { covers, coversScope } from "./rule-scope.ts";
+export { covers, coversScope, mayAskThemselves } from "./rule-scope.ts";
 
 /** One `(target, level, op)` that a call needs. `op: null` asks for the full level, so only `ops: null` Wires cover it. */
 export type Requirement = Target & { readonly level: Level; readonly op: string | null };
@@ -62,7 +61,7 @@ export type Refuse =
       /** The same call with a passkey session would not refuse: the client retries on `/op/passkey/*`. */
       readonly passkeyHelps: boolean;
     }
-  | { readonly verdict: "refuse"; readonly reason: "not-approver" }
+  | { readonly verdict: "refuse"; readonly reason: "not-an-approver" }
   | { readonly verdict: "refuse"; readonly reason: "approver-lacks-level" | "grant-above-approver" }
   | { readonly verdict: "refuse"; readonly reason: "grant-above-caller" };
 
@@ -151,14 +150,14 @@ export function evaluateRule(graph: Graph, request: CallRequest, now: number): R
   const pending: { requirement: Requirement; approvers: MemberId[] }[] = [];
   const missing: Missing[] = [];
 
-  const candidates = ruleScope(graph, request.requirements, now, request.passkey).candidates(request.caller);
-  for (const [i, mine] of candidates.entries()) {
+  for (const [i, asks] of askable(graph, request, now).entries()) {
+    if (asks === null) continue;
     const requirement = request.requirements[i]!;
-    if (mine.some((grant) => grant.asks === null)) continue;
     // An approver with nobody who can answer does not count.
-    const approvers = [...new Set(mine.flatMap((grant) => (grant.asks === null ? [] : [grant.asks])))].filter(
-      (approver) =>
-        [...leavesOf(graph, approver)].some((id) => id === request.caller || mayHoldDuty(getLeaf(graph, id))),
+    const approvers = [...asks.keys()].filter((approver) =>
+      [...leavesOf(graph, approver)].some((id) =>
+        isApprover(graph, id, approver, request.caller, asks.get(approver)!),
+      ),
     );
     if (approvers.length > 0) pending.push({ requirement, approvers });
     else missing.push({ requirement, conferredBy: conferringWires(graph, requirement, now) });
@@ -244,6 +243,8 @@ export interface AnswerRequest {
   readonly passkey: boolean;
   readonly ask: {
     readonly caller: MemberId;
+    /** Whether the caller had a passkey login when they asked. A share that needs one lets nobody else ask. */
+    readonly passkey: boolean;
     /** The `asks` Member of the Wire that made the Ask. */
     readonly approverId: MemberId;
     /** A one-use request to create a specific Wire on the approver's authority. */
@@ -254,6 +255,18 @@ export interface AnswerRequest {
   readonly grant: GrantShape | null;
 }
 
+/** Whether the shares that this caller asked through let them give the approval themselves. */
+export const allowsOwnRequest = (graph: Graph, ask: AnswerRequest["ask"], now: number): boolean =>
+  askable(graph, ask, now).every((asks) => asks?.get(ask.approverId) !== false);
+
+/** Whether this leaf may give the approval, before its own access counts. Who may not can still deny. */
+export const mayApprove = (
+  graph: Graph,
+  approver: MemberId,
+  ask: AnswerRequest["ask"],
+  now: number,
+): boolean => isApprover(graph, approver, ask.approverId, ask.caller, allowsOwnRequest(graph, ask, now));
+
 /**
  * Run or Refuse for an answer to an Ask. Guardrail 2: an answer never asks again, so the approver needs a Wire that
  * runs the call at once, and cannot grant more than they hold (`holdsGrant`). That also lets a caller approve their own
@@ -262,8 +275,8 @@ export interface AnswerRequest {
 export function evaluateAnswer(graph: Graph, request: AnswerRequest, now: number): Run | Refuse {
   getLeaf(graph, request.approver);
   if (!callerLeaves(graph, request.ask.caller).size) return refuseWithoutHints(request.ask.requirements);
-  if (!isApprover(graph, request.approver, request.ask.approverId, request.ask.caller))
-    return { verdict: "refuse", reason: "not-approver" };
+  if (!mayApprove(graph, request.approver, request.ask, now))
+    return { verdict: "refuse", reason: "not-an-approver" };
   const scope = ruleScope(graph, request.ask.requirements, now, request.passkey);
   if (!scope.canRun(request.approver, (grant) => grant.asks === null))
     return { verdict: "refuse", reason: "approver-lacks-level" };

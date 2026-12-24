@@ -17,7 +17,7 @@ import type { V3Env } from "../src/v3/worker.ts";
 
 const app = onCard("app");
 const call: Call = { op: "files.read", argsHash: "input-hmac" };
-const approval = (memberId: string) => ({ kind: "approval", memberId: M(memberId) }) as const;
+const approval = (memberId: string) => ({ kind: "approval", memberId: M(memberId), self: true }) as const;
 const verify = { kind: "verification", methods: ["access-passkey"], maxAgeMs: null } as const;
 const check = {
   kind: "signed-check",
