@@ -4,6 +4,7 @@ import {
   asTarget,
   combinedOperations,
   coversScope,
+  deployOperations,
   effectiveAudience,
   EVERYONE_MEMBER_ID,
   heldWireLimit,
@@ -49,7 +50,7 @@ export function limitedShare(
   if (!identitySwitchedOn(sql)) return refusalSentence({ reason: "share-is-off" });
   if (share) return shareLimit(sql, caller, share, [...held] as WireId[], now);
   // A deploy asks by itself, so this share is not why it was refused.
-  if (needs.every(({ op }) => op === "release.deploy")) return null;
+  if (needs.every(({ op }) => deployOperations.some((each) => each === op))) return null;
   if (needs.every(({ op }) => combinedOperations.some((each) => each === op)))
     return refusalSentence({ reason: "ask-in-map" });
   const limit = heldWireLimit(
