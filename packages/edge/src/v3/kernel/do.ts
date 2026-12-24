@@ -3147,8 +3147,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     try {
       // Schedules and the daily copy wait for this, so a bucket that hangs holds them up for seconds only.
       const { bytes, ...parts } = await measureBucket({ list: (options) => within(bucket.list(options)) });
-      store.putMeta(sql, BUCKET_BYTES_KEY, String(bytes));
-      store.putMeta(sql, BUCKET_PARTS_KEY, JSON.stringify(parts));
+      // The backups subtract a part from the size, so both come from one day.
+      this.ctx.storage.transactionSync(() => {
+        store.putMeta(sql, BUCKET_BYTES_KEY, String(bytes));
+        store.putMeta(sql, BUCKET_PARTS_KEY, JSON.stringify(parts));
+      });
     } catch (error) {
       // The last measure stays, so the guard of the backups still has a size.
       console.error("v3 the size of the bucket (K-1818) was not measured", error);

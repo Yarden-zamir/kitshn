@@ -52,6 +52,7 @@ import {
   workloadDriver,
   capabilityConfig,
   previewOf,
+  newStarts,
   recipeStartSaid,
   externalCapability,
   runtimeCapability,
@@ -897,6 +898,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           uploads: Schema.optionalKey(
             Schema.Array(RecipeSubscription).check(Schema.isMaxLength(MAX_SUBSCRIPTIONS_PER_MEMBER)),
           ),
+          /** Whoever may use the new Site can upload to it, and its recipe limits no sum. Only that page reads it too. */
+          unlimitedUploads: Schema.optionalKey(Schema.Boolean),
           releaseDigest: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
           /**
            * `lan`: the app gets no Cloudflare DNS record, Tunnel route or Access application, even on a machine with
@@ -1176,10 +1179,29 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           // Its approver may still change the Wires and the Room, so the page says this whoever may upload now.
           const starts = (input.uploads ?? []).filter(
             ({ on, where: { subject = cardId } }) =>
-              on === "site.uploaded" && (typeof subject !== "string" || subject === cardId),
+              // A Site on a machine sends no event.
+              onEdge && on === "site.uploaded" && (typeof subject !== "string" || subject === cardId),
           );
-          const startsSaid = ({ machine }: AskNames) =>
-            [...new Set(starts.map((each) => recipeStartSaid(each, machine).text))].map(line.decides);
+          /** What uploads start, and that strangers can fill the Site with these Wires or through its Room. */
+          const uploadsSaid = (wires: readonly ApprovedWire[]) => (names: AskNames) => {
+            const who = wires.flatMap(({ who, level, ops, needsPasskey, asks }) =>
+              "memberId" in who && level !== "view" && ops === null && !needsPasskey && asks === null
+                ? [who.memberId]
+                : [],
+            );
+            return [
+              ...[...new Set(starts.map((each) => recipeStartSaid(each, names.machine).text))].map(
+                line.decides,
+              ),
+              ...(input.unlimitedUploads === true
+                ? newStarts({ newSite: { cardId, roomId, onEdge, who } }, names)
+                : []),
+            ];
+          };
+          const suggestedUploads =
+            input.driver === "site" && (starts.length > 0 || input.unlimitedUploads === true)
+              ? { inputs: uploadsSaid(defaultWires(suggestion.wires)) }
+              : {};
           const candidates = onEdge ? [] : fittingPlaces(graph, criteria, config.machineStatus);
           const placeNeed = (id: CardId): Requirement =>
             hostAccess.length > 0
@@ -1451,7 +1473,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   ...(suggestsSignedIn(suggestion.wires.filter(({ index }) => given.has(index)))
                     ? [SIGNED_IN_LINE]
                     : []),
-                  ...startsSaid(names),
+                  ...uploadsSaid(made.wires)(names),
                 ],
               },
               () => {
@@ -1478,7 +1500,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ...(app ? { app } : {}),
               bind,
               ...(suggestsSignedIn(suggestion.wires) ? { lines: [SIGNED_IN_LINE] } : {}),
-              ...(input.driver === "site" && starts.length > 0 ? { inputs: startsSaid } : {}),
+              ...suggestedUploads,
               deferUse: true,
               ...(caller.noAsk ? { noAsk: true } : {}),
               now,
@@ -1500,6 +1522,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               after: FIRST_DEPLOY,
               askable: zoneNeeds,
               placeCriteria: criteria,
+              ...suggestedUploads,
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
               first: {

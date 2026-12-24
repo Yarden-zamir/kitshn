@@ -7,6 +7,7 @@ import {
   exportSessionJwk,
   jwkThumbprint,
   newSessionKey,
+  openUploads,
   proveSession,
   type MemberId,
   type RequestView,
@@ -21,6 +22,7 @@ import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { addMemberEdge, putCard, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
@@ -481,6 +483,12 @@ async function fixture(state: DurableObjectState) {
         ).toMatchObject({ ok: true });
       return askId!;
     },
+    /** What the page of one person says. */
+    asks: () =>
+      sql
+        .exec<{ id: string; spec: string }>("SELECT id, spec FROM asks")
+        .toArray()
+        .map(({ id, spec }) => ({ id, ...(JSON.parse(spec) as { effects: string[]; kinds: string[] }) })),
     rows: () => sql.exec("SELECT revision FROM site_releases WHERE caller='bot'").toArray().length,
     live: () =>
       sql.exec("SELECT revision FROM site_heads WHERE card_id='site'").toArray()[0]?.["revision"] ?? null,
@@ -1911,6 +1919,75 @@ describe("a new app under a share that needs two approvals", () => {
       f.grant("attic", "kim", { targetKind: "card" });
       expect(await effects(f, await ensure(f, "compose", { cardId: "blog" }))).toContain("the machine attic");
     });
+  });
+
+  describe("that takes uploads without a limit", () => {
+    const signedIn = [{ who: { kind: "member", name: KERNEL_SETS.signedIn.name }, level: "use" }];
+    const fills = async (f: Fixture, asked: Answer) => {
+      expect(asked).toMatchObject(asks);
+      const several = await f.view("owner", asked.askId!);
+      const { effects, kinds } = f.asks().find(({ id }) => id === asked.askId) ?? {};
+      const lines =
+        several?.decision?.lines ?? effects!.map((text, at) => ({ text, kind: kinds![at]! as string }));
+      return lines.flatMap(({ kind, text }) => (text.includes("can upload files") ? [[kind, text]] : []));
+    };
+    const make = (f: Fixture, wires: object[], more: object = { unlimitedUploads: true }) =>
+      ensure(f, "site", { suggest: { room: "Garden", wires }, ...more });
+    const says = (who: string) => [
+      [
+        "public",
+        `${who} can upload files, with no limit on all of them together. Cloudflare charges for storage above 10 GB.`,
+      ],
+    ];
+    const askOne = (f: Fixture) => {
+      f.unshare();
+      f.grant("garden", "bot", { asks: "owner" });
+    };
+    /** Who of the strangers can fill the Site once it is live, as the map says it. */
+    const open = (f: Fixture) =>
+      Object.fromEntries(openUploads(loadGraph(f.sql), Date.now(), undefined, true));
+
+    scenario("says it to one person, whose approval covers everything until strangers upload", async (f) => {
+      askOne(f);
+      const asked = await make(f, signedIn);
+      expect(await fills(f, asked)).toEqual(says("Anyone who signs in"));
+      const answer = { answer: "approve", duration: "forever", targetScope: "room", opScope: "level" };
+      expect(await f.op("owner", "ask.answer", { askId: asked.askId, ...answer })).toMatchObject({
+        ok: true,
+      });
+      expect(await make(f, signedIn)).toMatchObject({ ok: true, data: { created: true } });
+      expect(wires(f)).toContainEqual({ who: KERNEL_SETS.signedIn.id, level: "use" });
+      const release = f.releaseOf("web", { active: { uploads: { enabled: true } } });
+      const { data, askId } = await release.deploy();
+      expect(askId).toBeUndefined();
+      await release.upload(data.revision);
+      expect((await release.activate(data.revision)).ok).toBe(true);
+      expect(open(f)).toEqual({ web: "signed-in" });
+    });
+
+    scenario("says it to both", async (f) => {
+      expect(await fills(f, await make(f, signedIn))).toEqual(says("Anyone who signs in"));
+    });
+
+    for (const [name, setup] of [
+      ["one person", askOne],
+      ["both", () => {}],
+    ] as const)
+      scenario(
+        `says it to ${name} for a Room that strangers may use, and nothing for a private app`,
+        async (f) => {
+          setup(f);
+          const wires = [{ who: { kind: "everyone" }, level: "view" }];
+          const closed = await make(f, wires);
+          expect(await fills(f, closed)).toEqual([]);
+          expect(await fills(f, await make(f, signedIn, {}))).toEqual([]);
+          f.grant("garden", "everyone", { level: "use" });
+          // The page of before says less than an approval would do now.
+          const again = await make(f, wires);
+          expect(again.askId).not.toBe(closed.askId);
+          expect(await fills(f, again)).toEqual(says("Anyone on the internet"));
+        },
+      );
   });
 
   scenario("says who gets in, as the page of one approver does", async (f) => {

@@ -1121,7 +1121,7 @@ async function upload(
     if (typeof result !== "string") return json(uploadView(result), result.id === record.id ? 201 : 200);
     return fail(409, result, "This upload could not be committed. Check its status.");
   }
-  let recorded: "ok" | "count" | "quota";
+  let recorded: "ok" | "quota";
   try {
     recorded = await backend.recordUpload(record, maxTotalBytes, visitorOf(request, site));
   } catch (error) {
@@ -1134,13 +1134,10 @@ async function upload(
     console.error(`v3 site upload of ${site.cardId} not recorded`, error);
     return fail(500, "internal", "kitshn could not record the file.");
   }
-  if (recorded === "quota") {
+  // During an update the Site object can be older and answer something else.
+  if (recorded !== "ok") {
     await drop();
     return fail(413, "too-large", "This site reached its upload storage quota.");
-  }
-  if (recorded === "count") {
-    await drop();
-    return fail(409, "full", "This site holds its maximum number of uploads.");
   }
   return json(uploadView(record), 201);
 }

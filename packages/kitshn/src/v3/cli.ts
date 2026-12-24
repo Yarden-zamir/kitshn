@@ -944,7 +944,8 @@ async function ensureCard(
       ? normalizeComposeProxies(app.compose.proxies).map((each) => each.cardId)
       : [];
   const composeHostAccess = field === "compose" ? (app.compose?.hostAccess ?? []) : [];
-  const uploads = app.site?.active?.uploads?.enabled
+  const takes = app.site?.active?.uploads;
+  const uploads = takes?.enabled
     ? Object.values(app.subscriptions ?? {}).filter(({ on }) => on === "site.uploaded")
     : [];
   const answer = await client.call("deploy.ensure_card", {
@@ -957,6 +958,9 @@ async function ensureCard(
     suggest: app.suggest ?? null,
     envSummary: envSummary(app),
     ...(uploads.length > 0 ? { uploads } : {}),
+    ...(takes?.enabled && takes.create !== "control" && takes.maxTotalBytes === undefined
+      ? { unlimitedUploads: true }
+      : {}),
     ...(composeHostAccess.length > 0 ? { hostAccess: [...composeHostAccess] } : {}),
     ...(composeProxies.length > 0 ? { proxies: composeProxies } : {}),
     ...(releaseDigest === undefined ? {} : { releaseDigest }),

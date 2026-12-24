@@ -26,7 +26,6 @@ import {
 import { Schema } from "effect";
 import { createHash } from "node:crypto";
 import { isSiteClosed } from "../shared/site-closed.ts";
-import { MAX_UPLOADS } from "../shared/site-data.ts";
 import {
   exactBody,
   releaseAttempt,
@@ -103,12 +102,10 @@ export function siteFileOps(config: SiteFilesConfig) {
     };
     const end = (absent = false) => releaseAttempt(config.backend(cardId), bucket, file.r2Key, absent);
     /** The upload that holds the ID now, or why there is none. */
-    const answer = (stored: SiteUpload | "busy" | "count" | "quota" | "ended") => {
+    const answer = (stored: SiteUpload | "busy" | "quota" | "ended") => {
       switch (stored) {
         case "busy":
           throw invalid(`Too many uploads to ${cardId} are under way. Try again in a few minutes.`);
-        case "count":
-          throw invalid(`The site ${cardId} holds its ${MAX_UPLOADS} uploads.`);
         case "quota":
           throw invalid(`The site ${cardId} reached its upload storage quota.`);
         case "ended":

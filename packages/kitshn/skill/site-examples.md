@@ -343,7 +343,8 @@ export default defineApp(
 </script>
 ```
 
-- A file holds at most `maxBytes` (and at most 100 MB, about the limit of a Cloudflare request). All files together hold at most `maxTotalBytes`: 250 MB when you set none, 1 GB at most.
+- A file holds at most `maxBytes` (and at most 100 MB, about the limit of a Cloudflare request). All files together hold at most `maxTotalBytes`, whatever you set. Without it there is no limit.
+- **Set `maxTotalBytes` before you let strangers upload,** which means everyone, or anyone who signs in. Without it they can fill your storage. Cloudflare charges for each GB above the free 10 GB of R2, and each file also takes from the rows that the free plan lets your kitshn write in a day. On a machine they can fill its disk. The request that opens such a Site says so, and so does its page on the map.
 - **A photo or video loses the place where it was taken** before kitshn stores it. The picture, its rotation, the time and the camera stay, and so does the length of the file. It works for JPEG, PNG, WebP, HEIC, AVIF, MP4, MOV and M4A. If your Site needs the place, for example for a map of walks, set `uploads: { enabled: true, keepLocation: true }`.
 - **What kitshn does not remove:** a place that somebody typed as text, notes of the camera maker, a second picture or video inside one file, the route that an action camera or dashcam records during a video, and compressed metadata. DNG and other raw formats stay as they come, and so does a file that kitshn cannot read.
 - A file keeps its name with letters of every language, spaces and emoji, up to 200 bytes. Slashes, quotes, `<`, `>`, `&`, `=`, control characters, marks that turn the reading direction and leading dots go. The name is text of a visitor, so escape it in your page, for example with `textContent`.
