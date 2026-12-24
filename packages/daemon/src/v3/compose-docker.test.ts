@@ -1,0 +1,100 @@
+// The other tests of Compose apps have a fake Docker, which answers what we believe that Docker does. These have a real
+// one, on the Linux of GitHub, whose user is not root, as on a machine. They run where `KITSHN_REAL_DOCKER` is set.
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { beforeAll, describe, expect, it } from "vitest";
+import { HELPER_IMAGE } from "./backup.ts";
+import { PluginHost } from "./plugin.ts";
+import { composePlugin } from "./plugins/compose.ts";
+import { freePort } from "./plugins/compose-release.ts";
+import { bunRunner, must } from "./run.ts";
+import { C, deployApp, owner, tempFolder } from "./testkit.ts";
+
+const IMAGE = "kitshn-test:busybox";
+const FOLDERS = ["data", "state", "named"];
+const sh = (script: string) => must(bunRunner, script, ["sh", "-c", script]);
+/** The IDs of everything that Docker has now. */
+const everything = () =>
+  Promise.all(["ps -a", "volume ls", "network ls", "image ls"].map((kind) => sh(`docker ${kind} -q`)));
+
+describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("a Compose app on a real Docker", () => {
+  // The app is an image of one static program, which needs no registry. The image that removes files of root does.
+  beforeAll(async () => {
+    await sh(`tar -C "$(dirname "$(command -v busybox)")" -ch busybox | docker import - ${IMAGE}`);
+    await sh(`for wait in 0 2 5 10; do sleep $wait; docker pull -q ${HELPER_IMAGE} && exit; done; exit 1`);
+  }, 60_000);
+
+  it.each([
+    { strategy: "recreate", build: true },
+    { strategy: "recreate", build: false },
+    { strategy: "blue-green", build: true },
+    { strategy: "blue-green", build: false },
+  ])(
+    "keeps its data over deploys and a rollback, and leaves nothing behind ($strategy, build: $build)",
+    async ({ strategy, build }) => {
+      const before = await everything();
+      const data = tempFolder();
+      const host = new PluginHost([composePlugin({ data, runner: bunRunner })]);
+      const cardId = C(`kitshn-test-${strategy}-${build ? "build" : "image"}`);
+      const port = await freePort();
+      const at = (input: unknown) => ({ cardId, caller: owner, input });
+      // A volume without a name. A blue/green deploy leaves the one of the slot before, because it can hold data.
+      const nameless = strategy === "recreate" ? ", /nameless" : "";
+
+      /** Each start of the app writes its release into each of its folders, as root. Then it serves all of them. */
+      const deploy = (release: string) =>
+        deployApp(
+          host,
+          at({
+            compose: `
+services:
+  web:
+    ${build ? "build: ." : `image: ${IMAGE}`}
+    init: true
+    command: [/busybox, sh, -c, "for each in ${FOLDERS.join(" ")}; do /busybox mkdir -p /$$each/deep; echo ${release} >> /$$each/deep/log; done; exec /busybox httpd -f -p 80 -h /"]
+    ports: ["127.0.0.1:\${KITSHN_PORT}:80"]
+    volumes: [./data:/data, ./state:/state, named:/named${nameless}${build ? ", ./config:/config:ro" : ""}]
+volumes: { named: {} }
+`,
+            files: build ? { Dockerfile: `FROM ${IMAGE}\n`, "config/release": release } : {},
+            env: {},
+            build,
+            hostname: "app.example.com",
+            port,
+            dump: null,
+            strategy,
+          }),
+        );
+      const read = async (path: string): Promise<string> => {
+        for (const end = Date.now() + 10_000; ; await Bun.sleep(50))
+          try {
+            const answer = await fetch(`http://127.0.0.1:${port}/${path}`);
+            if (answer.ok) return await answer.text();
+            throw new Error(`${path}: ${answer.status}`);
+          } catch (error) {
+            if (Date.now() > end) throw error;
+          }
+      };
+      const expectReleases = async (...releases: string[]) => {
+        for (const folder of FOLDERS)
+          expect(await read(`${folder}/deep/log`)).toBe(releases.map((each) => `${each}\n`).join(""));
+        if (build) expect(await read("config/release")).toBe(releases.at(-1)!);
+      };
+
+      await deploy("one");
+      await expectReleases("one");
+      await deploy("two");
+      await expectReleases("one", "two");
+      await host.call("compose.rollback", at({ env: {} }));
+      await expectReleases("one", "two", "one");
+      await deploy("three");
+      await expectReleases("one", "two", "one", "three");
+
+      // Also what the other slot of a blue/green app made.
+      await host.call("compose.remove", at({ volumes: true }));
+      expect(existsSync(join(data, "apps", cardId))).toBe(false);
+      expect(await everything()).toEqual(before);
+    },
+    60_000,
+  );
+});

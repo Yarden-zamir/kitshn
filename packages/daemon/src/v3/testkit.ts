@@ -90,14 +90,14 @@ export function makeTarGz(
 }
 
 /**
- * Deploys an app of one Compose file through the Session op, as the CLI does. Rejects with the output of a deploy that
- * failed. `compose` is the text of that file, and `hostname` a short form of `hostnames`.
+ * Deploys an app through the Session op, as the CLI does. Rejects with the output of a deploy that failed. `compose` is
+ * the text of its Compose file, `files` the text of the others, and `hostname` a short form of `hostnames`.
  */
 export async function deployApp(
   host: PluginHost,
   { cardId, caller, input }: { cardId: CardId | null; caller: Caller; input: unknown },
 ) {
-  const { compose, env, secretKeys, hostname, ...rest } = input as Record<string, unknown>;
+  const { compose, files, env, secretKeys, hostname, ...rest } = input as Record<string, unknown>;
   const route = host.session("compose.deploy_bundle");
   if (route.kind !== "builtIn") throw new Error("compose is built in");
   let out = "";
@@ -121,7 +121,11 @@ export async function deployApp(
       write: async (bytes) => void (out += new TextDecoder().decode(bytes)),
       stdin: (async function* () {
         yield new TextEncoder().encode(`${JSON.stringify({ env, secretKeys })}\n`);
-        yield makeTarGz([{ name: "compose.yaml", body: compose as string }]);
+        yield makeTarGz(
+          Object.entries({ ...(files as Record<string, string>), "compose.yaml": compose as string }).map(
+            ([name, body]) => ({ name, body }),
+          ),
+        );
       })(),
       signal: new AbortController().signal,
     },

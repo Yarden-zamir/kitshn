@@ -8,6 +8,7 @@ import { Schema } from "effect";
 import {
   closeSync,
   existsSync,
+  lstatSync,
   mkdtempSync,
   openSync,
   readdirSync,
@@ -53,13 +54,12 @@ import {
   pinVolumes,
   previousRelease,
   projectOf,
-  projectsOf,
   readRecord,
   recordFileOf,
   releaseFile,
-  removeProjects,
+  namedVolumes,
+  removeFolder,
   removeReleases,
-  stopProxy,
   rollout,
   withCardLock,
 } from "./compose-release.ts";
@@ -418,7 +418,8 @@ export async function deployComposeSession(
           ),
         );
       } catch (error) {
-        rmSync(stage, { recursive: true, force: true });
+        // The next deploy deletes what stays.
+        await removeFolder(deps.runner, stage).catch(() => {});
         throw error;
       }
     });
@@ -483,6 +484,24 @@ export function composePlugin({
     emit,
     ...(onDeployed ? { onRecord: () => onDeployed(cardId) } : {}),
   });
+
+  /** The data folder stays unless the volumes go too. The record goes last, so a try after a failure still knows the release. */
+  const remove = async (cardId: CardId, volumes: boolean) => {
+    const folder = appFolder(cardId);
+    await removeReleases(runner, data, cardId, volumes);
+    onRemoved?.(cardId);
+    await removeFolder(runner, socketFolder(cardId));
+    if (volumes) {
+      // Of a folder that a person linked to another place, only the link goes.
+      const own = lstatSync(folder, { throwIfNoEntry: false })?.isDirectory() ?? false;
+      for (const entry of own ? readdirSync(folder) : [])
+        if (join(folder, entry) !== recordFile(cardId)) await removeFolder(runner, join(folder, entry));
+    } else {
+      rmSync(join(folder, "compose.yaml"), { force: true });
+      await dropSources(runner, data, cardId);
+    }
+    rmSync(volumes ? folder : recordFile(cardId), { recursive: true, force: true });
+  };
 
   return {
     name: "compose",
@@ -642,12 +661,8 @@ export function composePlugin({
             if (previous) {
               if (previous.activeRelease !== release || activeProjectOf(data, cardId) !== project)
                 throw new Error("The Compose release changed.");
-              await removeProjects(runner, data, cardId, [project]);
-              stopProxy(data, cardId);
-              rmSync(recordFile(cardId), { force: true });
-              dropSources(data, cardId);
+              await remove(cardId, false);
             }
-            onRemoved?.(cardId);
             return { retired: release };
           });
         },
@@ -663,16 +678,7 @@ export function composePlugin({
           return withCardLock(data, cardId, async () => {
             const previous = record(cardId);
             const preview = previous?.preview;
-            await removeReleases(runner, data, cardId, volumes);
-            onRemoved?.(cardId);
-            rmSync(socketFolder(cardId), { recursive: true, force: true });
-            // The data folder stays unless the volumes go too.
-            if (volumes) rmSync(appFolder(cardId), { recursive: true, force: true });
-            else {
-              rmSync(recordFile(cardId), { force: true });
-              rmSync(join(appFolder(cardId), "compose.yaml"), { force: true });
-              dropSources(data, cardId);
-            }
+            await remove(cardId, volumes);
             // The cgroup of a group goes with its last preview.
             if (
               preview !== undefined &&
@@ -685,29 +691,13 @@ export function composePlugin({
       },
     },
     /**
-     * K-1811: the named volumes of the app, its data folder and `mounts`; K-1816: pause only a running app. A volume carries the
-     * label of the project that made it, which can be any slot, so the list takes each project of the app.
+     * K-1811: the named volumes of the app, its data folder and `mounts`; K-1816: pause only a running app.
      */
     async backup(cardId): Promise<BackupHook | null> {
       const app = record(cardId);
       if (app === null) return null;
-      const names = new Set<string>();
-      for (const project of projectsOf(data, cardId)) {
-        const listed = await must(runner, "docker volume ls", [
-          "docker",
-          "volume",
-          "ls",
-          "-q",
-          "--filter",
-          `label=com.docker.compose.project=${project}`,
-        ]);
-        for (const name of listed
-          .split("\n")
-          .map((line) => line.trim())
-          .filter(Boolean))
-          names.add(name);
-      }
-      const paths: BackupPath[] = [...names].map((volume) => ({ name: `volume-${volume}`, volume }));
+      const names = await namedVolumes(runner, data, cardId);
+      const paths: BackupPath[] = names.map((volume) => ({ name: `volume-${volume}`, volume }));
       for (const name of ["data", "mounts"])
         if (existsSync(join(appFolder(cardId), name)))
           paths.push({ name, folder: join(appFolder(cardId), name) });

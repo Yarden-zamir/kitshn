@@ -92,11 +92,14 @@ jobs:
       - *node
       - *bun
       - *install
-      # The shells that `kitshn completion` writes for. The runner brings bash and PowerShell.
+      # The shells that `kitshn completion` writes for. The runner brings bash and PowerShell. And the program of the
+      # app that `compose-docker.test.ts` deploys to the Docker of the runner.
       - if: matrix.of == 'packages'
-        run: sudo apt-get install -y --no-install-recommends bash-completion fish zsh
+        run: sudo apt-get install -y --no-install-recommends bash-completion busybox-static fish zsh
       - if: matrix.of == 'packages'
         run: pnpm --filter './packages/*' --filter '!@kitshn/edge' run test
+        env:
+          KITSHN_REAL_DOCKER: "1"
       # The oldest jq that the installer supports. The jq of this runner takes more syntax.
       - if: matrix.of == 'edge'
         run: |
