@@ -81,6 +81,7 @@ describe("the keys that a link asks for", () => {
   };
 
   it("come one after the other, with the cursor in the value, and only Save saves", async () => {
+    const shown = vi.spyOn(Element.prototype, "scrollIntoView");
     const { link, set } = renderStore("secrets");
     link("STRIPE_KEY", "CF_API_TOKEN", "SITE_URL:plain");
     await asks("STRIPE_KEY", true);
@@ -92,7 +93,9 @@ describe("the keys that a link asks for", () => {
     expect(screen.queryByText(/That was all/)).toBeNull();
     await userEvent.type(value(), "https://example.com");
     await save();
-    await screen.findByText("That was all. The deploy can run again.");
+    const done = await screen.findByText("That was all. The deploy can run again.");
+    // On a phone it would stand below the fold.
+    expect(shown.mock.contexts.at(-1)).toBe(done);
     expect(name().value).toBe("");
     expect(set.mock.calls).toEqual([
       ["secrets", "STRIPE_KEY", "sk", false, true],

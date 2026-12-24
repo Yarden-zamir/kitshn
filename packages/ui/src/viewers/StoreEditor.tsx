@@ -150,6 +150,11 @@ export function StoreEditor({
     if (addRequest && !("keys" in addRequest)) keyInput.current?.focus();
   }, [addRequest]);
   const [notice, setNotice] = useState<string | null>(null);
+  const message = useRef<HTMLParagraphElement>(null);
+  // It stands below the form. On a phone that is out of sight, and each new key moves it further down.
+  useEffect(() => {
+    message.current?.scrollIntoView({ block: "nearest" });
+  }, [notice, load]);
   /** The key whose metadata editor is open. */
   const [details, setDetails] = useState<string | null>(null);
   /** The name that a new one-click test takes, drawn again for each key whose details open. */
@@ -750,7 +755,7 @@ export function StoreEditor({
       </form>
 
       {notice !== null && (
-        <p className="store-notice" role="status">
+        <p className="store-notice" role="status" ref={message}>
           {notice}
         </p>
       )}
