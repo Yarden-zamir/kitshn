@@ -228,7 +228,7 @@ mac_app: subscribe({
 }),
 ```
 
-- **The build only builds.** It must not make the release, upload anything or ask for a GitHub token. kitshn does that after exit 0, once the script and all that it started are gone.
+- **Your code only builds.** It must not make the release, upload anything or ask for a GitHub token. kitshn does that after exit 0, once the script and all that it started are gone.
 - **`files` are patterns in the checkout.** They go up one after the other, in this order. Put an update feed last, so it appears only when everything that it names is there.
 - **Give each build its own file names,** for example with the version. Only the feed keeps its name and comes last. Then an old feed never names a file with other contents.
 - **The run fails** if a pattern finds no file, if two files get the same name in the release, or if a link leaves the checkout. Then nothing goes up.
