@@ -11,10 +11,10 @@ import {
   BY_CALL,
   READS,
   lost,
-  type AskNames,
   type Shows,
   TARGET,
   decides,
+  deciding,
   detail,
   details,
   targetOf,
@@ -157,6 +157,8 @@ export interface DeployedWorker {
   readonly hostnames: readonly string[];
   /** The deploy named `hostnames`, so the card gives up every other address. Else they are those that it had. */
   readonly named: boolean;
+  /** The version that is live now. It ends the open requests that compare with another one. null: kitshn could not read it. */
+  readonly version: string | null;
 }
 
 export interface CfAppConfig {
@@ -262,14 +264,14 @@ const cfDeployShows: Shows<typeof DeployInput.Type> = {
   cardId: TARGET,
   module: decides.content("Code"),
   hostnames: keptAddresses,
-  crons: decides.line((crons: readonly string[] | undefined, input: unknown, names: AskNames) =>
+  crons: parts((crons: readonly string[] | undefined, input: unknown, names) =>
     names.preview(targetOf(input))
-      ? said`It is a preview, so it never starts by itself.`
+      ? [deciding(said`It is a preview, so it never starts by itself.`)]
       : crons === undefined
-        ? said`The times when it starts by itself stay the same.`
+        ? [{ ...deciding(said`The times when it starts by itself stay the same.`), keeps: true }]
         : crons.length === 0
-          ? said`It does not start by itself.`
-          : crons.map((cron) => said`Starts by itself (UTC): ${cron}`),
+          ? [deciding(said`It does not start by itself.`)]
+          : crons.map((cron) => deciding(said`Starts by itself (UTC): ${cron}`)),
   ),
   vars: decides.allNames("Variables"),
   secrets: decides.allNames("Secrets"),
@@ -505,8 +507,10 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
           metadataOf(input, { kv, access: { teamDomain: "", audiences: [] }, jwt: "" });
           const running = await deploymentOf(cf(), script);
           return {
-            version: onlyVersion(running),
-            content: [input.module, files],
+            // Visitors can get several versions at once. Then there is no single one to compare with.
+            version: running && (onlyVersion(running) ?? undefined),
+            content: [input.module, files, input.assets?.headers ?? null, input.assets?.redirects ?? null],
+            values: [vars ?? {}, secrets ?? {}],
             plan: {
               ...rest,
               script,
@@ -593,6 +597,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
             script,
             hostnames: input.hostnames ?? hostnames,
             named: input.hostnames !== undefined,
+            version,
           });
           start.end();
           return version ? { script, observedVersion: version } : { script };

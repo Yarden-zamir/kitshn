@@ -416,10 +416,11 @@ export async function repoIdToken(
   return { token, expiresAt, name, defaultBranch };
 }
 
-/** K-1761: the permissions of a repo token; read is Contents and Metadata, write adds Pull requests. */
+/** K-1761: the permissions of a repo token; read is Contents and Metadata, write adds Pull requests, release does not. */
 export const TOKEN_PERMISSIONS = {
   read: { contents: "read", metadata: "read" },
   write: { contents: "write", pull_requests: "write", metadata: "read" },
+  release: { contents: "write", metadata: "read" },
 } as const;
 
 /** K-1766: the App has no installation that holds the repo. */

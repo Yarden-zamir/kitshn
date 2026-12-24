@@ -1901,6 +1901,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             live: liveOf(sql, input.cardId),
             version: activeRelease(store.getCard(sql, input.cardId)?.capabilities.workload?.config),
             content: files ?? bundle,
+            // The one who deploys sends them to the machine directly.
+            ...(Array.isArray(bundle["envNames"]) && bundle["envNames"].length === 0 ? {} : { values: null }),
             running,
           };
         },

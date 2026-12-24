@@ -6138,6 +6138,22 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       const back = (await effects({ ...plan, hostAccess: [] })).first.join("\n");
       expect(back).toContain("containers may use of the machine");
       expect(back).not.toMatch(/The code|example\.com/);
+
+      // The same Actions again, and the rights on the machine left out: nothing goes away.
+      const backup = { title: "Backup", level: "control", service: "db", run: ["pg_dump"] };
+      const acts = { ...plan, actions: { backup } };
+      await goesLive(acts, "r-4");
+      const { hostAccess: _left, ...rest } = acts;
+      for (const input of [acts, rest as typeof acts])
+        expect((await effects(input)).first).toEqual([
+          "Nothing that kitshn sees changes against the running version.",
+          "kitshn does not see the values of its variables, so they can change too.",
+        ]);
+      // Another machine took the rights away, so the same deploy gives them again.
+      await inObject((sql) =>
+        patchCapabilityConfig(sql, "app", "workload", ({ hostAccess: _gone, ...config }) => config),
+      );
+      expect((await effects(acts)).first.join("\n")).toContain("Its containers may use of the machine: ");
     });
 
     scenario(

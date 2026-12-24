@@ -528,6 +528,7 @@ const startsDeliveries = (name: string, data: unknown) =>
     : name === "deliveries.replay" ||
       // The machine can have given its run back, or left room for the next one.
       name === "deliveries.complete" ||
+      name === "deliveries.stopped" ||
       (name === "pause.set" && (data as { readonly paused: boolean }).paused === false);
 
 /** Every tab socket has this tag, so live events never go to daemon sockets. A colon cannot be part of a Member id. */
@@ -2865,13 +2866,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * Updates the `cf-worker` workload of a card after a deploy, and schedules Cloudflare reconciliation. An imported
    * kitshn 2 static site (`external:kitshn2`) becomes a `cf-worker` workload here.
    */
-  protected deployCardUpdated(cardId: CardId, { script, hostnames, named }: DeployedWorker): void {
+  protected deployCardUpdated(cardId: CardId, { script, hostnames, named, version }: DeployedWorker): void {
     const sql = this.ctx.storage.sql;
     const card = store.getCard(sql, cardId);
     if (card === null) return;
     const legacy = externalCapability(KITSHN2_PLUGIN);
     const previous = capabilityConfig(card, "workload") ?? capabilityConfig(card, legacy) ?? {};
-    const { type: _type, ...rest } = previous;
+    const { type: _type, version: _version, ...rest } = previous;
     this.ctx.storage.transactionSync(() => {
       if (card.capabilities[legacy] !== undefined) writeDeployedCapability(sql, cardId, legacy, null);
       writeDeployedCapability(sql, cardId, "workload", {
@@ -2882,6 +2883,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           hostnames: [...hostnames],
           ...(hostnames[0] === undefined ? {} : { address: hostnames[0] }),
           status: "online",
+          ...(version === null ? {} : { version }),
         },
         grantedBy: card.capabilities.workload?.grantedBy ?? null,
       });

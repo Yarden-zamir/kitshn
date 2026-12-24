@@ -19,6 +19,7 @@ import {
 import { syncProxyLinks } from "../src/v3/kernel/deploy.ts";
 import { ENV_FINGERPRINT_KIND, readFingerprint } from "../src/v3/kernel/drift.ts";
 import { jobView } from "../src/v3/kernel/exec.ts";
+import { linesOfVersion } from "../src/v3/kernel/version-lines.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER } from "./v3-kernel-worker.ts";
@@ -163,6 +164,27 @@ describe("the release state of an app card", () => {
     expect(await inDb(object, (sql) => readFingerprint(sql, "web" as never))).toMatch(/^[0-9a-f]{16}$/);
     // A restart changes no release, so it keeps no fingerprint of its own.
     expect(JSON.stringify(body)).not.toContain("first-secret");
+  });
+
+  it("keeps the release and the page of a preview too, but no fingerprint", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), async (instance, { storage: { sql } }) => {
+      const web = getCard(sql, "web")!;
+      putCard(sql, { ...web, links: [{ relation: "preview_of", toCardId: "other", config: { pr: 1 } }] });
+      const job = { ...deployJob(object), summary: "compose.deploy_bundle" };
+      const says = { lines: [{ text: "Address: a" }], content: "c" };
+      sql.exec(
+        "INSERT INTO deploy_starts(card_id,job,op,caller,plan,state,upload,at) VALUES('web',?,'deploy.start','ana','p','staging',?,?)",
+        job.id,
+        JSON.stringify({ actions: null, says }),
+        Date.now(),
+      );
+      putJob(sql, job);
+      await instance.finishJob(job);
+      expect(linesOfVersion(sql, "web" as CardId, RELEASE)).toEqual(says);
+      expect(readFingerprint(sql, "web" as CardId)).toBeNull();
+    });
+    expect((await bodyOf(object))["deploy"]).toMatchObject({ activeRelease: RELEASE });
   });
 
   it("answers the release record of a Job in jobs.list, and records rollback and restart Jobs", async () => {

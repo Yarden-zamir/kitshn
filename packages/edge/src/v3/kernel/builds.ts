@@ -169,6 +169,11 @@ export async function askForBuilds(
             said`The code of ${run.repo} runs there as the user of kitshn, and can do what that user can. New code and other commands do not ask again.`,
           ]),
       ...(keys.length === 0 ? [] : [said`Gets all keys of: ${cards(keys, " and ")}`]),
+      ...builds.flatMap(({ files }) =>
+        files === undefined
+          ? []
+          : [said`Puts these files into the GitHub release of the tag: ${files.join(", ")}`],
+      ),
       ...workflows.map((file) => said`GitHub runs the workflow ${file} while no machine is online.`),
     ].map(({ text }) => line.decides(text));
   };

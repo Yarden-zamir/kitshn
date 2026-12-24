@@ -20,7 +20,7 @@ import { Segmented } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { CardChip, type EntityNav } from "../rooms/EntityText.tsx";
 import type { GateOptions } from "../rooms/impact.ts";
-import { hasOutput, jobGate, type JobsSource } from "../rooms/jobs.ts";
+import { hasOutput, jobGate, type JobsSource, summarySaysWhy } from "../rooms/jobs.ts";
 import {
   ACTIVITY_LANES,
   ACTIVITY_PAGE,
@@ -198,8 +198,7 @@ type RowProps = ActivityViewProps &
 /** A failed command whose output the viewer may read with no passkey and no Ask. */
 function readsError({ graph, viewer, now, gateOptions }: ActivityViewProps, item: HistoryItem): boolean {
   if (item.kind !== "job" || item.job.state !== "failed" || !hasOutput(item.job)) return false;
-  // One that never started wrote nothing: its summary says why.
-  if (item.job.exitCode === null && item.job.signal === null) return false;
+  if (summarySaysWhy(item.job)) return false;
   const card = item.cardId === null ? undefined : graph.cards.get(item.cardId as CardId);
   return (
     card !== undefined &&
