@@ -1047,8 +1047,12 @@ describe("a Worker under a share that needs two approvals", () => {
     "starts its workflow run again after the last approval, and asks nothing before the deploy",
     async (f) => {
       f.share(TWO, { who: "shop" });
-      for (const driver of ["cf-worker", "site"]) {
-        const input = { cardId: driver === "site" ? "site" : "api", key: "app", hostnames: [], driver };
+      for (const [cardId, driver] of [
+        ["api", "cf-worker"],
+        ["site", "site"],
+        ["app", "compose"],
+      ]) {
+        const input = { cardId, key: "app", hostnames: [], driver };
         expect(await f.run("9", FILES, { name: "deploy.ensure_card", input })).toMatchObject({
           ok: true,
           data: { created: false },

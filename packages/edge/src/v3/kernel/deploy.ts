@@ -1020,8 +1020,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               if (runs(graph, caller, need, now).verdict !== "run")
                 throw new PluginError("refused", `Refused: needs control on card:${cardId}.`);
             } else if (
-              // A Site or a Worker changes nothing here, and its deploy asks for the files, so one approval covers both.
-              (input.driver !== "site" && input.driver !== "cf-worker") ||
+              // The deploy of any other app asks for its files, and nothing changes here, so one approval covers both.
+              input.driver === "service" ||
               (runs(graph, caller, need, now).verdict === "refuse" &&
                 !config.combined?.()?.readers(caller.memberId, [need]))
             ) {
