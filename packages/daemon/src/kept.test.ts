@@ -1,0 +1,98 @@
+import { existsSync, statSync } from "node:fs";
+import { createServer as createHttp } from "node:http";
+import { connect, createServer } from "node:net";
+import { join } from "node:path";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { Requests, adopt, holds, isLeaving, leave, listen, replace, rest } from "./kept.ts";
+import { tempFolder, until } from "./v3/testkit.ts";
+
+// restart.test.ts runs whole updates with the sockets, in compiled programs.
+
+const answer = (path: string) =>
+  new Promise<string>((resolve) => {
+    const client = connect(path);
+    client.on("data", (data) => resolve(String(data)));
+    client.on("error", (error: NodeJS.ErrnoException) => resolve(error.code ?? "failed"));
+  });
+
+describe.skipIf(process.platform === "win32")("listen", () => {
+  it("takes over the file of a program that crashed, and leaves none after a stop", async () => {
+    const folder = tempFolder();
+    const path = join(folder, "app.sock");
+    const crashed = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        `require("node:net").createServer().listen(${JSON.stringify(path)}, () => console.log("up"))`,
+      ],
+      { stdout: "pipe" },
+    );
+    await crashed.stdout.getReader().read();
+    crashed.kill("SIGKILL");
+    await crashed.exited;
+    expect(await answer(path)).toBe("ECONNREFUSED");
+    const server = createServer((socket) => socket.end("here"));
+    await listen(server, { path });
+    expect(statSync(path).isSocket()).toBe(true);
+    expect(await answer(path)).toBe("here");
+    await new Promise((resolve) => server.close(resolve));
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("says why a port does not open", async () => {
+    const first = createServer();
+    await listen(first, { host: "127.0.0.1", port: 0 });
+    onTestFinished(() => void first.close());
+    const { port } = first.address() as { port: number };
+    await expect(listen(createServer(), { host: "127.0.0.1", port })).rejects.toMatchObject({
+      code: "EADDRINUSE",
+    });
+  });
+});
+
+it("waits for the running request, and not for a connection that rests", async () => {
+  let finish = () => {};
+  const server = createHttp((_, response) => (finish = () => void response.end("done")));
+  const requests = new Requests(server);
+  const listener = createServer((socket) => void server.emit("connection", socket));
+  await listen(listener, { host: "127.0.0.1", port: 0 }, requests);
+  onTestFinished(() => void listener.close());
+  const { port } = listener.address() as { port: number };
+  const client = connect(port, "127.0.0.1");
+  onTestFinished(() => void client.destroy());
+  let got = "";
+  client.on("data", (data) => (got += String(data)));
+  // Half a request counts too: its bytes are read already, so no other version could answer it.
+  client.write("GET / HTTP/1.1\r\n");
+  await until(() => requests.working === 1);
+  expect(requests.take()).toEqual([]);
+  client.write("Host: a\r\n\r\n");
+  let quiet = false;
+  const resting = rest(5000).then(() => (quiet = true));
+  await Bun.sleep(100);
+  expect([quiet, requests.working]).toEqual([false, 1]);
+  finish();
+  await resting;
+  await until(() => got.includes("done"));
+  expect(requests.working).toBe(0);
+  expect(requests.take()).toHaveLength(1);
+});
+
+it("keeps nothing for a program that does not know this module, which starts as it always did", async () => {
+  const exec = vi.spyOn(process, "execve").mockImplementation((() => {}) as never);
+  onTestFinished(() => exec.mockRestore());
+  // The program of this test is the bare runtime.
+  await leave();
+  expect(isLeaving()).toBe(false);
+  replace(process.execPath, ["run"]);
+  expect(exec).toHaveBeenCalledWith(process.execPath, [process.execPath, "run"], process.env);
+});
+
+it("starts without anything that an older version left broken", () => {
+  for (const value of ["", "x", "999"]) {
+    const env = { KITSHN_KEPT: value };
+    adopt(env);
+    expect(env).toEqual({} as never);
+  }
+  expect(holds({ host: "127.0.0.1", port: 1 })).toBe(false);
+});

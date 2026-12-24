@@ -9,6 +9,7 @@ import {
   fstatSync,
   mkdtempSync,
   openSync,
+  readFileSync,
   readSync,
   renameSync,
   rmSync,
@@ -33,6 +34,14 @@ interface Parcel {
 }
 /** Names the open file with the parcel. The parcel itself can hold the login of a caller, so no variable has it. */
 const VARIABLE = "KITSHN_KEPT";
+/** A version from before this module would keep the open sockets without serving them, so it gets none. */
+const understands = (file: string) => {
+  try {
+    return readFileSync(file).includes(VARIABLE);
+  } catch {
+    return false;
+  }
+};
 /** The running requests get this long to end once the daemon takes no new ones. */
 const LAST_REQUESTS_MS = 2000;
 const REAP_MS = 30_000;
@@ -117,6 +126,7 @@ function reap(children: Set<number>) {
   };
   const timer = setInterval(look, REAP_MS);
   timer.unref();
+  look();
 }
 
 /** Whether the old version left this place open. */
@@ -220,12 +230,15 @@ export async function rest(ms: number): Promise<void> {
 
 function takeListeners() {
   leaving ??= [];
-  // What the version before left and nobody took yet goes on. Its files close in the next version, so they are copied.
-  for (const [key, fd] of listeners) leaving.push([key, libc()!.dup(fd)]);
+  // What the version before left and nobody took yet goes on.
+  leaving.push(...listeners);
   listeners.clear();
   for (const [server, { key }] of doors) {
     const fd = copyOf(server);
-    if (fd !== null) leaving.push([key, fd]);
+    if (fd === null) continue;
+    // The daemon can still start children until `replace`.
+    keepPrivate(fd);
+    leaving.push([key, fd]);
   }
 }
 const takeResting = (all: Iterable<Door>) => {
@@ -235,10 +248,10 @@ const work = (all: Iterable<Door>) => [...all].some(({ requests }) => (requests?
 
 /** Takes no new connection and lets the running requests end. After this only `replace` may follow. */
 export async function leave(): Promise<void> {
-  if (libc() === null || leaving !== null) return;
+  if (leaving !== null || libc() === null || !understands(process.execPath)) return;
   takeListeners();
   const all = [...doors.values()];
-  for (const server of [...doors.keys()]) server.close();
+  for (const server of Array.from(doors.keys())) server.close();
   const end = performance.now() + LAST_REQUESTS_MS;
   while (work(all) && performance.now() < end) await Bun.sleep(5);
   takeResting(all);
@@ -247,13 +260,17 @@ export async function leave(): Promise<void> {
 /** Runs `file` in this process, with the sockets. Returns only when it cannot run. */
 export function replace(file: string, args: readonly string[]): void {
   const c = libc();
-  if (c === null) return void process.execve?.(file, [file, ...args], process.env);
+  if (c === null || (leaving === null && !understands(file))) {
+    process.execve?.(file, [file, ...args], process.env);
+    return;
+  }
   if (leaving === null) {
     takeListeners();
     takeResting(doors.values());
   }
+  const children = childrenOf(process.pid);
   const parcel: Parcel = {
-    listeners: leaving!,
+    listeners: leaving!.map(([key, fd]) => [key, c.dup(fd)] as const),
     resting: [
       ...[...resting].flatMap(([key, all]) =>
         all.map(({ fd, sent }) => [key, c.dup(fd), sent.toString("base64")] as const),
@@ -264,7 +281,7 @@ export function replace(file: string, args: readonly string[]): void {
         return fd === null ? [] : [[key, fd, sent.toString("base64")] as const];
       }),
     ],
-    children: childrenOf(process.pid),
+    children,
   };
   const folder = mkdtempSync(join(tmpdir(), "k3-"));
   const written = openSync(join(folder, "kept"), "w+", 0o600);

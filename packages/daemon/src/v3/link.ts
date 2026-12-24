@@ -658,8 +658,11 @@ export function linkListener(
     offGrants?.();
     for (const socket of clients) if (!goes(socket)) socket.destroy();
     clients.clear();
-    if (!isLeaving()) server.closeAllConnections?.();
-    server.close();
+    if (!isLeaving()) {
+      server.closeAllConnections?.();
+      // It never listened, but it closes the connections that rest, also those that go along.
+      server.close();
+    }
     listener.close();
   };
   return { listener, requests, stop };

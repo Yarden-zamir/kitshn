@@ -301,8 +301,9 @@ export async function tunnelGate(
       off();
       for (const open of active) open.close();
       listener.close();
+      if (isLeaving()) return;
       server.close();
-      if (!isLeaving()) server.closeAllConnections();
+      server.closeAllConnections();
     },
   };
 }
