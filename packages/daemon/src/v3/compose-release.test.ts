@@ -327,17 +327,16 @@ describe("compose releases", () => {
       const own = calls.slice(start);
       expect(touches(own, "shop-b")).toEqual([]);
       expect(commandsOf(own)).toContain("docker compose -p shop-g down --remove-orphans --timeout 15");
-      expect(commandsOf(own)).toContain("docker compose -p shop rm --stop --force --volumes");
-      expect(commandsOf(own)).toContain("docker compose -p shop down --remove-orphans");
+      expect(commandsOf(own)).toContain("docker compose -p shop down --remove-orphans --volumes");
       if (known === "record") {
         // The other app still deploys and goes with its own project.
         await deployApp(host, at("shop-b", deployInput));
         await host.call("compose.remove", at("shop-b", { volumes: true }));
-        expect(commandsOf(calls)).toContain("docker compose -p shop-b rm --stop --force --volumes");
+        expect(commandsOf(calls)).toContain("docker compose -p shop-b down --remove-orphans --volumes");
       }
     });
 
-    it("removes a volume or an image only if both its label and its name are of the app", async () => {
+    it("removes what `down` left only if both its label and its name are of the app", async () => {
       const data = tempFolder();
       const fake = docker();
       const runner: typeof fake.runner = {

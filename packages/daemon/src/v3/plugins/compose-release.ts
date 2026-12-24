@@ -1338,13 +1338,13 @@ export async function labelled(runner: Runner, data: string, cardId: CardId, kin
   return [...names];
 }
 
-/** Runs Compose commands on each of `projects`, without those of another app. */
+/** `docker compose down` of `projects`, without those of another app. */
 export const removeProjects = (
   runner: Runner,
   data: string,
   cardId: CardId,
   projects: readonly string[],
-  commands: readonly (readonly [string, ...string[]])[] = [["down"]],
+  extra: readonly string[] = [],
 ): Promise<void> =>
   withProjects(data, cardId, async (claims) => {
     // All of them before the first stop, so a removal that must wait changes nothing.
@@ -1354,14 +1354,12 @@ export const removeProjects = (
       return other === null;
     });
     for (const project of own)
-      for (const command of commands)
-        await must(runner, `docker compose ${command[0]}`, [...compose(project, ...command)]);
+      await must(runner, "docker compose down", [...compose(project, "down", ...extra)]);
   });
 
 /**
  * Stops every project of an app, without those of another app, and removes its images, its releases and its proxy.
- * `volumes`: also its volumes. Those are named `<app>_<key>` (`pinVolumes`). Any other one needed an approval, because
- * it can hold the data of somebody else, so it stays (K-818).
+ * `volumes`: also its volumes.
  */
 export async function removeReleases(
   runner: Runner,
@@ -1369,18 +1367,18 @@ export async function removeReleases(
   cardId: CardId,
   volumes: boolean,
 ): Promise<void> {
-  const approved = containments.get(data)?.hostAccess(cardId) ?? [];
-  const named = (volumes ? await labelled(runner, data, cardId, "volume") : []).filter(
-    (name) => name.startsWith(`${projectOf(cardId)}_`) && !approved.includes(`volume:${name}`),
-  );
   await removeProjects(runner, data, cardId, allProjects(cardId), [
-    // It removes the volumes without a name. `down --volumes` would take each volume with the label.
-    ...(volumes ? [["rm", "--stop", "--force", "--volumes"] as const] : []),
-    ["down", "--remove-orphans"],
+    "--remove-orphans",
+    ...(volumes ? ["--volumes"] : []),
   ]);
   stopProxy(data, cardId);
-  if (named.length > 0)
-    await must(runner, "docker volume rm", ["docker", "volume", "rm", "--force", ...named]);
+  // `down` leaves the volumes that another slot made. Those of this app are named `<app>_<key>` (`pinVolumes`). One with
+  // an approval can hold the data of somebody else.
+  const approved = containments.get(data)?.hostAccess(cardId) ?? [];
+  const left = (volumes ? await labelled(runner, data, cardId, "volume") : []).filter(
+    (name) => name.startsWith(`${projectOf(cardId)}_`) && !approved.includes(`volume:${name}`),
+  );
+  if (left.length > 0) await must(runner, "docker volume rm", ["docker", "volume", "rm", "--force", ...left]);
   const kept = await runner.run([
     "docker",
     "image",
