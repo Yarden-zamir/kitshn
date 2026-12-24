@@ -1,5 +1,6 @@
+import { once } from "node:events";
 import { existsSync, mkdirSync, statSync, symlinkSync } from "node:fs";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { request } from "node:http";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -16,13 +17,14 @@ import {
   resolveMeshHost,
   serveMesh,
 } from "./mesh.ts";
+import { opening } from "./opening.ts";
 import type { MeshProxyTarget } from "@kitshn/core/client";
 import type { Peer } from "./protocol.ts";
 import { C, tempFolder } from "./testkit.ts";
 
 const peer = (cardId: string, address: string): Peer => ({ cardId: C(cardId), machineId: "m2", address });
 const reachOf = (...peers: Peer[]) => {
-  const reach = new ReachTable();
+  const reach = new ReachTable(() => true);
   reach.replace(peers);
   return reach;
 };
@@ -191,6 +193,58 @@ function send(
 }
 
 describe("serveMesh on loopback", () => {
+  it("lets a request wait for the first policy after a start, and never lets it through before", async () => {
+    const reached: string[] = [];
+    const app = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(req, server) {
+        reached.push(new URL(req.url).pathname);
+        return server.upgrade(req) ? undefined : new Response("here");
+      },
+      websocket: { open: (ws) => void ws.send("here"), message() {} },
+    });
+    onTestFinished(() => void app.stop(true));
+    const start = async (ms: number) => {
+      const reach = new ReachTable(() => true);
+      let policy = false;
+      reach.authority = () => policy;
+      const mesh = await serveMesh(0, {
+        reach,
+        token: () => null,
+        log: () => {},
+        localTargets: () => ({ kind: "port", port: app.port! }),
+        until: opening(ms),
+      });
+      onTestFinished(() => mesh.stop());
+      const get = (name: string) => send(mesh.port!, `${name}.kitshn.localhost:${mesh.port}`, `/${name}`);
+      const allow = (...names: string[]) => {
+        policy = true;
+        reach.replace(
+          names.map((name) => ({ cardId: C(name), machineId: "m1", address: name, local: true })),
+        );
+      };
+      return { get, allow, port: mesh.port! };
+    };
+    const { get, allow, port } = await start(5000);
+    const waits = [get("shop"), get("other")];
+    const live = new Promise((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/live`, {
+        headers: { host: `shop.kitshn.localhost:${port}` },
+      } as never);
+      ws.onmessage = ({ data }) => (resolve(data), ws.close());
+    });
+    await Bun.sleep(150);
+    expect(reached).toEqual([]);
+    allow("shop");
+    const [shop, other] = await Promise.all(waits);
+    expect([shop!.body, other!.status, await live]).toEqual(["here", 403, "here"]);
+    expect(reached.toSorted()).toEqual(["/live", "/shop"]);
+    // Without kitshn it answers as before, only later.
+    const alone = await start(150);
+    expect((await alone.get("shop")).status).toBe(403);
+  });
+
   it("forwards path, query, body and WebSocket with the machine token, and drops a removed Wire at once", async () => {
     const seen: Array<{ path: string; body: string; headers: Headers }> = [];
     const upstream = Bun.serve({
@@ -371,7 +425,7 @@ describe("serveMesh on loopback", () => {
     const port = (holder.address() as { port: number }).port;
     const logs: string[] = [];
     const mesh = await serveMesh(port, {
-      reach: new ReachTable(),
+      reach: new ReachTable(() => true),
       token: () => null,
       log: (line) => logs.push(line),
     });
@@ -484,7 +538,7 @@ describe("the own mesh socket of a card", () => {
     const sockets = new CardMeshSockets({
       data,
       grants,
-      reach: new ReachTable(),
+      reach: new ReachTable(() => true),
       token: () => ({ clientId: "machine-id", clientSecret: "machine-secret" }),
       log: () => {},
       scheme: "http",
@@ -597,7 +651,7 @@ describe("the own mesh socket of a card", () => {
     expect(existsSync(socket)).toBe(false);
   });
   /** The daemon's side of `app.event`: what it publishes, and whether some subscription takes the event. */
-  function appEventsOf(init: { takes?: boolean | null; fail?: unknown } = {}) {
+  function appEventsOf(init: { takes?: boolean | null; fail?: unknown; waitMs?: number } = {}) {
     const published: unknown[] = [];
     let now = 1_000_000;
     let takes = init.takes === undefined ? true : init.takes;
@@ -610,6 +664,7 @@ describe("the own mesh socket of a card", () => {
       takes: () => takes,
       log: () => {},
       now: () => now,
+      waitMs: init.waitMs ?? 0,
     });
     return {
       appEvents,
@@ -707,6 +762,63 @@ describe("the own mesh socket of a card", () => {
     });
   });
 
+  it("lets a signal wait for kitshn, and sends it again under the same id", async () => {
+    const { appEvents, published, setTakes } = appEventsOf({ takes: null, waitMs: 5000 });
+    const { socket } = await world(appEvents);
+    const waits = signal(socket, { name: "a" });
+    await Bun.sleep(100);
+    expect(published).toEqual([]);
+    setTakes(true);
+    expect((await waits).status).toBe(202);
+
+    const calls: string[] = [];
+    const lost = new AppEvents({
+      ops: (async (_name: string, input: { id: string }) => {
+        calls.push(input.id);
+        // kitshn took it, and its answer got lost. The second call meets an answer of a deploy.
+        if (calls.length === 1) throw new TypeError("fetch failed");
+        if (calls.length === 2) throw new OpRefused("a deploy", null, 503);
+        return { id: input.id, deliveries: 0, skipped: 1 };
+      }) as never,
+      takes: () => true,
+      log: () => {},
+    });
+    const second = await world(lost);
+    expect((await signal(second.socket, { name: "a" })).status).toBe(202);
+    expect(calls).toHaveLength(3);
+    expect(new Set(calls).size).toBe(1);
+  });
+
+  it("says that kitshn may have a signal already when no answer came", async () => {
+    let answer: Error = new TypeError("reply lost");
+    const events = new AppEvents({
+      ops: () => Promise.reject(answer),
+      takes: () => true,
+      log: () => {},
+      waitMs: 300,
+    });
+    const { socket } = await world(events);
+    const unsure = await signal(socket, { name: "inbox.ready" });
+    expect([unsure.status, unsure.body.includes("may have it already")]).toEqual([503, true]);
+    answer = new OpRefused("a deploy", null, 503);
+    const refused = await signal(socket, { name: "inbox.ready" });
+    expect([refused.status, refused.body.includes("did not take it")]).toEqual([503, true]);
+  });
+
+  it("drops the signal of an app that left before kitshn was back, because the app may send it again", async () => {
+    const { appEvents, published, setTakes } = appEventsOf({ takes: null, waitMs: 5000 });
+    const { socket } = await world(appEvents);
+    const call = request({ socketPath: socket, path: "/_kitshn/event", method: "POST", headers: json });
+    call.on("error", () => {});
+    call.end(JSON.stringify({ name: "a" }));
+    await Bun.sleep(100);
+    call.destroy();
+    await Bun.sleep(100);
+    setTakes(true);
+    await Bun.sleep(600);
+    expect(published).toEqual([]);
+  });
+
   it("refuses /_kitshn/event without app events, and on the loopback mesh port", async () => {
     const { socket } = await world();
     expect((await signal(socket, { name: "a" })).status).toBe(404);
@@ -789,5 +901,129 @@ describe("the own mesh socket of a card", () => {
       "   1: 0100007F:C350 0100007F:12AF 01 00000000:00000000 00:00000000 00000000  1000        0 54321 1 0",
     ].join("\n");
     expect(clientRowUids(table, "0100007F:C350", "0100007F:12AF")).toEqual([1000]);
+  });
+});
+
+describe("mesh requests during startup", () => {
+  async function starting() {
+    const reach = new ReachTable(() => true);
+    let ready = false;
+    let port: number | null = null;
+    reach.authority = () => ready;
+    const mesh = await serveMesh(0, {
+      reach,
+      token: () => null,
+      log: () => {},
+      localTargets: () => (port === null ? null : { kind: "port", port }),
+      until: opening(2000),
+    });
+    onTestFinished(() => mesh.stop());
+    return {
+      meshPort: mesh.port!,
+      host: "shop.kitshn.localhost:" + mesh.port,
+      expose(value: number) {
+        port = value;
+      },
+      policy() {
+        ready = true;
+        reach.replace([{ cardId: C("shop"), machineId: "m1", address: "shop", local: true }]);
+      },
+    };
+  }
+
+  it("waits for a local plugin that exposes its service just after policy", async () => {
+    const app = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("ready") });
+    onTestFinished(() => void app.stop(true));
+    const { meshPort, host, policy, expose } = await starting();
+    const result = send(meshPort, host, "/");
+    await Bun.sleep(100);
+    policy();
+    await Bun.sleep(150);
+    expose(app.port!);
+    expect((await result).status).toBe(200);
+  });
+
+  it("waits for nothing else: a card that the policy does not name is refused at once", async () => {
+    const { meshPort, policy } = await starting();
+    policy();
+    const begun = performance.now();
+    expect((await send(meshPort, "other.kitshn.localhost", "/")).status).toBe(403);
+    expect(performance.now() - begun).toBeLessThan(1000);
+    // The app of this one never comes back, and the caller hears that when the opening ends.
+    expect((await send(meshPort, "shop.kitshn.localhost", "/")).status).toBe(502);
+    expect(performance.now() - begun).toBeGreaterThan(1500);
+  });
+
+  it("keeps a body supplied before the policy", async () => {
+    const app = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: async (req) => new Response(await req.text()),
+    });
+    onTestFinished(() => void app.stop(true));
+    const { meshPort, host, policy, expose } = await starting();
+    expose(app.port!);
+    const body = "mix".repeat(65000);
+    const result = send(meshPort, host, "/", { method: "POST", body });
+    await Bun.sleep(150);
+    policy();
+    const answer = await result;
+    expect(answer.body.length).toBe(body.length);
+    expect(answer.body === body).toBe(true);
+  });
+
+  it("starts no upgrade when the caller disconnects while waiting", async () => {
+    let connects = 0;
+    const app = createServer((socket) => {
+      connects++;
+      socket.destroy();
+    });
+    app.listen(0, "127.0.0.1");
+    await once(app, "listening");
+    onTestFinished(() => void app.close());
+    const address = app.address();
+    if (!address || typeof address === "string") throw new Error("missing test port");
+    const { meshPort, host, policy, expose } = await starting();
+    expose(address.port);
+    const client = connect(meshPort, "127.0.0.1");
+    onTestFinished(() => void client.destroy());
+    await once(client, "connect");
+    client.write("GET / HTTP/1.1\r\nHost: " + host + "\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n");
+    await Bun.sleep(60);
+    client.resetAndDestroy();
+    await Bun.sleep(100);
+    policy();
+    await Bun.sleep(150);
+    expect(connects).toBe(0);
+  });
+
+  it("keeps upgrade head and subsequent bytes through the wait", async () => {
+    let seen = "";
+    const app = createServer((socket) => {
+      socket.on("data", (bytes) => {
+        seen += bytes.toString();
+      });
+      onTestFinished(() => void socket.destroy());
+    });
+    app.listen(0, "127.0.0.1");
+    await once(app, "listening");
+    onTestFinished(() => void app.close());
+    const address = app.address();
+    if (!address || typeof address === "string") throw new Error("missing test port");
+    const { meshPort, host, policy, expose } = await starting();
+    expose(address.port);
+    const client = connect(meshPort, "127.0.0.1");
+    onTestFinished(() => void client.destroy());
+    await once(client, "connect");
+    client.write(
+      "GET / HTTP/1.1\r\nHost: " + host + "\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\nHEAD",
+    );
+    await Bun.sleep(60);
+    client.write("LATER");
+    await Bun.sleep(60);
+    expect(seen).toBe("");
+    policy();
+    await Bun.sleep(250);
+    expect(seen.split("\r\n\r\n")[1]).toBe("HEADLATER");
   });
 });

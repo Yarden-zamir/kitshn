@@ -4,6 +4,7 @@
 // token, as link.sock does, with the same forwarding (`linkListener`). A peer on this same machine (`local`) goes
 // straight to its loopback port or Unix socket, with no token and no Cloudflare in between. Sessions stay on link.sock
 // only: the mesh reaches peers of the reach list and nothing else.
+import { Schema } from "effect";
 import { CARD_CALL_HEADER, signCardCall } from "@kitshn/core/attest";
 import type { CardId, UidCheckMode } from "@kitshn/core/client";
 import type { MachinePrivateKey } from "@kitshn/core/machine";
@@ -27,6 +28,8 @@ import {
   requestUrl,
   peerAddress,
 } from "./link.ts";
+import { writeJsonFile } from "./job-shim.ts";
+import { readJson } from "./plugins/common.ts";
 import { HOSTNAME, type MeshRoute, type Peer, type Service } from "./protocol.ts";
 import { errorText } from "./run.ts";
 
@@ -285,7 +288,11 @@ export function localPeerTarget(
 ): LinkFound | LinkRefusal {
   const service = localTargets(peer.cardId);
   if (service === null)
-    return { error: `the card ${peer.cardId} runs on this machine but serves nothing yet.`, status: 502 };
+    return {
+      error: `the card ${peer.cardId} runs on this machine but serves nothing yet.`,
+      status: 502,
+      early: true,
+    };
   const host = service.kind === "port" ? `127.0.0.1:${service.port}` : "localhost";
   let target: URL;
   try {
@@ -656,6 +663,22 @@ export interface CardMeshOptions extends LinkOptions {
   readonly platform?: NodeJS.Platform;
 }
 
+/** Private to the daemon (0600), and never in a log: whoever knows a secret reaches the proxies of that card. */
+export const BRIDGES_FILE = "bridges.json";
+const KeptBridge = Schema.Struct({
+  port: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 })),
+  secret: Schema.String.check(Schema.isPattern(/^[\w-]{43}$/)),
+});
+type KeptBridge = typeof KeptBridge.Type;
+function keptBridges(file: string, log: (text: string) => void): Readonly<Record<string, KeptBridge>> {
+  try {
+    return Schema.decodeUnknownSync(Schema.Record(Schema.String, KeptBridge))(readJson<unknown>(file, {}));
+  } catch {
+    log(`${file} is broken, so each proxy bridge gets a new port`);
+    return {};
+  }
+}
+
 interface OpenSockets {
   readonly paths: readonly string[];
   readonly stop: () => void;
@@ -669,8 +692,8 @@ interface OpenBridge {
 /**
  * Serves the own sockets of each card that the grant table gives `meshProxies` (mode 0666, so a container user of
  * rootless Docker connects), and stops and deletes the sockets of every other card. On macOS and Windows a card with at
- * least one proxy also gets its loopback bridge. Known limit: no socket on Windows (K-607); the bridge port and secret
- * are new on each start of the daemon, so a Compose app there needs a deploy after a daemon restart to reach its proxies.
+ * least one proxy also gets its loopback bridge. The containers learn its port and secret only from a deploy, so
+ * `bridges.json` keeps both for the next start. Known limit: no socket on Windows (K-607).
  */
 export class CardMeshSockets {
   readonly #open = new Map<CardId, OpenSockets>();
@@ -679,9 +702,11 @@ export class CardMeshSockets {
   readonly #platform: NodeJS.Platform;
   #syncing: Promise<void> = Promise.resolve();
   #stopped = false;
+  #kept: Readonly<Record<string, KeptBridge>>;
 
   constructor(options: CardMeshOptions) {
     this.#options = options;
+    this.#kept = keptBridges(join(options.data, BRIDGES_FILE), options.log);
     this.#platform = options.platform ?? process.platform;
   }
 
@@ -784,16 +809,32 @@ export class CardMeshSockets {
       this.#bridges.delete(cardId);
       log(`the proxy bridge of ${cardId} is closed`);
     }
+    // Without a policy nobody knows which cards are left.
+    if (grants.authority())
+      this.#keep(Object.fromEntries(Object.entries(this.#kept).filter(([id]) => wanted.has(id as CardId))));
     for (const cardId of wanted) {
       if (this.#bridges.has(cardId)) continue;
       try {
         const bridge = await this.#serveBridge(cardId);
-        if (this.#stopped) bridge.stop();
-        else this.#bridges.set(cardId, bridge);
+        if (this.#stopped) return bridge.stop();
+        try {
+          // First on disk: a bridge that the next start cannot open again does not count, and the next sync opens one.
+          this.#keep({ ...this.#kept, [cardId]: { port: bridge.port, secret: bridge.secret } });
+        } catch (error) {
+          bridge.stop();
+          throw error;
+        }
+        this.#bridges.set(cardId, bridge);
       } catch (error) {
         log(`the proxy bridge of ${cardId} is off: ${errorText(error)}`);
       }
     }
+  }
+
+  #keep(next: Readonly<Record<string, KeptBridge>>) {
+    if (JSON.stringify(next) === JSON.stringify(this.#kept)) return;
+    writeJsonFile(join(this.#options.data, BRIDGES_FILE), next);
+    this.#kept = next;
   }
 
   /** The forward of a card to a proxy, with the card-call token of this card and that proxy. */
@@ -882,10 +923,11 @@ export class CardMeshSockets {
     return { path, stop };
   }
 
-  async #serveBridge(cardId: CardId): Promise<OpenBridge> {
+  async #serveBridge(cardId: CardId, again = true): Promise<OpenBridge> {
     const { grants } = this.#options;
     const scheme = this.#options.scheme ?? "https";
-    const secret = randomBytes(32).toString("base64url");
+    const kept = again ? this.#kept[cardId] : undefined;
+    const secret = kept?.secret ?? randomBytes(32).toString("base64url");
     const { listener, stop } = linkListener(
       (request) =>
         this.#signed(
@@ -896,7 +938,7 @@ export class CardMeshSockets {
     );
     const port = await new Promise<number>((done, reject) => {
       listener.once("error", reject);
-      listener.listen(0, "127.0.0.1", () => {
+      listener.listen(kept?.port ?? 0, "127.0.0.1", () => {
         listener.off("error", reject);
         listener.on("error", (error: Error) =>
           this.#options.log(`the proxy bridge of ${cardId} failed: ${errorText(error)}`),
@@ -905,8 +947,14 @@ export class CardMeshSockets {
       });
     }).catch((error: unknown) => {
       stop();
-      throw error;
+      if (kept === undefined) throw error;
+      return null;
     });
-    return { port, secret, stop };
+    if (port !== null) return { port, secret, stop };
+    // Whoever has the port now may hear the old secret from the containers, so that one ends too.
+    this.#options.log(
+      `the proxy bridge of ${cardId} lost its port: deploy the app again to reach its proxies`,
+    );
+    return this.#serveBridge(cardId, false);
   }
 }

@@ -12,6 +12,7 @@ import {
   ACCESS_TOKEN_HEADER,
 } from "./grants.ts";
 import { withoutAccessCookie } from "./link.ts";
+import type { Until } from "./opening.ts";
 import { T3_MCP_POST_PATHS, type Exposure } from "./protocol.ts";
 
 type Route = Extract<Exposure, { kind: "tunnel" }> & { readonly plugin: string };
@@ -73,8 +74,10 @@ export async function tunnelGate(
   routes: Routes,
   port: number,
   keys = accessKeys,
+  until?: Until,
 ) {
-  const active = new Map<Socket, Set<CardId>>();
+  /** Each request and stream that is open now, and whether its visitor may still have it. */
+  const active = new Set<{ readonly cardId: CardId; readonly allowed: () => boolean; close(): void }>();
   const routeOf = (req: IncomingMessage) => {
     const hostname = req.headers.host?.split(":")[0]?.toLowerCase();
     if (!hostname || !grants.authority()) return null;
@@ -85,6 +88,14 @@ export async function tunnelGate(
     return route ? { hostname, accepted, route } : null;
   };
   /**
+   * After a start, a request waits for the policy, and for the app or the plugin behind it to name its address again.
+   * False: the caller left meanwhile.
+   */
+  const opened = async (req: IncomingMessage) => {
+    await until?.(() => req.socket.destroyed || routeOf(req) !== null);
+    return !req.socket.destroyed;
+  };
+  /**
    * K-1116: the HTTPS address of a Site that a visitor opened over plain HTTP, which Cloudflare names in
    * `X-Forwarded-Proto`; else null. An app may take HTTP from a device, and a home network does not pass this gate.
    */
@@ -93,13 +104,16 @@ export async function tunnelGate(
     const found = routeOf(req);
     return found?.route.plugin === "site" ? `https://${found.hostname}${req.url ?? "/"}` : null;
   };
-  const authorize = async (req: IncomingMessage) => {
+  /** `done` is what closes when the request ends. */
+  const authorize = async (req: IncomingMessage, done: ServerResponse | Socket) => {
     const found = routeOf(req);
     if (!found) return null;
     const { hostname, accepted, route } = found;
     const { cardId } = route;
     const token = req.headers[ACCESS_TOKEN_HEADER];
-    const rule = pathRule(access, cardId, hostname, req.url ?? "");
+    const ruleNow = () => pathRule(access, cardId, hostname, req.url ?? "");
+    const rule = ruleNow();
+    let admitted = () => JSON.stringify(ruleNow()) === JSON.stringify(rule);
     if (rule) {
       // No path application grants a general tunnel or WebSocket session.
       if (req.headers.upgrade || req.method === "CONNECT") return null;
@@ -109,18 +123,21 @@ export async function tunnelGate(
       for (const key of Object.keys(req.headers)) if (key.startsWith("cf-access-")) delete req.headers[key];
       if (rule.aud === null) {
         if (req.method !== "GET" && req.method !== "HEAD") {
-          const grant = grants.get(cardId);
           const protocolMethod =
             (req.method === "POST" && T3_MCP_POST_PATHS.includes(rule.path)) ||
             (req.method === "DELETE" && rule.path === "/mcp");
-          if (
-            !protocolMethod ||
-            !rule.t3McpSite ||
-            !grant?.capabilities?.includes("external:t3") ||
-            !grant.tunnelHosts?.includes(rule.t3McpSite) ||
-            !pairedT3Host(accepted, route, hostname, rule.t3McpSite)
-          )
+          const { t3McpSite } = rule;
+          if (!protocolMethod || !t3McpSite || !pairedT3Host(accepted, route, hostname, t3McpSite))
             return null;
+          const same = admitted;
+          admitted = () => {
+            const grant = grants.get(cardId);
+            return (
+              same() &&
+              grant?.capabilities?.includes("external:t3") === true &&
+              grant.tunnelHosts?.includes(t3McpSite) === true
+            );
+          };
         }
       } else {
         const team = access.teamDomain;
@@ -133,28 +150,23 @@ export async function tunnelGate(
         if (!verified || (Array.isArray(verified.payload.aud) && verified.payload.aud.length !== 1))
           return null;
         req.headers[ACCESS_TOKEN_HEADER] = token;
-        if (team !== access.teamDomain || pathRule(access, cardId, hostname, req.url ?? "")?.aud !== rule.aud)
-          return null;
+        if (team !== access.teamDomain) return null;
       }
     } else {
       const visitor =
         typeof token === "string"
           ? await verifyVisitor(access, cardId, { [ACCESS_TOKEN_HEADER]: token }, keys)
           : null;
-      if (
-        !grants.check(cardId, grants.resolve(visitor), "view").allowed ||
-        pathRule(access, cardId, hostname, req.url ?? "")
-      )
-        return null;
+      admitted = () => !ruleNow() && grants.check(cardId, grants.resolve(visitor), "view").allowed;
     }
-    if (!grants.get(cardId)?.tunnelHosts?.includes(hostname)) return null;
-    if (!routes().some((item) => JSON.stringify(item) === JSON.stringify(route))) return null;
-    const socket = req.socket;
-    if (!active.has(socket)) {
-      active.set(socket, new Set());
-      socket.once("close", () => active.delete(socket));
-    }
-    active.get(socket)!.add(cardId);
+    const allowed = () =>
+      admitted() &&
+      grants.get(cardId)?.tunnelHosts?.includes(hostname) === true &&
+      routes().some((item) => JSON.stringify(item) === JSON.stringify(route));
+    if (!allowed() || req.socket.destroyed) return null;
+    const open = { cardId, allowed, close: () => void req.socket.destroy() };
+    active.add(open);
+    done.once("close", () => active.delete(open));
     if (route.httpHostHeader) {
       // The server needs the public name for its links, and to compare it with the origin of a request.
       req.headers["x-forwarded-host"] = hostname;
@@ -163,13 +175,14 @@ export async function tunnelGate(
     return route;
   };
   const forward = async (req: IncomingMessage, res: ServerResponse) => {
+    if (!(await opened(req))) return;
     const location = secureAddress(req);
     if (location) {
       res.writeHead(308, { location });
       res.end();
       return;
     }
-    const route = await authorize(req);
+    const route = await authorize(req, res);
     if (!route) {
       // Without a word from kitshn nobody can be let in, but that is no refusal of this visitor.
       if (grants.authority()) res.writeHead(403);
@@ -221,14 +234,15 @@ export async function tunnelGate(
   // `cloudflared` uses an idle connection again for up to 90 s. With the default of 5 s, a request that
   // arrives while this end closes fails with 502.
   server.keepAliveTimeout = 120_000;
-  server.on("upgrade", (req: IncomingMessage, client: Socket, head: Buffer) => {
+  server.on("upgrade", async (req: IncomingMessage, client: Socket, head: Buffer) => {
     client.on("error", () => client.destroy());
+    if (!(await opened(req))) return;
     const location = secureAddress(req);
     if (location) {
       client.end(`HTTP/1.1 308 Permanent Redirect\r\nLocation: ${location}\r\nConnection: close\r\n\r\n`);
       return;
     }
-    void authorize(req)
+    void authorize(req, client)
       .then(async (route) => {
         if (!route || client.destroyed) {
           client.destroy();
@@ -268,18 +282,22 @@ export async function tunnelGate(
   });
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("No port for tunnel access checks.");
-  const closeChanged = (changed: readonly CardId[]) => {
-    for (const [socket, cards] of active) if (changed.some((id) => cards.has(id))) socket.destroy();
-  };
-  const offAccess = access.onChange(closeChanged);
-  const off = grants.onChange(closeChanged);
+  // A change here can take back the token itself, so the visitor has to prove it again.
+  const offAccess = access.onChange((changed) => {
+    for (const open of active) if (changed.includes(open.cardId)) open.close();
+  });
+  // The same card can change in something else, and then its streams go on.
+  const off = grants.onChange((changed) => {
+    for (const open of active) if (changed.includes(open.cardId) && !open.allowed()) open.close();
+  });
   return {
     port: address.port,
     stop() {
       offAccess();
       off();
-      for (const socket of active.keys()) socket.destroy();
+      for (const open of active) open.close();
       server.close();
+      server.closeAllConnections();
     },
   };
 }
