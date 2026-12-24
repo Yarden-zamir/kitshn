@@ -237,6 +237,19 @@ The deploy starts with the approval, and you have 24 hours to finish it. If it s
 
 Without the flag, an Ask exits 3. A timeout or another Ask on retry also exits 3. After the approval, run the same command again. Denial, expiry or an unusable approval exits 1. Check the Ask and any Job before another deploy. GitHub Actions keeps its own workflow retry. Only a GitHub deployment saves the compiled recipe on the server.
 
+## Deploy a Compose app with approval
+
+The same command works for a Compose app. The link shows the number of files, the addresses, the names of the env values and what the app may do on its machine. The approval covers exactly these. The values can change.
+
+The deploy starts with the approval, and you have 24 hours to finish it:
+
+- **The connection breaks.** The deploy goes on at the machine, and the CLI follows its output. If the CLI stopped too, run the same command again. It follows the deploy that runs, and starts no second one.
+- **The build fails.** The previous version stays. Run the same command again. It needs no new approval, as long as the files and settings are the same.
+- **Another deploy of the app runs.** The CLI waits for it and then starts yours. Nobody is asked before that.
+- **The machine started again in the middle.** Run the same command again. If the previous version still runs, it tries again. If another version runs, it says so, and you check the app before the next deploy, which asks again.
+
+If somebody deployed another version meanwhile, or moved the app, kitshn asks again.
+
 ## Recover a deploy
 
 GitHub reruns use the same run ID. To recover a Site release, keep the build and settings identical. A generated timestamp can change the manifest even at the same commit. For an intentional change, start a fresh workflow run after checking the previous release.

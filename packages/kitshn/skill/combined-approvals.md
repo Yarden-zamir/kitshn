@@ -19,6 +19,7 @@ A share with one of them allows only these changes:
 - Uploading a Card's icon.
 - Deploying to a Site that exists already and that kitshn hosts.
 - Deploying to a Worker that exists already.
+- Deploying to a Compose app that exists already.
 - Sharing.
 - Removing a share.
 - Changing the default verification time.
@@ -27,7 +28,7 @@ Each share allows the changes that fit it. A share of a Card never renames a Roo
 
 An agent that deploys gets a link for the approvers. `kitshn asks wait` waits until all of them answered. After that, the same deploy starts, and it can finish within a day without asking again. A workflow run on GitHub does not wait: kitshn starts it again after the last approval, as it does for one approval. A newer deploy of the same app ends the older request.
 
-kitshn refuses every other operation of such a share at once, such as the first deploy of an app, a Compose deploy or another deploy to a machine, a restart or reading a secret. It asks nobody.
+kitshn refuses every other operation of such a share at once, such as the first deploy of an app, a deploy of a service or of a Site on a machine, a restart or reading a secret. It asks nobody.
 
 A person can still see the shared Rooms and Cards on the map. An agent sees them only through another share.
 

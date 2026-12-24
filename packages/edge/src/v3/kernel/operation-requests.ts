@@ -185,8 +185,8 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       if (deploys(review)) {
         const { cardId, before, text, lines, requirements, names } = review.input;
         const card = scope.cards.get(cardId);
-        if (!card || (siteState(s.sql, card) !== before && !(bindsOf(op).untilStart && hasStart(s.sql, id))))
-          return null;
+        const { untilStart } = bindsOf(op);
+        if (!card || (siteState(s.sql, card) !== before && !(untilStart && hasStart(s.sql, id)))) return null;
         const answers = heardNow(
           s.sql,
           loadGraph(s.sql),
@@ -204,6 +204,8 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
           spec: {
             op,
             text,
+            // `before` compares the parts of the card, and only until the deploy starts.
+            ...(untilStart ? { fields: [] } : {}),
             ...classified(lines, BY_CALL),
             requirements: [...requirements],
             pending: [],

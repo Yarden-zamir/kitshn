@@ -734,9 +734,7 @@ function placeFolders(
         found?.isDirectory() === true &&
         readdirSync(path).every((entry) => /^\.(git)?(keep|ignore)$/.test(entry));
       const taken = found === undefined ? /\/(\.env[^/]*|[^/]+\.[^/.]+)$/.test(path) : !empty;
-      // Without a build, the source is the folder of the app: `./mounts` in it gets a folder like any other name.
-      if (!taken || under(path, realpathOnDisk(mounts)))
-        volume["source"] = place(path).replaceAll("$", "$$$$");
+      if (!taken) volume["source"] = place(path).replaceAll("$", "$$$$");
       else if (source.build && volume["read_only"] !== true && found?.isDirectory())
         emit(
           `kitshn: warning: ${name} can write to ./${relative(from, path)}, which comes with the source, so the next deploy does not get those changes. Add :ro, or mount a folder that the source does not have.\n`,

@@ -1617,7 +1617,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       }),
       start: callOp({
         description:
-          'Start a deploy of a source bundle on the machine of the card (a Compose app). Answers the Pass of a Session: send one JSON line {"env":{...}} and then the tar.gz bundle on its stdin, and read the output; the exit code is the result. Fails at once when the machine is offline.',
+          'Start a deploy of a source bundle on the machine of the card (a Compose app). Answers the Pass of a Session: send one JSON line {"env":{...}} and then the tar.gz bundle on its stdin, and read the output; the exit code is the result. Fails at once when the machine is offline. While a deploy of the app runs, it starts nothing and answers with its Job: read jobs.output when it is the same deploy, else send the call again after it.',
         input: StartInput,
         output: Schema.Union([
           Schema.Struct({ ...execOps["exec.forward"].output.fields, machine: Schema.String }),
@@ -1627,7 +1627,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         level: "control",
         async starts(input, caller) {
           const { card } = startable(input, caller);
-          const running = runningDeploy(sql, input.cardId);
+          const running = runningDeploy(sql, input.cardId, Date.now());
           if (running && !bridge?.connected(running.place))
             throw new PluginError("offline", refusalSentence({ reason: "deploy-offline" }));
           const { key: _key, ...plan } = input;

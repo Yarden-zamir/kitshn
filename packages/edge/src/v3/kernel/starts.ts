@@ -84,14 +84,15 @@ export function endOldStarts(sql: SqlStorage, now: number) {
   endJobs(sql, old, "This deploy did not finish within 24 hours. Deploy again.", now);
 }
 
-/** The Job of a Compose deploy that its machine works on, or that opened its Session a moment ago. */
-export const runningDeploy = (sql: SqlStorage, cardId: CardId) =>
+/** The Job of a Compose deploy that its machine works on, or whose Session opened a moment ago. */
+export const runningDeploy = (sql: SqlStorage, cardId: CardId, now: number) =>
   sql
     .exec<{ id: string; place: CardId }>(
       `SELECT id, place_id AS place FROM jobs WHERE card_id=? AND summary=? AND (state='running' OR
-        (state='queued' AND EXISTS(SELECT 1 FROM passes WHERE job_id=jobs.id AND used_nonce IS NOT NULL)))`,
+        (state='queued' AND EXISTS(SELECT 1 FROM passes WHERE job_id=jobs.id AND used_nonce IS NOT NULL AND expires_at>?)))`,
       cardId,
       COMPOSE_BUNDLE_OP,
+      now,
     )
     .toArray()[0];
 

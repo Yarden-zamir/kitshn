@@ -73,7 +73,7 @@ it("names the default verification time only for the share of an owner", () => {
 });
 
 it("may still call a first deploy refused", () => {
-  expect(combinedOperations.filter((op) => op === "deploy.ensure_card")).toEqual([]);
+  expect<readonly string[]>(combinedOperations).not.toContain("deploy.ensure_card");
 });
 
 it("lists the same changes in the guide", () => {

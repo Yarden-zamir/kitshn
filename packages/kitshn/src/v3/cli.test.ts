@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as remote from "./remote.ts";
 import * as build from "../build.ts";
+import { SessionError } from "./session.ts";
 import { EXIT, runCli } from "./cli.ts";
 import { GRANT, machine } from "./machine.testkit.ts";
 import { ask, fakeKitshn, refuse, run, type FakeKitshn, type Recorded, type Reply } from "./testkit.ts";
@@ -146,7 +147,12 @@ async function cli(
         state: call.path === "/op/release.deploy" ? "staging" : "confirmed",
         ...(reply.json as { data?: object }).data,
       });
-    if (call.path === "/op/deploy.start" && (reply.json as { ok?: boolean })?.ok) return GRANT;
+    if (
+      call.path === "/op/deploy.start" &&
+      (reply.json as { ok?: boolean })?.ok &&
+      !JSON.stringify(reply.json).includes("running")
+    )
+      return GRANT;
     const data = (reply.json as { data?: { zones?: unknown } })?.data;
     if (call.path === "/op/subscriptions.list" && !Object.hasOwn(data ?? {}, "subscriptions"))
       return run({ subscriptions: [] });
@@ -2478,6 +2484,53 @@ it("sends the source of an app that builds, and only the Compose file of one tha
     ).toEqual(names);
     await server.close();
   }
+});
+
+describe("a Compose deploy that goes on at its machine (#728)", () => {
+  /** The answers of `deploy.start` one after the other, and then the output and the end of its Job. */
+  const deploy = async (starts: readonly object[], job: object = { state: "succeeded" }) => {
+    files({
+      "kitshn.recipe.ts": recipe(`{ web: compose({ card: "web", hostname: "web" }) }`),
+      "compose.yaml": "services: {}\n",
+    });
+    const waited = vi.spyOn(remote, "wait").mockResolvedValue();
+    const left = [...starts];
+    const code = await cli(["deploy"], ({ path }) => {
+      if (path === "/op/deploy.start") return run(left.shift() ?? {});
+      if (path === "/op/jobs.output")
+        return run({ out: "built\n", err: "", next: { out: 6, err: 0 }, done: true });
+      return run(path === "/op/jobs.get" ? job : {});
+    });
+    return { code, said: err.join("\n"), waits: waited.mock.calls.length };
+  };
+  const calls = (name: string) => server.calls.filter(({ path }) => path === `/op/${name}`);
+
+  it("follows the same deploy when it runs already, and sends no files", async () => {
+    const { code, said } = await deploy([{ running: "j-1", same: true }]);
+    expect(code, said).toBe(EXIT.ok);
+    expect(calls("jobs.output")[0]!.input).toMatchObject({ cardId: "web", jobId: "j-1" });
+    expect(bytes).toContain("built");
+    expect(bundles).toEqual([]);
+  });
+
+  it("starts after another deploy of the app, and says so once", async () => {
+    const other = { running: "j-1", same: false };
+    const { code, said, waits } = await deploy([other, other]);
+    expect(code, said).toBe(EXIT.ok);
+    expect([waits, calls("deploy.start").length]).toEqual([2, 3]);
+    expect(said.match(/This one starts after it/g)).toHaveLength(1);
+    expect(bundles).toHaveLength(1);
+  });
+
+  it("follows the Job when the connection breaks, and fails with it", async () => {
+    vi.mocked(remote.runJobSession).mockRejectedValue(new SessionError("the Session closed (1006)."));
+    expect((await deploy([])).code).toBe(EXIT.ok);
+    expect(calls("jobs.output")[0]!.input).toMatchObject({ jobId: "j" });
+    await server.close();
+    const failed = await deploy([], { state: "failed", exitCode: 1 });
+    expect(failed.code).toBe(EXIT.failed);
+    expect(failed.said).toContain("needs no new approval for 24 hours");
+  });
 });
 
 describe("kitshn deploy of a blue-green Compose app (#384)", () => {
