@@ -5,7 +5,7 @@
 // all of them close and the new version opens the listening ones again.
 import { dlopen, ptr } from "bun:ffi";
 import { spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import {
   closeSync,
   existsSync,
@@ -17,6 +17,7 @@ import {
   readSync,
   renameSync,
   rmSync,
+  writeFileSync,
   writeSync,
 } from "node:fs";
 import type { Server as HttpServer } from "node:http";
@@ -39,6 +40,7 @@ interface Parcel {
   /** A resting connection, and what its caller sent after the old version stopped reading (base64). */
   readonly resting: ReadonlyArray<readonly [key: string, fd: number, sent: string]>;
   readonly streams?: readonly HeldStream[];
+  readonly programs?: readonly Program[];
   /** The daemon's own connections to a program that stays (`carry`). */
   readonly own?: ReadonlyArray<readonly [name: string, info: unknown, fd: number]>;
   /** Children of the old version. Nobody else would take their end, and each would stay in the process table. */
@@ -51,8 +53,19 @@ interface HeldStream {
   readonly near: readonly [fd: number, sent: string];
   readonly far: readonly [fd: number, sent: string];
 }
-/** Names the open file with the parcel. The parcel itself can hold the login of a caller, so no variable has it. */
-const VARIABLE = "KITSHN_KEPT";
+/** An app that goes on as a child of the next version, or waits there. `files`: its outputs, as the daemon reads them. */
+export interface Program {
+  readonly pid: number | null;
+  readonly files: readonly number[];
+  readonly info: unknown;
+}
+/**
+ * Names two open files: the parcel, and a pipe with its key. The parcel can hold the login of a caller and the secrets
+ * of an app, which never touch the disk. So its file is encrypted, and only the memory of the pipe has the key.
+ */
+const VARIABLE = "KITSHN_PARCEL";
+/** One open file without a key, from a version before the apps. */
+const PLAIN = "KITSHN_KEPT";
 /** A version from before this module would keep the open sockets without serving them, so it gets none. */
 const understands = (file: string) => {
   try {
@@ -71,7 +84,9 @@ const REAP_MS = 30_000;
 
 const symbols = {
   dup: { args: ["i32"], returns: "i32" },
+  getpgid: { args: ["i32"], returns: "i32" },
   execve: { args: ["ptr", "ptr", "ptr"], returns: "i32" },
+  pipe: { args: ["ptr"], returns: "i32" },
   ioctl: { args: ["i32", "u64"], returns: "i32" },
   waitpid: { args: ["i32", "ptr", "i32"], returns: "i32" },
 } as const;
@@ -115,6 +130,8 @@ const listeners = new Map<string, number>();
 const resting = new Map<string, Array<{ readonly fd: number; readonly sent: Buffer }>>();
 let held: HeldStream[] = [];
 let own: NonNullable<Parcel["own"]> = [];
+let programs: readonly Program[] = [];
+let running: () => readonly Program[] = () => [];
 
 /** What the owner of a server does for an update. */
 export interface Lasting {
@@ -151,17 +168,25 @@ let leaving: Array<readonly [string, number]> | null = null;
 
 /** Takes what the old version left. The first step of a start, before anything can start a child. */
 export function adopt(env: NodeJS.ProcessEnv = process.env): void {
-  const file = Number(env[VARIABLE] ?? Number.NaN);
+  const [file = Number.NaN, key] = (env[VARIABLE] || env[PLAIN] || "x").split(":").map(Number);
   delete env[VARIABLE];
+  delete env[PLAIN];
   if (!Number.isInteger(file) || libc() === null) return;
   let parcel: Parcel;
   try {
     const bytes = Buffer.alloc(fstatSync(file).size);
     readSync(file, bytes, 0, bytes.length, 0);
     closeSync(file);
-    parcel = JSON.parse(bytes.toString()) as Parcel;
+    parcel = JSON.parse((key === undefined ? bytes : opensWith(key, bytes)).toString()) as Parcel;
   } catch {
-    return;
+    // Nobody knows what came along, so only a clean process can go on, and `exitLog` (boot.ts) does not keep this one
+    // yet. The apps end first. A Job has its own group and stays. The error itself could show a part of the parcel.
+    const c = libc()!;
+    endNow(childrenOf(process.pid).filter((pid) => c.getpgid(pid) === c.getpgid(0)));
+    console.error(
+      "kitshn: this version cannot read what the version before it left, so it ends. The kitshn service starts again by itself. In a terminal, run: kitshn run",
+    );
+    process.exit(1);
   }
   for (const fd of parcel.files) {
     keepPrivate(fd);
@@ -173,6 +198,9 @@ export function adopt(env: NodeJS.ProcessEnv = process.env): void {
   // A version from before the streams names none.
   held = [...(parcel.streams ?? [])];
   own = [...(parcel.own ?? [])];
+  programs = parcel.programs ?? [];
+  // Their owner comes later than the first callers, and an app without its pipe breaks.
+  for (const fd of programs.flatMap(({ files }) => files)) unused.delete(fd);
   reap(new Set(parcel.children));
   // A caller must not wait at a door that this version does not have, or that its policy does not open.
   setTimeout(() => {
@@ -185,6 +213,15 @@ export function adopt(env: NodeJS.ProcessEnv = process.env): void {
   }, OPENING_MS).unref();
 }
 
+function opensWith(pipe: number, sealed: Buffer): Buffer {
+  const key = Buffer.alloc(32);
+  readSync(pipe, key, 0, key.length, null);
+  closeSync(pipe);
+  const decipher = createDecipheriv("aes-256-gcm", key, sealed.subarray(0, 12));
+  decipher.setAuthTag(sealed.subarray(-16));
+  return Buffer.concat([decipher.update(sealed.subarray(12, -16)), decipher.final()]);
+}
+
 function reap(children: Set<number>) {
   const look = () => {
     for (const pid of children) if (libc()!.waitpid(pid, new Int32Array(1), 1) !== 0) children.delete(pid);
@@ -194,6 +231,45 @@ function reap(children: Set<number>) {
   timer.unref();
   look();
 }
+
+/** A pipe that no child gets by itself. Null where nothing can go along. */
+export function openPipe() {
+  const ends = new Int32Array(2);
+  if (libc()?.pipe(ends) !== 0) return null;
+  ends.forEach(keepPrivate);
+  return { read: ends[0]!, write: ends[1]! };
+}
+
+/** The apps of the version before. `now` says at the last moment what goes along to the next one. */
+export function takePrograms(now: () => readonly Program[]): readonly Program[] {
+  const mine = programs;
+  programs = [];
+  running = now;
+  return mine;
+}
+
+/**
+ * A child that the version before started. The system keeps its number until somebody waits for it, and only this does.
+ * So the number never means another process, and an app that ended during the switch still tells its exit code.
+ */
+export function childOf(pid: number, code?: number | null) {
+  /** Its exit code, null after a signal. Undefined: it runs. An error says that it is no child any more. */
+  const ended = (): number | null | undefined => {
+    const status = new Int32Array(1);
+    const got = code === undefined ? libc()!.waitpid(pid, status, 1) : 0;
+    if (got !== 0) code = got === pid && (status[0]! & 0x7f) === 0 ? (status[0]! >> 8) & 0xff : null;
+    return code;
+  };
+  const wait = async (): Promise<number | null> => {
+    while (ended() === undefined) await Bun.sleep(100);
+    return code!;
+  };
+  const kill = (signal: NodeJS.Signals): void => {
+    if (ended() === undefined) process.kill(pid, signal);
+  };
+  return { pid, ended, exited: wait(), kill };
+}
+export type Child = ReturnType<typeof childOf>;
 
 /** Whether the old version left this place open. */
 export const holds = (place: Place) => listeners.has(keyOf(place));
@@ -545,11 +621,21 @@ export function stopForGood(): void {
 }
 export const stopsForGood = () => ending;
 
-/** Runs `file` in this process, with the sockets. Returns only when it cannot run. */
+/** Runs `file` in this process, with the sockets. It only comes back when that fails, and then no app is left. */
 export function replace(file: string, args: readonly string[]): void {
   if (ending) throw new Error("the daemon stops for good");
+  try {
+    handOver(file, args);
+  } finally {
+    endNow([...programs, ...running()].flatMap(({ pid }) => pid ?? []));
+  }
+}
+
+function handOver(file: string, args: readonly string[]): void {
   const c = libc();
   if (c === null || (leaving === null && !understands(file))) {
+    // Nobody took these apps yet, and that version starts its own.
+    endNow(programs.flatMap(({ pid }) => pid ?? []));
     process.execve?.(file, [file, ...args], process.env);
     return;
   }
@@ -559,7 +645,8 @@ export function replace(file: string, args: readonly string[]): void {
     // This version crashed. Only a stream that it never touched is sure to have no gap.
     takeStreams(doors, ({ open }) => !open);
   }
-  const children = childrenOf(process.pid);
+  const apps = [...programs, ...running()];
+  const children = childrenOf(process.pid).filter((id) => apps.every(({ pid }) => pid !== id));
   const files: number[] = [];
   /** Only a copy survives (`copyOf`). */
   const give = (fd: number) => {
@@ -598,13 +685,18 @@ export function replace(file: string, args: readonly string[]): void {
         return fd === undefined ? [] : [[name, info, give(fd)] as const];
       }),
     ],
+    programs: apps.map((app) => ({ ...app, files: app.files.map(give) })),
     children,
   };
   const folder = mkdtempSync(join(tmpdir(), "k3-"));
   const written = openSync(join(folder, "kept"), "w+", 0o600);
   rmSync(folder, { recursive: true });
-  writeSync(written, JSON.stringify(parcel));
-  const env = { ...process.env, [VARIABLE]: String(c.dup(written)) };
+  const [key, iv, pipe] = [randomBytes(32), randomBytes(12), openPipe()!];
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const sealed = [cipher.update(JSON.stringify(parcel)), cipher.final()];
+  writeFileSync(written, Buffer.concat([iv, ...sealed, cipher.getAuthTag()]));
+  writeSync(pipe.write, key);
+  const env = { ...process.env, [VARIABLE]: `${c.dup(written)}:${c.dup(pipe.read)}` };
   const texts = (all: readonly string[]) => {
     const held = all.map((text) => Buffer.from(`${text}\0`));
     return { held, list: BigUint64Array.from([...held.map((text) => BigInt(ptr(text))), 0n]) };
@@ -623,6 +715,16 @@ function endOf(socket: Socket): readonly [fd: number, sent: string] | null {
   for (let piece; (piece = socket.read() as Buffer | null) !== null;) pieces.push(piece);
   const fd = socket.destroyed ? undefined : fdOf(socket);
   return fd === undefined ? null : [fd, Buffer.concat(pieces).toString("base64")];
+}
+
+/** Ends children, and waits for that. An app has one owner until it ended. */
+function endNow(children: readonly number[]) {
+  // An error says that it is no child any more.
+  const left = () => children.filter((pid) => libc()?.waitpid(pid, new Int32Array(1), 1) === 0);
+  for (const pid of left()) process.kill(pid, "SIGTERM");
+  for (const end = Date.now() + 5000; left().length > 0 && Date.now() < end;) Bun.sleepSync(20);
+  for (const pid of left()) process.kill(pid, "SIGKILL");
+  while (left().length > 0) Bun.sleepSync(20);
 }
 
 function childrenOf(pid: number): number[] {

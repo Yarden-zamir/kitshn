@@ -112,7 +112,7 @@ describe.skipIf(process.platform === "win32")("the TLS helper", () => {
       import { adopt, goes, leave, listen, replace, stream } from ${from("../kept.ts")};
       import { TlsHelper } from ${from("tls-helper.ts")};
       const bun = process.execPath;
-      // This file stands for the program that knows KITSHN_KEPT.
+      // This file stands for the program that knows KITSHN_PARCEL.
       process.execPath = import.meta.path;
       const [version, target, port, data] = process.argv.slice(2);
       adopt();

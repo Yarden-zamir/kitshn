@@ -338,7 +338,7 @@ describe.skipIf(process.platform === "win32")("a stream while the daemon leaves"
       import { connect, createServer } from "node:net";
       import { Requests, adopt, goes, holds, leave, listen, replace, stream } from ${JSON.stringify(join(import.meta.dirname, "kept.ts"))};
       const bun = process.execPath, host = "127.0.0.1";
-      // This file stands for the program that knows KITSHN_KEPT.
+      // This file stands for the program that knows KITSHN_PARCEL.
       process.execPath = import.meta.path;
       ${body}`,
     );
@@ -541,8 +541,9 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it("starts without anything that an older version left broken", () => {
-  for (const value of ["", "x", "999"]) {
+it("starts as usual when the variable names no file", () => {
+  // One that names a file which nobody can read ends the start (service-update.test.ts).
+  for (const value of ["", "x"]) {
     const env = { KITSHN_KEPT: value };
     adopt(env);
     expect(env).toEqual({} as never);

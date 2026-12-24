@@ -135,6 +135,25 @@ describe("the byte scrubber", () => {
     const chunk = new Uint8Array([1, 2, 3]);
     expect(createSecretByteScrubber([]).push(chunk)).toBe(chunk);
   });
+
+  it("goes on in another scrubber with what it held back, as if the stream had never changed hands", () => {
+    // The shorter secret is whole at some cuts, and `flush` would then show the rest of the longer one.
+    const secrets = ["open", "open-sesame"];
+    const text = "say open-sesame and open now";
+    const bytes = new TextEncoder().encode(text);
+    const whole = createSecretScrubber(secrets);
+    const expected = whole.push(text) + whole.flush();
+    for (let cut = 0; cut <= bytes.length; cut++) {
+      const [first, second] = [createSecretByteScrubber(secrets), createSecretByteScrubber(secrets)];
+      const parts = [
+        first.push(bytes.subarray(0, cut)),
+        second.push(first.held()),
+        second.push(bytes.subarray(cut)),
+        second.flush(),
+      ];
+      expect(parts.map((part) => new TextDecoder().decode(part)).join("")).toBe(expected);
+    }
+  });
 });
 
 describe("the values to mask", () => {
