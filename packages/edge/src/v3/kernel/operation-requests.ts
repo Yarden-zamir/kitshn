@@ -1,27 +1,19 @@
 import {
   BY_CALL,
   EVERYONE_MEMBER_ID,
-  KITSHN_ROOM_ID,
-  PRIVATE_ROOM_ID,
   canonicalJson,
   cardTarget,
   evaluateRule,
-  kernelOps,
   leavesOf,
   askBinding,
   targetKey,
-  showValue,
-  parseCardIcon,
   type Requirement,
-  suppliedIcon,
   type AskId,
   type CardId,
   type Graph,
   type MemberId,
   type VerificationMethod,
-  line,
-  type AskLine,
-  type AskNames,
+  type Aftermath,
   refusalSentence,
   type OpOutput,
   type RequestView,
@@ -29,7 +21,7 @@ import {
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { identityEnabled } from "../db/store.ts";
 import { Refused, type Sessions } from "../identity/session.ts";
-import { ASK_TTL_MS, askUrl, classified, repoRunOf } from "./asks.ts";
+import { ASK_TTL_MS, askUrl, repoRunOf } from "./asks.ts";
 import { requestAdapter, requestMaintenance, type Authenticated, type Kernel } from "../requests/adapter.ts";
 import { methods } from "../requests/evidence.ts";
 import { decisionReasons, LegacyApproval, type Source } from "../requests/planning.ts";
@@ -37,17 +29,16 @@ import {
   type Asker,
   currentIdentity,
   operationReference,
-  type Deploy,
-  deploys,
+  type DeployName,
+  type Described,
   isDeploy,
   projectIdentity,
   type Projection,
   type LocalCall,
 } from "./operation-references.ts";
 import { graphEntities, loadGraph, nameOf } from "./graph.ts";
-import { askNames, heardNow, type Asked } from "./ask-names.ts";
+import { heardNow } from "./ask-names.ts";
 import { heardAs } from "./ask-state.ts";
-import { hasCardIcon } from "./card-icons.ts";
 import { siteState } from "./release-store.ts";
 import { newerRun } from "./first-deploy.ts";
 import { bindsOf } from "./ask-binds.ts";
@@ -57,7 +48,9 @@ import {
   NO_ASK_MESSAGE,
   OpFailure,
   pauseModeOf,
-  renderText,
+  NO_ASK_HINT,
+  describeAsk,
+  type Describing,
   type Caller,
   type OpOutcome,
   type PluginRun,
@@ -105,43 +98,25 @@ const runs = (graph: Graph, caller: MemberId, passkey: boolean, need: Requiremen
 export const lends = (may: May, graph: Graph, need: Requirement, now: number) =>
   may((leaf, proved) => runs(graph, leaf, proved, need, now));
 
+/** What several people read holds neither why the caller asks nor how they signed in. */
+const everybodyReads = (caller: Asker): Caller => ({
+  ...caller,
+  plugin: null,
+  passkey: false,
+  ask: NO_ASK_HINT,
+});
+const exists = (graph: Pick<Graph, "cards" | "rooms">, need: Requirement) =>
+  need.targetKind === "card" ? graph.cards.has(need.targetId) : graph.rooms.has(need.targetId);
+
 /** `id`: the request that it runs on. */
 type Execute = (id?: string) => OpOutcome;
-type Start = { projection: Projection; execute: Execute; noAsk: boolean };
-
-// Project each field explicitly. No Caller, Ask hints, credentials, note contents or uploaded bytes.
-function project(caller: Caller, call: LocalCall): Projection {
-  const identity = projectIdentity(caller);
-  switch (call.op) {
-    case "room.rename": {
-      const { roomId, name } = call.input;
-      return { identity, review: { op: call.op, input: { roomId, name } } };
-    }
-    case "card.set_tags": {
-      const { cardId, tags } = call.input;
-      return { identity, review: { op: call.op, input: { cardId, tags } } };
-    }
-    case "card.stage_icon": {
-      const { cardId, contentType } = call.input;
-      return { identity, review: { op: call.op, input: { cardId, contentType, base64: "" } } };
-    }
-    case "card.set_data": {
-      const { cardId, name, icon, notes } = call.input;
-      return {
-        identity,
-        review: {
-          op: call.op,
-          input: {
-            cardId,
-            ...(name !== undefined ? { name } : {}),
-            ...(icon !== undefined ? { icon } : {}),
-            ...(notes !== undefined ? { notes: "[hidden]" } : {}),
-          },
-        },
-      };
-    }
-  }
-}
+type Start = {
+  projection: Projection;
+  execute: Execute;
+  noAsk: boolean;
+  /** Throws what no approval can grant. A request that is there already ends by itself. */
+  beforeAsk?: () => void;
+};
 
 export function operationSource(hooks: OperationHooks): Source {
   const { sessions: s } = hooks;
@@ -212,93 +187,36 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         pauseModeOf(s.sql) !== "off"
       )
         return null;
-      const { review } = projection;
-      if (!scope.checkK105(s.now()).ok) return null;
-      if (deploys(review)) {
-        const { cardId, before, text, lines, requirements, lent = [], subjects, after, names } = review.input;
-        const { untilStart } = bindsOf(op);
-        if (appState(s.sql, scope.cards.get(cardId)) !== before && !(untilStart && hasStart(s.sql, id)))
-          return null;
-        const graph = loadGraph(s.sql);
-        const caller = origin.caller as MemberId;
-        const may = lender(graph, caller, names.readers);
-        if (!lent.every((need) => lends(may, graph, need, s.now()))) return null;
-        const answers = heardNow(s.sql, graph, names.readers, s.now(), caller, names.asked);
-        if (heardAs({ argsHash: before }, answers) !== names.heard) return null;
-        return {
-          target: targetKey(cardTarget(cardId)),
-          replaces: true,
-          completion: "retry",
-          revision: "site-v1",
-          lent,
-          readers: names.readers,
-          spec: {
-            op,
-            text,
-            ...(subjects ? { subjects } : {}),
-            // `before` compares the parts of the card, and only until the deploy starts.
-            ...(untilStart ? { fields: [] } : {}),
-            ...classified(lines, after ?? BY_CALL),
-            requirements: [...requirements],
-            pending: [],
-            usedAt: null,
-            answer: null,
-            intent: null,
-            requestedDuration: "once",
-            oneUse: true,
-          },
-        };
-      }
-      const lines: AskLine[] = [];
-      const add = (text: string) => lines.push(line.change(text));
-      if (review.op === "room.rename") {
-        const { roomId } = review.input;
-        if (roomId === PRIVATE_ROOM_ID || roomId === KITSHN_ROOM_ID || !scope.rooms.has(roomId)) return null;
-        add("Current Room name " + showValue(scope.rooms.get(roomId)!.name));
-      } else {
-        const card = scope.cards.get(review.input.cardId);
-        if (!card) return null;
-        if (review.op === "card.set_data") {
-          const { icon, notes } = review.input;
-          const choice = parseCardIcon(icon ?? null);
-          if (choice?.kind === "cap" && !suppliedIcon(card, choice.key)) return null;
-          if (icon?.startsWith("image:") && !hasCardIcon(s.sql, card.id, icon)) return null;
-          if (notes !== undefined) add("Replace existing notes. The contents are hidden.");
-        }
-        if (review.op === "card.stage_icon") add("Store this image without changing the displayed icon.");
-        if (review.op === "card.set_tags") add("Replace tags " + showValue(card.tags));
-      }
-      const requirements = scope.requirements(review);
-      const text = renderText(
-        kernelOps[review.op].ask!,
-        review.input,
-        review.op === "card.set_data" && review.input.icon === null ? { icon: "Automatic" } : {},
-      );
+      const { spec, readers, app, lent = [] } = projection.review;
+      if (!scope.checkK105(s.now()).ok || !spec.requirements.every((need) => exists(scope, need)))
+        return null;
+      // A deploy that started goes on, whatever became of the app since.
+      if (
+        app &&
+        appState(s.sql, scope.cards.get(app.cardId)) !== app.before &&
+        !(bindsOf(op).untilStart && hasStart(s.sql, id))
+      )
+        return null;
+      const graph = loadGraph(s.sql);
+      const caller = origin.caller as MemberId;
+      const may = lender(graph, caller, readers);
+      if (!lent.every((need) => lends(may, graph, need, s.now()))) return null;
+      const { names } = spec;
+      const heard = () => heardNow(s.sql, graph, readers, s.now(), caller, names!.asked);
+      if (names && heardAs({ argsHash: op }, heard()) !== names.heard) return null;
       return {
-        allowDuration: !saved,
-        target: targetKey(requirements[0]!),
+        target: targetKey(app ? cardTarget(app.cardId) : spec.requirements[0]!),
+        ...(app ? { replaces: true } : { allowDuration: !saved }),
         completion: "retry",
-        revision: "metadata-v1",
-        spec: {
-          op,
-          text,
-          // Each of these ops changes metadata only, so none of them gives access.
-          ...classified(lines, {
-            undo: review.op === "card.stage_icon" ? "call" : "history",
-            access: "none",
-          }),
-          requirements,
-          pending: [],
-          usedAt: null,
-          answer: null,
-          intent: null,
-          requestedDuration: "once",
-          oneUse: true,
-        },
+        revision: "one-description",
+        lent,
+        readers,
+        spec,
       };
     },
     reserve({ id }) {
       if (!start || start.noAsk) throw new OpFailure("refused", NO_ASK_MESSAGE);
+      start.beforeAsk?.();
       s.sql.exec(
         "INSERT INTO request_operation_refs(parent,projection) VALUES(?,?)",
         id,
@@ -336,8 +254,7 @@ export function operationKernel(hooks: OperationHooks): Kernel {
 export function runOperationRequest(
   hooks: OperationRequest,
   caller: Caller,
-  call: LocalCall,
-  hash: string,
+  call: Describing & Pick<LocalCall, "op"> & { readonly beforeAsk: () => void },
   plugins: PluginRun,
   execute: () => OpOutcome,
 ): OpOutcome | undefined {
@@ -352,11 +269,34 @@ export function runOperationRequest(
       throw new OpFailure("refused", "This command already has a legacy Ask.");
     return;
   }
+  const { sql } = hooks.sessions;
+  const { op } = call;
+  const graph = loadGraph(sql);
+  const now = hooks.sessions.now();
+  const maintenance = requestMaintenance(hooks.sessions, operationKernel(hooks));
+  // The same answer for a Card that does not exist and for one that the caller cannot reach.
+  const readers = call.requirements.every((need) => exists(graph, need))
+    ? maintenance.readers(caller.memberId, call.requirements, now)
+    : null;
+  const spec = describeAsk(
+    sql,
+    graph,
+    everybodyReads(caller),
+    { ...call, oneUse: true },
+    readers ?? [],
+    op,
+    now,
+  );
   return startRequest(
     hooks,
-    { projection: project(caller, call), execute, noAsk: caller.ask.noAsk },
     {
-      argsHash: hash,
+      projection: { identity: projectIdentity(caller), review: { op, spec, readers: readers ?? [] } },
+      execute,
+      noAsk: caller.ask.noAsk,
+      beforeAsk: call.beforeAsk,
+    },
+    {
+      argsHash: call.hash,
       ...(command ? { command } : {}),
       ...(caller.ask.continuation ? { continuation: caller.ask.continuation } : {}),
     },
@@ -378,29 +318,42 @@ export function deployRequests(hooks: OperationHooks) {
      */
     async start(
       caller: Asker & { noAsk?: boolean; oidcRunAttempt?: string | null },
-      deploy: Pick<Deploy, "op"> & Omit<Deploy["input"], "before" | "text" | "lines" | "names">,
+      deploy: Pick<Described, "lent" | "place"> &
+        Pick<Describing, "requirements" | "subjects"> & {
+          readonly op: DeployName;
+          readonly cardId: CardId;
+          /** Missing: the same call again goes back. */
+          readonly after?: Aftermath;
+        },
       /** What the approvals bind besides the page. */
       bind: { readonly key: Uint8Array<ArrayBuffer>; readonly [part: string]: unknown },
-      /** The page. It names only what everybody who reads it may see. */
-      pageOf: (names: AskNames) => Pick<Deploy["input"], "text" | "lines">,
+      page: Required<Pick<Describing, "text" | "inputs">>,
       execute: Execute,
       started = () => false,
     ) {
       const { sql } = sessions;
-      const { op, ...plan } = deploy;
+      const { op, cardId, lent, place, after = BY_CALL, ...parts } = deploy;
       const graph = loadGraph(sql);
-      const before = appState(sql, graph.cards.get(plan.cardId));
-      const readers = readersOf(caller.memberId, plan.requirements);
-      if ((before === "new") !== (op === MAKES_APP) || !readers) return;
-      const asked: Asked = new Map();
-      const page = pageOf(askNames(sql, graph, readers, sessions.now(), caller.memberId, asked));
-      const heard = heardAs({ argsHash: before }, [...asked.values()]);
-      const input = { ...plan, ...page, before, names: { readers, asked: [...asked.keys()], heard } };
+      const app = { cardId, before: appState(sql, graph.cards.get(cardId)) };
+      const readers = readersOf(caller.memberId, parts.requirements);
+      if ((app.before === "new") !== (op === MAKES_APP) || !readers) return;
+      // `before` compares the parts of the card, and only until the deploy starts.
+      const fields = bindsOf(op).untilStart ? { fields: [] } : {};
+      const said = { op, hash: "", oneUse: true, after, ...page, ...fields, ...parts };
+      const spec = describeAsk(sql, graph, everybodyReads(caller), said, readers, op, sessions.now());
+      const review: Described = {
+        op,
+        spec,
+        readers,
+        app,
+        ...(lent ? { lent } : {}),
+        ...(place ? { place } : {}),
+      };
       const { key, ...more } = bind;
-      const argsHash = await askBinding(key, page.text, { deploy: input, ...more });
+      const argsHash = await askBinding(key, spec.text, { review, ...more });
       if (started()) return;
       const asks = repoRunOf(loadGraph(sessions.sql), caller);
-      if (asks && newerAsks(sessions.sql, input.cardId, asks))
+      if (asks && newerAsks(sessions.sql, cardId, asks))
         throw new OpFailure(
           "refused",
           "Refused: a newer run of this repository already asks to deploy this app.",
@@ -409,7 +362,7 @@ export function deployRequests(hooks: OperationHooks) {
       const { attempt: _attempt, ...run } = asks ?? {};
       const projection: Projection = {
         identity: projectIdentity(caller),
-        review: { op, input } as Deploy,
+        review,
         ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),
       };
       return startRequest(
@@ -423,10 +376,10 @@ export function deployRequests(hooks: OperationHooks) {
     askedPlace: (caller: MemberId, cardId: CardId) =>
       sessions.sql
         .exec<{ place: CardId }>(
-          `SELECT json_extract(projection,'$.review.input.place') AS place
+          `SELECT json_extract(projection,'$.review.place') AS place
             FROM request_operation_refs JOIN request_parents ON id=parent
             WHERE closed IS NULL AND expires_at>? AND json_extract(projection,'$.review.op')=?
-              AND json_extract(projection,'$.review.input.cardId')=? AND json_extract(projection,'$.identity.memberId')=?`,
+              AND json_extract(projection,'$.review.app.cardId')=? AND json_extract(projection,'$.identity.memberId')=?`,
           sessions.now(),
           MAKES_APP,
           cardId,
@@ -445,7 +398,7 @@ const newerAsks = (sql: SqlStorage, cardId: string, run: Run) =>
   sql
     .exec<{ run: string }>(
       `SELECT json_extract(projection,'$.run') AS run FROM request_operation_refs JOIN request_parents ON id=parent
-        WHERE closed IS NULL AND json_extract(projection,'$.run.repoId')=? AND json_extract(projection,'$.review.input.cardId')=?`,
+        WHERE closed IS NULL AND json_extract(projection,'$.run.repoId')=? AND json_extract(projection,'$.review.app.cardId')=?`,
       run.repoId,
       cardId,
     )

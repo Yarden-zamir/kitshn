@@ -17,6 +17,7 @@ function page(op: string, actions: Actions | null | undefined, before: Actions =
       Object.fromEntries(Object.entries(sent).map(([name, each]) => [name, { grantedBy: "bob", ...each }])),
     open: () => false,
     spends: () => false,
+    icon: () => null,
     config: (_cardId, capability) => (capability === "actions" ? before : null),
     hostnames: () => [],
     preview: () => false,

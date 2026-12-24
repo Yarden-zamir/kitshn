@@ -3,6 +3,7 @@
 // itself, declared in `@kitshn/core` (exec-ops.ts), and they pass the same rule, Pause and Ask lifecycle as every op.
 // An op that moves bytes answers a Pass (passes.ts): the daemon runs a Job only from a spec that the Worker stored.
 import {
+  askText,
   type AskText,
   ACTION_NAME,
   EVERYONE_MEMBER_ID,
@@ -65,7 +66,7 @@ import type { JobOutput, JobSpec, WaitResult } from "../../../../daemon/src/v3/p
 import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { readAllNeed } from "../plugins/stores.ts";
-import { RequirementSchema, markUsed, requirementsText } from "./asks.ts";
+import { RequirementSchema, requirementsText } from "./asks.ts";
 import { decodeOr } from "./decode.ts";
 import { executionContext, jobAudience, type Broadcast } from "./events.ts";
 import { httpActionGrants, runHttpCheck, type HttpActionRuntime } from "./http-action.ts";
@@ -77,6 +78,7 @@ import {
   OpFailure,
   PAUSED_MESSAGE,
   gate,
+  type Allowed,
   pauseModeOf,
   refused,
   renderCardText,
@@ -455,7 +457,7 @@ export async function runExec(
   const graph = loadGraph(sql);
   const paused = pauseModeOf(sql) !== "off";
   if (paused && !plan.read && !plan.lowersAccess) throw new OpFailure("paused", PAUSED_MESSAGE);
-  let approval: store.Ask | null = null;
+  let gated: Allowed | null = null;
   // A call with no requirement skips `gate`, so a site button checks its scope here.
   if (plan.requirements.length === 0) {
     const scoped = siteButtonRefusal(graph, caller, null, now);
@@ -479,7 +481,7 @@ export async function runExec(
             passkey: caller.passkey,
             preview: caller.preview,
           };
-    const gated = gate(
+    const answer = gate(
       storage,
       graph,
       caller,
@@ -490,14 +492,10 @@ export async function runExec(
         requirements: plan.requirements,
         after: afterOf<never>(isExecOpName(plan.op) ? execOps[plan.op].after : actionAfter, bound as never),
         inputs: inputsOf(
-          sql,
-          graph,
-          now,
           isExecOpName(plan.op)
             ? execOps[plan.op]
             : { shows: actionShowsAt(plan.runsAt ?? null, plan.stores), ask: actionAsk },
           bound,
-          caller.memberId,
         ),
         ...(run === undefined ? {} : { run }),
       },
@@ -506,12 +504,13 @@ export async function runExec(
       // A private Session binds its per-call key in the Pass, outside the Ask.
       plan.session === null ? command : undefined,
     );
-    if (gated.kind === "ask") return gated.outcome;
-    approval = gated.approval;
+    if (answer.kind === "ask") return answer.outcome;
+    gated = answer;
   }
   plan.check();
+  const approval = gated?.approval ?? null;
   storage.transactionSync(() => {
-    if (approval !== null) markUsed(sql, approval.id as AskId, now);
+    gated?.use(now);
     command?.dispatch(approval?.id);
     plan.write(
       pass,
@@ -570,7 +569,7 @@ function planOf(
     context: Readonly<Record<string, string>> = {},
   ): AskText =>
     def.ask === undefined
-      ? { text: requirementsText(op, requirements), spots: [] }
+      ? askText(requirementsText(op, requirements), [])
       : renderCardText(def.ask, input, context, graph, card.id);
   switch (op) {
     case "exec.run": {
@@ -752,7 +751,7 @@ function planOf(
       return {
         op,
         requirements: own ? [] : needed,
-        text: { text: requirementsText(op, needed), spots: [] },
+        text: askText(requirementsText(op, needed), []),
         bound: input,
         read: true,
         lowersAccess: false,
@@ -1225,7 +1224,7 @@ export async function startScheduledAction(input: {
     options: { secrets, stdin: false, detach: true },
     notify: action.notify ?? "never",
     requirements: input.requirements,
-    text: { text: "", spots: [] },
+    text: askText("", []),
     bound: null,
     summary: `${input.origin === "schedule" ? "scheduled" : input.origin}: ${action.title}`,
     actionName: input.name,

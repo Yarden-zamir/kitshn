@@ -42,6 +42,7 @@ import {
   lost,
   said,
   withHostnames,
+  type AskNames,
 } from "@kitshn/core";
 import {
   activeConfigOf,
@@ -79,7 +80,6 @@ import {
 import { CHANGES_TIME } from "../plugins/site-time.ts";
 import { sqlCards, sqlCfKv, sqlWorkerScriptOwners } from "../plugins/sql.ts";
 import { moveLines, approvalEnds, askAudience, callerRepo, decodeSpec, markUsed, repoRunOf } from "./asks.ts";
-import { askNames, type Asked } from "./ask-names.ts";
 import { setCapability } from "./capability-hooks.ts";
 import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
@@ -984,7 +984,7 @@ export function releasePlugin(
     };
     const shown = cardLabel(graph, cardId);
     const render = (name: string) => releaseTitle(view, name);
-    const { text, spots } = askText(render(shown), [{ shown, is: "card", render }]);
+    const { text, spots } = askText(render(shown), [{ id: cardId, shown, is: "card", render }]);
     const consentId =
       page && id && !caller.noAsk && !combined
         ? consentOf(graph, caller, { card_id: cardId, request_id: id }, plan)
@@ -1042,8 +1042,7 @@ export function releasePlugin(
                   }
                 : {
                     spots,
-                    inputs: (approver: MemberId, _titled: boolean, asked?: Asked) =>
-                      releaseLines(view, askNames(sql, graph, approver, Date.now(), caller.memberId, asked)),
+                    inputs: (names: AskNames) => releaseLines(view, names),
                   }),
               ...(repoRun ? { repoRun } : {}),
               ...(caller.noAsk ? { noAsk: true } : {}),
@@ -1105,9 +1104,9 @@ export function releasePlugin(
         caller,
         { op: OP, cardId, requirements, ...(after ? { after } : {}) },
         { key, ...bind },
-        (names) => ({
-          text: render(said`${names.card(cardId)}`.text),
-          lines: [
+        {
+          text: (names) => render(said`${names.card(cardId)}`.text),
+          inputs: (names) => [
             ...(transition
               ? moveLines(
                   transition,
@@ -1116,7 +1115,7 @@ export function releasePlugin(
               : []),
             ...releaseLines(view, names),
           ],
-        }),
+        },
         (combinedId) => ({ result: { ok: true, data: begin(combinedId) }, events: [] }),
         () => (other = startedRow({ retire, previousMachineSite })) !== null,
       );

@@ -21,7 +21,6 @@ import {
   statsOps,
   ComposeStatsDataSchema,
   PlaceStatsDataSchema,
-  type AskId,
   type Card,
   type CardHealth,
   type CardId,
@@ -37,7 +36,7 @@ import {
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
 import { accountsConfigOf } from "../plugins/accounts.ts";
-import { markUsed, requirementsText } from "./asks.ts";
+import { requirementsText } from "./asks.ts";
 import { askBinding } from "@kitshn/core";
 import { decodeOr } from "./decode.ts";
 import { loadGraph } from "./graph.ts";
@@ -138,17 +137,15 @@ export async function runStats(
       hash,
       requirements,
       after: READS,
-      inputs: inputsOf(sql, graph, now, statsOps[name], input, caller.memberId),
+      inputs: inputsOf(statsOps[name], input),
     },
     paused,
     now,
   );
   if (gated.kind === "ask") return gated.outcome;
   const placeId = statsPlace(name, card);
-  if (gated.approval !== null) {
-    const approval = gated.approval;
-    storage.transactionSync(() => markUsed(sql, approval.id as AskId, now));
-  }
+  // Without an approval this writes nothing.
+  storage.transactionSync(() => gated.use(now));
   if (!runtime.connected(placeId))
     throw new OpFailure(
       "offline",
