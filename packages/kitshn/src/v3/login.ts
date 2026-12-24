@@ -10,7 +10,7 @@ import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { CliError, errorText, fail } from "../cli-error.ts";
+import { CliError, SignedOutError, errorText, fail } from "../cli-error.ts";
 import { findCloudflared } from "./cloudflared.ts";
 import { isRecord } from "./common.ts";
 
@@ -398,9 +398,9 @@ export function openBrowser(url: string): void {
 export async function loginTokens(store: LoginStore, origin: string): Promise<LoginTokens> {
   const tokens = await store.read(origin);
   if (tokens === null)
-    return fail(
+    throw new SignedOutError(
       `not signed in to ${origin}. Sign in as yourself:\n  kitshn login\n(Scripts and CI: set KITSHN_TOKEN=<client id>:<secret> instead.)`,
     );
-  if (liveToken(tokens.kitshn) === null) return fail(expiredLoginMessage(origin));
+  if (liveToken(tokens.kitshn) === null) throw new SignedOutError(expiredLoginMessage(origin));
   return tokens;
 }

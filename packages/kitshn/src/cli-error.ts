@@ -6,6 +6,9 @@ export class CliError extends Error {}
 /** A refusal: the same call again gets the same answer. */
 export class RefusedError extends CliError {}
 
+/** This computer holds no live login, so only a person can go on. */
+export class SignedOutError extends CliError {}
+
 export const fail = (text: string): never => {
   throw new CliError(text);
 };
