@@ -161,7 +161,7 @@ export function tracks(name: string, plugins: Pick<PluginRun, "registry">) {
   )
     return false;
   const op = plugins.registry.ops.get(name)?.op;
-  return op !== undefined && op.read === undefined && !name.startsWith("release.");
+  return op !== undefined && op.read === undefined && !op.continues && !name.startsWith("release.");
 }
 
 /** A synchronous write and its receipt share a transaction. An external dispatch first records uncertainty. */
@@ -310,28 +310,18 @@ export class Command {
 
   private finishDispatch(outcome: OpOutcome) {
     if (outcome.result.ok) {
-      // Retain only the two public identifiers of a Worker whose script matched the active version.
-      const data = outcome.result.data;
-      if (
+      // The handler accepted the command. Its Job or projection owns confirmation of external effects. A Worker is
+      // confirmed once Cloudflare names its live version, and the answer holds only the script and that version.
+      const { data } = outcome.result;
+      const live =
         this.name === "cf-app.deploy" &&
         typeof data === "object" &&
         data !== null &&
-        "script" in data &&
-        typeof data.script === "string" &&
-        "observedVersion" in data &&
-        typeof data.observedVersion === "string"
-      ) {
-        this.sql.exec(
-          "UPDATE command_receipts SET outcome='confirmed', result=? WHERE scope=? AND id=?",
-          JSON.stringify({ script: data.script, observedVersion: data.observedVersion }),
-          this.scope,
-          this.id,
-        );
-        return;
-      }
-      // The handler accepted the command. Its Job or projection owns confirmation of external effects.
+        "observedVersion" in data;
       this.sql.exec(
-        "UPDATE command_receipts SET outcome = 'committed' WHERE scope = ? AND id = ?",
+        "UPDATE command_receipts SET outcome=?, result=? WHERE scope=? AND id=?",
+        live ? "confirmed" : "committed",
+        live ? JSON.stringify(data) : null,
         this.scope,
         this.id,
       );

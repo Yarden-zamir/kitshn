@@ -14,22 +14,23 @@ export interface SiteUpload extends UploadPace {
 }
 
 /**
- * Sends one file: null once kitshn has it, or the reason why a repeat can help. Only failures that leave the outcome
+ * Sends one file, or one group of a Worker: null once kitshn has it, or the reason why a repeat can help. Only failures that leave the outcome
  * open repeat: lost transport, HTTP 5xx or 429 without an op answer, and the `internal` op error of a storage failure.
  * The Worker writes each path once (`onlyIf: { etagDoesNotMatch: "*" }`) with the approved SHA-256, so a repeat after a
  * lost reply finds the object and answers the same path. Denials, Asks and invalid or stale releases are final.
  */
 export async function uploadOne(
   client: OpClient,
-  input: { readonly path: string },
+  input: object,
   body: Blob,
   settle = (name: string, answer: OpAnswer): unknown => dataOf(client, name, answer),
+  name = "release.upload",
 ) {
   try {
-    const answer = await client.call("release.upload", input, { body });
-    if (!answer.ok && "error" in answer && answer.error.code === "internal")
-      return `release.upload: ${answer.error.message} (internal)`;
-    settle("release.upload", answer);
+    const answer = await client.call(name, input, { body });
+    if (!answer.ok && "error" in answer && ["internal", "offline"].includes(answer.error.code))
+      return `${name}: ${answer.error.message} (${answer.error.code})`;
+    settle(name, answer);
     return null;
   } catch (error) {
     if (error instanceof TransientHttpError) return error.message.trim();
@@ -37,14 +38,17 @@ export async function uploadOne(
   }
 }
 
-/** Uploads `paths` of `folder` in parallel (`uploadAll`). Activate only after this resolves. */
-export const uploadSiteFiles = ({ client, ref, folder, paths, ...pace }: SiteUpload): Promise<void> =>
-  uploadAll(
-    paths,
-    // A missing or unreadable file is final.
-    async (path) => uploadOne(client, { ...ref, path }, await openAsBlob(join(folder, path))),
-    pace,
-  ).catch((error: unknown) => {
+/** Uploads in parallel (`uploadAll`). Activate only after this resolves. */
+export const uploadFiles = (...upload: Parameters<typeof uploadAll>): Promise<void> =>
+  uploadAll(...upload).catch((error: unknown) => {
     if (!(error instanceof UploadFailed)) throw error;
     return fail(`${error.message} The previous app stays. Run the deploy again.`);
   });
+
+export const uploadSiteFiles = ({ client, ref, folder, paths, ...pace }: SiteUpload): Promise<void> =>
+  // A missing or unreadable file is final.
+  uploadFiles(
+    paths,
+    async (path) => uploadOne(client, { ...ref, path }, await openAsBlob(join(folder, path))),
+    pace,
+  );

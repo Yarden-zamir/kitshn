@@ -267,6 +267,10 @@ function theRest(sql: SqlStorage) {
     "INSERT INTO run_restarts(request,run,restart) VALUES ('ask', json_object('repo', ?), '{}')",
     LEAK,
   );
+  sql.exec(
+    "INSERT INTO deploy_starts(card_id,job,op,caller,plan,state,upload,at) VALUES ('shop','job','op','ana','p','staging',?,1)",
+    LEAK,
+  );
   sql.exec("INSERT INTO passes VALUES (?, 'job', 'box', 'ana', 'op', 't', '{}', 'h', '{}', 2, NULL)", LEAK);
   sql.exec("INSERT INTO secrets VALUES ('ssh-ca', ?), ('passkey-cli:x', ?)", LEAK, LEAK);
   sql.exec("INSERT INTO offline_drops VALUES ('drop', 'box', ?, 1, 'sha', 'ana', 'ready', 1, 2)", LEAK);

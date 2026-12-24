@@ -30,7 +30,7 @@ The Worker serves the page and file libraries. [Site releases](deploys.md#site-m
 - **K-1116** The page library and the file library each have their own host of the zone. A page, a file and a Site open over HTTPS only: plain HTTP gets a 308 to HTTPS with the same path and query, before anything else answers it. The Worker does this for a Site on the edge, and the tunnel gate of the daemon for a Site on a machine. An app on a machine keeps HTTP, because a device or a webhook may call it so. A Site in the home network and `kitshn try` stay on HTTP too, because neither passes Cloudflare. kitshn sends no HSTS, because browsers keep it and the owner cannot take it back.
 - **K-1117** R2 keeps two slots of each library item, and the database names the one that serves. Both the library link and a card hostname read that slot. No upload switches a slot any more. The next version of an imported item is a release, which serves at the same addresses.
 - **files/first-publication** The verified first upload of a single-file Site could go to a random key in `site-files/<card>/`. Its row in `site_file_publications` is the only record of that key, so the table and its read stay until those cards have a release. Nothing adds a row. Deleting all files of the card removes the row and the object. Purging the Site clears the private prefix. A copy of kitshn carries the row. The [tests of old files](../../packages/edge/test/v3-old-files.test.ts) keep one card of each older kind online.
-- **K-1123** For Worker assets, the CLI uses a direct upload session that kitshn opens. A Site uses its own release path.
+- **K-1123** The files of a Worker go through kitshn to Cloudflare (`deploys/worker-files`). A Site uses its own release path.
 - **K-1129** A file or a folder that starts with a dot, such as `.git` and `.env`, is never part of a site, from the CLI or from the browser.
 
 ## Live sites and the offline page
@@ -43,8 +43,8 @@ The Worker serves the page and file libraries. [Site releases](deploys.md#site-m
 ## Domains, icons and login pages
 
 - **K-1111** kitshn publishes only on zones that the owner adds. The zone of `KITSHN_HOST` is the kitshn zone. The bootstrap adds further zones with `KITSHN_ZONES` and checks that the token sees each. kitshn finds the zone of an address by its name. A card may use the apex of a further zone or a name below it.
-- **K-1112** A static or Worker deploy takes the site icon from the built files: each `<link rel="icon">` of the entry page, then `/favicon.ico`, then the web manifest icons. The CLI picks it, because only Actions has the bytes. Known limit: kitshn ignores `<base href>`. Revisit when such a site shows the wrong icon.
-- **K-1113** A site icon is at most 100 KB and an image by its first bytes. The CLI takes the first candidate of K-1112 that exists and fits.
+- **K-1112** kitshn takes the icon of a card with an address from the live page: each icon that the page links, then `/favicon.ico`. A deploy sends no icon.
+- **K-1113** A site icon is at most 100 KB and an image by its first bytes.
 - **K-1130** No Access application that kitshn makes shows the bare Cloudflare login. Each one shows a kitshn login page with the Cloudflare sign-in box under it. The pages change only what a visitor sees, never who gets in. A login page allows no script, so it cannot hide the sign-in box. The bootstrap makes the pages. They need the token permission "Account > Access: Custom Pages > Edit". Without it, the applications keep the Cloudflare login.
 
 ## kitshn 2 rules that v3 still cites

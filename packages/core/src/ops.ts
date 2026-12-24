@@ -373,7 +373,7 @@ const AskStatus = Schema.Struct({
       Schema.Struct({ kind: Schema.Literal("retryExact") }),
       Schema.Struct({
         kind: Schema.Literal("verify"),
-        reason: Schema.Literals(["unconfirmed", "jobUnavailable", "consumed", "grants", "unbound", "paused"]),
+        reason: Schema.Literals(["unconfirmed", "jobUnavailable", "consumed", "grants", "paused"]),
       }),
       Schema.Struct({
         kind: Schema.Literal("stop"),

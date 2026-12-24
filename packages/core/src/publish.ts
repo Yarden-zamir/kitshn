@@ -184,10 +184,10 @@ export async function uploadAll(
         if (reason === null) break;
         if (failures.length) return;
         if (attempt >= UPLOAD_ATTEMPTS)
-          throw new UploadFailed(`release.upload of ${path} failed after ${attempt} attempts (${reason}).`);
+          throw new UploadFailed(`The upload of ${path} failed after ${attempt} attempts (${reason}).`);
         const delay = 250 * 4 ** (attempt - 1);
         note?.(
-          `release.upload of ${path} failed (${reason}). Retry ${attempt + 1} of ${UPLOAD_ATTEMPTS} in ${delay} ms.`,
+          `The upload of ${path} failed (${reason}). Retry ${attempt + 1} of ${UPLOAD_ATTEMPTS} in ${delay} ms.`,
         );
         await sleep(delay);
       }

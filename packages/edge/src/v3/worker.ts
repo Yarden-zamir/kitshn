@@ -468,6 +468,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
         ? cfAppPlugin({
             accountId: env.CLOUDFLARE_ACCOUNT_ID,
             api: cloudflareApi(env.CLOUDFLARE_API_TOKEN),
+            askKey: () => this.askKey(),
             cards,
             kv: sqlCfKv(sql),
             scriptOwners: sqlWorkerScriptOwners(sql),

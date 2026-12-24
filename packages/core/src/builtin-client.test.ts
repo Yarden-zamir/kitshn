@@ -16,10 +16,10 @@ it("binds the input, result and raw body to the operation name", async () => {
   const bytes = Uint8Array.of(1);
   const call = builtinClient(async (name, actual, body) => {
     expect({ name, input: actual, body }).toEqual({ name: "cf-app.assets_upload", input, body: bytes });
-    return { ok: true, data: { jwt: "next" } };
+    return { ok: true, data: { done: true } };
   });
   const result = await call("cf-app.assets_upload", input, bytes);
-  expect(result.ok && result.data.jwt).toBe("next");
+  expect(result.ok && result.data.done).toBe(true);
 });
 
 function compileOnly(call: ReturnType<typeof builtinClient<Uint8Array>>) {

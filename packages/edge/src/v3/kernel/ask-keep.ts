@@ -46,7 +46,7 @@ export function keepApprovals(
        UNION ALL SELECT * FROM asks INDEXED BY asks_versions WHERE ${VERSION_APPROVALS} AND ${APPROVED_UNTIL}>?1 AND id<>?2
          AND NOT (${WAITING_APPROVALS} AND expires_at>?1)
        UNION SELECT * FROM asks WHERE id<>?2 AND id IN (SELECT json_extract(plan,'$.approvalId') FROM site_releases
-         INDEXED BY site_visible WHERE state IN ('staging','activating'))`,
+         INDEXED BY site_visible WHERE state IN ('staging','activating') UNION ALL SELECT approval FROM deploy_starts)`,
       now,
       askId,
     )

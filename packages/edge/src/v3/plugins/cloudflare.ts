@@ -22,8 +22,9 @@ export async function cloudflare<T>(
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
   path: string,
   body?: unknown,
+  type?: string,
 ): Promise<T> {
-  return (await envelope<T>(token, method, path, body)).result;
+  return (await envelope<T>(token, method, path, body, type)).result;
 }
 
 async function envelope<T>(
@@ -31,12 +32,18 @@ async function envelope<T>(
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
   path: string,
   body?: unknown,
+  /** The content type of a body that goes as it is. A form names its own. */
+  type?: string,
 ): Promise<Envelope<T>> {
+  const form = body instanceof FormData;
   // K-408: no answer at all is status 0, so a caller tells it apart from a refusal and from a bug of its own.
   const response = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
     method,
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    headers: {
+      authorization: `Bearer ${token}`,
+      ...(form ? {} : { "content-type": type ?? "application/json" }),
+    },
+    ...(body === undefined ? {} : { body: form || type ? (body as BodyInit) : JSON.stringify(body) }),
   }).catch((error: unknown) => {
     throw new CloudflareError(0, `${method} ${path}: no answer from Cloudflare: ${String(error)}`);
   });

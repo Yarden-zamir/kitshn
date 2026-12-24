@@ -3,10 +3,11 @@
 // deploy, also for a card that `card.create` made with no `script` and no `hostnames`.
 import type { Card, CardId, JsonObject, RoomId } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
-import { cfAppPlugin, type CloudflareApi } from "../../../../edge/src/v3/plugins/cf-app.ts";
+import { cfAppPlugin } from "../../../../edge/src/v3/plugins/cf-app.ts";
 import { PluginError } from "../../../../edge/src/v3/plugins/contract.ts";
 import { createRegistry } from "../../../../edge/src/v3/plugins/registry.ts";
 import { callPlugin } from "../../../../edge/src/v3/plugins/testkit.ts";
+import { FakeWorkers } from "../../../../edge/src/v3/plugins/workers.fixture.ts";
 import { deployWorker } from "./deploy.ts";
 import type { DropInput, DropOps } from "./types.ts";
 
@@ -15,27 +16,11 @@ const ROOM = "team" as RoomId;
 /** A kitshn of one room: `card.create` keeps the capabilities as they are, `onDeploy` writes back what the kernel writes. */
 function kitshn() {
   const cards = new Map<string, Card>();
-  const cloudflare: string[] = [];
-  const api: CloudflareApi = {
-    async call<T>(method: string, path: string, body?: unknown) {
-      cloudflare.push(`${method} ${path}`);
-      if (path.endsWith("/assets-upload-session")) {
-        const { manifest } = body as { manifest: Record<string, { hash: string }> };
-        return { jwt: "session", buckets: [Object.values(manifest).map((each) => each.hash)] } as T;
-      }
-      return (method === "GET" ? [] : {}) as T;
-    },
-    async upload(path) {
-      cloudflare.push(`UPLOAD ${path}`);
-    },
-    async uploadAssets(path, jwt) {
-      cloudflare.push(`ASSETS ${path} ${jwt}`);
-      return "completion";
-    },
-  };
+  const workers = new FakeWorkers();
   const plugin = cfAppPlugin({
     accountId: "acct",
-    api,
+    api: workers,
+    askKey: async () => new Uint8Array(32),
     cards: { get: (id) => cards.get(id) ?? null },
     onDeploy: (cardId, deployed) => {
       const card = cards.get(cardId)!;
@@ -92,7 +77,7 @@ function kitshn() {
       throw new Error("no bundles here");
     },
   };
-  return { cards, cloudflare, ops, registry: createRegistry([plugin]) };
+  return { cards, workers, ops, registry: createRegistry([plugin]) };
 }
 
 const input = (hostname: string | null): DropInput => ({
@@ -105,7 +90,7 @@ const input = (hostname: string | null): DropInput => ({
 
 describe("cf-app drops against the cf-app plugin", () => {
   it("deploys a Worker with no address to the default script, and writes the script back", async () => {
-    const { cards, cloudflare, ops, registry } = kitshn();
+    const { cards, workers, ops, registry } = kitshn();
     const created = await ops.kernel("card.create", {
       name: "fresh",
       roomId: ROOM,
@@ -129,7 +114,7 @@ describe("cf-app drops against the cf-app plugin", () => {
       script: "kitshn-card2",
       hostnames: [],
     });
-    expect(cloudflare).toContain("UPLOAD /accounts/acct/workers/scripts/kitshn-card2");
+    expect(workers.uploads.map(({ path }) => path)).toEqual(["/accounts/acct/workers/scripts/kitshn-card2"]);
   });
 
   it("deploys a Worker and a static site at an address", async () => {

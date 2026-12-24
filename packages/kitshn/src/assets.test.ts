@@ -1,56 +1,61 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { type AssetSession, uploadAssets } from "./assets.ts";
+import { workerFiles } from "./assets.ts";
 
-/** A folder with one file, and a session that asks for every file of the manifest in one bucket. */
-function site() {
+function folder(files: Record<string, string>) {
   const dir = mkdtempSync(join(tmpdir(), "kitshn-assets-"));
-  writeFileSync(join(dir, "index.html"), "<p>hi</p>");
-  const open = async (manifest: Record<string, { hash: string }>): Promise<AssetSession> => ({
-    jwt: "session",
-    buckets: [Object.values(manifest).map((file) => file.hash)],
-    uploadUrl: "https://upload.example/assets",
-  });
-  return { dir, open, [Symbol.dispose]: () => rmSync(dir, { recursive: true, force: true }) };
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(join(dir, path, ".."), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  }
+  return { dir, [Symbol.dispose]: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
-const answer = (status: number, body: string) => new Response(body, { status });
-const page = "<!DOCTYPE html><title>502 Bad Gateway</title>";
-
-describe("asset upload (K-805)", () => {
-  it("refuses changed bytes under an approved hash before sending a bucket", async () => {
-    using folder = site();
-    using send = vi.spyOn(globalThis, "fetch").mockResolvedValue(answer(200, '{"success":true}'));
-    await expect(
-      uploadAssets(folder.dir, async (manifest) => {
-        writeFileSync(join(folder.dir, "index.html"), "<p>no</p>");
-        return folder.open(manifest);
-      }),
-    ).rejects.toThrow("index.html changed");
-    expect(send).not.toHaveBeenCalled();
+describe("the files of a Worker (K-805)", () => {
+  it("lists what the folder serves, in one order, without hidden files and links", () => {
+    using at = folder({ "z.txt": "z", "a/index.html": "hi", ".git/config": "token", ".env": "KEY=1" });
+    symlinkSync("/etc/hosts", join(at.dir, "hosts"));
+    expect(workerFiles(at.dir)).toEqual({
+      files: [
+        { path: "/a/index.html", sha256: expect.stringMatching(/^8f434346/), size: 2 },
+        { path: "/z.txt", sha256: expect.stringMatching(/^594e519a/), size: 1 },
+      ],
+    });
   });
 
-  it("tries a failed bucket again after 5 s, then 15 s, and goes on when it lands", async () => {
-    using folder = site();
-    const fetch = vi
-      .fn<typeof globalThis.fetch>()
-      .mockResolvedValueOnce(answer(502, page))
-      .mockResolvedValueOnce(answer(200, JSON.stringify({ success: true, result: { jwt: "done" } })));
-    using _fetch = vi.spyOn(globalThis, "fetch").mockImplementation(fetch);
-    const pauses: Array<number> = [];
-    const result = await uploadAssets(folder.dir, folder.open, async (ms) => void pauses.push(ms));
-    expect([result.jwt, pauses, fetch.mock.calls.length]).toEqual(["done", [5_000], 2]);
+  it("keeps _headers and _redirects of the top folder apart from the files that visitors get", () => {
+    using log = vi.spyOn(console, "log").mockImplementation(() => {});
+    using at = folder({
+      "index.html": "hi",
+      _headers: "/*\n  X-A: b\n",
+      _redirects: "/a /b 302\n",
+      "sub/_headers": "x",
+    });
+    expect(workerFiles(at.dir)).toMatchObject({
+      files: [{ path: "/index.html" }, { path: "/sub/_headers" }],
+      headers: "/*\n  X-A: b\n",
+      redirects: "/a /b 302\n",
+    });
+    expect(log).toHaveBeenCalledWith("kitshn: the site sets its own headers with _headers.");
   });
 
-  it("fails with the status and the start of an answer that is no JSON, after three tries", async () => {
-    using folder = site();
-    using _fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => answer(502, page));
-    const pauses: Array<number> = [];
-    await expect(uploadAssets(folder.dir, folder.open, async (ms) => void pauses.push(ms))).rejects.toThrow(
-      "the file upload answered 502: <!DOCTYPE html><title>502 Bad Gateway</title>",
-    );
-    expect(pauses).toEqual([5_000, 15_000]);
+  it("takes rules of up to 100 KB", () => {
+    using _log = vi.spyOn(console, "log").mockImplementation(() => {});
+    for (const [size, fits] of [
+      [90_000, true],
+      [100_001, false],
+    ] as const) {
+      using at = folder({ "index.html": "hi", _headers: "#".repeat(size) });
+      if (fits) expect(workerFiles(at.dir)).toMatchObject({ headers: expect.any(String) });
+      else expect(() => workerFiles(at.dir)).toThrow("_headers is larger than 100 KB.");
+    }
+  });
+
+  it("refuses an empty folder", () => {
+    using at = folder({ _headers: "" });
+    using _log = vi.spyOn(console, "log").mockImplementation(() => {});
+    expect(() => workerFiles(at.dir)).toThrow("is empty");
   });
 });
