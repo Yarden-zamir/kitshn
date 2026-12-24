@@ -1,7 +1,7 @@
 // A Cloudflare account on this computer for the tests of a whole installation: `public/install` runs as it is with the
 // real curl, and the Worker that it uploads runs in workerd with its Durable Object and its bucket. Access is here only
 // the keys that sign a login, so nothing shows that Cloudflare itself lets somebody through.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+import { stampRelease } from "../../scripts/release.ts";
 import { HOST, ok } from "./install.fixture.ts";
 
 const TEAM = "team.cloudflareaccess.com";
@@ -22,12 +23,12 @@ interface Binding {
 type Item = Record<string, unknown> & { id: string };
 
 /** Sends the calls to Cloudflare and to the new address here, and leaves everything else to the real curl. */
-const CURL = `#!/bin/sh
+const curl = (host: string) => `#!/bin/sh
 for arg do
   shift
   case "$arg" in
   https://api.cloudflare.com/*) arg="$LOCAL_CLOUDFLARE/api/\${arg#https://api.cloudflare.com/client/v4/}" ;;
-  https://${HOST}/*) arg="$LOCAL_CLOUDFLARE/site/\${arg#https://${HOST}/}" ;;
+  https://${host}/*) arg="$LOCAL_CLOUDFLARE/site/\${arg#https://${host}/}" ;;
   esac
   set -- "$@" "$arg"
 done
@@ -42,6 +43,8 @@ export class LocalCloudflare {
     dns_records: [],
     routes: [],
     domains: [],
+    service_tokens: [],
+    cfd_tunnel: [],
   };
   /** Each write of the installer and of kitshn, as "METHOD path". */
   readonly writes: string[] = [];
@@ -74,6 +77,7 @@ export class LocalCloudflare {
   constructor(
     private readonly bundle: string,
     readonly account = "acc",
+    private readonly host = HOST,
   ) {}
 
   async start(): Promise<this> {
@@ -97,7 +101,7 @@ export class LocalCloudflare {
         if (url.startsWith("/site/")) {
           this.asked.push(url.slice("/site".length));
           // Without an address, no request of the installer reaches kitshn.
-          if (this.silent || !this.lists["domains"]!.some((each) => each["hostname"] === HOST))
+          if (this.silent || !this.lists["domains"]!.some((each) => each["hostname"] === this.host))
             return void request.socket.destroy();
         }
         const answer = url.startsWith("/site/")
@@ -115,7 +119,7 @@ export class LocalCloudflare {
       });
     });
     await new Promise<void>((resolve) => this.server.listen(0, "127.0.0.1", resolve));
-    writeFileSync(join(this.dir, "curl"), CURL);
+    writeFileSync(join(this.dir, "curl"), curl(this.host));
     chmodSync(join(this.dir, "curl"), 0o755);
     return this;
   }
@@ -151,7 +155,7 @@ export class LocalCloudflare {
         REAL_CURL: "/usr/bin/curl",
         LOCAL_CLOUDFLARE: `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`,
         CLOUDFLARE_API_TOKEN: "token",
-        KITSHN_HOST: HOST,
+        KITSHN_HOST: this.host,
         KITSHN_OWNER_EMAILS: "ana@example.com",
         KITSHN_BUNDLE: this.bundle,
         ...env,
@@ -175,19 +179,34 @@ export class LocalCloudflare {
 
   visit(path: string, init: object = {}): Promise<Response> {
     if (this.running === null) return Promise.resolve(new Response("no such host", { status: 502 }));
-    return this.running.dispatchFetch(`https://${HOST}${path}`, init) as unknown as Promise<Response>;
+    return this.running.dispatchFetch(`https://${this.host}${path}`, init) as unknown as Promise<Response>;
+  }
+
+  /** What Access adds to a request that it lets through: the login of a person, or a service token. */
+  login(who: { email: string } | { common_name: string }, audience: string): Promise<string> {
+    return (
+      new SignJWT(who)
+        .setProtectedHeader({ alg: "RS256", kid: "local" })
+        .setIssuer(`https://${TEAM}`)
+        .setAudience(audience)
+        // A whole second after the return, which ends every earlier login.
+        .setIssuedAt(Math.floor(Date.now() / 1000) + 1)
+        .setExpirationTime("5m")
+        .sign(this.keys.privateKey)
+    );
+  }
+
+  /** Where the Worker listens on this computer. */
+  async address(): Promise<URL> {
+    return await this.running!.ready;
   }
 
   /** A call of a person with the login that Access gives after their code, or after their passkey. */
   async as(email: string, path: string, input?: object, passkey = false) {
-    const token = await new SignJWT({ email })
-      .setProtectedHeader({ alg: "RS256", kid: "local" })
-      .setIssuer(`https://${TEAM}`)
-      .setAudience(this.variable(passkey ? "ACCESS_PASSKEY_AUD" : "ACCESS_ADMIN_AUD")!)
-      // A whole second after the return, which ends every earlier login.
-      .setIssuedAt(Math.floor(Date.now() / 1000) + 1)
-      .setExpirationTime("5m")
-      .sign(this.keys.privateKey);
+    const token = await this.login(
+      { email },
+      this.variable(passkey ? "ACCESS_PASSKEY_AUD" : "ACCESS_ADMIN_AUD")!,
+    );
     return await this.visit(path, {
       headers: { "cf-access-jwt-assertion": token, "content-type": "application/json" },
       ...(input === undefined ? {} : { method: "POST", body: JSON.stringify(input) }),
@@ -322,7 +341,7 @@ export class LocalCloudflare {
       case "GET /accounts":
         return answer([{ id: this.account, name: "Account" }]);
       case "GET /zones":
-        return answer([{ id: "zone", name: "example.com" }]);
+        return answer([{ id: "zone", name: this.host.slice(this.host.indexOf(".") + 1) }]);
       case `GET /accounts/${this.account}/access/organizations`:
         return answer({ auth_domain: TEAM });
       case `GET /accounts/${this.account}/access/identity_providers`:
@@ -358,8 +377,9 @@ export class LocalCloudflare {
       case `GET /accounts/${this.account}/r2/buckets/kitshn/lifecycle`:
         return answer({ rules: [{ id: "kitshn deploys" }] });
     }
+    if (/\/cfd_tunnel\/[^/]+\/token$/.test(path)) return answer("tunnel-token");
     // Everything else is a list of things that somebody makes, changes and deletes.
-    const [, name, id] = /\/(apps|policies|dns_records|routes|domains)(?:\/([^/]+))?$/.exec(path) ?? [];
+    const [, name, id] = new RegExp(`/(${Object.keys(this.lists).join("|")})(?:/([^/]+))?$`).exec(path) ?? [];
     if (name === undefined) return method === "GET" ? refuse(404, 7003, "not found") : answer({});
     if (name === "domains" && method === "PUT" && this.refusesAddress) return refuse(400, 1, "not now");
     const list = this.lists[name]!;
@@ -373,6 +393,10 @@ export class LocalCloudflare {
     const next: Item = {
       id: known?.id ?? `${name}-${++this.made}`,
       aud: known?.["aud"] ?? `aud-${this.made}`,
+      ...(name === "service_tokens" && {
+        client_id: `client-${this.made}`,
+        client_secret: `secret-${this.made}`,
+      }),
       ...body,
     };
     if (name === "apps" && list.some((app) => app.id !== next.id && app["domain"] === next["domain"]))
@@ -388,4 +412,17 @@ export function releaseFolder() {
   const dir = mkdtempSync(join(tmpdir(), "kitshn-release-"));
   mkdirSync(join(dir, "bundle"));
   return { dir, bundle: join(dir, "bundle"), tarball: join(dir, "release.tar.gz") };
+}
+
+/** The Worker of this source as a release. */
+export function buildRelease({ dir, bundle, tarball }: ReturnType<typeof releaseFolder>) {
+  const config = join(dir, "wrangler.json");
+  const worker = join(import.meta.dirname, "worker.ts");
+  const settings = { compatibility_date: "2026-10-20", compatibility_flags: ["nodejs_compat"] };
+  writeFileSync(config, JSON.stringify({ name: "kitshn", main: worker, ...settings }));
+  const args = ["exec", "wrangler", "deploy", "--dry-run", "--outdir", bundle, "-c", config];
+  const quiet = { WRANGLER_SEND_METRICS: "false", WRANGLER_HIDE_BANNER: "true" };
+  execFileSync("pnpm", args, { env: { ...process.env, ...quiet } });
+  writeFileSync(join(bundle, "assets.json"), "{}");
+  stampRelease(bundle, tarball, "bbbbbbbbbbbb", "aaaaaaaaaaaa");
 }

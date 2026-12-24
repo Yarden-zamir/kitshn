@@ -1,0 +1,344 @@
+import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, request as httpRequest, type IncomingMessage } from "node:http";
+import { connect, type AddressInfo, type Server, type Socket } from "node:net";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { runCli, type CliIo } from "../../../kitshn/src/v3/cli.ts";
+import { buildRelease, LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
+
+/**
+ * The whole way of a Compose app, with the real installer, Worker, daemon, CLI and Docker. Only Cloudflare is a
+ * stand-in: its API, the logins that Access signs, and the tunnel to the machine. It runs where `KITSHN_REAL_DOCKER` is
+ * set, on the Linux of GitHub: on a computer with kitshn, this daemon would meet the one that runs there.
+ */
+const DAEMON = join(import.meta.dirname, "../../../daemon/src/v3/main.ts");
+const IMAGE = "kitshn-test:busybox";
+/** The machine signs the host that it calls, and this name is this computer. */
+const HOST = "kit.localhost";
+const ANA = "ana@example.com";
+const BOB = "bob@example.com";
+const TIMEOUT = 60_000;
+/** The path of a socket has at most 108 bytes, so the folder has a short name. */
+const home = mkdtempSync("/tmp/kwy-");
+const app = join(home, "app");
+const data = join(home, ".local/share/kitshn");
+const release = releaseFolder();
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** What the machine says. */
+let log = "";
+
+async function until<T>(what: string, look: () => Promise<T | null> | T | null): Promise<T> {
+  for (const end = Date.now() + 20_000; ; await sleep(50)) {
+    const found = await look();
+    if (found !== null) return found;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}\n${log}`);
+  }
+}
+async function listen(server: Server) {
+  await once(server.listen(0), "listening");
+  return (server.address() as AddressInfo).port;
+}
+
+/** Access and a tunnel in front of `port`. It adds the login that Access signs, and `cut` breaks every WebSocket. */
+function door(cloudflare: LocalCloudflare, audience: (path: string) => string, port: () => Promise<number>) {
+  const open = new Set<Socket>();
+  const passed = async ({ headers, url }: IncomingMessage) => {
+    const {
+      "cf-access-client-id": id,
+      "cf-access-client-secret": secret,
+      "cf-access-token": person,
+    } = headers;
+    const machine = cloudflare.lists["service_tokens"]!.some(
+      (token) => token["client_id"] === id && token["client_secret"] === secret,
+    );
+    const token = machine ? await cloudflare.login({ common_name: String(id) }, audience(url!)) : person;
+    return { ...headers, ...(token ? { "cf-access-jwt-assertion": token } : {}) };
+  };
+  const server = createServer(async (request, response) => {
+    const { method, url } = request;
+    const to = { host: "127.0.0.1", port: await port(), method, path: url, headers: await passed(request) };
+    const upstream = httpRequest(to, (answer) =>
+      answer.pipe(response.writeHead(answer.statusCode!, answer.headers)),
+    );
+    request.pipe(upstream.on("error", () => response.writeHead(502).end()));
+  });
+  server.on("upgrade", async (request: IncomingMessage, client: Socket, head: Buffer) => {
+    const headers = Object.entries(await passed(request)).map(([name, value]) => `${name}: ${String(value)}`);
+    const upstream = connect(await port(), "127.0.0.1");
+    upstream.write([`GET ${request.url} HTTP/1.1`, ...headers, "", ""].join("\r\n"));
+    upstream.write(head);
+    upstream.pipe(client).pipe(upstream);
+    open.add(client);
+    client.on("error", () => {}).on("close", () => (open.delete(client), upstream.destroy()));
+    upstream.on("error", () => {}).on("close", () => client.destroy());
+  });
+  return { server, cut: () => open.forEach((client) => client.destroy()) };
+}
+
+describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose app", () => {
+  let cloudflare: LocalCloudflare;
+  let kitshn: string;
+  let sessions: ReturnType<typeof door>;
+  let sessionPort: number;
+  let daemon: ChildProcess;
+  let placeId: string;
+  let cardId: string;
+  /** The port of the app. */
+  let port: number;
+  /** A step of a build asks this server, so a test decides whether the build fails and how long it takes. */
+  const step = { port: 0, fails: false, ms: 0, asked: 0 };
+  const steps = createServer((_request, response) => {
+    step.asked += 1;
+    setTimeout(() => response.writeHead(step.fails ? 500 : 200).end("x"), step.ms);
+  });
+
+  const get = async (path: string) => (await cloudflare.as(ANA, path)).json() as Promise<any>;
+  const op = async (name: string, input: object) => {
+    const answer = (await (await cloudflare.as(ANA, `/op/${name}`, input)).json()) as any;
+    expect(answer, name).toMatchObject({ ok: true });
+    return answer.data;
+  };
+
+  /** One command of the CLI in the folder of the app. */
+  async function cli(email: string, ...args: string[]) {
+    let said = "";
+    const say = (text: string) => void (said += `${text}\n`);
+    const write = async (bytes: Uint8Array) => say(new TextDecoder().decode(bytes));
+    /** The host of a Session is a tunnel, and `sessions` stands in for it. */
+    const here = (address: string | URL) => {
+      const { protocol, hostname, pathname, search } = new URL(address);
+      return hostname.startsWith("kitshn-s-")
+        ? `${protocol.replace("s:", ":")}//127.0.0.1:${sessionPort}${pathname}${search}`
+        : String(address);
+    };
+    const login = {
+      kitshn: await cloudflare.login({ email }, cloudflare.variable("ACCESS_ADMIN_AUD")!),
+      sessions: await cloudflare.login({ email }, "sessions"),
+      passkey: null,
+    };
+    const io: CliIo = {
+      env: { PATH: process.env["PATH"], KITSHN_SERVER: kitshn, GITHUB_REPOSITORY: "ana/shop" },
+      cwd: app,
+      out: say,
+      err: say,
+      write,
+      writeErr: write,
+      sleep: (ms) => sleep(Math.min(ms, 500)) as Promise<void>,
+      fetch: ((address: string | URL, init?: RequestInit) => fetch(here(address), init)) as typeof fetch,
+      login: { read: async () => login, write: async () => "test" },
+      openSocket(url, headers, events) {
+        const socket = new WebSocket(here(url), { headers } as any);
+        socket.binaryType = "arraybuffer";
+        socket.addEventListener("message", ({ data }: { data: any }) =>
+          typeof data === "string" ? events.text(data) : events.binary(new Uint8Array(data)),
+        );
+        socket.addEventListener("close", ({ code, reason }) => events.closed(code, reason));
+        return { send: (data) => socket.send(data), close: (code, reason) => socket.close(code, reason) };
+      },
+    };
+    const code = await runCli(args, io);
+    return { code, said };
+  }
+  const deploy = (email = ANA) => cli(email, "deploy", "--app", "shop");
+
+  /** The source of one version. `build`: a step of the build that this version adds. */
+  function write(version: string, build = "") {
+    mkdirSync(join(app, "config"), { recursive: true });
+    for (const [path, text] of Object.entries({
+      "kitshn.recipe.ts": `import { action, compose, defineApps, value } from "kitshn";
+export default defineApps({
+  shop: compose({
+    card: "${cardId}", hostname: "shop.localhost", port: ${port},
+    env: { GREETING: value.string({ default: "hello" }) },
+    actions: { say_${version}: action({ title: "Say", level: "control", service: "web", run: () => ["/busybox", "true"] }) },
+  }),
+});`,
+      "compose.yaml": `services:
+  web:
+    build: .
+    init: true
+    environment: [GREETING]
+    command: [/busybox, sh, -c, "/busybox mkdir -p /data/deep; echo ${version} $$GREETING >> /data/deep/log; exec /busybox httpd -f -p 80 -h /"]
+    ports: ["127.0.0.1:\${KITSHN_PORT}:80"]
+    volumes: [./data:/data, ./config:/config:ro]`,
+      Dockerfile: `FROM ${IMAGE}\n${build}`,
+      "config/version": version,
+    }))
+      writeFileSync(join(app, path), text);
+  }
+  /** A version whose build asks for its step. */
+  const writeSlow = (version: string) =>
+    write(version, `RUN ["/busybox", "wget", "-O", "/x", "http://172.17.0.1:${step.port}/${version}"]`);
+  const building = (before = step.asked) => until("the build", () => step.asked > before || null);
+
+  /** What a visitor of the app gets. */
+  const read = (path: string) =>
+    until(path, () =>
+      fetch(`http://127.0.0.1:${port}/${path}`).then(
+        (answer) => (answer.ok ? answer.text() : null),
+        () => null,
+      ),
+    );
+  async function live(version: string, command: ReturnType<typeof cli>) {
+    const { code, said } = await command;
+    expect(code, said + log).toBe(0);
+    expect(await read("config/version")).toBe(version);
+  }
+  async function fails(command: ReturnType<typeof cli>) {
+    const before = await read("config/version");
+    const { code, said } = await command;
+    expect(code, said).toBe(1);
+    expect(await read("config/version")).toBe(before);
+  }
+  async function approve(command: ReturnType<typeof cli>) {
+    const { code, said } = await command;
+    expect(code, said).toBe(3);
+    const askId = /\/ask\/([\w-]+)/.exec(said)![1];
+    await op("ask.answer", {
+      askId,
+      answer: "approve",
+      duration: "once",
+      targetScope: "card",
+      opScope: "op",
+    });
+  }
+
+  const env = {
+    ...process.env,
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    XDG_DATA_HOME: join(home, ".local/share"),
+  };
+  async function start() {
+    daemon = spawn("bun", [DAEMON, "run"], { env });
+    for (const stream of [daemon.stdout!, daemon.stderr!]) stream.on("data", (text) => (log += String(text)));
+    await until("the machine", async () => {
+      const { machines } = await get("/api/plugins");
+      return machines.some((each: any) => each.placeId === placeId && each.connected) || null;
+    });
+  }
+
+  beforeAll(async () => {
+    buildRelease(release);
+    execFileSync("sh", ["-c", `tar -C /usr/bin -ch busybox | docker import - ${IMAGE}`]);
+    cloudflare = await new LocalCloudflare(release.tarball, undefined, HOST).start();
+    const { status, text } = await cloudflare.install({});
+    expect(status, text).toBe(0);
+    const map = door(
+      cloudflare,
+      (path) => cloudflare.variable(path === "/connect" ? "ACCESS_CONNECT_AUD" : "ACCESS_ADMIN_AUD")!,
+      async () => Number((await cloudflare.address()).port),
+    );
+    kitshn = `http://${HOST}:${await listen(map.server)}`;
+    sessions = door(
+      cloudflare,
+      () => "sessions",
+      async () => Number(readFileSync(join(data, "session-port"), "utf8")),
+    );
+    sessionPort = await listen(sessions.server);
+    step.port = await listen(steps);
+    const free = createServer();
+    port = await listen(free);
+    free.close();
+  }, 120_000);
+  afterAll(async () => {
+    daemon?.kill();
+    steps.close();
+    await cloudflare?.stop();
+    rmSync(release.dir, { recursive: true, force: true });
+  });
+
+  it(
+    "joins a machine and deploys an app with its variable and its Action",
+    { timeout: TIMEOUT },
+    async () => {
+      const code = (await (
+        await cloudflare.as(ANA, "/api/machines/join-token", { name: "box" })
+      ).json()) as any;
+      const join = [DAEMON, "join", code.data.token, "--server", kitshn];
+      placeId = /Joined as machine (\S+)/.exec((await promisify(execFile)("bun", join, { env })).stdout)![1]!;
+      await start();
+      const capabilities = { workload: { driver: "compose" } };
+      ({ cardId } = await op("card.create", { name: "Shop", roomId: "private", placeId, capabilities }));
+      write("one");
+      await live("one", deploy());
+      expect(await read("data/deep/log")).toBe("one hello\n");
+      await until("the Action", async () => {
+        const { cards } = await get("/api/state");
+        const card: any = Object.values(cards).find(({ id }: any) => id === cardId);
+        return card.capabilities.actions?.config.say_one ?? null;
+      });
+    },
+  );
+
+  it("keeps the app when a build fails, and its data over a deploy", { timeout: TIMEOUT }, async () => {
+    write("broken", 'RUN ["/busybox", "false"]');
+    await fails(deploy());
+    write("two");
+    await live("two", deploy());
+    expect(await read("data/deep/log")).toBe("one hello\ntwo hello\n");
+  });
+
+  it("asks once for somebody who may only ask, also when the build fails", { timeout: TIMEOUT }, async () => {
+    const bob = { memberId: null, kind: "leaf", verifier: "person", externalId: BOB, name: "Bob" };
+    const { memberId: who } = await op("member.set", bob);
+    const { viewer } = await get("/api/state");
+    const wire = {
+      wireId: null,
+      targetKind: "card",
+      targetId: cardId,
+      who,
+      needsPasskey: false,
+      endsAt: null,
+    };
+    await op("wire.set", { ...wire, level: "use", ops: ["*"], asks: null });
+    await op("wire.set", { ...wire, level: "control", ops: ["deploy.start"], asks: viewer });
+    writeSlow("three");
+    step.fails = true;
+    await approve(deploy(BOB));
+    await fails(deploy(BOB));
+    step.fails = false;
+    await live("three", deploy(BOB));
+  });
+
+  it(
+    "follows a deploy whose connection breaks, and starts the next one after it",
+    { timeout: TIMEOUT },
+    async () => {
+      writeSlow("four");
+      step.ms = 2000;
+      const first = deploy();
+      await building();
+      sessions.cut();
+      write("five");
+      const second = deploy();
+      expect((await first).code).toBe(0);
+      await live("five", second);
+      expect(await read("data/deep/log")).toMatch(/three hello\nfour hello\nfive hello\n$/);
+    },
+  );
+
+  it("goes on with its approval after its machine stopped in the middle", { timeout: TIMEOUT }, async () => {
+    writeSlow("six");
+    await approve(deploy(BOB));
+    const cut = deploy(BOB);
+    await building();
+    const dead = once(daemon, "exit");
+    daemon.kill("SIGKILL");
+    await dead;
+    await start();
+    await fails(cut);
+    step.ms = 0;
+    await live("six", deploy(BOB));
+  });
+
+  it("goes back to the release before, and leaves nothing when it goes", { timeout: TIMEOUT }, async () => {
+    await live("five", cli(ANA, "rollback", cardId));
+    await op("compose.remove", { cardId, volumes: true });
+    expect(existsSync(join(data, "apps", cardId))).toBe(false);
+    expect(execFileSync("docker", ["ps", "-aq"], { encoding: "utf8" })).toBe("");
+  });
+});
