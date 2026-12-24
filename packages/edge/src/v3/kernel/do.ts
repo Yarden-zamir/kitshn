@@ -69,6 +69,7 @@ import {
   eventOps,
   principalOf,
   proxySetupProblem,
+  secretReadOp,
   type AccountsConfig,
   type AskId,
   type Card,
@@ -299,6 +300,7 @@ import {
   type SecretRef,
   type SiteOpAnswer,
   nextCronTime,
+  grantRuns,
 } from "@kitshn/core/active-site";
 import { queueSitesOnPlace, resolveHook } from "./hooks.ts";
 import {
@@ -746,6 +748,16 @@ function checkIssuer(graph: Graph, { cardId, issuer, endsAt, now }: IssuerOf): v
     throw new PluginError(
       "refused",
       `A token calls ${cardId} as you do: you need use with ${PROXY_CALL_OP} on it with no Ask or passkey, until the token ends. Ask for a shorter expiresInDays, or for that Wire.`,
+    );
+}
+
+/** What `proxyTarget` asks on each call. */
+function checkReader(graph: Graph, memberId: MemberId, vaultId: CardId, key: string): void {
+  const op = secretReadOp(key);
+  if (!grantRuns(graph, memberId, vaultId, "control", op, Date.now()))
+    throw new PluginError(
+      "refused",
+      `The proxy reads ${key} of ${vaultId} as you on each call: you need control with ${op} there with no Ask or passkey. Ask for that Wire first.`,
     );
 }
 
@@ -3171,6 +3183,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       reservedZones: () => this.managedZones(),
       configure: (cardId, config, memberId, vaultId) =>
         this.configureProxy(cardId, config, memberId, vaultId),
+      checkReader: (memberId, vaultId, key) => checkReader(loadGraph(sql), memberId, vaultId, key),
       ...(this.masterKey() === null
         ? {}
         : {

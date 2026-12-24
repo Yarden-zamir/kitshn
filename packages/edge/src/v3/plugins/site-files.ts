@@ -74,6 +74,16 @@ export function siteFileOps(config: SiteFilesConfig) {
     return config.bucket;
   };
 
+  /** The limit of all uploads together, once the Site takes one of this size. */
+  const totalFor = (cardId: CardId, sizeBytes: number) => {
+    const { uploads } = config.activeOf(cardId);
+    if (uploads?.enabled !== true)
+      throw invalid(`The site ${cardId} takes no uploads: turn them on with site.configure first.`);
+    const limits = uploadLimitsOf(uploads);
+    if (sizeBytes > limits.file) throw invalid(`An upload of ${cardId} holds at most ${limits.file} bytes.`);
+    return limits.total;
+  };
+
   async function add(
     file: SiteUpload,
     sha256: string,
@@ -83,15 +93,7 @@ export function siteFileOps(config: SiteFilesConfig) {
     const bucket = bucketOf();
     const cardId = uploadCard(file.r2Key) as CardId;
     /** The Site can go, close or stop taking files while the body arrives, so this reads the card each time. */
-    const open = () => {
-      const { uploads } = config.activeOf(cardId);
-      if (uploads?.enabled !== true)
-        throw invalid(`The site ${cardId} takes no uploads: turn them on with site.configure first.`);
-      const limits = uploadLimitsOf(uploads);
-      if (file.sizeBytes > limits.file)
-        throw invalid(`An upload of ${cardId} holds at most ${limits.file} bytes.`);
-      return { backend: config.backendOf(cardId), total: limits.total };
-    };
+    const open = () => ({ total: totalFor(cardId, file.sizeBytes), backend: config.backendOf(cardId) });
     /** The body can take minutes, so each write after it asks for everything again. */
     const stillOpen = () => {
       if (authorized()) return open();
@@ -211,6 +213,7 @@ export function siteFileOps(config: SiteFilesConfig) {
         ),
       },
       after: lost("Undo in History does not take the file back."),
+      beforeAsk: ({ cardId, sizeBytes }) => void totalFor(cardId, sizeBytes),
       run: ({ caller, now, body, authorized }, input) =>
         whileOpen(async () => {
           const file: SiteUpload = {

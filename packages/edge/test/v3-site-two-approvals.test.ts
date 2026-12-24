@@ -33,6 +33,7 @@ import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
 import type { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { CARD_BUSY, V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { PluginError } from "../src/v3/plugins/contract.ts";
+import { githubPlugin } from "../src/v3/plugins/github.ts";
 import { cfAppPlugin } from "../src/v3/plugins/cf-app.ts";
 import { sqlCards } from "../src/v3/plugins/sql.ts";
 import { FakeWorkers } from "../src/v3/plugins/workers.fixture.ts";
@@ -104,7 +105,12 @@ async function fixture(state: DurableObjectState) {
     providerLeaf: (_id, _row, { id }) => (id === "" ? ("shop" as MemberId) : null),
   };
   /** GitHub as kitshn meets it: the attempt of each run, whether it still goes on, and what kitshn started. */
-  const github = { attempts: new Map<string, number>(), running: new Set<string>(), started: [] as string[] };
+  const github = {
+    onResolve: undefined as (() => void) | undefined,
+    attempts: new Map<string, number>(),
+    running: new Set<string>(),
+    started: [] as string[],
+  };
   const workers = new FakeWorkers();
   workers.live("api");
   /** The machines that are awake. */
@@ -141,7 +147,25 @@ async function fixture(state: DurableObjectState) {
         cards: sqlCards(sql),
         onDeploy: (cardId, deployed) => this.deployCardUpdated(cardId, deployed),
       });
-      return [...super.createPlugins(sql).filter(({ kind }) => kind !== "cf-app"), cloudflare];
+      const repoPlugin = githubPlugin({
+        verify: { audiences: [origin], ownerIds: ["7"] },
+        cards: sqlCards(sql),
+        runs: { allow: () => {} },
+        app: {
+          resolveRepo: async (repo: string) => {
+            github.onResolve?.();
+            return { repo, repoId: "42", private: true, defaultBranch: "main" };
+          },
+        } as never,
+        linkRepo: (id, data, who) => this.linkRepo(id, data, who),
+        verifierOf: () => "token",
+        recordChange: () => "change",
+      });
+      return [
+        ...super.createPlugins(sql).filter(({ kind }) => kind !== "cf-app" && kind !== "github"),
+        cloudflare,
+        repoPlugin,
+      ];
     }
     protected override deployBridge() {
       const bridge = super.deployBridge() as ConnectBridge;
@@ -1565,6 +1589,106 @@ describe("secrets and values under a share that needs two approvals", () => {
   });
 });
 
+scenario("nobody is asked for two Actions to append at once", async (f) => {
+  const ping = { kind: "http", title: "Ping", level: "use", url: "https://up.example.org/", method: "GET" };
+  const input = { cardId: "api", append: { ping, pong: ping } };
+  const asked = await f.op("bot", "actions.configure", input);
+  if (asked.askId) {
+    await both(f, asked.askId);
+    expect((await f.op("bot", "actions.configure", input)).error?.message).toContain("Append exactly one");
+  }
+  expect(f.requests()).toEqual([]);
+});
+
+scenario("nobody is asked for a file of a Site that takes none", async (f) => {
+  const file = {
+    cardId: "site",
+    id: "a".repeat(32),
+    filename: "a.txt",
+    contentType: "text/plain",
+    sizeBytes: 5,
+    sha256: await sha256("hello"),
+  };
+  const asked = await f.op("bot", "site.upload_add", file, "hello");
+  if (asked.askId) {
+    await both(f, asked.askId);
+    expect((await f.op("bot", "site.upload_add", file, "hello")).error?.message).toContain("no Active Site");
+  }
+  expect(f.requests()).toEqual([]);
+});
+
+scenario("nobody is asked for a proxy on a Card that needs its machine route", async (f) => {
+  const input = { cardId: "app", proxy: { baseUrl: "https://api.example.org" } };
+  const asked = await f.op("bot", "proxy.configure", input);
+  if (asked.askId) {
+    await both(f, asked.askId);
+    expect((await f.op("bot", "proxy.configure", input)).error?.message).toContain("keep the machine route");
+  }
+  expect(f.requests()).toEqual([]);
+});
+
+scenario("nobody is asked for a proxy whose key the caller reads only with approvals", async (f) => {
+  putCard(f.sql, card("weather", { roomId: "garden" }));
+  expect(
+    await f.op("owner", "secrets.set", { cardId: "weather", key: "KEY", value: "fixture", preview: false }),
+  ).toMatchObject({ ok: true });
+  const input = {
+    cardId: "weather",
+    proxy: {
+      baseUrl: "https://api.example.org",
+      auth: { header: "x-api-key", key: "KEY" },
+    },
+  };
+  const asked = await f.op("bot", "proxy.configure", input);
+  if (asked.askId) {
+    await both(f, asked.askId);
+    expect(await f.op("bot", "proxy.configure", input)).toMatchObject({ ok: true });
+    const { resolveProxy } = await import("../src/v3/kernel/proxy.ts");
+    const resolved = await resolveProxy(
+      {
+        graph: loadGraph(f.sql),
+        now: Date.now(),
+        pauseMode: "off",
+        reservedHosts: [],
+        readSecret: async () => {
+          throw Error("unexpected read");
+        },
+      },
+      "owner" as MemberId,
+      "weather",
+      "GET",
+    );
+    expect(resolved).toMatchObject({
+      ok: false,
+      status: 403,
+      message: expect.stringContaining("no longer reads"),
+    });
+  }
+  expect(f.requests()).toEqual([]);
+});
+
+for (const what of ["pause", "unshare"] as const)
+  scenario("a Card gets no repository when access ends while GitHub answers: " + what, async (f) => {
+    f.grant(KITSHN_ROOM_ID, "jo");
+    f.share(TWO, { targetId: KITSHN_ROOM_ID });
+    const send = () => f.op("bot", "github.link_repo", { cardId: "api", repo: "acme/shop" });
+    const asked = await send();
+    expect(asked).toMatchObject(asks);
+    await both(f, asked.askId);
+    let resolved = false;
+    f.github.onResolve = () => {
+      resolved = true;
+      if (what === "pause") f.pause(true);
+      else f.unshare();
+    };
+    const result = await send();
+    expect(resolved).toBe(true);
+    expect(
+      Array.from(loadGraph(f.sql).cards.values()).find((c) => c.id === "api")?.capabilities.repo,
+    ).toBeUndefined();
+    expect(result.ok).toBe(false);
+  });
+
 describe("settings and Site data under a share that needs two approvals", () => {
   /** The call asks both, runs once after them, and then asks again. */
   const once = async (
@@ -1710,6 +1834,40 @@ describe("settings and Site data under a share that needs two approvals", () => 
       expect(last.askId).not.toBe(next.askId);
     },
   );
+
+  scenario("asks nobody for data that the Site does not keep", async (f) => {
+    const visitorId = "visitor-" + "0".repeat(40);
+    putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: { name: "box" } } }));
+    const onBox = { roomId: "garden", placeId: "box", capabilities: { workload: { driver: "site" } } };
+    putCard(f.sql, card("lan", onBox));
+    for (const [name, input, says] of [
+      ["site.kv_set", { cardId, key: "score", value: 1 }, "does not turn on kv"],
+      ["site.kv_patch", { cardId, key: "score", patch: {} }, "does not turn on kv"],
+      ["site.kv_delete", { cardId, key: "score" }, "does not turn on kv"],
+      ["site.rows_mutate", { cardId, collection: "x", action: "delete", id: "1" }, "no Active Site"],
+      ["site.import", { cardId, snapshot: { version: 1, rows: [] } }, "no Active Site"],
+      ["site.block_visitor", { cardId: "lan", visitorId }, "runs on a machine"],
+      ["github.link_repo", { cardId: "api", repo: "no name" }, "is not a GitHub owner/name"],
+    ] as const) {
+      if (name === "github.link_repo") f.share(TWO, { targetId: KITSHN_ROOM_ID });
+      const { error, askId } = await f.op("bot", name, input);
+      expect(askId, name).toBeUndefined();
+      expect(error?.message, name).toContain(says);
+    }
+    expect(f.requests()).toEqual([]);
+  });
+
+  scenario("keeps no file for a machine when kitshn pauses while it arrives", async (f) => {
+    putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: { name: "box" } } }));
+    const file = { cardId: "box", filename: "a.txt", size: 5, sha256: await sha256("hello") };
+    const send = () => f.op("bot", "files.drop_offline", file, "hello");
+    await both(f, (await send()).askId);
+    // Its place is reserved before the first byte.
+    f.sql.exec(`CREATE TRIGGER pauses AFTER INSERT ON offline_drops
+      BEGIN INSERT OR REPLACE INTO meta (key, value) VALUES ('${PAUSE_MODE_KEY}', 'pause'); END`);
+    expect((await send()).error?.message).toContain("before it was done");
+    expect(f.sql.exec("SELECT 1 FROM offline_drops").toArray()).toEqual([]);
+  });
 
   scenario("says that kitshn is paused instead of asking", async (f) => {
     f.pause(true);

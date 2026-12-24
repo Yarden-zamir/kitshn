@@ -47,6 +47,7 @@ import {
   callOp,
   onCard,
   readCapability,
+  stillAllowed,
   type CardReader,
   type IdentityVerifier,
   type Plugin,
@@ -664,6 +665,13 @@ function linkShows(fallback: PreviewTrustMode = "same-repo") {
   };
 }
 
+function nameOfRepo(text: string) {
+  const name = text.trim();
+  if (parseRepoName(name) === null)
+    throw new PluginError("invalid", `${JSON.stringify(text)} is not a GitHub owner/name.`);
+  return name;
+}
+
 export function githubPlugin(config: GithubConfig): Plugin {
   const repoOf = (cardId: typeof CardIdSchema.Type) => {
     try {
@@ -756,6 +764,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
         ],
         shows: linkShows(config.verify.previewTrust),
         after: ({ repo }) => (repo === null ? BY_CALL : { undo: "call", access: "forever" }),
+        beforeAsk: ({ repo }) => void (repo === null || nameOfRepo(repo)),
         async run(context, input) {
           if (context.caller.preview)
             throw new PluginError("refused", "A pull request preview names no repo.");
@@ -764,9 +773,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
               changeId: await config.linkRepo(input.cardId, null, context.caller.memberId),
               repoId: null,
             };
-          const name = input.repo.trim();
-          if (parseRepoName(name) === null)
-            throw new PluginError("invalid", `${JSON.stringify(input.repo)} is not a GitHub owner/name.`);
+          const name = nameOfRepo(input.repo);
           let resolved: ResolvedRepo;
           try {
             resolved = await config.app.resolveRepo(name);
@@ -774,6 +781,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
             if (error instanceof NotInstalled) throw new PluginError("not-found", error.message);
             throw error;
           }
+          stillAllowed(context);
           if (input.expectedRepoId !== undefined && input.expectedRepoId !== resolved.repoId) throw moved();
           const card = config.cards.get(input.cardId);
           const current = keptPolicy(card === null ? null : capabilityConfig(card, "repo"), name);
@@ -984,9 +992,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
         shows: { repo: decides("Repository") },
         after: READS,
         async run(_context, input) {
-          const repo = input.repo.trim();
-          if (parseRepoName(repo) === null)
-            throw new PluginError("invalid", `${JSON.stringify(input.repo)} is not a GitHub owner/name.`);
+          const repo = nameOfRepo(input.repo);
           try {
             return await config.app.resolveRepo(repo);
           } catch (error) {

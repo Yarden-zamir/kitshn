@@ -72,8 +72,21 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
     const graph = config.graph();
     const card = graph.cards.get(cardId);
     if (card === undefined) throw new PluginError("not-found", `No card ${cardId}.`);
+    /** With the one to append. */
+    let all: Actions = {};
+    if (append !== undefined) {
+      const current = capabilityConfig(card, "actions") ?? {};
+      const names = Object.keys(append);
+      if (names.length !== 1) throw new PluginError("invalid", "Append exactly one Action.");
+      if (Object.hasOwn(current, names[0]!))
+        throw new PluginError("invalid", "That Action name is already in use.");
+      const next = { ...current, ...append };
+      if (!Schema.is(RecipeActions)(next))
+        throw new PluginError("invalid", "Check existing Actions and the 20 Action limit.");
+      all = next;
+    }
     checkActions(graph, caller, card, append ?? actions ?? {}, now, config.reservedTargets());
-    return { graph, card };
+    return { graph, card, all };
   };
   return {
     kind: "actions",
@@ -107,18 +120,11 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
           if (preview) throw new PluginError("refused", "A pull request run defines no Actions.");
           const actions = input.append ?? input.actions ?? {};
           const caller = { memberId, passkey: context.caller.passkey ?? false, preview };
-          const { graph, card } = checked(input, caller, context.now);
+          const { graph, card, all } = checked(input, caller, context.now);
           if (input.append !== undefined) {
             // Read through the graph and commit synchronously before yielding. Preserve even blocked
             // schedules and their original authority. A name collision must never replace a definition.
-            const current = capabilityConfig(card, "actions") ?? {};
-            const names = Object.keys(actions);
-            if (names.length !== 1) throw new PluginError("invalid", "Append exactly one Action.");
-            if (Object.hasOwn(current, names[0]!))
-              throw new PluginError("invalid", "That Action name is already in use.");
-            const next = { ...current, ...stampActions(actions, memberId, {}, () => false) };
-            if (!Schema.is(RecipeActions)(next))
-              throw new PluginError("invalid", "Check existing Actions and the 20 Action limit.");
+            const next = { ...all, ...stampActions(actions, memberId, {}, () => false) };
             return { changeId: await config.configure(card.id, next, memberId) };
           }
           const stamped =
