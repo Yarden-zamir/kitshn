@@ -406,7 +406,7 @@ export const execOps = {
     output: Schema.Struct({}),
     level: "control",
     target: "any",
-    description: "Stop a running Job and its process group.",
+    description: "Stop a running Job and its process group. A deploy does not stop.",
     ask: { text: "stop the Job {jobId} on {card}" },
     shows: { cardId: TARGET, jobId: decides("Job") },
     after: lost("A stopped Job does not go on. It can only start again."),
@@ -422,7 +422,7 @@ export const execOps = {
     level: "control",
     target: "place",
     description:
-      "Start the waiting update of a machine now: close the open Jobs that connection.update of state.read names. What opened since then stays, and the update waits for it.",
+      "Start the waiting update of a machine now: close the open Jobs that connection.update of state.read names. A deploy (stays) goes on, and what opened since then stays: the update waits for both.",
     ask: { text: "close {work} on {card}, so that its update starts now" },
     shows: {
       cardId: TARGET,

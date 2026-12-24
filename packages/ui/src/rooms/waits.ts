@@ -2,9 +2,11 @@
 // an app that is closed while it goes back in time, and a tunnel that hangs on one connection. The Worker says only what
 // this viewer may know, so nothing here decides who sees what. Health reads the same facts and waits longer (health.ts).
 import {
+  closable,
   closesText,
   isMachineCard,
   openText,
+  staysText,
   type Card,
   type CardId,
   type Graph,
@@ -88,7 +90,7 @@ export function updateText({ why, since, count, open }: UpdateWait, now: number)
   const from = since === null ? "" : `, since ${clock(since, now)}`;
   switch (why) {
     case "open":
-      return `The update waits for ${openText({ count, open })}${from}.`;
+      return `The update waits for ${openText({ count, open })}${from}.${closable({ count, open }).count === 0 ? ` ${staysText({ open })}` : ""}`;
     case "starting":
       return `The update is on its way${from}.`;
     case "unsaid":
@@ -98,12 +100,12 @@ export function updateText({ why, since, count, open }: UpdateWait, now: number)
   }
 }
 
-/** Whether "Update now" helps: something is open, and it has a name. Without one, nothing could close it. */
+/** Whether "Update now" helps: something that it closes is open, and it has a name. Without one, nothing could. */
 export const canUpdate = (update: UpdateWait | undefined): update is UpdateWait =>
-  update?.why === "open" && update.open.length > 0;
+  update?.why === "open" && closable(update).open.length > 0;
 
 /** The label of "Update now": it says what it closes. */
-export const updateLabel = (update: UpdateWait) => `Update now, this closes ${closesText(update)}`;
+export const updateLabel = (update: UpdateWait) => `Update now, this closes ${closesText(closable(update))}`;
 
 export function waitsOf(graph: Graph, facts: WaitFacts, card: Card, now: number): Wait[] {
   const connection = isMachineCard(card) ? facts.connections?.[card.id] : undefined;

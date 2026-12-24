@@ -56,6 +56,8 @@ export interface UpdateWait {
     readonly jobId: string;
     readonly what: OpenWork | null;
     readonly who: string | null;
+    /** The app of a deploy, which "Update now" leaves alone. null: the viewer may not see it. */
+    readonly stays?: string | null;
   }[];
 }
 /** Runs that start once one of `machines` is back. `more`: there can be more than `count`. */
@@ -104,6 +106,23 @@ export function openText({ count, open }: Pick<UpdateWait, "count" | "open">): s
   if (hidden <= 0) return andList(groups);
   if (groups.length > 0) return andList([...groups, `${hidden} more that you can't see`]);
   return hidden === 1 ? "something open that you can't see" : `${hidden} open things that you can't see`;
+}
+/** The part of the open work that "Update now" closes. */
+export function closable<T extends Pick<UpdateWait, "count" | "open">>(update: T): T {
+  const open = update.open.filter(({ stays }) => stays === undefined);
+  return { ...update, open, count: update.count - update.open.length + open.length };
+}
+/** What "Update now" leaves alone, or an empty text. */
+export function staysText({ open }: Pick<UpdateWait, "open">): string {
+  const apps = open.flatMap(({ stays }) => (stays === undefined ? [] : [stays]));
+  if (apps.length === 0) return "";
+  const one = apps.length === 1;
+  const what = apps.includes(null)
+    ? one
+      ? "A deploy that you can't see"
+      : `${apps.length} deploys`
+    : `The deploy${one ? "" : "s"} of ${andList(apps as string[])}`;
+  return `${what} ${one ? "goes" : "go"} on, and the update starts by itself after ${one ? "it" : "them"}.`;
 }
 /** What "Update now" closes: `the terminal`, `2 commands`, `1 terminal and 1 command`. It closes only what has a name. */
 export function closesText({ count, open }: Pick<UpdateWait, "count" | "open">): string {

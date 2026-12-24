@@ -356,6 +356,33 @@ describe("Update now", () => {
     daemon.socket.close();
   });
 
+  it("leaves a deploy alone, and nothing else stops one", async () => {
+    const { report, daemon } = await connected("now-e");
+    const viewer = await person("no-deploys@example.com");
+    await wire("now-e", viewer, "view", ["place.stats"]);
+    await job("now-e-ssh", "now-e", "owner");
+    await job("now-e-deploy", "now-e", "owner", { kind: "deploy", summary: "compose.deploy_bundle" });
+    await job("now-e-publish", "now-e", "owner", { kind: "session", summary: "service.publish" });
+    const ids = ["now-e-ssh", "now-e-deploy", "now-e-publish"];
+    await report(waiting(ids));
+    const stays = async (email?: string) =>
+      (await shown("now-e", email)).update!.open.map((each) => each.stays);
+    expect(await stays()).toEqual([undefined, "now-e", undefined]);
+    // The deploy is why there may be no button, so its app has no name for them.
+    expect(await stays("no-deploys@example.com")).toEqual([undefined, null, undefined]);
+
+    const update = () => op("place.update", { cardId: "now-e", jobIds: ids });
+    expect(await update()).toMatchObject({ ok: true, data: { closed: 2 } });
+    expect(await daemon.until("sessions-close")).toMatchObject({ jobIds: ["now-e-ssh", "now-e-publish"] });
+    expect((await shown("now-e")).update).toMatchObject({ count: 1, open: [{ jobId: "now-e-deploy" }] });
+    expect((await update()).error?.message).toContain("the update starts by itself after it");
+
+    const stop = () => op("jobs.stop", { cardId: "now-e", jobId: "now-e-deploy" });
+    expect((await stop()).error?.message).toContain("A deploy does not stop");
+    expect(await stopped("now-e-deploy")).toBe(false);
+    daemon.socket.close();
+  });
+
   it("leaves no mark when nothing was closed, and keeps one that was there before", async () => {
     const { report, daemon } = await connected("now-c");
     await job("now-c-run", "now-c", "owner", { kind: "exec.run" });

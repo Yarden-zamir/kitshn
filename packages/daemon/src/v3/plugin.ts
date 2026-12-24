@@ -80,7 +80,12 @@ export type OpHandler = {
   readonly ask?: OpSpec["ask"];
 } & (
   | { readonly mode: "call"; run(context: OpContext): Promise<unknown> }
-  | { readonly mode: "session"; open(context: OpContext, io: SessionIo): Promise<ExitStatus> }
+  | {
+      readonly mode: "session";
+      /** It only shows something: its Job ends when the viewer leaves, and the machine keeps none of its output. */
+      readonly live?: true;
+      open(context: OpContext, io: SessionIo): Promise<ExitStatus>;
+    }
 );
 
 export interface MachinePlugin {
@@ -112,7 +117,11 @@ export interface ExternalPlugin extends Omit<ExternalManifest, "plugin"> {
 
 /** Where the Session of a `session` op goes: a built-in handler, or an external plugin. */
 export type SessionRoute =
-  | { readonly kind: "builtIn"; open(context: OpContext, io: SessionIo): Promise<ExitStatus> }
+  | {
+      readonly kind: "builtIn";
+      readonly live: boolean;
+      open(context: OpContext, io: SessionIo): Promise<ExitStatus>;
+    }
   | { readonly kind: "external"; open(context: OpContext, peer: ExternalSessionPeer): ExternalSession };
 
 export type HostChange = "plugins" | "exposures";
@@ -343,7 +352,11 @@ export class PluginHost {
   session(op: string): SessionRoute {
     const route = this.#route(op, "session");
     if (route.kind === "builtIn")
-      return { kind: "builtIn", open: (context, io) => route.handler.open(context, io) };
+      return {
+        kind: "builtIn",
+        live: route.handler.live === true,
+        open: (context, io) => route.handler.open(context, io),
+      };
     const { plugin } = route;
     return { kind: "external", open: (context, peer) => plugin.openSession(op, context, peer) };
   }
