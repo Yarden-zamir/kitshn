@@ -6,5 +6,5 @@
   },
   "include": ["src/v3", "test", "scripts", "*.ts"],
   // A contract test runs the CLI against the Worker, and the CLI needs the types of Node where these are of Workers.
-  "exclude": ["src/**/*.contract.test.ts"]
+  "exclude": ["src/**/*.contract.test.ts", "test/**/*.contract.test.ts"]
 }

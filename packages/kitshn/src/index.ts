@@ -640,8 +640,9 @@ export interface SubscriptionOptions<E extends EventType> {
   readonly debounce?: { readonly key?: PayloadField<E>; readonly period: Duration };
   /** At most `limit` deliveries of the same key start per `period`; the rest drop. */
   readonly throttle?: { readonly key?: PayloadField<E>; readonly limit: number; readonly period: Duration };
+  /** Not for a command of a GitHub event: the same commit gives the same result. */
   readonly retry?: { readonly maxAttempts?: number };
-  /** When a machine drops its run: wait for it (default), let another machine take it, or fail. */
+  /** Not for a command of a GitHub event: each machine gets one chance. When a machine drops its run: wait for it (default), let another machine take it, or fail. */
   readonly onLost?: "wait-for-place" | "retry-elsewhere" | "fail";
   /**
    * When every machine of `runOn` is offline: `true` keeps one run for later, of the newest event, else the event is
@@ -650,11 +651,14 @@ export interface SubscriptionOptions<E extends EventType> {
   readonly catchUp?: boolean;
   /** Drop a delivery that no machine started in this time. */
   readonly startTimeout?: Duration;
-  /** Kill a run of the command or function that takes longer, and retry it: default 15 minutes, at most 1 hour. */
+  /** Stop a run of the command or function that takes longer: default 15 minutes, at most 1 hour. */
   readonly timeout?: Duration;
   /** A command of a machine event also runs while the machine is offline, and kitshn hears of it later. */
   readonly offline?: E extends LocalEventType ? boolean : never;
-  /** Vault cards whose keys the command or function gets as variables. */
+  /**
+   * Vault cards whose keys the command or function gets as variables. A command of a GitHub event gets them only for a
+   * commit on the default branch, and a subscription to pull requests takes none.
+   */
   readonly secrets?: readonly string[];
   /** When the subscriber hears of a delivery that ends; default `on-fail`. */
   readonly notify?: "on-fail" | "always" | "never";

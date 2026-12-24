@@ -3,6 +3,7 @@
 // itself, declared in `@kitshn/core` (exec-ops.ts), and they pass the same rule, Pause and Ask lifecycle as every op.
 // An op that moves bytes answers a Pass (passes.ts): the daemon runs a Job only from a spec that the Worker stored.
 import {
+  askText,
   type AskText,
   ACTION_NAME,
   EVERYONE_MEMBER_ID,
@@ -65,9 +66,9 @@ import type { JobOutput, JobSpec, WaitResult } from "../../../../daemon/src/v3/p
 import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { readAllNeed } from "../plugins/stores.ts";
-import { RequirementSchema, markUsed, requirementsText } from "./asks.ts";
+import { RequirementSchema, requirementsText } from "./asks.ts";
 import { decodeOr } from "./decode.ts";
-import { executionContext, jobAudience, type Broadcast } from "./events.ts";
+import { executionContext, jobAudience, runOfJob, type Broadcast } from "./events.ts";
 import { httpActionGrants, runHttpCheck, type HttpActionRuntime } from "./http-action.ts";
 import { loadGraph, nameOf } from "./graph.ts";
 import { limitedShare } from "./limited-share.ts";
@@ -77,6 +78,7 @@ import {
   OpFailure,
   PAUSED_MESSAGE,
   gate,
+  type Allowed,
   pauseModeOf,
   refused,
   renderCardText,
@@ -304,6 +306,17 @@ const startRequirements = (job: store.Job): readonly Requirement[] | null =>
     onSome: (value) => value.requirements as readonly Requirement[],
   });
 
+/** Cancels the delivery that a Job is the run of. False for any other Job, and for a run that ended. */
+function stopRun(plugins: Pick<PluginRun, "events">, jobId: string, now: number): boolean {
+  const run = runOfJob(jobId);
+  const engine = plugins.events?.engine;
+  return (
+    run !== null &&
+    engine?.leasedJob(jobId) === true &&
+    engine.cancel(run.deliveryId, now, "Somebody stopped its Job.")
+  );
+}
+
 /** Stop records intent only. The owner reports the exit or a lost process separately. */
 export function requestJobStop(sql: SqlStorage, jobId: string): boolean {
   const job = store.getJob(sql, jobId);
@@ -455,7 +468,7 @@ export async function runExec(
   const graph = loadGraph(sql);
   const paused = pauseModeOf(sql) !== "off";
   if (paused && !plan.read && !plan.lowersAccess) throw new OpFailure("paused", PAUSED_MESSAGE);
-  let approval: store.Ask | null = null;
+  let gated: Allowed | null = null;
   // A call with no requirement skips `gate`, so a site button checks its scope here.
   if (plan.requirements.length === 0) {
     const scoped = siteButtonRefusal(graph, caller, null, now);
@@ -479,7 +492,7 @@ export async function runExec(
             passkey: caller.passkey,
             preview: caller.preview,
           };
-    const gated = gate(
+    const answer = gate(
       storage,
       graph,
       caller,
@@ -490,14 +503,10 @@ export async function runExec(
         requirements: plan.requirements,
         after: afterOf<never>(isExecOpName(plan.op) ? execOps[plan.op].after : actionAfter, bound as never),
         inputs: inputsOf(
-          sql,
-          graph,
-          now,
           isExecOpName(plan.op)
             ? execOps[plan.op]
             : { shows: actionShowsAt(plan.runsAt ?? null, plan.stores), ask: actionAsk },
           bound,
-          caller.memberId,
         ),
         ...(run === undefined ? {} : { run }),
       },
@@ -506,12 +515,13 @@ export async function runExec(
       // A private Session binds its per-call key in the Pass, outside the Ask.
       plan.session === null ? command : undefined,
     );
-    if (gated.kind === "ask") return gated.outcome;
-    approval = gated.approval;
+    if (answer.kind === "ask") return answer.outcome;
+    gated = answer;
   }
   plan.check();
+  const approval = gated?.approval ?? null;
   storage.transactionSync(() => {
-    if (approval !== null) markUsed(sql, approval.id as AskId, now);
+    gated?.use(now);
     command?.dispatch(approval?.id);
     plan.write(
       pass,
@@ -551,7 +561,7 @@ function planOf(
   name: string,
   rawInput: unknown,
   now: number,
-  plugins: Pick<PluginRun, "exec" | "httpActions" | "publish">,
+  plugins: Pick<PluginRun, "exec" | "events" | "httpActions" | "publish">,
 ): Plan {
   const { publish } = plugins;
   if (name.startsWith("action.")) return actionPlan(sql, graph, caller, name, rawInput, now, plugins);
@@ -570,7 +580,7 @@ function planOf(
     context: Readonly<Record<string, string>> = {},
   ): AskText =>
     def.ask === undefined
-      ? { text: requirementsText(op, requirements), spots: [] }
+      ? askText(requirementsText(op, requirements), [])
       : renderCardText(def.ask, input, context, graph, card.id);
   switch (op) {
     case "exec.run": {
@@ -723,12 +733,14 @@ function planOf(
           jobIds = sent.map(({ jobId }) => jobId as JobId);
           // A command that this ends was stopped. It did not fail. Only a Job of this machine gets that mark.
           marked = sent.flatMap(({ job, follows }) =>
-            job !== null && !follows && requestJobStop(sql, job.id) ? [job.id as JobId] : [],
+            job !== null && !follows && (stopRun(plugins, job.id, now) || requestJobStop(sql, job.id))
+              ? [job.id as JobId]
+              : [],
           );
         },
         finish: async () => {
           if (jobIds.length > 0 && !runtime.closeForUpdate(card.id, jobIds)) {
-            for (const jobId of marked) clearJobStop(sql, jobId);
+            for (const jobId of marked) if (runOfJob(jobId) === null) clearJobStop(sql, jobId);
             throw offline(card.id);
           }
           return { closed: jobIds.length };
@@ -752,7 +764,7 @@ function planOf(
       return {
         op,
         requirements: own ? [] : needed,
-        text: { text: requirementsText(op, needed), spots: [] },
+        text: askText(requirementsText(op, needed), []),
         bound: input,
         read: true,
         lowersAccess: false,
@@ -860,6 +872,8 @@ function planOf(
         });
       }
       let sendStop = false;
+      // A run stops in kitshn first, so no other machine starts it, and its own machine hears it also after a cut.
+      const run = runOfJob(jobId);
       return {
         op,
         requirements,
@@ -870,7 +884,7 @@ function planOf(
         runsOnApproval: null,
         session: null,
         check: () => {
-          if (!runtime.connected(placeId)) throw offline(placeId);
+          if (!runtime.connected(placeId) && (op !== "jobs.stop" || run === null)) throw offline(placeId);
           if (op === "jobs.stop" && goesOn(job) && ACTIVE_JOB_STATES.some((state) => state === job.state))
             throw invalid(
               "A deploy does not stop, because its app could stay half replaced. Wait for its end.",
@@ -878,7 +892,7 @@ function planOf(
         },
         write: () => {
           if (op !== "jobs.stop") return;
-          sendStop = requestJobStop(sql, jobId);
+          sendStop = stopRun(plugins, jobId, now) || requestJobStop(sql, jobId);
         },
         finish: async () => {
           if (op === "jobs.stop") {
@@ -886,6 +900,8 @@ function planOf(
             try {
               await fromDaemon(() => runtime.stopJob(placeId, jobId));
             } catch (error) {
+              // The machine also learns it at its next heartbeat.
+              if (run !== null) return {};
               if (!(error instanceof UnconfirmedJobRequest)) clearJobStop(sql, jobId);
               throw error;
             }
@@ -1225,7 +1241,7 @@ export async function startScheduledAction(input: {
     options: { secrets, stdin: false, detach: true },
     notify: action.notify ?? "never",
     requirements: input.requirements,
-    text: { text: "", spots: [] },
+    text: askText("", []),
     bound: null,
     summary: `${input.origin === "schedule" ? "scheduled" : input.origin}: ${action.title}`,
     actionName: input.name,

@@ -76,6 +76,7 @@ export const BUILT_IN_ISSUE_KINDS = [
   "cloudflare_problem",
   "runtime_unconfigured",
   "reconcile_off",
+  "github_webhook",
   "copies_failing",
   "copies_machine",
   "return_left",

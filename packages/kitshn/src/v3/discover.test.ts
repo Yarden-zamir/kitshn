@@ -264,6 +264,17 @@ describe("passive readiness", () => {
     ]);
     expect(server.calls.at(-1)?.input).toMatchObject({ call: { input: { cardId: "box" } } });
   });
+  it("still finds a Member by name when kitshn answers for a recipient that nobody sees", async () => {
+    readiness = true;
+    decision = { decision: "approval", reason: "approval", action: "review-access", message: "Ask." };
+    for (const [word, who] of [
+      ["private-member", "member-test"],
+      ["repo:Acme/Shop", "repo:acme/shop"],
+    ] as const) {
+      await cli("ready", "wire.set", "menu", word, "--level", "use", "--permanent");
+      expect(server.calls.at(-1)?.input).toMatchObject({ call: { input: { who } } });
+    }
+  });
 });
 
 describe("scoped Action discovery", () => {

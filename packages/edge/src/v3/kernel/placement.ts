@@ -81,11 +81,13 @@ const byOrder = (graph: Graph) => (a: CardId, b: CardId) =>
  * The machines that a `RunOnTarget` names, in priority order: one Member's machines by order (K-609), a list group by
  * group, or the machines in every Member of `allOf`. Only machines of the Member `within` count (null: every
  * machine); with no target, every machine of `within`. `{ problem }` names an entry that resolves to no Member.
+ * `without`: leaves such an entry out of a list instead, so a machine that is gone takes nothing from the others.
  */
 export function resolveRunOn(
   graph: Graph,
   target: RunOnTarget | undefined,
   within: MemberId | null,
+  gone: "refuse" | "without" = "refuse",
 ): { readonly places: readonly CardId[] } | { readonly problem: string } {
   const allowed = within === null ? null : (graph.leavesOf.get(within) ?? new Set<MemberId>());
   const machines = [...graph.cards.values()].flatMap((card) => {
@@ -110,7 +112,8 @@ export function resolveRunOn(
   if (target === undefined) return { places: machines.map((machine) => machine.id).toSorted(byOrder(graph)) };
   if (typeof target === "string" || Array.isArray(target)) {
     const refs: readonly string[] = typeof target === "string" ? [target] : target;
-    const resolved = resolveAll(refs);
+    const known = refs.filter((ref) => gone === "refuse" || !("problem" in resolveRunOnRef(graph, ref)));
+    const resolved = resolveAll(known);
     if ("problem" in resolved) return resolved;
     const places: CardId[] = [];
     for (const member of resolved.members)

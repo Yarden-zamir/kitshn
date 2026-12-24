@@ -2024,6 +2024,16 @@ describe("a new app under a share that needs two approvals", () => {
     expect(f.requests()).toEqual([]);
   });
 
+  scenario("refuses plainly when nobody can answer, also for an app that starts something", async (f) => {
+    machines(f, "box");
+    f.sql.exec("DELETE FROM wires WHERE id='jo'");
+    const handler = { kind: "command", run: "echo hi", runOn: "Deploy machines" };
+    const refused = await ensure(f, "site", { uploads: [{ on: "site.uploaded", where: {}, handler }] });
+    expect(refused).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(refused.error!.message).toContain("approvals");
+    expect(f.requests()).toEqual([]);
+  });
+
   scenario("lends nothing of a person who is not asked", async (f) => {
     machines(f, "box");
     f.grant("garden", "kim");

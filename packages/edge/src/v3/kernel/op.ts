@@ -42,8 +42,6 @@ import {
   isSelfReportedSet,
   KERNEL_NAMESPACES,
   KERNEL_SETS,
-  parseCardIcon,
-  suppliedIcon,
   externalCapability,
   hasCapability,
   opWritesCapability,
@@ -89,7 +87,6 @@ import {
   kernelAskContext,
   kernelRequirements,
   roomTarget,
-  inputLines,
   targetKey,
   holdsGrant,
   type ApprovedRoom,
@@ -154,12 +151,13 @@ import {
   refusalSentence,
   type Refusal,
   type WireRequirement,
+  type AskNames,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { BARE_PLUGIN_OPS } from "@kitshn/core/attest";
 import { pluginNameProblem } from "@kitshn/core/plugin-names";
 import * as store from "../db/store.ts";
-import { hasCardIcon, iconBytes, stageIcon } from "./card-icons.ts";
+import { iconProblem, iconBytes, stageIcon } from "./card-icons.ts";
 import { organizeBinding, writeOrganization } from "./organize.ts";
 import {
   checksCallerItself,
@@ -183,6 +181,7 @@ import {
   grantStatus,
   accessOf,
   classified,
+  type Classified,
   proposedEffects,
   requestedWireEffects,
   type Proposal,
@@ -232,9 +231,9 @@ import {
 } from "./ask-state.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { keepApprovals } from "./ask-keep.ts";
-import type { Deploy } from "./operation-references.ts";
+import type { DeployName } from "./operation-references.ts";
 import type { DeployRequests } from "./operation-requests.ts";
-import { chosenRelease, inputsOf, type Asked, type Inputs } from "./ask-names.ts";
+import { askNames, chosenRelease, inputsOf, type Asked, type Inputs } from "./ask-names.ts";
 import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { awaitRoutesAgain } from "./site-retention.ts";
 import { limitedShare } from "./limited-share.ts";
@@ -279,6 +278,7 @@ import {
   createsMembers,
   defaultWires,
   guestApproverProblem,
+  noMember,
   wireGrant,
 } from "./suggest.ts";
 import {
@@ -890,12 +890,7 @@ async function run(
   )
     throw invalid("Restart public pages separately from Pause.");
   const render = (input: typeof call.input) =>
-    renderText(kernelOps[call.op].ask ?? { text: call.op }, input, {
-      ...kernelAskContext(call.op, input),
-      ...(plugins.identityRequest && call.op === "card.set_data" && call.input.notes !== undefined
-        ? { notes: "[hidden]" }
-        : {}),
-    });
+    renderText(kernelOps[call.op].ask ?? { text: call.op }, input, kernelAskContext(call.op, input));
   const ownText = restart
     ? "Restart public pages"
     : draft
@@ -903,7 +898,7 @@ async function run(
       : planned === null
         ? null
         : organizeText(planned);
-  const { text, spots } = ownText === null ? askTextOf(render, call.input) : { text: ownText, spots: [] };
+  const { text, spots, named } = ownText === null ? askTextOf(render, call.input) : askText(ownText, []);
   const audienceHash = draft
     ? dropAudience(plugins.askKey, loadGraph(storage.sql), caller.memberId, draft.roomId, now)
     : null;
@@ -929,7 +924,19 @@ async function run(
   const sql = storage.sql;
   if (plugins.identityRequest && isLocalCall(call)) {
     const identity = plugins.identityRequest;
-    const outcome = runOperationRequest(identity, caller, call, hash, plugins, () => {
+    const { shows, ask, after } = kernelOps[call.op];
+    const known = loadGraph(sql);
+    const described = {
+      op: call.op,
+      text: named,
+      hash,
+      requirements: kernelRequirements(known, call),
+      after: afterOf<never>(after ?? UNSTATED, call.input as never),
+      inputs: changeInputs(call, { shows: shows ?? {}, ask }),
+      ...(call.op === "card.set_data" ? { fields: Object.keys(call.input) } : {}),
+      beforeAsk: () => checkMetadata(sql, call),
+    };
+    const outcome = runOperationRequest(identity, caller, described, plugins, () => {
       const at = identity.sessions.now();
       if (call.op === "card.stage_icon") {
         if (!image) throw invalid("Invalid image.");
@@ -1163,10 +1170,10 @@ async function run(
   const pageDraft = draft?.siteDrop;
   const inputs: Inputs = pageDraft
     ? () => pageFiles(pageDraft.files)
-    : inputsOf(sql, graph, now, { shows: shows ?? {}, ask }, call.input, caller.memberId);
+    : changeInputs(call, { shows: shows ?? {}, ask });
   const gated =
     caller.plugin !== null
-      ? ({ kind: "run", approval: null } as const)
+      ? allowed(sql, graph)
       : gate(
           storage,
           graph,
@@ -1180,6 +1187,7 @@ async function run(
             inputs,
             // Two requests for the notes and the icon of a card do not touch each other.
             ...(call.op === "card.set_data" ? { fields: Object.keys(call.input) } : {}),
+            ...(isLocalCall(call) ? { beforeAsk: () => checkMetadata(sql, call) } : {}),
             ...(spots.length > 0 ? { spots } : {}),
             ...(call.op === "routes.configure" && route
               ? {
@@ -1319,7 +1327,7 @@ async function run(
       if (fresh.kind !== "run" || fresh.approval?.id !== used?.id)
         throw new OpFailure("refused", "Access changed. Review the restart again.");
       storage.transactionSync(() => {
-        if (used) markUsed(sql, used.id as AskId, at);
+        gated.use(at);
         plugins.command?.dispatch(used?.id);
       });
     });
@@ -1341,7 +1349,7 @@ async function run(
     if (image === null) throw new Error("Missing validated icon.");
     getCard(graph, call.input.cardId);
     const data = storage.transactionSync(() => {
-      if (used !== null) markUsed(sql, used.id as AskId, now);
+      gated.use(now);
       const result = stageIcon(sql, call.input, image, now);
       if (!result) throw invalid("Icon storage is full. Images in use or in History stay available.");
       plugins.command?.confirm(result, used?.id);
@@ -1352,7 +1360,7 @@ async function run(
   if (call.op === "machine.join") {
     if (joinCode === null) throw new Error("machine.join needs its code");
     const joined = storage.transactionSync(() => {
-      if (used !== null) markUsed(sql, used.id as AskId, now);
+      gated.use(now);
       const result = joinMachine(sql, graph, caller, call.input, joinCode, used !== null, now);
       plugins.command?.confirm(result.data, used?.id);
       return result;
@@ -1365,7 +1373,7 @@ async function run(
     } satisfies OpOutcome;
   }
   const data = storage.transactionSync(() => {
-    if (used !== null) markUsed(sql, used.id as AskId, now);
+    gated.use(now);
     const result = execute(
       sql,
       graph,
@@ -1552,6 +1560,25 @@ const personNeeded = (op: string) =>
   );
 
 /**
+ * What lets a call run now. `use` belongs into the transaction that writes, or that starts what cannot be taken back. It
+ * is the only way to use the approval of a gate up, so a second call never runs on it.
+ */
+export interface Allowed {
+  readonly kind: "run";
+  readonly approval: store.Ask | null;
+  readonly use: (at: number) => void;
+}
+const allowed = (sql: SqlStorage, graph: Graph, approval: store.Ask | null = null): Allowed => ({
+  kind: "run",
+  approval,
+  use(at) {
+    if (approval === null) return;
+    markUsed(sql, approval.id as AskId, at);
+    if (bindsOf(approval.shape).untilStart) bindPeople(sql, graph, approval.id as AskId, at);
+  },
+});
+
+/**
  * The one rule and the Ask lifecycle of a call: the Ask to answer with, or the approval that the run uses (null when
  * a Wire covers the call outright). A refusal throws.
  */
@@ -1599,7 +1626,7 @@ export function gate(
   paused: boolean,
   now: number,
   command?: Command,
-): { kind: "ask"; outcome: OpOutcome } | { kind: "run"; approval: store.Ask | null } {
+): { kind: "ask"; outcome: OpOutcome } | Allowed {
   if (call.oneTimeReview && caller.memberId === EVERYONE_MEMBER_ID)
     throw new OpFailure("refused", "Sign in first.");
   const scoped = siteButtonRefusal(graph, caller, call.requirements, now);
@@ -1703,10 +1730,10 @@ export function gate(
         action.started(approval.id);
       });
       // Dispatch must still require the Wire if the graph changes before a Job starts.
-      return { kind: "run", approval: null };
+      return allowed(storage.sql, graph);
     }
     caller.siteAction?.action.started();
-    return { kind: "run", approval: null };
+    return allowed(storage.sql, graph);
   }
   call.beforeAsk?.(true);
   if (call.requestedWire) validateRequestedWire(graph, call.requestedWire, now);
@@ -1729,7 +1756,11 @@ export function gate(
       callerProvedAt: caller.passkey ? now : 0,
     }) &&
     !versionChanged(storage.sql, decodeSpec(approval.spec)) &&
-    saysTheSame(approval, call.inputs)
+    saysTheSame(
+      approval,
+      call.inputs,
+      askNames(storage.sql, graph, approval.approver as MemberId, now, caller.memberId),
+    )
   ) {
     command?.requireExactAsk(approval.id);
     if (caller.siteAction?.approval && caller.siteAction.approval !== approval.id)
@@ -1737,7 +1768,7 @@ export function gate(
     const by = decodeSpec(approval.spec).answer;
     if (needsPerson && !(by?.passkey === true && isPerson(graph, by.by))) throw personNeeded(call.op);
     caller.siteAction?.action.started(approval.id);
-    return { kind: "run", approval };
+    return allowed(storage.sql, graph, approval);
   }
   if (caller.siteAction?.approval) throw new OpFailure("refused", "The button approval is no longer valid.");
   if (call.recheckOnly) throw new OpFailure("refused", "Site approval changed during validation.");
@@ -1976,7 +2007,7 @@ async function runPrepared(
   const { shows, input = call.input } = call.op.passesOn ?? {
     shows: (call.op.shows as AnyShows | undefined) ?? {},
   };
-  const inputs = inputsOf(sql, graph, now, { shows, ask: call.op.ask }, input, caller.memberId);
+  const inputs = inputsOf({ shows, ask: call.op.ask }, input);
   let started = goesOn ? found : null;
   const begin = (approval: string | null) =>
     beginStart(sql, { ...same!, plan: deploy!.plan!, live: deploy!.live ?? null, approval }, now);
@@ -1986,12 +2017,12 @@ async function runPrepared(
     const answer = await deploy.combined.start(
       pluginCaller(caller),
       {
-        op: name as Deploy["op"],
+        op: name as DeployName,
         cardId: same!.card_id,
         requirements: call.requirements,
       },
       { key: plugins.askKey, plan: deploy.plan, live: deploy.live },
-      (names) => ({ text: reviewText, lines: inputLines({ shows, ask: call.op.ask }, input, names, false) }),
+      { text: () => reviewText, inputs },
       (id) => {
         started = begin(id ?? null);
         return { result: { ok: true, data: null }, events: [] };
@@ -2002,7 +2033,7 @@ async function runPrepared(
   }
   const gated =
     unchecked || started
-      ? ({ kind: "run", approval: null } as const)
+      ? allowed(sql, graph)
       : gate(
           storage,
           graph,
@@ -2051,8 +2082,7 @@ async function runPrepared(
   if (used === null && found) started ??= { ...found, approval: null };
   if (!siteConfig && (used !== null || plugins.command || deploy))
     storage.transactionSync(() => {
-      if (used !== null) markUsed(sql, used.id as AskId, now);
-      if (used !== null && bindsOf(name).untilStart) bindPeople(sql, graph, used.id as AskId, now);
+      gated.use(now);
       if (deploy?.plan) started ??= begin(used?.id ?? null);
       plugins.command?.dispatch(used?.id ?? started?.approval ?? undefined);
     });
@@ -2106,7 +2136,7 @@ async function runPrepared(
             );
             if (fresh.kind !== "run" || fresh.approval?.id !== used?.id)
               throw new OpFailure("refused", "Site authority changed during validation.");
-            if (used) markUsed(sql, used.id as AskId, at);
+            gated.use(at);
             const changeId = commit();
             plugins.command?.confirm({ changeId }, used?.id);
             return changeId;
@@ -2313,7 +2343,7 @@ export function renderCardText(
 ): AskText {
   const render = (card: string) => renderText(template, input, { ...context, card });
   const shown = cardLabel(graph, cardId);
-  return askText(render(shown), [{ shown, is: "card", render }]);
+  return askText(render(shown), [{ id: cardId, shown, is: "card", render }]);
 }
 
 /** The Ask text of a plugin op: its template with `{card}`, or its op and targets when it declares none. */
@@ -2322,11 +2352,11 @@ function pluginAskText(
   call: { name: string; op: PluginOp; requirements: readonly Requirement[] },
   rawInput: unknown,
 ): AskText {
-  if (call.op.ask === undefined) return { text: requirementsText(call.name, call.requirements), spots: [] };
+  if (call.op.ask === undefined) return askText(requirementsText(call.name, call.requirements), []);
   const target = call.requirements.find((need) => need.targetKind === "card");
   return target?.targetKind === "card"
     ? renderCardText(call.op.ask, rawInput, {}, graph, target.targetId)
-    : { text: renderText(call.op.ask, rawInput, {}), spots: [] };
+    : askText(renderText(call.op.ask, rawInput, {}), []);
 }
 
 function targetLabel(graph: Graph, viewer: MemberId, target: Target, now: number): string {
@@ -2390,12 +2420,15 @@ export function validateRequestedWire(graph: Graph, proposal: OpInput<"wire.set"
     (proposal.endsAt <= now || !Number.isFinite(new Date(proposal.endsAt).getTime()))
   )
     throw invalid("The requested Wire needs a valid future expiry.");
-  if (!graph.members.has(proposal.who) || (proposal.asks !== null && !graph.members.has(proposal.asks)))
-    throw invalid("The requested Wire needs an existing recipient and approver.");
+  const unknown = unknownMember(graph, proposal);
+  if (unknown) throw invalid(noMember(unknown));
   if (proposal.targetKind === "room" && proposal.targetId === PRIVATE_ROOM_ID)
     throw invalid("The Private room holds no Wires.");
   checkSignedIn(graph, proposal);
 }
+
+const unknownMember = (graph: Graph, { who, asks }: OpInput<"wire.set">) =>
+  [who, asks].find((id) => id !== null && !graph.members.has(id));
 
 /** `access/signed-in`: before an Ask, so that nobody approves a Wire that `wire.set` refuses. */
 function checkSignedIn(graph: Graph, wire: OpInput<"wire.set">) {
@@ -2432,61 +2465,63 @@ function needsPasskey(
   return covering.length > 0 && covering.every((grant) => grant.needsPasskey);
 }
 
-export function createAsk(
-  storage: Storage,
+/** What makes up a request, whoever approves it. */
+export interface Describing {
+  client?: AskSpec["client"];
+  op: string;
+  /** A sentence that names something is a function, so that it can hide what somebody may not see. */
+  text: string | ((names: AskNames) => string);
+  hash: string;
+  requirements: readonly Requirement[];
+  placeCriteria?: PlaceCriteria;
+  repoRun?: AskSpec["repoRun"];
+  /** The new app of a repository. Its other open requests end when this one comes. */
+  app?: string;
+  newApp?: AskSpec["newApp"];
+  run?: ApprovedRun;
+  deploy?: AskSpec["deploy"];
+  askable?: readonly Requirement[];
+  again?: boolean;
+  release?: AskSpec["release"];
+  sameCall?: string;
+  fields?: AskSpec["fields"];
+  publish?: AskSpec["publish"];
+  oneUse?: boolean;
+  personPasskey?: boolean;
+  personAsks?: boolean;
+  after: Aftermath;
+  /** Only redacted, server-computed effects. Never forward caller-provided text here. */
+  lines?: readonly AskLine[];
+  /** What the call sends (`inputsOf`). A deploy says it in a screen of its own. */
+  inputs?: Inputs;
+  spots?: readonly AskSpot[];
+  /** Who asks and why the request comes again. They lead, because the approval page folds a long list. */
+  lead?: readonly AskLine[];
+  headline?: string;
+  /** The access that the caller of this function computed. null: it cannot tell. */
+  gained?: Proposal["gained"] | null;
+  wire?: string;
+  requestedWire?: OpInput<"wire.set">;
+  share?: OpInput<"wire.share">;
+  wireChange?: OpInput<"wire.set">;
+  subjects?: readonly string[];
+  memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
+}
+/** What a request says and rests on. `readers`: the one approver, or everybody whom a request with several people asks. */
+export function describeAsk(
+  sql: SqlStorage,
   graph: Graph,
   caller: Caller,
-  ask: {
-    onAsk?: (id: string) => void;
-    client?: AskSpec["client"];
-    op: string;
-    text: string;
-    hash: string;
-    requirements: readonly Requirement[];
-    pending: readonly { readonly requirement: Requirement; readonly approvers: readonly MemberId[] }[];
-    placeCriteria?: PlaceCriteria;
-    repoRun?: AskSpec["repoRun"];
-    /** The new app of a repository. Its other open requests end when this one comes. */
-    app?: string;
-    newApp?: AskSpec["newApp"];
-    run?: ApprovedRun;
-    deploy?: AskSpec["deploy"];
-    askable?: readonly Requirement[];
-    again?: boolean;
-    release?: AskSpec["release"];
-    sameCall?: string;
-    fields?: AskSpec["fields"];
-    publish?: AskSpec["publish"];
-    oneUse?: boolean;
-    personPasskey?: boolean;
-    personAsks?: boolean;
-    after: Aftermath;
-    /** Only redacted, server-computed effects. Never forward caller-provided text here. */
-    lines?: readonly AskLine[];
-    /** What the call sends (`inputsOf`). A deploy says it in a screen of its own. */
-    inputs?: Inputs;
-    spots?: readonly AskSpot[];
-    /** Who asks and why the request comes again. They lead, because the approval page folds a long list. */
-    lead?: readonly AskLine[];
-    headline?: string;
-    /** The access that the caller of this function computed. null: it cannot tell. */
-    gained?: Proposal["gained"] | null;
-    wire?: string;
-    requestedWire?: OpInput<"wire.set">;
-    share?: OpInput<"wire.share">;
-    wireChange?: OpInput<"wire.set">;
-    subjects?: readonly string[];
-    memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
-  },
+  ask: Describing,
+  readers: MemberId | readonly MemberId[],
+  argsHash: string,
   now: number,
-  command?: Command,
-): OpOutcome {
-  const approver = pickApprover(ask.pending);
-  if (approver === null) throw new OpFailure("refused", "No common approver covers every requirement.");
-  const op = ask.op;
-  const continuation = caller.memberId === EVERYONE_MEMBER_ID ? crypto.randomUUID() : undefined;
-  const argsHash = continuation === undefined ? ask.hash : fingerprint(ask.hash, continuation);
-  const member = ask.memberChange ? memberReview(storage.sql, graph, ask.memberChange, now) : undefined;
+): AskSpec & Classified {
+  const { op } = ask;
+  const approver = typeof readers === "string" ? readers : null;
+  const asked: Asked = new Map();
+  const names = askNames(sql, graph, readers, now, caller.memberId, asked);
+  const member = ask.memberChange ? memberReview(sql, graph, ask.memberChange, now) : undefined;
   const createsRoom =
     op === "room.create" &&
     ask.requirements.some((need) => need.targetKind === "room" && need.targetId === KITSHN_ROOM_ID);
@@ -2495,9 +2530,9 @@ export function createAsk(
   const release =
     ask.release ??
     (bindsOf(op).version && first?.targetKind === "card"
-      ? { cardId: first.targetId, live: activeSiteRevision(storage.sql, first.targetId) }
+      ? { cardId: first.targetId, live: activeSiteRevision(sql, first.targetId) }
       : undefined);
-  const base: AskSpec = {
+  const base: Omit<AskSpec, keyof Classified> = {
     ...(ask.client ? { client: ask.client } : {}),
     callerPasskey: caller.passkey,
     ...(caller.passkey ? { callerPasskeyAt: caller.passkeyAt ?? now } : {}),
@@ -2522,16 +2557,13 @@ export function createAsk(
     ...(ask.subjects ? { subjects: ask.subjects } : {}),
     ...(member ? { subjects: member.subjects } : {}),
     ...(creator ? { creatorWire: creator, subjects: creator.asks ? [creator.asks] : [] } : {}),
-    ...(ask.run && continuation ? { runHash: ask.hash } : {}),
+    ...(ask.run && argsHash !== ask.hash ? { runHash: ask.hash } : {}),
     op,
-    text: ask.text,
+    text: typeof ask.text === "function" ? ask.text(names) : ask.text,
     ...(ask.spots === undefined ? {} : { spots: ask.spots }),
     ...(ask.inputs === undefined ? {} : { inputs: true }),
     requirements: ask.requirements,
-    pending: ask.pending.map(({ requirement }) => ({
-      requirement,
-      needsPasskey: needsPasskey(graph, caller, requirement, approver, now),
-    })),
+    pending: [],
     usedAt: null,
     intent: caller.ask.intent,
     ...(caller.ask.labels === null ? {} : { labels: caller.ask.labels }),
@@ -2544,7 +2576,10 @@ export function createAsk(
     ...(ask.deploy === undefined ? {} : { deploy: ask.deploy }),
     answer: null,
   };
-  const proposal: Proposal = member ?? proposedEffects(graph, base, now, ask.wireChange);
+  // These lines name what one approver holds. Several people hold only their own part.
+  const proposal: Proposal =
+    member ??
+    (approver === null ? { lines: [], gained: [] } : proposedEffects(graph, base, now, ask.wireChange));
   const lines = [...(ask.lead ?? []), ...proposal.lines, ...(ask.lines ?? [])];
   const gained = [...proposal.gained, ...(ask.gained ?? [])];
   // A right to ask is no access that this approval gives, so it stays out of `gained`.
@@ -2552,23 +2587,47 @@ export function createAsk(
   const { undo, access } = ask.after;
   const headline = ask.headline ?? proposal.headline;
   const known = new Set(lines.map(({ text }) => text));
-  const asked: Asked = new Map();
-  const inputs = ask.inputs?.(approver, headline !== undefined, asked) ?? [];
+  const inputs = ask.inputs?.(names, headline !== undefined) ?? [];
   const review = classified([...lines, ...inputs.filter(({ text }) => !known.has(text))], {
     undo,
     access: access !== "graph" ? access : ask.gained === null ? null : accessOf(gained),
     headline,
   });
-  const spec: AskSpec = {
+  return {
     ...base,
     ...review,
     ...(asked.size
       ? { names: { asked: [...asked.keys()], heard: heardAs({ argsHash }, [...asked.values()]) } }
       : {}),
+  };
+}
+export function createAsk(
+  storage: Storage,
+  graph: Graph,
+  caller: Caller,
+  ask: Describing & { readonly pending: AskVerdict["pending"]; readonly onAsk?: (id: string) => void },
+  now: number,
+  command?: Command,
+): OpOutcome {
+  const approver = pickApprover(ask.pending);
+  if (approver === null) throw new OpFailure("refused", "No common approver covers every requirement.");
+  const op = ask.op;
+  const continuation = caller.memberId === EVERYONE_MEMBER_ID ? crypto.randomUUID() : undefined;
+  const argsHash = continuation === undefined ? ask.hash : fingerprint(ask.hash, continuation);
+  const described = describeAsk(storage.sql, graph, caller, ask, approver, argsHash, now);
+  const base: AskSpec = {
+    ...described,
+    pending: ask.pending.map(({ requirement }) => ({
+      requirement,
+      needsPasskey: needsPasskey(graph, caller, requirement, approver, now),
+    })),
+  };
+  const spec: AskSpec = {
+    ...base,
     ...(somebodyCanAnswer(graph, { caller: caller.memberId, approver }, base, now)
       ? { answerable: true }
       : {}),
-    review: reviewKey(graph, { argsHash, caller: caller.memberId, approver }, { ...base, ...review }, now),
+    review: reviewKey(graph, { argsHash, caller: caller.memberId, approver }, base, now),
   };
   const [firstPending] = spec.pending;
   if (firstPending === undefined) throw new Error("An Ask needs a pending requirement");
@@ -3068,11 +3127,11 @@ export function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, n
  * something else before it runs: a rollback to the release before this one after another deploy, or an address of an app
  * that everybody can open since. A request from before this rule holds no such lines (`spec.inputs`).
  */
-function saysTheSame(approval: store.Ask, inputs: Inputs): boolean {
+function saysTheSame(approval: store.Ask, inputs: Inputs, names: AskNames): boolean {
   const spec = decodeSpec(approval.spec);
   if (spec.inputs !== true) return true;
   const { effects = [], kinds = [], headline } = spec;
-  const now = new Set(inputs(approval.approver as MemberId, headline !== undefined).map(({ text }) => text));
+  const now = new Set(inputs(names, headline !== undefined).map(({ text }) => text));
   // `createAsk` leaves out an input that another line says already.
   return (
     effects.every((text, at) => !isInputLine(kinds[at]) || now.has(text)) &&
@@ -4390,22 +4449,36 @@ function answersEveryOp(
   });
 }
 
+/** The lines of a change. They ask for its icon too, so a request ends when that icon is gone. */
+const changeInputs =
+  (call: AnyCall, contract: Parameters<typeof inputsOf>[0]): Inputs =>
+  (names, titled) => {
+    if (call.op === "card.set_data" && call.input.icon) names.icon(call.input.cardId, call.input.icon);
+    return inputsOf(contract, call.input)(names, titled);
+  };
+
+/** What no approval of these calls can grant. Checked before anybody is asked, and again before the write. */
+function checkMetadata(sql: SqlStorage, call: LocalCall) {
+  if (call.op === "room.rename" && call.input.roomId === PRIVATE_ROOM_ID)
+    throw invalid("The Private room keeps its name.");
+  if (call.op !== "card.set_data") return;
+  const { cardId, icon } = call.input;
+  const problem = icon ? iconProblem(sql, cardId, icon) : null;
+  if (problem !== null) throw invalid(problem);
+}
+
 function writeMetadata(
   sql: SqlStorage,
   writer: Writer,
   call: Exclude<LocalCall, { op: "card.stage_icon" }>,
   done: (summary: string) => ChangeId,
 ) {
+  checkMetadata(sql, call);
   switch (call.op) {
     case "card.set_data": {
       // Only the card row: the capabilities and values of a card are other tables, which this op cannot reach.
       const { cardId, ...fields } = call.input;
       const card = found(store.getCard(sql, cardId), "card", cardId);
-      const choice = parseCardIcon(fields.icon ?? null);
-      if (choice?.kind === "cap" && !suppliedIcon(card, choice.key))
-        throw invalid("This capability no longer supplies an icon.");
-      if (fields.icon?.startsWith("image:") && !hasCardIcon(sql, cardId, fields.icon))
-        throw invalid("Stage this image for this card first.");
       writer.cardRow(cardId, {
         ...card,
         ...(fields.name === undefined ? {} : { name: fields.name }),
@@ -4422,7 +4495,6 @@ function writeMetadata(
     }
     case "room.rename": {
       const { roomId, name } = call.input;
-      if (roomId === PRIVATE_ROOM_ID) throw invalid("The Private room keeps its name.");
       writer.room(roomId, { ...found(store.getRoom(sql, roomId), "room", roomId), name });
       return { changeId: done(`room.rename ${roomId}`) };
     }
@@ -4719,8 +4791,8 @@ function execute(
       const input = call.input;
       if (input.targetKind === "room" && input.targetId === PRIVATE_ROOM_ID)
         throw invalid("The Private room holds no Wires.");
-      found(graph.members.get(input.who) ?? null, "member", input.who);
-      if (input.asks !== null) found(graph.members.get(input.asks) ?? null, "member", input.asks);
+      const unknown = unknownMember(graph, input);
+      if (unknown) throw new OpFailure("not-found", noMember(unknown));
       if (input.wireId === null && stricterTwin(graph, input, input.who) !== null)
         throw invalid(refusalSentence({ reason: "already-shared" }));
       const wireId = input.wireId ?? (crypto.randomUUID() as WireId);

@@ -10,7 +10,7 @@ A complete personal installation must fit the Cloudflare free plan, with half of
 
 ## 2. Know who can do what
 
-Cards, Rooms, Members and Wires explain permissions on the map. One policy decides access. Deny by default. Preserve non-escalation, lockout protection and Pause. Explain the source, scope and lifetime of each grant. Test both the policy and its enforcement after a disconnect.
+Cards, Rooms, Members and Wires explain permissions on the map. One policy decides access. Deny by default. Preserve non-escalation, lockout protection and Pause. Put every condition into the Wire, where people see it, never into a hidden rule. Warn about a risky share, and let the owner make it. No rule asks whether the caller is a person, an agent or a script. Explain the source, scope and lifetime of each grant. Test both the policy and its enforcement after a disconnect.
 
 ## 3. Authorize consequences
 
@@ -22,7 +22,7 @@ Show feedback immediately. Distinguish requests, committed decisions and observe
 
 ## 5. Make ordinary tasks ordinary
 
-Provide equivalent workflows for people and agents. Use the map to explain relationships. Give decisions, progress and recovery a clear place of their own.
+Provide equivalent workflows for people and agents: what works over MCP also works in the CLI. kitshn does not watch or manage agents. Show names in full words, and never make a person type an ID. A recipe holds only what a person can write. Choose safe defaults, and set a limit only for a real cause that its text names. Use the map to explain relationships. Give decisions, progress and recovery a clear place of their own.
 
 ## 6. Stay quiet and readable
 

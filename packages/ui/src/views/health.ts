@@ -117,6 +117,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   cloudflare_problem: "Cloudflare problem",
   runtime_unconfigured: "Integration not set up",
   reconcile_off: "Reconciliation off",
+  github_webhook: "GitHub tells kitshn too little",
   copies_failing: "No working copy of kitshn",
   copies_machine: "Copies on a machine out of date",
   return_left: "Left to do after a return",
@@ -199,6 +200,8 @@ export interface HealthInput extends Pick<
   readonly usage?: UsageSummary | null;
   /** The copies of kitshn itself. null for anyone but an owner in person. */
   readonly copies?: InstallationRead["copies"] | null;
+  /** What the GitHub App lacks for the subscriptions. null for anyone but an owner in person. */
+  readonly github?: InstallationRead["github"] | null;
   /** What is left to do since kitshn came back from a copy, for an owner. */
   readonly returned?: ReturnedCopy | null;
   /** Failed and lost Jobs from the History feed. */
@@ -1097,6 +1100,21 @@ function copyIssues({ copies, now }: HealthInput): Issue[] {
   ];
 }
 
+/** GitHub does not send what a subscription waits for, so nothing ever starts. */
+const gitHubIssues = ({ github }: HealthInput): Issue[] =>
+  (github ?? []).map(({ text, url }) =>
+    issue({
+      id: `github:${url}:${text}`,
+      kind: "github_webhook",
+      when: "later",
+      icon: "bolt",
+      name: "GitHub App",
+      text: url === null ? text : `${text} GitHub.`,
+      cardId: null,
+      fix: url === null ? { kind: "settings" } : { kind: "link", label: "Open GitHub", href: url },
+    }),
+  );
+
 /** One entry for the whole list, until nothing is left on it. */
 function returnIssues({ returned }: HealthInput): Issue[] {
   const left = returned ? leftToDo(returned) : 0;
@@ -1137,6 +1155,7 @@ export function healthIssues(input: HealthInput): Issue[] {
     ...usageIssues(input),
     ...proxyIssues(input),
     ...integrationIssues(input),
+    ...gitHubIssues(input),
     ...copyIssues(input),
     ...containmentIssues(input),
   ];

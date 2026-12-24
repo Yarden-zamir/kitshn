@@ -22,6 +22,7 @@ const names = (features: ActiveConfig = {}, open = false): AskNames => ({
   storedActions: (_cardId, actions) => actions,
   open: () => open,
   spends: () => false,
+  icon: () => null,
   features: () => features,
   config: () => null,
   hostnames: () => [],

@@ -19,18 +19,20 @@ A model the user names wins over this table. Take the exact model id from `orche
 
 Design a change in what kitshn does, shows or costs. A fix with one obvious shape needs no design.
 
+Look first at [what the owner decided and is not done yet](https://github.com/Yarden-zamir/kitshn/issues/902). Before you replace, drop or close something that you did not start, search the old conversations for the owner's own words about it. If a plan contradicts them, ask before you build. A new decision goes into that list on the same day, with its date.
+
 A design is an issue of about one page with the label `design`: what was measured or seen, the outcome a user notices, the decisions, what stays out, and how to tell that it is done. Both reviewers get it with a brief for a few high-level points and no nits. The coordinator decides on each point and puts the result into the issue. Issues are public, so they name no machine, host, address or person.
 
 ## Implement
 
-Give each domain one writer and each writer a worktree with a named branch. A request to implement includes pushing the branch and keeping its pull request current.
+Give each domain one writer and each writer a worktree with a named branch. Hand over a whole outcome, not a slice of one, and start independent work side by side. A request to implement includes pushing the branch and keeping its pull request current.
 
 Name the files when you assign work. If two changes edit the same files, stack the second branch on the first, so that one author sees both and nobody resolves the same conflict twice. Keep all other changes independent. There is no merge queue, because GitHub offers it only to organizations.
 
 1. Start from the current `main`, or from the branch you stack on. Never work in a shared checkout, on the default branch or on a detached HEAD.
 2. Push the first useful commit and open a draft that links the issue. Push each coherent step, and always before a pause or handback. Read the staged diff for secrets, private data and unrelated files first.
 3. Run the test files of the code you touch, and `pnpm run check:static` before each push. For a defect, see the test fail first. CI runs the full check, `pnpm run check`, for every push. Do not run it on a machine that other agents share.
-4. Keep the description true for the current head: what changes for a user, decisions with reasons, evidence, risks. A visual change shows current screenshots on desktop and phone, light and dark. Use synthetic data.
+4. Keep the description true for the current head: what changes for a user, decisions with reasons, evidence, risks. A visual change shows current screenshots on desktop and phone, light and dark. Use synthetic data. For a new or redesigned screen the coordinator also publishes the demo map, so that the owner tries it beside the present one.
 5. If a push or a pull request fails, read the remote state before you try again. Report a block at once with the exact error.
 
 Test policy with the pure graph oracle, Worker routes in workerd with signed tokens, machines in Bun and the UI in Playwright. For a change of state, cover refusal, cancellation, a late message, a retry and a restart in each reachable state.
@@ -49,6 +51,7 @@ Reviewers get a fixed revision and try to break its most important promise. The 
 The coordinator approves and merges what passed review and CI, without asking again. The user decides who may do what, spending, deletion of data that somebody owns, and whatever they asked to see first.
 
 - Merge the exact head that was reviewed.
+- Close a draft only when its wish lives on, in a merged change or in an issue.
 - Every merge that touches `packages/` ships a release that reconnects every tab and machine. Land ready pull requests close together, so they share one. If they touch the same files, test the combination on a draft branch first and never merge that draft.
 - Afterwards read how the release ended. A version that breaks something [goes back by itself](../operations/delivery.md#an-update-that-breaks-something-goes-back), and the job `deploy` then fails with the reason. If it stayed, use the change the way its user would, and remove the worktree.
 

@@ -1,12 +1,8 @@
 // The `recipe` handler of a delivery: the `async run(event, ctx)` of a `subscribe(...)` in the `kitshn.recipe.ts` of a
-// repo card. The daemon keeps a warm bare mirror of the repo at `repos/<repoCardId>.git` in its data folder, and
-// fetches only branches and tags into it with the short-lived token of `deliveries.credentials`, which goes to git in
-// its environment, never in argv or a file. It verifies the pinned commit, checks it out into a new folder,
-// runs the callback with the machine's Bun or Node (`RECIPE_CHILD` of kitshn/recipe-callback) in its own process group,
-// and removes the checkout afterward. A commit outside the repo's branches and tags never runs.
-// Mask delivery secrets and the repo token in callback termination reasons and git errors.
+// repo card. It runs in a checkout (event-checkout.ts) of the commit that the deploy pinned, with the machine's Bun or
+// Node (`RECIPE_CHILD` of kitshn/recipe-callback) in its own process group. The event is input only.
+// Mask delivery secrets and the repo token in callback termination reasons.
 import {
-  BUILT_IN_EVENTS,
   CALLBACK_REVISION,
   type Outcome,
   OutcomeSchema,
@@ -14,8 +10,6 @@ import {
   scrubSecrets,
   secretValuesOf,
 } from "@kitshn/core";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { Schema } from "effect";
 import { repoSlug } from "kitshn";
 import {
@@ -29,29 +23,8 @@ import {
 import type { DeliveryHandler, HandlerRun } from "./deliveries.ts";
 import { type Spawn, daemonEnv, eventVars, spawnGroup } from "./event-command.ts";
 import type { ChildStart, FromChild, ToChild } from "./event-run.ts";
-import { type Runner, errorText } from "./run.ts";
-
-/** The git of a mirror never reads the user's or the system's config (and so no hooks of them) and never prompts. */
-const GIT_ENV = {
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_TERMINAL_PROMPT: "0",
-} as const;
-const FETCH_TIMEOUT_MS = 10 * 60_000;
-const GIT_TIMEOUT_MS = 60_000;
-
-/** The variables that give git the token as an HTTP header for github.com only. */
-export function tokenEnv(token: string): Record<string, string> {
-  return {
-    ...GIT_ENV,
-    GIT_CONFIG_COUNT: "1",
-    GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
-    GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`,
-  };
-}
-
-/** `owner/name` as GitHub spells a repo: the same rule as the `repo` field of the GitHub events. */
-const decodeFullName = Schema.decodeUnknownSync(BUILT_IN_EVENTS["github.pushed"].payload.fields.repo);
+import { type Checkouts, decodeFullName } from "./event-checkout.ts";
+import { errorText } from "./run.ts";
 
 /** Runs the callback in a checkout and resolves with its outcome. */
 export type ChildRunner = (
@@ -62,15 +35,11 @@ export type ChildRunner = (
 ) => Promise<Outcome>;
 
 export interface RecipeHandlerOptions {
-  readonly data: string;
-  readonly runner: Runner;
+  readonly checkouts: Checkouts;
   /** The zone of the last `accepted`. */
   readonly zone: () => string | null;
-  readonly log: (text: string) => void;
   /** Missing: the machine's Bun or Node (`spawnEventRun`). */
   readonly child?: ChildRunner;
-  /** The URL of a repo; tests give a local folder. */
-  readonly remoteUrl?: (fullName: string) => string;
   /**
    * The environment of the callback before the event and the secrets, with no credential of the daemon. Missing:
    * `recipeChildEnv` of `kitshn/recipe-callback`, as `kitshn deploy` runs a recipe.
@@ -79,19 +48,6 @@ export interface RecipeHandlerOptions {
 }
 
 export function recipeHandler(options: RecipeHandlerOptions): DeliveryHandler {
-  const { data, runner, log } = options;
-  const remoteUrl = options.remoteUrl ?? ((fullName: string) => `https://github.com/${fullName}.git`);
-  // A daemon that stopped during a run left its checkout; the `worktree prune` after the next run of each mirror
-  // forgets it there too.
-  rmSync(join(data, "event-runs"), { recursive: true, force: true });
-  /** One git change of a mirror at a time; two deliveries of one repo would race for its lock files. */
-  const locks = new Map<string, Promise<unknown>>();
-  const locked = <T>(key: string, work: () => Promise<T>): Promise<T> => {
-    const next = (locks.get(key) ?? Promise.resolve()).catch(() => {}).then(work);
-    locks.set(key, next);
-    return next;
-  };
-
   return async (run) => {
     if (run.signal.aborted) return { _tag: "retry" };
     const { lease, credentials } = run;
@@ -106,50 +62,12 @@ export function recipeHandler(options: RecipeHandlerOptions): DeliveryHandler {
     const fullName = decodeFullName(repo.fullName);
     const zone = options.zone();
     if (zone === null) throw new Error("kitshn has named no zone for this machine yet");
-    const mirror = join(data, "repos", `${handler.repo}.git`);
-    const git = async (
-      args: readonly string[],
-      env: Record<string, string> = GIT_ENV,
-      timeoutMs = GIT_TIMEOUT_MS,
-    ) => runner.run(["git", "--git-dir", mirror, ...args], { env, timeoutMs });
-    const ok = async (args: readonly string[], env?: Record<string, string>, timeoutMs?: number) => {
-      const ran = await git(args, env, timeoutMs);
-      if (ran.code !== 0)
-        throw new Error(scrubSecrets(`git ${args[0]} failed: ${ran.stderr.trim().slice(-300)}`, masks));
-      return ran.stdout.trim();
-    };
-
-    const picked = await locked(handler.repo, async () => {
-      if (run.signal.aborted) return { kind: "aborted" as const };
-      await fetchMirror(runner, mirror, remoteUrl(fullName), repo.token, ok);
-      if (run.signal.aborted) return { kind: "aborted" as const };
-      // The deployed revision selects the code. The event is input only, including a push to this repo.
-      const { revision } = handler;
-      if (!CALLBACK_REVISION.test(revision))
-        return { kind: "term" as const, reason: "the callback has no immutable revision" };
-      const resolved = await git(["rev-parse", "--verify", "--quiet", revision + "^{commit}"]);
-      if (
-        resolved.code !== 0 ||
-        resolved.stdout.trim() !== revision ||
-        !(await ok(["for-each-ref", "--count=1", "--contains", revision, "refs/heads/", "refs/tags/"]))
-      )
-        return {
-          kind: "term" as const,
-          reason: "commit " + revision + " is on no branch or tag of the repo, so it does not run",
-        };
-      if (run.signal.aborted) return { kind: "aborted" as const };
-      mkdirSync(join(data, "event-runs"), { recursive: true, mode: 0o700 });
-      const folder = mkdtempSync(join(data, "event-runs", "r-"));
-      await ok(["worktree", "add", "--detach", "--force", folder, revision]);
-      return { kind: "checkout" as const, folder };
-    });
-    if (picked.kind === "aborted") return { _tag: "retry" };
-    if (picked.kind === "term") {
-      log(`delivery ${lease.deliveryId}: ${picked.reason}`);
-      return { _tag: "term", reason: picked.reason };
-    }
-    const { folder } = picked;
-    try {
+    // The deployed revision selects the code. The event is input only, including a push to this repo.
+    const { revision } = handler;
+    if (!CALLBACK_REVISION.test(revision))
+      return { _tag: "term", reason: "the callback has no immutable revision" };
+    const checkout = { cardId: handler.repo, repo, revision, signal: run.signal };
+    return options.checkouts(checkout, async (folder) => {
       const [owner, name] = fullName.split("/") as [string, string];
       const start: ChildStart = {
         name: handler.export,
@@ -176,48 +94,8 @@ export function recipeHandler(options: RecipeHandlerOptions): DeliveryHandler {
       const outcome = await (options.child ?? spawnEventRun())(folder, start, env, run);
       // The reason goes to History and the Events panel, so a secret that the callback put in it never does.
       return outcome._tag === "term" ? { ...outcome, reason: scrubSecrets(outcome.reason, masks) } : outcome;
-    } finally {
-      await locked(handler.repo, async () => {
-        await git(["worktree", "remove", "--force", folder]);
-        rmSync(folder, { recursive: true, force: true });
-        await git(["worktree", "prune"]);
-      }).catch((error: unknown) => log(`the checkout ${folder} was not removed: ${errorText(error)}`));
-    }
+    });
   };
-}
-
-/**
- * Fetch only branches and tags. Prune removed refs before the reachability check.
- */
-async function fetchMirror(
-  runner: Runner,
-  mirror: string,
-  url: string,
-  token: string,
-  ok: (args: readonly string[], env?: Record<string, string>, timeoutMs?: number) => Promise<string>,
-) {
-  const auth = tokenEnv(token);
-  // The mirrors hold private code: only the daemon user reads them, as the data folder.
-  mkdirSync(dirname(mirror), { recursive: true, mode: 0o700 });
-  if (process.platform !== "win32") chmodSync(dirname(mirror), 0o700);
-  const init = await runner.run(["git", "init", "--bare", "--quiet", mirror], {
-    env: GIT_ENV,
-    timeoutMs: GIT_TIMEOUT_MS,
-  });
-  if (init.code !== 0) throw new Error(`git init failed: ${init.stderr.trim().slice(-300)}`);
-  await ok(
-    [
-      "fetch",
-      "--prune",
-      "--quiet",
-      "--no-write-fetch-head",
-      url,
-      "+refs/heads/*:refs/heads/*",
-      "+refs/tags/*:refs/tags/*",
-    ],
-    auth,
-    FETCH_TIMEOUT_MS,
-  );
 }
 
 /**

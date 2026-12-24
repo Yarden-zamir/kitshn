@@ -7,9 +7,11 @@ import {
   BUILT_IN_EVENTS,
   DEFAULT_HANDLER_TIMEOUT_MS,
   EVENT_TYPES,
+  EVENTS_RUN,
   EventRegistry,
   MAX_EVENT_DEPTH,
   MAX_SNOOZES,
+  NOT_HERE_EXIT,
   NO_RECIPE_RUNTIME,
   PLACE_EDGE_ID,
   SubscriptionSpecSchema,
@@ -40,18 +42,19 @@ import {
   type Level,
   type MemberId,
   type OfflineTrigger,
-  type Outcome,
   type Requirement,
   type RoomId,
+  type RunEnd,
   type SubscriptionSpec,
   type Target,
   isRecord,
   type RunsWait,
 } from "@kitshn/core";
-import { deliveryCause, deliveryExecutionId, jobCause, type ExecutionCause } from "./events.ts";
+import { deliveryCause, deliveryExecutionId, jobCause, runOfJob, type ExecutionCause } from "./events.ts";
 import {
   deliveryTarget,
   type DeliveryTarget,
+  oneChance,
   subscriptionShapeProblems,
 } from "@kitshn/core/subscription-rules";
 import { activeConfigOf, uploadRulesOf } from "@kitshn/core/active-site";
@@ -143,7 +146,7 @@ export class EventError extends Error {
   }
 }
 
-/** Whether a machine is online now. The engine never leases a delivery to an offline one. */
+/** Whether a machine is online now, or can do something else. The engine never leases a delivery to an offline one. */
 export type IsOnline = (placeId: CardId) => boolean;
 
 /** A delivery that ended in a state that the `notify` of its subscription pushes to the subscriber (`takeEnded`). */
@@ -308,7 +311,7 @@ export function waitsForMachine(
   delivery: DeliveryView,
   now: number,
   isOnline: IsOnline,
-  takesFiles: IsOnline,
+  takesRuns: IsOnline,
 ): string | null {
   if (delivery.state !== "pending" || delivery.target !== "machine") return null;
   if (delivery.nextAt !== null && delivery.nextAt > now) return null;
@@ -324,9 +327,9 @@ export function waitsForMachine(
       ? "It waits because every machine is offline. It starts when one is back."
       : "It waits because its machine is offline. It starts when that machine is back.";
   }
-  return !namesUpload(delivery.event.type) || online.some(takesFiles)
+  return online.some(takesRuns)
     ? null
-    : "It waits for a machine that can take the file: the version of kitshn on each online machine is too old. Update kitshn there.";
+    : "It waits for an update: the version of kitshn on each online machine is too old. A machine updates itself.";
 }
 
 /** Why the subscriber may not learn a key name, as the delivery of an event that names one. */
@@ -467,6 +470,8 @@ export function eventProblem(
   const requirements: Requirement[] = [
     { ...subject, level: BUILT_IN_EVENTS[spec.on].level, op: eventOpName(spec.on) },
   ];
+  // A command of a GitHub event runs in a checkout of its commit, which needs the same token on the card of the event.
+  if (oneChance(spec)) requirements.push({ ...subject, level: "use", op: "github.mint_token" });
   if (spec.handler.kind === "recipe") {
     const repo = graph.cards.get(spec.handler.repo as CardId);
     if (repo !== undefined && capabilityConfig(repo, "repo") === null)
@@ -478,7 +483,7 @@ export function eventProblem(
 }
 
 /**
- * The machines of `runOn` that may run a delivery, in priority order: those on which the subscriber holds `exec.run`.
+ * The machines of `runOn` that may run a delivery, in priority order: those on which the subscriber holds `events.run`.
  * A machine where it does not is no candidate, so it never takes or blocks a delivery that another machine runs.
  */
 export function authorizedPlaces(
@@ -487,7 +492,7 @@ export function authorizedPlaces(
   spec: SubscriptionSpec,
   now: number,
 ): { readonly places: readonly CardId[] } | { readonly problem: string } {
-  const resolved = resolveRunOn(graph, spec.runOn, null);
+  const resolved = resolveRunOn(graph, spec.runOn, null, "without");
   if ("problem" in resolved) return { problem: `runOn: ${resolved.problem}` };
   const places: CardId[] = [];
   let passkeyProblem: string | null = null;
@@ -495,7 +500,7 @@ export function authorizedPlaces(
     const problem = ruleProblem(
       graph,
       owner,
-      [{ ...cardTarget(place), level: "control", op: "exec.run" }],
+      [{ ...cardTarget(place), level: "control", op: EVENTS_RUN }],
       now,
     );
     if (problem === null) places.push(place);
@@ -506,8 +511,15 @@ export function authorizedPlaces(
     : {
         problem:
           passkeyProblem ??
-          "The subscriber holds exec.run on no machine of runOn, so no machine may run its handler.",
+          "The subscriber holds events.run on no machine of runOn, so no machine may run its handler.",
       };
+}
+
+/** Why a new `runOn` names no machine that anybody knows. A run leaves out what went away since (`authorizedPlaces`). */
+export function runOnProblem(graph: Graph, spec: SubscriptionSpec): string | null {
+  if (!runsOnMachine(spec.handler)) return null;
+  const resolved = resolveRunOn(graph, spec.runOn, null);
+  return "problem" in resolved ? `runOn: ${resolved.problem}` : null;
 }
 
 /**
@@ -550,7 +562,7 @@ export function subscriberProblem(
   const authorized = authorizedPlaces(graph, owner, spec, now);
   if ("problem" in authorized) return authorized.problem;
   if (place !== undefined && !authorized.places.includes(place))
-    return `The subscriber holds no exec.run on ${place}, or runOn no longer names it.`;
+    return `The subscriber holds no events.run on ${place}, or runOn no longer names it.`;
   return null;
 }
 
@@ -594,14 +606,17 @@ const matches = (spec: SubscriptionSpec, data: unknown) =>
 type Attempt = Pick<
   Execution,
   "attempt" | "owner" | "authority" | "revision" | "startedAt" | "endedAt" | "state"
->;
+> & {
+  /** Set for a run that is a Job. */
+  readonly log?: "jobs.output";
+};
 const attemptsOf = (row: DeliveryRow): Attempt[] => JSON.parse(row.attempts) as Attempt[];
 const executionOf = (row: DeliveryRow, attempt: Attempt): Execution => ({
-  ...attempt,
   id: deliveryExecutionId(row.id, attempt.attempt),
   origin: "event",
   target: row.target,
   log: "delivery",
+  ...attempt,
   commandId: row.command_id,
   parentExecutionId: row.parent_execution_id,
 });
@@ -614,6 +629,123 @@ const finishAttempt = (row: DeliveryRow, state: Execution["state"], now: number)
   return JSON.stringify(attempts);
 };
 
+/** How the process of a run ended, for its Job. `notHere`: the machine gave it back, which is no failure. */
+interface JobEnd {
+  readonly code?: number | null;
+  readonly signal?: string | null;
+  readonly reason?: string;
+  readonly notHere?: true;
+}
+/**
+ * The end of a delivery whose attempt may still run: its machine kills it when the lease would have ended (K-2117), also
+ * when nobody hears of it again. `next_at` keeps that time, and the alarm ends the attempt then.
+ */
+const STOPPED_BY = "lease_until = NULL, next_at = CASE state WHEN 'leased' THEN lease_until END";
+/** The condition of the index `deliveries_stopping`. */
+const STILL_STOPPING = "state NOT IN ('pending', 'leased') AND next_at IS NOT NULL";
+/**
+ * The `next_at` of a run that a machine gave back. It is due before every other run, so a claim finds it without a look
+ * at the runs that no machine had yet, which all wait for the same machine.
+ */
+const FIRST_IN_LINE = 0;
+/** Marks a Job as `requestJobStop` does, until its machine says that the process is gone. */
+const STOPPING = "progress = json_set(progress, '$.stopped', json('true'))";
+
+/**
+ * What a Job says of a run that never started. Whoever sees the card reads its Jobs, and the reason can name a machine or
+ * a vault, so it stays with the delivery.
+ */
+const NOT_STARTED = "it did not start. The Events of the card say why.";
+
+/** The machines that had this run since it was published or started again. Each lease is in the log of attempts. */
+const hadIt = (row: DeliveryRow): ReadonlySet<CardId | null> =>
+  new Set(attemptsOf(row).flatMap(({ attempt, owner }) => (attempt > row.attempt_base ? [owner] : [])));
+
+/** What each machine said that had the run, for the person who reads why nothing ran it. */
+const givenBack = (row: DeliveryRow, why: string) =>
+  `${row.attempt > row.attempt_base + 1 && row.error !== null ? `${row.error} ` : ""}${row.place_id} ${why}.`.slice(
+    0,
+    1000,
+  );
+
+interface AfterRun {
+  readonly state: DeliveryState;
+  readonly execution: "succeeded" | "failed" | "retry" | "snooze";
+  readonly error: string | null;
+  readonly nextAt?: number;
+  /** Why, on the Job: only what everybody who sees the card may read. */
+  readonly reason?: string;
+  /** Another machine comes first now. */
+  readonly givenBack?: true;
+}
+
+/**
+ * What follows from the end of a run. With one chance, a machine that cannot run it gives it back at once, and any other
+ * failure is the result. Everything else tries again until its attempts are spent.
+ */
+function afterRun(row: DeliveryRow, spec: SubscriptionSpec, end: RunEnd, now: number): AfterRun {
+  if (end._tag === "ack" || (end._tag === "exited" && end.code === 0))
+    return { state: "succeeded", execution: "succeeded", error: null };
+  if (end._tag === "term")
+    return { state: "dead", execution: "failed", error: end.reason, reason: NOT_STARTED };
+  if (end._tag === "snooze")
+    return row.snoozes >= MAX_SNOOZES
+      ? {
+          state: "failed",
+          execution: "failed",
+          error: `Snoozed ${row.snoozes} times, the most that a delivery may.`,
+        }
+      : { state: "pending", execution: "snooze", error: null, nextAt: now + end.delay };
+  const exited = end._tag === "exited" ? end : null;
+  const notHere = exited?.code === NOT_HERE_EXIT;
+  const why =
+    end._tag === "not-started"
+      ? end.reason
+      : exited === null
+        ? null
+        : exited.timedOut === true
+          ? "The run took longer than its timeout, so it was stopped."
+          : exited.code === null
+            ? exited.signal === null
+              ? "The machine lost the process of the command."
+              : `The command ended by the signal ${exited.signal}.`
+            : `The command ended with exit code ${exited.code}.`;
+  if (oneChance(spec)) {
+    if (exited !== null && !notHere)
+      return {
+        state: "failed",
+        execution: "failed",
+        error: why,
+        ...(exited.code === null && why !== null ? { reason: why } : {}),
+      };
+    const said = notHere
+      ? `gave it back (exit ${NOT_HERE_EXIT})`
+      : `could not start it: ${why ?? "no reason"}`;
+    return {
+      state: "pending",
+      execution: "retry",
+      error: givenBack(row, said.replace(/\.$/, "")),
+      nextAt: FIRST_IN_LINE,
+      givenBack: true,
+      ...(notHere ? {} : { reason: NOT_STARTED }),
+    };
+  }
+  const spent = row.attempt - row.attempt_base - row.snoozes;
+  if (spent >= (spec.retry?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS))
+    return {
+      state: "failed",
+      execution: "failed",
+      error: `Failed after ${spent} attempts.${why === null ? "" : ` ${why}`}`,
+    };
+  return {
+    state: "pending",
+    execution: "retry",
+    error: why ?? "The handler asked to retry.",
+    nextAt: now + ((end._tag === "retry" ? end.delay : undefined) ?? backoffMs(spent)),
+    ...(notHere ? { givenBack: true } : {}),
+  };
+}
+
 const toView = (row: DeliveryRow): DeliveryView => ({
   executions: attemptsOf(row).map((attempt) => executionOf(row, attempt)),
   target: row.target,
@@ -625,7 +757,7 @@ const toView = (row: DeliveryRow): DeliveryView => ({
   attempt: row.attempt,
   snoozes: row.snoozes,
   placeId: row.place_id as CardId | null,
-  nextAt: row.next_at,
+  nextAt: row.state === "pending" && row.next_at !== FIRST_IN_LINE ? row.next_at : null,
   leaseUntil: row.lease_until,
   error: row.error,
   fallback: row.target === "edge-fallback",
@@ -684,6 +816,7 @@ export class EventEngine {
   readonly #storage: Pick<DurableObjectStorage, "sql" | "transactionSync">;
   /** The deliveries that ended since the last `takeEnded`, which their subscribers hear of. */
   #ended: EndedDelivery[] = [];
+  #jobs: string[] = [];
 
   constructor(storage: Pick<DurableObjectStorage, "sql" | "transactionSync">) {
     this.#storage = storage;
@@ -696,12 +829,87 @@ export class EventEngine {
   /** Runs `body` in one transaction; a rollback also forgets the ends that it noted. */
   #atomic<T>(body: () => T): T {
     const mark = this.#ended.length;
+    const jobs = this.#jobs.length;
     try {
       return this.#storage.transactionSync(body);
     } catch (error) {
       this.#ended.length = mark;
+      this.#jobs.length = jobs;
       throw error;
     }
+  }
+
+  /** The Jobs of runs that started or changed since the last `takeJobs`, for the tabs. */
+  takeJobs(): string[] {
+    const jobs = this.#jobs;
+    this.#jobs = [];
+    return jobs;
+  }
+
+  #noteJobs(rows: readonly Record<string, SqlStorageValue>[]) {
+    for (const { id } of rows) if (typeof id === "string") this.#jobs.push(id);
+  }
+
+  /**
+   * The Job of a run (events/run-is-a-job). Its id is the id of the attempt, so each finds the other with no column for
+   * it. `job_causes` counts the depth, so a chain through `job.ended` stops.
+   */
+  #startJob(
+    exec: Exec,
+    sub: Subscription,
+    row: DeliveryRow,
+    placeId: CardId,
+    cardId: CardId | null,
+    now: number,
+  ) {
+    const id = deliveryExecutionId(row.id, row.attempt);
+    const progress = {
+      origin: "event",
+      commandId: row.command_id,
+      parentExecutionId: row.parent_execution_id,
+      requirements: [{ ...cardTarget(placeId), level: "control", op: EVENTS_RUN }],
+    };
+    exec(
+      `INSERT INTO jobs (id, place_id, card_id, kind, caller, state, progress, summary, created_at)
+       VALUES (?, ?, ?, 'exec.run', ?, 'running', ?, ?, ?)`,
+      id,
+      placeId,
+      cardId,
+      sub.owner,
+      JSON.stringify(progress),
+      sub.spec.recipe?.name ?? sub.spec.on,
+      now,
+    );
+    exec("INSERT INTO job_causes (job_id, delivery_id, depth) VALUES (?, ?, ?)", id, row.id, row.depth);
+    this.#jobs.push(id);
+  }
+
+  /** Ends the current attempt as `state`, and its Job with it. Answers the new `attempts` of the row. */
+  #finish(exec: Exec, row: DeliveryRow, state: Execution["state"], now: number, how: JobEnd = {}): string {
+    const last = attemptsOf(row).at(-1);
+    if (last?.log === "jobs.output" && last.endedAt === null) {
+      const id = deliveryExecutionId(row.id, last.attempt);
+      const active = "WHERE id = ?1 AND state = 'running' RETURNING id";
+      this.#noteJobs(
+        state === "stopping"
+          ? exec(`UPDATE jobs SET ${STOPPING} ${active}`, id).rows
+          : exec(
+              `UPDATE jobs SET state = ?2, exit_code = ?3, signal = ?4, ended_at = ?5,
+                 summary = summary || COALESCE(': ' || ?6, '') ${active}`,
+              id,
+              how.notHere === true || state === "canceled"
+                ? "canceled"
+                : state === "succeeded" || state === "lost"
+                  ? state
+                  : "failed",
+              how.code ?? null,
+              how.signal ?? null,
+              now,
+              how.reason ?? null,
+            ).rows,
+      );
+    }
+    return finishAttempt(row, state, now);
   }
 
   /** Notes the end of a delivery when its subscription's `notify` (default `on-fail`) pushes it. */
@@ -820,8 +1028,15 @@ export class EventEngine {
   }
 
   #fence(exec: Exec, id: string, now: number) {
+    this.#noteJobs(
+      exec(
+        `UPDATE jobs SET ${STOPPING} WHERE state='running'
+           AND id IN (SELECT id || '_' || attempt FROM deliveries WHERE subscription_id=? AND state='leased') RETURNING id`,
+        id,
+      ).rows,
+    );
     exec(
-      `UPDATE deliveries SET state='canceled', lease_until=NULL, next_at=NULL, error='Subscription version retired.', updated_at=?,
+      `UPDATE deliveries SET state='canceled', ${STOPPED_BY}, error='Subscription version retired.', updated_at=?,
       attempts=CASE WHEN state='leased' AND json_array_length(attempts)>0 THEN json_set(attempts,'$[#-1].state','stopping') ELSE attempts END
       WHERE subscription_id=? AND state IN ('pending','leased')`,
       now,
@@ -995,6 +1210,9 @@ export class EventEngine {
     if (seen.length > 0) return false;
     // Fail closed: the handler never runs for a pull request whose author the repo card does not trust. Its
     // `untrusted-fork` fallback runs in kitshn instead, else the event costs no row.
+    // The Job of a run ends too. Its own subscription never takes that, or each run would start the next one.
+    const ended = event.type === "job.ended" ? runOfJob(event.id) : null;
+    if (ended !== null && this.#row(ended.deliveryId)?.subscription_id === sub.id) return false;
     if (untrustedPullRequest(spec, event)) {
       if (spec.fallback?.when !== "untrusted-fork") return false;
       target = "edge-fallback";
@@ -1063,10 +1281,10 @@ export class EventEngine {
       if (concurrency.mode === "cancel-previous")
         for (const row of running)
           exec(
-            `UPDATE deliveries SET state = 'canceled', lease_until = NULL, next_at = NULL, error = ?, attempts=?, updated_at = ?
+            `UPDATE deliveries SET state = 'canceled', ${STOPPED_BY}, error = ?, attempts=?, updated_at = ?
              WHERE id = ? AND state = ? AND attempt = ?`,
             `Canceled by the newer event ${event.id}.`,
-            finishAttempt(row, "stopping", now),
+            this.#finish(exec, row, "stopping", now),
             now,
             row.id,
             row.state,
@@ -1100,12 +1318,13 @@ export class EventEngine {
   /**
    * Leases the next due delivery that the machine `placeId` should run. It reads only the deliveries of the
    * subscriptions whose `runOn` names the machine, so a backlog of another machine never hides its own. Among the
-   * machines on which the subscriber holds `exec.run`, the first online one in priority order runs it;
-   * `wait-for-place` keeps a delivery for its machine, and after a lost lease under `retry-elsewhere` that machine
-   * runs it again only when no other can. `concurrency` must have room. A subscriber that lost the event, or every
+   * machines on which the subscriber holds `events.run`, the first online one in priority order runs it;
+   * `wait-for-place` keeps a delivery for its machine, and after a lost lease under `retry-elsewhere` or a "not here"
+   * that machine runs it again only when no other can. With one chance (`oneChance`), it never does.
+   * `concurrency` must have room. A subscriber that lost the event, or every
    * machine, makes the delivery dead. Each lease counts a new attempt, which is its fencing token. `place-edge` (the
-   * Worker) claims the deliveries of `op` handlers this way, and no machine claims one. A run with a file waits for a
-   * machine that `takesFiles`.
+   * Worker) claims the deliveries of `op` handlers this way, and no machine claims one. A machine that does not
+   * `takesRuns` waits for its update. The lease of a command writes its Job in the same transaction.
    */
   claim(
     graph: Graph,
@@ -1114,7 +1333,7 @@ export class EventEngine {
     isOnline: IsOnline,
     pinnedRecipes: boolean | "missing" = true,
     canRunRecipes: IsOnline = isOnline,
-    takesFiles: IsOnline = isOnline,
+    takesRuns: IsOnline = isOnline,
   ): {
     row: DeliveryRow;
     sub: Subscription;
@@ -1124,6 +1343,7 @@ export class EventEngine {
   } | null {
     if (this.budgetSpent(now)) return null;
     const onEdge = placeId === PLACE_EDGE_ID;
+    if (!onEdge && !takesRuns(placeId)) return null;
     const machinesOf = new Map<
       string,
       { readonly places: readonly CardId[] } | { readonly problem: string }
@@ -1132,11 +1352,10 @@ export class EventEngine {
     for (const sub of this.allSubscriptions()) {
       if (!onEdge && !runsOnMachine(sub.spec.handler)) continue;
       if (!onEdge && sub.spec.handler.kind === "recipe" && pinnedRecipes === false) continue;
-      if (!onEdge && namesUpload(sub.spec.on) && !takesFiles(placeId)) continue;
       // A machine handler has fallback rows only while it has a fallback; the alarm ends one that lost it.
       if (onEdge && runsOnMachine(sub.spec.handler) && sub.spec.fallback === undefined) continue;
       if (!onEdge) {
-        const resolved = resolveRunOn(graph, sub.spec.runOn, null);
+        const resolved = resolveRunOn(graph, sub.spec.runOn, null, "without");
         if (!("places" in resolved) || !resolved.places.includes(placeId)) continue;
       }
       const problem = eventProblem(graph, sub.owner, sub.spec, now);
@@ -1205,13 +1424,15 @@ export class EventEngine {
       if (row.place_id === null) {
         const eligible = sub.spec.handler.kind === "recipe" ? canRunRecipes : isOnline;
         const online = machines.places.filter(
-          (place) =>
-            place === placeId || (eligible(place) && (!namesUpload(sub.spec.on) || takesFiles(place))),
+          (place) => place === placeId || (eligible(place) && takesRuns(place)),
         );
-        const others = online.filter((place) => place !== row.last_place_id);
-        if ((others.length > 0 ? others : online)[0] !== placeId) {
-          // Only `retry-elsewhere` sets a last machine. Without it, this is the answer for every row that no machine holds.
-          if (sub.spec.onLost !== "retry-elsewhere") due.skip(sub.id, null);
+        const once = oneChance(sub.spec);
+        const had = once ? hadIt(row) : new Set([row.last_place_id]);
+        const others = online.filter((place) => !had.has(place));
+        if ((others.length > 0 || once ? others : online)[0] !== placeId) {
+          // Without a machine to avoid, this is the answer for every such row. One that a machine gave back came before
+          // them (`FIRST_IN_LINE`), or waits until those are gone.
+          if (once ? had.size === 0 : row.last_place_id === null) due.skip(sub.id, null);
           continue;
         }
       }
@@ -1255,10 +1476,13 @@ export class EventEngine {
         startedAt: now,
         endedAt: null,
         state: "running",
+        ...(target.kind === "machine" && target.handler.kind === "command"
+          ? { log: "jobs.output" as const }
+          : {}),
       };
       const attempts = [...attemptsOf(row).slice(-69), attempt];
       let leased: DeliveryRow | undefined;
-      this.#write(now, (exec) => {
+      const lease = (exec: Exec) => {
         // A started delivery has no `startTimeout` left: a retry or a snooze never drops.
         leased = exec(
           `UPDATE deliveries SET state = 'leased', attempt = attempt + 1, lease_until = ?, next_at = NULL,
@@ -1271,7 +1495,11 @@ export class EventEngine {
           row.id,
           row.attempt,
         ).rows[0] as DeliveryRow | undefined;
-      });
+        if (leased === undefined || attempt.log === undefined) return;
+        const cardId = graph.cards.has(rowEvent.subject) ? rowEvent.subject : null;
+        this.#startJob(exec, sub, leased, placeId, cardId, now);
+      };
+      this.#atomic(() => this.#write(now, lease));
       if (leased !== undefined)
         return { row: leased, sub, target, execution: executionOf(leased, attempt), leaseUntil };
     }
@@ -1364,11 +1592,11 @@ export class EventEngine {
     this.#write(now, (exec) => {
       changed =
         exec(
-          `UPDATE deliveries SET state = ?, lease_until = NULL, next_at = NULL, error = ?, attempts=?, updated_at = ?
+          `UPDATE deliveries SET state = ?, ${execution === "stopping" ? STOPPED_BY : "lease_until = NULL, next_at = NULL"}, error = ?, attempts=?, updated_at = ?
            WHERE id = ? AND state = ? AND attempt = ? RETURNING id`,
           state,
           error,
-          finishAttempt(row, execution, now),
+          this.#finish(exec, row, execution, now),
           now,
           row.id,
           row.state,
@@ -1420,82 +1648,80 @@ export class EventEngine {
     return changed ? "ok" : "fenced";
   }
 
-  /** Ends a lease with the handler's outcome, only for the attempt that holds it; else `fenced`. */
+  /** Ends a lease with how its run ended, only for the attempt that holds it; else `fenced`. */
   complete(
     placeId: CardId,
     lease: { readonly deliveryId: string; readonly attempt: number; readonly checkpoint?: unknown },
-    outcome: Outcome,
+    end: RunEnd,
     now: number,
   ): "ok" | "fenced" {
     const row = this.#row(lease.deliveryId);
+    const receipt = JSON.stringify(end);
+    // The same end again, whose answer got lost. The machine may not hold the run any more.
+    if (
+      row !== null &&
+      row.state !== "leased" &&
+      row.receipt === receipt &&
+      row.attempt === lease.attempt &&
+      attemptsOf(row).at(-1)?.owner === placeId
+    )
+      return "ok";
     if (row === null || row.attempt !== lease.attempt || row.place_id !== placeId) return "fenced";
-    const receipt = JSON.stringify(outcome);
+    const how: JobEnd = end._tag === "exited" ? { code: end.code, signal: end.signal } : {};
     if (row.state !== "leased") {
-      if (row.receipt === receipt) return "ok";
       // A stop may have raced an ordinary exit, including an edge op that cannot be interrupted.
       // Record what the owner observed without accepting a checkpoint, scheduling a retry or changing the delivery.
       if (attemptsOf(row).at(-1)?.state === "stopping")
         this.#observeExit(
           row,
-          outcome._tag === "ack" ? "succeeded" : outcome._tag === "term" ? "failed" : outcome._tag,
+          end._tag === "exited"
+            ? end.code === 0
+              ? "succeeded"
+              : "canceled"
+            : end._tag === "ack"
+              ? "succeeded"
+              : end._tag === "term"
+                ? "failed"
+                : end._tag === "not-started"
+                  ? "canceled"
+                  : end._tag,
           now,
+          how,
         );
       return "fenced";
     }
     if (row.lease_until === null || row.lease_until <= now) return "fenced";
     const sub = this.subscription(row.subscription_id);
     if (sub === null || !targetOf(row, sub)) return "fenced";
-    const maxAttempts = sub.spec.retry?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
-    const spent = row.attempt - row.attempt_base - row.snoozes;
+    const next = afterRun(row, sub.spec, end, now);
     const checkpoint = lease.checkpoint === undefined ? row.checkpoint : JSON.stringify(lease.checkpoint);
-    const [state, nextAt, snoozes, error]: [DeliveryState, number | null, number, string | null] =
-      outcome._tag === "ack"
-        ? ["succeeded", null, row.snoozes, null]
-        : outcome._tag === "term"
-          ? ["dead", null, row.snoozes, outcome.reason]
-          : outcome._tag === "snooze"
-            ? row.snoozes >= MAX_SNOOZES
-              ? ["failed", null, row.snoozes, `Snoozed ${row.snoozes} times, the most that a delivery may.`]
-              : ["pending", now + outcome.delay, row.snoozes + 1, null]
-            : spent >= maxAttempts
-              ? ["failed", null, row.snoozes, `Failed after ${spent} attempts.`]
-              : [
-                  "pending",
-                  now + (outcome.delay ?? backoffMs(spent)),
-                  row.snoozes,
-                  "The handler asked to retry.",
-                ];
     let changed = false;
     this.#write(now, (exec) => {
       changed =
         exec(
           `UPDATE deliveries SET state = ?, lease_until = NULL, next_at = ?, snoozes = ?, checkpoint = ?, error = ?, receipt=?, attempts=?,
-             updated_at = ?
+             place_id = ?, last_place_id = ?, updated_at = ?
            WHERE id = ? AND state = 'leased' AND attempt = ? AND place_id = ? RETURNING id`,
-          state,
-          nextAt,
-          snoozes,
+          next.state,
+          next.nextAt ?? null,
+          row.snoozes + (next.execution === "snooze" ? 1 : 0),
           checkpoint,
-          error,
+          next.error,
           receipt,
-          finishAttempt(
-            row,
-            state === "succeeded"
-              ? "succeeded"
-              : state === "pending"
-                ? outcome._tag === "snooze"
-                  ? "snooze"
-                  : "retry"
-                : "failed",
-            now,
-          ),
+          this.#finish(exec, row, next.execution, now, {
+            ...how,
+            ...(next.reason === undefined ? {} : { reason: next.reason }),
+            ...(next.givenBack === true ? { notHere: true } : {}),
+          }),
+          next.givenBack === true ? null : placeId,
+          next.givenBack === true ? placeId : null,
           now,
           row.id,
           lease.attempt,
           placeId,
         ).rows.length > 0;
     });
-    if (changed) this.#noteEnd(sub, row.id, row.event, state);
+    if (changed) this.#noteEnd(sub, row.id, row.event, next.state);
     return changed ? "ok" : "fenced";
   }
 
@@ -1573,17 +1799,66 @@ export class EventEngine {
     row: DeliveryRow,
     state: "succeeded" | "failed" | "canceled" | "retry" | "snooze",
     now: number,
+    how: JobEnd = {},
   ) {
     this.#write(now, (exec) =>
       exec(
-        "UPDATE deliveries SET attempts=?, updated_at=? WHERE id=? AND attempt=? AND place_id=?",
-        finishAttempt(row, state, now),
+        "UPDATE deliveries SET attempts=?, next_at=NULL, updated_at=? WHERE id=? AND attempt=? AND place_id=?",
+        this.#finish(exec, row, state, now, how),
         now,
         row.id,
         row.attempt,
         row.place_id,
       ),
     );
+  }
+
+  /**
+   * The machine reports that the process of a Job is gone. `leased`: it still holds the run, so `deliveries.complete` or
+   * the end of the lease says how the run ended, never the process alone. `ended`: the run was stopping, and it ends here
+   * together with its Job. null: no delivery knows this Job.
+   */
+  exited(jobId: string, how: JobEnd, now: number): "leased" | "ended" | null {
+    if (this.leasedJob(jobId)) return "leased";
+    const run = runOfJob(jobId);
+    const row = run === null ? null : this.#row(run.deliveryId);
+    if (row === null || row.attempt !== run?.attempt || attemptsOf(row).at(-1)?.state !== "stopping")
+      return null;
+    this.#observeExit(row, how.code === 0 ? "succeeded" : "canceled", now, how);
+    return "ended";
+  }
+
+  /** Whether this Job is a run whose lease its machine still holds. */
+  leasedJob(jobId: string): boolean {
+    const run = runOfJob(jobId);
+    const row = run === null ? null : this.#row(run.deliveryId);
+    return row?.state === "leased" && row.attempt === run?.attempt;
+  }
+
+  /**
+   * Ends each run that had its chances and that no machine is left for: every machine of `runOn` had it, or is offline.
+   * With `catchUp`, it waits for one that is offline. This is the one place where a run ends without a machine.
+   */
+  endStranded(now: number, graph: () => Graph, isOnline: IsOnline): void {
+    for (const sub of this.allSubscriptions()) {
+      if (!oneChance(sub.spec)) continue;
+      const rows = this.#sql
+        .exec<DeliveryRow>(
+          `SELECT * FROM deliveries WHERE subscription_id = ? AND state = 'pending' AND target = 'machine'
+             AND place_id IS NULL AND next_at = ${FIRST_IN_LINE} LIMIT 200`,
+          sub.id,
+        )
+        .toArray();
+      if (rows.length === 0) continue;
+      const machines = authorizedPlaces(graph(), sub.owner, sub.spec, now);
+      for (const row of rows) {
+        const had = hadIt(row);
+        const left = "problem" in machines ? [] : machines.places.filter((place) => !had.has(place));
+        if (left.some((place) => sub.spec.catchUp === true || isOnline(place))) continue;
+        const offline = left.map((place) => ` ${place} is offline.`).join("");
+        this.#end(row, "failed", `No machine is left that can run it. ${row.error ?? ""}${offline}`, now);
+      }
+    }
   }
 
   // ── Offline triggers ───────────────────────────────────────────────────────
@@ -1744,7 +2019,7 @@ export class EventEngine {
     }
     if (!speaksOfItself(event.type, subject.id, event.data, placeId) || !matches(spec, event.data))
       return false;
-    const resolved = resolveRunOn(graph, spec.runOn, null);
+    const resolved = resolveRunOn(graph, spec.runOn, null, "without");
     if (!("places" in resolved) || !resolved.places.includes(placeId)) return false;
     return subscriberProblem(graph, sub.owner, spec, now, placeId) === null;
   }
@@ -1777,6 +2052,9 @@ export class EventEngine {
         now,
       )
       .toArray();
+    const stopped = sql
+      .exec<DeliveryRow>(`SELECT * FROM deliveries WHERE ${STILL_STOPPING} AND next_at <= ? LIMIT 200`, now)
+      .toArray();
     const orphaned = this.#endOrphans(sql, now, graph);
     let pruned = 0;
     const settle = (exec: Exec) => {
@@ -1786,37 +2064,43 @@ export class EventEngine {
         const maxAttempts = sub?.spec.retry?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
         const outOfAttempts = row.attempt - row.attempt_base - row.snoozes >= maxAttempts;
         const [state, placeId, lastPlaceId, error]: [DeliveryState, string | null, string | null, string] =
-          onLost === "fail" || outOfAttempts
-            ? [
-                "failed",
-                row.place_id,
-                null,
-                `The lease on ${row.place_id} ran out${outOfAttempts ? " on the last attempt" : ""}.`,
-              ]
-            : onLost === "retry-elsewhere"
+          row.target === "machine" && sub !== null && oneChance(sub.spec)
+            ? ["pending", null, row.place_id, givenBack(row, "did not answer for 2 minutes")]
+            : onLost === "fail" || outOfAttempts
               ? [
-                  "pending",
-                  null,
+                  "failed",
                   row.place_id,
-                  `The lease on ${row.place_id} ran out; another machine runs it first.`,
+                  null,
+                  `The lease on ${row.place_id} ran out${outOfAttempts ? " on the last attempt" : ""}.`,
                 ]
-              : [
-                  "pending",
-                  row.place_id,
-                  null,
-                  `The lease on ${row.place_id} ran out; it waits for that machine.`,
-                ];
+              : onLost === "retry-elsewhere"
+                ? [
+                    "pending",
+                    null,
+                    row.place_id,
+                    `The lease on ${row.place_id} ran out; another machine runs it first.`,
+                  ]
+                : [
+                    "pending",
+                    row.place_id,
+                    null,
+                    `The lease on ${row.place_id} ran out; it waits for that machine.`,
+                  ];
         const changed =
           exec(
             `UPDATE deliveries SET state = ?, lease_until = NULL, next_at = ?, place_id = ?, last_place_id = ?, error = ?, attempts=?,
                  updated_at = ?
                WHERE id = ? AND state = 'leased' AND attempt = ? AND lease_until <= ? RETURNING id`,
             state,
-            state === "pending" ? now : null,
+            state !== "pending"
+              ? null
+              : placeId === null && sub !== null && oneChance(sub.spec)
+                ? FIRST_IN_LINE
+                : now,
             placeId,
             lastPlaceId,
             error,
-            finishAttempt(row, "lost", now),
+            this.#finish(exec, row, "lost", now),
             now,
             row.id,
             row.attempt,
@@ -1824,6 +2108,14 @@ export class EventEngine {
           ).rows.length > 0;
         if (changed) this.#noteEnd(sub, row.id, row.event, state);
       }
+      for (const row of stopped)
+        exec(
+          "UPDATE deliveries SET attempts=?, next_at=NULL, updated_at=? WHERE id=? AND attempt=?",
+          this.#finish(exec, row, "canceled", now),
+          now,
+          row.id,
+          row.attempt,
+        );
       for (const row of stale)
         exec(
           `UPDATE deliveries SET state = 'dropped', next_at = NULL, error = 'No machine took it before startTimeout.',
@@ -1891,7 +2183,7 @@ export class EventEngine {
           end(`The machine ${place} that it waits for is gone.`, `${held} = ?`, sub.id, place);
         else if (!machines.places.includes(place as CardId))
           end(
-            `The subscriber no longer holds exec.run on ${place}, or runOn no longer names it.`,
+            `The subscriber no longer holds events.run on ${place}, or runOn no longer names it.`,
             `${held} = ?`,
             sub.id,
             place,
@@ -1912,6 +2204,7 @@ export class EventEngine {
         `SELECT min(at) AS at FROM (
            SELECT min(lease_until) AS at FROM deliveries WHERE state = 'leased'
            UNION ALL SELECT min(next_at) FROM deliveries WHERE state = 'pending' AND next_at > ?
+           UNION ALL SELECT min(next_at) FROM deliveries WHERE ${STILL_STOPPING}
            UNION ALL SELECT min(start_by) FROM deliveries WHERE state = 'pending' AND start_by IS NOT NULL)`,
         now,
       )
@@ -1947,7 +2240,7 @@ export class EventEngine {
     const current = graph();
     for (const sub of this.allSubscriptions()) {
       if (!runsOnMachine(sub.spec.handler)) continue;
-      const resolved = resolveRunOn(current, sub.spec.runOn, null);
+      const resolved = resolveRunOn(current, sub.spec.runOn, null, "without");
       if (!("places" in resolved)) continue;
       const waitsFor = (place: CardId | null) =>
         due(
@@ -2096,10 +2389,10 @@ export class EventEngine {
     this.#write(now, (exec) => {
       changed =
         exec(
-          `UPDATE deliveries SET state = 'canceled', lease_until = NULL, next_at = NULL, error = ?, attempts=?, updated_at = ?
+          `UPDATE deliveries SET state = 'canceled', ${STOPPED_BY}, error = ?, attempts=?, updated_at = ?
            WHERE id = ? AND state = ? AND attempt = ? RETURNING id`,
           reason,
-          finishAttempt(row, "stopping", now),
+          this.#finish(exec, row, "stopping", now),
           now,
           id,
           row.state,

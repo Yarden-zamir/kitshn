@@ -107,9 +107,18 @@ describe("one card per invocation", () => {
     expect(review).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
-  it("explains a missing repository identity without granting a hidden member access", async () => {
+  it("sends the full ID of a repository, also when a visible Member took it as a name", async () => {
+    const { run, state } = fixture();
+    state.members.push({ id: "taker", name: "repo:example/site" });
+    const id = "repo:Example/Site";
+    expect(await run(["grant", "first", id], { ...flags, approver: id })).toMatchObject({
+      mutation: { input: { who: "repo:example/site", asks: "repo:example/site" } },
+    });
+  });
+  it("explains a part of a repository ID and a Room without a review", async () => {
     const { run, review, fetch } = fixture();
-    await expect(run(["grant", "first", "repo:example/site"], flags)).rejects.toThrow("GitHub Actions");
+    for (const part of ["repo:", "repo:example", "repo:example/", "repo:example/site/x", "example/site"])
+      await expect(run(["grant", "first", part], flags)).rejects.toThrow("repo:owner/name");
     await expect(run(["grant", "work", "sam"], flags)).rejects.toThrow("Room");
     expect(review).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();

@@ -73,7 +73,7 @@ import {
   SESSION_EXPOSURE_PLUGIN,
   V3_PROTOCOL,
   isRelease,
-  speaksEventFiles,
+  speaksEventJobs,
   speaksUpdateReceipt,
   speaksIdentityProjection,
   speaksCopies,
@@ -1474,6 +1474,18 @@ export class ConnectBridge {
     if (job === null || job.placeId !== placeId) return;
     if (!(ACTIVE_JOB_STATES as readonly string[]).includes(job.state)) return;
     const { event } = message;
+    if (event.kind !== "start" && this.events !== null) {
+      const how = event.kind === "exit" ? { code: event.code, signal: event.signal } : {};
+      const run = this.events.exited(job.id, how, Date.now());
+      if (run === "leased") return;
+      if (run === "ended")
+        return this.publish(
+          this.events
+            .takeJobs()
+            .flatMap((id) => store.getJob(sql, id) ?? [])
+            .map(jobEvent),
+        );
+    }
     // A deploy Session (`deploy.start`) ends with its release, which the card keeps (`jobDone`).
     if (event.kind === "exit" && event.deploy !== undefined && job.kind === "deploy")
       store.putJob(sql, {
@@ -2676,9 +2688,9 @@ export class ConnectBridge {
     return true;
   }
 
-  /** Whether the connected daemon of the place downloads the file of a run. */
-  takesFiles(placeId: CardId): boolean {
-    return speaksEventFiles(this.socketOf(placeId)?.attachment.protocol ?? "");
+  /** Whether the connected daemon of the place runs the command of an event as a Job. */
+  takesRuns(placeId: CardId): boolean {
+    return speaksEventJobs(this.socketOf(placeId)?.attachment.protocol ?? "");
   }
 
   /** Whether a connected daemon explicitly declined pinned recipe deliveries (`pinnedRecipes: false`). */

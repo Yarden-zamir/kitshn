@@ -31,6 +31,7 @@ const names: AskNames = {
   storedActions: (_cardId, actions) => actions,
   open: () => false,
   spends: () => false,
+  icon: () => null,
   config: () => null,
   hostnames: () => [],
   preview: () => false,

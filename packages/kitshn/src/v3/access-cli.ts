@@ -8,6 +8,8 @@ import {
   normalizeWireRequirements,
   type PolicyWire,
   parseWireRequirements,
+  UNSEEN_APPROVER,
+  UNSEEN_RECIPIENT,
   type BuiltinOutput,
   type OpOutput,
   type CardId,
@@ -502,13 +504,20 @@ export async function access(
       .filter((g) => g.wireId === id)
       .map((g) => canonicalJson({ ...g, wireId: changedId }))
       .sort();
+  // The projection leaves out a share whose recipient or approver the caller does not see.
+  const unseen = (note: string) => "effects" in impact && impact.effects.includes(note);
   const verified =
     wireConfirmed &&
-    projected &&
-    same(grants(projected.resulting, mutation.input.wireId), grants(observed, changedId));
+    (unseen(UNSEEN_RECIPIENT) ||
+      unseen(UNSEEN_APPROVER) ||
+      (projected && same(grants(projected.resulting, mutation.input.wireId), grants(observed, changedId))));
   line("Observed access");
   showCard(observed, line);
   if (!complete && changedId && !observed.wires.some((w) => w.id === changedId)) {
+    if (unseen(UNSEEN_RECIPIENT)) {
+      line("Shared. You do not see this recipient, so your own view does not show it.");
+      return finish(EXIT.ok, { verification: "partial", observed });
+    }
     io.err(
       "Wire change committed. Your view does not show all direct Wires. Ask a card controller to verify access before retrying.",
     );

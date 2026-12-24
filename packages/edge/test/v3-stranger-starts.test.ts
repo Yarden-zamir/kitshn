@@ -3,7 +3,7 @@ import { EVERYONE_MEMBER_ID, HIDDEN_RUN, KERNEL_SETS, kernelOps, type MemberId }
 import { describe, expect, it } from "vitest";
 import { getCard, putCard, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card as storeCard } from "../src/v3/db/testkit.ts";
-import { inputsOf } from "../src/v3/kernel/ask-names.ts";
+import { askNames, inputsOf } from "../src/v3/kernel/ask-names.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { inDb, testEnv, wire } from "./kernel.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER } from "./v3-kernel-worker.ts";
@@ -206,7 +206,10 @@ describe("the line", () => {
     await inDb(object, (sql) => {
       putWire(sql, wire("w-eli", { targetId: "work", who: "eli" }));
       putWire(sql, wire("w-agent", { targetId: "work", who: "agent", asks: "eli" }));
-      putWire(sql, wire("w-eli-box", { targetKind: "card", targetId: "box", who: "eli", ops: ["exec.run"] }));
+      putWire(
+        sql,
+        wire("w-eli-box", { targetKind: "card", targetId: "box", who: "eli", ops: ["events.run"] }),
+      );
     });
     await handle(object, {}, eli);
     expect(await starts(object, await open(object, ANYONE), eli)).toEqual([SIGNED_IN]);
@@ -334,14 +337,15 @@ describe("the line", () => {
         } as unknown as SqlStorage;
         const input = { ...grant, wireId: null, who, level };
         const contract = kernelOps["wire.set"];
-        inputsOf(
+        const names = askNames(
           spied,
           loadGraph(sql),
+          "ana" as MemberId,
           Date.now(),
-          contract as never,
-          input,
           "agent" as MemberId,
-        )("ana" as MemberId, true, new Map());
+          new Map(),
+        );
+        inputsOf(contract as never, input)(names, true);
         return queries.length;
       });
     };

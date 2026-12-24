@@ -1,6 +1,13 @@
-import { CARD_ICON_MAX_BYTES, RECEIPT_TTL, type CardId, type OpInput } from "@kitshn/core";
+import {
+  CARD_ICON_MAX_BYTES,
+  parseCardIcon,
+  RECEIPT_TTL,
+  suppliedIcon,
+  type CardId,
+  type OpInput,
+} from "@kitshn/core";
 import { iconType } from "kitshn/icon";
-import type { StoredBlob } from "../db/store.ts";
+import { getCard, type StoredBlob } from "../db/store.ts";
 
 type Upload = OpInput<"card.stage_icon">;
 
@@ -143,4 +150,15 @@ export function cardIcon(sql: SqlStorage, cardId: CardId, icon: string): StoredB
       )
       .toArray()[0] ?? null
   );
+}
+
+/** Why this card cannot show this icon now, or null. */
+export function iconProblem(sql: SqlStorage, cardId: CardId, icon: string): string | null {
+  const choice = parseCardIcon(icon);
+  const card = getCard(sql, cardId);
+  if (choice?.kind === "cap" && !(card && suppliedIcon(card, choice.key)))
+    return "This capability no longer supplies an icon.";
+  return icon.startsWith("image:") && !hasCardIcon(sql, cardId, icon)
+    ? "Stage this image for this card first."
+    : null;
 }
