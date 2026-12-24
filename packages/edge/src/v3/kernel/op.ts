@@ -585,6 +585,8 @@ export interface PluginRun {
   readonly restartPages?: (id: string, authorize: () => void) => Promise<void>;
   /** Installed only by authenticated identity transport. */
   readonly identityRequest?: OperationRequest;
+  /** Reads a request that goes through combined approvals. */
+  readonly requestStatus?: (viewer: MemberId, id: string) => Promise<OpOutput<"ask.read"> | null>;
   readonly checkSiteFiles?: CheckSiteFiles;
   readonly requestId?: string | undefined;
   readonly command?: Command;
@@ -1035,7 +1037,15 @@ async function run(
       plugins.command?.confirm({});
       return outcome;
     });
-  if (call.op === "ask.read") return readAsk(sql, graph, caller, call.input.askId, now, plugins.host ?? null);
+  if (call.op === "ask.read") {
+    const { askId } = call.input;
+    const data =
+      caller.memberId !== EVERYONE_MEMBER_ID && store.getAsk(sql, askId) === null
+        ? await plugins.requestStatus?.(caller.memberId, askId)
+        : null;
+    if (data) return { result: { ok: true as const, data }, events: [] };
+    return readAsk(sql, graph, caller, askId, now, plugins.host ?? null);
+  }
 
   // One approval covers the page and its first files, so it needs what both ops need.
   const askable = draft

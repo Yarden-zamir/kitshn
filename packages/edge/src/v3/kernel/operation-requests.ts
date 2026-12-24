@@ -16,11 +16,13 @@ import {
   line,
   type AskLine,
   refusalSentence,
+  type OpOutput,
+  type RequestView,
 } from "@kitshn/core";
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { identityEnabled } from "../db/store.ts";
 import { Refused, type Sessions } from "../identity/session.ts";
-import { classified } from "./asks.ts";
+import { ASK_TTL_MS, askUrl, classified } from "./asks.ts";
 import { requestAdapter, requestMaintenance, type Authenticated, type Kernel } from "../requests/adapter.ts";
 import { methods } from "../requests/evidence.ts";
 import { decisionReasons, LegacyApproval, type Source } from "../requests/planning.ts";
@@ -33,7 +35,7 @@ import {
   type Projection,
   type LocalCall,
 } from "./operation-references.ts";
-import { graphEntities, loadGraph } from "./graph.ts";
+import { graphEntities, loadGraph, nameOf } from "./graph.ts";
 import { heardNow } from "./ask-names.ts";
 import { heardAs } from "./ask-state.ts";
 import { hasCardIcon } from "./card-icons.ts";
@@ -343,6 +345,69 @@ export function siteRequests(hooks: OperationHooks) {
   };
 }
 export type SiteRequests = ReturnType<typeof siteRequests>;
+
+/** A request through combined approvals for `ask.read`, in the words of an ordinary one. null: none that they see. */
+export async function requestStatus(
+  hooks: OperationHooks,
+  viewer: MemberId,
+  id: string,
+  host: string | null,
+): Promise<OpOutput<"ask.read"> | null> {
+  const { sessions } = hooks;
+  if (!hooks.enabled() || !operationReference(sessions.sql, id)) return null;
+  await sessions.preparePlanning();
+  const identity = { memberId: viewer, plugin: null, preview: false };
+  const view = requestAdapter(sessions, operationKernel(hooks), { identity, login: null }).promptView(id);
+  if (!view) return null;
+  const { op, text, effects, expiresAt } = view;
+  const graph = loadGraph(sessions.sql);
+  const [state, next, nextAction] = STATUS[view.state];
+  const byName = view.rows.map(({ label }) => label).join(" and ");
+  return {
+    askId: id as AskId,
+    state,
+    askUrl: askUrl(host, id) + "?request=1",
+    op,
+    text,
+    intent: null,
+    callerName: nameOf(graph, view.caller),
+    approverName: byName,
+    requestedDuration: "once",
+    createdAt: expiresAt - ASK_TTL_MS,
+    expiresAt,
+    answer: state === "approved" ? { byName, duration: "once" } : null,
+    effects,
+    review: null,
+    grants: null,
+    job: null,
+    used: view.state === "consumed",
+    next,
+    nextAction: viewer === view.caller || state === "pending" ? nextAction : { kind: "returnToClient" },
+  };
+}
+type Status = OpOutput<"ask.read">;
+const closed = (state: "denied" | "cancelled" | "stale" | "expired" | "consumed") =>
+  refusalSentence({ reason: "request-closed", state });
+const STATUS: Record<
+  RequestView["state"],
+  readonly [Status["state"], string, NonNullable<Status["nextAction"]>]
+> = {
+  pending: [
+    "pending",
+    "Waiting for approval. Share askUrl with the approvers, then read this request again.",
+    { kind: "wait", onApproval: "returnToClient" },
+  ],
+  ready: [
+    "approved",
+    "Everybody approved. Send the exact same call again: it runs once.",
+    { kind: "retryExact" },
+  ],
+  consumed: ["approved", closed("consumed"), { kind: "verify", reason: "consumed" }],
+  denied: ["denied", closed("denied"), { kind: "stop", reason: "denied" }],
+  cancelled: ["denied", closed("cancelled"), { kind: "stop", reason: "cancelled" }],
+  stale: ["expired", closed("stale"), { kind: "resubmit", reason: "changed" }],
+  expired: ["expired", closed("expired"), { kind: "stop", reason: "expired" }],
+};
 
 function startRequest(
   hooks: OperationRequest,

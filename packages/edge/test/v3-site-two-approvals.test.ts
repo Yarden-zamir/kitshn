@@ -1,6 +1,7 @@
 // A deploy to a Site that exists already, under a share that needs two approvals: both read one request, the start uses
 // it up, and the release goes live once.
 import {
+  approvalDecision,
   KERNEL_SETS,
   KITSHN_ROOM_ID,
   type MemberId,
@@ -231,14 +232,20 @@ scenario("both approvers read one request, and the deploy goes live once", async
   expect(asked).toMatchObject({ ok: false, identityRequest: true, askId: expect.any(String) });
   // The same call finds the same request.
   expect((await f.deploy()).askId).toBe(asked.askId);
+  const status = async () => (await f.op("bot", "ask.read", { askId: asked.askId })).data;
+  const decides = async () => approvalDecision(await status(), asked.askId!, "release.deploy");
+  expect(await status()).toMatchObject({ state: "pending", nextAction: { kind: "wait" } });
+  expect((await f.op("kim", "ask.read", { askId: asked.askId })).error?.code).toBe("not-found");
   await f.approve("owner", asked.askId);
+  expect(await decides()).toBe("pending");
   expect((await f.deploy()).askId).toBe(asked.askId);
   const seen = await f.view("jo", asked.askId!);
   expect(seen).toMatchObject({ op: "release.deploy", state: "pending" });
   expect(seen!.effects.join("\n")).toContain("about.html");
   await f.approve("jo", asked.askId);
-
+  expect(await decides()).toBe("retryExact");
   const started = await f.deploy();
+  expect(await decides()).toBe("verify");
   expect(started).toMatchObject({ ok: true, data: { state: "staging" } });
   const { revision } = started.data;
   expect(f.requests()).toEqual(["consumed"]);

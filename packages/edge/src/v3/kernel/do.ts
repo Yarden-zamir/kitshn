@@ -21,7 +21,12 @@ import {
 } from "./external-projection.ts";
 import { uuid } from "../sharing/proposal.ts";
 import { supportsOperation } from "./operation-references.ts";
-import { siteRequests, type OperationRequest, type SiteRequests } from "./operation-requests.ts";
+import {
+  requestStatus,
+  siteRequests,
+  type OperationRequest,
+  type SiteRequests,
+} from "./operation-requests.ts";
 import { hasLoginCookie, identityHttp, operationSession } from "../identity/http.ts";
 import { invalidate, transport, type IdentityBindings } from "../identity/transport.ts";
 import { recordDeployment, recoverServiceCalls } from "./workload-placement.ts";
@@ -730,12 +735,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     };
   }
 
-  /** Combined approvals for a deploy, whoever starts it. */
-  private siteRequests(): SiteRequests | null {
+  /** null while combined approvals are off, or no share needs them. */
+  private combined() {
     const runtime = requiresPolicyReader(this.ctx.storage.sql) ? this.identityRuntime() : null;
     const policy = runtime?.bindings.runtime;
-    if (!runtime || policy?.enabled() !== true) return null;
-    const requests = siteRequests(operations(runtime.sessions, policy));
+    return runtime && policy?.enabled() ? { runtime, hooks: operations(runtime.sessions, policy) } : null;
+  }
+  /** Combined approvals for a deploy, whoever starts it. */
+  private siteRequests(): SiteRequests | null {
+    const combined = this.combined();
+    if (!combined) return null;
+    const { runtime, hooks } = combined;
+    const requests = siteRequests(hooks);
     return {
       ...requests,
       start: (...call) => {
@@ -5942,6 +5953,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       askKey,
       requestId,
       ...(identityRequest ? { identityRequest } : {}),
+      requestStatus: async (viewer, id) => {
+        const combined = this.combined();
+        return combined && requestStatus(combined.hooks, viewer, id, this.deployment()?.host ?? null);
+      },
       registry,
       off: this.offOnce,
       body,
