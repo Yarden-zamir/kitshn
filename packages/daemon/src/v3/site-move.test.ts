@@ -704,7 +704,7 @@ const CHANGES = [
   "readdirSync",
 ] as const;
 const real = { ...disk };
-mock.module("node:fs", () => ({
+void mock.module("node:fs", () => ({
   ...real,
   ...Object.fromEntries(
     CHANGES.map((name) => [
