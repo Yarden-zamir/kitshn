@@ -90,7 +90,8 @@ async function fixture(state: DurableObjectState) {
   const plain = { ...full, asks: null, needsPasskey: false };
   putWire(sql, { ...plain, id: "admin", targetId: KITSHN_ROOM_ID, who: "owner" });
   putWire(sql, { ...plain, id: "jo", targetId: "garden", who: "jo" });
-  const flags = { enabled: true, passkeys: true };
+  /** `late`: kitshn knows only after it read the login settings that a passkey can count. */
+  const flags = { enabled: true, passkeys: true, late: false };
   const runtime: RuntimePolicy = {
     enabled: () => flags.enabled,
     stage: () => undefined,
@@ -163,7 +164,9 @@ async function fixture(state: DurableObjectState) {
         installation: "home",
         passkeyPolicyPossible: () => flags.passkeys,
         passkeyPolicyConfirmed: () => true,
-        preparePolicy: async () => {},
+        preparePolicy: async () => {
+          if (flags.late) flags.passkeys = true;
+        },
         runtime,
       };
     }
@@ -1500,6 +1503,60 @@ describe("a new app under a share that needs two approvals", () => {
     expect(await effects(f, asked)).toContain("web.example.com");
     for (const who of ["jo", "kim"]) await f.approve(who, asked.askId);
     expect(await ensure(f, "site", { hostnames })).toMatchObject({ ok: true, data: { created: true } });
+  });
+
+  scenario("asks both for their machine when the deployer has a Room of its own", async (f) => {
+    machines(f, "box");
+    // Nobody has to control the Room of the deployer to say yes for the machine.
+    putRoom(f.sql, { id: "den", name: "Den", parentRoomId: null });
+    f.grant("den", "bot");
+    f.grant("shed", "jo");
+    f.share(TWO, { targetKind: "card", targetId: "box" });
+    const more = { hostnames: ["web.example.com"], hostAccess: ["devices"], suggest: { room: "Den" } };
+    f.grant("zone-example_com", "bot", { targetKind: "card", level: "use" });
+    const asked = await ensure(f, "compose", more);
+    expect(asked).toMatchObject({ ...asks, identityRequest: true });
+    const page = await effects(f, asked);
+    expect(page).toContain("so it can deploy to the new app without asking again");
+    expect(page).not.toContain("asks again, for the files");
+    await both(f, asked.askId);
+    // The own part counts until the app is there.
+    f.grant("den", "bot", { level: "view" });
+    expect(await ensure(f, "compose", more)).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect((await f.op("bot", "ask.read", { askId: asked.askId })).data.state).not.toBe("approved");
+    f.grant("den", "bot");
+    const again = await ensure(f, "compose", more);
+    if (again.askId) await both(f, again.askId);
+    expect(await ensure(f, "compose", more)).toMatchObject({ ok: true, data: { placeId: "box" } });
+    const next = await f.deployApp("a", {}, { cardId: "web", hostnames: ["web.example.com"] });
+    expect(next).toMatchObject({ ok: true });
+  });
+
+  scenario("asks nobody when another machine that fits is open to the deployer", async (f) => {
+    machines(f, "box", "attic");
+    f.grant("garden", "bot");
+    f.grant("attic", "bot", { targetKind: "card" });
+    f.share(TWO, { targetKind: "card", targetId: "box" });
+    expect(await ensure(f, "compose")).toMatchObject({ ok: true, data: { placeId: "attic" } });
+    expect(f.requests()).toEqual([]);
+  });
+
+  scenario("asks both for their zone when the deployer has a Room of its own", async (f) => {
+    f.grant("garden", "bot");
+    f.grant("zone-example_com", "jo", { targetKind: "card", level: "use" });
+    f.share(TWO, { targetKind: "card", targetId: "zone-example_com", level: "use" });
+    const more = { hostnames: ["web.example.com"] };
+    const asked = await ensure(f, "site", more);
+    expect(asked).toMatchObject({ ...asks, identityRequest: true });
+    await both(f, asked.askId);
+    expect(await ensure(f, "site", more)).toMatchObject({ ok: true, data: { created: true } });
+  });
+
+  scenario("reads the login settings before it says that nobody can verify", async (f) => {
+    const verify = { kind: "verification", methods: ["access-passkey"], maxAgeMs: null } as const;
+    f.share([...TWO, verify], { who: "kim" });
+    Object.assign(f.flags, { passkeys: false, late: true });
+    expect(await f.op("kim", "deploy.ensure_card", recipe("site"))).toMatchObject(asks);
   });
 
   scenario("keeps the machine that the approvers read, also while it sleeps", async (f) => {

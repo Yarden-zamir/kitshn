@@ -113,6 +113,8 @@ export interface NewApp {
   readonly wires: readonly SuggestedWire[];
   readonly skipped: readonly string[];
   readonly lan: boolean;
+  /** Whether a deploy to the new app needs an approval. */
+  readonly asksAgain: boolean;
 }
 export const newAppLines = (app: NewApp, names: AskNames): readonly AskLine[] => [
   line.decides(
@@ -134,8 +136,16 @@ export const newAppLines = (app: NewApp, names: AskNames): readonly AskLine[] =>
   ),
   ...app.skipped.map((what) => line.change(`Left out: ${what}.`)),
   ...app.env.map(({ key, kind }) => line.detail(said`Gets the ${said`${kind}`} ${key}`.text)),
-  line.change("This makes the app without files. Its first deploy asks again, for the files."),
-  line.change("The deployer gets no share of its own. The shares of the Room cover the new app."),
+  ...(app.asksAgain
+    ? [
+        line.change("This makes the app without files. Its first deploy asks again, for the files."),
+        line.change("The deployer gets no share of its own. The shares of the Room cover the new app."),
+      ]
+    : [
+        line.change(
+          "The deployer controls the Room already, so it can deploy to the new app without asking again.",
+        ),
+      ]),
 ];
 
 interface BundleCall {

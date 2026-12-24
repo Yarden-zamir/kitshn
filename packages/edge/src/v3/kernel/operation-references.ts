@@ -28,6 +28,8 @@ interface DeployInput {
   requirements: readonly Requirement[];
   /** Missing: the same call again goes back. */
   after?: Aftermath & { readonly access: Access | null };
+  /** What the caller holds without a condition, so nobody has to approve it. */
+  own: readonly Requirement[];
   /** What the caller lacks, and one of the people who must say yes can give alone (`lends`). */
   lent?: readonly Requirement[];
   /** Where a new app goes. */

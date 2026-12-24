@@ -162,6 +162,7 @@ import {
   canClosedPrTearDown,
   gateDeployEnsure,
   pauseModeOf,
+  refusal,
 } from "./op.ts";
 import {
   DeployAppKey,
@@ -922,7 +923,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         requires: () => [],
         async run(context, input) {
           const { caller, now } = context;
+          const several = caller.cause || caller.preview ? null : config.combined?.();
+          // Until this ran, a share that needs a verification counts as not there.
+          await several?.prepare();
           const graph = loadGraph(sql);
+          const revision = store.getMeta(sql, "graph_revision");
           const repo = callerRepo(graph, caller.memberId);
           const repoRun = repoRunOf(graph, caller);
           let cardId: CardId;
@@ -934,16 +939,18 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               deriveAppCardId(caller.oidcRepoId, repo, input.key);
           }
 
-          /** Combined approvals, when only they let this caller do it: the ordinary rule leaves out such a share. */
-          const severalFor = (need: Requirement) => {
+          /** Refused by the ordinary rule, which leaves out a share that needs several approvals. */
+          const refused = (need: Requirement) => {
             const rule = runs(graph, caller, need, now);
-            if (rule.verdict !== "refuse" || rule.reason !== "missing" || rule.passkeyHelps || caller.cause)
+            return rule.verdict === "refuse" && rule.reason === "missing" && !rule.passkeyHelps;
+          };
+          /** Combined approvals, when only such a share covers a part of this deploy. */
+          const severalFor = (needs: readonly Requirement[]) => {
+            if (!needs.some((need) => refused(need) && several?.readers(caller.memberId, [need])))
               return null;
-            const combined = config.combined?.();
-            if (!combined?.readers(caller.memberId, [need])) return null;
             if (input.driver === "service")
               throw new PluginError("refused", refusalSentence({ reason: "service-asks-one" }));
-            return combined;
+            return several;
           };
 
           // Case A: the card exists. A preview run only reads which card it is; it never changes the prod card.
@@ -965,8 +972,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             // Discovery only. release.deploy binds the actual artifact, configuration and predecessor.
             const need = control(cardTarget(cardId));
             const decision = runs(graph, caller, need, now);
-            const covered =
-              decision.verdict !== "refuse" || !!config.combined?.()?.readers(caller.memberId, [need]);
+            const covered = decision.verdict !== "refuse" || !!several?.readers(caller.memberId, [need]);
             if (!covered || (caller.preview && decision.verdict !== "run"))
               throw new PluginError("refused", "A move needs control of the original card.");
             if (input.ingress === "lan" && ownWorkloadIngress(existing) !== "lan")
@@ -1005,9 +1011,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               // The deploy of any other app asks for its files, and nothing changes here, so one approval covers both.
               input.driver === "service" ||
               (runs(graph, caller, need, now).verdict === "refuse" &&
-                !config.combined?.()?.readers(caller.memberId, [need]))
+                !several?.readers(caller.memberId, [need]))
             ) {
-              severalFor(need);
+              severalFor([need]);
               await gateDeployEnsure(storage, gateCaller(caller), {
                 askKey: await config.askKey(),
                 op: ENSURE_OP,
@@ -1041,7 +1047,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (pauseModeOf(sql) !== "off") throw new PluginError("paused", PAUSED_MESSAGE);
           };
           refusePaused();
-          const revision = store.getMeta(sql, "graph_revision");
           requireFreeId(cardId);
           const lan = input.ingress === "lan";
           const onEdgeFirst =
@@ -1079,6 +1084,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           // A Worker, and a site with no `runsOn`, run on place-edge; the rest on a machine of Deploy machines.
           const onEdge =
             input.driver === "cf-worker" || (input.driver === "site" && input.runsOn === undefined);
+          const deployOp = {
+            "cf-worker": "cf-app.deploy",
+            site: "release.deploy",
+            compose: "deploy.start",
+            service: "service.publish",
+          }[input.driver];
           const what = {
             "cf-worker": "Worker app",
             site: "site",
@@ -1121,15 +1132,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   creates: `Create ${what} "${input.key}"${hostnames.length === 0 ? "" : ` at ${hostnames.join(", ")}`}.`,
                   text: `${firstDeployText(ENSURE_OP, cardId)}${what} "${input.key}", hostnames: ${hostnames.toSorted().join(", ") || "none"}`,
                 };
-          const combined = severalFor(roomNeed);
           const unknown = suggestion.wires.flatMap((wire) =>
             wire.skipped === null ? [] : [`the Wire for ${wire.label}: ${wire.skipped}`],
           );
-          /** The suggested Wires that `may` can give, by their place in the recipe, and why kitshn leaves out the rest. */
-          const wiresOf = (current: Graph, may: May, landsIn: Target, at: number) => {
-            const skipped = [...unknown];
+          /** The suggested Wires that `may` can give, by their place in the recipe. `skipped` gets the reason for each other one. */
+          const wiresOf = (current: Graph, may: May, landsIn: Target, at: number, skipped: string[]) => {
             const createsMember = may((member) => holdsTopRoom(current, member, "member.set", at));
-            const wires = suggestion.wires.flatMap((view) => {
+            return suggestion.wires.flatMap((view) => {
               const [wire] = suggestedWires([view]);
               if (!wire) return [];
               if ("create" in wire.who && !createsMember) {
@@ -1143,7 +1152,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               }
               return [{ wire, index: view.index }];
             });
-            return { wires, skipped };
           };
           const hint = app
             ? ""
@@ -1163,6 +1171,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             hostAccess.length > 0
               ? { ...cardTarget(id), level: "control", op: null }
               : control(cardTarget(id));
+          // The machine counts only when the ordinary rule opens none that fits.
+          const machines = candidates.map(({ id }) => placeNeed(id));
+          const combined = severalFor([roomNeed, ...zoneNeeds, ...(machines.every(refused) ? machines : [])]);
           const noMachine = () =>
             new PluginError(
               "invalid",
@@ -1307,33 +1318,30 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const key = await config.askKey();
             const changed = () => new PluginError("refused", refusalSentence({ reason: "interrupted" }));
             if (missing.length > 0) {
-              // Nobody who must say yes can give it either. The gate says what is missing.
-              await gateDeployEnsure(storage, gateCaller(caller), {
-                askKey: key,
-                op: ENSURE_OP,
-                text,
-                requirements: missing,
-                after: FIRST_DEPLOY,
-                noAsk: true,
-                now,
-              }).catch((error: unknown) => {
-                throw explain(error);
-              });
-              throw changed();
+              // Nobody who must say yes can give it either.
+              const parts = missing.map((requirement) => ({ requirement, conferredBy: [] }));
+              const rule = {
+                verdict: "refuse",
+                reason: "missing",
+                missing: parts,
+                passkeyHelps: false,
+              } as const;
+              throw explain(refusal(sql, graph, caller.memberId, rule, ENSURE_OP, now));
             }
-            const { wires, skipped } = wiresOf(
-              graph,
-              (test) => test(caller.memberId, false) || may(test),
-              roomTarget(roomId),
-              now,
-            );
+            const skipped = [...unknown];
             if (suggestion.missingRoom !== null)
               skipped.push(
                 `the new Room "${suggestion.missingRoom}": several approvals make no Room, so the app goes into ${roomName}`,
               );
+            const wires = wiresOf(
+              graph,
+              (test) => test(caller.memberId, false) || may(test),
+              roomTarget(roomId),
+              now,
+              skipped,
+            );
             const given = new Set(wires.map(({ index }) => index));
             const made = { placeId, room: null, wires: wires.map(({ wire }) => wire), skipped, key };
-            await combined.prepare();
             const answer = await combined.start(
               caller,
               {
@@ -1357,6 +1365,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                     wires: (input.suggest?.wires ?? []).filter((_wire, index) => given.has(index)),
                     skipped,
                     lan,
+                    // With control of the Room by the ordinary rule, the deployer also controls the new app.
+                    asksAgain: runs(graph, caller, { ...roomNeed, op: deployOp }, now).verdict !== "run",
                   },
                   names,
                 ),
@@ -1427,7 +1437,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               first: {
                 cardId,
                 placeId: direct?.id ?? null,
-                machines: candidates.map((place) => placeNeed(place.id)),
+                machines,
               },
               ...(app ? { app } : {}),
               bind,
@@ -1477,7 +1487,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           // and a Wire only when it gives no more than the caller holds where the card lands.
           let room: ApprovedRoom | null;
           let wires: readonly ApprovedWire[];
-          let skipped = [...unknown];
+          const skipped = [...unknown];
           if (answer !== null) {
             room = answer.room ?? null;
             wires = answer.wires ?? defaultWires(suggestion.wires);
@@ -1487,19 +1497,18 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               holdsTopRoom(current, caller.memberId, "room.create", writeTime)
                 ? { create: suggestion.missingRoom }
                 : null;
-            const given = wiresOf(
+            if (suggestion.missingRoom !== null && room === null)
+              skipped.push(
+                `the new Room "${suggestion.missingRoom}": it needs control on kitshn, so the card went to ${roomName}`,
+              );
+            wires = wiresOf(
               current,
               (test) => test(caller.memberId, caller.passkey ?? false),
               // A new top-level Room inherits the Room kitshn, so a Wire there must fit what the caller holds on kitshn.
               roomTarget(room === null ? roomId : KITSHN_ROOM_ID),
               writeTime,
-            );
-            wires = given.wires.map(({ wire }) => wire);
-            skipped = given.skipped;
-            if (suggestion.missingRoom !== null && room === null)
-              skipped.push(
-                `the new Room "${suggestion.missingRoom}": it needs control on kitshn, so the card went to ${roomName}`,
-              );
+              skipped,
+            ).map(({ wire }) => wire);
           }
           const finalRoomId = storage.transactionSync(() => {
             if (approvalId) spendApproval(sql, approvalId, writeTime);

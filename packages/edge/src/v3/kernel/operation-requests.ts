@@ -100,11 +100,10 @@ export const lender =
         leavesOf(graph, id).size > 0 &&
         [...leavesOf(graph, id)].every((leaf) => test(leaf, false)),
     );
+const runs = (graph: Graph, caller: MemberId, passkey: boolean, need: Requirement, now: number) =>
+  evaluateRule(graph, { caller, passkey, requirements: [need] }, now).verdict === "run";
 export const lends = (may: May, graph: Graph, need: Requirement, now: number) =>
-  may(
-    (caller, passkey) =>
-      evaluateRule(graph, { caller, passkey, requirements: [need] }, now).verdict === "run",
-  );
+  may((leaf, proved) => runs(graph, leaf, proved, need, now));
 
 /** `id`: the request that it runs on. */
 type Execute = (id?: string) => OpOutcome;
@@ -216,21 +215,16 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       const { review } = projection;
       if (!scope.checkK105(s.now()).ok) return null;
       if (deploys(review)) {
-        const { cardId, before, text, lines, requirements, lent = [], after, names } = review.input;
+        const { cardId, before, text, lines, requirements, own, lent = [], after, names } = review.input;
         const { untilStart } = bindsOf(op);
         if (appState(s.sql, scope.cards.get(cardId)) !== before && !(untilStart && hasStart(s.sql, id)))
           return null;
         const graph = loadGraph(s.sql);
-        const may = lender(graph, origin.caller as MemberId, names.readers);
+        const caller = origin.caller as MemberId;
+        const may = lender(graph, caller, names.readers);
+        if (!own.every((need) => runs(graph, caller, false, need, s.now()))) return null;
         if (!lent.every((need) => lends(may, graph, need, s.now()))) return null;
-        const answers = heardNow(
-          s.sql,
-          graph,
-          names.readers,
-          s.now(),
-          origin.caller as MemberId,
-          names.asked,
-        );
+        const answers = heardNow(s.sql, graph, names.readers, s.now(), caller, names.asked);
         if (heardAs({ argsHash: before }, answers) !== names.heard) return null;
         return {
           target: targetKey(cardTarget(cardId)),
@@ -382,7 +376,7 @@ export function deployRequests(hooks: OperationHooks) {
      */
     async start(
       caller: Asker & { noAsk?: boolean; oidcRunAttempt?: string | null },
-      deploy: Pick<Deploy, "op"> & Omit<Deploy["input"], "before" | "lines" | "names">,
+      deploy: Pick<Deploy, "op"> & Omit<Deploy["input"], "before" | "lines" | "names" | "own">,
       /** What the approvals bind besides the page. */
       bind: { readonly key: Uint8Array<ArrayBuffer>; readonly [part: string]: unknown },
       linesOf: (names: AskNames) => readonly AskLine[],
@@ -390,9 +384,16 @@ export function deployRequests(hooks: OperationHooks) {
       started = () => false,
     ) {
       const { sql } = sessions;
-      const { op, ...plan } = deploy;
-      const { cardId, text } = plan;
+      const { op, ...rest } = deploy;
+      const { cardId, text } = rest;
       const graph = loadGraph(sql);
+      // An approver has to hold all that a request needs. What the caller holds alone is none of their business.
+      const holds = (need: Requirement) => runs(graph, caller.memberId, false, need, sessions.now());
+      const plan = {
+        ...rest,
+        own: rest.requirements.filter(holds),
+        requirements: rest.requirements.filter((need) => !holds(need)),
+      };
       const before = appState(sql, graph.cards.get(cardId));
       const readers = readersOf(caller.memberId, plan.requirements);
       if ((before === "new") !== (op === MAKES_APP) || !readers) return;
