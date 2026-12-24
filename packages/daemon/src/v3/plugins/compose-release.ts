@@ -49,7 +49,7 @@ import {
 } from "node:fs";
 import { request } from "node:http";
 import { connect, createServer, type Server, type Socket } from "node:net";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { PROXY_SOCKET, type BridgeInfo } from "../mesh.ts";
 import type { PreviewPlan } from "../preview-limits.ts";
 import type { DeployReport, Healthcheck, Service } from "../protocol.ts";
@@ -65,6 +65,7 @@ import {
   realpathOnDisk,
   sourceRisks,
   unapproved,
+  under,
 } from "./compose-guard.ts";
 
 /** The socket file that a Compose app serves in `$KITSHN_SOCKET_DIR` (`$KITSHN_DEFAULT_SOCKET`). */
@@ -281,9 +282,12 @@ export class ContainmentRefused extends Error {
     preview: boolean,
   ) {
     super(
-      preview
+      (preview
         ? `kitshn refused to start ${cardId}: a pull request preview never gets host access (K-830), and its Compose settings need ${risks.join(", ")}.`
-        : `kitshn refused to start ${cardId}: its Compose settings need host access that the owner did not approve (K-818): ${risks.join(", ")}. Approve these exact settings on the card, or remove them from the Compose file.`,
+        : `kitshn refused to start ${cardId}: its Compose settings need host access that the owner did not approve (K-818): ${risks.join(", ")}. Approve these exact settings on the card, or remove them from the Compose file.`) +
+        (risks.some((risk) => risk.startsWith("nested:"))
+          ? " A nested: folder is inside another folder that the app can write to. kitshn keeps ./uploads in ./data, so an app that mounts ./data can use that one folder for both."
+          : ""),
     );
   }
 }
@@ -702,6 +706,51 @@ export function releaseSettings(
   };
 }
 
+/**
+ * A relative folder that the source of a deploy does not have is data of the app: `./data` becomes its data folder, and
+ * `./uploads` the folder `uploads` in it. Changes the settings of `up` and of the release to keep. A missing path that
+ * is named like a file stays: Compose does not say which of the two it is.
+ */
+function placeFolders(
+  [settings, kept]: readonly unknown[],
+  source: Source,
+  [data, logs]: readonly [string, string],
+  emit: (text: string) => void,
+): void {
+  const [root, from] = [realpathOnDisk(source.cwd), realpathOnDisk(source.projectDir)];
+  const volumesOf = (config: unknown, service: string) =>
+    (recordOf(recordOf(recordOf(config)["services"])[service])["volumes"] ?? []) as unknown[];
+  const place = (path: string) => join(data, relative(from, path).replace(/^(\.\.\/)*(data(\/|$))?/, ""));
+  const placed = new Map<string, string>();
+  for (const service of Object.keys(recordOf(recordOf(settings)["services"])))
+    for (const [index, volume] of volumesOf(settings, service).map(recordOf).entries()) {
+      if (volume["type"] !== "bind" || typeof volume["source"] !== "string") continue;
+      const path = realpathOnDisk(volume["source"].replaceAll("$$", "$"));
+      const found = lstatSync(path, { throwIfNoEntry: false });
+      const own = !under(path, root) || [data, logs].some((each) => under(path, realpathOnDisk(each)));
+      // `--no-interpolate` takes `${DIR}:/x` for a named volume, and joins the source `${DIR}` of a long one to `from`.
+      const twin = recordOf(volumesOf(kept, service)[index]);
+      const raw = String(twin["source"]);
+      const bind = { ...recordOf(twin["bind"]), create_host_path: true };
+      if (twin["type"] === "volume") Object.assign(twin, { type: "bind", bind, volume: undefined });
+      if (own && raw.startsWith(`${from}/$`)) twin["source"] = raw.slice(from.length + 1);
+      const stays = own || found !== undefined || /\/(\.env[^/]*|[^/]+\.[^/.]+)$/.test(path);
+      const to = stays ? path : place(path);
+      const other = placed.get(realpathOnDisk(to)) ?? path;
+      const [name, taken] = [relative(from, path), relative(from, other)];
+      if (other !== path)
+        throw new Error(`kitshn would keep ${taken} and ${name} in one folder, ${to}. Rename one of them.`);
+      placed.set(realpathOnDisk(to), path);
+      if (!stays) {
+        volume["source"] = to.replaceAll("$", "$$$$");
+        if (under(realpathOnDisk(raw), root)) twin["source"] = place(realpathOnDisk(raw));
+      } else if (!own && source.build && volume["read_only"] !== true && found?.isDirectory())
+        emit(
+          `kitshn: warning: ${service} can write to ./${name}, which comes with the source, so the next deploy does not get those changes. Add :ro, or mount a folder that the source does not have.\n`,
+        );
+    }
+}
+
 // ── a rollout ────────────────────────────────────────────────────────────────
 
 /** How a rollout gets the Compose settings of a slot: from the source of a deploy, or from a kept release. */
@@ -930,22 +979,23 @@ async function rolloutIn(
     ...(meshFolder === null ? {} : { KITSHN_MESH_SOCKET: MESH_CONTAINER_SOCKET }),
   };
   const release = source.release ?? newReleaseTag(new Date(), plan.commit);
-  const settings = await source.config(project, env);
+  const parsed = JSON.parse(await source.config(project, env)) as unknown;
   const kept = await source.keep(project);
-
-  // K-818: the full guard, before anything of this rollout starts or stops.
-  const interpolated = withoutPreviewParent(JSON.parse(settings) as unknown, plan.record.preview ?? null);
   const appFolder = appFolderOf(data, cardId);
   const dataDir = join(appFolder, "data");
   const logDir = join(appFolder, "logs");
-  // K-818: `apps/<cardId>` holds kitshn.json and releases/, so it is never a bind root; only data, logs, sockets
-  // (and a staged bundle's own `src-*` folder) may be bound without hostAccess approval.
-  const roots: Roots =
-    source.release === null ? [source.cwd, dataDir, logDir, sockets] : [appFolder, dataDir, logDir, sockets];
-  const bindRoots: readonly string[] =
-    source.release === null && source.cwd !== appFolder
-      ? [source.cwd, dataDir, logDir, sockets]
-      : [dataDir, logDir, sockets];
+  if (source.release === null) placeFolders([parsed, kept], source, [dataDir, logDir], emit);
+  const settings = JSON.stringify(parsed);
+
+  // K-818: the full guard, before anything of this rollout starts or stops.
+  const interpolated = withoutPreviewParent(parsed, plan.record.preview ?? null);
+  // K-818: `apps/<cardId>` holds kitshn.json and releases/, so it is never a bind root; only data, logs, sockets and the
+  // `src-*` folder of this release may be bound without hostAccess approval. A kept release names its folder in its text.
+  const named = sourceFolders(appFolder).filter((each) => rawText.includes(each));
+  const keptSource = named.length === 1 ? join(appFolder, named[0]!) : appFolder;
+  const sourceFolder = source.release === null ? source.cwd : keptSource;
+  const roots: Roots = [sourceFolder, dataDir, logDir, sockets];
+  const bindRoots = sourceFolder === appFolder ? roots.slice(1) : roots;
   const { projects: running, writable: allRunningWritable } = await runningProjects(runner, claims, cardId);
   // The slot of now, and any other one: its stop failed, or somebody deleted the data folder of the daemon.
   const others = running.filter((each) => each !== project);
@@ -1144,6 +1194,11 @@ async function rolloutIn(
   if (previous !== null && project !== fromProject && stopsFrom) others.push(fromProject);
   for (const each of new Set(others)) await down(runner, each, emit, ["--timeout", "15"]);
   for (const tag of pruned) await dropRelease(runner, data, cardId, tag);
+  try {
+    dropSources(data, cardId, source.cwd);
+  } catch (error) {
+    emit(`kitshn: warning: an old source folder of ${cardId} stays: ${errorText(error)}\n`);
+  }
 
   const meta = keptMeta();
   return {
@@ -1171,6 +1226,19 @@ function withoutPreviewParent(config: unknown, preview: PreviewPlan | null): unk
       }),
     ),
   };
+}
+
+const sourceFolders = (appFolder: string) =>
+  existsSync(appFolder) ? readdirSync(appFolder).filter((entry) => entry.startsWith("src-")) : [];
+
+/** Deletes the `src-*` folders that no kept release names in its settings, except `live`, the source of what runs. */
+export function dropSources(data: string, cardId: CardId, live?: string): void {
+  const folder = appFolderOf(data, cardId);
+  const settings = (tag: string) => readJson<unknown>(join(folder, "releases", tag, "compose.yaml"), null);
+  const kept = JSON.stringify((readRecord(data, cardId)?.releases ?? []).map(settings));
+  for (const entry of sourceFolders(folder))
+    if (!kept.includes(entry) && join(folder, entry) !== live)
+      rmSync(join(folder, entry), { recursive: true, force: true });
 }
 
 /** Best effort: removes the images and the folder of a release that the machine no longer keeps. */

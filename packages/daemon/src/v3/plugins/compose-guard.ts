@@ -112,7 +112,7 @@ const labelNames = (labels: unknown): Array<string> =>
 /** Compose finds the containers, networks and volumes of a project by these labels. */
 const composeLabel = (labels: unknown) =>
   labelNames(labels).some((name) => name.startsWith("com.docker.compose."));
-const under = (path: string, root: string) => path === root || path.startsWith(`${root}/`);
+export const under = (path: string, root: string) => path === root || path.startsWith(`${root}/`);
 
 /** The app's own folders: first its source, then data, logs and sockets. Build inputs and env files stay in the source. */
 export type Roots = readonly [source: string, ...others: Array<string>];
