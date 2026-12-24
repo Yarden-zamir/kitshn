@@ -88,7 +88,6 @@ import {
 } from "./op.ts";
 import { inputsOf } from "./ask-names.ts";
 import {
-  SERVICE_ACTION_UPDATE,
   preparePass,
   processEnv,
   sessionUrls,
@@ -116,7 +115,6 @@ export const JOBS_LIST_MAX = 50;
 
 /** What the exec ops need from the Durable Object: the daemons, the stores and the SSH CA. */
 export interface ExecRuntime extends SessionHosts, RedeemDeps {
-  readonly serviceActions?: (placeId: CardId) => boolean;
   /** Whether a daemon of protocol 4 of the place is connected now. */
   readonly connected: (placeId: CardId) => boolean;
   /** `job-start`: resolves with the `result` data of the daemon (`WaitResult` with `wait`). */
@@ -1379,8 +1377,6 @@ function launchPlan(input: LaunchInput): Plan {
     throw invalid("A call with wait sends no stdin: open a Session instead.");
   if (options.timeoutMs !== undefined && options.wait !== true) throw invalid("timeoutMs goes with wait.");
   const checkOverlap = () => {
-    if (spec.kind === "action" && spec.supervised && !runtime.serviceActions?.(placeId))
-      throw invalid(SERVICE_ACTION_UPDATE);
     if (input.actionName && activeServiceAction(sql, input.card, input.actionName, now))
       throw invalid("This service Action is already running.");
   };

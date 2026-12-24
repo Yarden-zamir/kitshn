@@ -43,26 +43,16 @@ import { PLUGIN_NAME } from "@kitshn/core/attest";
 import { Schema } from "effect";
 
 /**
- * The protocol that the daemon names in its `answer`. A Worker that sees another major uses the upgrade subset only
- * (`UpgradeDaemonMessage`). Major 4 (the exec redesign, #401) drops the stream messages and the binary frames and
+ * The protocol that the daemon names in its `answer`. A Worker that sees another major, or a version before 4.8, uses the
+ * upgrade subset only (`UpgradeDaemonMessage`). Major 4 (the exec redesign, #401) drops the stream messages and the binary frames and
  * adds Sessions, Jobs and the keepalive.
  *
- * Version skew: a daemon of protocol 3 still upgrades. The Worker accepts it, reads only the `version` of its `status`
+ * Version skew: a daemon of protocol 3, or of 4.0 to 4.7, still upgrades. The Worker accepts it, reads only the `version` of its `status`
  * (`UpgradeDaemonMessage`, which reads the status of protocol 2 and 3) and sends one `update` job to its own release.
  * The `challenge`, `accepted` and `job` `update` shapes stay as protocol 2 and 3 read them (`LegacyWorkerMessage`),
  * so the old daemon decodes them and swaps its binary. Until then it gets no grants, ops or Sessions, and the machine's
  * own sshd stays as it is. A new daemon on an old Worker is the other way round: the old Worker sends it an `update`
  * to the old release, so release the Worker first (CI does).
- *
- * Minor 4.1 adds metrics and health: the Worker sends `stats` only to a daemon of 4.1 or later, and the daemon sends
- * `card-health` and `card-health-sync` only to a Worker of 4.1 or later (`speaksStats`).
- *
- * Minor 4.2 adds offline file drops: the Worker sends `drops.ready` only to a daemon of 4.2 or later, and the daemon
- * pulls `/connect/drops` only from a Worker of 4.2 or later (`speaksDrops`). A daemon before 4.2 refuses a message it
- * cannot decode, so the Worker must never send it `drops.ready`.
- *
- * Minor 4.3 adds events: the Worker sends `events` (the subscribed event types and the offline triggers of the
- * machine) and `deliveries.wake` only to a daemon of 4.3 or later (`speaksEvents`).
  *
  * Minor 4.9 adds the file of an event: a run of `site.uploaded` waits for a daemon of 4.9 or later, which downloads the
  * file before it starts the handler (`speaksEventFiles`). An older one would run the handler with no file.
@@ -80,20 +70,12 @@ import { Schema } from "effect";
 export const V3_PROTOCOL = "4.12.0";
 /** The `installation` of a machine that joined before its daemon named one. */
 export const FIRST_INSTALLATION = "first";
-/** 4.8 validates the identity projection across the entire lease, including future views. */
+/**
+ * 4.8 validates the identity projection across the entire lease, including future views. It came on 21 December 2026. A
+ * daemon that names less gets its update and nothing else.
+ */
 export const speaksIdentityProjection = (protocol: string) =>
   /^4\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(protocol) && atLeast(protocol, 4, 8);
-
-// Older decoders discard supervised and run the command in the daemon home.
-export const speaksServiceActions = (protocol: string) => atLeast(protocol, 4, 7);
-/** A compact sample, independent of the plugin catalog and policy lease. */
-export const speaksTunnel = (protocol: string) => atLeast(protocol, 4, 5);
-
-/** 4.4 sends grants, reach and Access as one lease and acknowledges terminal reports. */
-export const speaksPolicy = (protocol: string) => atLeast(protocol, 4, 4);
-
-/** 4.6 adds Compose containment (`hostAccess`), map-controlled `place.mesh`, `MeshProxyTarget`, and `card-issue`. */
-export const speaksContainment = (protocol: string) => atLeast(protocol, 4, 6);
 
 /** A release is the first 12 hex digits of its commit (`scripts/build.ts`). */
 export const isRelease = (version: string) =>
@@ -110,15 +92,6 @@ function atLeast(protocol: string, major: number, minor: number): boolean {
     (have > major || (have === major && haveMinor >= minor))
   );
 }
-
-/** Whether a peer that named `protocol` speaks `stats`, `card-health` and `card-health-sync` (4.1 or later). */
-export const speaksStats = (protocol: string) => atLeast(protocol, 4, 1);
-
-/** Whether a peer that named `protocol` speaks `drops.ready` and serves `/connect/drops` (4.2 or later). */
-export const speaksDrops = (protocol: string) => atLeast(protocol, 4, 2);
-
-/** Whether a daemon that named `protocol` reads `events` and `deliveries.wake` (4.3 or later). */
-export const speaksEvents = (protocol: string) => atLeast(protocol, 4, 3);
 
 /** Whether a daemon that named `protocol` downloads the file of a run (4.9 or later). */
 export const speaksEventFiles = (protocol: string) => atLeast(protocol, 4, 9);
@@ -246,11 +219,11 @@ export const CardGrants = Schema.Struct({
     }),
   ),
   /**
-   * A `compose` card only: the `proxy` cards that its own mesh socket or proxy bridge reaches (`CardId` on `< 4.6.0`,
-   * `MeshProxyTargetSchema` on `4.6.0+` so no host-machine Wire is needed). Absent: the card gets no proxy access.
+   * A `compose` card only: the `proxy` cards that its own mesh socket or proxy bridge reaches, with no Wire of the
+   * machine. Absent: the card gets no proxy access.
    */
-  meshProxies: Schema.optionalKey(Schema.Array(Schema.Union([CardId, MeshProxyTargetSchema]))),
-  /** A `compose` card only (`K-818`, protocol 4.6+): exact owner-approved host-access risk strings. */
+  meshProxies: Schema.optionalKey(Schema.Array(MeshProxyTargetSchema)),
+  /** A `compose` card only (`K-818`): exact owner-approved host-access risk strings. */
   hostAccess: Schema.optionalKey(Schema.Array(Text).check(Schema.isMaxLength(COMPOSE_HOST_ACCESS_MAX))),
   siteRoute: Schema.optionalKey(Schema.Boolean),
   tunnelHosts: Schema.optionalKey(Schema.Array(Text)),
@@ -751,20 +724,13 @@ export const WorkerMessage = Schema.Union([
    */
   Schema.Struct({
     type: Schema.Literal("grants"),
-    policy: Schema.optionalKey(Policy),
+    policy: Policy,
     tables: Schema.Array(CardGrants),
-    places: Schema.optionalKey(Schema.Array(PlaceClient)),
+    places: Schema.Array(PlaceClient),
     hash: Hash,
   }),
-  Schema.Struct({
-    type: Schema.Literal("access"),
-    teamDomain: Text,
-    cards: Schema.Array(CardAccess),
-    hash: Hash,
-  }),
-  Schema.Struct({ type: Schema.Literal("reach"), peers: Schema.Array(Peer), hash: Hash }),
   /**
-   * Protocol 4.3, on connect and on each change: the event types that this machine publishes and some subscription
+   * On connect and on each change: the event types that this machine publishes and some subscription
    * takes (`subscribed`; any other local event costs no call), and its offline triggers (`OfflineTriggerSchema`), which
    * the daemon keeps in `triggers.json` to run while kitshn is unreachable.
    */
@@ -774,7 +740,7 @@ export const WorkerMessage = Schema.Union([
     triggers: Schema.Array(OfflineTriggerSchema),
     hash: Hash,
   }),
-  /** Protocol 4.3: a delivery that this machine may run is due, so the daemon calls `deliveries.claim` now. */
+  /** A delivery that this machine may run is due, so the daemon calls `deliveries.claim` now. */
   Schema.Struct({ type: Schema.Literal("deliveries.wake") }),
   /** Capability 2, `call`: the daemon answers with `result` and the same id. */
   Schema.Struct({
@@ -805,7 +771,7 @@ export const WorkerMessage = Schema.Union([
     signal: Schema.Literals(["TERM", "KILL", "INT"]),
   }),
   /**
-   * Protocol 4.1, `compose.stats` and `place.stats`: a window of the samples that the daemon keeps in memory. The
+   * `compose.stats` and `place.stats`: a window of the samples that the daemon keeps in memory. The
    * daemon answers `result` with `PlaceStatsData` or `ComposeStatsData` of `@kitshn/core`.
    */
   Schema.Struct({
@@ -853,7 +819,7 @@ export const WorkerMessage = Schema.Union([
   }),
   /** The answer to `CONNECT_PING`. */
   Schema.Struct({ type: Schema.Literal("pong") }),
-  /** Protocol 4.2: offline drops wait in `/connect/drops` for this machine, so the daemon pulls them now. */
+  /** Offline drops wait in `/connect/drops` for this machine, so the daemon pulls them now. */
   Schema.Struct({ type: Schema.Literal("drops.ready") }),
   /** Protocol 4.11: `/connect/copies` has copies of kitshn for this machine, so the daemon looks what it lacks. */
   Schema.Struct({ type: Schema.Literal("copies.ready") }),
@@ -921,7 +887,7 @@ const acceptList = (count: number, length: number) =>
  * What an external plugin takes when a person drops it on the map: files by extension or name, or URLs by prefix. The
  * map offers `label` next to the built-in choices and, on a pick, creates a card with the `external:<plugin>` capability
  * (its config names `cardType` as `type`) on the machine and calls `op` with `{ cardId, urls, text, files }`
- * (packages/ui/src/rooms/drop). Optional, so a daemon of protocol 4.1 that sends none still decodes.
+ * (packages/ui/src/rooms/drop). Optional: not every plugin sends one.
  */
 export const DropAccept = Schema.Struct({
   label: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(60)),
@@ -965,7 +931,7 @@ export const IntegrationPresentation = Schema.Struct({
   icon: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,31}$/)),
 });
 
-/** One custom Health issue kind declared by an external plugin in its manifest (`protocol 4.6+`). */
+/** One custom Health issue kind declared by an external plugin in its manifest. */
 export const PluginIssueDecl = Schema.Struct({
   kind: Schema.String.check(Schema.isPattern(ISSUE_KIND_PATTERN)),
   label: Schema.String.check(Schema.isPattern(/^[^\p{Cc}\p{Cf}]{1,80}$/u)),
@@ -1076,8 +1042,6 @@ export const DaemonV3Message = Schema.Union([
     plugins: Schema.Array(PluginReport),
     /** Per-connection correlation only. A tunnel check returns no identifier or authority. */
     generation: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9-]{36}$/))),
-    /** Older daemons send a private diagnosis. Never project the text onto the map. */
-    sessionProblem: Schema.optionalKey(Schema.NullOr(Text)),
     /** K-638: why `exec.ssh` does not work yet (sshd does not trust the CA of kitshn); null when it is ready. */
     sshProblem: Schema.optionalKey(Schema.NullOr(Text)),
     /** K-638: the OS user that the daemon runs as. `exec.ssh` signs certificates for this user only; without it, none. */
@@ -1099,11 +1063,11 @@ export const DaemonV3Message = Schema.Union([
      * apps and Jobs of the card are not there. The Worker then ends its running Jobs and marks its apps (`missing`).
      */
     installation: Schema.optionalKey(Text),
-    /** Effective loopback mesh state (`protocol 4.6+`), after local `KITSHN_MESH_PORT=off` override. */
+    /** Effective loopback mesh state after local `KITSHN_MESH_PORT=off` override. */
     mesh: Schema.optionalKey(Schema.Literals(PLACE_MESH_MODES)),
-    /** Whether Linux `/proc/net/tcp[6]` peer-UID checking is enforced on loopback mesh (`protocol 4.6+`). */
+    /** Whether Linux `/proc/net/tcp[6]` peer-UID checking is enforced on loopback mesh. */
     uidCheck: Schema.optionalKey(Schema.Literals(UID_CHECK_MODES)),
-    /** Whether this daemon enforces the Compose containment guard (`K-818`, `protocol 4.6+`). */
+    /** Whether this daemon enforces the Compose containment guard (`K-818`). */
     composeGuard: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
@@ -1147,24 +1111,24 @@ export const DaemonV3Message = Schema.Union([
     cardId: CardId,
     status: Schema.Literals(["online", "offline"]),
   }),
-  /** Protocol 4.1: the health of a Compose card changed; null when it is healthy again. Sent only on a change. */
+  /** The health of a Compose card changed; null when it is healthy again. Sent only on a change. */
   Schema.Struct({
     type: Schema.Literal("card-health"),
     cardId: CardId,
     health: Schema.NullOr(CardHealthSchema),
   }),
-  /** Protocol 4.1, after `accepted`: every card of this machine with a problem. A card that it leaves out is healthy. */
+  /** After `accepted`: every card of this machine with a problem. A card that it leaves out is healthy. */
   Schema.Struct({
     type: Schema.Literal("card-health-sync"),
     cards: Schema.Record(CardId, CardHealthSchema),
   }),
-  /** Protocol 4.6: active issues of one card changed (empty list clears). Stored in `plugin_kv` (`card-issue`). */
+  /** Active issues of one card changed (empty list clears). Stored in `plugin_kv` (`card-issue`). */
   Schema.Struct({
     type: Schema.Literal("card-issue"),
     cardId: CardId,
     issues: Schema.Array(CardIssueSchema).check(Schema.isMaxLength(CARD_ISSUE_MAX_PER_CARD)),
   }),
-  /** Protocol 4.6, after `accepted`: every card of this machine with active issues. Reconnects diff to 0 writes. */
+  /** After `accepted`: every card of this machine with active issues. Reconnects diff to 0 writes. */
   Schema.Struct({
     type: Schema.Literal("card-issue-sync"),
     cards: Schema.Record(
@@ -1219,8 +1183,8 @@ export const DaemonV3Message = Schema.Union([
 export type DaemonV3Message = typeof DaemonV3Message.Type;
 
 /**
- * Cutover (section 7, step 4): the messages that the Worker keeps for a daemon of protocol 2 or 3, so it can
- * update itself. Keep these shapes as they are, because a daemon that is already installed decodes them.
+ * Cutover (section 7, step 4): the messages that the Worker keeps for a daemon from before protocol 4.8, so
+ * it can update itself. Keep these shapes as they are, because a daemon that is already installed decodes them.
  */
 export type LegacyWorkerMessage =
   /**
@@ -1237,8 +1201,8 @@ export type LegacyWorkerMessage =
     };
 
 /**
- * What the Worker reads from a daemon of another major protocol, after its `answer`: the version in its `status` (the
- * protocol 2 shape `status.version`, or the protocol 3 shape `version`) and the `jobResult` of its update.
+ * What the Worker reads from a daemon from before protocol 4.8, after its `answer`: the version in its `status` (the
+ * protocol 2 shape `status.version`, or the later shape `version`) and the `jobResult` of its update.
  */
 export const UpgradeDaemonMessage = Schema.Union([
   Schema.Struct({ type: Schema.Literal("status"), status: Schema.Struct({ version: Schema.String }) }),
@@ -1287,7 +1251,7 @@ export const PluginMessage = Schema.Union([
     op: Schema.optionalKey(Text),
     attest: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(16_384))),
   }),
-  /** Protocol 4.6: report active issues for a card owned by this external plugin (empty list clears). */
+  /** Report active issues for a card owned by this external plugin (empty list clears). */
   Schema.Struct({
     type: Schema.Literal("card-issue"),
     id: Text,

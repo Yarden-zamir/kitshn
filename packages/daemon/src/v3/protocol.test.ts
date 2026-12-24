@@ -14,9 +14,20 @@ it("accepts private release calls only as control operations subject to Pause", 
   }
 });
 
-const grantsFor = (cardId: string, leafId: string) => ({
+const grantsFor = (cardId: string, leafId: string, peers: readonly object[] = []) => ({
   type: "grants",
   hash: "h",
+  places: [],
+  policy: {
+    revision: 1,
+    issuedAt: 1,
+    expiresAt: 2,
+    teamDomain: null,
+    cards: [],
+    peers,
+    revoked: [],
+    transitions: [],
+  },
   tables: [
     {
       cardId,
@@ -54,11 +65,11 @@ describe("the ids of the /connect wire", () => {
   it("takes the capability keys of a card in reach peers", () => {
     for (const capabilities of [["workload"], ["external:t3", "actions"], ["external:kitshn2"], []])
       expect(() =>
-        decodeWorkerMessage({
-          type: "reach",
-          hash: "h",
-          peers: [{ cardId: "c1", machineId: "m1", address: "a.example.com", capabilities, level: "use" }],
-        }),
+        decodeWorkerMessage(
+          grantsFor("app", "ann", [
+            { cardId: "c1", machineId: "m1", address: "a.example.com", capabilities, level: "use" },
+          ]),
+        ),
       ).not.toThrow();
   });
 });

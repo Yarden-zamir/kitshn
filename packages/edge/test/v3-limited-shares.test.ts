@@ -221,7 +221,7 @@ function looseRegistry(storage: DurableObjectStorage): Registry {
 
 const runtime = {
   exec: { connected: () => true, osUser: () => "kitshn", sshCertificate: async () => "cert" },
-  stats: { speaksStats: () => true, stats: async () => ({}) },
+  stats: { connected: () => true, stats: async () => ({}) },
   events: { engine: { subscription: () => null, delivery: () => null, allSubscriptions: () => [] } },
 } as unknown as Pick<PluginRun, "exec" | "stats" | "events">;
 

@@ -1,7 +1,7 @@
 // Machine metrics and Compose health on the Worker (docs/v3/architecture.md section 4).
 // - `compose.stats` and `place.stats`: read ops of the kernel, declared in `@kitshn/core` (stats-ops.ts). The daemon
 //   answers the samples from memory; the Worker adds the deploys of the window from `jobs`. They write nothing.
-// - Health: a daemon of protocol 4.1 sends a change of the health of a Compose card. The Worker keeps the cards with a
+// - Health: a daemon sends a change of the health of a Compose card. The Worker keeps the cards with a
 //   problem in `plugin_kv` (kind `card-health`, one row per place), never in `cards`, so a badge makes no History,
 //   no Undo and no reconcile. A write happens only when the stored map changes.
 import {
@@ -52,8 +52,8 @@ export const STATS_TIMEOUT_MS = 10_000;
 
 /** What the stats ops need of the daemons. */
 export interface StatsRuntime {
-  /** Whether a daemon of protocol 4.1 or later of the place is connected now. */
-  readonly speaksStats: (placeId: CardId) => boolean;
+  /** Whether a daemon of the place is connected now. */
+  readonly connected: (placeId: CardId) => boolean;
   readonly stats: (
     placeId: CardId,
     target: { readonly kind: "place" } | { readonly kind: "compose"; readonly cardId: CardId },
@@ -149,7 +149,7 @@ export async function runStats(
     const approval = gated.approval;
     storage.transactionSync(() => markUsed(sql, approval.id as AskId, now));
   }
-  if (!runtime.speaksStats(placeId))
+  if (!runtime.connected(placeId))
     throw new OpFailure(
       "offline",
       `The machine ${placeId} is offline, or its daemon is older than metrics (protocol 4.1).`,
@@ -283,7 +283,7 @@ export function applyCardHealthSync(
 
 // ── Card issues (`card-issue`, `card-issue-sync`) ─────────────────────────────
 //
-// Protocol 4.6: a daemon reports the active issues of a card that a plugin of its machine keeps, such as an account
+// A daemon reports the active issues of a card that a plugin of its machine keeps, such as an account
 // slot that needs sign-in (`accounts.*`) or a kind that the plugin declares (`<plugin>.<kind>`). Like health, one
 // `plugin_kv` row per place (kind `card-issue`) holds every card with an issue: no schema change, no Attachment bytes,
 // no alarm. A write happens only when the stored issues of a card change, so a reconnect costs no write.

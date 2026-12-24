@@ -1,6 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { KERNEL_SETS, PRIVATE_ROOM_ID, type AskDecision, type AskId, type CardId } from "@kitshn/core";
 import { beforeEach, expect, it } from "vitest";
+import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { getAsk, getCard, putCard, putRoom, putWire, type Wire } from "../src/v3/db/store.ts";
 import { withCapability } from "../src/v3/db/testkit.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
@@ -92,7 +93,7 @@ async function seed() {
       },
     ]);
   });
-  const daemon = await box.daemon("4.6");
+  const daemon = await box.daemon(V3_PROTOCOL);
   daemon.socket.send(
     JSON.stringify({
       type: "status",

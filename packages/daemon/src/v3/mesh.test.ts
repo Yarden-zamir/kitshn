@@ -16,6 +16,7 @@ import {
   resolveMeshHost,
   serveMesh,
 } from "./mesh.ts";
+import type { MeshProxyTarget } from "@kitshn/core/client";
 import type { Peer } from "./protocol.ts";
 import { C, tempFolder } from "./testkit.ts";
 
@@ -450,16 +451,15 @@ describe("the own mesh socket of a card", () => {
       call.end(init.body);
     });
 
-  const table = (cardId: string, meshProxies?: readonly string[]): PlacedGrants => ({
+  const table = (cardId: string, meshProxies?: readonly MeshProxyTarget[]): PlacedGrants => ({
     cardId: C(cardId),
     public: false,
     rows: [],
-    ...(meshProxies === undefined ? {} : { meshProxies: meshProxies.map(C) }),
+    ...(meshProxies === undefined ? {} : { meshProxies }),
   });
 
   /**
-   * kitshn on loopback: it records each call. The reach list holds the proxies llm and other, the peer grocer and the
-   * local card db; the card app names llm, grocer, db and a proxy that the reach list lacks.
+   * kitshn on loopback: it records each call. The card app names the proxy llm and nothing else.
    */
   async function world(appEvents?: AppEvents) {
     const seen: Array<{ path: string; body: string; headers: Headers }> = [];
@@ -473,26 +473,18 @@ describe("the own mesh socket of a card", () => {
       },
     });
     onTestFinished(() => void upstream.stop(true));
-    const proxyPeer = (cardId: string, slug: string): Peer => ({
-      cardId: C(cardId),
-      machineId: "edge",
-      address: `127.0.0.1:${upstream.port}/proxy/${cardId}`,
-      capabilities: ["proxy"],
-      slug,
-    });
-    const reach = reachOf(
-      proxyPeer("llm", "anthropic-api"),
-      proxyPeer("other", "openai-api"),
-      { ...peer("grocer", `127.0.0.1:${upstream.port}`), capabilities: ["workload"] },
-      { ...peer("db", "db"), local: true, capabilities: ["proxy"] },
-    );
     const grants = new GrantTable();
-    grants.replace([table("app", ["llm", "grocer", "db", "ghost"]), table("web"), table("bare", [])], "h1");
+    const llm: MeshProxyTarget = {
+      cardId: C("llm"),
+      slug: "anthropic-api",
+      address: `127.0.0.1:${upstream.port}/proxy/llm`,
+    };
+    grants.replace([table("app", [llm]), table("web"), table("bare", [])], "h1");
     const data = tempFolder();
     const sockets = new CardMeshSockets({
       data,
       grants,
-      reach,
+      reach: new ReachTable(),
       token: () => ({ clientId: "machine-id", clientSecret: "machine-secret" }),
       log: () => {},
       scheme: "http",
@@ -500,7 +492,7 @@ describe("the own mesh socket of a card", () => {
     });
     onTestFinished(() => sockets.stop());
     await sockets.sync();
-    return { seen, reach, grants, sockets, data, socket: meshSocketOf(data, C("app")) };
+    return { seen, llm, grants, sockets, data, socket: meshSocketOf(data, C("app")) };
   }
 
   it("reaches a uses-linked proxy by path or by Host, with the machine token and no header of Cloudflare or kitshn", async () => {
@@ -546,7 +538,7 @@ describe("the own mesh socket of a card", () => {
     });
   });
 
-  it("refuses a proxy that the card does not link, a peer that is no proxy, and a card of this machine", async () => {
+  it("refuses everything that the card does not name", async () => {
     const { seen, socket } = await world();
     for (const [host, path] of [
       ["unix", "/openai-api/v1/models"],
@@ -564,7 +556,7 @@ describe("the own mesh socket of a card", () => {
   });
 
   it("keeps a mounted socket folder across policy expiry and renewal", async () => {
-    const { grants, sockets, data, socket } = await world();
+    const { llm, grants, sockets, data, socket } = await world();
     const folder = meshSocketFolder(data, C("app"));
     const inode = statSync(folder).ino;
     grants.authority = () => false;
@@ -573,21 +565,19 @@ describe("the own mesh socket of a card", () => {
     expect(sockets.cards()).toEqual([]);
     expect(statSync(folder).ino).toBe(inode);
     grants.authority = () => true;
-    grants.replace([table("app", ["llm"])], "fresh");
+    grants.replace([table("app", [llm])], "fresh");
     await sockets.sync();
     expect(statSync(folder).ino).toBe(inode);
     expect((await sendUnix(socket, "unix", "/anthropic-api/x")).status).toBe(200);
   });
 
-  it("blocks the next request on the open socket when the uses link or the Wire of the machine goes", async () => {
-    const { reach, grants, socket } = await world();
+  it("blocks the next request on the open socket when the uses link goes", async () => {
+    const { llm, grants, socket } = await world();
     expect((await sendUnix(socket, "unix", "/anthropic-api/x")).status).toBe(200);
-    grants.replace([table("app", ["grocer"]), table("web")], "h2");
+    grants.replace([table("app", []), table("web")], "h2");
     expect((await sendUnix(socket, "unix", "/anthropic-api/x")).status).toBe(403);
-    grants.replace([table("app", ["llm"]), table("web")], "h3");
+    grants.replace([table("app", [llm]), table("web")], "h3");
     expect((await sendUnix(socket, "unix", "/anthropic-api/x")).status).toBe(200);
-    reach.replace(reach.list().filter((each) => each.cardId !== "llm"));
-    expect((await sendUnix(socket, "unix", "/anthropic-api/x")).status).toBe(403);
   });
 
   it("answers 400 on a malformed request target without crashing the daemon (B1)", async () => {

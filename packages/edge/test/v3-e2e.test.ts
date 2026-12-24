@@ -609,16 +609,42 @@ describe("/connect", () => {
     daemon.socket.close();
   });
 
-  it("gives a daemon of protocol 3, from before Sessions, only its update job", async () => {
-    const key = await seedWithMachine();
-    const daemon = await connect();
-    await answer(daemon, key, "3.1.0");
-    daemon.send({ type: "status", version: "0123456789ab", os: "linux", plugins: [] });
-    const job = await daemon.next("job");
-    expect(job["command"]).toEqual({ kind: "update", version: v3Env.KITSHN_VERSION });
-    expect(daemon.messages.some((message) => message.type === "grants")).toBe(false);
-    daemon.socket.close();
-  });
+  it.each(["3.1.0", "4.0.0", "4.7.0"])(
+    "gives a daemon of protocol %s only its update, again until it works, and then everything",
+    async (protocol) => {
+      const key = await seedWithMachine();
+      // The first try fails, for example because the network is not there yet after months in a drawer.
+      for (const ok of [false, true]) {
+        const daemon = await connect();
+        await answer(daemon, key, protocol);
+        // What a daemon of 4.7 says after `accepted`. An older one says less.
+        const generation = crypto.randomUUID();
+        daemon.send({ type: "status", version: "0123456789ab", os: "linux x64", plugins: [], generation });
+        daemon.send({ type: "exposures", plugin: "compose", exposures: [] });
+        daemon.send({ type: "card-health-sync", cards: {} });
+        daemon.send({ type: "card-issue-sync", cards: {} });
+        daemon.send({ type: "policy-refresh", checkAccess: true });
+        daemon.send({ type: "session-health", sample: { state: "ready", observedAt: 1 } });
+        const job = await daemon.next("job");
+        expect(job["command"]).toEqual({ kind: "update", version: v3Env.KITSHN_VERSION });
+        daemon.send({
+          type: "jobResult",
+          id: job["id"],
+          result: { ok, output: ok ? "Installed" : "No network" },
+          ...(ok ? {} : { updateVersion: v3Env.KITSHN_VERSION }),
+        });
+        // Every other machine gets a change of the map.
+        expect((await op("owner", "room.create", { name: "Attic", parentRoomId: null })).status).toBe(200);
+        expect(daemon.messages.map(({ type }) => type)).toEqual(["challenge", "accepted", "job"]);
+        expect(daemon.socket.readyState).toBe(WebSocket.OPEN);
+        daemon.socket.close();
+      }
+      const updated = await connect();
+      await answer(updated, key, V3_PROTOCOL);
+      expect(await updated.next("grants")).toHaveProperty("policy");
+      updated.socket.close();
+    },
+  );
 
   it("refuses a daemon whose answer carries a wrong signature", async () => {
     await seedWithMachine();
@@ -7898,14 +7924,6 @@ describe("machine metrics and Compose health (protocol 4.1)", () => {
       503,
       "offline",
     ]);
-  });
-
-  it("answers offline for a daemon of protocol 4.0 and sends it no stats request", async () => {
-    const daemon = await statsDaemon("4.0.0");
-    const stats = await op("owner", "compose.stats", { cardId: "groceries" });
-    expect(stats.status).toBe(503);
-    expect(daemon.messages.some((message) => message.type === "stats")).toBe(false);
-    daemon.socket.close();
   });
 
   it("keeps a problem in plugin_kv, shows it in /api/state, pushes it to tabs that see the card, and writes nothing for the same state", async () => {

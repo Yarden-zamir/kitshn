@@ -1,7 +1,7 @@
 // K-701 and the proxy bridges of Compose cards: the OS-user check of the loopback mesh, the proxies of a card from its
 // own grant table (protocol 4.5), the signed card-call token, `proxy.sock` and the loopback bridge of Docker Desktop.
 import { CARD_CALL_HEADER, verifyCardCall } from "@kitshn/core/attest";
-import type { CardId, MeshProxyTarget } from "@kitshn/core/client";
+import type { MeshProxyTarget } from "@kitshn/core/client";
 import { newMachineKey, type MachinePrivateKey } from "@kitshn/core/machine";
 import { existsSync, statSync } from "node:fs";
 import { request } from "node:http";
@@ -20,7 +20,6 @@ import {
   serveMesh,
   uidCheckStatus,
 } from "./mesh.ts";
-import type { Peer } from "./protocol.ts";
 import { C, tempFolder } from "./testkit.ts";
 
 const HEADER =
@@ -258,7 +257,7 @@ const target = (cardId: string, slug: string | null, address: string): MeshProxy
   slug,
   address,
 });
-const table = (cardId: string, meshProxies?: readonly (CardId | MeshProxyTarget)[]): PlacedGrants => ({
+const table = (cardId: string, meshProxies?: readonly MeshProxyTarget[]): PlacedGrants => ({
   cardId: C(cardId),
   public: false,
   rows: [],
@@ -266,29 +265,18 @@ const table = (cardId: string, meshProxies?: readonly (CardId | MeshProxyTarget)
 });
 
 describe("cardMeshPeers", () => {
-  it("reaches a MeshProxyTarget with no Wire of the machine, and a bare card id only through the reach list", () => {
-    const reach = new ReachTable();
-    const legacy: Peer = {
-      cardId: C("old"),
-      machineId: "edge",
-      address: "kit.example.com/proxy/old",
-      capabilities: ["proxy"],
-      slug: "old-api",
-    };
-    reach.replace([legacy, { ...legacy, cardId: C("notlinked") }]);
+  it("reaches what the grant table names, with no Wire of the machine", () => {
     const grants = new GrantTable();
     grants.replace(
       [
         table("app", [
           target("llm", "claude", "kit.example.com/proxy/llm"),
-          C("old"),
-          C("gone"),
           target("raw", null, "kit.example.com/proxy/raw"),
         ]),
       ],
       "h1",
     );
-    expect(cardMeshPeers(grants, reach, C("app"))).toEqual([
+    expect(cardMeshPeers(grants, C("app"))).toEqual([
       {
         cardId: "llm",
         machineId: "kitshn",
@@ -297,10 +285,9 @@ describe("cardMeshPeers", () => {
         slug: "claude",
       },
       { cardId: "raw", machineId: "kitshn", address: "kit.example.com/proxy/raw", capabilities: ["proxy"] },
-      legacy,
     ]);
     grants.authority = () => false;
-    expect(cardMeshPeers(grants, reach, C("app"))).toEqual([]);
+    expect(cardMeshPeers(grants, C("app"))).toEqual([]);
   });
 });
 

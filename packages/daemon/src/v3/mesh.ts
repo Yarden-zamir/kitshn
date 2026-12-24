@@ -505,19 +505,13 @@ export type BridgeInfo =
   | { readonly mode: "loopback"; readonly port: number; readonly secret: string };
 
 /**
- * The `proxy` peers that the own sockets of `cardId` reach now. A `MeshProxyTarget` of the grant table (protocol 4.5)
- * names the proxy and its address itself, so the machine needs no Wire on it; a bare card id (before 4.5) reaches the
- * proxy only while the reach list of the machine holds it. Both tables are read on each request, so a `uses` link or a
- * Wire that goes reaches nothing from the next request on.
+ * The `proxy` peers that the own sockets of `cardId` reach now. Each entry of the grant table names the proxy and its
+ * address itself, so the machine needs no Wire on it. The table is read on each request, so a `uses` link or a Wire that
+ * goes reaches nothing from the next request on.
  */
-export function cardMeshPeers(grants: GrantTable, reach: ReachTable, cardId: CardId): readonly Peer[] {
+export function cardMeshPeers(grants: GrantTable, cardId: CardId): readonly Peer[] {
   const peers: Peer[] = [];
-  const byId = new Set<string>();
   for (const entry of grants.get(cardId)?.meshProxies ?? []) {
-    if (typeof entry === "string") {
-      byId.add(entry);
-      continue;
-    }
     if (peers.some((peer) => peer.cardId === entry.cardId)) continue;
     peers.push({
       cardId: entry.cardId,
@@ -527,19 +521,7 @@ export function cardMeshPeers(grants: GrantTable, reach: ReachTable, cardId: Car
       ...(entry.slug === null ? {} : { slug: entry.slug }),
     });
   }
-  if (byId.size === 0) return peers;
-  return [
-    ...peers,
-    ...reach
-      .list()
-      .filter(
-        (peer) =>
-          byId.has(peer.cardId) &&
-          !peers.some((each) => each.cardId === peer.cardId) &&
-          peer.local !== true &&
-          (peer.capabilities ?? []).includes("proxy"),
-      ),
-  ];
+  return peers;
 }
 
 /**
@@ -848,10 +830,10 @@ export class CardMeshSockets {
   }
 
   async #serve(cardId: CardId): Promise<OpenSockets> {
-    const { data, grants, reach } = this.#options;
+    const { data, grants } = this.#options;
     const scheme = this.#options.scheme ?? "https";
     prepareMeshFolder(data, cardId);
-    const peers = () => cardMeshPeers(grants, reach, cardId);
+    const peers = () => cardMeshPeers(grants, cardId);
     const served: Array<{ readonly path: string; readonly stop: () => void }> = [];
     try {
       served.push(
@@ -901,14 +883,14 @@ export class CardMeshSockets {
   }
 
   async #serveBridge(cardId: CardId): Promise<OpenBridge> {
-    const { grants, reach } = this.#options;
+    const { grants } = this.#options;
     const scheme = this.#options.scheme ?? "https";
     const secret = randomBytes(32).toString("base64url");
     const { listener, stop } = linkListener(
       (request) =>
         this.#signed(
           cardId,
-          resolveCardBridge(cardMeshPeers(grants, reach, cardId), cardId, request, secret, scheme),
+          resolveCardBridge(cardMeshPeers(grants, cardId), cardId, request, secret, scheme),
         ),
       this.#listenerOptions(cardId),
     );

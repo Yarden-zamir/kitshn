@@ -11,6 +11,7 @@ import { card } from "../src/v3/db/testkit.ts";
 import { getValue, putCard } from "../src/v3/db/store.ts";
 import { DAEMON_TAG, placeTag } from "../src/v3/kernel/connect.ts";
 import { planReset, parseReset, PLAN_LIMIT_CLOSE } from "@kitshn/core/usage";
+import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { dailyLimit, limitResponse } from "../src/v3/plan-limit.ts";
 import worker, { serveHost, createSiteCache, ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
 import { strangerKeys, accessToken, stubAccessCerts } from "./access.ts";
@@ -146,7 +147,7 @@ it("sends a reset on a machine socket that already upgraded", async () => {
     const closes: [number, string][] = [];
     const socket = {
       readyState: WebSocket.OPEN,
-      deserializeAttachment: () => ({ phase: "v3", placeId: "m1", protocol: "4.6.0", generation: "g1" }),
+      deserializeAttachment: () => ({ phase: "v3", placeId: "m1", protocol: V3_PROTOCOL, generation: "g1" }),
       close: (code: number, reason: string) => closes.push([code, reason]),
     } as unknown as WebSocket;
     Object.defineProperty(state, "getTags", { configurable: true, value: () => [DAEMON_TAG] });

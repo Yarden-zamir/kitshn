@@ -1873,7 +1873,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       zone: deployment?.zone ?? null,
       host: deployment?.host ?? null,
       connected: (placeId) => bridge.connected(placeId),
-      serviceActions: (placeId) => bridge.serviceActions(placeId),
       startJob: (placeId, jobId, spec, wait, startTimeoutMs) =>
         bridge.startJob(placeId, jobId, spec, wait, startTimeoutMs),
       stopJob: (placeId, jobId) => bridge.stopJob(placeId, jobId),
@@ -5991,7 +5990,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       httpActions: this.httpActionRuntime(),
       ...(bridge === null
         ? {}
-        : { stats: { speaksStats: (placeId) => bridge.speaksStats(placeId), stats: bridge.stats } }),
+        : { stats: { connected: (placeId) => bridge.connected(placeId), stats: bridge.stats } }),
       events: {
         engine: this.events(),
         isOnline: (placeId) => this.machineStatus(placeId).online,
