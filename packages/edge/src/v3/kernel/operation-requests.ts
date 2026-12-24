@@ -29,6 +29,7 @@ import {
   currentIdentity,
   operationReference,
   type Described,
+  isDeploy,
   isMapOperation,
   projectIdentity,
   type Projection,
@@ -201,7 +202,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         ? currentIdentity(s.sql, projection.identity)
         : null;
     },
-    operation({ id, op, origin, scope }) {
+    operation({ id, op, origin, scope, started }) {
       const saved = stored(id);
       const projection = saved ?? start?.projection;
       if (
@@ -230,7 +231,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       if (!app && versionChanged(s.sql, spec)) return null;
       const { names } = spec;
       const heard = () => heardNow(s.sql, graph, readers, s.now(), caller, names!.asked);
-      if (names && heardAs({ argsHash: op }, heard()) !== names.heard) return null;
+      if (!started && names && heardAs({ argsHash: op }, heard()) !== names.heard) return null;
       return {
         target: targetKey(app ? cardTarget(app.cardId) : spec.requirements[0]!),
         ...(app ? { replaces: deployOperations } : {}),
@@ -238,6 +239,8 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         revision: "one-description",
         lent,
         readers,
+        // A deploy to an app that exists says only what else opens (`names`), but a page names everybody.
+        audience: isDeploy(op) && op !== MAKES_APP && !spec.publish ? false : undefined,
         spec,
       };
     },

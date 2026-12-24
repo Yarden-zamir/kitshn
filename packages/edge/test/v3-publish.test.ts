@@ -449,15 +449,15 @@ describe("the approval of a page", () => {
     expect((await next(object, agent, cardId, { "index.html": "three" })).reply.askId).toBeDefined();
   });
 
-  it("stops an upload once somebody new can open the page", async () => {
+  it("goes on with an upload when somebody new can open the page, and asks for the next version", async () => {
     const object = await seed();
     const { cardId } = await first(object, "24h");
     const update = await next(object, agent, cardId, { "index.html": "two" });
     await inDb(object, (sql) =>
       putWire(sql, wire("open", { targetKind: "card", targetId: cardId, who: "everyone", level: "view" })),
     );
-    const ref = { cardId, revision: update.reply.data.revision, path: "index.html" };
-    expect((await op(object, agent, "release.upload", ref, "two")).ok).toBe(false);
+    expect((await update.finish()).data.page).toMatchObject({ version: 2, viewers: { everyone: true } });
+    expect((await next(object, agent, cardId, { "index.html": "three" })).reply.askId).toBeDefined();
   });
 });
 

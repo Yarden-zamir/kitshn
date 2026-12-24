@@ -713,8 +713,6 @@ describe.each([
   const meanwhile: Record<string, (f: Fixture) => Promise<unknown>> = {
     "the clean-up ended it": async (f) =>
       f.sql.exec("UPDATE site_releases SET plan=json_set(plan,'$.cancelled','ended'), files=NULL"),
-    "somebody else got a share": async (f) => f.shareWith("kim"),
-    "a share of somebody else ended": async (f) => f.advance(HOUR),
     "another version went live": async (f) => {
       const { revision } = (await f.deploy({ "index.html": "owner" }, undefined, "owner")).data;
       await f.upload(revision, { "index.html": "owner" }, "owner");
@@ -726,7 +724,6 @@ describe.each([
   };
   for (const [what, happens] of Object.entries(meanwhile))
     stops(`while ${what} never goes live`, async (f) => {
-      if (what === "a share of somebody else ended") f.shareWith("kim", { endsAt: Date.now() + HOUR });
       await f.approved();
       const { revision } = (await f.deploy()).data;
       await f.upload(revision);
@@ -744,6 +741,32 @@ describe.each([
       else if (what !== "an approver lost their access") expect(again).toMatchObject(asks);
       else expect(again.ok).toBe(false);
       expect(f.live()).toBe(before);
+    });
+
+  const shares: Record<string, (f: Fixture) => unknown> = {
+    "somebody else got a share": (f) => f.shareWith("kim"),
+    "a share of somebody else ended": (f) => f.advance(HOUR),
+    "it opened to everyone": (f) => f.shareWith("everyone", { level: "view" }),
+    "an approver got another share": (f) => f.shareWith("owner", { level: "control", needsPasskey: true }),
+  };
+  for (const [what, happens] of Object.entries(shares))
+    stops(`goes on after ${what}`, async (f) => {
+      if (what === "a share of somebody else ended") f.shareWith("kim", { endsAt: Date.now() + HOUR });
+      const { askId } = await f.deploy();
+      if (requirements.length > 1) {
+        // Also between the two answers, because the page says nothing about who can open the app.
+        await f.approve("owner", askId);
+        if (what !== "a share of somebody else ended") f.shareWith("kim", { id: "between" });
+        expect((await f.deploy()).askId).toBe(askId);
+        await f.approve("jo", askId);
+      } else await f.approved();
+      const { revision } = (await f.deploy()).data;
+      await f.upload(revision, { "index.html": "one" });
+      await happens(f);
+      expect((await f.deploy()).data.revision).toBe(revision);
+      await f.upload(revision, { "about.html": "who" });
+      expect(await f.activate(revision)).toMatchObject({ ok: true });
+      expect(f.live()).toBe(revision);
     });
 
   stops("on its route is not confirmed on another one", async (f) => {
@@ -800,9 +823,10 @@ scenario("without a share, a Card that exists and one that does not read the sam
 scenario("a release from before the update uses its approval up when it goes live", async (f) => {
   f.share([approval("owner")]);
   const askId = await f.approved();
+  const { spec } = f.sql.exec<{ spec: string }>("SELECT spec FROM asks WHERE id=?", askId).one();
   const { revision } = (await f.deploy()).data;
   // Its request ended while the files arrived.
-  f.sql.exec("UPDATE asks SET expires_at=1, spec=json_set(spec,'$.usedAt',NULL) WHERE id=?", askId);
+  f.sql.exec("UPDATE asks SET expires_at=1, spec=? WHERE id=?", spec, askId);
   await f.upload(revision);
   expect(await f.activate(revision)).toMatchObject({ ok: true });
   expect(f.sql.exec("SELECT json_extract(spec,'$.usedAt') AS at FROM asks").one()["at"]).not.toBeNull();
@@ -971,29 +995,101 @@ scenario("a passkey setting that changed during the upload stops the last step",
   await f.approved();
   const { revision } = (await f.deploy()).data;
   await f.upload(revision);
+  // With a passkey, jo can still approve it.
+  f.sql.exec("DELETE FROM wires WHERE id='jo'");
+  expect((await f.deploy()).data.revision).toBe(revision);
   f.flags.passkeys = false;
   expect(await f.activate(revision)).toMatchObject(CHANGED);
   expect(f.live()).toBeNull();
 });
 
-scenario("a page goes the same way, and a share during its upload asks again", async (f) => {
-  const manifest = await manifestOf(FILES, { key: "site", hostnames: [] });
-  const page = (requestId: string) => f.op("bot", "release.deploy", { cardId: "site", requestId, manifest });
-  const publish = async (requestId: string) => {
-    const { askId } = await page(requestId);
-    for (const who of ["owner", "jo"]) await f.approve(who, askId);
-    const { revision } = (await page(requestId)).data;
-    await f.upload(revision);
-    return revision as string;
+scenario("a share that adds a warning to the page asks again, until the deploy starts", async (f) => {
+  f.shareWith("jo", { targetId: "zone-example_com" });
+  f.shareAll([
+    { id: "zone", targetId: "zone-example_com", targetKind: "card", level: "use", requirements: TWO },
+  ]);
+  const site = f.releaseOf("site", { hostnames: ["site.example.com"] });
+  const { askId } = await site.deploy();
+  await f.approve("owner", askId);
+  f.shareWith("everyone", { level: "view" });
+  const next = await site.deploy();
+  expect(next).toMatchObject(asks);
+  expect(next.askId).not.toBe(askId);
+  expect((await f.view("jo", next.askId!))!.effects.join("\n")).toContain("internet");
+});
+
+scenario("a deploy goes on when more people of a group could approve it now", async (f) => {
+  putMember(f.sql, { kind: "set", id: "team", body: { name: "Team" } });
+  for (const who of ["jo", "kim"]) addMemberEdge(f.sql, "team", who);
+  f.share([approval("owner"), approval("team")]);
+  await f.approved();
+  const { revision } = (await f.deploy()).data;
+  await f.upload(revision);
+  f.shareWith("kim", { level: "control" });
+  expect(await f.activate(revision)).toMatchObject({ ok: true });
+});
+
+describe("a page under a share that needs two approvals", () => {
+  const page = async (f: Fixture, requestId: string, files: Record<string, string> = FILES) => {
+    const manifest = await manifestOf(files, { key: "site", hostnames: [] });
+    return {
+      deploy: (more: object = {}) =>
+        f.op("bot", "release.deploy", { cardId: "site", requestId, manifest: { ...manifest, ...more } }),
+      activate: (revision: string) => f.op("bot", "release.activate", { cardId: "site", revision, manifest }),
+    };
   };
-  await publish("one");
-  f.shareWith("kim");
-  expect(await page("one")).toMatchObject(CHANGED);
-  const revision = await publish("two");
-  expect(await f.op("bot", "release.activate", { cardId: "site", revision, manifest })).toMatchObject({
-    ok: true,
+  const says = async (f: Fixture, askId?: string) =>
+    (await f.view("jo", askId!))!.effects.filter((text) => !text.startsWith("Checksum"));
+
+  scenario("asks in the words of a page: what, where, and who can open it", async (f) => {
+    const { deploy } = await page(f, "one");
+    const { askId } = await deploy();
+    const start = ["New files for the page site in Garden.", "The page has no address."];
+    expect(await f.view("jo", askId!)).toMatchObject({
+      text: "publish the page site with no address",
+      decision: { headline: start[0], access: "none" },
+    });
+    expect(await says(f, askId)).toEqual([
+      ...start,
+      "Who can open it: jo, owner.",
+      "Publishes 2 files.",
+      "Files: about.html, index.html",
+    ]);
   });
-  expect(await page("two")).toMatchObject({ data: { page: { version: 1 } } });
+
+  scenario("asks again when somebody else can open it, but not once it started", async (f) => {
+    const { deploy, activate } = await page(f, "one");
+    const { askId } = await deploy();
+    await f.approve("owner", askId);
+    f.shareWith("kim");
+    expect(await f.view("owner", askId!)).toMatchObject({ state: "stale" });
+    const next = await deploy();
+    expect(next).toMatchObject(asks);
+    expect(await says(f, next.askId)).toContain("Who can open it: jo, kim, owner.");
+    await both(f, next.askId);
+    const { revision } = (await deploy()).data;
+    await f.upload(revision);
+    f.shareWith("everyone", { level: "view" });
+    expect(await activate(revision)).toMatchObject({ ok: true });
+    expect(await deploy()).toMatchObject({ data: { page: { version: 1 } } });
+    const two = await page(f, "two", { "index.html": "two" });
+    const lines = await says(f, (await two.deploy()).askId);
+    expect(lines).toContain("Anyone on the internet can open it.");
+    expect(lines).toContain("New since the live version was approved: Everyone.");
+  });
+
+  scenario("keeps its addresses, so new files cannot bring another one", async (f) => {
+    const capabilities = { workload: { driver: "site", hostnames: ["site.example.com"] } };
+    putCard(f.sql, card("site", { roomId: "garden", capabilities }));
+    f.shareAll([{ id: "zone", targetId: "zone-example_com", targetKind: "card", requirements: TWO }]);
+    f.shareWith("jo", { targetId: "zone-example_com" });
+    const { deploy } = await page(f, "one");
+    const { askId } = await deploy({ hostnames: undefined });
+    expect(await says(f, askId)).toContain("Address: https://site.example.com");
+    for (const hostnames of [["other.example.com"], []])
+      expect((await deploy({ hostnames })).error?.message).toContain("New files keep the addresses");
+    expect(f.requests()).toHaveLength(1);
+  });
 });
 
 scenario("a person deploys with their own login: ask, wait, start, upload, live", async (f) => {
@@ -1352,6 +1448,19 @@ describe("a Compose app under a share that needs two approvals", () => {
     expect(f.requests()).toEqual(["consumed"]);
     // The approvals are used up, so the same deploy asks again.
     expect(await f.deployApp()).toMatchObject({ ok: false, identityRequest: true });
+  });
+
+  scenario("goes on after new shares, before and after its start", async (f) => {
+    const { askId } = await f.deployApp();
+    await f.approve("owner", askId);
+    f.shareWith("kim", { targetId: "app" });
+    await f.approve("jo", askId);
+    const { data } = await f.deployApp();
+    f.shareWith("everyone", { targetId: "app", level: "view" });
+    expect(await f.opens(data)).toMatchObject({ ok: true });
+    f.report(data.jobId, { kind: "start" });
+    f.report(data.jobId, live);
+    expect(outcomes(f)).toEqual(["confirmed"]);
   });
 
   scenario("compares nothing for somebody who may not see the app", async (f) => {
@@ -2541,6 +2650,18 @@ describe("a Worker under a share that needs two approvals", () => {
       expect((await f.deployWorker()).ok).toBe(false);
       expect(f.workers.uploads).toEqual([]);
     });
+
+  scenario("goes on after new shares, before and after its start", async (f) => {
+    const { askId } = await f.deployWorker();
+    await f.approve("owner", askId);
+    f.shareWith("kim", { targetId: "api" });
+    await f.approve("jo", askId);
+    const { data } = await f.deployWorker();
+    f.shareWith("everyone", { targetId: "api", level: "view" });
+    await f.uploadWorker(data.upload);
+    expect(await f.deployWorker()).toMatchObject({ ok: true, data: { observedVersion: expect.any(String) } });
+    expect(f.requests()).toEqual(["consumed"]);
+  });
 
   scenario("asks again for another plan and after another version, and the older request ends", async (f) => {
     const first = await f.deployWorker();

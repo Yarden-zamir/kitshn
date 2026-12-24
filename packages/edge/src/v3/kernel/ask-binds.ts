@@ -22,8 +22,8 @@ type Part = Look | BuiltInCapability | "config" | "action" | "bindings" | "impor
 export interface Binds {
   readonly parts: readonly Part[];
   /**
-   * The page says who can open the target or loses it, so another audience ends the request. `approver`: not when the
-   * same person approved that change too (ask-keep.ts).
+   * The page says who can open the target or loses it, so another audience ends the request. `approver`: only until the
+   * call starts, and not when the same person approved that change too (ask-keep.ts).
    */
   readonly audience: "none" | "approver" | "anyone";
   /** It deletes the files of a Site, so another live version ends the request too. */

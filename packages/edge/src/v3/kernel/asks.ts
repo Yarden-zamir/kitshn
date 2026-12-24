@@ -507,8 +507,11 @@ export function markUsed(sql: SqlStorage, id: AskId, now: number): void {
   endRestart(sql, id);
 }
 
-/** From the start of a deploy on, its record compares the settings of the card. The approval keeps the people and the rest. */
-export function bindPeople(sql: SqlStorage, graph: Graph, id: AskId, now: number): void {
+/**
+ * From the start of a deploy on, its record compares the settings of the card, and another share does not end it
+ * (`approval/bound-parts`). The approval keeps who asked and who approved, and the rest.
+ */
+export function bindStarted(sql: SqlStorage, graph: Graph, id: AskId, now: number): void {
   const ask = store.getAsk(sql, id)!;
   const spec = decodeSpec(ask.spec);
   const review = reviewKey(graph, ask, spec, now, spec.answer);
@@ -1252,8 +1255,9 @@ export function reviewKey(
 ) {
   const graph = reviewGraph(ordinary);
   const binds = bindsOf(spec.op);
-  const audience = withAudience && binds.audience !== "none";
-  const fields = binds.untilStart && spec.usedAt !== null ? [] : spec.fields;
+  const started = spec.usedAt !== null;
+  const audience = withAudience && binds.audience !== "none" && !(started && binds.audience === "approver");
+  const fields = binds.untilStart && started ? [] : spec.fields;
   const requirements = [...spec.requirements, ...(answer?.requirements ?? [])];
   const targets = affectedTargets(graph, spec, requirements).map((target) => {
     const card = target.targetKind === "card" ? graph.cards.get(target.targetId) : undefined;

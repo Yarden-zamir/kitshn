@@ -229,7 +229,7 @@ export function pageConsent(
       publish.publisher === loginOfMember(graph, caller.memberId) &&
       answer.login === loginOfMember(graph, by) &&
       canonicalJson(publish.addresses) === canonicalJson(release.addresses) &&
-      !newViewers(spec, viewers).length &&
+      (release.consent !== undefined || !newViewers(spec, viewers).length) &&
       verdict.pending.every((entry) => entry.approvers.includes(ask.approver as MemberId)) &&
       // A release that started on this approval goes on.
       (release.consent !== undefined || approverStillMay(graph, ask, spec, now, caller.passkey ? now : 0)) &&

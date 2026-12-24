@@ -89,6 +89,7 @@ import type { DeployPluginConfig } from "./deploy.ts";
 import type { SiteDO } from "../site/do.ts";
 import { askState, replacedBy } from "./ask-state.ts";
 import { loadGraph, daemonCaller } from "./graph.ts";
+import { operationReference } from "./operation-references.ts";
 import { configHostnames, daemonTunnels } from "./hosts.ts";
 import {
   audienceOf,
@@ -774,6 +775,7 @@ export function releasePlugin(
   const liveApproval = (cardId: CardId) => {
     const live = liveRow(cardId);
     const plan = live && planOf(live);
+    if (plan?.combinedId) return operationReference(sql, plan.combinedId)?.review.spec;
     const ask = plan && approvalOf(plan);
     return ask ? decodeSpec(ask.spec) : undefined;
   };
@@ -1032,11 +1034,10 @@ export function releasePlugin(
     // The approval of a page covers its files. The addresses that somebody gave it stay as they are.
     if (
       page &&
-      !combined &&
       !drop &&
       present.length &&
       canonicalJson(hostnames.toSorted()) !== canonicalJson([...new Set(present)].sort()) &&
-      rule.verdict === "ask"
+      (combined || rule.verdict === "ask")
     )
       throw new PluginError(
         "refused",
@@ -1108,14 +1109,26 @@ export function releasePlugin(
           principal: releasePrincipal(graph, caller.memberId, id),
         })
       : null;
-    const pageRequest = {
-      name: card.name,
-      cardId,
-      requestId: id ?? digest,
-      roomId: card.roomId,
-      addresses,
-      files: manifest.files,
-      live: liveApproval(cardId),
+    const approvedBefore = liveApproval(cardId);
+    /** What its request says, for one person and for several. */
+    const pageSays = page && {
+      askable,
+      page: (graph: Graph) =>
+        pageAsk(
+          graph,
+          caller.memberId,
+          {
+            name: graph.cards.get(cardId)!.name,
+            cardId,
+            requestId: id ?? digest,
+            roomId: card.roomId,
+            addresses,
+            files: manifest.files,
+            live: approvedBefore,
+          },
+          Date.now(),
+        ),
+      inputs: () => pageFiles(manifest.files),
     };
     const view: ReleaseView = {
       cardId,
@@ -1177,17 +1190,13 @@ export function releasePlugin(
                   drop.request_id,
                 );
               },
-              text: page ? pageText(card.name, addresses, !!head) : text,
+              text: pageSays ? pageText(card.name, addresses, !!head) : text,
               bind,
               release: { cardId, live: head },
               // `plan` holds the state before the release, so the same call later has another binding.
               sameCall: await askBinding(key, "release.same", { cardId, digest, repo: plan.repoId }),
-              ...(page
-                ? {
-                    askable,
-                    page: pageAsk(graph, caller.memberId, pageRequest, Date.now()),
-                    inputs: () => pageFiles(manifest.files),
-                  }
+              ...(pageSays
+                ? pageSays
                 : {
                     spots,
                     inputs: (names: AskNames) => releaseLines(view, names),
@@ -1257,7 +1266,10 @@ export function releasePlugin(
         requirements,
         deploys: { cardId },
         after: after ?? BY_CALL,
-        text: (names) => render(said`${names.card(cardId)}`.text),
+        text: (names) =>
+          page
+            ? pageText(names.card(cardId).text, addresses, !!head)
+            : render(said`${names.card(cardId)}`.text),
         inputs: (names) => [
           ...(transition
             ? moveLines(
@@ -1267,6 +1279,7 @@ export function releasePlugin(
             : []),
           ...releaseLines(view, names),
         ],
+        ...pageSays,
       });
       if (!gated) changed();
       if (gated.kind === "ask") throw new AskPendingSignal(gated.outcome);
