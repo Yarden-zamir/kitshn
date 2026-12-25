@@ -2,6 +2,7 @@ import {
   commandLines,
   visibleText,
   DATA_WORDS,
+  lastsAnHour,
   wantWords,
   type RequestAction,
   type RequestResponse,
@@ -254,7 +255,7 @@ function Review(props: RequestPromptProps) {
         ? actions[row.kind].filter((action) => row.actions.includes(action))
         : [],
   }));
-  const forHour = request.op === "card.look";
+  const forHour = lastsAnHour(request.op);
   const approvals = rows.filter((row) => row.kind === "approval");
   const verifies = rows.some((row) => row.choices.includes("verify"));
   // An open request that another login of this person started, whoever has to answer it.

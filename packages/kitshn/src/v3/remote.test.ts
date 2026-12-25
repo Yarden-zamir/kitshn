@@ -967,6 +967,37 @@ describe("kitshn forward and connect", () => {
     expect(lines.at(-1)).toContain("a Wire that this Session needs went away");
   });
 
+  it.each([
+    ["warns before the end, and says afterwards how to ask again", 60_000, true],
+    ["says nothing about time when it closes long before", 3_000_000, false],
+  ])("a connection for a time %s", async (_, left, said) => {
+    let time = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => time);
+    const machine = fakeMachine(() => ({
+      frame: (session, frame) => {
+        if (frame.channel !== "dial") return;
+        if (said) time += left;
+        session.close(4403, "revoked");
+      },
+    }));
+    const grant = (call: Parameters<typeof machine.grant>[0]) => {
+      const { data } = machine.grant(call).json as { data: object };
+      return run({ ...data, endsAt: time + left });
+    };
+    try {
+      const forwarding = cli(["forward", "box", "8080"], grant, machine);
+      const socket = netConnect({ port: await listening(forwarding), host: "127.0.0.1" });
+      socket.on("error", () => {});
+      expect(await forwarding).toBe(EXIT.failed);
+      const text = lines.join("\n");
+      expect(text.includes("closes this connection at")).toBe(said);
+      expect(text.includes("Ask again with: kitshn forward box 8080")).toBe(said);
+      expect(text.includes("went away")).toBe(!said);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("connects a port card on localhost, and closes the open connections at Ctrl-C", async () => {
     const machine = fakeMachine(() => ({
       frame: (session, frame) => {
@@ -3062,4 +3093,117 @@ it.each(
 )("refuses %s with %s", async (input, flag) => {
   const code = await cli(["run", "box", input!, flag!, "--", "cat"], () => ask("unexpected"), null);
   expect({ code, sent: Boolean(op("exec.run")) }).toEqual({ code: EXIT.usage, sent: false });
+});
+
+describe("timed terminal endings", () => {
+  it("keeps the SSH exit code without recommending a repeat after a normal exit", async () => {
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "ssh"), "#!/bin/sh\nexit 17\n", { mode: 0o755 });
+    const path = process.env["PATH"];
+    process.env["PATH"] = bin + ":" + path;
+    try {
+      const machine = fakeMachine(() => ({}));
+      const code = await cli(
+        ["ssh", "box", "--", "example-command", "example-argument"],
+        (call) => {
+          const { data } = machine.grant(call).json as { data: object };
+          return run({ ...data, cert: "dummy", user: "dev", endsAt: Date.now() + 4000 });
+        },
+        machine,
+        { env: { XDG_CONFIG_HOME: join(dir, "config") } },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(code).toBe(17);
+      expect(lines.some((line) => line.includes("example-argument"))).toBe(false);
+      expect(lines.some((line) => line.includes("Ask again"))).toBe(false);
+    } finally {
+      process.env["PATH"] = path;
+    }
+  });
+
+  it("keeps a normal Job exit and does not report an expiry", async () => {
+    const machine = fakeMachine(() => ({
+      ready: (session) => {
+        session.send({ channel: "stdout", stream: 0, bytes: Buffer.from("tail\n") });
+        session.send({ channel: "exit", stream: 0, code: 4, signal: null });
+      },
+    }));
+    const code = await cli(
+      ["jobs", "attach", "box", "j1"],
+      (call) => {
+        const { data } = machine.grant(call).json as { data: object };
+        return run({ ...data, endsAt: Date.now() + 4000 });
+      },
+      machine,
+      {
+        out: () => {
+          throw new Error("text on stdout");
+        },
+      },
+    );
+    expect(code).toBe(4);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(Buffer.concat(stdout).toString()).toBe("tail\n");
+    expect(lines.join("\n")).not.toContain("Ask again");
+  });
+
+  it("reports a timed Job close only once", async () => {
+    const machine = fakeMachine(() => ({
+      ready: (session) => setTimeout(() => session.close(SESSION_CLOSE.revoked, "revoked"), 10),
+    }));
+    const code = await cli(
+      ["jobs", "attach", "box", "j1"],
+      (call) => {
+        const { data } = machine.grant(call).json as { data: object };
+        return run({ ...data, endsAt: Date.now() + 5 });
+      },
+      machine,
+    );
+    expect(code).not.toBe(0);
+    expect(lines.join("\n")).toContain("Ask again");
+    expect(lines.join("\n")).not.toContain("went away");
+  });
+});
+
+it("jobs attach waits for combined approval, keeps stdout byte-exact, and accepts a grant without endsAt", async () => {
+  const machine = fakeMachine(() => ({
+    ready: (session) => {
+      session.send({ channel: "stdout", stream: 0, bytes: Buffer.from([0, 255, 1]) });
+      session.send({ channel: "exit", stream: 0, code: 9, signal: null });
+    },
+  }));
+  let sends = 0;
+  let reads = 0;
+  const askId = "example";
+  const code = await cli(
+    ["jobs", "attach", "box", "j1"],
+    (call) => {
+      if (call.path === "/op/ask.read")
+        return run({
+          askId,
+          op: "jobs.attach",
+          job: null,
+          used: false,
+          state: ++reads === 1 ? "pending" : "approved",
+          answer: { duration: "once" },
+          nextAction: { kind: "retryExact" },
+          expiresAt: Date.now() + 60_000,
+        });
+      if (++sends === 1) return { json: { ok: false, identityRequest: true, askId }, status: 202 };
+      return machine.grant(call);
+    },
+    machine,
+    {
+      out: () => {
+        throw new Error("text on stdout");
+      },
+      sleep: async () => {},
+    },
+  );
+  expect(code).toBe(9);
+  expect(sends).toBe(2);
+  expect(lines.join("\n")).toContain("Waiting");
+  expect(lines.join("\n")).not.toContain("closes this");
+  expect(Buffer.concat(stdout)).toEqual(Buffer.from([0, 255, 1]));
 });

@@ -1,11 +1,13 @@
 import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest, type IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runCli, type CliIo } from "../../../kitshn/src/v3/cli.ts";
+import { connectIdentity } from "../../../kitshn/src/v3/identity.ts";
+import type { LoginTokens } from "../../../kitshn/src/v3/login.ts";
 import { door, listen } from "./door.fixture.ts";
 import { buildRelease, LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
 import { EXPECTED, RECEIVER, SiteBrowser, siteRecipe, WEBHOOK_SECRET } from "./site-page.fixture.ts";
@@ -16,11 +18,13 @@ import { EXPECTED, RECEIVER, SiteBrowser, siteRecipe, WEBHOOK_SECRET } from "./s
  * set, on the Linux of GitHub: on a computer with kitshn, this daemon would meet the one that runs there.
  */
 const DAEMON = join(import.meta.dirname, "../../../daemon/src/v3/main.ts");
+const SSH_PROXY = join(import.meta.dirname, "../../../kitshn/src/v3/ssh-bin.ts");
 const IMAGE = "kitshn-test:busybox";
 /** The machine signs the host that it calls, and this name is this computer. */
 const HOST = "kit.localhost";
 const ANA = "ana@example.com";
 const BOB = "bob@example.com";
+const KIM = "kim@example.com";
 const TIMEOUT = 60_000;
 /** The path of a socket has at most 108 bytes, so the folder has a short name. */
 const home = mkdtempSync("/tmp/kwy-");
@@ -58,6 +62,9 @@ const signed =
 describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose app", () => {
   let cloudflare: LocalCloudflare;
   let kitshn: string;
+  let map: ReturnType<typeof door>;
+  /** The machine and the CLI do not reach kitshn. A Session goes on, because it has a way of its own. */
+  let away = false;
   let sessions: ReturnType<typeof door>;
   let sessionPort: number;
   let daemon: ChildProcess;
@@ -78,11 +85,25 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
   });
 
   const get = async (path: string) => (await cloudflare.as(ANA, path)).json() as Promise<any>;
-  const op = async (name: string, input: object) => {
-    const answer = (await (await cloudflare.as(ANA, `/op/${name}`, input)).json()) as any;
+  const op = async (name: string, input: object, email = ANA, passkey = false) => {
+    const path = `/op/${passkey ? "passkey/" : ""}${name}`;
+    const answer = (await (await cloudflare.as(email, path, input, passkey)).json()) as any;
     expect(answer, `${name}: ${JSON.stringify(answer.error)}\n${log}`).toMatchObject({ ok: true });
     return answer.data;
   };
+
+  /** What `kitshn login` keeps for a person once combined approvals are on. */
+  const signedIn = new Map<string, LoginTokens>();
+  /** The address of kitshn as a person knows it, with Access in front of it. */
+  const visit = (async (address: string | URL, { signal: _signal, ...init }: RequestInit = {}) => {
+    const { pathname, search } = new URL(address);
+    const headers = Object.fromEntries(new Headers(init.headers));
+    const token = headers["cf-access-token"];
+    return cloudflare.visit(pathname + search, {
+      ...init,
+      headers: { ...headers, ...(token ? { "cf-access-jwt-assertion": token } : {}) },
+    });
+  }) as typeof fetch;
 
   /** One command of the CLI in the folder of the app. */
   async function cli(email: string, ...args: string[]) {
@@ -96,20 +117,29 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
         ? `${protocol.replace("s:", ":")}//127.0.0.1:${sessionPort}${pathname}${search}`
         : String(address);
     };
-    const login = {
+    const login = signedIn.get(email) ?? {
       kitshn: await cloudflare.login({ email }, cloudflare.variable("ACCESS_ADMIN_AUD")!),
       sessions: await cloudflare.login({ email }, "sessions"),
       passkey: null,
     };
     const io: CliIo = {
-      env: { PATH: process.env["PATH"], KITSHN_SERVER: kitshn, GITHUB_REPOSITORY: "ana/shop" },
+      env: {
+        PATH: process.env["PATH"],
+        KITSHN_SERVER: signedIn.has(email) ? `https://${HOST}` : kitshn,
+        GITHUB_REPOSITORY: "ana/shop",
+        XDG_CONFIG_HOME: join(home, "cli"),
+      },
+      sshCommand: ["bun", SSH_PROXY],
       cwd: app,
       out: say,
       err: say,
       write,
       writeErr: write,
       sleep: (ms) => sleep(Math.min(ms, 500)) as Promise<void>,
-      fetch: ((address: string | URL, init?: RequestInit) => fetch(here(address), init)) as typeof fetch,
+      fetch: ((address: string | URL, init?: RequestInit) =>
+        new URL(address).origin === `https://${HOST}`
+          ? visit(address, init)
+          : fetch(here(address), init)) as typeof fetch,
       login: { read: async () => login, write: async () => "test" },
       openSocket(url, headers, events) {
         const socket = new WebSocket(here(url), { headers } as any);
@@ -207,13 +237,19 @@ export default defineApps({
   }
 
   beforeAll(async () => {
-    buildRelease(release);
+    // Combined approvals start after the rules of every older machine ran out. No machine here has older ones.
+    buildRelease(release, (worker) => {
+      const waits = /\bDRAIN_MS\d* = LEASE_MS\d* \+ [\de]+/g;
+      expect(worker.match(waits)).toHaveLength(1);
+      return worker.replace(waits, (text) => `${text.split("=")[0]}= 5000`);
+    });
     execFileSync("sh", ["-c", `tar -C /usr/bin -ch busybox | docker import - ${IMAGE}`]);
     cloudflare = await new LocalCloudflare(release.tarball, undefined, HOST).start();
     const { status, text } = await cloudflare.install({});
     expect(status, text).toBe(0);
-    const map = door(
-      async () => Number((await cloudflare.address()).port),
+    map = door(
+      // Nothing listens on port 1.
+      async () => (away ? 1 : Number((await cloudflare.address()).port)),
       signed(cloudflare, (path) =>
         cloudflare.variable(/^\/connect\b/.test(path) ? "ACCESS_CONNECT_AUD" : "ACCESS_ADMIN_AUD")!,
       ),
@@ -502,4 +538,184 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       expect(kept.uploads).toHaveLength(1);
     },
   );
+
+  describe("a terminal that two people approve", () => {
+    /** Who approves together, and who asks. */
+    const people = { ana: "", kim: "", bob: "" };
+    const logins = new Map<string, Record<string, string>>();
+    /** What the page of kitshn sends for a person, with one login for all of it. */
+    async function send(email: string, route: string, body: object): Promise<any> {
+      const post = async (headers: Record<string, string>, route: string, body: object) => {
+        const init = { method: "POST", headers, body: JSON.stringify(body) };
+        const answer = await cloudflare.visit(`/api/identity/${route}`, init);
+        const data = (await answer.json()) as any;
+        expect(answer.status, `${route}: ${JSON.stringify(data)}`).toBe(200);
+        return data;
+      };
+      if (!logins.has(email)) {
+        const token = await cloudflare.login({ email }, cloudflare.variable("ACCESS_ADMIN_AUD")!);
+        const headers = { "cf-access-jwt-assertion": token, "content-type": "application/json" };
+        // `login` signs one second ahead.
+        await sleep(1100);
+        const { handle } = await post(headers, "capabilities", { version: 1 });
+        logins.set(email, { ...headers, "kitshn-login": handle });
+      }
+      return post(logins.get(email)!, route, body);
+    }
+    const change = async (wire: object) => {
+      const { viewer, revision } = await send(ANA, "sharing/snapshot", {});
+      const proposal = { viewer, revision, requestId: crypto.randomUUID(), wires: [wire] };
+      const review = await send(ANA, "sharing/review", proposal);
+      expect(await send(ANA, "sharing/commit", review)).toEqual({ state: "committed" });
+    };
+    /** Bob may do everything on the machine, each time that Ana and Kim approve. Until the end of `during`. */
+    async function shared(endsAt: number | null, during: () => Promise<void>) {
+      const id = crypto.randomUUID();
+      // In the order in which kitshn keeps them.
+      const requirements = [people.ana, people.kim].sort().map((memberId) => ({
+        kind: "approval",
+        memberId,
+        self: true,
+      }));
+      const on = { targetKind: "card", targetId: placeId, level: "control", ops: null };
+      await change({ id, who: people.bob, ...on, endsAt, requirements });
+      await during();
+      // One that ended is gone already.
+      if (endsAt === null) await change({ id, delete: true });
+    }
+    /** Ana and Kim approve what this command of Bob asks. Answers the ID of the request. */
+    const both = (command: ReturnType<typeof cli>) =>
+      Promise.race([
+        approved(),
+        command.then(({ said }) => Promise.reject<string>(new Error(`ended too early: ${said}`))),
+      ]);
+    async function approved() {
+      let id = "";
+      for (const email of [ANA, KIM]) {
+        const { request, row } = await until("the request", async () => {
+          const [request] = (await send(email, "inbox", {})).requests;
+          const row = request?.rows.find(({ actions }: any) => actions.includes("approve"));
+          return row ? { request, row } : null;
+        });
+        id = request.id;
+        const response = { requestId: id, rowId: row.id, nonce: row.nonce, action: "approve" };
+        await send(email, "respond", { response });
+      }
+      return id;
+    }
+
+    /** Whether the command in this terminal still runs on the machine. */
+    const runs = (name: string) =>
+      existsSync(join(home, name)) && Date.now() - statSync(join(home, name)).mtimeMs < 2500;
+    /** `kitshn ssh` of Bob. Its command writes a file each second, until nobody hears it any more. */
+    const ssh = (name: string) =>
+      cli(BOB, "ssh", placeId, "--", `while printf .; do date > ${join(home, name)}; sleep 1; done`).then(
+        (end) => ({ ...end, name, at: Date.now() }),
+      );
+    const opened = (name: string) => until(`the terminal ${name}`, () => runs(name) || null);
+    /** The first one asks. The second one opens on the same approvals. */
+    async function two(name: string) {
+      const first = ssh(`${name}-1`);
+      const id = await both(first);
+      await opened(`${name}-1`);
+      const second = ssh(`${name}-2`);
+      await opened(`${name}-2`);
+      return { id, ends: Promise.all([first, second]) };
+    }
+    /** The commands on the machine end with their terminals. */
+    async function closed(ends: Awaited<ReturnType<typeof ssh>>[]) {
+      for (const { name, code, said } of ends) {
+        expect(code, said + log).toBe(255);
+        await until(`the end of ${name}`, () => !runs(name) || null);
+      }
+    }
+    async function closedInTime(ends: Awaited<ReturnType<typeof ssh>>[], endsAt: number) {
+      for (const { at, said } of ends) {
+        expect(at, said + log).toBeGreaterThanOrEqual(endsAt - 1000);
+        expect(at, said + log).toBeLessThan(endsAt + 5000);
+        expect(said).toMatch(/kitshn closed this terminal at .*, as approved. Ask again with: kitshn ssh/);
+      }
+      await closed(ends);
+    }
+
+    it("is ready", { timeout: TIMEOUT }, async () => {
+      // sshd of this computer starts, and trusts kitshn as `kitshn ssh install` leaves it.
+      const root = (...command: string[]) => execFileSync("sudo", ["-n", ...command], { encoding: "utf8" });
+      const bun = execFileSync("which", ["bun"], { encoding: "utf8" }).trim();
+      root("systemctl", "start", "ssh");
+      root(bun, DAEMON, "ssh", "install", "--data", data);
+      const kim = { memberId: null, kind: "leaf", verifier: "person", externalId: KIM, name: "Kim" };
+      people.kim = (await op("member.set", kim)).memberId;
+      const { viewer, members } = await get("/api/state");
+      people.ana = viewer;
+      people.bob = (Object.values(members) as any[]).find(({ externalId }) => externalId === BOB).id;
+      expect(await op("identity.set", { enabled: true }, ANA, true)).toMatchObject({
+        state: "starting",
+        blockers: [],
+      });
+      for (
+        const end = Date.now() + 20_000;
+        (await op("identity.status", {})).state !== "on";
+        await sleep(500)
+      )
+        expect(Date.now(), "combined approvals are on").toBeLessThan(end);
+      const kitshn = await cloudflare.login({ email: BOB }, cloudflare.variable("ACCESS_ADMIN_AUD")!);
+      const sessions = await cloudflare.login({ email: BOB }, "sessions");
+      await sleep(1100);
+      const nothing = { read: async () => null, write: async () => "test" };
+      const identity = await connectIdentity(`https://${HOST}`, kitshn, visit, nothing as never);
+      signedIn.set(BOB, { kitshn, sessions, passkey: null, ...(identity && { identity }) });
+      const wire = { wireId: null, targetKind: "card", targetId: placeId, who: people.kim, level: "control" };
+      await op("wire.set", { ...wire, ops: null, asks: null, needsPasskey: false, endsAt: null });
+    });
+
+    it("opens twice, and closes when the share ends", { timeout: TIMEOUT }, async () => {
+      const endsAt = Date.now() + 25_000;
+      await shared(endsAt, async () => {
+        const { ends } = await two("time");
+        await closedInTime(await ends, endsAt);
+      });
+    });
+
+    it("closes both with one End", { timeout: TIMEOUT }, () =>
+      shared(null, async () => {
+        const { id, ends } = await two("end");
+        await op("card.look_end", { cardId: placeId, request: id }, BOB);
+        await closed(await ends);
+      }),
+    );
+
+    it("forwards a port, until End", { timeout: TIMEOUT }, () =>
+      shared(null, async () => {
+        const free = createServer();
+        const local = await listen(free);
+        free.close();
+        const forward = cli(BOB, "forward", placeId, `${step.port}:${local}`);
+        const id = await both(forward);
+        const ask = () => fetch(`http://127.0.0.1:${local}/`).then((answer) => answer.text());
+        expect(await until("the port", () => ask().catch(() => null))).toBe("x");
+        await op("card.look_end", { cardId: placeId, request: id }, BOB);
+        expect((await forward).code).toBe(1);
+        await expect(ask()).rejects.toThrow();
+      }),
+    );
+
+    // The last one: the machine stays away.
+    it("closes on time while the machine cannot reach kitshn", { timeout: TIMEOUT }, async () => {
+      const endsAt = Date.now() + 30_000;
+      await shared(endsAt, async () => {
+        const { ends } = await two("away");
+        away = true;
+        map.cut();
+        await until("the machine to be away", async () => {
+          const { machines } = await get("/api/plugins");
+          return machines.every((each: any) => each.placeId !== placeId || !each.connected) || null;
+        });
+        await sleep(3000);
+        expect([runs("away-1"), runs("away-2")]).toEqual([true, true]);
+        expect(Date.now()).toBeLessThan(endsAt - 1000);
+        await closedInTime(await ends, endsAt);
+      });
+    });
+  });
 });

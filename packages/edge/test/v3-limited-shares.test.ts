@@ -187,6 +187,7 @@ const PLUGIN_ASKS = [
   "cf-app.assets_upload",
   "deploy.redeploy",
   "exec.run",
+  "exec.forward",
   ...["link_repo", "mint_token", "set_check_run", "dispatch", "rerun_on_allow", "delete_run_logs"].map(
     (name) => "github." + name,
   ),
@@ -213,6 +214,9 @@ const OWN_REASON: Record<string, string> = {
   // The card is on the map of the caller, who learns that it has no such Action.
   "action.run": "has no Action restart",
   "jobs.stop": "has no Job j1",
+  "jobs.attach": "has no Job j1",
+  "exec.ssh": "The SSH public key",
+  "ports.connect": "is no port workload",
 };
 
 function setup(storage: DurableObjectStorage, on = true) {
@@ -282,7 +286,13 @@ function looseRegistry(storage: DurableObjectStorage): Registry {
 }
 
 const runtime = {
-  exec: { connected: () => true, osUser: () => "kitshn", sshCertificate: async () => "cert" },
+  exec: {
+    zone: "example.com",
+    host: "kit.example.com",
+    connected: () => true,
+    osUser: () => "kitshn",
+    sshCertificate: async () => "cert",
+  },
   stats: { connected: () => true, stats: async () => ({}) },
   events: { engine: { subscription: () => null, delivery: () => null, allSubscriptions: () => [] } },
 } as unknown as Pick<PluginRun, "exec" | "stats" | "events">;
