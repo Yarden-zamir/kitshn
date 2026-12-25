@@ -1010,6 +1010,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private alarmOwed: number | null | "unknown" = "unknown";
   /** An alarm run is under way. `getAlarm` reads null until it sets the next time. */
   private alarmRuns = false;
+  /**
+   * When the last full alarm run of this instance began. What was due by then had its try. It starts at 0, because a due
+   * time of 0 is no moment but a mark for work, such as changed pages, and that waits a retry time.
+   */
+  private alarmBegan = 0;
   /** The last usage tick (`flushedAt` of the row), read once. */
   private usageTickAt: number | undefined;
   /** When this instance started: the first usage tick waits a whole tick after it, never a wake at once. */
@@ -6950,7 +6955,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (current === null || next < current) await this.ctx.storage.setAlarm(next);
   }
 
-  /** `late` stands for a deadline that passed: the next alarm serves it after a retry time, so it cannot spin. */
+  /**
+   * `late` stands for a deadline that the last run already served in vain: it waits a retry time, so it cannot spin. One
+   * that passed after that run began had no try yet, so the alarm comes now. After a restart nobody knows the last run,
+   * and one alarm at once finds out.
+   */
   private nextAlarm(
     sql: SqlStorage,
     now: number,
@@ -7001,33 +7010,36 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const check = this.checkDue();
     const promptDue =
       identity?.requests?.deliveries && identity.bindings.runtime?.enabled() ? nextPromptDue(sql) : null;
+    const next = (time: number | null, served = this.alarmBegan) =>
+      time === null || time > now ? time : time > served ? now : late;
     const times = [
-      switchDue === null || switchDue > now ? switchDue : late,
+      next(switchDue),
       syncPending ? (due ?? late) : null,
-      promptDue === null ? null : promptDue <= now ? late : promptDue,
-      sessionDue === null || sessionDue > now ? sessionDue : late,
-      requestDue === null || requestDue > now ? requestDue : late,
+      next(promptDue),
+      next(sessionDue),
+      next(requestDue),
       nextReceiptSweep(sql, now),
       Math.max(late, store.nextRetention(sql, now)),
-      delivery === null || delivery > now ? delivery : late,
-      action === null || action > now ? action : late,
-      keys === null || keys > now ? keys : late,
-      measure === null || measure > now ? measure : late,
-      github === null || github > now ? github : late,
-      check === null || check > now ? check : late,
-      drop === null || drop > now ? drop : late,
-      purge === null || purge > now ? purge : late,
-      this.handoverDue === null || this.handoverDue > now ? this.handoverDue : late,
-      goBack === null || goBack > now ? goBack : late,
-      restart === null || restart > now ? restart : late,
-      pages === null || pages > now ? pages : late,
-      prune === null || prune > now ? prune : late,
+      next(delivery),
+      next(action),
+      // These two say `now` for work of an unknown age, so they always wait.
+      next(keys, now),
+      next(drop, now),
+      next(measure),
+      next(github),
+      next(check),
+      next(purge),
+      next(this.handoverDue),
+      next(goBack),
+      next(restart),
+      next(pages),
+      next(prune),
       due,
       // An owed run also ends an expired Wire. A wake that would do without that run must still see the Wire.
       expiry !== null && (due === null || expiry > now || late <= now) ? expiry : null,
-      offline === null || offline > now ? offline : late,
-      pass === null || pass > now ? pass : late,
-      passkeyCli === null || passkeyCli > now ? passkeyCli : late,
+      next(offline),
+      next(pass),
+      next(passkeyCli),
       join,
       usage ? this.usageDue(sql) : null,
     ].filter((time): time is number => time !== null);
@@ -7197,6 +7209,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.alarmOwed = null;
     try {
       const now = Date.now();
+      this.alarmBegan = now;
       this.promiseAlarm(now);
       // A wake of its own, because the reconciler needs most of the 50 calls that the free plan allows for one.
       if ((this.githubHook.nextDue() ?? Infinity) <= now) {

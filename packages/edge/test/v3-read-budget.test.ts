@@ -1018,6 +1018,91 @@ it("serves a deadline that passed together with a usage tick", () =>
     expect(sql.exec("SELECT state FROM public_pages").one()).toEqual({ state: "closed" });
   }));
 
+it("comes at once for what came due after its run began", () =>
+  alarmTest(async ({ wake, advance, sql, armed }) => {
+    const app = await wake();
+    await app.alarm();
+    sql.exec(
+      "INSERT INTO public_pages(host,card,id,until_ms,state,due) VALUES('old.example.com','app','page',0,'draining',?)",
+      Date.now() + 3,
+    );
+    // The run began 3 ms too early for the page, and goes on after it came due.
+    vi.spyOn(app, "pushOfflineMachines").mockImplementationOnce(async () => advance(2000));
+    await app.alarm();
+    expect(sql.exec("SELECT state FROM public_pages").one()).toEqual({ state: "draining" });
+    expect(armed()).toBe(Date.now());
+    advance(0);
+    await app.alarm();
+    expect(sql.exec("SELECT state FROM public_pages").one()).toEqual({ state: "closed" });
+    expect(armed()).toBeGreaterThanOrEqual(Date.now() + 60_000);
+  }));
+
+it("sets no alarm at once for pages that the object itself writes now", () =>
+  alarmTest(async ({ wake, sql, armed, advance }) => {
+    const app = await wake();
+    store.putMeta(sql, "pages_dirty", "1");
+    advance(0);
+    await (app as unknown as { scheduleAlarm(due: null): Promise<void> }).scheduleAlarm(null);
+    expect(armed()).toBe(Date.now() + 60_000);
+  }));
+
+/** Work that is due, and a step of the alarm that always fails for it. */
+const failing: Record<
+  string,
+  readonly [step: string, add: (app: AlarmInstallation, sql: SqlStorage) => void]
+> = {
+  "with a fixed time": [
+    "pushOfflineMachines",
+    (_, sql) => noteMachineOffline(sql, "m0" as CardId, Date.now() - MACHINE_OFFLINE_GRACE_MS - 1),
+  ],
+  "that is always due now": [
+    "sweepDrops",
+    (app, sql) => {
+      app.reserve(Date.now());
+      sql.exec("UPDATE offline_drops SET place_id='app'");
+    },
+  ],
+};
+it.each(Object.entries(failing))("tries work %s once a minute when it always fails", (_, [step, add]) =>
+  alarmTest(async ({ wake, advance, sql, armed, drain, set }) => {
+    const app = await wake();
+    await app.alarm();
+    const fails = async () => {
+      advance(1500);
+      throw new Error("always fails");
+    };
+    const tries = vi
+      .spyOn(app as unknown as Record<string, () => Promise<void>>, step)
+      .mockImplementation(fails);
+    add(app, sql);
+    await drain();
+    const inner = app as unknown as { scheduleAlarm(due: null): Promise<void> };
+    await inner.scheduleAlarm(null);
+    const end = Date.now() + 10 * 60_000;
+    while (tries.mock.calls.length < 50 && armed() !== null && armed()! < end) {
+      advance(Math.max(0, armed()! - Date.now()));
+      await app.alarm();
+      // A request in between does not bring the next try forward.
+      const [next, writes] = [armed(), set.mock.calls.length];
+      await inner.scheduleAlarm(null);
+      expect([armed(), set.mock.calls.length]).toEqual([next, writes]);
+    }
+    expect(tries.mock.calls.length).toBeGreaterThanOrEqual(9);
+    expect(tries.mock.calls.length).toBeLessThanOrEqual(11);
+
+    // Nobody knows the last run after a restart. An alarm that is set stays, and a lost one comes once at once.
+    const writes = set.mock.calls.length;
+    await wake();
+    expect(set.mock.calls.length).toBe(writes);
+    advance(0);
+    const cold = await wake();
+    vi.spyOn(cold as unknown as Record<string, () => Promise<void>>, step).mockImplementation(fails);
+    expect(armed()).toBeLessThanOrEqual(Date.now() + 60_000);
+    await cold.alarm();
+    expect(armed()).toBeGreaterThanOrEqual(Date.now() + 60_000);
+  }),
+);
+
 it("ends a Wire that expired just before a usage tick, also while a later run is owed", () =>
   alarmTest(async ({ wake, advance, sql }) => {
     const app = await wake({ analytics: true });
