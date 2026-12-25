@@ -86,7 +86,10 @@ import {
   checkK105,
   covers,
   parseWireRequirements,
+  decodeExecOpInput,
   decodeOpInput,
+  decodeStatsOpInput,
+  isExecOpName,
   effectiveAudience,
   evaluateAnswer,
   evaluateRule,
@@ -316,6 +319,7 @@ import {
 } from "./capability-hooks.ts";
 import { OWN_SHARES, type Basis } from "./passes.ts";
 import { actionRunNeeds, actionsOf, isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
+import { decodeOr } from "./decode.ts";
 import type { HttpActionRuntime } from "./http-action.ts";
 import { isStatsOp, runStats, type StatsRuntime } from "./stats.ts";
 import { isEventOp, runEventOp, type EventRuntime } from "./event-ops.ts";
@@ -945,6 +949,10 @@ async function lookFirst(
   if (typeof jobId === "string" && store.getJob(storage.sql, jobId)?.caller === caller.memberId) return null;
   const ops = lookNeeds(graph, caller, card, now, combined);
   if (!ops.includes(name)) return null;
+  // Nobody is asked for a read that its own input stops.
+  if (isExecOpName(name)) decodeOr(() => decodeExecOpInput(name, rawInput));
+  else if (isStatsOp(name)) decodeOr(() => decodeStatsOpInput(name, rawInput));
+  else plugins.registry.prepare(name, rawInput);
   // The request ID belongs to the call that somebody sent.
   const { requestId: _id, ...rest } = plugins;
   return runOp(storage, caller, "card.look", { cardId, ops }, now, { ...rest, body: null });
@@ -1470,7 +1478,6 @@ async function run(
         }
       : {}),
     ...(requestedWire || call.op === "card.look" ? { oneUse: true } : {}),
-    ...(call.op === "card.look" ? { lasts: true } : {}),
     ...(requestedWire ? { requestedWire } : {}),
     ...(share
       ? {
@@ -1992,7 +1999,6 @@ export function gate(
     /** The op's `beforeAsk`: refuses what no approval of this call can grant, before any Ask or approval lookup. */
     beforeAsk?: (asks: boolean) => void;
     oneUse?: boolean;
-    lasts?: boolean;
     /** The op's `personPasskey` for this call. */
     personPasskey?: boolean | "asks";
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
@@ -2607,7 +2613,7 @@ async function runPrepared(
             ...(call.op.joins ? { joins: () => call.op.joins!(call.input, caller.memberId) } : {}),
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
-            ...(combined ? { found: facts, lasts: combined.partsBy !== undefined } : {}),
+            ...(combined ? { found: facts } : {}),
             ...(call.op.query ? { command: queryPage(sql, call.op.query(call.input)) } : {}),
             beforeAsk(asks) {
               call.op.beforeAsk?.(call.input, caller.memberId, asks);

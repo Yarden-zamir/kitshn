@@ -3,7 +3,7 @@ import { isLook, REQUEST_ID, refusalIn } from "@kitshn/core/client";
 import { hostname } from "node:os";
 import { Schema } from "effect";
 import { expiredLoginMessage } from "./help.ts";
-import { RefusedError, SignedOutError, fail } from "../cli-error.ts";
+import { NotApproved, RefusedError, SignedOutError, fail } from "../cli-error.ts";
 import {
   askLink,
   checkPlan,
@@ -349,7 +349,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     if (!REQUEST_ID.test(id)) return invalid();
     let shown = false;
     for (;;) {
-      if (stop.aborted) return fail("Stopped waiting. Check the request before acting again.");
+      if (stop.aborted) throw new NotApproved("Stopped waiting. Check the request before acting again.");
       const { person, view } = await read(id, stop);
       // A request names the Action itself. The first read of logs, Jobs or status asks for the hour that opens them.
       const same =
@@ -357,7 +357,8 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
         (name === "action.run" && view.op.startsWith("action.")) ||
         (isLook(name) && view.op === "card.look");
       if (!same || view.caller !== person.member) return invalid();
-      if (view.expiresAt <= Date.now()) return fail("Request expired. Check the target before acting again.");
+      if (view.expiresAt <= Date.now())
+        throw new NotApproved("Request expired. Check the target before acting again.");
       if (view.state === "ready") {
         if (!view.rows.length || view.rows.some((row) => !row.answered))
           return fail("Request is missing required answers.");
@@ -365,7 +366,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
         return;
       }
       if (view.state !== "pending")
-        return fail(`Request ${id} is ${view.state}. Check the target before acting again.`);
+        throw new NotApproved(`Request ${id} is ${view.state}. Check the target before acting again.`);
       if (!shown) {
         const names = view.rows.flatMap((row) =>
           row.kind === "approval" && !row.answered ? [row.label] : [],

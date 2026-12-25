@@ -45,6 +45,8 @@ export interface CallOptions {
    */
   readonly body?: Blob;
   readonly signal?: AbortSignal;
+  /** The time for each answer of kitshn. A wait for approvals between two of them has its own (`requestWait`). */
+  readonly limitMs?: number;
   /** Stop waiting without aborting an operation that may already have committed. */
   readonly requestWait?: {
     readonly signal?: AbortSignal | undefined;
@@ -208,8 +210,12 @@ export function opClient(
           : { "content-type": "application/octet-stream", [INPUT_HEADER]: asciiJson(json) }),
       },
       body: options.body ?? json,
-      signal: options.signal ?? null,
     } satisfies RequestInit;
+    const { limitMs, signal: stopped } = options;
+    const signalNow = () =>
+      limitMs === undefined
+        ? (stopped ?? null)
+        : AbortSignal.any([AbortSignal.timeout(limitMs), ...(stopped ? [stopped] : [])]);
     async function send(parent?: string, body = init.body): Promise<OpAnswer> {
       options.signal?.throwIfAborted();
       try {
@@ -220,10 +226,12 @@ export function opClient(
             throw new TransientHttpError("The upload connection failed.", { cause: error });
           throw error;
         };
-        const response = await fetcher(
-          url,
-          parent ? { ...init, body, headers: { ...init.headers, "x-kitshn-request-parent": parent } } : init,
-        ).catch(transportFailure);
+        const response = await fetcher(url, {
+          ...init,
+          body,
+          signal: signalNow(),
+          ...(parent ? { headers: { ...init.headers, "x-kitshn-request-parent": parent } } : {}),
+        }).catch(transportFailure);
         const AnswerError =
           response.status >= 500 || response.status === 429 ? TransientHttpError : HttpAnswerError;
         const type = response.headers.get("content-type") ?? "";
