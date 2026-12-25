@@ -42,7 +42,6 @@ export function sshKeySays(
   return login
     ? {
         says: [
-          decides(`${who} logs in elsewhere with it.`),
           ...both,
           decides(
             `With it, ${who} can log in to every server that knows this key, and do there what its owner can do. If GitHub knows it, that includes pushing code.`,
@@ -57,7 +56,6 @@ export function sshKeySays(
       }
     : {
         says: [
-          decides(`${who} signs commits and files with it.`),
           ...both,
           decides(`With it, ${who} can sign any commit, tag or file, and as many as they want in this time.`),
           decides("kitshn does not see what a signature is for, only that it is one for git or for a file."),

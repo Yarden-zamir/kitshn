@@ -7567,20 +7567,20 @@ describe("one exact thing on a machine", () => {
 
     const PAGES = {
       "ssh-auth": [
-        "logs in elsewhere",
+        "Log in elsewhere with an SSH key",
         "every server that knows this key",
         "pushing code",
         "ssh -A",
         "Only for logins",
       ],
-      sshsig: ["signs commits and files", "any commit, tag or file", "It opens no login"],
+      sshsig: ["Sign with an SSH key", "any commit, tag or file", "It opens no login"],
     } as const;
     for (const [purpose, says] of Object.entries(PAGES))
       scenario(`${purpose}: the page names the key and what it gives away`, async (f) => {
         ready(f);
         const asked = await ask(f, { purpose });
-        const { lines, undo, access } = (await f.view("jo", asked.askId!))!.decision!;
-        const text = lines.map((each) => each.text).join(" ");
+        const { headline, lines, undo, access } = (await f.view("jo", asked.askId!))!.decision!;
+        const text = [headline, ...lines.map((each) => each.text)].join(" ");
         for (const part of [...says, 'The key: "dana@macbook", as its owner named it', dana.fingerprint])
           expect(text).toContain(part);
         expect(access).toEqual({ ms: MINUTES });

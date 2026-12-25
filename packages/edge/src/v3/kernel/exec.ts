@@ -471,6 +471,8 @@ interface Plan {
   readonly check: () => void;
   /** What the page of a request with several approvals says about it, or why nobody can approve it. */
   readonly found?: (readers: readonly MemberId[]) => Found;
+  /** The title of that page, where the operation alone does not say enough. */
+  readonly headline?: string;
   /** More of that page, which says by name only what everybody sees who approves. */
   readonly inputs?: Inputs | undefined;
   /** What an approved call opens for a while, where its card alone does not say it (`OpenLook.from`). */
@@ -597,6 +599,7 @@ async function runOnce(
     /** Several people approve a terminal for an hour, and their page says what it can reach. */
     const page = {
       ...(isTerminal(plan.op) ? { after: { ...after, access: { ms: lookMs(plan.op) } } } : {}),
+      ...(plan.headline === undefined ? {} : { headline: plan.headline }),
       ...(plan.inputs
         ? { inputs: ((...of) => [...inputs(of[0], of[1]), ...plan.inputs!(...of)]) satisfies Inputs }
         : {}),
@@ -694,6 +697,14 @@ async function fromDaemon<T>(call: () => Promise<T>): Promise<T> {
 const noMachines = (name: string) =>
   new OpFailure("not-found", `No op ${name}: this kitshn takes no machines.`);
 
+/** A login and a signature are two things to give away, so the title of the page says which one it is. */
+const KEY_FOR = {
+  "ssh-auth": {
+    title: "Log in elsewhere with an SSH key",
+    ask: { text: "log in elsewhere with an SSH key of {card}" },
+  },
+  sshsig: { title: "Sign with an SSH key", ask: { text: "sign with an SSH key of {card}" } },
+};
 /**
  * One SSH key of a machine, for one purpose. The machine names the key for the page, and the caller learns of it only
  * after the approvals, or with a share that lets them sign already.
@@ -732,7 +743,8 @@ async function sshKeyPlan(
   return {
     op: "exec.ssh_key",
     requirements,
-    text: renderCardText(execOps["exec.ssh_key"].ask!, input, {}, graph, card.id),
+    text: renderCardText(KEY_FOR[purpose].ask, input, {}, graph, card.id),
+    headline: KEY_FOR[purpose].title,
     bound: { cardId, purpose, fingerprint: key?.fingerprint ?? null },
     read: false,
     lowersAccess: false,
