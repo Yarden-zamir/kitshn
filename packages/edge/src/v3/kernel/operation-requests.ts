@@ -44,6 +44,7 @@ import { askNames, heardNow, targetText } from "./ask-names.ts";
 import { heardAs, versionChanged } from "./ask-state.ts";
 import { siteState } from "./release-store.ts";
 import { newerRun } from "./first-deploy.ts";
+import type { Found } from "../plugins/contract.ts";
 import { provenBy, type Basis } from "./passes.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { hasStart } from "./starts.ts";
@@ -290,6 +291,11 @@ export type SeveralCall = Describing & {
   readonly reads?: (() => { readonly revision: string; readonly sources: string }) | undefined;
   /** Only the person who calls is asked, to verify: `Projection.window`. */
   readonly window?: true;
+  /**
+   * What the page says, for those who read it. It throws why the call cannot work. Only somebody who has to ask hears
+   * that: a call that runs on an ordinary share goes on as without combined approvals.
+   */
+  readonly finds?: ((readers: readonly MemberId[]) => Found) | undefined;
   /** The command that starts by itself after the last approval. */
   readonly run?: { readonly op: string; readonly input: unknown } | undefined;
   /** The app of a deploy. */
@@ -344,8 +350,19 @@ export function gateSeveral(
   // `before` compares the parts of the card, and only until the deploy starts.
   const reads = call.reads?.();
   const values = reads && reads.revision + " " + reads.sources;
+  let cannot: unknown;
+  const found = () => {
+    try {
+      return call.finds?.(readers);
+    } catch (error) {
+      cannot = error;
+      return undefined;
+    }
+  };
+  const facts = found();
   const said = {
     ...call,
+    ...(facts ? { found: facts } : {}),
     ...(reads ? { sources: reads.sources } : {}),
     oneUse: true,
     ...(app && bindsOf(op).untilStart ? { fields: [] } : {}),
@@ -402,6 +419,7 @@ export function gateSeveral(
         caller.repeats || caller.ask?.repeats,
       );
       if (started.state === "gone") throw new OpFailure("approval", GONE_MESSAGE);
+      if (started.state !== "direct" && cannot !== undefined) throw cannot;
       if (started.state !== "direct" && (caller.noAsk || caller.ask?.noAsk))
         throw new OpFailure("approval", NO_ASK_MESSAGE);
       return started;

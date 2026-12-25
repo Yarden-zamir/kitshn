@@ -121,6 +121,8 @@ import {
   type TunnelReport,
   validateJsonSchema,
   type JsonSchema,
+  line,
+  said,
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { signedOutAt, siteLoginApps } from "./content.ts";
@@ -134,10 +136,12 @@ import {
   PluginError,
   callOp,
   stillAllowed,
+  type Found,
   type Need,
   type Plugin,
   type PluginCaller,
 } from "../plugins/contract.ts";
+import { BEAM_OP } from "kitshn/beam";
 import { sha256Hex } from "./asks.ts";
 import { hostAccessOf } from "./deploy.ts";
 import { passesOn } from "../plugins/machine-contracts.ts";
@@ -178,6 +182,7 @@ import {
   claimsOf,
   daemonTunnels,
   exposureScopeKey,
+  ingressOf,
   type DaemonTunnel,
 } from "./hosts.ts";
 import { claimRequirements, type Claimer } from "./zones.ts";
@@ -661,6 +666,31 @@ function namedAddresses(name: string, rawInput: unknown): readonly string[] | "i
   // The daemon reads only the list, which may give up the last address.
   return hostname === undefined ? (hostnames ?? null) : "invalid";
 }
+/** What a request with several approvals says about these, and why some of them ask nobody. */
+const FOUND = {
+  [BEAM_OP]: (input: unknown): Found => {
+    // Without it, the approvals would also count for another file with this name.
+    if (!isRecord(input) || typeof input["sha256"] !== "string")
+      throw new PluginError(
+        "invalid",
+        "Name the SHA-256 of the file, so that the approvals are for this file.",
+      );
+    return {
+      says: [
+        line.decides("It goes into the inbox folder of the machine. Nothing opens it there."),
+        line.decides("kitshn does not see what is in the file."),
+      ],
+    };
+  },
+  // The approvals are for the port that is open there now. Another one on the same card is another question.
+  "localhost.stop": (_input: unknown, open: string | undefined): Found => ({
+    says: [
+      line.decides("Nobody reaches the port at its address any more. The program behind it goes on."),
+      ...(open ? [line.decides(said`Open there now: ${open}`.text)] : []),
+    ],
+  }),
+} as const;
+
 const decodePublish = Schema.decodeUnknownOption(machineOps["service.publish"].input, {
   onExcessProperty: "error",
 });
@@ -2531,6 +2561,18 @@ export class ConnectBridge {
       // K-1504: only a built-in plugin may run during a Pause, so an external plugin cannot opt out of it.
       ...(spec.lowersAccess === true && !plugin.external ? { lowersAccess: true } : {}),
       ...(spec.ask === undefined ? {} : { ask: spec.ask }),
+      ...(!plugin.external && Object.hasOwn(FOUND, name)
+        ? {
+            several: {
+              find: async () => {
+                const open = daemonTunnels(this.ctx.storage.sql, graph).find(
+                  (each) => each.cardId === cardId,
+                );
+                return FOUND[name as keyof typeof FOUND](rawInput, open && ingressOf(open.service));
+              },
+            },
+          }
+        : {}),
       passesOn: sent,
       // What a plugin of kitshn does is known here. An outside plugin cannot make its own op look harmless.
       after: () =>

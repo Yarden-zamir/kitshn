@@ -2548,6 +2548,8 @@ async function runPrepared(
     plugins.combined?.("any")?.readers(caller.memberId, requirements) != null;
   /** Combined approvals ask for this call, or it ran on them. Before this check, nothing looks at the target. */
   const asksSeveral = () => {
+    // Such as the own clipboard of the caller, which needs no share.
+    if (!call.requirements.length) return false;
     const graph = loadGraph(storage.sql);
     if (!severalOf(storage.sql, name, graph, caller, plugins)) return false;
     const { memberId, passkey } = caller;

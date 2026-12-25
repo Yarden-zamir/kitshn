@@ -51,6 +51,9 @@ import {
   PLACE_EDGE_ID,
   afterOf,
   isRecord,
+  leavesOf,
+  line,
+  utcTime,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -71,6 +74,7 @@ import {
 } from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import * as store from "../db/store.ts";
+import type { Found } from "../plugins/contract.ts";
 import { readAllNeed } from "../plugins/stores.ts";
 import { RequirementSchema, requirementsText } from "./asks.ts";
 import { checkView } from "./commit-checks.ts";
@@ -455,6 +459,8 @@ interface Plan {
   readonly session: JobSpec | null;
   /** Checks after the rule, before any write: the machine is connected, the SSH user is the daemon's. */
   readonly check: () => void;
+  /** What the page of a request with several approvals says about it, or why nobody can approve it. */
+  readonly found?: (readers: readonly MemberId[]) => Found;
   /** The writes of the call, in the transaction that uses its approval. */
   readonly write: (
     pass: PreparedPass | null,
@@ -588,7 +594,7 @@ async function runOnce(
         ((call, rule) => {
           const combined = plugins.identityRequest?.enabled() || plugins.combined?.("any");
           if (offered && combined) throw new WithoutInput();
-          return several({ ...call, beforeAsk: () => plan.check() }, rule);
+          return several({ ...call, finds: plan.found, beforeAsk: () => plan.check() }, rule);
         }),
     );
     if (answer.kind === "ask") return answer.outcome;
@@ -933,6 +939,9 @@ function planOf(
           runsOnApproval: null,
           session: null,
           check: () => {},
+          ...(op === "jobs.stop"
+            ? { found: (readers: readonly MemberId[]) => stopSays(graph, job, readers, now) }
+            : {}),
           write: () => {
             if (op === "jobs.stop") stopRun(plugins, job.id, now);
           },
@@ -1002,6 +1011,9 @@ function planOf(
               "A deploy does not stop, because its app could stay half replaced. Wait for its end.",
             );
         },
+        ...(op === "jobs.stop"
+          ? { found: (readers: readonly MemberId[]) => stopSays(graph, job, readers, now) }
+          : {}),
         write: () => {
           if (op !== "jobs.stop") return;
           sendStop = stopRun(plugins, jobId, now) || requestJobStop(sql, jobId);
@@ -1827,6 +1839,27 @@ function sessionPlan(input: SessionInput): Plan {
         ...(await input.extra(job.id as JobId)),
       };
     },
+  };
+}
+
+/**
+ * Whose work somebody wants to stop, and what stays. Whoever approves may be allowed to stop Jobs and not to read them,
+ * so the page names the Job only where all of its readers may. A Job that ended is no question for anybody.
+ */
+function stopSays(graph: Graph, job: store.Job, readers: readonly MemberId[], now: number): Found {
+  if (!ACTIVE_JOB_STATES.some((state) => state === job.state))
+    throw invalid("This Job is over already, so there is nothing to stop.");
+  const leaves = readers.flatMap((each) => [...leavesOf(graph, each)]);
+  const known = leaves.length > 0 && leaves.every((leaf) => seesJob(graph, leaf, job, now));
+  return {
+    says: (known
+      ? [
+          said`Stops the Job: ${job.summary ?? job.kind}`,
+          said`${nameOf(graph, job.caller)} started it on ${utcTime(job.createdAt)}.`,
+        ]
+      : [said`Stops the Job ${job.id}. What it does stays unnamed: not everybody here may read Jobs.`]
+    ).map(({ text }) => line.decides(text)),
+    lost: "It does not go on from there. What it did until then stays.",
   };
 }
 
