@@ -579,7 +579,9 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       }));
       const on = { targetKind: "card", targetId: placeId, level: "control", ops: null };
       await change({ id, who: people.bob, ...on, endsAt, requirements });
-      await during().finally(() => change({ id, delete: true }));
+      await during();
+      // One that ended is gone already.
+      if (endsAt === null) await change({ id, delete: true });
     }
     /** Ana and Kim approve what this command of Bob asks. Answers the ID of the request. */
     const both = (command: ReturnType<typeof cli>) =>
