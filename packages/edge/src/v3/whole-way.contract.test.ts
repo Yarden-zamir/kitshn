@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runCli, type CliIo } from "../../../kitshn/src/v3/cli.ts";
+import { connectIdentity } from "../../../kitshn/src/v3/identity.ts";
+import type { LoginTokens } from "../../../kitshn/src/v3/login.ts";
 import { door, listen } from "./door.fixture.ts";
 import { buildRelease, LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
 import { EXPECTED, RECEIVER, SiteBrowser, siteRecipe, WEBHOOK_SECRET } from "./site-page.fixture.ts";
@@ -90,6 +92,19 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
     return answer.data;
   };
 
+  /** What `kitshn login` keeps for a person once combined approvals are on. */
+  const signedIn = new Map<string, LoginTokens>();
+  /** The address of kitshn as a person knows it, with Access in front of it. */
+  const visit = (async (address: string | URL, { signal: _signal, ...init }: RequestInit = {}) => {
+    const { pathname, search } = new URL(address);
+    const headers = Object.fromEntries(new Headers(init.headers));
+    const token = headers["cf-access-token"];
+    return cloudflare.visit(pathname + search, {
+      ...init,
+      headers: { ...headers, ...(token ? { "cf-access-jwt-assertion": token } : {}) },
+    });
+  }) as typeof fetch;
+
   /** One command of the CLI in the folder of the app. */
   async function cli(email: string, ...args: string[]) {
     let said = "";
@@ -102,7 +117,7 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
         ? `${protocol.replace("s:", ":")}//127.0.0.1:${sessionPort}${pathname}${search}`
         : String(address);
     };
-    const login = {
+    const login = signedIn.get(email) ?? {
       kitshn: await cloudflare.login({ email }, cloudflare.variable("ACCESS_ADMIN_AUD")!),
       sessions: await cloudflare.login({ email }, "sessions"),
       passkey: null,
@@ -110,7 +125,7 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
     const io: CliIo = {
       env: {
         PATH: process.env["PATH"],
-        KITSHN_SERVER: kitshn,
+        KITSHN_SERVER: signedIn.has(email) ? `https://${HOST}` : kitshn,
         GITHUB_REPOSITORY: "ana/shop",
         XDG_CONFIG_HOME: join(home, "cli"),
       },
@@ -121,7 +136,10 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
       write,
       writeErr: write,
       sleep: (ms) => sleep(Math.min(ms, 500)) as Promise<void>,
-      fetch: ((address: string | URL, init?: RequestInit) => fetch(here(address), init)) as typeof fetch,
+      fetch: ((address: string | URL, init?: RequestInit) =>
+        new URL(address).origin === `https://${HOST}`
+          ? visit(address, init)
+          : fetch(here(address), init)) as typeof fetch,
       login: { read: async () => login, write: async () => "test" },
       openSocket(url, headers, events) {
         const socket = new WebSocket(here(url), { headers } as any);
@@ -561,11 +579,15 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       }));
       const on = { targetKind: "card", targetId: placeId, level: "control", ops: null };
       await change({ id, who: people.bob, ...on, endsAt, requirements });
-      await during();
-      await change({ id, delete: true });
+      await during().finally(() => change({ id, delete: true }));
     }
-    /** Ana and Kim approve what Bob asks. Answers the ID of the request. */
-    async function both() {
+    /** Ana and Kim approve what this command of Bob asks. Answers the ID of the request. */
+    const both = (command: ReturnType<typeof cli>) =>
+      Promise.race([
+        approved(),
+        command.then(({ said }) => Promise.reject<string>(new Error(`ended too early: ${said}`))),
+      ]);
+    async function approved() {
       let id = "";
       for (const email of [ANA, KIM]) {
         const { request, row } = await until("the request", async () => {
@@ -592,7 +614,7 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
     /** The first one asks. The second one opens on the same approvals. */
     async function two(name: string) {
       const first = ssh(`${name}-1`);
-      const id = await both();
+      const id = await both(first);
       await opened(`${name}-1`);
       const second = ssh(`${name}-2`);
       await opened(`${name}-2`);
@@ -600,8 +622,8 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
     }
     /** The commands on the machine end with their terminals. */
     async function closed(ends: Awaited<ReturnType<typeof ssh>>[]) {
-      for (const { name, code } of ends) {
-        expect(code).toBe(255);
+      for (const { name, code, said } of ends) {
+        expect(code, said + log).toBe(255);
         await until(`the end of ${name}`, () => !runs(name) || null);
       }
     }
@@ -629,14 +651,20 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
         state: "starting",
         blockers: [],
       });
-      const wire = { wireId: null, targetKind: "card", targetId: placeId, who: people.kim, level: "control" };
-      await op("wire.set", { ...wire, ops: null, asks: null, needsPasskey: false, endsAt: null });
       for (
         const end = Date.now() + 20_000;
         (await op("identity.status", {})).state !== "on";
         await sleep(500)
       )
         expect(Date.now(), "combined approvals are on").toBeLessThan(end);
+      const kitshn = await cloudflare.login({ email: BOB }, cloudflare.variable("ACCESS_ADMIN_AUD")!);
+      const sessions = await cloudflare.login({ email: BOB }, "sessions");
+      await sleep(1100);
+      const nothing = { read: async () => null, write: async () => "test" };
+      const identity = await connectIdentity(`https://${HOST}`, kitshn, visit, nothing as never);
+      signedIn.set(BOB, { kitshn, sessions, passkey: null, ...(identity && { identity }) });
+      const wire = { wireId: null, targetKind: "card", targetId: placeId, who: people.kim, level: "control" };
+      await op("wire.set", { ...wire, ops: null, asks: null, needsPasskey: false, endsAt: null });
     });
 
     it("opens twice, and closes when the share ends", { timeout: TIMEOUT }, async () => {
@@ -661,12 +689,12 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
         const local = await listen(free);
         free.close();
         const forward = cli(BOB, "forward", placeId, `${step.port}:${local}`);
-        const id = await both();
-        const visit = () => fetch(`http://127.0.0.1:${local}/`).then((answer) => answer.text());
-        expect(await until("the port", () => visit().catch(() => null))).toBe("x");
+        const id = await both(forward);
+        const ask = () => fetch(`http://127.0.0.1:${local}/`).then((answer) => answer.text());
+        expect(await until("the port", () => ask().catch(() => null))).toBe("x");
         await op("card.look_end", { cardId: placeId, request: id }, BOB);
         expect((await forward).code).toBe(1);
-        await expect(visit()).rejects.toThrow();
+        await expect(ask()).rejects.toThrow();
       }),
     );
 
