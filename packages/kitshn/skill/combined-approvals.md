@@ -22,7 +22,7 @@ A share with one of them works for changes of the map, for deploys, for a new ap
 - Storing a recipe without a deploy: the approvals of a deploy cover its recipe, and only in the same workflow run.
 - Going back in time with the data of a Site: a person confirms it with a passkey on the spot.
 
-**Logs, Jobs and status.** The first read of any of them asks once for all that you may read only with approvals: the logs, the Jobs and what they wrote, the problems, and the use of memory and processor. After the last approval, you get a share for exactly that. It ends by itself after an hour, and "Who has access" shows it with an end button. This works the same on the map, with `kitshn logs`, `kitshn jobs` and `kitshn stats`, and for an agent. The next read after that hour asks again. A connected client cannot ask for it.
+**Logs, Jobs and status.** The first read of any of them asks once for all that you may read only with approvals: the logs, the Jobs and what they wrote, the problems, and the use of memory and processor. After the last approval, you get a share for exactly that. It ends by itself after an hour, and "Who has access" of the app shows it. Whoever controls the app can remove it there earlier. This works the same on the map, with `kitshn logs`, `kitshn jobs` and `kitshn stats`, and for an agent. The next read after that hour asks again. A connected client cannot ask for it.
 
 If a change needs access in several places, each approver needs that access only where a share asks for their approval.
 

@@ -251,6 +251,13 @@ it("does not wait for a call that its last approval starts", async () => {
   expect(f.calls).toHaveLength(1);
   expect(f.err.join("\n")).toContain("It starts by itself after the last approval. Do not send it again.");
 });
+it("waits for the hour that opens the logs, Jobs and status, and then reads", async () => {
+  const f = fixture(pending, () => inbox({ op: "card.look", state: "ready" }), done);
+  expect(await f.run(["op", "jobs.list", '{"cardId":"app"}'])).toBe(0);
+  const other = fixture(pending, () => inbox({ op: "card.look", state: "ready" }), done);
+  expect(await other.run(["op", "room.rename", '{"roomId":"room","name":"x"}'])).not.toBe(0);
+});
+
 it("waits for an Action, whose request names the Action itself", async () => {
   const f = fixture(pending, () => inbox({ op: "action.migrate", state: "ready" }), done);
   expect(await f.run(["op", "action.run", '{"cardId":"app","action":"migrate"}'])).toBe(0);

@@ -1,5 +1,5 @@
 import { DecisionSchema, RequestView, type RequestResponse } from "../../../core/src/request-contract.ts";
-import { REQUEST_ID, refusalIn } from "@kitshn/core/client";
+import { isLook, REQUEST_ID, refusalIn } from "@kitshn/core/client";
 import { hostname } from "node:os";
 import { Schema } from "effect";
 import { expiredLoginMessage } from "./help.ts";
@@ -351,8 +351,11 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     for (;;) {
       if (stop.aborted) return fail("Stopped waiting. Check the request before acting again.");
       const { person, view } = await read(id, stop);
-      // A request names the Action itself.
-      const same = view.op === name || (name === "action.run" && view.op.startsWith("action."));
+      // A request names the Action itself. The first read of logs, Jobs or status asks for the hour that opens them.
+      const same =
+        view.op === name ||
+        (name === "action.run" && view.op.startsWith("action.")) ||
+        (isLook(name) && view.op === "card.look");
       if (!same || view.caller !== person.member) return invalid();
       if (view.expiresAt <= Date.now()) return fail("Request expired. Check the target before acting again.");
       if (view.state === "ready") {
