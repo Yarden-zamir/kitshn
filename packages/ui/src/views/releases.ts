@@ -12,7 +12,6 @@ import {
   type Graph,
   type JobState,
   type SiteReleaseState,
-  type WorkloadDriver,
 } from "@kitshn/core/client";
 import {
   FAILED_JOB_STATES,
@@ -35,14 +34,8 @@ import {
 } from "../rooms/placement.ts";
 import { APP_DOWN, APP_TEXT } from "./health.ts";
 
-const APP_DRIVERS: ReadonlySet<WorkloadDriver | null> = new Set(["compose", "cf-worker", "service"]);
-const isApp = (card: Card) => {
-  try {
-    return APP_DRIVERS.has(workloadDriver(card));
-  } catch {
-    return false;
-  }
-};
+const APP_DRIVERS: ReadonlySet<string | null> = new Set(["compose", "cf-worker", "service"]);
+const isApp = (card: Card) => APP_DRIVERS.has(workloadDriver(card));
 
 export interface LiveApp {
   readonly card: Card;

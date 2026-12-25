@@ -6517,7 +6517,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private holdsLocalPort(input: unknown): boolean {
     const id = isRecord(input) ? input["cardId"] : undefined;
     const card = typeof id === "string" ? store.getCard(this.ctx.storage.sql, id) : null;
-    return card?.capabilities.workload?.config["driver"] === "local-port";
+    return card !== null && workloadDriver(card) === "local-port";
   }
   /**
    * A daemon reported other tunnel exposures (connect.ts): daemons get their new `reach`, and the alarm runs the

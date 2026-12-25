@@ -350,6 +350,8 @@ export async function checkSiteMoves(
 
 export function moveProblem(sql: SqlStorage, card: WorkloadCard, target: string | null) {
   if (card.placeId === target) return null;
+  if (workloadDriver(card) === "unknown")
+    return "This version of kitshn does not know what runs here, so it cannot move it. Update kitshn first.";
   const edge = (target ?? PLACE_EDGE_ID) === PLACE_EDGE_ID;
   if (edge !== ((card.placeId ?? PLACE_EDGE_ID) === PLACE_EDGE_ID))
     for (const host of cardHostnames(card)) {
