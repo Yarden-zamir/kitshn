@@ -175,8 +175,17 @@ export function opClient(
   fetcher: Fetch = fetch,
   defaults: Pick<CallOptions, "passkey" | "intent"> = {},
   waitForRequest?: (name: string, id: string, signal: AbortSignal, withoutInput: boolean) => Promise<void>,
+  /** Makes a login of kitshn from one that is from before combined approvals. False: there is nothing to make. */
+  renew?: () => Promise<boolean>,
 ): OpClient {
-  async function call(name: string, input: unknown, own: CallOptions = {}): Promise<OpAnswer> {
+  const call = (name: string, input: unknown, own?: CallOptions) => attempt(name, input, own);
+  /** `renewed`: the second try of a call, with a new login. There is no third one. */
+  async function attempt(
+    name: string,
+    input: unknown,
+    own: CallOptions = {},
+    renewed = false,
+  ): Promise<OpAnswer> {
     const options = { ...defaults, ...own };
     const authHeaders = await callHeaders(
       headers,
@@ -236,6 +245,15 @@ export function opClient(
           signal: signalNow(),
           ...(parent ? { headers: { ...init.headers, "x-kitshn-request-parent": parent } } : {}),
         }).catch(transportFailure);
+        const again = async () =>
+          !renewed && !personal && !service && !oidc && !options.passkey && (await renew?.())
+            ? attempt(name, input, { ...own, requestId }, true)
+            : null;
+        // Only the refusal of a login from before says so. Nothing happened, so the same call goes once more.
+        if (response.status === 403 && response.headers.get("Kitshn-Identity") === "on") {
+          const answer = await again();
+          if (answer) return answer;
+        }
         const AnswerError =
           response.status >= 500 || response.status === 429 ? TransientHttpError : HttpAnswerError;
         const type = response.headers.get("content-type") ?? "";
@@ -274,6 +292,9 @@ export function opClient(
               identityRequest: true,
               ...(raw["withoutInput"] === true ? { withoutInput: true as const } : {}),
             };
+          // The new login finds the same request, and waits for it.
+          const answer = await again();
+          if (answer) return answer;
           if (!personal)
             return fail(
               `Somebody has to answer this, and your login is from before combined approvals were turned on. Run kitshn login, then the same command again. The request stays open: ${askLink(server, raw["askId"])}?request=1`,
