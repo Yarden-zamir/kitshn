@@ -98,6 +98,7 @@ import {
   type PluginRun,
   withoutFields,
 } from "./op.ts";
+import { openLooks } from "./looks.ts";
 import { inputsOf } from "./ask-names.ts";
 import { linkJob, requestCommand } from "./operation-requests.ts";
 import { commandPage, httpPage, stillCovered, type ShownCommand } from "./command-page.ts";
@@ -201,7 +202,12 @@ function seenBy(sql: SqlStorage, graph: Graph, caller: Caller, call: Requirement
   // A share that waits for approvals shows the card too. The gate asks for them, at the level that the call needs.
   const any = { ...call, level: "view" } as const;
   const waits = limitedShare(sql, graph, caller.memberId, [any], now, call.op ?? "") !== null;
-  if (waits && identitySwitchedOn(sql) && !asksNobody(call.op ?? "", caller)) return;
+  // The gate checks the open look itself.
+  const looks = () =>
+    openLooks(sql, now).some(
+      (look) => look.caller === caller.memberId && look.cardId === cardId && look.ops.includes(call.op ?? ""),
+    );
+  if (waits && identitySwitchedOn(sql) && (!asksNobody(call.op ?? "", caller) || looks())) return;
   const limit = limitedShare(sql, graph, caller.memberId, [call], now, call.op ?? "");
   throw new OpFailure("refused", `Refused: ${limit ?? `you hold no Wire on ${cardId}.`}`);
 }

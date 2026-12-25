@@ -22,6 +22,11 @@ export const NOT_ASKED: readonly {
       ssh-agent.sign service.publish service.apply jobs.stop`),
   },
   {
+    what: "the live logs of a Worker",
+    why: "Cloudflare keeps them open for hours, and nobody can close them",
+    ops: ops("cf-app.logs_live"),
+  },
+  {
     what: "previews",
     why: "a pull request starts them, and nobody waits there for an answer",
     ops: ops("deploy.preview_ensure deploy.preview_remove"),

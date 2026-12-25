@@ -124,6 +124,7 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "card.delete": ["delete", "deleted"],
   "card.set_place": ["move", "moved", "move a card to"],
   "card.look": ["look inside", "looked inside"],
+  "card.look_end": ["end a look inside", "ended a look inside"],
   "card.set_tags": ["change the tags of", "changed the tags of"],
   "card.set_capability": SETTINGS,
   "card.remove_capability": SETTINGS,

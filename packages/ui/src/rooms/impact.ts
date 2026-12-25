@@ -75,13 +75,16 @@ export interface GateOptions {
   readonly pauseMode?: PauseMode;
   /** Everybody who approves a Wire, where that is more than the one that the graph names. */
   readonly approvers?: Readonly<Record<string, readonly MemberId[]>> | undefined;
+  /** The open looks inside. One of the viewer covers its reads. */
+  readonly looks?: RoomsSnapshot["looks"];
 }
 export const gateOptionsOf = (
-  snapshot: Pick<RoomsSnapshot, "admin" | "pauseMode" | "approvers">,
+  snapshot: Pick<RoomsSnapshot, "admin" | "pauseMode" | "approvers" | "looks">,
 ): GateOptions => ({
   complete: snapshot.admin,
   pauseMode: snapshot.pauseMode,
   approvers: snapshot.approvers,
+  looks: snapshot.looks,
 });
 
 const isPaused = (options?: GateOptions) => options?.pauseMode !== undefined && options.pauseMode !== "off";
@@ -142,6 +145,13 @@ export function gateOf(
   if (!graph.members.has(viewer)) return relax({ kind: "deny", reason: "You are not on this map." });
   const verdict = evaluateRule(graph, { caller: viewer, passkey: false, requirements }, now);
   if (verdict.verdict === "run") return ALLOW;
+  const looks = options?.looks?.filter(({ caller, until }) => caller === viewer && until > now) ?? [];
+  if (
+    requirements.every(({ targetId, op }) =>
+      looks.some(({ cardId, ops }) => cardId === targetId && op !== null && ops.includes(op)),
+    )
+  )
+    return ALLOW;
   if (verdict.verdict === "ask") {
     if (isPaused(options)) return { kind: "deny", reason: "kitshn is paused (no new approvals)." };
     const [first] = verdict.pending;

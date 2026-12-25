@@ -23,7 +23,7 @@ import {
   type Wire,
   type WireId,
 } from "./model.ts";
-import { lookLevel, lookRequest } from "./look.ts";
+import { lookLevel } from "./look.ts";
 import type { OpInput, OpName } from "./ops.ts";
 import { rulesOf } from "./capability-rules.ts";
 import { askable, coversScope, isApprover, ruleScope } from "./rule-scope.ts";
@@ -223,10 +223,7 @@ export function coversGrant(
   return ruleScope(graph, needs, now, "defer").canRun(
     holder,
     (held) =>
-      // The approvals of a look were for one caller and one hour, so it gives nobody anything to pass on.
-      lookRequest(held.source.wireId) === null &&
-      accepts(held) &&
-      (held.endsAt === null || (grant.endsAt !== null && grant.endsAt <= held.endsAt)),
+      accepts(held) && (held.endsAt === null || (grant.endsAt !== null && grant.endsAt <= held.endsAt)),
   );
 }
 
@@ -340,6 +337,7 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
     // The rights that it opens and no other, so whoever may only read the logs with approvals can ask for them.
     case "card.look":
       return call.input.ops.map((op) => ({ ...cardTarget(call.input.cardId), level: lookLevel(op), op }));
+    case "card.look_end":
     case "card.stage_icon":
     case "card.set_data":
     case "card.set_tags":

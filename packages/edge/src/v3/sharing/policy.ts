@@ -27,7 +27,6 @@ import {
   supportsVerification,
   targetKey,
   wireLimit,
-  lookRequest,
   type MemberId,
   type PolicyWire,
   type Target,
@@ -416,10 +415,7 @@ export function prepare(
         if (!snapshot.wires.some((w) => w.who === old.who && w.id !== old.id))
           lines.push(line.final("Revoke the remaining " + holder.verifier + " credential for " + old.who));
       }
-      const look = lookRequest(old.id) !== null;
-      allow(!look || !wire, { reason: "look-stays" });
-      if (look) say(`${name(old.who)} no longer looks inside ${on(old)}.`);
-      else if (!wire) say(`${name(old.who)} loses this share: ${share(old, " on " + on(old), false)}`);
+      if (!wire) say(`${name(old.who)} loses this share: ${share(old, " on " + on(old), false)}`);
     }
     if (wire) {
       allow(wire.endsAt === null || wire.endsAt > now, { reason: "end-passed" });

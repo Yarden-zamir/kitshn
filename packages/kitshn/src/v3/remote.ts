@@ -761,10 +761,19 @@ async function finishRun(
 /** How long a command waits for its approvals, for an agent as for a person. */
 const APPROVALS_MS = 15 * 60_000;
 
+/** The data of a read that may need the approvals of several people first, for an agent as for a person. */
+export const readApproved = async (remote: Remote, name: string, input: object, options?: CallOptions) =>
+  dataOf(remote.client, name, await callApproved(remote, name, input, options));
+
 /** A call that waits until everybody approved it, says for whom, and then goes out again. A login waits in its client. */
-async function callApproved(remote: Remote, name: string, input: object): Promise<OpAnswer> {
+async function callApproved(
+  remote: Remote,
+  name: string,
+  input: object,
+  options?: CallOptions,
+): Promise<OpAnswer> {
   const { io, client } = remote;
-  const answer = await client.call(name, input);
+  const answer = await client.call(name, input, options);
   if (answer.ok || !("askId" in answer) || !answer.identityRequest) return answer;
   const send = () => client.call(name, answer.withoutInput ? withoutStdin(input) : input);
   const { data } = await pollAsk(remote, answer.askId, 0);
@@ -1701,7 +1710,7 @@ export async function jobs(
   const [cardId, jobId] = args;
   if (cardId === undefined) return usage("jobs needs a machine or a card.");
   if (command === null && jobId === undefined) {
-    const data = await callData(client, "jobs.list", { cardId });
+    const data = await readApproved(remote, "jobs.list", { cardId });
     const rows = isRecord(data) ? list(data["jobs"]) : [];
     if (flags.json) io.out(JSON.stringify(rows));
     else
@@ -1726,7 +1735,7 @@ export async function jobs(
   if (jobId === undefined) return usage(`jobs ${command} needs a Job id.`);
   switch (command) {
     case null:
-      io.out(JSON.stringify(await callData(client, "jobs.get", { cardId, jobId }), null, 2));
+      io.out(JSON.stringify(await readApproved(remote, "jobs.get", { cardId, jobId }), null, 2));
       return EXIT.ok;
     case "stop":
       await callData(client, "jobs.stop", { cardId, jobId });
@@ -1747,8 +1756,14 @@ export async function jobs(
       const stderr = stderrOf(io);
       const sleep = io.sleep ?? wait;
       let from = { out: 0, err: 0 };
-      const read = (name: string, input: object) =>
-        callData(client, name, input, flags.follow ? { signal: AbortSignal.timeout(READ_MS) } : {});
+      /** Whether a read worked: before that one, somebody may have to approve it, and that takes its time. */
+      let opened = false;
+      const read = async (name: string, input: object) => {
+        const limit = flags.follow && opened ? { signal: AbortSignal.timeout(READ_MS) } : {};
+        const data = await readApproved(remote, name, input, limit);
+        opened = true;
+        return data;
+      };
       /** The Job once it is over; null while it waits or runs. */
       const ended = async () => {
         const job = await read("jobs.get", { cardId, jobId });
@@ -2228,7 +2243,7 @@ export async function logsLive(
   // fails before the op mints a Pass or makes an Ask. Like `logsInput`, the CLI knows only the built-in kinds.
   const route = kind === "cf-app" ? null : await sessionRoute(remote);
   const key = await sessionKey();
-  const data = await callData(remote.client, name, { cardId, key: key.thumbprint });
+  const data = await readApproved(remote, name, { cardId, key: key.thumbprint });
   if (isRecord(data) && data["kind"] === "session") {
     const session = await openSession(
       remote,

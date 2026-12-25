@@ -1,51 +1,34 @@
-import { buildGraph, cardTarget, lookWireId, type CardId, type MemberId } from "@kitshn/core/client";
+import { buildGraph, type CardId, type MemberId } from "@kitshn/core/client";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { insideOf, LookInside } from "./LookInside.tsx";
+import { insideOf, LookInside, OpenLooks } from "./LookInside.tsx";
 import { demoGraph } from "./demo.ts";
-import { tierCounts } from "./AccessMatrix.tsx";
-import { WireTags } from "./MatrixDiff.tsx";
-import { hoistToParentPlan, sharedWires } from "./batch.ts";
 
 const now = Date.now();
 const input = demoGraph(now);
 const you = "you" as MemberId;
 const card = input.cards.find(({ id }) => id === "minecraft")!;
-const options = { complete: true };
+const options = { complete: true, approvers: { "w-games-you": ["dana", "sam"] as MemberId[] } };
 afterEach(() => vi.unstubAllGlobals());
 
-it("names only what the viewer has to ask for, and nothing once the share is there", () => {
+it("names only what the viewer has to ask for", () => {
   const graph = buildGraph(input);
   // `games` reaches you through a Wire that asks dana.
   const look = insideOf(graph, you, card, now, options)!;
-  expect(look.gate.approverName).toBe("dana");
+  expect(look.gate.approverName).toBe("dana and sam");
   // The share of your family shows the use and the logs already.
   expect(look.ops).toEqual(["diagnostics.read", "jobs.list", "jobs.get", "jobs.output", "actions.schedules"]);
   expect(insideOf(graph, you, graph.cards.get("riffle" as CardId)!, now, options)).toBeNull();
-  const share = {
-    id: "hour",
-    targetKind: "card",
-    targetId: card.id,
-    who: you,
-    level: "control",
-    ops: look.ops,
-    needsPasskey: false,
-    asks: null,
-    endsAt: now + 1000,
-  };
-  const open = buildGraph({ ...input, wires: [...input.wires, share as never] });
-  expect(insideOf(open, you, card, now, options)).toBeNull();
-  expect(insideOf(open, you, card, now + 2000, options)).not.toBeNull();
 });
 
 it("asks once for all of it, and only after a tap", async () => {
   const fetch = vi.fn(async (_url: string, _init: RequestInit) =>
-    Response.json({ ok: true, data: { wireId: "w", endsAt: now + 1000, changeId: "1" } }),
+    Response.json({ ok: true, data: { request: "r", endsAt: now + 1000, changeId: "1" } }),
   );
   vi.stubGlobal("fetch", fetch);
   const look = insideOf(buildGraph(input), you, card, now, options)!;
   render(<LookInside card={card} look={look} />);
-  await screen.findByText("Jobs and problems, for an hour. dana approves.");
+  await screen.findByText("Jobs and problems, for an hour. dana and sam approve.");
   expect(fetch).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Ask" }));
   await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
@@ -54,23 +37,30 @@ it("asks once for all of it, and only after a tap", async () => {
   expect(JSON.parse(body as string)).toEqual({ cardId: "minecraft", ops: look.ops });
 });
 
-it("shows as a look at the lowest tier, and goes into no Room", () => {
-  const wire = {
-    id: lookWireId("request"),
-    ...cardTarget(card.id),
-    who: you,
-    level: "control",
-    ops: ["jobs.list", "jobs.output"],
-    needsPasskey: false,
-    asks: null,
-    endsAt: now + 3_600_000,
-  } as const;
-  const graph = buildGraph({ ...input, wires: [...input.wires, wire] });
-  const { container } = render(<WireTags graph={graph} wire={wire} via={null} now={now} />);
-  expect(container.textContent).toContain("looks inside");
-  expect(container.textContent).not.toContain("ops");
-  expect(tierCounts([wire])).toBe("VIEW 1");
-  expect(JSON.stringify(hoistToParentPlan(graph, [card.id], now))).not.toContain(wire.id);
-  // Taking everything away from a selection takes it too.
-  expect(JSON.stringify(sharedWires(graph, [card.id], now))).toContain(wire.id);
+const open = (ops: readonly string[], until = now + 60_000) => ({
+  looks: [{ id: "request", caller: you, cardId: card.id, ops, until }],
+});
+
+it("opens for the viewer what the look covers, until its end, and nobody else's look does", () => {
+  const graph = buildGraph(input);
+  const { ops } = insideOf(graph, you, card, now, options)!;
+  expect(insideOf(graph, you, card, now, { ...options, ...open(ops) })).toBeNull();
+  expect(insideOf(graph, you, card, now, { ...options, ...open(["jobs.list"]) })!.ops).not.toContain(
+    "jobs.list",
+  );
+  expect(insideOf(graph, you, card, now, { ...options, ...open(ops, now) })!.ops).toEqual(ops);
+  const other = { looks: open(ops).looks.map((look) => ({ ...look, caller: "sam" as MemberId })) };
+  expect(insideOf(graph, you, card, now, { ...options, ...other })!.ops).toEqual(ops);
+});
+
+it("leaves an ordinary share with one approver its own controls", () => {
+  expect(insideOf(buildGraph(input), you, card, now, { complete: true })).toBeNull();
+});
+
+it("says who looks inside and until when, and ends it", () => {
+  const onEnd = vi.fn();
+  render(<OpenLooks looks={open(["jobs.list"]).looks} nameOf={() => "Kim"} onEnd={onEnd} />);
+  expect(screen.getByText(/Kim looks inside until \d/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "End" }));
+  expect(onEnd).toHaveBeenCalledWith("request");
 });

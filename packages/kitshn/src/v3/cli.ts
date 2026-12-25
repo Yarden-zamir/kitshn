@@ -1679,7 +1679,7 @@ async function saveRecipe(
  * The input of `<plugin>.logs` beyond `cardId`. The Worker and the daemon own the op schemas, so the CLI knows only
  * the built-ins; a custom plugin gets `{ cardId }`. Revisit when the OpRegistry lists plugin op inputs.
  */
-function logsInput(kind: string, cardId: string, tail: number, now: number): unknown {
+function logsInput(kind: string, cardId: string, tail: number, now: number): object {
   if (kind === "compose") return { cardId, tail };
   if (kind === "service") return { cardId, lines: tail };
   if (kind === "cf-app") return { cardId, text: "", from: now - 60 * 60_000, to: now };
@@ -1730,7 +1730,7 @@ async function logs(target: remote.Remote, cardId: string, kind: string, live: b
   if (live) return remote.logsLive(target, kind, cardId, (url) => followSocket(url, target.io, undefined));
   printLogs(
     target.io,
-    await callData(target.client, `${kind}.logs`, logsInput(kind, cardId, tail, Date.now())),
+    await remote.readApproved(target, `${kind}.logs`, logsInput(kind, cardId, tail, Date.now())),
   );
   return EXIT.ok;
 }
@@ -2467,13 +2467,13 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         const name = rest[0] ?? usage("stats needs a machine or a Compose card.");
         const window = windowOf(values.window);
         const kind = values.kind;
-        const target =
+        const of =
           kind === undefined
             ? await remote.statsTarget(client, name)
             : kind === "place" || kind === "compose"
               ? ({ cardId: name, kind } as const)
               : usage(`--kind takes place or compose, not ${kind}.`);
-        return await stats(client, io, target, window, values.json ?? false);
+        return await stats(target, of, window, values.json ?? false);
       }
       case "requests":
         if (!identity) return fail("Requests need a personal login. Remove service or workflow credentials.");

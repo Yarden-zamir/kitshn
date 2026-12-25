@@ -245,7 +245,6 @@ const REASONS = {
   ),
   "share-gone": says("This share is gone, or you can't see it.", "Reload access."),
   "already-shared": says("This share already exists.", null),
-  "look-stays": says("A look inside stays as it was approved.", "Remove it, or share access of its own."),
   "nothing-changed": says("This changes nothing.", null),
   "end-passed": says("The end of this share is in the past.", "Choose a later time."),
   "last-owner": says(

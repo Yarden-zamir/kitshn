@@ -722,3 +722,41 @@ it("resumes an already reserved sharing review after an unrelated revision chang
   expect(f.commits[1]).toEqual(f.commits[0]);
   expect(f.paths).toContain("status");
 });
+
+for (const [name, args, data] of [
+  ["jobs.list", ["jobs", "app", "--json"], { jobs: [] }],
+  ["compose.logs", ["logs", "app", "--plugin", "compose"], { text: "line" }],
+  ["compose.stats", ["stats", "app", "--kind", "compose", "--json"], { cardId: "app" }],
+] as const) {
+  const answer = () => Response.json({ ok: true, data });
+  it("review 971 personal login waits and continues " + name, async () => {
+    const f = fixture(pending, () => inbox({ op: "card.look", state: "ready" }), answer);
+    expect(await f.run([...args]), f.err.join(" ")).toBe(0);
+    expect(f.calls.map(({ path }) => path)).toEqual(["/op/" + name, "/api/identity/inbox", "/op/" + name]);
+    expect(f.calls.at(-1)!.headers.get("x-kitshn-request-parent")).toBe("req");
+  });
+  it("review 971 service token waits and continues " + name, async () => {
+    const approved = () =>
+      Response.json({
+        ok: true,
+        data: {
+          askId: "req",
+          op: "card.look",
+          job: null,
+          used: false,
+          state: "approved",
+          answer: { duration: "once" },
+          expiresAt,
+          nextAction: { kind: "retryExact" },
+        },
+      });
+    const f = fixture(pending, approved, approved, answer);
+    const code = await runCli([...args], { ...f.io, env: { ...f.io.env, KITSHN_TOKEN: "service:secret" } });
+    expect(code, f.calls.map(({ path }) => path).join(" ")).toBe(0);
+  });
+  it("review 971 personal login reads directly with the feature off " + name, async () => {
+    const f = fixture(answer);
+    expect(await f.run([...args]), f.err.join(" ")).toBe(0);
+    expect(f.calls.map(({ path }) => path)).toEqual(["/op/" + name]);
+  });
+}

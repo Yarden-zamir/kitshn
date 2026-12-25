@@ -126,8 +126,9 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "card.stage_icon": to("icon"),
   // Of these, only the ones that the call names (`AskSpec.fields`).
   "card.set_data": to("icon", "notes"),
-  // The share names what it opens, so another setting of the app opens nothing else.
+  // It names what it opens, so another setting of the app opens nothing else.
   "card.look": ITSELF,
+  "card.look_end": ITSELF,
   "card.set_tags": to("tags"),
   // The request does not say which capability in a form that kitshn could read again.
   "card.set_capability": to("config"),

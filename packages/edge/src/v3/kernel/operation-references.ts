@@ -41,6 +41,12 @@ export type Projection = {
   start?: { op: string; input: unknown; provenBy: string };
   /** The Job that the request started. */
   job?: string;
+  /** Who asked, where the approvals count for longer than one call (`provenBy`): another computer is somebody else. */
+  provenBy?: string;
+  /** When a look inside is over (looks.ts). */
+  until?: number;
+  /** kitshn closed what ran on that look. */
+  ended?: true;
 };
 export const isDeploy = (name: string) => deployOperations.some((op) => op === name);
 /** Sharing and the verification settings have a review of their own. This kernel keeps every other request. */
