@@ -136,6 +136,7 @@ export function standingPage(
       ),
       ...differs(sql, card, action, names),
       ...stays(names),
+      ...(action.schedule === undefined ? [] : [line.detail(`Its schedule: ${action.schedule} (UTC)`)]),
       ...lines(names, titled, sees).map(({ text }) => line.detail(text)),
       ends,
     ],

@@ -8792,6 +8792,28 @@ describe("an Action that runs by itself on the approvals of several people", () 
     expect((await f.hook("nas", "hook"))?.outcome).toBe("started");
   });
 
+  scenario(
+    "hands out the address of a webhook after approvals, and keeps no copy of its token",
+    async (f) => {
+      ready(f);
+      const { schedule: _none, ...plain } = backup;
+      await approved(f, { hook: { ...plain, trigger: "webhook" } });
+      const token = (more: object = {}) =>
+        f.op("bot", "actions.webhook_token", { cardId: "nas", action: "hook", ...more });
+      await both(f, (await token()).askId);
+      const { data } = await token();
+      expect(data.token).toMatch(/.{20}/);
+      expect(kept(f)).not.toContain(data.token);
+      // Another token is no other Action, so it still runs.
+      expect(
+        await f.op("owner", "actions.webhook_token", { cardId: "nas", action: "hook", rotate: true }),
+      ).toMatchObject({
+        ok: true,
+      });
+      expect((await f.hook("nas", "hook"))?.outcome).toBe("started");
+    },
+  );
+
   scenario("a change ends the approvals of that Action, and the others go on", async (f) => {
     const start = ready(f);
     const clean = { ...backup, title: "Clean", run: ["prune"] };

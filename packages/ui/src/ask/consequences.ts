@@ -6,6 +6,7 @@ import {
   LINE_KINDS,
   isRecord,
   commandLines,
+  nextPlainTime,
   visibleText,
   labelOf,
   storageText,
@@ -74,6 +75,14 @@ const linesOf = (decision: AskDecision, kind: AskDecision["lines"][number]["kind
 
 const isUnread = ({ kind }: AskDecision["lines"][number]) => !LINE_KINDS.includes(kind);
 
+/** Something runs later, and nobody who approves it now sees what it does then. */
+export const differsOf = (decision: AskDecision): Must => ({
+  title: "Each run can differ",
+  icon: "warn",
+  tone: "warning",
+  lines: linesOf(decision, "differs"),
+});
+
 /** What this screen has no place for, what cannot be undone, and what opens to people who did not sign in. */
 export function warningsOf(decision: AskDecision): Must[] {
   const { undo } = decision;
@@ -123,10 +132,23 @@ export const exactly = (op: string, text: string, decision: AskDecision): Must =
   };
 };
 
+/** The page says the times in UTC, because everybody reads the same one. This one is for its reader. */
+function nextFor(schedule: string, now: number): readonly string[] {
+  const at = nextPlainTime(schedule, now);
+  if (at === null) return [];
+  const text = new Date(at).toLocaleString(undefined, {
+    weekday: "long",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  return [`The next time for you · ${text}`];
+}
+
 /** The boxes of a command: what somebody can type into it, the command itself, and where it runs. */
 export function commandMusts(
-  { argv, facts, variables, input, http, query, service }: Command,
+  { argv, facts, variables, input, http, query, service, schedule }: Command,
   caller: string,
+  now = Date.now(),
 ): readonly Must[] {
   // A query has no arguments to keep apart, so it needs no quotes around it.
   const lines = query
@@ -168,6 +190,7 @@ export function commandMusts(
       icon: query ? "sliders" : "machine",
       tone: "plain",
       lines: [
+        ...(schedule === undefined ? [] : nextFor(schedule, now)),
         // Marks around a value keep text that runs from right to left inside of it.
         ...facts.map(
           ({ label, value }) => `\u2068${visibleText(label)}\u2069 · \u2068${visibleText(value)}\u2069`,

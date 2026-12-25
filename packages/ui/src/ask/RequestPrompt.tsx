@@ -18,6 +18,7 @@ import {
   commandMusts,
   changesOf,
   decisionOf,
+  differsOf,
   exactly,
   inputsOf,
   undoable,
@@ -345,6 +346,7 @@ function Review(props: RequestPromptProps) {
       musts={[
         // What a service can reach decides more than its command.
         ...(request.command?.service ? [inputsOf(decision)] : []),
+        differsOf(decision),
         ...warningsOf(decision),
         ...(request.command
           ? commandMusts(request.command, plain(namesOf(request).caller))

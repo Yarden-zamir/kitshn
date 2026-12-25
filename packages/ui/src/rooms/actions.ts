@@ -260,6 +260,14 @@ export interface ActionSchedule {
   readonly consecutiveFailures: number;
   /** Why the last run failed, with no secret in it. */
   readonly lastError: string | null;
+  /** Who approved that it runs by itself, and how that ended. None: it needs no approval. */
+  readonly approval?: ActionApproval | null;
+}
+export interface ActionApproval {
+  readonly request: string;
+  readonly at: number;
+  readonly by: readonly MemberId[];
+  readonly ended: { readonly at: number; readonly why: string; readonly by: MemberId | null } | null;
 }
 
 /** `actions.schedules` of a card. */
@@ -267,6 +275,53 @@ export type ActionSchedulesSource = (cardId: CardId, call?: ReadCall) => Promise
 
 const textOrNull = (value: unknown): string | null => (typeof value === "string" ? value : null);
 const numberOrNull = (value: unknown): number | null => (typeof value === "number" ? value : null);
+
+function approvalOf(value: unknown): ActionApproval | null {
+  if (!isRecord(value) || typeof value.request !== "string" || typeof value.at !== "number") return null;
+  const { ended } = value;
+  return {
+    request: value.request,
+    at: value.at,
+    by: Array.isArray(value.by) ? value.by.filter((id): id is MemberId => typeof id === "string") : [],
+    ended:
+      isRecord(ended) && typeof ended.at === "number"
+        ? { at: ended.at, why: String(ended.why), by: textOrNull(ended.by) as MemberId | null }
+        : null,
+  };
+}
+/** The Actions of a card as somebody wrote them, to set them up once more. kitshn adds the rest itself. */
+export const definitionsOf = (card: Card): Readonly<Record<string, unknown>> =>
+  Object.fromEntries(
+    Object.entries(card.capabilities.actions?.config ?? {}).map(([name, action]) => {
+      if (!isRecord(action)) return [name, action];
+      const { grantedBy: _by, webhookNonce: _nonce, approval: _approval, ...written } = action;
+      return [name, written];
+    }),
+  );
+
+const dayOf = (at: number) => new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "long" });
+/** Whether an Action runs by itself on approvals, or why it stopped. `nameOf`: null for somebody whom the viewer does not see. */
+export function approvalText(
+  { at, by, ended }: ActionApproval,
+  nameOf: (id: MemberId) => string | null,
+): string {
+  if (ended === null) {
+    const names = by.map(nameOf);
+    const seen = names.every((name) => name !== null) && names.length > 0;
+    const who = seen
+      ? new Intl.ListFormat("en", { type: "conjunction" }).format(names)
+      : `${by.length} ${by.length === 1 ? "person" : "people"}`;
+    return `Runs by itself, approved by ${who} on ${dayOf(at)}`;
+  }
+  const who = ended.by === null ? null : nameOf(ended.by);
+  const why =
+    ended.why === "pause"
+      ? "kitshn was paused"
+      : ended.why === "end"
+        ? `${who ?? "somebody"} ended it`
+        : "somebody lost the access that it rests on";
+  return `On ${dayOf(ended.at)}, ${why}. It does not run by itself.`;
+}
 
 /** One row as the map reads it, or null when it has no Action name. */
 const scheduleOf = (value: unknown): ActionSchedule | null =>
@@ -282,6 +337,7 @@ const scheduleOf = (value: unknown): ActionSchedule | null =>
         lastCheckedAt: numberOrNull(value.lastCheckedAt),
         consecutiveFailures: typeof value.consecutiveFailures === "number" ? value.consecutiveFailures : 0,
         lastError: textOrNull(value.lastError),
+        approval: approvalOf(value.approval),
       }
     : null;
 
