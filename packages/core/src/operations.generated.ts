@@ -2162,6 +2162,7 @@ export type AdapterOperations = {
         readonly createdBy: string | null;
         readonly createdAt: number;
       }>;
+      readonly files?: { readonly [x: string]: string };
     };
   };
   readonly "site.go_back": {
@@ -2400,6 +2401,7 @@ export type AdapterOperations = {
       readonly cardId: string;
       readonly id: string;
       readonly offset?: number;
+      readonly copy?: string;
       readonly beforeMove?: boolean;
     };
     readonly output: { readonly base64: string; readonly next: number | null };

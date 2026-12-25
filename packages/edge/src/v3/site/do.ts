@@ -1177,6 +1177,7 @@ export function cloudflareSiteBackend(
     | "cleanupUpload"
     | "uploadStats"
     | "exportSite"
+    | "exportMove"
     | "importSite"
   >;
   return {
@@ -1213,6 +1214,7 @@ export function cloudflareSiteBackend(
     deleteUpload: (id, rule, caller) => stub.cleanupUpload(id, rule, caller),
     uploadStats: () => stub.uploadStats(),
     exportSite: () => stub.exportSite(),
+    exportMove: () => stub.exportMove(),
     importSite: (snapshot) => stub.importSite(snapshot),
     live: (request, viewer) => {
       // Only the upgrade headers pass: the object trusts the viewer header, so the client's headers stay behind.

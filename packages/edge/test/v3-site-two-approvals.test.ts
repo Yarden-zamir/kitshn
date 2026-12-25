@@ -19,6 +19,7 @@ import {
 } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
+import { SiteDO } from "../src/v3/site/do.ts";
 import { RELEASE_CHANGED } from "@kitshn/core/publish";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
@@ -2622,6 +2623,317 @@ describe("settings and Site data under a share that needs two approvals", () => 
         error: { message: expect.stringContaining(says) },
       });
     expect(f.requests()).toHaveLength(before);
+  });
+
+  /** A Site with files, and what a copy of it on two approvals gave the bot. */
+  const copied = async (f: Fixture) => {
+    // The data of a Site outlives a test, so each one has its own.
+    const cardId = crypto.randomUUID();
+    putCard(f.sql, card(cardId, { roomId: "garden", capabilities: { workload: { driver: "site" } } }));
+    const active = { kv: true, uploads: { enabled: true, create: "use", read: "view" } };
+    expect(await f.op("owner", "site.configure", { cardId, active })).toMatchObject({ ok: true });
+    const add = async (id: string, body: string) =>
+      expect(
+        await f.op(
+          "owner",
+          "site.upload_add",
+          {
+            cardId,
+            id,
+            filename: `${id}.txt`,
+            contentType: "text/plain",
+            sizeBytes: body.length,
+            sha256: await sha256(body),
+            createdAt: 1,
+          },
+          body,
+        ),
+      ).toMatchObject({ ok: true });
+    await add("one", "first");
+    await add("two", "second");
+    const take = () => f.op("bot", "site.export", { cardId });
+    const asked = await take();
+    expect(asked).toMatchObject(asks);
+    await both(f, asked.askId);
+    const copy = await take();
+    expect(copy).toMatchObject({ ok: true, data: { uploads: [{ id: "one" }, { id: "two" }] } });
+    const files = copy.data.files as Record<string, string>;
+    const read = (id: string, more: object = {}, who = "bot") =>
+      f.op(who, "site.upload_read", { cardId, id, copy: files[id], ...more });
+    /** As a page of the Site does it. */
+    const remove = (id: string) =>
+      (
+        (env as unknown as V3Env).SITE_DO!.getByName(cardId) as unknown as DurableObjectStub<SiteDO>
+      ).cleanupUpload(id, "control", {
+        level: "control",
+        principalId: "owner",
+      });
+    return { cardId, add, take, asked, files, read, remove };
+  };
+  const text = (body: string) => ({ ok: true, data: { base64: btoa(body), next: null } });
+  const no = { ok: false, error: { code: "refused", message: expect.stringContaining("Nobody was asked") } };
+
+  scenario("opens both parts of a large file on the ticket of its copy", async (f) => {
+    const { cardId, add, take } = await copied(f);
+    const length = 4 * 1024 * 1024;
+    await add("three", "a".repeat(length) + "end");
+    const request = await take();
+    await both(f, request.askId);
+    const { data } = await take();
+    const read = (offset: number) =>
+      f.op("bot", "site.upload_read", { cardId, id: "three", offset, copy: data.files.three });
+    const first = await read(0);
+    expect(first.data.next).toBe(length);
+    expect(atob(first.data.base64) === "a".repeat(length)).toBe(true);
+    expect(await read(first.data.next)).toMatchObject(text("end"));
+    expect(f.requests()).toEqual(["consumed", "consumed"]);
+  });
+
+  scenario("promises no files to a share that does not reach them", async (f) => {
+    const { take } = await copied(f);
+    f.share(TWO, { ops: ["site.export"] });
+    const { askId } = await take();
+    expect(askId).toEqual(expect.any(String));
+    const { effects } = (await f.view("jo", askId!))!;
+    expect(effects.join(" ")).not.toMatch(/For a day after that|all of them/);
+    expect(effects).toContain("Files: 2 now, 11 B. The copy holds their names, not the files.");
+    await both(f, askId);
+    expect(Object.keys((await take()).data).toSorted()).toEqual(["kv", "rows", "uploads", "version"]);
+  });
+
+  scenario("says that one file can be read again for a day", async (f) => {
+    const { cardId } = await copied(f);
+    f.share(TWO, { ops: ["site.upload_read"] });
+    const read = () => f.op("bot", "site.upload_read", { cardId, id: "one" });
+    const { askId } = await read();
+    expect(askId).toEqual(expect.any(String));
+    const seen = await f.view("jo", askId!);
+    await both(f, askId);
+    expect(await read()).toMatchObject(text("first"));
+    f.advance(HOUR);
+    expect(await read()).toMatchObject(text("first"));
+    expect(seen!.effects.join(" ")).toMatch(/a day|24 hours/i);
+  });
+
+  scenario("gives one copy, and then each file in it without another request", async (f) => {
+    const { asked, files, read, take } = await copied(f);
+    expect(Object.keys(files)).toEqual(["one", "two"]);
+    for (const [id, body] of [
+      ["one", "first"],
+      ["two", "second"],
+      ["one", "first"],
+    ] as const)
+      expect(await read(id)).toMatchObject(text(body));
+    expect(f.requests()).toEqual(["consumed"]);
+    // One copy: the next one asks again.
+    expect((await take()).askId).not.toBe(asked.askId);
+  });
+
+  scenario("says how many files there are to who approves, and to nobody before", async (f) => {
+    const { add, take } = await copied(f);
+    const { askId } = await take();
+    const seen = await f.view("jo", askId!);
+    expect(seen!.effects).toContain("Files: 2 now, 11 B, all of them");
+    expect((await f.op("bot", "ask.read", { askId })).data.effects).toEqual([]);
+    // Another file changes the number, and not the request.
+    await add("three", "third");
+    expect((await take()).askId).toBe(askId);
+    await both(f, askId);
+    expect((await take()).data.uploads).toHaveLength(3);
+  });
+
+  /** The rows of the files, as going back in time or a move leaves them. */
+  const inSite = <T>(cardId: string, body: (sql: SqlStorage) => T) =>
+    runInDurableObject(
+      (env as unknown as V3Env).SITE_DO!.getByName(cardId) as unknown as DurableObjectStub<SiteDO>,
+      (_, state) => body(state.storage.sql),
+    );
+  scenario("knows the files of a copy also after going back in time", async (f) => {
+    const { cardId, add, files, read, remove, take } = await copied(f);
+    await add("gone", "early");
+    const early = await inSite(cardId, (sql) => sql.exec("SELECT * FROM uploads").toArray());
+    expect(await remove("gone")).toMatchObject({ ok: true });
+    expect(await remove("one")).toMatchObject({ ok: true });
+    await inSite(cardId, (sql) => {
+      for (const row of early.filter(({ id }) => id !== "two"))
+        sql.exec(
+          `INSERT INTO uploads VALUES (${Object.keys(row)
+            .map(() => "?")
+            .join(",")})`,
+          ...Object.values(row),
+        );
+    });
+    // The same file is back, and opens. One that was not in the copy came back too, and does not.
+    expect(await read("one")).toMatchObject(text("first"));
+    expect(await read("gone", { copy: files["one"] })).toMatchObject(no);
+    expect((await take()).askId).toBeDefined();
+  });
+
+  scenario("opens nothing while the Site is on a machine, and the same files once it is back", async (f) => {
+    const { cardId, read } = await copied(f);
+    const at = (placeId: string) => f.sql.exec("UPDATE cards SET place_id = ? WHERE id = ?", placeId, cardId);
+    putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+    at("box");
+    const away = await read("one");
+    expect(away.ok).toBe(false);
+    expect(away.askId).toBeUndefined();
+    at("place-edge");
+    expect(await read("one")).toMatchObject(text("first"));
+  });
+
+  scenario("says what to do when the day ends in the middle of a file", async (f) => {
+    const { add, take, cardId } = await copied(f);
+    await add("three", "a".repeat(4 * 1024 * 1024) + "end");
+    await both(f, (await take()).askId);
+    const { data } = await take();
+    const read = (offset: number) =>
+      f.op("bot", "site.upload_read", { cardId, id: "three", offset, copy: data.files.three });
+    const { next } = (await read(0)).data;
+    expect(next).toBeGreaterThan(0);
+    f.advance(DAY + HOUR);
+    const { error, askId } = await read(next);
+    expect(askId).toBeUndefined();
+    expect(error?.message).toContain("Send the call without copy to ask for this one file.");
+  });
+
+  scenario("opens no file of a copy for any other kind of caller", async (f) => {
+    const { cardId, files } = await copied(f);
+    const input = { cardId, id: "one", copy: files["one"] };
+    const before = f.requests().length;
+    machineOf(f);
+    for (const [kind, { who, as }] of Object.entries(CALLERS)) {
+      if (kind === "token") continue;
+      if (["oauth", "proxy_token"].includes(kind))
+        putMember(f.sql, { kind: "leaf", id: who, verifier: kind as Verifier, externalId: who, body: {} });
+      f.share(TWO, { who });
+      const answer = await (as ? f.as(as, "site.upload_read", input) : f.own(who, "site.upload_read", input));
+      expect(answer.ok, kind).toBe(false);
+    }
+    for (const more of [{ preview: true }, { plugin: { name: "x", subject: null } }]) {
+      f.share(TWO, { who: "bot" });
+      const as = { ...CALLERS.token.as, memberId: "bot", ...more };
+      expect((await f.as(as, "site.upload_read", input)).ok, JSON.stringify(more)).toBe(false);
+    }
+    expect(f.requests()).toHaveLength(before);
+    // The caller of the copy still reads it, so each answer above is about who asked.
+    expect(await f.as(CALLERS.token.as!, "site.upload_read", input)).toMatchObject(text("first"));
+  });
+
+  scenario("opens no file of a copy once another token is the agent", async (f) => {
+    const { read } = await copied(f);
+    putMember(f.sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "other-client", body: {} });
+    expect((await read("one")).ok).toBe(false);
+  });
+
+  scenario("looks at no Site before it knows that a share reaches it", async (f) => {
+    const { cardId, files } = await copied(f);
+    putRoom(f.sql, { id: "far", name: "Far", parentRoomId: null });
+    putCard(f.sql, card("foreign", { roomId: "far", capabilities: { workload: { driver: "site" } } }));
+    const looks = [
+      vi.spyOn(SiteDO.prototype, "getUpload"),
+      vi.spyOn(SiteDO.prototype, "uploadStats"),
+      vi.spyOn(SiteDO.prototype, "runQuery"),
+    ];
+    f.unshare();
+    for (const [op, more] of [
+      ["site.export", {}],
+      ["site.upload_read", { id: "one" }],
+      ["site.upload_read", { id: "one", copy: files["one"] }],
+      ["site.sql", { sql: "SELECT 1" }],
+    ] as const) {
+      const answers = [];
+      for (const id of [cardId, "foreign"]) {
+        const { error, askId } = await f.op("bot", op, { cardId: id, ...more });
+        expect(askId, op).toBeUndefined();
+        answers.push(JSON.stringify(error).replaceAll(id, "ID"));
+      }
+      expect(answers[0], op).toBe(answers[1]);
+      // As every call on a Card that is not there, whoever sends it.
+      const { error } = await f.op("bot", op, { cardId: "invented", ...more });
+      expect(error, op).toEqual({ code: "not-found", message: "No card invented" });
+    }
+    for (const look of looks) expect(look).not.toHaveBeenCalled();
+  });
+
+  const breaks: Record<string, (f: Fixture, now: Awaited<ReturnType<typeof copied>>) => Promise<Answer>> = {
+    "a file that came after the copy, also with an earlier time": async (_f, { add, files, read }) => {
+      await add("late", "later");
+      return read("late", { copy: files["one"] });
+    },
+    "another file under the ID of one that went": async (_f, { add, read, remove }) => {
+      expect(await remove("one")).toMatchObject({ ok: true });
+      await add("one", "other");
+      return read("one");
+    },
+    "another file with the ticket of the first": (_f, { files, read }) => read("two", { copy: files["one"] }),
+    "a file of another Site": async (f, { files, read }) => {
+      const other = await copied(f);
+      return read("one", { cardId: other.cardId, copy: files["one"] });
+    },
+    "a changed ticket": (_f, { files, read }) => read("one", { copy: files["one"]!.slice(0, -1) + "_" }),
+    "another person": (f, { read }) => {
+      f.grant("garden", "kim", { asks: "owner" });
+      return read("one", {}, "kim");
+    },
+    "a day later": (f, { read }) => {
+      f.advance(DAY + HOUR);
+      return read("one");
+    },
+    "a share that is gone": (f, { read }) => {
+      f.unshare();
+      return read("one");
+    },
+    "a share that needs one approval by now": (f, { read }) => {
+      f.unshare();
+      f.grant("garden", "bot", { asks: "owner" });
+      return read("one");
+    },
+    "an approver who lost their access": (f, { read }) => {
+      f.sql.exec("DELETE FROM wires WHERE id='jo'");
+      return read("one");
+    },
+    "a request that nobody approved yet": async (f, { files, read, take }) => {
+      const { askId } = await take();
+      return read("one", { copy: askId + files["one"]!.slice(files["one"]!.indexOf(".")) });
+    },
+  };
+  for (const [what, run] of Object.entries(breaks))
+    scenario(`opens no file of a copy for ${what}`, async (f) => {
+      const now = await copied(f);
+      const before = f.requests().length;
+      const answer = await run(f, now);
+      // Whoever has no share any more reads what it takes, as for any other call.
+      expect(answer).toMatchObject(
+        what === "a share that is gone" ? { ok: false, error: { code: "refused" } } : no,
+      );
+      expect(f.requests().length - before).toBeLessThanOrEqual(1);
+      expect(answer.askId).toBeUndefined();
+    });
+
+  scenario("opens no file of a copy during a pause", async (f) => {
+    const { read } = await copied(f);
+    f.pause(true);
+    expect(await read("one")).toMatchObject({ ok: false, error: { code: "paused" } });
+  });
+
+  scenario("reads one file in all its parts, and again for a day, on one request", async (f) => {
+    const { add, cardId, remove } = await copied(f);
+    await add("three", "third");
+    const read = (offset?: number) =>
+      f.op("bot", "site.upload_read", { cardId, id: "three", ...(offset === undefined ? {} : { offset }) });
+    const { askId } = await read();
+    const seen = await f.view("jo", askId!);
+    expect(seen!.effects).toEqual(expect.arrayContaining(["Name of the file: three.txt", "Size: 5 B"]));
+    await both(f, askId);
+    expect(await read()).toMatchObject(text("third"));
+    expect(await read(2)).toMatchObject(text("ird"));
+    expect(await f.op("bot", "site.upload_read", { cardId, id: "one" })).toMatchObject(asks);
+    // Another file under the same ID is another request.
+    expect(await remove("three")).toMatchObject({ ok: true });
+    await add("three", "other");
+    const next = await read();
+    expect(next).toMatchObject(asks);
+    expect(next.askId).not.toBe(askId);
   });
 
   for (const [name, on, data] of [

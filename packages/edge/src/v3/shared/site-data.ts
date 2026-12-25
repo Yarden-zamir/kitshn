@@ -1210,14 +1210,18 @@ export class SiteData {
 
   /** What a move takes along: as `exportSite`, with the key of each file. */
   exportMove(): MovingData | null {
+    if (this.exportSize() > MAX_EXPORT_BYTES) return null;
     const uploads = this.sql.all<UploadRecord>("SELECT * FROM uploads ORDER BY created_at, id").map(uploadOf);
-    const snapshot = this.exportSite();
-    return snapshot && { ...snapshot, uploads };
+    return { ...this.#content(), uploads };
   }
 
   /** Every KV key, row and upload (without bucket keys), or null when UTF-8 size exceeds `MAX_EXPORT_BYTES`. */
   exportSite(): SiteSnapshot | null {
-    if (this.exportSize() > MAX_EXPORT_BYTES) return null;
+    const all = this.exportMove();
+    return all && { ...all, uploads: all.uploads.map(({ r2Key: _r2Key, ...upload }) => upload) };
+  }
+
+  #content(): Omit<SiteSnapshot, "uploads"> {
     const kv = this.sql
       .all<{
         scope: string;
@@ -1241,13 +1245,7 @@ export class SiteData {
         const { revision: _revision, ...row } = rowOf(record);
         return row;
       });
-    const uploads = this.sql
-      .all<UploadRecord>("SELECT * FROM uploads ORDER BY created_at, id")
-      .map((record) => {
-        const { r2Key: _r2Key, ...upload } = uploadOf(record);
-        return upload;
-      });
-    return { version: 1, kv, rows, uploads };
+    return { version: 1, kv, rows };
   }
 
   /** Replaces the KV keys and the rows that the snapshot holds, all or nothing. Open pages read again. */
