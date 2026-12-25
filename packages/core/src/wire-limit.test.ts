@@ -52,7 +52,15 @@ it("has each operation in one line at most, and none that asks", () => {
       NOT_ASKED.filter(({ ops }) => ops.includes(op)),
       op,
     ).toHaveLength(1);
-  for (const op of [...mapOperations, ...deployOperations, "wire.set", "wire.delete", "identity.trust"])
+  for (const op of [
+    ...mapOperations,
+    ...deployOperations,
+    "wire.set",
+    "wire.delete",
+    "identity.trust",
+    "exec.run",
+    "action.restart",
+  ])
     expect(notAsked(op), op).toBeUndefined();
 });
 
@@ -69,9 +77,11 @@ it("shows a kind only when the level is enough for an operation that the share c
   expect(limit(TWO, { level: "control", ops: ["jobs.output"] })).toContain("reading logs and data");
   // Names that only the installation knows.
   expect(limit(TWO, { level: "view", ops: ["action.restart"] })).toBeNull();
-  expect(limit(TWO, { level: "use", ops: ["action.restart"] })).toContain(
-    "commands, Actions and connections",
+  expect(limit(TWO, { level: "control", ops: ["clipboard.other"] })).toContain(
+    "terminals and other connections",
   );
+  // A command and an Action ask.
+  expect(limit(TWO, { level: "control", ops: ["exec.run", "action.restart"] })).toBeNull();
   // One key asks by itself.
   expect(limit(TWO, { level: "control", ops: ["secrets.read.TOKEN"] })).toBeNull();
 });

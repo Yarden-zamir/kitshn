@@ -276,6 +276,8 @@ export type SeveralCall = Describing & {
   readonly reads?: (() => { readonly revision: string; readonly sources: string }) | undefined;
   /** Only the person who calls is asked, to verify: `Projection.window`. */
   readonly window?: true;
+  /** The call that its one approval starts by itself. Several approvals start nothing: the caller sends it again. */
+  readonly run?: object | undefined;
   /** The app of a deploy. */
   readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
 };
@@ -345,6 +347,8 @@ export function gateSeveral(
     },
     ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),
     ...(call.window ? { window: call.window } : {}),
+    // Only for a command: its page cannot say what it is for.
+    ...(call.command && caller.ask?.intent ? { intent: caller.ask.intent } : {}),
   });
   const projection = project();
   // Another version can go live between two calls with one ID, so a deploy is known by its plan only.
@@ -404,6 +408,7 @@ export function gateSeveral(
     canonicalJson(spec.requirements) === canonicalJson(call.requirements) &&
     spec.sources === reads?.sources &&
     // The run compares such a change of the map with what it really did.
+    canonicalJson(spec.command ?? null) === canonicalJson(projection.review.spec.command ?? null) &&
     (COMPARES_MAP.has(op) || saysOnPage(spec) === saysOnPage(projection.review.spec));
   if (!same) return again();
   if (state === "pending")
@@ -511,6 +516,16 @@ export function requestNames(sql: SqlStorage, reader: MemberId, now: number) {
       .map((key) => targetText(names, key))
       .join(", "),
   });
+}
+
+/** The command of a request as its page shows it, and why the caller asks. */
+export function requestCommand(sql: SqlStorage, id: string): Pick<RequestView, "command" | "intent"> {
+  const stored = operationReference(sql, id);
+  const { covers: _, ...command } = stored?.review.spec.command ?? { covers: "" };
+  return {
+    ...("argv" in command ? { command } : {}),
+    ...(stored?.intent ? { intent: stored.intent } : {}),
+  };
 }
 
 /** What becomes of the workflow run that waits for this request, for whoever reads it. */

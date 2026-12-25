@@ -9,6 +9,7 @@ import {
   operationKernel,
   operationSource,
   opensFor,
+  requestCommand,
   requestNames,
   requestRun,
   type OperationHooks,
@@ -183,6 +184,7 @@ export function runtimeRequests(
                 ...view,
                 names: names(view),
                 ...requestRun(s.sql, view),
+                ...requestCommand(s.sql, id),
                 ...(view.login ? { login: { ...view.login, ...opensFor(s.sql, id) } } : {}),
               },
             ]

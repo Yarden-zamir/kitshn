@@ -35,6 +35,11 @@ import {
 
 import { createRegistry } from "../src/v3/plugins/registry.ts";
 import { samples } from "../../core/src/op-samples.ts";
+import { execOps, type JobId } from "@kitshn/core";
+import { card } from "../src/v3/db/testkit.ts";
+import { UnconfirmedJobRequest, type ExecRuntime } from "../src/v3/kernel/exec.ts";
+import { commandPage } from "../src/v3/kernel/command-page.ts";
+import { requestCommand } from "../src/v3/kernel/operation-requests.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
 import { requestAdapter } from "../src/v3/requests/adapter.ts";
 import type { V3Env } from "../src/v3/worker.ts";
@@ -1201,4 +1206,265 @@ test("a named request that is about something else is refused", async (f) => {
     error: { code: "refused" },
   });
   expect(f.count("changes")).toBe(0);
+});
+
+/** A machine in the Garden, whose daemon answers as `state` says. Owner and Rita both have to approve what Sam runs. */
+function machine({ sql, hooks, run, allow, action }: Awaited<ReturnType<typeof setup>>) {
+  store.putMember(sql, {
+    id: "rita",
+    kind: "leaf",
+    verifier: "person",
+    externalId: "rita@example.com",
+    body: {},
+  });
+  store.putWire(sql, {
+    id: "rita",
+    who: "rita",
+    targetKind: "room",
+    targetId: "garden",
+    level: "control",
+    ops: null,
+    endsAt: null,
+    asks: null,
+    needsPasskey: false,
+  });
+  store.putCard(sql, card("studio", { roomId: "garden", capabilities: { place: {} } }));
+  store.putCard(sql, card("keys", { roomId: "garden" }));
+  const key = (name: string) =>
+    store.putValue(sql, { cardId: "keys", key: name, value: "sealed", encrypted: true, setAt: now } as never);
+  key("STRIPE_KEY");
+  store.putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
+  const by = (id: string) => ({ kind: "approval", memberId: member(id), self: true }) as const;
+  allow("sam", by("owner"), by("rita"));
+  const state = { online: true, lost: false, started: [] as { env?: object }[], onInject: () => {} };
+  const exec = {
+    zone: "example.com",
+    host: "home.example.com",
+    connected: () => state.online,
+    startJob: async (_place: string, _job: JobId, spec: object) => {
+      state.started.push(spec);
+      if (state.lost) throw new UnconfirmedJobRequest("no answer");
+      return { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
+    },
+    osUser: () => "shop",
+    inject: async () => {
+      state.onInject();
+      return { values: { STRIPE_KEY: "x" }, secretKeys: ["STRIPE_KEY"] };
+    },
+    holds: async () => (id: string) => deployRequests(hooks).holds(id),
+  } as unknown as ExecRuntime;
+  const call = (args: object = {}, requestId = "first") =>
+    run("sam", { exec, requestId }, {}, "exec.run", {
+      cardId: "studio",
+      argv: ["npm", "run", "db:migrate"],
+      env: { DATABASE_URL: "sensitive" },
+      secrets: ["keys"],
+      detach: true,
+      ...args,
+    });
+  const approve = (id: string, ...who: string[]) => {
+    for (const each of who) {
+      const { api, response } = action(each, id, "approve");
+      expect(api.answer(response)).toBe(true);
+    }
+  };
+  const jobs = () => sql.exec<{ state: string }>("SELECT state FROM jobs").toArray();
+  return { state, exec, call, approve, key, jobs };
+}
+
+test("a command waits for both people, runs exactly once, and asks again the next time", async (f) => {
+  const { state, call, approve, jobs } = machine(f);
+  const id = pending(await call());
+  approve(id, "owner");
+  expect(pending(await call())).toBe(id);
+  expect([state.started.length, jobs().length]).toEqual([0, 0]);
+  approve(id, "rita");
+  expect(state.started).toHaveLength(0);
+  expect(await call()).toMatchObject({ ok: true, data: { kind: "started" } });
+  // A lost reply: the same call again says that it ran, and starts nothing.
+  expect(await call()).toMatchObject({ ok: false, error: { message: expect.stringMatching("committed") } });
+  expect([state.started.length, jobs().length]).toEqual([1, 1]);
+  expect(pending(await call({}, "second"))).not.toBe(id);
+  expect(state.started).toHaveLength(1);
+});
+
+test("one approver gets the same request for a command as several", async (f) => {
+  const { state, exec, call, approve, jobs } = machine(f);
+  f.allow("sam", { kind: "approval", memberId: member("owner"), self: true });
+  const combined = () => deployRequests(f.hooks);
+  for (const [requestId, identityRequest] of [
+    ["login", f.hooks],
+    ["agent", undefined],
+  ] as const) {
+    const options = { exec, requestId, combined, identityRequest } as object;
+    const send = (how: object = { wait: true }) =>
+      f.run("sam", options, {}, "exec.run", { cardId: "studio", argv: ["ls", requestId], ...how });
+    const id = pending(await send());
+    expect(requestCommand(f.sql, id).command?.argv).toEqual(["ls", requestId]);
+    approve(id, "owner");
+    expect(await send()).toMatchObject({ ok: true, data: { kind: "done" } });
+  }
+  expect([state.started.length, jobs().length, f.count("asks")]).toEqual([2, 2, 0]);
+  // Nobody waits for this one, so its approval starts it, as before. Without combined approvals nothing changes.
+  pending(await call({}, "detached"));
+  pending(await call({ detach: false, wait: true }, "off"));
+  expect([f.count("asks"), state.started.length]).toEqual([2, 2]);
+});
+
+test("the request shows the command alone, and no value of a variable or a key", async (f) => {
+  const { call } = machine(f);
+  const id = pending(await call());
+  expect(requestCommand(f.sql, id).command).toEqual({
+    argv: ["npm", "run", "db:migrate"],
+    facts: [
+      { label: "Machine", value: "studio" },
+      { label: "As the user", value: "shop" },
+      { label: "Folder", value: "the home folder" },
+      { label: "Variables", value: "DATABASE_URL" },
+      { label: "Every key of keys", value: "STRIPE_KEY" },
+      { label: "Script", value: "It runs whatever the script is then." },
+      { label: "Goes on", value: "when the one who asked is gone" },
+    ],
+    input: "none",
+  });
+  for (const table of ["request_operation_refs", "request_parents"])
+    expect(JSON.stringify(f.sql.exec(`SELECT * FROM ${table}`).toArray())).not.toMatch(/sensitive|sealed/);
+});
+
+test("what changed before the start asks again or says why, and starts nothing", async (f) => {
+  const { state, call, approve, key, jobs } = machine(f);
+  let id = pending(await call());
+  approve(id, "owner", "rita");
+  // The store has one more key than the page showed.
+  key("NEW_KEY");
+  const next = pending(await call());
+  expect(next).not.toBe(id);
+  id = next;
+  approve(id, "owner", "rita");
+  state.online = false;
+  expect(await call()).toMatchObject({ ok: false, error: { code: "offline" } });
+  // The approvals wait for the machine.
+  state.online = true;
+  // Somebody takes the share away while the keys are read, right before the machine would start it.
+  state.onInject = () => f.sql.exec("DELETE FROM wires WHERE id='rita'");
+  expect(await call()).toMatchObject({ ok: false });
+  expect(state.started).toHaveLength(0);
+  expect(jobs().map((job) => job.state)).toEqual(["failed"]);
+});
+
+test("an Action asks for its command, and again when its app or its definition changed", async (f) => {
+  const { state, exec, approve } = machine(f);
+  const app = (activeRelease: string | null, timeoutMs = 60_000) =>
+    store.putCard(
+      f.sql,
+      card("shop", {
+        roomId: "garden",
+        placeId: "studio",
+        capabilities: {
+          workload: { driver: "compose", ...(activeRelease ? { deploy: { activeRelease } } : {}) },
+          actions: {
+            migrate: {
+              title: "Migrate",
+              level: "control",
+              service: "web",
+              run: ["npm", "run", "migrate"],
+              timeoutMs,
+            },
+          },
+        },
+      }),
+    );
+  app(null);
+  const act = (requestId: string) =>
+    f.run("sam", { exec, requestId }, {}, "action.run", {
+      cardId: "shop",
+      action: "migrate",
+      detach: true,
+    });
+  const facts = (id: string) =>
+    Object.fromEntries(requestCommand(f.sql, id).command!.facts.map(({ label, value }) => [label, value]));
+  const seen = [pending(await act("one"))];
+  expect(facts(seen[0]!)).toMatchObject({
+    Machine: "studio",
+    Service: "web",
+    Script: "It runs whatever the script is then.",
+    "Stops after": "1 minute",
+  });
+  for (const change of [() => app("v1"), () => app("v2"), () => app("v2", 120_000)]) {
+    approve(seen.at(-1)!, "owner", "rita");
+    change();
+    const next = pending(await act("one"));
+    expect(seen).not.toContain(next);
+    seen.push(next);
+  }
+  expect(facts(seen.at(-1)!)).toMatchObject({
+    Script: "It runs what this version of the app holds.",
+    "Stops after": "2 minutes",
+  });
+  expect(state.started).toHaveLength(0);
+  approve(seen.at(-1)!, "owner", "rita");
+  expect(await act("one")).toMatchObject({ ok: true, data: { kind: "started" } });
+  expect(await act("one")).toMatchObject({ ok: false });
+  expect(state.started).toHaveLength(1);
+});
+
+test("nobody is asked for a command on a machine that is offline", async (f) => {
+  const { state, call } = machine(f);
+  state.online = false;
+  expect(await call()).toMatchObject({ ok: false, error: { code: "offline" } });
+  expect(f.count("request_parents")).toBe(0);
+});
+
+test("a machine that gives no answer gets no second start", async (f) => {
+  const { state, call, approve, jobs } = machine(f);
+  const id = pending(await call());
+  approve(id, "owner", "rita");
+  state.lost = true;
+  expect(await call()).toMatchObject({ ok: false, error: { unconfirmed: true } });
+  state.lost = false;
+  expect(await call()).toMatchObject({ ok: false });
+  expect([state.started.length, jobs().length]).toEqual([1, 1]);
+});
+
+test("each input of a command changes what its request shows", async ({ sql }) => {
+  const at = {
+    machine: "studio",
+    user: "shop",
+    folder: null,
+    home: "home",
+    version: null,
+  } as unknown as Parameters<typeof commandPage>[4];
+  const names = askNames(sql, loadGraph(sql), member("owner"), now, member("sam"));
+  type Input = Parameters<typeof commandPage>[3] & { argv: string[]; env: Record<string, string> };
+  const page = ({ argv, env, ...rest }: Input) =>
+    JSON.stringify(
+      commandPage(sql, argv, Object.keys(env), rest, {
+        ...at,
+        folder: rest.cwd,
+        notify: rest.notify ? "always" : "never",
+      })(names),
+    );
+  const base: Input = { argv: ["ls"], env: {}, cwd: null, secrets: [], stdin: false };
+  const other: Record<string, unknown> = {
+    argv: ["ls", "-a"],
+    env: { A: "1" },
+    cwd: "/app",
+    secrets: ["apple"],
+    stdin: true,
+    wait: true,
+    timeoutMs: 5000,
+    detach: true,
+    notify: true,
+  };
+  // The card is the machine of the page. The key belongs to one Session, and its Pass binds it.
+  const elsewhere = ["cardId", "key"];
+  for (const op of ["exec.run", "action.run"] as const)
+    for (const field of Object.keys(execOps[op].input.fields)) {
+      // An Action has these in its definition, or they are part of its command line.
+      if (elsewhere.includes(field) || ["action", "params"].includes(field)) continue;
+      expect(other, field).toHaveProperty(field);
+      // Only a run that waits has this limit.
+      const from = field === "timeoutMs" ? { ...base, wait: true } : base;
+      expect(page({ ...from, [field]: other[field] }), field).not.toBe(page(from));
+    }
 });

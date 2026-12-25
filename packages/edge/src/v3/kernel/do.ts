@@ -811,15 +811,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** Made with the plugins, before any machine connects. */
   private release: ReturnType<typeof releasePlugin> | undefined;
 
-  /** null while combined approvals are off, or no share needs them. */
-  private combined() {
-    const runtime = requiresPolicyReader(this.ctx.storage.sql) ? this.identityRuntime() : null;
+  /** null while combined approvals are off, or no share needs them (`any`: also then). */
+  private combined(any?: "any") {
+    const runtime = any || requiresPolicyReader(this.ctx.storage.sql) ? this.identityRuntime() : null;
     const policy = runtime?.bindings.runtime;
     return runtime && policy?.enabled() ? { runtime, hooks: operations(runtime.sessions, policy) } : null;
   }
   /** Combined approvals for a deploy, whoever starts it. */
-  private deployRequests(): DeployRequests | null {
-    const combined = this.combined();
+  private deployRequests(any?: "any"): DeployRequests | null {
+    const combined = this.combined(any);
     if (!combined) return null;
     const { runtime, hooks } = combined;
     const requests = deployRequests(hooks);
@@ -1867,6 +1867,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * The values of the stores that a process gets (`--secrets`), through `secrets.inject` as the caller, so the preview
    * rules of the stores apply. The one rule ran on the call already.
    */
+  /** Whether what runs on a used request may go on. Null requests: combined approvals are off, so nothing does. */
+  private async requestHolds() {
+    const requests = this.deployRequests("any");
+    await requests?.prepare();
+    return (id: string) => requests?.holds(id) === true;
+  }
+
   private async injectStores(
     caller: { readonly memberId: MemberId; readonly preview: boolean },
     stores: readonly CardId[],
@@ -2094,6 +2101,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       update: (placeId) => bridge.update(placeId, Date.now()),
       closeForUpdate: (placeId, jobIds) => bridge.closeForUpdate(placeId, jobIds),
       inject: (caller, stores) => this.injectStores(caller, stores),
+      holds: () => this.requestHolds(),
       sshCertificate:
         this.secretsKey() === null
           ? null
@@ -3443,6 +3451,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                     Date.now(),
                     {
                       inject: (caller, stores) => this.injectStores(caller, stores),
+                      holds: () => this.requestHolds(),
                       goesOn: async (job, { start: approved, passkey }) => {
                         const { sql } = this.ctx.storage;
                         const requests = this.deployRequests();
@@ -3460,6 +3469,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                     },
                     protocol,
                   ),
+                holds: (id) => {
+                  try {
+                    return this.deployRequests("any")?.holds(id) === true;
+                  } catch (error) {
+                    // It could not find out, and the next change asks again. A guess would close a Session that may run.
+                    console.error("v3 request of a Session not checked", error);
+                    return true;
+                  }
+                },
                 sshCaPublicKey: async () => {
                   const ca = await this.sshCa();
                   return ca === null ? null : caPublicLine(ca);
@@ -6408,7 +6426,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       registry,
       off: this.offOnce,
       turns: this.turns,
-      combined: () => this.deployRequests(),
+      combined: (any) => this.deployRequests(any),
       body,
       publish: (events) => this.publish(events),
       machineStatus: (placeId) => this.machineStatus(placeId),

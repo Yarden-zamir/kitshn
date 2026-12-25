@@ -280,6 +280,7 @@ import {
 } from "./version-lines.ts";
 import { beginStart, findStart, startHandle, startOf, stillOpen, type StartRow } from "./starts.ts";
 import { digest } from "../identity/session.ts";
+import type { ShownCommand } from "./command-page.ts";
 import {
   cardTitle,
   combinedRequirements,
@@ -651,8 +652,8 @@ export interface PluginRun {
   readonly off?: readonly PluginOff[];
   /** The last deploy of each card that runs now, so two of them never go live at once (`inTurn`). */
   readonly turns?: Map<string, Promise<unknown>>;
-  /** Combined approvals for an op with `starts`. null while they are off, or no share of this kitshn needs them. */
-  readonly combined?: () => DeployRequests | null;
+  /** Combined approvals for a call without a login. null while they are off, or no share needs them (`any`: also then). */
+  readonly combined?: (any?: "any") => DeployRequests | null;
   /** The raw body of a `body: "bytes"` op, else null. */
   readonly body: ReadableStream<Uint8Array> | null;
   /** Pushes `job.updated` events while the op still runs. */
@@ -1464,7 +1465,7 @@ async function run(
           paused,
           now,
           plugins.command,
-          asks ? severalOf(call.op, graph, caller, plugins) : null,
+          asks ? severalOf(sql, call.op, graph, caller, plugins) : null,
         );
   if (gated.kind === "ask") return gated.outcome;
   check(gated.id !== null);
@@ -1769,7 +1770,8 @@ function ordinaryWaits(sql: SqlStorage, caller: Caller, { op, hash }: SeveralCal
 
 type Rule = ReturnType<typeof askableVerdict>;
 /** Combined approvals, for a call that the ordinary rule does not simply run. null: they do not serve this caller. */
-function severalOf(
+export function severalOf(
+  sql: SqlStorage,
   op: string,
   graph: Graph,
   caller: Caller,
@@ -1777,14 +1779,20 @@ function severalOf(
 ) {
   if (command?.legacyAsk() || notAsked(op)) return null;
   const isMissing = (rule: Rule) => rule.verdict === "refuse" && rule.reason === "missing";
+  // A command shows the same page for one approver as for several. What stays with the ordinary Ask: a request that
+  // exists, a command that its approval starts (K-1780), and a passkey that only a login of the page could renew.
+  const oneAsks = (call: SeveralCall, rule: Rule) => {
+    if (rule.verdict !== "ask" || !call.command || call.run || ordinaryWaits(sql, caller, call)) return null;
+    const asker = { caller: caller.memberId, passkey: false, requirements: call.requirements };
+    return login || evaluateRule(graph, asker, Date.now()).verdict === "ask" ? combined?.("any") : null;
+  };
   // The page of a login verifies people in place, also whoever gives the only approval.
   if (login) {
-    const { sql } = login.sessions;
     const verifies = () =>
       hasCombinedWires(graph) || trustSettings(sql).defaultAgeMs !== INITIAL_VERIFICATION_AGE_MS;
     // A request that exists is answered where it was made. Only a new one chooses.
     const keeps = (call: SeveralCall, rule: Rule) => {
-      if (isMissing(rule) || command?.asked) return true;
+      if (isMissing(rule) || command?.asked || oneAsks(call, rule)) return true;
       if (isMapOperation(op) && verifies()) return !ordinaryWaits(sql, caller, call);
       return severalWaits(login, caller, call);
     };
@@ -1797,7 +1805,7 @@ function severalOf(
   return (call: SeveralCall, rule: Rule) =>
     isMissing(rule) && !("passkeyHelps" in rule && rule.passkeyHelps)
       ? (combined?.()?.gate(caller, call, command) ?? null)
-      : null;
+      : (oneAsks(call, rule)?.gate(caller, call, command) ?? null);
 }
 
 /**
@@ -1850,6 +1858,7 @@ export function gate(
     memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
     /** K-1780: the call that an approval of a new Ask starts (exec.ts). */
     run?: ApprovedRun;
+    command?: Describing["command"];
   },
   paused: boolean,
   now: number,
@@ -2407,7 +2416,7 @@ async function runPrepared(
           paused,
           now,
           plugins.command,
-          !call.op.starts || deploy?.plan ? severalOf(name, graph, caller, plugins) : null,
+          !call.op.starts || deploy?.plan ? severalOf(sql, name, graph, caller, plugins) : null,
         );
   if (gated.kind === "ask") return gated.outcome;
   // The caller could not deploy when this call came.
@@ -2861,6 +2870,8 @@ export interface Describing {
   lines?: readonly AskLine[];
   /** What the call sends (`inputsOf`). A deploy says it in a screen of its own. */
   inputs?: Inputs;
+  /** A command, apart from the words around it. */
+  command?: ((names: AskNames) => ShownCommand) | undefined;
   spots?: readonly AskSpot[];
   /** `text` for several readers, in the names that all of them may see. */
   named?: (names: AskNames) => string;
@@ -2941,6 +2952,7 @@ export function describeAsk(
     text: named ? named(names) : (ask.text as string),
     ...(ask.spots === undefined || named ? {} : { spots: ask.spots }),
     ...(ask.inputs === undefined ? {} : { inputs: true }),
+    ...(ask.command === undefined ? {} : { command: ask.command(names) }),
     requirements: ask.requirements,
     pending: [],
     usedAt: null,

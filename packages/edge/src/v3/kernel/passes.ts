@@ -57,6 +57,8 @@ const SessionGate = Schema.Struct({
    * nothing that a computer opened stays open after another one takes its place, or after it was cut off (`machines/one-computer`).
    */
   machineClient: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** The request of combined approvals that this Session runs on. It answers for the rule, as long as it holds. */
+  request: Schema.optionalKey(Schema.String),
   approval: Schema.optionalKey(
     Schema.Struct({
       by: Schema.String,
@@ -250,12 +252,16 @@ export function storePass(
 export const BUNDLE_FILES_UPDATE =
   "This machine cannot check yet that the approved files and variables arrive. Update kitshn on it, then deploy again.";
 
+/** Whether a used request of combined approvals still has its shares and approvers. */
+export type Holds = (request: string) => boolean;
+
 /** What the redeem needs besides the store: the store values of a caller, through `secrets.inject`. */
 export interface RedeemDeps {
   readonly inject: (
     caller: { readonly memberId: MemberId; readonly preview: boolean },
     stores: readonly CardId[],
   ) => Promise<StoreEnv>;
+  readonly holds: () => Promise<Holds>;
   /** For the Pass of a deploy that started: whether it still goes on, asked again right before the Session opens. */
   readonly goesOn: (
     jobId: string,
@@ -308,11 +314,12 @@ export async function redeemPass(
   )
     return refuse(BUNDLE_FILES_UPDATE);
   const { start, passkey } = context;
+  const holds = context.request === undefined ? () => false : await deps.holds();
   const goesOn = start === undefined ? () => true : await deps.goesOn(pass.jobId, { start, passkey });
   /** The Job of the Pass while the Pause, the rule and the state of the Job let the Session open, else why not. */
   const check = (graph: Graph): store.Job | string => {
     if (pauseModeOf(sql) !== "off") return "kitshn is paused, so it opens no Session.";
-    if (!gatePasses(graph, context, now)) return "The Wire of this Session is gone.";
+    if (!gatePasses(graph, context, now, holds)) return "The Wire of this Session is gone.";
     if (!goesOn()) return "This deploy no longer goes on. Run the same command again.";
     const job = store.getJob(sql, pass.jobId);
     if (job === null || !(ACTIVE_JOB_STATES as readonly string[]).includes(job.state))
@@ -375,11 +382,12 @@ export async function redeemPass(
  * Whether the rule still lets the caller of a Session through: an Ask approved at the call counts, a refusal not. A
  * caller, card or Room of the gate that is gone counts as a refusal, so this never throws. So does another computer.
  */
-export function gatePasses(graph: Graph, gate: SessionGate, now: number): boolean {
+export function gatePasses(graph: Graph, gate: SessionGate, now: number, holds: Holds): boolean {
   if (!graph.members.has(gate.caller as MemberId)) return false;
   if (gate.machineClient !== undefined && gate.machineClient !== machineClientOf(graph, gate.caller))
     return false;
   if (gate.requirements.length === 0 || gate.start) return true;
+  if (gate.request !== undefined) return holds(gate.request);
   try {
     const request = {
       caller: gate.caller as MemberId,
@@ -422,7 +430,7 @@ export function gatePasses(graph: Graph, gate: SessionGate, now: number): boolea
 }
 
 /** The active Jobs of which a Session no longer passes the rule, so their Sessions close (`sessions-close`). */
-export function revokedJobs(sql: SqlStorage, graph: Graph, now: number): Map<CardId, JobId[]> {
+export function revokedJobs(sql: SqlStorage, graph: Graph, now: number, holds: Holds): Map<CardId, JobId[]> {
   const byPlace = new Map<CardId, JobId[]>();
   const rows = sql
     .exec<{ id: string }>(
@@ -433,7 +441,7 @@ export function revokedJobs(sql: SqlStorage, graph: Graph, now: number): Map<Car
   for (const { id } of rows) {
     const job = store.getJob(sql, id);
     if (job === null || job.placeId === null) continue;
-    if (sessionsOf(job.progress).every((gate) => gatePasses(graph, gate, now))) continue;
+    if (sessionsOf(job.progress).every((gate) => gatePasses(graph, gate, now, holds))) continue;
     const placeId = job.placeId as CardId;
     byPlace.set(placeId, [...(byPlace.get(placeId) ?? []), job.id as JobId]);
   }
@@ -444,12 +452,18 @@ export function revokedJobs(sql: SqlStorage, graph: Graph, now: number): Map<Car
  * A6: after `sessions-close` of these Jobs reached their daemon, their Sessions are gone, so the gates that the rule
  * refuses leave `progress.sessions`. A Job whose daemon did not get it keeps them, so its reconnect closes them.
  */
-export function dropRevokedGates(sql: SqlStorage, graph: Graph, now: number, jobIds: readonly JobId[]): void {
+export function dropRevokedGates(
+  sql: SqlStorage,
+  graph: Graph,
+  now: number,
+  jobIds: readonly JobId[],
+  holds: Holds,
+): void {
   for (const jobId of jobIds) {
     const job = store.getJob(sql, jobId);
     if (job === null) continue;
     const sessions = sessionsOf(job.progress);
-    const kept = sessions.filter((gate) => gatePasses(graph, gate, now));
+    const kept = sessions.filter((gate) => gatePasses(graph, gate, now, holds));
     if (kept.length === sessions.length) continue;
     store.putJob(sql, {
       ...job,

@@ -3,6 +3,8 @@
 // itself, declared in `@kitshn/core` (exec-ops.ts), and they pass the same rule, Pause and Ask lifecycle as every op.
 // An op that moves bytes answers a Pass (passes.ts): the daemon runs a Job only from a spec that the Worker stored.
 import {
+  type AskNames,
+  notAsked,
   askText,
   type AskText,
   ACTION_NAME,
@@ -72,6 +74,7 @@ import { decodeOr } from "./decode.ts";
 import { executionContext, jobAudience, runOfJob, type Broadcast } from "./events.ts";
 import { httpActionGrants, runHttpCheck, type HttpActionRuntime } from "./http-action.ts";
 import { loadGraph, nameOf } from "./graph.ts";
+import { identitySwitchedOn } from "./identity-switch.ts";
 import { limitedShare } from "./limited-share.ts";
 import { notifyTargets } from "./parity.ts";
 import { unattendedGraph } from "./unattended.ts";
@@ -86,16 +89,19 @@ import {
   siteButtonRefusal,
   type Caller,
   type OpOutcome,
+  severalOf,
   type PluginRun,
   withoutFields,
 } from "./op.ts";
 import { inputsOf } from "./ask-names.ts";
+import { commandPage, type ShownCommand } from "./command-page.ts";
 import {
   preparePass,
   processEnv,
   sessionUrls,
   storePass,
   type PreparedPass,
+  type Holds,
   type RedeemDeps,
   type SessionHosts,
 } from "./passes.ts";
@@ -117,7 +123,7 @@ const PER_CALL_FIELDS = ["key", "sshPublicKey"];
 export const JOBS_LIST_MAX = 50;
 
 /** What the exec ops need from the Durable Object: the daemons, the stores and the SSH CA. */
-export interface ExecRuntime extends SessionHosts, Pick<RedeemDeps, "inject"> {
+export interface ExecRuntime extends SessionHosts, Pick<RedeemDeps, "inject" | "holds"> {
   /** Whether a daemon of the place is connected now. */
   readonly connected: (placeId: CardId) => boolean;
   /** `job-start`: resolves with the `result` data of the daemon (`WaitResult` with `wait`). */
@@ -178,6 +184,10 @@ function existingCard(graph: Graph, cardId: CardId): Card {
 function seenBy(sql: SqlStorage, graph: Graph, caller: Caller, call: Requirement, now: number): void {
   const cardId = call.targetId as CardId;
   if (seesCard(graph, caller.memberId, cardId, now)) return;
+  // A share that waits for approvals shows the card too. The gate asks for them, at the level that the call needs.
+  const any = { ...call, level: "view" } as const;
+  const waits = limitedShare(sql, graph, caller.memberId, [any], now, call.op ?? "") !== null;
+  if (waits && identitySwitchedOn(sql) && !notAsked(call.op ?? "")) return;
   const limit = limitedShare(sql, graph, caller.memberId, [call], now, call.op ?? "");
   throw new OpFailure("refused", `Refused: ${limit ?? `you hold no Wire on ${cardId}.`}`);
 }
@@ -420,7 +430,15 @@ interface Plan {
   /** Checks after the rule, before any write: the machine is connected, the SSH user is the daemon's. */
   readonly check: () => void;
   /** The writes of the call, in the transaction that uses its approval. */
-  readonly write: (pass: PreparedPass | null, approved?: boolean, approvalId?: AskId) => void;
+  readonly write: (
+    pass: PreparedPass | null,
+    approved?: boolean,
+    approvalId?: AskId,
+    /** The used request of combined approvals. */
+    request?: string,
+  ) => void;
+  /** The command and all that decides how it runs, as a page shows it. An `http` Action has none. */
+  readonly command?: (names: AskNames) => ShownCommand;
   /** After the write: what the call answers. It may wait for the daemon. */
   readonly finish: () => Promise<unknown>;
 }
@@ -493,6 +511,7 @@ export async function runExec(
             passkey: caller.passkey,
             preview: caller.preview,
           };
+    const several = severalOf(sql, plan.op, graph, caller, plugins);
     const answer = gate(
       storage,
       graph,
@@ -510,11 +529,13 @@ export async function runExec(
           bound,
         ),
         ...(run === undefined ? {} : { run }),
+        ...(plan.command === undefined ? {} : { command: plan.command }),
       },
       paused,
       now,
       // A private Session binds its per-call key in the Pass, outside the Ask.
       plan.session === null ? command : undefined,
+      several && ((call, rule) => several({ ...call, beforeAsk: () => plan.check() }, rule)),
     );
     if (answer.kind === "ask") return answer.outcome;
     gated = answer;
@@ -523,11 +544,12 @@ export async function runExec(
   const approval = gated?.approval ?? null;
   storage.transactionSync(() => {
     gated?.use(now);
-    command?.dispatch(approval?.id);
+    command?.dispatch(gated?.id ?? undefined);
     plan.write(
       pass,
       approval !== null || approved !== null,
       approved?.askId ?? (approval?.id as AskId | undefined),
+      approval === null ? (gated?.id ?? undefined) : undefined,
     );
   });
   try {
@@ -615,6 +637,14 @@ function planOf(
             : {}),
         }),
         bound: input,
+        command: commandPage(sql, input.argv, Object.keys(input.env).sort(), input, {
+          machine: card.id,
+          user: runtime.osUser(card.id),
+          folder: input.cwd,
+          home: "the home folder",
+          version: null,
+          notify: notifyOf(input.notify, undefined),
+        }),
         summary: input.argv[0] ?? op,
         now,
         runtime,
@@ -999,6 +1029,7 @@ function actionPlan(
     supervised: workloadDriver(card) === "service",
     cwd: input.cwd,
   };
+  const deploy = capabilityConfig(card, "workload")?.["deploy"];
   const plan = launchPlan({
     sql,
     caller,
@@ -1023,6 +1054,16 @@ function actionPlan(
     requirements,
     text,
     bound: requested,
+    command: commandPage(sql, built.argv, [], input, {
+      machine: machineOf(card),
+      user: runtime.osUser(machineOf(card)),
+      service: runsAt.service,
+      folder: runsAt.cwd,
+      home: runsAt.supervised ? "the folder of the app" : "its own folder",
+      version: deploy === undefined ? null : canonicalJson(deploy),
+      limit: action.timeoutMs,
+      notify: notifyOf(requested.notify, action.notify),
+    }),
     summary: op,
     actionName,
     now,
@@ -1329,6 +1370,7 @@ function dispatchAllowed(
   },
   caller: JobCaller,
   approved = false,
+  request?: { readonly id: string; readonly holds: Holds },
 ): boolean {
   const { sql, card, requirements } = input;
   if (pauseModeOf(sql) !== "off") return false;
@@ -1338,6 +1380,7 @@ function dispatchAllowed(
   const name = input.name ?? input.actionName;
   if (name !== undefined && canonicalJson(actionsOf(fresh)[name]) !== canonicalJson(actionsOf(card)[name]))
     return false;
+  if (request) return request.holds(request.id);
   const verdict = evaluateRule(
     graph,
     { caller: caller.memberId, passkey: caller.passkey, requirements },
@@ -1374,6 +1417,8 @@ interface LaunchInput {
   readonly text: AskText;
   readonly bound: unknown;
   readonly summary: string;
+  /** Missing for a run that nobody can ask for, such as one of a schedule. */
+  readonly command?: Plan["command"] | undefined;
   /** The Action of an `action` Job. */
   readonly actionName?: string;
   readonly now: number;
@@ -1422,6 +1467,7 @@ function launchPlan(input: LaunchInput): Plan {
     return sessionPlan({
       sql,
       caller,
+      command: input.command,
       op: input.op,
       kind: input.kind,
       card: input.card,
@@ -1457,6 +1503,7 @@ function launchPlan(input: LaunchInput): Plan {
   });
   const jobId = job.id as JobId;
   let approved = false;
+  let request: string | undefined;
   const wait =
     options.wait === true
       ? { timeoutMs: options.timeoutMs ?? WAIT_TIMEOUT_MS, maxBytes: WAIT_OUTPUT_MAX_BYTES }
@@ -1474,12 +1521,14 @@ function launchPlan(input: LaunchInput): Plan {
         ? { placeId }
         : null,
     session: null,
+    ...(input.command ? { command: input.command } : {}),
     check: () => {
       if (!runtime.connected(placeId)) throw offline(placeId);
       checkOverlap();
     },
-    write: (_pass, usedApproval = false, approvalId) => {
+    write: (_pass, usedApproval = false, approvalId, used) => {
       approved = usedApproval;
+      request = used;
       store.putJob(sql, job);
       // Save the link atomically. Only the acknowledgement below proves dispatch.
       if (approvalId && options.detach)
@@ -1500,13 +1549,14 @@ function launchPlan(input: LaunchInput): Plan {
           options.secrets.length === 0
             ? { values: {}, secretKeys: [] }
             : await runtime.inject({ memberId: caller.memberId, preview: caller.preview }, options.secrets);
+        const holds = request === undefined ? null : await runtime.holds();
         const current = store.getJob(sql, jobId);
         if (
           !current ||
           current.state !== "queued" ||
           current.placeId !== placeId ||
           jobExecution(current).state === "stopping" ||
-          !dispatchAllowed(input, caller, approved)
+          !dispatchAllowed(input, caller, approved, holds ? { id: request!, holds } : undefined)
         )
           throw new OpFailure("refused", "The Job, Action or authority changed before dispatch.");
         const { env, secretKeys } = processEnv(input.spec, injected);
@@ -1571,6 +1621,7 @@ interface SessionInput {
   readonly bound: unknown;
   readonly summary: string;
   readonly keyThumbprint: string;
+  readonly command?: Plan["command"] | undefined;
   readonly stores?: readonly CardId[];
   readonly notify?: ActionNotify;
   /** The Action of an `action` Job. */
@@ -1620,12 +1671,13 @@ function sessionPlan(input: SessionInput): Plan {
     read: false,
     lowersAccess: false,
     runsOnApproval: null,
+    ...(input.command ? { command: input.command } : {}),
     session: input.spec,
     check: () => {
       if (!runtime.connected(placeId)) throw offline(placeId);
       input.check();
     },
-    write: (pass, _approved, approvalId) => {
+    write: (pass, _approved, approvalId, request) => {
       if (pass === null) throw new Error("A session call needs its prepared Pass");
       if (input.job === null) {
         store.putJob(sql, job);
@@ -1649,6 +1701,7 @@ function sessionPlan(input: SessionInput): Plan {
             passkey: caller.passkey,
             stores: input.stores ?? [],
             preview: caller.preview,
+            ...(request === undefined ? {} : { request }),
           },
         },
         urls(pass.passId),

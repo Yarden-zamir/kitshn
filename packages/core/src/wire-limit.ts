@@ -15,9 +15,9 @@ export const NOT_ASKED: readonly {
   readonly ops: readonly string[];
 }[] = [
   {
-    what: "commands, Actions and connections",
+    what: "terminals and other connections",
     why: "no request can show what happens in them",
-    ops: ops(`exec.* action.* jobs.attach ports.connect ports.open_door beam.send clipboard.* localhost.*
+    ops: ops(`exec.ssh exec.forward jobs.attach ports.connect ports.open_door beam.send clipboard.* localhost.*
       ssh-agent.sign service.publish service.apply jobs.stop`),
   },
   {

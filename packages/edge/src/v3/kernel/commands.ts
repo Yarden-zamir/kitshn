@@ -181,7 +181,8 @@ export class Command {
     const row = read(this.sql, this.scope);
     const record = row ?? read(this.sql, askScope(this.scope));
     if (!record) return;
-    if (record.binding !== this.binding || record.op !== this.name)
+    // The binding holds the name of the call too. A request names an Action by its own name, not as `action.run`.
+    if (record.binding !== this.binding)
       throw new CommandError("invalid", "This request id already belongs to a different command.");
     if (!row) {
       this.linkedAsk = record.id;

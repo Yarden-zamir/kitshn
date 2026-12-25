@@ -32,7 +32,7 @@ import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
 import type { WorkflowRun } from "../src/v3/plugins/github-app.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
 import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
-import type { ConnectBridge } from "../src/v3/kernel/connect.ts";
+import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { CARD_BUSY, V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { PluginError } from "../src/v3/plugins/contract.ts";
 import { githubPlugin } from "../src/v3/plugins/github.ts";
@@ -1770,6 +1770,48 @@ const once = async (f: Fixture, name: string, input: object, page: RegExp, more:
   expect(again.askId, name).not.toBe(asked.askId);
   return done;
 };
+scenario("a command runs once after its approvals, whether one person gives them or two", async (f) => {
+  const done = { code: 0, signal: null, stdout: "ok", stderr: "", truncated: false };
+  const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);
+  const at = { targetKind: "card", targetId: "box" } as const;
+  const plain = {
+    ...at,
+    level: "control",
+    ops: null,
+    endsAt: null,
+    asks: null,
+    needsPasskey: false,
+  } as const;
+  putWire(f.sql, { ...plain, id: "jo-box", who: "jo" as MemberId });
+  const ran = { ok: true, data: { kind: "done", stdout: "ok" } };
+  let starts = 0;
+  for (const requirements of [TWO, [approval("owner")]]) {
+    f.share(requirements, at);
+    const run = (more: object = {}) =>
+      f.op("bot", "exec.run", { cardId: "box", argv: ["ls", "a b"], wait: true, ...more });
+    const asked = await run();
+    expect(await f.view("owner", asked.askId!)).toMatchObject({
+      command: { argv: ["ls", "a b"], input: "none" },
+    });
+    if (requirements === TWO) await f.approve("jo", asked.askId);
+    expect((await run()).askId).toBe(asked.askId);
+    await f.approve("owner", asked.askId);
+    expect(sent).toHaveBeenCalledTimes(starts);
+    expect(await run()).toMatchObject(ran);
+    expect(sent).toHaveBeenCalledTimes((starts += 1));
+    // The approvals were for one run.
+    expect((await run()).askId).not.toBe(asked.askId);
+
+    // Without the share, its approvals start nothing.
+    const late = await run({ cwd: "/tmp" });
+    if (requirements === TWO) await f.approve("jo", late.askId);
+    await f.approve("owner", late.askId);
+    f.share(requirements, { ...at, level: "view" });
+    expect(await run({ cwd: "/tmp" })).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(sent).toHaveBeenCalledTimes(starts);
+  }
+});
+
 scenario("nobody is asked for two Actions to append at once", async (f) => {
   const ping = { kind: "http", title: "Ping", level: "use", url: "https://up.example.org/", method: "GET" };
   const input = { cardId: "api", append: { ping, pong: ping } };
