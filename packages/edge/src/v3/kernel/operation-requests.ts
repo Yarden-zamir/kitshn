@@ -640,6 +640,17 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       gateSeveral({ ...hooks, login: null }, caller, call, command),
     readers: (caller: MemberId, requirements: readonly Requirement[]) =>
       requests().readers(caller, requirements, sessions.now()),
+    /**
+     * A deploy of this recipe ran without asking anybody, so the open request of an older one is out of date. A run that
+     * is older than the one that asks ends nothing.
+     */
+    endRecipe(caller: Asking, recipe: string) {
+      const { sql, store } = sessions;
+      const run = repoRunOf(loadGraph(sql), caller);
+      if (run && newerAsks(sql, null, run, recipe)) return;
+      for (const id of openOfRecipe(sql, caller.memberId, recipe, ""))
+        store.transactionSync(() => requests().stale(id));
+    },
     /** Whether this caller has the card on their map, also through a share with several approvals. */
     sees: (caller: MemberId, cardId: string) =>
       policyMap(identitySnapshot(sessions.sql), caller, sessions.now()).visible.cards.some(

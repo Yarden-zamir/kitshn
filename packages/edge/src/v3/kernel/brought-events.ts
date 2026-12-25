@@ -93,7 +93,14 @@ export function entriesOf(
     const needs = typeof tells === "object" ? [...asks, tells] : asks;
     const { was } = change;
     // Nobody read about one that rests on no approvals.
-    const before = was?.request === undefined ? null : { spec: was.spec, needs: approvedOf(sql, was) };
+    const before =
+      was?.request === undefined
+        ? null
+        : {
+            spec: was.spec,
+            needs: approvedOf(sql, was),
+            ended: !approvalStands(sql, was.request, standingName(was.id)),
+          };
     return [{ ...change, asks: needs, tells: tells !== false, before }];
   });
   type Entry = (typeof entries)[number];
