@@ -56,6 +56,7 @@ import type { Installation } from "./infra-provider.ts";
 import { forgetPublished } from "./site-file.ts";
 import type { CheckSiteFiles } from "./workload-placement.ts";
 import {
+  type RecipeEvents,
   EVERYONE_MEMBER_ID,
   type KeyRef,
   KITSHN_ROOM_ID,
@@ -271,7 +272,15 @@ import {
   type Backups,
   type BucketLister,
 } from "./backup.ts";
-import { approveActions, deployPlugin, liveOf, writeActions, type DeployPluginConfig } from "./deploy.ts";
+import { broughtEvents, landEvents } from "./brought-events.ts";
+import {
+  approveBrought,
+  deployPlugin,
+  endedActions,
+  liveOf,
+  writeActions,
+  type DeployPluginConfig,
+} from "./deploy.ts";
 import { claimedHostnames, includedRefusal, includedZone } from "./hosts.ts";
 import {
   syncZoneCards,
@@ -1904,6 +1913,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
   }
 
+  /** The subscriptions of a deploy that several people decide about. */
+  private brought(caller: MemberId, events: RecipeEvents) {
+    const { sql } = this.ctx.storage;
+    const engine = this.events();
+    return broughtEvents(sql, loadGraph(sql), engine, caller, events, this.deployRequests("any"), Date.now());
+  }
+
   /** The app is live, so its card gets the Actions that came with it. Whether that changed the card. */
   private landStart(start: StartRow | undefined): boolean {
     if (start === undefined) return false;
@@ -1915,8 +1931,34 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // The app is live either way, and kitshn notes that next.
       console.error(`v3 Actions of ${start.card_id} not written after its deploy`, error);
     }
-    if (wrote) this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+    // Each of the two lands without the other.
+    const stored = this.landEvents(start);
+    if (wrote || stored) this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     return wrote;
+  }
+  private landEvents(start: StartRow): boolean {
+    const { events = [] } = landingOf(start);
+    const { storage } = this.ctx;
+    const { sql } = storage;
+    const now = Date.now();
+    if (events.length === 0 || start.approval === null) return false;
+    try {
+      const stored = storage.transactionSync(() => {
+        const count = landEvents(this.events(), sql, start.caller, start.approval!, events, now);
+        if (count > 0)
+          commit(sql, new Writer(sql), start.caller, `subscriptions.replace ${count} changes`, now, null);
+        return count;
+      });
+      if (stored === 0) return false;
+    } catch (error) {
+      // `kitshn deploy` compares them once more, and says what is missing.
+      console.error(`v3 subscriptions of ${start.card_id} not stored after its deploy`, error);
+      this.events().invalidate();
+      return false;
+    }
+    const bridge = this.bridge();
+    if (bridge) this.ctx.waitUntil(bridge.pushSubscriptions(loadGraph(sql), now));
+    return true;
   }
 
   /** K-1714: the key of `askBinding`, derived once per instance. */
@@ -3365,6 +3407,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       machinePlugins: (placeId) => this.bridge()?.report(placeId).plugins ?? [],
       reservedTargets: () => this.reservedTargets(),
       combined: () => this.deployRequests(),
+      brought: (caller, events) => this.brought(caller, events),
       redeploy: {
         env: async (cardId, caller) => {
           const env = await this.appEnvOf(cardId, caller);
@@ -3633,12 +3676,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 hookClientIds: (graph, now) => this.hookClientIds(graph, now),
                 reservedTargets: () => this.reservedTargets(),
                 brings: {
-                  begin: (start, actions) => {
+                  begin: (start, actions, events) => {
                     const { sql } = this.ctx.storage;
                     const before = actionsOf(store.getCard(sql, start.card_id)!);
-                    approveActions(sql, start.card_id, start.caller, actions, start.approval);
-                    beginBringing(sql, start, { actions: JSON.stringify(actions), before }, Date.now());
+                    approveBrought(sql, start.card_id, start.caller, actions ?? {}, events, start.approval);
+                    const ended = endedActions(sql, before);
+                    const landing = { actions: actions && JSON.stringify(actions), before, ended, events };
+                    beginBringing(sql, start, landing, Date.now());
                   },
+                  events: (caller, events) => this.brought(caller, events),
                   land: (job) => void this.landStart(endStart(this.ctx.storage.sql, job)),
                   end: (job) => void endStart(this.ctx.storage.sql, job),
                 },

@@ -1024,6 +1024,24 @@ describe("kitshn deploy", () => {
       expect(err.join("\n")).toContain("sync does not run by itself");
     });
 
+    it("sends its subscriptions with the start, and compares them afterwards", async () => {
+      const event = 'subscriptions: { boot: subscribe({ on: "place.boot", runOn: "box", run: "make" }) }';
+      files({
+        "kitshn.recipe.ts": `import { defineApps, service, subscribe } from "kitshn"; export default defineApps({ web: service({ card: "web", command: ["web"], ${event} }) });`,
+      });
+      await cli(["deploy"], () => run({}));
+      const { subscriptions } = op("service.apply")!.input as {
+        subscriptions: { source: string; specs: object[] };
+      };
+      expect(subscriptions.specs).toMatchObject([
+        {
+          on: "place.boot",
+          where: { subject: "web" },
+          recipe: { name: "boot", source: subscriptions.source },
+        },
+      ]);
+    });
+
     it("sets them up itself when the start did not cover them, and says how to finish", async () => {
       recipe(withAction);
       expect(await cli(["deploy"], () => run({}))).toBe(EXIT.ok);

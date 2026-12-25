@@ -179,6 +179,12 @@ export const SubscriptionSpecSchema = Schema.Struct({
   ),
 });
 export type SubscriptionSpec = typeof SubscriptionSpecSchema.Type;
+/** The subscriptions of one app of a recipe, which its deploy brings along. */
+export const RecipeEventsSchema = Schema.Struct({
+  source: RecipeSource,
+  specs: Schema.Array(SubscriptionSpecSchema).check(Schema.isMaxLength(100)),
+});
+export type RecipeEvents = typeof RecipeEventsSchema.Type;
 
 /** What a person still has to do on GitHub for the caller's own subscriptions, as whole sentences. Absent: nothing. */
 const GitHubGaps = { github: Schema.optionalKey(Schema.Array(Schema.String)) };
