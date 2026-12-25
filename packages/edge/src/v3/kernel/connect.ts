@@ -20,11 +20,12 @@ import {
   CONFIGURE_OP,
   actionsOfDeploy,
   checkActions,
+  checkSize,
   stillStarts,
   stoppedActions,
   type Actions,
 } from "./schedules.ts";
-import type { StartRow } from "./starts.ts";
+import { SERVICE_WORKS, type StartRow } from "./starts.ts";
 import type { ReservedTargets } from "./http-action.ts";
 import { RecipeActions } from "../../../../kitshn/src/v3/recipe.ts";
 import {
@@ -2559,6 +2560,9 @@ export class ConnectBridge {
     return null;
   }
 
+  /** The services that a machine starts right now with their Actions. */
+  private readonly applying = new Set<CardId>();
+
   /**
    * The machine op `name` as a one-op plugin, for the registry of one call, or null when no connected machine of the
    * target card reports it. The registry decodes the target and the one rule checks the level that the daemon
@@ -2664,6 +2668,7 @@ export class ConnectBridge {
       const alone = evaluateRule(graph, { caller: memberId, passkey, requirements: [need] }, Date.now());
       const approval = basis?.kind === "request" ? basis.id : null;
       if (approval === null && alone.verdict !== "run") return false;
+      if (this.applying.has(cardId)) throw new PluginError("refused", SERVICE_WORKS);
       this.config.brings.begin({ card_id: cardId, job, op: name, caller: memberId, approval }, actions);
       return true;
     };
@@ -2683,6 +2688,7 @@ export class ConnectBridge {
         throw new PluginError("invalid", `The config of ${kind} does not fit its schema: ${issuesText}.`);
       // No approval gives an address that the card may not hold, so such a call never asks.
       if (addresses !== null) validateAddresses(memberId);
+      if (actions) checkSize(card, actions, memberId);
       // The page could not say what it does, and the machine would refuse it.
       if (asks && sent.wrong) throw new PluginError("invalid", sent.wrong);
       if (asks) checkPlace();
@@ -2838,6 +2844,7 @@ export class ConnectBridge {
               }
               const start = crypto.randomUUID();
               const brings = bring(context.caller, start);
+              if (brings) this.applying.add(cardId);
               const done = await this.call(placeId, {
                 ...message(memberId),
                 // An ordinary share opens a local port with no end.
@@ -2850,10 +2857,16 @@ export class ConnectBridge {
                       },
                     }
                   : {}),
-              }).catch((error: unknown) => {
-                if (brings) this.config.brings!.end(start);
-                throw error;
-              });
+              })
+                .catch((error: unknown) => {
+                  if (!brings) throw error;
+                  this.config.brings!.end(start);
+                  // Also when only the answer got lost and the service runs.
+                  if (error instanceof Error)
+                    error.message += " Its Actions are not set up. Deploy it again for that.";
+                  throw error;
+                })
+                .finally(() => brings && this.applying.delete(cardId));
               if (brings) {
                 this.config.brings!.land(start);
                 return says(done, true);

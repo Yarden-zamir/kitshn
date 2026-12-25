@@ -923,10 +923,10 @@ export default defineApps({
         version("status-1");
         await approvedDeploy();
         await opened("status-1");
-        // The same yes was for its Action. kitshn hears from the machine that the service is live, and then sets it up.
+        // The same yes was for its Action, and the command line is done only when the card has it.
         const approvals = async () =>
           (await op("actions.schedules", { cardId: statusId })).schedules.map((each: any) => each.approval);
-        const first = await until("its Action", async () => (await approvals())[0] ?? null);
+        const [first] = await approvals();
         expect(first).toMatchObject({ people: 2, ended: null });
         // The yes was for those files.
         version("status-2");

@@ -619,7 +619,16 @@ async function deployComposeBundle(
       const running = isRecord(started) ? started["running"] : undefined;
       if (!isRecord(running)) {
         saysStopped(target.io, cardId, started);
-        return openBundleSession(target, cardId, bundle, started, sessionKey, env);
+        return openBundleSession(
+          target,
+          cardId,
+          bundle,
+          started,
+          sessionKey,
+          env,
+          "deploy.start",
+          Object.keys(actions).length > 0,
+        );
       }
       if (typeof running["jobId"] === "string") {
         target.io.err(`kitshn: this deploy of ${cardId} runs already. Its output from the start:`);
@@ -875,6 +884,7 @@ async function deployService(
         sessionKey,
         { values: env, secretKeys: new Set(secretKeys) },
         "service.publish",
+        isRecord(grant) && grant["bringsActions"] === true,
       );
     });
     result = { started: true };
@@ -923,6 +933,7 @@ async function openBundleSession(
   sessionKey: Awaited<ReturnType<typeof newSessionKey>>,
   env: AppEnv,
   op: "deploy.start" | "service.publish" = "deploy.start",
+  brings = false,
 ) {
   const grant = remote.grantOf(op, started);
   const machine = grant.placeId;
@@ -947,6 +958,25 @@ async function openBundleSession(
   }
   if (code !== 0)
     fail(`the deploy of ${cardId} failed (exit ${code}).${op === "deploy.start" ? TRY_AGAIN : ""}`);
+  if (brings) await untilHeard(target, cardId, grant.jobId);
+}
+
+/** How long a deploy waits until kitshn heard from the machine that the app is live. */
+const HEARD_MS = 10_000;
+/**
+ * The command line hears the end of a deploy from the machine. kitshn hears it by itself, and gives the card its Actions
+ * in the same step. So a deploy is over when kitshn says so too.
+ */
+async function untilHeard({ client, io }: remote.Remote, cardId: string, jobId: string) {
+  for (let waited = 0; waited < HEARD_MS; waited += 500) {
+    const job = await callData(client, "jobs.get", { cardId, jobId }).catch(() => null);
+    // An older kitshn answers something else, or nothing.
+    if (!isRecord(job) || (job["state"] !== "running" && job["state"] !== "queued")) return;
+    await (io.sleep ?? remote.wait)(500);
+  }
+  io.err(
+    `kitshn: ${cardId} is live. Its machine did not tell kitshn yet, and its Actions change when it does.`,
+  );
 }
 
 const TRY_AGAIN = " Run the same command again to try it once more: it needs no new approval for 24 hours.";

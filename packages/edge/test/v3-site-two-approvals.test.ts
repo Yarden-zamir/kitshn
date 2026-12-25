@@ -1687,6 +1687,42 @@ describe("a Compose app under a share that needs two approvals", () => {
       return data.schedules.find((each: { actionName: string }) => each.actionName === name)?.approval;
     };
 
+    describe("second look at #1007", () => {
+      const clean = { ...backup, title: "Clean", run: ["prune"] };
+      const onCard = (f: Fixture) =>
+        loadGraph(f.sql).cards.get("app" as never)!.capabilities["actions"]?.config;
+      const set = (f: Fixture, actions: object) =>
+        f.op("owner", "actions.configure", { cardId: "app", actions });
+      scenario("the next try leaves what the owner changed since the first", async (f) => {
+        ready(f);
+        await set(f, { backup, clean });
+        const next = { backup, clean: { ...clean, run: ["prune", "all"] } };
+        await both(f, (await send(f, next)).askId);
+        const { data } = await send(f, next);
+        expect(await f.opens(data)).toMatchObject({ ok: true });
+        f.report(data.jobId, { kind: "start" });
+        f.report(data.jobId, { kind: "exit", code: 1, signal: null });
+        await set(f, { clean: { ...clean, run: ["safe"] } });
+        const again = await send(f, next);
+        if (!again.ok) return;
+        await lands(f, again.data);
+        expect(onCard(f)).not.toHaveProperty("backup");
+        expect(onCard(f)).toMatchObject({ clean: { run: ["safe"], grantedBy: "owner" } });
+      });
+      scenario("a deploy that an older kitshn started still changes the Actions", async (f) => {
+        ready(f);
+        f.flags.enabled = false;
+        f.unshare();
+        f.grant("garden", "bot", { id: "outright" });
+        f.changed();
+        await lands(f, (await send(f, { backup })).data);
+        const { data } = await send(f, { backup: { ...backup, run: ["new"] } }, "b");
+        f.sql.exec("UPDATE deploy_starts SET upload=json_remove(upload,'$.before')");
+        await lands(f, data);
+        expect(onCard(f)).toMatchObject({ backup: { run: ["new"] } });
+      });
+    });
+
     scenario("one request covers the app and what it runs at night", async (f) => {
       const start = ready(f);
       const { askId } = await send(f, { backup });
@@ -8137,10 +8173,10 @@ describe("a service, which runs without a container", () => {
     const started = async (f: Fixture, actions: object = { backup }) => {
       const { askId } = await apply(f, { actions });
       await both(f, askId);
-      const call = vi.spyOn(ConnectBridge.prototype, "call").mockResolvedValue({ status: "online" });
       expect(await apply(f, { actions })).toMatchObject({ ok: true });
       // The machine never hears of them.
-      expect(JSON.stringify(call.mock.calls)).not.toContain("restic");
+      expect(f.sites.inputs.at(-1)).toMatchObject({ command: APPLY.command });
+      expect(JSON.stringify(f.sites.inputs)).not.toContain("restic");
       return askId!;
     };
     const approvalOf = async (f: Fixture) => {
@@ -8151,6 +8187,9 @@ describe("a service, which runs without a container", () => {
       f.advance(24 * HOUR);
       await f.ticks();
     };
+
+    const onCard = (f: Fixture) =>
+      loadGraph(f.sql).cards.get("status" as never)!.capabilities["actions"]?.config;
 
     scenario("one request covers both, and they go on when the service stops", async (f) => {
       ready(f);
@@ -8199,8 +8238,23 @@ describe("a service, which runs without a container", () => {
         await new Promise((resolve) => setTimeout(resolve, 20));
       };
     };
-    const onCard = (f: Fixture) =>
-      loadGraph(f.sql).cards.get("status" as never)!.capabilities["actions"]?.config;
+
+    scenario("says that they are not set up when the start fails", async (f) => {
+      ready(f);
+      const { askId } = await apply(f, { actions: { backup } });
+      await both(f, askId);
+      f.sites.fails = true;
+      const { error } = await apply(f, { actions: { backup } });
+      expect(error!.message).toContain("Its Actions are not set up. Deploy it again for that.");
+      expect(onCard(f)).toBeUndefined();
+    });
+
+    scenario("History says who brought them", async (f) => {
+      ready(f);
+      await started(f);
+      const last = "SELECT member, summary FROM changes ORDER BY at DESC, id DESC LIMIT 1";
+      expect(f.sql.exec(last).one()).toEqual({ member: "bot", summary: "actions.configure status" });
+    });
 
     scenario("brings them when the service is live, not before", async (f) => {
       ready(f);
@@ -8268,7 +8322,6 @@ describe("a service, which runs without a container", () => {
       const { askId } = await call();
       await both(f, askId);
       await kimVerifies(f, askId!);
-      vi.spyOn(ConnectBridge.prototype, "call").mockResolvedValue({ status: "online" });
       expect(await call(askId)).toMatchObject({ ok: true, data: { bringsActions: true } });
       expect(await approvalOf(f)).toMatchObject({ request: askId, ended: null });
       await night(f);
@@ -8284,7 +8337,6 @@ describe("a service, which runs without a container", () => {
       const { askId } = await apply(f, { actions: { backup } });
       const once = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
       expect(await f.op("owner", "ask.answer", { askId, ...once })).toMatchObject({ ok: true });
-      vi.spyOn(ConnectBridge.prototype, "call").mockResolvedValue({ status: "online" });
       const done = await apply(f, { actions: { backup } });
       expect(done).toMatchObject({ ok: true });
       expect(done.data).not.toHaveProperty("bringsActions");
@@ -8302,6 +8354,100 @@ describe("a service, which runs without a container", () => {
       const { error } = await apply(f, { actions: { backup: store } });
       expect(error!.message).toContain("cannot give what it also needs: secrets.read.* on photos");
       expect(f.requests()).toEqual([]);
+    });
+
+    describe("second look at #1007", () => {
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+      const clean = { ...backup, title: "Clean", run: ["prune"] };
+      const ordinary = (f: Fixture) => {
+        f.flags.enabled = false;
+        f.unshare();
+        f.grant("garden", "bot", { id: "outright" });
+        f.changed();
+      };
+      const running = async (f: Fixture, input: object) => {
+        const { data } = await publish(f, { key: f.thumbprint, ...input });
+        expect(await f.opens(data)).toMatchObject({ ok: true });
+        f.report(data.jobId, { kind: "start" });
+        return async (code = 0) => {
+          f.report(data.jobId, { kind: "exit", code, signal: null });
+          await settle();
+        };
+      };
+      // The machine refuses the second one, because the first still runs (`withCardLock`).
+      scenario("an ordinary deploy keeps its Actions when another one is refused meanwhile", async (f) => {
+        ready(f);
+        ordinary(f);
+        const ends = await running(f, { actions: { backup } });
+        await publish(f, { key: f.thumbprint, actions: { clean } });
+        await ends();
+        expect(onCard(f)).toMatchObject({ backup: { grantedBy: "bot" } });
+      });
+      scenario("the same with a second start without files", async (f) => {
+        ready(f);
+        ordinary(f);
+        const ends = await running(f, { actions: { backup } });
+        f.sites.fails = true;
+        expect(await apply(f, { actions: { clean } })).toMatchObject({ ok: false });
+        await ends();
+        expect(onCard(f)).toMatchObject({ backup: { grantedBy: "bot" } });
+      });
+      scenario("the next try leaves what the owner changed since the first", async (f) => {
+        ready(f);
+        await set(f, { backup, clean }, "owner");
+        const input = { key: f.thumbprint, actions: { backup, clean: { ...clean, run: ["prune", "all"] } } };
+        await both(f, (await publish(f, input)).askId);
+        await (
+          await running(f, input)
+        )(1);
+        await set(f, { clean: { ...clean, run: ["safe"] } }, "owner");
+        const second = await publish(f, input);
+        if (!second.ok) return;
+        expect(await f.opens(second.data)).toMatchObject({ ok: true });
+        ended(f, second.data.jobId, 0);
+        await settle();
+        expect(onCard(f)).not.toHaveProperty("backup");
+        expect(onCard(f)).toMatchObject({ clean: { run: ["safe"], grantedBy: "owner" } });
+      });
+      scenario("a refusal names no key and no card that the caller does not see", async (f) => {
+        ready(f);
+        f.unshare();
+        f.shareAll([
+          { id: "share", targetId: "garden", requirements: TWO, ops: ["service.*", "actions.*", "exec.run"] },
+        ]);
+        f.changed();
+        const http = { kind: "http", title: "Ping", level: "use", url: "https://up.example.org/" };
+        const headers = { authorization: "Bearer {secret:PRIVATE_NAME}" };
+        const actions = {
+          backup: { ...backup, secrets: ["diary"] },
+          ping: { ...http, schedule: "0 3 * * *", headers },
+        };
+        expect(await set(f, actions, "owner")).toMatchObject({ ok: true });
+        for (const again of ["backup", "ping"]) {
+          const { error } = await f.op("bot", "actions.configure", { cardId: "status", again });
+          expect(error!.message).not.toMatch(/diary|PRIVATE_NAME/);
+        }
+      });
+      scenario("Actions that do not fit on the card are refused before the service is live", async (f) => {
+        ready(f);
+        ordinary(f);
+        const large = Object.fromEntries(
+          Array.from({ length: 18 }, (_, at) => ["a" + at, { ...clean, run: ["x".repeat(1000)] }]),
+        );
+        const answer = await publish(f, { key: f.thumbprint, actions: large });
+        expect(answer).toMatchObject({ ok: false, error: { code: "invalid" } });
+      });
+      // This holds: the command line of `main` names no Actions in the start.
+      scenario("an older command line asks for the Actions after the start, as before", async (f) => {
+        ready(f);
+        await both(f, (await apply(f)).askId);
+        const { ok, data } = await apply(f);
+        expect([ok, data.bringsActions]).toEqual([true, undefined]);
+        const { askId } = await set(f, { backup });
+        await both(f, askId);
+        expect(await set(f, { backup })).toMatchObject({ ok: true });
+        expect(await approvalOf(f)).toMatchObject({ request: askId, ended: null });
+      });
     });
 
     describe("review of #1007", () => {

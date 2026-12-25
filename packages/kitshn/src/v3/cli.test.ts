@@ -873,6 +873,52 @@ describe("kitshn deploy", () => {
     );
   });
 
+  it("is done only when kitshn gave the card the Actions of the service", async () => {
+    files({
+      "app/kitshn.recipe.ts":
+        'import { action, defineApps, service } from "kitshn"; export default defineApps({ web: service({ card: "web", source: true, command: ["web"], actions: { sync: action({ title: "Sync", level: "use", run: () => ["sync"] }) } }) });',
+    });
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+    for (const args of [
+      ["init", "-q"],
+      ["add", "."],
+      ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "one"],
+    ])
+      execFileSync("git", args, { cwd: dir, env });
+    const open = vi
+      .spyOn(remote, "openSession")
+      .mockResolvedValue({} as Awaited<ReturnType<typeof remote.openSession>>);
+    const runSession = vi.spyOn(remote, "runJobSession").mockResolvedValue(0);
+    const pause = vi.spyOn(remote, "wait").mockResolvedValue(undefined);
+    try {
+      const deploys = async (states: string[]) => {
+        const answer = (call: Recorded) =>
+          run(
+            call.path === "/op/jobs.get"
+              ? { id: "j", state: states.length > 1 ? states.shift() : states[0] }
+              : {
+                  kind: "session",
+                  jobId: "j",
+                  placeId: "machine",
+                  pass: "p",
+                  direct: "d",
+                  relay: "r",
+                  bringsActions: true,
+                },
+          );
+        expect(await cli(["deploy", "--dir", join(dir, "app")], answer)).toBe(EXIT.ok);
+        expect(op("actions.configure")).toBeUndefined();
+        return server!.calls.filter(({ path }) => path === "/op/jobs.get").length;
+      };
+      expect(await deploys(["running", "running", "succeeded"])).toBe(3);
+      expect(err.join("\n")).not.toContain("did not tell kitshn yet");
+      expect(await deploys(["running"])).toBe(20);
+      expect(err.join("\n")).toContain("web is live. Its machine did not tell kitshn yet");
+    } finally {
+      for (const each of [open, runSession, pause]) each.mockRestore();
+    }
+  });
+
   it("streams only committed source and sends the service env in the Session header", async () => {
     files({
       outside: "ignored",

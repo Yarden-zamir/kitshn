@@ -1875,8 +1875,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /** The app is live, so its card gets the Actions that came with it. Whether that changed the card. */
   private landStart(start: StartRow | undefined): boolean {
-    const wrote =
-      start !== undefined && writeActions(this.ctx.storage.sql, start, landingOf(start), Date.now());
+    if (start === undefined) return false;
+    const { storage } = this.ctx;
+    let wrote = false;
+    try {
+      wrote = storage.transactionSync(() => writeActions(storage.sql, start, landingOf(start), Date.now()));
+    } catch (error) {
+      // The app is live either way, and kitshn notes that next.
+      console.error(`v3 Actions of ${start.card_id} not written after its deploy`, error);
+    }
     if (wrote) this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     return wrote;
   }
