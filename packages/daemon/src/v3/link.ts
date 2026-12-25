@@ -19,6 +19,7 @@ import {
 } from "node:net";
 import { Readable, type Writable } from "node:stream";
 import { connect as connectTls } from "node:tls";
+import { endTogether } from "../ends.ts";
 import { type Lasting, Requests, goes, isLeaving, stream, listen } from "../kept.ts";
 import { connectSafeUnixSocket, safeUnixAgent } from "./apphost.ts";
 import { HOSTNAME, type Peer } from "./protocol.ts";
@@ -740,13 +741,8 @@ export function linkListener(
     };
     const done = watch(request, routeOf(found), close);
     client.once("close", done);
-    upstream.on("error", (error: Error) => {
-      options.log(`link: ${target.host} failed: ${errorText(error)}`);
-      close();
-    });
-    client.on("error", close);
-    client.on("close", () => upstream.destroy());
-    upstream.on("close", () => client.destroy());
+    upstream.on("error", (error: Error) => options.log(`link: ${target.host} failed: ${errorText(error)}`));
+    endTogether(client, upstream);
   };
   /** A stream of the version before goes on if its request still leads to the same place. */
   const resume = async (passed: LinkStream, client: Socket, upstream: Socket) => {

@@ -147,14 +147,6 @@ export class LanDoors {
         upstream.destroy();
         return;
       }
-      const close = () => {
-        upstream.destroy();
-        client.destroy();
-      };
-      upstream.on("error", close);
-      client.on("error", close);
-      upstream.on("close", () => client.destroy());
-      client.on("close", () => upstream.destroy());
       stream(server, { cardId, service } satisfies DoorStream, client, upstream);
       client.resume();
     };

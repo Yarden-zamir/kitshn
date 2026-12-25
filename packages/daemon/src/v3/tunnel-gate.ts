@@ -10,6 +10,7 @@ import {
 import { connect, createServer as createListener, type Socket } from "node:net";
 import { type JWTPayload, decodeJwt, jwtVerify } from "jose";
 import type { CardId } from "@kitshn/core/client";
+import { endTogether } from "../ends.ts";
 import { Requests, goes, isLeaving, stream, listen } from "../kept.ts";
 import { connectSafeUnixSocket, loopback, safeUnixAgent } from "./apphost.ts";
 import {
@@ -430,8 +431,7 @@ export async function tunnelGate(
         far.on("error", ended);
         // Before the pipe of the stream ends the client.
         far.on("end", () => ended());
-        far.on("close", () => client.destroy());
-        client.once("close", () => far.destroy());
+        endTogether(client, far);
         const lines = [`GET ${req.url} HTTP/1.1`];
         const headers = {
           ...endToEnd(req.headers),
