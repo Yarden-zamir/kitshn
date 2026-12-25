@@ -897,6 +897,36 @@ describe("a review while somebody else changes access", () => {
     expect(runCall).not.toHaveBeenCalled();
   });
 
+  it("catches up when the map changes twice, the second time during the first read", async () => {
+    const identity = identityFixture();
+    const { open, matrix, click } = fixture();
+    const view = open(graph, identity);
+    await click(/^bob ends/);
+    await click("USE");
+    await click("Review access");
+    await confirm();
+    const first = Promise.withResolvers<void>();
+    const review = vi.fn<IdentitySharing["review"]>(async (proposal) => {
+      if (proposal.revision === "r2") await first.promise;
+      const effects =
+        proposal.revision === "r2" ? ["Dana gains use."] : ["Dana gains use.", "Kim gains use."];
+      return { proposal, reviewKey: proposal.revision, effects };
+    });
+    view.rerender(matrix(graph, { ...identity, review, revision: "r2" }));
+    await vi.waitFor(() => expect(review).toHaveBeenCalledOnce());
+    view.rerender(matrix(graph, { ...identity, review, revision: "r3" }));
+    first.resolve();
+    await screen.findByText(/Kim gains use/);
+    // Nobody had the time to read the first new line, so both keep their mark.
+    expect(screen.getAllByText("New")).toHaveLength(2);
+    await vi.waitFor(async () => expect(await confirm()).toHaveProperty("disabled", false), 3000);
+    fireEvent.click(await confirm());
+    await vi.waitFor(() =>
+      expect(identity.commit).toHaveBeenCalledWith(expect.objectContaining({ reviewKey: "r3" })),
+    );
+    expect(review).toHaveBeenCalledTimes(2);
+  });
+
   it("marks a line that is new, and takes no press that was meant for the old ones", async () => {
     const { identity } = await moved(["Dana gains control on work."]);
     expect((await screen.findByText("New")).closest("p")?.textContent).toContain("Dana gains control");

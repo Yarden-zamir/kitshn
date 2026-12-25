@@ -12,8 +12,14 @@ type Stage =
   | { kind: "editing" }
   | { kind: "checking" }
   | { kind: "failed"; message: string }
-  /** `added`: lines that are new since the person read them. `changed`: also when only an old line went. */
-  | { kind: "review"; review: IdentityReview; added: readonly string[]; changed: boolean }
+  /** `seen`: the lines that the person read before. `added`: those that are new. `changed`: also when only one went. */
+  | {
+      kind: "review";
+      review: IdentityReview;
+      seen: readonly string[];
+      added: readonly string[];
+      changed: boolean;
+    }
   | { kind: "saving" | "pending" | "checking receipt"; proposal: Proposal };
 
 export function useIdentityReview(
@@ -67,7 +73,7 @@ export function useIdentityReview(
       }
       const added = seen === null ? [] : review.effects.filter((effect) => !seen.includes(effect));
       const changed = seen !== null && (added.length > 0 || review.effects.length !== seen.length);
-      setStage({ kind: "review", review, added, changed });
+      setStage({ kind: "review", review, seen: seen ?? review.effects, added, changed });
     } catch (error) {
       failed(reasonFor(error, "Could not review this change. Check your connection and try again."));
     } finally {
@@ -102,11 +108,6 @@ export function useIdentityReview(
   };
   const review = stage.kind === "review" ? stage.review : null;
   const stale = review !== null && !allowed(review.proposal);
-  // Somebody else changed access meanwhile. The same change is read again by itself, so nobody has to start over.
-  const moved = review !== null && identity !== undefined && identity.revision !== review.proposal.revision;
-  useEffect(() => {
-    if (moved) void check(review.proposal, review.effects);
-  }, [moved, identity?.revision]);
   // New lines came in under the finger, so the button rests for a moment.
   const news = stage.kind === "review" && stage.changed ? stage.review.reviewKey : null;
   const [read, setRead] = useState<string | null>(null);
@@ -115,6 +116,14 @@ export function useIdentityReview(
     const timer = setTimeout(() => setRead(news), 1000);
     return () => clearTimeout(timer);
   }, [news]);
+  // Somebody else changed access meanwhile. The same change is read again by itself, so nobody has to start over.
+  // It also runs after each review, because the map can move on while one is read.
+  const moved = review !== null && identity !== undefined && identity.revision !== review.proposal.revision;
+  useEffect(() => {
+    if (!moved || stage.kind !== "review") return;
+    // New lines count as read once the button was ready. Until then their marks stay.
+    void check(review.proposal, news !== null && read !== news ? stage.seen : review.effects);
+  }, [moved, identity?.revision, review]);
   const controls = active && (
     <div className="identity-stack" aria-live="polite">
       {busy && (
