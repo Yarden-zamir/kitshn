@@ -11,9 +11,8 @@ These requirements limit what a share does:
 - A verification on a trusted device only, without the Cloudflare passkey.
 - A verification from less than ten minutes ago.
 
-A share with one of them works for changes of the map, for deploys, for a new app, for sharing, for secrets, values and the list of their keys, for settings, files and the data of a Site, and for starting, stopping and removing apps, for commands and Actions, and for sending a file to a machine, using its clipboard, stopping a Job, ending a local port, opening a port for one address and opening a local port at an address of its own. One request also opens the inside of an app or a machine for an hour. kitshn refuses these without asking anyone:
+A share with one of them works for changes of the map, for deploys, for a new app, for sharing, for secrets, values and the list of their keys, for settings, files and the data of a Site, and for starting, stopping and removing apps, for commands and Actions, and for sending a file to a machine, using its clipboard, stopping a Job, ending a local port, opening a port for one address, opening a local port at an address of its own and using an SSH key of a machine. One request also opens the inside of an app or a machine for an hour. kitshn refuses these without asking anyone:
 
-- Signing with an SSH key of a machine: the other side waits only a moment, and the next try signs something else.
 - Starting a service from new files or with a new command: no request can show yet what that does.
 - The live logs of a Worker: Cloudflare keeps them open for hours, and nobody can close them.
 - Previews: a pull request starts them, and nobody waits there for an answer.
@@ -30,6 +29,8 @@ A share with one of them works for changes of the map, for deploys, for a new ap
 **A port for one address.** `ports.open_door` opens the port of a card for one IP address. With several approvals it stays open for an hour, and not for twelve. The request names the port and the address, and everybody behind that address reaches it. Another address asks anew. The machine closes it by its own clock, also while it does not reach kitshn, and earlier with End, a Pause, another port on the card, or a share or an approver that goes away.
 
 **A local port at an address of its own.** `kitshn share localhost:5173 --card <card> --hostname <name>` asks once and waits. The address works for an hour, for everybody who may open the card, and then it goes away. A machine that was offline at the end does not bring it back. `kitshn share 5173` without `--card` makes a card, opens it and deletes it again. Each step would ask by itself, so it asks nobody and names the command with `--card`.
+
+**An SSH key of a machine.** `kitshn ssh-agent --target <machine> -- git commit -S` or `-- ssh deploy@server` asks once, before it starts the command. For 15 minutes it then signs with one key, and only for one of two things: to log in elsewhere, or to sign commits and files. kitshn sees from the command which one it is. For another command, or with `--socket`, add `--for login` or `--for sign`. If the machine offers several keys, name one with `--key <fingerprint>`. The request names the key, and says what each of the two gives away. The key never leaves its machine.
 
 **The data of a Site.** The first read of its entries, its shared state, its visitors or the calls of its hooks asks once for all of them, for an hour. It is a request of its own, never together with the logs. A share with approvals shows what the same share shows without them: with `view` the entries that the rules of the Site show to `view`, and with `control` those of everybody. A share for single operations shows what `view` shows, in both cases. The files that people uploaded stay closed, and a copy of all the data is a request of its own.
 

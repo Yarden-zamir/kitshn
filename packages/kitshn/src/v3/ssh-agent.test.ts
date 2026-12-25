@@ -22,7 +22,9 @@ import {
   utf8,
 } from "../ssh-agent.ts";
 import { keyBlobOf, signEd25519 } from "../ssh-key.ts";
+import { EACH_ASKS } from "@kitshn/core/client";
 import { EXIT, runCli, type CliIo } from "./cli.ts";
+import { purposeOf } from "./ssh-agent.ts";
 import { ask, fakeKitshn, refuse, run, type FakeKitshn, type Recorded, type Reply } from "./testkit.ts";
 
 const STATE = {
@@ -303,5 +305,97 @@ describe("kitshn ssh-agent", () => {
     expect(cancelled).toEqual(["a-timeout"]);
     stopSignal!();
     expect(await exit).toBe(EXIT.ok);
+  });
+});
+
+describe("an SSH key that several people approve", () => {
+  const KEY_OP = "/op/exec.ssh_key";
+  const asked = () => server!.calls.filter(({ path }) => path === KEY_OP);
+  const endsAt = Date.now() + 15 * 60_000;
+  const granted = () =>
+    run({ keyBlob: base64Of(keyBlob), comment: "dana@macbook", fingerprint: "SHA256:x", endsAt });
+  /** Nobody approved yet. The first call only wants to know whether it has to ask, and the next one asks. */
+  const waiting = (call: Recorded): Reply => {
+    if (call.path === "/op/ask.read")
+      return run({
+        askId: "a1",
+        op: "exec.ssh_key",
+        job: null,
+        used: false,
+        state: "approved",
+        answer: { duration: "once" },
+        nextAction: { kind: "retryExact" },
+        expiresAt: Date.now() + 60_000,
+      });
+    if (call.path !== KEY_OP) return daemon()(call);
+    if (call.headers["x-kitshn-no-ask"])
+      return { json: { ok: false, error: { code: "approval", message: EACH_ASKS } }, status: 403 };
+    return asked().length === 2
+      ? { json: { ok: false, identityRequest: true, askId: "a1" }, status: 202 }
+      : granted();
+  };
+  const paths = () =>
+    server!.calls.map(({ path }) => path.slice("/op/".length)).filter((path) => path !== "state.read");
+
+  it.each([
+    [["ssh", "deploy@server"], "ssh-auth"],
+    [["/usr/bin/scp", "a", "server:"], "ssh-auth"],
+    [["git", "push"], "ssh-auth"],
+    [["git", "-C", "repo", "commit", "-S", "-m", "push it"], "sshsig"],
+    [["git", "tag", "-s", "v1"], "sshsig"],
+    [["git", "status"], null],
+    [["make", "release"], null],
+    [[], null],
+  ] as const)("sees what the key is for in %j", (command, purpose) => {
+    expect(purposeOf(undefined, command)).toBe(purpose);
+    expect(purposeOf("sign", command)).toBe("sshsig");
+    expect(purposeOf("login", command)).toBe("ssh-auth");
+  });
+
+  it("asks before it starts, then offers only this key and never asks for a list", async () => {
+    const { path, exit } = await agent(waiting, ["--for", "login"]);
+    expect(paths().filter((path) => path !== "ask.read")).toEqual([
+      "exec.ssh_key",
+      "exec.ssh_key",
+      "exec.ssh_key",
+    ]);
+    expect(asked().at(-1)!.input).toEqual({ cardId: "place-1", purpose: "ssh-auth" });
+    const listed = parseIdentitiesAnswer(await request(path, identitiesRequest()));
+    expect(listed).toEqual([{ keyBlob, comment: "dana@macbook" }]);
+    expect(paths()).not.toContain("ssh-agent.identities");
+    expect(lines.join("\n")).toMatch(/home signs until .*, as approved/);
+    stopSignal!();
+    expect(await exit).toBe(EXIT.ok);
+  });
+
+  it("asks nobody when it cannot tell what the key is for", async () => {
+    server = await fakeKitshn(waiting);
+    const path = join(dir, "s", "agent.sock");
+    expect(await runCli(["ssh-agent", "--target", "home", "--socket", path], io())).toBe(EXIT.usage);
+    expect(asked()).toHaveLength(1);
+    expect(asked()[0]!.headers["x-kitshn-no-ask"]).toBe("1");
+    expect(lines.join("\n")).toContain("--for login (ssh, git push) or --for sign (git commit -S)");
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("names the key that the caller wants, and goes on with approvals that are open", async () => {
+    const fingerprint = `SHA256:${"A".repeat(43)}`;
+    const open = (call: Recorded) => (call.path === KEY_OP ? granted() : daemon()(call));
+    await agent(open, ["--for", "sign", "--key", fingerprint]);
+    expect(asked().map(({ input }) => input)).toEqual([
+      { cardId: "place-1", purpose: "sshsig", fingerprint },
+    ]);
+  });
+
+  it.each([
+    ["a share", () => run({ keyBlob: "eA==", comment: "", fingerprint: "SHA256:x" })],
+    ["one approval", () => refuse("This needs an approval, and nobody was asked.", "approval")],
+    ["an older kitshn", () => refuse("No op exec.ssh_key.", "not-found")],
+  ] as const)("signs as before with %s", async (_, answer) => {
+    const { path } = await agent((call) => (call.path === KEY_OP ? answer() : daemon()(call)));
+    expect(parseIdentitiesAnswer(await request(path, identitiesRequest()))).toMatchObject([
+      { comment: "home key" },
+    ]);
+    expect(asked()).toHaveLength(1);
   });
 });
