@@ -6,6 +6,8 @@ const encoder = new TextEncoder();
 const ED25519 = "ssh-ed25519";
 /** The user certificate type of PROTOCOL.certkeys. */
 const SSH_CERT_TYPE_USER = 1;
+/** The critical options of every certificate, in the lexical order of their names. The daemon dials sshd on loopback. */
+const CRITICAL_OPTIONS = [["source-address", "127.0.0.1/32,::1/128"]] as const;
 /** The extensions of every certificate, in the lexical order that OpenSSH requires. */
 const EXTENSIONS = ["permit-port-forwarding", "permit-pty"] as const;
 /** The OpenSSH key types whose user keys get a certificate: the type of the public key, then `-cert-v01@openssh.com`. */
@@ -129,7 +131,8 @@ export function parsePublicKey(line: string): {
 
 /**
  * An OpenSSH user certificate of `publicKey` for one principal, valid from `validAfter` to `validBefore` (epoch ms),
- * with `permit-pty` and `permit-port-forwarding` and no critical option. Answers the certificate line.
+ * good for the addresses of `CRITICAL_OPTIONS`, with `permit-pty` and `permit-port-forwarding`. Answers the certificate
+ * line.
  */
 export async function signUserCertificate(
   ca: StoredCa,
@@ -159,7 +162,10 @@ export async function signUserCertificate(
     sshString(sshString(request.principal)),
     uint64(seconds(request.validAfter)),
     uint64(seconds(request.validBefore)),
-    sshString(new Uint8Array(0)),
+    // The value is a string of its own inside the string of the option.
+    sshString(
+      concat(CRITICAL_OPTIONS.flatMap(([name, value]) => [sshString(name), sshString(sshString(value))])),
+    ),
     sshString(concat(EXTENSIONS.flatMap((name) => [sshString(name), sshString(new Uint8Array(0))]))),
     sshString(new Uint8Array(0)),
     sshString(ed25519Blob(unbase64(ca.publicKey))),
