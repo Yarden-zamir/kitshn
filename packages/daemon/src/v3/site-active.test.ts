@@ -9,9 +9,10 @@ import {
   checkDiskQuotas,
   checkCompoundIndexes,
 } from "../../../edge/test/site-conformance.ts";
+import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable } from "./link.ts";
 import { serveMesh } from "./mesh.ts";
-import { MachineSiteBackend, serveActive } from "./plugins/site-active.ts";
+import { MachineSiteBackend, serveActive, visitOf } from "./plugins/site-active.ts";
 import { C, tempFolder } from "./testkit.ts";
 
 describe("Bun Active Site", () => {
@@ -148,6 +149,67 @@ describe("a Site at Cloudflare on the loopback mesh", () => {
   it("takes everything that a script on the machine reads and writes", async () => {
     const mesh = await siteOnMesh();
     await checkScript("box", mesh.origin, sender(mesh));
+  });
+
+  it("reports the visitor on a private Site served by the calling machine", async () => {
+    const cardId = C("board");
+    const grants = new GrantTable();
+    grants.replace(
+      [
+        {
+          cardId,
+          public: false,
+          rows: [
+            {
+              leafId: "box" as MemberId,
+              verifier: "place",
+              externalId: "box",
+              level: "use",
+              needsPasskey: false,
+            },
+          ],
+          activeSite: { config: machineConfig, everyoneLevel: null, paused: false },
+        },
+      ],
+      "local",
+      [{ placeId: C("box"), clientId: "box.access" }],
+    );
+    const backend = new MachineSiteBackend(tempFolder(), cardId);
+    const path = tempFolder() + "/site.sock";
+    const local = Bun.serve({
+      unix: path,
+      async fetch(request) {
+        const found = await visitOf(grants, new AccessTable(), cardId, machineConfig, request);
+        if (!found) return new Response("No active Site", { status: 404 });
+        return serveActive(request, found.visit, backend);
+      },
+    });
+    const reach = new ReachTable(() => true);
+    reach.replace([{ cardId, machineId: "box", address: "board.example.com", level: "use", local: true }]);
+    const mesh = await serveMesh(0, {
+      reach,
+      token: () => ({ clientId: "box.access", clientSecret: "s" }),
+      log: () => {},
+      localTargets: () => ({ kind: "unix", path }),
+    });
+    onTestFinished(async () => {
+      mesh.stop();
+      await local.stop(true);
+      backend.close();
+    });
+    const origin = "http://board.kitshn.localhost:" + mesh.port;
+    const me = await sender({ port: mesh.port, origin, reach })("/_kitshn/me");
+    expect(await me.json()).toMatchObject({ signedIn: false, kind: "everyone", level: null });
+  });
+
+  it("forwards a script upload with the length supplied by the HTTP client", async () => {
+    const mesh = await siteOnMesh();
+    const response = await sender(mesh)("/_kitshn/uploads?filename=report.txt", {
+      method: "POST",
+      headers: { origin: mesh.origin, "x-kitshn-requested": "1", "content-type": "text/plain" },
+      body: "hello",
+    });
+    expect([response.status, await response.text()]).toEqual([201, expect.any(String)]);
   });
 
   it("waits for a slow answer, and refuses the next request once the share ended", async () => {

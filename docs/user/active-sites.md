@@ -702,7 +702,7 @@ kitshn.kv("status").subscribe(({ value }) => {
 
 ## Call a Site from a script on a machine
 
-A script on a joined machine reads and writes a Site through [the loopback mesh](local-cli.md#reach-your-cards-from-local-tools-kitshn-mesh). It holds no token. This works the same for a Site at Cloudflare and for one on any of your machines.
+A script on a joined machine reads and writes a Site through [the loopback mesh](local-cli.md#reach-your-cards-from-local-tools-kitshn-mesh). It holds no token. This works for a Site at Cloudflare and for a Site on another machine. It does not work for a private Site **on the same machine**: that request goes straight to the Site without a token, so the Site sees nobody.
 
 1. Give the machine a Wire on the Site: `view` to read, `use` to write. A Wire that needs a passkey or an approval opens nothing here.
 2. Run `kitshn mesh` on that machine for the address, such as `http://board.kitshn.localhost:4783`.
@@ -721,6 +721,7 @@ curl -fsS "${json[@]}" -d '{"title":"Backup done"}' "$site/_kitshn/data/notes"
 # <revision> is the "revision" of the row, such as r0123….
 curl -fsS "${json[@]}" -X PATCH -H 'If-Match: "<revision>"' -d '{"done":true}' "$site/_kitshn/data/notes/<id>"
 
+# An upload needs the current daemon on this machine. With an older one the Site answers 411.
 curl -fsS "${write[@]}" -H "Content-Type: text/plain" --data-binary @report.txt "$site/_kitshn/uploads?filename=report.txt"
 ```
 

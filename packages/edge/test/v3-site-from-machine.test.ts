@@ -11,7 +11,7 @@ import worker from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 import { machine } from "./machine.ts";
 import { checkScript, machineConfig } from "./site-conformance.ts";
-import { kernel, made, person, setPause, v3Env, wire } from "./worker.ts";
+import { kernel, made, op, person, setPause, v3Env, wire } from "./worker.ts";
 
 /**
  * A machine and a Site at Cloudflare: the peer that the daemon gets, and what the Worker answers to the request that the
@@ -261,6 +261,57 @@ describe("which Sites a machine reaches", () => {
     expect((await listed()).find(({ cardId }) => cardId === "l-moved")?.machineId).toBe(EDGE_SITE);
   });
 
+  it("matches the map for a machine with a Room share when a new Site is added", async () => {
+    const box = await machine("room-box");
+    const roomId = await made("room.create", { name: "Boards", parentRoomId: null }, "roomId");
+    const wireId = await made(
+      "wire.set",
+      {
+        ...plain,
+        wireId: null,
+        targetKind: "room",
+        targetId: roomId,
+        who: box.id,
+        level: "use",
+      },
+      "wireId",
+    );
+    const host = "room-board.example.com";
+    const cardId = await site(host, machineConfig, roomId);
+    const map = await op("state.access", { _passive: true, cardId });
+    expect(map.data?.["inheritedWires"]).toContainEqual(
+      expect.objectContaining({ id: wireId, who: box.id, level: "use" }),
+    );
+    expect(map.data?.["grants"]).toContainEqual(
+      expect.objectContaining({ wireId, leafId: box.id, level: "use", inherited: true }),
+    );
+    expect((await reach(box)).find((p) => p.cardId === cardId)).toMatchObject({
+      address: host,
+      machineId: EDGE_SITE,
+      level: "use",
+    });
+    const call = as(box.id, host);
+    expect(await (await call("/_kitshn/me")).json()).toMatchObject({
+      kind: "place",
+      principalId: box.id,
+      level: "use",
+    });
+    const headers = {
+      origin: "https://" + host,
+      "x-kitshn-requested": "1",
+      "content-type": "application/json",
+    };
+    const created = await call("/_kitshn/data/notes", { method: "POST", headers, body: '{"title":"first"}' });
+    expect(created.status).toBe(201);
+    const row = (await created.json()) as { id: string; revision: string };
+    const changed = await call("/_kitshn/data/notes/" + row.id, {
+      method: "PATCH",
+      headers: { ...headers, "if-match": JSON.stringify(row.revision) },
+      body: '{"done":true}',
+    });
+    expect(await changed.json()).toMatchObject({ createdBy: box.id, data: { done: true } });
+  });
+
   it("stays small enough for the message of a large map", async () => {
     const box = await machine("large-box");
     const count = 1000;
@@ -292,6 +343,28 @@ describe("which Sites a machine reaches", () => {
     daemon.socket.close();
     const peers = peersOf(message).filter(({ cardId }) => cardId.startsWith("large-"));
     expect(peers).toHaveLength(count);
-    expect(JSON.stringify(peers).length / count).toBeLessThan(200);
+    const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+    expect(bytes(message) / count).toBeLessThan(200);
+
+    // Every change within the lease repeats the whole list, and one message holds at most 32 of them.
+    await sql((sql) => {
+      const now = Date.now();
+      for (let i = 0; i < 32; i++)
+        putWire(sql, {
+          ...plain,
+          id: "extra-" + i,
+          targetKind: "card",
+          targetId: "large-" + i,
+          who: box.id,
+          level: "control",
+          endsAt: now + 30_000 + i * 1_000,
+        } as Wire);
+    });
+    const changing = await box.daemon(V3_PROTOCOL);
+    const scheduled = (await changing.until("grants"))!;
+    changing.socket.close();
+    const changes = (scheduled["policy"] as { transitions: unknown[] }).transitions;
+    expect(changes).toHaveLength(32);
+    expect(bytes(scheduled) / count / (1 + changes.length)).toBeLessThan(200);
   });
 });
