@@ -250,7 +250,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       const may = lender(graph, caller, readers);
       if (!lent.every((need) => lends(may, graph, need, s.now()))) return null;
       // It deletes files, and another version is live now.
-      if (!app && !saved?.stands && versionChanged(s.sql, spec)) return null;
+      if (!app && versionChanged(s.sql, spec)) return null;
       const { names } = spec;
       const heard = () => heardNow(s.sql, graph, readers, s.now(), caller, names!.asked);
       if (!started && names && heardAs({ argsHash: op }, heard()) !== names.heard) return null;
