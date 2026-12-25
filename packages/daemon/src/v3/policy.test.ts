@@ -734,3 +734,157 @@ it("keeps a second response open after the first request on the connection finis
   await Bun.sleep(100);
   expect(client.destroyed).toBe(false);
 });
+describe("a port for one address, on approvals", () => {
+  it("closes an approved port at its end without kitshn, also a door that a share opened for longer", async () => {
+    const clock = { now: Date.now(), elapsed: 0 };
+    const [grants, access, reach] = [new GrantTable(), new AccessTable(), new ReachTable(() => true)];
+    const fake = fakeRunner();
+    const ports = portsPlugin({
+      data: tempFolder(),
+      runner: fake.runner,
+      grants,
+      publicAddresses: async () => ({ v4: null, v6: null }),
+      log: () => {},
+    });
+    const script = () => fake.calls.at(-1)?.options?.stdin ?? "";
+    const left = () => Number(/198\.51\.100\.4 timeout (\d+)ms/.exec(script())?.[1] ?? 0);
+    const policy = new MachinePolicy(
+      { grants, access, reach, sync: () => ports.syncDoors(), log: () => {}, close: () => {} },
+      () => clock.now,
+      () => clock.elapsed,
+    );
+    onTestFinished(() => policy.clear());
+    const ip = "198.51.100.4";
+    const until = clock.now + 50_000;
+    const see = (share: boolean, entry: boolean): PolicyView => ({
+      tables: [
+        {
+          cardId,
+          public: false,
+          rows: share ? [{ ...owner, verifier: "person", level: "use", needsPasskey: false }] : [],
+          clientGrants: {
+            paused: false,
+            grants: entry
+              ? [
+                  {
+                    memberId: "kim",
+                    entryPlaceId: "box",
+                    connectionId: "request",
+                    cardId,
+                    placeId: "box",
+                    level: "use",
+                    op: `ports.open_door:tcp/25565:${ip}`,
+                    endsAt: until,
+                    source: "wire",
+                    externalId: owner.externalId,
+                  },
+                ]
+              : [],
+          },
+        } as never,
+      ],
+      places: [],
+      peers: [],
+      revoked: [],
+    });
+    const send = (revision: number, share: boolean, entry = true) =>
+      policy.apply(
+        {
+          identityProjection: true,
+          revision,
+          issuedAt: clock.now,
+          expiresAt: clock.now + LEASE_MS,
+          cards: [],
+          teamDomain: null,
+          peers: [],
+          revoked: [],
+          transitions: entry && until > clock.now ? [{ at: until, value: see(share, false) }] : [],
+        } as Policy,
+        see(share, entry),
+      );
+    const run = (op: string, input: unknown) =>
+      (ports.ops[op] as { run(context: unknown): Promise<unknown> }).run({ cardId, caller: owner, input });
+    expect(await send(1, true)).toBe(true);
+    await run("ports.set", {
+      hostname: "a.example.com",
+      port: 25565,
+      protocol: "tcp",
+      srv: null,
+      backup: null,
+    });
+    expect(await run("ports.open_door", { ip })).toMatchObject({ seconds: 43_200 });
+    // The share ends. The approval keeps the door, and never past its own end.
+    expect(await send(2, false)).toBe(true);
+    expect(left()).toBeGreaterThan(0);
+    expect(left()).toBeLessThanOrEqual(50_000);
+    clock.now += 50_000;
+    clock.elapsed += 50_000;
+    policy.fresh();
+    await ports.syncDoors();
+    expect(left()).toBe(0);
+  });
+
+  it("a machine that was away longer than its lease keeps the port closed until the next call", async () => {
+    const { host, grants, script, ip, table } = away();
+    const now = Date.now();
+    grants.replace(table(now + 3_000_000), "a", [], now + LEASE_MS);
+    await host("ports.set", {
+      hostname: "a.example.com",
+      port: 25565,
+      protocol: "tcp",
+      srv: null,
+      backup: null,
+    });
+    await host("ports.open_door", { ip });
+    expect(script()).toContain(ip);
+    grants.replace([], "", [], 0);
+    await syncAway();
+    expect(script()).not.toContain(ip);
+    grants.replace(table(now + 3_000_000), "b", [], now + LEASE_MS);
+    await syncAway();
+    expect(script()).not.toContain(ip);
+    await host("ports.open_door", { ip });
+    expect(script()).toContain(ip);
+  });
+  let syncAway = async () => {};
+  function away() {
+    const grants = new GrantTable();
+    const fake = fakeRunner();
+    const ip = "198.51.100.4";
+    const plugin = portsPlugin({
+      data: tempFolder(),
+      runner: fake.runner,
+      grants,
+      publicAddresses: async () => ({ v4: null, v6: null }),
+      log: () => {},
+    });
+    syncAway = plugin.syncDoors;
+    const table = (endsAt: number) => [
+      {
+        cardId,
+        public: false,
+        rows: [],
+        clientGrants: {
+          paused: false,
+          grants: [
+            {
+              memberId: "kim",
+              entryPlaceId: "box",
+              connectionId: "request",
+              cardId,
+              placeId: "box",
+              level: "use" as const,
+              op: `ports.open_door:tcp/25565:${ip}`,
+              endsAt,
+              source: "wire" as const,
+              externalId: owner.externalId,
+            },
+          ],
+        },
+      },
+    ];
+    const host = (op: string, input: unknown) =>
+      (plugin.ops[op] as { run(context: unknown): Promise<unknown> }).run({ cardId, caller: owner, input });
+    return { host, grants, script: () => fake.calls.at(-1)?.options?.stdin ?? "", ip, table };
+  }
+});

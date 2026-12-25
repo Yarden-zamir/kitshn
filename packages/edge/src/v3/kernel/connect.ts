@@ -711,6 +711,7 @@ const DOOR_OP = "ports.open_door";
 const isDoor = (look: OpenLook): look is OpenLook & { readonly from: string } =>
   look.terminal === DOOR_OP && look.from !== undefined;
 
+const decodePort = Schema.decodeUnknownOption(machineOps["ports.set"].input);
 const decodePublish = Schema.decodeUnknownOption(machineOps["service.publish"].input, {
   onExcessProperty: "error",
 });
@@ -2147,8 +2148,10 @@ export class ConnectBridge {
     const bindings = readRoutes(sql, placeId);
     const doors = speaksDoors(attachment.protocol ?? "") ? openLooks(sql, now).filter(isDoor) : [];
     /** The addresses that this port is open for on approvals. The machine closes each one by its own clock too. */
-    const approvedDoors = (cardId: CardId, at: number) =>
-      doors.flatMap(({ id, caller, cardId: of, from, until }) => {
+    const approvedDoors = (cardId: CardId, at: number) => {
+      const workload = capabilityConfig(graph.cards.get(cardId)!, "workload");
+      const named = { port: Number(workload?.["port"]), protocol: String(workload?.["protocol"]) };
+      return doors.flatMap(({ id, caller, cardId: of, from, until }) => {
         const leaf = graph.members.get(caller);
         return of === cardId && leaf?.kind === "leaf" && at < until && this.holds(id, at)
           ? [
@@ -2159,7 +2162,7 @@ export class ConnectBridge {
                 cardId,
                 placeId,
                 level: "use" as const,
-                op: doorOp(from),
+                op: doorOp(named, from),
                 endsAt: until,
                 source: "wire" as const,
                 externalId: leaf.externalId,
@@ -2167,6 +2170,7 @@ export class ConnectBridge {
             ]
           : [];
       });
+    };
     const view = (at: number): PolicyView => {
       if (!graph.cards.has(placeId)) return { tables: [], places: [], peers: [], revoked: null, ...mesh };
       const clients = mode === "lockdown" ? null : clientGrants(sql, graph, placeId, at, projection);
@@ -2177,9 +2181,6 @@ export class ConnectBridge {
           ...(projection?.tables(placeId, at, mode) ?? placeGrantTable(graph, placeId, at, mode)).values(),
         ].map((table) => ({
           ...table,
-          ...(mode === "off" && doors.some(({ cardId }) => cardId === table.cardId)
-            ? { clientGrants: { paused: false, grants: approvedDoors(table.cardId, at) } }
-            : {}),
           ...(table.activeSite && {
             activeSite: {
               ...table.activeSite,
@@ -2193,8 +2194,14 @@ export class ConnectBridge {
                   : gatewayRoutes(graph, bindings, at, mode),
               }
             : {}),
-          ...(table.capabilities?.some((key) => externalPluginOf(key) !== null)
-            ? { clientGrants: { paused: mode !== "off", grants: clients?.get(table.cardId) ?? [] } }
+          ...(table.capabilities?.some((key) => externalPluginOf(key) !== null) ||
+          (mode === "off" && doors.some(({ cardId }) => cardId === table.cardId))
+            ? {
+                clientGrants: {
+                  paused: mode !== "off",
+                  grants: [...(clients?.get(table.cardId) ?? []), ...approvedDoors(table.cardId, at)],
+                },
+              }
             : {}),
           ...(table.capabilities?.includes("external:t3")
             ? {
@@ -2677,10 +2684,12 @@ export class ConnectBridge {
               const { basis } = context.caller;
               if (name === DOOR_OP && !plugin.external && basis?.kind === "request")
                 return await this.openDoor(placeId, basis.id, rawInput, message(memberId));
-              return this.call(placeId, {
+              const done = await this.call(placeId, {
                 ...message(memberId),
                 ...(isRecord(rawInput) ? { input: { ...rawInput, ...chosen } } : {}),
               });
+              if (name === "ports.set" && !plugin.external) this.namePort(cardId, rawInput);
+              return done;
             },
           })
         : callOp({
@@ -2826,6 +2835,17 @@ export class ConnectBridge {
     if (!writeDeployedCapability(sql, cardId, "workload", { config, grantedBy: workload.grantedBy })) return;
     this.mapChanged();
     this.exposuresChanged();
+  }
+
+  /** The machine opens this port now, so the card names it too: `kitshn deploy` tells only the machine. */
+  private namePort(cardId: CardId, input: unknown): void {
+    const port = decodePort(input);
+    const { sql } = this.ctx.storage;
+    const workload = store.getCard(sql, cardId)?.capabilities.workload;
+    if (workload === undefined || Option.isNone(port)) return;
+    const config = { ...workload.config, port: port.value.port, protocol: port.value.protocol };
+    if (writeDeployedCapability(sql, cardId, "workload", { config, grantedBy: workload.grantedBy }))
+      this.mapChanged();
   }
 
   /**
@@ -2991,6 +3011,8 @@ export class ConnectBridge {
       throw new PluginError("invalid", "Name the IP address in ip.");
     if (member?.kind !== "leaf" || member.verifier !== "person")
       throw new PluginError("refused", "Only a person opens a port for an address.");
+    if (typeof capabilityConfig(card, "workload")?.["port"] !== "number")
+      throw new PluginError("refused", `${cardTitle(card)} names no port yet. Deploy it once more.`);
     if (!speaksDoors(this.socketOf(placeId)?.attachment.protocol ?? ""))
       throw new PluginError(
         "refused",
@@ -3008,8 +3030,9 @@ export class ConnectBridge {
     const from = isRecord(input) && typeof input["ip"] === "string" ? input["ip"] : "";
     const until = this.sessions.opens!(request, from);
     try {
-      const { sql } = this.ctx.storage;
-      await this.pushTo(this.socketOf(placeId)!.socket, externalFacts(sql), Date.now());
+      const connected = this.socketOf(placeId);
+      if (!connected) throw new PluginError("offline", `The machine ${placeId} is not connected.`);
+      await this.pushTo(connected.socket, externalFacts(this.ctx.storage.sql), Date.now());
       return await this.call(placeId, message);
     } catch (error) {
       if (!(error instanceof Error)) throw error;

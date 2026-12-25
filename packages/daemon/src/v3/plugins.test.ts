@@ -649,7 +649,7 @@ describe("ports plugin (K-2005)", () => {
                 cardId: "mc",
                 placeId: "box",
                 level: "use" as const,
-                op: doorOp(ip),
+                op: doorOp(minecraft, ip),
                 endsAt: start + ms,
                 source: "wire" as const,
                 externalId: owner.externalId,
@@ -683,6 +683,146 @@ describe("ports plugin (K-2005)", () => {
     grants.policyTime = () => start + 90_000;
     await ports.syncDoors();
     expect(lastScript()).not.toContain(there);
+  });
+
+  describe("a port that people approved, beside others", () => {
+    type Of = readonly [who: string, ip: string, endsAt: number];
+    const table = (approvals: readonly Of[], shares: readonly string[] = []) => [
+      {
+        cardId: C("mc"),
+        public: false,
+        rows: shares.map((externalId) => ({
+          ...owner,
+          externalId,
+          verifier: "person" as const,
+          level: "use" as const,
+          needsPasskey: false,
+        })),
+        clientGrants: {
+          paused: false,
+          grants: approvals.map(([externalId, ip, endsAt]) => ({
+            memberId: externalId,
+            entryPlaceId: "box",
+            connectionId: "request",
+            cardId: "mc",
+            placeId: "box",
+            level: "use" as const,
+            op: doorOp(minecraft, ip),
+            endsAt,
+            source: "wire" as const,
+            externalId,
+          })),
+        },
+      },
+    ];
+    const ip = "198.51.100.4";
+    const kim = { ...owner, externalId: "kim@example.com" };
+    const lee = { ...owner, externalId: "lee@example.com" };
+
+    it("an approval for one port does not open the next one", async () => {
+      const { host, grants, lastScript } = setup();
+      const now = Date.now();
+      grants.replace(table([[kim.externalId, ip, now + 60_000]]), "a", [], now + 120_000);
+      await host.call("ports.set", at("mc", minecraft));
+      await host.call("ports.open_door", at("mc", { ip }, kim));
+      await host.call("ports.set", at("mc", { ...minecraft, port: 5432 }));
+      expect(lastScript()).toContain("dport 5432 drop");
+      expect(lastScript()).not.toContain(ip);
+    });
+
+    it("an approval of one person does not shorten the share of another behind the same address", async () => {
+      const { host, grants, lastScript, ports } = setup();
+      const now = Date.now();
+      const open = (who: Caller) => host.call("ports.open_door", at("mc", { ip }, who));
+      const left = () => Number(/timeout (\d+)ms/.exec(lastScript())?.[1] ?? 0);
+      const long = now + 10 * 3_600_000;
+      grants.replace(table([[kim.externalId, ip, now + 60_000]], [lee.externalId]), "a", [], long);
+      await host.call("ports.set", at("mc", minecraft));
+      await open(lee);
+      expect(left()).toBeGreaterThan(9 * 3_600_000);
+      await open(kim);
+      grants.replace(table([], [lee.externalId]), "b", [], long);
+      await ports.syncDoors();
+      expect(left()).toBeGreaterThan(9 * 3_600_000);
+    });
+
+    it("two approvals for one address end alone", async () => {
+      const { host, grants, lastScript, ports } = setup();
+      const now = Date.now();
+      const open = (who: Caller) => host.call("ports.open_door", at("mc", { ip }, who));
+      const both: Of[] = [
+        [kim.externalId, ip, now + 60_000],
+        [lee.externalId, ip, now + 90_000],
+      ];
+      grants.replace(table(both), "a", [], now + 120_000);
+      await host.call("ports.set", at("mc", minecraft));
+      await open(kim);
+      await open(lee);
+      grants.replace(table([both[0]!]), "b", [], now + 120_000);
+      await ports.syncDoors();
+      expect(lastScript()).toContain(ip);
+    });
+
+    it("a share that ends leaves the approval of the same person, until its own end", async () => {
+      const { host, grants, lastScript, ports } = setup();
+      const now = Date.now();
+      const entry: Of = [kim.externalId, ip, now + 60_000];
+      const long = now + 20 * 3_600_000;
+      grants.replace(table([entry], [kim.externalId]), "a", [], long);
+      await host.call("ports.set", at("mc", minecraft));
+      await host.call("ports.open_door", at("mc", { ip }, kim));
+      grants.replace(table([entry]), "b", [], long);
+      await ports.syncDoors();
+      expect(lastScript()).toContain(ip);
+      grants.policyTime = () => now + 60_000;
+      await ports.syncDoors();
+      expect(lastScript()).not.toContain(ip);
+    });
+
+    it("after a restart, a door opens only while its approval is there", async () => {
+      const { fake, grants } = setup();
+      const data = tempFolder();
+      const now = Date.now();
+      const make = (of: GrantTable) =>
+        portsPlugin({
+          data,
+          runner: fake.runner,
+          grants: of,
+          publicAddresses: async () => ({ v4: null, v6: null }),
+          log: () => {},
+        });
+      grants.replace(table([[kim.externalId, ip, now + 60_000]]), "a", [], now + 120_000);
+      const one = new PluginHost([make(grants)]);
+      await one.call("ports.set", at("mc", minecraft));
+      await one.call("ports.open_door", at("mc", { ip }, kim));
+      const script = () => fake.calls.at(-1)?.options?.stdin ?? "";
+      await make(grants).syncDoors();
+      expect(script()).toContain(ip);
+      await make(new GrantTable()).syncDoors();
+      expect(script()).not.toContain(ip);
+      expect(script()).toContain("dport 25565 drop");
+    });
+
+    it("takes an address in each spelling, and nothing else", async () => {
+      const { host, grants, lastScript } = setup();
+      const now = Date.now();
+      const all = ["2001:DB8::1", "2001:db8::1", "::ffff:203.0.113.7", "fe80::1%eth0"];
+      const entries = all.map((each) => [kim.externalId, each, now + 60_000] as const);
+      grants.replace(table(entries), "a", [], now + 120_000);
+      await host.call("ports.set", at("mc", minecraft));
+      for (const each of all)
+        await host
+          .call("ports.open_door", at("mc", { ip: each }, kim))
+          .catch((e: Error) => expect.unreachable(each + e.message));
+      const [set] = /door0_v6 .*elements = \{(.*)\};/.exec(lastScript())!.slice(1);
+      // Two spellings of one address are one element, or the firewall could refuse the whole script.
+      expect(set!.match(/2001:db8::1 /g)).toHaveLength(1);
+      expect(set!.split(",")).toHaveLength(3);
+      for (const bad of ["fe80::1%x timeout 1d", "1.2.3.4, 5.6.7.8", "fe80::1%x}"])
+        await expect(host.call("ports.open_door", at("mc", { ip: bad }, kim)), bad).rejects.toThrow(
+          "not an IP",
+        );
+    });
   });
 
   it("gives a backup hook for the world folder and removes the card with its doors", async () => {
