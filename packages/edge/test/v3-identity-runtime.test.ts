@@ -1719,12 +1719,13 @@ scenario("only a change of a request tells the open windows, and never a read", 
   await grant([approval]);
   const sam = await login("sam", true);
   const { askId } = await (await sam.op("room.rename", input)).json<{ askId: string }>();
-  const socket = await admin.listen();
+  // Of another moment than the login of `admin`, because two of one moment end together.
+  const quiet = await login("owner", true, 5, Date.now() - 60_000);
+  const window = await quiet.listen();
   let heard = 0;
-  socket.addEventListener("message", () => (heard += 1));
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+  window.addEventListener("message", () => (heard += 1));
   // What each window reads again when it hears of a change. One message here would start all of them over.
-  for (const who of [sam, admin]) {
+  for (const who of [sam, admin, quiet]) {
     for (const route of ["refresh", "inbox", "sharing/snapshot"])
       expect((await who.post(route)).status).toBe(200);
     expect((await who.op("state.access", { _passive: true, roomId: "garden" })).status).toBe(200);
@@ -1732,11 +1733,17 @@ scenario("only a change of a request tells the open windows, and never a read", 
   }
   // The caller asks for the same thing again while it waits.
   expect(await (await sam.op("room.rename", input, askId)).json()).toMatchObject({ askId });
-  await settle();
+  // The close of a socket comes after each message that was sent before, however slow the machine is.
+  const closed = new Promise((resolve) => window.addEventListener("close", resolve));
+  expect((await quiet.post("logout")).status).toBe(200);
+  await closed;
   expect(heard).toBe(0);
+
+  const socket = await admin.listen();
+  const told = new Promise((resolve) => socket.addEventListener("message", resolve));
   expect((await admin.post("respond", { response: await admin.action(askId, "approve") })).status).toBe(200);
-  await settle();
-  expect(heard).toBeGreaterThan(0);
+  // The time limit of the test ends this if no message comes.
+  await told;
 });
 
 scenario("a request that is ready can still be closed, and then nothing runs", async (f) => {

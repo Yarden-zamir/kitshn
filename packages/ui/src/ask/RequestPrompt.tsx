@@ -114,18 +114,26 @@ export function RequestTitle({ request }: { readonly request: RequestView }) {
   );
 }
 
-/** The start of a command in the title. The page shows all of it below. */
+/** The start of a command in the title, or the name of an `http` Action. The page shows all of it below. */
 function CommandTitle({
-  argv,
-  http,
+  command,
   on,
-}: Pick<NonNullable<RequestView["command"]>, "argv" | "http"> & { readonly on: string }) {
+}: {
+  readonly command: NonNullable<RequestView["command"]>;
+  readonly on: string;
+}) {
+  const action = command.http && command.facts.find(({ label }) => label === "Action")?.value;
   return (
     <span className="command-title">
-      {http ? "Call" : "Run"} <span className="mono">{commandLines(argv)[0]}</span>
+      Run{" "}
+      {action ? (
+        <RequestText value={action} />
+      ) : (
+        <span className="mono">{commandLines(command.argv)[0]}</span>
+      )}
       <span>
         {" "}
-        {http ? "for" : "on"} <RequestText value={on} />
+        {action ? "for" : "on"} <RequestText value={on} />
       </span>
     </span>
   );
@@ -295,7 +303,7 @@ function Review(props: RequestPromptProps) {
       onClose={text ? undefined : onClose}
       title={
         request.command ? (
-          <CommandTitle {...request.command} on={namesOf(request).target} />
+          <CommandTitle command={request.command} on={namesOf(request).target} />
         ) : sent.headline === null ? (
           <RequestTitle request={request} />
         ) : (
