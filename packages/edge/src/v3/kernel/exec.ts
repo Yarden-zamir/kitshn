@@ -51,6 +51,8 @@ import {
   PLACE_EDGE_ID,
   afterOf,
   isRecord,
+  line,
+  utcTime,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -71,6 +73,7 @@ import {
 } from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import * as store from "../db/store.ts";
+import type { Found } from "../plugins/contract.ts";
 import { readAllNeed } from "../plugins/stores.ts";
 import { RequirementSchema, requirementsText } from "./asks.ts";
 import { checkView } from "./commit-checks.ts";

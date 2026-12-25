@@ -163,7 +163,7 @@ export async function clip(
   flags: ClipFlags & { readonly ttl: string | undefined; readonly once: boolean },
   local: LocalClipboard,
 ): Promise<number> {
-  const { io, client } = remote;
+  const { io } = remote;
   if (flags.clear && (flags.ttl !== undefined || flags.once))
     return usage("clip --clear takes no --ttl or --once.");
   const ttlSeconds = ttlSecondsOf(flags.ttl ?? DEFAULT_TTL);
@@ -201,7 +201,7 @@ export async function paste(
   flags: ClipFlags & { readonly copy: boolean },
   local: LocalClipboard,
 ): Promise<number> {
-  const { io, client } = remote;
+  const { io } = remote;
   const { cardId, label } = await clipboardTarget(remote, flags, "--from");
   const data = await readApproved(remote, "clipboard.read", {
     ...scope(cardId),

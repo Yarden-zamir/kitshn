@@ -1898,7 +1898,8 @@ const MODES: Record<RunMode, object> = { done: { wait: true }, started: { detach
 it("has a call for each kind that can be asked", () => {
   const kinds = [
     ...Object.entries(execOps).flatMap(([op, { read }]) =>
-      read || notAsked(op) || op === "action.run" ? [] : [op],
+      // A stop starts nothing. It has tests of its own.
+      read || notAsked(op) || op === "action.run" || op === "jobs.stop" ? [] : [op],
     ),
     ...ACTION_KINDS.map((kind) => `${kind} Action`),
   ];
@@ -6553,5 +6554,135 @@ describe("a call that goes out again by itself", () => {
     f.changed();
     expect(await call(f, "two", true)).toMatchObject({ ok: false, error: { code: "approval" } });
     expect(f.requests()).toHaveLength(1);
+  });
+});
+
+describe("one exact thing on a machine", () => {
+  const cardId = "box";
+  const machine = (f: Fixture) => {
+    machineOf(f);
+    putCard(f.sql, card(cardId, { roomId: "garden", capabilities: { place: {} } }));
+    f.sites.plugins = [
+      {
+        plugin: "beam",
+        version: "3.0.0",
+        external: false,
+        capability: { targets: ["place"] },
+        ops: [{ name: "beam.send", mode: "session", level: "use" }],
+      },
+      {
+        plugin: "localhost",
+        version: "3.0.0",
+        external: false,
+        capability: { workload: ["local-port"] },
+        ops: [{ name: "localhost.stop", mode: "call", level: "control" }],
+      },
+    ];
+    f.restart();
+  };
+  const page = async (f: Fixture, id: string | undefined) => {
+    const { lines, undo } = (await f.view("jo", id!))!.decision!;
+    return [...lines.map(({ text }) => text), JSON.stringify(undo)].join("\n");
+  };
+  const job = (f: Fixture, id: string, state: "running" | "succeeded", target = cardId) =>
+    putJob(f.sql, {
+      id,
+      placeId: "box",
+      cardId: target,
+      kind: "exec.run",
+      caller: "kim",
+      state,
+      progress: {},
+      summary: "npm run import",
+      createdAt: Date.now(),
+      endedAt: state === "running" ? null : Date.now(),
+    });
+
+  scenario("sends one file, and another content asks again", async (f) => {
+    machine(f);
+    const file = { cardId, filename: "notes.txt", size: 5, key: f.thumbprint };
+    const send = (sha256?: string) => f.op("bot", "beam.send", { ...file, ...(sha256 ? { sha256 } : {}) });
+    expect(await send()).toMatchObject({ ok: false, error: { code: "invalid" } });
+    expect(f.requests()).toEqual([]);
+    const asked = await send("a".repeat(64));
+    expect(asked).toMatchObject(asks);
+    const says = await page(f, asked.askId);
+    for (const part of ["notes.txt", "inbox folder", "does not see what is in the file"])
+      expect(says).toContain(part);
+    await both(f, asked.askId);
+    expect((await send("b".repeat(64))).askId).not.toBe(asked.askId);
+    const opened = await send("a".repeat(64));
+    expect(opened).toMatchObject({ ok: true, data: { kind: "session" } });
+    expect(await f.opens(opened.data)).toMatchObject({ ok: true });
+    expect(await send("a".repeat(64))).toMatchObject(asks);
+  });
+
+  scenario("the clipboard: writes one text, reads what is there then, and never shows a text", async (f) => {
+    machine(f);
+    const [old, text] = ["the old password", "a new password"];
+    expect(await f.op("owner", "clipboard.write", { cardId, text: old })).toMatchObject({ ok: true });
+    const write = (input = text) => f.op("bot", "clipboard.write", { cardId, text: input });
+    const read = () => f.op("bot", "clipboard.read", { cardId });
+    expect(await write("x".repeat(262_145))).toMatchObject({ ok: false, error: { code: "invalid" } });
+    expect(f.requests()).toEqual([]);
+    const asked = await write();
+    const reads = await read();
+    for (const [each, says] of [
+      [asked, "takes the place of the text"],
+      [reads, "often a password"],
+    ] as const) {
+      expect(each).toMatchObject(asks);
+      expect(await page(f, each.askId)).toContain(says);
+      await both(f, each.askId);
+    }
+    const stored = JSON.stringify(f.sql.exec("SELECT projection FROM request_operation_refs").toArray());
+    for (const each of [old, text]) expect(stored).not.toContain(each);
+    expect(await write("another text")).toMatchObject(asks);
+    expect(await write()).toMatchObject({ ok: true });
+    expect(await read()).toMatchObject({ ok: true, data: { text } });
+    expect(await read()).toMatchObject(asks);
+    // The own clipboard of the caller needs no share.
+    expect(await f.op("bot", "clipboard.write", { text })).toMatchObject({ ok: true });
+    expect(await f.op("bot", "clipboard.read", {})).toMatchObject({ ok: true, data: { text } });
+    const clear = await f.op("bot", "clipboard.clear", { cardId });
+    expect(clear).toMatchObject(asks);
+    await both(f, clear.askId);
+    expect(await f.op("bot", "clipboard.clear", { cardId })).toMatchObject({ ok: true });
+  });
+
+  scenario("stops a Job: whose it is, what stays, and nobody is asked for one that is over", async (f) => {
+    machine(f);
+    job(f, "runs", "running");
+    job(f, "over", "succeeded");
+    const stop = (jobId: string) => f.op("bot", "jobs.stop", { cardId, jobId });
+    expect(await stop("over")).toMatchObject({ ok: false, error: { code: "invalid" } });
+    expect(await stop("missing")).toMatchObject({ ok: false, error: { code: "not-found" } });
+    expect(f.requests()).toEqual([]);
+    const asked = await stop("runs");
+    expect(asked).toMatchObject(asks);
+    const says = await page(f, asked.askId);
+    for (const part of ["npm run import", "kim started it", "does not go on from there"])
+      expect(says).toContain(part);
+    await both(f, asked.askId);
+    // Too late: the approvals stop nothing else.
+    job(f, "runs", "succeeded");
+    expect(await stop("runs")).toMatchObject({ ok: false });
+  });
+
+  scenario("ends a local port", async (f) => {
+    machine(f);
+    const capabilities = { workload: { driver: "local-port", port: 3000, hostname: "dev.example.com" } };
+    putCard(f.sql, card("port", { roomId: "garden", placeId: "box", capabilities: capabilities as never }));
+    f.changed();
+    const asked = await f.op("bot", "localhost.stop", { cardId: "port" });
+    expect(asked).toMatchObject(asks);
+    expect(await page(f, asked.askId)).toContain("Nobody reaches the port at its address any more");
+  });
+
+  scenario("asks nobody for what stays open or cannot wait", async (f) => {
+    machine(f);
+    for (const op of ["ssh-agent.sign", "ports.open_door", "localhost.share", "exec.ssh"])
+      expect((await f.op("bot", op, { cardId })).askId, op).toBeUndefined();
+    expect(f.requests()).toEqual([]);
   });
 });

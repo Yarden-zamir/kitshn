@@ -121,6 +121,7 @@ import {
   type TunnelReport,
   validateJsonSchema,
   type JsonSchema,
+  line,
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { signedOutAt, siteLoginApps } from "./content.ts";
@@ -134,10 +135,12 @@ import {
   PluginError,
   callOp,
   stillAllowed,
+  type Found,
   type Need,
   type Plugin,
   type PluginCaller,
 } from "../plugins/contract.ts";
+import { BEAM_OP } from "kitshn/beam";
 import { sha256Hex } from "./asks.ts";
 import { hostAccessOf } from "./deploy.ts";
 import { passesOn } from "../plugins/machine-contracts.ts";

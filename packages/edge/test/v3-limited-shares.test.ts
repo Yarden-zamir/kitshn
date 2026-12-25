@@ -201,6 +201,9 @@ const PLUGIN_ASKS = [
   "proxy.list_tokens",
   "backup.list",
   "actions.schedules",
+  "beam.send",
+  "localhost.stop",
+  ...["write", "read", "clear"].map((name) => "clipboard." + name),
 ];
 
 /** Its refusal must not answer "sharing" to a person who just tried to share. */
@@ -209,6 +212,7 @@ const OWN_REASON: Record<string, string> = {
   "wire.share": ASK_OWNER,
   // The card is on the map of the caller, who learns that it has no such Action.
   "action.run": "has no Action restart",
+  "jobs.stop": "has no Job j1",
 };
 
 function setup(storage: DurableObjectStorage, on = true) {
