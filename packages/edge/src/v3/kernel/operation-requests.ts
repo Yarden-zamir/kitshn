@@ -301,8 +301,6 @@ export type SeveralCall = Describing & {
   readonly reads?: (() => { readonly revision: string; readonly sources: string }) | undefined;
   /** Only the person who calls is asked, to verify: `Projection.window`. */
   readonly window?: true;
-  /** `Projection.brings`. */
-  readonly brings?: string;
   /**
    * What the page says, for those who read it. It throws why the call cannot work. Only somebody who has to ask hears
    * that: a call that runs on an ordinary share goes on as without combined approvals.
@@ -317,25 +315,6 @@ export type SeveralCall = Describing & {
 };
 type Asking = Asker &
   Partial<Pick<Caller, "ask">> & { noAsk?: boolean; repeats?: boolean; oidcRunAttempt?: string | null };
-
-const DAY = 24 * 60 * 60 * 1000;
-/** The start of a service that this caller made on approvals within a day, and that said what comes now. */
-const startBrought = (sql: SqlStorage, identity: Projection["identity"], brings: string, now: number) =>
-  sql
-    .exec<{ id: string; projection: string }>(
-      `SELECT id, projection FROM request_parents JOIN request_operation_refs ON parent=id
-        WHERE closed='consumed' AND caller=? AND closed_at>? AND json_extract(projection,'$.brings')=?
-        AND json_extract(projection,'$.review.op') IN (SELECT value FROM json_each(?)) ORDER BY closed_at DESC`,
-      identity.memberId,
-      now - DAY,
-      brings,
-      JSON.stringify(SERVICE_STARTS),
-    )
-    .toArray()
-    .find(
-      ({ projection }) =>
-        canonicalJson((JSON.parse(projection) as Projection).identity) === canonicalJson(identity),
-    )?.id;
 
 /** Whether combined approvals keep an open request of exactly this call. They answer it, whatever changed since. */
 export function severalWaits(hooks: OperationRequest, caller: Asking, call: SeveralCall): boolean {
@@ -416,7 +395,6 @@ export function gateSeveral(
       ? { start: { op: call.run.op, input: call.run.input, provenBy: provenBy(graph, caller.memberId) } }
       : {}),
     ...(call.window ? { window: call.window } : {}),
-    ...(call.brings ? { brings: call.brings } : {}),
     provenBy: provenBy(graph, caller.memberId),
     // Only for a command: its page cannot say what it is for.
     ...(call.command && caller.ask?.intent ? { intent: caller.ask.intent } : {}),
@@ -440,17 +418,6 @@ export function gateSeveral(
       canonicalJson(ran.review.spec.requirements) === canonicalJson(call.requirements)
     )
       return { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null };
-  }
-  if (call.brings && !SERVICE_STARTS.includes(op)) {
-    const id = startBrought(sql, projection.identity, call.brings, s.now());
-    if (id && mayGoOn(s, id, hooks.login) && maintenance.holds(id)) {
-      const use = () =>
-        void sql.exec(
-          "UPDATE request_operation_refs SET projection=json_remove(projection,'$.brings') WHERE parent=?",
-          id,
-        );
-      return { kind: "run", id, approval: null, page: null, use, again: () => null };
-    }
   }
   if (isTerminal(op)) {
     // The same terminal again within its hour.
@@ -594,7 +561,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     const used = operationReference(sessions.sql, id);
     if (!used || used.ended || (used.until !== undefined && at >= used.until)) return false;
     // Its Actions go on, whatever became of the service that they came with.
-    if (!used.stands && stoppedSince(sessions.sql, used)) return false;
+    if (!(used.stands && !hasStart(sessions.sql, id)) && stoppedSince(sessions.sql, used)) return false;
     return requestMaintenance(sessions, operationKernel({ ...hooks, goesOnPaused })).holds(id, at);
   };
   const looks = (

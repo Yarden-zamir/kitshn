@@ -5,6 +5,7 @@ import { refusalSentence, type CardId, type MemberId } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import type { Start } from "../plugins/contract.ts";
 import { OpFailure } from "./op.ts";
+import type { Actions } from "./schedules.ts";
 import type { Says } from "./version-lines.ts";
 
 /** The op of the machine that deploys a Compose app, which names its Job. */
@@ -34,8 +35,12 @@ export type StartRow = {
 /** What a card gets once its Compose app runs: its Actions, and what the page said (`version-lines.ts`). */
 export interface Landing {
   readonly actions: string | null;
-  readonly says: Says;
+  /** The Actions of the card when it started. */
+  readonly before?: Actions;
+  readonly says?: Says;
 }
+export const landingOf = (start: StartRow | undefined) =>
+  JSON.parse(start?.upload ?? '{"actions":null}') as Landing;
 type Same = Pick<StartRow, "card_id" | "op" | "caller"> & Partial<Pick<StartRow, "plan" | "live">>;
 
 /** Whether nothing else happened to the app since the deploy started, or wrote its own settings (`Start.attempt`). */
@@ -93,6 +98,33 @@ export function beginStart(
     )
     .one();
 }
+
+/** The start of a service that brings Actions. The next start of the same app takes its place. */
+export function beginBringing(
+  sql: SqlStorage,
+  start: Pick<StartRow, "card_id" | "job" | "op" | "caller" | "approval">,
+  landing: Landing,
+  now: number,
+): void {
+  sql.exec("DELETE FROM deploy_starts WHERE card_id=?", start.card_id);
+  sql.exec(
+    `INSERT INTO deploy_starts(card_id,job,op,caller,plan,live,approval,state,upload,at)
+     VALUES (?,?,?,?,'',NULL,?,'activating',?,?)`,
+    start.card_id,
+    start.job,
+    start.op,
+    start.caller,
+    start.approval,
+    JSON.stringify(landing),
+    now,
+  );
+}
+/** The requests of the deploys that did not end yet. */
+export const startedOn = (sql: SqlStorage): string[] =>
+  sql
+    .exec<{ id: string }>("SELECT approval AS id FROM deploy_starts WHERE approval IS NOT NULL")
+    .toArray()
+    .map(({ id }) => id);
 
 export function endOldStarts(sql: SqlStorage, now: number) {
   const old = sql
@@ -170,7 +202,7 @@ export function startHandle(
         "job=?, live=?, upload=?",
         next.job,
         next.live,
-        says ? JSON.stringify({ actions: next.actions, says } satisfies Landing) : null,
+        says ? JSON.stringify({ actions: next.actions, before: next.before, says } satisfies Landing) : null,
       );
     },
     end: () => void endStart(sql, job),

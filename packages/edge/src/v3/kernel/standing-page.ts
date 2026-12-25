@@ -28,14 +28,9 @@ export function storeDiffers(sql: SqlStorage, id: string, names: AskNames): AskL
   const held = [...valueKeys(sql, id)].sort();
   const seen = held.every((key) => names.held(id, key, "app") !== undefined);
   const now =
-    held.length === 0
-      ? said`none`
-      : seen
-        ? said`${held}`
-        : said`${held.length} that not everybody here sees`;
+    held.length === 0 ? said`none` : seen ? said`${held}` : said`${held.length} that not everybody here sees`;
   return line.differs(
-    said`It gets every key of ${names.card(id)}, also a new one, with what it holds then. Now: ${now}`
-      .text,
+    said`It gets every key of ${names.card(id)}, also a new one, with what it holds then. Now: ${now}`.text,
   );
 }
 

@@ -21,7 +21,7 @@ import {
   type TimedWire,
 } from "./external-projection.ts";
 import { uuid } from "../sharing/proposal.ts";
-import { isMapOperation, isSeveral, isSharing } from "./operation-references.ts";
+import { isMapOperation, isSharing } from "./operation-references.ts";
 import {
   requestStatus,
   deployRequests,
@@ -30,7 +30,7 @@ import {
 } from "./operation-requests.ts";
 import { hasLoginCookie, identityHttp, operationSession } from "../identity/http.ts";
 import { invalidate, transport, type IdentityBindings } from "../identity/transport.ts";
-import { recordDeployment, recoverServiceCalls } from "./workload-placement.ts";
+import { recordDeployment, recoverServiceCalls, SERVICE_PUBLISH_OP } from "./workload-placement.ts";
 import { SiteAction } from "./site-actions.ts";
 import {
   completeIdentitySwitch,
@@ -198,7 +198,16 @@ import { RegistryError, createRegistry, retiredOp, type Registry } from "../plug
 import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
 import { endHandover, nextHandover, releasePlugin, type MovingSite } from "./release.ts";
 import { activeSiteRevision, pendingSiteRoutes, reserveSite } from "./release-store.ts";
-import { COMPOSE_BUNDLE_OP, endOldStarts, endStart, startOf, type Landing } from "./starts.ts";
+import {
+  COMPOSE_BUNDLE_OP,
+  beginBringing,
+  endOldStarts,
+  endStart,
+  landingOf,
+  startOf,
+  startedOn,
+  type StartRow,
+} from "./starts.ts";
 import { nextPrune, pruneSites } from "./site-prune.ts";
 import { askAudience, readsAsk, askUrl, askView, sha256Hex, decodeSpec } from "./asks.ts";
 import { answerableAsks, askState, callerAsks, endOf } from "./ask-state.ts";
@@ -251,7 +260,7 @@ import {
   type Backups,
   type BucketLister,
 } from "./backup.ts";
-import { deployPlugin, liveOf, writeActions, type DeployPluginConfig } from "./deploy.ts";
+import { approveActions, deployPlugin, liveOf, writeActions, type DeployPluginConfig } from "./deploy.ts";
 import { claimedHostnames, includedRefusal, includedZone } from "./hosts.ts";
 import {
   syncZoneCards,
@@ -453,6 +462,7 @@ import {
   retainedSiteHosts,
   requestsPassive,
   runOp,
+  toOpError,
   type AnyOpResult,
   type AskHint,
   type Caller,
@@ -1853,13 +1863,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (job.cardId === null) return;
     const { sql } = this.ctx.storage;
     try {
-      const start =
-        job.state === "succeeded" && job.summary === COMPOSE_BUNDLE_OP ? endStart(sql, job.id) : undefined;
+      const brings = job.summary === COMPOSE_BUNDLE_OP || job.summary === SERVICE_PUBLISH_OP;
+      const start = job.state === "succeeded" && brings ? endStart(sql, job.id) : undefined;
       if (start?.approval) this.deployRequests()?.confirm(start.approval);
-      const { actions, says } = JSON.parse(start?.upload ?? "{}") as Partial<Landing>;
-      const approval = start?.approval && isSeveral(sql, start.approval) ? start.approval : undefined;
-      const wrote =
-        actions && writeActions(sql, start!.card_id, start!.caller, actions, Date.now(), approval);
+      const { says } = landingOf(start);
+      const wrote = this.landStart(start);
       if (recordDeployment(this.ctx.storage.sql, job) === false || job.state !== "succeeded") return;
       if (job.kind === "teardown") removed(this.driftDeps(), job.cardId as CardId);
       else if (job.kind === "deploy" || job.kind === "rollback")
@@ -1868,6 +1876,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     } catch (error) {
       console.error(`v3 deploy state of ${job.cardId} not saved`, error);
     }
+  }
+
+  /** The app is live, so its card gets the Actions that came with it. Whether that changed the card. */
+  private landStart(start: StartRow | undefined): boolean {
+    const wrote =
+      start !== undefined && writeActions(this.ctx.storage.sql, start, landingOf(start), Date.now());
+    if (wrote) this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+    return wrote;
   }
 
   /** K-1714: the key of `askBinding`, derived once per instance. */
@@ -3578,6 +3594,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 listAccessApps: () => this.cloudflare()?.client.listAccessApps() ?? Promise.resolve([]),
                 hookClientIds: (graph, now) => this.hookClientIds(graph, now),
                 reservedTargets: () => this.reservedTargets(),
+                brings: {
+                  begin: (start, actions) => {
+                    const { sql } = this.ctx.storage;
+                    const before = actionsOf(store.getCard(sql, start.card_id)!);
+                    approveActions(sql, start.card_id, start.caller, actions, start.approval);
+                    beginBringing(sql, start, { actions: JSON.stringify(actions), before }, Date.now());
+                  },
+                  land: (job) => void this.landStart(endStart(this.ctx.storage.sql, job)),
+                  end: (job) => void endStart(this.ctx.storage.sql, job),
+                },
                 validateHostnames: (cardId, hostnames, viewer) =>
                   this.validateDeployHostnames(cardId, hostnames, undefined, false, undefined, viewer),
               },
@@ -6886,14 +6912,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // An error is no answer, so it ends nothing.
       holds: (id) => on && (this.sessionHolds(id, now) || this.holdsFailed.has(id)),
       paused: pauseModeOf(sql) !== "off",
-      named: () =>
-        Map.groupBy(
+      named: () => {
+        const named = Map.groupBy(
           [
             ...approvedActions(sql, loadGraph(sql), now),
             ...this.events().approved(() => unattendedGraph(sql), now),
           ],
           ({ request }) => request,
-        ),
+        );
+        // What a deploy brings is not on the card yet.
+        for (const id of startedOn(sql)) if (!named.has(id)) named.set(id, []);
+        return named;
+      },
     });
     this.events().dropEnded(now);
     return over.length > 0 || stopped;

@@ -143,7 +143,10 @@ const rowOf = (sql: SqlStorage, run: string): Row | null =>
   sql.exec<Row>("SELECT * FROM commit_checks WHERE run = ?", run).toArray()[0] ?? null;
 const deliveryOf = (sql: SqlStorage, run: string): Delivery | null =>
   sql
-    .exec<Delivery>("SELECT state, target, attempt, receipt, attempts, error FROM deliveries WHERE id = ?", run)
+    .exec<Delivery>(
+      "SELECT state, target, attempt, receipt, attempts, error FROM deliveries WHERE id = ?",
+      run,
+    )
     .toArray()[0] ?? null;
 
 interface Words {

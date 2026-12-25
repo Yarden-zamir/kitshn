@@ -27,7 +27,9 @@ export const NOT_ASKED: readonly {
   {
     what: "the functions of a recipe, and the webhooks of a Site",
     why: "they run later, when nobody can answer",
-    ops: ops("subscriptions.replace subscriptions.list subscriptions.delete subscriptions.end deliveries.* events.* event:* site.replay"),
+    ops: ops(
+      "subscriptions.replace subscriptions.list subscriptions.delete subscriptions.end deliveries.* events.* event:* site.replay",
+    ),
   },
   {
     what: "new people and machines, and Pause",

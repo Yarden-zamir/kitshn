@@ -963,16 +963,39 @@ describe("kitshn deploy", () => {
         "kitshn.recipe.ts": `import { action, defineApps, service, secret } from "kitshn"; export default defineApps({ web: service({ card: "web", ${options} }) });`,
       });
 
-    it("names its Actions in the start, and sets them up after it", async () => {
-      recipe(
-        'command:["web"], actions: { sync: action({ title: "Sync", level: "use", run: () => ["sync"] }) }',
-      );
+    const withAction =
+      'command:["web"], actions: { sync: action({ title: "Sync", level: "use", run: () => ["sync"] }) }';
+
+    it("sends its Actions with the start, and leaves the rest to kitshn", async () => {
+      recipe(withAction);
+      const answer = (call: Recorded) =>
+        run(call.path === "/op/service.apply" ? { bringsActions: true, stopped: ["sync"] } : {});
+      expect(await cli(["deploy"], answer)).toBe(EXIT.ok);
+      expect(op("service.apply")!.input).toMatchObject({ actions: { sync: { run: ["sync"] } } });
+      expect(op("actions.configure")).toBeUndefined();
+      expect(err.join("\n")).toContain("sync does not run by itself");
+    });
+
+    it("sets them up itself when the start did not cover them, and says how to finish", async () => {
+      recipe(withAction);
       expect(await cli(["deploy"], () => run({}))).toBe(EXIT.ok);
-      const sent = server!.calls.filter(({ path }) => path.startsWith("/op/service."));
-      expect(sent).toHaveLength(1);
-      const { actions } = op("actions.configure")!.input as { actions: object };
-      expect(actions).toMatchObject({ sync: { run: ["sync"] } });
-      expect(sent[0]!.input).toMatchObject({ actions });
+      expect(op("actions.configure")!.input).toMatchObject({ actions: { sync: { run: ["sync"] } } });
+      const lost = (call: Recorded): Reply =>
+        call.path === "/op/actions.configure" ? refuse("kitshn is paused.", "paused") : run({});
+      expect(await cli(["deploy"], lost)).toBe(EXIT.failed);
+      expect(err.join("\n")).toContain(
+        "web is live, but its Actions are not set up yet. To finish: kitshn op",
+      );
+    });
+
+    it("says that kitshn can be older than the command line", async () => {
+      recipe(withAction);
+      const older = (call: Recorded): Reply =>
+        call.path === "/op/service.apply"
+          ? refuse("box is offline, so kitshn cannot deploy web now.", "offline")
+          : run({});
+      expect(await cli(["deploy"], older)).toBe(EXIT.failed);
+      expect(err.join("\n")).toContain("Update kitshn first.");
     });
 
     it("sets up no Actions when nobody approved the start yet", async () => {

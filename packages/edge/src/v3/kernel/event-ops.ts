@@ -1,6 +1,9 @@
 // The ops of events, subscriptions and deliveries (`eventOps` of `@kitshn/core`): the one rule, the Pause and the
 // callers that each op takes, around the engine of pubsub.ts.
 import {
+  askBinding,
+  canonicalJson,
+  evaluateRule,
   namesItem,
   BUILT_IN_EVENTS,
   DEFAULT_HANDLER_TIMEOUT_MS,
@@ -35,7 +38,20 @@ import { repoRunOf } from "./asks.ts";
 import { askForBuilds, buildsThatLack } from "./builds.ts";
 import { executionContext } from "./events.ts";
 import { unattendedGraph } from "./unattended.ts";
-import { loadGraph } from "./graph.ts";
+import { loadGraph, nameOf } from "./graph.ts";
+import { seenMembers } from "./state.ts";
+import {
+  approvalSeen,
+  approvalStands,
+  approvalView,
+  approvedFor,
+  endStanding,
+  holdsNeed,
+  standingBy,
+  standsFor,
+} from "./standing.ts";
+import { standsNever, subscriptionNeeds, subscriptionPage } from "./subscription-page.ts";
+import { readAllNeed } from "../plugins/stores.ts";
 import { valueKeys } from "../db/store.ts";
 import { Writer } from "./changes.ts";
 import {
@@ -44,16 +60,17 @@ import {
   PAUSED_MESSAGE,
   commit,
   pauseModeOf,
+  severalOf,
   type AnyOpResult,
   type Caller,
   type OpOutcome,
   type PluginRun,
 } from "./op.ts";
 import {
+  APPROVALS_ENDED,
   EventEngine,
   EventError,
   codeProblem,
-  deliveryProblem,
   eventProblem,
   fromMachine,
   keySubscriptionProblem,
@@ -64,6 +81,7 @@ import {
   showsSubscription,
   missedSites,
   specProblem,
+  standingName,
   speaksOfItself,
   subjectTarget,
   subscriberProblem,
@@ -86,7 +104,13 @@ export interface EventRuntime {
   /** What a run printed, for the check of its commit. No table holds it. */
   readonly onPrinted?: (deliveryId: string, printed: Printed | null) => void;
   /** Runs one op as another Member (`subscriberCaller`), for `deliveries.credentials`. Without it, that op refuses. */
-  readonly runAs?: (memberId: MemberId, op: string, input: unknown) => Promise<OpOutcome>;
+  readonly runAs?: (
+    memberId: MemberId,
+    op: string,
+    input: unknown,
+    /** Several people approved this read with the subscription, and the caller checked that. */
+    covered?: boolean,
+  ) => Promise<OpOutcome>;
 }
 
 /**
@@ -170,6 +194,7 @@ const view = (sub: Subscription): SubscriptionView => ({
   updatedAt: sub.updatedAt,
 });
 
+type EventPlugins = Pick<PluginRun, "events" | "command" | "askKey" | "combined" | "identityRequest">;
 /** Runs one event op. The subscriber's rule is the same one that every delivery checks again. */
 export async function runEventOp(
   storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
@@ -177,7 +202,7 @@ export async function runEventOp(
   name: EventOpName,
   rawInput: unknown,
   now: number,
-  plugins: Pick<PluginRun, "events" | "command" | "askKey">,
+  plugins: EventPlugins,
 ): Promise<OpOutcome> {
   const runtime = plugins.events;
   if (runtime === undefined) throw new OpFailure("not-found", `No op ${name}: this kitshn has no events.`);
@@ -187,6 +212,12 @@ export async function runEventOp(
   if (caller.memberId === EVERYONE_MEMBER_ID) throw refused(`${name} needs a signed-in Member.`);
   if (caller.preview) throw refused(`A pull request run cannot call ${name}.`);
   const sql = storage.sql;
+  const sets = name === "subscriptions.create" || name === "subscriptions.update";
+  const combined = sets || runtime.engine.asksApprovals() ? plugins.combined?.("any") : null;
+  // Until this ran, a share that needs a verification counts as not there.
+  await combined?.prepare();
+  const hash = sets ? await askBinding(plugins.askKey, name, rawInput) : "";
+  const holds = (id: string, at: number) => combined?.holds(id, at) === true;
   const graph = isMachineEventOp(name) ? unattendedGraph(sql) : loadGraph(sql);
   const paused = pauseModeOf(sql) !== "off";
   if (paused && eventOps[name].read === undefined && eventOps[name].lowersAccess === undefined) {
@@ -204,11 +235,27 @@ export async function runEventOp(
   try {
     if (name === "deliveries.credentials")
       return done(
-        await credentials(sql, graph, runtime, caller, input as EventOpInput<"deliveries.credentials">, now),
+        await credentials(
+          sql,
+          graph,
+          runtime,
+          caller,
+          input as EventOpInput<"deliveries.credentials">,
+          now,
+          holds,
+        ),
       );
+    let approved: { readonly id: string; readonly use: (now: number) => void } | null = null;
+    if (sets) {
+      const change = input as EventOpInput<"subscriptions.create"> | EventOpInput<"subscriptions.update">;
+      const gated = severalPeople(storage, graph, runtime.engine, caller, name, change, hash, now, plugins);
+      if (gated === "same") return done({});
+      if (gated?.kind === "ask") return gated.outcome;
+      if (gated?.id) approved = { id: gated.id, use: gated.use };
+    }
     const recipe = name === "subscriptions.replace" && (input as EventOpInput<"subscriptions.replace">);
     const askMore = recipe && (await askForBuilds(storage, caller, recipe, now, plugins.askKey));
-    const apply = () => run(storage, graph, runtime, caller, name, input, now);
+    const apply = () => run(storage, graph, runtime, caller, name, input, now, approved, holds);
     const command = plugins.command;
     const { data, changeId } = command
       ? storage.transactionSync(() => {
@@ -231,6 +278,52 @@ export async function runEventOp(
   }
 }
 
+/**
+ * What only several people can give a subscriber: they approve it once, for each run (standing.ts). Null: it needs
+ * nobody, or nobody could give it, and `validate` says why. "same": it runs already, exactly like this.
+ */
+function severalPeople(
+  storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
+  graph: Graph,
+  engine: EventEngine,
+  caller: Caller,
+  name: "subscriptions.create" | "subscriptions.update",
+  input: EventOpInput<"subscriptions.create"> | EventOpInput<"subscriptions.update">,
+  hash: string,
+  now: number,
+  plugins: EventPlugins,
+) {
+  const { sql } = storage;
+  const old = "subscriptionId" in input ? engine.subscription(input.subscriptionId) : null;
+  const spec = "subscriptionId" in input ? input.spec : input;
+  // `run` refuses these in its own words.
+  if (("subscriptionId" in input && old?.owner !== caller.memberId) || specProblem(spec) !== null)
+    return null;
+  const { asks, alone } = subscriptionNeeds(graph, caller.memberId, spec, now);
+  if (alone) return null;
+  if (
+    old?.request !== undefined &&
+    canonicalJson(old.spec) === canonicalJson(spec) &&
+    approvalStands(sql, old.request, standingName(old.id))
+  )
+    return "same";
+  const several = severalOf(sql, name, graph, caller, plugins);
+  const rule = evaluateRule(
+    graph,
+    { caller: caller.memberId, passkey: caller.passkey, requirements: asks },
+    now,
+  );
+  if (!several || rule.verdict !== "refuse") return null;
+  const beforeAsk = () => {
+    const never = standsNever(spec);
+    if (never !== null) throw refused(never);
+    validate(sql, graph, caller.memberId, spec, now, new Set(asks.map((need) => canonicalJson(need))));
+  };
+  const who = nameOf(graph, caller.memberId);
+  const page = subscriptionPage(sql, graph, spec, who);
+  return several({ op: name, text: page.headline!, hash, requirements: asks, ...page, beforeAsk }, rule);
+}
+
 const done = (data: unknown): OpOutcome => ({ result: { ok: true, data }, events: [] });
 
 /** The output of an op that `credentials` runs as the subscriber, or a refusal that names the op and the card. */
@@ -239,8 +332,9 @@ async function asSubscriber(
   owner: MemberId,
   op: string,
   input: Readonly<Record<string, unknown>> & { readonly cardId: CardId },
+  covered: boolean,
 ): Promise<unknown> {
-  const { result } = await runAs(owner, op, input);
+  const { result } = await runAs(owner, op, input, covered);
   if (result.ok) return result.data;
   if ("askId" in result || result.error.code === "approval")
     throw refused(`The subscriber cannot run ${op} on ${input.cardId}: ${NEEDS_ASK}`);
@@ -262,6 +356,7 @@ async function credentials(
   caller: Caller,
   lease: EventOpInput<"deliveries.credentials">,
   now: number,
+  holds: (id: string, at: number) => boolean,
 ): Promise<EventOpOutput<"deliveries.credentials">> {
   const placeId = mustBeMachine(graph, caller, "deliveries.credentials");
   const fenced = () =>
@@ -273,9 +368,21 @@ async function credentials(
   if (lease.release === true && spec.files === undefined)
     throw refused("This subscription puts no files into a release.");
   const mayRun = (current: Graph, { sub, row }: typeof held, at: number) => {
-    const problem = deliveryProblem(current, sub, row, at, placeId);
+    const problem = engine.problemOf(current, sub, row, at, placeId);
     if (problem !== null) throw refused(`Refused: ${problem}`);
+    // Its keys and its code are a part of the start. What it puts into a release at its end belongs to a run that goes on.
+    if (sub.request !== undefined && lease.release !== true) {
+      const { needs, stands } = approvedFor(sql, sub.request, standingName(sub.id));
+      const keys = (spec.secrets ?? []).map((id) => readAllNeed(id));
+      if (
+        !stands ||
+        !holds(sub.request, at) ||
+        !keys.every((need) => holdsNeed(current, owner, need, needs, at))
+      )
+        throw refused(`Refused: ${APPROVALS_ENDED}`);
+    }
   };
+  const covered = held.sub.request !== undefined;
   mayRun(graph, held, now);
   const event = JSON.parse(held.row.event) as EventEnvelope;
   if (runAs === undefined)
@@ -284,7 +391,7 @@ async function credentials(
   const secretKeys = new Set<string>();
   // In order: a later card wins a key that two give, and with it whether the key is a secret.
   for (const cardId of lease.release === true ? [] : (spec.secrets ?? [])) {
-    const data = (await asSubscriber(runAs, owner, "secrets.inject", { cardId, keys: null })) as {
+    const data = (await asSubscriber(runAs, owner, "secrets.inject", { cardId, keys: null }, covered)) as {
       readonly values: Readonly<Record<string, string>>;
       readonly secretKeys: readonly string[];
     };
@@ -295,10 +402,14 @@ async function credentials(
     for (const key of data.secretKeys) secretKeys.add(key);
   }
   const access = async (cardId: CardId) => {
-    const token = (await asSubscriber(runAs, owner, "github.mint_token", {
-      cardId,
-      permission: lease.release === true ? "release" : "read",
-    })) as {
+    const permission = lease.release === true ? "release" : "read";
+    const token = (await asSubscriber(
+      runAs,
+      owner,
+      "github.mint_token",
+      { cardId, permission },
+      covered,
+    )) as {
       readonly token: string;
       readonly expiresAt: string;
       readonly defaultBranch: string;
@@ -333,13 +444,17 @@ const summaryOf = (op: string, id: string, spec: SubscriptionSpec) => {
   return `${op} ${id} ${spec.on} ${subject.targetKind}:${subject.targetId}`;
 };
 
-/** Refuses a subscription that nobody may store. `rule`: `eventProblem` leaves the machines to a request (builds.ts). */
+/**
+ * Refuses a subscription that nobody may store. `approved`: what several people give. `rule`: `eventProblem` leaves the
+ * machines to a request (builds.ts).
+ */
 export function validate(
   sql: SqlStorage,
   graph: Graph,
   owner: MemberId,
   spec: SubscriptionSpec,
   now: number,
+  approved?: ReadonlySet<string>,
   rule: typeof eventProblem = subscriberProblem,
 ) {
   const problem = specProblem(spec);
@@ -353,7 +468,7 @@ export function validate(
   const lacks =
     (keyless === undefined ? null : `secrets: ${keyless} holds no keys here.`) ??
     runOnProblem(graph, spec) ??
-    rule(graph, owner, spec, now) ??
+    rule(graph, owner, spec, now, approved) ??
     keySubscriptionProblem(graph, owner, spec, now) ??
     uploadSubscriptionProblem(graph, owner, spec, now) ??
     codeProblem(graph, owner, spec);
@@ -368,6 +483,8 @@ function run(
   name: EventOpName,
   rawInput: EventOpInput<EventOpName>,
   now: number,
+  approved: { readonly id: string; readonly use: (now: number) => void } | null,
+  holds: (id: string, at: number) => boolean,
 ): { readonly data: EventOpOutput<EventOpName>; readonly changeId: ChangeId | null } {
   const plain = (data: EventOpOutput<EventOpName>) => ({ data, changeId: null });
   switch (name) {
@@ -491,7 +608,9 @@ function run(
         throw invalid(
           "A subscription keeps its event and subject. Subscribe again for another, and delete this one.",
         );
-      validate(storage.sql, graph, caller.memberId, spec, now);
+      const id = old?.id ?? crypto.randomUUID();
+      const given = approved && approvedFor(storage.sql, approved.id, standingName(id)).needs;
+      validate(storage.sql, graph, caller.memberId, spec, now, given ?? undefined);
       if (
         old === null &&
         engine.allSubscriptions().filter((sub) => sub.owner === caller.memberId).length >=
@@ -503,9 +622,12 @@ function run(
       // Nobody loses anything by a refusal here. With another Site in the Room the handler still has work.
       const missed = missedSites(graph, caller.memberId, spec, now);
       if (missed?.all) throw refused(missed.text);
-      const id = old?.id ?? crypto.randomUUID();
       const changeId = storage.transactionSync(() => {
-        engine.putSubscription(id, caller.memberId, spec, now, old?.createdAt ?? now);
+        if (approved) {
+          approved.use(now);
+          standsFor(storage.sql, approved.id, [standingName(id)]);
+        }
+        engine.putSubscription(id, caller.memberId, spec, now, old?.createdAt ?? now, approved?.id);
         return commit(
           storage.sql,
           new Writer(storage.sql),
@@ -517,6 +639,32 @@ function run(
       });
       const warned = missed === null ? {} : { warning: missed.text };
       return { data: { ...(update === null && { subscriptionId: id }), ...warned }, changeId };
+    }
+    case "subscriptions.end": {
+      const input = rawInput as EventOpInput<"subscriptions.end">;
+      const sub = engine.subscription(input.subscriptionId);
+      const approval = sub?.request;
+      const own =
+        approval !== undefined && standingBy(storage.sql, approval)?.by.includes(caller.memberId) === true;
+      if (sub === null || !(own || manages(graph, caller, sub, name, now)))
+        throw unmanaged(graph, caller, sub, name, now, `subscription ${input.subscriptionId}`);
+      const end = { at: now, why: "end", by: caller.memberId } as const;
+      const changeId = storage.transactionSync(() => {
+        if (approval === undefined || !endStanding(storage.sql, approval, standingName(sub.id), end))
+          throw invalid(
+            "This subscription does not run by itself on approvals any more. Delete it to stop it.",
+          );
+        engine.dropEnded(now);
+        return commit(
+          storage.sql,
+          new Writer(storage.sql),
+          caller.memberId,
+          summaryOf(name, sub.id, sub.spec),
+          now,
+          null,
+        );
+      });
+      return { data: {}, changeId };
     }
     case "subscriptions.delete": {
       const input = rawInput as EventOpInput<"subscriptions.delete">;
@@ -542,6 +690,8 @@ function run(
         manages(graph, { ...caller, passkey }, sub, name, now) &&
         showsSubscription(graph, caller.memberId, sub, now, passkey);
       const all = engine.allSubscriptions();
+      let members: ReadonlySet<string> | undefined;
+      const seen = () => (members ??= seenMembers(storage.sql, caller.memberId, now));
       const own = all.filter((sub) => sub.owner === caller.memberId);
       const lacks = repoRunOf(graph, caller) === undefined ? [] : buildsThatLack(graph, own, now);
       const shown = all.filter((sub) => shows(sub, caller.passkey));
@@ -549,7 +699,14 @@ function run(
         ? []
         : all.filter((sub) => !shown.includes(sub) && shows(sub, true)).map((sub) => sub.spec.where.subject);
       return plain({
-        subscriptions: shown.map((sub) => viewFor(graph, caller, sub, now)),
+        subscriptions: shown.map((sub) => ({
+          ...viewFor(graph, caller, sub, now),
+          ...(sub.request === undefined
+            ? {}
+            : {
+                approval: approvalSeen(approvalView(storage.sql, sub.request, standingName(sub.id)), seen()),
+              }),
+        })),
         ...(locked.length > 0 && {
           locked: [...new Map(locked.map((subject) => [JSON.stringify(subject), subject])).values()],
         }),
@@ -637,7 +794,16 @@ function run(
       const input = rawInput as EventOpInput<"deliveries.claim">;
       if (typeof input.pinnedRecipes === "boolean") onRecipeCapability?.(placeId, input.pinnedRecipes);
       const mode = input.pinnedRecipes === true ? true : input.pinnedRecipes === false ? "missing" : false;
-      const leased = engine.claim(graph, placeId, now, isOnline, mode, canRunRecipes ?? isOnline, takesRuns);
+      const leased = engine.claim(
+        graph,
+        placeId,
+        now,
+        isOnline,
+        mode,
+        canRunRecipes ?? isOnline,
+        takesRuns,
+        holds,
+      );
       if (leased === null || leased.target.kind !== "machine") return plain({ delivery: null });
       // The check never shows what an earlier machine printed.
       onPrinted?.(leased.row.id, null);

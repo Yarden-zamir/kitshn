@@ -2,7 +2,6 @@
 // They approve it once and see none of its runs, as for an Action (standing-page.ts).
 import {
   evaluateRule,
-  keysText,
   line,
   namesCommit,
   said,
@@ -65,7 +64,9 @@ const oneOf = (what: string, pattern: unknown) =>
 function whenOf({ on, where }: SubscriptionSpec, names: AskNames): string {
   const { branch, tag, ...others } = (where.match ?? {}) as Readonly<Record<string, unknown>>;
   const of = typeof where.subject === "string" ? names.card(where.subject) : names.room(where.subject.room);
-  const only = Object.entries(others).map(([field, value]) => said`, only with ${field} ${String(value)}`.text);
+  const only = Object.entries(others).map(
+    ([field, value]) => said`, only with ${field} ${String(value)}`.text,
+  );
   const event =
     on === "github.pushed"
       ? `each time somebody pushes to ${oneOf("branch", branch)} of ${of.text}`
@@ -119,9 +120,7 @@ export function subscriptionPage(
       ),
       ...secrets.map((id) => storeDiffers(sql, id, names)),
       line.final(
-        places.length === 0
-          ? RUNS_STAY.lost
-          : `${RUNS_STAY.lost} ${keyStays(who, machines(names).text)}`,
+        places.length === 0 ? RUNS_STAY.lost : `${RUNS_STAY.lost} ${keyStays(who, machines(names).text)}`,
       ),
       ...(places.length === 0 ? [] : [line.detail("A machine that comes later needs approvals of its own.")]),
       ENDS,

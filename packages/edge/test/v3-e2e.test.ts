@@ -6309,7 +6309,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
           begin: tried(() => beginStart(sql, { ...row, plan: "other" }, Date.now())),
           attempt: tried(() =>
             startHandle(sql, row, row.live, undefined).attempt(
-              { job: "j", live: null, actions: null },
+              { job: "j", live: null, actions: null, before: {} },
               Date.now(),
             ),
           ),

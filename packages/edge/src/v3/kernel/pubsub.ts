@@ -121,7 +121,7 @@ export interface Subscription {
   readonly owner: MemberId;
   readonly spec: SubscriptionSpec;
   /** The request of the people who approved what the subscriber lacks. Only kitshn writes it, into the stored spec. */
-  readonly approval?: string;
+  readonly request?: string;
   readonly version: number;
   readonly createdAt: number;
   readonly updatedAt: number;
@@ -962,7 +962,7 @@ function* readSubscriptions(sql: SqlStorage, type: EventType | null): Generator<
         owner: row.owner as MemberId,
         version: row.version,
         spec: decodeSpec(row.spec),
-        ...(row.approval === null ? {} : { approval: row.approval }),
+        ...(row.approval === null ? {} : { request: row.approval }),
         createdAt: row.created_at,
         updatedAt: row.updated_at,
       };
@@ -1245,12 +1245,10 @@ export class EventEngine {
   }
 
   #approved(sub: Subscription): Approved | undefined {
-    return sub.approval === undefined
-      ? undefined
-      : approvedFor(this.#sql, sub.approval, standingName(sub.id));
+    return sub.request === undefined ? undefined : approvedFor(this.#sql, sub.request, standingName(sub.id));
   }
   asksApprovals(): boolean {
-    return this.allSubscriptions().some(({ approval }) => approval !== undefined);
+    return this.allSubscriptions().some(({ request }) => request !== undefined);
   }
   /** What a run that already started may still do: its approvals count until it is over. */
   problemOf(graph: Graph, sub: Subscription, row: DeliveryRow, now: number, place: CardId): string | null {
@@ -1260,22 +1258,21 @@ export class EventEngine {
   approved(graph: () => Graph, now: number) {
     let loaded: Graph | undefined;
     return this.allSubscriptions().flatMap((sub) => {
-      const { id, owner, spec, approval } = sub;
+      const { id, owner, spec, request } = sub;
       const covers = () =>
-        subscriberProblem((loaded ??= graph()), owner, spec, now, this.#approved(sub)?.needs) ===
-        null;
-      return approval === undefined ? [] : [{ request: approval, name: standingName(id), covers }];
+        subscriberProblem((loaded ??= graph()), owner, spec, now, this.#approved(sub)?.needs) === null;
+      return request === undefined ? [] : [{ request, name: standingName(id), covers }];
     });
   }
   /** What waits for a machine after the approvals ended never runs, also not on new ones. */
   dropEnded(now: number): void {
     for (const sub of this.allSubscriptions()) {
-      if (sub.approval === undefined || this.#approved(sub)!.stands) continue;
+      if (sub.request === undefined || this.#approved(sub)!.stands) continue;
       const waiting = this.#sql
         .exec<DeliveryRow>("SELECT * FROM deliveries WHERE subscription_id = ? AND state = 'pending'", sub.id)
         .toArray();
       const dropped = waiting.filter((row) => this.#end(row, "dropped", APPROVALS_ENDED, now)).length;
-      if (dropped > 0) countDropped(this.#sql, sub.approval, standingName(sub.id), dropped);
+      if (dropped > 0) countDropped(this.#sql, sub.request, standingName(sub.id), dropped);
     }
   }
 
@@ -1697,10 +1694,10 @@ export class EventEngine {
         }
       }
       if (sub.spec.files !== undefined && this.#writesTag(sub.id, rowEvent)) continue;
-      if (sub.approval !== undefined) {
+      if (sub.request !== undefined) {
         let stand: boolean;
         try {
-          stand = holds(sub.approval, now);
+          stand = holds(sub.request, now);
         } catch (error) {
           // Nobody knows, so it waits for the next claim, and the approvals stay.
           console.error(`v3 approvals of subscription ${sub.id} not checked`, error);
@@ -2211,7 +2208,11 @@ export class EventEngine {
       if (spec.offline !== true || spec.handler.kind !== "command" || EventRegistry[spec.on].local !== true)
         continue;
       const subjects = cards.filter((card) => isSubject(graph, spec, card.id)).map((card) => card.id);
-      if (subjects.length === 0 || subscriberProblem(graph, sub.owner, spec, now, undefined, placeId) !== null) continue;
+      if (
+        subjects.length === 0 ||
+        subscriberProblem(graph, sub.owner, spec, now, undefined, placeId) !== null
+      )
+        continue;
       const until = triggerUntil(
         ends,
         (at) => subscriberProblem(graph, sub.owner, spec, at, undefined, placeId) !== null,

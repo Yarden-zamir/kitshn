@@ -266,7 +266,7 @@ export function servicePage(
   };
 }
 
-/** The page of a service whose start also says which Actions the next call sets up (`OpBase.several.brings`). */
+/** The page of a service that brings Actions. */
 export function withActions(
   { find, page }: ReturnType<typeof servicePage>,
   brought: {
@@ -284,7 +284,6 @@ export function withActions(
   const lines = inputsOf({ shows: { cardId: TARGET, actions: allActions } }, { cardId: card.id, actions });
   return {
     find,
-    brings: () => ({ cardId: card.id, actions }),
     pageFor(): Page {
       const { changed, lacks, configure } = brought.find();
       const gone = Object.keys(actionsOf(card)).some((name) => !Object.hasOwn(actions, name));

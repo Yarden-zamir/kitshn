@@ -16,7 +16,15 @@ import {
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
 import { machineOps, RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
 import { serviceCall, servicePage, withActions } from "./service-page.ts";
-import { actionsOfDeploy, checkActions, stillStarts } from "./schedules.ts";
+import {
+  CONFIGURE_OP,
+  actionsOfDeploy,
+  checkActions,
+  stillStarts,
+  stoppedActions,
+  type Actions,
+} from "./schedules.ts";
+import type { StartRow } from "./starts.ts";
 import type { ReservedTargets } from "./http-action.ts";
 import { RecipeActions } from "../../../../kitshn/src/v3/recipe.ts";
 import {
@@ -252,6 +260,12 @@ export interface ConnectConfig {
   readonly validateHostnames?: (cardId: CardId, hostnames: readonly string[], viewer: MemberId) => void;
   /** The hosts and zones of kitshn itself, which no `http` Action calls. */
   readonly reservedTargets?: () => ReservedTargets;
+  /** The Actions that a service brings. The card gets them once the start of this Job ended well. */
+  readonly brings?: {
+    begin(start: Pick<StartRow, "card_id" | "job" | "op" | "caller" | "approval">, actions: Actions): void;
+    land(job: string): void;
+    end(job: string): void;
+  };
   /** The DNS zone of tunnel exposures that daemons report. Missing or empty: the Worker takes none (fails closed). */
   readonly zone?: string;
   /** K-1111, K-817: further DNS zones from `KITSHN_ZONES` whose apex and subdomains cards may expose. */
@@ -2562,7 +2576,7 @@ export class ConnectBridge {
     caller: Claimer,
     builtInOnly = false,
   ): Plugin | null {
-    // The Actions that `actions.configure` sets up after the start. The machine has no use for them.
+    // kitshn gives them to the card when the service is live. The machine has no use for them.
     const { actions: brought, ...sentOn } =
       SERVICE_STARTS.includes(name) && isRecord(given) ? given : { actions: undefined };
     const rawInput = brought === undefined ? given : sentOn;
@@ -2643,6 +2657,22 @@ export class ConnectBridge {
     const actions =
       brought === undefined || plugin.external ? null : Option.getOrNull(decodeActions(brought));
     const reserved = () => this.config.reservedTargets?.() ?? { hosts: [], zones: [] };
+    /** Notes the Actions that this start brings. An ordinary approval of the start does not cover them. */
+    const bring = ({ memberId, passkey = false, basis }: PluginCaller, job: string): boolean => {
+      if (!actions || !this.config.brings) return false;
+      const need = { ...cardTarget(cardId), level: "control", op: CONFIGURE_OP } as const;
+      const alone = evaluateRule(graph, { caller: memberId, passkey, requirements: [need] }, Date.now());
+      const approval = basis?.kind === "request" ? basis.id : null;
+      if (approval === null && alone.verdict !== "run") return false;
+      this.config.brings.begin({ card_id: cardId, job, op: name, caller: memberId, approval }, actions);
+      return true;
+    };
+    /** Tells the caller that `actions.configure` has nothing left to do. */
+    const says = (answer: unknown, brings: boolean) => {
+      if (!brings || !isRecord(answer)) return answer;
+      const stopped = stoppedActions(this.ctx.storage.sql, card, actions!);
+      return { ...answer, bringsActions: true, ...(stopped.length > 0 ? { stopped } : {}) };
+    };
     const sent = passesOn(name, plugin.external === true, spec.mode === "session", rawInput);
     const who = nameOf(graph, caller.memberId);
     /** Why the machine would refuse it, or why nobody could give it. */
@@ -2806,6 +2836,8 @@ export class ConnectBridge {
                 );
                 return { ...(opened as object), endsAt: approved.until };
               }
+              const start = crypto.randomUUID();
+              const brings = bring(context.caller, start);
               const done = await this.call(placeId, {
                 ...message(memberId),
                 // An ordinary share opens a local port with no end.
@@ -2818,7 +2850,14 @@ export class ConnectBridge {
                       },
                     }
                   : {}),
+              }).catch((error: unknown) => {
+                if (brings) this.config.brings!.end(start);
+                throw error;
               });
+              if (brings) {
+                this.config.brings!.land(start);
+                return says(done, true);
+              }
               if (name === "ports.set" && !plugin.external) this.namePort(cardId, rawInput);
               const goesOn =
                 !plugin.external && ["service.stop", "service.remove"].includes(name)
@@ -2833,8 +2872,9 @@ export class ConnectBridge {
             ...sessionBase,
             unbound: ["key"],
             output: Schema.Unknown,
-            run: (context) =>
-              short === DEPLOY_BUNDLE_OP
+            run: async (context) => {
+              let brings = false;
+              const answer = await (short === DEPLOY_BUNDLE_OP
                 ? Promise.reject(
                     new PluginError(
                       "refused",
@@ -2860,8 +2900,13 @@ export class ConnectBridge {
                       : { commandId: context.caller.commandId }),
                     ...(context.caller.cause === undefined ? {} : { cause: context.caller.cause }),
                     // As `deploy.start` does: the bundle carries no addresses, so the card takes them with the Pass.
-                    withPass: () => takeAddresses(context.caller.memberId),
-                  }),
+                    withPass: (job) => {
+                      takeAddresses(context.caller.memberId);
+                      brings = bring(context.caller, job);
+                    },
+                  }));
+              return says(answer, brings);
+            },
           });
     return { kind, ops: { [short]: op } };
   }

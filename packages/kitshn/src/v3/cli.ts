@@ -837,8 +837,18 @@ async function deployService(
 ) {
   const { client } = target;
   const { env, secretKeys, ...settings } = input;
-  // The request for the service names its Actions too, so the call that sets them up below asks nobody.
+  // kitshn gives them to the card when the service is live.
   const brings = app.actions === undefined ? {} : { actions: app.actions };
+  const start = (op: string, call: object) =>
+    callData(client, op, { ...call, ...brings }).catch((error: unknown) => {
+      // An older kitshn does not know a start that brings Actions, and says that the machine is offline.
+      if (app.actions !== undefined && error instanceof CliError && error.message.includes("is offline"))
+        return fail(
+          `${error.message} If the machine is online, this kitshn is older than the command line. Update kitshn first.`,
+        );
+      throw error;
+    });
+  let answer: unknown;
   let result: unknown;
   if (app.service?.source) {
     // Only the machine gets the values, and it would refuse after everybody approved.
@@ -854,9 +864,9 @@ async function deployService(
         files: bundle.files,
         envNames: Object.keys(env).sort(),
         key: sessionKey.thumbprint,
-        ...brings,
       };
-      const grant = await callData(client, "service.publish", call);
+      const grant = await start("service.publish", call);
+      answer = grant;
       await openBundleSession(
         target,
         input.cardId,
@@ -869,15 +879,21 @@ async function deployService(
     });
     result = { started: true };
   } else {
-    result = await callData(client, "service.apply", { ...input, ...brings });
+    answer = await start("service.apply", input);
+    result = answer;
   }
   if (app.actions !== undefined) {
     const { cardId } = input;
-    saysStopped(
-      target.io,
-      cardId,
-      await callData(client, "actions.configure", { cardId, actions: app.actions }),
-    );
+    const call = { cardId, actions: app.actions };
+    // An ordinary approval of the start does not cover them, so they ask by themselves.
+    if (!isRecord(answer) || answer["bringsActions"] !== true)
+      answer = await callData(client, "actions.configure", call).catch((error: unknown) => {
+        target.io.err(
+          `kitshn: ${cardId} is live, but its Actions are not set up yet. To finish: kitshn op actions.configure '${JSON.stringify(call)}'`,
+        );
+        throw error;
+      });
+    saysStopped(target.io, cardId, answer);
   }
   return result;
 }

@@ -177,7 +177,6 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
         beforeAsk: (input, memberId) => void checked(input, { memberId, passkey: true }, Date.now()),
         several: {
           find: () => Promise.resolve({}),
-          brings: ({ cardId, actions }) => (actions ? { cardId, actions } : undefined),
           pageFor(input, { memberId }) {
             const card = config.graph().cards.get(input.cardId);
             if (card === undefined) return null;

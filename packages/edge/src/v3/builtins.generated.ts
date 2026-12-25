@@ -180,6 +180,7 @@ export const builtinOperations: ReadonlySet<string> = new Set([
   "stores.set_bindings",
   "subscriptions.create",
   "subscriptions.delete",
+  "subscriptions.end",
   "subscriptions.list",
   "subscriptions.replace",
   "subscriptions.update",
