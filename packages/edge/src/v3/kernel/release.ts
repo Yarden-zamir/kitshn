@@ -1,6 +1,7 @@
 // A release records the approved intent before dispatch. The client resends the manifest at activation, so the command
 // record holds digests and resource identities, and never hook inputs. The live release also keeps its files and how it
 // answers (`Serves`), so the page of the next one says what changes.
+import { withoutApprovals } from "./site-standing.ts";
 import {
   fresh,
   askBinding,
@@ -1648,7 +1649,10 @@ export function releasePlugin(
       const status = await machineSite(plan.placeId, card.id, caller);
       if (status.current !== row.revision) changed();
       const active = activeConfigOf(card);
-      if (status.configDigest !== (await jobSpecHash(hasActiveFeatures(active) ? active : null)))
+      const digest = (config: ActiveConfig | null) => jobSpecHash(hasActiveFeatures(config) ? config : null);
+      // An older daemon does not know that a hook can rest on approvals.
+      const digests = [await digest(active), await digest(active && withoutApprovals(active))];
+      if (status.configDigest === undefined || !digests.includes(status.configDigest))
         return { ...outcome(row), state: "routing" };
     }
     check();

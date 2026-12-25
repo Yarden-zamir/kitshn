@@ -21,6 +21,7 @@ const names = (features: ActiveConfig = {}, open = false): AskNames => ({
   caller: () => "alice",
   storedActions: (_cardId, actions) => actions,
   open: () => open,
+  uses: () => false,
   spends: () => false,
   onMachine: () => false,
   icon: () => null,

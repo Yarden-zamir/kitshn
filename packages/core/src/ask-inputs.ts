@@ -135,6 +135,8 @@ export interface AskNames {
   onMachine(cardId: string): boolean;
   /** Whether people who did not sign in may open the card. */
   open(id: string): boolean;
+  /** Whether anybody on the internet may use the card, also after a sign-in that everybody can make. */
+  uses(id: string): boolean;
   /** Whether they may call this proxy, and so spend its key. */
   spends(id: string): boolean;
   /**

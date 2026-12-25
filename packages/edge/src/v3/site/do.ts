@@ -139,6 +139,7 @@ export function holdMs(code: string): number | null {
     case "offline":
       return 60 * 60_000;
     case "token-pending":
+    case "approvals":
       return 5 * 60_000;
     default:
       return null;
@@ -967,7 +968,15 @@ export class SiteDO extends DurableObject {
         this.inflight.delete(row.id);
         return;
       }
-      if (resolution.ok) {
+      // `replay` counts as a new call, because a person sends it.
+      if (row.updated_at < (resolution.since ?? 0))
+        outcome = {
+          ok: false,
+          retryable: false,
+          status: null,
+          error: "This call waited since before the hook was approved, so it is not sent.",
+        };
+      else if (resolution.ok) {
         target = { card: resolution.targetCard, place: resolution.targetPlace };
         const dispatch = {
           ...resolution.dispatch,

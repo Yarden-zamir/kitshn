@@ -222,7 +222,17 @@ import { EventEngine, EventError, LEASE_MS, type EndedDelivery } from "./pubsub.
 import { eventInput } from "@kitshn/core/subscription-rules";
 import { isMachineEventOp, opHandlerOutcome, subscriberCaller, type SubscriberRead } from "./event-ops.ts";
 import { lookEnds, looksToEnd } from "./looks.ts";
-import { endLostStanding } from "./standing.ts";
+import { closedAt, endLostStanding } from "./standing.ts";
+import {
+  approvedEntries,
+  approvedHooks,
+  entryApproval,
+  entryCovers,
+  hookName,
+  secretNeed,
+  siteEntries,
+  webhookName,
+} from "./site-standing.ts";
 import { prunePasses, redeemPass, type StoreEnv, provenBy } from "./passes.ts";
 import { isPasskeyCliPath, nextPasskeyCliExpiry, passkeyCliRoute, sweepPasskeyCli } from "./passkey-cli.ts";
 import {
@@ -298,7 +308,6 @@ import {
   hasActiveFeatures,
   hasSiteSockets,
   cronPayload,
-  grantReadsSecret,
   envelopeOf,
   hookBody,
   hookTokenCards,
@@ -2068,6 +2077,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return this.ensureToken(RELAY_TOKEN_SECRET, RELAY_TOKEN_NAME);
   }
 
+  private hookCards(graph: Graph, now: number): CardId[] {
+    const { sql } = this.ctx.storage;
+    return hookTokenCards(graph, now, pauseModeOf(sql), approvedHooks(sql, graph, now));
+  }
+
   /**
    * K-414: the hook token client id of each card that a hook may call now. A token that kitshn keeps for a card that
    * no hook calls any more is left out, so its receiver stops trusting the token at its next kitshn deploy or rollback (a container restart keeps its env). A client
@@ -2076,7 +2090,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected hookClientIds(graph: Graph, now: number): Map<CardId, string> {
     const sql = this.ctx.storage.sql;
     const ids = new Map<CardId, string>();
-    for (const cardId of hookTokenCards(graph, now, pauseModeOf(sql))) {
+    for (const cardId of this.hookCards(graph, now)) {
       const clientId = store.getMeta(sql, hookClientKey(cardId));
       if (clientId !== null) ids.set(cardId, clientId);
     }
@@ -2096,7 +2110,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async ensureHookTokens(graph: Graph, now: number): Promise<Map<string, string>> {
     const sql = this.ctx.storage.sql;
     const ids = new Map<string, string>();
-    const cards = hookTokenCards(graph, now, pauseModeOf(sql));
+    const cards = this.hookCards(graph, now);
     const needed = new Set([RELAY_TOKEN_SECRET, ...cards.map(hookTokenSecret)]);
     const waits = this.tokenWaits();
     if (Object.keys(waits).some((secret) => !needed.has(secret)))
@@ -4135,13 +4149,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   private async inboundSecretMatchesServed(siteId: string, name: string, token: string): Promise<boolean> {
     const sql = this.ctx.storage.sql;
+    const key = webhookName(name);
+    const holds = await this.requestHolds(this.siteApproval(siteId, key) !== undefined);
     const inbound = this.siteConfig(siteId)?.inbound;
     if (inbound === undefined || !Object.hasOwn(inbound, name) || pauseModeOf(sql) !== "off") return false;
     const config = inbound[name]!;
     const ref = inboundStore(config);
-    const graph = loadGraph(sql);
-    if (ref === null || !graph.cards.has(ref.storeId as CardId)) return false;
-    if (!grantReadsSecret(graph, config.grantedBy, ref, Date.now())) return false;
+    if (ref === null) return false;
+    const now = Date.now();
+    const approved =
+      config.approval === undefined ? undefined : entryApproval(sql, holds, now)(config.approval, key);
+    if (approved === null || approved?.stands === false) return false;
+    if (!entryCovers(loadGraph(sql), config.grantedBy, [secretNeed(ref)], now, approved?.needs)) return false;
     let secret: string;
     try {
       secret = await this.readSecret(config.grantedBy as MemberId, ref);
@@ -4359,6 +4378,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     );
   }
 
+  /** The request that a hook or webhook of a Site rests on. */
+  private siteApproval = (siteId: string, key: string) =>
+    siteEntries(this.siteConfig(siteId)).get(key)?.config.approval;
+
   private async resolveHookServed(
     siteId: string,
     hook: string,
@@ -4366,12 +4389,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   ): Promise<HookResolution> {
     const sql = this.ctx.storage.sql;
     const host = this.deployment()?.host ?? null;
+    const key = hookName(hook);
+    const rests = this.siteApproval(siteId, key) !== undefined;
+    const holds = await this.requestHolds(rests);
+    const now = Date.now();
     const site = store.getCard(sql, siteId as CardId);
     const resolution = await resolveHook(
       {
         graph: loadGraph(sql),
         pauseMode: pauseModeOf(sql),
-        now: Date.now(),
+        now,
+        approved: entryApproval(sql, holds, now),
         reservedHosts: host === null ? [] : [host],
         hookToken: (cardId) => this.storedToken(hookTokenSecret(cardId)),
         managedHost: (cardId, host) => this.managedHost(sql, cardId, host),
@@ -4382,7 +4410,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       hook,
       withTurnstile,
     );
-    return site !== null && machinePlace(site) !== null ? { ...resolution, onMachine: true } : resolution;
+    const request = rests ? this.siteApproval(siteId, key) : undefined;
+    return {
+      ...resolution,
+      ...(site !== null && machinePlace(site) !== null && { onMachine: true as const }),
+      ...(request !== undefined && { since: closedAt(sql, request) }),
+    };
   }
 
   // ── Going back in time (#674) ───────────────────────────────────────────────
@@ -6771,6 +6804,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (startsDeliveries(name, outcome.result.data) || recipeCapabilityDropped) this.deliveriesDue();
       // End takes the address of a local port away as well.
       if (name === "card.look_end" && this.holdsLocalPort(input)) await this.exposuresChanged();
+      // The app that a hook called lets it in no more.
+      if (name === "card.look_end" && String((input as { action?: unknown }).action).startsWith(hookName("")))
+        this.ctx.waitUntil(this.reconcileSoon());
       const reconcile = (impact === null || !!impact?.cloudflare) && this.cloudflare() !== null;
       if (reconcile) this.reconcileAgain = true;
       // The reconciler runs only in the alarm, so two runs never interleave their Cloudflare calls.
@@ -6946,6 +6982,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           [
             ...approvedActions(sql, loadGraph(sql), now),
             ...this.events().approved(() => unattendedGraph(sql), now),
+            ...approvedEntries(sql, loadGraph(sql), () => unattendedGraph(sql), now),
           ],
           ({ request }) => request,
         );

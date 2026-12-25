@@ -158,6 +158,8 @@ const hooks: Kind<HookConfig> = {
       },
     ],
     grantedBy: [works()],
+    // The page of the request says it (`entryLines`).
+    approval: [],
   },
 };
 
@@ -192,6 +194,7 @@ const inbound: Kind<InboundConfig> = {
     maxBodyBytes: size(said`Data at most`, ({ maxBodyBytes = DEFAULT_HOOK_BODY_BYTES }) => maxBodyBytes),
     rateLimit: limit(said`Calls of one sender at most`, DEFAULT_PUBLIC_RATE_LIMIT),
     grantedBy: [works(({ auth }) => auth !== "wire")],
+    approval: [],
   },
 };
 
@@ -570,12 +573,30 @@ export function featureChanges(
   };
 }
 /** The call names the whole set of features (`site.configure`). */
-export const siteFeatures = parts((active: ActiveConfig, input: unknown, names) => {
+export const siteFeatures = parts((active: ActiveConfig | undefined, input: unknown, names) => {
+  if (active === undefined) return [];
   const { lines, same } = featureChanges(active, targetOf(input), names);
   if (lines.length > 0) return [...lines, ...stays(same)];
   return same.length > 0
     ? [deciding(said`Changes nothing: the features of the app stay as they are.`), ...stays(same)]
     : [deciding(said`The site keeps no feature: it only shows its files.`)];
+});
+
+/** A hook or webhook once more, as whoever set it up wrote it. */
+export const hookAgain = parts((key: string | undefined, input: unknown, names) => {
+  if (key === undefined) return [];
+  const { hooks: all = {}, inbound: calls = {} } = names.features(targetOf(input));
+  const [kind, name = ""] = key.split(":");
+  const [hook, webhook] = [
+    kind === "hook" ? all[name] : undefined,
+    kind === "webhook" ? calls[name] : undefined,
+  ];
+  const what = hook
+    ? hooks.line(name, hook, names)
+    : webhook
+      ? inbound.line(name, webhook, names)
+      : said`${key}`;
+  return [deciding(said`Starts this once more`), deciding(what)];
 });
 
 const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
