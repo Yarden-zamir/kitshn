@@ -31,6 +31,9 @@ export interface EventsSource {
   /** `subscriptions.list` and `deliveries.list`. A refusal throws `PluginOpRefused` with its text. */
   readonly list: (call?: ReadCall) => Promise<EventsRead>;
   readonly deleteSubscription: (subscriptionId: string) => Promise<PluginOpResult>;
+  readonly endSubscription: (subscriptionId: string) => Promise<PluginOpResult>;
+  /** The same once more, for one whose approvals ended. */
+  readonly askAgain: (subscription: SubscriptionView) => Promise<PluginOpResult>;
   readonly replay: (deliveryId: string) => Promise<PluginOpResult>;
   readonly cancel: (deliveryId: string) => Promise<PluginOpResult>;
 }
@@ -60,6 +63,8 @@ export const httpEvents: EventsSource = {
     }));
   },
   deleteSubscription: (subscriptionId) => callPluginOp("subscriptions.delete", { subscriptionId }),
+  endSubscription: (subscriptionId) => callPluginOp("subscriptions.end", { subscriptionId }),
+  askAgain: ({ id, spec }) => callPluginOp("subscriptions.update", { subscriptionId: id, spec }),
   replay: (deliveryId) => callPluginOp("deliveries.replay", { deliveryId }),
   cancel: (deliveryId) => callPluginOp("deliveries.cancel", { deliveryId }),
 };

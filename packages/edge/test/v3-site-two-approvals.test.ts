@@ -10512,6 +10512,9 @@ describe("an event that runs something by itself on the approvals of several peo
     expect(deliveries(f)).toEqual(["leased", over, over, over]);
     expect(await claim(f)).toBeNull();
     expect((await seen(f)).approval).toMatchObject({ ended: { why: "end", by: "jo" }, dropped: 2 });
+    const { id: gone } = f.sql.exec("SELECT id FROM deliveries WHERE state='dropped' LIMIT 1").one();
+    const replayed = await f.op("bot", "deliveries.replay", { deliveryId: gone });
+    expect(replayed.error!.message).toContain("Its approvals ended. Ask again first");
     // The same once more asks again, and what was dropped stays so.
     const again = await update(f, id);
     expect(again).toMatchObject(asks);

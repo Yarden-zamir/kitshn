@@ -782,6 +782,12 @@ function run(
       // A replay runs the subscriber's handler again under its Wires: only the subscriber starts that.
       if (!shared && sub.owner !== caller.memberId)
         throw refused("Only its subscriber replays a delivery; a controller of the subject may cancel it.");
+      if (
+        name === "deliveries.replay" &&
+        sub.request !== undefined &&
+        !approvalStands(storage.sql, sub.request, standingName(sub.id))
+      )
+        throw refused(`${APPROVALS_ENDED} Ask again first (subscriptions.update with the same spec).`);
       if (name === "deliveries.replay" && shared)
         return plain({
           deliveryId: engine.again(graph, input.deliveryId, crypto.randomUUID(), now, isOnline),

@@ -270,7 +270,7 @@ export interface ActionApproval {
   /** Those whom the viewer sees, of `people`. */
   readonly by: readonly MemberId[];
   readonly people: number;
-  readonly ended: { readonly at: number; readonly why: string; readonly by: MemberId | null } | null;
+  readonly ended: { readonly at: number; readonly why: string; readonly by?: MemberId | null } | null;
 }
 
 /** `actions.schedules` of a card. */
@@ -309,7 +309,7 @@ export function approvalText(
     return `Runs by itself, approved by ${who} on ${dayOf(at)}`;
   }
   if (ended.why === "copy") return "Its approvals are not in this copy. It does not run by itself.";
-  const who = ended.by === null ? null : nameOf(ended.by);
+  const who = ended.by == null ? null : nameOf(ended.by);
   const why =
     ended.why === "pause"
       ? "kitshn was paused"
