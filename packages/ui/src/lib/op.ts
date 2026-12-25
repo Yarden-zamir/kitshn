@@ -6,6 +6,7 @@ import { identityEnabled } from "./identity-enabled.ts";
 import {
   INTENT_HEADER,
   NO_ASK_HEADER,
+  REPEAT_HEADER,
   REQUEST_HEADER,
   answersOnce,
   hasCommandReceipt,
@@ -25,6 +26,8 @@ export interface CallOpOptions {
   readonly interactive?: boolean;
   /** The page itself reads: where that needs an approval, kitshn asks nobody and uses up none (`approval`). */
   readonly noAsk?: boolean;
+  /** The page sends a call again after its approvals: use them, and ask nobody anew. */
+  readonly repeats?: boolean;
   /** Passive refresh of a previously unlocked view. Never prompt when proof has expired. */
   readonly silent?: boolean;
   /** Verify a plain login before interrupting a log reader on an opaque redirect. */
@@ -474,12 +477,13 @@ const isVerified = (name: string) =>
 function headersOf(
   name: string,
   init: RequestInit,
-  { intent, noAsk }: CallOpOptions,
+  { intent, noAsk, repeats }: CallOpOptions,
   requestId: string,
 ): Headers {
   const headers = new Headers(init.headers);
   headers.set(REQUEST_HEADER, requestId);
   if (noAsk) headers.set(NO_ASK_HEADER, "1");
+  if (repeats) headers.set(REPEAT_HEADER, "1");
   if (
     (name === "state.read" || name === "state.access" || name === "command.status" || isVerified(name)) &&
     identityEnabled()
@@ -533,7 +537,13 @@ export async function postOp(name: string, init: RequestInit, opts: CallOpOption
           : async () =>
               resultOf(
                 name,
-                await send(name, original, { ...opts, requestId, interactive: false, silent: true }),
+                await send(name, original, {
+                  ...opts,
+                  requestId,
+                  interactive: false,
+                  silent: true,
+                  repeats: true,
+                }),
               ),
       });
     }

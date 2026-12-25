@@ -614,8 +614,46 @@ it("sends another ready change of the map again as it was", async () => {
     ...init,
     headers: [...new Headers(init.headers)],
   }));
-  expect(last).toEqual(first);
+  expect(last).toEqual({
+    ...first,
+    headers: [...first!.headers, ["x-kitshn-repeat", "1"]].toSorted(([a], [b]) => (a! < b! ? -1 : 1)),
+  });
   expect(last!.headers.map(([name]) => name)).not.toContain("kitshn-identity");
+});
+
+it("says that another window used the approvals, and asks nobody again", async () => {
+  const { watchMapRequests } = await import("./map-requests.ts");
+  const fetch = mockFetch({ ok: false, identityRequest: true, askId: "used" });
+  vi.stubGlobal("location", { protocol: "https:" });
+  vi.stubGlobal("document", { querySelector: () => ({ getAttribute: () => "1" }) });
+  const finish = vi.fn();
+  const watcher = watchMapRequests("sam", vi.fn(), finish);
+  onTestFinished(() => watcher.close());
+  await callOp("card.move", { cardId: "app" as CardId, toRoomId: "shed" as RoomId });
+  const message = "Another window used this approval.";
+  fetch.mockImplementationOnce(async () =>
+    Response.json({ ok: false, error: { code: "approval", message } }, { status: 403 }),
+  );
+  const view = { id: "used", op: "card.move", caller: "sam", state: "ready", expiresAt: Date.now() + 60_000 };
+  watcher.update([view as import("@kitshn/core/client").RequestView]);
+  await vi.waitFor(() => expect(finish).toHaveBeenCalledWith(message));
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("tells the same person, and nobody else, that a change does not go out any more", async () => {
+  const { watchMapRequests, mapRequestWatcher } = await import("./map-requests.ts");
+  for (const [next, told] of [
+    ["ana", 1],
+    ["sam", 0],
+  ] as const) {
+    const finish = vi.fn();
+    const first = watchMapRequests("ana", vi.fn(), finish);
+    mapRequestWatcher()!("one", { op: "card.move", retry: vi.fn() });
+    first.close();
+    const second = watchMapRequests(next, vi.fn(), finish);
+    expect(finish).toHaveBeenCalledTimes(told);
+    second.close();
+  }
 });
 
 it("leaves a call to its sender when its answer shows only once", async () => {

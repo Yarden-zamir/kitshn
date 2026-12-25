@@ -57,6 +57,14 @@ describe("card capabilities", () => {
     ).toBe(true);
   });
 
+  it("opens for somebody who does not see the top Room", async () => {
+    const rooms = new Map(graph.rooms);
+    rooms.delete("kitshn" as Parameters<typeof rooms.delete>[0]);
+    renderCard("riffle", {}, undefined, { ...graph, rooms });
+    await userEvent.click(screen.getByText("+ Add capability"));
+    expect(screen.getByRole("button", { name: /^GitHub repository/ }).hasAttribute("disabled")).toBe(true);
+  });
+
   it("explains machine requirements and confirms a site on a card with no place", async () => {
     const { run, section } = renderCard("secrets");
     await userEvent.click(within(section).getByRole("button", { name: "+ Add capability" }));

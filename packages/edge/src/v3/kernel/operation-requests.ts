@@ -50,6 +50,7 @@ import { hasStart } from "./starts.ts";
 import { lookOpens, openLooks } from "./looks.ts";
 import { endRestart, oweRestart, restartOf, runState, type Run } from "./run-restarts.ts";
 import {
+  GONE_MESSAGE,
   NO_ASK_MESSAGE,
   OpFailure,
   pauseModeOf,
@@ -294,7 +295,8 @@ export type SeveralCall = Describing & {
   /** The app of a deploy. */
   readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
 };
-type Asking = Asker & Partial<Pick<Caller, "ask">> & { noAsk?: boolean; oidcRunAttempt?: string | null };
+type Asking = Asker &
+  Partial<Pick<Caller, "ask">> & { noAsk?: boolean; repeats?: boolean; oidcRunAttempt?: string | null };
 
 /** Whether combined approvals keep an open request of exactly this call. They answer it, whatever changed since. */
 export function severalWaits(hooks: OperationRequest, caller: Asking, call: SeveralCall): boolean {
@@ -397,7 +399,9 @@ export function gateSeveral(
           ...(caller.ask?.continuation ? { continuation: caller.ask.continuation } : {}),
         },
         hooks.parentId,
+        caller.repeats || caller.ask?.repeats,
       );
+      if (started.state === "gone") throw new OpFailure("approval", GONE_MESSAGE);
       if (started.state !== "direct" && (caller.noAsk || caller.ask?.noAsk))
         throw new OpFailure("approval", NO_ASK_MESSAGE);
       return started;

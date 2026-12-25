@@ -143,6 +143,9 @@ export function gateOf(
 ): Gate {
   const relax = (gate: Gate): Gate => (options?.complete === false && gate.kind === "deny" ? ALLOW : gate);
   if (!graph.members.has(viewer)) return relax({ kind: "deny", reason: "You are not on this map." });
+  // A Room that the viewer does not see, such as the top one.
+  const absent = requirements.find((need) => need.targetKind === "room" && !graph.rooms.has(need.targetId));
+  if (absent !== undefined) return { kind: "deny", reason: `Needs control on ${absent.targetId}.` };
   const verdict = evaluateRule(graph, { caller: viewer, passkey: false, requirements }, now);
   if (verdict.verdict === "run") return ALLOW;
   const looks = options?.looks?.filter(({ caller, until }) => caller === viewer && until > now) ?? [];
@@ -230,10 +233,7 @@ export function kernelGate(
 ): Gate {
   if (isPaused(options) && blockedByPause(call))
     return { kind: "deny", label: "Paused", reason: "kitshn is paused." };
-  const requirements = kernelRequirements(graph, call);
-  const absent = requirements.find((need) => need.targetKind === "room" && !graph.rooms.has(need.targetId));
-  if (absent !== undefined) return { kind: "deny", reason: `Needs control on ${absent.targetId}.` };
-  return gateOf(graph, viewer, requirements, now, options);
+  return gateOf(graph, viewer, kernelRequirements(graph, call), now, options);
 }
 
 /** Whether a new page in this Room needs a request: for its card, or only for its release. */
