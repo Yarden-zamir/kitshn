@@ -134,7 +134,7 @@ export function commandMusts(
     : commandLines(argv);
   const many = lines.length > 1 ? `, ${lines.length} lines` : "";
   const [values, they] = variables.length === 1 ? ["its value", "it"] : ["their values", "they"];
-  const names = new Intl.ListFormat("en", { type: "conjunction" }).format(variables);
+  const names = new Intl.ListFormat("en", { type: "conjunction" }).format(variables.map(visibleText));
   return [
     {
       title: "You do not see everything",

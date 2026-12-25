@@ -601,3 +601,22 @@ it("says in its title when a look is into the data", () => {
   expect(of("look into the data of the card trip for an hour")).toBe("Look into the data of");
   expect(of("look inside the card trip for an hour")).toBe("Look inside");
 });
+
+it("the name of a variable cannot hide a part of itself", () => {
+  const name = "A\u202e";
+  const { container } = render(
+    <RequestPrompt
+      request={{
+        ...request,
+        op: "service.apply",
+        names: { caller: "Kim", target: "Status page" },
+        command: { argv: ["./x"], service: true, facts: [], variables: [name], input: "none" },
+        decision: { headline: null, lines: [line.decides("x")], undo: { lost: "y" }, access: "none" },
+      }}
+      onRespond={async () => {}}
+      onClose={() => {}}
+    />,
+  );
+  const text = container.textContent!;
+  expect(text).not.toContain("\u202e");
+});

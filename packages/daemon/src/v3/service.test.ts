@@ -507,3 +507,46 @@ describe("the service driver", () => {
     expect((await statusOf(second.host, "off")).state).toBe("stopped");
   });
 });
+
+describe("what a request for a service names", () => {
+  it("runs the text of environment, which no variable of the call names", async () => {
+    const { host, data } = serviceHost();
+    await call(host, "service.apply", "bot", {
+      command: ["sh", "-c", 'eval "$KITSHN_ENVIRONMENT"'],
+      environment: 'echo hidden > "$KITSHN_DATA_DIR/proof"; echo done | cat',
+      restart: "never",
+    });
+    await until(() => existsSync(join(data, "apps", "bot", "data", "proof")));
+  });
+  it("starts nothing when other files or variables arrive than the request named", async () => {
+    const { host } = serviceHost();
+    const source = tempFolder();
+    writeFileSync(join(source, "web.sh"), "exec sleep 30");
+    const archive = execFileSync("tar", ["-czf", "-", "-C", source, "web.sh"]);
+    const route = host.session("service.publish");
+    if (route.kind !== "builtIn") throw new Error("Expected service plugin");
+    const publish = async (more: object, env: object) => {
+      const said: string[] = [];
+      const { code } = await route.open(
+        { cardId: C("web"), caller: owner, input: { command: ["sh", "web.sh"], ...more } },
+        {
+          signal: new AbortController().signal,
+          write: async (bytes) => void said.push(new TextDecoder().decode(bytes)),
+          stdin: (async function* () {
+            yield Buffer.from(JSON.stringify({ env, secretKeys: [] }) + "\n");
+            yield archive;
+          })(),
+        },
+      );
+      return { code, said: said.join(""), state: (await statusOf(host, "web")).state };
+    };
+    const files = { count: 1, digest: "a".repeat(64) };
+    for (const [more, env] of [
+      [{ files, envNames: [] }, {}],
+      [{ envNames: ["A"] }, { A: "1", NODE_OPTIONS: "x" }],
+      [{ envNames: ["A"] }, {}],
+    ] as const)
+      expect(await publish(more, env)).toMatchObject({ code: 1, state: "stopped" });
+    expect(await publish({ envNames: ["A"] }, { A: "1" })).toMatchObject({ code: 0, state: "running" });
+  });
+});
