@@ -83,7 +83,7 @@ export function commandPage(
       detach === true &&
         (stdin || variables.length > 0
           ? "when the one who asked sends it again"
-          : "as soon as everybody approved"),
+          : "as soon as everybody approved, or up to an hour later if the machine is offline"),
     );
     add("Output", wait === true && "goes to the one who asked");
     add(

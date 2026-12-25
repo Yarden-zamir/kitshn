@@ -61,7 +61,7 @@ const ends: Record<NonNullable<RequestView["ran"]>, string> = {
   well: "It ran and ended without an error.",
   badly: "It ran and ended with an error.",
   stopped: "It ran until somebody stopped it.",
-  refused: "Everybody approved, but it could not start. The next call asks again.",
+  refused: "Everybody approved, but it could not start.",
   lost: "It started, but kitshn lost track of it. It is not known how it ended.",
   unsure: "It is not known whether it started. Look at the Jobs before anybody sends it again.",
 };
@@ -206,7 +206,7 @@ function Review(props: RequestPromptProps) {
         : request.ran
           ? [
               request.why && request.ran === "starts" ? "It could not start yet." : ends[request.ran],
-              request.why,
+              request.why ?? (request.ran === "refused" ? "The next call asks again." : undefined),
             ]
               .filter(Boolean)
               .join(" ")

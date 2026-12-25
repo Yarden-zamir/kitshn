@@ -3017,19 +3017,56 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * Starts the workflow runs again that wait for it, after an approval and at each due time (run-restarts.ts). It
    * never throws, and the page of a request that is open reads it again when the state of its run changes.
    */
-  /** Its approvals and its Job commit together, so a second try after a lost answer starts nothing. */
-  private commandRun({ op, input, caller }: CommandCall): WorkflowRun {
+  /**
+   * Sends the call of a request again, with the login that asked. Its approvals and its Job commit together, so a second
+   * try after a lost answer starts nothing.
+   */
+  private commandRun({ op, input, caller }: CommandCall, request: string): WorkflowRun {
+    const start = async () => {
+      const combined = this.combined("any");
+      if (!combined) throw new NotStarted("Combined approvals are off.");
+      const { sessions, bindings } = combined.runtime;
+      await sessions.preparePlanning();
+      const by = sessions.sql
+        .exec<{ login: string | null }>(
+          "SELECT json_extract(frozen,'$.startedBy.login') AS login FROM request_parents WHERE id=?",
+          request,
+        )
+        .toArray()[0]?.login;
+      const actor = () => {
+        try {
+          const live = by && sessions.liveLogin(by);
+          return live ? sessions.current(live.id) : null;
+        } catch {
+          return null;
+        }
+      };
+      const session = by ? actor() : null;
+      if (by && !session) {
+        this.deployRequests("any")?.end(request);
+        throw new NotStarted("The login that asked has ended. Somebody has to ask again.", true);
+      }
+      const as: Caller = {
+        memberId: caller,
+        passkey: false,
+        preview: false,
+        plugin: null,
+        ask: NO_ASK_HINT,
+        ...(by ? { current: () => actor() !== null } : {}),
+      };
+      // It finds the one open request of exactly this caller and call. If something changed, it ends that one and asks anew.
+      const identity = session ? operationRequest(sessions, bindings.runtime!, session) : undefined;
+      if (!awaitsRetry(sessions.sql, request, Date.now())) throw new NotStarted("Its request ended.", true);
+      const { result, events } = await this.runOperation(as, op, input, null, undefined, identity);
+      this.publish(events);
+      if (result.ok || ("error" in result && result.error.unconfirmed)) return true;
+      if ("askId" in result)
+        throw new NotStarted("Something changed, so a new request waits for approval.", true);
+      throw new NotStarted(result.error.message);
+    };
     return {
       read: async () => ({ attempt: 0, ended: true, succeeded: false, conclusion: null }),
-      start: async () => {
-        const as = { memberId: caller, passkey: false, preview: false, plugin: null, ask: NO_ASK_HINT };
-        const { result, events } = await this.runOperation(as, op, input, null);
-        this.publish(events);
-        if (result.ok || ("error" in result && result.error.unconfirmed)) return true;
-        throw new NotStarted(
-          "error" in result ? result.error.message : "Something changed, so it asks again.",
-        );
-      },
+      start,
       cancel: async () => {},
     };
   }
@@ -3048,7 +3085,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           const spec = decodeSpec(ask.spec);
           return awaitsCall(ask, spec, Date.now()) ? { lasting: spec.answer?.duration !== "once" } : null;
         },
-        workflowRun: (run) => ("op" in run ? this.commandRun(run) : this.workflowRun(run.repoId, run.runId)),
+        workflowRun: (run, request) =>
+          "op" in run ? this.commandRun(run, request) : this.workflowRun(run.repoId, run.runId),
         changed: (request) => {
           const ask = store.getAsk(sql, request);
           if (!ask) return invalidate(this.ctx, this.identityRuntime());

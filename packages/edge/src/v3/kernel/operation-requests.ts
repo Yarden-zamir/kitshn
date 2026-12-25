@@ -486,6 +486,7 @@ export function deployRequests(hooks: OperationHooks) {
     holds: (id: string, goesOnPaused = false) =>
       requestMaintenance(sessions, operationKernel({ ...hooks, goesOnPaused })).holds(id),
     confirm: (id: string) => requests().confirm(id),
+    end: (id: string) => sessions.store.transactionSync(() => requests().stale(id)),
   };
 }
 export type DeployRequests = ReturnType<typeof deployRequests>;

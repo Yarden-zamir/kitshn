@@ -1365,7 +1365,7 @@ const notifies = (sql: SqlStorage, caller: MemberId, notify: ActionNotify | unde
 /** Who a Job runs as. A scheduled run has no request, so it has no Ask hint or plugin. */
 type JobCaller = Pick<
   Caller,
-  "memberId" | "machineClient" | "passkey" | "preview" | "cause" | "siteAction"
+  "memberId" | "machineClient" | "passkey" | "preview" | "cause" | "siteAction" | "current"
 > & {
   readonly commandId?: string;
 };
@@ -1385,7 +1385,7 @@ function dispatchAllowed(
   request?: { readonly id: string; readonly holds: Holds },
 ): boolean {
   const { sql, card, requirements } = input;
-  if (pauseModeOf(sql) !== "off") return false;
+  if (pauseModeOf(sql) !== "off" || caller.current?.() === false) return false;
   const graph = loadGraph(sql);
   const fresh = graph.cards.get(card.id);
   if (!fresh || machinePlace(fresh) !== machinePlace(card)) return false;

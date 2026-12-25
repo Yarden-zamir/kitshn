@@ -22,8 +22,15 @@ export interface CommandCall {
   readonly input: unknown;
   readonly caller: MemberId;
 }
-/** kitshn sent the call, and it did not run. */
-export class NotStarted extends Error {}
+/** kitshn sent the call, and it did not run. `final`: another try could not start it either. */
+export class NotStarted extends Error {
+  constructor(
+    message: string,
+    readonly final = false,
+  ) {
+    super(message);
+  }
+}
 export interface Restart {
   /** When kitshn gives up. */
   readonly until: number;
@@ -115,7 +122,7 @@ export async function runRestarts(
     readonly paused: () => boolean;
     /** The approval that waits for its call, or null. `lasting`: it gave Wires, so no use of it ends the restart. */
     readonly waiting: (request: string) => { readonly lasting: boolean } | null;
-    readonly workflowRun: (run: Run | CommandCall) => WorkflowRun | null;
+    readonly workflowRun: (run: Run | CommandCall, request: string) => WorkflowRun | null;
     /** What the page of the request says is no longer the same. */
     readonly changed: (request: string) => void;
   },
@@ -141,14 +148,23 @@ export async function runRestarts(
     const now = clock();
     const approval = waiting(request);
     if (!approval) {
-      put(settled);
+      // The last reason of a command, such as an offline machine, is not why its request ended.
+      const { why: _why, ...rest } = settled;
+      put("op" in (JSON.parse(row.run) as object) ? rest : settled);
       continue;
     }
     const over = now >= current.until;
     const isPausedNow = paused();
-    const run = isPausedNow ? null : workflowRun(JSON.parse(row.run) as Run | CommandCall);
+    const call = JSON.parse(row.run) as Run | CommandCall;
+    const run = isPausedNow ? null : workflowRun(call, request);
     let after: Restart;
-    if (isPausedNow) after = { ...withoutRuns(current), why: "kitshn is paused." };
+    // Nobody expects the command any more. Its approvals still hold for its caller.
+    if (over && "op" in call)
+      after = {
+        ...settled,
+        why: `${current.why ?? ""} kitshn tried for an hour. Send it again to start it.`.trim(),
+      };
+    else if (isPausedNow) after = { ...withoutRuns(current), why: "kitshn is paused." };
     else if (run === null) after = { ...settled, why: "This kitshn has no GitHub App." };
     else {
       if (!put({ ...current, due: now + waitAfter(current, now) })) continue;
@@ -191,6 +207,7 @@ async function tryRestart(
     return { ...withoutAttempt(current), runs: true };
   } catch (error) {
     console.error("v3 workflow run not started again", reasonOf(error));
+    if (error instanceof NotStarted && error.final) return { ...withoutDue(current), why: error.message };
     // A refused read says nothing about an earlier start whose answer was lost.
     return { ...(starting && isRefusal(error) ? withoutAttempt(current) : current), why: reasonOf(error) };
   }

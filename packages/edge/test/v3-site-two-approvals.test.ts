@@ -1954,6 +1954,110 @@ scenario("a share that ends before a detached command starts leaves nothing runn
   expect(sent).not.toHaveBeenCalled();
 });
 
+describe("a detached command that waits for its machine", () => {
+  const input = { cardId: "box", argv: ["ls"], detach: true };
+  /** Kim asks with a login of their own, or an agent asks. Everybody approves while the machine is offline. */
+  const waiting = async (f: Fixture, who: "kim" | "bot" = "kim") => {
+    const done = { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
+    const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);
+    f.sites.offline = false;
+    putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+    f.share(TWO, { who });
+    const { askId } = await (who === "kim" ? f.own(who, "exec.run", input) : f.op(who, "exec.run", input));
+    f.sites.offline = true;
+    await both(f, askId);
+    const page = () => f.view("owner", askId!);
+    await expect.poll(page).toMatchObject({ state: "ready", why: expect.stringMatching("offline") });
+    /** The machine is back, and kitshn tries again. */
+    const back = async (after = 60_000) => {
+      f.sites.offline = false;
+      f.advance(after);
+      await f.settle();
+    };
+    const open = () => f.requests().filter((closed) => closed === null).length;
+    return { askId: askId!, page, back, open, started: () => sent.mock.calls.length };
+  };
+
+  for (const who of ["kim", "bot"] as const)
+    scenario(`starts on exactly the approvals of its request: ${who}`, async (f) => {
+      const { page, back, open, started } = await waiting(f, who);
+      await back();
+      await expect.poll(started).toBe(1);
+      expect(await page()).toMatchObject({ state: "consumed", ran: "runs" });
+      expect([f.requests(), open()]).toEqual([["consumed"], 0]);
+      expect(f.sql.exec("SELECT caller FROM jobs").toArray()).toEqual([{ caller: who }]);
+    });
+
+  const ends: Record<string, (f: Fixture, askId: string) => Promise<unknown>> = {
+    "signed out": (f) => f.identity("kim", "logout", {}),
+    "ended by itself": async (f) => f.advance(6 * 60_000),
+    "was somebody else (This wasn't me)": async (f, id) => {
+      // From another sign-in of Kim.
+      f.advance(1000);
+      const login = await f.post("kim", "/api/identity/capabilities", JSON.stringify({ version: 1 }));
+      const { handle } = await login.json<{ handle: string }>();
+      const closed = await f.post("kim", "/api/identity/disown", JSON.stringify({ requestId: id }), {
+        "Kitshn-Login": handle,
+      });
+      expect(closed.status).toBe(200);
+    },
+  };
+  for (const [why, end] of Object.entries(ends))
+    scenario(`never starts once the login that asked ${why}`, async (f) => {
+      const { askId, back, open, started } = await waiting(f);
+      await end(f, askId);
+      await back();
+      await back(HOUR / 4);
+      expect([started(), open()]).toEqual([0, 0]);
+      expect(f.sql.exec("SELECT 1 FROM jobs").toArray()).toEqual([]);
+    });
+
+  scenario("starts nothing when its login ends while the keys are read", async (f) => {
+    const { back, started } = await waiting(f);
+    const holds = vi
+      .spyOn(ProductionKitshnV3.prototype as unknown as { requestHolds(): Promise<unknown> }, "requestHolds")
+      .mockImplementation(async () => {
+        await f.identity("kim", "logout", {});
+        return () => true;
+      });
+    await back();
+    expect(holds).toHaveBeenCalled();
+    expect(started()).toBe(0);
+  });
+
+  scenario("asks once more when something changed, and the first page says so", async (f) => {
+    const { page, back, open, started } = await waiting(f);
+    // The page would now name another machine.
+    putCard(f.sql, { ...card("box", { roomId: "garden", capabilities: { place: {} } }), name: "Other name" });
+    await back();
+    expect(await page()).toMatchObject({ ran: "refused", why: expect.stringMatching("new request waits") });
+    for (let i = 0; i < 4; i++) await back(HOUR / 60);
+    expect([started(), open(), f.requests().length]).toEqual([0, 1, 2]);
+  });
+
+  scenario("starts nothing during a Pause, and nothing after its hour", async (f) => {
+    const { back, started } = await waiting(f, "bot");
+    f.pause(true);
+    await back();
+    expect(started()).toBe(0);
+    f.pause(false);
+    await back(HOUR / 4);
+    await expect.poll(started).toBe(1);
+  });
+  scenario("tries for an hour, also when nobody looked in the meantime", async (f) => {
+    const { back, started } = await waiting(f, "bot");
+    f.pause(true);
+    await back();
+    f.pause(false);
+    await back(HOUR + 60_000);
+    await back(HOUR / 4);
+    expect(started()).toBe(0);
+    // The approvals still hold for the one who asked.
+    expect(await f.op("bot", "exec.run", input)).toMatchObject({ ok: true, data: { kind: "started" } });
+    expect(started()).toBe(1);
+  });
+});
+
 scenario("a command runs once after its approvals, whether one person gives them or two", async (f) => {
   const done = { code: 0, signal: null, stdout: "ok", stderr: "", truncated: false };
   const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);
