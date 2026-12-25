@@ -122,6 +122,7 @@ import { inheritedAccess, isOpen, type AskSpec } from "./asks.ts";
 import { canAnswer, loginsOf } from "./person-gate.ts";
 import { digest } from "../identity/session.ts";
 import { computerOf } from "./ask-binds.ts";
+import { startOf, type Landing, type StartRow } from "./starts.ts";
 import { COMPOSE_BUNDLE_OP, openedDeploy } from "./starts.ts";
 import * as store from "../db/store.ts";
 import {
@@ -156,15 +157,10 @@ import { deleteCardSiteMeta } from "./site-meta.ts";
 import { hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { reservedSiteId, trackSiteCard } from "./site-retention.ts";
 import { actionsOf, endJob, jobEvent } from "./exec.ts";
-import {
-  CONFIGURE_OP,
-  actionsOfDeploy,
-  checkActions,
-  definerHolds,
-  stampActions,
-  stoppedActions,
-} from "./schedules.ts";
+import { actionsOfDeploy, checkActions, definerHolds, stampActions, stoppedActions } from "./schedules.ts";
 import { runsAlone, standsFor } from "./standing.ts";
+import { isSeveral, operationReference } from "./operation-references.ts";
+import type { Actions } from "./schedules.ts";
 import { RUNS_STAY, standingLines } from "./standing-page.ts";
 import type { ReservedTargets } from "./http-action.ts";
 import type { StoreEnv } from "./passes.ts";
@@ -394,30 +390,56 @@ export function withHostAccess(config: JsonObject, next: readonly string[] | und
   return next.length === 0 ? rest : { ...rest, hostAccess: [...next] };
 }
 
+/** The request of several people that a deploy started on, or undefined. */
+const severalOf = (sql: SqlStorage, approval: string | null | undefined) =>
+  approval && isSeveral(sql, approval) ? approval : undefined;
+
 /**
- * Gives a card the Actions of the deploy that runs now. `checkActions` allowed them when the deploy started. `approval`:
- * the request of several people, who approved with the deploy that its new and changed Actions run by themselves.
+ * From the start on, the approvals of a deploy stand for the Actions that it brings. So a Pause or a lost share before
+ * the app is live ends them too.
  */
-export function writeActions(
+export function approveActions(
   sql: SqlStorage,
   cardId: CardId,
   caller: MemberId,
-  actions: string,
-  now: number,
-  approval?: string,
-) {
+  actions: Actions,
+  approval: string | null | undefined,
+): void {
   const card = store.getCard(sql, cardId);
-  if (card === null) return false;
+  const request = severalOf(sql, approval);
+  if (card === null || request === undefined || operationReference(sql, request)?.stands) return;
+  const kept = definerHolds(loadGraph(sql), card, Date.now());
+  const stamped = stampActions(actions, caller, actionsOf(card), kept, request);
+  const names = Object.keys(stamped).filter((name) => stamped[name]!.approval === request);
+  if (names.length > 0) standsFor(sql, request, names);
+}
+
+/**
+ * Gives a card the Actions of the deploy that is live now. `checkActions` allowed them when it started. What somebody
+ * changed since then on the card stays as they left it.
+ */
+export function writeActions(
+  sql: SqlStorage,
+  start: StartRow,
+  { actions, before = {} }: Landing,
+  now: number,
+) {
+  const card = store.getCard(sql, start.card_id);
+  if (card === null || !actions) return false;
+  const current = actionsOf(card);
+  const same = (name: string) => canonicalJson(current[name] ?? null) === canonicalJson(before[name] ?? null);
   const kept = definerHolds(loadGraph(sql), card, now);
-  const wanted = JSON.parse(actions) as Parameters<typeof stampActions>[0];
-  const stamped = stampActions(wanted, caller, actionsOf(card), kept, approval);
-  const names = Object.keys(stamped).filter((name) => approval && stamped[name]!.approval === approval);
-  if (names.length > 0) standsFor(sql, approval!, names);
+  const wanted = JSON.parse(actions) as Actions;
+  const stamped = stampActions(wanted, start.caller, current, kept, severalOf(sql, start.approval));
+  const config = Object.fromEntries([
+    ...Object.entries(stamped).filter(([name]) => same(name)),
+    ...Object.entries(current).filter(([name]) => !same(name)),
+  ]);
   return writeDeployedCapability(
     sql,
-    cardId,
+    start.card_id,
     "actions",
-    { config: stamped as JsonObject, grantedBy: null },
+    { config: config as JsonObject, grantedBy: null },
     true,
   );
 }
@@ -681,34 +703,21 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     return { card, ...found, needs: [...found.lacks, ...(alone ? [found.configure] : [])] };
   }
 
-  /** Refuses Actions that the caller may not set up, unless the several people whom the deploy asks can give that too. */
+  /** Refuses Actions that the caller may not set up. Where several people decide, they can give it (`OpBase.several`). */
   async function checkActionsOfStart(input: StartInput, caller: PluginCaller) {
     const found = actionsOfStart(input, caller);
-    if (!found?.needs.length) return;
-    const { memberId, passkey = false } = caller;
+    if (!found?.lacks.length) return;
+    const { memberId, passkey = false, preview } = caller;
     const graph = loadGraph(sql);
     const requirements = startNeeds(input);
     const rule = evaluateRule(graph, { caller: memberId, passkey, requirements }, Date.now());
-    const asks =
-      rule.verdict === "refuse" && rule.reason === "missing" && !rule.passkeyHelps && !caller.preview
-        ? config.combined?.()
-        : null;
-    await asks?.prepare();
-    if (asks?.readers(memberId, [...requirements, ...found.needs])) return;
-    if (found.lacks.length > 0)
-      checkActions(
-        graph,
-        { memberId, passkey, preview: caller.preview },
-        found.card,
-        input.actions!,
-        Date.now(),
-        config.reservedTargets(),
-      );
-    if (asks?.readers(memberId, requirements))
-      throw new PluginError(
-        "refused",
-        `Your share deploys ${input.cardId}, but it does not set up Actions that run by themselves. That needs ${CONFIGURE_OP} there.`,
-      );
+    if (rule.verdict === "refuse" && rule.reason === "missing" && !rule.passkeyHelps && !preview) {
+      const asks = config.combined?.();
+      await asks?.prepare();
+      if (asks?.readers(memberId, requirements)) return;
+    }
+    const reserved = config.reservedTargets();
+    checkActions(graph, { memberId, passkey, preview }, found.card, input.actions!, Date.now(), reserved);
   }
 
   /** The app of a Compose deploy, or why nobody can deploy it like this. No approval changes any of these. */
@@ -2104,7 +2113,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 changed = writeSettings();
                 // A try that fails leaves the Actions of the version that runs.
                 const actions = input.actions === undefined ? null : JSON.stringify(input.actions);
-                if (!start.attempt({ job, live: liveOf(sql, input.cardId), actions }, Date.now()))
+                const before = actionsOf(store.getCard(sql, input.cardId)!);
+                if (input.actions)
+                  approveActions(
+                    sql,
+                    input.cardId,
+                    caller.memberId,
+                    input.actions,
+                    startOf(sql, start.job)?.approval,
+                  );
+                if (!start.attempt({ job, live: liveOf(sql, input.cardId), actions, before }, Date.now()))
                   throw new PluginError("refused", refusalSentence({ reason: "deploy-replaced" }));
               },
               requirements,
