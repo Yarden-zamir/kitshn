@@ -2005,18 +2005,18 @@ const REPO = {
   oidcActor: "owner",
   oidcOwner: "acme",
 };
-const CALLERS: Record<Kind, { who: string; then: "starts" | "refused"; as?: object }> = {
-  person: { who: "kim", then: "starts" },
-  token: { who: "bot", then: "starts", as: { verifier: "token", externalId: "bot-client" } },
-  place: { who: "studio", then: "starts", as: { verifier: "token", externalId: "studio.access" } },
-  repo: { who: "shop", then: "starts", as: REPO },
+const CALLERS: Record<Kind, { who: string; outcome: "starts" | "refused"; as?: object }> = {
+  person: { who: "kim", outcome: "starts" },
+  token: { who: "bot", outcome: "starts", as: { verifier: "token", externalId: "bot-client" } },
+  place: { who: "studio", outcome: "starts", as: { verifier: "token", externalId: "studio.access" } },
+  repo: { who: "shop", outcome: "starts", as: REPO },
   // Nobody can answer a visitor or a button later, and a connected client has no commands.
-  everyone: { who: "everyone", then: "refused", as: { verifier: "everyone", externalId: "everyone" } },
-  oauth: { who: "client", then: "refused", as: { verifier: "oauth", externalId: "client" } },
-  proxy_token: { who: "proxy", then: "refused", as: { verifier: "proxy_token", externalId: "proxy" } },
+  everyone: { who: "everyone", outcome: "refused", as: { verifier: "everyone", externalId: "everyone" } },
+  oauth: { who: "client", outcome: "refused", as: { verifier: "oauth", externalId: "client" } },
+  proxy_token: { who: "proxy", outcome: "refused", as: { verifier: "proxy_token", externalId: "proxy" } },
   "site button": {
     who: "kim",
-    then: "refused",
+    outcome: "refused",
     as: { memberId: "kim", siteButton: { cardId: "tool", grantedBy: "owner" } },
   },
 };
@@ -2041,9 +2041,9 @@ for (const [kind, caller] of Object.entries(CALLERS))
     const done = { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
     const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);
     machineOf(f);
-    if (caller.then === "starts" || kind === "site button") f.share(TWO, { who: caller.who });
+    if (caller.outcome === "starts" || kind === "site button") f.share(TWO, { who: caller.who });
     const asked = await send(f, caller);
-    if (caller.then === "refused") {
+    if (caller.outcome === "refused") {
       expect(asked).toMatchObject({ ok: false, error: { code: "refused" } });
       expect(f.requests()).toEqual([]);
       return;
