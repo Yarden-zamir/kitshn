@@ -2501,7 +2501,7 @@ function CardPanel({
         )}
         {site && source.release && (
           <SiteRecovery
-            key={snapshot.viewer}
+            key={`recovery ${snapshot.viewer}`}
             kernel={store.run}
             plugin={source.release}
             viewer={snapshot.viewer}
@@ -2556,7 +2556,7 @@ function CardPanel({
             {activity.text !== null && <span className="mono">{activity.text}</span>}
           </p>
         )}
-        {look && <LookInside key={snapshot.viewer} card={card} look={look} />}
+        {look && <LookInside key={`look ${snapshot.viewer}`} card={card} look={look} />}
         {driver === "compose" && card.placeId !== null && !shut.has("compose.stats") && (
           <CardStats
             cardId={card.id}
@@ -2651,7 +2651,7 @@ function CardPanel({
           source={source.events}
           refreshKey={activity === undefined ? "" : `${activity.id} ${activity.state}`}
         />
-        <CardValues key={card.id} card={card} open={vault || !!addRequest}>
+        <CardValues key={`values ${card.id}`} card={card} open={vault || !!addRequest}>
           <StoreEditor
             addRequest={addRequest}
             card={card}
@@ -2689,7 +2689,7 @@ function CardPanel({
             !empty && <p className="muted">A recipe deploys this site. Change its files in its project.</p>
           ) : (
             <FileViewer
-              key={card.id}
+              key={`files ${card.id}`}
               title={face.title}
               live={release?.active ?? null}
               onUpload={(pages, live) => source.upload(card.id, live, pages)}
