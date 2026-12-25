@@ -141,14 +141,16 @@ export function LookInside({ card, look }: { readonly card: Card; readonly look:
   );
 }
 
-const openWords = (ops: readonly string[], terminal: string | undefined, from: string | undefined) =>
-  terminal === "exec.ssh_key"
-    ? `can ${from?.startsWith("sshsig") ? "sign" : "log in elsewhere"} with an SSH key of it`
-    : terminal === "exec.ssh"
-      ? "can open a terminal here"
-      : terminal !== undefined
-        ? "can connect here"
-        : `looks ${ops.some((op) => isLook(op) && looksIntoData(op)) ? "into the data" : "inside"}`;
+const openWords = ({ ops, terminal, from }: NonNullable<RoomsSnapshot["looks"]>[number]) =>
+  terminal === "exec.ssh"
+    ? "can open a terminal here"
+    : terminal === "exec.ssh_key"
+      ? `can ${from?.startsWith("sshsig") ? "sign" : "log in elsewhere"} with an SSH key of it`
+      : terminal === "localhost.share"
+        ? `opened the local port ${from} here,`
+        : terminal !== undefined
+          ? `can connect here${from ? ` from ${from}` : ""}`
+          : `looks ${ops.some((op) => isLook(op) && looksIntoData(op)) ? "into the data" : "inside"}`;
 
 /** Who looks inside this card now or works in it, for whoever controls it and for the one who looks. */
 export function OpenLooks({
@@ -160,14 +162,13 @@ export function OpenLooks({
   readonly nameOf: (id: MemberId) => string;
   readonly onEnd: (request: string) => void;
 }) {
-  return looks.map(({ id, caller, until, ops, terminal, from }) => (
-    <div key={id} className="share-note open-look">
+  return looks.map((look) => (
+    <div key={look.id} className="share-note open-look">
       <Icon name="eye" />
       <span className="grow">
-        {nameOf(caller)} {openWords(ops, terminal, from)}
-        {from && terminal !== "exec.ssh_key" && ` from ${from}`} until {clock(until)}
+        {nameOf(look.caller)} {openWords(look)} until {clock(look.until)}
       </span>
-      <Button size="sm" onClick={() => onEnd(id)}>
+      <Button size="sm" onClick={() => onEnd(look.id)}>
         End
       </Button>
     </div>

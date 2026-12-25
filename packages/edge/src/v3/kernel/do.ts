@@ -6519,15 +6519,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return Response.json({ ok: true, data: { scope } });
   }
 
-  /**
-   * A daemon reported other tunnel exposures (connect.ts): daemons get their new `reach`, and the alarm runs the
-   * reconciler, which then pushes the `access` of the new Access applications.
-   */
   private holdsLocalPort(input: unknown): boolean {
     const id = isRecord(input) ? input["cardId"] : undefined;
     const card = typeof id === "string" ? store.getCard(this.ctx.storage.sql, id) : null;
     return card?.capabilities.workload?.config["driver"] === "local-port";
   }
+  /**
+   * A daemon reported other tunnel exposures (connect.ts): daemons get their new `reach`, and the alarm runs the
+   * reconciler, which then pushes the `access` of the new Access applications.
+   */
   private async exposuresChanged(): Promise<void> {
     this.pushGrants();
     if (this.cloudflare() === null) return;
