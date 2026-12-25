@@ -50,7 +50,6 @@ import {
   FAST_RETRY_WINDOW_MS,
   connectLoop,
   redeemOverLink,
-  showPublicAddresses,
 } from "./connect.ts";
 import { cacheCleaner } from "./build-cache.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
@@ -1021,9 +1020,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   };
   await syncMesh();
 
-  const tellLocal = async () => {
-    if (await localDoor.tell(current)) showPublicAddresses(identity);
-  };
+  const tellLocal = () => localDoor.tell(current);
   const localTimer = setInterval(() => void tellLocal(), KEEPALIVE_MS);
   localTimer.unref?.();
 

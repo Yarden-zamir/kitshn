@@ -884,7 +884,7 @@ export type AdapterOperations = {
           }>;
           readonly machine: {
             readonly checkAllowed?: boolean;
-            readonly localRoute?: "ready" | "off" | "old" | "none" | "elsewhere" | "families";
+            readonly localRoute?: "ready" | "off" | "old" | "none";
             readonly connection?: {
               readonly agent: "connected" | "legacy" | "disconnected";
               readonly generation: string | null;
@@ -971,7 +971,7 @@ export type AdapterOperations = {
             }>;
             readonly machines: globalThis.ReadonlyArray<{
               readonly checkAllowed?: boolean;
-              readonly localRoute?: "ready" | "off" | "old" | "none" | "elsewhere" | "families";
+              readonly localRoute?: "ready" | "off" | "old" | "none";
               readonly connection?: {
                 readonly agent: "connected" | "legacy" | "disconnected";
                 readonly generation: string | null;
@@ -1248,7 +1248,7 @@ export type AdapterOperations = {
       }>;
       readonly machines: globalThis.ReadonlyArray<{
         readonly checkAllowed?: boolean;
-        readonly localRoute?: "ready" | "off" | "old" | "none" | "elsewhere" | "families";
+        readonly localRoute?: "ready" | "off" | "old" | "none";
         readonly connection?: {
           readonly agent: "connected" | "legacy" | "disconnected";
           readonly generation: string | null;
@@ -3585,7 +3585,7 @@ export type AdapterOperations = {
       }>;
       readonly places: globalThis.ReadonlyArray<{
         readonly checkAllowed?: boolean;
-        readonly localRoute?: "ready" | "off" | "old" | "none" | "elsewhere" | "families";
+        readonly localRoute?: "ready" | "off" | "old" | "none";
         readonly connection?: {
           readonly agent: "connected" | "legacy" | "disconnected";
           readonly generation: string | null;
