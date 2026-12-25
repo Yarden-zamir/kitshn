@@ -640,13 +640,19 @@ async function runOnce(
       ? plugins.combined!("any")!.openLook(basis.id)
       : null;
   });
+  // "Who has access" names a terminal from now on.
+  const events: OpOutcome["events"] =
+    endsAt === null ? [] : [{ event: { type: "graph.changed", changeId: null }, to: "all" }];
   try {
     const data = await plan.finish();
-    if (endsAt === null) return { result: { ok: true, data }, events: [] };
-    // "Who has access" names it from now on.
-    const event = { type: "graph.changed", changeId: null } as const;
-    return { result: { ok: true, data: { ...(data as object), endsAt } }, events: [{ event, to: "all" }] };
+    return { result: { ok: true, data: endsAt === null ? data : { ...(data as object), endsAt } }, events };
   } catch (error) {
+    if (endsAt !== null) {
+      console.error("v3 approved terminal not opened", error);
+      const why = error instanceof OpFailure ? `${error.message.replace(/\.?$/, ".")} ` : "";
+      const message = `${why}Nothing opened. The approvals count until ${utcTime(endsAt)}, so try the same command again.`;
+      return { result: { ok: false, error: { code: "internal", message } }, events };
+    }
     if (error instanceof UnconfirmedJobRequest) {
       const failure = { code: "internal", message: error.message, unconfirmed: true } as const;
       return { result: { ok: false, error: failure }, events: [] };
@@ -1015,7 +1021,12 @@ function planOf(
           placeId,
           spec: { kind: "attach", jobId },
           terminal: terminalPage(graph, caller.memberId, card, {
-            job: (readers) => (allRead(graph, readers, job, now) ? (job.summary ?? job.kind) : null),
+            job(readers) {
+              // The other kinds are connections, or run in kitshn.
+              if (job.kind !== "exec.run" && job.kind !== "action")
+                throw invalid(`The Job ${job.id} has no output that somebody could follow.`);
+              return allRead(graph, readers, job, now) ? (job.summary ?? job.kind) : null;
+            },
             id: job.id,
           }),
           requirements,

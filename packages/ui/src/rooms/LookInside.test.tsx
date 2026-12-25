@@ -145,3 +145,15 @@ it("says who has a terminal or a connection here, and until when", () => {
   render(<OpenLooks looks={open("exec.forward")} nameOf={() => "Kim"} onEnd={vi.fn()} />);
   expect(screen.getByText(/Kim can connect here until \d/)).toBeTruthy();
 });
+
+it("one attachment does not preapprove a different Job on the same card", async () => {
+  const { jobGate } = await import("./jobs.ts");
+  const graph = buildGraph(input);
+  const job = { caller: "sam" as MemberId };
+  const gate = (extra: object) =>
+    jobGate(graph, you, card, job, "jobs.attach", now, { ...options, ...extra }).kind;
+  expect(gate({})).toBe("ask");
+  const looks = open(["jobs.attach"]).looks.map((look) => ({ ...look, terminal: "jobs.attach" }));
+  // The state carries no Job ID, so the map cannot establish that this is the approved Job.
+  expect(gate({ looks })).toBe("ask");
+});

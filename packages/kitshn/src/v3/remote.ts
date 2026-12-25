@@ -507,7 +507,8 @@ const endedInTime = new WeakSet<Session>();
 const WARN_MS = 5 * 60_000;
 /**
  * Opens a connection that several people may have approved for a time. It says a little before the end that kitshn
- * closes it, and afterwards why it closed. `what`: `terminal` or `connection`. `again`: the words that ask anew.
+ * closes it, and afterwards why it closed. `what`: `terminal` or `connection`. `again`: the words that ask anew, without
+ * a command of the caller, which can hold a secret.
  */
 async function openTimed(
   remote: Remote,
@@ -524,19 +525,19 @@ async function openTimed(
   const { io } = remote;
   const at = new Date(endsAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
   const left = endsAt - Date.now();
-  if (left <= WARN_MS) io.err(`kitshn closes this ${what} at ${at}, as approved.`);
-  const timer = setTimeout(
-    () =>
-      io.err(
-        `\nkitshn closes this ${what} at ${at}, as approved. Work that takes longer goes on with: kitshn run <machine> --detach -- <command>`,
-      ),
-    left - WARN_MS,
-  );
-  if (left <= WARN_MS) clearTimeout(timer);
-  void session.ended.then(() => {
+  const closes = `kitshn closes this ${what} at ${at}, as approved.`;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (left <= WARN_MS) io.err(closes);
+  else
+    timer = setTimeout(
+      () =>
+        io.err(`\n${closes} Work that takes longer goes on with: kitshn run <machine> --detach -- <command>`),
+      left - WARN_MS,
+    );
+  void session.ended.then(({ code }) => {
     clearTimeout(timer);
-    // The machine closes it by its own clock.
-    if (Date.now() < endsAt - 5000) return;
+    // The machine closes it by its own clock. Anything else ended by itself.
+    if (code !== SESSION_CLOSE.revoked || Date.now() < endsAt - 5000) return;
     endedInTime.add(session);
     io.err(`\nkitshn closed this ${what} at ${at}, as approved. Ask again with: kitshn ${shellLine(again)}`);
   });
@@ -1114,12 +1115,7 @@ export async function ssh(remote: Remote, target: string, user: string | null, c
     const answered = isRecord(data) ? data["user"] : undefined;
     if (typeof answered !== "string" || answered === "") return fail("exec.ssh answered no user.");
     writeFileSync(join(dir, "id-cert.pub"), `${cert.trim()}\n`, { mode: 0o600 });
-    const again = [
-      "ssh",
-      ...(user === null ? [] : ["--user", user]),
-      target,
-      ...(command.length > 0 ? ["--", ...command] : []),
-    ];
+    const again = ["ssh", ...(user === null ? [] : ["--user", user]), target];
     opening = openTimed(remote, "exec.ssh", data, [key, route], "terminal", again);
     dials = dialServer(await step(opening), SSH_PORT, remote.io.err);
     const socket =
@@ -1243,6 +1239,7 @@ export async function connect(remote: Remote, target: string, local: number | nu
   const session = await openTimed(remote, "ports.connect", data, [key, route], "connection", [
     "connect",
     target,
+    ...(local === null ? [] : ["--port", String(local)]),
   ]);
   return serveDials(remote.io, session, port, local ?? port, local === null);
 }
@@ -1808,12 +1805,15 @@ export async function jobs(
       const route = await sessionRoute(remote);
       const key = await sessionKey();
       const data = await readApproved(remote, "jobs.attach", { cardId, jobId, key: key.thumbprint });
-      const again = ["jobs", "attach", cardId, jobId];
-      return runJobSession(
-        io,
-        await openTimed(remote, "jobs.attach", data, [key, route], "connection", again),
-        flags.stdin,
-      );
+      const again = ["jobs", "attach", cardId, jobId, ...(flags.stdin ? ["--stdin"] : [])];
+      const session = await openTimed(remote, "jobs.attach", data, [key, route], "connection", again);
+      try {
+        return await runJobSession(io, session, flags.stdin);
+      } catch (error) {
+        await session.ended;
+        if (endedInTime.has(session)) return EXIT.failed;
+        throw error;
+      }
     }
     case "logs": {
       const encoder = new TextEncoder();

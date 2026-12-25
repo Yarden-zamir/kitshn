@@ -401,6 +401,7 @@ export function gateSeveral(
     // They have these values already, so nobody learns more.
     if (
       ran &&
+      mayGoOn(s, id, hooks.login) &&
       ran.values === values &&
       canonicalJson(ran.review.spec.requirements) === canonicalJson(call.requirements)
     )
@@ -410,7 +411,13 @@ export function gateSeveral(
     // The same terminal again within its hour.
     const id = adapter.ran({ op, argsHash: call.hash });
     const open = id && operationReference(sql, id);
-    if (open && !open.ended && open.until !== undefined && open.until > s.now())
+    if (
+      open &&
+      mayGoOn(s, id, hooks.login) &&
+      !open.ended &&
+      open.until !== undefined &&
+      open.until > s.now()
+    )
       return { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null };
   }
   const outcome = explained(() =>
@@ -480,6 +487,12 @@ export function gateSeveral(
     page: { spec, readers },
     use() {
       explained(() => adapter.take(id));
+      if (hooks.login)
+        sql.exec(
+          "UPDATE request_operation_refs SET projection=json_set(projection,'$.usedBy',?) WHERE parent=?",
+          s.starter(hooks.login.sessionRef).login,
+          id,
+        );
       if (values !== undefined)
         sql.exec(
           "UPDATE request_operation_refs SET projection=json_set(projection,'$.values',?) WHERE parent=?",
@@ -506,11 +519,28 @@ function explained<T>(run: () => T): T {
 const sameProof = (graph: Graph, { provenBy: asked, identity }: Projection) =>
   asked === undefined || asked === provenBy(graph, identity.memberId);
 
+/**
+ * Whether this login may go on with approvals that are used already. Where the caller had to verify, only the login
+ * that did: another one of the same person proved nothing, and asks anew.
+ */
+function mayGoOn(s: Sessions, id: string, login: OperationRequest["login"]) {
+  const verified = s.sql
+    .exec(
+      "SELECT 1 FROM request_rows WHERE parent=? AND json_extract(requirement,'$.kind')='verification'",
+      id,
+    )
+    .toArray().length;
+  return (
+    !verified ||
+    (login !== null && operationReference(s.sql, id)?.usedBy === s.starter(login.sessionRef).login)
+  );
+}
+
 /** How long the approvals of a copy let its caller read the files in it, as for values that they got (`ran`). */
 const COPY_READ_MS = 24 * 60 * 60 * 1000;
 
-/** The approvals of several people, for a call without a login that could verify. */
-export function deployRequests(hooks: OperationHooks) {
+/** The approvals of several people. `login`: the one of the call, if it brings one. Its gate asks without it. */
+export function deployRequests(hooks: OperationHooks, login: OperationRequest["login"] = null) {
   const { sessions } = hooks;
   const requests = () => requestMaintenance(sessions, operationKernel(hooks));
   /** Whether a used request still counts at this time. */
@@ -530,6 +560,7 @@ export function deployRequests(hooks: OperationHooks) {
         look.cardId === cardId &&
         covers(look) &&
         canonicalJson(operationReference(sql, look.id)!.identity) === canonicalJson(identity) &&
+        mayGoOn(sessions, look.id, login) &&
         holds(look.id),
     );
   };
@@ -601,6 +632,7 @@ export function deployRequests(hooks: OperationHooks) {
         copy.review.op === op &&
         copy.review.spec.requirements.some((each) => targetKey(each) === targetKey(need)) &&
         canonicalJson(copy.identity) === canonicalJson(projectIdentity(caller)) &&
+        mayGoOn(sessions, id, login) &&
         // The share that reached the copy must reach its files too.
         requests().readers(caller.memberId, [need], sessions.now()) !== null &&
         holds(id)

@@ -4,6 +4,7 @@ import {
   cardTarget,
   line,
   machinePlace,
+  workloadDriver,
   said,
   type AskLine,
   type Card,
@@ -23,7 +24,7 @@ export const keyStays = (who: string, machine: string) =>
 
 export interface Terminal {
   readonly found: (readers: readonly MemberId[]) => Found;
-  /** The apps of the machine by name, where everybody who approves sees them. */
+  /** What it says of other Cards, by name only where everybody who approves sees them. */
   readonly inputs?: Inputs;
 }
 
@@ -41,16 +42,19 @@ export function terminalPage(
   if ("port" in to)
     return {
       found: () => ({
-        says: [
-          UNSEEN,
-          often,
-          decides(
-            `${who} reaches whatever answers on port ${to.port} of ${machine}, as a program on ${machine} does.`,
-          ),
-          decides("Such a program often asks for no password, because it expects nobody from outside."),
-        ],
+        says: [UNSEEN, often],
         lost: `What ${who} does over this connection stays.`,
       }),
+      // The Card of a port can be open to people who do not see its machine.
+      inputs: (names) => {
+        const { text } = names.card(place.id);
+        return [
+          decides(
+            `${who} reaches whatever answers on port ${to.port} of ${text}, as a program on ${text} does.`,
+          ),
+          decides("Such a program often asks for no password, because it expects nobody from outside."),
+        ];
+      },
     };
   if ("job" in to)
     return {
@@ -60,13 +64,17 @@ export function terminalPage(
           often,
           decides(said`The Job: ${to.job(readers) ?? to.id}`.text),
           decides(`${who} reads what it writes, and can type into it if it takes input.`),
+          decides(`Whoever follows it now stops getting its output, and ${who} can stop it.`),
         ],
         lost: `What ${who} types stays done.`,
       }),
     };
   const user = to.user ?? "of kitshn";
   const apps = [...graph.cards.values()].filter(
-    (card) => card.id !== place.id && machinePlace(card) === place.id,
+    (card) =>
+      card.id !== place.id &&
+      machinePlace(card) === place.id &&
+      ![null, "port"].includes(workloadDriver(card)),
   );
   return {
     found: () => ({

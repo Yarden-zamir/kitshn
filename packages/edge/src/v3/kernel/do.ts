@@ -832,11 +832,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return runtime && policy?.enabled() ? { runtime, hooks: operations(runtime.sessions, policy) } : null;
   }
   /** Combined approvals for a deploy, whoever starts it. */
-  private deployRequests(any?: "any"): DeployRequests | null {
+  private deployRequests(any?: "any", login?: OperationRequest["login"]): DeployRequests | null {
     const combined = this.combined(any);
     if (!combined) return null;
     const { runtime, hooks } = combined;
-    const requests = deployRequests(hooks);
+    const requests = deployRequests(hooks, login);
     return {
       ...requests,
       gate: (...call) => {
@@ -6544,7 +6544,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       registry,
       off: this.offOnce,
       turns: this.turns,
-      combined: (any) => this.deployRequests(any),
+      combined: (any) => this.deployRequests(any, identityRequest?.login),
       body,
       publish: (events) => this.publish(events),
       machineStatus: (placeId) => this.machineStatus(placeId),

@@ -549,6 +549,11 @@ async function fixture(state: DurableObjectState) {
     workers,
     sites,
     storage: state.storage,
+    newLogin: (who: string) => logins.delete(who),
+    failNextCertificate: () =>
+      vi
+        .spyOn(map as unknown as { sshCa(): Promise<unknown> }, "sshCa")
+        .mockRejectedValueOnce(new Error("signer unavailable")),
     sessionHolds: (request: string, at: number) =>
       (machine.sessions as unknown as { holds(id: string, at: number): boolean }).holds(request, at),
     awake,
@@ -7160,7 +7165,10 @@ describe("a terminal and other connections, for an hour", () => {
   const CALLS: Readonly<Record<string, readonly [input: object, says: readonly string[]]>> = {
     "exec.forward": [{ cardId: "box", port: 5432 }, ["port 5432 of box", "no password"]],
     "ports.connect": [{ cardId: "db" }, ["port 5432 of box"]],
-    "jobs.attach": [{ cardId: "tool", jobId: "import" }, ["npm run import", "can type into it"]],
+    "jobs.attach": [
+      { cardId: "tool", jobId: "import" },
+      ["npm run import", "can type into it", "stops getting its output", "can stop it"],
+    ],
   };
   const open = async (f: Fixture, op = "exec.forward") => {
     const call = () => f.op("bot", op, { ...CALLS[op]![0], key: f.thumbprint });
@@ -7212,8 +7220,7 @@ describe("a terminal and other connections, for an hour", () => {
     for (const part of [
       "everything there that the user dev can",
       "become administrator",
-      "tool",
-      "1 that not",
+      "its apps: app and 1 that not",
     ])
       expect(text).toContain(part);
     expect(text).not.toContain("diary");
@@ -7270,6 +7277,16 @@ describe("a terminal and other connections, for an hour", () => {
     expect(await call()).toMatchObject(asks);
   });
 
+  scenario("jobs attach asks nobody for a Job without output", async (f) => {
+    machine(f);
+    const attach = () => f.op("bot", "jobs.attach", { cardId: "tool", jobId: "import", key: f.thumbprint });
+    f.sql.exec("UPDATE jobs SET kind='exec.forward' WHERE id='import'");
+    expect(await attach()).toMatchObject({ ok: false, error: { code: "invalid" } });
+    expect(f.requests()).toEqual([]);
+    f.sql.exec("UPDATE jobs SET kind='action' WHERE id='import'");
+    expect(await attach()).toMatchObject(asks);
+  });
+
   scenario("jobs attach names the Job only to who may read it", async (f) => {
     machine(f);
     f.grant("garden", "jo", { id: "jo", ops: ["jobs.attach"] });
@@ -7302,6 +7319,333 @@ describe("a terminal and other connections, for an hour", () => {
       expect(f.sessionHolds(id, Date.now())).toBe(false);
     });
 
+  scenario("a second login of the same person reuses the hour", async (f) => {
+    machine(f);
+    f.share(TWO, { who: "kim" });
+    const input = { cardId: "box", port: 5432, key: f.thumbprint };
+    const call = () => f.own("kim", "exec.forward", input);
+    const asked = await call();
+    expect(asked).toMatchObject(asks);
+    await both(f, asked.askId);
+    const first = await call();
+    expect(first.ok).toBe(true);
+    f.advance(2000);
+    f.newLogin("kim");
+    expect(await call()).toMatchObject({ ok: true, data: { endsAt: first.data.endsAt } });
+  });
+
+  scenario("a replacement caller machine asks again, even when the target is unchanged", async (f) => {
+    machine(f);
+    f.share(TWO, { who: "studio" });
+    const call = (externalId: string) =>
+      f.as({ verifier: "token", externalId }, "exec.forward", {
+        cardId: "box",
+        port: 5432,
+        key: f.thumbprint,
+      });
+    const asked = await call("studio.access");
+    expect(asked).toMatchObject(asks);
+    await both(f, asked.askId);
+    const first = await call("studio.access");
+    expect(first.ok).toBe(true);
+    machineOf(f, "new.access");
+    f.changed();
+    expect(await call("new.access")).toMatchObject(asks);
+    expect((await f.opens(first.data)).ok).toBe(false);
+  });
+
+  scenario("a certificate failure leaves a reusable hour and explains the retry", async (f) => {
+    vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("dev");
+    machine(f);
+    const sshPublicKey =
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@laptop";
+    const call = () => f.op("bot", "exec.ssh", { cardId: "box", sshPublicKey, key: f.thumbprint });
+    const asked = await call();
+    await both(f, asked.askId);
+    f.failNextCertificate();
+    const failed = await call();
+    expect(failed.ok).toBe(false);
+    expect(f.requests()).toEqual(["consumed"]);
+    const until = inside(f)[0]!.until;
+    expect(await call()).toMatchObject({ ok: true, data: { endsAt: until } });
+    expect(failed.error?.message).toMatch(/retry|again/i);
+  });
+
+  scenario("an unopened Pass expires without moving the end", async (f) => {
+    machine(f);
+    const call = () => f.op("bot", "exec.forward", { cardId: "box", port: 5432, key: f.thumbprint });
+    const asked = await call();
+    await both(f, asked.askId);
+    const grant = (await call()).data;
+    f.advance(65000);
+    expect((await f.opens(grant)).ok).toBe(false);
+    const again = (await call()).data;
+    expect(again.endsAt).toBe(grant.endsAt);
+    expect((await f.opens(again)).ok).toBe(true);
+  });
+
+  scenario("jobs.attach and a different Job, a command, logs and a different operation", async (f) => {
+    machine(f);
+    putJob(f.sql, {
+      id: "another",
+      placeId: "box",
+      cardId: "tool",
+      kind: "exec.run",
+      caller: "kim",
+      state: "running",
+      progress: {},
+      summary: "npm run second",
+      createdAt: Date.now(),
+      endedAt: null,
+    });
+    await open(f, "jobs.attach");
+    expect(
+      await f.op("bot", "jobs.attach", { cardId: "tool", jobId: "another", key: f.thumbprint }),
+    ).toMatchObject(asks);
+    expect(await f.op("bot", "jobs.output", { cardId: "tool", jobId: "import" })).toMatchObject(asks);
+    expect(await f.op("bot", "exec.run", { cardId: "box", argv: ["pwd"], key: f.thumbprint })).toMatchObject(
+      asks,
+    );
+    expect(await f.op("bot", "ports.connect", { cardId: "db", key: f.thumbprint })).toMatchObject(asks);
+  });
+
+  /** What Kim asks with a passkey, and what the same login then does without another question. */
+  const VERIFIED: Readonly<
+    Record<string, (f: Fixture) => Promise<{ input: object; goOn?: (first: Answer) => [string, object] }>>
+  > = {
+    "exec.forward": async (f) => ({ input: { cardId: "box", port: 5432, key: f.thumbprint } }),
+    "card.look": async () => ({
+      input: { cardId: "app", ops: ["jobs.list"] },
+      goOn: () => ["jobs.list", { cardId: "app" }],
+    }),
+    "secrets.read": async (f) => {
+      const input = { cardId: "api", key: "TOKEN" };
+      await f.op("owner", "secrets.set", { ...input, value: "x", preview: false });
+      return { input };
+    },
+    "site.export": async (f) => {
+      const cardId = crypto.randomUUID();
+      putCard(f.sql, card(cardId, { roomId: "garden", capabilities: { workload: { driver: "site" } } }));
+      const active = { kv: true, uploads: { enabled: true, create: "use", read: "view" } };
+      await f.op("owner", "site.configure", { cardId, active });
+      const file = { filename: "one.txt", contentType: "text/plain", sizeBytes: 5, createdAt: 1 };
+      const sha = await sha256("first");
+      await f.op("owner", "site.upload_add", { cardId, id: "one", ...file, sha256: sha }, "first");
+      return {
+        input: { cardId },
+        goOn: ({ data }) => ["site.upload_read", { cardId, id: "one", copy: data.files.one }],
+      };
+    },
+  };
+  for (const [op, prepare] of Object.entries(VERIFIED))
+    scenario(`${op}: only the login that verified goes on with the approvals`, async (f) => {
+      machine(f);
+      f.share([...TWO, { kind: "verification", methods: ["access-passkey"], maxAgeMs: 600_000 }], {
+        who: "kim",
+      });
+      const { input, goOn } = await prepare(f);
+      const call = (parent?: string) => f.own("kim", op, input, parent ? { parent } : {});
+      const asked = await call();
+      expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+      const id = asked.askId!;
+      await both(f, id);
+      const row = (await f.view("kim", id))!.rows.find((r) => r.actions.includes("verify"))!;
+      const verify = {
+        purpose: "access",
+        response: { requestId: id, rowId: row.id, nonce: row.nonce, action: "verify" },
+      };
+      const browser = await f.post("kim", "/api/identity/capabilities", JSON.stringify({ version: 1 }), {
+        origin,
+      });
+      const headers = { origin, cookie: browser.headers.get("set-cookie")!.split(";")[0]! };
+      const challenge = await f.post("kim", "/api/identity/challenge", JSON.stringify(verify), headers);
+      const { nonce } = await challenge.json<{ nonce: string }>();
+      const verified = await f.post(
+        "kim",
+        "/op/passkey/identity/respond",
+        JSON.stringify({ ...verify, nonce }),
+        {
+          ...headers,
+          "cf-access-jwt-assertion": await accessToken("step", { email: "kim@example.com" }),
+        },
+      );
+      expect(await verified.json()).toMatchObject({ accepted: true });
+      const first = await call(id);
+      expect(first, JSON.stringify(first)).toMatchObject({ ok: true });
+      const [next, what] = goOn?.(first) ?? [op, input];
+      expect(await f.own("kim", next, what)).toMatchObject({ ok: true });
+      f.advance(2000);
+      f.newLogin("kim");
+      expect((await f.own("kim", next, what)).ok).toBe(false);
+      // Also without any login of kitshn, as an older command line calls.
+      expect((await f.op("kim", next, what)).ok).toBe(false);
+    });
+
+  scenario("replacing a share with an earlier end invalidates an open hour", async (f) => {
+    machine(f);
+    const { id, call } = await open(f);
+    f.share(TWO, { endsAt: Date.now() + 300_000 });
+    expect(f.sessionHolds(id, Date.now())).toBe(false);
+    expect(await call()).toMatchObject(asks);
+  });
+
+  scenario("an approver whose share expires early limits every reopening", async (f) => {
+    machine(f);
+    const until = Date.now() + 120_000;
+    f.grant("garden", "jo", { id: "jo", endsAt: until });
+    f.changed();
+    const { call, endsAt } = await open(f);
+    expect(endsAt).toBe(until);
+    f.advance(60_000);
+    expect((await call()).data.endsAt).toBe(until);
+  });
+
+  scenario("typed run warns but has no hour", async (f) => {
+    machine(f);
+    const call = () =>
+      f.op("bot", "exec.run", { cardId: "box", argv: ["cat"], key: f.thumbprint, stdin: true });
+    const asked = await call();
+    const page = (await f.view("jo", asked.askId!))!;
+    expect(page.command?.input).toBe("typed");
+    expect(JSON.stringify(page.decision?.undo)).toContain("key of box");
+    await both(f, asked.askId);
+    expect((await call()).data.endsAt).toBeUndefined();
+    expect(inside(f)).toEqual([]);
+  });
+
+  scenario("feature off refuses a combined Wire but leaves a plain one alone", async (f) => {
+    machine(f);
+    f.flags.enabled = false;
+    f.restart();
+    const call = () => f.op("bot", "exec.forward", { cardId: "box", port: 5432, key: f.thumbprint });
+    expect((await call()).ok).toBe(false);
+    expect(f.requests()).toEqual([]);
+    f.grant("garden", "bot", { id: "plain" });
+    const direct = await call();
+    expect(direct.ok).toBe(true);
+    expect(direct.data.endsAt).toBeUndefined();
+    expect((await f.opens(direct.data)).ok).toBe(true);
+    expect(inside(f)).toEqual([]);
+  });
+
+  scenario("SSH without apps names the user and key without a list of apps", async (f) => {
+    vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("dev");
+    putCard(f.sql, card("empty", { roomId: "garden", capabilities: { place: {} } }));
+    const sshPublicKey =
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@laptop";
+    const asked = await f.op("bot", "exec.ssh", { cardId: "empty", sshPublicKey, key: f.thumbprint });
+    expect(asked).toMatchObject(asks);
+    const page = JSON.stringify((await f.view("jo", asked.askId!))!.decision);
+    expect(page).toContain("user dev");
+    expect(page).toContain("key of empty");
+    expect(page).not.toContain("its apps:");
+  });
+
+  const changePort = (f: Fixture) => {
+    putCard(
+      f.sql,
+      card("db", {
+        roomId: "garden",
+        placeId: "box",
+        capabilities: { workload: { ...port.workload, port: 6543 } } as never,
+      }),
+    );
+    f.changed();
+  };
+
+  scenario("a changed port on the same card asks again", async (f) => {
+    machine(f);
+    const { call } = await open(f, "ports.connect");
+    changePort(f);
+    const result = await call();
+    if (result.ok)
+      expect(await f.opens(result.data)).toMatchObject({
+        ok: true,
+        job: { spec: { kind: "connect", ports: [6543] } },
+      });
+    expect({ ok: result.ok, asked: Boolean(result.askId) }).toEqual({ ok: false, asked: true });
+  });
+
+  scenario("a port change between asking and first use needs a new page", async (f) => {
+    machine(f);
+    const call = () => f.op("bot", "ports.connect", { cardId: "db", key: f.thumbprint });
+    const first = await call();
+    await both(f, first.askId);
+    changePort(f);
+    const result = await call();
+    expect(result.askId).toBeDefined();
+    expect(result.askId).not.toBe(first.askId);
+  });
+
+  scenario("a port approver with no machine share sees no private machine name", async (f) => {
+    machine(f);
+    putCard(f.sql, {
+      ...card("box", { roomId: "shed", capabilities: { place: {} } }),
+      name: "Private laptop",
+    });
+    f.changed();
+    const asked = await f.op("bot", "ports.connect", { cardId: "db", key: f.thumbprint });
+    expect(asked).toMatchObject(asks);
+    expect(
+      readState(f.sql, loadGraph(f.sql), "jo" as MemberId, Date.now()).cards.some((c) => c.id === "box"),
+    ).toBe(false);
+    const page = (await f.view("jo", asked.askId!))!.decision!;
+    expect(page.lines.map((l) => l.text).join(" ")).not.toContain("Private laptop");
+  });
+
+  for (const cut of ["pause", "lockdown", "owner", "jo", "End", "time", "machine", "share"])
+    scenario("an active Session, an unused Pass and opening again end with " + cut, async (f) => {
+      machine(f);
+      if (cut === "time") f.share(TWO, { endsAt: Date.now() + 5000 });
+      const { id, call, jobId } = await open(f);
+      f.report(jobId, { kind: "start" });
+      const pass = (await call()).data;
+      if (cut === "End") await f.op("bot", "card.look_end", { cardId: "box", request: id });
+      if (cut === "pause" || cut === "lockdown") putMeta(f.sql, PAUSE_MODE_KEY, cut);
+      if (cut === "owner") f.dropOwner();
+      if (cut === "jo") f.grant("shed", "jo", { id: "jo" });
+      if (cut === "share") f.unshare();
+      if (cut === "machine")
+        putCard(
+          f.sql,
+          card("box", {
+            roomId: "garden",
+            capabilities: {
+              place: {
+                machine: {
+                  clientId: "new.access",
+                  key: { kind: "public", publicKey: "new", fingerprint: "new" },
+                },
+              },
+            } as never,
+          }),
+        );
+      if (cut === "time") f.advance(6000);
+      f.changed();
+      expect(revoked(f)).toContain(jobId);
+      expect(inside(f)).toEqual([]);
+      f.pause(false);
+      if (cut === "owner") f.grant(KITSHN_ROOM_ID, "owner", { id: "admin" });
+      if (cut === "jo") f.grant("garden", "jo", { id: "jo" });
+      if (cut === "machine") machineOf(f);
+      if (cut === "share" || cut === "time") f.share(TWO);
+      f.changed();
+      expect(await f.opens(pass)).toMatchObject({ ok: false });
+      expect(await call()).toMatchObject(asks);
+    });
+
+  scenario("offline before the first use keeps the approvals", async (f) => {
+    machine(f);
+    const call = () => f.op("bot", "exec.forward", { cardId: "box", port: 5432, key: f.thumbprint });
+    const asked = await call();
+    await both(f, asked.askId);
+    f.sites.offline = true;
+    expect((await call()).ok).toBe(false);
+    expect(f.requests()).toEqual([null]);
+    f.sites.offline = false;
+    expect((await call()).ok).toBe(true);
+  });
+
   scenario("an ordinary share opens one as before, with no end", async (f) => {
     machine(f);
     f.grant("garden", "bot", { id: "plain" });
@@ -7312,7 +7656,10 @@ describe("a terminal and other connections, for an hour", () => {
   });
 
   it("names the apps of the machine that everybody sees, and only counts the others", () => {
-    const at = (id: string) => ({ ...card(id, { roomId: "garden", placeId: "box" }), name: id });
+    const at = (id: string, driver = "compose") => ({
+      ...card(id, { roomId: "garden", placeId: "box", capabilities: { workload: { driver } } }),
+      name: id,
+    });
     const graph = buildGraph({
       rooms: [{ id: "garden", name: "Garden", parentRoomId: null }],
       members: [{ kind: "leaf", id: "kim", name: "Kim", verifier: "person", externalId: "kim@example.com" }],
@@ -7321,6 +7668,8 @@ describe("a terminal and other connections, for an hour", () => {
         { ...card("box", { roomId: "garden", capabilities: { place: {} } }), name: "Studio" },
         at("Shop"),
         at("Diary"),
+        // No app: only a port.
+        at("Database", "port"),
       ],
     } as never);
     const page = terminalPage(graph, "kim" as MemberId, graph.cards.get("box" as never)!, { user: "dev" });

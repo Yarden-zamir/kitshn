@@ -149,7 +149,10 @@ export function gateOf(
   if (absent !== undefined) return { kind: "deny", reason: `Needs control on ${absent.targetId}.` };
   const verdict = evaluateRule(graph, { caller: viewer, passkey: false, requirements }, now);
   if (verdict.verdict === "run") return ALLOW;
-  const looks = options?.looks?.filter(({ caller, until }) => caller === viewer && until > now) ?? [];
+  // A terminal covers one call, and the map does not know which one.
+  const looks =
+    options?.looks?.filter(({ caller, until, terminal }) => !terminal && caller === viewer && until > now) ??
+    [];
   if (
     requirements.every(({ targetId, op }) =>
       looks.some(({ cardId, ops }) => cardId === targetId && op !== null && ops.includes(op)),
