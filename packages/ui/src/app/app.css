@@ -190,6 +190,12 @@ body,
     display: none;
   }
 }
+/* On the smallest phones the picture alone opens the menu, so the bar stays in one line. */
+@media (max-width: 380px) {
+  .top-menu > svg:nth-of-type(2) {
+    display: none;
+  }
+}
 .map-actions {
   display: flex;
   flex-wrap: wrap;
