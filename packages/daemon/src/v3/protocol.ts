@@ -1092,6 +1092,10 @@ export const DaemonV3Message = Schema.Union([
     sample: TunnelSample,
     /** How long the tunnel has had one connection to Cloudflare instead of four. */
     singleMs: Schema.optionalKey(Elapsed),
+    /** Large answers get lost in the tunnel: for how long, and how long ago the daemon changed its protocol for it. */
+    large: Schema.optionalKey(
+      Schema.Struct({ lostMs: Schema.optionalKey(Elapsed), changedMs: Schema.optionalKey(Elapsed) }),
+    ),
     /** null: no update waits. An older daemon leaves it out. */
     update: Schema.optionalKey(Schema.NullOr(WaitingUpdate)),
     /**

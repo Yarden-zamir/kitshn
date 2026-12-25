@@ -84,6 +84,7 @@ export const BUILT_IN_ISSUE_KINDS = [
   "return_left",
   "update_waits",
   "tunnel_single",
+  "tunnel_large",
   "site_closed",
   "edge_plugin_off",
   "daemon_legacy",

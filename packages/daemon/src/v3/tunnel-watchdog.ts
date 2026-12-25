@@ -7,8 +7,10 @@ import { join } from "node:path";
 import { replaceFile } from "../mac-launcher.ts";
 import { type Paths, type Platform, type Restart, type Step, tunnelCommands } from "../service.ts";
 import { isTunnelRemoved } from "../tunnel.ts";
+import { readJson } from "./plugins/common.ts";
+import { writeJsonFile } from "./job-shim.ts";
 import { type Runner, errorText } from "./run.ts";
-import type { TunnelState } from "./session-health.ts";
+import type { Passes, TunnelState } from "./session-health.ts";
 
 export interface WatchPolicy {
   /** The tunnel is unhealthy on at least two probes in a row, this far apart, before the first restart. */
@@ -50,6 +52,124 @@ export interface WatchFacts {
   readonly now: number;
 }
 
+const HTTP2_FILE = "tunnel-http2.json";
+const LARGE_EVERY_MS = 5 * MINUTE;
+/** A machine that just woke or changed its network has no tunnel for a moment, so an unsure look comes again soon. */
+const AGAIN_MS = MINUTE;
+const TRIES = 3;
+
+interface Changed {
+  readonly at: number;
+  readonly place: string;
+}
+
+export interface LargeDeps {
+  readonly data: string;
+  readonly large: () => Promise<Passes>;
+  readonly small: () => Promise<boolean>;
+  /** The start of the machine and its way to Cloudflare. HTTP/2 stays while both stay. null: no network. */
+  readonly place: () => Promise<string | null>;
+  readonly http2: TunnelWatch["http2"];
+  readonly log: (text: string) => void;
+  readonly waitMs?: number;
+}
+
+/**
+ * #964: large answers can get lost in the tunnel while small ones pass, such as with QUIC through a VPN. `cloudflared`
+ * sees no error then, and every page of the machine stays empty. Three looks in a row that say so change the tunnel to
+ * HTTP/2, until the machine starts again or changes its network.
+ */
+export class LargeAnswers {
+  #next = 0;
+  #place: string | null = null;
+  #busy = false;
+  #since: number | null = null;
+  #changed: Changed | null = null;
+  readonly #file: string;
+
+  constructor(private readonly deps: LargeDeps) {
+    this.#file = join(deps.data, HTTP2_FILE);
+    try {
+      this.#changed = readJson(this.#file, null);
+    } catch {
+      deps.log(`${this.#file} is broken, so the tunnel keeps its protocol`);
+    }
+  }
+
+  /** The next look does not wait for its time. */
+  soon() {
+    this.#next = 0;
+  }
+
+  state(): { readonly since: number | null; readonly changedAt: number | null } {
+    return { since: this.#since, changedAt: this.#changed?.at ?? null };
+  }
+
+  /** `ready`: the tunnel has a connection. Without one, the watchdog above decides. */
+  async look(ready: boolean, now = Date.now()): Promise<void> {
+    if (this.#busy) return;
+    this.#busy = true;
+    try {
+      await this.#look(ready, now);
+    } catch (error) {
+      this.deps.log(`the tunnel did not change its protocol: ${errorText(error)}`);
+    } finally {
+      this.#busy = false;
+    }
+  }
+
+  async #look(ready: boolean, now: number) {
+    const { deps } = this;
+    const place = await deps.place();
+    // A network that just came can go again, so only one that stayed for a round counts.
+    const stays = place === this.#place;
+    this.#place = place;
+    if (place === null) return;
+    if (!stays) return this.soon();
+    if (this.#changed !== null && this.#changed.place !== place) {
+      this.#since = null;
+      this.soon();
+      const back = await deps.http2(false);
+      this.#keep(null);
+      if (back) deps.log("the machine or its network is new: the tunnel tries QUIC again");
+      return;
+    }
+    if (!ready || now < this.#next) return;
+    this.#next = now + LARGE_EVERY_MS;
+    const passes = await this.#passes();
+    if (passes === "unsure") this.#next = now + AGAIN_MS;
+    if (passes === "yes") this.#since = null;
+    if (passes !== "no") return;
+    if (this.#since === null) deps.log("large answers do not get through the tunnel, but small ones do");
+    this.#since ??= now;
+    const before = this.#changed;
+    // First on disk, so a stop in the middle never leaves HTTP/2 for good.
+    this.#keep({ at: now, place });
+    // False too when it runs with HTTP/2 already and that did not help.
+    if (!(await deps.http2(true))) return this.#keep(before);
+    deps.log("the tunnel changed its protocol from QUIC to HTTP/2");
+    this.#since = null;
+    this.#next = now + AGAIN_MS;
+  }
+
+  #keep(changed: Changed | null) {
+    if (changed === null) rmSync(this.#file, { force: true });
+    else writeJsonFile(this.#file, changed);
+    this.#changed = changed;
+  }
+
+  async #passes(): Promise<Passes> {
+    for (let tries = 0; tries < TRIES; tries++) {
+      if (tries > 0) await Bun.sleep(this.deps.waitMs ?? 10_000);
+      const large = await this.deps.large();
+      if (large !== "no") return large;
+      // Nothing passes at all: that is the network.
+      if (!(await this.deps.small())) return "unsure";
+    }
+    return "no";
+  }
+}
+
 /** One probe of the watchdog: the next state, and whether to restart the tunnel service now. */
 export function watchTunnel(
   state: WatchState,
@@ -81,6 +201,8 @@ export function watchTunnel(
 export interface TunnelWatch {
   readonly installed: () => boolean;
   readonly restart: () => Promise<{ readonly ok: boolean; readonly output: string }>;
+  /** Restarts the tunnel with HTTP/2 in place of QUIC, or back. False: the service has a protocol of its owner. */
+  readonly http2: (on: boolean) => Promise<boolean>;
   readonly policy: WatchPolicy;
   /** The daemon probes again this long after a restart, so `kitshn status` and the map clear soon. */
   readonly recheckMs: number;
@@ -93,14 +215,36 @@ export function serviceTunnelWatch(
   uid: number,
   runner: Runner,
 ): TunnelWatch {
-  const { recover } = tunnelCommands(platform, file, uid);
+  const { recover, restart } = tunnelCommands(platform, file, uid);
   return {
     installed: () => existsSync(file),
     restart: () => runRestart(runner, recover),
+    http2: async (on) => {
+      const text = readService(platform, file);
+      // The unit of Linux speaks of the flag in a comment too.
+      if (on && text.replace(/^#.*$/gm, "").includes("--protocol")) return false;
+      const [flag, before] =
+        platform === "darwin"
+          ? ["<string>--protocol</string><string>http2</string>", "<string>run</string>"]
+          : ["--protocol http2 ", "run --token-file"];
+      const next = on ? text.replace(before, flag + before) : text.replace(flag + before, before);
+      if (next === text) return false;
+      writeService(platform, file, next);
+      // The watchdog itself tries again when this fails.
+      const { ok, output } = await runRestart(runner, { steps: restart, fallback: [] });
+      if (!ok) throw new Error(output);
+      return true;
+    },
     policy: WATCH_POLICY,
     recheckMs: 15_000,
   };
 }
+
+// K-622: the task file of Windows is UTF-16.
+const encodingOf = (platform: Platform) => (platform === "win32" ? "utf16le" : "utf8");
+const readService = (platform: Platform, file: string) => readFileSync(file, encodingOf(platform));
+const writeService = (platform: Platform, file: string, text: string) =>
+  replaceFile(realpathSync(file), Buffer.from(text, encodingOf(platform)), 0o644);
 
 /** The edge pin in a service file: arguments of a command line, or strings of a launchd plist. */
 const PIN_FLAGS =
@@ -121,14 +265,12 @@ export async function dropPin(
   const file = join(data, "tunnel-pin.json");
   try {
     if (!existsSync(file)) return;
-    // K-622: the task file of Windows is UTF-16.
-    const encoding = platform === "win32" ? "utf16le" : "utf8";
-    const service = existsSync(tunnelService) ? readFileSync(tunnelService, encoding) : "";
+    const service = existsSync(tunnelService) ? readService(platform, tunnelService) : "";
     const text = service.replace(PIN_FLAGS, "");
     // kitshn 2 wrote its pin file first, so a stop between the two leaves a pin in the service alone.
     const pinned = text !== service || readFileSync(file, "utf8").includes('"edges"');
     if (pinned && service !== "" && !isTunnelRemoved(data)) {
-      replaceFile(realpathSync(tunnelService), Buffer.from(text, encoding), 0o644);
+      writeService(platform, tunnelService, text);
       const steps = tunnelCommands(platform, tunnelService, uid).restart;
       const { ok, output } = await runRestart(runner, { steps, fallback: [] });
       if (!ok)

@@ -3,6 +3,7 @@ import {
   DEPLOY_SESSION_PATH,
   SESSION_PATH,
   fresh,
+  largeText,
   localConnection,
   probeRelay,
   probeSession,
@@ -168,6 +169,7 @@ export async function connection(remote: Remote, name: string, json: boolean) {
               at(tunnel.observedAt) +
               (fresh(tunnel.observedAt, Date.now()) ? "" : " · Stale")
             : "Tunnel not checked",
+          ...(tunnel?.large ? [largeText(tunnel.large, at)] : []),
           "Session" +
             (kind ? " via " + kind : "") +
             " · " +

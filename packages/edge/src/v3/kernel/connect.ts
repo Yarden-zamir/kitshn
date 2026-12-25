@@ -566,6 +566,13 @@ function readUpdateAttempt(
   return { release: raw, id: -1 };
 }
 
+const largeSince = (
+  { lostMs, changedMs }: { readonly lostMs?: number; readonly changedMs?: number },
+  now: number,
+): NonNullable<TunnelReport["large"]> => ({
+  ...(lostMs === undefined ? {} : { lostSince: now - lostMs }),
+  ...(changedMs === undefined ? {} : { changedAt: now - changedMs }),
+});
 const waitingSince = ({ waitedMs, count, open }: WaitingUpdate, now: number) => ({
   since: now - waitedMs,
   count,
@@ -1234,6 +1241,7 @@ export class ConnectBridge {
             state: message.sample.state,
             observedAt: now,
             ...(message.singleMs === undefined ? {} : { singleSince: now - message.singleMs }),
+            ...(message.large === undefined ? {} : { large: largeSince(message.large, now) }),
           },
           ...(message.update === undefined
             ? {}

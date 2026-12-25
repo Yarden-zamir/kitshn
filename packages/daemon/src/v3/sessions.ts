@@ -56,6 +56,7 @@ import {
   noSuchJob,
 } from "./protocol.ts";
 import { errorText } from "./run.ts";
+import { LARGE_BYTES } from "./session-health.ts";
 
 /** A client that sends no proof in this time gets closed. */
 const HANDSHAKE_MS = 10_000;
@@ -63,6 +64,7 @@ const HANDSHAKE_MS = 10_000;
 const CHUNK_BYTES = 64 * 1024;
 /** A Session opens at most this many TCP streams at once. */
 const MAX_STREAMS = 64;
+const LARGE = new Uint8Array(LARGE_BYTES);
 /** A Pass id: 32 random bytes in base64url (`newPassId`). */
 const PASS_ID = /^[A-Za-z0-9_-]{43}$/;
 
@@ -74,6 +76,8 @@ export interface RedeemRequest {
 }
 
 export interface SessionDeps {
+  /** The connection of a Session broke, instead of a close by either end. */
+  readonly broke?: () => void;
   readonly serviceContext?: (cardId: CardId) => { cwd: string; env: Record<string, string> } | null;
   readonly generation?: () => string | null;
   readonly authorized?: (id: JobId | null) => boolean;
@@ -1009,7 +1013,10 @@ export class SessionServer {
         sessionOf.get(ws)?.message(typeof data === "string" ? data : new Uint8Array(data)),
       drain: (ws: ServerWebSocket<SessionData>) => sessionOf.get(ws)?.drain(),
       pong: (ws: ServerWebSocket<SessionData>) => sessionOf.get(ws)?.heard(),
-      close: (ws: ServerWebSocket<SessionData>, code: number) => sessionOf.get(ws)?.closed(code),
+      close: (ws: ServerWebSocket<SessionData>, code: number) => {
+        sessionOf.get(ws)?.closed(code);
+        if (code === 1006) this.deps.broke?.();
+      },
     };
     const sessionOf = new WeakMap<ServerWebSocket<SessionData>, Session>();
     const fetch = (request: Request, server: Bun.Server<SessionData>) => {
@@ -1032,6 +1039,11 @@ export class SessionServer {
           headers: { [REPLY_HEADER]: nonce, "cache-control": "no-store" },
         });
       }
+      // The same bytes for everybody who got past Access: whether an answer of this size gets through (`largePasses`).
+      if (request.method === "GET" && !url.search && request.headers.has(CHECK_HEADER))
+        return new Response(LARGE, {
+          headers: { "content-type": "application/octet-stream", "cache-control": "no-store" },
+        });
       const passId = url.searchParams.get(PASS_PARAM) ?? "";
       // No Pass, no work: the Pass decides, and Access only proved a known member. The endpoint reads no Access JWT:
       // only the tunnel and local processes reach it (of this user only, except on the loopback port of Windows), and

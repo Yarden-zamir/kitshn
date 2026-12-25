@@ -894,6 +894,7 @@ export type AdapterOperations = {
                   "ready" | "down" | "stopped" | "unknown" | "no-host" | "unconfirmed" | "rejected";
                 readonly observedAt: number;
                 readonly singleSince?: number;
+                readonly large?: { readonly lostSince?: number; readonly changedAt?: number };
               } | null;
               readonly tunnelAgeMs?: number;
               readonly checkAllowed?: boolean;
@@ -980,6 +981,7 @@ export type AdapterOperations = {
                     "ready" | "down" | "stopped" | "unknown" | "no-host" | "unconfirmed" | "rejected";
                   readonly observedAt: number;
                   readonly singleSince?: number;
+                  readonly large?: { readonly lostSince?: number; readonly changedAt?: number };
                 } | null;
                 readonly tunnelAgeMs?: number;
                 readonly checkAllowed?: boolean;
@@ -1255,6 +1257,7 @@ export type AdapterOperations = {
             readonly state: "ready" | "down" | "stopped" | "unknown" | "no-host" | "unconfirmed" | "rejected";
             readonly observedAt: number;
             readonly singleSince?: number;
+            readonly large?: { readonly lostSince?: number; readonly changedAt?: number };
           } | null;
           readonly tunnelAgeMs?: number;
           readonly checkAllowed?: boolean;
@@ -3591,6 +3594,7 @@ export type AdapterOperations = {
             readonly state: "ready" | "down" | "stopped" | "unknown" | "no-host" | "unconfirmed" | "rejected";
             readonly observedAt: number;
             readonly singleSince?: number;
+            readonly large?: { readonly lostSince?: number; readonly changedAt?: number };
           } | null;
           readonly tunnelAgeMs?: number;
           readonly checkAllowed?: boolean;
