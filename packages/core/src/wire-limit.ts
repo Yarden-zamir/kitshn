@@ -25,10 +25,10 @@ export const NOT_ASKED: readonly {
     ops: ops("deploy.preview_ensure deploy.preview_remove"),
   },
   {
-    what: "the functions of a recipe, and the webhooks of a Site",
+    what: "the webhooks of a Site",
     why: "they run later, when nobody can answer",
     ops: ops(
-      "subscriptions.replace subscriptions.list subscriptions.delete subscriptions.end deliveries.* events.* event:* site.replay",
+      "subscriptions.list subscriptions.delete subscriptions.end deliveries.* events.* event:* site.replay",
     ),
   },
   {

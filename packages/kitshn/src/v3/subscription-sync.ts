@@ -114,6 +114,14 @@ async function sync(
     .filter((sub) => held.has(sub.spec.recipe!.name) && !deployed.has(sub.spec.recipe!.name))
     .map((sub) => sub.id);
   const steps = replacementPlan(mine, specs, keep);
+  /** A deploy never starts one again that somebody ended. */
+  const sayStopped = (names: readonly unknown[]) => {
+    for (const { id, spec } of mine)
+      if (names.includes(spec.recipe!.name))
+        io.err(
+          `kitshn: ${spec.recipe!.name} does not run by itself, because its approvals ended. To start it again, delete it and deploy once more: kitshn op subscriptions.delete '${JSON.stringify({ subscriptionId: id })}'`,
+        );
+  };
   const sayGitHub = (answer: unknown) => {
     if (!specs.some(({ on }) => on.startsWith("github."))) return;
     if (isRecord(answer) && Array.isArray(answer["github"]))
@@ -121,6 +129,7 @@ async function sync(
   };
   // A share can be missing without a change: it ended, or a machine joined. Only a replacement asks for it.
   if (steps.length === 0 && !mine.some(({ id }) => listed!.lacks?.includes(id))) {
+    sayStopped(mine.flatMap(({ spec, approval }) => (approval?.ended ? [spec.recipe!.name] : [])));
     sayGitHub(listed);
     return "ok";
   }
@@ -138,6 +147,7 @@ async function sync(
   }
   const answer = dataOf(client, "subscriptions.replace", replaced);
   for (const step of steps) io.out(`kitshn: subscription ${step.name}: ${PAST[step.kind]}`);
+  if (isRecord(answer) && Array.isArray(answer["stopped"])) sayStopped(answer["stopped"]);
   if (isRecord(answer) && typeof answer["askId"] === "string")
     io.out(
       `kitshn: one more machine can run the builds after an approval: ${askLink(client.server, answer["askId"])}`,

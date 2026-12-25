@@ -63,6 +63,7 @@ import {
   pauseModeOf,
   severalOf,
   withPage,
+  needText,
   type AnyOpResult,
   type Caller,
   type OpOutcome,
@@ -223,7 +224,8 @@ export async function runEventOp(
   if (caller.memberId === EVERYONE_MEMBER_ID) throw refused(`${name} needs a signed-in Member.`);
   if (caller.preview) throw refused(`A pull request run cannot call ${name}.`);
   const sql = storage.sql;
-  const sets = name === "subscriptions.create" || name === "subscriptions.update";
+  const sets =
+    name === "subscriptions.create" || name === "subscriptions.update" || name === "subscriptions.replace";
   const { engine } = runtime;
   const needsPeople =
     sets ||
@@ -262,15 +264,24 @@ export async function runEventOp(
           holds,
         ),
       );
-    let approved: { readonly id: string; readonly use: (now: number) => void } | null = null;
+    let approved: Given | null = null;
     if (sets) {
-      const change = input as EventOpInput<"subscriptions.create"> | EventOpInput<"subscriptions.update">;
-      const gated = severalPeople(storage, graph, runtime.engine, caller, name, change, hash, now, plugins);
-      if (gated?.kind === "ask") return gated.outcome;
-      if (gated?.id) approved = { id: gated.id, use: gated.use };
+      const changes = changesOf(engine, caller, input as Parameters<typeof changesOf>[2]);
+      const gated =
+        changes && severalPeople(storage, graph, engine, caller, name, changes, hash, now, plugins);
+      if (gated && "outcome" in gated) return gated.outcome;
+      approved = gated;
     }
     const recipe = name === "subscriptions.replace" && (input as EventOpInput<"subscriptions.replace">);
-    const askMore = recipe && (await askForBuilds(storage, caller, recipe, now, plugins.askKey));
+    const askMore =
+      recipe &&
+      (await askForBuilds(
+        storage,
+        caller,
+        { ...recipe, specs: aloneOf(sql, engine, caller, recipe, approved) },
+        now,
+        plugins.askKey,
+      ));
     const apply = () =>
       run(storage, graph, runtime, caller, name, input, now, approved, rests ? holds : undefined);
     const command = plugins.command;
@@ -306,61 +317,160 @@ export async function runEventOp(
   }
 }
 
+/** One subscription that a call stores. `old`: the one whose place it takes. */
+interface Change {
+  readonly old: Subscription | null;
+  readonly spec: SubscriptionSpec;
+}
+/** What several people approved for a call, and for which subscriptions of it. */
+interface Given {
+  readonly id: string;
+  readonly use: (now: number) => void;
+  readonly specs: ReadonlySet<SubscriptionSpec>;
+}
+
 /**
- * What only several people can give a subscriber: they approve it once, for each run (standing.ts). Null: it needs
- * nobody, or nobody could give it, and `validate` says why.
+ * The subscriptions of the caller from this recipe, and what the call changes about them. Refuses a call that can never
+ * work, before anybody is asked about it.
+ */
+function recipeChange(engine: EventEngine, caller: Caller, input: EventOpInput<"subscriptions.replace">) {
+  const own = engine.allSubscriptions().filter((sub) => sub.owner === caller.memberId);
+  const ids = new Set(recipeSubscriptions(own, caller.memberId, input).map(({ id }) => id));
+  const mine = own.filter(({ id }) => ids.has(id));
+  const names = new Set<string>();
+  for (const id of input.keep) {
+    const name = mine.find((sub) => sub.id === id)?.spec.recipe?.name;
+    if (name === undefined || names.has(name))
+      throw invalid("A kept subscription must belong to this recipe and have a unique name.");
+    names.add(name);
+  }
+  for (const { recipe: marker } of input.specs) {
+    if (!marker || marker.repo !== input.repo || marker.source !== input.source || names.has(marker.name))
+      throw invalid("Each desired subscription needs a unique name in this recipe.");
+    names.add(marker.name);
+  }
+  if (own.length - mine.length + names.size > MAX_SUBSCRIPTIONS_PER_MEMBER)
+    throw refused(`A Member holds at most ${MAX_SUBSCRIPTIONS_PER_MEMBER} subscriptions.`);
+  const steps = replacementPlan(mine, input.specs, input.keep);
+  const expected = new Map(input.expected.map((each) => [each.id, each.version]));
+  if (
+    steps.length > 0 &&
+    (expected.size !== input.expected.length ||
+      expected.size !== mine.length ||
+      mine.some((each) => expected.get(each.id) !== each.version))
+  )
+    throw invalid("The recipe subscriptions changed. Read subscriptions.list and try again.");
+  return { mine, steps };
+}
+
+/** What a call stores: all that changes. What stays exactly the same keeps the approvals that it has. */
+function changesOf(
+  engine: EventEngine,
+  caller: Caller,
+  input:
+    | EventOpInput<"subscriptions.create">
+    | EventOpInput<"subscriptions.update">
+    | EventOpInput<"subscriptions.replace">,
+): readonly Change[] | null {
+  if ("specs" in input) {
+    const { mine, steps } = recipeChange(engine, caller, input);
+    return steps.flatMap((step) =>
+      step.kind === "delete"
+        ? []
+        : [{ spec: step.spec, old: step.kind === "update" ? mine.find(({ id }) => id === step.id)! : null }],
+    );
+  }
+  if (!("subscriptionId" in input)) return [{ old: null, spec: input }];
+  const old = engine.subscription(input.subscriptionId);
+  return old?.owner === caller.memberId ? [{ old, spec: input.spec }] : null;
+}
+
+/** Whether somebody ended this one, and the deploy brings nothing else than the next commit. Then it stays ended. */
+function staysEnded(sql: SqlStorage, { old, spec }: Change): boolean {
+  if (old?.request === undefined || approvalStands(sql, old.request, standingName(old.id))) return false;
+  const plain = ({ handler, ...rest }: SubscriptionSpec) =>
+    canonicalJson({ ...rest, handler: { ...handler, revision: null } });
+  return plain(old.spec) === plain(spec);
+}
+
+/**
+ * What only several people can give a subscriber: they approve it once, for each run (standing.ts). One request covers
+ * all that the call changes. Null: it needs nobody, or nobody could give it, and `validate` says why.
  */
 function severalPeople(
   storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
   graph: Graph,
   engine: EventEngine,
   caller: Caller,
-  name: "subscriptions.create" | "subscriptions.update",
-  input: EventOpInput<"subscriptions.create"> | EventOpInput<"subscriptions.update">,
+  name: "subscriptions.create" | "subscriptions.update" | "subscriptions.replace",
+  changes: readonly Change[],
   hash: string,
   now: number,
   plugins: EventPlugins,
-) {
+): { readonly outcome: OpOutcome } | Given | null {
   const { sql } = storage;
-  const old = "subscriptionId" in input ? engine.subscription(input.subscriptionId) : null;
-  const spec = "subscriptionId" in input ? input.spec : input;
   // `run` refuses these in its own words.
-  if (("subscriptionId" in input && old?.owner !== caller.memberId) || specProblem(spec) !== null)
+  if (changes.some(({ spec }) => specProblem(spec) !== null)) return null;
+  const several = severalOf(sql, name, graph, caller, plugins);
+  const combined = plugins.combined?.("any");
+  if (!several || !combined) return null;
+  const replaces = name === "subscriptions.replace";
+  const entries = changes.flatMap((change) => {
+    if (replaces && staysEnded(sql, change)) return [];
+    const { asks, alone } = subscriptionNeeds(graph, caller.memberId, change.spec, now);
+    if (alone) return [];
+    const tells = tellsCommit(graph, caller.memberId, change.spec, asks, now, combined);
+    return [{ ...change, asks: typeof tells === "object" ? [...asks, tells] : asks, tells: tells !== false }];
+  });
+  const gives = (needs: readonly Requirement[]) => combined.readers(caller.memberId, needs) !== null;
+  if (entries.length === 0) return null;
+  // One person may give a repository a lasting share for its builds instead (builds.ts).
+  if (replaces && repoRunOf(graph, caller) !== undefined && !entries.some(({ asks }) => gives(asks)))
     return null;
-  const { asks, alone } = subscriptionNeeds(graph, caller.memberId, spec, now);
-  if (alone) return null;
-  const tells = tellsCommit(graph, caller.memberId, spec, asks, now, plugins.combined?.("any"));
-  if (typeof tells === "object") asks.push(tells);
+  // One request covers them all, so one that nobody can give holds up the others.
+  const stuck = entries.length > 1 ? entries.find(({ asks }) => !gives(asks)) : undefined;
+  if (stuck) {
+    const missing = stuck.asks.find((need) => !gives([need]));
+    throw refused(
+      `Nobody was asked. The people who approve this cannot give what ${JSON.stringify(stuck.spec.recipe?.name ?? stuck.spec.on)} needs${missing ? `: ${needText(graph, caller, missing, combined)}` : ""}. The others wait for it, because one request covers them all.`,
+    );
+  }
+  const requirements = [
+    ...new Map(entries.flatMap(({ asks }) => asks.map((need) => [canonicalJson(need), need]))).values(),
+  ];
   const check = () => {
-    const never = standsNever(spec);
-    if (never !== null) throw refused(never);
-    const approved = new Set(asks.map((need) => canonicalJson(need)));
-    storable(sql, graph, engine, caller.memberId, old, spec, now, approved);
-    // It runs already, exactly like this.
-    if (
-      old?.request !== undefined &&
-      canonicalJson(old.spec) === canonicalJson(spec) &&
-      approvalStands(sql, old.request, standingName(old.id))
-    )
-      throw new Unchanged({});
+    for (const { old, spec, asks } of entries) {
+      const never = standsNever(spec);
+      if (never !== null) throw refused(never);
+      const approved = new Set(asks.map((need) => canonicalJson(need)));
+      try {
+        storable(sql, graph, engine, caller.memberId, replaces ? "recipe" : old, spec, now, approved);
+      } catch (error) {
+        if (!(error instanceof OpFailure) || entries.length === 1) throw error;
+        throw new OpFailure(error.code, `${JSON.stringify(spec.recipe?.name)}: ${error.message}`);
+      }
+      // It runs already, exactly like this.
+      if (
+        old?.request !== undefined &&
+        canonicalJson(old.spec) === canonicalJson(spec) &&
+        approvalStands(sql, old.request, standingName(old.id))
+      )
+        throw new Unchanged({});
+    }
   };
-  const [event, ...needs] = asks;
-  const who = nameOf(graph, caller.memberId);
-  const page = { ...subscriptionPage(sql, graph, spec, who, tells !== false), needs, check };
-  const several = withPage(
-    severalOf(sql, name, graph, caller, plugins),
-    page,
-    graph,
-    caller,
-    plugins.combined,
+  const [event, ...needs] = requirements;
+  const page = { ...subscriptionPage(sql, graph, entries, nameOf(graph, caller.memberId)), needs, check };
+  const rule = evaluateRule(graph, { caller: caller.memberId, passkey: caller.passkey, requirements }, now);
+  if (rule.verdict !== "refuse") return null;
+  const gated = withPage(several, page, graph, caller, plugins.combined)!(
+    { op: name, text: page.headline, hash, requirements: [event!], after: BY_CALL },
+    rule,
   );
-  const rule = evaluateRule(
-    graph,
-    { caller: caller.memberId, passkey: caller.passkey, requirements: asks },
-    now,
-  );
-  if (!several || rule.verdict !== "refuse") return null;
-  return several({ op: name, text: page.headline, hash, requirements: [event!], after: BY_CALL }, rule);
+  if (gated === null) return null;
+  if (gated.kind === "ask") return { outcome: gated.outcome };
+  return gated.id === null
+    ? null
+    : { id: gated.id, use: gated.use, specs: new Set(entries.map(({ spec }) => spec)) };
 }
 
 /**
@@ -536,13 +646,44 @@ export function validate(
   if (lacks !== null) throw refused(`Refused: ${lacks}`);
 }
 
+/** The specs of a recipe that rest on approvals already and go on with them: nothing changed, or they stay ended. */
+function restsOf(
+  sql: SqlStorage,
+  engine: EventEngine,
+  caller: Caller,
+  input: EventOpInput<"subscriptions.replace">,
+): ReadonlyMap<SubscriptionSpec, Subscription & { readonly request: string }> {
+  const { mine } = recipeChange(engine, caller, input);
+  return new Map(
+    input.specs.flatMap((spec) => {
+      const old = mine.find((each) => each.spec.recipe!.name === spec.recipe?.name);
+      const rests =
+        old?.request !== undefined &&
+        (canonicalJson(old.spec) === canonicalJson(spec) || staysEnded(sql, { old, spec }));
+      return rests ? [[spec, { ...old, request: old.request! }] as const] : [];
+    }),
+  );
+}
+/** The specs of a recipe that rest on no approvals of several people, so one person can give a share for them. */
+function aloneOf(
+  sql: SqlStorage,
+  engine: EventEngine,
+  caller: Caller,
+  input: EventOpInput<"subscriptions.replace">,
+  approved: Given | null,
+) {
+  const rests = restsOf(sql, engine, caller, input);
+  return input.specs.filter((spec) => !approved?.specs.has(spec) && !rests.has(spec));
+}
+
 /** Refuses each change that nobody may store, whoever approves it. Answers which Sites it gets no files of. */
 function storable(
   sql: SqlStorage,
   graph: Graph,
   engine: EventEngine,
   owner: MemberId,
-  old: Subscription | null,
+  /** A recipe has its own rules for these (`subscriptions.replace`). */
+  old: Subscription | null | "recipe",
   spec: SubscriptionSpec,
   now: number,
   approved: ReadonlySet<string>,
@@ -550,6 +691,7 @@ function storable(
   // Its open deliveries carry events of one type and subject; another event or subject is a new subscription.
   if (
     old !== null &&
+    old !== "recipe" &&
     (old.spec.on !== spec.on || JSON.stringify(old.spec.where.subject) !== JSON.stringify(spec.where.subject))
   )
     throw invalid(
@@ -575,7 +717,7 @@ function run(
   name: EventOpName,
   rawInput: EventOpInput<EventOpName>,
   now: number,
-  approved: { readonly id: string; readonly use: (now: number) => void } | null,
+  approved: Given | null,
   holds: ((id: string, at: number) => boolean) | undefined,
 ): { readonly data: EventOpOutput<EventOpName>; readonly changeId: ChangeId | null } {
   const plain = (data: EventOpOutput<EventOpName>) => ({ data, changeId: null });
@@ -626,49 +768,37 @@ function run(
     }
     case "subscriptions.replace": {
       const input = rawInput as EventOpInput<"subscriptions.replace">;
-      const own = engine.allSubscriptions().filter((sub) => sub.owner === caller.memberId);
-      const mine = recipeSubscriptions(own, caller.memberId, input);
+      const { mine, steps } = recipeChange(engine, caller, input);
       const current = new Map(mine.map((sub) => [sub.id, sub]));
-      const names = new Set<string>();
-      for (const id of input.keep) {
-        const name = current.get(id)?.spec.recipe?.name;
-        if (name === undefined || names.has(name))
-          throw invalid("A kept subscription must belong to this recipe and have a unique name.");
-        names.add(name);
-      }
+      const kept = restsOf(storage.sql, engine, caller, input);
+      const givenTo = (spec: SubscriptionSpec) =>
+        approved?.specs.has(spec) ? { id: "", request: approved.id } : (kept.get(spec) ?? { id: "" });
       for (const spec of input.specs) {
-        const marker = spec.recipe;
-        if (!marker || marker.repo !== input.repo || marker.source !== input.source || names.has(marker.name))
-          throw invalid("Each desired subscription needs a unique name in this recipe.");
-        names.add(marker.name);
-        validate(storage.sql, graph, caller.memberId, spec, now, NOT_APPROVED);
+        validate(storage.sql, graph, caller.memberId, spec, now, approvedOf(storage.sql, givenTo(spec)));
       }
-      if (own.length - mine.length + names.size > MAX_SUBSCRIPTIONS_PER_MEMBER)
-        throw refused(`A Member holds at most ${MAX_SUBSCRIPTIONS_PER_MEMBER} subscriptions.`);
-      const steps = replacementPlan(mine, input.specs, input.keep);
-      if (!steps.length) return plain({ changed: 0 });
-      const expected = new Map(input.expected.map((each) => [each.id, each.version]));
-      if (
-        expected.size !== input.expected.length ||
-        expected.size !== mine.length ||
-        mine.some((each) => expected.get(each.id) !== each.version)
-      )
-        throw invalid("The recipe subscriptions changed. Read subscriptions.list and try again.");
+      const stopped = [...kept].flatMap(([spec, { id, request }]) =>
+        approvalStands(storage.sql, request, standingName(id)) ? [] : [spec.recipe!.name],
+      );
+      const says = stopped.length === 0 ? {} : { stopped };
+      if (!steps.length) return plain({ changed: 0, ...says });
       const texts = input.specs.flatMap(
-        (spec) => missedSites(graph, caller.memberId, spec, now, NOT_APPROVED)?.text ?? [],
+        (spec) =>
+          missedSites(graph, caller.memberId, spec, now, approvedOf(storage.sql, givenTo(spec)))?.text ?? [],
       );
       const changeId = storage.transactionSync(() => {
+        const stand: string[] = [];
         for (const step of steps) {
           if (step.kind === "delete" || step.kind === "replace") engine.deleteSubscription(step.id, now);
           if (step.kind === "delete") continue;
           const old = step.kind === "update" ? current.get(step.id) : undefined;
-          engine.putSubscription(
-            old?.id ?? crypto.randomUUID(),
-            caller.memberId,
-            step.spec,
-            now,
-            old?.createdAt ?? now,
-          );
+          const id = old?.id ?? crypto.randomUUID();
+          if (approved?.specs.has(step.spec)) stand.push(standingName(id));
+          const { request } = givenTo(step.spec) as { readonly request?: string };
+          engine.putSubscription(id, caller.memberId, step.spec, now, old?.createdAt ?? now, request);
+        }
+        if (approved) {
+          approved.use(now);
+          standsFor(storage.sql, approved.id, stand);
         }
         return commit(
           storage.sql,
@@ -680,7 +810,7 @@ function run(
         );
       });
       const warning = [...new Set(texts)].join(" ");
-      return { data: { changed: steps.length, ...(warning && { warning }) }, changeId };
+      return { data: { changed: steps.length, ...says, ...(warning && { warning }) }, changeId };
     }
     case "subscriptions.create":
     case "subscriptions.update": {
@@ -767,8 +897,7 @@ function run(
       let members: ReadonlySet<string> | undefined;
       const seen = () => (members ??= seenMembers(storage.sql, caller.memberId, now));
       const own = all.filter((sub) => sub.owner === caller.memberId);
-      const lacks =
-        repoRunOf(graph, caller) === undefined ? [] : buildsThatLack(storage.sql, graph, own, now);
+      const lacks = repoRunOf(graph, caller) === undefined ? [] : buildsThatLack(graph, own, now);
       const shown = all.filter((sub) => shows(sub, caller.passkey));
       const locked = caller.passkey
         ? []

@@ -443,6 +443,8 @@ export const eventOps = {
     }),
     output: Schema.Struct({
       changed: Count,
+      /** The names of those that do not run, because their approvals ended. A deploy never starts one again. */
+      stopped: Schema.optionalKey(Schema.Array(Schema.String)),
       /** The change is live, and this request asks for one more machine of `runOn`. */
       askId: Schema.optionalKey(Id),
       ...GitHubGaps,

@@ -71,8 +71,8 @@ export function sshKeySays(
 }
 
 /** What a program can do that runs as the user of kitshn on a machine. `user`: null while the machine never said it. */
-export const reachesAll = (machine: Said, user: string | null) =>
-  said`It runs directly on ${machine}, not in a container. It can do everything there that the user `.text +
+export const reachesAll = (machine: Said, user: string | null, it = "It", many = false) =>
+  `${it} ${many ? "run" : "runs"} directly on ${machine.text}, not in a container. ${many ? "They" : "It"} can do everything there that the user ` +
   `${user === null ? "of kitshn" : said`${user}`.text} can.`;
 
 /** The other apps of a machine, whose values the user of kitshn there can read. */

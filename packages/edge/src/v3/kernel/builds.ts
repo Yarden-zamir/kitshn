@@ -31,7 +31,6 @@ import { validate } from "./event-ops.ts";
 import { ownRepoId, resolveRunOn, runOnText } from "./placement.ts";
 import {
   NOT_APPROVED,
-  approvedOf,
   authorizedPlaces,
   eventProblem,
   subscriberProblem,
@@ -63,17 +62,11 @@ const isBuild = (graph: Graph, owner: MemberId, { handler, where: { subject } }:
   );
 
 /** What a build needs and does not have. `has`: the machines that may run it already. */
-function gapsOf(
-  graph: Graph,
-  owner: MemberId,
-  spec: SubscriptionSpec,
-  now: number,
-  approved: ReadonlySet<string>,
-) {
-  const lacks = (need: Requirement) => !holdsNeed(graph, owner, need, approved, now);
+function gapsOf(graph: Graph, owner: MemberId, spec: SubscriptionSpec, now: number) {
+  const lacks = (need: Requirement) => !holdsNeed(graph, owner, need, NOT_APPROVED, now);
   // The shares name single machines, so one that joined later is missing here.
   const found = resolveRunOn(graph, spec.runOn, null, "without");
-  const authorized = authorizedPlaces(graph, owner, spec, now, approved);
+  const authorized = authorizedPlaces(graph, owner, spec, now, NOT_APPROVED);
   const has = "places" in authorized ? authorized.places : [];
   return {
     keys: (spec.secrets ?? []).filter((cardId) => graph.cards.has(cardId) && lacks(readAllNeed(cardId))),
@@ -83,17 +76,12 @@ function gapsOf(
 }
 
 /** The builds of these subscriptions that a share is missing for, by their ids. */
-export const buildsThatLack = (
-  sql: SqlStorage,
-  graph: Graph,
-  subs: readonly Subscription[],
-  now: number,
-): string[] =>
+export const buildsThatLack = (graph: Graph, subs: readonly Subscription[], now: number): string[] =>
   subs
-    .filter((sub) => {
-      const { owner, spec } = sub;
-      if (!isBuild(graph, owner, spec)) return false;
-      const { keys, places } = gapsOf(graph, owner, spec, now, approvedOf(sql, sub));
+    .filter(({ owner, spec, request }) => {
+      // A machine that joined since needs new approvals of what rests on them.
+      if (request !== undefined || !isBuild(graph, owner, spec)) return false;
+      const { keys, places } = gapsOf(graph, owner, spec, now);
       return keys.length + places.length > 0;
     })
     .map(({ id }) => id);
@@ -138,7 +126,7 @@ export async function askForBuilds(
     needs.push(need);
     return null;
   };
-  const gaps = builds.map((spec) => ({ spec, ...gapsOf(graph, memberId, spec, now, NOT_APPROVED) }));
+  const gaps = builds.map((spec) => ({ spec, ...gapsOf(graph, memberId, spec, now) }));
   const keys = [...new Set(gaps.flatMap((gap) => gap.keys))];
   for (const cardId of keys) {
     const why = join(readAllNeed(cardId), `a build with the keys of ${cardId}`);

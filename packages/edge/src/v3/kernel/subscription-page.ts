@@ -1,6 +1,7 @@
 // What a request says before several people let events run something by themselves (`subscriptions.create` and `update`).
 // They approve it once and see none of its runs, as for an Action (standing-page.ts).
 import {
+  canonicalJson,
   evaluateRule,
   line,
   namesCommit,
@@ -50,9 +51,9 @@ export function standsNever({ on, offline, handler, where }: SubscriptionSpec): 
     return "Each page of a Room decides for itself who reads its uploads, so approvals for the Room do not give them. Name one page instead of the Room.";
   if (offline === true)
     return "A machine starts this alone while it is offline, and then no End and no Pause reaches it. Leave offline out, or let somebody set it up who needs no approvals.";
-  if (handler.kind === "command") return null;
-  const what = handler.kind === "op" ? "another operation of kitshn" : "a function of a recipe";
-  return `An event that starts ${what} does not work with approvals. Use a command, or let somebody set it up who needs no approvals.`;
+  return handler.kind === "op"
+    ? "An event that starts another operation of kitshn does not work with approvals. Use a command, or let somebody set it up who needs no approvals."
+    : null;
 }
 
 /** `any branch`, `the branch main`, or `a branch like release/*`. */
@@ -113,7 +114,7 @@ function whenOf({ on, where }: SubscriptionSpec, names: AskNames): string {
   const only = Object.entries(match).flatMap(([field, value]) =>
     field === SAYS[on] ? [] : [said`, only with ${field} ${String(value)}`.text],
   );
-  return `each time ${WORDS[on][1](of, match)}${only.join("")}`;
+  return `${WORDS[on][1](of, match)}${only.join("")}`;
 }
 
 const times = (count: number, one: string) => (count === 1 ? `one ${one}` : `${count} ${one}s`);
@@ -148,91 +149,206 @@ const ENDS = line.detail(
   "It stops running by itself with End, with a change of it, with a Pause, or when a share that it rests on changes or ends, also one of somebody who approved it. Events that wait then never run. A run that goes on ends by itself, or with Cancel under Deliveries.",
 );
 
+/** One subscription of a request. `tells`: whether the commit shows how each run goes. */
+export interface Entry {
+  readonly spec: SubscriptionSpec;
+  readonly tells: boolean;
+}
+const nameIn = ({ spec }: Entry) => JSON.stringify(spec.recipe?.name ?? spec.on);
+
+/** The entries that say the same, in one sentence. Nothing names them when all of them do. */
+function together(
+  all: readonly Entry[],
+  keyOf: (entry: Entry) => string | null,
+  say: (who: string, many: boolean, entry: Entry) => string,
+): string[] {
+  const groups = Map.groupBy(all, keyOf);
+  return [...groups].flatMap(([key, entries]) => {
+    if (key === null) return [];
+    const many = entries.length > 1;
+    const rest = all.filter((each) => !entries.includes(each));
+    const who =
+      all.length === 1
+        ? "It"
+        : rest.length === 0
+          ? EACH(all.length)
+          : rest.length < 3 && entries.length > 3
+            ? `All except ${listed(rest.map(nameIn))}`
+            : listed(entries.map(nameIn));
+    return [say(who, many, entries[0]!)];
+  });
+}
+const EACH = (count: number) => (count === 2 ? "Both" : "All of them");
+/** The same words in the middle of a sentence. */
+const inside = (who: string) => who.replace(/^[A-Z]/, (first) => first.toLowerCase());
+const listed = (names: readonly string[]) =>
+  names.length < 2 ? names.join() : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+
+/** `function`, `command`, or both words. */
+const kindsOf = (all: readonly Entry[]) =>
+  [
+    ...(all.some(({ spec }) => spec.handler.kind === "recipe") ? ["functions"] : []),
+    ...(all.some(({ spec }) => spec.handler.kind === "command") ? ["commands"] : []),
+  ].join(" and ");
+
+/** What people approve once: one subscription, or everything that a recipe adds or changes. */
 export function subscriptionPage(
   sql: SqlStorage,
   graph: Graph,
-  spec: SubscriptionSpec,
+  all: readonly Entry[],
   who: string,
-  /** Whether the commit shows how each run goes. */
-  tells: boolean,
 ): Page & { readonly headline: string } {
-  const { handler, secrets = [], fallback, files } = spec;
-  const places = machinesOf(graph, spec);
-  const machines = (names: AskNames) =>
-    places.map((id) => names.card(id)).reduce((all, each) => said`${all} or ${each}`);
+  const one = all.length === 1 ? all[0]!.spec : null;
   const as = said`${who}`.text;
+  const placesOf = (spec: SubscriptionSpec) => machinesOf(graph, spec);
+  const run = (many: boolean, verb: string, plural = verb.replace(/s$/, "")) => (many ? plural : verb);
+  const machine = all.some(({ spec }) => placesOf(spec).length > 0);
+  const code = all.filter(({ spec }) => namesCommit(spec.on));
+  const cards = (test: (spec: SubscriptionSpec) => boolean) => [
+    ...new Set(
+      all.flatMap(({ spec }) =>
+        test(spec) && typeof spec.where.subject === "string" ? [spec.where.subject] : [],
+      ),
+    ),
+  ];
+  const either = (ids: readonly string[], names: AskNames) =>
+    ids.map((id) => names.card(id)).reduce((some, each) => said`${some} or ${each}`);
   return {
     found: RUNS_STAY,
     fields: [],
     restartsRun: true,
-    headline: spec.recipe
-      ? `Let "${spec.recipe.name}" run by itself`
-      : `Run a command for ${WORDS[spec.on][0]}`,
-    inputs: (names): AskLine[] => [
-      line.decides(`It runs ${whenOf(spec, names)}, as ${as}. Nobody is asked again, however often that is.`),
-      ...(places.length === 0 ? [] : [line.decides(reachesAll(machines(names), null))]),
-      ...(fallback === undefined
-        ? []
-        : [
-            line.decides(
-              said`If no machine can run it, GitHub Actions runs the workflow ${fallback}, with the keys of that repository.`
-                .text,
-            ),
-          ]),
-      ...(places.length > 0 && (namesItem(spec.on) ? spec.catchUp !== false : spec.catchUp === true)
-        ? [line.decides("If every machine is offline, it runs later, when one is back.")]
-        : []),
-      ...(tells
-        ? [
-            line.decides(
-              "Whoever sees the commit on GitHub reads there how the run went, with the end of its log.",
-            ),
-          ]
-        : []),
-      ...(files === undefined
-        ? []
-        : [line.decides(said`It puts these files into the release of the tag: ${files}`.text)]),
-      line.differs(
-        namesCommit(spec.on)
-          ? typeof spec.where.subject === "string"
-            ? "Whoever can push to that repository writes the code that runs."
-            : "Whoever can push to one of these repositories writes the code that runs."
-          : "It runs the programs and scripts as they are on the machine at that moment.",
-      ),
-      ...(namesCommit(spec.on) && typeof spec.where.subject === "string"
-        ? [
-            line.differs(
-              said`An owner can link ${names.card(spec.where.subject)} to another repository. Then it runs the code of that one.`
-                .text,
-            ),
-          ]
-        : []),
-      ...(typeof spec.where.subject === "string"
-        ? []
-        : [
-            line.differs(
-              namesCommit(spec.on)
-                ? "A card that joins the Room later counts too, with the code of its repository."
-                : "A card that joins the Room later counts too.",
-            ),
-          ]),
-      ...secrets.map((id) => storeDiffers(sql, id, names)),
-      line.final(
-        places.length === 0 ? RUNS_STAY.lost : `${RUNS_STAY.lost} ${keyStays(who, machines(names).text)}`,
-      ),
-      ...(places.length === 0 ? [] : [line.detail("A machine that comes later needs approvals of its own.")]),
-      line.detail(`kitshn calls this event ${spec.on}.`),
-      ENDS,
-    ],
-    ...(handler.kind === "command"
+    headline:
+      one === null
+        ? `Let ${all.length} ${kindsOf(all)} run by themselves`
+        : one.recipe
+          ? `Let "${one.recipe.name}" run by itself`
+          : `Run a ${one.handler.kind === "recipe" ? "function" : "command"} for ${WORDS[one.on][0]}`,
+    inputs: (names): AskLine[] => {
+      const machines = (spec: SubscriptionSpec) => either(placesOf(spec), names);
+      const decides = (
+        ...group: Parameters<typeof together> extends [unknown, ...infer Rest] ? Rest : never
+      ) => together(all, ...group).map(line.decides);
+      const differs = (...group: Parameters<typeof decides>) => together(all, ...group).map(line.differs);
+      const reached = [...new Set(all.flatMap(({ spec }) => placesOf(spec)))];
+      return [
+        ...(one === null
+          ? [
+              line.decides(
+                `${EACH(all.length)} start by themselves, as ${as}, however often it happens. Nobody is asked again.`,
+              ),
+              ...all.map((each) => line.decides(`${nameIn(each)} when ${whenOf(each.spec, names)}`)),
+            ]
+          : [
+              line.decides(
+                `It runs each time ${whenOf(one, names)}, as ${as}. Nobody is asked again, however often that is.`,
+              ),
+            ]),
+        ...decides(
+          ({ spec: { handler } }) =>
+            handler.kind === "recipe" ? canonicalJson([handler.repo, handler.revision ?? null]) : null,
+          (it, many, { spec: { handler } }) =>
+            handler.kind === "recipe"
+              ? said``.text +
+                `${it} ${run(many, "is", "are")} ${many ? "functions" : "a function"} of the recipe of ${names.card(handler.repo).text}, from commit ${(handler.revision ?? "").slice(0, 7)}.`
+              : "",
+        ),
+        ...decides(
+          ({ spec }) => (placesOf(spec).length === 0 ? null : canonicalJson(placesOf(spec))),
+          (it, many, { spec }) => reachesAll(machines(spec), null, it, many),
+        ),
+        ...decides(
+          ({ spec }) => spec.fallback ?? null,
+          (it, many, { spec }) =>
+            `If no machine can run ${/^(Both|All of them)$/.test(it) ? "them" : inside(it)}, GitHub Actions runs the workflow ${said`${spec.fallback!}`.text}, with the keys of that repository.`,
+        ),
+        ...decides(
+          ({ spec }) =>
+            placesOf(spec).length > 0 && (namesItem(spec.on) ? spec.catchUp !== false : spec.catchUp === true)
+              ? "later"
+              : null,
+          (it, many) =>
+            `If every machine is offline, ${inside(it)} ${run(many, "runs")} later, when one is back.`,
+        ),
+        ...(all.some(({ tells }) => tells)
+          ? [
+              line.decides(
+                "Whoever sees the commit on GitHub reads there how the run went, with the end of its log.",
+              ),
+            ]
+          : []),
+        ...decides(
+          ({ spec }) => (spec.files === undefined ? null : canonicalJson(spec.files)),
+          (it, many, { spec }) =>
+            `${it} ${run(many, "puts")} these files into the release of the tag: ${said`${spec.files!}`.text}`,
+        ),
+        ...(one === null
+          ? all.flatMap((each) =>
+              each.spec.handler.kind === "command"
+                ? [line.decides(`${nameIn(each)} runs the command ${said`${each.spec.handler.run}`.text}`)]
+                : [],
+            )
+          : []),
+        ...(code.length === 0
+          ? []
+          : [
+              line.differs(
+                `Whoever can push to ${cards(({ on }) => namesCommit(on)).length === 1 && code.every(({ spec }) => typeof spec.where.subject === "string") ? "that repository" : "one of these repositories"} writes the code that runs.`,
+              ),
+            ]),
+        ...differs(
+          ({ spec }) => (namesCommit(spec.on) ? null : "machine"),
+          (it, many) =>
+            `${it} ${run(many, "runs")} the programs and scripts as they are on the machine at that moment.`,
+        ),
+        ...cards(({ on }) => namesCommit(on)).map((id) =>
+          line.differs(
+            said`An owner can link ${names.card(id)} to another repository. Then it runs the code of that one.`
+              .text,
+          ),
+        ),
+        ...(all.some(({ spec }) => typeof spec.where.subject !== "string")
+          ? [
+              line.differs(
+                all.some(({ spec }) => typeof spec.where.subject !== "string" && namesCommit(spec.on))
+                  ? "A card that joins the Room later counts too, with the code of its repository."
+                  : "A card that joins the Room later counts too.",
+              ),
+            ]
+          : []),
+        ...[...new Set(all.flatMap(({ spec }) => spec.secrets ?? []))].map((id) => {
+          const [it] = together(
+            all,
+            ({ spec }) => (spec.secrets?.includes(id) ? "keys" : null),
+            (group, many) => `${group} ${run(many, "gets")}`,
+          );
+          return storeDiffers(sql, id, names, it);
+        }),
+        line.final(
+          machine ? `${RUNS_STAY.lost} ${keyStays(who, either(reached, names).text)}` : RUNS_STAY.lost,
+        ),
+        ...(all.some(({ spec }) => spec.handler.kind === "recipe")
+          ? [line.detail("A function from another commit needs approvals of its own.")]
+          : []),
+        ...(machine ? [line.detail("A machine that comes later needs approvals of its own.")] : []),
+        ...(one === null
+          ? together(
+              all,
+              ({ spec }) => canonicalJson(factsOf(spec)),
+              (it, _many, { spec }) =>
+                `${it}: ${factsOf(spec)
+                  .map(({ label, value }) => `${label.toLowerCase()}: ${value}`)
+                  .join("; ")}.`,
+            ).map(line.detail)
+          : [line.detail(`kitshn calls this event ${one.on}.`)]),
+        ENDS,
+      ];
+    },
+    ...(one?.handler.kind === "command"
       ? {
           command: () => ({
-            argv: ["sh", "-c", handler.run],
+            argv: ["sh", "-c", (one.handler as { readonly run: string }).run],
             service: true,
-            facts: [
-              { label: "Stops after", value: spanText(spec.timeout ?? DEFAULT_HANDLER_TIMEOUT_MS).text },
-              ...limitsOf(spec),
-            ],
+            facts: factsOf(one),
             variables: [],
             input: "none" as const,
             covers: coversNothing(sql),
@@ -241,3 +357,7 @@ export function subscriptionPage(
       : {}),
   };
 }
+const factsOf = (spec: SubscriptionSpec) => [
+  { label: "Stops after", value: spanText(spec.timeout ?? DEFAULT_HANDLER_TIMEOUT_MS).text },
+  ...limitsOf(spec),
+];

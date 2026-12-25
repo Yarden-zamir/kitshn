@@ -5958,41 +5958,49 @@ describe("a new app under a share that needs two approvals", () => {
     expect(await deploy()).toMatchObject({ ok: true });
   });
 
-  byRun("lets no share with several approvals start a build, and asks for the other machines", async (f) => {
-    machines(f, "box", "attic");
-    const capabilities = { workload: { driver: "site", repoId: "777", appKey: "app" } };
-    putCard(f.sql, card("code", { roomId: "shed", capabilities }));
-    f.grant("code", "shop", { targetKind: "card" });
-    f.share(TWO, { targetKind: "card", targetId: "box", who: "shop" });
-    const build = (runOn: string[]) => ({
-      name: "subscriptions.replace",
-      input: {
-        source: "acme/shop",
-        expected: [],
-        keep: [],
-        specs: [
-          {
-            on: "github.tagged",
-            where: { subject: "code" },
-            runOn,
-            handler: { kind: "command", run: "make" },
-            recipe: { repo: "code", source: "acme/shop", name: "build" },
-          },
-        ],
-      },
-    });
-    const alone = await f.run("5", FILES, build(["box"]));
-    expect(alone).toMatchObject({ ok: false, error: { code: "refused" } });
-    expect(alone.error!.message).toContain("needs several approvals");
-    expect(alone.error!.message).toContain("An owner can share it with the repository directly.");
-    expect(f.requests()).toEqual([]);
-    const asked = await f.run("6", FILES, build(["box", "attic"]));
-    expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
-    const [ask] = f.sql.exec<{ spec: string }>("SELECT spec FROM asks WHERE id=?", asked.askId!).toArray();
-    expect(JSON.parse(ask!.spec).requirements).toEqual([
-      { targetKind: "card", targetId: "attic", level: "control", op: "events.run" },
-    ]);
-  });
+  byRun(
+    "asks several people for a build where only they can give the machine, and one person for another machine",
+    async (f) => {
+      machines(f, "box", "attic");
+      const capabilities = { workload: { driver: "site", repoId: "777", appKey: "app" } };
+      putCard(f.sql, card("code", { roomId: "shed", capabilities }));
+      f.grant("code", "shop", { targetKind: "card" });
+      f.share(TWO, { targetKind: "card", targetId: "box", who: "shop" });
+      f.grant("box", "jo", { targetKind: "card" });
+      f.changed();
+      const build = (runOn: string[]) => ({
+        name: "subscriptions.replace",
+        input: {
+          source: "acme/shop",
+          expected: [],
+          keep: [],
+          specs: [
+            {
+              on: "github.tagged",
+              where: { subject: "code" },
+              runOn,
+              handler: { kind: "command", run: "make" },
+              recipe: { source: "acme/shop", name: "build" },
+            },
+          ],
+        },
+      });
+      const asked = await f.run("6", FILES, build(["box", "attic"]));
+      expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
+      const [ask] = f.sql.exec<{ spec: string }>("SELECT spec FROM asks WHERE id=?", asked.askId!).toArray();
+      expect(JSON.parse(ask!.spec).requirements).toEqual([
+        { targetKind: "card", targetId: "attic", level: "control", op: "events.run" },
+      ]);
+      const several = await f.run("5", FILES, build(["box"]));
+      expect(several, JSON.stringify(several)).toMatchObject(asks);
+      // The run starts again by itself after the last approval, and the same call goes through.
+      await both(f, several.askId);
+      await f.settle();
+      expect(f.github.started).toEqual(["5"]);
+      const done = await f.run("5", FILES, build(["box"]));
+      expect(done, JSON.stringify(done)).toMatchObject({ ok: true, data: { changed: 1 } });
+    },
+  );
 
   scenario("is refused without such a share", async (f) => {
     f.unshare();
@@ -11407,13 +11415,167 @@ describe("an event on approvals, step by step", () => {
     expect(prepares()).toBe(0);
   });
 
-  scenario("the function of a recipe is refused before anybody is asked", async (f) => {
-    ready(f);
-    const answer = await subscribe(f, {
-      handler: { kind: "recipe", repo: "shop", export: "build", revision: "b".repeat(40) },
+  describe("of a recipe", () => {
+    const A = "a".repeat(40);
+    const B = "b".repeat(40);
+    const fn = (name: string, revision = A, more: object = {}) =>
+      ({
+        ...spec,
+        handler: { kind: "recipe", repo: "shop", export: "shop", revision },
+        recipe: { source: "acme/shop", name },
+        ...more,
+      }) as Record<string, unknown>;
+    const versions = async (f: Fixture, who = "bot") =>
+      (await f.op(who, "subscriptions.list", {})).data.subscriptions
+        .filter((each: any) => each.spec.recipe !== undefined && each.owner === who)
+        .map(({ id, version }: any) => ({ id, version }));
+    const replace = async (f: Fixture, specs: readonly object[], who = "bot") =>
+      f.op(who, "subscriptions.replace", {
+        source: "acme/shop",
+        expected: await versions(f, who),
+        keep: [],
+        specs,
+      });
+    const deployed = async (f: Fixture, specs: readonly object[]) => {
+      const asked = await replace(f, specs);
+      expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+      await both(f, asked.askId);
+      const done = await replace(f, specs);
+      expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+      return { ...done, request: asked.askId! };
+    };
+    const standing = async (f: Fixture) =>
+      Object.fromEntries(
+        (await f.op("bot", "subscriptions.list", {})).data.subscriptions.map((each: any) => [
+          each.spec.recipe.name,
+          { id: each.id, request: each.approval?.request, ended: each.approval?.ended?.why ?? null },
+        ]),
+      );
+
+    scenario("one request names all of them, and says once what they share", async (f) => {
+      ready(f);
+      await f.op("owner", "values.set", { cardId: "shop", key: "TOKEN", value: "one", preview: false });
+      const site = { workload: { driver: "site" }, data: { uploads: { enabled: true } } };
+      putCard(f.sql, card("form", { roomId: "garden", capabilities: site as never }));
+      f.changed();
+      const push = (branch: string) => ({
+        on: "github.pushed",
+        where: { subject: "shop", match: { branch } },
+      });
+      const { askId, error } = await replace(f, [
+        fn("check", A, { on: "github.pushed", where: { subject: "shop" } }),
+        fn("nightly", A, push("main")),
+        fn("release", A, { secrets: ["shop"], files: ["dist/*"], fallback: "release.yml" }),
+        fn("preview", A, { on: "github.pr_synced", where: { subject: "shop" } }),
+        fn("docs", A, push("docs/*")),
+        fn("welcome", A, { on: "site.submitted", where: { subject: "form" }, secrets: ["shop"] }),
+        fn("resize", A, { on: "site.uploaded", where: { subject: "form" } }),
+        fn("cleanup", A, { ...wake, catchUp: true }),
+        fn("alert", A, { on: "action.failed", where: { subject: "shop" } }),
+        { ...fn("lint", A, push("*")), handler: { kind: "command", run: "make lint" } },
+      ]);
+      expect(askId, JSON.stringify(error)).toBeDefined();
+      const { command, decision } = (await f.view("jo", askId!))!;
+      expect(decision!.headline).toBe("Let 10 functions and commands run by themselves");
+      const texts = decision!.lines.map(({ text }) => text);
+      for (const text of [
+        "All of them start by themselves, as bot, however often it happens. Nobody is asked again.",
+        '"check" when somebody pushes to any branch of shop',
+        '"cleanup" when box wakes from sleep',
+        'All except "lint" are functions of the recipe of shop, from commit aaaaaaa.',
+        '"lint" runs the command "make lint"',
+        '"release" and "welcome" get every key of shop, also a new one, with what it holds then. Now: TOKEN',
+      ])
+        expect(texts).toContain(text);
+      expect(new Set(texts).size).toBe(texts.length);
+      expect(command).toBeFalsy();
     });
-    expect(answer.askId).toBeUndefined();
-    expect(answer.error!.message).toContain("a function of a recipe does not work with approvals");
+
+    scenario("a new commit asks again, and the old code runs until everybody said yes", async (f) => {
+      ready(f);
+      const first = await deployed(f, [fn("check"), fn("lint")]);
+      expect(first.data).toMatchObject({ changed: 2 });
+      const before = await standing(f);
+      expect(before["check"].request).toBe(first.request);
+      const asked = await replace(f, [fn("check", B), fn("lint", B)]);
+      expect(asked).toMatchObject(asks);
+      tag(f);
+      expect(await claim(f)).toMatchObject({ handler: { revision: A } });
+      await both(f, asked.askId);
+      expect(await replace(f, [fn("check", B), fn("lint", B)])).toMatchObject({ ok: true });
+      const after = await standing(f);
+      expect(after["check"]).toEqual({ id: before["check"].id, request: asked.askId, ended: null });
+      tag(f, "v2");
+      expect(await claim(f)).toMatchObject({ handler: { revision: B } });
+    });
+
+    scenario("what does not change keeps its approvals, and a removal asks nobody", async (f) => {
+      ready(f);
+      const lint = { ...fn("lint"), handler: { kind: "command", run: "make lint" } };
+      const { request } = await deployed(f, [fn("check"), lint]);
+      const next = await deployed(f, [fn("check", B), lint]);
+      const now = await standing(f);
+      expect([now["check"].request, now["lint"].request]).toEqual([next.request, request]);
+      expect(await replace(f, [lint])).toMatchObject({ ok: true, data: { changed: 1 } });
+      expect(Object.keys(await standing(f))).toEqual(["lint"]);
+      expect((await standing(f))["lint"].ended).toBeNull();
+      expect(await replace(f, [lint])).toMatchObject({ ok: true, data: { changed: 0 } });
+    });
+
+    scenario(
+      "one that somebody ended stays so with the next commit, and another event is a new one",
+      async (f) => {
+        ready(f);
+        await deployed(f, [fn("check"), fn("lint")]);
+        const { check } = (await standing(f)) as { check: { id: string } };
+        expect(await f.op("jo", "subscriptions.end", { subscriptionId: check.id })).toMatchObject({
+          ok: true,
+        });
+        const next = await deployed(f, [fn("check", B), fn("lint", B)]);
+        expect(next.data).toMatchObject({ changed: 2, stopped: ["check"] });
+        expect((await f.view("jo", next.request))!.decision!.headline).toBe('Let "lint" run by itself');
+        expect(await standing(f)).toMatchObject({ check: { ended: "end" }, lint: { ended: null } });
+        // An ordinary share that comes later does not start it either.
+        f.grant("garden", "bot", { targetKind: "room" });
+        f.grant("box", "bot", { targetKind: "card" });
+        f.changed();
+        const C = "c".repeat(40);
+        expect(await replace(f, [fn("check", C), fn("lint", C)])).toMatchObject({
+          ok: true,
+          data: { stopped: ["check"] },
+        });
+        expect((await standing(f))["check"].ended).toBe("end");
+        const pushed = { on: "github.pushed", where: { subject: "shop" } };
+        expect(await replace(f, [fn("check", C, pushed), fn("lint", C)])).toMatchObject({ ok: true });
+        expect((await standing(f))["check"].ended).toBeNull();
+      },
+    );
+
+    scenario("one that nobody can give stops the request, by its name", async (f) => {
+      ready(f);
+      putCard(f.sql, card("vault", { roomId: "shed" }));
+      await f.op("owner", "values.set", { cardId: "vault", key: "TOKEN", value: "one", preview: false });
+      f.changed();
+      const { askId, error } = await replace(f, [fn("check"), fn("release", A, { secrets: ["vault"] })]);
+      expect(askId).toBeUndefined();
+      expect(error!.message).toContain('cannot give what "release" needs: secrets.read.* on vault');
+      const twice = await replace(f, [fn("check"), fn("check")]);
+      expect(twice.error!.message).toContain("needs a unique name in this recipe");
+      const site = { on: "site.uploaded", where: { subject: "shop" } };
+      const never = await replace(f, [fn("check"), fn("resize", A, site)]);
+      expect(never.askId).toBeUndefined();
+      expect(never.error!.message).toMatch(/^"resize": /);
+      expect(f.requests()).toEqual([]);
+    });
+
+    scenario("an owner deploys them as before", async (f) => {
+      ready(f);
+      expect(await replace(f, [fn("check"), fn("lint")], "owner")).toMatchObject({
+        ok: true,
+        data: { changed: 2 },
+      });
+      expect(f.requests()).toEqual([]);
+    });
   });
 
   scenario("nobody names a request themselves", async (f) => {

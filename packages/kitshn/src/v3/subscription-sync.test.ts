@@ -256,6 +256,32 @@ describe("syncSubscriptions", () => {
     });
   });
 
+  it("says which ones stay stopped, with and without a change", async () => {
+    const ended = { request: "r", at: 1, by: [], people: 2, ended: { at: 2, why: "end" } } as const;
+    const kept = {
+      ...view(
+        "s-ci",
+        "m-me",
+        spec("ci", { where: { subject: "app-card" }, recipe: { source: "o/app", name: "ci" } }),
+      ),
+      approval: ended,
+    };
+    const said = async (run: string) => {
+      const ci = { ...spec("ci", { where: {} }), handler: { kind: "command", run }, recipe: undefined };
+      const { recipe: _recipe, ...recipeSpec } = ci;
+      const app = { app: { subscriptions: { ci: recipeSpec } } } as unknown as Apps;
+      const { client, calls } = fake([kept], { ok: true, data: { changed: 1, stopped: ["ci"] } });
+      const log = io();
+      expect(await syncSubscriptions(client, log.io, app, { app: "app-card" }, APP, null)).toBe("ok");
+      return { err: log.lines.err, replaced: calls.some(([name]) => name === "subscriptions.replace") };
+    };
+    const same = kept.spec.handler.kind === "command" ? kept.spec.handler.run : "";
+    const line =
+      'kitshn: ci does not run by itself, because its approvals ended. To start it again, delete it and deploy once more: kitshn op subscriptions.delete \'{"subscriptionId":"s-ci"}\'';
+    expect(await said(same)).toEqual({ err: [line], replaced: false });
+    expect(await said("other")).toEqual({ err: [line], replaced: true });
+  });
+
   it("stays green with a request for one more machine, and prints its link", async () => {
     const log = io();
     const { client } = fake([], { ok: true, data: { changed: 2, askId: "ask-2" } });

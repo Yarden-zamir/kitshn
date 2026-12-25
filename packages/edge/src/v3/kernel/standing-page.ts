@@ -24,13 +24,13 @@ import { keyStays, reachesAll } from "./terminal-page.ts";
 export type Actions = Readonly<Record<string, RecipeAction>>;
 
 /** What a store gives at each run, whatever it holds by then. */
-export function storeDiffers(sql: SqlStorage, id: string, names: AskNames): AskLine {
+export function storeDiffers(sql: SqlStorage, id: string, names: AskNames, gets = "It gets"): AskLine {
   const held = [...valueKeys(sql, id)].sort();
   const seen = held.every((key) => names.held(id, key, "app") !== undefined);
   const now =
     held.length === 0 ? said`none` : seen ? said`${held}` : said`${held.length} that not everybody here sees`;
   return line.differs(
-    said`It gets every key of ${names.card(id)}, also a new one, with what it holds then. Now: ${now}`.text,
+    `${gets} every key of ${names.card(id).text}, also a new one, with what it holds then. Now: ${now.text}`,
   );
 }
 
