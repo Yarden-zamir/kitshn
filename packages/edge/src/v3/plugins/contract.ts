@@ -179,19 +179,21 @@ export interface PluginCaller {
   readonly ownRepoId?: string;
 }
 
-/** What `ready` found out for the page of a request with several approvals. */
-export interface Ready {
+/** What a call finds out when combined approvals ask for it, for their page and for what they cover (`OpBase.several`). */
+export interface Found {
   readonly says?: readonly AskLine[];
   /** Lines that may be different by the time the call runs, such as how many files there are. */
   readonly now?: readonly AskLine[];
-  /** Which version of a thing the call reads. Another one needs approvals of its own (`readsValues`). */
+  /** What nobody can take back. */
+  readonly lost?: string;
+  /** Which version of a thing the call reads. Whoever got it may read it again for a day, and another one asks anew. */
   readonly version?: string;
 }
 
 export interface OpContext {
   /**
    * On a request with several approvals: a ticket for one part of what the call gives, which a later call of the same
-   * person sends to read that part on the same approvals, for a day (`fromCopy`).
+   * person sends to read that part on the same approvals, for a day (`OpBase.several`).
    */
   readonly ticket?: (of: string) => Promise<string>;
   /** Consume the exact approval inside the Site config transaction, after validation. */
@@ -346,13 +348,25 @@ interface OpBase<I extends Schema.Top> {
    */
   beforeAsk?(input: I["Type"], memberId: MemberId, asks: boolean): void;
   /** The same for what takes time to find out. It throws, and only a caller who would ask reads why. */
-  ready?(input: I["Type"], caller: PluginCaller): Promise<Ready | void>;
-  /** The approved copy that this call belongs to, and what of it the call reads. Its ticket says so (`OpContext.ticket`). */
-  fromCopy?(input: I["Type"]): {
-    readonly op: string;
-    readonly ticket: string;
-    readonly of: () => Promise<string | null>;
-  } | null;
+  ready?(input: I["Type"], caller: PluginCaller): Promise<unknown>;
+  /**
+   * Only for a call that combined approvals ask for, and after the check that a share of the caller reaches its target.
+   * Any other caller, also one with an ordinary approval, costs and reads nothing of this.
+   */
+  readonly several?: {
+    /** It throws why the call cannot work. `parts`: whether the share also reaches `partsBy`. */
+    find(input: I["Type"], parts: boolean): Promise<Found>;
+    /** Input fields that name a part of one thing, such as an offset. The approvals cover all of it. */
+    readonly together?: readonly string[];
+    /** The operation that reads a part of what this one gives, with a ticket (`OpContext.ticket`). */
+    readonly partsBy?: string;
+    /** The approved copy that this call belongs to, and what of it the call reads. */
+    fromCopy?(input: I["Type"]): {
+      readonly op: string;
+      readonly ticket: string;
+      readonly of: () => Promise<string | null>;
+    } | null;
+  };
   /**
    * After authorization and before any run or Ask, check readiness and return redacted effects for one-time consent.
    * `memberId` is the caller.
@@ -377,7 +391,7 @@ interface OpBase<I extends Schema.Top> {
   /**
    * It only reads stored values, and an answer can get lost or be needed again: `kitshn deploy` reads the keys of an app
    * in each run. So on several approvals the same caller may make exactly this call again for a day, while no stored
-   * value changed, or the `version` of `ready`. It answers where each value comes from for this caller now, or null when the input says it all: a
+   * value changed. It answers where each value comes from for this caller now, or null when the input says it all: a
    * change of that asks again too. Never a value.
    */
   readsValues?(input: I["Type"], caller: PluginCaller): unknown;

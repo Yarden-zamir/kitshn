@@ -507,6 +507,7 @@ export function deployRequests(hooks: OperationHooks) {
       const copy = row && operationReference(sql, id);
       return (
         !!copy &&
+        currentIdentity(sql, projectIdentity(caller)) !== null &&
         row.closed === "consumed" &&
         row.at! > sessions.now() - COPY_READ_MS &&
         copy.review.op === op &&

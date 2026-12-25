@@ -634,9 +634,10 @@ function Transfer({
     null,
   );
   const [problem, setProblem] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  useHold(pending !== null || busy);
+  const [sending, setBusy] = useState(false);
   const { asked, ask } = useAskedRead();
+  const busy = sending || asked.at === "asking";
+  useHold(pending !== null || busy);
   if (gates.control.kind === "deny") return null;
   const title = cardFace(card).title;
   const asks = gates.control.kind === "ask" || asked.at === "waits";
@@ -713,7 +714,7 @@ function Transfer({
       )}
       <div className="as-row">
         {!asks && (
-          <Button size="sm" disabled={busy || asked.at === "asking"} onClick={exportData}>
+          <Button size="sm" disabled={busy} onClick={exportData}>
             Export .json
           </Button>
         )}

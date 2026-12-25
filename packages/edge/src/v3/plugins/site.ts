@@ -26,6 +26,7 @@ import {
 } from "@kitshn/core";
 import type { EdgeSiteBackend } from "../site/submissions.ts";
 import type { MachineData } from "../site/machine.ts";
+import type { MovingData } from "../shared/site-data.ts";
 import { Schema } from "effect";
 import { configureNeeds, refuseBorrowedHookGrants, siteGrants } from "./site-config.ts";
 import { BEFORE_MOVE_SHOWN, BeforeMove, Upload, siteFileOps } from "./site-files.ts";
@@ -163,6 +164,15 @@ const SnapshotRow = Schema.Struct({
   version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
 });
 
+/** The copy without the keys of its files, and a ticket for each of them. */
+async function withTickets(all: MovingData | null, ticket: (of: string) => Promise<string>) {
+  if (all === null) return [null, undefined] as const;
+  const files = await Promise.all(
+    all.uploads.map(async ({ id, r2Key }) => [id, await ticket(r2Key)] as const),
+  );
+  const uploads = all.uploads.map(({ r2Key: _key, ...upload }) => upload);
+  return [{ ...all, uploads }, Object.fromEntries(files)] as const;
+}
 type Values = Readonly<Record<string, SqlParam>>;
 /** Another value finds other rows, and the text 1 is not the number 1. */
 const valuesOf = (params: Values = {}) =>
@@ -653,12 +663,15 @@ export function sitePlugin(config: SiteConfig): Plugin {
           if (problem !== null) throw new PluginError("invalid", problem);
         },
         /** The database reads the query, and no row, so a typing mistake uses up no approval. */
-        async ready({ cardId, sql }) {
-          const tried = `SELECT * FROM (${sql.trim().replace(/;$/, "")}) LIMIT 0`;
-          // What is only a little shorter than the limit goes on without this.
-          if (tried.length > MAX_QUERY_SQL_CHARS) return;
-          const result = await backendOf(cardId).runQuery(tried, {});
-          if ("problem" in result) throw new PluginError("invalid", result.problem);
+        several: {
+          async find({ cardId, sql }) {
+            const tried = `SELECT * FROM (${sql.trim().replace(/;$/, "")}) LIMIT 0`;
+            // What is only a little shorter than the limit goes on without this.
+            if (tried.length > MAX_QUERY_SQL_CHARS) return {};
+            const result = await backendOf(cardId).runQuery(tried, {});
+            if ("problem" in result) throw new PluginError("invalid", result.problem);
+            return {};
+          },
         },
         async run(context, input) {
           activeOf(input.cardId);
@@ -701,33 +714,40 @@ export function sitePlugin(config: SiteConfig): Plugin {
         read: "rule",
         ask: { text: "export the data of {card}" },
         shows: { cardId: TARGET, ...BEFORE_MOVE_SHOWN },
-        after: lost("Whoever asks gets a copy of everything, and nobody can take it back."),
-        async ready({ cardId, beforeMove }) {
-          if (!beforeMove) activeOf(cardId);
-          const { count, totalBytes } = await backendOf(cardId, beforeMove).uploadStats();
-          return {
-            says: [
-              line.decides(
-                said`Holds every entry and every stored value of all people, as they are at that moment.`
-                  .text,
-              ),
-              line.decides(
-                said`For a day after that, whoever asked can read each file that the copy names.`.text,
-              ),
-            ],
-            now: [
-              line.decides(
-                (count === 0
-                  ? said`Files: none now`
-                  : said`Files: ${count} now, ${sizeText(totalBytes)}, all of them`
-                ).text,
-              ),
-            ],
-          };
+        after: READS,
+        several: {
+          partsBy: "site.upload_read",
+          async find({ cardId, beforeMove }, files) {
+            if (!beforeMove) activeOf(cardId);
+            const { count, totalBytes } = await backendOf(cardId, beforeMove).uploadStats();
+            const size = said`${count} now, ${sizeText(totalBytes)}`;
+            const says = [
+              said`Holds every entry and every stored value of all people, as they are at that moment, and who wrote each of them.`,
+              ...(count > 0 && files
+                ? [
+                    said`For a day after that, whoever asked can read each file that the copy names. A photo can hold the place where it was taken.`,
+                  ]
+                : []),
+            ];
+            const now =
+              count === 0
+                ? said`Files: none now`
+                : files
+                  ? said`Files: ${size}, all of them`
+                  : said`Files: ${size}. The copy holds their names, not the files.`;
+            return {
+              says: says.map(({ text }) => line.decides(text)),
+              now: [line.decides(now.text)],
+              lost: "Whoever asks gets a copy of everything, and nobody can take it back.",
+            };
+          },
         },
         async run({ ticket }, input) {
           if (!input.beforeMove) activeOf(input.cardId);
-          const snapshot = await backendOf(input.cardId, input.beforeMove).exportMove();
+          const backend = backendOf(input.cardId, input.beforeMove);
+          const [snapshot, files] = ticket
+            ? await withTickets(await backend.exportMove(), ticket)
+            : ([await backend.exportSite(), undefined] as const);
           if (snapshot === null)
             throw new PluginError(
               "invalid",
@@ -737,14 +757,8 @@ export function sitePlugin(config: SiteConfig): Plugin {
             version: snapshot.version,
             kv: [...snapshot.kv],
             rows: [...snapshot.rows],
-            uploads: snapshot.uploads.map(({ r2Key: _key, ...upload }) => upload),
-            ...(ticket && {
-              files: Object.fromEntries(
-                await Promise.all(
-                  snapshot.uploads.map(async ({ id, r2Key }) => [id, await ticket(r2Key)] as const),
-                ),
-              ),
-            }),
+            uploads: [...snapshot.uploads],
+            ...(files && { files }),
           };
         },
       }),
