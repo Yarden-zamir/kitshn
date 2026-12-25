@@ -550,24 +550,30 @@ describe("machine policy", () => {
       await live({ email: "bob@x.io" }),
       await live({ common_name: "c-studio" }),
     ];
-    const open = async () => {
-      await Bun.sleep(60);
-      return streams.map((stream) => stream.open);
+    const open = () => streams.map((stream) => stream.open);
+    const [ann, bob, machine] = streams;
+    /** Waits for the end of this one. The others get the same time to end by mistake. */
+    const closes = async (stream: { open: boolean } | undefined) => {
+      await until(() => stream?.open === false, "the end of the stream");
+      await Bun.sleep(20);
+      return open();
     };
     // Another port, another capability, and another machine with a new token.
     grants.replace([{ ...table, lanPort: 6789, capabilities: ["proxy"] }], "2", [
       studio,
       { clientId: "c-new", placeId: C("other") },
     ]);
-    expect(await open()).toEqual([true, true, true]);
+    // Nothing ends here, so there is nothing to wait for.
+    await Bun.sleep(60);
+    expect(open()).toEqual([true, true, true]);
     grants.replace([{ ...table, rows: rows.slice(1) }], "3", [studio]);
-    expect(await open()).toEqual([false, true, true]);
+    expect(await closes(ann)).toEqual([false, true, true]);
     // The token belongs to no machine any more.
     grants.replace([{ ...table, rows: rows.slice(1) }], "4", []);
-    expect(await open()).toEqual([false, true, false]);
+    expect(await closes(machine)).toEqual([false, true, false]);
     // Whoever signed out everywhere has to prove it again.
     access.replace(team, [{ cardId, audiences: [{ aud: "app", passkey: false, signedOutAt: 1 }] }]);
-    expect(await open()).toEqual([false, false, false]);
+    expect(await closes(bob)).toEqual([false, false, false]);
   });
 
   it("reaches a shared dev server on the IPv6 loopback address alone, and no app there", async () => {

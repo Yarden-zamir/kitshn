@@ -223,10 +223,39 @@ describe("the file of an event", () => {
       started = true;
       return { _tag: "ack" };
     });
-    await until(() => kitshn.left().length === 1, "the download");
+    // The folder is there before the request. Only once a byte arrived can the server see that its reader goes away.
+    const arrived = () => {
+      const file = join(kitshn.folder, kitshn.left()[0] ?? "", "scan.pdf");
+      return existsSync(file) && statSync(file).size === 2;
+    };
+    await until(arrived, "the first bytes");
     kitshn.state.heartbeat = "fenced";
     await run;
     await ended;
+    expect(started).toBe(false);
+    expect(kitshn.outcomes()).toEqual([]);
+    expect(kitshn.left()).toEqual([]);
+  });
+
+  it("stops also before its request reached kitshn", async () => {
+    const sent = Promise.withResolvers<void>();
+    const late = (async (...of: Parameters<typeof fetch>) => {
+      await sent.promise;
+      return await fetch(...of);
+    }) as typeof fetch;
+    const kitshn = world([lease("d1", "")], () => stalled("he").response, { fetch: late });
+    let started = false;
+    const run = kitshn.run(async () => {
+      started = true;
+      return { _tag: "ack" };
+    });
+    await until(() => kitshn.left().length === 1, "the folder");
+    kitshn.state.heartbeat = "fenced";
+    const heard = () => kitshn.calls.filter(({ op }) => op === "deliveries.heartbeat").length;
+    const before = heard();
+    await until(() => heard() > before, "the refusal of the run");
+    sent.resolve();
+    await run;
     expect(started).toBe(false);
     expect(kitshn.outcomes()).toEqual([]);
     expect(kitshn.left()).toEqual([]);
