@@ -53,7 +53,15 @@ export type Projection = {
   /** kitshn closed what ran on that look. */
   ended?: true;
   /** The Actions and subscriptions that run by themselves on its approvals, and how one of them ended (standing.ts). */
-  stands?: readonly { readonly name: string; readonly ended?: StandingEnd; readonly dropped?: number }[];
+  stands?: readonly {
+    readonly name: string;
+    /** What people approved for this one. What the request holds for another one does not count for it. */
+    readonly needs: readonly string[];
+    readonly ended?: StandingEnd;
+    readonly dropped?: number;
+  }[];
+  /** The recipe that the request changes. A newer one of the same caller takes its place. */
+  recipe?: string;
   /** How all of them ended. */
   standsUntil?: StandingEnd;
 };

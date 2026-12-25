@@ -26,6 +26,8 @@ import { RUNS_STAY, storeDiffers } from "./standing-page.ts";
 import { keyStays, reachesAll } from "./terminal-page.ts";
 
 const runs = (graph: Graph, caller: MemberId, need: Requirement, now: number) =>
+  // `validate` says what is gone.
+  (need.targetKind === "card" ? graph.cards.has(need.targetId) : graph.rooms.has(need.targetId)) &&
   evaluateRule(graph, { caller, passkey: false, requirements: [need] }, now).verdict === "run";
 
 /** What each run needs, and whether the subscriber holds all of it alone. A machine that comes later is not in it. */
@@ -254,6 +256,8 @@ export function subscriptionPage(
   graph: Graph,
   all: readonly Entry[],
   who: string,
+  /** What leaves the recipe with this call, and runs until then. */
+  gone: readonly string[] = [],
 ): Page & { readonly headline: string } {
   const one = all.length === 1 ? all[0]!.spec : null;
   const as = said`${who}`.text;
@@ -289,6 +293,13 @@ export function subscriptionPage(
       const reached = [...new Set(all.flatMap(({ spec }) => placesOf(spec)))];
       return [
         ...newsOf(all).map(line.decides),
+        ...(gone.length === 0
+          ? []
+          : [
+              line.decides(
+                `Removed: ${listed(gone.map((name) => JSON.stringify(name)))}. ${gone.length === 1 ? "It runs" : "They run"} until everybody approved.`,
+              ),
+            ]),
         ...(one === null
           ? [
               line.decides(
@@ -398,6 +409,9 @@ export function subscriptionPage(
                   .join("; ")}.`,
             ).map(line.detail)
           : [line.detail(`kitshn calls this event ${one.on}.`)]),
+        ...(one === null
+          ? [line.detail("When a share that one of them rests on changes or ends, all of them end together.")]
+          : []),
         ENDS,
       ];
     },
@@ -417,5 +431,16 @@ export function subscriptionPage(
 }
 const factsOf = (spec: SubscriptionSpec) => [
   { label: "Stops after", value: spanText(spec.timeout ?? DEFAULT_HANDLER_TIMEOUT_MS).text },
+  ...(spec.debounce
+    ? [{ label: "Waits", value: `until nothing happened for ${spanText(spec.debounce.period).text}` }]
+    : []),
+  ...(spec.throttle
+    ? [
+        {
+          label: "At most",
+          value: `${times(spec.throttle.limit, "run")} in ${spanText(spec.throttle.period).text}. More events are skipped`,
+        },
+      ]
+    : []),
   ...limitsOf(spec),
 ];

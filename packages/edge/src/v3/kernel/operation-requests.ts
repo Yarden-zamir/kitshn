@@ -311,6 +311,8 @@ export type SeveralCall = Describing & {
   readonly run?: { readonly op: string; readonly input: unknown } | undefined;
   /** The workflow run that asks starts again after the last approval, also where the call is no deploy (`deploys`). */
   readonly restartsRun?: true;
+  /** `Projection.recipe` */
+  readonly recipe?: string | undefined;
   /** The app of a deploy. */
   readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
 };
@@ -359,6 +361,8 @@ export function gateSeveral(
       "refused",
       "Refused: a newer run of this repository already asks to deploy this app.",
     );
+  if (asks && call.recipe && newerAsks(sql, null, asks, call.recipe))
+    throw new OpFailure("refused", "Refused: a newer run of this repository already asks about its recipe.");
   // Another attempt of the run is the same request.
   const { attempt: _attempt, ...run } = asks ?? {};
   // `before` compares the parts of the card, and only until the deploy starts.
@@ -396,6 +400,7 @@ export function gateSeveral(
       ? { start: { op: call.run.op, input: call.run.input, provenBy: provenBy(graph, caller.memberId) } }
       : {}),
     ...(call.window ? { window: call.window } : {}),
+    ...(call.recipe ? { recipe: call.recipe } : {}),
     provenBy: provenBy(graph, caller.memberId),
     // Only for a command: its page cannot say what it is for.
     ...(call.command && caller.ask?.intent ? { intent: caller.ask.intent } : {}),
@@ -467,8 +472,9 @@ export function gateSeveral(
     const { parentId: _ended, ...rest } = hooks;
     return gateSeveral(rest, caller, call, command);
   };
+  const others = call.recipe ? openOfRecipe(sql, caller.memberId, call.recipe, id) : [];
   // Another deploy took the place of this one, or another version is live.
-  const anew = state === "stale" && !app ? again() : null;
+  const anew = state === "stale" && !app && others.length === 0 ? again() : null;
   if (anew) return anew;
   if (!open) throw refused({ reason: "request-closed", state });
   const { spec } = operationReference(sql, id)!.review;
@@ -479,6 +485,8 @@ export function gateSeveral(
     canonicalJson(spec.command ?? null) === canonicalJson(projection.review.spec.command ?? null) &&
     (COMPARES_MAP.has(op) || saysOnPage(spec) === saysOnPage(projection.review.spec));
   if (!same) return again();
+  // The newer deploy ends the older request, or its approvals would be lost once the older one goes first.
+  for (const other of others) s.store.transactionSync(() => maintenance.stale(other));
   if (state === "pending")
     return {
       kind: "ask",
@@ -683,15 +691,32 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
 }
 export type DeployRequests = ReturnType<typeof deployRequests>;
 
-/** Whether an open request for this Card comes from a later run of the same repository. */
-const newerAsks = (sql: SqlStorage, cardId: string, run: Run) =>
+/** The other open requests of this caller that change this recipe. */
+const openOfRecipe = (sql: SqlStorage, caller: MemberId, recipe: string, except: string) =>
+  sql
+    .exec<{ id: string }>(
+      `SELECT id FROM request_parents JOIN request_operation_refs ON id=parent
+        WHERE closed IS NULL AND caller=? AND json_extract(projection,'$.recipe')=? AND id<>?`,
+      caller,
+      recipe,
+      except,
+    )
+    .toArray()
+    .map(({ id }) => id);
+
+/** Whether an open request for this Card, or for this recipe, comes from a later run of the same repository. */
+const newerAsks = (sql: SqlStorage, cardId: string | null, run: Run, recipe: string | null = null) =>
   sql
     .exec<{ run: string }>(
       `SELECT json_extract(projection,'$.run') AS run FROM request_operation_refs JOIN request_parents ON id=parent
         WHERE closed IS NULL AND json_extract(projection,'$.run.repoId')=? 
-          AND coalesce(json_extract(projection,'$.review.app.cardId'),json_extract(projection,'$.review.spec.requirements[0].targetId'))=?`,
+          AND CASE WHEN ? IS NULL
+            THEN coalesce(json_extract(projection,'$.review.app.cardId'),json_extract(projection,'$.review.spec.requirements[0].targetId'))=?
+            ELSE json_extract(projection,'$.recipe')=? END`,
       run.repoId,
+      recipe,
       cardId,
+      recipe,
     )
     .toArray()
     .some((row) => {

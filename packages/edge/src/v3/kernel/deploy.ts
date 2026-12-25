@@ -164,6 +164,7 @@ import {
   checkActions,
   definerHolds,
   stampActions,
+  standingActions,
   stoppedActions,
 } from "./schedules.ts";
 import { runsAlone, standsFor } from "./standing.ts";
@@ -416,10 +417,15 @@ export function approveActions(
   const card = store.getCard(sql, cardId);
   const request = severalOf(sql, approval);
   if (card === null || request === undefined || operationReference(sql, request)?.stands) return;
-  const kept = definerHolds(loadGraph(sql), card, Date.now());
-  const stamped = stampActions(actions, caller, actionsOf(card), kept, request);
-  const names = Object.keys(stamped).filter((name) => stamped[name]!.approval === request);
-  if (names.length > 0) standsFor(sql, request, names);
+  const graph = loadGraph(sql);
+  const kept = definerHolds(graph, card, Date.now());
+  const all = standingActions(
+    graph,
+    card,
+    stampActions(actions, caller, actionsOf(card), kept, request),
+    request,
+  );
+  if (all.length > 0) standsFor(sql, request, all);
 }
 
 /**
