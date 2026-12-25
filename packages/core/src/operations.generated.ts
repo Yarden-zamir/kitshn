@@ -3713,6 +3713,30 @@ export type AdapterOperations = {
                   readonly needsPasskey: boolean;
                   readonly asks: string | null;
                   readonly endsAt: number | null;
+                }
+              | {
+                  readonly wireId: string | null;
+                  readonly targetKind: "room";
+                  readonly targetId: string;
+                  readonly requirements?: never;
+                  readonly who: { readonly machine: string };
+                  readonly level: "view" | "use" | "control";
+                  readonly ops: globalThis.ReadonlyArray<string> | null;
+                  readonly needsPasskey: boolean;
+                  readonly asks: string | null;
+                  readonly endsAt: number | null;
+                }
+              | {
+                  readonly wireId: string | null;
+                  readonly targetKind: "card";
+                  readonly targetId: string;
+                  readonly requirements?: never;
+                  readonly who: { readonly machine: string };
+                  readonly level: "view" | "use" | "control";
+                  readonly ops: globalThis.ReadonlyArray<string> | null;
+                  readonly needsPasskey: boolean;
+                  readonly asks: string | null;
+                  readonly endsAt: number | null;
                 };
             readonly impactId?: string;
           }

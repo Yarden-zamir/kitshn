@@ -509,3 +509,72 @@ inside("while combined approvals are off, a limited share says that it gives no 
       /You hold a share here, but it gives no access while combined approvals are off\.$/,
     );
 });
+
+inside(
+  "a visible machine under combined approvals can receive a share of a separately controlled card",
+  async (storage) => {
+    const { share } = setup(storage);
+    const { sql } = storage;
+    putMember(sql, {
+      id: "machine-leaf",
+      kind: "leaf",
+      verifier: "place",
+      externalId: "m1",
+      body: { name: "Den" },
+    });
+    putWire(sql, {
+      id: "direct",
+      targetKind: "card",
+      targetId: "c1",
+      who: "sam",
+      level: "control",
+      endsAt: null,
+      asks: null,
+      needsPasskey: false,
+      ops: null,
+    });
+    share(TWO, { targetKind: "card", targetId: "m1", level: "view" });
+    const map = policyMap(identitySnapshot(sql), "sam" as MemberId, now);
+    expect(map.visible.cards.some((c) => c.id === "m1")).toBe(true);
+    const input = { ...samples["wire.share"], who: [{ machine: "m1" }], endsAt: null };
+    const checked = await call(storage, "wire.share", input);
+    const direct = await call(storage, "wire.share", { ...input, who: [{ memberId: "machine-leaf" }] });
+    expect(direct.result).toMatchObject({ ok: true });
+    expect(checked.result, reason(checked)).toMatchObject({
+      ok: true,
+      data: { wires: [{ memberId: "machine-leaf" }] },
+    });
+  },
+);
+
+inside(
+  "a visible machine recipient gives no way around two approvals on the share target",
+  async (storage) => {
+    const { share } = setup(storage);
+    const { sql } = storage;
+    putMember(sql, {
+      id: "machine-leaf",
+      kind: "leaf",
+      verifier: "place",
+      externalId: "m1",
+      body: { name: "Den" },
+    });
+    putWire(sql, {
+      id: "direct",
+      targetKind: "card",
+      targetId: "m1",
+      who: "sam",
+      level: "view",
+      endsAt: null,
+      asks: null,
+      needsPasskey: false,
+      ops: null,
+    });
+    share(TWO, { targetKind: "card", targetId: "c1" });
+    const attempt = (who: object) =>
+      call(storage, "wire.share", { ...samples["wire.share"], who: [who], endsAt: null });
+    const result = await attempt({ machine: "m1" });
+    expect(reason(result)).toContain(HOLDS);
+    expect(reason(result)).toEqual(reason(await attempt({ memberId: "machine-leaf" })));
+  },
+);

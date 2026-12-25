@@ -577,6 +577,279 @@ describe("the same share again", () => {
   });
 });
 
+describe("sharing with a machine", () => {
+  /** Three machines, each with its own Member, and an agent on the first. bob sees two of the cards and no Member. */
+  async function machines() {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      for (const [id, name] of [
+        ["box-1", "Attic"],
+        ["box-2", "Cellar"],
+        ["box-3", "Hidden"],
+      ] as const) {
+        putCard(sql, card(id, { roomId: "office", name, capabilities: { place: { machine: {} } } }));
+        putMember(sql, { id: `leaf-${id}`, kind: "leaf", verifier: "place", externalId: id, body: { name } });
+      }
+      putMember(sql, {
+        id: "agent-on-1",
+        kind: "leaf",
+        verifier: "place",
+        externalId: "box-1/t3:thread-1",
+        body: { name: "agent on Attic", parentPlaceId: "box-1" },
+      });
+      // Without the Room that shows him all three.
+      putWire(sql, wire("w-crew", { targetId: "home", who: "crew", level: "view" }));
+      for (const id of ["box-1", "box-2"])
+        putWire(sql, wire(`w-bob-${id}`, onCard(id, { who: "bob", level: "view" })));
+    });
+    return object;
+  }
+  const on = (...ids: string[]) => ids.map((machine) => ({ machine }));
+  const holders = (object: string) =>
+    inDb(object, (sql) =>
+      sql
+        .exec<{ who: string }>("SELECT who FROM wires WHERE target_id = 'menu' AND who LIKE '%box%'")
+        .toArray()
+        .map(({ who }) => who)
+        .toSorted(),
+    );
+  const checks = (object: string, who: Identity, machine: string, level = "use") =>
+    op(object, who, "state.readiness", {
+      _passive: true,
+      call: { op: "wire.set", input: { ...share("menu", [], { level }), who: { machine }, wireId: null } },
+    });
+
+  it("refuses a recipient naming both a machine and a different Member", async () => {
+    const object = await machines();
+    const result = await op(
+      object,
+      bob,
+      "wire.share",
+      share("menu", [{ machine: "box-1", memberId: "crew" }]),
+    );
+    expect({ ok: result.ok, recipient: result.ok ? wireOf(result.data).memberId : null }).toEqual({
+      ok: false,
+      recipient: null,
+    });
+    const other = { memberId: "crew", ...address("dana") };
+    expect((await op(object, bob, "wire.share", share("menu", [other]))).error?.message).toBe(
+      "Name each recipient in one way: memberId, machine or create.",
+    );
+  });
+
+  it("refuses both spellings of a duplicate without writing any Wire", async () => {
+    const object = await machines();
+    for (const who of [on("box-1", "box-1"), [...on("box-1"), { memberId: "leaf-box-1" }]]) {
+      const result = await op(object, ana, "wire.share", share("menu", who));
+      expect(result).toMatchObject({ ok: false, error: { code: "invalid" } });
+      expect(await holders(object)).toEqual([]);
+    }
+  });
+
+  it("grants a Room to the exact machine even with an equal name, and undoes that Wire", async () => {
+    const object = await machines();
+    await inDb(object, (sql) => {
+      putCard(
+        sql,
+        card("box-2", { roomId: "office", name: "Attic", capabilities: { place: { machine: {} } } }),
+      );
+    });
+    const data = await done(
+      object,
+      ana,
+      "wire.share",
+      share("home", on("box-2"), { targetKind: "room", level: "use" }),
+    );
+    const { wireId } = wireOf(data);
+    expect(await inDb(object, (sql) => getWire(sql, wireId))).toMatchObject({
+      targetKind: "room",
+      targetId: "home",
+      who: "leaf-box-2",
+      level: "use",
+    });
+    await done(object, ana, "change.undo", { changeId: data.changeId });
+    expect(await inDb(object, (sql) => getWire(sql, wireId))).toBeNull();
+  });
+
+  it("keeps a removed recipient from an outstanding request", async () => {
+    const object = await machines();
+    const input = share("menu", on("box-1", "box-2"));
+    const asked = await op(object, agent, "wire.share", input);
+    expect(asked.askId).toBeTruthy();
+    await done(object, ana, "card.delete", { cardId: "box-1" });
+    const answer = await approve(object, ana, asked.askId);
+    expect((await op(object, agent, "wire.share", input)).ok).toBe(false);
+    expect(await holders(object)).toEqual([]);
+    const replay = await op(
+      object,
+      agent,
+      "wire.share",
+      share("menu", [{ memberId: "leaf-box-1" }, { memberId: "leaf-box-2" }]),
+    );
+    expect({ approved: answer.ok, replay, who: await holders(object) }).toMatchObject({
+      approved: false,
+      replay: { ok: false },
+      who: [],
+    });
+  });
+
+  it("keeps the unseen machine title out of an access preview for an existing Member", async () => {
+    const object = await machines();
+    await done(object, ana, "card.set_data", { cardId: "box-3", name: "PrivateLoft" });
+    await done(object, ana, "wire.share", share("menu", on("box-3")));
+    expect(await cardsOf(object, bob)).not.toContain("box-3");
+    const result = await done(object, bob, "state.access", {
+      _passive: true,
+      call: {
+        op: "wire.set",
+        input: { ...share("menu", [], { level: "use" }), who: "leaf-box-3", wireId: null },
+      },
+    });
+    expect(result["effects"]).toBeDefined();
+    expect(JSON.stringify(result["effects"])).not.toContain("PrivateLoft");
+  });
+
+  it("keeps the hidden machine's new title out of a limited approver's request and History", async () => {
+    const object = await machines();
+    await done(object, ana, "card.set_data", { cardId: "box-3", name: "PrivateLoft" });
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-agent", onCard("menu", { who: "agent", asks: "bob" })));
+      putWire(sql, wire("w-machine", onCard("box-3", { who: "agent", level: "view" })));
+    });
+    expect(await cardsOf(object, bob)).not.toContain("box-3");
+    const asked = await op(object, agent, "wire.share", share("menu", on("box-3")));
+    const view = await viewAsk(object, bob, asked.askId);
+    expect(view.approver).toEqual("bob");
+    expect(JSON.stringify(view)).toContain("Whoever can run commands on this machine gets this access too.");
+    const history = await (await request(object, bob, "/api/history")).text();
+    expect({ request: view.effects, history: history.includes("PrivateLoft") }).toSatisfy(
+      (v) => !JSON.stringify(v.request).includes("PrivateLoft") && !v.history,
+    );
+  });
+
+  it("gives the access to the Member of the machine itself, for a caller who sees only its card", async () => {
+    const object = await machines();
+    expect((await op(object, bob, "state.read", {})).data["members"]).not.toContainEqual(
+      expect.objectContaining({ id: "leaf-box-1" }),
+    );
+    expect((await checks(object, bob, "box-1")).data).toMatchObject({ decision: "ready" });
+    expect(await holders(object)).toEqual([]);
+    const data = await done(object, bob, "wire.share", share("menu", on("box-1", "box-2"), { level: "use" }));
+    expect(data["wires"]).toMatchObject([
+      { memberId: "leaf-box-1", address: null, created: false, invitation: null },
+      { memberId: "leaf-box-2" },
+    ]);
+    expect(await holders(object)).toEqual(["leaf-box-1", "leaf-box-2"]);
+    // The same as by its Member, so nothing new is written.
+    const again = await done(
+      object,
+      ana,
+      "wire.share",
+      share("menu", [{ memberId: "leaf-box-1" }], { level: "use" }),
+    );
+    expect(again).toMatchObject({ changeId: "0", wires: [{ existing: true }] });
+  });
+
+  it("asks once for several machines, and the page says who gets the access with each", async () => {
+    const object = await machines();
+    const input = share("menu", on("box-1", "box-2"), { level: "use" });
+    expect((await checks(object, agent, "box-1")).data).toMatchObject({ decision: "approval" });
+    const asked = await op(object, agent, "wire.share", input);
+    const text = JSON.stringify(await viewAsk(object, ana, asked.askId));
+    expect(text).toContain("gain full use on");
+    for (const name of ["Attic", "Cellar"])
+      expect(text).toContain(`Whoever can run commands on ${name} gets this access too.`);
+    expect(await approve(object, ana, asked.askId)).toMatchObject({ ok: true });
+    await done(object, agent, "wire.share", input);
+    expect(await holders(object)).toEqual(["leaf-box-1", "leaf-box-2"]);
+  });
+
+  it("says the same for a machine that somebody picks by its Member, with the present name of its card", async () => {
+    const object = await machines();
+    await done(object, ana, "card.set_data", { cardId: "box-1", name: "Loft" });
+    const { who: _, ...grant } = share("menu", []);
+    const asked = await op(object, agent, "wire.set", { ...grant, wireId: null, who: "leaf-box-1" });
+    expect(JSON.stringify(await viewAsk(object, ana, asked.askId))).toContain(
+      "Whoever can run commands on Loft gets this access too.",
+    );
+  });
+
+  it("answers for a machine that the caller does not see as for one that does not exist", async () => {
+    const object = await machines();
+    const said = async (id: string) => {
+      const { error } = await op(object, bob, "wire.share", share("menu", on("box-1", id)));
+      const { data } = await checks(object, bob, id);
+      return JSON.stringify([error, { ...data, checkedAt: 0 }]).replaceAll(id, "<id>");
+    };
+    expect(await said("box-3")).toBe(await said("no-such-card"));
+    expect(await said("box-3")).toContain("No card <id>.");
+    expect(await holders(object)).toEqual([]);
+  });
+
+  it.each([
+    ["a card that is no machine", "recipes", "recipes.txt is no machine."],
+    ["the built-in edge", "place-edge", "is no machine."],
+    ["an agent on the machine", "box-1/t3:thread-1", "Expected a string matching"],
+    ["the ID of the Member", "leaf-box-1", "No card leaf-box-1."],
+  ])("refuses %s", async (_, id, message) => {
+    const object = await machines();
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        card("place-edge", { roomId: "home", capabilities: { place: { kind: "edge", ingress: "tunnel" } } }),
+      ),
+    );
+    const { error } = await op(object, ana, "wire.share", share("menu", on(id)));
+    expect(error?.message).toContain(message);
+    expect((await checks(object, ana, id)).data?.["decision"]).not.toBe("ready");
+  });
+
+  it("writes nothing for a machine that went after the approval, also when its name is back", async () => {
+    const object = await machines();
+    const input = share("menu", on("box-1"));
+    const asked = await op(object, agent, "wire.share", input);
+    expect(await approve(object, ana, asked.askId)).toMatchObject({ ok: true });
+    await done(object, ana, "card.delete", { cardId: "box-1" });
+    // The same computer joined again: a new card and a new Member with the old name.
+    await inDb(object, (sql) => {
+      putCard(
+        sql,
+        card("box-9", { roomId: "office", name: "Attic", capabilities: { place: { machine: {} } } }),
+      );
+      putMember(sql, {
+        id: "leaf-box-9",
+        kind: "leaf",
+        verifier: "place",
+        externalId: "box-9",
+        body: { name: "Attic" },
+      });
+    });
+    expect((await op(object, agent, "wire.share", input)).error?.message).toBe("No card box-1.");
+    expect(await op(object, agent, "wire.share", share("menu", on("box-9")))).toMatchObject({
+      askId: expect.any(String),
+    });
+    expect(await holders(object)).toEqual([]);
+  });
+
+  it("refuses a removed machine and its agents, whichever way the call names them", async () => {
+    const object = await machines();
+    await done(object, ana, "wire.share", share("recipes", [{ memberId: "agent-on-1" }]));
+    await done(object, ana, "card.delete", { cardId: "box-1" });
+    for (const memberId of ["leaf-box-1", "agent-on-1"])
+      expect((await op(object, ana, "wire.share", share("menu", [{ memberId }]))).error?.message).toBe(
+        "A machine in this share is no longer here.",
+      );
+  });
+
+  it("changes nothing about who may share", async () => {
+    const object = await machines();
+    const shared = await op(object, bob, "wire.share", share("recipes", on("box-1")));
+    const named = await op(object, bob, "wire.share", share("recipes", [{ memberId: "leaf-box-1" }]));
+    expect(shared).toEqual(named);
+    expect(shared.error?.code).toBe("refused");
+  });
+});
+
 describe("a guest leaves with the last share", () => {
   const twoShares = async () => {
     const object = await seed();
