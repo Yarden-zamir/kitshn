@@ -16,7 +16,7 @@ import {
 import { CardIdSchema, callOp } from "../plugins/contract.ts";
 import { loadGraph } from "./graph.ts";
 import type { IntrospectSource } from "./introspect.ts";
-import { askableVerdict, pauseModeOf, pickApprover } from "./op.ts";
+import { OpFailure, askableVerdict, machineMember, pauseModeOf, pickApprover } from "./op.ts";
 import { sessionUrls } from "./passes.ts";
 import { freshReleaseRoute, releaseRevision } from "./release.ts";
 import { holdsTopRoom, READ_MAP, visibleGraph } from "./state.ts";
@@ -24,9 +24,21 @@ import { seesCard } from "./stats.ts";
 import { previewWire } from "./wire-preview.ts";
 
 const card = { cardId: CardIdSchema };
+const [roomWire, cardWire] = kernelOps["wire.set"].input.members;
+/** A machine by its card, as `wire.share` takes it. */
+const forMachine = { who: Schema.Struct({ machine: CardIdSchema }) };
 const impactId = Schema.optionalKey(Schema.String.check(Schema.isMaxLength(128)));
 const supported = [
-  Schema.Struct({ op: Schema.Literal("wire.set"), input: kernelOps["wire.set"].input, impactId }),
+  Schema.Struct({
+    op: Schema.Literal("wire.set"),
+    input: Schema.Union([
+      roomWire,
+      cardWire,
+      Schema.Struct({ ...roomWire.fields, ...forMachine }),
+      Schema.Struct({ ...cardWire.fields, ...forMachine }),
+    ]),
+    impactId,
+  }),
   Schema.Struct({ op: Schema.Literal("wire.delete"), input: kernelOps["wire.delete"].input, impactId }),
   Schema.Struct({ op: Schema.Literal("exec.run"), input: Schema.Struct(card) }),
   Schema.Struct({
@@ -207,7 +219,17 @@ export const readiness = (source: IntrospectSource) =>
       if (!supportedCall(call))
         return answer(seesCard(graph, memberId, call.input.cardId, now) ? "unsupported" : "unavailable");
       if (call.op === "wire.set" || call.op === "wire.delete") {
-        const view = previewWire(graph, call, {
+        const named = call.op === "wire.set" && typeof call.input.who === "object" ? call.input.who : null;
+        let proposed = call as Parameters<typeof previewWire>[1];
+        if (named !== null && proposed.op === "wire.set")
+          try {
+            const who = machineMember(graph, memberId, named.machine, now);
+            proposed = { ...proposed, input: { ...proposed.input, who } };
+          } catch (error) {
+            if (!(error instanceof OpFailure)) throw error;
+            return answer(error.code === "not-found" ? "unavailable" : "machine");
+          }
+        const view = previewWire(graph, proposed, {
           memberId,
           preview,
           passkey,
@@ -220,7 +242,9 @@ export const readiness = (source: IntrospectSource) =>
         if (view.kind === "unavailable") return answer("unavailable");
         if (view.kind === "blocked") return answer(view.reason, ["control"], ["access"]);
         const result = answer(view.kind, ["control"], ["access"]);
-        const notes = view.effects.filter((each) => each === UNSEEN_RECIPIENT || each === UNSEEN_APPROVER);
+        const notes = view.effects.filter(
+          (each) => (each === UNSEEN_RECIPIENT && named === null) || each === UNSEEN_APPROVER,
+        );
         return {
           ...result,
           message: [result.message, ...notes].join(" "),

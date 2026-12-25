@@ -307,6 +307,7 @@ describe("passive readiness", () => {
     for (const [word, who] of [
       ["private-member", "member-test"],
       ["repo:Acme/Shop", "repo:acme/shop"],
+      ["machine:kitchen", { machine: "box" }],
     ] as const) {
       await cli("ready", "wire.set", "menu", word, "--level", "use", "--permanent");
       expect(server.calls.at(-1)?.input).toMatchObject({ call: { input: { who } } });

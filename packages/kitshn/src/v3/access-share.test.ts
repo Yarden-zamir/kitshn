@@ -95,6 +95,7 @@ const ok = (data: unknown) => ({ ok: true, data });
 const asked = { ok: false, askId: "ask-1" };
 const reads = [catalog, ok(state)];
 
+const attic = { id: "box-1", name: "Attic", look: "place" };
 async function cli(args: string, replies: unknown[]) {
   const out: string[] = [],
     err: string[] = [];
@@ -340,5 +341,30 @@ describe("access grant with an address", () => {
       (sub) => sub.name === "grant",
     )!;
     expect(grant.arity).toEqual([2, 1 + SHARE_MAX]);
+  });
+});
+
+describe("access grant for machines", () => {
+  const withMachine = [catalog, ok({ ...state, cards: [...state.cards, attic] })];
+
+  it("names each machine by its card, also a single one, and says what that means", async () => {
+    const wires = [
+      { ...shared.wires[0], memberId: "leaf-1", address: null, created: false, invitation: null },
+    ];
+    const r = await cli("menu machine:Attic --level use --permanent", [
+      ...withMachine,
+      ok({ ...shared, wires }),
+    ]);
+    expect(r.code).toBe(0);
+    expect(r.shares).toMatchObject([{ targetId: "menu", who: [{ machine: "box-1" }], level: "use" }]);
+    expect(() => decodeOpInput("wire.share", r.shares[0])).not.toThrow();
+    expect(r.text).toContain("Attic (box-1). Whoever can run commands on it gets this access too.");
+    expect(r.text).not.toContain("leaf-1");
+  });
+
+  it("sends nothing for a machine that the caller does not see", async () => {
+    const r = await cli("menu machine:cellar --level use --permanent", [...withMachine]);
+    expect(r.code).not.toBe(0);
+    expect(r.shares).toEqual([]);
   });
 });

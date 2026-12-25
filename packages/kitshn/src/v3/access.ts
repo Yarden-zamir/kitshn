@@ -101,7 +101,7 @@ export function parseAccess(
   if (!target || (kind === "grant" ? !member : args.length !== 2))
     return usage(
       kind === "grant"
-        ? "Use access grant <card> <address|member>..., such as access grant menu dana@example.com."
+        ? "Use access grant <card> <address|member|machine:name>..., such as access grant menu dana@example.com."
         : `Use access ${kind} <wire-id>.`,
     );
   if (kind === "revoke") {
@@ -141,7 +141,7 @@ export function parseAccess(
   }
   if (!selected || endsAt === undefined || !member)
     return usage("A grant needs --level and either --until <time> or --permanent.");
-  if (who.length > 1 || member.includes("@")) {
+  if (who.length > 1 || member.includes("@") || machineOf(member) !== null) {
     if (flags.confirm !== undefined) return usage("A share by address needs no --confirm. Omit it.");
     if (who.length > SHARE_MAX) return usage(`Share with at most ${SHARE_MAX} people at a time.`);
     const people = who.map((each) => (each.includes("@") ? normalAddress(each) : each));
@@ -178,6 +178,9 @@ export interface AccessAdapter<View, Impact> {
   lookup(cardId: CardId): Promise<View>;
   review(mutation: AccessMutation): Promise<AccessReview<Impact>>;
 }
+
+/** The machine that `machine:<name or card ID>` names, or null when `text` is no such word. */
+export const machineOf = (text: string) => (/^machine:./.test(text) ? text.slice("machine:".length) : null);
 
 /** The Member ID of a repository, or null when `text` is no full one. The server decides, also for a hidden one. */
 export const repositoryId = (text: string) =>

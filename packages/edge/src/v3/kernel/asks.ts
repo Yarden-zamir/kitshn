@@ -15,6 +15,7 @@ import {
   type AskLine,
   type Undo,
   kernelOps,
+  NamedShareSchema,
   receivesWire,
   type WireRequirement,
   getLeaf,
@@ -100,7 +101,7 @@ import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { SuggestedWireView, cardRooms, suggestsSignedIn } from "./suggest.ts";
 import { canAnswer, isPerson } from "./person-gate.ts";
 import { READ_MAP, holdsTopRoom } from "./top-room.ts";
-import { recipientViews, shareEffects, shareGrant, shareHolders } from "./share.ts";
+import { machineLine, recipientViews, shareEffects, shareGrant, shareHolders } from "./share.ts";
 
 /** A pending Ask expires after a day. */
 export const ASK_TTL_MS = 24 * 60 * 60 * 1000;
@@ -241,8 +242,8 @@ const AskSpec = Schema.Struct({
   wire: Schema.optionalKey(Schema.String),
   // Only the validated access fields. The approver must hold this grant at answer and use.
   requestedWire: Schema.optionalKey(kernelOps["wire.set"].input),
-  /** A `wire.share` as its caller sent it: whom to share with, and what each of them gets. */
-  share: Schema.optionalKey(kernelOps["wire.share"].input),
+  /** A `wire.share`: whom to share with, and what each of them gets. */
+  share: Schema.optionalKey(NamedShareSchema),
   /**
    * A page (page.ts): its publisher, its addresses and the logins that could open it. `cardId` is null until the page
    * exists. A day approval (`answer.until`) covers new versions while all of this still holds.
@@ -1423,6 +1424,8 @@ export function requestedWireEffects(
   if (receivesWire(grant, "everyone") && leavesOf(graph, grant.who).has(EVERYONE_MEMBER_ID))
     lines.push(line.open("This Wire includes Everyone. Anyone on the internet receives this access."));
   const recipient = graph.members.get(grant.who);
+  const machine = machineLine(graph, grant.who);
+  if (machine !== null) lines.push(machine);
   if (grant.who === KERNEL_SETS.signedIn.id) lines.push(SIGNED_IN_LINE);
   else if (recipient?.kind !== "leaf") {
     const audience = [...leavesOf(graph, grant.who)].filter((id) =>
