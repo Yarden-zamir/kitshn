@@ -132,7 +132,6 @@ const NEVER: Readonly<Record<string, readonly string[]>> = {
 /** Hidden values. The page says that there is one, and that a later one is another. */
 const HIDDEN = [
   ".active.crons{}.payload",
-  ".active.ops{}.fixedInput{}",
   ".files[].contentType",
   ".files[].sha256",
 ];

@@ -253,7 +253,6 @@ describe("the page of a request", () => {
         "site.configure.active.inbound{}.value.approval",
         "site.configure.active.inbound{}.value.grantedBy",
         "site.configure.active.ops{}.value.approval",
-        "site.configure.active.ops{}.value.fixedInput{}.value",
         "site.configure.active.ops{}.value.grantedBy",
         "site.import.snapshot.kv[].key",
         "site.import.snapshot.kv[].scope",
