@@ -180,6 +180,8 @@ pub struct Request {
     command: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ran: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
     text: String,
     effects: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

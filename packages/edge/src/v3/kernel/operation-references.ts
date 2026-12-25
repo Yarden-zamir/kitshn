@@ -37,6 +37,8 @@ export type Projection = {
   values?: string;
   /** Why the caller asks, in its own words. */
   intent?: string;
+  /** The command that the last approval starts. Without it, the caller sends its call again. */
+  start?: { op: string; input: unknown };
   /** The Job that the request started. */
   job?: string;
 };

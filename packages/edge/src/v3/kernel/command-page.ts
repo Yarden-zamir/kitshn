@@ -78,6 +78,11 @@ export function commandPage(
       );
     add("Stops after", Number.isFinite(limit) && spanText(limit).text);
     add("Goes on", detach === true && "when the one who asked is gone");
+    add(
+      "Starts",
+      detach === true &&
+        (stdin || variables.length > 0 ? "when it is sent again" : "as soon as everybody approved"),
+    );
     add("Output", wait === true && "goes to the one who asked");
     add(
       "When it ends",

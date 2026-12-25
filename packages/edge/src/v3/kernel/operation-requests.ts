@@ -194,7 +194,8 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
     ...(hooks.browser ? { browser: hooks.browser } : {}),
     source: () => operationSource(hooks),
     stage(change) {
-      const run = change.ready ? stored(change.requestId)?.run : undefined;
+      const saved = change.ready ? stored(change.requestId) : undefined;
+      const run = saved?.run ?? (saved?.start && { ...saved.start, caller: saved.identity.memberId });
       if (run) oweRestart(s.sql, change.requestId, run, s.now());
       return hooks.stage(change);
     },
@@ -277,8 +278,8 @@ export type SeveralCall = Describing & {
   readonly reads?: (() => { readonly revision: string; readonly sources: string }) | undefined;
   /** Only the person who calls is asked, to verify: `Projection.window`. */
   readonly window?: true;
-  /** The call that its one approval starts by itself. Several approvals start nothing: the caller sends it again. */
-  readonly run?: object | undefined;
+  /** The command that starts by itself after the last approval. */
+  readonly run?: { readonly op: string; readonly input: unknown } | undefined;
   /** The app of a deploy. */
   readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
 };
@@ -347,6 +348,7 @@ export function gateSeveral(
       ...(deploys?.place ? { place: deploys.place } : {}),
     },
     ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),
+    ...(call.run ? { start: { op: call.run.op, input: call.run.input } } : {}),
     ...(call.window ? { window: call.window } : {}),
     // Only for a command: its page cannot say what it is for.
     ...(call.command && caller.ask?.intent ? { intent: caller.ask.intent } : {}),
@@ -542,14 +544,19 @@ function howItRan(sql: SqlStorage, id: string): NonNullable<RequestView["ran"]> 
 }
 
 /** The command of a request as its page shows it, why the caller asks, and how it ended. */
-export function requestCommand(sql: SqlStorage, id: string): Pick<RequestView, "command" | "intent" | "ran"> {
+export function requestCommand(
+  sql: SqlStorage,
+  id: string,
+): Pick<RequestView, "command" | "intent" | "ran" | "why"> {
   const stored = operationReference(sql, id);
   const { covers: _, ...command } = stored?.review.spec.command ?? { covers: "" };
-  const ran = stored?.job ? howItRan(sql, stored.job) : null;
+  const restart = stored?.start && !stored.job ? restartOf(sql, id) : undefined;
+  const ran = stored?.job ? howItRan(sql, stored.job) : restart ? (restart.due ? "starts" : "refused") : null;
   return {
     ...("argv" in command ? { command } : {}),
     ...(stored?.intent ? { intent: stored.intent } : {}),
     ...(ran ? { ran } : {}),
+    ...(restart?.why ? { why: restart.why } : {}),
   };
 }
 

@@ -4,6 +4,7 @@
 // only while kitshn has something left to do.
 import * as store from "../db/store.ts";
 import { GitHubError, NotInstalled, type WorkflowRun } from "../plugins/github-app.ts";
+import type { MemberId } from "@kitshn/core";
 import type { AskSpec } from "./asks.ts";
 
 /** How long kitshn goes on after the approval. */
@@ -15,6 +16,14 @@ const LONGEST_WAIT_MS = 5 * 60_000;
 const KEEP_MS = 30 * 24 * 60 * 60_000;
 
 export type Run = NonNullable<AskSpec["repoRun"]>;
+/** A command that nobody waits for: the last approval sends it again, as its caller. */
+export interface CommandCall {
+  readonly op: string;
+  readonly input: unknown;
+  readonly caller: MemberId;
+}
+/** kitshn sent the call, and it did not run. */
+export class NotStarted extends Error {}
 export interface Restart {
   /** When kitshn gives up. */
   readonly until: number;
@@ -32,7 +41,7 @@ export interface Restart {
 }
 
 /** Runs in the transaction of the approval, so no approval commits without its restart. */
-export function oweRestart(sql: SqlStorage, request: string, run: Run, now: number): void {
+export function oweRestart(sql: SqlStorage, request: string, run: Run | CommandCall, now: number): void {
   const restart: Restart = { until: now + RESTART_FOR_MS, due: now };
   sql.exec("DELETE FROM run_restarts WHERE json_extract(restart,'$.until')<?", now - KEEP_MS);
   sql.exec(
@@ -74,7 +83,7 @@ export const awaitsCall = (ask: store.Ask, spec: AskSpec, now: number) =>
 const isRefusal = (error: unknown) => error instanceof GitHubError && error.status < 500;
 
 function reasonOf(error: unknown): string {
-  if (error instanceof NotInstalled) return error.message;
+  if (error instanceof NotInstalled || error instanceof NotStarted) return error.message;
   if (!(error instanceof GitHubError)) return "GitHub did not answer.";
   const said = error.said?.trim().slice(0, 200);
   return `GitHub answered ${error.status}${said ? `: ${said}` : ""}`.replace(/\.?$/, ".");
@@ -106,7 +115,7 @@ export async function runRestarts(
     readonly paused: () => boolean;
     /** The approval that waits for its call, or null. `lasting`: it gave Wires, so no use of it ends the restart. */
     readonly waiting: (request: string) => { readonly lasting: boolean } | null;
-    readonly workflowRun: (run: Run) => WorkflowRun | null;
+    readonly workflowRun: (run: Run | CommandCall) => WorkflowRun | null;
     /** What the page of the request says is no longer the same. */
     readonly changed: (request: string) => void;
   },
@@ -137,7 +146,7 @@ export async function runRestarts(
     }
     const over = now >= current.until;
     const isPausedNow = paused();
-    const run = isPausedNow ? null : workflowRun(JSON.parse(row.run) as Run);
+    const run = isPausedNow ? null : workflowRun(JSON.parse(row.run) as Run | CommandCall);
     let after: Restart;
     if (isPausedNow) after = { ...withoutRuns(current), why: "kitshn is paused." };
     else if (run === null) after = { ...settled, why: "This kitshn has no GitHub App." };

@@ -1835,14 +1835,18 @@ for (const [kind, { op, input, card: capabilities }] of Object.entries(STARTS))
 
       const asked = await call();
       expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
-      await both(f, asked.askId);
+      await f.approve("owner", asked.askId);
       expect(starts()).toBe(0);
-      const answer = await call();
-      expect(answer).toMatchObject({ ok: true, data: { kind: mode } });
+      await f.approve("jo", asked.askId);
+      // Nobody waits for a detached command, so the last approval starts it.
+      if (mode === "started") await expect.poll(starts).toBe(1);
+      else expect(starts()).toBe(0);
+      const answer = mode === "started" ? null : await call();
+      if (answer) expect(answer).toMatchObject({ ok: true, data: { kind: mode } });
       // The machine opens the Session with the command that everybody approved.
       if (mode === "session") {
-        expect(await f.opens(answer.data)).toMatchObject({ ok: true, job: { spec: { argv: run } } });
-        expect(await f.opens(answer.data)).toMatchObject({ ok: false });
+        expect(await f.opens(answer!.data)).toMatchObject({ ok: true, job: { spec: { argv: run } } });
+        expect(await f.opens(answer!.data)).toMatchObject({ ok: false });
       } else expect(starts()).toBe(1);
       expect(await f.view("owner", asked.askId!)).toMatchObject({
         state: "consumed",
@@ -1853,6 +1857,63 @@ for (const [kind, { op, input, card: capabilities }] of Object.entries(STARTS))
       expect(starts()).toBe(mode === "session" ? 0 : 1);
     });
   }
+
+scenario("a detached command starts by itself once, and checks everything again", async (f) => {
+  const done = { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
+  const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);
+  const started = () => sent.mock.calls.length;
+  putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+  const call = (more: object = {}) =>
+    f.op("bot", "exec.run", { cardId: "box", argv: ["ls"], detach: true, ...more });
+
+  // One approver works as several do.
+  f.share([approval("owner")]);
+  await f.approve("owner", (await call()).askId);
+  await expect.poll(started).toBe(1);
+
+  // kitshn keeps no value of a variable, so the caller sends this one again.
+  const env = { env: { LEVEL: "private-value" } };
+  await f.approve("owner", (await call(env)).askId);
+  await f.settle();
+  expect(started()).toBe(1);
+  for (const table of ["request_operation_refs", "run_restarts"])
+    expect(JSON.stringify(f.sql.exec("SELECT * FROM " + table).toArray())).not.toContain("private-value");
+  expect(await call(env)).toMatchObject({ ok: true, data: { kind: "started" } });
+  expect(started()).toBe(2);
+
+  // The machine goes away before the last approval. The approvals wait for it, and the page says why.
+  f.share(TWO);
+  const [waits, late] = [(await call()).askId!, (await call({ cwd: "/tmp" })).askId!];
+  f.sites.offline = true;
+  await both(f, waits);
+  await both(f, late);
+  await expect
+    .poll(() => f.view("owner", waits))
+    .toMatchObject({ state: "ready", ran: "starts", why: expect.stringMatching("offline") });
+  expect(started()).toBe(2);
+  f.sites.offline = false;
+  f.advance(60_000);
+  await f.settle();
+  await expect.poll(started).toBe(4);
+  // Nothing is due any more.
+  f.advance(HOUR / 4);
+  await f.settle();
+  expect(started()).toBe(4);
+});
+
+scenario("a share that ends before a detached command starts leaves nothing running", async (f) => {
+  const sent = vi.spyOn(ConnectBridge.prototype, "startJob");
+  putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+  const { askId } = await f.op("bot", "exec.run", { cardId: "box", argv: ["ls"], detach: true });
+  f.sites.offline = true;
+  await both(f, askId);
+  await f.settle();
+  f.share(TWO, { level: "view" });
+  f.sites.offline = false;
+  f.advance(60_000);
+  await f.settle();
+  expect(sent).not.toHaveBeenCalled();
+});
 
 scenario("a command runs once after its approvals, whether one person gives them or two", async (f) => {
   const done = { code: 0, signal: null, stdout: "ok", stderr: "", truncated: false };

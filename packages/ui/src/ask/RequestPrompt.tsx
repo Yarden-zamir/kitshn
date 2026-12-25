@@ -56,6 +56,7 @@ const outcomes = {
   denied: "Somebody denied it, so nothing happened.",
 };
 const ends: Record<NonNullable<RequestView["ran"]>, string> = {
+  starts: "Everybody approved. kitshn starts it now.",
   runs: "Everybody approved. It runs now.",
   well: "It ran and ended without an error.",
   badly: "It ran and ended with an error.",
@@ -203,7 +204,12 @@ function Review(props: RequestPromptProps) {
       ? request.run
         ? runText(request.run)
         : request.ran
-          ? ends[request.ran]
+          ? [
+              request.why && request.ran === "starts" ? "It could not start yet." : ends[request.ran],
+              request.why,
+            ]
+              .filter(Boolean)
+              .join(" ")
           : outcomes[request.state]
       : now >= request.expiresAt
         ? outcomes.expired
