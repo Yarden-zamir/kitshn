@@ -135,8 +135,10 @@ const SessionGrant = Schema.Struct({
   expiresAt: Time,
   direct: Text,
   relay: Text,
-  /** false: the command runs without the input that the client offers by default (`stdinByDefault`). */
+  /** false: the command gets no input, also when the client offers some by default (`stdinByDefault`). */
   stdin: Schema.optionalKey(Schema.Boolean),
+  /** The machine checks the bytes of `input` before it starts the command. */
+  checksInput: Schema.optionalKey(Schema.Boolean),
   /** Only for a caller on the network of the machine (`LocalRoute`). */
   local: Schema.optionalKey(
     Schema.Struct({ addresses: Schema.Array(Text), port: Schema.Int, name: Text, certificate: Text }),

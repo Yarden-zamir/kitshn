@@ -1556,3 +1556,102 @@ describe("an input that somebody approved by its size and digest", () => {
     expect(reports.map(({ event }) => event.kind)).not.toContain("start");
   });
 });
+
+describe("the limits of an exact input", () => {
+  for (const [size, script] of [
+    [0, "wc -c"],
+    [16 * 1024 * 1024, "wc -c"],
+    [16 * 1024 * 1024, "exit 0"],
+  ] as const)
+    it(`delivers ${size} bytes to ${script}`, async () => {
+      const bytes = Buffer.alloc(size, 7);
+      const input = { bytes: size, sha256: createHash("sha256").update(bytes).digest("hex") };
+      const spec = { ...run(script, true), input } as JobSpec;
+      const { port, reports } = endpoint(() => ({ jobId: J("j"), spec }));
+      const session = await ClientSession.open(
+        {
+          jobId: J("j"),
+          placeId: C("box"),
+          pass: PASS,
+          direct: `ws://127.0.0.1:${port}/session?pass=${PASS}`,
+        },
+        await sessionKey(),
+        { kind: "direct", headers: {} },
+      );
+      const { pumpJob } = await import("../../../kitshn/src/v3/session.ts");
+      let out = "";
+      const result = await pumpJob(session, {
+        stdin: (async function* () {
+          yield bytes;
+        })(),
+        stdout: async (chunk) => {
+          out += Buffer.from(chunk).toString();
+        },
+        stderr: async () => {},
+      });
+      expect(result.code).toBe(0);
+      if (script === "wc -c") expect(out.trim()).toBe(String(size));
+      expect(reports.map(({ event }) => event.kind)).toEqual(["start", "exit"]);
+    }, 15000);
+
+  it("tracks three simultaneous full-sized uploads until their clients close", async () => {
+    const bytes = Buffer.alloc(16 * 1024 * 1024, 1);
+    const input = { bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+    const spec = { ...run("wc -c", true), input } as JobSpec;
+    let id = 0;
+    const { port, reports } = endpoint(() => ({ jobId: J("job-" + ++id), spec }));
+    const clients = await Promise.all(
+      [1, 2, 3].map(async () => {
+        const session = await ClientSession.open(
+          {
+            jobId: J("j"),
+            placeId: C("box"),
+            pass: PASS,
+            direct: `ws://127.0.0.1:${port}/session?pass=${PASS}`,
+          },
+          await sessionKey(),
+          { kind: "direct", headers: {} },
+        );
+        session.on(0, () => {});
+        await session.write(0, bytes);
+        session.send({ channel: "keepalive", stream: 0 });
+        return session;
+      }),
+    );
+    expect(reports).toHaveLength(0);
+    for (const c of clients) c.send({ channel: "close", stream: 0 });
+    await Promise.all(clients.map((c) => c.ended));
+    expect(reports.filter((r) => r.event.kind === "start")).toHaveLength(3);
+    expect(reports.filter((r) => r.event.kind === "exit")).toHaveLength(3);
+  }, 15000);
+
+  it("starts nothing when the input does not arrive in five minutes", async () => {
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    onTestFinished(() => timers.mockRestore());
+    const spec = { ...run("cat", true), input: { bytes: 100, sha256: "0".repeat(64) } } as JobSpec;
+    const { port, reports } = endpoint(() => ({ jobId: J("j"), spec }));
+    const session = await client(port);
+    await session.ready();
+    session.send({ channel: "stdin", stream: 0, bytes: new Uint8Array() });
+    session.send({ channel: "stdin", stream: 0, bytes: Buffer.from("part") });
+    await until(() => session.frames.some((f) => f.channel === "credit"), "credit");
+    const [over] = timers.mock.calls.filter(([, ms]) => ms === 5 * 60_000);
+    (over![0] as () => void)();
+    await session.ended;
+    await until(() => reports.length > 0, "end");
+    expect(reports.map(({ event }) => event.kind)).toEqual(["exit"]);
+  });
+
+  it("reports a broken partial upload without a start", async () => {
+    const spec = { ...run("cat", true), input: { bytes: 100, sha256: "0".repeat(64) } } as JobSpec;
+    const { port, reports } = endpoint(() => ({ jobId: J("j"), spec }));
+    const session = await client(port);
+    await session.ready();
+    session.send({ channel: "stdin", stream: 0, bytes: Buffer.from("part") });
+    await until(() => session.frames.some((f) => f.channel === "credit"), "credit");
+    session.ws.close();
+    await session.ended;
+    await until(() => reports.length > 0, "end");
+    expect(reports.map(({ event }) => event.kind)).toEqual(["exit"]);
+  });
+});

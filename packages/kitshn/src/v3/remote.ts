@@ -19,7 +19,16 @@ import {
 import { wordsFor } from "@kitshn/core/discovery";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { constants, tmpdir } from "node:os";
 import { dirname, join, posix, resolve, win32 } from "node:path";
@@ -29,6 +38,7 @@ import {
   type OpAnswer,
   HttpAnswerError,
   askLink,
+  withoutStdin,
   credentials,
   hasOidc,
   opClient,
@@ -647,13 +657,21 @@ export function runArgv(machine: Place, argv: readonly string[], sh: string | un
 
 /** All of a file, read before anybody is asked, so a later change of it changes nothing. */
 function inputFile(path: string): Uint8Array {
-  let bytes: Uint8Array;
+  // One byte more shows that a file is too large, whatever its size is.
+  const bytes = new Uint8Array(EXACT_INPUT_MAX_BYTES + 1);
+  let size = 0;
   try {
-    bytes = readFileSync(path);
+    const file = openSync(path, "r");
+    try {
+      for (let read = -1; read !== 0 && size < bytes.length; size += read)
+        read = readSync(file, bytes, size, bytes.length - size, null);
+    } finally {
+      closeSync(file);
+    }
   } catch (error) {
     return usage(`--stdin-file cannot read ${safeText(path)}: ${errorText(error)}`);
   }
-  if (bytes.byteLength <= EXACT_INPUT_MAX_BYTES) return bytes;
+  if (size <= EXACT_INPUT_MAX_BYTES) return bytes.slice(0, size);
   return usage(
     `--stdin-file takes at most ${EXACT_INPUT_MAX_BYTES / 1024 / 1024} MB. Copy a larger file with kitshn cp first.`,
   );
@@ -726,6 +744,10 @@ async function finishRun(
   if (key === null || route === null)
     return fail(`${name} answered a Session that this call did not ask for.`);
   const without = data["stdin"] === false;
+  if (file && data["checksInput"] !== true)
+    return fail(
+      "This kitshn cannot check a file before the command starts, so nothing was sent and nothing ran. Update kitshn, or copy the file with kitshn cp first.",
+    );
   return runJobSession(
     io,
     await openSession(remote, grant, key, route),
@@ -742,14 +764,17 @@ const APPROVALS_MS = 15 * 60_000;
 /** A call that waits until everybody approved it, says for whom, and then goes out again. A login waits in its client. */
 async function callApproved(remote: Remote, name: string, input: object): Promise<OpAnswer> {
   const { io, client } = remote;
-  const send = () => client.call(name, input);
-  const answer = await send();
+  const answer = await client.call(name, input);
   if (answer.ok || !("askId" in answer) || !answer.identityRequest) return answer;
+  const send = () => client.call(name, answer.withoutInput ? withoutStdin(input) : input);
   const { data } = await pollAsk(remote, answer.askId, 0);
   const asked = isRecord(data) ? data : {};
+  const who = text(asked["approverName"]);
   io.err(
     safeText(
-      `Waiting for ${text(asked["approverName"]) || "approval"} to approve: ${text(asked["text"]) || name}`,
+      who
+        ? `Waiting for ${who} to approve: ${text(asked["text"]) || name}`
+        : `Waiting for the approvals of ${name}.`,
     ),
   );
   const result = await runApproved(remote, name, answer, {
@@ -766,6 +791,10 @@ async function callApproved(remote: Remote, name: string, input: object): Promis
     return fail(`The approval of ${name} was used already. Look at the Jobs before you run it again.`);
   if (result.stopped === "denied" || result.stopped === "expired" || result.stopped === "resubmit")
     return fail(stoppedText(name, result.stopped));
+  if (result.unreadable)
+    return fail(
+      `Cannot wait for the approvals of ${name}: ${result.problem} Nothing ran. This is the request: ${askLink(client.server, result.askId)}?request=1`,
+    );
   // Nobody answered in time. The request stays open, and the same command goes on with it.
   return { ok: false, askId: result.askId, identityRequest: true };
 }
@@ -1910,6 +1939,7 @@ export async function pollAsk(
   readonly state: string;
   readonly data: unknown;
   readonly problem?: string;
+  readonly unreadable?: boolean;
   readonly waited: boolean;
 }> {
   const until = Date.now() + (timeoutMs ?? ASK_LIFE_MS);
@@ -1931,7 +1961,8 @@ export async function pollAsk(
       if (state !== "pending" || over) return { state, data: last, waited };
       waited = true;
     } else {
-      if (over || !read.again) return { state: "pending", data: last, problem: read.problem, waited };
+      if (over || !read.again)
+        return { state: "pending", data: last, problem: read.problem, waited, unreadable: !read.again };
       if (!failing) remote.io.err(`kitshn: ${askStaysOpen(read.problem)} Still trying.`);
       failing = true;
     }

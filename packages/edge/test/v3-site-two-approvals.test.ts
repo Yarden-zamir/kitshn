@@ -26,6 +26,7 @@ import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { addMemberEdge, putCard, putJob, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { UnconfirmedJobRequest } from "../src/v3/kernel/exec.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { ACTION_KINDS } from "../../kitshn/src/v3/recipe.ts";
@@ -2113,6 +2114,163 @@ describe("a detached command that waits for its machine", () => {
       expect([f.requests(), open()]).toEqual([["consumed"], 0]);
       expect(f.sql.exec("SELECT caller FROM jobs").toArray()).toEqual([{ caller: who }]);
     });
+
+  scenario("starts once when the alarm and the machine come together after a restart", async (f) => {
+    const { started, open } = await waiting(f, "bot");
+    f.restart();
+    f.sites.offline = false;
+    f.advance(60_000);
+    const alarm = f.settle();
+    f.cameOnline("box");
+    f.cameOnline("box");
+    await alarm;
+    await expect.poll(started).toBe(1);
+    f.advance(5 * 60_000);
+    await f.settle();
+    expect([started(), open()]).toEqual([1, 0]);
+  });
+
+  scenario("does not start on another share of its caller", async (f) => {
+    const { started, back } = await waiting(f, "bot");
+    f.unshare();
+    f.grant("garden", "bot");
+    await back();
+    await back(5 * 60_000);
+    expect(started()).toBe(0);
+  });
+
+  scenario("does not start on another share either when the machine connects twice", async (f) => {
+    const { started, back } = await waiting(f, "bot");
+    f.unshare();
+    f.grant("garden", "bot");
+    const reply = Promise.withResolvers<void>();
+    vi.mocked(ConnectBridge.prototype.startJob).mockImplementationOnce(async () => {
+      await reply.promise;
+      return { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
+    });
+    await back();
+    await expect.poll(() => started() > 0 || !f.requests().includes(null)).toBe(true);
+    f.cameOnline("box");
+    f.advance(1000);
+    await f.settle();
+    reply.resolve();
+    await back(5 * 60_000);
+    expect(started()).toBeLessThanOrEqual(1);
+  });
+
+  scenario("keeps its input with combined approvals off, also through an ordinary request", async (f) => {
+    f.unshare();
+    putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
+    f.flags.enabled = false;
+    f.grant("garden", "bot", { asks: "owner" });
+    putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+    const call = () =>
+      f.op("bot", "exec.run", {
+        cardId: "box",
+        argv: ["cat"],
+        stdin: true,
+        stdinByDefault: "drop",
+        key: f.thumbprint,
+      });
+    const { askId } = await call();
+    expect(
+      await f.op("owner", "ask.answer", {
+        askId,
+        answer: "approve",
+        duration: "once",
+        targetScope: "card",
+        opScope: "op",
+      }),
+    ).toMatchObject({ ok: true });
+    const result = await call();
+    expect(await f.opens(result.data)).toMatchObject({ ok: true, job: { spec: { stdin: true } } });
+  });
+
+  scenario("does not start when its hour ends during the last check", async (f) => {
+    const { started, back } = await waiting(f, "bot");
+    const real = ProductionKitshnV3.prototype as unknown as { requestHolds(): Promise<unknown> };
+    const orig = real.requestHolds;
+    const check = vi.spyOn(real, "requestHolds").mockImplementation(async function (this: typeof real) {
+      f.advance(2000);
+      return orig.call(this);
+    });
+    await back(HOUR - 1000);
+    await expect.poll(() => check.mock.calls.length).toBeGreaterThan(0);
+    await back(60000);
+    expect(started()).toBe(0);
+  });
+
+  scenario("starts once when its caller sends it twice as the machine comes back", async (f) => {
+    const { started, open } = await waiting(f, "bot");
+    f.sites.offline = false;
+    const call = () => f.op("bot", "exec.run", input);
+    const retries = Promise.all([call(), call()]);
+    f.cameOnline("box");
+    await retries;
+    await expect.poll(started).toBe(1);
+    f.advance(60_000);
+    await f.settle();
+    expect(started()).toBe(1);
+    expect(open()).toBeLessThanOrEqual(1);
+  });
+
+  scenario("does not call it started when the answer of the machine got lost", async (f) => {
+    const { askId, started, back, page } = await waiting(f, "bot");
+    vi.mocked(ConnectBridge.prototype.startJob).mockRejectedValue(new UnconfirmedJobRequest("lost reply"));
+    await back();
+    await expect.poll(page).toMatchObject({ ran: "unsure" });
+    f.restart();
+    await back(10 * 60_000);
+    expect(started()).toBe(1);
+    const read = await f.op("bot", "ask.read", { askId });
+    expect(read.data.next).toMatch(/not known whether it started|has not started it yet/);
+  });
+
+  scenario("gets no input after the approvals, also when the caller got access meanwhile", async (f) => {
+    putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+    const call = (offers: object) =>
+      f.op("bot", "exec.run", { cardId: "box", argv: ["cat"], key: f.thumbprint, ...offers });
+    const asked = await call({ stdin: true, stdinByDefault: "drop" });
+    expect(asked).toMatchObject({ withoutInput: true });
+    const { askId } = asked;
+    await both(f, askId);
+    expect(await f.view("owner", askId!)).toMatchObject({ command: { input: "none" } });
+    f.grant("garden", "bot");
+    // What the command line sends once it knows.
+    const answer = await call({ stdin: false });
+    expect(answer).toMatchObject({ ok: true, data: { stdin: false } });
+    expect(await f.opens(answer.data)).toMatchObject({ ok: true, job: { spec: { stdin: false } } });
+  });
+
+  scenario("waits on the same request from a second command line", async (f) => {
+    putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+    const call = (key: string) =>
+      f.op("bot", "exec.run", {
+        cardId: "box",
+        argv: ["cat"],
+        stdin: true,
+        stdinByDefault: "drop",
+        key,
+      });
+    const { askId } = await call("a".repeat(43));
+    expect(askId).toBeDefined();
+    expect(await call(f.thumbprint)).toMatchObject({ askId });
+    expect(f.requests()).toEqual([null]);
+    await both(f, askId);
+    const answer = await call(f.thumbprint);
+    expect(await f.opens(answer.data)).toMatchObject({ ok: true, job: { spec: { stdin: false } } });
+  });
+
+  scenario("does not call it started before the Session opens", async (f) => {
+    putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+    const call = () => f.op("bot", "exec.run", { cardId: "box", argv: ["ls"], key: f.thumbprint });
+    const { askId } = await call();
+    await both(f, askId);
+    expect(await call()).toMatchObject({ ok: true });
+    expect(await f.view("owner", askId!)).toMatchObject({ ran: "waits" });
+    const read = await f.op("bot", "ask.read", { askId });
+    expect(read.data.next).toMatch(/not known whether it started|has not started it yet/);
+  });
 
   scenario("starts for a workflow run, which ends long before the approvals", async (f) => {
     const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue({

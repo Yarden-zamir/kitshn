@@ -1623,8 +1623,8 @@ test("the page of an http Action shows its call, and another body asks again", a
     facts: [
       { label: "Action", value: "Ring the bell" },
       { label: "Who calls", value: "kitshn itself, not a machine" },
-      { label: "Headers", value: "x-loud" },
-      { label: "Sends a text", value: "3 characters, not shown" },
+      { label: "Headers", value: "x-loud (their values are not shown)" },
+      { label: "Sends a text", value: "a template of 3 characters, not shown" },
       { label: "Stops after", value: "15 seconds" },
     ],
     variables: [],
@@ -1703,11 +1703,11 @@ test("each input of a command changes what its request shows", async ({ sql }) =
     }
 });
 
-async function approvedSession(f: Awaited<ReturnType<typeof setup>>) {
+async function approvedSession(f: Awaited<ReturnType<typeof setup>>, extra: object = {}) {
   const { exec, call, approve } = machine(f);
   const pair = await newSessionKey();
   const key = await jwkThumbprint(await exportSessionJwk(pair.publicKey));
-  const send = () => call({ key, detach: false, secrets: [] });
+  const send = () => call({ key, detach: false, secrets: [], ...extra });
   const id = pending(await send());
   approve(id, "owner", "rita");
   const result = await send();
@@ -1716,12 +1716,19 @@ async function approvedSession(f: Awaited<ReturnType<typeof setup>>) {
   const { jobId, placeId, pass: passId } = grant;
   const nonce = "local-test";
   const proof = await proveSession(pair, { jobId, placeId, passId, nonce });
-  const redeem = () =>
-    redeemPass(f.storage, placeId, { passId, nonce, proof }, now, {
-      inject: exec.inject,
-      holds: exec.holds,
-      goesOn: async () => () => false,
-    });
+  const redeem = (protocol = "") =>
+    redeemPass(
+      f.storage,
+      placeId,
+      { passId, nonce, proof },
+      now,
+      {
+        inject: exec.inject,
+        holds: exec.holds,
+        goesOn: async () => () => false,
+      },
+      protocol,
+    );
   return { id, jobId, placeId, redeem };
 }
 
@@ -2180,4 +2187,14 @@ test("redeeming the Pass is not a start report", async (f) => {
   expect(requestCommand(f.sql, id).ran).toBe("starts");
   startedJob(f.sql, jobId);
   expect(requestCommand(f.sql, id).ran).toBe("runs");
+});
+
+test("checks the version of the machine when the Session opens, not only when somebody asked", async (f) => {
+  const { redeem } = await approvedSession(f, { stdin: true, input: { bytes: 0, sha256: "0".repeat(64) } });
+  for (const version of ["4.19.0", "4.20.0"])
+    expect(await redeem(version)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("Update kitshn"),
+    });
+  expect(await redeem("4.21.0")).toMatchObject({ ok: true });
 });

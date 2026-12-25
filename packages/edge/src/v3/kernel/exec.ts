@@ -473,6 +473,10 @@ export interface ApprovedRun {
   readonly preview: boolean;
 }
 
+/** What kitshn starts by itself runs once, because it uses up its request. Another share has nothing to use up. */
+export const ANOTHER_SHARE =
+  "The one who asked has another share now, so the approvals do not count. They have to send it again.";
+
 /** One exec call. Under approvals it gets only the input that somebody asked for, so the page warns only then. */
 export async function runExec(...call: Parameters<typeof runOnce>): Promise<OpOutcome> {
   try {
@@ -486,10 +490,8 @@ export async function runExec(...call: Parameters<typeof runOnce>): Promise<OpOu
       );
     const outcome = await runOnce(storage, caller, name, { ...(rawInput as object), stdin: false }, ...rest);
     const { result } = outcome;
-    if (!result.ok && "askId" in result && "identityRequest" in result)
-      return { ...outcome, result: { ...result, withoutInput: true } };
-    return result.ok && isRecord(result.data) && result.data["kind"] === "session"
-      ? { ...outcome, result: { ...result, data: { ...result.data, stdin: false } } }
+    return !result.ok && "askId" in result && "identityRequest" in result
+      ? { ...outcome, result: { ...result, withoutInput: true } }
       : outcome;
   }
 }
@@ -593,6 +595,10 @@ async function runOnce(
     : gated?.id
       ? { kind: "request", id: gated.id }
       : OWN_SHARES;
+  if (caller.onlyOn !== undefined) {
+    if (gated?.id !== caller.onlyOn) throw new OpFailure("refused", ANOTHER_SHARE);
+    if (caller.current?.() === false) throw refused({ reason: "request-closed", state: "expired" });
+  }
   storage.transactionSync(() => {
     gated?.use(now);
     command?.dispatch(gated?.id ?? undefined);
@@ -1570,7 +1576,11 @@ function launchPlan(input: LaunchInput): Plan {
       ...(input.actionName === undefined ? {} : { actionName: input.actionName }),
       job: null,
       check: checkOverlap,
-      extra: async () => ({}),
+      // An older kitshn says neither, and drops the size and digest of an exact input without a word.
+      extra: async () => ({
+        ...(options.stdin ? {} : { stdin: false }),
+        ...(input.spec.input ? { checksInput: true } : {}),
+      }),
       now,
       runtime,
       publish: input.publish,

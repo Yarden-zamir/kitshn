@@ -341,7 +341,12 @@ export class Session {
             try {
               const bytes = await input?.whole;
               const job = await deps.jobs.start(jobId, process, sink);
-              if (bytes) void job.stdin(bytes).then(() => job.endStdin());
+              // A command may end without reading all of it.
+              if (bytes)
+                void job
+                  .stdin(bytes)
+                  .then(() => job.endStdin())
+                  .catch(() => {});
               return job;
             } catch (error) {
               deps.jobs.failBeforeStart(jobId);
@@ -518,6 +523,9 @@ const exitFrame = (exit: ShimExit, stream = 0): SessionFrame => ({
       : {}),
 });
 
+/** A connected client can stay silent for ever, and its bytes stay in memory meanwhile. */
+const INPUT_ARRIVES_MS = 5 * 60_000;
+
 /**
  * The input of a command that somebody approved by its size and digest. It keeps the bytes until all arrived, and
  * `whole` fails for any other ones, so the command never starts.
@@ -527,20 +535,25 @@ function exactInput(session: Session, expected: { readonly bytes: number; readon
   const parts: Uint8Array[] = [];
   let size = 0;
   let ended = false;
-  const refuse = (why: string) => {
+  const end = () => {
     ended = true;
     parts.length = 0;
+    clearTimeout(timer);
+  };
+  const refuse = (why: string) => {
+    end();
     reject(new Error(`${why}, so the command did not start. Run it again.`));
   };
+  const timer = setTimeout(() => refuse("The input did not arrive within five minutes"), INPUT_ARRIVES_MS);
   const take = (frame: SessionFrame) => {
     if (frame.channel === "close") {
       const bytes = Buffer.concat(parts);
       if (size !== expected.bytes || createHash("sha256").update(bytes).digest("hex") !== expected.sha256)
         return refuse("The input is not the one that this command was asked with");
-      ended = true;
+      end();
       return resolve(bytes);
     }
-    if (frame.channel !== "stdin") return;
+    if (frame.channel !== "stdin" || frame.bytes.byteLength === 0) return;
     if (size === 0) session.widen(0);
     size += frame.bytes.byteLength;
     if (size > expected.bytes)

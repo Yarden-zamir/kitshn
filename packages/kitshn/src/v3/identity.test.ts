@@ -236,7 +236,11 @@ it("says before the wait that a command gets no input", async () => {
     () => inbox({ op: "exec.run", state: "ready" }),
     done,
   );
-  expect(await f.run(["op", "exec.run", '{"cardId":"app","argv":["tee"]}'])).toBe(0);
+  expect(
+    await f.run(["op", "exec.run", '{"cardId":"app","argv":["tee"],"stdin":true,"stdinByDefault":"drop"}']),
+  ).toBe(0);
+  // Somebody can share more with its caller meanwhile, so the call itself says it now.
+  expect(f.calls.at(-1)!.body).toEqual({ cardId: "app", argv: ["tee"], stdin: false });
   expect(f.err.join("\n")).toContain("This command gets no input. Stop here and add --stdin or --stdin-file");
 });
 it("does not wait for a call that its last approval starts", async () => {

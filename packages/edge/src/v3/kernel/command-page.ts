@@ -183,13 +183,17 @@ export function httpPage(
     const add = (label: string, values: readonly string[]) => {
       if (values.length > 0) facts.push({ label, value: values.join(", ") });
     };
-    add("Headers", Object.keys(action.headers ?? {}).sort());
+    const headers = Object.keys(action.headers ?? {}).sort();
+    add("Headers", headers.length > 0 ? [headers.join(", ") + " (their values are not shown)"] : []);
     add(
       "Sends the keys",
       httpActionKeyRefs(action).map(({ key }) => key),
     );
     if (action.body !== undefined)
-      facts.push({ label: "Sends a text", value: `${action.body.length} characters, not shown` });
+      facts.push({
+        label: "Sends a text",
+        value: `a template of ${action.body.length} characters, not shown`,
+      });
     facts.push({ label: "Stops after", value: spanText(action.timeoutMs ?? HTTP_ACTION_TIMEOUT_MS).text });
     add("When it ends", notify === "never" ? [] : [tells(notify)]);
     return {

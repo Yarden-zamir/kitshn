@@ -120,6 +120,10 @@ export const opPath = (name: string, passkey = false, oidc = false) =>
 export const askLink = (server: string, askId: string) =>
   new URL(`/ask/${encodeURIComponent(askId)}`, server).href;
 
+/** The same call without the input that kitshn said it would not get, so no later share gives it back. */
+export const withoutStdin = (input: unknown) =>
+  isRecord(input) ? { ...input, stdin: false, stdinByDefault: undefined } : input;
+
 /** Checks the outer shape only. The Worker owns the output schema, so `data` passes as is. */
 function toAnswer(value: unknown): OpAnswer | null {
   if (!isRecord(value)) return null;
@@ -206,7 +210,7 @@ export function opClient(
       body: options.body ?? json,
       signal: options.signal ?? null,
     } satisfies RequestInit;
-    async function send(parent?: string): Promise<OpAnswer> {
+    async function send(parent?: string, body = init.body): Promise<OpAnswer> {
       options.signal?.throwIfAborted();
       try {
         const transportFailure = (error: unknown): never => {
@@ -218,7 +222,7 @@ export function opClient(
         };
         const response = await fetcher(
           url,
-          parent ? { ...init, headers: { ...init.headers, "x-kitshn-request-parent": parent } } : init,
+          parent ? { ...init, body, headers: { ...init.headers, "x-kitshn-request-parent": parent } } : init,
         ).catch(transportFailure);
         const AnswerError =
           response.status >= 500 || response.status === 429 ? TransientHttpError : HttpAnswerError;
@@ -272,7 +276,10 @@ export function opClient(
           await wait?.pending?.();
           await waitForRequest(name, raw["askId"], stop, raw["withoutInput"] === true);
           if (stop.aborted) return fail("Stopped waiting. Check the request before acting again.");
-          return send(raw["askId"]);
+          return send(
+            raw["askId"],
+            raw["withoutInput"] === true ? JSON.stringify(withoutStdin(input)) : init.body,
+          );
         }
         const answer = toAnswer(raw);
         if (personal && !response.ok && (answer?.ok || (answer && "askId" in answer)))

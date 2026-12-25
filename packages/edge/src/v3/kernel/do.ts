@@ -200,7 +200,7 @@ import { answerableAsks, askState, callerAsks, endOf } from "./ask-state.ts";
 import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "./secrets.ts";
 import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
-import { actionsOf, deployOf, endJob, isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
+import { ANOTHER_SHARE, actionsOf, deployOf, endJob, isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
 import { isStatsOp, seesCard } from "./stats.ts";
 import { nextCheck, runsOfChecks, tellGitHub } from "./commit-checks.ts";
 import { EventEngine, EventError, LEASE_MS, type EndedDelivery } from "./pubsub.ts";
@@ -3070,18 +3070,22 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       };
       const session = by ? actor() : null;
       // The login of a person, or the token or computer of anybody else.
-      const current = () =>
+      const proven = () =>
         provenBy(loadGraph(sessions.sql), caller.memberId) === asked && (!by || actor() !== null);
-      if (!current()) {
+      const end = (why: string) => {
         this.deployRequests("any")?.end(request);
-        throw new NotStarted("The login that asked has ended. Somebody has to ask again.", true);
-      }
+        return new NotStarted(why, true);
+      };
+      if (!proven()) throw end("The login that asked has ended. Somebody has to ask again.");
+      const until = restartOf(sessions.sql, request)?.until ?? 0;
       const as: Caller = {
         ...caller,
         passkey: false,
         plugin: null,
         ask: NO_ASK_HINT,
-        current,
+        // Each check before the start takes time, and the hour can end meanwhile.
+        current: () => Date.now() < until && proven(),
+        onlyOn: request,
       };
       // It finds the one open request of exactly this caller and call. If something changed, it ends that one and asks anew.
       const identity = session ? operationRequest(sessions, bindings.runtime!, session) : undefined;
@@ -3096,6 +3100,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             : "Something changed, so a new request waits for approval.",
           true,
         );
+      if (result.error.message === ANOTHER_SHARE) throw end(ANOTHER_SHARE);
       throw new NotStarted(
         result.error.code === "offline"
           ? "Its machine is offline. It starts when the machine is back, for up to an hour."

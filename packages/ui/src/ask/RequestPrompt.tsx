@@ -1,5 +1,6 @@
 import {
   commandLines,
+  visibleText,
   wantWords,
   type RequestAction,
   type RequestResponse,
@@ -123,7 +124,7 @@ function CommandTitle(props: { readonly command: NonNullable<RequestView["comman
   if (action)
     return (
       <>
-        Run <RequestText value={action} /> for {on}
+        Run <bdi>{visibleText(action)}</bdi> for {on}
       </>
     );
   return (

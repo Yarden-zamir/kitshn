@@ -620,7 +620,7 @@ export async function requestStatus(
       : ran?.cardId
         ? [
             "approved",
-            "It started. Its Job says how it goes.",
+            RAN[howItRan(sessions.sql, ran.id) ?? "unsure"],
             { kind: "followJob", cardId: ran.cardId as CardId, jobId: ran.id },
           ]
         : STATUS[view.state];
@@ -648,6 +648,18 @@ export async function requestStatus(
   };
 }
 type Status = OpOutput<"ask.read">;
+const RAN: Record<NonNullable<RequestView["ran"]>, string> = {
+  waits: "Everybody approved. The one who asked has not started it yet.",
+  starts: "Everybody approved. kitshn starts it now.",
+  runs: "It runs. Its Job says how it goes.",
+  well: "It ran and ended without an error.",
+  badly: "It ran and ended with an error. Its Job says more.",
+  stopped: "It ran until somebody stopped it.",
+  unused: "The one who asked never started it. The next call asks again.",
+  refused: "It could not start. The next call asks again.",
+  lost: "It started, but kitshn lost track of it. Look at its Job before you send it again.",
+  unsure: "It is not known whether it started. Look at its Job before you send it again.",
+};
 const closed = (state: "denied" | "cancelled" | "stale" | "expired" | "consumed") =>
   refusalSentence({ reason: "request-closed", state });
 const STATUS: Record<

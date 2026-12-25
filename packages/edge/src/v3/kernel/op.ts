@@ -372,6 +372,8 @@ export interface Caller {
    * it commits, because an owner can give the Member to another login meanwhile. Missing for kitshn's own calls.
    */
   readonly current?: () => boolean;
+  /** kitshn itself sends the call of this request. It runs on exactly that request, and never on another share. */
+  readonly onlyOn?: string;
   /**
    * The client id with which a machine, or an agent that it attests, signed in this request. A Pass of the request
    * names it (`storePass`). Missing for every other login and for kitshn's own calls.
