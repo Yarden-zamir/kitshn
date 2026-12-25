@@ -1,5 +1,12 @@
 // The managed tunnel points here. The service behind it can keep its loopback listener across a loss of authority.
-import { STATUS_CODES, createServer, request, type IncomingMessage, type ServerResponse } from "node:http";
+import {
+  STATUS_CODES,
+  createServer,
+  request,
+  type IncomingHttpHeaders,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
 import { connect, createServer as createListener, type Socket } from "node:net";
 import { type JWTPayload, decodeJwt, jwtVerify } from "jose";
 import type { CardId } from "@kitshn/core/client";
@@ -31,6 +38,24 @@ interface GateStream {
   /** The verified token of the visitor, to ask again when the logins of the card change. */
   readonly login?: JWTPayload | null;
   rules: AccessRules;
+}
+
+/** How the visitor of a request or a stream hears that it ends. */
+interface Ending {
+  /** Whether a part of the answer is out already. */
+  readonly begun: () => boolean;
+  readonly refuse: () => void;
+}
+
+/** Headers of one connection. Node reads and writes `Transfer-Encoding` itself, so a body keeps its frame. */
+const HOP = ["connection", "keep-alive", "proxy-connection", "te", "trailer", "upgrade"];
+/** `Connection` can name more of them. But a visitor writes it too, and must not take away what an app trusts. */
+const STAYS =
+  /^(host|content-length|transfer-encoding|forwarded|x-real-ip|true-client-ip|(cf|x-forwarded|x-kitshn)-.*)$/;
+function endToEnd(headers: IncomingHttpHeaders) {
+  const named = (headers.connection ?? "").toLowerCase().split(",");
+  const gone = new Set([...HOP, ...named.map((name) => name.trim()).filter((name) => !STAYS.test(name))]);
+  return Object.fromEntries(Object.entries(headers).filter(([name]) => !gone.has(name)));
 }
 
 /** This many failures a minute get a line in the log, so an app that is down does not fill it. */
@@ -105,15 +130,19 @@ export async function tunnelGate(
     readonly client: Socket;
     readonly close: (why: string) => void;
   }>();
+  /** The cards that changed in this turn, and whether their logins did. */
+  const changes = new Map<CardId, boolean>();
   let logged = { since: -Infinity, lines: 0 };
-  /** Says why a request got no answer of its app, or only a part. No address and no visitor. */
-  const failed = (method: string | undefined, route: Route, why: string) => {
+  const say = (line: string) => {
     if (performance.now() - logged.since > 60_000) logged = { since: performance.now(), lines: 0 };
     logged.lines += 1;
     if (logged.lines > LOGGED_A_MINUTE) return;
     const last = logged.lines === LOGGED_A_MINUTE ? " (no more lines in this minute)" : "";
-    log(`tunnel gate: ${method ?? "GET"} to an app of ${route.plugin}: ${why}${last}`);
+    log(`tunnel gate: ${line}${last}`);
   };
+  /** Says why a request got no answer of its app, or only a part. No address and no visitor. */
+  const failed = (method: string | undefined, route: Route, why: string) =>
+    say(`${method ?? "GET"} to an app of ${route.plugin}: ${why}`);
   /** Without a word from kitshn nobody can be let in, but that is no refusal of this visitor. */
   const refusal = () => (grants.authority() ? 403 : 503);
   const answer = (res: ServerResponse, status: number) => {
@@ -161,23 +190,34 @@ export async function tunnelGate(
     allowed: () => boolean,
     client: Socket,
     done: ServerResponse | Socket,
+    { begun, refuse }: Ending,
     method?: string,
   ) => {
+    let over = false;
     const close = (why: string) => {
-      if (goes(client) || client.destroyed) return;
-      // One policy can change both tables, and the first one ended it.
-      if ("headersSent" in done && done.writableEnded) return;
+      if (over || goes(client) || client.destroyed) return;
+      over = true;
       // The connection has more requests than this one, and its visitor can still get an answer.
-      if ("headersSent" in done && !done.headersSent) answer(done, refusal());
-      else client.destroy();
+      if (begun()) client.destroy();
+      else refuse();
       failed(method, passed.route, why);
     };
     const open = { passed, allowed, client, close };
     active.add(open);
     done.once("close", () => active.delete(open));
   };
+  /** Takes the login of the visitor under the rules of now. False: it had one, and that does not count any more. */
+  const again = (passed: GateStream) => {
+    const { cardId } = passed.route;
+    const visitor = passed.login ? visitorAgain(access, cardId, passed.login) : null;
+    // Also on a public card: the app got the request with this login.
+    if (visitor === null && passed.visitor !== null) return false;
+    passed.visitor = visitor;
+    passed.rules = access.rulesOf(cardId);
+    return true;
+  };
   /** `done` is what closes when the request ends. */
-  const authorize = async (req: IncomingMessage, done: ServerResponse | Socket) => {
+  const authorize = async (req: IncomingMessage, done: ServerResponse | Socket, ending: Ending) => {
     const found = routeOf(req);
     if (!found) return null;
     const { hostname, accepted, route } = found;
@@ -238,7 +278,7 @@ export async function tunnelGate(
     }
     const allowed = () => admitted() && leadsTo(hostname, route);
     if (!allowed() || req.socket.destroyed) return null;
-    track(passed, allowed, req.socket, done, req.method);
+    track(passed, allowed, req.socket, done, ending, req.method);
     if (route.httpHostHeader) {
       // The server needs the public name for its links, and to compare it with the origin of a request.
       req.headers["x-forwarded-host"] = hostname;
@@ -246,14 +286,17 @@ export async function tunnelGate(
     }
     return passed;
   };
-  /** A stream of the version before goes on if its visitor still has it. A login can end before its stream does. */
+  /**
+   * A stream of the version before goes on if its visitor still has it. A version from before the saved login wrote none,
+   * so there the logins of the card have to be the same.
+   */
   const resume = async (passed: GateStream, client: Socket, upstream: Socket) => {
     const { hostname, route, rules } = passed;
     const allowed = () => admits(passed) && leadsTo(hostname, route);
-    const ready = () => access.keeps(route.cardId, rules) && allowed();
+    const ready = () => (passed.login ? again(passed) : access.keeps(route.cardId, rules)) && allowed();
     await until?.(() => client.destroyed || ready());
     if (!ready()) return client.destroy();
-    track(passed, allowed, client, client);
+    track(passed, allowed, client, client, { begun: () => true, refuse: () => {} });
     stream(listener, passed, client, upstream);
   };
   const forward = async (req: IncomingMessage, res: ServerResponse) => {
@@ -264,7 +307,10 @@ export async function tunnelGate(
       res.end();
       return;
     }
-    const passed = await authorize(req, res);
+    const passed = await authorize(req, res, {
+      begun: () => res.headersSent,
+      refuse: () => answer(res, refusal()),
+    });
     if (!passed) {
       answer(res, refusal());
       return;
@@ -276,12 +322,13 @@ export async function tunnelGate(
       try {
         unixSocket = await connectSafeUnixSocket(service.path);
       } catch (error) {
+        // The access can end while it connects.
+        if (res.headersSent || res.destroyed) return;
         answer(res, 502);
         failed(req.method, route, `it does not take a connection (${codeOf(error)})`);
         return;
       }
-      // The access can end while it connects.
-      if (res.writableEnded || res.destroyed) return void unixSocket.destroy();
+      if (res.headersSent || res.destroyed) return void unixSocket.destroy();
     }
     let reply: IncomingMessage | undefined;
     const broken = (error: unknown) => {
@@ -303,15 +350,13 @@ export async function tunnelGate(
           : serverOf(route, (service as { port: number }).port)),
         method: req.method,
         path: req.url,
-        headers: req.headers,
+        headers: endToEnd(req.headers),
       },
       (came) => {
         // The gate may have ended this request meanwhile.
         if (res.headersSent) return void came.destroy();
         reply = came;
-        // These two are about the connection to the app, and not about the one of the visitor.
-        const { connection: _connection, "keep-alive": _keepAlive, ...headers } = came.headers;
-        res.writeHead(came.statusCode ?? 502, headers);
+        res.writeHead(came.statusCode ?? 502, endToEnd(came.headers));
         // Else the head waits for the first byte of the body.
         res.flushHeaders();
         came.on("error", broken);
@@ -331,7 +376,7 @@ export async function tunnelGate(
   const server = createServer(
     (req, res) =>
       void forward(req, res).catch((error: unknown) => {
-        log(`tunnel gate: a request failed in the gate (${codeOf(error)})`);
+        say(`a request failed in the gate (${codeOf(error)})`);
         if (res.headersSent) res.destroy();
         else answer(res, 502);
       }),
@@ -347,41 +392,57 @@ export async function tunnelGate(
       client.end(`HTTP/1.1 308 Permanent Redirect\r\nLocation: ${location}\r\nConnection: close\r\n\r\n`);
       return;
     }
-    void authorize(req, client)
+    let upstream: Socket | undefined;
+    const begun = () => (upstream?.bytesRead ?? 0) > 0;
+    void authorize(req, client, {
+      begun,
+      refuse: () => {
+        if (!client.writableEnded) decline(client, refusal());
+        upstream?.destroy();
+      },
+    })
       .then(async (passed) => {
         if (client.destroyed) return;
         if (!passed) return void decline(client, refusal());
         const { route } = passed;
         const { service } = route;
-        let upstream: Socket;
+        let far: Socket;
         if (service.kind === "unix") {
           try {
-            upstream = await connectSafeUnixSocket(service.path);
+            far = await connectSafeUnixSocket(service.path);
           } catch (error) {
+            // The access can end while it connects.
+            if (client.writableEnded) return;
             decline(client, 502);
             failed(req.method, route, `it does not take a connection (${codeOf(error)})`);
             return;
           }
-          if (client.destroyed) {
-            upstream.destroy();
-            return;
-          }
+          if (client.writableEnded || client.destroyed) return void far.destroy();
         } else {
-          upstream = connect(serverOf(route, service.port));
+          far = connect(serverOf(route, service.port));
         }
-        upstream.on("error", (error) => {
-          if (upstream.bytesRead > 0 || client.destroyed || goes(client)) return client.destroy();
+        upstream = far;
+        const ended = (error?: unknown) => {
+          if (begun() || client.writableEnded || client.destroyed || goes(client)) return;
           decline(client, 502);
           failed(req.method, route, `it closed without an answer (${codeOf(error)})`);
-        });
-        upstream.on("close", () => client.destroy());
-        client.once("close", () => upstream.destroy());
+        };
+        far.on("error", ended);
+        // Before the pipe of the stream ends the client.
+        far.on("end", () => ended());
+        far.on("close", () => client.destroy());
+        client.once("close", () => far.destroy());
         const lines = [`GET ${req.url} HTTP/1.1`];
-        for (const [key, value] of Object.entries(req.headers))
+        const headers = {
+          ...endToEnd(req.headers),
+          connection: "Upgrade",
+          upgrade: req.headers.upgrade ?? "",
+        };
+        for (const [key, value] of Object.entries(headers))
           for (const item of [value].flat()) lines.push(`${key}: ${item}`);
-        upstream.write(lines.join("\r\n") + "\r\n\r\n");
-        if (head.length) upstream.write(head);
-        stream(listener, passed, client, upstream);
+        far.write(lines.join("\r\n") + "\r\n\r\n");
+        if (head.length) far.write(head);
+        stream(listener, passed, client, far);
       })
       .catch(() => client.destroy());
   });
@@ -394,22 +455,25 @@ export async function tunnelGate(
   await listen(listener, { host: "127.0.0.1", port }, { requests, resume });
   const address = listener.address();
   if (!address || typeof address === "string") throw new Error("No port for tunnel access checks.");
-  // A change here can take back the login itself, so it has to count under the new rules too. Not each change is one:
-  // after a start, kitshn first sends the logins without the proof of passkeys, and a moment later with it.
-  const offAccess = access.onChange((changed) => {
+  // One policy changes the logins and then the grants. Whoever may stay under both does, so this looks once, at the end
+  // of the same turn. Not each change takes something away: after a start, kitshn first sends the logins without the
+  // proof of passkeys, and a moment later with it.
+  const check = () => {
+    const changed = new Map(changes);
+    changes.clear();
     for (const { passed, allowed, close } of active) {
-      const { cardId } = passed.route;
-      if (!changed.includes(cardId)) continue;
-      passed.visitor = passed.login ? visitorAgain(access, cardId, passed.login) : null;
-      passed.rules = access.rulesOf(cardId);
-      if (!allowed()) close("the logins of the card changed");
+      const logins = changed.get(passed.route.cardId);
+      if (logins === undefined) continue;
+      if (logins && !again(passed)) close("the login does not count any more");
+      else if (!allowed()) close("the access to the card changed");
     }
-  });
-  // The same card can change in something else, and then its streams go on.
-  const off = grants.onChange((changed) => {
-    for (const { passed, allowed, close } of active)
-      if (changed.includes(passed.route.cardId) && !allowed()) close("the access to the card changed");
-  });
+  };
+  const note = (logins: boolean) => (cards: readonly CardId[]) => {
+    if (changes.size === 0) queueMicrotask(check);
+    for (const card of cards) changes.set(card, logins || changes.get(card) === true);
+  };
+  const offAccess = access.onChange(note(true));
+  const off = grants.onChange(note(false));
   return {
     port: address.port,
     stop() {

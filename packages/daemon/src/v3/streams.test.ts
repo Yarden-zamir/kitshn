@@ -74,7 +74,7 @@ describe.skipIf(process.platform === "win32")("a stream of the tunnel gate", () 
   const table = { cardId, public: false, tunnelHosts: [hostname], rows: [row] };
   const audiences = [{ aud: "app", passkey: false }];
 
-  async function start(openingMs = 5000) {
+  async function start(openingMs = 5000, extra: object = {}) {
     const grants = new GrantTable();
     const access = new AccessTable();
     let policy = false;
@@ -84,7 +84,7 @@ describe.skipIf(process.platform === "win32")("a stream of the tunnel gate", () 
     const route = { plugin: "test", kind: "tunnel" as const, cardId, hostname, service };
     const routes = [route];
     const rules = { teamDomain: "team.example", card: { cardId, audiences } };
-    const stream = await handedOver(port, { hostname, url: "/live", route, visitor: ann, rules });
+    const stream = await handedOver(port, { hostname, url: "/live", route, visitor: ann, rules, ...extra });
     const gate = await tunnelGate(grants, access, () => routes, port, undefined, opening(openingMs));
     onTestFinished(() => gate.stop());
     const allow = (next: object = {}, logins: object = {}) => {
@@ -121,6 +121,43 @@ describe.skipIf(process.platform === "win32")("a stream of the tunnel gate", () 
     await Bun.sleep(900);
     expect(state(gate)).toEqual(["", false]);
     expect(gate.app.closed).toBe(true);
+  });
+
+  const now = Math.floor(Date.now() / 1000);
+  const login = {
+    iss: "https://team.example",
+    email: ann.externalId,
+    aud: "app",
+    exp: now + 300,
+    iat: now - 5,
+  };
+  const other = { passkeyBefore: now, passkeyFor: { emails: ["other@x.io"], after: now - 30 } };
+
+  // A version from before the saved login wrote none.
+  it.each([true, false])(
+    "goes on after a change for somebody else, with a saved login: %s",
+    async (saved) => {
+      const stream = await start(5000, saved ? { login } : {});
+      stream.allow();
+      await settled();
+      expect(state(stream)).toEqual(["first early ", true]);
+      stream.allow({}, other);
+      await settled();
+      expect(state(stream)).toEqual(["first early ", saved]);
+      stream.allow({}, { ...other, signedOutAt: now });
+      await settled();
+      expect(stream.caller.closed).toBe(true);
+    },
+  );
+
+  it("starts with a changed proof for somebody else, and ends with a login that ended", async () => {
+    const changed = await start(300, { login });
+    changed.allow({}, other);
+    const ended = await start(300, { login: { ...login, exp: now - 1 } });
+    ended.allow();
+    await Bun.sleep(500);
+    expect(state(changed)).toEqual(["first early ", true]);
+    expect(state(ended)).toEqual(["", false]);
   });
 
   it("passes no byte to another service, and none without a policy", async () => {
