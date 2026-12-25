@@ -17,6 +17,7 @@ import { USAGE_QUOTAS, type UsageTotals } from "@kitshn/core/usage";
 import { MACHINE_OFFLINE_GRACE_MS, noteMachineOffline } from "../src/v3/kernel/parity.ts";
 import { DROP_UPLOAD_STALE_MS } from "../src/v3/kernel/drops.ts";
 import { IDLE_USAGE_MS, USAGE_META_KEY, USAGE_TICK_MS, decodeUsage } from "../src/v3/kernel/usage.ts";
+import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
 import { trackSql } from "../src/v3/db/cost.ts";
 import { KV_FATES } from "../src/v3/db/moves.ts";
 import { RUNNING_SERVICE, PLACEMENT_JOBS } from "../src/v3/db/schema.ts";
@@ -29,7 +30,8 @@ import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { commit } from "../src/v3/kernel/op.ts";
 import { Copies } from "../src/v3/kernel/copies.ts";
 import { MachinePolicy } from "../../daemon/src/v3/policy.ts";
-import { V3_PROTOCOL, decodeWorkerMessage } from "../../daemon/src/v3/protocol.ts";
+import { AccessTable } from "../../daemon/src/v3/grants.ts";
+import { type Policy, V3_PROTOCOL, decodeWorkerMessage } from "../../daemon/src/v3/protocol.ts";
 import { projectionImpact } from "../src/v3/kernel/projections.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
 import { publishSeed } from "./kernel.ts";
@@ -760,6 +762,301 @@ it("recovers Access evidence when a graph change supersedes a cold provider read
     }
   });
 });
+
+/** A machine with one card that needs a passkey. `start` is a cold start of the kernel, and `push` returns its policies. */
+async function passkeyMachine(
+  run: (made: {
+    sql: SqlStorage;
+    apps: { updated_at: string }[];
+    start: (redeem?: () => void) => ConnectBridge;
+    push: (kernel: ConnectBridge) => Promise<Policy[]>;
+    pass: (ms: number) => void;
+    now: () => number;
+    reads: () => number;
+    /** How the next listings of Cloudflare come. */
+    answers: (how: () => Promise<unknown>) => void;
+    messages: () => ReturnType<typeof decodeWorkerMessage>[];
+    socket: WebSocket;
+    settle: () => Promise<void>;
+  }) => Promise<void>,
+) {
+  await runInDurableObject(namespace.getByName(crypto.randomUUID()), async (_, state) => {
+    const sql = state.storage.sql;
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const domain = "local.example.com";
+    const body = {};
+    store.putMember(sql, {
+      id: "owner",
+      kind: "leaf",
+      verifier: "person",
+      externalId: owner.externalId,
+      body,
+    });
+    store.putCard(sql, card("m0", { capabilities: { place: { kind: "machine" } } }));
+    store.putCard(
+      sql,
+      card("local", { placeId: "m0", capabilities: { workload: { driver: "local-port" } } }),
+    );
+    store.putWire(
+      sql,
+      wire("passkey", { targetKind: "card", targetId: "local", needsPasskey: true, level: "use" }),
+    );
+    store.putCfObject(sql, {
+      kind: "access_app",
+      key: "local:" + domain,
+      desired: { domain, policyKeys: ["local:people-passkey"] },
+      applied: { id: "host", aud: "aud", revoke: false, body: { domain, policies: [{ id: "policy" }] } },
+      error: null,
+      retryAt: null,
+    });
+    const updated_at = new Date(now - 5000).toISOString();
+    const mfa_config = { mfa_disabled: false, allowed_authenticators: ["security_key"] };
+    const policy = {
+      id: "policy",
+      name: "kitshn local people-passkey",
+      updated_at,
+      decision: "allow",
+      mfa_config,
+    };
+    const host = {
+      type: "self_hosted",
+      id: "host",
+      name: "kitshn " + domain,
+      domain,
+      aud: "aud",
+      updated_at,
+    };
+    const apps = [{ ...host, policies: [policy] }];
+    let reads = 0;
+    const { socket, sent } = socketFixture("m0");
+    const tasks: Promise<unknown>[] = [];
+    const ctx = {
+      storage: { sql },
+      getWebSockets: () => [socket],
+      waitUntil: (work: Promise<unknown>) => tasks.push(work),
+    } as unknown as DurableObjectState;
+    const settle = async () => {
+      while (tasks.length) await Promise.all(tasks.splice(0));
+    };
+    let answer: () => Promise<unknown> = async () => {};
+    const listAccessApps = async () => {
+      reads++;
+      await answer();
+      return structuredClone(apps);
+    };
+    const settings = {
+      hosts: ["kit.example.com"],
+      release: "test",
+      teamDomain: "example.com",
+      listAccessApps,
+    };
+    try {
+      await run({
+        sql,
+        apps,
+        start: (redeem = () => {}) =>
+          new ConnectBridge(ctx, settings, () => {}, undefined, undefined, {
+            redeem: async () => (redeem(), { ok: true, job: {} as never }),
+            sshCaPublicKey: async () => null,
+          }),
+        push: async (kernel) => {
+          sent.length = 0;
+          await kernel.pushGrants(loadGraph(sql), now);
+          await settle();
+          return sent
+            .map((item) => decodeWorkerMessage(item))
+            .flatMap((m) => (m.type === "grants" && m.policy) || []);
+        },
+        pass: (ms) => void (now += ms),
+        now: () => now,
+        reads: () => reads,
+        answers: (how) => void (answer = how),
+        messages: () => sent.map((item) => decodeWorkerMessage(item)),
+        socket,
+        settle,
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+}
+const proofOf = (policy: Policy | undefined) => policy?.cards[0]?.audiences[0]?.passkeyAfter;
+
+it("sends one policy with the proof of passkeys after a cold start, so no open request ends", () =>
+  passkeyMachine(async ({ start, push, pass, reads }) => {
+    const logins = new AccessTable();
+    // An installation that never looked has nothing to wait for.
+    expect((await push(start())).map((policy) => proofOf(policy) !== undefined)).toEqual([false, true]);
+    for (const policy of await push(start())) logins.replace(policy.teamDomain, policy.cards);
+    const changed = vi.fn();
+    logins.onChange(changed);
+    pass(10 * 60_000);
+    const before = reads();
+    const policies = await push(start());
+    for (const policy of policies) logins.replace(policy.teamDomain, policy.cards);
+    expect(policies.map((policy) => proofOf(policy) !== undefined)).toEqual([true]);
+    expect(policies[0]!.expiresAt - policies[0]!.issuedAt).toBeGreaterThan(LEASE_MS - 1001);
+    expect(changed).not.toHaveBeenCalled();
+    expect(reads()).toBe(before + 1);
+  }));
+
+it("waits two seconds for the listing, then sends the policy without the proof, and the proof when it comes", () =>
+  passkeyMachine(async ({ start, push, answers, messages }) => {
+    await push(start());
+    const listing = Promise.withResolvers<void>();
+    answers(() => listing.promise);
+    const began = performance.now();
+    const done = push(start());
+    await vi.waitFor(() => expect(messages()).toHaveLength(1), { timeout: 3000 });
+    expect(performance.now() - began).toBeGreaterThan(1900);
+    listing.resolve();
+    expect((await done).map((policy) => proofOf(policy) !== undefined)).toEqual([false, true]);
+    // No answer at all: as before.
+    answers(() => Promise.reject(new Error("no answer")));
+    expect((await push(start())).map(proofOf)[0]).toBeUndefined();
+  }));
+
+it("sends what is true after the wait, and nothing on a connection that ended in it", () =>
+  passkeyMachine(async ({ sql, start, push, answers, messages, socket }) => {
+    await push(start());
+    let listing = Promise.withResolvers<void>();
+    answers(() => listing.promise);
+    let done = push(start());
+    await scheduler.wait(50);
+    expect(messages()).toEqual([]);
+    store.deleteWire(sql, "passkey");
+    listing.resolve();
+    await done;
+    const sent = messages().flatMap((m) =>
+      m.type === "grants" ? [m.tables.find((t) => t.cardId === "local")?.rows] : [],
+    );
+    expect(sent.length).toBeGreaterThan(0);
+    for (const rows of sent) expect(rows).toEqual([]);
+
+    listing = Promise.withResolvers<void>();
+    done = push(start());
+    await scheduler.wait(50);
+    vi.spyOn(socket, "readyState", "get").mockReturnValue(WebSocket.CLOSED);
+    listing.resolve();
+    await done;
+    expect(messages()).toEqual([]);
+  }));
+
+it("sends one policy with the proof to a machine that connects again, and to one whose renewal wakes the kernel", () =>
+  passkeyMachine(async ({ sql, start, push, pass, messages, socket, settle }) => {
+    await push(start());
+    const key = await newMachineKey();
+    const machine = {
+      clientId: "m0.access",
+      key: { kind: "public" as const, publicKey: key.x, fingerprint: await fingerprintOf(key.x) },
+    };
+    store.putCard(sql, card("m0", { capabilities: { place: { kind: "machine", machine } } }));
+    const proofs = async (kernel: ConnectBridge, message: object) => {
+      const before = messages().length;
+      await kernel.message(socket, JSON.stringify(message), () => loadGraph(sql));
+      await settle();
+      return messages()
+        .slice(before)
+        .flatMap((m) => (m.type === "grants" ? [proofOf(m.policy) !== undefined] : []));
+    };
+    // After a release: a new kernel, and a new connection.
+    pass(10 * 60_000);
+    const challenge = "c".repeat(43);
+    socket.serializeAttachment({
+      ...(socket.deserializeAttachment() as object),
+      phase: "challenged",
+      challenge,
+    });
+    const signature = await signText(key, connectText("kit.example.com", "m0", challenge));
+    expect(await proofs(start(), { type: "answer", signature, protocol: V3_PROTOCOL })).toEqual([true]);
+    // The kernel slept, and the connection stayed.
+    pass(60_000);
+    expect(await proofs(start(), { type: "policy-refresh" })).toEqual([true]);
+  }));
+
+it("waits before it spends a Pass, and the policy before the answer has the proof", () =>
+  passkeyMachine(async ({ sql, start, push, answers, socket, settle }) => {
+    await push(start());
+    const listing = Promise.withResolvers<void>();
+    answers(() => listing.promise);
+    const spent = vi.fn();
+    const send = vi.spyOn(socket, "send");
+    const request = { type: "session-redeem", requestId: "r", passId: "p", nonce: "n" };
+    const proof = { signature: "s", jwk: {} };
+    const done = start(spent).message(socket, JSON.stringify({ ...request, proof }), () => loadGraph(sql));
+    await scheduler.wait(50);
+    expect(spent).not.toHaveBeenCalled();
+    listing.resolve();
+    await done;
+    await settle();
+    const sent = send.mock.calls.map(
+      ([text]) => JSON.parse(text as string) as { type: string; policy?: Policy },
+    );
+    expect(sent.map(({ type }) => type)).toEqual(["grants", "session-redeemed"]);
+    expect(proofOf(sent[0]!.policy)).toEqual(expect.any(Number));
+  }));
+
+it("lets no lockdown wait", () =>
+  passkeyMachine(async ({ sql, start, push, answers, messages }) => {
+    await push(start());
+    const listing = Promise.withResolvers<void>();
+    answers(() => listing.promise);
+    store.putMeta(sql, "pause_mode", "lockdown");
+    const done = push(start());
+    await Promise.resolve();
+    expect(messages().find((m) => m.type === "grants")?.policy?.revoked).toBeNull();
+    listing.resolve();
+    await done;
+  }));
+
+it("lets a lockdown overtake a policy that waits", () =>
+  passkeyMachine(async ({ sql, start, push, answers, messages }) => {
+    await push(start());
+    const listing = Promise.withResolvers<void>();
+    answers(() => listing.promise);
+    const kernel = start();
+    const waits = push(kernel);
+    await scheduler.wait(50);
+    expect(messages()).toEqual([]);
+    store.putMeta(sql, "pause_mode", "lockdown");
+    void kernel.pushGrants(loadGraph(sql), Date.now());
+    await Promise.resolve();
+    expect(messages().find((m) => m.type === "grants")?.policy?.revoked).toBeNull();
+    listing.resolve();
+    await waits;
+  }));
+
+it.each(["signout", "removed", "changed", "share", "pause", "lockdown"])(
+  "decides the same in a cold kernel as in a warm one after: %s",
+  (action) =>
+    passkeyMachine(async ({ start, push, sql, pass, now, messages }) => {
+      const warm = start();
+      await push(warm);
+      pass(20_000);
+      if (action === "signout") store.putMeta(sql, "signed_out_at", String(now()));
+      if (action === "removed") store.deleteCfObject(sql, "access_app", "local:local.example.com");
+      if (action === "changed")
+        sql.exec("UPDATE cf_objects SET applied=json_set(applied,'$.id','different')");
+      if (action === "share") store.deleteWire(sql, "passkey");
+      if (action === "pause" || action === "lockdown") store.putMeta(sql, "pause_mode", action);
+      const decided = async (kernel: ConnectBridge) => {
+        const policy = (await push(kernel)).at(-1)!;
+        const grants = messages().findLast((m) => m.type === "grants");
+        const audience = policy.cards[0]?.audiences[0];
+        return {
+          after: audience?.passkeyAfter,
+          out: audience?.signedOutAt,
+          rows: grants?.tables.find((table) => table.cardId === "local")?.rows,
+          revoked: policy.revoked,
+        };
+      };
+      const known = await decided(warm);
+      expect(await decided(start())).toEqual(known);
+      if (action === "signout") expect(known.after).toBe(Math.floor(now() / 1000));
+      if (["removed", "changed", "share"].includes(action)) expect(known.after).toBeUndefined();
+    }),
+);
 
 class AlarmInstallation extends Installation {
   override offlineZones = true;

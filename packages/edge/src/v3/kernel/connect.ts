@@ -196,6 +196,8 @@ export const placeTag = (placeId: string) => `kitshn:place:${placeId}`;
 export const PROTOCOL_ERROR = 4400;
 /** A newer connection of the same machine replaced this one. */
 export const REPLACED = 4001;
+/** A cold kernel waits this long for its first listing of Cloudflare. A listing usually takes some hundred ms. */
+const FIRST_LISTING_MS = 2000;
 /** Another computer takes the place of this one, so its access ended. */
 export const KEY_CHANGED = 4005;
 
@@ -755,6 +757,8 @@ export class ConnectBridge {
   private readonly calls = new Map<string, PendingCall>();
   readonly machineAccess: MachineAccess | undefined;
   private accessGraph: Graph | undefined;
+  /** The wait for the first listing (`firstListing`). Null: it is over, or there was none. */
+  private listing: Promise<void> | null | undefined;
 
   private readonly holds: Holds = (id, at) => this.sessions.holds?.(id, at) ?? false;
   constructor(
@@ -1457,6 +1461,8 @@ export class ConnectBridge {
   ) {
     let result: RedeemResult;
     try {
+      // Before the Pass is spent, because the policy below goes out with the answer.
+      await this.firstListing(placeId, externalFacts(this.ctx.storage.sql), Date.now());
       result = await this.sessions.redeem(placeId, message, attachmentOf(socket)?.protocol ?? "");
     } catch (redeemError) {
       if (dailyLimit(redeemError)) throw redeemError;
@@ -1876,12 +1882,34 @@ export class ConnectBridge {
     }
   }
 
-  private async pushTo(socket: WebSocket, graph: Graph, now: number) {
+  private async pushTo(socket: WebSocket, graph: Graph, now: number): Promise<void> {
     const attachment = attachmentOf(socket);
     if (attachment?.phase !== "v3" || socket.readyState !== WebSocket.OPEN) return;
     if (this.withheld(attachment)) return;
+    const listing = this.firstListing(attachment.placeId, graph, now);
+    if (listing) {
+      await listing;
+      return this.pushTo(socket, externalFacts(this.ctx.storage.sql), Date.now());
+    }
     const projection = this.sendPolicy(socket, attachment, graph, now);
     return this.pushEvents(socket, graph, now, attachment, projection);
+  }
+
+  /**
+   * A kernel that just started cannot prove a passkey login before its first listing of Cloudflare. A policy without the
+   * proof would end those logins, and the next one would let them in again. So the first policy waits for the listing, at
+   * most `FIRST_LISTING_MS`. The machine keeps the one that it has. Only a lockdown does not wait.
+   */
+  private firstListing(placeId: CardId, graph: Graph, now: number): Promise<void> | null {
+    const { sql } = this.ctx.storage;
+    const access = this.machineAccess;
+    if (this.listing === null || !access?.expected || pauseModeOf(sql) === "lockdown") return null;
+    if (this.listing !== undefined) return this.listing;
+    this.policyCards(graph, placeId, now, currentProjection(sql));
+    const read = access.current(now) ? undefined : access.pending;
+    return (this.listing = read
+      ? Promise.race([read, scheduler.wait(FIRST_LISTING_MS)]).then(() => void (this.listing = null))
+      : null);
   }
 
   private policyCards(
