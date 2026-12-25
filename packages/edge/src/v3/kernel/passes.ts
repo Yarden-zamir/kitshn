@@ -19,6 +19,7 @@ import { Option, Schema } from "effect";
 import {
   actionEnvProblem,
   speaksBundleFiles,
+  speaksExactInput,
   type JobSpec,
   type Redeemed,
 } from "../../../../daemon/src/v3/protocol.ts";
@@ -78,6 +79,13 @@ function machineClientOf(graph: Graph, memberId: string): string | null | undefi
   // `<placeId>`, or `<placeId>/<plugin>:<subject>` for an attested Member (`attestedExternalId`).
   const placeId = member.externalId.split("/")[0] as CardId;
   return placeMachines(graph).get(placeId)?.clientId ?? null;
+}
+
+/** Which login or computer proves this Member now. Another one is somebody else, although the Member is the same. */
+export function provenBy(graph: Graph, memberId: string): string {
+  const member = graph.members.get(memberId as MemberId);
+  const login = member?.kind === "leaf" ? [member.verifier, member.externalId] : [];
+  return JSON.stringify([...login, machineClientOf(graph, memberId) ?? null]);
 }
 
 /** What a Pass keeps beside its spec: its gate, the stores whose values the redeem injects, and the preview flag. */
@@ -258,6 +266,9 @@ export function storePass(
 export const BUNDLE_FILES_UPDATE =
   "This machine cannot check yet that the approved files and variables arrive. Update kitshn on it, then deploy again.";
 
+export const EXACT_INPUT_UPDATE =
+  "This machine cannot check yet that exactly this input arrives. Update kitshn on it, or run the command without the file.";
+
 /** Whether a used request of combined approvals still has its shares and approvers at that time. */
 export type Holds = (request: string, at: number) => boolean;
 
@@ -329,6 +340,8 @@ export async function redeemPass(
     !speaksBundleFiles(protocol)
   )
     return refuse(BUNDLE_FILES_UPDATE);
+  if ((spec.kind === "run" || spec.kind === "action") && spec.input && !speaksExactInput(protocol))
+    return refuse(EXACT_INPUT_UPDATE);
   const { start, passkey } = context;
   const holds = context.request === undefined ? () => false : await deps.holds();
   const goesOn = start === undefined ? () => true : await deps.goesOn(pass.jobId, { start, passkey });

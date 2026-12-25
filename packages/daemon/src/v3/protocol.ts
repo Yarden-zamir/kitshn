@@ -85,8 +85,11 @@ import { Schema } from "effect";
  *
  * Minor 4.20 adds the direct route of a Session on the local network. A daemon tells its local addresses only after a
  * policy with `localNetwork: "direct"`, so it says nothing to an older Worker.
+ *
+ * Minor 4.21 checks the size and digest of an input before it starts the command (`input` of a job spec). An older daemon
+ * would start it with whatever arrives, so it gets no such command (`speaksExactInput`).
  */
-export const V3_PROTOCOL = "4.20.0";
+export const V3_PROTOCOL = "4.21.0";
 
 /** What a machine answers to a stop of a Job that it does not know. kitshn reads it, so the words stay as they are. */
 export const noSuchJob = (jobId: string) => `no Job ${jobId} runs on this machine`;
@@ -135,6 +138,9 @@ export const speaksCopies = (protocol: string) => atLeast(protocol, 4, 11);
 
 /** Whether a daemon compares the files and the variable names of a bundle with its request (4.13 or later). */
 export const speaksBundleFiles = (protocol: string) => atLeast(protocol, 4, 13);
+
+/** Whether a daemon checks an input with its size and digest before it starts the command (4.21 or later). */
+export const speaksExactInput = (protocol: string) => atLeast(protocol, 4, 21);
 
 /** How a machine refuses an op of an app while another one works on it. An older daemon says the same words. */
 export const CARD_BUSY = "is in progress; try again when it ends.";
@@ -544,6 +550,8 @@ const ProcessSpec = {
   secretKeys: Schema.optionalKey(Schema.Array(Schema.String)),
   tty: Schema.Literal(false),
   stdin: Schema.Boolean,
+  /** With `stdin`: the whole input. Nothing starts before exactly these bytes arrived. */
+  input: Schema.optionalKey(Schema.Struct({ bytes: Schema.Int, sha256: Schema.String })),
 };
 /**
  * What a Job does, as the Worker stored it with its Pass (`jobSpecHash` of `session.ts` of `@kitshn/core` names it):

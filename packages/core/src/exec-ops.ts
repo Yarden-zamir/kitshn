@@ -91,10 +91,24 @@ export const JOB_OUTPUT_MAX_BYTES = 256 * 1024;
  * `wait`: the Worker waits for the end and answers the output, with no Session (`timeoutMs`, `WAIT_OUTPUT_MAX_BYTES`).
  * `notify`: push the caller, or the person who joined the machine of an agent, when the Job ends. `key`: the thumbprint of the Session key; a Session needs it.
  */
+/** The most bytes of an input that the machine checks before the command starts: it keeps them in memory. */
+export const EXACT_INPUT_MAX_BYTES = 16 * 1024 * 1024;
+/** The whole input of a command, known before it starts. The machine starts nothing when other bytes arrive. */
+export const ExactInput = Schema.Struct({
+  bytes: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: EXACT_INPUT_MAX_BYTES })),
+  sha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+});
 const runOptions = {
   cwd: defaultTo(Schema.NullOr(Text), null),
   secrets: defaultTo(ExecStores, []),
   stdin: defaultTo(Schema.Boolean, false),
+  /**
+   * The client sends `stdin` only because it always does. A call that has to wait for approvals then runs without it
+   * (`drop`), or is refused before anybody is asked, because the client knows that its input holds data (`refuse`).
+   */
+  stdinByDefault: Schema.optionalKey(Schema.Literals(["drop", "refuse"])),
+  /** With `stdin`: exactly these bytes. */
+  input: Schema.optionalKey(ExactInput),
   wait: Schema.optionalKey(Schema.Boolean),
   timeoutMs: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: WAIT_MAX_TIMEOUT_MS })),
@@ -121,6 +135,10 @@ const SessionGrant = Schema.Struct({
   expiresAt: Time,
   direct: Text,
   relay: Text,
+  /** false: the command gets no input, also when the client offers some by default (`stdinByDefault`). */
+  stdin: Schema.optionalKey(Schema.Boolean),
+  /** The machine checks the bytes of `input` before it starts the command. */
+  checksInput: Schema.optionalKey(Schema.Boolean),
   /** Only for a caller on the network of the machine (`LocalRoute`). */
   local: Schema.optionalKey(
     Schema.Struct({ addresses: Schema.Array(Text), port: Schema.Int, name: Text, certificate: Text }),
@@ -236,6 +254,10 @@ const runShows = {
     ids.length === 0 ? null : said`${ids.map((id) => names.card(id))}`,
   ),
   stdin: decides.when("The caller sends its input."),
+  stdinByDefault: PLUMBING,
+  input: decides("Input", (input: (typeof ExactInput)["Type"] | undefined, _call: unknown) =>
+    input === undefined ? null : said`${`${input.bytes} bytes, SHA-256 ${input.sha256}`}`,
+  ),
   wait: details.when("The caller waits for the end and gets the output."),
   timeoutMs: details(
     "Stops after",

@@ -364,8 +364,14 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
     "github.set_check_run.title",
     "routes.configure.serveOffline",
   ],
-  "It counts only together with another input, which brings the line: wait, paused, a switch between two copies.":
-    ["action.run.timeoutMs", "exec.run.timeoutMs", "pause.set.lockdown"],
+  "It counts only together with another input, which brings the line: wait, stdin, paused, a switch between two copies.":
+    [
+      "action.run.input",
+      "action.run.timeoutMs",
+      "exec.run.input",
+      "exec.run.timeoutMs",
+      "pause.set.lockdown",
+    ],
   "Only a preview has these limits, and the machine sets them for each preview alike.": [
     "deploy.start.previewLimits",
   ],

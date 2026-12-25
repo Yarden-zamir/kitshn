@@ -7,6 +7,8 @@ export interface Stopped {
   readonly stopped: "pending" | "aborted" | "denied" | "expired" | "resubmit" | "verify";
   readonly askId: string;
   readonly problem?: string | undefined;
+  /** kitshn refused to show the request, so nobody can wait for it. */
+  readonly unreadable?: boolean;
 }
 /** The call can go out: on the approval of `askId`, or `again` because that request ended and nothing ran on it. */
 export interface Ready {
@@ -36,8 +38,9 @@ export function approvals(
     options.waiting(first, recoveryLost);
     for (let askId = first; ;) {
       const left = Math.max(0, until - Date.now());
-      const { state, data, problem, waited } = await pollAsk(remote, askId, left, options.signal);
-      if (state === "pending" || state === "aborted") return { stopped: state, askId, problem };
+      const { state, data, problem, waited, unreadable } = await pollAsk(remote, askId, left, options.signal);
+      if (state === "pending" || state === "aborted")
+        return { stopped: state, askId, problem, ...(unreadable ? { unreadable } : {}) };
       const decision = approvalDecision(data, askId, op);
       if (decision === "retryExact") return { stopped: null, askId, again: false };
       if (decision !== "resubmit") return { stopped: decision, askId };
@@ -64,11 +67,21 @@ export async function runApproved<T>(
   remote: Remote,
   op: string,
   answer: OpAnswer<T>,
-  options: Parameters<typeof approvals>[1] & { readonly send: () => Promise<OpAnswer<T>> },
+  options: Parameters<typeof approvals>[1] & {
+    readonly send: () => Promise<OpAnswer<T>>;
+    /** Also a request of combined approvals. Without it, the caller shows its link and ends. */
+    readonly combined?: boolean;
+  },
 ): Promise<Approved<T>> {
   const next = approvals(remote, options);
   for (;;) {
-    if (answer.ok || !("askId" in answer) || answer.identityRequest) return { stopped: null, answer };
+    if (
+      answer.ok ||
+      !("askId" in answer) ||
+      answer.startsItself ||
+      (answer.identityRequest && !options.combined)
+    )
+      return { stopped: null, answer };
     const step = await next(op, answer.askId, answer.requestRecovery === "unavailable");
     if (step.stopped !== null) return step;
     answer = await options.send();

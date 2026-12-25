@@ -2956,3 +2956,112 @@ describe("kitshn connection", () => {
     expect(server?.calls).toHaveLength(1);
   });
 });
+
+describe("a command of an agent that waits for its approvals", () => {
+  const askId = "example";
+  const request = { json: { ok: false, identityRequest: true, askId }, status: 202 };
+  const status = (state: string, used = false) =>
+    run({
+      askId,
+      op: "exec.run",
+      state,
+      job: null,
+      used,
+      approverName: "Robin",
+      text: "run cat",
+      nextAction: { kind: used ? "verify" : "retryExact" },
+      answer: { duration: "once" },
+      expiresAt: Date.now() + 3600000,
+    });
+  for (const state of ["denied", "expired", "used", "pending", "refused"]) {
+    it(`ends in ${state}`, async () => {
+      let now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+      onTestFinished(() => clock.mockRestore());
+      const code = await cli(
+        ["run", "box", "--json", "--", "cat"],
+        ({ path }) =>
+          path !== "/op/ask.read"
+            ? request
+            : state === "refused"
+              ? refuse("Login ended")
+              : state === "used"
+                ? status("approved", true)
+                : status(state),
+        null,
+        {
+          sleep: async (ms) => {
+            now += ms;
+          },
+        },
+      );
+      expect(server!.calls.filter((c) => c.path === "/op/exec.run")).toHaveLength(1);
+      if (state === "refused") {
+        expect(lines.join("\n")).toContain("Login ended");
+        expect(lines.join("\n")).not.toContain("asks wait");
+        expect(code).toBe(255);
+      } else {
+        expect(code).toBe(state === "pending" ? 3 : 255);
+        expect(lines.join("\n")).toContain(state === "pending" ? "asks wait" : state);
+      }
+    });
+  }
+  it("warns about a discarded pipe before sending again and survives a lost read", async () => {
+    let sends = 0,
+      reads = 0,
+      warnedBeforeRetry = false;
+    const machine = fakeMachine(() => ({
+      ready: (s) => s.send({ channel: "exit", stream: 0, code: 0, signal: null }),
+    }));
+    const input = vi.fn(() => chunks(Buffer.from("pipe")));
+    const code = await cli(
+      ["run", "box", "--", "cat"],
+      (call) => {
+        if (call.path === "/op/ask.read") {
+          reads++;
+          return reads === 2 ? { drop: true, json: null } : status(reads < 3 ? "pending" : "approved");
+        }
+        if (++sends === 1) return { ...request, json: { ...request.json, withoutInput: true } };
+        expect(call.input).toMatchObject({ stdin: false });
+        expect(call.input).not.toHaveProperty("stdinByDefault");
+        warnedBeforeRetry = lines.join("\n").includes("no input");
+        const grant = machine.grant(call);
+        (grant.json as { data: Record<string, unknown> }).data["stdin"] = false;
+        return grant;
+      },
+      machine,
+      { input, sleep: async () => {} },
+    );
+    expect(code).toBe(0);
+    expect(input).not.toHaveBeenCalled();
+    expect(lines.join("\n")).toContain("Still trying");
+    expect(lines.join("\n")).toContain("no input");
+    expect(warnedBeforeRetry).toBe(true);
+  });
+  it("does not use a legacy streaming grant for a file", async () => {
+    writeFileSync(join(dir, "example"), "content");
+    const machine = fakeMachine(echoJob(0));
+    const code = await cli(
+      ["run", "box", "--stdin-file", "example", "--", "cat"],
+      (call) => {
+        const { input: _ignored, ...legacy } = call.input as Record<string, unknown>;
+        return machine.grant({ ...call, input: legacy });
+      },
+      machine,
+    );
+    expect({ code, sessions: machine.sessions.length, output: Buffer.concat(stdout).toString() }).toEqual({
+      code: 255,
+      sessions: 0,
+      output: "",
+    });
+  });
+});
+
+it.each(
+  ["--stdin", "--stdin-file=missing"].flatMap((input) =>
+    ["--detach", "--json", "--sync", "--no-stdin"].map((flag) => [input, flag]),
+  ),
+)("refuses %s with %s", async (input, flag) => {
+  const code = await cli(["run", "box", input!, flag!, "--", "cat"], () => ask("unexpected"), null);
+  expect({ code, sent: Boolean(op("exec.run")) }).toEqual({ code: EXIT.usage, sent: false });
+});

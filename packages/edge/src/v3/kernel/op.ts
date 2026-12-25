@@ -372,6 +372,8 @@ export interface Caller {
    * it commits, because an owner can give the Member to another login meanwhile. Missing for kitshn's own calls.
    */
   readonly current?: () => boolean;
+  /** kitshn itself sends the call of this request. It runs on exactly that request, and never on another share. */
+  readonly onlyOn?: string;
   /**
    * The client id with which a machine, or an agent that it attests, signed in this request. A Pass of the request
    * names it (`storePass`). Missing for every other login and for kitshn's own calls.
@@ -628,6 +630,10 @@ export interface OpOutcome {
         readonly ok: false;
         readonly askId: AskId;
         readonly identityRequest: true;
+        /** The last approval starts the call, so nobody has to send it again. */
+        readonly startsItself?: true;
+        /** The client offered input only because it always does, and the command will get none. */
+        readonly withoutInput?: true;
         readonly continuation?: string;
         readonly requestRecovery?: "unavailable";
       };
@@ -1781,9 +1787,9 @@ export function severalOf(
   if (command?.legacyAsk() || notAsked(op)) return null;
   const isMissing = (rule: Rule) => rule.verdict === "refuse" && rule.reason === "missing";
   // A command shows the same page for one approver as for several. What stays with the ordinary Ask: a request that
-  // exists, a command that its approval starts (K-1780), and a passkey that only a login of the page could renew.
+  // exists, and a passkey that only a login of the page could renew.
   const oneAsks = (call: SeveralCall, rule: Rule) => {
-    if (rule.verdict !== "ask" || !call.command || call.run || ordinaryWaits(sql, caller, call)) return null;
+    if (rule.verdict !== "ask" || !call.command || ordinaryWaits(sql, caller, call)) return null;
     const asker = { caller: caller.memberId, passkey: false, requirements: call.requirements };
     return login || evaluateRule(graph, asker, Date.now()).verdict === "ask" ? combined?.("any") : null;
   };

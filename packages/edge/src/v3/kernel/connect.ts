@@ -88,6 +88,7 @@ import {
   BundleFiles,
   EnvNames,
   speaksBundleFiles,
+  speaksExactInput,
   type PolicyView,
   decodeDaemonMessage,
   decodeUpgradeMessage,
@@ -950,6 +951,11 @@ export class ConnectBridge {
         return a.phase === "v3" && speaksIdentityProjection(a.protocol ?? "");
     }
     return null;
+  }
+
+  /** Whether the daemon of a place checks an input before it starts a command. */
+  checksInput(placeId: CardId): boolean {
+    return speaksExactInput(this.socketOf(placeId)?.attachment.protocol ?? "");
   }
 
   /** K-638: the OS user that the connected daemon of the place runs as, or null. */

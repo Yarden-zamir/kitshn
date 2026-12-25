@@ -42,7 +42,7 @@ import { askNames, heardNow, targetText } from "./ask-names.ts";
 import { heardAs, versionChanged } from "./ask-state.ts";
 import { siteState } from "./release-store.ts";
 import { newerRun } from "./first-deploy.ts";
-import type { Basis } from "./passes.ts";
+import { provenBy, type Basis } from "./passes.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { hasStart } from "./starts.ts";
 import { endRestart, oweRestart, restartOf, runState, type Run } from "./run-restarts.ts";
@@ -196,7 +196,8 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
     ...(hooks.browser ? { browser: hooks.browser } : {}),
     source: () => operationSource(hooks),
     stage(change) {
-      const run = change.ready ? stored(change.requestId)?.run : undefined;
+      const saved = change.ready ? stored(change.requestId) : undefined;
+      const run = saved?.run ?? (saved?.start && { ...saved.start, caller: saved.identity });
       if (run) oweRestart(s.sql, change.requestId, run, s.now());
       return hooks.stage(change);
     },
@@ -279,8 +280,8 @@ export type SeveralCall = Describing & {
   readonly reads?: (() => { readonly revision: string; readonly sources: string }) | undefined;
   /** Only the person who calls is asked, to verify: `Projection.window`. */
   readonly window?: true;
-  /** The call that its one approval starts by itself. Several approvals start nothing: the caller sends it again. */
-  readonly run?: object | undefined;
+  /** The command that starts by itself after the last approval. */
+  readonly run?: { readonly op: string; readonly input: unknown } | undefined;
   /** The app of a deploy. */
   readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
 };
@@ -349,6 +350,9 @@ export function gateSeveral(
       ...(deploys?.place ? { place: deploys.place } : {}),
     },
     ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),
+    ...(call.run
+      ? { start: { op: call.run.op, input: call.run.input, provenBy: provenBy(graph, caller.memberId) } }
+      : {}),
     ...(call.window ? { window: call.window } : {}),
     // Only for a command: its page cannot say what it is for.
     ...(call.command && caller.ask?.intent ? { intent: caller.ask.intent } : {}),
@@ -422,6 +426,7 @@ export function gateSeveral(
         result: {
           ok: false,
           identityRequest: true,
+          ...(projection.start ? { startsItself: true as const } : {}),
           askId: id as AskId,
           ...(outcome.continuation ? { continuation: outcome.continuation } : {}),
         },
@@ -485,6 +490,7 @@ export function deployRequests(hooks: OperationHooks) {
     holds: (id: string, at = sessions.now(), goesOnPaused = false) =>
       requestMaintenance(sessions, operationKernel({ ...hooks, goesOnPaused })).holds(id, at),
     confirm: (id: string) => requests().confirm(id),
+    end: (id: string) => sessions.store.transactionSync(() => requests().stale(id)),
   };
 }
 export type DeployRequests = ReturnType<typeof deployRequests>;
@@ -561,14 +567,19 @@ function howItRan(sql: SqlStorage, id: string): NonNullable<RequestView["ran"]> 
 }
 
 /** The command of a request as its page shows it, why the caller asks, and how it ended. */
-export function requestCommand(sql: SqlStorage, id: string): Pick<RequestView, "command" | "intent" | "ran"> {
+export function requestCommand(
+  sql: SqlStorage,
+  id: string,
+): Pick<RequestView, "command" | "intent" | "ran" | "why"> {
   const stored = operationReference(sql, id);
   const { covers: _, ...command } = stored?.review.spec.command ?? { covers: "" };
-  const ran = stored?.job ? howItRan(sql, stored.job) : null;
+  const restart = stored?.start && !stored.job ? restartOf(sql, id) : undefined;
+  const ran = stored?.job ? howItRan(sql, stored.job) : restart ? (restart.due ? "starts" : "refused") : null;
   return {
     ...("argv" in command ? { command } : {}),
     ...(stored?.intent ? { intent: stored.intent } : {}),
     ...(ran ? { ran } : {}),
+    ...(restart?.why ? { why: restart.why } : {}),
   };
 }
 
@@ -593,7 +604,26 @@ export async function requestStatus(
   if (!view) return null;
   const { op, text, effects, expiresAt } = view;
   const graph = loadGraph(sessions.sql);
-  const [state, next, nextAction] = STATUS[view.state];
+  const { start, job } = operationReference(sessions.sql, id)!;
+  const ran = job === undefined ? null : getJob(sessions.sql, job);
+  const [state, next, nextAction]: (typeof STATUS)[RequestView["state"]] =
+    // After its hour, only the caller can still start it.
+    start &&
+    (view.state === "pending" || (view.state === "ready" && restartOf(sessions.sql, id)?.due !== undefined))
+      ? [
+          STATUS[view.state][0],
+          (view.state === "ready"
+            ? "Everybody approved. kitshn starts it"
+            : "Waiting for approval. The last one starts it") + " by itself, so do not send it again.",
+          { kind: "wait", onApproval: "startJob" },
+        ]
+      : ran?.cardId
+        ? [
+            "approved",
+            RAN[howItRan(sessions.sql, ran.id) ?? "unsure"],
+            { kind: "followJob", cardId: ran.cardId as CardId, jobId: ran.id },
+          ]
+        : STATUS[view.state];
   const byName = view.rows.map(({ label }) => label).join(" and ");
   return {
     askId: id as AskId,
@@ -611,13 +641,25 @@ export async function requestStatus(
     effects,
     review: null,
     grants: null,
-    job: null,
+    job: job ?? null,
     used: view.state === "consumed",
     next,
     nextAction: viewer === view.caller || state === "pending" ? nextAction : { kind: "returnToClient" },
   };
 }
 type Status = OpOutput<"ask.read">;
+const RAN: Record<NonNullable<RequestView["ran"]>, string> = {
+  waits: "Everybody approved. The one who asked has not started it yet.",
+  starts: "Everybody approved. kitshn starts it now.",
+  runs: "It runs. Its Job says how it goes.",
+  well: "It ran and ended without an error.",
+  badly: "It ran and ended with an error. Its Job says more.",
+  stopped: "It ran until somebody stopped it.",
+  unused: "The one who asked never started it. The next call asks again.",
+  refused: "It could not start. The next call asks again.",
+  lost: "It started, but kitshn lost track of it. Look at its Job before you send it again.",
+  unsure: "It is not known whether it started. Look at its Job before you send it again.",
+};
 const closed = (state: "denied" | "cancelled" | "stale" | "expired" | "consumed") =>
   refusalSentence({ reason: "request-closed", state });
 const STATUS: Record<

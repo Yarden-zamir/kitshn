@@ -1,5 +1,6 @@
 import {
   commandLines,
+  visibleText,
   wantWords,
   type RequestAction,
   type RequestResponse,
@@ -57,13 +58,13 @@ const outcomes = {
 };
 const ends: Record<NonNullable<RequestView["ran"]>, string> = {
   waits: "Everybody approved. It waits for the one who asked to start it.",
-  starts: "Everybody approved. It starts now.",
+  starts: "Everybody approved. kitshn starts it now.",
   runs: "Everybody approved. It runs now.",
   well: "It ran and ended without an error.",
   badly: "It ran and ended with an error.",
   stopped: "It ran until somebody stopped it.",
   unused: "Everybody approved, but the one who asked never started it.",
-  refused: "Everybody approved, but it could not start. The next call asks again.",
+  refused: "Everybody approved, but it could not start.",
   lost: "It started, but kitshn lost track of it. It is not known how it ended.",
   unsure: "It is not known whether it started. Look at the Jobs before anybody sends it again.",
 };
@@ -114,15 +115,22 @@ export function RequestTitle({ request }: { readonly request: RequestView }) {
   );
 }
 
-/** The start of a command in the title. The page shows all of it below. */
-function CommandTitle({ argv, on }: { readonly argv: readonly string[]; readonly on: string }) {
+/** The start of a command in the title, or the name of an `http` Action. The page shows all of it below. */
+function CommandTitle(props: { readonly command: NonNullable<RequestView["command"]>; readonly on: string }) {
+  const { argv, http, facts } = props.command;
+  const on = <RequestText value={props.on} />;
+  const action = http && facts.find(({ label }) => label === "Action")?.value;
+  // A name takes the lines that it needs. Only a command is cut.
+  if (action)
+    return (
+      <>
+        Run <bdi>{visibleText(action)}</bdi> for {on}
+      </>
+    );
   return (
     <span className="command-title">
       Run <span className="mono">{commandLines(argv)[0]}</span>
-      <span>
-        {" "}
-        on <RequestText value={on} />
-      </span>
+      <span> on {on}</span>
     </span>
   );
 }
@@ -206,7 +214,12 @@ function Review(props: RequestPromptProps) {
       ? request.run
         ? runText(request.run)
         : request.ran
-          ? ends[request.ran]
+          ? [
+              request.why && request.ran === "starts" ? "It could not start yet." : ends[request.ran],
+              request.why ?? (request.ran === "refused" ? "The next call asks again." : undefined),
+            ]
+              .filter(Boolean)
+              .join(" ")
           : outcomes[request.state]
       : now >= request.expiresAt
         ? outcomes.expired
@@ -286,7 +299,7 @@ function Review(props: RequestPromptProps) {
       onClose={text ? undefined : onClose}
       title={
         request.command ? (
-          <CommandTitle argv={request.command.argv} on={namesOf(request).target} />
+          <CommandTitle command={request.command} on={namesOf(request).target} />
         ) : sent.headline === null ? (
           <RequestTitle request={request} />
         ) : (
@@ -352,7 +365,9 @@ function Review(props: RequestPromptProps) {
                   )}
                   {props.onMap &&
                     request.ran &&
+                    request.ran !== "starts" &&
                     request.ran !== "waits" &&
+                    !request.why &&
                     !request.target.startsWith("room:") && (
                       <a
                         className="btn"

@@ -200,13 +200,13 @@ import { answerableAsks, askState, callerAsks, endOf } from "./ask-state.ts";
 import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "./secrets.ts";
 import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
-import { actionsOf, deployOf, endJob, isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
+import { ANOTHER_SHARE, actionsOf, deployOf, endJob, isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
 import { isStatsOp, seesCard } from "./stats.ts";
 import { nextCheck, runsOfChecks, tellGitHub } from "./commit-checks.ts";
 import { EventEngine, EventError, LEASE_MS, type EndedDelivery } from "./pubsub.ts";
 import { eventInput } from "@kitshn/core/subscription-rules";
 import { isMachineEventOp, opHandlerOutcome, subscriberCaller } from "./event-ops.ts";
-import { prunePasses, redeemPass, type StoreEnv } from "./passes.ts";
+import { prunePasses, redeemPass, type StoreEnv, provenBy } from "./passes.ts";
 import { isPasskeyCliPath, nextPasskeyCliExpiry, passkeyCliRoute, sweepPasskeyCli } from "./passkey-cli.ts";
 import {
   passHash,
@@ -413,7 +413,15 @@ import {
   type IntrospectSource,
 } from "./introspect.ts";
 import { newerRequest } from "./first-deploy.ts";
-import { awaitsCall, nextRestart, restartOf, runRestarts } from "./run-restarts.ts";
+import {
+  awaitsCall,
+  hastenCommands,
+  nextRestart,
+  NotStarted,
+  restartOf,
+  runRestarts,
+  type CommandCall,
+} from "./run-restarts.ts";
 import { awaitsRetry } from "../requests/lifecycle.ts";
 import {
   dispatchWorkflow,
@@ -2132,6 +2140,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       stopJob: (placeId, jobId) => bridge.stopJob(placeId, jobId),
       jobOutput: (placeId, jobId, from, maxBytes) => bridge.jobOutput(placeId, jobId, from, maxBytes),
       osUser: (placeId) => bridge.osUser(placeId),
+      checksInput: (placeId) => bridge.checksInput(placeId),
       update: (placeId) => bridge.update(placeId, Date.now()),
       closeForUpdate: (placeId, jobIds) => bridge.closeForUpdate(placeId, jobIds),
       inject: (caller, stores) => this.injectStores(caller, stores),
@@ -3041,6 +3050,75 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
+   * Sends the call of a request again, with the login that asked. Its approvals and its Job commit together, so a second
+   * try after a lost answer starts nothing.
+   */
+  private commandRun({ op, input, caller, provenBy: asked }: CommandCall, request: string): WorkflowRun {
+    const start = async () => {
+      const combined = this.combined("any");
+      if (!combined) throw new NotStarted("Combined approvals are off.");
+      const { sessions, bindings } = combined.runtime;
+      await sessions.preparePlanning();
+      const by = sessions.sql
+        .exec<{ login: string | null }>(
+          "SELECT json_extract(frozen,'$.startedBy.login') AS login FROM request_parents WHERE id=?",
+          request,
+        )
+        .toArray()[0]?.login;
+      const actor = () => {
+        try {
+          const live = by && sessions.liveLogin(by);
+          return live ? sessions.current(live.id) : null;
+        } catch {
+          return null;
+        }
+      };
+      const session = by ? actor() : null;
+      // The login of a person, or the token or computer of anybody else.
+      const proven = () =>
+        provenBy(loadGraph(sessions.sql), caller.memberId) === asked && (!by || actor() !== null);
+      const end = (why: string) => {
+        this.deployRequests("any")?.end(request);
+        return new NotStarted(why, true);
+      };
+      if (!proven()) throw end("The login that asked has ended. Somebody has to ask again.");
+      const until = restartOf(sessions.sql, request)?.until ?? 0;
+      const as: Caller = {
+        ...caller,
+        passkey: false,
+        plugin: null,
+        ask: NO_ASK_HINT,
+        // Each check before the start takes time, and the hour can end meanwhile.
+        current: () => Date.now() < until && proven(),
+        onlyOn: request,
+      };
+      // It finds the one open request of exactly this caller and call. If something changed, it ends that one and asks anew.
+      const identity = session ? operationRequest(sessions, bindings.runtime!, session) : undefined;
+      if (!awaitsRetry(sessions.sql, request, Date.now())) throw new NotStarted("Its request ended.", true);
+      const { result, events } = await this.runOperation(as, op, input, null, undefined, identity);
+      this.publish(events);
+      if (result.ok || ("error" in result && result.error.unconfirmed)) return true;
+      if ("askId" in result)
+        throw new NotStarted(
+          result.askId === request
+            ? "Somebody has to verify again. Then it starts."
+            : "Something changed, so a new request waits for approval.",
+          true,
+        );
+      if (result.error.message === ANOTHER_SHARE) throw end(ANOTHER_SHARE);
+      throw new NotStarted(
+        result.error.code === "offline"
+          ? "Its machine is offline. It starts when the machine is back, for up to an hour."
+          : result.error.message,
+      );
+    };
+    return {
+      read: async () => ({ attempt: 0, ended: true, succeeded: false, conclusion: null }),
+      start,
+      cancel: async () => {},
+    };
+  }
+  /**
    * Starts the workflow runs again that wait for it, after an approval and at each due time (run-restarts.ts). It
    * never throws, and the page of a request that is open reads it again when the state of its run changes.
    */
@@ -3059,7 +3137,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           const spec = decodeSpec(ask.spec);
           return awaitsCall(ask, spec, Date.now()) ? { lasting: spec.answer?.duration !== "once" } : null;
         },
-        workflowRun: ({ repoId, runId }) => this.workflowRun(repoId, runId),
+        workflowRun: (run, request) =>
+          "op" in run ? this.commandRun(run, request) : this.workflowRun(run.repoId, run.runId),
         changed: (request) => {
           const ask = store.getAsk(sql, request);
           if (!ask) return invalidate(this.ctx, this.identityRuntime());
@@ -4917,6 +4996,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * of at their next retry. No other site wakes.
    */
   private machineCameOnline(placeId: CardId): void {
+    if (hastenCommands(this.ctx.storage.sql, Date.now())) this.restartRuns();
     // The `wake` Actions of the machine's cards run each time it connects again.
     this.ctx.waitUntil(
       runTriggers(this.scheduleDeps(), placeId, "wake", Date.now()).catch((error: unknown) => {

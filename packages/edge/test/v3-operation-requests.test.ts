@@ -1253,7 +1253,13 @@ function machine({ sql, hooks, run, allow, action }: Awaited<ReturnType<typeof s
   store.putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
   const by = (id: string) => ({ kind: "approval", memberId: member(id), self: true }) as const;
   allow("sam", by("owner"), by("rita"));
-  const state = { online: true, lost: false, started: [] as { env?: object }[], onInject: () => {} };
+  const state = {
+    online: true,
+    lost: false,
+    checks: true,
+    started: [] as { env?: object }[],
+    onInject: () => {},
+  };
   const exec = {
     zone: "example.com",
     host: "home.example.com",
@@ -1264,6 +1270,7 @@ function machine({ sql, hooks, run, allow, action }: Awaited<ReturnType<typeof s
       return { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
     },
     osUser: () => "shop",
+    checksInput: () => state.checks,
     inject: async () => {
       state.onInject();
       return { values: { STRIPE_KEY: "x" }, secretKeys: ["STRIPE_KEY"] };
@@ -1383,6 +1390,8 @@ test("the request shows the command alone, and no value of a variable or a key",
       { label: "Every key of keys", value: "STRIPE_KEY (not shown: what they hold when it runs counts)" },
       { label: "What it runs", value: "programs and scripts as they are at that moment" },
       { label: "Goes on", value: "when the one who asked is gone" },
+      { label: "Starts", value: "when the one who asked sends it again" },
+      { label: "Input", value: "none" },
     ],
     variables: ["DATABASE_URL"],
     input: "none",
@@ -1505,6 +1514,132 @@ test("only a command inside of an app says that the version of the app pins what
   expect(await runs("web")).toBe("programs and scripts as this version of the app holds them");
 });
 
+test("a command that waits gets no input that nobody asked for", async (f) => {
+  const { call, approve } = machine(f);
+  const key = "a".repeat(43);
+  const session = (more: object, id: string) => call({ detach: false, key, stdin: true, ...more }, id);
+  const offered = { stdinByDefault: "drop" };
+  // A file would be lost, so nobody is asked.
+  expect(await session({ stdinByDefault: "refuse" }, "file")).toMatchObject({
+    ok: false,
+    error: { message: expect.stringContaining("--stdin-file <path>") },
+  });
+  expect(f.count("request_parents")).toBe(0);
+  const asked = await session(offered, "one");
+  // The client says so before anybody waits.
+  expect(asked).toMatchObject({ withoutInput: true });
+  const id = pending(asked);
+  expect(requestCommand(f.sql, id).command?.input).toBe("none");
+  expect(requestCommand(f.sql, id).command?.facts).toContainEqual({ label: "Input", value: "none" });
+  approve(id, "owner", "rita");
+  // The client learns that it sends nothing.
+  expect(await session(offered, "two")).toMatchObject({ ok: true, data: { kind: "session", stdin: false } });
+  const stdin = f.sql.exec("SELECT json_extract(spec,'$.stdin') AS stdin FROM passes").one()["stdin"];
+  expect(stdin).toBe(0);
+  // Somebody asked for it, so the page says so.
+  const typed = pending(await session({}, "three"));
+  expect(typed).not.toBe(id);
+  expect(requestCommand(f.sql, typed).command?.input).toBe("typed");
+});
+
+test("a file as input shows its size and digest, and another one asks again", async (f) => {
+  const { call, approve, state } = machine(f);
+  const file = (sha256: string) => ({
+    detach: false,
+    key: "a".repeat(43),
+    stdin: true,
+    input: { bytes: 3, sha256: sha256.repeat(64) },
+  });
+  // An older machine would start the command with whatever arrives, so nobody is asked.
+  state.checks = false;
+  expect(await call(file("a"), "old")).toMatchObject({
+    ok: false,
+    error: { message: expect.stringContaining("Update kitshn on it") },
+  });
+  expect(f.count("request_parents")).toBe(0);
+  state.checks = true;
+  const id = pending(await call(file("a"), "one"));
+  expect(requestCommand(f.sql, id).command?.input).toEqual({ bytes: 3, sha256: "a".repeat(64) });
+  approve(id, "owner", "rita");
+  expect(pending(await call(file("b"), "two"))).not.toBe(id);
+  expect(await call(file("a"), "three")).toMatchObject({ ok: true, data: { kind: "session" } });
+  // The machine gets what it has to compare.
+  const spec = JSON.parse(f.sql.exec<{ spec: string }>("SELECT spec FROM passes").one().spec) as object;
+  expect(spec).toMatchObject({ stdin: true, input: { bytes: 3, sha256: "a".repeat(64) } });
+});
+
+test("a command that needs no approval gets its input as before", async (f) => {
+  const { exec } = machine(f);
+  const answer = await f.run("owner", { exec, combined: () => deployRequests(f.hooks) }, {}, "exec.run", {
+    cardId: "studio",
+    argv: ["cat"],
+    key: "a".repeat(43),
+    stdin: true,
+    stdinByDefault: "refuse",
+  });
+  expect(answer).toMatchObject({ ok: true, data: { kind: "session" } });
+  expect((answer as { data: object }).data).not.toHaveProperty("stdin");
+  expect(f.sql.exec("SELECT json_extract(spec,'$.stdin') AS stdin FROM passes").one()["stdin"]).toBe(1);
+});
+
+test("the page of an http Action shows its call, and another body asks again", async (f) => {
+  const { approve } = machine(f);
+  const bell = (body: string) =>
+    store.putCard(
+      f.sql,
+      card("bell", {
+        roomId: "garden",
+        capabilities: {
+          actions: {
+            ring: {
+              kind: "http",
+              title: "Ring the bell",
+              level: "control",
+              method: "POST",
+              url: "https://bell.example.org/ring",
+              headers: { "x-loud": "yes" },
+              body,
+            },
+          },
+        },
+      }),
+    );
+  bell("one");
+  const calls: unknown[] = [];
+  const httpActions = {
+    reserved: () => ({ hosts: [], zones: [] }),
+    holds: async () => deployRequests(f.hooks).holds,
+    fetch: async (...sent: unknown[]) => {
+      calls.push(sent);
+      return new Response("ok");
+    },
+  } as never;
+  const act = () =>
+    f.run("sam", { httpActions, requestId: "ring" }, {}, "action.run", { cardId: "bell", action: "ring" });
+  const id = pending(await act());
+  expect(requestCommand(f.sql, id).command).toEqual({
+    argv: ["POST", "https://bell.example.org/ring"],
+    http: true,
+    facts: [
+      { label: "Action", value: "Ring the bell" },
+      { label: "Who calls", value: "kitshn itself, not a machine" },
+      { label: "Headers", value: "x-loud (their values are not shown)" },
+      { label: "Sends a text", value: "a template of 3 characters, not shown" },
+      { label: "Stops after", value: "15 seconds" },
+    ],
+    variables: [],
+    input: "none",
+  });
+  approve(id, "owner", "rita");
+  // As long as before, so the page looks the same. The approval still covers it.
+  bell("two");
+  const next = pending(await act());
+  expect(next).not.toBe(id);
+  approve(next, "owner", "rita");
+  expect(await act()).toMatchObject({ ok: true });
+  expect(calls).toHaveLength(1);
+});
+
 test("nobody is asked for a command on a machine that is offline", async (f) => {
   const { state, call } = machine(f);
   state.online = false;
@@ -1553,9 +1688,10 @@ test("each input of a command changes what its request shows", async ({ sql }) =
     timeoutMs: 5000,
     detach: true,
     notify: true,
+    input: { bytes: 3, sha256: "0".repeat(64) },
   };
   // The card is the machine of the page. The key belongs to one Session, and its Pass binds it.
-  const elsewhere = ["cardId", "key"];
+  const elsewhere = ["cardId", "key", "stdinByDefault"];
   for (const op of ["exec.run", "action.run"] as const)
     for (const field of Object.keys(execOps[op].input.fields)) {
       // An Action has these in its definition, or they are part of its command line.
@@ -1567,11 +1703,11 @@ test("each input of a command changes what its request shows", async ({ sql }) =
     }
 });
 
-async function approvedSession(f: Awaited<ReturnType<typeof setup>>) {
+async function approvedSession(f: Awaited<ReturnType<typeof setup>>, extra: object = {}) {
   const { exec, call, approve } = machine(f);
   const pair = await newSessionKey();
   const key = await jwkThumbprint(await exportSessionJwk(pair.publicKey));
-  const send = () => call({ key, detach: false, secrets: [] });
+  const send = () => call({ key, detach: false, secrets: [], ...extra });
   const id = pending(await send());
   approve(id, "owner", "rita");
   const result = await send();
@@ -1580,12 +1716,19 @@ async function approvedSession(f: Awaited<ReturnType<typeof setup>>) {
   const { jobId, placeId, pass: passId } = grant;
   const nonce = "local-test";
   const proof = await proveSession(pair, { jobId, placeId, passId, nonce });
-  const redeem = () =>
-    redeemPass(f.storage, placeId, { passId, nonce, proof }, now, {
-      inject: exec.inject,
-      holds: exec.holds,
-      goesOn: async () => () => false,
-    });
+  const redeem = (protocol = "") =>
+    redeemPass(
+      f.storage,
+      placeId,
+      { passId, nonce, proof },
+      now,
+      {
+        inject: exec.inject,
+        holds: exec.holds,
+        goesOn: async () => () => false,
+      },
+      protocol,
+    );
   return { id, jobId, placeId, redeem };
 }
 
@@ -2044,4 +2187,14 @@ test("redeeming the Pass is not a start report", async (f) => {
   expect(requestCommand(f.sql, id).ran).toBe("starts");
   startedJob(f.sql, jobId);
   expect(requestCommand(f.sql, id).ran).toBe("runs");
+});
+
+test("checks the version of the machine when the Session opens, not only when somebody asked", async (f) => {
+  const { redeem } = await approvedSession(f, { stdin: true, input: { bytes: 0, sha256: "0".repeat(64) } });
+  for (const version of ["4.19.0", "4.20.0"])
+    expect(await redeem(version)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("Update kitshn"),
+    });
+  expect(await redeem("4.21.0")).toMatchObject({ ok: true });
 });

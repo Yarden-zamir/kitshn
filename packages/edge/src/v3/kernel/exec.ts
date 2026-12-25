@@ -100,7 +100,7 @@ import {
 } from "./op.ts";
 import { inputsOf } from "./ask-names.ts";
 import { linkJob, requestCommand } from "./operation-requests.ts";
-import { commandPage, stillCovered, type ShownCommand } from "./command-page.ts";
+import { commandPage, httpPage, stillCovered, type ShownCommand } from "./command-page.ts";
 import {
   preparePass,
   processEnv,
@@ -109,6 +109,7 @@ import {
   type PreparedPass,
   type Basis,
   OWN_SHARES,
+  EXACT_INPUT_UPDATE,
   type Holds,
   type RedeemDeps,
   type SessionHosts,
@@ -126,7 +127,10 @@ export const SSH_CERT_TTL_MS = 5 * 60_000;
 /** An SSH certificate starts this much before its signing, so a machine clock that runs a little behind takes it. */
 const SSH_CLOCK_SKEW_MS = 60_000;
 /** The input fields that each call sends anew, which an approval does not bind (K-1714). */
-const PER_CALL_FIELDS = ["key", "sshPublicKey"];
+const PER_CALL_FIELDS = ["key", "sshPublicKey", "stdinByDefault"];
+
+/** The call has to wait for approvals, and its client offers input only because it always does. */
+class WithoutInput extends Error {}
 /** The newest Jobs that `jobs.list` answers. */
 export const JOBS_LIST_MAX = 50;
 
@@ -151,6 +155,8 @@ export interface ExecRuntime extends SessionHosts, Pick<RedeemDeps, "inject" | "
   ) => Promise<unknown>;
   /** K-638: the OS user of the daemon of a place, the only principal of `exec.ssh`; null when it reported none. */
   readonly osUser: (placeId: CardId) => string | null;
+  /** Whether the machine checks an input before it starts a command (`speaksExactInput`). */
+  readonly checksInput: (placeId: CardId) => boolean;
   /** Why the machine still runs an older version, or null. */
   readonly update: (placeId: CardId) => MachineUpdate | null;
   /** Closes what "Update now" names. False: the machine is offline. */
@@ -449,7 +455,7 @@ interface Plan {
     /** What it runs on. */
     basis: Basis,
   ) => void;
-  /** The command and all that decides how it runs, as a page shows it. An `http` Action has none. */
+  /** The command, or the call of an `http` Action, and all that decides how it runs, as a page shows it. */
   readonly command?: (names: AskNames) => ShownCommand;
   /** After the write: what the call answers. It may wait for the daemon. */
   readonly finish: () => Promise<unknown>;
@@ -467,11 +473,34 @@ export interface ApprovedRun {
   readonly preview: boolean;
 }
 
+/** What kitshn starts by itself runs once, because it uses up its request. Another share has nothing to use up. */
+export const ANOTHER_SHARE =
+  "The one who asked has another share now, so the approvals do not count. They have to send it again.";
+
+/** One exec call. Under approvals it gets only the input that somebody asked for, so the page warns only then. */
+export async function runExec(...call: Parameters<typeof runOnce>): Promise<OpOutcome> {
+  try {
+    return await runOnce(...call);
+  } catch (error) {
+    if (!(error instanceof WithoutInput)) throw error;
+    const [storage, caller, name, rawInput, ...rest] = call;
+    if ((rawInput as ExecOpInput<"exec.run">).stdinByDefault === "refuse")
+      throw invalid(
+        "This command needs approvals, and then it gets no input by itself, so your file would be lost. Nobody was asked. Send the file with --stdin-file <path> instead of <.",
+      );
+    const outcome = await runOnce(storage, caller, name, { ...(rawInput as object), stdin: false }, ...rest);
+    const { result } = outcome;
+    return !result.ok && "askId" in result && "identityRequest" in result
+      ? { ...outcome, result: { ...result, withoutInput: true } }
+      : outcome;
+  }
+}
+
 /**
  * Runs one exec op. With `approved`, `ask.answer` starts the detached Job of an approved Ask (K-1780): the Ask is decided
  * and used already, so only a refusal of the rule, or a call that no longer gives the binding of the Ask, stops it.
  */
-export async function runExec(
+async function runOnce(
   storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
   caller: Caller,
   name: string,
@@ -485,6 +514,8 @@ export async function runExec(
   } | null = null,
 ): Promise<OpOutcome> {
   const sql = storage.sql;
+  const offered =
+    isRecord(rawInput) && rawInput["stdinByDefault"] !== undefined && rawInput["stdin"] === true;
   const plan = planOf(sql, loadGraph(sql), caller, name, rawInput, now, plugins);
   // Each call sends its own Session key and SSH key: the Pass binds them, the approval does not.
   const bound = withoutFields(plan.bound, PER_CALL_FIELDS);
@@ -547,7 +578,12 @@ export async function runExec(
       now,
       // A private Session binds its per-call key in the Pass, outside the Ask.
       plan.session === null ? command : undefined,
-      several && ((call, rule) => several({ ...call, beforeAsk: () => plan.check() }, rule)),
+      several &&
+        ((call, rule) => {
+          const combined = plugins.identityRequest?.enabled() || plugins.combined?.("any");
+          if (offered && combined) throw new WithoutInput();
+          return several({ ...call, beforeAsk: () => plan.check() }, rule);
+        }),
     );
     if (answer.kind === "ask") return answer.outcome;
     gated = answer;
@@ -559,6 +595,10 @@ export async function runExec(
     : gated?.id
       ? { kind: "request", id: gated.id }
       : OWN_SHARES;
+  if (caller.onlyOn !== undefined) {
+    if (gated?.id !== caller.onlyOn) throw new OpFailure("refused", ANOTHER_SHARE);
+    if (caller.current?.() === false) throw refused({ reason: "request-closed", state: "expired" });
+  }
   storage.transactionSync(() => {
     gated?.use(now);
     command?.dispatch(gated?.id ?? undefined);
@@ -648,6 +688,7 @@ function planOf(
           env: { ...input.env },
           tty: false,
           stdin: input.stdin,
+          ...(input.input ? { input: input.input } : {}),
         },
         options: input,
         requirements,
@@ -1077,6 +1118,7 @@ function actionPlan(
       env: {},
       tty: false,
       stdin: input.stdin,
+      ...(input.input ? { input: input.input } : {}),
     },
     options: input,
     notify: notifyOf(requested.notify, action.notify),
@@ -1097,6 +1139,7 @@ function actionPlan(
       // A command in a running app sees what the app sees.
       inherits: runsAt.service !== null || runsAt.supervised,
       app: card.id,
+      action: { name: actionName, title: action.title },
       limit: action.timeoutMs,
       notify: notifyOf(requested.notify, action.notify),
     }),
@@ -1146,6 +1189,7 @@ function httpActionPlan(
     lowersAccess: false,
     runsOnApproval: null,
     session: null,
+    command: httpPage(sql, card.id, actionName, action, notifyOf(requested.notify, action.notify)),
     check: () => {},
     write: (_pass, basis) => {
       run = startHttpAction({
@@ -1391,7 +1435,7 @@ const notifies = (sql: SqlStorage, caller: MemberId, notify: ActionNotify | unde
 /** Who a Job runs as. A scheduled run has no request, so it has no Ask hint or plugin. */
 type JobCaller = Pick<
   Caller,
-  "memberId" | "machineClient" | "passkey" | "preview" | "cause" | "siteAction"
+  "memberId" | "machineClient" | "passkey" | "preview" | "cause" | "siteAction" | "current"
 > & {
   readonly commandId?: string;
 };
@@ -1415,7 +1459,7 @@ function dispatchAllowed(
   holds: Holds,
 ): boolean {
   const { sql, card, requirements } = input;
-  if (pauseModeOf(sql) !== "off") return false;
+  if (pauseModeOf(sql) !== "off" || caller.current?.() === false) return false;
   const graph = loadGraph(sql);
   const fresh = graph.cards.get(card.id);
   if (!fresh || machinePlace(fresh) !== machinePlace(card)) return false;
@@ -1504,6 +1548,12 @@ function launchPlan(input: LaunchInput): Plan {
       throw invalid("This service Action is already running.");
   };
   const spec = input.spec as JobSpec;
+  if (input.spec.input) {
+    if (!options.stdin || options.wait === true || options.detach === true)
+      throw invalid("An exact input needs stdin and a Session: it goes with neither wait nor detach.");
+    // Before anybody is asked: an older machine would start the command with whatever arrives.
+    if (runtime.connected(placeId) && !runtime.checksInput(placeId)) throw invalid(EXACT_INPUT_UPDATE);
+  }
   const notify = input.notify ?? notifyOf(options.notify, undefined);
   if (options.wait !== true && options.detach !== true) {
     if (options.key === undefined) throw invalid("A Session needs key: the thumbprint of the Session key.");
@@ -1526,7 +1576,11 @@ function launchPlan(input: LaunchInput): Plan {
       ...(input.actionName === undefined ? {} : { actionName: input.actionName }),
       job: null,
       check: checkOverlap,
-      extra: async () => ({}),
+      // An older kitshn says neither, and drops the size and digest of an exact input without a word.
+      extra: async () => ({
+        ...(options.stdin ? {} : { stdin: false }),
+        ...(input.spec.input ? { checksInput: true } : {}),
+      }),
       now,
       runtime,
       publish: input.publish,

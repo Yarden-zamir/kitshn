@@ -15,6 +15,7 @@ import {
   type RequestView,
   type WireRequirement,
   execOps,
+  type Verifier,
 } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -25,9 +26,11 @@ import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { addMemberEdge, putCard, putJob, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { UnconfirmedJobRequest } from "../src/v3/kernel/exec.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { ACTION_KINDS } from "../../kitshn/src/v3/recipe.ts";
+import { endRestart, oweRestart, restartOf } from "../src/v3/kernel/run-restarts.ts";
 import { recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { revokedJobs } from "../src/v3/kernel/passes.ts";
 import { beginProjectionDrain, currentProjection } from "../src/v3/kernel/external-projection.ts";
@@ -486,7 +489,37 @@ async function fixture(state: DurableObjectState) {
     );
     return response.json<Answer>();
   };
+  /** A caller as the edge proved it, or one that kitshn makes itself, such as a button of a Site. */
+  const as = async (caller: object, name: string, input: unknown): Promise<Answer> => {
+    if ("memberId" in caller) {
+      const kernel = map as unknown as {
+        runOperation(...call: unknown[]): Promise<{ result: Answer }>;
+      };
+      const ask = { intent: null, requestedDuration: "once", labels: null, noAsk: false };
+      return (
+        await kernel.runOperation(
+          { passkey: false, preview: false, plugin: null, ask, ...caller },
+          name,
+          input,
+          null,
+        )
+      ).result;
+    }
+    const response = await map.fetch(
+      new Request(origin + "/op/" + name, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          [CALLER_HEADER]: JSON.stringify({ preview: false, passkey: false, ...caller }),
+          "x-kitshn-request-id": crypto.randomUUID(),
+        },
+        body: JSON.stringify(input),
+      }),
+    );
+    return response.json<Answer>();
+  };
   return {
+    as,
     sql,
     flags,
     workers,
@@ -550,6 +583,8 @@ async function fixture(state: DurableObjectState) {
     },
     /** kim owns kitshn instead of the owner. */
     dropOwner: () => putWire(sql, { ...plain, id: "admin", targetId: KITSHN_ROOM_ID, who: "kim" }),
+    cameOnline: (placeId: string) =>
+      (map as unknown as { machineCameOnline(placeId: string): void }).machineCameOnline(placeId),
     pause: (on: boolean) => putMeta(sql, PAUSE_MODE_KEY, on ? "pause" : "off"),
     op,
     view,
@@ -1866,9 +1901,9 @@ for (const { kind, op, input, card: capabilities, mode, how, who } of starting)
       expect(answer).toMatchObject({ ok: true });
     }
     if (who.endsWith("off")) expect(combined).toBe(false);
-    if (mode === "started" && !combined) {
-      // This approval starts the command itself.
-      expect(starts()).toBe(1);
+    if (mode === "started") {
+      // Nobody waits for a detached command, so the last approval starts it.
+      await expect.poll(starts).toBe(1);
       expect((await call()).askId).not.toBe(asked.askId);
       expect(starts()).toBe(1);
       return;
@@ -1891,6 +1926,463 @@ for (const { kind, op, input, card: capabilities, mode, how, who } of starting)
     expect((await call()).askId).not.toBe(asked.askId);
     expect(starts()).toBe(mode === "session" ? 0 : 1);
   });
+
+scenario("a detached command starts by itself once, and checks everything again", async (f) => {
+  const done = { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
+  const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);
+  const started = () => sent.mock.calls.length;
+  putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+  const call = (more: object = {}) =>
+    f.op("bot", "exec.run", { cardId: "box", argv: ["ls"], detach: true, ...more });
+
+  // One approver works as several do.
+  f.share([approval("owner")]);
+  const first = await call();
+  expect(first).toMatchObject({ identityRequest: true, startsItself: true });
+  const read = async () => (await f.op("bot", "ask.read", { askId: first.askId })).data;
+  expect(await read()).toMatchObject({
+    state: "pending",
+    next: expect.stringMatching("do not send it again"),
+    nextAction: { kind: "wait", onApproval: "startJob" },
+  });
+  await f.approve("owner", first.askId);
+  await expect.poll(started).toBe(1);
+  expect(await read()).toMatchObject({ state: "approved", nextAction: { kind: "followJob", cardId: "box" } });
+
+  // kitshn keeps no value of a variable, so the caller sends this one again.
+  const env = { env: { LEVEL: "private-value" } };
+  await f.approve("owner", (await call(env)).askId);
+  await f.settle();
+  expect(started()).toBe(1);
+  for (const table of ["request_operation_refs", "run_restarts"])
+    expect(JSON.stringify(f.sql.exec("SELECT * FROM " + table).toArray())).not.toContain("private-value");
+  expect(await call(env)).toMatchObject({ ok: true, data: { kind: "started" } });
+  expect(started()).toBe(2);
+
+  // The machine goes away before the last approval. The approvals wait for it, and the page says why.
+  f.share(TWO);
+  const [waits, late] = [(await call()).askId!, (await call({ cwd: "/tmp" })).askId!];
+  f.sites.offline = true;
+  await both(f, waits);
+  await both(f, late);
+  await expect
+    .poll(() => f.view("owner", waits))
+    .toMatchObject({ state: "ready", ran: "starts", why: expect.stringMatching("offline") });
+  expect(started()).toBe(2);
+  f.sites.offline = false;
+  f.advance(60_000);
+  await f.settle();
+  await expect.poll(started).toBe(4);
+  // Nothing is due any more.
+  f.advance(HOUR / 4);
+  await f.settle();
+  expect(started()).toBe(4);
+});
+
+scenario("a share that ends before a detached command starts leaves nothing running", async (f) => {
+  const sent = vi.spyOn(ConnectBridge.prototype, "startJob");
+  putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+  const { askId } = await f.op("bot", "exec.run", { cardId: "box", argv: ["ls"], detach: true });
+  f.sites.offline = true;
+  await both(f, askId);
+  await f.settle();
+  f.share(TWO, { level: "view" });
+  f.sites.offline = false;
+  f.advance(60_000);
+  await f.settle();
+  expect(sent).not.toHaveBeenCalled();
+});
+
+/** Each kind of caller, and what becomes of its detached command. A kind without an entry does not compile. */
+type Kind = Verifier | "site button";
+const REPO = {
+  verifier: "repo",
+  externalId: "acme/shop",
+  oidcRepoId: "777",
+  oidcRunId: "1",
+  oidcRunAttempt: "1",
+  oidcEvent: "push",
+  oidcRef: "refs/heads/main",
+  oidcActor: "owner",
+  oidcOwner: "acme",
+};
+const CALLERS: Record<Kind, { who: string; outcome: "starts" | "refused"; as?: object }> = {
+  person: { who: "kim", outcome: "starts" },
+  token: { who: "bot", outcome: "starts", as: { verifier: "token", externalId: "bot-client" } },
+  place: { who: "studio", outcome: "starts", as: { verifier: "token", externalId: "studio.access" } },
+  repo: { who: "shop", outcome: "starts", as: REPO },
+  // Nobody can answer a visitor or a button later, and a connected client has no commands.
+  everyone: { who: "everyone", outcome: "refused", as: { verifier: "everyone", externalId: "everyone" } },
+  oauth: { who: "client", outcome: "refused", as: { verifier: "oauth", externalId: "client" } },
+  proxy_token: { who: "proxy", outcome: "refused", as: { verifier: "proxy_token", externalId: "proxy" } },
+  "site button": {
+    who: "kim",
+    outcome: "refused",
+    as: { memberId: "kim", siteButton: { cardId: "tool", grantedBy: "owner" } },
+  },
+};
+/** The machine "box" with a computer of its own, and an Action on it. */
+const machineOf = (f: Fixture, clientId = "studio.access") => {
+  const key = { kind: "public", publicKey: "x", fingerprint: "y" };
+  const place = { machine: { clientId, key } } as JsonObject;
+  putCard(f.sql, card("box", { roomId: "garden", capabilities: { place } }));
+  putCard(
+    f.sql,
+    card("tool", { roomId: "garden", placeId: "box", capabilities: { actions: { x: command } } as never }),
+  );
+  putMember(f.sql, { kind: "leaf", id: "studio", verifier: "place", externalId: "box", body: {} });
+};
+const send = (f: Fixture, { who, as }: (typeof CALLERS)[Kind]) => {
+  const input = { cardId: "tool", action: "x", detach: true };
+  return as ? f.as(as, "action.run", input) : f.own(who, "action.run", input);
+};
+
+for (const [kind, caller] of Object.entries(CALLERS))
+  scenario(`a detached command of each kind of caller starts, or nobody is asked: ${kind}`, async (f) => {
+    const done = { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
+    const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);
+    machineOf(f);
+    if (caller.outcome === "starts" || kind === "site button") f.share(TWO, { who: caller.who });
+    const asked = await send(f, caller);
+    if (caller.outcome === "refused") {
+      expect(asked).toMatchObject({ ok: false, error: { code: "refused" } });
+      expect(f.requests()).toEqual([]);
+      return;
+    }
+    expect(asked).toMatchObject({ ok: false, startsItself: true });
+    await both(f, asked.askId);
+    await expect.poll(() => sent.mock.calls.length).toBe(1);
+    expect(f.requests()).toEqual(["consumed"]);
+    expect(f.sql.exec("SELECT caller FROM jobs").toArray()).toEqual([{ caller: caller.who }]);
+  });
+
+const changes: Record<string, { kind: Kind; change: (f: Fixture) => void }> = {
+  "another computer is the machine": { kind: "place", change: (f) => machineOf(f, "other.access") },
+  "another token is the agent": {
+    kind: "token",
+    change: (f) =>
+      putMember(f.sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "other-client", body: {} }),
+  },
+};
+for (const [what, { kind, change }] of Object.entries(changes))
+  scenario(`a detached command does not start once ${what} that asked`, async (f) => {
+    const sent = vi.spyOn(ConnectBridge.prototype, "startJob");
+    machineOf(f);
+    f.share(TWO, { who: CALLERS[kind].who });
+    const asked = await send(f, CALLERS[kind]);
+    f.sites.offline = true;
+    await both(f, asked.askId);
+    await f.settle();
+    change(f);
+    f.sites.offline = false;
+    f.advance(60_000);
+    await f.settle();
+    expect(sent).not.toHaveBeenCalled();
+    expect(f.requests()).not.toContain(null);
+  });
+
+describe("a detached command that waits for its machine", () => {
+  const input = { cardId: "box", argv: ["ls"], detach: true };
+  /** Kim asks with a login of their own, or an agent asks. Everybody approves while the machine is offline. */
+  const waiting = async (f: Fixture, who: "kim" | "bot" = "kim") => {
+    const done = { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
+    const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);
+    f.sites.offline = false;
+    putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+    f.share(TWO, { who });
+    const { askId } = await (who === "kim" ? f.own(who, "exec.run", input) : f.op(who, "exec.run", input));
+    f.sites.offline = true;
+    await both(f, askId);
+    const page = () => f.view("owner", askId!);
+    await expect.poll(page).toMatchObject({ state: "ready", why: expect.stringMatching("offline") });
+    /** The machine is back, and kitshn tries again. */
+    const back = async (after = 60_000) => {
+      f.sites.offline = false;
+      f.advance(after);
+      await f.settle();
+    };
+    const open = () => f.requests().filter((closed) => closed === null).length;
+    return { askId: askId!, page, back, open, started: () => sent.mock.calls.length };
+  };
+
+  for (const who of ["kim", "bot"] as const)
+    scenario(`starts on exactly the approvals of its request: ${who}`, async (f) => {
+      const { page, back, open, started } = await waiting(f, who);
+      await back();
+      await expect.poll(started).toBe(1);
+      expect(await page()).toMatchObject({ state: "consumed", ran: "runs" });
+      expect([f.requests(), open()]).toEqual([["consumed"], 0]);
+      expect(f.sql.exec("SELECT caller FROM jobs").toArray()).toEqual([{ caller: who }]);
+    });
+
+  scenario("starts once when the alarm and the machine come together after a restart", async (f) => {
+    const { started, open } = await waiting(f, "bot");
+    f.restart();
+    f.sites.offline = false;
+    f.advance(60_000);
+    const alarm = f.settle();
+    f.cameOnline("box");
+    f.cameOnline("box");
+    await alarm;
+    await expect.poll(started).toBe(1);
+    f.advance(5 * 60_000);
+    await f.settle();
+    expect([started(), open()]).toEqual([1, 0]);
+  });
+
+  scenario("does not start on another share of its caller", async (f) => {
+    const { started, back } = await waiting(f, "bot");
+    f.unshare();
+    f.grant("garden", "bot");
+    await back();
+    await back(5 * 60_000);
+    expect(started()).toBe(0);
+  });
+
+  scenario("does not start on another share either when the machine connects twice", async (f) => {
+    const { started, back } = await waiting(f, "bot");
+    f.unshare();
+    f.grant("garden", "bot");
+    const reply = Promise.withResolvers<void>();
+    vi.mocked(ConnectBridge.prototype.startJob).mockImplementationOnce(async () => {
+      await reply.promise;
+      return { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
+    });
+    await back();
+    await expect.poll(() => started() > 0 || !f.requests().includes(null)).toBe(true);
+    f.cameOnline("box");
+    f.advance(1000);
+    await f.settle();
+    reply.resolve();
+    await back(5 * 60_000);
+    expect(started()).toBeLessThanOrEqual(1);
+  });
+
+  scenario("keeps its input with combined approvals off, also through an ordinary request", async (f) => {
+    f.unshare();
+    putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
+    f.flags.enabled = false;
+    f.grant("garden", "bot", { asks: "owner" });
+    putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+    const call = () =>
+      f.op("bot", "exec.run", {
+        cardId: "box",
+        argv: ["cat"],
+        stdin: true,
+        stdinByDefault: "drop",
+        key: f.thumbprint,
+      });
+    const { askId } = await call();
+    expect(
+      await f.op("owner", "ask.answer", {
+        askId,
+        answer: "approve",
+        duration: "once",
+        targetScope: "card",
+        opScope: "op",
+      }),
+    ).toMatchObject({ ok: true });
+    const result = await call();
+    expect(await f.opens(result.data)).toMatchObject({ ok: true, job: { spec: { stdin: true } } });
+  });
+
+  scenario("does not start when its hour ends during the last check", async (f) => {
+    const { started, back } = await waiting(f, "bot");
+    const real = ProductionKitshnV3.prototype as unknown as { requestHolds(): Promise<unknown> };
+    const orig = real.requestHolds;
+    const check = vi.spyOn(real, "requestHolds").mockImplementation(async function (this: typeof real) {
+      f.advance(2000);
+      return orig.call(this);
+    });
+    await back(HOUR - 1000);
+    await expect.poll(() => check.mock.calls.length).toBeGreaterThan(0);
+    await back(60000);
+    expect(started()).toBe(0);
+  });
+
+  scenario("starts once when its caller sends it twice as the machine comes back", async (f) => {
+    const { started, open } = await waiting(f, "bot");
+    f.sites.offline = false;
+    const call = () => f.op("bot", "exec.run", input);
+    const retries = Promise.all([call(), call()]);
+    f.cameOnline("box");
+    await retries;
+    await expect.poll(started).toBe(1);
+    f.advance(60_000);
+    await f.settle();
+    expect(started()).toBe(1);
+    expect(open()).toBeLessThanOrEqual(1);
+  });
+
+  scenario("does not call it started when the answer of the machine got lost", async (f) => {
+    const { askId, started, back, page } = await waiting(f, "bot");
+    vi.mocked(ConnectBridge.prototype.startJob).mockRejectedValue(new UnconfirmedJobRequest("lost reply"));
+    await back();
+    await expect.poll(page).toMatchObject({ ran: "unsure" });
+    f.restart();
+    await back(10 * 60_000);
+    expect(started()).toBe(1);
+    const read = await f.op("bot", "ask.read", { askId });
+    expect(read.data.next).toMatch(/not known whether it started|has not started it yet/);
+  });
+
+  scenario("gets no input after the approvals, also when the caller got access meanwhile", async (f) => {
+    putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+    const call = (offers: object) =>
+      f.op("bot", "exec.run", { cardId: "box", argv: ["cat"], key: f.thumbprint, ...offers });
+    const asked = await call({ stdin: true, stdinByDefault: "drop" });
+    expect(asked).toMatchObject({ withoutInput: true });
+    const { askId } = asked;
+    await both(f, askId);
+    expect(await f.view("owner", askId!)).toMatchObject({ command: { input: "none" } });
+    f.grant("garden", "bot");
+    // What the command line sends once it knows.
+    const answer = await call({ stdin: false });
+    expect(answer).toMatchObject({ ok: true, data: { stdin: false } });
+    expect(await f.opens(answer.data)).toMatchObject({ ok: true, job: { spec: { stdin: false } } });
+  });
+
+  scenario("waits on the same request from a second command line", async (f) => {
+    putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+    const call = (key: string) =>
+      f.op("bot", "exec.run", {
+        cardId: "box",
+        argv: ["cat"],
+        stdin: true,
+        stdinByDefault: "drop",
+        key,
+      });
+    const { askId } = await call("a".repeat(43));
+    expect(askId).toBeDefined();
+    expect(await call(f.thumbprint)).toMatchObject({ askId });
+    expect(f.requests()).toEqual([null]);
+    await both(f, askId);
+    const answer = await call(f.thumbprint);
+    expect(await f.opens(answer.data)).toMatchObject({ ok: true, job: { spec: { stdin: false } } });
+  });
+
+  scenario("does not call it started before the Session opens", async (f) => {
+    putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+    const call = () => f.op("bot", "exec.run", { cardId: "box", argv: ["ls"], key: f.thumbprint });
+    const { askId } = await call();
+    await both(f, askId);
+    expect(await call()).toMatchObject({ ok: true });
+    expect(await f.view("owner", askId!)).toMatchObject({ ran: "waits" });
+    const read = await f.op("bot", "ask.read", { askId });
+    expect(read.data.next).toMatch(/not known whether it started|has not started it yet/);
+  });
+
+  scenario("starts for a workflow run, which ends long before the approvals", async (f) => {
+    const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue({
+      code: 0,
+      signal: null,
+      stdout: "",
+      stderr: "",
+      truncated: false,
+    });
+    putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+    f.share(TWO, { who: "shop" });
+    const asked = await f.run("1", FILES, { name: "exec.run", input });
+    expect(asked).toMatchObject({ startsItself: true });
+    await both(f, asked.askId);
+    await f.settle();
+    await expect.poll(() => sent.mock.calls.length).toBe(1);
+    expect(f.requests()).toEqual(["consumed"]);
+  });
+
+  scenario("owes a start again when the same request is ready once more", async (f) => {
+    // A verification can run out while the machine is offline. The next one makes the request ready again.
+    const { askId } = await waiting(f, "bot");
+    const call = {
+      op: "exec.run",
+      input,
+      caller: { memberId: "bot" as MemberId, plugin: null, preview: false },
+      provenBy: "",
+    };
+    endRestart(f.sql, askId);
+    expect(restartOf(f.sql, askId)?.due).toBeUndefined();
+    oweRestart(f.sql, askId, call, Date.now());
+    expect(restartOf(f.sql, askId)?.due).toBeDefined();
+  });
+
+  scenario("starts as soon as its machine connects again", async (f) => {
+    const { started } = await waiting(f);
+    f.sites.offline = false;
+    f.cameOnline("box");
+    await expect.poll(started).toBe(1);
+  });
+
+  const ends: Record<string, (f: Fixture, askId: string) => Promise<unknown>> = {
+    "signed out": (f) => f.identity("kim", "logout", {}),
+    "ended by itself": async (f) => f.advance(6 * 60_000),
+    "was somebody else (This wasn't me)": async (f, id) => {
+      // From another sign-in of Kim.
+      f.advance(1000);
+      const login = await f.post("kim", "/api/identity/capabilities", JSON.stringify({ version: 1 }));
+      const { handle } = await login.json<{ handle: string }>();
+      const closed = await f.post("kim", "/api/identity/disown", JSON.stringify({ requestId: id }), {
+        "Kitshn-Login": handle,
+      });
+      expect(closed.status).toBe(200);
+    },
+  };
+  for (const [why, end] of Object.entries(ends))
+    scenario(`never starts once the login that asked ${why}`, async (f) => {
+      const { askId, back, open, started } = await waiting(f);
+      await end(f, askId);
+      await back();
+      await back(HOUR / 4);
+      expect([started(), open()]).toEqual([0, 0]);
+      expect(f.sql.exec("SELECT 1 FROM jobs").toArray()).toEqual([]);
+    });
+
+  scenario("starts nothing when its login ends while the keys are read", async (f) => {
+    const { back, started } = await waiting(f);
+    const holds = vi
+      .spyOn(ProductionKitshnV3.prototype as unknown as { requestHolds(): Promise<unknown> }, "requestHolds")
+      .mockImplementation(async () => {
+        await f.identity("kim", "logout", {});
+        return () => true;
+      });
+    await back();
+    expect(holds).toHaveBeenCalled();
+    expect(started()).toBe(0);
+  });
+
+  scenario("asks once more when something changed, and the first page says so", async (f) => {
+    const { page, back, open, started } = await waiting(f);
+    // The page would now name another machine.
+    putCard(f.sql, { ...card("box", { roomId: "garden", capabilities: { place: {} } }), name: "Other name" });
+    await back();
+    expect(await page()).toMatchObject({ ran: "refused", why: expect.stringMatching("new request waits") });
+    for (let i = 0; i < 4; i++) await back(HOUR / 60);
+    expect([started(), open(), f.requests().length]).toEqual([0, 1, 2]);
+  });
+
+  scenario("starts nothing during a Pause, and nothing after its hour", async (f) => {
+    const { back, started } = await waiting(f, "bot");
+    f.pause(true);
+    await back();
+    expect(started()).toBe(0);
+    f.pause(false);
+    await back(HOUR / 4);
+    await expect.poll(started).toBe(1);
+  });
+  scenario("tries for an hour, also when nobody looked in the meantime", async (f) => {
+    const { askId, back, started } = await waiting(f, "bot");
+    f.pause(true);
+    await back();
+    f.pause(false);
+    await back(HOUR + 60_000);
+    await back(HOUR / 4);
+    expect(started()).toBe(0);
+    // The approvals still hold for the one who asked, who reads that they have to send it.
+    const { data } = await f.op("bot", "ask.read", { askId });
+    expect(data).toMatchObject({ state: "approved", nextAction: { kind: "retryExact" } });
+    expect(await f.op("bot", "exec.run", input)).toMatchObject({ ok: true, data: { kind: "started" } });
+    expect(started()).toBe(1);
+  });
+});
 
 it("keeps a Session open only while kitshn prepares its check once, and then an error counts as no", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { runApproved } from "./approval.ts";
 import type { OpAnswer, OpClient } from "./client.ts";
-import type { Remote } from "./remote.ts";
+import { doAction, type Remote } from "./remote.ts";
 
 const OP = "wire.share";
 type Read = "pending" | "changed" | "newer" | "approved" | "denied" | "used";
@@ -99,5 +99,73 @@ describe("a call that waits for its approval", () => {
     // The other sender used the approval already.
     const used = await waitFor([["newer"], ["used"]]);
     expect([used.result.stopped, used.sent]).toEqual(["verify", 1]);
+  });
+});
+
+describe("an agent that runs an Action", () => {
+  const answers = { ok: true, data: { kind: "done", exitCode: 0, signal: null, stdout: "", stderr: "" } };
+  const act = async (state: "approved" | "denied", startsItself = false) => {
+    const said: string[] = [];
+    const calls: string[] = [];
+    let reads = 0;
+    const client = {
+      server: "https://kit.example.com",
+      call: async (name: string) => {
+        calls.push(name);
+        if (name === "ask.read") {
+          const read = { ...reply("ask-1", (reads += 1) < 3 ? "pending" : state), op: "action.migrate" };
+          return {
+            ok: true,
+            data: { ...read, approverName: "Robin and Dana", text: "run the Action migrate" },
+          };
+        }
+        const asks = {
+          ok: false,
+          askId: "ask-1",
+          identityRequest: true,
+          withoutInput: true,
+          ...(startsItself && { startsItself }),
+        };
+        return calls.filter((each) => each === name).length === 1 ? asks : answers;
+      },
+    } as unknown as OpClient;
+    const io = { env: {}, out: () => {}, err: (line: string) => said.push(line), sleep: async () => {} };
+    const flags = {
+      cwd: null,
+      env: {},
+      secrets: [],
+      stdin: false,
+      notify: false,
+      sh: undefined,
+      timeoutMs: null,
+    };
+    const code = await doAction({ client, io } as unknown as Remote, "shop", "migrate", [], {
+      ...flags,
+      detach: startsItself,
+      json: !startsItself,
+    }).catch((error: Error) => error.message);
+    return { code, calls: calls.filter((name) => name !== "ask.read"), said: said.join("\n") };
+  };
+
+  it("says for whom it waits, and runs after the last approval", async () => {
+    const { code, calls, said } = await act("approved");
+    expect(code).toBe(0);
+    expect(calls).toEqual(["action.migrate", "action.migrate"]);
+    expect(said).toContain("Waiting for Robin and Dana to approve: run the Action migrate");
+    expect(said).toContain("https://kit.example.com/ask/ask-1?request=1");
+    expect(said).toContain("This command gets no input.");
+  });
+
+  it("runs nothing after a no", async () => {
+    expect(await act("denied")).toMatchObject({
+      code: "action.migrate approval denied.",
+      calls: ["action.migrate"],
+    });
+  });
+
+  it("never waits for a command that starts by itself", async () => {
+    const { code, calls } = await act("approved", true);
+    expect(code).toContain("It starts by itself after the last approval.");
+    expect(calls).toEqual(["action.migrate"]);
   });
 });

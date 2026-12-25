@@ -415,7 +415,7 @@ kitshn run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [-
 kitshn run <machine> --sync [--dir <path>] [--out <path>]... [--cwd <subdir>] [--timeout <s>] (-- <command...> | --sh <line>)
 ~~~
 
-**Flags**  `--sh <line>`, `-n, --no-stdin`, `--cwd <dir>`, `--env <K=V>...`, `--secrets <store>...`, `--detach`, `--notify`, `--json`, `--timeout <s>`, `--sync`, `--dir <path>`, `--out <path>...`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--sh <line>`, `-n, --no-stdin`, `--stdin`, `--stdin-file <path>`, `--cwd <dir>`, `--env <K=V>...`, `--secrets <store>...`, `--detach`, `--notify`, `--json`, `--timeout <s>`, `--sync`, `--dir <path>`, `--out <path>...`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -448,7 +448,7 @@ kitshn draft groceries search area=dairy --detach
 kitshn do <card> <action> [<param>=<value>]... [--secrets <store>]... [--stdin] [--detach] [--notify] [--json] [--timeout <s>]
 ~~~
 
-**Flags**  `--secrets <store>...`, `--stdin`, `--detach`, `--notify`, `--json`, `--timeout <s>`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--secrets <store>...`, `--stdin`, `--stdin-file <path>`, `--detach`, `--notify`, `--json`, `--timeout <s>`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 

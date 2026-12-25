@@ -277,8 +277,11 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
       return "run --json and --detach already disable stdin. Omit --no-stdin.";
     if (!has("sync") && (has("dir") || has("out"))) return "--dir and --out go with run --sync.";
   }
-  if (name === "do" && has("stdin") && (has("json") || has("detach")))
-    return "--stdin needs a foreground Action. Omit --json and --detach.";
+  const [stdin, file] = [has("stdin"), has("stdin-file")];
+  if ((stdin || file) && (has("json") || has("detach") || has("sync")))
+    return `--${file ? "stdin-file" : "stdin"} needs a command in the foreground. Omit --json, --detach and --sync.`;
+  if (Number(stdin) + Number(file) + Number(has("no-stdin")) > 1)
+    return "Pass only one of --stdin, --stdin-file and --no-stdin.";
   if (name === "ssh" && has("user") && operands[0]!.lastIndexOf("@") > 0)
     return "Give the SSH user once, with user@machine or --user.";
   if (name === "send" && has("ttl") && !has("offline")) return "--ttl goes with send --offline.";

@@ -42,6 +42,8 @@ export const DecisionSchema = Schema.Struct({
 
 export const CommandShown = Schema.Struct({
   argv: Schema.Array(Schema.String),
+  /** kitshn itself makes this HTTP call: `argv` is its method and address. */
+  http: Schema.optionalKey(Schema.Literal(true)),
   /** Where and with what it runs, one row for each. */
   facts: Schema.Array(Schema.Struct({ label: Schema.String, value: Schema.String })),
   /** The names of the variables that the caller sets. Their values never show, but the approval covers them. */
@@ -95,6 +97,8 @@ export const RequestView = Schema.Struct({
       "unsure",
     ]),
   ),
+  /** Why a command that everybody approved did not start yet. */
+  why: Schema.optionalKey(Schema.String),
   text: Schema.String,
   effects: Schema.Array(Schema.String),
   /** Missing from an older installation: nothing in it says what an approval leaves behind. */

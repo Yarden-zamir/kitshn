@@ -177,6 +177,8 @@ it("says how a command ended, and leads to its Jobs", () => {
   expect(shown("badly")).toEqual([expect.stringContaining("It ran and ended with an error."), jobs]);
   expect(shown("unsure")).toEqual([expect.stringContaining("It is not known whether it started."), jobs]);
   expect(shown("unsure", false)[1]).toBeNull();
+  // It has no Job yet.
+  expect(shown("starts")).toEqual([expect.stringContaining("kitshn starts it now."), null]);
 });
 
 it("says what happens with the workflow run, and links it only when somebody has to start it", () => {

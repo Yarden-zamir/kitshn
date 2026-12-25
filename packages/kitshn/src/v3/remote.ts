@@ -3,7 +3,7 @@
 // (session.ts). A machine name resolves to its place card through `state.read`.
 import { connectIdentity, loginHeaders } from "./identity.ts";
 import { remoteEndpoint, validPort } from "./syntax.ts";
-import { ACTION_NAME, ghAddMaskLines, secretValuesOf } from "@kitshn/core";
+import { ACTION_NAME, EXACT_INPUT_MAX_BYTES, ghAddMaskLines, secretValuesOf } from "@kitshn/core";
 import type { OpError, SessionGrant } from "@kitshn/core/client";
 import {
   EVERYONE_MEMBER_ID,
@@ -19,15 +19,26 @@ import {
 import { wordsFor } from "@kitshn/core/discovery";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { constants, tmpdir } from "node:os";
 import { dirname, join, posix, resolve, win32 } from "node:path";
 import type { Writable } from "node:stream";
 import { CliError, RefusedError, SignedOutError, UsageError, errorText, fail } from "../cli-error.ts";
 import {
+  type OpAnswer,
   HttpAnswerError,
   askLink,
+  withoutStdin,
   credentials,
   hasOidc,
   opClient,
@@ -43,6 +54,7 @@ import {
   askStaysOpen,
   callData,
   couldNotRead,
+  NO_INPUT,
   dataOf,
   isRecord,
   cardsAndMachines,
@@ -53,6 +65,7 @@ import {
   type CliIo,
   type LocalSignal,
 } from "./common.ts";
+import { runApproved, stoppedText } from "./approval.ts";
 import { sessionLoginMessage, shellLine } from "./help.ts";
 import { linuxPackageManager, onPath, opensshClientMissing } from "./install-hint.ts";
 import { onOwnNetwork } from "./local-network.ts";
@@ -617,6 +630,10 @@ export interface RunFlags {
   readonly secrets: readonly string[];
   /** Send this process's stdin to the command, over the Session. */
   readonly stdin: boolean;
+  /** Nobody named it, so a command that waits for approvals runs without it, or not at all if it holds a file. */
+  readonly stdinByDefault?: "drop" | "refuse";
+  /** A file as the whole input, which the machine checks before it starts the command. */
+  readonly stdinFile?: string;
   readonly detach: boolean;
   readonly notify: boolean;
   /** Wait on kitshn for the end (`wait: true`), with no Session, and print the result as JSON. */
@@ -638,21 +655,55 @@ export function runArgv(machine: Place, argv: readonly string[], sh: string | un
   return ["/bin/sh", "-c", "--", sh];
 }
 
+/** All of a file, read before anybody is asked, so a later change of it changes nothing. */
+function inputFile(path: string): Uint8Array {
+  // One byte more shows that a file is too large, whatever its size is.
+  const bytes = new Uint8Array(EXACT_INPUT_MAX_BYTES + 1);
+  let size = 0;
+  try {
+    const file = openSync(path, "r");
+    try {
+      for (let read = -1; read !== 0 && size < bytes.length; size += read)
+        read = readSync(file, bytes, size, bytes.length - size, null);
+    } finally {
+      closeSync(file);
+    }
+  } catch (error) {
+    return usage(`--stdin-file cannot read ${safeText(path)}: ${errorText(error)}`);
+  }
+  if (size <= EXACT_INPUT_MAX_BYTES) return bytes.slice(0, size);
+  return usage(
+    `--stdin-file takes at most ${EXACT_INPUT_MAX_BYTES / 1024 / 1024} MB. Copy a larger file with kitshn cp first.`,
+  );
+}
+async function* only(bytes: Uint8Array): AsyncIterable<Uint8Array> {
+  yield bytes;
+}
+
 /** The input fields of `exec.run` and `action.<name>` besides the target, and the Session key when one opens. */
 async function runInput(flags: RunFlags) {
   const session = !flags.json && !flags.detach;
+  const file = flags.stdinFile === undefined ? null : inputFile(flags.stdinFile);
+  if (file && !session)
+    return usage("--stdin-file needs the output here: it goes with neither --json nor --detach.");
   const key = session ? await sessionKey() : null;
   const input = {
     ...(flags.cwd === null ? {} : { cwd: flags.cwd }),
     ...(Object.keys(flags.env).length === 0 ? {} : { env: flags.env }),
     ...(flags.secrets.length === 0 ? {} : { secrets: flags.secrets }),
-    stdin: session && flags.stdin,
+    stdin: session && (flags.stdin || file !== null),
+    ...(file
+      ? { input: { bytes: file.byteLength, sha256: createHash("sha256").update(file).digest("hex") } }
+      : {}),
+    ...(session && flags.stdin && flags.stdinByDefault && !file
+      ? { stdinByDefault: flags.stdinByDefault }
+      : {}),
     ...(flags.detach ? { detach: true } : flags.json ? { wait: true } : {}),
     ...(flags.json && flags.timeoutMs !== null ? { timeoutMs: flags.timeoutMs } : {}),
     ...(flags.notify ? { notify: true } : {}),
     ...(key === null ? {} : { key: key.thumbprint }),
   };
-  return { input, key };
+  return { input, key, file };
 }
 
 /** What `exec.run` and `action.<name>` answered: a Session, the end of the Job (`wait`), or the started Job. */
@@ -664,6 +715,7 @@ async function finishRun(
   key: SessionKey | null,
   route: SessionRoute | null,
   flags: RunFlags,
+  file: Uint8Array | null,
   shellHint?: string,
 ): Promise<number> {
   const { io } = remote;
@@ -691,14 +743,60 @@ async function finishRun(
   const grant = grantOf(name, data);
   if (key === null || route === null)
     return fail(`${name} answered a Session that this call did not ask for.`);
+  const without = data["stdin"] === false;
+  if (file && data["checksInput"] !== true)
+    return fail(
+      "This kitshn cannot check a file before the command starts, so nothing was sent and nothing ran. Update kitshn, or copy the file with kitshn cp first.",
+    );
   return runJobSession(
     io,
     await openSession(remote, grant, key, route),
-    flags.stdin,
+    file ? only(file) : flags.stdin && !without,
     flags.timeoutMs,
     shellHint,
     { cardId, jobId: grant.jobId },
   );
+}
+
+/** How long a command waits for its approvals, for an agent as for a person. */
+const APPROVALS_MS = 15 * 60_000;
+
+/** A call that waits until everybody approved it, says for whom, and then goes out again. A login waits in its client. */
+async function callApproved(remote: Remote, name: string, input: object): Promise<OpAnswer> {
+  const { io, client } = remote;
+  const answer = await client.call(name, input);
+  if (answer.ok || !("askId" in answer) || !answer.identityRequest) return answer;
+  const send = () => client.call(name, answer.withoutInput ? withoutStdin(input) : input);
+  const { data } = await pollAsk(remote, answer.askId, 0);
+  const asked = isRecord(data) ? data : {};
+  const who = text(asked["approverName"]);
+  io.err(
+    safeText(
+      who
+        ? `Waiting for ${who} to approve: ${text(asked["text"]) || name}`
+        : `Waiting for the approvals of ${name}.`,
+    ),
+  );
+  const result = await runApproved(remote, name, answer, {
+    ms: APPROVALS_MS,
+    combined: true,
+    send,
+    waiting: (askId) => {
+      io.err(`${askLink(client.server, askId)}?request=1`);
+      if (answer.withoutInput) io.err(NO_INPUT);
+    },
+  });
+  if (result.stopped === null) return result.answer;
+  if (result.stopped === "verify")
+    return fail(`The approval of ${name} was used already. Look at the Jobs before you run it again.`);
+  if (result.stopped === "denied" || result.stopped === "expired" || result.stopped === "resubmit")
+    return fail(stoppedText(name, result.stopped));
+  if (result.unreadable)
+    return fail(
+      `Cannot wait for the approvals of ${name}: ${result.problem} Nothing ran. This is the request: ${askLink(client.server, result.askId)}?request=1`,
+    );
+  // Nobody answered in time. The request stays open, and the same command goes on with it.
+  return { ok: false, askId: result.askId, identityRequest: true };
 }
 
 /** `kitshn run <word>` of a caller that kitshn tells no machines: the word may be the machine or the command. */
@@ -726,7 +824,7 @@ export async function run(remote: Remote, target: string, argv: readonly string[
   const cardId = machine.placeId;
   const command = runArgv(machine, argv, flags.sh);
   const route = flags.json || flags.detach ? null : await sessionRoute(remote);
-  const { input, key } = await runInput(flags);
+  const { input, key, file } = await runInput(flags);
   // A single word may be a valid executable path. Suggest a shell only after the actual spawn failed.
   const line = command.length === 1 ? command[0] : undefined;
   const hint =
@@ -737,11 +835,11 @@ export async function run(remote: Remote, target: string, argv: readonly string[
     safeText(target) === target
       ? "For a shell command, use " + shellLine(["kitshn", "run", target, "--sh", line])
       : undefined;
-  const answer = await remote.client.call("exec.run", { cardId, argv: command, ...input });
+  const answer = await callApproved(remote, "exec.run", { cardId, argv: command, ...input });
   if (hint && !answer.ok && "error" in answer && MISSING_PROGRAM.test(answer.error.message))
     return fail(hint);
   const data = dataOf(remote.client, "exec.run", answer);
-  return finishRun(remote, "exec.run", cardId, data, key, route, flags, hint);
+  return finishRun(remote, "exec.run", cardId, data, key, route, flags, file, hint);
 }
 
 /** `kitshn do <card> <action> [name=value...]`: `action.<name>`, with the argv that the card body holds. */
@@ -764,9 +862,9 @@ export async function doAction(
   }
   const name = `action.${action}`;
   const route = flags.json || flags.detach ? null : await sessionRoute(remote);
-  const { input, key } = await runInput(flags);
-  const data = await callData(remote.client, name, { cardId, params, ...input });
-  return finishRun(remote, name, cardId, data, key, route, flags);
+  const { input, key, file } = await runInput(flags);
+  const data = dataOf(remote.client, name, await callApproved(remote, name, { cardId, params, ...input }));
+  return finishRun(remote, name, cardId, data, key, route, flags, file);
 }
 
 // ── ssh ─────────────────────────────────────────────────────────────────────
@@ -1841,6 +1939,7 @@ export async function pollAsk(
   readonly state: string;
   readonly data: unknown;
   readonly problem?: string;
+  readonly unreadable?: boolean;
   readonly waited: boolean;
 }> {
   const until = Date.now() + (timeoutMs ?? ASK_LIFE_MS);
@@ -1862,7 +1961,8 @@ export async function pollAsk(
       if (state !== "pending" || over) return { state, data: last, waited };
       waited = true;
     } else {
-      if (over || !read.again) return { state: "pending", data: last, problem: read.problem, waited };
+      if (over || !read.again)
+        return { state: "pending", data: last, problem: read.problem, waited, unreadable: !read.again };
       if (!failing) remote.io.err(`kitshn: ${askStaysOpen(read.problem)} Still trying.`);
       failing = true;
     }
