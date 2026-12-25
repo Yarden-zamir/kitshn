@@ -416,7 +416,7 @@ export function readState(
         placement.lastDeploy &&
         placement.lastDeploy !== graph.cards.get(id as CardId)?.placeId &&
         !cards.some((card) => card.id === placement.lastDeploy)
-          ? { ...placement, lastDeploy: null }
+          ? { ...placement, lastDeploy: null, hidden: true }
           : placement,
       ]),
     ),

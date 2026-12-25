@@ -24,7 +24,7 @@ import { GateTag, gateSentence } from "../rooms/ActionGate.tsx";
 import { cardFace } from "../rooms/face.ts";
 import { cardOpGate, worstGate, type GateOptions } from "../rooms/impact.ts";
 import { Pick, storeOptions } from "./ActiveSiteParts.tsx";
-import { Locked, useLoad } from "../panels/load.tsx";
+import { Locked, NeedsApproval, useLoad } from "../panels/load.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import {
   DEFAULT_TOKEN_LIFETIME,
@@ -619,6 +619,8 @@ function ProxyTokens({
     async (call) => (listGate.kind === "deny" ? [] : tokens.list(card.id, call)),
     `${card.id} ${listGate.kind}`,
     tick,
+    undefined,
+    LIST_TOKENS_OP,
   );
   const [name, setName] = useState("");
   const [lifetime, setLifetime] = useState<TokenLifetime>(DEFAULT_TOKEN_LIFETIME);
@@ -689,6 +691,14 @@ function ProxyTokens({
         <p className="muted">{gateSentence(listGate)} Only control on the card lists its tokens.</p>
       ) : list.state.status === "loading" ? (
         <p className="label">Loading tokens…</p>
+      ) : list.asks ? (
+        <NeedsApproval
+          what="The list of tokens."
+          who={listGate.approverName}
+          asked={list.asked}
+          onAsk={list.ask}
+          why={list.why}
+        />
       ) : list.locked ? (
         <Locked what="the tokens" onUnlock={list.unlock} why={list.why} />
       ) : list.state.status === "failed" ? (

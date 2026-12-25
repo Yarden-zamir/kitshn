@@ -100,7 +100,7 @@ import type { Layout } from "../rooms/grid.ts";
 import { useSyncedLayout } from "../rooms/layout.ts";
 import { CardChip, EntityText, RoomColors, RoomSwatch, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardFace, lookName, lookOf, placeLabel } from "../rooms/face.ts";
-import { NOT_HERE, Placements, howToReturn, placementWarning } from "../rooms/placement.ts";
+import { HIDDEN_PLACE, NOT_HERE, Placements, howToReturn, placementWarning } from "../rooms/placement.ts";
 import { effectiveStatus, healthOf } from "../rooms/health.ts";
 import { logsGate } from "../rooms/logs.ts";
 import { GroupPanel } from "../rooms/GroupPanel.tsx";
@@ -2449,8 +2449,10 @@ function CardPanel({
           <Tag>{lookName(lookOf(card))}</Tag>
           {/* A machine shows its live connection in its details below. */}
           {routing && <Tag tone="warning">Checking route</Tag>}
-          {mismatch && !(app && mismatch === NOT_HERE) && <Tag tone="warning">{mismatch}</Tag>}
-          {!machine && !routing && (
+          {mismatch && mismatch !== HIDDEN_PLACE && !(app && mismatch === NOT_HERE) && (
+            <Tag tone="warning">{mismatch}</Tag>
+          )}
+          {!machine && !routing && mismatch !== HIDDEN_PLACE && (
             <>
               <Dot state={status} />
               <span className="muted">{DOT_TEXT[status]}</span>

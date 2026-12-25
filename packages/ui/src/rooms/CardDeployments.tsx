@@ -13,7 +13,7 @@ import { Dialog } from "../primitives/Dialog.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
 import { ActionGate, AskWhyDialog } from "./ActionGate.tsx";
-import { NOT_HERE, howToReturn, usePlacementWarning } from "./placement.ts";
+import { HIDDEN_PLACE, NOT_HERE, howToReturn, usePlacementWarning } from "./placement.ts";
 import { activityTone } from "./activity.ts";
 import { appKindOf, type AppOpsSource, type GateCall, type RedeployOutput } from "./app-ops.ts";
 import {
@@ -101,7 +101,7 @@ export function CardDeployments(props: CardDeploymentsProps) {
   return (
     <section className="card-ops" aria-label="Deployments">
       <div className="label">Deployments</div>
-      {warning && <Tag tone="warning">{warning}</Tag>}
+      {warning && <Tag tone={warning === HIDDEN_PLACE ? "stone" : "warning"}>{warning}</Tag>}
       <ul className="ops-list deploy-list">
         {rows.map(({ job, standing }) => (
           <DeploymentRow

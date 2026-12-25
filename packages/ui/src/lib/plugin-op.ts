@@ -33,6 +33,8 @@ const headerJson = (input: unknown) =>
 export type ReadCall = Pick<CallOpOptions, "interactive" | "passkey" | "silent">;
 export const BACKGROUND: ReadCall = { interactive: false };
 export const UNLOCK: ReadCall = { interactive: true, passkey: true };
+/** A person pressed Ask. */
+export const ASK: ReadCall = { interactive: true };
 
 /** Hears each passkey that a person confirmed for an op, so the other locked reads of the page load too. */
 const unlocks = new Set<() => void>();
@@ -156,10 +158,13 @@ export class PluginOpRefused extends Error {
   readonly locked: boolean;
   /** Why kitshn said no. null: it waits for an approval, or another part of this page refused. */
   readonly code: string | null;
-  constructor(message: string, locked = false, code: string | null = null) {
+  /** The request that it waits for. */
+  readonly askId: string | null;
+  constructor(message: string, locked = false, code: string | null = null, askId: string | null = null) {
     super(message);
     this.locked = locked;
     this.code = code;
+    this.askId = askId;
   }
 }
 export const isLocked = (error: unknown) => error instanceof PluginOpRefused && error.locked;
@@ -194,5 +199,6 @@ export const resultNotice = (result: PluginOpResult): string | null =>
 export function pluginData(result: PluginOpResult): unknown {
   if (result.ok) return result.data;
   const code = "error" in result ? result.error.code : null;
-  throw new PluginOpRefused(refusalText(result), isPasskeyRefusal(result), code);
+  const askId = "askId" in result ? result.askId : null;
+  throw new PluginOpRefused(refusalText(result), isPasskeyRefusal(result), code, askId);
 }

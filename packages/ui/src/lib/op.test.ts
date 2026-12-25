@@ -661,3 +661,19 @@ it("drops pending map edits after an account switch or mismatched request", asyn
   expect(finish).toHaveBeenCalledOnce();
   expect(retry).not.toHaveBeenCalled();
 });
+
+it("asks nobody when the page itself reads, and only then", async () => {
+  const { callPluginOp, ASK, BACKGROUND, UNLOCK } = await import("./plugin-op.ts");
+  const fetch = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ ok: true, data: null }));
+  vi.stubGlobal("fetch", fetch);
+  for (const call of [BACKGROUND, { ...BACKGROUND, passkey: true }, ASK, UNLOCK, {}])
+    await callPluginOp("jobs.list", { cardId: "app" }, null, call);
+  expect(fetch.mock.calls.map(([, { headers }]) => new Headers(headers).get("x-kitshn-no-ask"))).toEqual([
+    "1",
+    "1",
+    null,
+    null,
+    null,
+  ]);
+  vi.unstubAllGlobals();
+});

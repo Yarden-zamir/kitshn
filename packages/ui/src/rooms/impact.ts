@@ -18,6 +18,7 @@ import {
   leavesOf,
   opPatternCovers,
   targetKey,
+  normalizeWireRequirements,
   type Card,
   type Graph,
   type Grant,
@@ -139,7 +140,12 @@ export function gateOf(
       graph,
       myGrants(graph, viewer, first.requirement, false, now).find((grant) => grant.asks === approver),
     );
-    const approverName = memberName(graph, approver);
+    const all = wire
+      ? normalizeWireRequirements(wire).flatMap((row) => (row.kind === "approval" ? [row.memberId] : []))
+      : [];
+    const approverName = new Intl.ListFormat("en", { type: "conjunction" }).format(
+      (all.includes(approver) ? all : [approver]).map((id) => memberName(graph, id)),
+    );
     return {
       kind: "ask",
       ...via(graph, wire),

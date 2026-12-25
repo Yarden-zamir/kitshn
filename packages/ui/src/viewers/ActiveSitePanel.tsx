@@ -227,8 +227,8 @@ export function AccessBox({
       {summary.limited > 0 && (
         <p className="muted">
           {summary.limited === 1
-            ? "1 more grant holds only some ops or waits for an approval."
-            : `${summary.limited} more grants hold only some ops or wait for an approval.`}
+            ? "1 more share opens parts of it, or needs an approval first."
+            : `${summary.limited} more shares open parts of it, or need an approval first.`}
         </p>
       )}
     </section>
