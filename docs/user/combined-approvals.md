@@ -11,16 +11,18 @@ These requirements limit what a share does:
 - A verification on a trusted device only, without the Cloudflare passkey.
 - A verification from less than ten minutes ago.
 
-A share with one of them works for changes of the map, for deploys, for a new app, for sharing, for secrets and values, for settings, files and the data of a Site, and for starting, stopping and removing apps, and for commands and Actions. kitshn refuses these without asking anyone:
+A share with one of them works for changes of the map, for deploys, for a new app, for sharing, for secrets and values, for settings, files and the data of a Site, and for starting, stopping and removing apps, and for commands and Actions. One request also opens the inside of an app or a machine for an hour. kitshn refuses these without asking anyone:
 
 - Terminals and other connections: no request can show what happens in them.
 - Previews: a pull request starts them, and nobody waits there for an answer.
 - Schedules, events and webhooks: they run later, when nobody can answer.
 - New people and machines, and Pause: only an owner decides that.
-- Reading logs and status, browsing data, and lists of keys: no request can show yet what that does.
+- Browsing data, and lists of keys: no request can show yet what that does.
 - Accounts: no request can show yet what that does.
 - Storing a recipe without a deploy: the approvals of a deploy cover its recipe, and only in the same workflow run.
 - Going back in time with the data of a Site: a person confirms it with a passkey on the spot.
+
+**Logs, Jobs and status.** The first read of any of them asks once for all that you may read only with approvals: the logs, the Jobs and what they wrote, the problems, and the use of memory and processor. After the last approval, you get a share for exactly that. It ends by itself after an hour, and "Who has access" shows it with an end button. This works the same on the map, with `kitshn logs`, `kitshn jobs` and `kitshn stats`, and for an agent. The next read after that hour asks again. A connected client cannot ask for it.
 
 If a change needs access in several places, each approver needs that access only where a share asks for their approval.
 

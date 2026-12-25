@@ -1,6 +1,6 @@
 // A look inside an app or a machine: its logs, its Jobs and how it is doing, for an hour. Whoever may read these only
 // with approvals asks once, and gets a share that ends by itself (`card.look`).
-import { hasCapability, workloadDriver } from "./card.ts";
+import { workloadDriver } from "./card.ts";
 import { isMachineCard } from "./model.ts";
 import { resourceLogs } from "./drivers.ts";
 import { OPERATION_LEVELS } from "./levels.generated.ts";
@@ -19,13 +19,15 @@ export const LOOKS = {
   "jobs.get": "jobs",
   "jobs.output": "jobs",
   "actions.schedules": "jobs",
-  "compose.stats": "how",
-  "service.status": "how",
-  "place.stats": "how",
-  "diagnostics.read": "how",
+  "compose.stats": "use",
+  "service.status": "use",
+  "place.stats": "use",
+  "diagnostics.read": "problems",
 } as const;
 export type LookOp = keyof typeof LOOKS;
 export const LOOK_OPS = Object.keys(LOOKS) as [LookOp, ...LookOp[]];
+
+export const isLook = (op: string): op is LookOp => Object.hasOwn(LOOKS, op);
 
 /** What a look can open on this card. */
 export function lookOps(card: Card): readonly LookOp[] {
@@ -39,7 +41,7 @@ export function lookOps(card: Card): readonly LookOp[] {
     "jobs.list",
     "jobs.get",
     "jobs.output",
-    ...(hasCapability(card, "actions") ? (["actions.schedules"] as const) : []),
+    "actions.schedules",
   ];
 }
 /** The level that its contract asks for. */

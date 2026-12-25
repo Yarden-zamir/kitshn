@@ -104,6 +104,7 @@ import {
   lookOps,
   lookLevel,
   LOOK_MS,
+  isLook,
   isRestrictedVerifier,
   higherLevel,
   roomTarget,
@@ -813,6 +814,15 @@ export async function runOp(
       )
         throw new OpFailure("refused", "This operation or caller does not support identity requests.");
     }
+    const look = await lookFirst(storage, caller, name, rawInput, now, plugins);
+    if (look && !look.result.ok) return look;
+    if (look) {
+      // Its approvals are used up. The share lets this call run now, as any later one within the hour.
+      const { parentId: _used, ...login } = identity ?? {};
+      const next = { ...plugins, ...(identity && { identityRequest: login as OperationRequest }) };
+      const outcome = await runOp(storage, caller, name, rawInput, now, next);
+      return { ...outcome, events: [...look.events, ...outcome.events] };
+    }
     const command = await prepareCommand(
       storage.sql,
       caller,
@@ -856,6 +866,54 @@ export async function runOp(
   } catch (error) {
     return { result: { ok: false, error: toOpError(error) }, events: [] };
   }
+}
+
+/** Whether this Member can hold a share of its own. A connected client and a proxy token have what their owner gave. */
+const holdsShares = (graph: Graph, id: MemberId) => {
+  const leaf = graph.members.get(id);
+  return (
+    id !== EVERYONE_MEMBER_ID &&
+    leaf?.kind === "leaf" &&
+    !isRestrictedVerifier(leaf.verifier) &&
+    !oauthMember(graph, id)
+  );
+};
+
+/**
+ * Whoever may read the logs, Jobs or status of a Card only with several approvals asks once for all of it, for an hour
+ * (`card.look`). null: this call needs no look, or nobody could approve one.
+ */
+async function lookFirst(
+  storage: Storage,
+  caller: Caller,
+  name: string,
+  rawInput: unknown,
+  now: number,
+  plugins: PluginRun,
+): Promise<OpOutcome | null> {
+  const cardId = isRecord(rawInput) ? rawInput["cardId"] : null;
+  if (!isLook(name) || typeof cardId !== "string") return null;
+  if (caller.plugin || caller.siteButton || caller.siteAction || caller.preview || caller.cause) return null;
+  const combined = plugins.combined?.();
+  if (!combined) return null;
+  // Until this ran, a share that needs a verification counts as not there.
+  await combined.prepare();
+  const graph = loadGraph(storage.sql);
+  const card = graph.cards.get(cardId as CardId);
+  if (!card || !holdsShares(graph, caller.memberId)) return null;
+  const ops = lookOps(card).filter((op) => {
+    const requirements = [{ ...cardTarget(card.id), level: lookLevel(op), op }];
+    const rule = evaluateRule(graph, { caller: caller.memberId, passkey: true, requirements }, now);
+    return (
+      rule.verdict === "refuse" &&
+      rule.reason === "missing" &&
+      combined.readers(caller.memberId, requirements) !== null
+    );
+  });
+  if (!ops.includes(name)) return null;
+  // The request ID belongs to the call that somebody sent.
+  const { requestId: _id, ...rest } = plugins;
+  return runOp(storage, caller, "card.look", { cardId, ops }, now, { ...rest, body: null });
 }
 
 /** Whether a call decides for somebody. It takes a verification of its own, never one that was given for something else. */
@@ -5213,9 +5271,7 @@ function execute(
       const card = getCard(graph, cardId);
       const none = ops.find((op) => !lookOps(card).includes(op));
       if (none) throw invalid(`${cardTitle(card)} has nothing for ${none} to read.`);
-      const leaf = graph.members.get(caller);
-      // Their shares follow a login, a token or a run, and not a person or an agent.
-      if (leaf?.kind !== "leaf" || isRestrictedVerifier(leaf.verifier) || oauthMember(graph, caller))
+      if (!holdsShares(graph, caller))
         throw new OpFailure("refused", "This caller cannot hold a share of its own.");
       // With a passkey counts too: this share asks for none. An open hour would lengthen itself. And a share for somebody who has the access would outlive the end of it.
       const reads = ops.filter((op) => {

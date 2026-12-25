@@ -69,7 +69,8 @@ const CardId = Id.pipe(Schema.brand("CardId"));
 const LOOK_SAID = {
   logs: said`Opens the logs, the old lines and the new ones.`,
   jobs: said`Opens the Jobs, what they wrote, and when the next ones run.`,
-  how: said`Opens how it is doing: its problems, and the memory and processor time that it uses.`,
+  problems: said`Opens its problems, and what kitshn knows about them.`,
+  use: said`Opens whether it runs, and the memory and processor time that it uses.`,
 };
 const WireId = ColonId.pipe(Schema.brand("WireId"));
 const MemberId = MemberIdBase.pipe(Schema.brand("MemberId"));

@@ -303,12 +303,13 @@ async function fixture(state: DurableObjectState) {
     who: string,
     name: string,
     input: unknown,
-    more: { body?: string; parent?: string } = {},
+    more: { body?: string; parent?: string; noAsk?: boolean } = {},
   ) => {
     await identity(who, "inbox", {});
     const response = await post(who, "/op/" + name, more.body ?? JSON.stringify(input), {
       ...logins.get(who),
       "Kitshn-Identity": "1",
+      ...(more.noAsk ? { "X-Kitshn-No-Ask": "1" } : {}),
       ...(more.parent ? { "x-kitshn-request-parent": more.parent } : {}),
       ...(more.body === undefined
         ? {}
@@ -2587,7 +2588,8 @@ describe("a look inside for an hour", () => {
     });
     expect(seen!.decision!.lines.filter(({ kind }) => kind !== "detail").map((line) => line.text)).toEqual([
       "Opens the Jobs, what they wrote, and when the next ones run.",
-      "Opens how it is doing: its problems, and the memory and processor time that it uses.",
+      "Opens its problems, and what kitshn knows about them.",
+      "Opens whether it runs, and the memory and processor time that it uses.",
     ]);
     expect(wires(f)).toEqual([]);
     await opened(f);
@@ -2609,6 +2611,52 @@ describe("a look inside for an hour", () => {
     f.advance(HOUR + 1000);
     expect((await jobs(f)).ok).toBe(false);
     expect(await look(f)).toMatchObject(asks);
+  });
+
+  scenario("opens with the first read of any part, which then answers, and so does the rest", async (f) => {
+    const asked = await jobs(f);
+    expect(asked).toMatchObject(asks);
+    // Another part, or the button on the map, joins the same request.
+    expect((await f.op("bot", "compose.stats", { cardId })).askId).toBe(asked.askId);
+    const seen = await f.view("jo", asked.askId!);
+    expect(seen!.op).toBe("card.look");
+    await f.approve("owner", asked.askId);
+    expect((await jobs(f)).askId).toBe(asked.askId);
+    await f.approve("jo", asked.askId);
+    expect(wires(f)).toEqual([]);
+    expect(await jobs(f)).toMatchObject({ ok: true, data: { jobs: expect.any(Array) } });
+    expect(wires(f)).toHaveLength(1);
+    expect(await f.op("bot", "diagnostics.read", { cardId })).toMatchObject({ ok: true });
+    expect(await f.op("bot", "actions.schedules", { cardId })).toMatchObject({ ok: true });
+    expect(f.requests()).toEqual(["consumed"]);
+    f.advance(HOUR + 1000);
+    expect(await jobs(f)).toMatchObject(asks);
+  });
+
+  scenario("asks nobody for a look when a page only looks, and leaves the approvals for a tap", async (f) => {
+    f.share(TWO, { who: "kim" });
+    const read = (noAsk: boolean, parent?: string) =>
+      f.own("kim", "jobs.list", { cardId }, { noAsk, ...(parent ? { parent } : {}) });
+    expect(await read(true)).toMatchObject({ ok: false, error: { code: "approval" } });
+    expect(f.requests()).toEqual([]);
+    const { askId } = await read(false);
+    await both(f, askId);
+    expect((await read(true)).ok).toBe(false);
+    expect(wires(f)).toEqual([]);
+    expect(await read(false, askId)).toMatchObject({ ok: true });
+  });
+
+  scenario("opens no look for a caller that can hold no share, and no word about the card", async (f) => {
+    putMember(f.sql, { kind: "leaf", id: "client", verifier: "oauth", externalId: "client", body: {} });
+    f.share(TWO, { who: "client" });
+    const { error, askId } = await f.as(CALLERS.oauth.as!, "jobs.list", { cardId });
+    expect(askId).toBeUndefined();
+    expect(error?.code).toBe("refused");
+    f.unshare();
+    const without = await jobs(f);
+    expect(without.askId).toBeUndefined();
+    expect(without.error?.message).not.toContain("look");
+    expect(f.requests()).toEqual([]);
   });
 
   scenario("never lengthens itself, and gives nobody a share for what they can read", async (f) => {
@@ -3029,7 +3077,6 @@ describe("settings and Site data under a share that needs two approvals", () => 
   for (const [name, on, data] of [
     ["proxy.list_tokens", "gate", { tokens: [] }],
     ["backup.list", "app", { points: [] }],
-    ["actions.schedules", "app", { schedules: [] }],
   ] as const)
     scenario(`shows one list once: ${name}`, async (f) => {
       if (on === "gate")
@@ -3775,7 +3822,7 @@ describe("a Worker under a share that needs two approvals", () => {
     for (const [op, input] of [
       ["site.go_back", { cardId, to: "2026-12-01T10:00:00Z" }],
       ["deploy.recipe_save", { ...RECIPE, cards: { app: cardId } }],
-      ["cf-app.logs", { cardId, text: "", from: 0, to: 1 }],
+      ["site.deliveries", { cardId }],
     ] as const) {
       const { what, why } = notAsked(op)!;
       const { error } = await f.op("bot", op, input);

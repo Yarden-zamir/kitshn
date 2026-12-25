@@ -10,6 +10,7 @@ import {
   type MemberId,
 } from "@kitshn/core/client";
 import { useState } from "react";
+import { capital } from "../ask/consequences.ts";
 import { useAskedRead } from "../lib/asked-read.ts";
 import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
 import { messageOf, NeedsApproval } from "../panels/load.tsx";
@@ -35,16 +36,17 @@ export function insideOf(
 }
 
 const LIST = new Intl.ListFormat("en", { type: "conjunction" });
-const WORDS = { logs: ["logs"], jobs: ["Jobs"], how: ["problems", "metrics"] } as const;
+const WORDS = { logs: "logs", jobs: "Jobs", problems: "problems", use: "metrics" } as const;
 
 export function LookInside({ card, look }: { readonly card: Card; readonly look: Look }) {
   const { asked, ask } = useAskedRead();
   const [why, setWhy] = useState<string | null>(null);
-  const kinds = new Set(look.ops.map((op) => LOOKS[op]));
-  const parts = (["logs", "jobs", "how"] as const).flatMap((kind) => (kinds.has(kind) ? WORDS[kind] : []));
+  const parts = Object.entries(WORDS).flatMap(([kind, word]) =>
+    look.ops.some((op) => LOOKS[op] === kind) ? [word] : [],
+  );
   return (
     <NeedsApproval
-      what={`${LIST.format(parts)}, for an hour`}
+      what={`${capital(LIST.format(parts))}, for an hour`}
       who={look.gate.approverName}
       asked={asked}
       why={why}

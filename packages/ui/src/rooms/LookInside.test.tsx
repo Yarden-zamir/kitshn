@@ -16,8 +16,8 @@ it("names only what the viewer has to ask for, and nothing once the share is the
   // `games` reaches you through a Wire that asks dana.
   const look = insideOf(graph, you, card, now, options)!;
   expect(look.gate.approverName).toBe("dana");
-  // Another Wire of yours covers the logs outright.
-  expect(look.ops).toEqual(["compose.stats", "diagnostics.read", "jobs.list", "jobs.get", "jobs.output"]);
+  // The share of your family shows the use and the logs already.
+  expect(look.ops).toEqual(["diagnostics.read", "jobs.list", "jobs.get", "jobs.output", "actions.schedules"]);
   expect(insideOf(graph, you, graph.cards.get("riffle" as CardId)!, now, options)).toBeNull();
   const share = {
     id: "hour",
@@ -42,7 +42,7 @@ it("asks once for all of it, and only after a tap", async () => {
   vi.stubGlobal("fetch", fetch);
   const look = insideOf(buildGraph(input), you, card, now, options)!;
   render(<LookInside card={card} look={look} />);
-  await screen.findByText("Jobs, problems, and metrics, for an hour. dana approves.");
+  await screen.findByText("Jobs and problems, for an hour. dana approves.");
   expect(fetch).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Ask" }));
   await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
