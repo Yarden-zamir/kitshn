@@ -967,6 +967,37 @@ describe("kitshn forward and connect", () => {
     expect(lines.at(-1)).toContain("a Wire that this Session needs went away");
   });
 
+  it.each([
+    ["warns before the end, and says afterwards how to ask again", 60_000, true],
+    ["says nothing about time when it closes long before", 3_000_000, false],
+  ])("a connection for a time %s", async (_, left, said) => {
+    let time = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => time);
+    const machine = fakeMachine(() => ({
+      frame: (session, frame) => {
+        if (frame.channel !== "dial") return;
+        if (said) time += left;
+        session.close(4403, "revoked");
+      },
+    }));
+    const grant = (call: Parameters<typeof machine.grant>[0]) => {
+      const { data } = machine.grant(call).json as { data: object };
+      return run({ ...data, endsAt: time + left });
+    };
+    try {
+      const forwarding = cli(["forward", "box", "8080"], grant, machine);
+      const socket = netConnect({ port: await listening(forwarding), host: "127.0.0.1" });
+      socket.on("error", () => {});
+      expect(await forwarding).toBe(EXIT.failed);
+      const text = lines.join("\n");
+      expect(text.includes("closes this connection at")).toBe(said);
+      expect(text.includes("Ask again with: kitshn forward box 8080")).toBe(said);
+      expect(text.includes("went away")).toBe(!said);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("connects a port card on localhost, and closes the open connections at Ctrl-C", async () => {
     const machine = fakeMachine(() => ({
       frame: (session, frame) => {

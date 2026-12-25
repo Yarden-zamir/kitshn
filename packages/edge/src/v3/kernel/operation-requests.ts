@@ -499,6 +499,7 @@ export function deployRequests(hooks: OperationHooks) {
     if (!currentIdentity(sql, identity)) return [];
     return openLooks(sql, sessions.now()).filter(
       (look) =>
+        look.terminal === undefined &&
         look.caller === caller.memberId &&
         look.cardId === cardId &&
         covers(look) &&

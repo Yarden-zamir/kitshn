@@ -99,7 +99,14 @@ export function LookInside({ card, look }: { readonly card: Card; readonly look:
   );
 }
 
-/** Who looks inside this card now, for whoever controls it and for the one who looks. */
+const openWords = (ops: readonly string[], terminal: string | undefined) =>
+  terminal === "exec.ssh"
+    ? "has a terminal here"
+    : terminal !== undefined
+      ? "has a connection here"
+      : `looks ${ops.some((op) => isLook(op) && looksIntoData(op)) ? "into the data" : "inside"}`;
+
+/** Who looks inside this card now or works in it, for whoever controls it and for the one who looks. */
 export function OpenLooks({
   looks,
   nameOf,
@@ -109,12 +116,11 @@ export function OpenLooks({
   readonly nameOf: (id: MemberId) => string;
   readonly onEnd: (request: string) => void;
 }) {
-  return looks.map(({ id, caller, until, ops }) => (
+  return looks.map(({ id, caller, until, ops, terminal }) => (
     <div key={id} className="share-note open-look">
       <Icon name="eye" />
       <span className="grow">
-        {nameOf(caller)} looks{" "}
-        {ops.some((op) => isLook(op) && looksIntoData(op)) ? "into the data" : "inside"} until {clock(until)}
+        {nameOf(caller)} {openWords(ops, terminal)} until {clock(until)}
       </span>
       <Button size="sm" onClick={() => onEnd(id)}>
         End

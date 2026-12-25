@@ -135,6 +135,8 @@ const SessionGrant = Schema.Struct({
   expiresAt: Time,
   direct: Text,
   relay: Text,
+  /** When kitshn closes it, for one that several people approved for a time. */
+  endsAt: Schema.optionalKey(Time),
   /** false: the command gets no input, also when the client offers some by default (`stdinByDefault`). */
   stdin: Schema.optionalKey(Schema.Boolean),
   /** The machine checks the bytes of `input` before it starts the command. */

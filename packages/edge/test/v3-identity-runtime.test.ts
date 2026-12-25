@@ -388,7 +388,7 @@ scenario("a review says what a share allows when only combined approvals can che
   expect(await effects([approval])).toEqual([]);
   expect(await effects([approval, verification])).toEqual([]);
   expect(await effects([second, approval])).toEqual([
-    expect.stringMatching(/^With these requirements, kitshn refuses this without asking anyone: terminals /),
+    expect.stringMatching(/^With these requirements, kitshn refuses this without asking anyone: opening /),
   ]);
 });
 
@@ -410,7 +410,7 @@ scenario("a share with two approvals shares and removes a share, as its review s
   putWire(f.sql, { ...owner, id: "second", who: "jo" });
   const { body } = await f.grant([second, approval]);
   expect((body as { effects: string[] }).effects).toContainEqual(
-    expect.stringMatching(/^With these requirements, kitshn refuses this without asking anyone: terminals/),
+    expect.stringMatching(/^With these requirements, kitshn refuses this without asking anyone: opening/),
   );
   putMember(f.sql, { kind: "leaf", id: "kim", verifier: "person", externalId: "kim@example.com", body: {} });
   // A share names only people whom sam sees. Of the two approvers, the map shows sam only the first.

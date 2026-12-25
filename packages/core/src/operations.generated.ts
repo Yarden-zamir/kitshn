@@ -159,6 +159,7 @@ export type AdapterOperations = {
       readonly expiresAt: number;
       readonly direct: string;
       readonly relay: string;
+      readonly endsAt?: number;
       readonly stdin?: boolean;
       readonly checksInput?: boolean;
       readonly local?: {
@@ -278,6 +279,7 @@ export type AdapterOperations = {
       readonly expiresAt: number;
       readonly direct: string;
       readonly relay: string;
+      readonly endsAt?: number;
       readonly stdin?: boolean;
       readonly checksInput?: boolean;
       readonly local?: {
@@ -646,6 +648,7 @@ export type AdapterOperations = {
           readonly expiresAt: number;
           readonly direct: string;
           readonly relay: string;
+          readonly endsAt?: number;
           readonly stdin?: boolean;
           readonly checksInput?: boolean;
           readonly local?: {
@@ -1933,6 +1936,7 @@ export type AdapterOperations = {
       readonly expiresAt: number;
       readonly direct: string;
       readonly relay: string;
+      readonly endsAt?: number;
       readonly stdin?: boolean;
       readonly checksInput?: boolean;
       readonly local?: {

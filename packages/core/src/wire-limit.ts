@@ -16,11 +16,6 @@ export const NOT_ASKED: readonly {
   readonly ops: readonly string[];
 }[] = [
   {
-    what: "terminals and other connections",
-    why: "no request can show what happens in them",
-    ops: ops("exec.ssh exec.forward jobs.attach ports.connect"),
-  },
-  {
     what: "opening a port for one address, and a local port at an address of its own",
     why: "both stay open after the approval, and kitshn cannot close them together with it yet",
     ops: ops("ports.open_door localhost.share"),

@@ -107,3 +107,13 @@ it("asks for the data of a Site at the level of the share, apart from its logs",
   render(<OpenLooks looks={looks} nameOf={() => "Kim"} onEnd={vi.fn()} />);
   expect(screen.getByText(/Kim looks into the data until/)).toBeTruthy();
 });
+
+it("says who has a terminal or a connection here, and until when", () => {
+  const open = (terminal: string) => [
+    { id: terminal, caller: you, cardId: card.id, ops: [terminal], terminal, until: now + 60_000 },
+  ];
+  render(<OpenLooks looks={open("exec.ssh")} nameOf={() => "Kim"} onEnd={vi.fn()} />);
+  expect(screen.getByText(/Kim has a terminal here until \d/)).toBeTruthy();
+  render(<OpenLooks looks={open("exec.forward")} nameOf={() => "Kim"} onEnd={vi.fn()} />);
+  expect(screen.getByText(/Kim has a connection here until \d/)).toBeTruthy();
+});
