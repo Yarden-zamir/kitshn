@@ -114,7 +114,10 @@ describe("the end of two connections that carry one stream", () => {
     expect(over).toBe(true);
   });
 
-  it("does not let an app send for long to a visitor that left", async () => {
+  it.each([
+    ["left", (visitor: Socket) => visitor.end()],
+    ["broke off", (visitor: Socket) => visitor.destroy()],
+  ])("does not let an app send for long to a visitor that %s", async (_, leaves) => {
     const { visitor, app } = await pair();
     let sent = 0;
     const more = () => {
@@ -124,7 +127,7 @@ describe("the end of two connections that carry one stream", () => {
     more();
     visitor.outer.resume();
     await until(() => sent > 5 * MB, "a download");
-    visitor.outer.destroy();
+    leaves(visitor.outer);
     await until(() => app.inner.destroyed, "the end", IDLE_MS / 2);
   });
 
@@ -138,7 +141,55 @@ describe("the end of two connections that carry one stream", () => {
     expect(await read(app, 20_000)).toBe(LARGE);
   }, 15_000);
 
-  it("brings what came from an app that broke off, and then ends", async () => {
-    expect(await read(await lastBytes((app) => app.resetAndDestroy()))).toBe(LARGE);
+  it("brings what came from an app that broke off, and then a reset", async () => {
+    const visitor = await lastBytes((app) => app.resetAndDestroy());
+    let problem = "";
+    visitor.outer.on("error", ({ code }: NodeJS.ErrnoException) => (problem = code ?? "error"));
+    // Bun forgets what it did not read before a reset, so this one reads at once.
+    expect(await read(visitor)).toBe(LARGE);
+    expect(problem).toBe("ECONNRESET");
+  });
+
+  it("waits with the reset until a slow visitor has everything", async () => {
+    const visitor = await lastBytes((app) => app.resetAndDestroy());
+    let reset = 0;
+    visitor.inner.once("close", () => (reset = performance.now()));
+    await Bun.sleep(IDLE_MS / 2);
+    expect([reset, visitor.inner.writableEnded]).toEqual([0, false]);
+    await read(visitor);
+    expect(reset).toBeGreaterThan(0);
+  });
+
+  it("waits with the reset also for what only the system still holds", async () => {
+    /** Writes to a visitor that reads nothing, up to `most` or until the system takes no more. */
+    const fill = async (most = Infinity) => {
+      const both = await pair();
+      both.visitor.outer.pause();
+      let sent = 0;
+      for (; sent < most && both.visitor.inner.writableLength === 0; sent += 20_000) {
+        both.visitor.inner.write(Buffer.alloc(20_000));
+        await Bun.sleep(2);
+      }
+      return { ...both, sent, whole: both.visitor.inner.writableLength === 0 };
+    };
+    // A little less than it takes. That is not always the same.
+    let filled = await fill();
+    for (let i = 0; i < 10 && !filled.whole; i++) filled = await fill((await fill()).sent - 60_000);
+    expect(filled.whole).toBe(true);
+    const { visitor, app } = filled;
+    app.outer.resetAndDestroy();
+    await until(() => app.inner.destroyed, "the break");
+    await Bun.sleep(IDLE_MS / 3);
+    expect(visitor.inner.destroyed).toBe(false);
+    await read(visitor);
+    expect(visitor.inner.destroyed).toBe(true);
+  }, 15_000);
+
+  it("ends without a reset after an app that finished", async () => {
+    const visitor = await lastBytes();
+    let problem = "";
+    visitor.outer.on("error", ({ code }: NodeJS.ErrnoException) => (problem = code ?? "error"));
+    expect(await read(visitor)).toBe(LARGE);
+    expect(problem).toBe("");
   });
 });
