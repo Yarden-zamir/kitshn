@@ -169,7 +169,7 @@ function gapsOf(state: State | null, { needs, repos }: Wanted, address: string):
   const gaps: Gap[] = [];
   if (!app.active)
     gaps.push({
-      text: `The webhook of the GitHub App is off. Tick Active and enter the Webhook URL ${address} on`,
+      text: `The webhook of the GitHub App is off. Tick Active, enter the Webhook URL ${address} and save on`,
       url: app.page,
     });
   const lacks = [...needs].filter((need) => !ticked(app, need) || !allowed(app, need));
@@ -238,15 +238,17 @@ function silenceOf({ app, since }: State, repos: Wanted["repos"], heardAt: numbe
     );
   });
   if (about.length === 0 || heardAt >= since || now - since < QUIET_MS) return null;
-  const time = `${new Date(since).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  const [day, time] = new Date(since).toISOString().split("T");
+  // Without the reason, people read the time as the one of a message that came.
+  const setup = `since kitshn set up the webhook on ${day} at ${time!.slice(0, 5)} UTC`;
   if (arrived && last.at >= since)
     return {
-      text: `GitHub says that its messages arrive, but none came here since ${time}. Look where they go under Recent Deliveries on`,
+      text: `GitHub says that its messages arrive, but none came here ${setup}. Look where they go under Recent Deliveries on`,
       url: `${page}/advanced`,
     };
   const knows = last !== undefined && now - since < LISTED_MS;
   return {
-    text: `${!knows ? "Nothing came from GitHub" : "GitHub has not sent anything"} since ${time}. If there were ${and([...new Set(about)])} since then, tick Active under Webhook on`,
+    text: `${!knows ? "Nothing came from GitHub" : "GitHub has not sent anything"} ${setup}. If there were ${and([...new Set(about)])} since then, tick Active under Webhook and save on`,
     url: page,
   };
 }
