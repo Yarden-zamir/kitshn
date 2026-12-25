@@ -3,12 +3,14 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { JoinPage } from "./join/JoinPage.tsx";
+import { animatePresses } from "./lib/press.ts";
 import "./styles/tokens.css";
 import "./styles/primitives.css";
 import "./join/join.css";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("join.html has no #root");
+animatePresses();
 createRoot(root).render(
   <StrictMode>
     <JoinPage
