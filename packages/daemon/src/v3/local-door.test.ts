@@ -427,12 +427,12 @@ describe("what a machine tells kitshn", () => {
   it("names its addresses once for each connection, and again when the Wi-Fi changes", async () => {
     const { door, state, port, grant } = await machine();
     const kitshn = listener();
-    expect(await door.tell(kitshn)).toBe(true);
-    expect(await door.tell(kitshn)).toBe(false);
+    await door.tell(kitshn);
+    await door.tell(kitshn);
     expect(kitshn.said.map((at) => at?.addresses)).toEqual([[HOST]]);
     const waiting = grant({ tunnel: DEAD });
     state.addresses = ["10.9.9.9"];
-    expect(await door.tell(kitshn)).toBe(false);
+    await door.tell(kitshn);
     expect(kitshn.said.at(-1)?.addresses).toEqual(["10.9.9.9"]);
     // Who waited for the old address finds nobody there.
     expect(await reaches(port)).toBe(false);
@@ -440,7 +440,9 @@ describe("what a machine tells kitshn", () => {
     state.addresses = [];
     await door.tell(kitshn);
     expect(kitshn.said.at(-1)).toBeNull();
-    expect(await door.tell(null)).toBe(false);
+    const said = kitshn.said.length;
+    await door.tell(null);
+    expect(kitshn.said).toHaveLength(said);
   });
 
   it("says nothing at all when it is switched off, and takes back what it said before", async () => {

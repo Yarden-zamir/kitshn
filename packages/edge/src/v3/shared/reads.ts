@@ -54,7 +54,16 @@ export const MachineInfo = Schema.Struct({
       generation: Schema.NullOr(Schema.String),
       lastSeen: Schema.NullOr(Schema.Number),
       tunnel: Schema.NullOr(
-        Schema.Struct({ ...TunnelSample.fields, singleSince: Schema.optionalKey(Schema.Number) }),
+        Schema.Struct({
+          ...TunnelSample.fields,
+          singleSince: Schema.optionalKey(Schema.Number),
+          large: Schema.optionalKey(
+            Schema.Struct({
+              lostSince: Schema.optionalKey(Schema.Number),
+              changedAt: Schema.optionalKey(Schema.Number),
+            }),
+          ),
+        }),
       ),
       tunnelAgeMs: Schema.optionalKey(Schema.Number),
       checkAllowed: Schema.optionalKey(Schema.Boolean),

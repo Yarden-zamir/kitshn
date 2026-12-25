@@ -18,7 +18,7 @@ beforeEach(() => stubAccessCerts());
 afterEach(() => setPause("off"));
 
 /** A machine at home that takes direct Sessions, and another one that may control it. */
-async function home(options: { protocol?: string; at?: typeof AT | null; ip?: string; asks?: true } = {}) {
+async function home(options: { protocol?: string; at?: typeof AT | null; asks?: true } = {}) {
   const id = `near-${++made}`;
   const target = await machine(id);
   const caller = await machine(`${id}-caller`);
@@ -34,7 +34,7 @@ async function home(options: { protocol?: string; at?: typeof AT | null; ip?: st
       }),
     ),
   );
-  const daemon = await target.daemon(options.protocol ?? "4.20.0", from(options.ip ?? HOME));
+  const daemon = await target.daemon(options.protocol ?? "4.20.0", from(HOME));
   if (options.at !== null)
     daemon.socket.send(JSON.stringify({ type: "local-network", at: options.at ?? AT }));
   await daemon.until("grants");
@@ -77,7 +77,7 @@ const stored = () =>
   });
 
 describe("the direct route of a Session", () => {
-  it("tells a caller of the same network where the machine is, with a name that only this call has", async () => {
+  it("tells a caller with a Pass where the machine is, with a name that only this call has", async () => {
     const { daemon, run } = await home();
     const [first, second] = [await run(HOME), await run(HOME)];
     expect(first.local).toMatchObject(AT);
@@ -90,12 +90,12 @@ describe("the direct route of a Session", () => {
     expect(first.local!.name).toMatch(/^[0-9a-f]{32}\.local\.invalid$/);
   });
 
-  it("tells a caller of another network nothing, and the machine expects nobody", async () => {
-    const { daemon, run, state } = await home();
-    expect((await run("203.0.113.9")).local).toBeUndefined();
-    expect((await run("2001:db8:1:2::9")).local).toBeUndefined();
-    expect(daemon.messages.some(({ type }) => type === "local-expect")).toBe(false);
-    expect((await state("203.0.113.9")).route).toBe("elsewhere");
+  it("tells it behind a VPN or over the other IP family too, because only the caller knows its networks", async () => {
+    const { run, state } = await home();
+    for (const ip of ["203.0.113.9", "2001:db8:1:2::9"]) {
+      expect((await state(ip)).route).toBe("ready");
+      expect((await run(ip)).local).toMatchObject(AT);
+    }
   });
 
   it("gives a browser or an older CLI no address, and opens no port for them", async () => {
@@ -105,19 +105,6 @@ describe("the direct route of a Session", () => {
     expect(answer).toMatchObject({ ok: true, data: { kind: "session" } });
     expect(JSON.stringify(answer)).not.toContain(AT.addresses[0]);
     expect(daemon.messages.some(({ type }) => type === "local-expect")).toBe(false);
-  });
-
-  it("compares the first 64 bits of IPv6, and learns both families from one more look of the machine", async () => {
-    const { target, run, state } = await home({ ip: "2001:db8:1:2:aaaa::1" });
-    expect((await run("2001:db8:1:2:bbbb::2")).local).toBeDefined();
-    expect((await state("2001:db8:1:3::2")).route).toBe("elsewhere");
-    // On IPv4 nobody knows yet.
-    expect((await state(HOME)).route).toBe("families");
-    expect((await run(HOME)).local).toBeUndefined();
-    expect((await target.send("/connect", { headers: from(HOME) })).status).toBe(426);
-    expect((await state(HOME)).route).toBe("ready");
-    expect((await run(HOME)).local).toBeDefined();
-    expect((await run("2001:db8:1:2:bbbb::2")).local).toBeDefined();
   });
 
   it("names no address outside the answer with the Pass: not in the state, not in History, not in storage", async () => {

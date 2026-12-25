@@ -22,6 +22,7 @@ import {
   isPlaceCard,
   issueMuteKey,
   linksOf,
+  largeText,
   openText,
   PROXY_CALL_OP,
   opPatternCovers,
@@ -66,7 +67,7 @@ import { alertBadge, healthText } from "../rooms/health.ts";
 import { cardOpGate } from "../rooms/impact.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
 import { missedFilesText } from "@kitshn/core/client";
-import { canUpdate, RESTART_TUNNEL, runsFor, runsText } from "../rooms/waits.ts";
+import { canUpdate, RESTART_TUNNEL, clock, runsFor, runsText } from "../rooms/waits.ts";
 
 /** An address that a Worker outside kitshn holds, and that an owner may give to the card. */
 export interface Takeover {
@@ -126,6 +127,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   return_left: "Left to do after a return",
   update_waits: "Update of a machine waits",
   tunnel_single: "Tunnel with one connection",
+  tunnel_large: "Tunnel loses large answers",
   site_closed: "App closed while it goes back in time",
   edge_plugin_off: "Edge plugin off",
   daemon_legacy: "Old daemon",
@@ -361,6 +363,25 @@ function waitIssues(input: HealthInput): Issue[] {
               text: "Its tunnel has 1 connection instead of 4. If that one breaks, its public pages close.",
               since: tunnel!.singleSince!,
               detail: `Run ${RESTART_TUNNEL} on it.`,
+              fix: { kind: "card", cardId: card.id },
+            }),
+          ]
+        : []),
+      ...(tunnel?.large !== undefined
+        ? [
+            issue({
+              ...base,
+              id: `large:${card.id}`,
+              kind: "tunnel_large",
+              // While it lasts, the pages of the machine stay empty.
+              when: tunnel.large.lostSince === undefined ? "later" : "now",
+              // Two lines on a phone. The whole sentence is in the detail.
+              text:
+                tunnel.large.changedAt === undefined || tunnel.large.lostSince !== undefined
+                  ? "Large answers get lost in its tunnel."
+                  : `Its tunnel has another protocol since ${clock(tunnel.large.changedAt, now)}.`,
+              since: tunnel.large.lostSince ?? tunnel.large.changedAt ?? null,
+              detail: `${largeText(tunnel.large, (at) => clock(at, now))} The usual protocol comes back when the machine starts again or changes its network.`,
               fix: { kind: "card", cardId: card.id },
             }),
           ]

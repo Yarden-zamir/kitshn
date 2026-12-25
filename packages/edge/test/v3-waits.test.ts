@@ -298,16 +298,19 @@ describe("why the update of a machine waits", () => {
     const { report, daemon } = await connected("wait-d", NEW);
     const before = await inSql((sql) => store.totalChanges(sql));
     await report({ ...waiting(["gone"]), singleMs: 0 });
-    await report({ singleMs: 60_000 });
+    await report({ singleMs: 60_000, large: { lostMs: 120_000, changedMs: 60_000 } });
     expect(await inSql((sql) => store.totalChanges(sql))).toBe(before);
     const { update, body } = await shown("wait-d");
     expect(update).toBeUndefined();
     const { connections } = JSON.parse(body) as {
-      connections: Record<string, { tunnel: { singleSince?: number } }>;
+      connections: Record<string, { tunnel: { singleSince?: number; large?: Record<string, number> } }>;
     };
     expect(Math.abs(Date.now() - 60_000 - connections["wait-d"]!.tunnel.singleSince!)).toBeLessThan(30_000);
+    const { lostSince, changedAt } = connections["wait-d"]!.tunnel.large!;
+    expect(changedAt! - lostSince!).toBe(60_000);
+    expect(Math.abs(Date.now() - 60_000 - changedAt!)).toBeLessThan(30_000);
     await report({});
-    expect((await shown("wait-d")).body).not.toContain("singleSince");
+    expect((await shown("wait-d")).body).not.toMatch(/singleSince|lostSince/);
     daemon.socket.close();
   });
 });

@@ -28,6 +28,7 @@ import { type ExitStatus, type MachinePlugin, PluginHost } from "./plugin.ts";
 import { beamPlugin } from "./plugins/beam.ts";
 import { type JobCommand, type JobSpec, type Redeemed, UPDATE_REASON } from "./protocol.ts";
 import { type RedeemRequest, Session, SessionServer, execPort, processOf } from "./sessions.ts";
+import { largePasses } from "./session-health.ts";
 import { C, SHIM, owner, tempFolder, until } from "./testkit.ts";
 
 const PASS = "p".repeat(43);
@@ -841,6 +842,23 @@ describe("the session endpoint", () => {
     expect(redeems).toEqual([]);
     expect(reports).toEqual([]);
   });
+  it("gives a large answer to whoever got past Access, and tells it from every other answer", async () => {
+    const { port } = endpoint(() => new Error("never"));
+    const token = { clientId: "id", clientSecret: "secret" };
+    expect(await largePasses(`http://127.0.0.1:${port}`, token, 5000)).toBe("yes");
+    let answer = async () => new Response("log in", { status: 302 });
+    const other = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => answer() });
+    onTestFinished(() => void other.stop(true));
+    const look = () => largePasses(`http://127.0.0.1:${other.port}`, token, 200);
+    expect(await look()).toBe("unsure");
+    answer = async () => new Response(null, { status: 530 });
+    expect(await look()).toBe("no");
+    // The head and the first bytes come, and the rest gets lost.
+    answer = async () =>
+      new Response(new ReadableStream({ start: (stream) => stream.enqueue(new Uint8Array(1000)) }));
+    expect(await look()).toBe("no");
+  });
+
   it("answers 401 and redeems nothing for a request with no Pass", async () => {
     const { port, redeems } = endpoint(() => new Error("never"));
     for (const path of ["/session", "/session?pass=short", "/session?pass="]) {

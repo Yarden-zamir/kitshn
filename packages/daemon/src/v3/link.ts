@@ -24,6 +24,7 @@ import { connectSafeUnixSocket, safeUnixAgent } from "./apphost.ts";
 import { HOSTNAME, type Peer } from "./protocol.ts";
 import type { Until } from "./opening.ts";
 import { errorText } from "./run.ts";
+import type { Passes } from "./session-health.ts";
 import { OWNER_ONLY, type SocketAccess } from "./socket.ts";
 import type { TlsHelper } from "./tls-helper.ts";
 
@@ -66,6 +67,12 @@ export interface LinkToken {
 /** K-621: at most this many connections at once, and a connection that sends nothing in this time closes. */
 const LINK_CONNECTIONS = 64;
 const LINK_FIRST_BYTE_MS = 30_000;
+
+/** A request without an answer after this time asks whether its machine answers at all. */
+const SILENT_MS = 5000;
+/** The machine answers, so its app takes its time. */
+const SLOW_MS = 60_000;
+const NOTHING_THROUGH = "no answer comes through Cloudflare from the other machine.";
 
 /** K-1610: the tool name of a forwarded call for History. The proxy reads it and never passes it on. */
 export const AUDIT_HEADER = "kitshn-audit-name";
@@ -273,6 +280,10 @@ export interface LinkOptions {
   readonly zone?: () => string | null;
   /** K-1610: each forwarded call with its tool name (or `METHOD:/path`) and its status, 0 when the link failed. */
   readonly audit?: (cardId: CardId, name: string, status: number) => void;
+  /** Whether a machine answers through its tunnel now (`largePasses`). */
+  readonly through?: (machineId: string) => Promise<Passes>;
+  /** Tests make `SILENT_MS` short. */
+  readonly silentMs?: number;
   /** `http` only in tests. */
   readonly scheme?: "https" | "http";
   /** More request headers that never go on, by their lowercase name (a card's own mesh socket drops `cf-*`). */
@@ -428,6 +439,40 @@ export function linkListener(
     active.add(check);
     return () => active.delete(check);
   };
+  /**
+   * #964: ends a request that gets no answer, once its machine gives none either, twice in a row. An app may think for
+   * minutes, so silence alone ends nothing. Returns what stops the watch: the first byte of the answer, or the end.
+   */
+  const whileSilent = ({ cardId, target, proxy, local }: LinkFound, giveUp: () => void) => {
+    const { through, silentMs = SILENT_MS } = options;
+    const machineId = cardId === null || proxy || local ? undefined : options.reach.get(cardId)?.machineId;
+    if (through === undefined || machineId === undefined) return () => {};
+    const began = performance.now();
+    let over = false;
+    const look = async () => {
+      const lost = (await through(machineId)) === "no" && (over || (await through(machineId)) === "no");
+      if (over) return;
+      if (!lost) {
+        timer = setTimeout(look, SLOW_MS);
+        return;
+      }
+      over = true;
+      options.log(`link: ${target.host} failed: ${NOTHING_THROUGH}`);
+      giveUp();
+    };
+    let timer = setTimeout(look, silentMs);
+    return (left = false) => {
+      if (over) return;
+      over = true;
+      clearTimeout(timer);
+      const waited = performance.now() - began;
+      // Many callers leave before the look ends, and nothing else would say that they got nothing.
+      if (left && waited >= silentMs)
+        options.log(
+          `link: ${target.host} gave no answer in ${Math.round(waited / 1000)} s, and the caller left`,
+        );
+    };
+  };
   const forward = async (request: IncomingMessage, response: ServerResponse) => {
     if (!(await opened(request))) return;
     let found: ReturnType<LinkResolve>;
@@ -463,8 +508,15 @@ export function linkListener(
       if (found.cardId !== null) options.audit?.(found.cardId, name, status);
     };
     const controller = new AbortController();
+    const answered = whileSilent(found, () => {
+      audit(0);
+      refuse(response, 504, NOTHING_THROUGH);
+      controller.abort();
+    });
     const cancel = () => {
-      if (!response.writableFinished) controller.abort();
+      if (response.writableFinished) return;
+      answered(true);
+      controller.abort();
     };
     const done = watch(request, routeOf(found), () => {
       controller.abort();
@@ -541,6 +593,7 @@ export function linkListener(
             ? {}
             : { body: Readable.toWeb(request) as ReadableStream, duplex: "half" }),
         } as RequestInit);
+        answered();
         const headers: Array<[string, string]> = [];
         for (const [header, value] of answer.headers)
           if (header !== "set-cookie" && !HOP_HEADERS.has(header)) headers.push([header, value]);
@@ -559,6 +612,7 @@ export function linkListener(
         else refuse(response, 502, "the link to the other machine failed.");
       }
     } finally {
+      answered();
       done();
       response.off("close", cancel);
     }
@@ -654,6 +708,15 @@ export function linkListener(
         lines.push(`${header}: ${value}`);
       upstream.write(`${lines.join("\r\n")}\r\n\r\n`);
       if (head.length > 0) upstream.write(head);
+      const answered = whileSilent(found, () => {
+        const body = JSON.stringify({ error: NOTHING_THROUGH });
+        client.end(
+          `HTTP/1.1 504 Gateway Timeout\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+        );
+        upstream.destroy();
+      });
+      client.once("close", () => answered(true));
+      upstream.once("data", () => answered());
       tunnelAnswer(upstream, client, () => {
         client.unpipe(upstream);
         if (!tls || helped)
