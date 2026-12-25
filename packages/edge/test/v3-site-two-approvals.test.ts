@@ -14800,6 +14800,254 @@ describe("what the hooks and webhooks of a Site keep to", () => {
     expect(stored(f).inbound.ci).not.toHaveProperty("approval");
     expect(await calls(f)).toBe(false);
   });
+
+  const release = async (f: Fixture, config: object, who = "bot") => {
+    const manifest = await manifestOf(FILES, { hostnames: [], active: config as never });
+    const deploy = () => f.op(who, "release.deploy", { cardId, manifest });
+    let started = await deploy();
+    if (started.askId) {
+      await both(f, started.askId);
+      started = await deploy();
+    }
+    if (!started.ok) return started;
+    const { revision } = started.data;
+    await f.upload(revision, FILES, who);
+    return f.op(who, "release.activate", { cardId, revision, manifest });
+  };
+  /** A call failed once and waits. */
+  const waiting = async (f: Fixture) => {
+    const q = queue(f);
+    q.answers.push(500);
+    await q.call("waits");
+    await q.due();
+    expect(q.sent).toEqual(["waits"]);
+    f.advance(1000);
+    return q;
+  };
+
+  scenario("a webhook goes away, stays, or changes by its owner without a refusal", async (f) => {
+    await ready(f);
+    const request = await passed(f, () => set(f));
+    expect(await release(f, active)).toMatchObject({ ok: true });
+    expect(await calls(f)).toBe(true);
+    // Files and another feature change, the webhook does not.
+    expect(await release(f, { ...active, kv: true })).toMatchObject({ ok: true });
+    expect(await calls(f)).toBe(true);
+    expect(stored(f).inbound.ci.approval).toBe(request);
+    expect(await set(f, { ...active, live: true }, "owner")).toMatchObject({ ok: true });
+    expect(await calls(f)).toBe(true);
+    expect(await set(f, { ...active, inbound: { ci: { ...ci, maxBodyBytes: 9 } } }, "owner")).toMatchObject({
+      ok: true,
+    });
+    expect(await calls(f)).toBe(true);
+    const { inbound: _gone, ...less } = active;
+    expect(await release(f, less)).toMatchObject({ ok: true });
+    expect(stored(f).inbound).toBeUndefined();
+  });
+  scenario("a deploy removes an approved and an ended webhook", async (f) => {
+    await ready(f);
+    const request = await passed(f, () => set(f));
+    await end(f, request, "webhook:ci");
+    const { inbound: _gone, ...less } = active;
+    expect(await release(f, less)).toMatchObject({ ok: true });
+    expect(stored(f).inbound).toBeUndefined();
+    await passed(f, () => set(f));
+    expect(await release(f, less)).toMatchObject({ ok: true });
+    expect(stored(f).inbound).toBeUndefined();
+  });
+  scenario("the owner takes the webhook over, then the same recipe goes out by bot", async (f) => {
+    await ready(f);
+    const only = { collections: { notes: {} }, inbound: { ci } };
+    const request = await passed(f, () => set(f, only));
+    await end(f, request, "webhook:ci");
+    expect(await again(f, "webhook:ci", "owner")).toMatchObject({ ok: true });
+    expect(await calls(f)).toBe(true);
+    const done = await release(f, only);
+    expect({ deployed: done.ok, works: await calls(f) }).not.toEqual({ deployed: true, works: false });
+  });
+  scenario("one approver is not asked for a webhook that is refused afterwards", async (f) => {
+    await ready(f);
+    await passed(f, () => set(f));
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "ann",
+      verifier: "person",
+      externalId: "ann@example.com",
+      body: {},
+    });
+    f.grant("garden", "ann", { asks: "jo" });
+    const only = { collections: { notes: {} }, inbound: { ci: { ...ci, maxBodyBytes: 9 } } };
+    const asked = await set(f, only, "ann");
+    if (!asked.askId) return expect(asked).toMatchObject({ ok: false, error: { code: "refused" } });
+    const answer = {
+      askId: asked.askId,
+      answer: "approve",
+      duration: "once",
+      targetScope: "card",
+      opScope: "op",
+    };
+    expect(await f.op("jo", "ask.answer", answer)).toMatchObject({ ok: true });
+    expect(await set(f, only, "ann")).toMatchObject({ ok: true });
+  });
+
+  for (const [name, start] of Object.entries({
+    "Ask again": (f: Fixture) => again(f, "hook:contact", "owner"),
+    "a changed config": (f: Fixture) =>
+      set(f, { ...active, hooks: { contact: { ...contact, maxAttempts: 7 }, mail } }, "owner"),
+    "a deploy": (f: Fixture) =>
+      release(f, { ...active, hooks: { contact: { ...contact, maxAttempts: 7 }, mail } }, "owner"),
+  }))
+    scenario(`what waited at End does not go out after ${name}`, async (f) => {
+      await ready(f);
+      const request = await passed(f, () => set(f));
+      const { due, sent } = await waiting(f);
+      await end(f, request, "hook:contact");
+      f.advance(1000);
+      expect(await start(f)).toMatchObject({ ok: true });
+      expect((await send(f)).ok).toBe(true);
+      await due();
+      expect(sent).toEqual(["waits"]);
+    });
+  scenario("nobody sets or removes since, and later changes drop nothing", async (f) => {
+    await ready(f);
+    const own = { ...active, hooks: { contact: { ...contact, since: 9e15, approval: "x" }, mail } };
+    expect(await set(f, own, "owner")).toMatchObject({ ok: true });
+    expect(stored(f).hooks.contact).toEqual({ ...contact, grantedBy: "owner" });
+    expect(await release(f, own, "owner")).toMatchObject({ ok: true });
+    expect(stored(f).hooks.contact).not.toHaveProperty("since");
+    await set(f, {}, "owner");
+    const request = await passed(f, () => set(f));
+    await end(f, request, "hook:contact");
+    await again(f, "hook:contact", "owner");
+    const { since } = stored(f).hooks.contact;
+    expect(since).toEqual(expect.any(Number));
+    f.advance(1000);
+    const { due, sent } = await waiting(f);
+    for (const given of [undefined, 0, 1, 9e15]) {
+      const hook = { ...contact, maxAttempts: 7, ...(given === undefined ? {} : { since: given }) };
+      expect(await set(f, { ...active, hooks: { contact: hook, mail } }, "owner")).toMatchObject({
+        ok: true,
+      });
+      expect(stored(f).hooks.contact.since).toBe(since);
+      expect(await release(f, { ...active, hooks: { contact: hook, mail } }, "owner")).toMatchObject({
+        ok: true,
+      });
+      expect(stored(f).hooks.contact.since).toBe(since);
+    }
+    await due();
+    expect(sent).toEqual(["waits", "waits"]);
+  });
+  scenario("since makes no kept hook look changed, and only map readers see it", async (f) => {
+    await ready(f);
+    const request = await passed(f, () => set(f));
+    await end(f, request, "hook:contact");
+    await again(f, "hook:contact", "owner");
+    const at = String(stored(f).hooks.contact.since);
+    // bot takes it on approvals once, and the same config again asks for no hook.
+    const next = await passed(f, () => set(f));
+    expect(stored(f).hooks.contact).toEqual({ ...contact, grantedBy: "bot", approval: next });
+    const same = await set(f);
+    expect(await page(f, same.askId)).toContain("Changes nothing");
+    await end(f, next, "hook:contact");
+    await again(f, "hook:contact", "owner");
+    f.shareWith("everyone", { level: "use" });
+    expect(await send(f)).toHaveProperty("since");
+    // On the map it stands beside `grantedBy`, for the same readers. No answer of the Site holds it (`site-router.ts`).
+    const { cards } = readState(f.sql, loadGraph(f.sql), "everyone" as never, Date.now());
+    // oxlint-disable-next-line typescript/no-explicit-any
+    const seen = (cards.find(({ id }) => id === cardId) as any)?.capabilities.data?.config.hooks.contact;
+    expect("since" in (seen ?? {})).toBe("grantedBy" in (seen ?? {}));
+    expect(at).not.toBe("undefined");
+  });
+
+  scenario("a new call waits through the error, goes out once, and never after End", async (f) => {
+    await ready(f);
+    const checked = {
+      target: mail.target,
+      delivery: "queue",
+      turnstile: { secretStore: { storeId: "vault", key: "OTHER" } },
+    };
+    const request = await passed(f, () => set(f, { ...active, hooks: { contact, checked, mail } }));
+    let spy = broken();
+    const held = (await send(f)) as { held?: object };
+    expect(held.held).toEqual({ targetCard: null, targetPlace: null, turnstileSecret: null });
+    expect(await send(f, "mail")).toMatchObject({ held: { targetCard: "mailer" } });
+    expect(await f.site().resolveHook(cardId, "checked", true)).not.toHaveProperty("held");
+    expect(JSON.stringify(held)).not.toContain("secret-part");
+    const { call, due, row, sent } = queue(f);
+    const { id } = await call("new");
+    await due();
+    expect(await row(id)).toMatchObject({ status: "queued", attempts: 0 });
+    spy.mockRestore();
+    await due();
+    await due();
+    expect(sent).toEqual(["new"]);
+    spy = broken();
+    const other = await call("second");
+    await due();
+    await end(f, request, "hook:contact");
+    spy.mockRestore();
+    f.advance(1000);
+    await passed(f, () => again(f, "hook:contact"));
+    await due();
+    expect([sent, (await row(other.id))!.status]).toEqual([["new"], "failed"]);
+  });
+
+  scenario("the page names the reader of an answer for each sync hook and no other", async (f) => {
+    await ready(f);
+    const crons = { daily: { hook: "timed", schedule: "0 6 * * *" } };
+    const hooks = {
+      plain: mail,
+      out: { target: ext("URL"), delivery: "sync" },
+      raw: { ...mail, envelope: "raw" },
+      boss: { ...mail, level: "control" },
+      timed: mail,
+      late: { ...mail, delivery: "queue" },
+      contact,
+    };
+    const request = await passed(f, () => set(f, { ...active, hooks, crons }));
+    const asked = await set(f, {
+      ...active,
+      hooks: {
+        ...hooks,
+        late: mail,
+        contact: { ...contact, delivery: "sync" },
+        plain: { ...mail, delivery: "queue" },
+      },
+      crons,
+    });
+    const changed = await page(f, asked.askId);
+    expect(changed).toContain('Whoever sends "late" reads the answer of mailer.');
+    expect(changed).toContain('Whoever sends "contact" reads the answer of that address.');
+    expect(changed).not.toContain('Whoever sends "plain"');
+    await end(f, request, "hook:out");
+    const once = await page(f, (await again(f, "hook:out")).askId);
+    expect(once).toContain('Whoever sends "out" reads the answer of that address.');
+    expect(once).not.toContain("secret-part");
+  });
+  scenario("the first lines name each hook, and who reads its answer", async (f) => {
+    await ready(f);
+    const crons = { daily: { hook: "timed", schedule: "0 6 * * *" } };
+    const late = { ...mail, delivery: "queue" };
+    const asked = await set(f, {
+      hooks: { plain: mail, boss: { ...mail, level: "control" }, timed: mail, late },
+      crons,
+    });
+    const said = (await page(f, asked.askId))
+      .split("\n")
+      .filter((text) => /reads the answer|can send this/.test(text));
+    expect(said).toEqual([
+      ...["plain"].flatMap((n) => [
+        `Whoever may use the app can send this: the hook "${n}" sends data to mailer, at the path /in.`,
+        `Whoever sends "${n}" reads the answer of mailer.`,
+      ]),
+      'Whoever controls the app can send this: the hook "boss" sends data to mailer, at the path /in.',
+      'Whoever sends "boss" reads the answer of mailer.',
+      'Whoever may use the app can send this: the hook "timed" sends data to mailer, at the path /in.',
+      'Whoever sends "timed" reads the answer of mailer.',
+      'Whoever may use the app can send this: the hook "late" sends data to mailer, at the path /in.',
+    ]);
+  });
 });
 
 describe("the buttons of a Site on the approvals of several people", () => {

@@ -63,7 +63,7 @@ function checkHookIngress(graph: Graph, name: string, id: string) {
 }
 
 /**
- * Before an Ask for `site.configure`: refuse the grants that unattended hooks borrow from the configurer and that no
+ * Before an Ask for `site.configure`: refuse the grants that unattended hooks (and approved webhooks and buttons) borrow from the configurer and that no
  * approval can lend, because a hook delivers later with no one to ask. It checks nothing else, so a caller who would
  * only get an Ask learns no more than that its own Wires fall short (K-418). Missing cards are left to the rule and
  * the commit checks.
@@ -79,6 +79,13 @@ export function refuseBorrowedHookGrants(
     siteEntries(cardId === undefined ? null : activeConfigOf(graph.cards.get(cardId))),
     siteEntries(active),
   ];
+  // One that rests on approvals would stop with this change, and nobody would hear it.
+  for (const [key, entry] of after) {
+    const old = before.get(key);
+    if (entry.kind === "hook" || keptOf(old, entry)) continue;
+    const lacks = entry.needs(graph)?.find((need) => !entryCovers(graph, memberId, [need], now));
+    if (lacks) keepsWorking(old, entry, lacks);
+  }
   for (const [name, hook] of Object.entries(active.hooks ?? {})) {
     if (keptOf(before.get(hookName(name)), after.get(hookName(name))!)) continue;
     const target = hook.target.kind === "card" ? hook.target.cardId : null;
@@ -99,6 +106,24 @@ export function refuseBorrowedHookGrants(
           `Hook ${name} needs permission to read ${ref.key} of ${ref.storeId} without an Ask or passkey.`,
         );
   }
+}
+
+/**
+ * Refuses a webhook or button that would stop without a word: one on approvals, and any that somebody could approve
+ * (`instead`). Every other one goes on as before there were approvals: each call asks whoever set it up.
+ */
+function keepsWorking(old: SiteEntry | undefined, entry: SiteEntry, lacks: Requirement, instead = ""): void {
+  if (old?.config.approval === undefined && instead === "") return;
+  const { op, targetId } = lacks;
+  const what =
+    entry.kind === "webhook"
+      ? `permission to read ${op!.slice("secrets.read.".length)} of ${targetId}`
+      : `${op} on ${targetId}`;
+  const called = entry.kind === "webhook" ? "Webhook" : "Button";
+  throw new PluginError(
+    "refused",
+    `${called} ${entry.name} needs ${what} without an Ask or passkey.${instead}`,
+  );
 }
 
 /** How a write of the config rests on several people. */
@@ -168,13 +193,9 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
           ? button
           : {
               ...ownPart(button),
-              ...grantOf(key, (lacks) => {
-                if (before.get(key)?.config.approval === undefined) return;
-                throw new PluginError(
-                  "refused",
-                  `Button ${name} needs ${lacks.op} on ${lacks.targetId} without an Ask or passkey.${instead(lacks)}`,
-                );
-              }),
+              ...grantOf(key, (lacks) =>
+                keepsWorking(before.get(key), after.get(key)!, lacks, instead(lacks)),
+              ),
             };
     }
     const inbound: Record<string, NonNullable<ActiveConfig["inbound"]>[string]> = {};
@@ -201,15 +222,10 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
           "invalid",
           `The inbound webhook ${name} writes a kv key, so the site turns on kv.`,
         );
-      // One person's request asked for the key already, as before. One on approvals would stop, and nobody would hear it.
-      const grant = grantOf(key, (lacks) => {
-        if (before.get(key)?.config.approval === undefined) return;
-        const what = `permission to read ${lacks.op!.slice("secrets.read.".length)} of ${lacks.targetId}`;
-        throw new PluginError(
-          "refused",
-          `Webhook ${name} needs ${what} without an Ask or passkey.${instead(lacks)}`,
-        );
-      });
+      // One person's request asked for the key already, as before.
+      const grant = grantOf(key, (lacks) =>
+        keepsWorking(before.get(key), after.get(key)!, lacks, instead(lacks)),
+      );
       inbound[name] = { ...ownPart(each), ...grant };
     }
     for (const recipient of active.notify?.recipients ?? [])
