@@ -5,6 +5,7 @@
 import { type Server, type Socket, connect, createServer } from "node:net";
 import { type SecureContext, createSecureContext, createServer as createTlsServer } from "node:tls";
 import { PASS_TTL_MS } from "@kitshn/core/client";
+import { endTogether } from "../ends.ts";
 import { localAddresses } from "../../../kitshn/src/v3/local-network.ts";
 import type { LocalDoorAt, Service } from "./protocol.ts";
 
@@ -49,21 +50,6 @@ export interface LocalDoorOptions {
   readonly addresses?: () => string[];
 }
 
-/** A side that closed can still have bytes on their way to the other one. */
-const LEAVE_MS = 60_000;
-/**
- * `from` closed. What it sent goes on to `to`, which then closes by itself. Until then this reads on: a socket that closes
- * with unread bytes in it, such as a last `credit`, drops everything that is still on its way out.
- */
-function leave(from: Socket, to: Socket) {
-  if (!from.readableEnded || to.destroyed) return void to.destroy();
-  to.end();
-  to.resume();
-  const late = setTimeout(() => to.destroy(), LEAVE_MS);
-  late.unref?.();
-  to.once("close", () => clearTimeout(late));
-}
-
 export class LocalDoor {
   readonly #options: LocalDoorOptions;
   #identity: ReturnType<typeof newIdentity> | undefined;
@@ -99,14 +85,8 @@ export class LocalDoor {
       const { service } = this.#options;
       const session =
         service.kind === "unix" ? connect(service.path) : connect({ host: "127.0.0.1", port: service.port });
-      for (const [from, to] of [
-        [caller, session],
-        [session, caller],
-      ] as const) {
-        from.pipe(to);
-        from.on("error", () => to.destroy());
-        from.on("close", () => leave(from, to));
-      }
+      endTogether(caller, session);
+      caller.pipe(session).pipe(caller);
     });
   }
 

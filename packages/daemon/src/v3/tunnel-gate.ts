@@ -10,6 +10,7 @@ import {
 import { connect, createServer as createListener, type Socket } from "node:net";
 import { type JWTPayload, decodeJwt, jwtVerify } from "jose";
 import type { CardId } from "@kitshn/core/client";
+import { cut, endTogether, onceOver } from "../ends.ts";
 import { Requests, goes, isLeaving, stream, listen } from "../kept.ts";
 import { connectSafeUnixSocket, loopback, safeUnixAgent } from "./apphost.ts";
 import {
@@ -195,16 +196,19 @@ export async function tunnelGate(
   ) => {
     let over = false;
     const close = (why: string) => {
-      if (over || goes(client) || client.destroyed) return;
+      // A stream can still carry the last bytes of a visitor who left.
+      if (over || goes(client) || (client.destroyed && done !== client)) return;
       over = true;
       // The connection has more requests than this one, and its visitor can still get an answer.
-      if (begun()) client.destroy();
+      if (begun() || client.destroyed) cut(client);
       else refuse();
       failed(method, passed.route, why);
     };
     const open = { passed, allowed, client, close };
     active.add(open);
-    done.once("close", () => active.delete(open));
+    const gone = () => active.delete(open);
+    if (done === client) onceOver(client, gone);
+    else done.once("close", gone);
   };
   /** Takes the login of the visitor under the rules of now. False: it had one, and that does not count any more. */
   const again = (passed: GateStream) => {
@@ -430,8 +434,7 @@ export async function tunnelGate(
         far.on("error", ended);
         // Before the pipe of the stream ends the client.
         far.on("end", () => ended());
-        far.on("close", () => client.destroy());
-        client.once("close", () => far.destroy());
+        endTogether(client, far);
         const lines = [`GET ${req.url} HTTP/1.1`];
         const headers = {
           ...endToEnd(req.headers),
@@ -479,7 +482,7 @@ export async function tunnelGate(
     stop() {
       offAccess();
       off();
-      for (const { client } of active) if (!goes(client)) client.destroy();
+      for (const { client } of active) if (!goes(client)) cut(client);
       listener.close();
       if (isLeaving()) return;
       server.close();
