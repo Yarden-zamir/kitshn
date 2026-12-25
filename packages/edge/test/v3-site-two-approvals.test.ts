@@ -1637,6 +1637,46 @@ describe("secrets and values under a share that needs two approvals", () => {
       await f.post("bot", "/op/" + name, JSON.stringify(input), id ? { "x-kitshn-request-id": id } : {})
     ).json<Answer>();
 
+  scenario("names the keys once, on approvals, and gives no value", async (f) => {
+    for (const [kind, key, value] of [
+      ["secrets.set", "TOKEN", SECRET],
+      ["values.set", "REGION", PLAIN],
+    ] as const)
+      expect(await f.op("owner", kind, { ...of(key), value, preview: false })).toMatchObject({ ok: true });
+    const list = () => send(f, "secrets.list", { cardId: "api" });
+    const look = async () =>
+      (
+        await f.post("bot", "/op/secrets.list", '{"cardId":"api"}', { "x-kitshn-no-ask": "1" })
+      ).json<Answer>();
+    expect(await look()).toMatchObject({ ok: false, error: { code: "approval" } });
+    expect(f.requests()).toEqual([]);
+    const asked = await list();
+    expect(asked).toMatchObject(asks);
+    expect((await f.view("jo", asked.askId!))!.decision!.undo).toEqual({
+      lost: "Whoever asks learns the names of all keys, and no value.",
+    });
+    await both(f, asked.askId);
+    const { data } = await list();
+    expect(data.keys.map((each: { key: string }) => each.key).toSorted()).toEqual(["REGION", "TOKEN"]);
+    expect(JSON.stringify(data)).not.toMatch(new RegExp(`${SECRET}|${PLAIN}`));
+    expect((await list()).askId).not.toBe(asked.askId);
+    // Whoever may read one key alone keeps seeing that one, and asks nobody.
+    const before = f.requests().length;
+    f.grant("garden", "bot", { ops: ["values.read.REGION"] });
+    expect(await list()).toMatchObject({ ok: true, data: { keys: [{ key: "REGION", value: PLAIN }] } });
+    // Without any share, this card, a foreign one and one that is not there answer the same.
+    f.sql.exec("DELETE FROM wires WHERE id='garden-bot'");
+    f.unshare();
+    const answers = [];
+    for (const cardId of ["api", "box", "nothing"]) {
+      const { error, askId } = await send(f, "secrets.list", { cardId });
+      expect(askId).toBeUndefined();
+      answers.push(JSON.stringify(error).replaceAll(cardId, "ID"));
+    }
+    expect(new Set(answers).size, answers.join(" ")).toBe(1);
+    expect(f.requests()).toHaveLength(before);
+  });
+
   for (const id of [undefined, "mine"])
     scenario(
       `writes, reads and deletes once each, and keeps no value${id ? ", by its request ID" : ""}`,

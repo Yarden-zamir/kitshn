@@ -308,8 +308,9 @@ export function StoreEditor({
   const isSecret = (key: string) =>
     load.status !== "ready" || (load.data.keys.find((each) => each.key === key)?.secret ?? true);
 
-  const valueOf = (list: StoreList, key: string) =>
-    isSecret(key) ? (revealed.get(key) ?? null) : (list.values[key] ?? "");
+  /** Whether the list came without the value: a secret, or a plain value that the viewer may not read. */
+  const covered = (key: string) => load.status !== "ready" || load.data.values[key] === undefined;
+  const valueOf = (list: StoreList, key: string) => list.values[key] ?? revealed.get(key) ?? null;
 
   const reveal = (key: string) =>
     void change(async () => {
@@ -471,7 +472,7 @@ export function StoreEditor({
 
       {load.status === "loading" && <p className="muted">Loading the keys…</p>}
       {locked && <Locked what="the keys and their readers" onUnlock={locked.unlock} why={locked.why} />}
-      <AskLine load={keys} what="the keys" />
+      <AskLine load={keys} what="the names of the keys, and no value" />
       <AskLine load={readBy} what="the apps that read them" />
       <AskLine load={health} what="the schedules of its tests" />
       {load.status === "failed" && !load.locked && !keys.asks && (
@@ -528,7 +529,7 @@ export function StoreEditor({
                         {new Set(refs.filter(takes).map((each) => each.cardId)).size === 1 ? "app" : "apps"}
                       </Tag>
                     ))}
-                  {secret &&
+                  {covered(key) &&
                     (value === null ? (
                       <Button size="sm" onClick={() => reveal(key)}>
                         Reveal
@@ -546,7 +547,9 @@ export function StoreEditor({
                     pressed={edit?.key === key}
                     onClick={() =>
                       setEdit(
-                        edit?.key === key ? null : { key, value: secret ? "" : (value ?? ""), preview: "" },
+                        edit?.key === key
+                          ? null
+                          : { key, value: covered(key) ? "" : (value ?? ""), preview: "" },
                       )
                     }
                   >
@@ -644,7 +647,7 @@ export function StoreEditor({
                     <Field
                       label="Value"
                       type={isSecret(key) ? "password" : "text"}
-                      placeholder={isSecret(key) ? "Type a new value" : ""}
+                      placeholder={covered(key) ? "Type a new value" : ""}
                       autoComplete="off"
                       value={edit.value}
                       onChange={(event) => setEdit({ ...edit, value: event.target.value })}

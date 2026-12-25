@@ -44,7 +44,7 @@ it("names only what the share covers", () => {
     "going back in time with the data of a Site",
   );
   expect(limit(TWO, { level: "view", ops: null })).toBe(
-    "With these requirements, kitshn refuses this without asking anyone: schedules, events and webhooks; browsing data, and lists of keys.",
+    "With these requirements, kitshn refuses this without asking anyone: schedules, events and webhooks; browsing data.",
   );
 });
 
@@ -76,9 +76,7 @@ it("lists the same kinds and reasons in the guide", () => {
 
 it("shows a kind only when the level is enough for an operation that the share covers", () => {
   expect(limit(TWO, { level: "view", ops: ["site.deliveries"] })).toBeNull();
-  expect(limit(TWO, { level: "control", ops: ["site.deliveries"] })).toContain(
-    "browsing data, and lists of keys",
-  );
+  expect(limit(TWO, { level: "control", ops: ["site.deliveries"] })).toContain("browsing data");
   // One request opens these for an hour.
   expect(limit(TWO, { level: "control", ops: ["jobs.output", "compose.logs"] })).toBeNull();
   // Names that only the installation knows.
@@ -99,7 +97,7 @@ it("names operations and patterns that exist", () => {
       known.some((op) => opPatternCovers(pattern, op)),
       pattern,
     ).toBe(true);
-  expect(notAsked("github.resolve_repo")).toBe(notAsked("secrets.list"));
+  expect(notAsked("github.resolve_repo")).toBe(notAsked("site.deliveries"));
   expect(notAsked("jobs.list")!.why).toContain("share of its own");
 });
 

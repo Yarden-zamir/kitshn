@@ -18,6 +18,8 @@ describe("decodeStoreList", () => {
       values: { REGION: "eu" },
       previewValues: {},
     });
+    // Whoever learned only the names has no value, and no empty one either.
+    expect(decodeStoreList({ keys: [key("REGION", false)] }).values).toEqual({});
     expect(decodeStoreList({ keys: [] })).toEqual({
       kind: "secrets",
       keys: [],

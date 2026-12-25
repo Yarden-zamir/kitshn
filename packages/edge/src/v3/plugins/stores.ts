@@ -704,14 +704,23 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
     });
 
   // Keep the list and completion under the same policy without loading any value to classify a key.
-  function visibleKeys(context: OpContext, cardId: CardId, passive = false) {
+  function visibleKeys(
+    context: Pick<OpContext, "caller"> & { readonly now?: number },
+    cardId: CardId,
+    passive = false,
+  ) {
     if (context.caller.memberId === EVERYONE_MEMBER_ID)
       throw new PluginError("refused", "Sign in to list the keys of a card.");
     const target = cardTarget(cardId);
     const exists = config.cards.get(cardId) !== null;
     const keysFor = (passkey: boolean) => {
-      const runs = runsFor(config.graph(), { memberId: context.caller.memberId, passkey }, context.now);
-      const all = exists && runs(target, "control", "secrets.list");
+      const runs = runsFor(
+        config.graph(),
+        { memberId: context.caller.memberId, passkey },
+        context.now ?? Date.now(),
+      );
+      const all =
+        exists && (context.caller.basis?.kind === "request" || runs(target, "control", "secrets.list"));
       const reads = (key: string, secret: boolean) => exists && runs(target, "control", readOp(secret, key));
       const shown = exists
         ? rows
@@ -757,6 +766,20 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
         level: "control",
         read: "caller",
         requires: () => [],
+        asksFor(input, caller) {
+          try {
+            visibleKeys({ caller }, input.cardId);
+            return [];
+          } catch (error) {
+            // A passkey that opens it comes first, as before.
+            if (error instanceof PluginError && error.code === "refused")
+              return [{ ...cardTarget(input.cardId), level: "control" }];
+            throw error;
+          }
+        },
+        ask: { text: "list the keys of {cardId}" },
+        shows: { cardId: TARGET },
+        after: lost("Whoever asks learns the names of all keys, and no value."),
         async run(context, input) {
           const { shown, reads } = visibleKeys(context, input.cardId);
           const meta = metaOf(input.cardId);

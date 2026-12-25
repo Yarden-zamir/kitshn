@@ -208,7 +208,8 @@ async function baggedKeys(key: string, app: App, cardId: string, io: CliIo, clie
   const found = new Set<string>();
   if (optional.length === 0) return [];
   for (const bag of new Set(bags)) {
-    const answer = await client.call("secrets.list", { cardId: bag });
+    // Only for a warning, so nobody is asked.
+    const answer = await client.call("secrets.list", { cardId: bag }, { noAsk: true });
     const keys = answer.ok ? (answer.data as { keys?: readonly { key: string }[] }).keys : undefined;
     if (keys === undefined)
       io.err(

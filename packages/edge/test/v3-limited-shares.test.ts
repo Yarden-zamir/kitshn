@@ -166,6 +166,7 @@ const WITHOUT_SHARE: Record<string, string> = {
 const PLUGIN_ASKS = [
   ...["secrets", "values"].flatMap((kind) => [kind + ".read", kind + ".set", kind + ".delete"]),
   "secrets.inject",
+  "secrets.list",
   "stores.env",
   "stores.set_bindings",
   "actions.configure",
