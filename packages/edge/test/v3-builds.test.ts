@@ -322,7 +322,7 @@ describe("nobody is asked", () => {
     const link = { repo: { repo: "acme/tools", repoId: "778" } };
     await inDb(object, (sql) => putCard(sql, card("tools", { roomId: "team", capabilities: link })));
     const revision = "d".repeat(40);
-    const handler = { kind: "recipe", repo: "tools", export: "build", revision };
+    const handler = { kind: "recipe", repo: "tools", export: "mac", revision };
     await nobody(
       await sync(object, run(2), [build({ handler, secrets: undefined })]),
       refused("github.mint_token on card tools"),

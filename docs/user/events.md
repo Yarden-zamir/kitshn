@@ -256,7 +256,7 @@ A workflow of a trusted repo may bring builds with no share at all. `kitshn depl
 - The code of the repo runs on these machines as the user of kitshn. So new code or another command does not ask again.
 - A later deploy asks only for what is new: a card with keys, or a machine that joined `runOn` since. One more machine holds nothing back: the deploy is done, its changes are live, and it prints the link of the request. Until somebody says yes, no build runs on that machine.
 - One person must be able to say yes to everything. Else the deploy fails and names what does not fit.
-- A share that needs several approvals starts no build, because nobody waits there to approve. An owner can share the machine with the repo directly.
+- If the repo has a share that needs several approvals, those people approve the builds together, once: see [the functions and commands of a recipe](combined-approvals.md). One group must be able to give everything that is new in one deploy. If one build needs these people and another one needs one person, deploy them one after the other.
 - A no holds until somebody starts a workflow run by hand, or until the recipe asks for something else.
 - A deploy that changes nothing asks only if a share is missing. If nobody gives it, the deploy says so and does not fail.
 - The repo needs no share for its own Check Runs, workflows, releases and read tokens.

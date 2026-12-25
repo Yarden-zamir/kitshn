@@ -25,11 +25,14 @@ export const NOT_ASKED: readonly {
     ops: ops("deploy.preview_ensure deploy.preview_remove"),
   },
   {
-    what: "the functions of a recipe, and the webhooks of a Site",
+    what: "the webhooks of a Site",
     why: "they run later, when nobody can answer",
-    ops: ops(
-      "subscriptions.replace subscriptions.list subscriptions.delete subscriptions.end deliveries.* events.* event:* site.replay",
-    ),
+    ops: ops("site.replay"),
+  },
+  {
+    what: "seeing, repeating and ending what events started",
+    why: "only its subscriber does that, or whoever controls the card without approvals",
+    ops: ops("subscriptions.list subscriptions.delete subscriptions.end deliveries.* events.publish"),
   },
   {
     what: "new people and machines, and Pause",

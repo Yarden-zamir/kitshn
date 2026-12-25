@@ -854,16 +854,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (!combined) return null;
     const { runtime, hooks } = combined;
     const requests = deployRequests(hooks, login);
+    const announced = <T>(work: () => T): T => {
+      const before = this.requestChanges;
+      try {
+        return work();
+      } finally {
+        this.announceRequests(runtime, before);
+      }
+    };
     return {
       ...requests,
-      gate: (...call) => {
-        const before = this.requestChanges;
-        try {
-          return requests.gate(...call);
-        } finally {
-          this.announceRequests(runtime, before);
-        }
-      },
+      gate: (...call) => announced(() => requests.gate(...call)),
+      endRecipe: (...call) => announced(() => requests.endRecipe(...call)),
     };
   }
   /** Counts each change of a request, whoever made it. */

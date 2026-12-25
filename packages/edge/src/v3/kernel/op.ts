@@ -2065,6 +2065,18 @@ type Rule = ReturnType<typeof askableVerdict>;
 export const asksNobody = (op: string, caller: Pick<Caller, "oidcRunId">) =>
   notAsked(op) !== undefined && !(isLook(op) && caller.oidcRunId !== undefined);
 type Several = NonNullable<ReturnType<typeof severalOf>>;
+/** `events.run on the machine studio`. A label can bring a machine that the caller does not see, so nothing names it. */
+export function needText(
+  graph: Graph,
+  caller: Pick<Caller, "memberId">,
+  { op, targetId }: Requirement,
+  combined: Pick<DeployRequests, "sees"> | null | undefined,
+): string {
+  const card = graph.cards.get(targetId as CardId);
+  if (!card || machinePlace(card) !== card.id) return `${op} on ${targetId}`;
+  const seen = combined?.sees(caller.memberId, card.id) === true;
+  return `${op} on ${seen ? `the machine ${card.id}` : "a machine that you do not see"}`;
+}
 /** Whoever may ask one person keeps the ordinary request, with its own lines. */
 export const withPage = (
   several: Several | null,
@@ -2098,13 +2110,10 @@ export const withPage = (
       if (!SERVICE_STARTS.includes(call.op)) call.beforeAsk?.(true);
       // Without its page nobody may be asked, because the page says what it can do and hides what is secret.
       const missing = needs.find((need) => !give([...call.requirements, need]));
-      const card = missing && graph.cards.get(missing.targetId as CardId);
-      const machine = card && machinePlace(card) === card.id;
-      const hidden = machine && combined?.("any")?.sees(caller.memberId, card.id) !== true;
       throw new OpFailure(
         "refused",
         missing
-          ? `Nobody was asked. The people who approve this cannot give what it also needs: ${missing.op} on ${hidden ? "a machine that you do not see" : `${machine ? "the machine " : ""}${missing.targetId}`}.`
+          ? `Nobody was asked. The people who approve this cannot give what it also needs: ${needText(graph, caller, missing, combined?.("any"))}.`
           : "Nobody was asked, because nobody can give all that this needs.",
       );
     } catch (error) {

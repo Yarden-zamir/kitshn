@@ -64,6 +64,7 @@ import {
   approvalView,
   whenOf,
   type ApprovalView,
+  type StandingNeeds,
 } from "./standing.ts";
 import { unattendedGraph } from "./unattended.ts";
 
@@ -347,6 +348,16 @@ export function approvalRuns(
   }
   return approvalCovers(sql, graph, caller, action.approval, name, needs, now);
 }
+/** The Actions that rest on this request, with what each of them needs. */
+export const standingActions = (
+  graph: Graph,
+  card: CardRef,
+  actions: Actions,
+  request: string,
+): StandingNeeds[] =>
+  Object.entries(actions).flatMap(([name, action]) =>
+    action.approval === request ? [{ name, needs: definerNeeds(graph, card, name, action) }] : [],
+  );
 /** The Actions of the map with approvals, by their request. */
 export const approvedActions = (sql: SqlStorage, graph: Graph, now: number) => {
   let unattended: Graph | undefined;

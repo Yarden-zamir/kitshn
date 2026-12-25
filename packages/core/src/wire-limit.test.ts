@@ -44,7 +44,7 @@ it("names only what the share covers", () => {
     "going back in time with the data of a Site",
   );
   expect(limit(TWO, { level: "view", ops: null })).toBe(
-    "With these requirements, kitshn refuses this without asking anyone: the functions of a recipe, and the webhooks of a Site; browsing data.",
+    "With these requirements, kitshn refuses this without asking anyone: browsing data.",
   );
 });
 
@@ -102,16 +102,10 @@ it("names operations and patterns that exist", () => {
   expect(notAsked("jobs.list")!.why).toContain("share of its own");
 });
 
-it("shows the limit for events from the level that each of them needs", () => {
-  for (const [level, op] of [
-    ["view", "event:job.ended"],
-    ["use", "event:site.submitted"],
-    ["view", "event:*"],
-  ] as const)
-    expect(limit(TWO, { level, ops: [op] }), op).toContain(
-      "the functions of a recipe, and the webhooks of a Site",
-    );
-  expect(limit(TWO, { level: "view", ops: ["event:place.boot"] })).toBeNull();
+it("shows no limit for events, because several people can let them run something", () => {
+  for (const op of ["event:job.ended", "event:*", "events.run", "subscriptions.replace"])
+    expect(limit(TWO, { level: "control", ops: [op] }), op).toBeNull();
+  expect(limit(TWO, { level: "control", ops: ["site.replay"] })).toContain("the webhooks of a Site");
 });
 
 it("calls no read a change", () => {

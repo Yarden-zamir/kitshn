@@ -26,6 +26,7 @@ import {
   newWebhookNonce,
   stampActions,
   stillRuns,
+  standingActions,
   stoppedActions,
   changedActions,
   definerHolds,
@@ -137,10 +138,10 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
     return { graph, card, all };
   };
   /** The approvals of this write keep the Actions running that it added or changed. */
-  const stands = (request: string | undefined, actions: Actions) => {
+  const stands = (request: string | undefined, card: Card, actions: Actions) => {
     if (request === undefined) return;
-    const names = Object.keys(actions).filter((name) => actions[name]!.approval === request);
-    if (names.length > 0) standsFor(config.sql, request, names);
+    const all = standingActions(config.graph(), card, actions, request);
+    if (all.length > 0) standsFor(config.sql, request, all);
   };
   const stoppedOf = (card: Card, actions: Actions) => {
     const stopped = stoppedActions(config.sql, card, actions);
@@ -238,14 +239,14 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
           if (input.again !== undefined) {
             if (stillRuns(config.sql, graph, card, input.again, context.now)) return { changeId: NO_CHANGE };
             const next = againAction(card, input.again, memberId, request);
-            stands(request, next);
+            stands(request, card, next);
             return { changeId: await config.configure(card.id, { ...actionsOf(card), ...next }, memberId) };
           }
           if (input.append !== undefined) {
             // Read through the graph and commit synchronously before yielding. Preserve even blocked
             // schedules and their original authority. A name collision must never replace a definition.
             const next = { ...all, ...stampActions(actions, memberId, {}, () => false, request) };
-            stands(request, next);
+            stands(request, card, next);
             return { changeId: await config.configure(card.id, next, memberId) };
           }
           const stamped =
@@ -258,7 +259,7 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
                   definerHolds(graph, card, context.now),
                   request,
                 );
-          stands(request, stamped ?? {});
+          stands(request, card, stamped ?? {});
           const stopped = stoppedOf(card, actions);
           return { changeId: await config.configure(card.id, stamped, memberId), ...stopped };
         },
