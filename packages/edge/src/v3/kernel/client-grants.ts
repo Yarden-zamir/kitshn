@@ -684,7 +684,7 @@ function decide(
     throw refused("The request or approval rules changed. Review your choices again.");
   if (needsPasskey && !caller.passkey) throw new OpFailure("passkey", reason);
   if (verdict.verdict === "ask") {
-    if (caller.ask.noAsk) throw refused(NO_ASK_MESSAGE);
+    if (caller.ask.noAsk) throw new OpFailure("approval", NO_ASK_MESSAGE);
     const headline =
       "Connect " +
       showValue(c.request.clientName) +

@@ -250,7 +250,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       };
     },
     reserve({ id }) {
-      if (!start) throw new OpFailure("refused", NO_ASK_MESSAGE);
+      if (!start) throw new OpFailure("approval", NO_ASK_MESSAGE);
       s.sql.exec(
         "INSERT INTO request_operation_refs(parent,projection) VALUES(?,?)",
         id,
@@ -389,7 +389,7 @@ export function gateSeveral(
         hooks.parentId,
       );
       if (started.state !== "direct" && (caller.noAsk || caller.ask?.noAsk))
-        throw new OpFailure("refused", NO_ASK_MESSAGE);
+        throw new OpFailure("approval", NO_ASK_MESSAGE);
       return started;
     }),
   );

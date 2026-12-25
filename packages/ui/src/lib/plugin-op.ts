@@ -69,13 +69,15 @@ export async function callPluginOp(
           headers: { "content-type": "application/octet-stream", [INPUT_HEADER]: headerJson(input) },
           body: bytes,
         };
+  // Whoever looks at a page asks nobody. Only a person who presses a button does.
+  const noAsk = !interactive;
   if (!passkey) {
-    const first = await postOp(name, init, { ...rest, interactive, silent });
+    const first = await postOp(name, init, { ...rest, interactive, silent, noAsk });
     if (!isPasskeyRefusal(first)) return first;
   }
   const prompts = interactive && !silent;
   try {
-    const result = await postOp(name, init, { ...rest, interactive, passkey: true, silent: !prompts });
+    const result = await postOp(name, init, { ...rest, interactive, noAsk, passkey: true, silent: !prompts });
     if (prompts && result.ok) for (const listener of unlocks) listener();
     return result;
   } catch (error) {

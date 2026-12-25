@@ -711,7 +711,7 @@ describe("offline triggers, reports, the edge runner and notify (events PR B)", 
       _tag: "term",
       reason: NEEDS_ASK,
     });
-    expect(opHandlerOutcome({ ok: false, error: { code: "refused", message: NO_ASK_MESSAGE } })).toEqual({
+    expect(opHandlerOutcome({ ok: false, error: { code: "approval", message: NO_ASK_MESSAGE } })).toEqual({
       _tag: "term",
       reason: NEEDS_ASK,
     });

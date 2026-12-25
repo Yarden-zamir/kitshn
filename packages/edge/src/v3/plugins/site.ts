@@ -48,6 +48,7 @@ import {
   SLUG_PATTERN,
   STATE_KEY,
   activeConfigOf,
+  queryProblem,
   hasActiveFeatures,
   keyProblem,
   readScope,
@@ -63,6 +64,7 @@ import {
   type RowChange,
   type RuleCaller,
   type SiteRow,
+  type SqlParam,
 } from "@kitshn/core/active-site";
 import {
   CardIdSchema,
@@ -620,10 +622,30 @@ export function sitePlugin(config: SiteConfig): Plugin {
         ask: { text: "run SQL on {card}: {sql}" },
         shows: {
           cardId: TARGET,
-          params: details.names("Params"),
+          // Another value finds other rows, and the text 1 is not the number 1.
+          params: decides.line((params: Readonly<Record<string, SqlParam>> | undefined) =>
+            Object.entries(params ?? {}).map(([name, value]) =>
+              typeof value === "string"
+                ? said`Value ${name}, a text: ${value}`
+                : said`Value ${name}: ${String(value)}`,
+            ),
+          ),
           sql: decides("SQL"),
         },
-        after: READS,
+        after: lost("Whoever asks gets what the query finds at that moment, and nobody can take it back."),
+        beforeAsk({ cardId, sql, params }, _caller, asks) {
+          activeOf(cardId);
+          const problem = asks ? queryProblem({ sql, params: Object.keys(params ?? {}) }) : null;
+          if (problem !== null) throw new PluginError("invalid", problem);
+        },
+        /** The database reads the query, and no row, so a typing mistake uses up no approval. */
+        async ready({ cardId, sql }) {
+          const tried = `SELECT * FROM (${sql.trim().replace(/;$/, "")}) LIMIT 0`;
+          // What is only a little shorter than the limit goes on without this.
+          if (tried.length > MAX_QUERY_SQL_CHARS) return;
+          const result = await backendOf(cardId).runQuery(tried, {});
+          if ("problem" in result) throw new PluginError("invalid", result.problem);
+        },
         async run(context, input) {
           activeOf(input.cardId);
           const params = { ...input.params, [ME_PARAM]: config.principalOf(context.caller.memberId) };

@@ -42,7 +42,7 @@ it("names only what the share covers", () => {
     "going back in time with the data of a Site",
   );
   expect(limit(TWO, { level: "view", ops: null })).toBe(
-    "With these requirements, kitshn refuses this without asking anyone: schedules, events and webhooks; reading logs and data.",
+    "With these requirements, kitshn refuses this without asking anyone: schedules, events and webhooks; reading logs and status, browsing data, and lists of keys.",
   );
 });
 
@@ -74,7 +74,9 @@ it("lists the same kinds and reasons in the guide", () => {
 
 it("shows a kind only when the level is enough for an operation that the share covers", () => {
   expect(limit(TWO, { level: "view", ops: ["jobs.output"] })).toBeNull();
-  expect(limit(TWO, { level: "control", ops: ["jobs.output"] })).toContain("reading logs and data");
+  expect(limit(TWO, { level: "control", ops: ["jobs.output"] })).toContain(
+    "reading logs and status, browsing data, and lists of keys",
+  );
   // Names that only the installation knows.
   expect(limit(TWO, { level: "view", ops: ["action.restart"] })).toBeNull();
   expect(limit(TWO, { level: "control", ops: ["clipboard.other"] })).toContain(

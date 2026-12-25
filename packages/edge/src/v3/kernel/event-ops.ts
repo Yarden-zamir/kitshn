@@ -40,7 +40,6 @@ import { valueKeys } from "../db/store.ts";
 import { Writer } from "./changes.ts";
 import {
   NO_ASK_HINT,
-  NO_ASK_MESSAGE,
   OpFailure,
   PAUSED_MESSAGE,
   commit,
@@ -114,8 +113,7 @@ export const NEEDS_ASK = "needs an Ask; a subscription runs with no approver";
  */
 export function opHandlerOutcome(result: AnyOpResult): Outcome {
   if (result.ok) return { _tag: "ack" };
-  if ("askId" in result || result.error.message === NO_ASK_MESSAGE)
-    return { _tag: "term", reason: NEEDS_ASK };
+  if ("askId" in result || result.error.code === "approval") return { _tag: "term", reason: NEEDS_ASK };
   const { code, message } = result.error;
   // A Job may be running even though its dispatch reply was lost. A retry could start it twice.
   if ("unconfirmed" in result.error && result.error.unconfirmed === true)
@@ -244,7 +242,7 @@ async function asSubscriber(
 ): Promise<unknown> {
   const { result } = await runAs(owner, op, input);
   if (result.ok) return result.data;
-  if ("askId" in result || result.error.message === NO_ASK_MESSAGE)
+  if ("askId" in result || result.error.code === "approval")
     throw refused(`The subscriber cannot run ${op} on ${input.cardId}: ${NEEDS_ASK}`);
   // Preserve transient error codes (e.g. `internal` from a GitHub outage) so the daemon retries instead of dead-lettering.
   throw new OpFailure(
