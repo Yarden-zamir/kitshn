@@ -50,6 +50,7 @@ import { hasStart } from "./starts.ts";
 import { lookOpens, openLooks } from "./looks.ts";
 import { endRestart, oweRestart, restartOf, runState, type Run } from "./run-restarts.ts";
 import {
+  GONE_MESSAGE,
   NO_ASK_MESSAGE,
   OpFailure,
   pauseModeOf,
@@ -223,6 +224,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         projection.review.op !== op ||
         projection.identity.memberId !== origin.caller ||
         !currentIdentity(s.sql, projection.identity) ||
+        !sameProof(loadGraph(s.sql), projection) ||
         (!hooks.goesOnPaused && pauseModeOf(s.sql) !== "off")
       )
         return null;
@@ -288,14 +290,13 @@ export type SeveralCall = Describing & {
   readonly reads?: (() => { readonly revision: string; readonly sources: string }) | undefined;
   /** Only the person who calls is asked, to verify: `Projection.window`. */
   readonly window?: true;
-  /** The approvals count for longer than this one call, as for a copy or a look. */
-  readonly lasts?: boolean;
   /** The command that starts by itself after the last approval. */
   readonly run?: { readonly op: string; readonly input: unknown } | undefined;
   /** The app of a deploy. */
   readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
 };
-type Asking = Asker & Partial<Pick<Caller, "ask">> & { noAsk?: boolean; oidcRunAttempt?: string | null };
+type Asking = Asker &
+  Partial<Pick<Caller, "ask">> & { noAsk?: boolean; repeats?: boolean; oidcRunAttempt?: string | null };
 
 /** Whether combined approvals keep an open request of exactly this call. They answer it, whatever changed since. */
 export function severalWaits(hooks: OperationRequest, caller: Asking, call: SeveralCall): boolean {
@@ -364,7 +365,7 @@ export function gateSeveral(
       ? { start: { op: call.run.op, input: call.run.input, provenBy: provenBy(graph, caller.memberId) } }
       : {}),
     ...(call.window ? { window: call.window } : {}),
-    ...(call.lasts || call.reads ? { provenBy: provenBy(graph, caller.memberId) } : {}),
+    provenBy: provenBy(graph, caller.memberId),
     // Only for a command: its page cannot say what it is for.
     ...(call.command && caller.ask?.intent ? { intent: caller.ask.intent } : {}),
   });
@@ -383,7 +384,6 @@ export function gateSeveral(
     if (
       ran &&
       ran.values === values &&
-      sameProof(graph, ran) &&
       canonicalJson(ran.review.spec.requirements) === canonicalJson(call.requirements)
     )
       return { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null };
@@ -399,7 +399,9 @@ export function gateSeveral(
           ...(caller.ask?.continuation ? { continuation: caller.ask.continuation } : {}),
         },
         hooks.parentId,
+        caller.repeats || caller.ask?.repeats,
       );
+      if (started.state === "gone") throw new OpFailure("approval", GONE_MESSAGE);
       if (started.state !== "direct" && (caller.noAsk || caller.ask?.noAsk))
         throw new OpFailure("approval", NO_ASK_MESSAGE);
       return started;
@@ -474,7 +476,7 @@ function explained<T>(run: () => T): T {
   }
 }
 
-/** Whether the login or the computer that asked still proves the caller. */
+/** Whether the login or the computer that asked still proves the caller. A request from before kitshn kept that goes on. */
 const sameProof = (graph: Graph, { provenBy: asked, identity }: Projection) =>
   asked === undefined || asked === provenBy(graph, identity.memberId);
 
@@ -488,8 +490,7 @@ export function deployRequests(hooks: OperationHooks) {
   /** Whether a used request still counts at this time. */
   const holds = (id: string, at = sessions.now(), goesOnPaused = false) => {
     const used = operationReference(sessions.sql, id);
-    if (!used || (used.until !== undefined && at >= used.until)) return false;
-    if (!sameProof(loadGraph(sessions.sql), used)) return false;
+    if (!used || used.ended || (used.until !== undefined && at >= used.until)) return false;
     return requestMaintenance(sessions, operationKernel({ ...hooks, goesOnPaused })).holds(id, at);
   };
   const looks = (caller: Asking, cardId: string, covers: (look: OpenLook) => boolean = () => true) => {
@@ -526,7 +527,10 @@ export function deployRequests(hooks: OperationHooks) {
       const [first] = needs;
       if (!first) return null;
       const covers = ({ cardId, ops }: OpenLook) =>
-        needs.every(({ targetId, op }) => targetId === cardId && op !== null && ops.includes(op));
+        needs.every(
+          ({ targetKind, targetId, op }) =>
+            targetKind === "card" && targetId === cardId && op !== null && ops.includes(op),
+        );
       return looks(caller, first.targetId, covers)[0]?.id ?? null;
     },
     prepare: () => sessions.preparePlanning(),

@@ -88,6 +88,11 @@ export const RAW_BODY_META = "kitshn.com/raw-body";
  * approval that waits for the real call. Tab completion sends it, so a background read never pages an approver.
  */
 export const NO_ASK_HEADER = "x-kitshn-no-ask";
+/**
+ * On a call that goes out again by itself after several people approved it: use their approvals, and never ask anew. The
+ * approvals can be gone by then, as after another window used them. An older kitshn does not know it.
+ */
+export const REPEAT_HEADER = "x-kitshn-repeat";
 /** Resend this opaque token alongside the exact input on an anonymous retry. */
 export const CONTINUATION_ARG = "_continuation";
 /** The longest intent, on every route. */

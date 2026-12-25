@@ -4,6 +4,7 @@ import {
   INTENT_HEADER,
   LOCAL_ROUTE_HEADER,
   NO_ASK_HEADER,
+  REPEAT_HEADER,
   REQUEST_HEADER,
   REQUEST_ID,
   hasCommandReceipt,
@@ -45,6 +46,8 @@ export interface CallOptions {
    */
   readonly body?: Blob;
   readonly signal?: AbortSignal;
+  /** The time for each answer of kitshn. A wait for approvals between two of them has its own (`requestWait`). */
+  readonly limitMs?: number;
   /** Stop waiting without aborting an operation that may already have committed. */
   readonly requestWait?: {
     readonly signal?: AbortSignal | undefined;
@@ -53,6 +56,8 @@ export interface CallOptions {
   };
   /** Refuse where the call would ask for an approval, and spend none (`NO_ASK_HEADER`). */
   readonly noAsk?: true;
+  /** This call goes out again on its approvals: never ask anew (`REPEAT_HEADER`). */
+  readonly repeats?: boolean;
   /** Why the caller asks. If the call makes an Ask, the approver sees it (`INTENT_HEADER`). */
   readonly intent?: string;
 }
@@ -200,6 +205,7 @@ export function opClient(
         ...(personal ? { "Kitshn-Identity": "1" } : {}),
         [REQUEST_HEADER]: requestId,
         ...(options.noAsk ? { [NO_ASK_HEADER]: "1" } : {}),
+        ...(options.repeats ? { [REPEAT_HEADER]: "1" } : {}),
         // The WebSocket of Node takes no certificate (session.ts).
         ...(process.versions.bun ? { [LOCAL_ROUTE_HEADER]: "1" } : {}),
         ...(options.intent === undefined ? {} : { [INTENT_HEADER]: encodeURIComponent(options.intent) }),
@@ -208,8 +214,12 @@ export function opClient(
           : { "content-type": "application/octet-stream", [INPUT_HEADER]: asciiJson(json) }),
       },
       body: options.body ?? json,
-      signal: options.signal ?? null,
     } satisfies RequestInit;
+    const { limitMs, signal: stopped } = options;
+    const signalNow = () =>
+      limitMs === undefined
+        ? (stopped ?? null)
+        : AbortSignal.any([AbortSignal.timeout(limitMs), ...(stopped ? [stopped] : [])]);
     async function send(parent?: string, body = init.body): Promise<OpAnswer> {
       options.signal?.throwIfAborted();
       try {
@@ -220,10 +230,12 @@ export function opClient(
             throw new TransientHttpError("The upload connection failed.", { cause: error });
           throw error;
         };
-        const response = await fetcher(
-          url,
-          parent ? { ...init, body, headers: { ...init.headers, "x-kitshn-request-parent": parent } } : init,
-        ).catch(transportFailure);
+        const response = await fetcher(url, {
+          ...init,
+          body,
+          signal: signalNow(),
+          ...(parent ? { headers: { ...init.headers, "x-kitshn-request-parent": parent } } : {}),
+        }).catch(transportFailure);
         const AnswerError =
           response.status >= 500 || response.status === 429 ? TransientHttpError : HttpAnswerError;
         const type = response.headers.get("content-type") ?? "";

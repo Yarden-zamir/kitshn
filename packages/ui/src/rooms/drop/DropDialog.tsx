@@ -262,6 +262,7 @@ export function DropDialog({
   return (
     <Dialog
       open
+      goesOn
       onClose={() => {
         if (!sending) onClose();
       }}

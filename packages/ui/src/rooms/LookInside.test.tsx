@@ -64,3 +64,18 @@ it("says who looks inside and until when, and ends it", () => {
   fireEvent.click(screen.getByRole("button", { name: "End" }));
   expect(onEnd).toHaveBeenCalledWith("request");
 });
+
+it("the approved recent logs of a Worker show, also with no live ones", async () => {
+  const { logsGate } = await import("./logs.ts");
+  const worker = input.cards.find((item) => item.id === "docs")!;
+  const wire = input.wires.find((item) => item.id === "w-games-you")!;
+  const graph = buildGraph({ ...input, wires: [{ ...wire, targetKind: "card", targetId: worker.id }] });
+  const look = insideOf(graph, you, worker, now, options)!;
+  expect(look.ops).toContain("cf-app.logs");
+  expect(look.ops).not.toContain("cf-app.logs_live");
+  const approved = {
+    ...options,
+    looks: [{ id: "request", caller: you, cardId: worker.id, ops: look.ops, until: now + 60000 }],
+  };
+  expect(logsGate(graph, you, worker, now, approved).kind).toBe("allow");
+});

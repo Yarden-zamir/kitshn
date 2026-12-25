@@ -86,7 +86,10 @@ import {
   checkK105,
   covers,
   parseWireRequirements,
+  decodeExecOpInput,
   decodeOpInput,
+  decodeStatsOpInput,
+  isExecOpName,
   effectiveAudience,
   evaluateAnswer,
   evaluateRule,
@@ -316,6 +319,7 @@ import {
 } from "./capability-hooks.ts";
 import { OWN_SHARES, type Basis } from "./passes.ts";
 import { actionRunNeeds, actionsOf, isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
+import { decodeOr } from "./decode.ts";
 import type { HttpActionRuntime } from "./http-action.ts";
 import { isStatsOp, runStats, type StatsRuntime } from "./stats.ts";
 import { isEventOp, runEventOp, type EventRuntime } from "./event-ops.ts";
@@ -616,10 +620,15 @@ export interface AskHint {
    * the real call, so a background read (Tab completion) can neither page an approver nor spend an approval.
    */
   readonly noAsk: boolean;
+  /** `REPEAT_HEADER` of the core: use the approvals that are there, and ask nobody anew. */
+  readonly repeats?: boolean;
 }
 
 /** The refusal of a call with `NO_ASK_HEADER` that would make an Ask. */
 export const NO_ASK_MESSAGE = "This needs an approval, and nobody was asked.";
+/** The refusal of a call with `REPEAT_HEADER` whose approvals are gone. */
+export const GONE_MESSAGE =
+  "Another window used this approval, or something changed since. Nobody was asked again.";
 
 export const NO_ASK_HINT: AskHint = { intent: null, requestedDuration: "once", labels: null, noAsk: false };
 
@@ -945,6 +954,10 @@ async function lookFirst(
   if (typeof jobId === "string" && store.getJob(storage.sql, jobId)?.caller === caller.memberId) return null;
   const ops = lookNeeds(graph, caller, card, now, combined);
   if (!ops.includes(name)) return null;
+  // Nobody is asked for a read that its own input stops.
+  if (isExecOpName(name)) decodeOr(() => decodeExecOpInput(name, rawInput));
+  else if (isStatsOp(name)) decodeOr(() => decodeStatsOpInput(name, rawInput));
+  else plugins.registry.prepare(name, rawInput);
   // The request ID belongs to the call that somebody sent.
   const { requestId: _id, ...rest } = plugins;
   return runOp(storage, caller, "card.look", { cardId, ops }, now, { ...rest, body: null });
@@ -1470,7 +1483,6 @@ async function run(
         }
       : {}),
     ...(requestedWire || call.op === "card.look" ? { oneUse: true } : {}),
-    ...(call.op === "card.look" ? { lasts: true } : {}),
     ...(requestedWire ? { requestedWire } : {}),
     ...(share
       ? {
@@ -1992,7 +2004,6 @@ export function gate(
     /** The op's `beforeAsk`: refuses what no approval of this call can grant, before any Ask or approval lookup. */
     beforeAsk?: (asks: boolean) => void;
     oneUse?: boolean;
-    lasts?: boolean;
     /** The op's `personPasskey` for this call. */
     personPasskey?: boolean | "asks";
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
@@ -2141,6 +2152,7 @@ export function gate(
     throw new OpFailure("refused", "No approver covers every part of this change.");
   // Before the approval lookup: a call with no Ask allowed must not spend the approval of the real call.
   if (caller.ask.noAsk) throw new OpFailure("approval", NO_ASK_MESSAGE);
+  if (caller.ask.repeats) throw new OpFailure("approval", GONE_MESSAGE);
   return askOne(
     storage,
     graph,
@@ -2398,6 +2410,7 @@ const pluginCaller = (caller: Caller, basis: Basis = OWN_SHARES): OpContext["cal
   ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),
   ...(caller.lately ? { lately: caller.lately } : {}),
   ...(caller.ask.noAsk ? { noAsk: true } : {}),
+  ...(caller.ask.repeats ? { repeats: true } : {}),
   ...(caller.oidcPr === undefined ? {} : { oidcPr: caller.oidcPr }),
   ...(caller.oidcHeadRef === undefined ? {} : { oidcHeadRef: caller.oidcHeadRef }),
   ...(caller.oidcEvent === undefined ? {} : { oidcEvent: caller.oidcEvent }),
@@ -2623,7 +2636,7 @@ async function runPrepared(
             ...(call.op.joins ? { joins: () => call.op.joins!(call.input, caller.memberId) } : {}),
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
-            ...(combined ? { found: facts, lasts: combined.partsBy !== undefined } : {}),
+            ...(combined ? { found: facts } : {}),
             ...(call.op.query ? { command: queryPage(sql, call.op.query(call.input)) } : {}),
             beforeAsk(asks) {
               call.op.beforeAsk?.(call.input, caller.memberId, asks);

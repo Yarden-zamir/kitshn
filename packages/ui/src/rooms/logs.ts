@@ -234,6 +234,9 @@ function workerLogs(
 
         const tail = await transport.call(tailOp, { cardId }, { ...opts, signal });
         if (signal.aborted) return;
+        // The recent lines stay, and one sentence says why no new ones come.
+        if (!tail.ok && "error" in tail && tail.error.code === "refused")
+          return onEnd({ kind: "done", text: `These are the recent logs. ${tail.error.message}` });
         if (!tail.ok) return onEnd(refusalEnd(tail, "Live logs", APP_NOT_FOUND));
         const url = isRecord(tail.data) ? tail.data.url : undefined;
         if (typeof url !== "string") return onEnd({ kind: "failed", text: "kitshn sent no tail address." });
@@ -312,8 +315,11 @@ export function logsGate(
   options?: GateOptions,
 ): Gate {
   const gates = logOps(card).map((op) => cardOpGate(graph, viewer, card, "use", op, now, options));
-  const [live, fallback] = gates;
-  if (resourceLogs(card)?.transport === "session" && live?.kind === "deny" && fallback?.kind === "allow")
+  const { transport } = resourceLogs(card) ?? {};
+  const [first, second] = gates;
+  if (transport === "session" && first?.kind === "deny" && second?.kind === "allow") return ALLOW;
+  // A look opens the recent logs of a Worker, and nothing opens its live ones for a share with several approvals.
+  if (transport === "tail" && first?.kind === "allow" && second?.kind === "ask" && second.several)
     return ALLOW;
   return worstGate(gates);
 }

@@ -36,6 +36,7 @@ import {
   identityPlugin,
   identitySwitchDue,
   type IdentitySwitchSource,
+  identitySwitchedOn,
 } from "./identity-switch.ts";
 import { Copies, within } from "./copies.ts";
 import { awaitsResume, CLOSED_MESSAGE, returnedCopy, waitsForResume, type Returned } from "./closed.ts";
@@ -82,6 +83,7 @@ import {
   type MemberId,
   type Outcome,
   type Requirement,
+  REPEAT_HEADER,
   REQUEST_HEADER,
   type OpError,
   type OpInput,
@@ -625,7 +627,8 @@ function askHint(request: Request): AskHint | string {
   if (requestedDuration === undefined) return `${ASK_DURATION_HEADER} is one of ${ASK_DURATIONS.join(", ")}.`;
   const noAsk = request.headers.get(NO_ASK_HEADER);
   if (noAsk !== null && noAsk !== "1") return `${NO_ASK_HEADER} is 1 when it is set.`;
-  return { intent, requestedDuration, labels: null, noAsk: noAsk === "1" };
+  const repeats = request.headers.get(REPEAT_HEADER) === "1";
+  return { intent, requestedDuration, labels: null, noAsk: noAsk === "1", ...(repeats ? { repeats } : {}) };
 }
 
 /**
@@ -3246,6 +3249,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       update: (graph, viewer, placeId, now) =>
         this.connectionsFor(placeId, disconnected(), now)(graph, viewer).update,
       deployment: () => this.deployment(),
+      map: (viewer, now) =>
+        identitySwitchedOn(this.ctx.storage.sql)
+          ? policyMap(identitySnapshot(this.ctx.storage.sql), viewer, now)
+          : undefined,
       flags: () => ({
         reconcileEnabled: this.cloudflare() !== null,
         daemonUpgradeEnabled: this.bridge() !== null && this.createConnect()?.upgradeLegacy !== false,

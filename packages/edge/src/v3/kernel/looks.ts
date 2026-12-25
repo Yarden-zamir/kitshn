@@ -7,6 +7,7 @@ import type { Projection } from "./operation-references.ts";
 
 /** The looks that kitshn did not end yet, also one whose time ran out just now: its Sessions still have to close. */
 export function looksToEnd(sql: SqlStorage, now: number): readonly OpenLook[] {
+  // Whether the database has these tables. They stay when somebody switches combined approvals off.
   if (!identityEnabled(sql)) return [];
   return sql
     .exec<{ id: string; projection: string }>(
