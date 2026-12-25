@@ -637,6 +637,7 @@ export async function runJobSession(
       : `See how it ended before you run it again: kitshn jobs ${shellLine([job.cardId, job.jobId])}\nLong work goes on without this Session if you start it with --detach (not with --sync).`;
   let interrupts = 0;
   let timedOut = false;
+  let arrived = 0;
   const timer =
     timeoutMs === null
       ? undefined
@@ -653,7 +654,10 @@ export async function runJobSession(
     }) ?? (() => {});
   try {
     const exit = await pumpJob(session, {
-      stdout: io.write,
+      stdout: (bytes) => {
+        arrived += bytes.byteLength;
+        return io.write(bytes);
+      },
       stderr: stderrOf(io),
       stdin: stdin === true ? (io.input?.() ?? null) : stdin === false ? null : stdin,
     });
@@ -665,9 +669,10 @@ export async function runJobSession(
         `Command timed out after ${timeoutMs! / 1000} s. ${job ? `This told the machine to stop Job ${job.jobId}.` : "Closed the Session."} ${check}`,
       );
     if (interrupts > 1) return INTERRUPTED;
-    if (job === undefined) throw error;
+    const cut = `${error.message} Its output is not complete: ${arrived} bytes arrived.`;
+    if (job === undefined) throw new SessionError(cut, error.passing);
     throw new SessionError(
-      `${error.message} The machine stops Job ${job.jobId} once it notices, but nobody confirmed that here. ${check}`,
+      `${cut} The machine stops Job ${job.jobId} once it notices, but nobody confirmed that here. ${check}`,
       error.passing,
     );
   } finally {

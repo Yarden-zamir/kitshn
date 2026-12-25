@@ -49,6 +49,21 @@ export interface LocalDoorOptions {
   readonly addresses?: () => string[];
 }
 
+/** A side that closed can still have bytes on their way to the other one. */
+const LEAVE_MS = 60_000;
+/**
+ * `from` closed. What it sent goes on to `to`, which then closes by itself. Until then this reads on: a socket that closes
+ * with unread bytes in it, such as a last `credit`, drops everything that is still on its way out.
+ */
+function leave(from: Socket, to: Socket) {
+  if (!from.readableEnded || to.destroyed) return void to.destroy();
+  to.end();
+  to.resume();
+  const late = setTimeout(() => to.destroy(), LEAVE_MS);
+  late.unref?.();
+  to.once("close", () => clearTimeout(late));
+}
+
 export class LocalDoor {
   readonly #options: LocalDoorOptions;
   #identity: ReturnType<typeof newIdentity> | undefined;
@@ -90,7 +105,7 @@ export class LocalDoor {
       ] as const) {
         from.pipe(to);
         from.on("error", () => to.destroy());
-        from.on("close", () => to.destroy());
+        from.on("close", () => leave(from, to));
       }
     });
   }
