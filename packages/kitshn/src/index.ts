@@ -509,6 +509,7 @@ type SiteConfig = {
       readonly fixedInput?: { readonly [x: string]: Json };
       readonly allowInputKeys?: ReadonlyArray<string>;
       readonly level?: "use" | "control";
+      readonly approval?: string;
     };
   };
   readonly inbound?: {

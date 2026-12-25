@@ -13631,6 +13631,18 @@ describe("the buttons of a Site on the approvals of several people", () => {
     }
   });
 
+  scenario("nobody approves a button that works on more than its card", async (f) => {
+    await ready(f);
+    const key = { cardId: "panel", op: "github.dispatch" };
+    const asked = await set(f, { ops: { key } });
+    expect((await f.view("jo", asked.askId!))!.effects.join()).not.toContain("works on your approvals");
+    await both(f, asked.askId);
+    expect(await set(f, { ops: { key } })).toMatchObject({ ok: true });
+    expect((await f.op("owner", "site.approvals", { cardId })).data).toEqual({ approvals: [] });
+    // As before there were approvals for buttons.
+    expect(await press(f, "jo", {}, "key")).toMatchObject({ status: "error" });
+  });
+
   scenario("a button of somebody who holds it alone rests on no approvals", async (f) => {
     await ready(f);
     expect(await f.op("owner", "site.configure", { cardId, active })).toMatchObject({ ok: true });

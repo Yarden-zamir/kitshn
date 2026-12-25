@@ -75,13 +75,25 @@ function actionIn({ op, fixedInput }: OpButtonConfig): string | null | undefined
   const named = fixedInput?.["action"];
   return typeof named === "string" ? named : undefined;
 }
+/** They need no right on the card alone: they work on a repository, the whole map or a connection of the caller. */
+const NOT_THE_CARD: ReadonlySet<string> = new Set([
+  "github",
+  "client",
+  "command",
+  "identity",
+  "organize",
+  "routes",
+  "state",
+]);
 /** The operation on its one card, and nothing else. A press that needs more is refused (`siteButtonRefusal`). */
 function buttonNeeds(graph: Graph, button: OpButtonConfig): readonly Requirement[] | null {
   const target = cardTarget(button.cardId as CardId);
   const name = actionIn(button);
   if (name === null) {
     const level = OPERATION_LEVELS[button.op];
-    return level === undefined ? null : [{ ...target, level, op: button.op }];
+    return level === undefined || NOT_THE_CARD.has(button.op.split(".")[0]!)
+      ? null
+      : [{ ...target, level, op: button.op }];
   }
   const card = graph.cards.get(button.cardId as CardId);
   // `actionsOf` of exec.ts would close a circle of imports.

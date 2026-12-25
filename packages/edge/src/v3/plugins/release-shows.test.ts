@@ -113,6 +113,8 @@ const NEVER: Readonly<Record<string, readonly string[]>> = {
     ".active.inbound{}.approval?",
     ".active.inbound{}.grantedBy",
     ".active.inbound{}.grantedBy?",
+    ".active.ops{}.approval",
+    ".active.ops{}.approval?",
     ".active.ops{}.grantedBy",
     ".active.ops{}.grantedBy?",
   ],
