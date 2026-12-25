@@ -49,11 +49,6 @@ export const NOT_ASKED: readonly {
       site.uploads_stats site.visitors`),
   },
   {
-    what: "accounts",
-    why: NO_PAGE,
-    ops: ops("accounts.*"),
-  },
-  {
     what: "storing a recipe without a deploy",
     why: "the approvals of a deploy cover its recipe, and only in the same workflow run",
     ops: ops("deploy.recipe_save"),

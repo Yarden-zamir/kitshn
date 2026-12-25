@@ -167,6 +167,7 @@ const PLUGIN_ASKS = [
   ...["secrets", "values"].flatMap((kind) => [kind + ".read", kind + ".set", kind + ".delete"]),
   "secrets.inject",
   "secrets.list",
+  ...["login", "logout", "configure"].map((name) => "accounts." + name),
   "stores.env",
   "stores.set_bindings",
   "actions.configure",
