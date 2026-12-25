@@ -1,19 +1,22 @@
 import { SharingReceipts } from "../rooms/MapSharing.tsx";
 // The Inbox overlay embeds the same Approval flow as the mobile `/ask/<askId>` route (ApprovalCard, Undo
 // window, revoke, the first-deploy review), and the bottom-right toast announces a new Ask on desktop.
-import type { AskId, Graph, GraphInput } from "@kitshn/core/client";
-import { useState } from "react";
+import type { AskId, Graph, GraphInput, RequestView } from "@kitshn/core/client";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { AskApp } from "../ask/AskApp.tsx";
 import { WebInbox } from "../ask/WebInbox.tsx";
 import type { IdentityState } from "../ask/use-identity.ts";
 import { RequestInbox } from "../ask/RequestInbox.tsx";
+import { capital } from "../ask/consequences.ts";
+import { namesOf, RequestText, requestWords } from "../ask/RequestPrompt.tsx";
 import type { AskNav } from "../ask/AskParts.tsx";
 import DeployAsk from "../ask/DeployAsk.tsx";
 import { wants, type AskView } from "../ask/model.ts";
 import type { AskSource } from "../ask/source.ts";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
-import { Segmented } from "../primitives/Segmented.tsx";
+import { Button } from "../primitives/Button.tsx";
+import { Portrait } from "../primitives/Portrait.tsx";
 import { Toast } from "../primitives/Toast.tsx";
 
 /** The request that a notification named. */
@@ -42,6 +45,20 @@ export interface InboxPanelProps {
   readonly nav?: AskNav;
 }
 
+/** Requests of the demo, which has no sign-in. */
+function useDemoRequests(source: AskSource["requests"]) {
+  const [requests, set] = useState<readonly RequestView[]>([]);
+  useEffect(() => {
+    if (!source) return;
+    const read = () =>
+      void source.load().then(({ requests: all }) => set(all.filter((item) => item.state === "pending")));
+    read();
+    return source.subscribe(read);
+  }, [source]);
+  return requests;
+}
+
+/** One list of everything that waits for this person, whichever way it is approved. */
 export function InboxPanel({ asks, source, graph, onClose, identity, nav, opened }: InboxPanelProps) {
   // Link only what this viewer's map holds; the Worker names callers and targets from the whole graph.
   const links: AskNav | undefined = nav && {
@@ -50,57 +67,101 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav, opened
     hasCard: (id) => graph.cards.has(id),
     hasRoom: (id) => graph.rooms.has(id),
   };
-  const named = opened?.account === false ? opened.id : undefined;
-  const [initial] = useState(named ?? asks[0]?.id);
-  const first = initial ?? asks[0]?.id;
-  const reading = named !== undefined && opened?.read === false && !asks.some((ask) => ask.id === named);
-  // Requests of the account have a proof and an answer of their own, so each list keeps its own screen.
-  const account = Boolean(identity || source.requests);
-  // The tab of the opening stays. A request that arrives later shows only as a number, never under a finger.
-  const [picked, pick] = useState<"asks" | "account">(
-    !account || (initial && !opened?.account) ? "asks" : "account",
+  const demo = useDemoRequests(identity ? undefined : source.requests);
+  const requests = identity?.requests ?? demo;
+  const waiting = asks.filter((ask) => ask.state.status === "pending");
+  const items = [
+    ...waiting.map((ask) => ({
+      id: ask.id as string,
+      account: false,
+      by: ask.caller.id as string,
+      name: ask.caller.name,
+      title: capital(wants(ask)),
+      until: ask.expiresAt,
+    })),
+    ...requests.map((item) => ({
+      id: item.id,
+      account: true,
+      by: item.caller,
+      name: namesOf(item).caller,
+      title: `${requestWords(item)} ${namesOf(item).target}`,
+      until: item.expiresAt,
+    })),
+  ].sort((a, b) => b.until - a.until);
+  // One request opens by itself. One that arrives later never slides under a finger: it only joins the list.
+  const [picked, pick] = useState<{ readonly id: string; readonly account: boolean } | null>(
+    () => opened ?? (items.length === 1 ? items[0]! : null),
   );
-  const tab = account ? picked : "asks";
-  const waiting = asks.filter((ask) => ask.state.status === "pending").length;
-  const count = (label: string, n: number) => (n ? `${label} (${n})` : label);
+  const others = items.filter((item) => item.id !== picked?.id).length;
+  const reading =
+    picked !== null && !picked.account && opened?.read === false && !asks.some((ask) => ask.id === picked.id);
+  const back = () => pick(null);
 
   return (
     <OverlayPanel heading="Inbox" className="inbox-overlay" onClose={onClose}>
-      {account && (
-        <Segmented
-          className="inbox-tabs"
-          label="Requests"
-          options={[
-            { value: "asks", label: count("Approvals", waiting) },
-            { value: "account", label: count("Combined", identity?.count ?? 0) },
-          ]}
-          value={tab}
-          onChange={pick}
-        />
-      )}
-      <div className="inbox-pane inbox-account" hidden={tab !== "account"}>
+      <div className="inbox-pane">
         <SharingReceipts />
-        {identity ? (
-          <WebInbox connection={identity} {...(opened?.account && { opened: opened.id })} />
+        {picked === null ? (
+          <>
+            {items.map((item) => (
+              <Button key={item.id} className="request-pick" onClick={() => pick(item)}>
+                <Portrait id={item.by} size={30} />
+                <span>
+                  <RequestText value={item.title} />
+                  <small className="muted">
+                    <RequestText value={item.name} /> asks
+                  </small>
+                </span>
+              </Button>
+            ))}
+            {items.length === 0 && <p className="muted ask-note">Nothing waits for you.</p>}
+            {identity ? (
+              <WebInbox connection={identity} only="account" />
+            ) : (
+              source.requests && <RequestInbox source={source.requests} only="account" />
+            )}
+          </>
         ) : (
-          source.requests && <RequestInbox source={source.requests} />
-        )}
-      </div>
-      <div className="inbox-pane" hidden={tab !== "asks"}>
-        {reading ? (
-          <p className="ask-note">Loading the request…</p>
-        ) : first ? (
-          <AskApp
-            askId={first}
-            arriving={initial === undefined}
-            source={source}
-            embedded={asks}
-            nav={links}
-            // The same Room, Wires, access diff and env review as `/ask/<askId>`.
-            deployOf={(props) => <DeployAsk {...props} />}
-          />
-        ) : (
-          <p className="muted ask-note">No requests wait for you.</p>
+          <>
+            {others > 0 && (
+              <Button size="sm" className="inbox-back" onClick={back}>
+                ‹ All requests ({others} more)
+              </Button>
+            )}
+            {picked.account ? (
+              identity ? (
+                <WebInbox
+                  key={picked.id}
+                  connection={identity}
+                  only="request"
+                  opened={picked.id}
+                  onClose={back}
+                />
+              ) : (
+                source.requests && (
+                  <RequestInbox
+                    key={picked.id}
+                    source={source.requests}
+                    only="request"
+                    opened={picked.id}
+                    onClose={back}
+                  />
+                )
+              )
+            ) : reading ? (
+              <p className="ask-note">Loading the request…</p>
+            ) : (
+              <AskApp
+                key={picked.id}
+                askId={picked.id as AskId}
+                source={source}
+                embedded={asks}
+                nav={links}
+                // The same Room, Wires, access diff and env review as `/ask/<askId>`.
+                deployOf={(props) => <DeployAsk {...props} />}
+              />
+            )}
+          </>
         )}
       </div>
     </OverlayPanel>

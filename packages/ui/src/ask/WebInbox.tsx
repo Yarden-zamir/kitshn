@@ -23,7 +23,13 @@ export default function MobileInbox({ opened }: { opened: string }) {
   );
 }
 
-export function WebInbox({ connection, opened }: { connection: IdentityState; opened?: string }) {
+interface View {
+  readonly opened?: string;
+  readonly only?: "request" | "account";
+  readonly onClose?: () => void;
+}
+
+export function WebInbox({ connection, ...view }: View & { connection: IdentityState }) {
   const { state } = connection;
   if (state === "loading") return <p role="status">Connecting to requests…</p>;
   if (!(state instanceof Identity))
@@ -39,7 +45,7 @@ export function WebInbox({ connection, opened }: { connection: IdentityState; op
         <Button onClick={() => void connection.reconnect()}>Reconnect</Button>
       </div>
     );
-  return <Connected client={state} signOut={connection.signOut} {...(opened && { opened })} />;
+  return <Connected client={state} signOut={connection.signOut} {...view} />;
 }
 
 interface Choice {
@@ -140,11 +146,10 @@ function Verification({ prompt, client }: { prompt: Prompt; client: Identity }) 
 
 function Connected({
   client,
-  opened,
   signOut,
-}: {
+  ...view
+}: View & {
   client: Identity;
-  opened?: string;
   signOut: () => Promise<void>;
 }) {
   const [prompt, show] = useState<Prompt | null>(null);
@@ -321,7 +326,7 @@ function Connected({
   return (
     <>
       {source && (
-        <RequestInbox source={source} {...(opened && { opened })}>
+        <RequestInbox source={source} {...view}>
           <div className="request-inbox">
             {controller && (
               <TemporaryAccess

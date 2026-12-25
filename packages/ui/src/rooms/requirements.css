@@ -48,7 +48,6 @@
   margin: 0 -18px 4px;
 }
 .recipient,
-.approver-choice,
 .wire-option summary,
 .requirement-heading button {
   display: flex;
@@ -107,40 +106,6 @@
 }
 .requirement-heading button {
   gap: 4px;
-}
-.approver-choice {
-  text-align: left;
-  flex: 1;
-  min-width: 0;
-}
-.approver-choice small,
-.approver-choice strong {
-  display: block;
-}
-.approver-choice small {
-  color: var(--muted);
-  font-size: 0.76rem;
-  font-weight: 650;
-}
-.approver-choice strong {
-  font-size: 1rem;
-}
-.requirement-item:has(.approver-choice) {
-  display: flex;
-  align-items: center;
-  flex-flow: row-reverse wrap;
-  padding: 9px 10px;
-}
-/* The choice of this approver has its own line under them. */
-.requirement-item:has(.approver-choice) > .toggle {
-  flex: 0 0 100%;
-}
-.requirement-item:has(.approver-choice) .pick {
-  flex: 1;
-  min-width: 0;
-}
-.requirement-item:has(.approver-choice) .share-line strong {
-  display: none;
 }
 .requirement-item > .share-line > .btn {
   background: none;

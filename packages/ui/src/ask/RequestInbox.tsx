@@ -37,6 +37,9 @@ export interface RequestSource extends Account {
 interface Props {
   readonly source: RequestSource;
   readonly opened?: string;
+  /** `request`: only the opened one, inside a list of its own. `account`: only who is signed in. */
+  readonly only?: "request" | "account" | undefined;
+  readonly onClose?: (() => void) | undefined;
   /** The controls of this account. They fold under its name, so an open request keeps the screen. */
   readonly children?: ReactNode;
 }
@@ -51,13 +54,15 @@ function trusted(source: RequestSource) {
   );
 }
 
-export function RequestInbox({ source, opened, children }: Props) {
+export function RequestInbox({ source, opened, only, onClose, children }: Props) {
   if (!trusted(source)) return <p role="alert">Connect to a verified Kitshn account to review requests.</p>;
   return (
     <Inbox
       key={JSON.stringify([source.origin, source.member, source.installation, opened])}
       source={source}
       {...(opened && { opened })}
+      only={only}
+      onClose={onClose}
     >
       {children}
     </Inbox>
@@ -66,7 +71,7 @@ export function RequestInbox({ source, opened, children }: Props) {
 
 type Snapshot = "loading" | "offline" | "mismatch" | readonly RequestView[];
 
-function Inbox({ source, opened, children }: Props) {
+function Inbox({ source, opened, only, onClose, children }: Props) {
   const [selected, setSelected] = useState(opened);
   /** The request as the person read it. Another version of it takes no answer until they look again. */
   const [seen, see] = useState<string | null>(null);
@@ -180,8 +185,10 @@ function Inbox({ source, opened, children }: Props) {
         response.action === "verify" ? await source.verify(response) : await source.respond(response);
       setNotice(
         result === "verified"
-          ? "Verification recorded. Review the request again before answering."
-          : "Response sent.",
+          ? "Verified. Look at the request once more, and then answer."
+          : { approve: "You approved.", deny: "You denied it.", verify: "Verified.", attest: "Check sent." }[
+              response.action
+            ],
       );
       // Our own answer changed it, and the notice says so.
       see(null);
@@ -218,7 +225,7 @@ function Inbox({ source, opened, children }: Props) {
   );
   return (
     <section className="request-inbox" aria-label="Requests">
-      {children ? (
+      {only === "request" ? null : children ? (
         <details
           className="request-account"
           open={account ?? (quiet && !selected)}
@@ -234,7 +241,7 @@ function Inbox({ source, opened, children }: Props) {
       ) : (
         <div className="request-account">{who}</div>
       )}
-      {notice && <div role="status">{notice}</div>}
+      {notice && !(selected && review) && <div role="status">{notice}</div>}
       {snapshot === "offline" || snapshot === "mismatch" ? (
         <>
           <div role="alert">
@@ -254,6 +261,7 @@ function Inbox({ source, opened, children }: Props) {
           {review ? (
             <RequestPrompt
               request={review}
+              {...(notice && { notice })}
               arriving={moved}
               next={next ?? null}
               onLookAgain={
@@ -264,26 +272,26 @@ function Inbox({ source, opened, children }: Props) {
                       setMoved(true);
                     }
               }
-              onClose={() => select(undefined)}
+              onClose={onClose ?? (() => select(undefined))}
               onRespond={(response) => answer(review, response)}
               onDisown={() => disown(review)}
             />
           ) : (
             <Gone
-              text="This request is no longer pending for this account."
+              text="This request is over. Somebody answered it, or it was taken back."
               actions={
                 next ? (
                   <Button variant="primary" onClick={next.go}>
                     Next ({next.count})
                   </Button>
                 ) : (
-                  <Button onClick={() => select(undefined)}>Back to inbox</Button>
+                  <Button onClick={onClose ?? (() => select(undefined))}>Back to the Inbox</Button>
                 )
               }
             />
           )}
         </>
-      ) : pending.length ? (
+      ) : only === "account" ? null : pending.length ? (
         pending.map((item) => (
           <Button
             key={item.id}
