@@ -760,3 +760,68 @@ for (const [name, args, data] of [
     expect(f.calls.map(({ path }) => path)).toEqual(["/op/" + name]);
   });
 }
+
+const lookDenied = () =>
+  Response.json({
+    ok: true,
+    data: {
+      askId: "req",
+      op: "card.look",
+      job: null,
+      used: false,
+      state: "denied",
+      expiresAt,
+      answer: null,
+      nextAction: { kind: "stop" },
+    },
+  });
+const agent = { KITSHN_SERVER: origin, KITSHN_TOKEN: "service:secret" };
+const jobFinished = () => Response.json({ ok: true, data: { state: "succeeded", exitCode: 0 } });
+const jobPage = () =>
+  Response.json({ ok: true, data: { out: "line", err: "", next: { out: 4, err: 0 }, done: true } });
+const followArgs = ["jobs", "logs", "app", "j1", "--follow"];
+for (const args of [
+  ["jobs", "app", "--json"],
+  ["logs", "app", "--plugin", "compose"],
+  ["stats", "app", "--kind", "compose", "--json"],
+])
+  it("stops on a denied " + args[0], async () => {
+    const f = fixture(pending, lookDenied, lookDenied);
+    const code = await runCli(args, { ...f.io, env: agent });
+    expect(code).toBe(1);
+    expect(f.out).toEqual([]);
+    expect(f.calls).toHaveLength(3);
+    expect(f.err.join(" ")).toMatch(/denied/i);
+  });
+it("jobs logs --follow stops on a denial, even if the Job succeeded", async () => {
+  const f = fixture(pending, lookDenied, lookDenied, jobFinished, () =>
+    Response.json({ ok: false, error: { code: "refused", message: "Denied" } }, { status: 403 }),
+  );
+  const written: string[] = [];
+  const code = await runCli(followArgs, {
+    ...f.io,
+    env: agent,
+    write: (bytes) => {
+      written.push(new TextDecoder().decode(bytes));
+    },
+  });
+  expect({ paths: f.calls.map((c) => c.path), written, code }).toEqual({
+    paths: ["/op/jobs.output", "/op/ask.read", "/op/ask.read"],
+    written: [],
+    code: 255,
+  });
+});
+it("jobs logs --follow limits its first read too, without an approval", async () => {
+  const f = fixture(jobPage, jobFinished);
+  const bounded: boolean[] = [];
+  const code = await runCli(followArgs, {
+    ...f.io,
+    env: agent,
+    fetch: async (url, init) => {
+      bounded.push(!!init.signal);
+      return f.io.fetch!(url, init);
+    },
+  });
+  expect(code, f.err.join(" ")).toBe(0);
+  expect(bounded).toEqual([true, true]);
+});

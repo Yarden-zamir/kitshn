@@ -33,7 +33,15 @@ import { createServer, type Server, type Socket } from "node:net";
 import { constants, tmpdir } from "node:os";
 import { dirname, join, posix, resolve, win32 } from "node:path";
 import type { Writable } from "node:stream";
-import { CliError, RefusedError, SignedOutError, UsageError, errorText, fail } from "../cli-error.ts";
+import {
+  CliError,
+  NotApproved,
+  RefusedError,
+  SignedOutError,
+  UsageError,
+  errorText,
+  fail,
+} from "../cli-error.ts";
 import {
   type OpAnswer,
   HttpAnswerError,
@@ -775,7 +783,7 @@ async function callApproved(
   const { io, client } = remote;
   const answer = await client.call(name, input, options);
   if (answer.ok || !("askId" in answer) || !answer.identityRequest) return answer;
-  const send = () => client.call(name, answer.withoutInput ? withoutStdin(input) : input);
+  const send = () => client.call(name, answer.withoutInput ? withoutStdin(input) : input, options);
   const { data } = await pollAsk(remote, answer.askId, 0);
   const asked = isRecord(data) ? data : {};
   const who = text(asked["approverName"]);
@@ -797,9 +805,11 @@ async function callApproved(
   });
   if (result.stopped === null) return result.answer;
   if (result.stopped === "verify")
-    return fail(`The approval of ${name} was used already. Look at the Jobs before you run it again.`);
+    throw new NotApproved(
+      `The approval of ${name} was used already. Look at the Jobs before you run it again.`,
+    );
   if (result.stopped === "denied" || result.stopped === "expired" || result.stopped === "resubmit")
-    return fail(stoppedText(name, result.stopped));
+    throw new NotApproved(stoppedText(name, result.stopped));
   if (result.unreadable)
     return fail(
       `Cannot wait for the approvals of ${name}: ${result.problem} Nothing ran. This is the request: ${askLink(client.server, result.askId)}?request=1`,
@@ -1756,19 +1766,19 @@ export async function jobs(
       const stderr = stderrOf(io);
       const sleep = io.sleep ?? wait;
       let from = { out: 0, err: 0 };
-      /** Whether a read worked: before that one, somebody may have to approve it, and that takes its time. */
-      let opened = false;
-      const read = async (name: string, input: object) => {
-        const limit = flags.follow && opened ? { signal: AbortSignal.timeout(READ_MS) } : {};
-        const data = await readApproved(remote, name, input, limit);
-        opened = true;
-        return data;
-      };
+      const read = (name: string, input: object) =>
+        readApproved(remote, name, input, flags.follow ? { limitMs: READ_MS } : {});
       /** The Job once it is over; null while it waits or runs. */
       const ended = async () => {
         const job = await read("jobs.get", { cardId, jobId });
         if (!isRecord(job)) return fail("jobs.get answered no Job.");
         return job["state"] === "queued" || job["state"] === "running" ? null : job;
+      };
+      /** Nobody approves this read. That is the answer, whatever became of the Job. */
+      const notApproved = (error: unknown) => error instanceof NotApproved || error instanceof AskedError;
+      const unlessDenied = (error: unknown) => {
+        if (error instanceof NotApproved) throw error;
+        return null;
       };
       let over = null as Record<string, unknown> | null;
       let quiet = 0;
@@ -1793,14 +1803,14 @@ export async function jobs(
         try {
           data = await read("jobs.output", { cardId, jobId, from });
         } catch (error) {
-          if (!flags.follow) throw error;
+          if (!flags.follow || notApproved(error)) throw error;
           if (over !== null) {
             // A Job that never started has none.
             const { problem, again } = readProblem(io, error);
             if (again) io.err(`kitshn: ${couldNotRead(`the last output of Job ${jobId}`, problem)}`);
             return jobEnd(io, jobId, over);
           }
-          if (failures % QUIET_READS === 0) over = await ended().catch(() => null);
+          if (failures % QUIET_READS === 0) over = await ended().catch(unlessDenied);
           // Its machine can be back since the read failed, with the last output.
           if (over === null) await again(error);
           continue;
@@ -1832,7 +1842,7 @@ export async function jobs(
         else {
           await sleep(POLL_MS);
           // The caller of an older kitshn may read the output and not the Job, so a refusal here ends nothing.
-          if (++quiet % QUIET_READS === 0) over = await ended().catch(() => null);
+          if (++quiet % QUIET_READS === 0) over = await ended().catch(unlessDenied);
         }
       }
     }

@@ -41,7 +41,7 @@ export type Projection = {
   start?: { op: string; input: unknown; provenBy: string };
   /** The Job that the request started. */
   job?: string;
-  /** Who asked, where the approvals count for longer than one call (`provenBy`): another computer is somebody else. */
+  /** What proved the caller when they asked (`provenBy`): another computer is somebody else. */
   provenBy?: string;
   /** When a look inside is over (looks.ts). */
   until?: number;

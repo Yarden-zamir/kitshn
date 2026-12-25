@@ -406,8 +406,16 @@ export function doorProjection(graph: Graph, cardId: CardId, now: number): Doors
  * Project the same graph at Wire boundaries. A weaker or independent grant survives a stronger grant's end.
  * Limit the work of a single push. A dense burst shortens the lease to the first unexamined boundary.
  */
-export function machinePolicy<T>(graph: Graph, now: number, deadline: number, project: (at: number) => T) {
-  const changes = permissionChanges(graph, now, deadline);
+export function machinePolicy<T>(
+  graph: Graph,
+  now: number,
+  deadline: number,
+  project: (at: number) => T,
+  /** Other times at which it changes, such as the end of an approval that a Session runs on. */
+  ends: readonly number[] = [],
+) {
+  const also = ends.filter((at) => now < at && at < deadline);
+  const changes = [...new Set([...permissionChanges(graph, now, deadline), ...also])].sort((a, b) => a - b);
   const current = project(now);
   const transitions: { at: number; value: T }[] = [];
   const limit = 32;
@@ -548,7 +556,7 @@ export function externalProjection(
     daemon,
     doors,
     tables: (place: CardId, now: number, mode: PauseMode) => placeGrantTable(graph, place, now, mode),
-    schedule: <T>(now: number, deadline: number, project: (at: number) => T) =>
-      machinePolicy(graph, now, deadline, project),
+    schedule: <T>(now: number, deadline: number, project: (at: number) => T, ends?: readonly number[]) =>
+      machinePolicy(graph, now, deadline, project, ends),
   };
 }

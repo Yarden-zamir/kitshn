@@ -35,7 +35,7 @@ import { endRestart, oweRestart, restartOf } from "../src/v3/kernel/run-restarts
 import { recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { readState } from "../src/v3/kernel/state.ts";
 import { looksToEnd, openLooks } from "../src/v3/kernel/looks.ts";
-import { revokedJobs } from "../src/v3/kernel/passes.ts";
+import { lookEndsAt, revokedJobs } from "../src/v3/kernel/passes.ts";
 import { beginProjectionDrain, currentProjection } from "../src/v3/kernel/external-projection.ts";
 import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
 import type { WorkflowRun } from "../src/v3/plugins/github-app.ts";
@@ -2780,6 +2780,20 @@ describe("a look inside for an hour", () => {
     expect(looksToEnd(f.sql, Date.now())).toEqual([]);
   });
 
+  scenario("is over for good once somebody switches combined approvals off", async (f) => {
+    await opened(f);
+    const to = (state: "on" | "off") => {
+      putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state }));
+      f.flags.enabled = state === "on";
+      f.changed();
+    };
+    to("off");
+    expect(looksToEnd(f.sql, Date.now())).toEqual([]);
+    to("on");
+    expect(looks(f)).toEqual([]);
+    expect(await jobs(f)).toMatchObject(asks);
+  });
+
   scenario("never comes back, whatever does", async (f) => {
     for (const [away, back] of [
       ["UPDATE cards SET room_id='shed' WHERE id='app'", "UPDATE cards SET room_id='garden' WHERE id='app'"],
@@ -3001,7 +3015,25 @@ describe("a look inside for an hour", () => {
       card(cardId, { roomId: "garden", placeId: "box", capabilities: { workload: { driver: "service" } } }),
     );
     f.changed();
-    expect(await f.op("bot", "service.logs", { cardId })).toMatchObject(asks);
+    f.sites.plugins = [
+      {
+        plugin: "service",
+        version: "3.0.0",
+        external: false,
+        capability: { workload: ["service"] },
+        ops: [{ name: "service.logs", mode: "call", level: "use" }],
+      },
+    ];
+    f.restart();
+    const logs = (input: object) => f.op("bot", "service.logs", { cardId, ...input });
+    expect(await logs({})).toMatchObject(asks);
+    // A call that its own input stops asks nobody.
+    const before = f.requests().length;
+    expect(await f.op("bot", "jobs.get", { cardId, jobId: 1 })).toMatchObject({
+      ok: false,
+      error: { code: "invalid" },
+    });
+    expect(f.requests()).toHaveLength(before);
   });
   scenario("an unfinished request can be disowned before the hour starts", async (f) => {
     f.share(TWO, { who: "kim" });
@@ -5803,3 +5835,295 @@ scenario("opening a Session and then upgrading the app keeps it open", async (f)
   f.unshare();
   expect(revoked()).toBe(1);
 });
+
+describe("the edges of an hour inside", () => {
+  const cardId = "app";
+  const read = (f: Fixture, who = "bot") => f.op(who, "jobs.list", { cardId });
+  const open = async (f: Fixture, ops = ["jobs.list"], who = "bot") => {
+    const look = () => f.op(who, "card.look", { cardId, ops });
+    const asked = await look();
+    expect(asked).toMatchObject(asks);
+    await both(f, asked.askId);
+    const done = await look();
+    expect(done).toMatchObject({ ok: true });
+    return done.data as { request: string; endsAt: number };
+  };
+  scenario("the earlier of two needed shares ends the entire look", async (f) => {
+    const until = Date.now() + HOUR / 3;
+    f.share(TWO, { ops: ["jobs.list"], endsAt: until + 1000 });
+    f.shareAll([{ id: "more", targetId: "garden", requirements: TWO, ops: ["jobs.output"], endsAt: until }]);
+    f.grant("garden", "kim", { endsAt: until - 5000 });
+    const opened = await open(f, ["jobs.list", "jobs.output"]);
+    expect(opened.endsAt).toBe(until);
+    f.advance(HOUR / 3);
+    expect(f.sessionHolds(opened.request, Date.now())).toBe(false);
+    expect(await read(f)).toMatchObject(asks);
+  });
+  scenario("the approver's right ends before the caller's", async (f) => {
+    const until = Date.now() + HOUR / 3;
+    f.grant("garden", "jo", { id: "jo", endsAt: until });
+    const opened = await open(f);
+    expect(opened.endsAt).toBe(until);
+    expect(f.sessionHolds(opened.request, until)).toBe(false);
+  });
+  for (const who of ["bot", "jo"])
+    scenario("leaving and rejoining the group does not renew the look for " + who, async (f) => {
+      putMember(f.sql, { kind: "set", id: "team", body: { name: "Team" } });
+      addMemberEdge(f.sql, "team", who);
+      if (who === "bot") f.share(TWO, { who: "team" });
+      else f.share([approval("owner"), approval("team")]);
+      await open(f);
+      f.sql.exec("DELETE FROM member_edges WHERE set_id='team' AND member_id=?", who);
+      f.changed();
+      addMemberEdge(f.sql, "team", who);
+      f.changed();
+      expect(await read(f)).toMatchObject(asks);
+    });
+  scenario("a fresh assertion of the same person or token keeps the look", async (f) => {
+    for (const who of ["bot", "kim"]) {
+      f.share(TWO, { who });
+      await open(f, ["jobs.list"], who);
+      f.advance(310_000);
+      f.restart();
+      expect(await read(f, who)).toMatchObject({ ok: true });
+    }
+  });
+  scenario("a live log is revoked at the alarm after restart", async (f) => {
+    f.sites.plugins = [
+      {
+        plugin: "compose",
+        version: "3.0.0",
+        external: false,
+        capability: { workload: ["compose"] },
+        ops: [{ name: "compose.logs_live", mode: "session", level: "use" }],
+      },
+    ];
+    f.restart();
+    const until = Date.now() + HOUR / 3;
+    f.grant("garden", "jo", { id: "jo", endsAt: until });
+    const { request, endsAt } = await open(f, ["compose.logs_live"]);
+    expect(endsAt).toBe(until);
+    const stream = await f.op("bot", "compose.logs_live", { cardId, key: f.thumbprint });
+    expect(stream).toMatchObject({ ok: true });
+    expect(await f.opens(stream.data)).toMatchObject({ ok: true });
+    const job = stream.data.jobId;
+    f.report(job, { kind: "start" });
+    const revoked = () =>
+      currentProjection(f.sql)!.compileOffline(
+        (graph) => revokedJobs(f.sql, graph, Date.now(), f.sessionHolds).get("box" as never) ?? [],
+      );
+    expect(revoked()).toEqual([]);
+    expect(await f.storage.getAlarm()).toBeLessThanOrEqual(until);
+    f.restart();
+    f.advance(HOUR / 3 + 10);
+    await f.settle();
+    expect(looksToEnd(f.sql, Date.now())).toEqual([]);
+    expect(f.sessionHolds(request, Date.now())).toBe(false);
+    expect(revoked()).toContain(job);
+  });
+  scenario("the caller reads own Jobs without approval, another Card never supplies the Job", async (f) => {
+    const at = Date.now();
+    for (const [id, caller, target] of [
+      ["mine", "bot", cardId],
+      ["other", "kim", "api"],
+    ] as const)
+      putJob(f.sql, {
+        id,
+        placeId: "place-edge",
+        cardId: target,
+        kind: "deploy",
+        caller,
+        state: "succeeded",
+        progress: {},
+        summary: null,
+        createdAt: at,
+        endedAt: at,
+      });
+    const job = (op: string, jobId: string) =>
+      f.op("bot", op, { cardId, jobId, ...(op === "jobs.output" ? { from: { out: 0, err: 0 } } : {}) });
+    for (const op of ["jobs.get", "jobs.output"]) expect(await job(op, "mine")).toMatchObject({ ok: true });
+    expect(f.requests()).toEqual([]);
+    await open(f, ["jobs.get", "jobs.output"]);
+    for (const op of ["jobs.get", "jobs.output"])
+      expect(await job(op, "other")).toMatchObject({ ok: false, error: { code: "not-found" } });
+    expect(await read(f)).toMatchObject(asks);
+  });
+  scenario("an ordinary look-prefixed Wire remains a Wire when approvals are off", async (f) => {
+    f.unshare();
+    putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
+    f.flags.enabled = false;
+    f.grant("garden", "bot", { id: "look-garden", ops: ["jobs.list"] });
+    f.restart();
+    expect(await read(f)).toMatchObject({ ok: true });
+    expect(f.sql.exec("SELECT id FROM wires WHERE who='bot'").toArray()).toEqual([{ id: "look-garden" }]);
+  });
+});
+
+describe("a computer that somebody replaced", () => {
+  for (const op of ["card.look", "secrets.read", "site.export"]) {
+    scenario("a replacement machine needs a fresh approval before first use of " + op, async (f) => {
+      machineOf(f);
+      f.share(TWO, { who: "studio" });
+      const key = { cardId: "api", key: "TOKEN" };
+      expect(await f.op("owner", "secrets.set", { ...key, value: "x", preview: false })).toMatchObject({
+        ok: true,
+      });
+      const site = crypto.randomUUID();
+      if (op === "site.export") {
+        putCard(f.sql, card(site, { roomId: "garden", capabilities: { workload: { driver: "site" } } }));
+        expect(await f.op("owner", "site.configure", { cardId: site, active: { kv: true } })).toMatchObject({
+          ok: true,
+        });
+      }
+      const input =
+        op === "card.look"
+          ? { cardId: "api", ops: ["jobs.list"] }
+          : op === "site.export"
+            ? { cardId: site }
+            : key;
+      const first = await f.as(CALLERS.place.as!, op, input);
+      expect(first).toMatchObject(asks);
+      await both(f, first.askId);
+      machineOf(f, "new.access");
+      f.changed();
+      const second = await f.as({ verifier: "token", externalId: "new.access" }, op, input);
+      if (op === "card.look" && second.ok) {
+        expect(openLooks(f.sql, Date.now())).toEqual([]);
+        expect(f.sessionHolds(first.askId!, Date.now())).toBe(false);
+      }
+      expect({ ok: second.ok, asked: !!second.askId, requests: f.requests() }).toMatchObject({
+        ok: false,
+        asked: true,
+      });
+      expect(second.askId).not.toBe(first.askId);
+    });
+  }
+  scenario("a previously consumed value with no stored proof still works for its caller", async (f) => {
+    const key = { cardId: "api", key: "TOKEN" };
+    expect(await f.op("owner", "secrets.set", { ...key, value: "x", preview: false })).toMatchObject({
+      ok: true,
+    });
+    const read = () => f.op("bot", "secrets.read", key);
+    const first = await read();
+    await both(f, first.askId);
+    expect(await read()).toMatchObject({ ok: true });
+    f.sql.exec("UPDATE request_operation_refs SET projection=json_remove(projection,'$.provenBy')");
+    f.restart();
+    expect(await read()).toMatchObject({ ok: true });
+    expect(f.requests()).toEqual(["consumed"]);
+  });
+  scenario("an unrelated Card hosted elsewhere stays closed for a replaced computer", async (f) => {
+    machineOf(f);
+    f.share(TWO, { who: "studio" });
+    const input = { cardId: "api" };
+    const first = await f.as(CALLERS.place.as!, "jobs.list", input);
+    await both(f, first.askId);
+    expect(await f.as(CALLERS.place.as!, "jobs.list", input)).toMatchObject({ ok: true });
+    machineOf(f, "new.access");
+    f.changed();
+    expect(await f.as({ verifier: "token", externalId: "new.access" }, "jobs.list", input)).toMatchObject(
+      asks,
+    );
+  });
+  scenario("an ended look stays ended, also after a clock adjustment", async (f) => {
+    const input = { cardId: "app" };
+    const read = () => f.op("bot", "jobs.list", input);
+    const asked = await read();
+    await both(f, asked.askId);
+    expect(await read()).toMatchObject({ ok: true });
+    f.advance(10_000);
+    expect(await f.op("bot", "card.look_end", { ...input, request: asked.askId })).toMatchObject({
+      ok: true,
+    });
+    f.advance(-5_000);
+    expect(await read()).toMatchObject(asks);
+    expect(f.sessionHolds(asked.askId!, Date.now())).toBe(false);
+  });
+});
+
+describe("what an hour inside leaves alone", () => {
+  const open = async (f: Fixture, cardId: string) => {
+    const read = () => f.op("bot", "jobs.list", { cardId });
+    const asked = await read();
+    await both(f, asked.askId);
+    expect(await read()).toMatchObject({ ok: true });
+    return asked.askId!;
+  };
+  scenario("no old look left to service after two hours", async (f) => {
+    const id = await open(f, "app");
+    f.advance(HOUR * 2 + 1000);
+    expect(looksToEnd(f.sql, Date.now())).toEqual([]);
+    expect(f.sessionHolds(id, Date.now())).toBe(false);
+  });
+  scenario("an invalid Job read should not make an approval", async (f) => {
+    const result = await f.op("bot", "jobs.get", { cardId: "app" });
+    expect({ ok: result.ok, requests: f.requests(), code: result.error?.code }).toEqual({
+      ok: false,
+      requests: [],
+      code: "invalid",
+    });
+  });
+  scenario("ordinary map approval works end to end with the switch off", async (f) => {
+    f.unshare();
+    putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
+    f.flags.enabled = false;
+    f.grant("garden", "kim", { asks: "owner" });
+    f.restart();
+    const read = () => f.op("kim", "jobs.list", { cardId: "app" });
+    const asked = await read();
+    expect(asked.askId).toBeDefined();
+    expect(asked.identityRequest).toBeUndefined();
+    expect(
+      await f.op("owner", "ask.answer", {
+        askId: asked.askId,
+        answer: "approve",
+        duration: "once",
+        targetScope: "card",
+        opScope: "op",
+      }),
+    ).toMatchObject({ ok: true });
+    expect(await read()).toMatchObject({ ok: true });
+    expect(f.requests()).toEqual([]);
+    expect((await read()).askId).toBeDefined();
+  });
+});
+
+for (const timed of [false, true])
+  scenario(
+    "a machine that lost kitshn closes live logs at the end of " + (timed ? "the share" : "the hour"),
+    async (f) => {
+      const cardId = "app";
+      f.sites.plugins = [
+        {
+          plugin: "compose",
+          version: "3.0.0",
+          external: false,
+          capability: { workload: ["compose"] },
+          ops: [{ name: "compose.logs_live", mode: "session", level: "use" }],
+        },
+      ];
+      f.restart();
+      if (timed) f.share(TWO, { endsAt: Date.now() + HOUR / 3 });
+      const stream = () => f.op("bot", "compose.logs_live", { cardId, key: f.thumbprint });
+      const asked = await stream();
+      await both(f, asked.askId);
+      const grant = await stream();
+      expect(grant).toMatchObject({ ok: true });
+      expect(await f.opens(grant.data)).toMatchObject({ ok: true });
+      const job = grant.data.jobId;
+      f.report(job, { kind: "start" });
+      const until = openLooks(f.sql, Date.now())[0]!.until;
+      const projection = currentProjection(f.sql)!;
+      const revoked = (at: number) =>
+        projection.compileOffline(
+          (graph) => revokedJobs(f.sql, graph, at, f.sessionHolds).get("box" as never) ?? [],
+        );
+      const now = until - 30_000;
+      expect(revoked(now)).toEqual([]);
+      expect(revoked(until)).toContain(job);
+      const { LEASE_MS } = await import("@kitshn/core");
+      const plan = projection.schedule(now, now + LEASE_MS, revoked, lookEndsAt(f.sql, "box" as never, now));
+      const closes = plan.transitions.find(({ value }) => value.some((id) => id === job));
+      expect((closes?.at ?? plan.expiresAt) - until).toBeLessThanOrEqual(0);
+    },
+  );

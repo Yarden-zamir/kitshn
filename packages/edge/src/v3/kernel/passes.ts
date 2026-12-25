@@ -24,6 +24,7 @@ import {
   type Redeemed,
 } from "../../../../daemon/src/v3/protocol.ts";
 import * as store from "../db/store.ts";
+import { openLooks } from "./looks.ts";
 import { stillCovered } from "./command-page.ts";
 import {
   PASS_TTL_MS,
@@ -472,6 +473,20 @@ export function revokedJobs(sql: SqlStorage, graph: Graph, now: number, holds: H
     byPlace.set(placeId, [...(byPlace.get(placeId) ?? []), job.id as JobId]);
   }
   return byPlace;
+}
+
+/**
+ * When the looks end that an open Session of this machine runs on. The machine gets these times ahead, so it closes the
+ * Session also while it does not reach kitshn.
+ */
+export function lookEndsAt(sql: SqlStorage, placeId: CardId, now: number): readonly number[] {
+  const looks = new Map(openLooks(sql, now).map(({ id, until }) => [id, until]));
+  if (looks.size === 0) return [];
+  return sql
+    .exec<{ id: string }>("SELECT id FROM jobs WHERE state IN ('queued', 'running') AND place_id=?", placeId)
+    .toArray()
+    .flatMap(({ id }) => sessionsOf(store.getJob(sql, id)?.progress ?? null))
+    .flatMap(({ request }) => (request === undefined ? [] : (looks.get(request) ?? [])));
 }
 
 /**
