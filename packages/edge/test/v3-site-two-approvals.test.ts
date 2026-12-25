@@ -25,7 +25,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
-import { addMemberEdge, putCard, putJob, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
+import {
+  addMemberEdge,
+  putCard,
+  putJob,
+  putMember,
+  putMeta,
+  putPluginKv,
+  putRoom,
+  putWire,
+} from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { UnconfirmedJobRequest } from "../src/v3/kernel/exec.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
@@ -41,7 +50,8 @@ import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
 import type { WorkflowRun } from "../src/v3/plugins/github-app.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
 import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
-import { ConnectBridge } from "../src/v3/kernel/connect.ts";
+import { ConnectBridge, DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
+import { exposureScopeKey } from "../src/v3/kernel/hosts.ts";
 import { CARD_BUSY, V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { PluginError } from "../src/v3/plugins/contract.ts";
 import { githubPlugin } from "../src/v3/plugins/github.ts";
@@ -6575,7 +6585,10 @@ describe("one exact thing on a machine", () => {
         version: "3.0.0",
         external: false,
         capability: { workload: ["local-port"] },
-        ops: [{ name: "localhost.stop", mode: "call", level: "control" }],
+        ops: [
+          { name: "localhost.stop", mode: "call", level: "control" },
+          { name: "localhost.share", mode: "call", level: "control" },
+        ],
       },
     ];
     f.restart();
@@ -6597,6 +6610,119 @@ describe("one exact thing on a machine", () => {
       createdAt: Date.now(),
       endedAt: state === "running" ? null : Date.now(),
     });
+
+  scenario("Job stop dispatches once for the approved Job", async (f) => {
+    machine(f);
+    job(f, "first", "running");
+    job(f, "second", "running");
+    const sent = vi.spyOn(ConnectBridge.prototype, "stopJob").mockResolvedValue({});
+    const stop = (jobId: string) => f.op("bot", "jobs.stop", { cardId, jobId });
+    const asked = await stop("first");
+    await both(f, asked.askId);
+    expect(await stop("second")).toMatchObject(asks);
+    const replies = await Promise.all([stop("first"), stop("first")]);
+    expect(replies.filter(({ ok }) => ok)).toHaveLength(1);
+    expect(sent.mock.calls).toEqual([["box", "first"]]);
+  });
+
+  scenario("job description follows the approver's visibility", async (f) => {
+    machine(f);
+    job(f, "runs", "running");
+    f.grant("garden", "jo", { id: "jo", ops: ["jobs.stop"] });
+    f.changed();
+    const input = { cardId, jobId: "runs" };
+    expect(await f.op("jo", "jobs.get", input)).toMatchObject({ ok: false });
+    expect(await f.op("jo", "jobs.list", { cardId })).toMatchObject({ ok: false });
+    const asked = await f.op("bot", "jobs.stop", input);
+    expect(asked).toMatchObject(asks);
+    const says = await page(f, asked.askId);
+    expect(says).not.toMatch(/npm run import|kim started/);
+    expect(says).toContain("Stops the Job runs.");
+  });
+
+  scenario("another port on the same card asks again before it ends", async (f) => {
+    machine(f);
+    const hostname = "dev.example.com";
+    const capabilities = { workload: { driver: "local-port", hostname } };
+    putCard(f.sql, card("port", { roomId: "garden", placeId: "box", capabilities: capabilities as never }));
+    /** The machine says which port is open at the address. */
+    const opens = (port: number) => {
+      const rows = [{ cardId: "port", hostname, service: { kind: "port", port } }];
+      const scope = exposureScopeKey("box" as never, "localhost");
+      const blob = new TextEncoder().encode(JSON.stringify(rows)).buffer as ArrayBuffer;
+      putPluginKv(f.sql, DAEMON_EXPOSURES_KIND, scope, blob);
+      f.changed();
+    };
+    const stop = () => f.op("bot", "localhost.stop", { cardId: "port" });
+    opens(3000);
+    const asked = await stop();
+    expect(asked).toMatchObject(asks);
+    expect(await page(f, asked.askId)).toContain("3000");
+    await both(f, asked.askId);
+    opens(4000);
+    const again = await stop();
+    expect(again).toMatchObject(asks);
+    expect(await page(f, again.askId)).toContain("4000");
+    expect(f.sites.calls).toEqual([]);
+  });
+
+  scenario("same port stop twice dispatches once", async (f) => {
+    machine(f);
+    const capabilities = { workload: { driver: "local-port", hostname: "dev.example.com" } };
+    putCard(f.sql, card("port", { roomId: "garden", placeId: "box", capabilities: capabilities as never }));
+    f.changed();
+    const stop = () => f.op("bot", "localhost.stop", { cardId: "port" });
+    const asked = await stop();
+    await both(f, asked.askId);
+    const results = await Promise.all([stop(), stop()]);
+    expect(results.filter(({ ok }) => ok)).toHaveLength(1);
+    expect(f.sites.calls.filter((op) => op === "localhost.stop")).toHaveLength(1);
+  });
+
+  scenario("approved beam opens one Session and keeps the filename", async (f) => {
+    machine(f);
+    const send = (filename: string) =>
+      f.op("bot", "beam.send", {
+        cardId,
+        filename,
+        size: 5,
+        key: f.thumbprint,
+        sha256: "a".repeat(64),
+      });
+    const asked = await send("one.txt");
+    await both(f, asked.askId);
+    expect(await send("two.txt")).toMatchObject(asks);
+    const results = await Promise.all([send("one.txt"), send("one.txt")]);
+    const success = results.filter(({ ok }) => ok);
+    expect(success).toHaveLength(1);
+    const session = success[0]!.data;
+    expect(await f.opens(session)).toMatchObject({ ok: true });
+    expect(await f.opens(session)).toMatchObject({ ok: false });
+  });
+
+  scenario("clipboard slots, request records and History", async (f) => {
+    machine(f);
+    const text = "synthetic-clipboard-304612";
+    const write = () => f.op("bot", "clipboard.write", { cardId, text });
+    const asked = await write();
+    await both(f, asked.askId);
+    expect(await write()).toMatchObject({ ok: true });
+    expect(await f.op("bot", "clipboard.write", { text: "personal" })).toMatchObject({ ok: true });
+    expect((await f.op("kim", "clipboard.read", {})).data.empty).toBe(true);
+    expect((await f.op("bot", "clipboard.read", {})).data.text).toBe("personal");
+    expect((await f.op("owner", "clipboard.read", { cardId })).data.text).toBe(text);
+    for (const table of [
+      "changes",
+      "asks",
+      "request_parents",
+      "request_rows",
+      "request_operation_refs",
+      "request_answers",
+      "request_receipts",
+    ]) {
+      expect(JSON.stringify(f.sql.exec("SELECT * FROM " + table).toArray()), table).not.toContain(text);
+    }
+  });
 
   scenario("sends one file, and another content asks again", async (f) => {
     machine(f);
@@ -6687,6 +6813,32 @@ describe("one exact thing on a machine", () => {
   });
 });
 
+scenario("stops a Job that is over without a word, as before, for an ordinary share", async (f) => {
+  f.unshare();
+  putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
+  f.flags.enabled = false;
+  putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+  putJob(f.sql, {
+    id: "done",
+    placeId: "box",
+    cardId: "box",
+    kind: "exec.run",
+    caller: "kim",
+    state: "succeeded",
+    progress: {},
+    summary: "done",
+    createdAt: Date.now(),
+    endedAt: Date.now(),
+  });
+  const stop = () => f.op("owner", "jobs.stop", { cardId: "box", jobId: "done" });
+  expect(await stop()).toMatchObject({ ok: true });
+  putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
+  f.flags.enabled = true;
+  f.changed();
+  expect(await stop()).toMatchObject({ ok: true });
+  expect(await f.own("owner", "jobs.stop", { cardId: "box", jobId: "done" })).toMatchObject({ ok: true });
+});
+
 describe("a look into the data of a Site", () => {
   let cardId = "";
   const DATA = [
@@ -6722,6 +6874,114 @@ describe("a look into the data of a Site", () => {
     const read = await rows(f, collection, who);
     return read.ok ? read.data.rows.length : read;
   };
+
+  scenario("split approvers on rows and shared state", async (f) => {
+    await withData(f);
+    f.grant("garden", "kim");
+    f.share(TWO, { level: "view", ops: ["site.rows_list"] });
+    f.shareAll([
+      {
+        id: "state",
+        targetId: cardId,
+        targetKind: "card",
+        level: "view",
+        ops: ["site.kv_get"],
+        requirements: [approval("owner"), approval("kim")],
+      },
+    ]);
+    f.changed();
+    const asked = await rows(f, "open");
+    expect(asked).toMatchObject(asks);
+    const page = (await f.view("kim", asked.askId!))!;
+    expect(JSON.stringify(page.decision)).toContain("that view shows");
+    await both(f, asked.askId);
+    expect(await rows(f, "open")).toMatchObject({ askId: asked.askId });
+    await f.approve("kim", asked.askId);
+    expect(await count(f, "open")).toBe(1);
+    expect(await count(f, "own")).toBe(0);
+    expect(await f.op("bot", "site.kv_get", { cardId, key: "state" })).toMatchObject({ ok: true });
+    expect((await f.op("bot", "site.visitors", { cardId })).ok).toBe(false);
+  });
+
+  for (const level of ["view", "use", "control"] as const)
+    for (const limited of [false, true])
+      scenario(`parity ${level} limited=${limited}`, async (f) => {
+        await withData(f);
+        const collections = {
+          secret: { rules: { read: "control" } },
+          own: { rules: { read: "author | control" } },
+          mine: { rules: { read: "author" } },
+          open: { rules: { read: "view" } },
+          middle: { rules: { read: "use" } },
+          closed: { rules: { read: "none" } },
+        };
+        const active = { kv: true, state: true, collections };
+        expect(await f.op("owner", "site.configure", { cardId, active })).toMatchObject({ ok: true });
+        f.unshare();
+        f.grant("garden", "bot", { id: "writer" });
+        f.changed();
+        for (const collection of Object.keys(collections)) {
+          const row = { cardId, collection, action: "create", id: "bot", data: { text: "by bot" } };
+          expect(await f.op("bot", "site.rows_mutate", row)).toMatchObject({ ok: true });
+        }
+        const settings = { level, ops: limited ? ["site.rows_list"] : null };
+        f.grant("garden", "bot", { id: "writer", ...settings });
+        f.changed();
+        const see = async () => {
+          const result: Record<string, unknown> = {};
+          for (const collection of Object.keys(collections)) {
+            const read = await rows(f, collection);
+            result[collection] = read.ok ? read.data : read.error?.code;
+          }
+          return result;
+        };
+        const plain = await see();
+        f.grant("garden", "kim", { id: "writer" });
+        f.share(TWO, settings);
+        f.changed();
+        const asked = await rows(f, "open");
+        expect(asked).toMatchObject(asks);
+        await both(f, asked.askId);
+        expect(await see()).toEqual(plain);
+      });
+
+  for (const end of ["End", "hour", "lower", "pause"])
+    scenario(`mixed share after ${end}`, async (f) => {
+      await withData(f);
+      f.grant("garden", "bot", { id: "plain", level: "view" });
+      const asked = await look(f);
+      await both(f, asked.askId);
+      expect(await look(f)).toMatchObject({ ok: true });
+      expect(await count(f, "own")).toBe(1);
+      if (end === "End")
+        expect(await f.op("bot", "card.look_end", { cardId, request: asked.askId })).toMatchObject({
+          ok: true,
+        });
+      if (end === "hour") f.advance(HOUR);
+      if (end === "lower") {
+        f.share(TWO, { level: "use" });
+        f.changed();
+      }
+      if (end === "pause") f.pause(true);
+      expect(await count(f, "own")).toBe(0);
+      expect(await count(f, "open")).toBe(1);
+    });
+
+  scenario("opening logs first leaves the data separate on both Sites", async (f) => {
+    await withData(f);
+    const first = cardId;
+    const input = { cardId, ops: ["jobs.list"] };
+    const asked = await f.op("bot", "card.look", input);
+    await both(f, asked.askId);
+    expect(await f.op("bot", "card.look", input)).toMatchObject({ ok: true });
+    const data = await rows(f, "open");
+    expect(data).toMatchObject(asks);
+    await both(f, data.askId);
+    expect(await count(f, "open")).toBe(1);
+    await withData(f);
+    expect(cardId).not.toEqual(first);
+    expect(await rows(f, "open")).toMatchObject(asks);
+  });
 
   scenario("opens every entry for an hour, on one request, and says so", async (f) => {
     await withData(f);
@@ -6847,6 +7107,17 @@ describe("a look into the data of a Site", () => {
       error: { code: "invalid" },
     });
     expect(f.requests()).toEqual([]);
+  });
+
+  scenario("a share for single operations cannot ask for more than it shows", async (f) => {
+    await withData(f);
+    f.share(TWO, { ops: ["site.rows_list"] });
+    f.changed();
+    expect(await look(f, ["site.rows_list"])).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(f.requests()).toEqual([]);
+    const asked = await rows(f, "open");
+    const says = (await f.view("jo", asked.askId!))!.decision!.lines.map(({ text }) => text).join(" ");
+    expect(says).toContain("that view shows");
   });
 
   scenario("nobody else reads on it", async (f) => {
