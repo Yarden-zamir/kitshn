@@ -64,7 +64,12 @@ import {
   type HttpAction,
   type RecipeAction,
 } from "../../../../kitshn/src/v3/recipe.ts";
-import type { JobOutput, JobSpec, WaitResult } from "../../../../daemon/src/v3/protocol.ts";
+import {
+  noSuchJob,
+  type JobOutput,
+  type JobSpec,
+  type WaitResult,
+} from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { readAllNeed } from "../plugins/stores.ts";
@@ -406,7 +411,13 @@ export async function observedExit(sql: SqlStorage, id: string, timeoutMs: numbe
 export function startedJob(sql: SqlStorage, jobId: string): store.Job | null {
   const job = store.getJob(sql, jobId);
   if (job === null || job.state !== "queued") return null;
-  const next: store.Job = { ...job, state: "running" };
+  // It is confirmed now.
+  const { unconfirmed: _unconfirmed, ...progress } = isRecord(job.progress) ? job.progress : {};
+  const next: store.Job = {
+    ...job,
+    state: "running",
+    progress: isRecord(job.progress) ? progress : job.progress,
+  };
   store.putJob(sql, next);
   return next;
 }
@@ -956,6 +967,13 @@ function planOf(
             } catch (error) {
               // The machine also learns it at its next heartbeat.
               if (run !== null) return {};
+              // Its end was never reported, and the machine does not know it any more.
+              const gone = error instanceof Error && error.message.includes(noSuchJob(jobId));
+              if (gone && store.getJob(sql, jobId)?.state === "running") {
+                const ended = endJob(sql, jobId, "lost", Date.now());
+                if (ended !== null) publish([jobEvent(ended)]);
+                return {};
+              }
               if (!(error instanceof UnconfirmedJobRequest)) clearJobStop(sql, jobId);
               throw error;
             }
@@ -1568,7 +1586,9 @@ function launchPlan(input: LaunchInput): Plan {
         const now = store.getJob(sql, job.id);
         // It started. Such an error, like its time limit, says nothing about how it ended. The machine reports that.
         if (basis.kind === "request" && now?.state === "running") {
-          store.putJob(sql, { ...now, summary: message.slice(0, 2000) });
+          // The daily clean-up ends it as `lost` if no report comes.
+          const progress = { ...(isRecord(now.progress) ? now.progress : {}), unreported: Date.now() };
+          store.putJob(sql, { ...now, progress, summary: message.slice(0, 2000) });
           return;
         }
         const ended = endJob(sql, job.id, { error: message }, Date.now());

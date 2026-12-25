@@ -1878,8 +1878,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return (id: string, at: number) => requests?.holds(id, at) === true;
   }
 
-  /** Whether kitshn prepares the check of a Session, or did and still could not make it. */
-  private holdsCheck: "ready" | "prepares" | "prepared" = "ready";
+  /** The requests whose check failed: kitshn prepares it, or did and asks once more. One that works leaves. */
+  private readonly holdsFailed = new Map<string, "prepares" | "prepared">();
   /**
    * The check of an open Session, in one turn. After a restart nothing may be prepared yet. Then a Session stays open
    * while kitshn prepares, for half a minute at most, and one more check decides. An error after that counts as no.
@@ -1887,23 +1887,23 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private sessionHolds(id: string, at: number): boolean {
     try {
       const holds = this.deployRequests("any")?.holds(id, at) === true;
-      if (this.holdsCheck === "prepared") this.holdsCheck = "ready";
+      this.holdsFailed.delete(id);
       return holds;
     } catch (error) {
       console.error("v3 request of a Session not checked", error);
-      if (this.holdsCheck === "ready") {
-        this.holdsCheck = "prepares";
+      if (!this.holdsFailed.has(id)) {
+        this.holdsFailed.set(id, "prepares");
         const prepared = this.deployRequests("any")?.prepare() ?? Promise.resolve();
         this.ctx.waitUntil(
           Promise.race([prepared, new Promise((resolve) => setTimeout(resolve, 30_000))])
             .catch(() => undefined)
             .then(() => {
-              this.holdsCheck = "prepared";
+              this.holdsFailed.set(id, "prepared");
               this.pushGrants();
             }),
         );
       }
-      return this.holdsCheck === "prepares";
+      return this.holdsFailed.get(id) === "prepares";
     }
   }
 

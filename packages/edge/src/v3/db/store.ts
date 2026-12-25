@@ -1062,8 +1062,17 @@ export function pruneHistory(sql: SqlStorage, now: number) {
   // A Pass lives for minutes, so a Job that did not start within a day never starts. Nobody else ends it.
   // The list of states is the condition of the index `jobs_active`, so SQLite reads only the open Jobs.
   sql.exec(
-    `UPDATE jobs SET state='lost', ended_at=?
+    // It stays unknown whether one of them started after all.
+    `UPDATE jobs SET state='lost', ended_at=?, progress=json_set(coalesce(progress,'{}'),'$.unconfirmed',json('true'))
      WHERE state IN (${sqlList(ACTIVE_JOB_STATES)}) AND state='queued' AND created_at < ?`,
+    now,
+    now - DAY,
+  );
+  // A command whose machine never reported its end, a day after its caller gave up on it.
+  sql.exec(
+    `UPDATE jobs SET state='lost', ended_at=?
+     WHERE state IN (${sqlList(ACTIVE_JOB_STATES)}) AND state='running'
+       AND json_extract(progress,'$.unreported') < ?`,
     now,
     now - DAY,
   );
