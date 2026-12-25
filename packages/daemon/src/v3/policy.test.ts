@@ -2,6 +2,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { LEASE_MS, type ClientGrant, type JobId } from "@kitshn/core/client";
 import { MachinePolicy } from "./policy.ts";
 import { ACCESS_TOKEN_HEADER, GrantTable, AccessTable } from "./grants.ts";
+import { CardIssueStore } from "./daemon.ts";
 import { ReachTable, linkTarget } from "./link.ts";
 import type { Policy, PolicyView } from "./protocol.ts";
 import { C, fakeRunner, owner, tempFolder, until } from "./testkit.ts";
@@ -84,6 +85,26 @@ describe("machine policy", () => {
     expect(await policy.apply({ ...marked, revision: 3 }, initial)).toBe(true);
     clock.elapsed = LEASE_MS;
     expect(grants.check(cardId, visitor, "view").allowed).toBe(false);
+  });
+  it("keeps the reports of Health when the lease ends, and drops those of cards that left once it is back", async () => {
+    const place = C("machine");
+    const issue = (kind: string) => [{ kind, severity: "warning" as const, since: 1 }];
+    const store = new CardIssueStore({ onCardIssue: () => {} });
+    onTestFinished(() => store.stop());
+    const { policy, initial, snapshot, grants, clock } = setup(async () => store.pruneCards(grants, place));
+    expect(await policy.apply(snapshot, initial)).toBe(true);
+    store.report("kitshn", place, issue("machine_disk"));
+    store.report("t3", cardId, issue("accounts.logged_out"));
+    clock.now += LEASE_MS;
+    clock.elapsed += LEASE_MS;
+    expect(policy.fresh()).toBe(false);
+    // A reconnect sends this before the new policy comes.
+    expect(Object.keys(store.snapshot())).toEqual([place, cardId]);
+    const next = { ...snapshot, issuedAt: clock.now, expiresAt: clock.now + LEASE_MS, transitions: [] };
+    expect(await policy.apply({ ...next, revision: 2 }, initial)).toBe(true);
+    expect(Object.keys(store.snapshot())).toEqual([place, cardId]);
+    expect(await policy.apply({ ...next, revision: 3 }, { ...initial, tables: [] })).toBe(true);
+    expect(Object.keys(store.snapshot())).toEqual([place]);
   });
   it("rejects bare MFA and leases outliving their observed Access evidence", async () => {
     const { policy, initial, snapshot } = setup();

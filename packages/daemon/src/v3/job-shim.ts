@@ -91,6 +91,8 @@ export interface ShimInfo {
   readonly shimPid: number;
   readonly childPid: number;
   readonly startedAt: number;
+  /** The folder where the program started. A shim of an older version does not say it. */
+  readonly cwd?: string;
 }
 
 /**
@@ -276,6 +278,7 @@ export async function runJobShim(folder: string): Promise<void> {
       shimPid: process.pid,
       childPid: child.pid,
       startedAt: Date.now(),
+      cwd: spec.cwd,
     };
     writeJsonFile(join(folder, JOB_FILES.info), info);
     started = { spec, spool, child };

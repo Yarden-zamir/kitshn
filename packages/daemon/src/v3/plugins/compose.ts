@@ -459,6 +459,8 @@ export interface ComposeOptions {
   readonly cgroup?: CgroupDeps;
   /** A deploy or a rollback succeeded, so a health problem clears at once (metrics.ts). */
   readonly onDeployed?: (cardId: CardId) => void;
+  /** A build worked, and its deploy has its answer. */
+  readonly onBuilt?: () => void;
   /** An app went, so its samples go too (metrics.ts). */
   readonly onRemoved?: (cardId: CardId) => void;
   readonly log?: (text: string) => void;
@@ -470,6 +472,7 @@ export function composePlugin({
   access,
   cgroup = { runner },
   onDeployed,
+  onBuilt,
   onRemoved,
   log = () => {},
 }: ComposeOptions): MachinePlugin {
@@ -615,7 +618,8 @@ export function composePlugin({
         level: "control",
         async open(context, io) {
           const cardId = cardOf(context, "compose.deploy_bundle");
-          return deployComposeSession(
+          const input = decode(ComposeBundleInput, context.input);
+          const ended = await deployComposeSession(
             {
               data,
               runner,
@@ -624,9 +628,11 @@ export function composePlugin({
               ...(onDeployed ? { onDeployed } : {}),
             },
             cardId,
-            decode(ComposeBundleInput, context.input),
+            input,
             io,
           );
+          if (ended.code === 0 && input.build !== false && onBuilt) setTimeout(onBuilt, 0);
+          return ended;
         },
       },
       "compose.logs_live": {

@@ -209,6 +209,7 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
       J("long"),
       sh(`echo a; while [ ! -e "${go}" ]; do sleep 0.02; done; echo b; exit 3`),
     );
+    expect([first.jobs.uses("/"), first.jobs.uses("/srv")]).toEqual([true, false]);
     // The daemon stops: the shim keeps its program running.
     first.jobs.close();
     const foreign = jobsIn(recoveryFiles(data, { ...identity, machineId: "m2" }).folder);
@@ -218,8 +219,16 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     await second.jobs.recover();
     const handle = second.jobs.get(J("long"));
     expect(handle).not.toBeNull();
+    expect([second.jobs.uses("/"), second.jobs.uses("/srv")]).toEqual([true, false]);
+    // A shim of an older version does not say where its program runs, so every folder counts as used.
+    const info = join(second.jobs.folder("long"), JOB_FILES.info);
+    const { cwd, ...older } = JSON.parse(readFileSync(info, "utf8")) as Record<string, unknown>;
+    expect(cwd).toBe("/");
+    writeJsonFile(info, older);
+    expect(second.jobs.uses("/srv")).toBe(true);
     writeFileSync(go, "");
     expect(await handle!.ended).toMatchObject({ code: 3 });
+    expect(second.jobs.uses("/")).toBe(false);
     await until(() => second.reports.length === 1, "the exit report");
     expect(second.reports).toEqual([{ jobId: "long", event: { kind: "exit", code: 3, signal: null } }]);
     expect(second.jobs.output(J("long"), { out: 0, err: 0 }, 100).out).toBe("a\nb\n");

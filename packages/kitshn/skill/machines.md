@@ -104,6 +104,8 @@ A machine updates itself, but only while nothing is open there. Until then its c
 - While a machine is offline, its card says how many runs of [events](events.md) wait for it. Turn it on, and they start.
 - **1 connection instead of 4** means that the tunnel hangs on its last connection to Cloudflare. When that one breaks, the public pages of the machine close. Check its network and run `kitshn service restart --tunnel` on it. Its pages and open terminals are away for a moment.
 
+- **The disk is nearly full** when less than 10 % is free. Health says so before a deploy fails for it, and takes it back once 15 % are free again. kitshn removes old build cache itself, but only where Docker runs without root in the account of kitshn. Elsewhere, look at `docker system df` on the machine.
+
 A short wait is no news. Health names an update after 24 hours and the one connection after an hour.
 
 ## If setup stops

@@ -20,6 +20,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { type Child, childOf, isLeaving, openPipe, stopsForGood, takePrograms } from "../../kept.ts";
 import { appEnv, appFolderOf, appSocketFolder, prepareAppFolders } from "../apphost.ts";
@@ -123,6 +124,8 @@ function trimSpool(file: string) {
 
 export interface ServicePluginOptions {
   readonly onPublished?: () => void;
+  /** Whether a running Job still uses a folder. */
+  readonly inUse?: (folder: string) => boolean;
   readonly data: string;
   readonly access?: AccessTable;
   readonly log?: (text: string) => void;
@@ -473,6 +476,16 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
       restartAt: null,
     };
 
+  /** Deletes the uploaded sources of a service, except `keep` and those of running Jobs. Nothing waits for it. */
+  function dropSources(cardId: CardId, keep: readonly unknown[]) {
+    const folder = appFolderOf(data, cardId);
+    for (const entry of existsSync(folder) ? readdirSync(folder) : []) {
+      const old = join(folder, entry);
+      if (/^source-\w{6}$/.test(entry) && !keep.includes(entry) && options.inUse?.(old) === false)
+        void rm(old, { recursive: true, force: true }).catch(() => log(`${old} did not go`));
+    }
+  }
+
   async function activate({ service, env }: ReturnType<typeof serviceOf>, upload?: AbortSignal) {
     const { cardId } = service;
     prepareAppFolders(data, cardId);
@@ -540,6 +553,7 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
           const { files, envNames, ...settings } = decode(ServicePublishInput, context.input);
           return withCardLock(data, cardId, async () => {
             const { folder } = prepareAppFolders(data, cardId);
+            const before = record(cardId)?.cwd;
             const stage = mkdtempSync(join(folder, "source-"));
             const archive = join(folder, basename(stage) + ".tar.gz");
             let failure = "Service upload failed. Check the connection and the bundle header.";
@@ -571,6 +585,8 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
                 log(`service ${cardId}: ${warning}`);
                 await io.write(new TextEncoder().encode(warning + "\n"), "stderr").catch(() => {});
               }
+              // A Job that starts just now can still have read the folder of before, so that one stays too.
+              dropSources(cardId, [basename(stage), before]);
               return { code: 0, signal: null };
             } catch (error) {
               const said = errorText(error);
@@ -646,6 +662,7 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
             await stop(cardId);
             envs.delete(cardId);
             rmSync(recordFileOf(data, cardId), { force: true });
+            dropSources(cardId, []);
             return {};
           });
         },

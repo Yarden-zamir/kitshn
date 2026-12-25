@@ -207,6 +207,14 @@ export const demoCardIssues = (now: number): Record<string, readonly CardIssue[]
       expiresAt: now + 5 * DAY,
     },
   ],
+  studio: [
+    {
+      kind: "machine_disk",
+      severity: "warning",
+      since: now - 5 * HOUR,
+      detail: "Disk nearly full: 22 GB of 315 GB free.",
+    },
+  ],
   "trek-site": [
     {
       kind: "camera.storage_low",
