@@ -196,6 +196,10 @@ export const placeTag = (placeId: string) => `kitshn:place:${placeId}`;
 export const PROTOCOL_ERROR = 4400;
 /** A newer connection of the same machine replaced this one. */
 export const REPLACED = 4001;
+/** A cold kernel waits this long for its first listing of Cloudflare. A listing usually takes some hundred ms. */
+const FIRST_LISTING_MS = 2000;
+/** Somebody waits for the start of a Session, so that waits only this long. */
+const SESSION_LISTING_MS = 300;
 /** Another computer takes the place of this one, so its access ended. */
 export const KEY_CHANGED = 4005;
 
@@ -755,6 +759,8 @@ export class ConnectBridge {
   private readonly calls = new Map<string, PendingCall>();
   readonly machineAccess: MachineAccess | undefined;
   private accessGraph: Graph | undefined;
+  /** The wait for the first listing (`firstListing`). Null: it is over, or there was none. */
+  private listing: Promise<void> | null | undefined;
 
   private readonly holds: Holds = (id, at) => this.sessions.holds?.(id, at) ?? false;
   constructor(
@@ -1455,8 +1461,20 @@ export class ConnectBridge {
     placeId: CardId,
     message: Extract<DaemonV3Message, { type: "session-redeem" }>,
   ) {
+    const before = attachmentOf(socket);
+    const facts = () => externalFacts(this.ctx.storage.sql);
+    // The policy that the machine has lets a new Session start. Without one, or while a change waits, it can refuse it.
+    const has =
+      this.listing === undefined &&
+      before?.revision !== undefined &&
+      before.applied === before.revision &&
+      (before.expiresAt ?? 0) > Date.now();
+    let listing: Promise<void> | null = null;
     let result: RedeemResult;
     try {
+      listing = this.firstListing(placeId, facts(), Date.now());
+      // Before the Pass is spent, so a connection that ends meanwhile costs none.
+      if (listing && !has) await Promise.race([listing, scheduler.wait(SESSION_LISTING_MS)]);
       result = await this.sessions.redeem(placeId, message, attachmentOf(socket)?.protocol ?? "");
     } catch (redeemError) {
       if (dailyLimit(redeemError)) throw redeemError;
@@ -1466,10 +1484,12 @@ export class ConnectBridge {
     if (socket.readyState !== WebSocket.OPEN) return;
     const attached = attachmentOf(socket);
     if (!attached || this.withheld(attached)) return;
-    if (result.ok) {
+    // An attach joins a Job that this policy can name as ended.
+    const later = has && this.listing && result.ok && result.job.spec.kind !== "attach";
+    if (result.ok && !later) {
       // Include the new gate before the daemon starts the Session. A timed Wire can end while offline.
       const current = attachmentOf(socket)!;
-      this.sendPolicy(socket, current, externalFacts(this.ctx.storage.sql), Date.now());
+      this.sendPolicy(socket, current, facts(), Date.now());
     }
     send(
       socket,
@@ -1477,6 +1497,8 @@ export class ConnectBridge {
         ? { type: "session-redeemed", requestId: message.requestId, ok: true, job: result.job }
         : { type: "session-redeemed", requestId: message.requestId, ok: false, error: result.error },
     );
+    // The new gate follows with the proof.
+    if (later) await this.pushTo(socket, facts(), Date.now());
   }
 
   /**
@@ -1876,12 +1898,34 @@ export class ConnectBridge {
     }
   }
 
-  private async pushTo(socket: WebSocket, graph: Graph, now: number) {
+  private async pushTo(socket: WebSocket, graph: Graph, now: number): Promise<void> {
     const attachment = attachmentOf(socket);
     if (attachment?.phase !== "v3" || socket.readyState !== WebSocket.OPEN) return;
     if (this.withheld(attachment)) return;
+    const listing = this.firstListing(attachment.placeId, graph, now);
+    if (listing) {
+      await listing;
+      return this.pushTo(socket, externalFacts(this.ctx.storage.sql), Date.now());
+    }
     const projection = this.sendPolicy(socket, attachment, graph, now);
     return this.pushEvents(socket, graph, now, attachment, projection);
+  }
+
+  /**
+   * A kernel that just started cannot prove a passkey login before its first listing of Cloudflare. A policy without the
+   * proof would end those logins, and the next one would let them in again. So the first policy waits for the listing, at
+   * most `FIRST_LISTING_MS`. The machine keeps the one that it has. Only a lockdown does not wait.
+   */
+  private firstListing(placeId: CardId, graph: Graph, now: number): Promise<void> | null {
+    const { sql } = this.ctx.storage;
+    const access = this.machineAccess;
+    if (this.listing === null || !access?.expected || pauseModeOf(sql) === "lockdown") return null;
+    if (this.listing !== undefined) return this.listing;
+    this.policyCards(graph, placeId, now, currentProjection(sql));
+    const read = access.current(now) ? undefined : access.pending;
+    return (this.listing = read
+      ? Promise.race([read, scheduler.wait(FIRST_LISTING_MS)]).then(() => void (this.listing = null))
+      : null);
   }
 
   private policyCards(
