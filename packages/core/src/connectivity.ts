@@ -28,7 +28,20 @@ export type TunnelReport = {
   readonly observedAt: number;
   /** Since when the tunnel holds one connection to Cloudflare. It normally holds four. */
   readonly singleSince?: number;
+  /** Large answers get lost in the tunnel, or did until its machine changed the protocol. */
+  readonly large?: { readonly lostSince?: number; readonly changedAt?: number };
 };
+/** What a person reads about it. `clock` writes a time as the reader knows it. */
+export function largeText(
+  { lostSince, changedAt }: NonNullable<TunnelReport["large"]>,
+  clock: (at: number) => string,
+) {
+  const verb = lostSince === undefined ? "did" : "do";
+  const since = lostSince === undefined || changedAt !== undefined ? "" : `, since ${clock(lostSince)}`;
+  const changed = changedAt === undefined ? "" : ` kitshn changed its protocol at ${clock(changedAt)}`;
+  const helped = changedAt === undefined ? "" : lostSince === undefined ? "." : ", but that did not help.";
+  return `Large answers ${verb} not get through the tunnel${since}.${changed}${helped}`;
+}
 /** What an open Session does on a machine. `logs` follows something that goes on without it. */
 export const OPEN_WORK = [
   "terminal",

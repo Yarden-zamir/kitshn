@@ -66,6 +66,7 @@ import {
   everyoneViews,
   isOpName,
   isEventOpName,
+  type EventOpOutput,
   eventOps,
   principalOf,
   proxySetupProblem,
@@ -6422,18 +6423,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const { result } = outcome;
     if (bridge === null || !result.ok || !isRecord(result.data)) return outcome;
     const { data } = result;
-    const ip = request.headers.get("cf-connecting-ip");
     const place = (id: unknown) => loadGraph(this.ctx.storage.sql).cards.get(id as CardId);
     if (data["kind"] === "session") {
       if (!request.headers.has(LOCAL_ROUTE_HEADER)) return outcome;
       const card = place(data["placeId"]);
-      const local = card && bridge.invite(card, ip);
+      const local = card && bridge.invite(card);
       return local ? { ...outcome, result: { ok: true, data: { ...data, local } } } : outcome;
     }
     if (name !== "state.read" || !Array.isArray(data["places"])) return outcome;
     const places = (data["places"] as (typeof MachineInfo.Type)[]).map((machine) => {
       const card = machine.checkAllowed ? place(machine.placeId) : null;
-      return card ? { ...machine, localRoute: bridge.localRoute(card, ip) } : machine;
+      return card ? { ...machine, localRoute: bridge.localRoute(card) } : machine;
     });
     return { ...outcome, result: { ok: true, data: { ...data, places } } };
   }
@@ -6632,8 +6632,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (github.length > 0) return { ...outcome, result: { ok: true, data: { ...data, github } } };
     }
     if (outcome.result.ok && name === "subscriptions.list") {
-      const github = await this.githubHook.listed(caller.memberId);
-      const data = outcome.result.data as object;
+      const data = outcome.result.data as EventOpOutput<"subscriptions.list">;
+      const ids = new Set(data.subscriptions.map(({ id }) => id));
+      const github = await this.githubHook.listed(caller.memberId, ids);
       if (github.length > 0) return { ...outcome, result: { ok: true, data: { ...data, github } } };
     }
     return outcome;

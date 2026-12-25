@@ -28,6 +28,10 @@ const DAY = 24 * 60 * 60_000;
 const RETRY_MS = 60 * 60_000;
 /** Health asks again this soon while something is missing, so what a person just repaired goes away. */
 export const LOOK_AGAIN_MS = 60_000;
+/** Right after a setup nobody pushed yet, so silence says nothing. */
+const QUIET_MS = 10 * 60_000;
+/** How long GitHub lists what it sent, and can send it again. */
+const LISTED_MS = 3 * DAY;
 /** One call for each repo. The free plan allows 50 for each wake, so the next check goes on with the others. */
 const MAX_REPOS = 40;
 
@@ -100,11 +104,12 @@ interface Wanted {
   readonly repos: Map<string, WantedRepo>;
 }
 
-/** `cards`: those that the reader of the answer may see. */
+/** `cards`: those that the reader of the answer may see. Without a `reader` it is for an owner. */
 function wantedBy(
   subs: readonly Pick<Subscription, "owner" | "spec">[],
   graph: Graph,
   cards: readonly Card[] = [...graph.cards.values()],
+  reader?: MemberId,
 ): Wanted {
   const wanted: Wanted = { needs: new Set(), repos: new Map() };
   for (const { owner, spec } of subs) {
@@ -120,7 +125,7 @@ function wantedBy(
         const name =
           typeof link === "string"
             ? link
-            : member?.kind === "leaf" && repoNumberOf(member) === repoId
+            : (reader ?? owner) === owner && member?.kind === "leaf" && repoNumberOf(member) === repoId
               ? member.externalId
               : null;
         const entry = wanted.repos.get(repoId) ?? { repo: null, app: cardTitle(card), needs: new Set() };
@@ -211,6 +216,41 @@ function gapsOf(state: State | null, { needs, repos }: Wanted, address: string):
   return [...new Map(gaps.map((gap) => [`${gap.text} ${gap.url}`, gap])).values()];
 }
 
+/** What became of the messages of GitHub. It names no repo, because the App sends for all of them. */
+function silenceOf({ app, since }: State, repos: Wanted["repos"], heardAt: number): Gap | null {
+  if (!app || since === null) return null;
+  const { last, page } = app;
+  const now = Date.now();
+  const arrived = last != null && last.status >= 200 && last.status < 300;
+  if (last && !arrived && now - last.at < LISTED_MS)
+    return {
+      text: `GitHub's last message ${last.status >= 300 ? `failed with ${last.status}` : "got no answer"}, so kitshn does not know what it said. Send it again under Recent Deliveries on`,
+      url: `${page}/advanced`,
+    };
+  // What GitHub has to tell kitshn about. Without a box or a permission it is right to send nothing.
+  const about = [...repos].flatMap(([id, { needs }]) => {
+    const held = app.repos[id];
+    if (!held || held.suspended) return [];
+    return [...needs].flatMap((need) =>
+      need.tick && [app, held].every((each) => ticked(each, need) && allowed(each, need))
+        ? need.tick.about
+        : [],
+    );
+  });
+  if (about.length === 0 || heardAt >= since || now - since < QUIET_MS) return null;
+  const time = `${new Date(since).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  if (arrived && last.at >= since)
+    return {
+      text: `GitHub says that its messages arrive, but none came here since ${time}. Look where they go under Recent Deliveries on`,
+      url: `${page}/advanced`,
+    };
+  const knows = last !== undefined && now - since < LISTED_MS;
+  return {
+    text: `${!knows ? "Nothing came from GitHub" : "GitHub has not sent anything"} since ${time}. If there were ${and([...new Set(about)])} since then, tick Active under Webhook on`,
+    url: page,
+  };
+}
+
 const aboutGitHub = ({ on }: SubscriptionSpec) => Object.hasOwn(EVENT_NEEDS, on);
 
 /** Whether a call of a subscription op asks for an event of GitHub. */
@@ -258,10 +298,13 @@ export class GitHubHook {
   #state = (): State | null =>
     Option.getOrNull(decodeState(store.getMeta(this.ports.sql(), store.GITHUB_WEBHOOK_KEY)));
 
-  #subs = (owner?: MemberId) =>
+  /** `also`: the ids of others that this Member manages. */
+  #subs = (owner?: MemberId, also?: ReadonlySet<string>) =>
     this.ports
       .subscriptions()
-      .filter((sub) => aboutGitHub(sub.spec) && (owner === undefined || sub.owner === owner));
+      .filter(
+        ({ id, ...sub }) => aboutGitHub(sub.spec) && (sub.owner === (owner ?? sub.owner) || also?.has(id)),
+      );
 
   /** What a check needs, or null when kitshn has nothing to ask GitHub. */
   #setting() {
@@ -272,25 +315,29 @@ export class GitHubHook {
   }
 
   /** What is missing for this Member, who reads only names of cards that they may see. No Member: for everybody. */
-  #gaps(owner?: MemberId): Gap[] {
-    const subs = this.#subs(owner);
+  #gaps(owner?: MemberId, also?: ReadonlySet<string>): Gap[] {
+    const subs = this.#subs(owner, also);
     if (subs.length === 0) return [];
     if (this.ports.app() === null) return [NO_APP];
     const setting = this.#setting();
     if (setting === null) return [];
     const graph = this.ports.graph();
     const cards = owner === undefined ? undefined : visibleGraph(graph, owner, Date.now()).cards;
-    return gapsOf(this.#state(), wantedBy(subs, graph, cards), setting.address);
+    const state = this.#state();
+    const wanted = wantedBy(subs, graph, cards, owner);
+    const gaps = gapsOf(state, wanted, setting.address);
+    const silence = state === null ? null : silenceOf(state, wanted.repos, this.#heardAt());
+    return silence === null ? gaps : [...gaps, silence];
   }
 
   /** Asks GitHub again while something is missing, at most once a minute, so what a person just repaired goes away. */
-  async #missing(owner?: MemberId): Promise<Gap[]> {
-    const gaps = this.#gaps(owner);
+  async #missing(owner?: MemberId, also?: ReadonlySet<string>): Promise<Gap[]> {
+    const gaps = this.#gaps(owner, also);
     if (gaps.length === 0 || this.#setting() === null) return gaps;
     if (Date.now() - (this.#state()?.at ?? 0) < LOOK_AGAIN_MS) return gaps;
     await this.check();
     await this.ports.plan();
-    return this.#gaps(owner);
+    return this.#gaps(owner, also);
   }
 
   /** The next check: a day after the last one, or an hour after GitHub gave no answer. null: nothing to check. */
@@ -365,28 +412,17 @@ export class GitHubHook {
     return this.listed(owner);
   }
 
-  /** The same for a list of subscriptions, which asks GitHub only while something is missing. */
-  async listed(owner: MemberId): Promise<string[]> {
-    const lines = (await this.#missing(owner)).map(said);
-    const asks = this.#subs(owner).length > 0 && this.#setting() !== null;
+  /** The same for a list of subscriptions, which asks GitHub only while something is missing. `listed`: its ids. */
+  async listed(owner: MemberId, listed?: ReadonlySet<string>): Promise<string[]> {
+    const lines = (await this.#missing(owner, listed)).map(said);
+    const asks = this.#subs(owner, listed).length > 0 && this.#setting() !== null;
     if (asks && this.#state()?.outcome === "failed")
       lines.push("GitHub did not answer, so kitshn could not check its webhook. It tries again in an hour.");
     return lines;
   }
 
   /** What Health shows. */
-  async missing(): Promise<Gap[]> {
-    const gaps = await this.#missing();
-    const state = this.#state();
-    if (gaps.length > 0 || !state?.app || state.since === null || this.#setting() === null) return gaps;
-    if (Date.now() - state.since < DAY || this.#heardAt() >= state.since) return [];
-    return [
-      {
-        text: "Everything looks right on the page of the GitHub App, but kitshn never heard from GitHub. Check Active under Webhook, and Recent Deliveries under Advanced, on",
-        url: state.app.page,
-      },
-    ];
-  }
+  missing = (): Promise<Gap[]> => this.#missing();
 
   #heardAt = () => Number(store.getMeta(this.ports.sql(), store.GITHUB_HEARD_KEY) ?? 0);
 

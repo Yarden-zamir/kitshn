@@ -65,10 +65,9 @@ export interface LocalRoute {
 export const LOCAL_ROUTE_HEADER = "x-kitshn-local-route";
 /**
  * Whether a caller gets a `LocalRoute`, or why not. `off`: the switch of the machine. `old`: its daemon is too old.
- * `none`: it has no local address, or it turned the route off itself. `elsewhere`: another public address. `families`:
- * one of both came over IPv4 and the other over IPv6, so nobody knows.
+ * `none`: it has no local address, or it turned the route off itself.
  */
-export const LOCAL_ROUTE_STATES = ["ready", "off", "old", "none", "elsewhere", "families"] as const;
+export const LOCAL_ROUTE_STATES = ["ready", "off", "old", "none"] as const;
 export type LocalRouteState = (typeof LOCAL_ROUTE_STATES)[number];
 
 /** The longest DNS label. */

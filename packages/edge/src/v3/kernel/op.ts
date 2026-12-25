@@ -187,7 +187,7 @@ import {
   type OpContext,
   type PluginOff,
   type PluginOp,
-  type Ready,
+  type Found,
   type Start,
 } from "../plugins/contract.ts";
 import type { PreparedCall, Registry } from "../plugins/registry.ts";
@@ -1873,7 +1873,7 @@ export function gate(
     /** K-1780: the call that an approval of a new Ask starts (exec.ts). */
     run?: ApprovedRun;
     command?: Describing["command"];
-    found?: Ready | undefined;
+    found?: Found | undefined;
   },
   paused: boolean,
   now: number,
@@ -2268,6 +2268,9 @@ const forOwnRepo = ({ name, input }: PreparedCall): string | null =>
     ? String(input["cardId"])
     : null;
 
+const NOT_OF_COPY =
+  "The approvals of this copy do not cover the file, or no longer. Nobody was asked. Send the call without copy to ask for this one file.";
+
 async function runPrepared(
   storage: Storage,
   caller: Caller,
@@ -2290,10 +2293,29 @@ async function runPrepared(
     name === "cf-app.deploy" && isRecord(call.input) && typeof call.input["module"] === "string"
       ? text + " · Module SHA-256 " + (await sha256Hex(call.input["module"]))
       : text;
+  const { several: more } = call.op;
+  const reached = (requirements: readonly Requirement[]) =>
+    !!requirements.length &&
+    requirements.every((need) => loadGraph(storage.sql).cards.has(need.targetId as CardId)) &&
+    plugins.combined?.("any")?.readers(caller.memberId, requirements) != null;
+  /** Combined approvals ask for this call, or it ran on them. Before this check, nothing looks at the target. */
+  const asksSeveral = () => {
+    const graph = loadGraph(storage.sql);
+    if (!severalOf(storage.sql, name, graph, caller, plugins)) return false;
+    const { memberId, passkey } = caller;
+    const rule = evaluateRule(graph, { caller: memberId, passkey, requirements: call.requirements }, now);
+    // A query shows the same page to one approver as to several.
+    return rule.verdict === "refuse"
+      ? rule.reason === "missing" && !rule.passkeyHelps && reached(call.requirements)
+      : rule.verdict === "ask" && call.op.query !== undefined && plugins.combined?.("any") != null;
+  };
+  const combined = more !== undefined && asksSeveral() ? more : null;
   const hash = await askBinding(
     plugins.askKey,
     text,
-    deploy?.plan ? { plan: deploy.plan, live: deploy.live } : withoutFields(rawInput, call.op.unbound ?? []),
+    deploy?.plan
+      ? { plan: deploy.plan, live: deploy.live }
+      : withoutFields(rawInput, [...(call.op.unbound ?? []), ...(combined?.together ?? [])]),
   );
   const sameCall = deploy?.plan
     ? await askBinding(plugins.askKey, name + ".same", { plan: deploy.plan })
@@ -2314,24 +2336,29 @@ async function runPrepared(
       };
     }
   }
-  let facts: Ready = {};
-  const unready = await call.op.ready?.(call.input, pluginCaller(caller)).then(
-    (found) => {
-      facts = found ?? {};
-      return null;
-    },
+  let unready = await call.op.ready?.(call.input, pluginCaller(caller)).then(
+    () => null,
     (error: unknown) => ({ error }),
   );
-  const copy = call.op.fromCopy?.(call.input);
+  const parts = combined?.partsBy
+    ? reached(call.requirements.map((need) => ({ ...need, op: combined.partsBy! })))
+    : false;
+  const ofCopy = more?.fromCopy?.(call.input);
+  const copy = combined && ofCopy;
   const ticketOf = (id: string, of: string) =>
     askBinding(plugins.askKey, "copy.ticket", [id, caller.memberId, of]);
   /** The request whose approvals cover this call, because it belongs to a copy that ran on them. */
   let copied: string | null = null;
+  let facts: Found = {};
   if (copy) {
     const [id = ""] = copy.ticket.split(".");
     const of = await copy.of();
     if (of !== null && copy.ticket === `${id}.${await ticketOf(id, of)}`) copied = id;
-  }
+  } else if (combined)
+    await combined.find(call.input, parts).then(
+      (found) => (facts = found),
+      (error: unknown) => (unready ??= { error }),
+    );
   const graph = loadGraph(sql);
   // A deploy that started goes on with the approval that it used up. Without one, the rule decides again.
   const same = deploy && {
@@ -2406,11 +2433,8 @@ async function runPrepared(
   if (copy) {
     if (isPaused(sql)) throw new OpFailure("paused", PAUSED_MESSAGE);
     const [need] = call.requirements;
-    if (!copied || !need || !plugins.combined?.()?.copied(caller, copied, copy.op, need))
-      throw new OpFailure(
-        "refused",
-        "The approvals of this copy do not cover the file, or no longer. Nobody was asked. Send the call without copy to ask for this one file.",
-      );
+    if (!copied || !need || !plugins.combined?.("any")?.copied(caller, copied, copy.op, need))
+      throw new OpFailure("refused", NOT_OF_COPY);
   }
   const covered =
     copied !== null ||
@@ -2432,17 +2456,16 @@ async function runPrepared(
             after,
             inputs,
             ...(sameCall ? { sameCall } : {}),
-            ...(call.op.readsValues
-              ? {
-                  reads: () => ({
-                    revision: facts.version ?? store.getMeta(sql, store.STORES_REVISION_KEY) ?? "",
-                    sources: fingerprint(
-                      name,
-                      facts.version ?? call.op.readsValues!(call.input, pluginCaller(caller)),
-                    ),
-                  }),
-                }
-              : {}),
+            ...(facts.version !== undefined
+              ? { reads: () => ({ revision: facts.version!, sources: fingerprint(name, facts.version) }) }
+              : call.op.readsValues
+                ? {
+                    reads: () => ({
+                      revision: store.getMeta(sql, store.STORES_REVISION_KEY) ?? "",
+                      sources: fingerprint(name, call.op.readsValues!(call.input, pluginCaller(caller))),
+                    }),
+                  }
+                : {}),
             ...(deploy?.plan ? { deploys: { cardId: same!.card_id } } : {}),
             ...(call.op.oneTimeReview
               ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash, caller.memberId) }
@@ -2450,10 +2473,12 @@ async function runPrepared(
             ...(call.op.joins ? { joins: () => call.op.joins!(call.input, caller.memberId) } : {}),
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
-            ...(facts.says || facts.now ? { found: facts } : {}),
+            ...(combined ? { found: facts } : {}),
             ...(call.op.query ? { command: queryPage(sql, call.op.query(call.input)) } : {}),
             beforeAsk(asks) {
               call.op.beforeAsk?.(call.input, caller.memberId, asks);
+              // A copy can name many files, so a ticket never turns into a request for each of them.
+              if (asks && ofCopy) throw new OpFailure("refused", NOT_OF_COPY);
               if (asks && unready) throw unready.error;
             },
           },
@@ -2511,7 +2536,7 @@ async function runPrepared(
       reusable(current, used, call.requirements, at, { accepted: true })
     );
   };
-  const { id: request } = gated;
+  const request = combined && parts && !gated.approval ? gated.id : null;
   const context: OpContext = {
     authorized,
     ...(request && { ticket: async (of: string) => `${request}.${await ticketOf(request, of)}` }),
@@ -2925,8 +2950,8 @@ export interface Describing {
   inputs?: Inputs;
   /** A command, apart from the words around it. */
   command?: ((names: AskNames) => ShownCommand) | undefined;
-  /** What `ready` found out about it. */
-  found?: Ready | undefined;
+  /** What it found out for several approvers (`OpBase.several`). */
+  found?: Found | undefined;
   spots?: readonly AskSpot[];
   /** `text` for several readers, in the names that all of them may see. */
   named?: (names: AskNames) => string;
@@ -3048,7 +3073,8 @@ export function describeAsk(
   const gained = [...proposal.gained, ...(ask.gained ?? [])];
   // A right to ask is no access that this approval gives, so it stays out of `gained`.
   if (createsRoom) lines.push(...creatorEffects(graph, caller, creator, now));
-  const { undo, access } = ask.after;
+  const { access } = ask.after;
+  const undo = approver === null && ask.found?.lost ? { lost: ask.found.lost } : ask.after.undo;
   // Without the finished map nobody computed what the change gives.
   const unknown = COMPARES_MAP.has(op) && !next && !ask.publish;
   const headline = ask.headline ?? proposal.headline;
