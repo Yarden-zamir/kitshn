@@ -50,7 +50,8 @@ export interface Landing {
  * not name.
  */
 const seenBefore = (older: StartRow | undefined, approval: string | null): Partial<Landing> => {
-  if (!older || approval === null || older.approval !== approval) return {};
+  // A start without one had no try yet.
+  if (!older?.upload || approval === null || older.approval !== approval) return {};
   const { before, ended, events = [] } = landingOf(older);
   return { ...(before === undefined ? {} : { before }), ...(ended === undefined ? {} : { ended }), events };
 };

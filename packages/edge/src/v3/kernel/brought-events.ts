@@ -126,7 +126,8 @@ export function entriesOf(
           const approved = new Set(asks.map((need) => canonicalJson(need)));
           storable(sql, graph, engine, owner, recipe ? "recipe" : old, spec, now, approved);
         } catch (error) {
-          if (!(error instanceof OpFailure) || some.length === 1) throw error;
+          // A deploy has more than this, so it says which one.
+          if (!(error instanceof OpFailure) || !(recipe || some.length > 1)) throw error;
           throw new OpFailure(error.code, `${nameIn(entry)}: ${error.message}`);
         }
         // It runs already, exactly like this.
