@@ -1391,6 +1391,7 @@ test("the request shows the command alone, and no value of a variable or a key",
       { label: "What it runs", value: "programs and scripts as they are at that moment" },
       { label: "Goes on", value: "when the one who asked is gone" },
       { label: "Starts", value: "when the one who asked sends it again" },
+      { label: "Input", value: "none" },
     ],
     variables: ["DATABASE_URL"],
     input: "none",
@@ -1517,9 +1518,19 @@ test("a command that waits gets no input that nobody asked for", async (f) => {
   const { call, approve } = machine(f);
   const key = "a".repeat(43);
   const session = (more: object, id: string) => call({ detach: false, key, stdin: true, ...more }, id);
-  const offered = { stdinByDefault: true };
-  const id = pending(await session(offered, "one"));
+  const offered = { stdinByDefault: "drop" };
+  // A file would be lost, so nobody is asked.
+  expect(await session({ stdinByDefault: "refuse" }, "file")).toMatchObject({
+    ok: false,
+    error: { message: expect.stringContaining("--stdin-file <path>") },
+  });
+  expect(f.count("request_parents")).toBe(0);
+  const asked = await session(offered, "one");
+  // The client says so before anybody waits.
+  expect(asked).toMatchObject({ withoutInput: true });
+  const id = pending(asked);
   expect(requestCommand(f.sql, id).command?.input).toBe("none");
+  expect(requestCommand(f.sql, id).command?.facts).toContainEqual({ label: "Input", value: "none" });
   approve(id, "owner", "rita");
   // The client learns that it sends nothing.
   expect(await session(offered, "two")).toMatchObject({ ok: true, data: { kind: "session", stdin: false } });
@@ -1564,7 +1575,7 @@ test("a command that needs no approval gets its input as before", async (f) => {
     argv: ["cat"],
     key: "a".repeat(43),
     stdin: true,
-    stdinByDefault: true,
+    stdinByDefault: "refuse",
   });
   expect(answer).toMatchObject({ ok: true, data: { kind: "session" } });
   expect((answer as { data: object }).data).not.toHaveProperty("stdin");

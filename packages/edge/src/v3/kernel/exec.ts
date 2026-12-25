@@ -480,8 +480,14 @@ export async function runExec(...call: Parameters<typeof runOnce>): Promise<OpOu
   } catch (error) {
     if (!(error instanceof WithoutInput)) throw error;
     const [storage, caller, name, rawInput, ...rest] = call;
+    if ((rawInput as ExecOpInput<"exec.run">).stdinByDefault === "refuse")
+      throw invalid(
+        "This command needs approvals, and then it gets no input by itself, so your file would be lost. Nobody was asked. Send the file with --stdin-file <path> instead of <.",
+      );
     const outcome = await runOnce(storage, caller, name, { ...(rawInput as object), stdin: false }, ...rest);
     const { result } = outcome;
+    if (!result.ok && "askId" in result && "identityRequest" in result)
+      return { ...outcome, result: { ...result, withoutInput: true } };
     return result.ok && isRecord(result.data) && result.data["kind"] === "session"
       ? { ...outcome, result: { ...result, data: { ...result.data, stdin: false } } }
       : outcome;
@@ -506,7 +512,8 @@ async function runOnce(
   } | null = null,
 ): Promise<OpOutcome> {
   const sql = storage.sql;
-  const offered = isRecord(rawInput) && rawInput["stdinByDefault"] === true && rawInput["stdin"] === true;
+  const offered =
+    isRecord(rawInput) && rawInput["stdinByDefault"] !== undefined && rawInput["stdin"] === true;
   const plan = planOf(sql, loadGraph(sql), caller, name, rawInput, now, plugins);
   // Each call sends its own Session key and SSH key: the Pass binds them, the approval does not.
   const bound = withoutFields(plan.bound, PER_CALL_FIELDS);

@@ -32,6 +32,16 @@ export function processInput() {
   return process.stdin;
 }
 
+/** A closed stdin has no file. */
+export function stdinIsFile(): boolean {
+  try {
+    const input = fstatSync(0);
+    return input.isFile() && input.size > 0;
+  } catch {
+    return false;
+  }
+}
+
 export function processIo(): CliIo & { readonly close: () => void } {
   let input: ReturnType<typeof processInput> | undefined;
   // `kitshn-ssh.mjs` sits next to `kitshn.mjs` in the package; elsewhere it is the one on the PATH.
@@ -47,6 +57,7 @@ export function processIo(): CliIo & { readonly close: () => void } {
     writeErr: writeTo(process.stderr),
     stdin: () => text(processInput()),
     stdinTTY: process.stdin.isTTY === true,
+    stdinFile: stdinIsFile(),
     input: () => {
       input ??= processInput();
       return input;

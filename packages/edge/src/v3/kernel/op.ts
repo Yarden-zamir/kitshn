@@ -630,6 +630,8 @@ export interface OpOutcome {
         readonly identityRequest: true;
         /** The last approval starts the call, so nobody has to send it again. */
         readonly startsItself?: true;
+        /** The client offered input only because it always does, and the command will get none. */
+        readonly withoutInput?: true;
         readonly continuation?: string;
         readonly requestRecovery?: "unavailable";
       };

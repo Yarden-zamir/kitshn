@@ -44,6 +44,7 @@ import {
   askStaysOpen,
   callData,
   couldNotRead,
+  NO_INPUT,
   dataOf,
   isRecord,
   cardsAndMachines,
@@ -619,8 +620,8 @@ export interface RunFlags {
   readonly secrets: readonly string[];
   /** Send this process's stdin to the command, over the Session. */
   readonly stdin: boolean;
-  /** Nobody named it, so a command that waits for approvals runs without it. */
-  readonly stdinByDefault?: boolean;
+  /** Nobody named it, so a command that waits for approvals runs without it, or not at all if it holds a file. */
+  readonly stdinByDefault?: "drop" | "refuse";
   /** A file as the whole input, which the machine checks before it starts the command. */
   readonly stdinFile?: string;
   readonly detach: boolean;
@@ -676,7 +677,9 @@ async function runInput(flags: RunFlags) {
     ...(file
       ? { input: { bytes: file.byteLength, sha256: createHash("sha256").update(file).digest("hex") } }
       : {}),
-    ...(session && flags.stdin && flags.stdinByDefault && !file ? { stdinByDefault: true } : {}),
+    ...(session && flags.stdin && flags.stdinByDefault && !file
+      ? { stdinByDefault: flags.stdinByDefault }
+      : {}),
     ...(flags.detach ? { detach: true } : flags.json ? { wait: true } : {}),
     ...(flags.json && flags.timeoutMs !== null ? { timeoutMs: flags.timeoutMs } : {}),
     ...(flags.notify ? { notify: true } : {}),
@@ -723,8 +726,6 @@ async function finishRun(
   if (key === null || route === null)
     return fail(`${name} answered a Session that this call did not ask for.`);
   const without = data["stdin"] === false;
-  if (without)
-    io.err("kitshn: the command gets no input, because it needed approvals. To send some, add --stdin.");
   return runJobSession(
     io,
     await openSession(remote, grant, key, route),
@@ -755,7 +756,10 @@ async function callApproved(remote: Remote, name: string, input: object): Promis
     ms: APPROVALS_MS,
     combined: true,
     send,
-    waiting: (askId) => io.err(`${askLink(client.server, askId)}?request=1`),
+    waiting: (askId) => {
+      io.err(`${askLink(client.server, askId)}?request=1`);
+      if (answer.withoutInput) io.err(NO_INPUT);
+    },
   });
   if (result.stopped === null) return result.answer;
   if (result.stopped === "verify")

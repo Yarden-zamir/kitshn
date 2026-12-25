@@ -123,6 +123,7 @@ describe("an agent that runs an Action", () => {
           ok: false,
           askId: "ask-1",
           identityRequest: true,
+          withoutInput: true,
           ...(startsItself && { startsItself }),
         };
         return calls.filter((each) => each === name).length === 1 ? asks : answers;
@@ -152,6 +153,7 @@ describe("an agent that runs an Action", () => {
     expect(calls).toEqual(["action.migrate", "action.migrate"]);
     expect(said).toContain("Waiting for Robin and Dana to approve: run the Action migrate");
     expect(said).toContain("https://kit.example.com/ask/ask-1?request=1");
+    expect(said).toContain("This command gets no input.");
   });
 
   it("runs nothing after a no", async () => {

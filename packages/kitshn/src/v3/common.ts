@@ -95,6 +95,10 @@ export const askStaysOpen = (reason: string) =>
 export { isRecord };
 
 /** The answer's data, or a `CliError` that names the Ask link or the error. */
+/** Before the wait, so nobody approves a command that then empties a file. */
+export const NO_INPUT =
+  "This command gets no input. Stop here and add --stdin or --stdin-file if it needs some.";
+
 export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknown {
   if (answer.ok) return answer.data;
   if ("askId" in answer) {
@@ -158,6 +162,8 @@ export interface CliIo {
   readonly stdoutTTY?: boolean;
   /** Whether stdin is a terminal, so `vault set` refuses to wait for a value that nobody pipes. */
   readonly stdinTTY?: boolean;
+  /** Whether stdin is a file with something in it (`< dump.sql`). A pipe says nothing: agents often have an empty one. */
+  readonly stdinFile?: boolean;
   /** The bytes of stdin, for the stdin of a remote command. */
   readonly input?: () => AsyncIterable<Uint8Array>;
   /** Calls `handler` on each local signal until the returned function runs; the process does not exit on them then. */

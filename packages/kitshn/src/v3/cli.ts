@@ -2234,7 +2234,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       env: envOf(values.env ?? []),
       secrets,
       stdin: command === "do" ? (values.stdin ?? false) : !(values["no-stdin"] ?? false),
-      stdinByDefault: !values.stdin,
+      ...(values.stdin ? {} : { stdinByDefault: io.stdinFile ? "refuse" : "drop" }),
       ...(values["stdin-file"] === undefined ? {} : { stdinFile: resolve(io.cwd, values["stdin-file"]) }),
       detach: values.detach ?? false,
       notify: values.notify ?? false,

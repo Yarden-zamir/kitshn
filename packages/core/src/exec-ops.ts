@@ -102,8 +102,11 @@ const runOptions = {
   cwd: defaultTo(Schema.NullOr(Text), null),
   secrets: defaultTo(ExecStores, []),
   stdin: defaultTo(Schema.Boolean, false),
-  /** The client sends `stdin` only because it always does. A call that has to wait for approvals then runs without it. */
-  stdinByDefault: Schema.optionalKey(Schema.Boolean),
+  /**
+   * The client sends `stdin` only because it always does. A call that has to wait for approvals then runs without it
+   * (`drop`), or is refused before anybody is asked, because the client knows that its input holds data (`refuse`).
+   */
+  stdinByDefault: Schema.optionalKey(Schema.Literals(["drop", "refuse"])),
   /** With `stdin`: exactly these bytes. */
   input: Schema.optionalKey(ExactInput),
   wait: Schema.optionalKey(Schema.Boolean),

@@ -12,7 +12,7 @@ import {
   type Credentials,
   type Fetch,
 } from "./client.ts";
-import { isRecord, safeText, usage, type CliIo } from "./common.ts";
+import { isRecord, NO_INPUT, safeText, usage, type CliIo } from "./common.ts";
 import { ACCESS_TOKEN_HEADER, jwtClaims, loginTokens, type LoginStore, type LoginTokens } from "./login.ts";
 
 const requestLink = (origin: string, id: string) => askLink(origin, id) + "?request=1";
@@ -345,7 +345,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     }
   }
 
-  async function wait(name: string, id: string, stop: AbortSignal) {
+  async function wait(name: string, id: string, stop: AbortSignal, withoutInput = false) {
     if (!REQUEST_ID.test(id)) return invalid();
     let shown = false;
     for (;;) {
@@ -370,6 +370,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
         const who = new Intl.ListFormat("en", { type: "conjunction" }).format(names);
         io.err(safeText(names.length ? `Waiting for ${who} to approve: ${view.text}` : view.text));
         io.err(safeText(requestLink(origin, id)));
+        if (withoutInput) io.err(NO_INPUT);
         if (view.rows.some((row) => row.kind === "verification" && !row.answered))
           io.err("Verify this request on a device where you are signed in.");
         shown = true;

@@ -28,6 +28,8 @@ export type OpAnswer<T = unknown> =
       readonly identityRequest?: true;
       /** The last approval starts the call, so nobody has to wait or send it again. */
       readonly startsItself?: true;
+      /** The command will get no input, although this client offered some, as it always does. */
+      readonly withoutInput?: true;
       readonly continuation?: string;
       readonly requestRecovery?: "unavailable";
     }
@@ -163,7 +165,7 @@ export function opClient(
   headers: Credentials,
   fetcher: Fetch = fetch,
   defaults: Pick<CallOptions, "passkey" | "intent"> = {},
-  waitForRequest?: (name: string, id: string, signal: AbortSignal) => Promise<void>,
+  waitForRequest?: (name: string, id: string, signal: AbortSignal, withoutInput: boolean) => Promise<void>,
 ): OpClient {
   async function call(name: string, input: unknown, own: CallOptions = {}): Promise<OpAnswer> {
     const options = { ...defaults, ...own };
@@ -250,7 +252,12 @@ export function opClient(
           if (raw["startsItself"] === true)
             return { ok: false, askId: raw["askId"], identityRequest: true, startsItself: true };
           if ((service || oidc) && !("handle" in raw))
-            return { ok: false, askId: raw["askId"], identityRequest: true };
+            return {
+              ok: false,
+              askId: raw["askId"],
+              identityRequest: true,
+              ...(raw["withoutInput"] === true ? { withoutInput: true as const } : {}),
+            };
           if (!personal)
             return fail(
               `Somebody has to answer this, and your login is from before combined approvals were turned on. Run kitshn login, then the same command again. The request stays open: ${askLink(server, raw["askId"])}?request=1`,
@@ -263,7 +270,7 @@ export function opClient(
           if (wait?.signal) signals.push(wait.signal);
           const stop = AbortSignal.any(signals);
           await wait?.pending?.();
-          await waitForRequest(name, raw["askId"], stop);
+          await waitForRequest(name, raw["askId"], stop, raw["withoutInput"] === true);
           if (stop.aborted) return fail("Stopped waiting. Check the request before acting again.");
           return send(raw["askId"]);
         }

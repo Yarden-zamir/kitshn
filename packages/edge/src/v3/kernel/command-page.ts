@@ -154,6 +154,8 @@ export function commandPage(
     );
     add("Output", wait === true && "goes to the one who asked");
     add("When it ends", at.notify !== "never" && tells(at.notify));
+    // Whoever approves may know that this command needs some.
+    if (!stdin) facts.push({ label: "Input", value: "none" });
     return {
       argv: [...argv],
       facts,
