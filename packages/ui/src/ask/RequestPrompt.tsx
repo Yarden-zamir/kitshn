@@ -1,10 +1,17 @@
-import { wantWords, type RequestAction, type RequestResponse, type RequestView } from "@kitshn/core/client";
+import {
+  commandLines,
+  wantWords,
+  type RequestAction,
+  type RequestResponse,
+  type RequestView,
+} from "@kitshn/core/client";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import {
   accessText,
   capital,
+  commandMusts,
   changesOf,
   decisionOf,
   exactly,
@@ -90,6 +97,19 @@ export function RequestTitle({ request }: { readonly request: RequestView }) {
     <>
       {requestWords(request)} <RequestText value={namesOf(request).target} />
     </>
+  );
+}
+
+/** The start of a command in the title. The page shows all of it below. */
+function CommandTitle({ argv, on }: { readonly argv: readonly string[]; readonly on: string }) {
+  return (
+    <span className="command-title">
+      Run <span className="mono">{commandLines(argv)[0]}</span>
+      <span>
+        {" "}
+        on <RequestText value={on} />
+      </span>
+    </span>
   );
 }
 
@@ -249,8 +269,15 @@ function Review(props: RequestPromptProps) {
       }}
       onClose={text ? undefined : onClose}
       title={
-        sent.headline === null ? <RequestTitle request={request} /> : <RequestText value={sent.headline} />
+        request.command ? (
+          <CommandTitle argv={request.command.argv} on={namesOf(request).target} />
+        ) : sent.headline === null ? (
+          <RequestTitle request={request} />
+        ) : (
+          <RequestText value={sent.headline} />
+        )
       }
+      why={request.intent === undefined ? null : plain(request.intent)}
       pills={
         <>
           <Pill icon="card">
@@ -276,7 +303,11 @@ function Review(props: RequestPromptProps) {
       }
       musts={[
         ...warningsOf(decision),
-        ...(sent.headline === null ? [exactly(request.op, plain(request.text), decision)] : []),
+        ...(request.command
+          ? commandMusts(request.command, plain(namesOf(request).caller))
+          : sent.headline === null
+            ? [exactly(request.op, plain(request.text), decision)]
+            : []),
         inputsOf(decision),
       ]}
       changes={changesOf({ ...decision, headline: sent.headline === null ? null : plain(sent.headline) })}

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  commandLines,
   HIDDEN,
   UnknownPlaceholder,
   askBinding,
@@ -133,4 +134,20 @@ describe("the spots of an Ask text", () => {
     ]);
     expect(spotsOf("run {argv}", { argv: ["box"], cardId: "box" })).toEqual([]);
   });
+});
+
+describe("commandLines", () => {
+  it.each([
+    ["plain words stay bare", ["npm", "run", "db:migrate"], ["npm run db:migrate"]],
+    ["an argument with a space is one argument", ["echo", "a b", ""], ['echo "a b" ""']],
+    [
+      "words of a page inside a command stay inside its quotes",
+      ["echo", "x on Shop, as root"],
+      ['echo "x on Shop, as root"'],
+    ],
+    ["quotes and backslashes keep their place", ["echo", 'a"b\\'], ['echo "a\\"b\\\\"']],
+    ["a line break shows, and its line ends there", ["sh", "-c", "one\ntwo"], ['sh -c "one↵', 'two"']],
+    ["a typed mark is no line break", ["echo", "one↵two"], ['echo "one\\u21b5two"']],
+    ["nobody can hide a character", ["echo", "a\u202Eb\tc"], ['echo "a\\u202eb\\tc"']],
+  ])("%s", (_, argv, lines) => expect(commandLines(argv)).toEqual(lines));
 });

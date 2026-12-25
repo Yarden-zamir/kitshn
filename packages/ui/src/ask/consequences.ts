@@ -4,7 +4,9 @@
 import {
   LINE_KINDS,
   isRecord,
+  commandLines,
   labelOf,
+  storageText,
   type Access,
   type AskDecision,
   type RequestView,
@@ -12,6 +14,8 @@ import {
 import type { ReactNode } from "react";
 import type { IconName } from "../primitives/Icons.tsx";
 import { targetName, wants, type AskView } from "./model.ts";
+
+type Command = NonNullable<RequestView["command"]>;
 
 /** A block that Approve waits for: it never folds away, and the screen says so when it does not fit. */
 export interface Must {
@@ -112,6 +116,41 @@ export const exactly = (op: string, text: string, decision: AskDecision): Must =
     mono: true,
   };
 };
+
+/** The boxes of a command: what somebody can type into it, the command itself, and where it runs. */
+export function commandMusts({ argv, facts, input }: Command, caller: string): readonly Must[] {
+  const lines = commandLines(argv);
+  return [
+    ...(input === "typed"
+      ? [
+          {
+            title: "You do not see everything",
+            icon: "warn",
+            tone: "coral",
+            lines: [`${caller} can type anything into it while it runs, and you do not see it.`],
+          } as const,
+        ]
+      : []),
+    {
+      title: lines.length > 1 ? `The command, ${lines.length} lines` : "The command",
+      icon: "command",
+      tone: "warning",
+      lines: [lines.join("\n")],
+      mono: true,
+    },
+    {
+      title: "Where and with what",
+      icon: "machine",
+      tone: "plain",
+      lines: [
+        ...facts.map(({ label, value }) => `${label} · ${value}`),
+        ...(typeof input === "object"
+          ? [`Input · ${storageText(input.bytes)}, exactly these: SHA-256 ${input.sha256.slice(0, 12)}`]
+          : []),
+      ],
+    },
+  ];
+}
 
 /** The other effects, less the one that the sentence says. */
 export const changesOf = (decision: AskDecision): readonly string[] =>

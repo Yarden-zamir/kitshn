@@ -55,6 +55,19 @@
   outline: none;
   box-shadow: none;
 }
+/* One line: the command shows in full below. */
+.command-title {
+  display: flex;
+  gap: 0.3em;
+  min-width: 0;
+  white-space: nowrap;
+}
+.command-title > .mono {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 0.85em;
+}
 /* The caller's words, two lines at most. Details hold all of them. */
 .decision-why {
   margin: 0;
