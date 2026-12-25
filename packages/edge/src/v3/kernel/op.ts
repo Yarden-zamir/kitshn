@@ -779,7 +779,7 @@ const allowedWhilePaused = (call: AnyCall) =>
   (call.op === "ask.answer" && call.input.answer !== "approve") ||
   (call.op === "card.move" && call.input.toRoomId === PRIVATE_ROOM_ID);
 
-function toOpError(error: unknown): OpError {
+export function toOpError(error: unknown): OpError {
   if (error instanceof OpFailure || error instanceof PluginError || error instanceof CommandError)
     return { code: error.code, message: error.message };
   if (error instanceof OrganizeError || error instanceof CapabilityError)

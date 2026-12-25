@@ -356,7 +356,6 @@ import {
   runRetest,
   runTriggers,
   runWebhook,
-  approvalRuns,
   approvedActions,
   scheduleViews,
   syncBackupSchedule,
@@ -558,7 +557,7 @@ import {
   readState,
   seesKey,
   topRoomGrants,
-  visibleGraph,
+  seenMembers,
 } from "./state.ts";
 
 /** A failed alarm step runs again after a minute, so one bad run never stops expiry for good. */
@@ -1561,6 +1560,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async runDueOpDeliveries(): Promise<number> {
     const sql = this.ctx.storage.sql;
     const engine = this.events();
+    const holds = engine.asksApprovals() ? await this.requestHolds() : undefined;
     for (let runs = 0; runs < OP_RUNS_PER_DRAIN; runs += 1) {
       // K-1504: a Pause halts dispatch; the Resume drains again.
       if (pauseModeOf(sql) !== "off") return runs;
@@ -1569,6 +1569,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         PLACE_EDGE_ID,
         Date.now(),
         (place) => place === PLACE_EDGE_ID,
+        true,
+        undefined,
+        undefined,
+        holds,
       );
       if (leased === null) return runs;
       const lease = {
@@ -3377,13 +3381,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       reservedTargets: () => this.reservedTargets(),
       configure: (cardId, configured, memberId) => this.configureActions(cardId, configured, memberId),
       schedules: (cardId) => scheduleViews(sql, cardId),
-      seen: (memberId) =>
-        new Set(
-          (identitySwitchedOn(sql)
-            ? policyMap(identitySnapshot(sql), memberId, Date.now()).visible
-            : visibleGraph(loadGraph(sql), memberId, Date.now())
-          ).members.map(({ id }) => id),
-        ),
+      seen: (memberId) => seenMembers(sql, memberId, Date.now()),
       webhookToken: (cardId, actionName, grantedBy, nonce) =>
         this.webhookToken(cardId, actionName, grantedBy, nonce),
     });
@@ -6563,6 +6561,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
   }
 
+  /** A read of a subscriber that several people approved with the subscription. The caller of this checked that. */
+  private async coveredOp(memberId: MemberId, name: string, input: unknown): Promise<OpOutcome> {
+    try {
+      const registry = this.registry();
+      const caller = { memberId, passkey: false, preview: false };
+      const data = await registry.run(registry.prepare(name, input), { caller, now: Date.now(), body: null });
+      return { result: { ok: true, data }, events: [] };
+    } catch (error) {
+      return { result: { ok: false, error: toOpError(error) }, events: [] };
+    }
+  }
+
   private internalOp(caller: Caller, name: string, input: unknown) {
     this.recordOperation(name, "kitshn");
     return this.op(caller, name, input);
@@ -6655,7 +6665,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         onRecipeCapability: (placeId, pinnedRecipes) => {
           if (bridge?.setPinnedRecipes(placeId, pinnedRecipes)) recipeCapabilityDropped = true;
         },
-        runAs: (memberId, op, opInput) => this.internalOp(subscriberCaller(memberId), op, opInput),
+        runAs: (memberId, op, opInput, covered) =>
+          covered
+            ? this.coveredOp(memberId, op, opInput)
+            : this.internalOp(subscriberCaller(memberId), op, opInput),
       },
       joinsMachines: this.accountApi() !== null,
       zones: this.effectiveZones(),
@@ -6869,14 +6882,20 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           console.error("v3 end of a local port not reconciled", scheduleError);
         }),
       );
-    let graph: Graph | undefined;
     const stopped = endLostStanding(sql, now, {
       // An error is no answer, so it ends nothing.
       holds: (id) => on && (this.sessionHolds(id, now) || this.holdsFailed.has(id)),
-      covers: (each) => approvalRuns(sql, (graph ??= unattendedGraph(sql)), each, now),
       paused: pauseModeOf(sql) !== "off",
-      named: () => approvedActions(loadGraph(sql)),
+      named: () =>
+        Map.groupBy(
+          [
+            ...approvedActions(sql, loadGraph(sql), now),
+            ...this.events().approved(() => unattendedGraph(sql), now),
+          ],
+          ({ request }) => request,
+        ),
     });
+    this.events().dropEnded(now);
     return over.length > 0 || stopped;
   }
 

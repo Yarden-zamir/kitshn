@@ -5,6 +5,7 @@
 // one. The note of a check comes before its call, so an object that stops in between looks at GitHub first.
 import type { EventEnvelope, EventPayload, Printed, RunEnd } from "@kitshn/core";
 import type { CheckRunRequest, StartedRun, WorkflowRun } from "../plugins/github-app.ts";
+import { APPROVALS_ENDED } from "./pubsub.ts";
 import { GitHubError, NotInstalled } from "../plugins/github-app.ts";
 
 /** The run of a workflow in place of a machine. */
@@ -46,6 +47,7 @@ type Delivery = {
   attempt: number;
   receipt: string | null;
   attempts: string;
+  error: string | null;
 };
 
 /** The longest time between two looks at a workflow run, and at a GitHub that does not answer. */
@@ -141,7 +143,7 @@ const rowOf = (sql: SqlStorage, run: string): Row | null =>
   sql.exec<Row>("SELECT * FROM commit_checks WHERE run = ?", run).toArray()[0] ?? null;
 const deliveryOf = (sql: SqlStorage, run: string): Delivery | null =>
   sql
-    .exec<Delivery>("SELECT state, target, attempt, receipt, attempts FROM deliveries WHERE id = ?", run)
+    .exec<Delivery>("SELECT state, target, attempt, receipt, attempts, error FROM deliveries WHERE id = ?", run)
     .toArray()[0] ?? null;
 
 interface Words {
@@ -208,6 +210,12 @@ function wordsOf(delivery: Delivery | null, workflow: Workflow | undefined): Wor
           );
     case "canceled":
     case "dropped":
+      if (delivery.error === APPROVALS_ENDED)
+        return ended(
+          "cancelled",
+          "Its approvals ended",
+          "Nothing builds this commit. Whoever set it up can ask again on kitshn.",
+        );
       return ended("cancelled", "Cancelled", "Somebody stopped it, or a newer run took its place.");
   }
   // kitshn gave it up before the workflow ended, so a workflow that passed later is no success.

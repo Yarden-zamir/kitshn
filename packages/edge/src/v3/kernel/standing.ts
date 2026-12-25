@@ -1,11 +1,10 @@
-// An Action that runs by itself on the approvals of several people (`approval` of a recipe Action). They approve it once,
+// An Action or a subscription that runs by itself on the approvals of several people (`approval`). They approve it once,
 // and it runs while each of them, and the share that they rest on, is still there. It ends for good with a change of the
 // Action, with a Pause, with End, and when one of them loses that share. Its request keeps all of this.
 import {
   canonicalJson,
   evaluateRule,
   scheduleWords,
-  type CardId,
   type Graph,
   type MemberId,
   type Requirement,
@@ -57,6 +56,19 @@ export function standingEnd(sql: SqlStorage, id: string, name: string): Standing
 export const approvalStands = (sql: SqlStorage, id: string | undefined, name: string) =>
   id !== undefined && standingEnd(sql, id, name) === null;
 
+/** The needs that the people of a request approved, and whether they still stand by this one of it. */
+export function approvedFor(sql: SqlStorage, id: string, name: string): Approved {
+  const requirements = projectionOf(sql, id)?.review.spec.requirements ?? [];
+  return {
+    needs: new Set(requirements.map((need) => canonicalJson(need))),
+    stands: approvalStands(sql, id, name),
+  };
+}
+export interface Approved {
+  readonly needs: ReadonlySet<string>;
+  readonly stands: boolean;
+}
+
 /**
  * Whether a run has all that it needs now, such as the machine that it runs on: what whoever set it up holds alone, and
  * the rest from the people who approved it.
@@ -70,15 +82,18 @@ export function approvalCovers(
   needs: readonly Requirement[],
   now: number,
 ) {
-  const projection = projectionOf(sql, id);
-  if (!projection || !approvalStands(sql, id, name)) return false;
-  const approved = new Set(projection.review.spec.requirements.map((need) => canonicalJson(need)));
-  return needs.every(
-    (need) =>
-      approved.has(canonicalJson(need)) ||
-      evaluateRule(graph, { caller, passkey: false, requirements: [need] }, now).verdict === "run",
-  );
+  const approved = approvedFor(sql, id, name);
+  return approved.stands && needs.every((need) => holdsNeed(graph, caller, need, approved.needs, now));
 }
+export const holdsNeed = (
+  graph: Graph,
+  caller: MemberId,
+  need: Requirement,
+  approved: ReadonlySet<string>,
+  now: number,
+): boolean =>
+  approved.has(canonicalJson(need)) ||
+  evaluateRule(graph, { caller, passkey: false, requirements: [need] }, now).verdict === "run";
 
 /** From now on this request keeps these Actions running, and no sweep deletes it. */
 export const standsFor = (sql: SqlStorage, id: string, names: readonly string[]) =>
@@ -88,6 +103,18 @@ export const standsFor = (sql: SqlStorage, id: string, names: readonly string[])
     "$.stands",
     names.map((name) => ({ name })),
   );
+
+/** How many events waited when it ended. The card says it. */
+export function countDropped(sql: SqlStorage, id: string, name: string, dropped: number): void {
+  const stands = projectionOf(sql, id)?.stands;
+  if (stands)
+    write(
+      sql,
+      id,
+      "$.stands",
+      stands.map((each) => (each.name === name ? { ...each, dropped: (each.dropped ?? 0) + dropped } : each)),
+    );
+}
 
 /** The requests that Actions rest on, also those that ended: the card still says who approved it and why it ended. */
 export const standingRequests = (sql: SqlStorage): readonly string[] =>
@@ -134,11 +161,35 @@ export function standingBy(
   return { at: row.at, by };
 }
 
-/** An Action of the map that names a request. */
-export interface ApprovedAction {
-  readonly cardId: CardId;
+/** What runs by itself and names a request. `covers`: whether it still has all that it needs, also its owner's own part. */
+export interface Named {
   readonly name: string;
-  readonly action: RecipeAction;
+  readonly covers: () => boolean;
+}
+
+export interface ApprovalView {
+  readonly request: string;
+  readonly at: number;
+  readonly by: readonly MemberId[];
+  /** How many approved it, also those whom the reader does not see. */
+  readonly people: number;
+  readonly ended: StandingEnd | null;
+  /** The events that waited when it ended. */
+  readonly dropped?: number;
+}
+/** Who approved it, and whether it still runs. */
+export function approvalView(sql: SqlStorage, request: string, name: string): ApprovalView {
+  const ended = standingEnd(sql, request, name);
+  const by = ended === undefined ? null : standingBy(sql, request);
+  if (by === null) return { request, at: 0, by: [], people: 0, ended: { at: 0, why: "copy" } };
+  const dropped = projectionOf(sql, request)?.stands?.find((each) => each.name === name)?.dropped;
+  return { request, ...by, people: by.by.length, ended: ended ?? null, ...(dropped ? { dropped } : {}) };
+}
+/** The same for somebody who sees only these Members. */
+export function approvalSeen(view: ApprovalView, seen: ReadonlySet<string>): ApprovalView {
+  const { ended } = view;
+  const by = ended?.by !== undefined && !seen.has(ended.by) ? { at: ended.at, why: ended.why } : ended;
+  return { ...view, by: view.by.filter((id) => seen.has(id)), ended: by };
 }
 
 /**
@@ -151,16 +202,13 @@ export function endLostStanding(
   now: number,
   {
     holds,
-    covers,
     paused,
     named,
   }: {
     readonly holds: (id: string) => boolean;
-    /** Whether this one still has all that it needs, also what its owner holds alone. */
-    readonly covers: (each: ApprovedAction) => boolean;
     readonly paused: boolean;
-    /** The Actions of the map, by the request that they name. */
-    readonly named: () => ReadonlyMap<string, readonly ApprovedAction[]>;
+    /** The Actions of the map and the subscriptions, by the request that they name. */
+    readonly named: () => ReadonlyMap<string, readonly Named[]>;
   },
 ): boolean {
   if (!identityEnabled(sql)) return false;
@@ -171,10 +219,10 @@ export function endLostStanding(
     )
     .toArray();
   if (all.length === 0) return false;
-  const actions = named();
+  const users = named();
   let ended = false;
   for (const { id, over } of all) {
-    const own = actions.get(id);
+    const own = users.get(id);
     if (!own)
       sql.exec(
         "UPDATE request_operation_refs SET projection=json_remove(projection,'$.stands') WHERE parent=?",
@@ -187,7 +235,7 @@ export function endLostStanding(
           ended = true;
         } else
           for (const each of own)
-            if (!covers(each) && endStanding(sql, id, each.name, { at: now, why: "share" })) ended = true;
+            if (!each.covers() && endStanding(sql, id, each.name, { at: now, why: "share" })) ended = true;
       } catch (error) {
         console.error("v3 approvals of an Action not checked", error);
       }

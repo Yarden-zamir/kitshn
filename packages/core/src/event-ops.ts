@@ -192,6 +192,24 @@ const SubscriptionView = Schema.Struct({
   spec: SubscriptionSpecSchema,
   createdAt: Time,
   updatedAt: Time,
+  /** Who approved that it runs by itself, as `actions.schedules` says it. None: it needs no approval. */
+  approval: Schema.optionalKey(
+    Schema.Struct({
+      request: Id,
+      at: Time,
+      by: Schema.Array(Schema.String),
+      people: Count,
+      ended: Schema.NullOr(
+        Schema.Struct({
+          at: Time,
+          why: Schema.Literals(["pause", "share", "end", "copy"]),
+          by: Schema.optionalKey(Schema.String),
+        }),
+      ),
+      /** The events that waited when it ended. They never run. */
+      dropped: Schema.optionalKey(Count),
+    }),
+  ),
 });
 
 /** The same observation for a Job or one lease. No command, environment or process output. */
@@ -443,6 +461,13 @@ export const eventOps = {
     output: Schema.Struct({}),
     description:
       "Retire a subscription and fence its open deliveries: your own, or one about a card or Room that you control.",
+    lowersAccess: true,
+  }),
+  "subscriptions.end": defineEventOp({
+    input: Schema.Struct({ subscriptionId: Id }),
+    output: Schema.Struct({}),
+    description:
+      "End that a subscription runs by itself on the approvals of several people. It stays, and subscriptions.update with the same spec asks again. Its subscriber may do it, whoever approved it, and whoever controls its card or Room.",
     lowersAccess: true,
   }),
   "subscriptions.list": defineEventOp({
