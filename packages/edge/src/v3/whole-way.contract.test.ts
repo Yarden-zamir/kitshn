@@ -219,7 +219,12 @@ export default defineApps({
   }
 
   beforeAll(async () => {
-    buildRelease(release);
+    // Combined approvals start after the rules of every older machine ran out. No machine here has older ones.
+    buildRelease(release, (worker) => {
+      const waits = /\bDRAIN_MS\d* = LEASE_MS\d* \+ [\de]+/g;
+      expect(worker.match(waits)).toHaveLength(1);
+      return worker.replace(waits, (text) => `${text.split("=")[0]}= 5000`);
+    });
     execFileSync("sh", ["-c", `tar -C /usr/bin -ch busybox | docker import - ${IMAGE}`]);
     cloudflare = await new LocalCloudflare(release.tarball, undefined, HOST).start();
     const { status, text } = await cloudflare.install({});
@@ -358,21 +363,6 @@ globalThis.fetch = Object.assign(
     await op("compose.remove", { cardId, volumes: true });
     expect(existsSync(join(data, "apps", cardId))).toBe(false);
     expect(execFileSync("docker", ["ps", "-aq"], { encoding: "utf8" })).toBe("");
-  });
-
-  /** Who approves together, and who asks. */
-  const people = { ana: "", kim: "", bob: "" };
-  it("starts to turn on combined approvals", { timeout: TIMEOUT }, async () => {
-    const kim = { memberId: null, kind: "leaf", verifier: "person", externalId: KIM, name: "Kim" };
-    people.kim = (await op("member.set", kim)).memberId;
-    const { viewer, members } = await get("/api/state");
-    people.ana = viewer;
-    people.bob = (Object.values(members) as any[]).find(({ externalId }) => externalId === BOB).id;
-    // It is on two minutes later, and the Sites below go on meanwhile.
-    expect(await op("identity.set", { enabled: true }, ANA, true)).toMatchObject({
-      state: "starting",
-      blockers: [],
-    });
   });
 
   /** The secrets of the Sites. */
@@ -532,6 +522,8 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
   );
 
   describe("a terminal that two people approve", () => {
+    /** Who approves together, and who asks. */
+    const people = { ana: "", kim: "", bob: "" };
     const logins = new Map<string, Record<string, string>>();
     /** What the page of kitshn sends for a person, with one login for all of it. */
     async function send(email: string, route: string, body: object): Promise<any> {
@@ -561,7 +553,8 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
     /** Bob may do everything on the machine, each time that Ana and Kim approve. Until the end of `during`. */
     async function shared(endsAt: number | null, during: () => Promise<void>) {
       const id = crypto.randomUUID();
-      const requirements = [people.ana, people.kim].map((memberId) => ({
+      // In the order in which kitshn keeps them.
+      const requirements = [people.ana, people.kim].sort().map((memberId) => ({
         kind: "approval",
         memberId,
         self: true,
@@ -621,16 +614,25 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       await closed(ends);
     }
 
-    it("is ready", { timeout: 180_000 }, async () => {
+    it("is ready", { timeout: TIMEOUT }, async () => {
       // sshd of this computer starts, and trusts kitshn as `kitshn ssh install` leaves it.
       const root = (...command: string[]) => execFileSync("sudo", ["-n", ...command], { encoding: "utf8" });
       const bun = execFileSync("which", ["bun"], { encoding: "utf8" }).trim();
       root("systemctl", "start", "ssh");
       root(bun, DAEMON, "ssh", "install", "--data", data);
+      const kim = { memberId: null, kind: "leaf", verifier: "person", externalId: KIM, name: "Kim" };
+      people.kim = (await op("member.set", kim)).memberId;
+      const { viewer, members } = await get("/api/state");
+      people.ana = viewer;
+      people.bob = (Object.values(members) as any[]).find(({ externalId }) => externalId === BOB).id;
+      expect(await op("identity.set", { enabled: true }, ANA, true)).toMatchObject({
+        state: "starting",
+        blockers: [],
+      });
       const wire = { wireId: null, targetKind: "card", targetId: placeId, who: people.kim, level: "control" };
       await op("wire.set", { ...wire, ops: null, asks: null, needsPasskey: false, endsAt: null });
       for (
-        const end = Date.now() + 150_000;
+        const end = Date.now() + 20_000;
         (await op("identity.status", {})).state !== "on";
         await sleep(500)
       )
