@@ -368,6 +368,11 @@ interface OpBase<I extends Schema.Top> {
     } | null;
   };
   /**
+   * What a `read: "caller"` op needs approvals for, where the caller's own shares show nothing. It applies only if
+   * combined approvals can give it. The call then runs on the request (`caller.basis`).
+   */
+  asksFor?(input: I["Type"], caller: PluginCaller): readonly Need[];
+  /**
    * After authorization and before any run or Ask, check readiness and return redacted effects for one-time consent.
    * `memberId` is the caller.
    */
@@ -433,7 +438,7 @@ export const callOp = <I extends Schema.Top, O extends Schema.Top>(
     (
       | { readonly after: After<I["Type"]>; readonly shows: Shows<I["Type"]> }
       | { readonly after: After<I["Type"]>; readonly passesOn: NonNullable<CallOp<I, O>["passesOn"]> }
-      | { readonly read: "caller" }
+      | { readonly read: "caller"; readonly asksFor?: never }
       | { readonly gate: "handler"; readonly ownScreen: string }
     ),
 ) => ({ mode: "call", ...op }) as CallOp<I, O>;

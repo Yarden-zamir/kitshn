@@ -2256,6 +2256,22 @@ async function runPlugin(
     await combined?.prepare();
     return { rule, combined };
   };
+  const several =
+    op.asksFor && !call.requirements.length && !asksNobody(name, caller) ? plugins.combined?.() : null;
+  if (several) {
+    await several.prepare();
+    const requirements = op.asksFor!(call.input, pluginCaller(caller)).map((need) => ({
+      ...need,
+      op: need.op ?? name,
+    }));
+    const { cards } = loadGraph(storage.sql);
+    if (
+      requirements.length > 0 &&
+      requirements.every(({ targetId }) => cards.has(targetId as CardId)) &&
+      several.readers(caller.memberId, requirements)
+    )
+      call = { ...call, requirements };
+  }
   if (!op.starts) {
     if (call.requirements.length > 0 && !asksNobody(name, caller)) await ruled();
     return runPrepared(storage, caller, call, rawInput, now, plugins, op.continues ? {} : null);

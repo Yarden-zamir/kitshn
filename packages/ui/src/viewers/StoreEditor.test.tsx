@@ -7,12 +7,19 @@ import { demoGraph, demoRoomsSource } from "../rooms/demo.ts";
 import { DEMO_KEY_ACTIONS } from "../rooms/demo-keys.ts";
 import type { RunAction } from "../rooms/actions.ts";
 import { presetAction, presetOf, type PresetDraft } from "./key-health.ts";
+import type { StoreList } from "./stores.ts";
 import { StoreEditor, type AddRequest } from "./StoreEditor.tsx";
 
 beforeEach(() => localStorage.clear());
 
-function renderStore(cardId: string, usage = (answer: StoreConsumers) => answer) {
+function renderStore(
+  cardId: string,
+  usage = (answer: StoreConsumers) => answer,
+  list = (answer: StoreList) => answer,
+) {
   const source = demoRoomsSource({ latencyMs: 0, live: false });
+  const { list: askList } = source.stores;
+  vi.spyOn(source.stores, "list").mockImplementation(async (...args) => list(await askList(...args)));
   const { consumers: askConsumers } = source.stores;
   const consumers = vi
     .spyOn(source.stores, "consumers")
@@ -237,6 +244,17 @@ describe("Store editor consumers", () => {
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
   });
 
+  it("covers a plain value that the viewer may not read, and never takes it for an empty one", async () => {
+    const { read } = renderStore("flags", undefined, (answer) => ({ ...answer, values: {} }));
+    const row = await key("MAX_UPLOAD");
+    expect(row.textContent).toContain("••••");
+    await userEvent.click(within(row).getByRole("button", { name: "Edit" }));
+    expect(within(row).getByPlaceholderText("Type a new value")).toBeTruthy();
+    expect(read).not.toHaveBeenCalled();
+    await userEvent.click(within(row).getByRole("button", { name: "Reveal" }));
+    await waitFor(() => expect(read).toHaveBeenCalledWith("flags", "MAX_UPLOAD"));
+    await waitFor(() => expect(row.textContent).not.toContain("••••"));
+  });
   it("offers Undo when deleting a value-store key using the listed value", async () => {
     const { read, del, set } = renderStore("flags");
     const maxUpload = await key("MAX_UPLOAD");
