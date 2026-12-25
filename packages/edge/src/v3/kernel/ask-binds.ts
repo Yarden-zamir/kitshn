@@ -101,6 +101,7 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "site.visitors": ITSELF,
   "site.upload_read": ITSELF,
   "site.uploads_stats": ITSELF,
+  "site.approvals": ITSELF,
   "site.deliveries": ITSELF,
   "site.rows_list": ITSELF,
   "site.sql": ITSELF,

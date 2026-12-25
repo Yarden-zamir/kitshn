@@ -53,6 +53,7 @@ const names: AskNames = {
   features: () => ({}),
   storedActions: (_cardId, actions) => actions,
   open: (id) => id === "status-page",
+  uses: () => false,
   spends: () => false,
   onMachine: () => false,
   icon: () => null,

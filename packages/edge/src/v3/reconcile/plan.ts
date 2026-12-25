@@ -97,6 +97,8 @@ export interface PlanInput {
    * `hookTokenCards` names the card: a hook calls it, the configurer still uses it, and kitshn is not paused.
    */
   readonly hookTokenIds?: ReadonlyMap<string, string>;
+  /** The hooks that may call on approvals now (`approvedHooks`). */
+  readonly approvedHooks?: ReadonlySet<string>;
 }
 
 /**
@@ -684,6 +686,7 @@ function planCloudflare(
     sessions = null,
     adminHost = null,
     hookTokenIds = new Map(),
+    approvedHooks = new Set(),
   }: Omit<PlanInput, "exposures">,
   exposures: readonly Exposure[],
 ): Plan {
@@ -705,8 +708,8 @@ function planCloudflare(
   const heldCards = new Map<CardId, string>();
   const hookTargets = new Set<CardId>(
     projection
-      ? projection.compileOffline((index) => hookTokenCards(index, now, pauseMode))
-      : hookTokenCards(graph, now, pauseMode),
+      ? projection.compileOffline((index) => hookTokenCards(index, now, pauseMode, approvedHooks))
+      : hookTokenCards(graph, now, pauseMode, approvedHooks),
   );
   const accessOf = new Map<CardId, { access: AccessPolicy; policyKeys: string[] }>();
   const loginPolicyKeys = new Map<string, string[]>();

@@ -149,6 +149,7 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "site.visitors": ["see the visitors of", "saw the visitors of"],
   "site.block_visitor": ["block a visitor of", "blocked a visitor of"],
   "site.unblock_visitor": ["let a blocked visitor back into", "let a blocked visitor back into"],
+  "site.approvals": ["see who approved the hooks of", "saw who approved the hooks of"],
   "site.deliveries": ["read the hook calls of", "read the hook calls of"],
   "site.replay": ["repeat a hook call of", "repeated a hook call of"],
   "site.rows_list": READ_DATA,

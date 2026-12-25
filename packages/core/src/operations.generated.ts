@@ -1530,6 +1530,8 @@ export type AdapterOperations = {
                 false | { readonly secretStore: { readonly storeId: string; readonly key: string } };
               readonly level?: "use" | "control";
               readonly grantedBy?: string;
+              readonly approval?: string;
+              readonly since?: number;
             };
           };
           readonly collections?: {
@@ -1595,6 +1597,7 @@ export type AdapterOperations = {
               readonly maxBodyBytes?: number;
               readonly rateLimit?: false | { readonly max: number; readonly windowSec: number };
               readonly grantedBy?: string;
+              readonly approval?: string;
             };
           };
           readonly notify?: {
@@ -1664,6 +1667,8 @@ export type AdapterOperations = {
                 false | { readonly secretStore: { readonly storeId: string; readonly key: string } };
               readonly level?: "use" | "control";
               readonly grantedBy?: string;
+              readonly approval?: string;
+              readonly since?: number;
             };
           };
           readonly collections?: {
@@ -1729,6 +1734,7 @@ export type AdapterOperations = {
               readonly maxBodyBytes?: number;
               readonly rateLimit?: false | { readonly max: number; readonly windowSec: number };
               readonly grantedBy?: string;
+              readonly approval?: string;
             };
           };
           readonly notify?: {
@@ -1798,6 +1804,8 @@ export type AdapterOperations = {
                 false | { readonly secretStore: { readonly storeId: string; readonly key: string } };
               readonly level?: "use" | "control";
               readonly grantedBy?: string;
+              readonly approval?: string;
+              readonly since?: number;
             };
           };
           readonly collections?: {
@@ -1863,6 +1871,7 @@ export type AdapterOperations = {
               readonly maxBodyBytes?: number;
               readonly rateLimit?: false | { readonly max: number; readonly windowSec: number };
               readonly grantedBy?: string;
+              readonly approval?: string;
             };
           };
           readonly notify?: {
@@ -2070,6 +2079,25 @@ export type AdapterOperations = {
       };
     };
   };
+  readonly "site.approvals": {
+    readonly input: { readonly cardId: string };
+    readonly output: {
+      readonly approvals: globalThis.ReadonlyArray<{
+        readonly name: string;
+        readonly approval: {
+          readonly request: string;
+          readonly at: number;
+          readonly by: globalThis.ReadonlyArray<string>;
+          readonly people: number;
+          readonly ended: {
+            readonly at: number;
+            readonly why: "pause" | "share" | "end" | "copy";
+            readonly by?: string;
+          } | null;
+        };
+      }>;
+    };
+  };
   readonly "site.block_visitor": {
     readonly input: { readonly cardId: string; readonly visitorId: string };
     readonly output: { readonly changeId: string; readonly connectionsClosed: boolean };
@@ -2077,7 +2105,7 @@ export type AdapterOperations = {
   readonly "site.configure": {
     readonly input: {
       readonly cardId: string;
-      readonly active: {
+      readonly active?: {
         readonly state?: boolean;
         readonly kv?: boolean;
         readonly live?: boolean;
@@ -2105,6 +2133,8 @@ export type AdapterOperations = {
               false | { readonly secretStore: { readonly storeId: string; readonly key: string } };
             readonly level?: "use" | "control";
             readonly grantedBy?: string;
+            readonly approval?: string;
+            readonly since?: number;
           };
         };
         readonly collections?: {
@@ -2170,6 +2200,7 @@ export type AdapterOperations = {
             readonly maxBodyBytes?: number;
             readonly rateLimit?: false | { readonly max: number; readonly windowSec: number };
             readonly grantedBy?: string;
+            readonly approval?: string;
           };
         };
         readonly notify?: {
@@ -2187,8 +2218,9 @@ export type AdapterOperations = {
         };
         readonly contact?: string;
       };
+      readonly again?: string;
     };
-    readonly output: { readonly changeId: string };
+    readonly output: { readonly changeId: string; readonly stopped?: globalThis.ReadonlyArray<string> };
   };
   readonly "site.deliveries": {
     readonly input: {

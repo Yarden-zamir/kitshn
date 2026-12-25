@@ -2,14 +2,11 @@
 // card (never a stored hostname) or the URL in its secret store, and the card's own hook token (K-414). The Member
 // that configured the hook (`grantedBy`) must still use the target card and the stores, so a revoked Wire stops it.
 import { urlProblem, workloadDriver, workloadIngress } from "@kitshn/core";
-import type { CardId, Graph, MemberId, PauseMode } from "@kitshn/core";
+import type { CardId, Graph, MemberId, PauseMode, Requirement } from "@kitshn/core";
 import { PluginError } from "../plugins/contract.ts";
 import {
-  grantReadsSecret,
   HOOK_SITE_HEADER,
-  HOOK_TARGET_OP,
   activeConfigOf,
-  grantUses,
   hookStores,
   isPublicCard,
   type HookConfig,
@@ -17,6 +14,13 @@ import {
   type SecretRef,
 } from "@kitshn/core/active-site";
 import { cardAddress } from "./site-meta.ts";
+import {
+  entryCovers,
+  hookName as standingKey,
+  secretNeed,
+  targetNeed,
+  type EntryApproval,
+} from "./site-standing.ts";
 
 export interface HookResolveDeps {
   readonly graph: Graph;
@@ -32,6 +36,8 @@ export interface HookResolveDeps {
   readonly managedHost: (cardId: CardId, host: string) => boolean;
   /** Whether a daemon of the place is connected now. */
   readonly isPlaceOnline: (placeId: CardId) => boolean;
+  /** What the hook may use on the approvals that it rests on, and whether they still stand. */
+  readonly approved: EntryApproval;
   /** One secret of a card as `memberId` reads it (`secrets.read`). Throws a `PluginError` when it cannot. */
   readonly readSecret: (memberId: MemberId, ref: SecretRef) => Promise<string>;
 }
@@ -48,6 +54,12 @@ const problem = (
   message,
   permanent,
 });
+
+/** What the queue notes of a call before kitshn knows where it goes. */
+function waitingFor(graph: Graph, { target }: HookConfig) {
+  const card = target.kind === "card" ? graph.cards.get(target.cardId as CardId) : undefined;
+  return { targetCard: card?.id ?? null, targetPlace: card?.placeId ?? null, turnstileSecret: null };
+}
 
 /** The hostname of a card's own address, lowercase, or null. */
 function hostOf(graph: Graph, cardId: CardId): string | null {
@@ -90,11 +102,21 @@ export async function resolveHook(
   const grantor = hook.grantedBy as MemberId | undefined;
   if (grantor === undefined || graph.members.get(grantor)?.kind !== "leaf")
     return problem(403, "refused", `The hook ${hookName} has no grant; run site.configure again.`, true);
-  const uses = (cardId: string, op: string) => grantUses(graph, grantor, cardId, op, now);
+  const approved =
+    hook.approval === undefined ? undefined : deps.approved(hook.approval, standingKey(hookName));
+  if (approved === null)
+    return {
+      ...problem(503, "approvals", `kitshn cannot check the approvals of the hook ${hookName} now.`, false),
+      // A new call waits in the queue. Only Turnstile needs a key right away, and that rests on the approvals too.
+      ...(withTurnstile && hook.turnstile ? {} : { held: waitingFor(graph, hook) }),
+    };
+  if (approved?.stands === false)
+    return problem(403, "refused", `The approvals of the hook ${hookName} ended.`, true);
+  const may = (need: Requirement) => entryCovers(graph, grantor, [need], now, approved?.needs);
   for (const ref of hookStores(hook)) {
     if (!graph.cards.has(ref.storeId as CardId))
       return problem(404, "not-found", `The hook ${hookName} reads ${ref.storeId}, which is no card.`, true);
-    if (!grantReadsSecret(graph, grantor, ref, now))
+    if (!may(secretNeed(ref)))
       return problem(
         403,
         "refused",
@@ -131,7 +153,7 @@ export async function resolveHook(
     const card = graph.cards.get(hook.target.cardId as CardId);
     if (card === undefined || card.id === site.id)
       return problem(404, "not-found", `The target card of the hook ${hookName} is gone.`, true);
-    if (!uses(card.id, HOOK_TARGET_OP))
+    if (!may(targetNeed(card.id)))
       return problem(403, "refused", `The grant of the hook ${hookName} no longer uses ${card.id}.`, true);
     if (workloadIngress(graph, card) === "lan")
       return problem(

@@ -1,3 +1,4 @@
+import { seenMembers } from "./kernel/state.ts";
 import { timingSafeEqual } from "node:crypto";
 import { LoginUnchecked, uncheckedResponse } from "./access-token.ts";
 import { dailyLimit, limitResponse } from "./plan-limit.ts";
@@ -549,6 +550,8 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
                   Date.now(),
                 ),
               graph: () => loadGraph(sql),
+              sql,
+              seen: (memberId) => seenMembers(sql, memberId, Date.now()),
               time: this.siteTime(),
               blocks: this.siteBlocks(),
               configure: (cardId, active, memberId, authorize) =>

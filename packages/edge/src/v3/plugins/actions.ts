@@ -66,6 +66,21 @@ export interface ActionsPluginConfig {
   ) => Promise<string>;
 }
 
+/** Who approved what runs by itself, and how it ended (`ApprovalView`). */
+export const ApprovalViewSchema = Schema.Struct({
+  request: Schema.String,
+  at: Schema.Number,
+  by: Schema.Array(Schema.String),
+  people: Schema.Int,
+  ended: Schema.NullOr(
+    Schema.Struct({
+      at: Schema.Number,
+      why: Schema.Literals(["pause", "share", "end", "copy"]),
+      by: Schema.optionalKey(Schema.String),
+    }),
+  ),
+});
+
 const ScheduleViewSchema = Schema.Struct({
   actionName: Schema.String,
   schedule: Schema.NullOr(Schema.String),
@@ -78,21 +93,7 @@ const ScheduleViewSchema = Schema.Struct({
   lastCheckedAt: Schema.NullOr(Schema.Number),
   consecutiveFailures: Schema.Int,
   lastError: Schema.NullOr(Schema.String),
-  approval: Schema.NullOr(
-    Schema.Struct({
-      request: Schema.String,
-      at: Schema.Number,
-      by: Schema.Array(Schema.String),
-      people: Schema.Int,
-      ended: Schema.NullOr(
-        Schema.Struct({
-          at: Schema.Number,
-          why: Schema.Literals(["pause", "share", "end", "copy"]),
-          by: Schema.optionalKey(Schema.String),
-        }),
-      ),
-    }),
-  ),
+  approval: Schema.NullOr(ApprovalViewSchema),
 });
 
 const SHOWS = { cardId: TARGET, actions: allActions, append: addedAction, again: startedAgain };

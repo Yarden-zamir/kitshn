@@ -1,6 +1,7 @@
 // The `site` plugin ops of a `site` card (packages/edge/src/v3/plugins/site.ts): its Active Site config, its data and
 // the log of its queued hook calls. The types come from the runtime contract as type-only imports, so the map bundle
 // takes no `effect` (bundle-guard.ts); the decoders check the outer shape only, because the Worker owns the schemas.
+import { approvalOf, type ActionApproval } from "../rooms/actions.ts";
 import {
   EVERYONE_MEMBER_ID,
   atLeast,
@@ -93,6 +94,8 @@ export interface RowsPage {
 export interface SitesSource {
   /** `site.configure`: the whole `active` config replaces the stored one. */
   readonly configure: (cardId: CardId, active: ActiveConfig) => Promise<void>;
+  /** The hooks and webhooks that rest on approvals, by `hook:<name>` and `webhook:<name>`. */
+  readonly approvals: (cardId: CardId, call?: ReadCall) => Promise<ReadonlyMap<string, ActionApproval>>;
   readonly kvGet: (cardId: CardId, key: string, call?: ReadCall) => Promise<EntryView>;
   readonly kvSet: (
     cardId: CardId,
@@ -185,6 +188,16 @@ const call = async (name: `site.${string}`, input: unknown, opts?: ReadCall) =>
 export const httpSites: SitesSource = {
   async configure(cardId, active) {
     await call("site.configure", { cardId, active });
+  },
+  approvals: async (cardId, opts) => {
+    const data = await call("site.approvals", { cardId }, opts);
+    if (!isRecord(data) || !Array.isArray(data.approvals)) return fail("site.approvals");
+    return new Map(
+      data.approvals.flatMap((each) => {
+        const approval = isRecord(each) ? approvalOf(each.approval) : null;
+        return approval && typeof each.name === "string" ? [[each.name, approval] as const] : [];
+      }),
+    );
   },
   kvGet: async (cardId, key, opts) => decodeEntry(await call("site.kv_get", { cardId, key }, opts)),
   kvSet: async (cardId, key, value, ifVersion) =>

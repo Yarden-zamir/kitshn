@@ -1,6 +1,7 @@
 // A release records the approved intent before dispatch. The client resends the manifest at activation, so the command
 // record holds digests and resource identities, and never hook inputs. The live release also keeps its files and how it
 // answers (`Serves`), so the page of the next one says what changes.
+import { withoutApprovals } from "./site-standing.ts";
 import {
   fresh,
   askBinding,
@@ -541,6 +542,11 @@ export function releasePlugin(
     const lan = placeId !== PLACE_EDGE_ID && workloadIngress(graph, { ...card, placeId }) === "lan";
     config.validateHostnames?.(card.id, hostnames, undefined, lan, viewer, placeId === PLACE_EDGE_ID);
   }
+  /** What to do about a hook that this caller may not set up alone, if several people can approve it for them. */
+  const hooksFirst = (memberId: MemberId) => (lacks: Requirement) =>
+    config.combined?.()?.readers(memberId, [lacks])
+      ? " A deploy brings no new or changed one on approvals yet. Run site.configure with it first, which asks the people who can approve it. Then deploy again."
+      : "";
   const grants = siteGrants({
     cards: sqlCards(sql),
     graph: () => loadGraph(sql),
@@ -952,7 +958,7 @@ export function releasePlugin(
           op: n.op ?? "site.configure",
         })),
       );
-      grants(cardId, manifest.active, caller.memberId, graph);
+      grants(cardId, manifest.active, caller.memberId, graph, { instead: hooksFirst(caller.memberId) });
     }
     if (caller.preview && requirements.some((n) => n.level === "control" && n.targetId !== cardId)) changed();
     const before = snapshot(graph, card);
@@ -1228,7 +1234,10 @@ export function releasePlugin(
     /** Writes the start of the release, and uses its approval up in the same transaction. */
     const begin = (combinedId: string | null = null) => {
       const fresh = getCard(caller, cardId);
-      if (manifest.active?.hooks) grants(cardId, manifest.active, caller.memberId, fresh.graph);
+      if (manifest.active?.hooks)
+        grants(cardId, manifest.active, caller.memberId, fresh.graph, {
+          instead: hooksFirst(caller.memberId),
+        });
       if (snapshot(fresh.graph, fresh.card) !== before) changed();
       const at = Date.now();
       if (combinedId) plan.combinedId = combinedId;
@@ -1355,7 +1364,11 @@ export function releasePlugin(
         throw new PluginError("offline", CHANGES_TIME);
       return {
         card: fresh.card,
-        active: manifest.active && grants(card.id, manifest.active, caller.memberId, fresh.graph),
+        active:
+          manifest.active &&
+          grants(card.id, manifest.active, caller.memberId, fresh.graph, {
+            instead: hooksFirst(caller.memberId),
+          }),
       };
     };
     let socket: string | null = null;
@@ -1648,7 +1661,10 @@ export function releasePlugin(
       const status = await machineSite(plan.placeId, card.id, caller);
       if (status.current !== row.revision) changed();
       const active = activeConfigOf(card);
-      if (status.configDigest !== (await jobSpecHash(hasActiveFeatures(active) ? active : null)))
+      const digest = (config: ActiveConfig | null) => jobSpecHash(hasActiveFeatures(config) ? config : null);
+      // An older daemon does not know that a hook can rest on approvals.
+      const digests = [await digest(active), await digest(active && withoutApprovals(active))];
+      if (status.configDigest === undefined || !digests.includes(status.configDigest))
         return { ...outcome(row), state: "routing" };
     }
     check();

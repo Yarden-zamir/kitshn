@@ -2,6 +2,8 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
+import { siteEntries } from "./site-standing.ts";
+import { activeConfigOf } from "@kitshn/core/active-site";
 import { askPerson, isPerson } from "./person-gate.ts";
 import { awaitsResume, endReturn, isAccessEdit, takesAwayOnly, WAITS_MESSAGE } from "./closed.ts";
 import { dailyLimit } from "../plan-limit.ts";
@@ -1040,17 +1042,18 @@ const looked = (data: object, changeId: ChangeId): OpOutcome => ({
 });
 const lookOf = (sql: SqlStorage, { cardId, request }: OpInput<"card.look_end">, now: number) =>
   openLooks(sql, now).find((look) => look.id === request && look.cardId === cardId);
-/** The Action that this End is about, if it runs by itself on the approvals of that request. */
+/** What this End is about, an Action or a hook or webhook of a Site, if it runs on the approvals of that request. */
 const standingOf = (sql: SqlStorage, { cardId, request, action = "" }: OpInput<"card.look_end">) => {
   const card = store.getCard(sql, cardId);
-  const found = card === null ? undefined : actionsOf(card)[action];
+  if (card === null) return undefined;
+  const found = siteEntries(activeConfigOf(card)).get(action)?.config ?? actionsOf(card)[action];
   return found?.approval === request ? found : undefined;
 };
 function endLook(sql: SqlStorage, by: MemberId, input: OpInput<"card.look_end">, now: number) {
   const { cardId, request, action } = input;
   if (action !== undefined) {
     if (!standingOf(sql, input) || !endStanding(sql, request, action, { at: now, why: "end", by }))
-      throw new OpFailure("not-found", "This Action does not run by itself on these approvals any more.");
+      throw new OpFailure("not-found", "This does not run by itself on these approvals any more.");
     const stays = "It runs by itself again only on purpose, with Ask again on its card.";
     return looked({}, recordLook(sql, by, `card.look_end ${cardId} ${action}`, now, stays));
   }

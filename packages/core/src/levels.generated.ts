@@ -147,6 +147,7 @@ export const OPERATION_LEVELS: Readonly<Record<string, Level>> = {
   "service.start": "control",
   "service.status": "view",
   "service.stop": "control",
+  "site.approvals": "view",
   "site.block_visitor": "control",
   "site.configure": "control",
   "site.deliveries": "control",

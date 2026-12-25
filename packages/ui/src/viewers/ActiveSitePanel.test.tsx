@@ -1,3 +1,4 @@
+import * as ops from "../lib/plugin-op.ts";
 import { ASK } from "../lib/plugin-op.ts";
 import {
   buildGraph,
@@ -11,6 +12,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { demoGraph, demoRoomsSource } from "../rooms/demo.ts";
+import type { ActionApproval } from "../rooms/actions.ts";
 import { EVERYONE_MEMBER_ID } from "../rooms/model.ts";
 import { accessSummary, importOf } from "./active-site.ts";
 import { ActiveSitePanel } from "./ActiveSitePanel.tsx";
@@ -401,4 +403,36 @@ it("keeps an ordinary export in progress until the download arrives", async () =
   await userEvent.click(screen.getByRole("button", { name: "Export .json" }));
   expect.soft(holdCount()).toBeGreaterThan(before);
   expect((screen.getByRole("button", { name: /Import .json/ }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("shows who approved a hook, and ends or starts it by its name", async () => {
+  const target = { kind: "external", urlStore: { storeId: "vault", key: "URL" } };
+  const hooks = { contact: { target, approval: "r1" }, mail: { target, approval: "r1" }, own: { target } };
+  const { sites } = renderPanel(graphWith("view", { hooks }));
+  const at = Date.UTC(2026, 11, 24, 12);
+  const approval = { request: "r1", at, by: ["you"] as never, people: 2, ended: null };
+  const ended = { at, why: "pause" };
+  vi.spyOn(sites, "approvals").mockResolvedValue(
+    new Map<string, ActionApproval>([
+      ["hook:contact", approval],
+      ["hook:mail", { ...approval, ended }],
+    ]),
+  );
+  const op = vi.spyOn(ops, "callPluginOp").mockResolvedValue({ ok: true, data: {} } as never);
+  await section("Automation");
+  const list = screen.getByRole("region", { name: "Outgoing hooks" });
+  expect(await within(list).findByText(/Works, approved by 2 people on/)).toBeTruthy();
+  expect(within(list).getByText(/kitshn was paused\. It takes no calls\./)).toBeTruthy();
+  // The one without approvals has neither button.
+  await userEvent.click(within(list).getByRole("button", { name: "End" }));
+  expect(op).toHaveBeenLastCalledWith("card.look_end", {
+    cardId: SITE,
+    request: "r1",
+    action: "hook:contact",
+  });
+  expect(await screen.findByText("contact takes no calls any more.")).toBeTruthy();
+  op.mockResolvedValue({ ok: false, askId: "a1" } as never);
+  await userEvent.click(within(list).getByRole("button", { name: "Ask again" }));
+  expect(op).toHaveBeenLastCalledWith("site.configure", { cardId: SITE, again: "hook:mail" });
+  expect(await screen.findByRole("link", { name: /Open the request/ })).toBeTruthy();
 });

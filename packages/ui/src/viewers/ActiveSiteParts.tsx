@@ -193,6 +193,8 @@ export interface ConfigSectionProps<T, F> {
   /** Writes the record with `name` set to `entry` (null removes it) and `before` renamed. */
   readonly onSave: (name: string, entry: T | null, before: string | null) => Promise<string | null>;
   readonly addLabel?: string;
+  /** What stands under an entry. */
+  readonly below?: (name: string) => ReactNode;
 }
 
 const isProblem = (value: unknown): value is { readonly problem: string } =>
@@ -278,6 +280,7 @@ export function ConfigSection<T, F>(props: ConfigSectionProps<T, F>) {
                     <span className="as-item-name mono">{name}</span>
                     <span className="as-item-summary">{summary(entries![name]!)}</span>
                     {props.route && <span className="as-item-route mono muted">{props.route(name)}</span>}
+                    {props.below?.(name)}
                   </div>
                   {removing === name ? (
                     <div className="as-row">

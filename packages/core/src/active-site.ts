@@ -240,6 +240,10 @@ export const HookConfigSchema = Schema.Struct({
    * Each delivery checks that this Member still uses the target card and the stores, so a revoked Wire stops the hook.
    */
   grantedBy: Schema.optionalKey(Schema.String),
+  /** The request whose approvals it rests on, for what that Member does not hold alone. kitshn writes it. */
+  approval: Schema.optionalKey(Schema.String),
+  /** When somebody started it alone after approvals. A call that waits since before is not sent. kitshn writes it. */
+  since: Schema.optionalKey(Schema.Number),
 });
 export type HookConfig = typeof HookConfigSchema.Type;
 
@@ -775,6 +779,8 @@ export const InboundConfigSchema = Schema.Struct({
   rateLimit: Schema.optionalKey(RateLimitSchema),
   /** The Member whose access to the secret store the webhook borrows (`site.configure` writes it). */
   grantedBy: Schema.optionalKey(Schema.String),
+  /** As for a hook. */
+  approval: Schema.optionalKey(Schema.String),
 });
 export type InboundConfig = typeof InboundConfigSchema.Type;
 
@@ -1251,19 +1257,31 @@ export const grantReadsSecret = (
 export const isPublicCard = (graph: Graph, cardId: CardId, now: number) =>
   compileAccess(graph, cardId, now, "off").bypass;
 
+export const hookKey = (siteId: string, name: string) => `${siteId} ${name}`;
+
 /**
  * K-414: the private cards that get a hook token now: each card that a hook calls while the Member who configured it
  * still uses the card. None during any Pause, so Pause and Lockdown take every hook token out of Access.
  */
-export function hookTokenCards(graph: Graph, now: number, pauseMode: PauseMode): CardId[] {
+export function hookTokenCards(
+  graph: Graph,
+  now: number,
+  pauseMode: PauseMode,
+  /** The hooks that rest on approvals which still stand, as `hookKey` names them. */
+  approved: ReadonlySet<string>,
+): CardId[] {
   if (pauseMode !== "off") return [];
   const cards = new Set<CardId>();
   for (const site of graph.cards.values()) {
-    for (const hook of Object.values(activeConfigOf(site)?.hooks ?? {})) {
+    for (const [name, hook] of Object.entries(activeConfigOf(site)?.hooks ?? {})) {
       if (hook.target.kind !== "card") continue;
       const cardId = hook.target.cardId as CardId;
       if (cardId === site.id || !graph.cards.has(cardId) || isPublicCard(graph, cardId, now)) continue;
-      if (grantUses(graph, hook.grantedBy, cardId, HOOK_TARGET_OP, now)) cards.add(cardId);
+      const runs =
+        hook.approval === undefined
+          ? grantUses(graph, hook.grantedBy, cardId, HOOK_TARGET_OP, now)
+          : approved.has(hookKey(site.id, name));
+      if (runs) cards.add(cardId);
     }
   }
   return [...cards].sort();
@@ -1401,6 +1419,8 @@ export interface HookDispatch {
 export type HookResolution = {
   /** The Site runs on a machine, so its pages hear of the call there (`hookChanged`). */
   readonly onMachine?: true;
+  /** When the hook began to work as it does now. A call that waits since before is not sent. */
+  readonly since?: number;
 } & (
   | {
       readonly ok: true;
@@ -1422,7 +1442,7 @@ export type HookResolution = {
        * waits without spending attempts.
        */
       readonly held?: {
-        readonly targetCard: string;
+        readonly targetCard: string | null;
         readonly targetPlace: string | null;
         readonly turnstileSecret: string | null;
       };
