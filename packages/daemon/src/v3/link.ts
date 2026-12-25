@@ -529,6 +529,10 @@ export function linkListener(
         proxy: found.proxy === true,
         extraHeaders,
       });
+      // The whole body goes on as it is, and an upload to a Site must say its length.
+      const length = request.headers["content-length"];
+      if (length !== undefined && method !== "GET" && method !== "HEAD")
+        reqHeaders.push(["Content-Length", length]);
       if (found.local?.unix !== undefined) {
         const unixSocket = await connectSafeUnixSocket(found.local.unix);
         await new Promise<void>((resolveReq, rejectReq) => {
