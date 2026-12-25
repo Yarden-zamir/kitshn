@@ -10661,7 +10661,8 @@ describe("an event that runs something by itself on the approvals of several peo
     const { command, decision } = (await f.view("jo", askId!))!;
     const of = (wanted: string) =>
       decision!.lines.flatMap(({ kind, text }) => (kind === wanted ? [text] : []));
-    expect(decision!.headline).toBe('Let "github.tagged" run by itself');
+    expect(decision!.headline).toBe("Run a command for each tag");
+    expect(of("detail")).toContain("kitshn calls this event github.tagged.");
     expect(of("decides")[0]).toBe(
       'It runs each time somebody pushes a tag like "v*" to shop, as bot. Nobody is asked again, however often that is.',
     );
@@ -11627,6 +11628,10 @@ describe("an event on approvals, step by step", () => {
     expect(facts).toContain("Tries: up to 20 for each event, until one succeeds");
     expect(facts).toContain("At the same time: any number of runs");
     const lines = page.decision!.lines.map(({ text }) => text);
+    expect(page.decision!.headline).toBe('Let "deploy" run by itself');
+    expect(lines).toContain(
+      "It runs each time box wakes from sleep, as bot. Nobody is asked again, however often that is.",
+    );
     expect(lines).toContain("If every machine is offline, it runs later, when one is back.");
   });
 

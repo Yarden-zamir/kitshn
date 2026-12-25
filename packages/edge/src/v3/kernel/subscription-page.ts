@@ -10,6 +10,7 @@ import {
   DEFAULT_HANDLER_TIMEOUT_MS,
   type AskLine,
   type AskNames,
+  type EventType,
   type Graph,
   type MemberId,
   type Requirement,
@@ -59,22 +60,57 @@ const oneOf = (what: string, pattern: unknown) =>
       ? `a ${what} like ${said`${pattern}`.text}`
       : `the ${what} ${said`${pattern}`.text}`;
 
+type Match = Readonly<Record<string, unknown>>;
+/** Each event as the title names it, and in a sentence about its card. */
+const WORDS: Readonly<
+  Record<EventType, readonly [title: string, when: (of: string, match: Match) => string]>
+> = {
+  "place.login": ["each login at the machine", (of) => `somebody logs in to the desktop of ${of}`],
+  "place.wake": ["each time the machine wakes", (of) => `${of} wakes from sleep`],
+  "place.boot": ["each start of the machine", (of) => `${of} starts up`],
+  "job.ended": ["each Job that ends", (of) => `a Job of ${of} ends`],
+  "service.crashed": ["each crash of the service", (of) => `the process of ${of} ends on its own`],
+  "github.pushed": [
+    "each push",
+    (of, { branch }) => `somebody pushes to ${oneOf("branch", branch)} of ${of}`,
+  ],
+  "github.pr_synced": ["each pull request", (of) => `somebody opens or changes a pull request of ${of}`],
+  "github.tagged": ["each tag", (of, { tag }) => `somebody pushes ${oneOf("tag", tag)} to ${of}`],
+  "site.submitted": ["each new row", (of) => `somebody adds a row to ${of}`],
+  "site.uploaded": ["each new file", (of) => `somebody uploads a file to ${of}`],
+  "app.event": ["each signal of the app", (of) => `${of} sends a signal`],
+  "action.failed": ["each Action that fails", (of) => `an Action of ${of} starts to fail`],
+  "action.recovered": ["each Action that works again", (of) => `an Action of ${of} works again`],
+  "value.expiring": ["each key that expires soon", (of) => `a key of ${of} is about to expire`],
+  "value.expired": ["each key that expired", (of) => `a key of ${of} expires`],
+  "accounts.logged_out": ["each account that loses its login", (of) => `an account of ${of} loses its login`],
+  "accounts.stale": [
+    "each account that gets stale",
+    (of) => `an account of ${of} was not refreshed for too long`,
+  ],
+  "accounts.expiring": [
+    "each login that ends soon",
+    (of) => `the login of an account of ${of} is about to end`,
+  ],
+  "accounts.ready": ["each account that signs in", (of) => `an account of ${of} signs in or works again`],
+};
+/** What the sentence of an event says already. */
+const SAYS: Readonly<Partial<Record<EventType, string>>> = {
+  "github.pushed": "branch",
+  "github.tagged": "tag",
+};
+
 /** When it runs, in the words of a page. */
 function whenOf({ on, where }: SubscriptionSpec, names: AskNames): string {
-  const { branch, tag, ...others } = (where.match ?? {}) as Readonly<Record<string, unknown>>;
-  const of = typeof where.subject === "string" ? names.card(where.subject) : names.room(where.subject.room);
-  const only = Object.entries(others).map(
-    ([field, value]) => said`, only with ${field} ${String(value)}`.text,
+  const match: Match = where.match ?? {};
+  const of =
+    typeof where.subject === "string"
+      ? names.card(where.subject).text
+      : `a card in Room ${names.room(where.subject.room).text}`;
+  const only = Object.entries(match).flatMap(([field, value]) =>
+    field === SAYS[on] ? [] : [said`, only with ${field} ${String(value)}`.text],
   );
-  const event =
-    on === "github.pushed"
-      ? `each time somebody pushes to ${oneOf("branch", branch)} of ${of.text}`
-      : on === "github.tagged"
-        ? `each time somebody pushes ${oneOf("tag", tag)} to ${of.text}`
-        : on.startsWith("github.pr_")
-          ? `each time a pull request of ${of.text} opens or changes (${on})`
-          : `each time ${on} happens for ${typeof where.subject === "string" ? "" : "a card in Room "}${of.text}`;
-  return event + only.join("");
+  return `each time ${WORDS[on][1](of, match)}${only.join("")}`;
 }
 
 const times = (count: number, one: string) => (count === 1 ? `one ${one}` : `${count} ${one}s`);
@@ -126,7 +162,9 @@ export function subscriptionPage(
     found: RUNS_STAY,
     fields: [],
     restartsRun: true,
-    headline: `Let "${spec.recipe?.name ?? spec.on}" run by itself`,
+    headline: spec.recipe
+      ? `Let "${spec.recipe.name}" run by itself`
+      : `Run a command for ${WORDS[spec.on][0]}`,
     inputs: (names): AskLine[] => [
       line.decides(`It runs ${whenOf(spec, names)}, as ${as}. Nobody is asked again, however often that is.`),
       ...(places.length === 0 ? [] : [line.decides(reachesAll(machines(names), null))]),
@@ -169,6 +207,7 @@ export function subscriptionPage(
         places.length === 0 ? RUNS_STAY.lost : `${RUNS_STAY.lost} ${keyStays(who, machines(names).text)}`,
       ),
       ...(places.length === 0 ? [] : [line.detail("A machine that comes later needs approvals of its own.")]),
+      line.detail(`kitshn calls this event ${spec.on}.`),
       ENDS,
     ],
     ...(handler.kind === "command"
