@@ -1,6 +1,7 @@
 // The ops of events, subscriptions and deliveries (`eventOps` of `@kitshn/core`): the one rule, the Pause and the
 // callers that each op takes, around the engine of pubsub.ts.
 import {
+  BY_CALL,
   askBinding,
   canonicalJson,
   evaluateRule,
@@ -51,6 +52,7 @@ import {
   standsFor,
 } from "./standing.ts";
 import { standsNever, subscriptionNeeds, subscriptionPage } from "./subscription-page.ts";
+import { Unchanged } from "../plugins/contract.ts";
 import { readAllNeed } from "../plugins/stores.ts";
 import { valueKeys } from "../db/store.ts";
 import { Writer } from "./changes.ts";
@@ -61,6 +63,7 @@ import {
   commit,
   pauseModeOf,
   severalOf,
+  withPage,
   type AnyOpResult,
   type Caller,
   type OpOutcome,
@@ -249,7 +252,6 @@ export async function runEventOp(
     if (sets) {
       const change = input as EventOpInput<"subscriptions.create"> | EventOpInput<"subscriptions.update">;
       const gated = severalPeople(storage, graph, runtime.engine, caller, name, change, hash, now, plugins);
-      if (gated === "same") return done({});
       if (gated?.kind === "ask") return gated.outcome;
       if (gated?.id) approved = { id: gated.id, use: gated.use };
     }
@@ -280,7 +282,7 @@ export async function runEventOp(
 
 /**
  * What only several people can give a subscriber: they approve it once, for each run (standing.ts). Null: it needs
- * nobody, or nobody could give it, and `validate` says why. "same": it runs already, exactly like this.
+ * nobody, or nobody could give it, and `validate` says why.
  */
 function severalPeople(
   storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
@@ -301,27 +303,34 @@ function severalPeople(
     return null;
   const { asks, alone } = subscriptionNeeds(graph, caller.memberId, spec, now);
   if (alone) return null;
-  if (
-    old?.request !== undefined &&
-    canonicalJson(old.spec) === canonicalJson(spec) &&
-    approvalStands(sql, old.request, standingName(old.id))
-  )
-    return "same";
-  const several = severalOf(sql, name, graph, caller, plugins);
+  const check = () => {
+    const never = standsNever(spec);
+    if (never !== null) throw refused(never);
+    validate(sql, graph, caller.memberId, spec, now, new Set(asks.map((need) => canonicalJson(need))));
+    // It runs already, exactly like this.
+    if (
+      old?.request !== undefined &&
+      canonicalJson(old.spec) === canonicalJson(spec) &&
+      approvalStands(sql, old.request, standingName(old.id))
+    )
+      throw new Unchanged({});
+  };
+  const [event, ...needs] = asks;
+  const page = { ...subscriptionPage(sql, graph, spec, nameOf(graph, caller.memberId)), needs, check };
+  const several = withPage(
+    severalOf(sql, name, graph, caller, plugins),
+    page,
+    graph,
+    caller,
+    plugins.combined,
+  );
   const rule = evaluateRule(
     graph,
     { caller: caller.memberId, passkey: caller.passkey, requirements: asks },
     now,
   );
   if (!several || rule.verdict !== "refuse") return null;
-  const beforeAsk = () => {
-    const never = standsNever(spec);
-    if (never !== null) throw refused(never);
-    validate(sql, graph, caller.memberId, spec, now, new Set(asks.map((need) => canonicalJson(need))));
-  };
-  const who = nameOf(graph, caller.memberId);
-  const page = subscriptionPage(sql, graph, spec, who);
-  return several({ op: name, text: page.headline!, hash, requirements: asks, ...page, beforeAsk }, rule);
+  return several({ op: name, text: page.headline, hash, requirements: [event!], after: BY_CALL }, rule);
 }
 
 const done = (data: unknown): OpOutcome => ({ result: { ok: true, data }, events: [] });

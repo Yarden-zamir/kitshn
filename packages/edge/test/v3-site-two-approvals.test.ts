@@ -1,5 +1,6 @@
 // A deploy to a Site that exists already, under a share that needs two approvals: both read one request, the start uses
 // it up, and the release goes live once.
+import type { EventEngine } from "../src/v3/kernel/pubsub.ts";
 import { base64Of, concatBytes, sshString, utf8 } from "../../kitshn/src/ssh-agent.ts";
 import {
   buildGraph,
@@ -708,6 +709,12 @@ async function fixture(state: DurableObjectState) {
         else Reflect.deleteProperty(storage, "sql");
       }
       return cost().rowsRead;
+    },
+    /** kitshn hears an event, and a machine works on one. */
+    hears: (event: object) => {
+      const engine = (map as unknown as { events(): EventEngine }).events();
+      const all = { v: 1, time: Date.now(), seq: 0, causationId: null, depth: 0, source: "test", ...event };
+      return engine.publish(loadGraph(sql), all as never, Date.now(), () => !sites.gone);
     },
     pause: (on: boolean) => putMeta(sql, PAUSE_MODE_KEY, on ? "pause" : "off"),
     op,
@@ -10392,6 +10399,263 @@ describe("a terminal and other connections, for an hour", () => {
       "That user also runs kitshn there, so Kim can read the values of its apps: Shop and 1 that not everybody here sees.",
     ]);
     expect(page.found([]).lost).toContain("until an owner connects Studio again");
+  });
+});
+
+describe("an event that runs something by itself on the approvals of several people", () => {
+  const spec = {
+    on: "github.tagged",
+    where: { subject: "shop", match: { tag: "v*" } },
+    runOn: "studio",
+    handler: { kind: "command", run: "make release" },
+  };
+  const ready = (f: Fixture) => {
+    vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("dana");
+    vi.spyOn(ConnectBridge.prototype, "takesRuns").mockReturnValue(true);
+    machineOf(f);
+    const repo = { owner: "acme", name: "shop", slug: "shop", repoId: "777", defaultBranch: "main" };
+    putCard(f.sql, card("shop", { roomId: "garden", capabilities: { repo } as never }));
+    f.restart();
+    f.changed();
+  };
+  const subscribe = (f: Fixture, more: object = {}, who = "bot") =>
+    f.op(who, "subscriptions.create", { ...spec, ...more });
+  const update = (f: Fixture, subscriptionId: string, more: object = {}, who = "bot") =>
+    f.op(who, "subscriptions.update", { subscriptionId, spec: { ...spec, ...more } });
+  const approved = async (f: Fixture, more: object = {}) => {
+    const asked = await subscribe(f, more);
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await both(f, asked.askId);
+    const done = await subscribe(f, more);
+    expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+    return { id: done.data.subscriptionId as string, request: asked.askId! };
+  };
+  let tags = 0;
+  const tag = (f: Fixture, name = "v1") =>
+    f.hears({
+      id: `tag-${++tags}`,
+      type: "github.tagged",
+      subject: "shop",
+      data: { repo: "acme/shop", repoId: "777", tag: name, sha: "a".repeat(40) },
+    });
+  const claim = async (f: Fixture) => {
+    const { data } = await f.as({ verifier: "place", externalId: "box" }, "deliveries.claim", {
+      pinnedRecipes: true,
+    });
+    return data?.delivery ?? null;
+  };
+  const deliveries = (f: Fixture) =>
+    f.sql
+      .exec("SELECT state, error FROM deliveries ORDER BY created_at, id")
+      .toArray()
+      .map(({ state, error }) => (error === null ? state : `${state as string}: ${error as string}`));
+  const beat = (f: Fixture, { deliveryId, attempt }: { deliveryId: string; attempt: number }) =>
+    f.as({ verifier: "place", externalId: "box" }, "deliveries.heartbeat", { deliveryId, attempt });
+  const seen = async (f: Fixture, who = "bot") =>
+    (await f.op(who, "subscriptions.list", {})).data.subscriptions[0];
+
+  scenario("the page says what starts it, who writes its code, and where it runs", async (f) => {
+    ready(f);
+    const { askId } = await subscribe(f);
+    const { command, decision } = (await f.view("jo", askId!))!;
+    const of = (wanted: string) =>
+      decision!.lines.flatMap(({ kind, text }) => (kind === wanted ? [text] : []));
+    expect(decision!.headline).toBe('Let "github.tagged" run by itself');
+    expect(of("decides")[0]).toBe(
+      'It runs each time somebody pushes a tag like "v*" to shop, as bot. Nobody is asked again, however often that is.',
+    );
+    expect(of("decides").join()).toContain("It runs directly on box, not in a container.");
+    expect(of("differs")).toEqual(["Whoever can push to that repository writes the code that runs."]);
+    expect(of("final").join()).toContain("bot could copy the key of box");
+    expect(of("detail").join()).toContain("A machine that comes later needs approvals of its own.");
+    expect(command).toMatchObject({ argv: ["sh", "-c", "make release"] });
+    const any = await subscribe(f, { on: "github.pushed", where: { subject: "shop" } });
+    expect((await f.view("jo", any.askId!))!.decision!.lines.map(({ text }) => text).join()).toContain(
+      "pushes to any branch of shop",
+    );
+  });
+
+  scenario("approved once, it runs at each event, and the list says who approved it", async (f) => {
+    ready(f);
+    const { request } = await approved(f);
+    for (let runs = 0; runs < 3; runs++) {
+      expect(tag(f)).toEqual({ deliveries: 1, skipped: 0 });
+      const run = await claim(f);
+      expect(run).toMatchObject({ handler: { kind: "command", run: "make release" } });
+      expect((await beat(f, run)).data.status).toBe("ok");
+      const done = { deliveryId: run.deliveryId, attempt: run.attempt, outcome: { _tag: "ack" } };
+      await f.as({ verifier: "place", externalId: "box" }, "deliveries.complete", done);
+      f.advance(24 * HOUR);
+      f.sweeps();
+    }
+    expect((await seen(f, "owner")).approval).toMatchObject({
+      request,
+      by: ["jo", "owner"],
+      people: 2,
+      ended: null,
+    });
+    // The spec itself never shows the request.
+    expect(JSON.stringify((await seen(f)).spec)).not.toContain(request);
+  });
+
+  scenario("End drops what waits, says so at a new commit, and lets a run go on", async (f) => {
+    ready(f);
+    const { id } = await approved(f);
+    tag(f);
+    const run = await claim(f);
+    tag(f, "v2");
+    tag(f, "v3");
+    expect(await f.op("jo", "subscriptions.end", { subscriptionId: id })).toMatchObject({ ok: true });
+    expect((await beat(f, run)).data.status).toBe("ok");
+    tag(f, "v4");
+    const over = "dropped: Its approvals ended.";
+    expect(deliveries(f)).toEqual(["leased", over, over, over]);
+    expect(await claim(f)).toBeNull();
+    expect((await seen(f)).approval).toMatchObject({ ended: { why: "end", by: "jo" }, dropped: 2 });
+    // The same once more asks again, and what was dropped stays so.
+    const again = await update(f, id);
+    expect(again).toMatchObject(asks);
+    await both(f, again.askId);
+    expect(await update(f, id)).toMatchObject({ ok: true });
+    expect(await claim(f)).toBeNull();
+    tag(f, "v5");
+    expect(await claim(f)).not.toBeNull();
+    // It runs exactly like this, so nobody is asked.
+    expect(await update(f, id)).toMatchObject({ ok: true });
+    expect(f.requests()).toEqual(["consumed", "consumed"]);
+  });
+
+  const lost: Readonly<Record<string, readonly [(f: Fixture) => unknown, string]>> = {
+    "a Pause": [
+      async (f) => {
+        await f.op("owner", "pause.set", { paused: true });
+        await f.op("owner", "pause.set", { paused: false });
+      },
+      "pause",
+    ],
+    "an approver": [
+      (f) => {
+        f.grant("shed", "jo", { id: "jo" });
+        f.changed();
+        f.grant("garden", "jo", { id: "jo" });
+        f.changed();
+      },
+      "share",
+    ],
+  };
+  for (const [what, [end, why]] of Object.entries(lost))
+    scenario(`ends for good with ${what}, also with an ordinary share later`, async (f) => {
+      ready(f);
+      await approved(f);
+      tag(f);
+      await end(f);
+      f.grant("garden", "bot", { id: "bot-own" });
+      f.changed();
+      tag(f, "v2");
+      expect(await claim(f)).toBeNull();
+      expect((await seen(f)).approval).toMatchObject({ ended: { why } });
+      expect(deliveries(f).every((each) => String(each).startsWith("dropped"))).toBe(true);
+    });
+
+  scenario("does not start when an approver loses the share right before", async (f) => {
+    ready(f);
+    await approved(f);
+    tag(f);
+    // kitshn did not hear of the change yet.
+    f.sql.exec("DELETE FROM wires WHERE id='jo'");
+    expect(await claim(f)).toBeNull();
+    expect(deliveries(f)).toEqual(["dropped: Its approvals ended."]);
+  });
+
+  scenario("an error while kitshn checks the approvals starts nothing and ends nothing", async (f) => {
+    ready(f);
+    await approved(f);
+    tag(f);
+    const real = ProductionKitshnV3.prototype as unknown as { deployRequests(any?: "any"): object | null };
+    const orig = real.deployRequests;
+    const broken = vi.spyOn(real, "deployRequests").mockImplementation(function (this: typeof real, any) {
+      const requests = orig.call(this, any);
+      const holds = () => {
+        throw new Error("Exceeded allowed rows read");
+      };
+      return requests && { ...requests, holds };
+    });
+    for (let times = 0; times < 3; times++) expect(await claim(f)).toBeNull();
+    expect(deliveries(f)).toEqual(["pending"]);
+    broken.mockRestore();
+    expect(await claim(f)).not.toBeNull();
+  });
+
+  scenario("reads its keys at each run, and not after the approvals ended", async (f) => {
+    ready(f);
+    expect(
+      await f.op("owner", "values.set", { cardId: "tool", key: "TOKEN", value: "one", preview: false }),
+    ).toMatchObject({ ok: true });
+    const more = { on: "place.wake", where: { subject: "box" }, secrets: ["tool"] };
+    const { askId } = await subscribe(f, more);
+    expect((await f.view("jo", askId!))!.decision!.lines.map(({ text }) => text).join()).toContain(
+      "It gets every key of tool, also a new one, with what it holds then. Now: TOKEN",
+    );
+    await both(f, askId);
+    const { data } = await subscribe(f, more);
+    const wakes = () =>
+      f.hears({ id: `wake-${++tags}`, type: "place.wake", subject: "box", data: { placeId: "box" } });
+    wakes();
+    const run = await claim(f);
+    const keys = () =>
+      f.as({ verifier: "place", externalId: "box" }, "deliveries.credentials", {
+        deliveryId: run.deliveryId,
+        attempt: run.attempt,
+      });
+    expect(await keys()).toMatchObject({ ok: true, data: { secrets: { TOKEN: "one" } } });
+    await f.op("owner", "subscriptions.end", { subscriptionId: data.subscriptionId });
+    expect(await keys()).toMatchObject({ ok: false });
+  });
+
+  scenario("asks nobody for what cannot rest on approvals", async (f) => {
+    ready(f);
+    const offline = { on: "place.wake", where: { subject: "box" }, offline: true };
+    expect((await subscribe(f, offline)).error!.message).toContain("no End and no Pause reaches it");
+    const op = {
+      runOn: undefined,
+      handler: { kind: "op", op: "action.run", input: { cardId: "tool", action: "x" } },
+    };
+    expect((await subscribe(f, op)).error!.message).toContain("starts another operation of kitshn");
+    expect((await subscribe(f, { runOn: "nobody" })).ok).toBe(false);
+    f.unshare();
+    f.share(TWO, { targetKind: "card", targetId: "shop" });
+    f.changed();
+    expect((await subscribe(f)).error!.message).toContain("events.run");
+    expect(f.requests()).toEqual([]);
+  });
+
+  scenario("a machine that comes later is not covered", async (f) => {
+    ready(f);
+    putMember(f.sql, { kind: "set", id: "farm", body: { name: "Farm" } } as never);
+    addMemberEdge(f.sql, "farm", "studio");
+    await approved(f, { runOn: "farm" });
+    putCard(f.sql, card("attic", { roomId: "garden", capabilities: { place: {} } }));
+    putMember(f.sql, { kind: "leaf", id: "attic-leaf", verifier: "place", externalId: "attic", body: {} });
+    addMemberEdge(f.sql, "farm", "attic-leaf");
+    f.changed();
+    tag(f);
+    const other = await f.as({ verifier: "place", externalId: "attic" }, "deliveries.claim", {
+      pinnedRecipes: true,
+    });
+    expect(other.data.delivery).toBeNull();
+    expect(await claim(f)).not.toBeNull();
+  });
+
+  scenario("an owner subscribes as before, and it goes on after a Pause", async (f) => {
+    ready(f);
+    expect(await subscribe(f, {}, "owner")).toMatchObject({ ok: true });
+    await f.op("owner", "pause.set", { paused: true });
+    await f.op("owner", "pause.set", { paused: false });
+    tag(f);
+    expect(await claim(f)).not.toBeNull();
+    expect(await seen(f, "owner")).not.toHaveProperty("approval");
+    const { id } = await seen(f, "owner");
+    expect(await f.op("owner", "subscriptions.end", { subscriptionId: id })).toMatchObject({ ok: false });
   });
 });
 

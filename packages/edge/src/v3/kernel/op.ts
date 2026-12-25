@@ -2060,16 +2060,18 @@ export const asksNobody = (op: string, caller: Pick<Caller, "oidcRunId">) =>
   notAsked(op) !== undefined && !(isLook(op) && caller.oidcRunId !== undefined);
 type Several = NonNullable<ReturnType<typeof severalOf>>;
 /** Whoever may ask one person keeps the ordinary request, with its own lines. */
-const withPage = (
+export const withPage = (
   several: Several | null,
   page: Page | null | undefined,
-  /** Whether the people whom the caller can ask can give all of this. */
-  give: (needs: readonly Requirement[]) => boolean,
-  nameOfCard: (id: string) => string,
+  graph: Graph,
+  caller: Caller,
+  combined: PluginRun["combined"],
 ): Several | null =>
   several &&
   ((call, rule) => {
     if (rule.verdict !== "refuse" || !page) return several(call, rule);
+    /** Whether the people whom the caller can ask can give all of this. */
+    const give = (all: readonly Requirement[]) => combined?.("any")?.readers(caller.memberId, all) != null;
     const { check, needs, adds, ...own } = page;
     const said = call.inputs;
     const shown = adds
@@ -2088,10 +2090,12 @@ const withPage = (
       if (asked || !give(call.requirements)) return asked;
       // Without its page nobody may be asked, because the page says what it can do and hides what is secret.
       const missing = needs.find((need) => !give([...call.requirements, need]));
+      const card = missing && graph.cards.get(missing.targetId as CardId);
+      const machine = card && machinePlace(card) === card.id ? "the machine " : "";
       throw new OpFailure(
         "refused",
         missing
-          ? `Nobody was asked. The people who approve this cannot give what it also needs: ${missing.op} on ${nameOfCard(missing.targetId)}.`
+          ? `Nobody was asked. The people who approve this cannot give what it also needs: ${missing.op} on ${machine}${missing.targetId}.`
           : "Nobody was asked, because nobody can give all that this needs.",
       );
     } catch (error) {
@@ -2848,15 +2852,9 @@ async function runPrepared(
               ? withPage(
                   severalOf(sql, name, graph, caller, plugins),
                   combined?.page ?? forCaller,
-                  (needs) => plugins.combined?.("any")?.readers(caller.memberId, needs) != null,
-                  (id) => {
-                    const card = graph.cards.get(id as CardId);
-                    return card === undefined
-                      ? id
-                      : machinePlace(card) === card.id
-                        ? `the machine ${id}`
-                        : id;
-                  },
+                  graph,
+                  caller,
+                  plugins.combined,
                 )
               : null,
         );

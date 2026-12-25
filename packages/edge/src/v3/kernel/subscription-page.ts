@@ -6,7 +6,6 @@ import {
   namesCommit,
   said,
   spanText,
-  BY_CALL,
   DEFAULT_HANDLER_TIMEOUT_MS,
   type AskLine,
   type AskNames,
@@ -19,7 +18,7 @@ import {
 import { readAllNeed } from "../plugins/stores.ts";
 import { coversNothing } from "./command-page.ts";
 import { eventNeeds, machinesOf, runNeed, subjectTarget } from "./pubsub.ts";
-import type { SeveralCall } from "./operation-requests.ts";
+import type { Page } from "./service-page.ts";
 import { RUNS_STAY, storeDiffers } from "./standing-page.ts";
 import { keyStays, reachesAll } from "./terminal-page.ts";
 
@@ -87,14 +86,13 @@ export function subscriptionPage(
   graph: Graph,
   spec: SubscriptionSpec,
   who: string,
-): Pick<SeveralCall, "after" | "headline" | "found" | "fields" | "inputs" | "command" | "restartsRun"> {
+): Page & { readonly headline: string } {
   const { handler, secrets = [], fallback, files } = spec;
   const places = machinesOf(graph, spec);
   const machines = (names: AskNames) =>
     places.map((id) => names.card(id)).reduce((all, each) => said`${all} or ${each}`);
   const as = said`${who}`.text;
   return {
-    after: BY_CALL,
     found: RUNS_STAY,
     fields: [],
     restartsRun: true,
