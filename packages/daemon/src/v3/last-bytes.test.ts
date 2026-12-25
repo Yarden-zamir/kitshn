@@ -2,13 +2,15 @@
 // machine has to bring all of it.
 import { once } from "node:events";
 import { type IncomingMessage, get } from "node:http";
-import { type AddressInfo, connect, createServer } from "node:net";
+import { type AddressInfo, type Socket, connect, createServer } from "node:net";
+import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { LanDoors } from "./lan-doors.ts";
 import { ReachTable } from "./link.ts";
 import { serveMesh } from "./mesh.ts";
 import { bindProxy, stopProxy } from "./plugins/compose-release.ts";
+import type { Service } from "./protocol.ts";
 import { C, tempFolder, until } from "./testkit.ts";
 import { tunnelGate } from "./tunnel-gate.ts";
 
@@ -43,7 +45,7 @@ async function app(kind: Kind, size: number) {
   }).listen(0, HOST);
   await once(server, "listening");
   onTestFinished(() => void server.close());
-  return portOf(server);
+  return { kind: "port", port: portOf(server) } as const;
 }
 
 interface Way {
@@ -52,36 +54,35 @@ interface Way {
   /** Takes the access away. Whoever reaches a Compose port may use it. */
   readonly forbid?: () => unknown;
 }
-const service = (port: number) => ({ kind: "port" as const, port });
-const WAYS: Record<string, (app: number) => Promise<Way>> = {
-  async "a LAN door"(app) {
+const WAYS: Record<string, (service: Service) => Promise<Way>> = {
+  async "a LAN door"(service) {
     const port = await freePort();
-    const doors = new LanDoors({ host: HOST, log: () => {}, localService: () => service(app) });
+    const doors = new LanDoors({ host: HOST, log: () => {}, localService: () => service });
     onTestFinished(() => doors.stop());
     await doors.sync(new Map([[cardId, port]]));
     return { port, host: "app", forbid: () => doors.sync(new Map()) };
   },
-  async "a Compose port"(app) {
+  async "a Compose port"(service) {
     const [data, port] = [tempFolder(), await freePort()];
     onTestFinished(() => stopProxy(data, cardId));
-    await bindProxy(data, cardId, port, app);
+    await bindProxy(data, cardId, port, (service as { port: number }).port);
     return { port, host: "app" };
   },
-  async "the tunnel gate"(app) {
+  async "the tunnel gate"(service) {
     const [grants, access, hostname] = [new GrantTable(), new AccessTable(), "app.example.com"];
     const open = (isPublic: boolean) =>
       grants.replace([{ cardId, public: isPublic, tunnelHosts: [hostname], rows: [] } as never], "h");
     open(true);
-    const route = { plugin: "test", kind: "tunnel" as const, cardId, hostname, service: service(app) };
+    const route = { plugin: "test", kind: "tunnel" as const, cardId, hostname, service };
     const gate = await tunnelGate(grants, access, () => [route], 0);
     onTestFinished(() => gate.stop());
     return { port: gate.port, host: hostname, forbid: () => open(false) };
   },
-  async "the mesh"(app) {
+  async "the mesh"(service) {
     const port = await freePort();
     const reach = new ReachTable(() => true);
     reach.replace([{ cardId, machineId: "m1", address: "app", local: true }]);
-    const options = { reach, token: () => null, log: () => {}, localTargets: () => service(app) };
+    const options = { reach, token: () => null, log: () => {}, localTargets: () => service };
     const mesh = await serveMesh(port, options);
     onTestFinished(() => mesh.stop());
     return { port, host: `app.kitshn.localhost:${port}`, forbid: () => reach.replace([]) };
@@ -155,6 +156,40 @@ describe.skipIf(process.platform === "win32")("the last bytes of an app", () => 
       await end;
       // Only what the system had already.
       expect(seen.arrived - arrived).toBeLessThan(8 * MB);
+    },
+    15_000,
+  );
+
+  it.each(CASES.filter(({ way, kind, talks }) => way !== "a Compose port" && kind !== "HTTP" && !talks))(
+    "of a visitor who left do not reach the app through $way over $kind once the access ended",
+    async ({ way: name, kind }) => {
+      // A Mac takes 8 KiB for such a socket, and Linux about 200.
+      const size = (process.platform === "darwin" ? 80 : 300) * 1024;
+      let [arrived, slow] = [0, undefined as Socket | undefined];
+      // The socket of an app takes little by itself, so the rest waits in the daemon.
+      const path = join(tempFolder(), "s");
+      const server = createServer((socket) => {
+        slow = socket.on("error", () => {});
+        socket.once("data", () => {
+          socket.on("data", ({ length }) => (arrived += length)).pause();
+          socket.write(HEAD[kind](0) || "hello");
+        });
+      }).listen(path);
+      await once(server, "listening");
+      onTestFinished(() => void server.close());
+      for (const ends of [false, true]) {
+        const way = await WAYS[name]!({ kind: "unix", path });
+        const { socket } = await answerOf(way, kind);
+        if (kind === "TCP") await once(socket, "data");
+        arrived = 0;
+        socket.end(Buffer.alloc(size, 65));
+        await Promise.race([once(socket.resume(), "close"), Bun.sleep(500)]);
+        if (ends) await way.forbid!();
+        slow!.resume();
+        await until(() => slow!.destroyed, "the end", 3000);
+        if (ends) expect(arrived).toBeLessThan(size);
+        else expect(arrived).toBe(size);
+      }
     },
     15_000,
   );

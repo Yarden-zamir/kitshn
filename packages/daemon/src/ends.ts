@@ -14,8 +14,9 @@ const waiting = (socket: Socket) =>
 
 /**
  * Ends both sides together. A side that finished, or broke off, can still have bytes on their way, so the other one gets
- * all of them before it closes. But when this process closed a side (`destroy`), the other one closes at once. So whoever
- * takes the access away destroys the side of the visitor, and nothing waits.
+ * all of them before it closes. But when this process closed a side (`destroy`), the other one closes at once. Whoever
+ * takes the access away calls `cut`, and keeps the stream in its list until `onceOver`: a visitor who left can still have
+ * bytes on their way to the app.
  */
 export function endTogether(visitor: Socket, app: Socket, idleMs = IDLE_MS): void {
   if (pairs.get(visitor) === app) return;
@@ -37,6 +38,21 @@ export function endTogether(visitor: Socket, app: Socket, idleMs = IDLE_MS): voi
     if (from.destroyed) closed();
     else from.once("close", closed);
   }
+}
+
+/** Closes both sides at once, also when the visitor left already. */
+export function cut(visitor: Socket): void {
+  visitor.destroy();
+  pairs.get(visitor)?.destroy();
+}
+
+/** Calls `over` once the visitor and its app are gone, and no byte of the stream goes anywhere. */
+export function onceOver(visitor: Socket, over: () => void): void {
+  visitor.once("close", () => {
+    const app = pairs.get(visitor);
+    if (app === undefined || app.destroyed) over();
+    else app.once("close", over);
+  });
 }
 
 /** Closes `to` once it has what is on its way. */

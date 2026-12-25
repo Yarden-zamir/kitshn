@@ -5,6 +5,7 @@
 // lan place, `everyone` means everyone who reaches the LAN.
 import { type Server, type Socket, connect, createServer } from "node:net";
 import type { CardId } from "@kitshn/core/client";
+import { cut, onceOver } from "../ends.ts";
 import { goes, stream, listen } from "../kept.ts";
 import { connectSafeUnixSocket } from "./apphost.ts";
 import type { Until } from "./opening.ts";
@@ -46,7 +47,7 @@ interface Open {
 
 /** Closes the listener and every connection of a door, and resolves once the port is free. */
 function closeDoor(door: Open): Promise<void> {
-  for (const client of door.clients) if (!goes(client)) client.destroy();
+  for (const client of door.clients) if (!goes(client)) cut(client);
   // The callback also comes for a server that never listened (its bind failed), with an error that changes nothing.
   return new Promise((resolve) => door.server.close(() => resolve()));
 }
@@ -110,12 +111,12 @@ export class LanDoors {
         return;
       }
       clients.add(client);
-      client.on("close", () => clients.delete(client));
+      onceOver(client, () => clients.delete(client));
       this.#pipe(cardId, client, server);
     });
     const resume = async (info: DoorStream, client: Socket, upstream: Socket) => {
       clients.add(client);
-      client.on("close", () => clients.delete(client));
+      onceOver(client, () => clients.delete(client));
       const same = () =>
         info.cardId === cardId &&
         this.#options.allows?.(cardId, port) !== false &&

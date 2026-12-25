@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { type AddressInfo, type Socket, connect, createServer } from "node:net";
 import { describe, expect, it, onTestFinished } from "vitest";
-import { endTogether } from "./ends.ts";
+import { cut, endTogether, onceOver } from "./ends.ts";
 import { until } from "./v3/testkit.ts";
 
 const MB = 1_000_000;
@@ -95,6 +95,23 @@ describe("the end of two connections that carry one stream", () => {
       both[gone].inner.destroy();
       await until(() => both[other].inner.destroyed, `the end of the ${other}`, IDLE_MS / 3);
     }
+  });
+
+  it("counts until both are gone, so whoever takes the access away also stops the last bytes of a visitor", async () => {
+    const { visitor, app } = await pair();
+    let over = false;
+    onceOver(visitor.inner, () => (over = true));
+    app.outer.pause();
+    // As at a visitor who sent it all and left: it waits in the daemon.
+    for (let sent = 0; sent < LARGE; sent += 50_000) app.inner.write(Buffer.alloc(50_000, 1));
+    visitor.outer.resume().on("end", () => {});
+    visitor.outer.end();
+    await until(() => visitor.inner.destroyed, "the visitor left");
+    await Bun.sleep(50);
+    expect([app.inner.destroyed, over]).toEqual([false, false]);
+    cut(visitor.inner);
+    expect(await read(app)).toBeLessThan(LARGE / 2);
+    expect(over).toBe(true);
   });
 
   it("does not let an app send for long to a visitor that left", async () => {

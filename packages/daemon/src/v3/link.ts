@@ -19,7 +19,7 @@ import {
 } from "node:net";
 import { Readable, type Writable } from "node:stream";
 import { connect as connectTls } from "node:tls";
-import { endTogether } from "../ends.ts";
+import { cut, endTogether, onceOver } from "../ends.ts";
 import { type Lasting, Requests, goes, isLeaving, stream, listen } from "../kept.ts";
 import { connectSafeUnixSocket, safeUnixAgent } from "./apphost.ts";
 import { HOSTNAME, type Peer } from "./protocol.ts";
@@ -735,12 +735,10 @@ export function linkListener(
     };
     if (unix !== undefined || helped) sendUpgrade();
     else upstream.once(tls ? "secureConnect" : "connect", sendUpgrade);
-    const close = () => {
-      upstream.destroy();
-      client.destroy();
-    };
-    const done = watch(request, routeOf(found), close);
-    client.once("close", done);
+    onceOver(
+      client,
+      watch(request, routeOf(found), () => cut(client)),
+    );
     upstream.on("error", (error: Error) => options.log(`link: ${target.host} failed: ${errorText(error)}`));
     endTogether(client, upstream);
   };
@@ -749,12 +747,12 @@ export function linkListener(
     const { request, route, helped } = passed;
     if (helped !== undefined) options.helper?.goesOn(helped, upstream);
     clients.add(client);
-    client.once("close", () => clients.delete(client));
+    onceOver(client, () => clients.delete(client));
     await options.until?.(() => client.destroyed || leadsTo(request, route));
     if (!leadsTo(request, route)) return client.destroy();
-    client.once(
-      "close",
-      watch(request, route, () => client.destroy()),
+    onceOver(
+      client,
+      watch(request, route, () => cut(client)),
     );
     stream(listener, passed, client, upstream);
   };
@@ -781,10 +779,8 @@ export function linkListener(
     // A connection that never sends a byte holds a pipe instance for nothing.
     const quiet = setTimeout(() => socket.destroy(), LINK_FIRST_BYTE_MS);
     socket.once("data", () => clearTimeout(quiet));
-    socket.on("close", () => {
-      clearTimeout(quiet);
-      clients.delete(socket);
-    });
+    socket.on("close", () => clearTimeout(quiet));
+    onceOver(socket, () => clients.delete(socket));
     socket.on("error", () => socket.destroy());
     server.emit("connection", socket);
   });
@@ -798,7 +794,7 @@ export function linkListener(
   const stop = () => {
     offReach();
     offGrants?.();
-    for (const socket of clients) if (!goes(socket)) socket.destroy();
+    for (const socket of clients) if (!goes(socket)) cut(socket);
     clients.clear();
     if (!isLeaving()) {
       server.closeAllConnections?.();
