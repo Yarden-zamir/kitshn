@@ -11509,6 +11509,52 @@ describe("an event on approvals, step by step", () => {
       expect(await claim(f)).toMatchObject({ handler: { revision: B } });
     });
 
+    scenario("the first line says what is new since the last approvals", async (f) => {
+      ready(f);
+      const news = async (specs: readonly object[]) => {
+        const { askId, error } = await replace(f, specs);
+        expect(askId, JSON.stringify(error)).toBeDefined();
+        const lines = (await f.view("jo", askId!))!.decision!.lines.flatMap(({ kind, text }) =>
+          kind === "decides" ? [text] : [],
+        );
+        return lines.slice(
+          0,
+          lines.findIndex((text) => /start by themselves|It runs each time/.test(text)),
+        );
+      };
+      const first = [fn("check"), fn("lint"), fn("docs")];
+      expect(await news(first)).toEqual([]);
+      await deployed(f, first);
+      expect(await news([fn("check", B), fn("lint", B), fn("docs", B)])).toEqual([
+        "Only their code is new. Everything else is as the last approvals had it.",
+      ]);
+      expect(await news([fn("check", B), fn("lint"), fn("docs")])).toEqual([
+        "Only its code is new. Everything else is as the last approvals had it.",
+      ]);
+      const any = { on: "github.pushed", where: { subject: "shop" } };
+      expect(
+        await news([fn("check", B, any), fn("lint", B, { timeout: HOUR }), fn("docs", B), fn("release", B)]),
+      ).toEqual([
+        'New: "release".',
+        'Changed: "check", when it starts.',
+        'Changed: "lint", how it runs.',
+        "The others have only new code.",
+      ]);
+    });
+
+    scenario("a machine that joined the label is no news of the code only", async (f) => {
+      ready(f);
+      putMember(f.sql, { kind: "set", id: "farm", body: { name: "Farm" } } as never);
+      addMemberEdge(f.sql, "farm", "studio");
+      f.changed();
+      const all = (revision: string) => [fn("check", revision, { runOn: "farm" })];
+      await deployed(f, all(A));
+      attic(f);
+      const { askId } = await replace(f, all(B));
+      const texts = (await f.view("jo", askId!))!.decision!.lines.map(({ text }) => text);
+      expect(texts).toContain('Changed: "check", what it can reach.');
+    });
+
     scenario("what does not change keeps its approvals, and a removal asks nobody", async (f) => {
       ready(f);
       const lint = { ...fn("lint"), handler: { kind: "command", run: "make lint" } };

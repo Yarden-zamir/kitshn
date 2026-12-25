@@ -153,6 +153,63 @@ const ENDS = line.detail(
 export interface Entry {
   readonly spec: SubscriptionSpec;
   readonly tells: boolean;
+  readonly asks: readonly Requirement[];
+  /** What people approved the last time under this name. null: nobody read about it yet. */
+  readonly before: { readonly spec: SubscriptionSpec; readonly needs: ReadonlySet<string> } | null;
+}
+
+const PARTS: Readonly<Record<string, readonly (keyof SubscriptionSpec)[]>> = {
+  "when it starts": ["on", "where"],
+  "its machines": ["runOn"],
+  "its keys": ["secrets"],
+  "its files": ["files"],
+  "its workflow at GitHub": ["fallback"],
+};
+/** What is not as people approved it the last time, besides the commit of a function. */
+function changedParts({ spec, asks, before }: Entry): string[] {
+  if (before === null) return [];
+  const differ = (one: unknown, other: unknown) =>
+    canonicalJson(one ?? null) !== canonicalJson(other ?? null);
+  const code = ({ handler }: SubscriptionSpec) => ({ ...handler, revision: null });
+  const named = Object.entries(PARTS).flatMap(([part, keys]) =>
+    keys.some((key) => differ(spec[key], before.spec[key])) ? [part] : [],
+  );
+  const known = new Set<string>([...Object.values(PARTS).flat(), "handler", "recipe"]);
+  const rest = (each: SubscriptionSpec) =>
+    Object.fromEntries(Object.entries(each).filter(([key]) => !known.has(key)));
+  const parts = [
+    ...named,
+    ...(differ(code(spec), code(before.spec))
+      ? [spec.handler.kind === "command" ? "its command" : "its function"]
+      : []),
+    ...(differ(rest(spec), rest(before.spec)) ? ["how it runs"] : []),
+  ];
+  // A label can name another machine by now, although nobody changed the recipe.
+  const more = asks.some((need) => !before.needs.has(canonicalJson(need)));
+  return parts.length === 0 && more ? ["what it can reach"] : parts;
+}
+
+/** What is new since the last approvals, before everything else: people see this page with each deploy. */
+function newsOf(all: readonly Entry[]): string[] {
+  if (all.every(({ before }) => before === null)) return [];
+  const news = all.map((entry) => ({ entry, parts: changedParts(entry) }));
+  const revision = ({ handler }: SubscriptionSpec) =>
+    handler.kind === "recipe" ? handler.revision : undefined;
+  const fresh = news.filter(({ entry }) => entry.before === null);
+  const changed = news.filter(({ parts }) => parts.length > 0);
+  const rest = news.length - fresh.length - changed.length;
+  const code = news.some(({ entry: { spec, before } }) => before && revision(spec) !== revision(before.spec));
+  if (fresh.length + changed.length === 0)
+    return [
+      code
+        ? `Only ${all.length === 1 ? "its" : "their"} code is new. Everything else is as the last approvals had it.`
+        : "Nothing is new. It ran like this before.",
+    ];
+  return [
+    ...(fresh.length === 0 ? [] : [`New: ${listed(fresh.map(({ entry }) => nameIn(entry)))}.`]),
+    ...changed.map(({ entry, parts }) => `Changed: ${nameIn(entry)}, ${listed(parts)}.`),
+    ...(rest === 0 ? [] : [code ? "The others have only new code." : "The others are as before."]),
+  ];
 }
 const nameIn = ({ spec }: Entry) => JSON.stringify(spec.recipe?.name ?? spec.on);
 
@@ -231,6 +288,7 @@ export function subscriptionPage(
       const differs = (...group: Parameters<typeof decides>) => together(all, ...group).map(line.differs);
       const reached = [...new Set(all.flatMap(({ spec }) => placesOf(spec)))];
       return [
+        ...newsOf(all).map(line.decides),
         ...(one === null
           ? [
               line.decides(

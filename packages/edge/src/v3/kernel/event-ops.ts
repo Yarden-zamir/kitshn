@@ -321,6 +321,8 @@ export async function runEventOp(
 interface Change {
   readonly old: Subscription | null;
   readonly spec: SubscriptionSpec;
+  /** The one of this name from before, also when a new one takes its place because its event is another one. */
+  readonly was?: Subscription | undefined;
 }
 /** What several people approved for a call, and for which subscriptions of it. */
 interface Given {
@@ -377,12 +379,16 @@ function changesOf(
     return steps.flatMap((step) =>
       step.kind === "delete"
         ? []
-        : [{ spec: step.spec, old: step.kind === "update" ? mine.find(({ id }) => id === step.id)! : null }],
+        : [step.kind === "create" ? undefined : mine.find(({ id }) => id === step.id)].map((was) => ({
+            spec: step.spec,
+            old: step.kind === "update" ? was! : null,
+            was,
+          })),
     );
   }
   if (!("subscriptionId" in input)) return [{ old: null, spec: input }];
   const old = engine.subscription(input.subscriptionId);
-  return old?.owner === caller.memberId ? [{ old, spec: input.spec }] : null;
+  return old?.owner === caller.memberId ? [{ old, spec: input.spec, was: old }] : null;
 }
 
 /** Whether somebody ended this one, and the deploy brings nothing else than the next commit. Then it stays ended. */
@@ -420,7 +426,11 @@ function severalPeople(
     const { asks, alone } = subscriptionNeeds(graph, caller.memberId, change.spec, now);
     if (alone) return [];
     const tells = tellsCommit(graph, caller.memberId, change.spec, asks, now, combined);
-    return [{ ...change, asks: typeof tells === "object" ? [...asks, tells] : asks, tells: tells !== false }];
+    const needs = typeof tells === "object" ? [...asks, tells] : asks;
+    const { was } = change;
+    // Nobody read about one that rests on no approvals.
+    const before = was?.request === undefined ? null : { spec: was.spec, needs: approvedOf(sql, was) };
+    return [{ ...change, asks: needs, tells: tells !== false, before }];
   });
   const gives = (needs: readonly Requirement[]) => combined.readers(caller.memberId, needs) !== null;
   if (entries.length === 0) return null;
