@@ -94,6 +94,9 @@ import {
   type Subscription,
 } from "./pubsub.ts";
 
+/** What a machine reads as the subscriber before a run. Nothing else runs on the approvals of a subscription. */
+export type SubscriberRead = "secrets.inject" | "github.mint_token";
+
 /** The engine of the Durable Object and the live state of its machines. Without it, the event ops are unknown. */
 export interface EventRuntime {
   readonly engine: EventEngine;
@@ -107,13 +110,9 @@ export interface EventRuntime {
   /** What a run printed, for the check of its commit. No table holds it. */
   readonly onPrinted?: (deliveryId: string, printed: Printed | null) => void;
   /** Runs one op as another Member (`subscriberCaller`), for `deliveries.credentials`. Without it, that op refuses. */
-  readonly runAs?: (
-    memberId: MemberId,
-    op: string,
-    input: unknown,
-    /** Several people approved this read with the subscription, and the caller checked that. */
-    covered?: boolean,
-  ) => Promise<OpOutcome>;
+  readonly runAs?: (memberId: MemberId, op: SubscriberRead, input: unknown) => Promise<OpOutcome>;
+  /** The same without the ordinary rule: several people approved it with the subscription, and the caller checked that. */
+  readonly runCovered?: NonNullable<EventRuntime["runAs"]>;
 }
 
 /**
@@ -339,11 +338,10 @@ const done = (data: unknown): OpOutcome => ({ result: { ok: true, data }, events
 async function asSubscriber(
   runAs: NonNullable<EventRuntime["runAs"]>,
   owner: MemberId,
-  op: string,
+  op: SubscriberRead,
   input: Readonly<Record<string, unknown>> & { readonly cardId: CardId },
-  covered: boolean,
 ): Promise<unknown> {
-  const { result } = await runAs(owner, op, input, covered);
+  const { result } = await runAs(owner, op, input);
   if (result.ok) return result.data;
   if ("askId" in result || result.error.code === "approval")
     throw refused(`The subscriber cannot run ${op} on ${input.cardId}: ${NEEDS_ASK}`);
@@ -361,7 +359,7 @@ async function asSubscriber(
 async function credentials(
   sql: SqlStorage,
   graph: Graph,
-  { engine, runAs }: EventRuntime,
+  { engine, runAs: ordinary, runCovered }: EventRuntime,
   caller: Caller,
   lease: EventOpInput<"deliveries.credentials">,
   now: number,
@@ -391,7 +389,7 @@ async function credentials(
         throw refused(`Refused: ${APPROVALS_ENDED}`);
     }
   };
-  const covered = held.sub.request !== undefined;
+  const runAs = held.sub.request === undefined ? ordinary : runCovered;
   mayRun(graph, held, now);
   const event = JSON.parse(held.row.event) as EventEnvelope;
   if (runAs === undefined)
@@ -400,7 +398,7 @@ async function credentials(
   const secretKeys = new Set<string>();
   // In order: a later card wins a key that two give, and with it whether the key is a secret.
   for (const cardId of lease.release === true ? [] : (spec.secrets ?? [])) {
-    const data = (await asSubscriber(runAs, owner, "secrets.inject", { cardId, keys: null }, covered)) as {
+    const data = (await asSubscriber(runAs, owner, "secrets.inject", { cardId, keys: null })) as {
       readonly values: Readonly<Record<string, string>>;
       readonly secretKeys: readonly string[];
     };
@@ -412,13 +410,7 @@ async function credentials(
   }
   const access = async (cardId: CardId) => {
     const permission = lease.release === true ? "release" : "read";
-    const token = (await asSubscriber(
-      runAs,
-      owner,
-      "github.mint_token",
-      { cardId, permission },
-      covered,
-    )) as {
+    const token = (await asSubscriber(runAs, owner, "github.mint_token", { cardId, permission })) as {
       readonly token: string;
       readonly expiresAt: string;
       readonly defaultBranch: string;

@@ -219,7 +219,7 @@ import { isStatsOp, seesCard } from "./stats.ts";
 import { nextCheck, runsOfChecks, tellGitHub } from "./commit-checks.ts";
 import { EventEngine, EventError, LEASE_MS, type EndedDelivery } from "./pubsub.ts";
 import { eventInput } from "@kitshn/core/subscription-rules";
-import { isMachineEventOp, opHandlerOutcome, subscriberCaller } from "./event-ops.ts";
+import { isMachineEventOp, opHandlerOutcome, subscriberCaller, type SubscriberRead } from "./event-ops.ts";
 import { lookEnds, looksToEnd } from "./looks.ts";
 import { endLostStanding } from "./standing.ts";
 import { prunePasses, redeemPass, type StoreEnv, provenBy } from "./passes.ts";
@@ -6595,7 +6595,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** A read of a subscriber that several people approved with the subscription. The caller of this checked that. */
-  private async coveredOp(memberId: MemberId, name: string, input: unknown): Promise<OpOutcome> {
+  private async coveredOp(memberId: MemberId, name: SubscriberRead, input: unknown): Promise<OpOutcome> {
     try {
       const registry = this.registry();
       const caller = { memberId, passkey: false, preview: false };
@@ -6698,10 +6698,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         onRecipeCapability: (placeId, pinnedRecipes) => {
           if (bridge?.setPinnedRecipes(placeId, pinnedRecipes)) recipeCapabilityDropped = true;
         },
-        runAs: (memberId, op, opInput, covered) =>
-          covered
-            ? this.coveredOp(memberId, op, opInput)
-            : this.internalOp(subscriberCaller(memberId), op, opInput),
+        runAs: (memberId, op, opInput) => this.internalOp(subscriberCaller(memberId), op, opInput),
+        runCovered: (memberId, op, opInput) => this.coveredOp(memberId, op, opInput),
       },
       joinsMachines: this.accountApi() !== null,
       zones: this.effectiveZones(),

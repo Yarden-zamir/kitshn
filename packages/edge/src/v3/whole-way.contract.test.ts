@@ -550,7 +550,7 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
 
   describe("a terminal that two people approve", () => {
     /** Who approves together, and who asks. */
-    const people = { ana: "", kim: "", bob: "" };
+    const people = { ana: "", kim: "", bob: "", box: "" };
     const logins = new Map<string, Record<string, string>>();
     /** What the page of kitshn sends for a person, with one login for all of it. */
     async function send(email: string, route: string, body: object): Promise<any> {
@@ -663,6 +663,7 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       const { viewer, members } = await get("/api/state");
       people.ana = viewer;
       people.bob = (Object.values(members) as any[]).find(({ externalId }) => externalId === BOB).id;
+      people.box = (Object.values(members) as any[]).find(({ externalId }) => externalId === placeId).id;
       expect(await op("identity.set", { enabled: true }, ANA, true)).toMatchObject({
         state: "starting",
         blockers: [],
@@ -974,13 +975,11 @@ export default defineApps({
         await sleep(2000);
         expect(ran(), log).toBe(2);
         // The end of a Job starts a command on the machine, until End.
-        const { members } = await get("/api/state");
-        const runOn = (Object.values(members) as any[]).find(({ externalId }) => externalId === placeId).id;
         const heard = () => existsSync(join(home, "heard"));
         const spec = {
           on: "job.ended",
           where: { subject: placeId },
-          runOn,
+          runOn: people.box,
           handler: { kind: "command", run: `touch ${join(home, "heard")}` },
         };
         const { id: again } = await approvedCall("actions.configure", {
