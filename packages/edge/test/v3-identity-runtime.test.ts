@@ -1413,7 +1413,7 @@ scenario(
 );
 
 scenario(
-  "signed Access rotation keeps sharing approval, resets verification and preserves private recovery",
+  "a renewed sign-in keeps the approval and the verification that it began, and private recovery",
   async ({ login, admin, sql, snapshot }) => {
     putWire(sql, { ...owner, id: "read", who: "jo", ops: ["state.read"] });
     putWire(sql, {
@@ -1463,9 +1463,9 @@ scenario(
       ),
     };
     const post = (path: string, body: unknown) => jo.post(path, body, rotated);
-    expect(await (await post("sharing/status", { requestId })).json()).toMatchObject({
+    expect(await (await post("sharing/status", { requestId })).json()).toEqual({
       state: "pending",
-      resume: true,
+      parent: first.parent,
     });
     putCard(sql, card("unrelated"));
     expect(await admin.inbox(first.parent)).toMatchObject([{ state: "pending" }]);
@@ -1474,22 +1474,11 @@ scenario(
     });
     const retry = await (await post("sharing/commit", review)).json<{ parent: string }>();
     expect(retry.parent).toBe(first.parent);
-    expect(
-      (
-        await jo.post("/op/passkey/identity/respond", {
-          response: old,
-          purpose: "access",
-          nonce: oldChallenge.nonce,
-        })
-      ).status,
-    ).toBe(409);
-    const fresh = await active.action(first.parent, "verify");
-    expect(fresh.nonce).not.toBe(old.nonce);
-    const challenge = { purpose: "access", response: fresh };
-    const { nonce } = await (await active.post("challenge", challenge)).json<{ nonce: string }>();
-    expect(await (await active.post("/op/passkey/identity/respond", { ...challenge, nonce })).json()).toEqual(
-      { accepted: true },
-    );
+    // Another device confirms for the login that asked, with what it began before the renewal.
+    const verified = { response: old, purpose: "access", nonce: oldChallenge.nonce };
+    expect(await (await active.post("/op/passkey/identity/respond", verified)).json()).toEqual({
+      accepted: true,
+    });
     expect(await (await post("sharing/commit", review)).json()).toEqual({ state: "committed" });
     expect(await (await post("sharing/commit", review)).json()).toEqual({ state: "committed" });
     const renewed = await accessToken(

@@ -113,9 +113,7 @@ function byHandle(s: Sessions, handle: string) {
 export async function operationSession(request: Request, runtime: Transport, member: string) {
   const { token, handle } = credentials(request, runtime.sessions);
   allow(handle, { reason: "signed-out" });
-  const { session } = await runtime.sessions.authenticate(token, handle, (old, next) =>
-    runtime.requests?.rotate?.(old, next),
-  );
+  const { session } = await runtime.sessions.authenticate(token, handle);
   allow(session.member === member, { reason: "another-account" });
   return session;
 }
@@ -328,8 +326,7 @@ export async function identityHttp(
       await s.passkey(token, actor.id);
     } else {
       actor = (
-        await s.authenticate(token, client.handle, (old, next) => {
-          requests?.rotate?.(old, next);
+        await s.authenticate(token, client.handle, () => {
           changed();
         })
       ).session;

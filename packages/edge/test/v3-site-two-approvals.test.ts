@@ -7470,6 +7470,8 @@ describe("a terminal and other connections, for an hour", () => {
         },
       );
       expect(await verified.json()).toMatchObject({ accepted: true });
+      // Cloudflare renews the sign-in in between: a new token, and the same login.
+      f.advance(1500);
       const first = await call(id);
       expect(first, JSON.stringify(first)).toMatchObject({ ok: true });
       const [next, what] = goOn?.(first) ?? [op, input];

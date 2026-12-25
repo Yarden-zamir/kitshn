@@ -223,7 +223,7 @@ export class Sessions {
   async authenticate(
     token: string,
     handle?: string,
-    onRotate?: (oldId: string, next: Session) => undefined,
+    onRenew?: (session: Session) => undefined,
     name = "Unknown device",
   ) {
     const verified = await this.verify(token, false);
@@ -252,9 +252,11 @@ export class Sessions {
           { reason: "signed-out" },
         );
         if (old.device) this.key(old, old.device);
-        this.sql.exec("UPDATE auth_sessions SET active=0 WHERE id=?", old.id);
+        // Cloudflare renewed the sign-in. The login stays the same one, with what it verified and answered. Only the
+        // row that remembers the retired assertion gets another id.
+        this.sql.exec("UPDATE auth_sessions SET active=0,id=? WHERE id=?", randomId(), old.id);
       } else steady(!old);
-      const id = randomId();
+      const id = old?.id ?? randomId();
       this.sql.exec(
         `INSERT INTO auth_sessions(id,handle_hash,digest,member,email,authority,issued,expires,device,active,name)
         VALUES(?,?,?,?,?,?,?,?,?,1,?)`,
@@ -270,7 +272,7 @@ export class Sessions {
         old?.name ?? name,
       );
       const session = publicSession(this.live(id));
-      if (old) steady(onRotate?.(old.id, session) === undefined);
+      if (old) steady(onRenew?.(session) === undefined);
       return { session, handle: handle === undefined ? secret : null };
     });
   }
