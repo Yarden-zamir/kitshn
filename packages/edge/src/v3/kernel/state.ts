@@ -1,4 +1,7 @@
 // The read snapshot of the map UI (`GET /api/state`) and its layout write (`PUT /api/layout`).
+import { identitySnapshot } from "../db/identity-store.ts";
+import { policyMap } from "../sharing/map.ts";
+import { loadGraph } from "./graph.ts";
 import { placements, releaseRows } from "./workload-placement.ts";
 import {
   KERNEL_SETS,
@@ -131,6 +134,14 @@ export function seesTarget(graph: Graph, viewer: MemberId, target: Target, now: 
   return effectiveAudience(graph, target, now).grants.some((grant) => leaves.has(grant.leafId));
 }
 
+/** Whom this Member sees on the map. */
+export const seenMembers = (sql: SqlStorage, viewer: MemberId, now: number): ReadonlySet<string> =>
+  new Set(
+    (store.identityEnabled(sql)
+      ? policyMap(identitySnapshot(sql), viewer, now).visible
+      : visibleGraph(loadGraph(sql), viewer, now)
+    ).members.map(({ id }) => id),
+  );
 /**
  * The part of the graph that a viewer who does not read the whole map reaches, from `effectiveAudience` (pillar 2):
  * - cards and Rooms that a Wire gives the viewer or `everyone`, with the Room (and parent Room) of each such card;

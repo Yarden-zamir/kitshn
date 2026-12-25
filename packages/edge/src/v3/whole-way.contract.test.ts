@@ -550,7 +550,7 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
 
   describe("a terminal that two people approve", () => {
     /** Who approves together, and who asks. */
-    const people = { ana: "", kim: "", bob: "" };
+    const people = { ana: "", kim: "", bob: "", box: "" };
     const logins = new Map<string, Record<string, string>>();
     /** What the page of kitshn sends for a person, with one login for all of it. */
     async function send(email: string, route: string, body: object): Promise<any> {
@@ -663,6 +663,7 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       const { viewer, members } = await get("/api/state");
       people.ana = viewer;
       people.bob = (Object.values(members) as any[]).find(({ externalId }) => externalId === BOB).id;
+      people.box = (Object.values(members) as any[]).find(({ externalId }) => externalId === placeId).id;
       expect(await op("identity.set", { enabled: true }, ANA, true)).toMatchObject({
         state: "starting",
         blockers: [],
@@ -973,6 +974,32 @@ export default defineApps({
         await call();
         await sleep(2000);
         expect(ran(), log).toBe(2);
+        // The end of a Job starts a command on the machine, until End.
+        const heard = () => existsSync(join(home, "heard"));
+        const spec = {
+          on: "job.ended",
+          where: { subject: placeId },
+          runOn: people.box,
+          handler: { kind: "command", run: `touch ${join(home, "heard")}` },
+        };
+        const { id: again } = await approvedCall("actions.configure", {
+          cardId: placeId,
+          actions: { hook: { ...actions.hook, title: "Hook again" } },
+        });
+        const { data: sub } = await approvedCall("subscriptions.create", spec);
+        const next = await op("actions.webhook_token", { cardId: placeId, action: "hook" });
+        const once = () =>
+          cloudflare.visit(next.path, { method: "POST", headers: { authorization: `Bearer ${next.token}` } });
+        await once();
+        await until("what the end of the Job starts", () => heard() || null);
+        await op("subscriptions.end", { subscriptionId: sub.subscriptionId }, KIM);
+        rmSync(join(home, "heard"));
+        await once();
+        await until("the fourth run", () => ran() === 4 || null);
+        await sleep(2000);
+        expect(heard(), log).toBe(false);
+        await op("subscriptions.delete", { subscriptionId: sub.subscriptionId });
+        expect(again).not.toBe(request);
       });
       await op("actions.configure", { cardId: placeId, actions: null });
     });

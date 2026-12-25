@@ -37,7 +37,7 @@ import { inputsOf } from "../kernel/ask-names.ts";
 import { nameOf } from "../kernel/graph.ts";
 import { NO_CHANGE } from "../kernel/op.ts";
 import { standingPage } from "../kernel/standing-page.ts";
-import { standsFor } from "../kernel/standing.ts";
+import { approvalSeen, standsFor } from "../kernel/standing.ts";
 import { addedAction, allActions, startedAgain } from "./action-shows.ts";
 import { CardIdSchema, PluginError, Unchanged, callOp, onCard, type Plugin } from "./contract.ts";
 
@@ -334,16 +334,11 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
             throw new PluginError("not-found", `No card ${input.cardId}.`);
           const seen = config.seen(context.caller.memberId);
           return {
-            schedules: config.schedules(input.cardId).map((view) => {
-              if (view.approval === null) return view;
-              const { by, ended } = view.approval;
-              const shown =
-                ended?.by !== undefined && !seen.has(ended.by) ? { at: ended.at, why: ended.why } : ended;
-              return {
-                ...view,
-                approval: { ...view.approval, by: by.filter((id) => seen.has(id)), ended: shown },
-              };
-            }),
+            schedules: config
+              .schedules(input.cardId)
+              .map((view) =>
+                view.approval === null ? view : { ...view, approval: approvalSeen(view.approval, seen) },
+              ),
           };
         },
       }),

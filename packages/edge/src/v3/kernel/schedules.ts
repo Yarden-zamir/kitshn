@@ -61,11 +61,9 @@ import {
   approvalCovers,
   approvalStands,
   runsAlone,
-  standingBy,
-  standingEnd,
+  approvalView,
   whenOf,
-  type ApprovedAction,
-  type StandingEnd,
+  type ApprovalView,
 } from "./standing.ts";
 import { unattendedGraph } from "./unattended.ts";
 
@@ -124,15 +122,7 @@ export interface ScheduleView {
   /** Why the last run failed, with no secret of the card; null after a pass. */
   readonly lastError: string | null;
   /** The people who approved that it runs by itself, and how that ended. Null: it needs none. */
-  readonly approval: ScheduleApproval | null;
-}
-export interface ScheduleApproval {
-  readonly request: string;
-  readonly at: number;
-  readonly by: readonly MemberId[];
-  /** How many approved it, also those whom the reader does not see. */
-  readonly people: number;
-  readonly ended: StandingEnd | null;
+  readonly approval: ApprovalView | null;
 }
 
 /** Failures in a row that make an Action `failing`: one 401 or 403 of an `http` Action, else 2 (flap protection). */
@@ -341,7 +331,7 @@ function definerOf(graph: Graph, action: RecipeAction): MemberId | null {
 export function approvalRuns(
   sql: SqlStorage,
   graph: Graph,
-  { cardId, name, action }: ApprovedAction,
+  { cardId, name, action }: { cardId: CardId; name: string; action: RecipeAction },
   now: number,
 ): boolean {
   const card = graph.cards.get(cardId);
@@ -358,15 +348,16 @@ export function approvalRuns(
   return approvalCovers(sql, graph, caller, action.approval, name, needs, now);
 }
 /** The Actions of the map with approvals, by their request. */
-export const approvedActions = (graph: Graph): ReadonlyMap<string, readonly ApprovedAction[]> =>
-  Map.groupBy(
-    [...graph.cards.values()].flatMap((card) =>
-      Object.entries(actionsOf(card)).flatMap(([name, action]) =>
-        action.approval === undefined ? [] : [{ cardId: card.id, name, action }],
-      ),
-    ),
-    ({ action }) => action.approval!,
+export const approvedActions = (sql: SqlStorage, graph: Graph, now: number) => {
+  let unattended: Graph | undefined;
+  return [...graph.cards.values()].flatMap((card) =>
+    Object.entries(actionsOf(card)).flatMap(([name, action]) => {
+      const each = { cardId: card.id, name, action };
+      const covers = () => approvalRuns(sql, (unattended ??= unattendedGraph(sql)), each, now);
+      return action.approval === undefined ? [] : [{ request: action.approval, name, covers }];
+    }),
   );
+};
 
 /** An Action once more, as whoever set it up wrote it, with its token. It starts only on purpose. */
 export function againAction(card: CardRef, name: string, memberId: MemberId, approval?: string): Actions {
@@ -598,15 +589,10 @@ export function nextScheduleAt(sql: SqlStorage): number | null {
 export function scheduleViews(sql: SqlStorage, cardId: CardId): ScheduleView[] {
   const card = getCard(sql, cardId);
   const actions = card === null ? {} : actionsOf(card);
-  const approvalOf = (name: string): ScheduleApproval | null => {
+  // Another Member can set it up again with an ordinary share, and then it carries no request.
+  const approvalOf = (name: string) => {
     const request = Object.hasOwn(actions, name) ? actions[name]!.approval : undefined;
-    // Another Member can set it up again with an ordinary share, and then it carries no request.
-    if (request === undefined) return null;
-    const ended = standingEnd(sql, request, name);
-    const by = ended === undefined ? null : standingBy(sql, request);
-    return by === null
-      ? { request, at: 0, by: [], people: 0, ended: { at: 0, why: "copy" } }
-      : { request, ...by, people: by.by.length, ended: ended ?? null };
+    return request === undefined ? null : approvalView(sql, request, name);
   };
   return sql
     .exec<{

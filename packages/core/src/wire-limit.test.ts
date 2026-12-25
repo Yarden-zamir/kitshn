@@ -44,7 +44,7 @@ it("names only what the share covers", () => {
     "going back in time with the data of a Site",
   );
   expect(limit(TWO, { level: "view", ops: null })).toBe(
-    "With these requirements, kitshn refuses this without asking anyone: events, and the webhooks of a Site; browsing data.",
+    "With these requirements, kitshn refuses this without asking anyone: the functions of a recipe, and the webhooks of a Site; browsing data.",
   );
 });
 
@@ -108,7 +108,9 @@ it("shows the limit for events from the level that each of them needs", () => {
     ["use", "event:site.submitted"],
     ["view", "event:*"],
   ] as const)
-    expect(limit(TWO, { level, ops: [op] }), op).toContain("events, and the webhooks of a Site");
+    expect(limit(TWO, { level, ops: [op] }), op).toContain(
+      "the functions of a recipe, and the webhooks of a Site",
+    );
   expect(limit(TWO, { level: "view", ops: ["event:place.boot"] })).toBeNull();
 });
 

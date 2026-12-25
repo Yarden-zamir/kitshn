@@ -357,6 +357,14 @@ export function demoEvents(
       };
       return ok;
     },
+    async endSubscription() {
+      await wait();
+      return ok;
+    },
+    async askAgain() {
+      await wait();
+      return ok;
+    },
     async replay(deliveryId) {
       await wait();
       if (paused())

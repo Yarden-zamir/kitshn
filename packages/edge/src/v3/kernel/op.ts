@@ -786,7 +786,7 @@ const allowedWhilePaused = (call: AnyCall) =>
   (call.op === "ask.answer" && call.input.answer !== "approve") ||
   (call.op === "card.move" && call.input.toRoomId === PRIVATE_ROOM_ID);
 
-function toOpError(error: unknown): OpError {
+export function toOpError(error: unknown): OpError {
   if (error instanceof OpFailure || error instanceof PluginError || error instanceof CommandError)
     return { code: error.code, message: error.message };
   if (error instanceof OrganizeError || error instanceof CapabilityError)
@@ -2066,16 +2066,18 @@ export const asksNobody = (op: string, caller: Pick<Caller, "oidcRunId">) =>
   notAsked(op) !== undefined && !(isLook(op) && caller.oidcRunId !== undefined);
 type Several = NonNullable<ReturnType<typeof severalOf>>;
 /** Whoever may ask one person keeps the ordinary request, with its own lines. */
-const withPage = (
+export const withPage = (
   several: Several | null,
   page: Page | null | undefined,
-  /** Whether the people whom the caller can ask can give all of this. */
-  give: (needs: readonly Requirement[]) => boolean,
-  nameOfCard: (id: string) => string,
+  graph: Graph,
+  caller: Caller,
+  combined: PluginRun["combined"],
 ): Several | null =>
   several &&
   ((call, rule) => {
     if (rule.verdict !== "refuse" || !page) return several(call, rule);
+    /** Whether the people whom the caller can ask can give all of this. */
+    const give = (all: readonly Requirement[]) => combined?.("any")?.readers(caller.memberId, all) != null;
     const { check, needs, adds, ...own } = page;
     const said = call.inputs;
     const shown = adds
@@ -2096,10 +2098,13 @@ const withPage = (
       if (!SERVICE_STARTS.includes(call.op)) call.beforeAsk?.(true);
       // Without its page nobody may be asked, because the page says what it can do and hides what is secret.
       const missing = needs.find((need) => !give([...call.requirements, need]));
+      const card = missing && graph.cards.get(missing.targetId as CardId);
+      const machine = card && machinePlace(card) === card.id;
+      const hidden = machine && combined?.("any")?.sees(caller.memberId, card.id) !== true;
       throw new OpFailure(
         "refused",
         missing
-          ? `Nobody was asked. The people who approve this cannot give what it also needs: ${missing.op} on ${nameOfCard(missing.targetId)}.`
+          ? `Nobody was asked. The people who approve this cannot give what it also needs: ${missing.op} on ${hidden ? "a machine that you do not see" : `${machine ? "the machine " : ""}${missing.targetId}`}.`
           : "Nobody was asked, because nobody can give all that this needs.",
       );
     } catch (error) {
@@ -2114,7 +2119,7 @@ export function severalOf(
   op: string,
   graph: Graph,
   caller: Caller,
-  { identityRequest: login, combined, command }: PluginRun,
+  { identityRequest: login, combined, command }: Pick<PluginRun, "identityRequest" | "combined" | "command">,
 ) {
   if (command?.legacyAsk()) return null;
   if (isLook(op) && caller.oidcRunId === undefined) {
@@ -2502,8 +2507,7 @@ async function runPlugin(
 ): Promise<OpOutcome> {
   let call = plugins.registry.prepare(name, rawInput);
   const { op } = call;
-  const own = caller.subscriber ? forOwnRepo(call) : null;
-  const repoId = own === null ? null : ownRepoId(loadGraph(storage.sql), caller.memberId, own);
+  const repoId = caller.subscriber ? ownRepoOf(storage.sql, caller.memberId, call) : null;
   if (repoId !== null) {
     call = { ...call, requirements: [] };
     caller = { ...caller, ownRepoId: repoId };
@@ -2621,6 +2625,11 @@ const pluginCaller = (caller: Caller, basis: Basis = OWN_SHARES): OpContext["cal
 });
 
 /** What a subscription may do with its own repository without a share (`events/own-repo`). */
+/** The number of the repository that calls this about its own card, or null. */
+export function ownRepoOf(sql: SqlStorage, memberId: MemberId, call: PreparedCall): string | null {
+  const own = forOwnRepo(call);
+  return own === null ? null : ownRepoId(loadGraph(sql), memberId, own);
+}
 const forOwnRepo = ({ name, input }: PreparedCall): string | null =>
   isRecord(input) &&
   (name === "github.set_check_run" ||
@@ -2856,15 +2865,9 @@ async function runPrepared(
               ? withPage(
                   severalOf(sql, name, graph, caller, plugins),
                   combined?.page ?? forCaller,
-                  (needs) => plugins.combined?.("any")?.readers(caller.memberId, needs) != null,
-                  (id) => {
-                    const card = graph.cards.get(id as CardId);
-                    return card === undefined
-                      ? id
-                      : machinePlace(card) === card.id
-                        ? `the machine ${id}`
-                        : id;
-                  },
+                  graph,
+                  caller,
+                  plugins.combined,
                 )
               : null,
         );

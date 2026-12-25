@@ -182,6 +182,7 @@ export const OPERATION_LEVELS: Readonly<Record<string, Level>> = {
   "stores.set_bindings": "control",
   "subscriptions.create": "control",
   "subscriptions.delete": "control",
+  "subscriptions.end": "control",
   "subscriptions.list": "control",
   "subscriptions.replace": "control",
   "subscriptions.update": "control",

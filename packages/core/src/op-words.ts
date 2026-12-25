@@ -206,6 +206,7 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
     "changed the automatic work for events of",
   ],
   "subscriptions.replace": ["run its builds with", "changed its builds for events of"],
+  "subscriptions.end": ["stop the automatic work for events of", "stopped the automatic work for events of"],
   "subscriptions.delete": ["end the automatic work for events of", "ended the automatic work for events of"],
 };
 

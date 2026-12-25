@@ -502,6 +502,7 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
     case "subscriptions.create":
     case "subscriptions.update":
     case "subscriptions.delete":
+    case "subscriptions.end":
       // `subscriptions.<op> <id> <event> <card|room>:<id>`.
       if (parts.length === 4) {
         const [kind, ...id] = parts[3]!.split(":");
@@ -510,7 +511,8 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
           create: "Subscribed to",
           update: "Changed the subscription to",
           delete: "Deleted the subscription to",
-        }[op.slice("subscriptions.".length) as "create" | "update" | "delete"];
+          end: "Ended the subscription to",
+        }[op.slice("subscriptions.".length) as "create" | "update" | "delete" | "end"];
         return [`${verb} ${parts[2]} of `, subject];
       }
       break;

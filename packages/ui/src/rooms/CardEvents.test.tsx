@@ -19,6 +19,8 @@ function setup(cardId: string, source: EventsSource = demoEvents(noWait, NOW)) {
   const spied = {
     list: vi.fn(source.list),
     deleteSubscription: vi.fn(source.deleteSubscription),
+    endSubscription: vi.fn(source.endSubscription),
+    askAgain: vi.fn(source.askAgain),
     replay: vi.fn(source.replay),
     cancel: vi.fn(source.cancel),
   };
@@ -45,6 +47,41 @@ describe("the events of a card", () => {
       expect(canCancel({ state } as DeliveryView)).toBe(OPEN_DELIVERY_STATES.includes(state));
     expect(attemptsText({ attempt: 0, snoozes: 0 } as DeliveryView)).toBeNull();
     expect(attemptsText({ attempt: 6, snoozes: 2 } as DeliveryView)).toBe("4 attempts · 2 snoozes");
+  });
+
+  it("ends one that rests on approvals, and asks again for one that stopped", async () => {
+    const data = await demoEvents(noWait, NOW).list();
+    const [first, second, theirs] = data.subscriptions as [never, never, never] as any[];
+    const by = ["dana" as MemberId];
+    const ended = { at: NOW, why: "end" as const, by: "dana" };
+    const source = {
+      ...demoEvents(noWait, NOW),
+      list: async () => ({
+        subscriptions: [
+          { ...first, approval: { request: "r1", at: NOW, by, people: 2, ended: null } },
+          { ...second, approval: { request: "r2", at: NOW, by, people: 1, ended, dropped: 3 } },
+          { ...theirs, approval: { request: "r3", at: NOW, by, people: 1, ended } },
+        ],
+        deliveries: [],
+      }),
+    };
+    const spied = setup("riffle-gh", source);
+    const list = await screen.findByRole("list", { name: "Subscriptions" });
+    const [runs, stopped, other] = within(list).getAllByRole("listitem") as [
+      HTMLElement,
+      HTMLElement,
+      HTMLElement,
+    ];
+    expect(runs.textContent).toMatch(/Runs by itself, approved by 2 people/);
+    expect(within(runs).queryByRole("button", { name: "Delete" })).toBeNull();
+    await userEvent.click(within(runs).getByRole("button", { name: "End" }));
+    expect(spied.endSubscription).toHaveBeenCalledWith("sub-ci");
+    expect(stopped.textContent).toContain("Stopped");
+    expect(stopped.textContent).toContain("3 events that waited were dropped.");
+    expect(within(stopped).getByRole("button", { name: "Delete" })).toBeTruthy();
+    await userEvent.click(within(stopped).getByRole("button", { name: "Ask again" }));
+    expect(spied.askAgain).toHaveBeenCalledWith(expect.objectContaining({ id: "sub-pr" }));
+    expect(within(other).queryByRole("button", { name: "Ask again" })).toBeNull();
   });
 
   it("keeps the subscriptions about the card or its Room, with only the events of this card", async () => {

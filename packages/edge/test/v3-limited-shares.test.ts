@@ -151,6 +151,7 @@ const WITHOUT_SHARE: Record<string, string> = {
   "subscriptions.list": UNSEEN,
   "subscriptions.update": UNSEEN,
   "subscriptions.delete": UNSEEN,
+  "subscriptions.end": UNSEEN,
   "subscriptions.create": UNATTENDED,
   "subscriptions.replace": UNATTENDED,
   "state.readiness": "reads what the caller may see",

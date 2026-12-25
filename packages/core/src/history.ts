@@ -127,6 +127,7 @@ export const CHANGE_WORDS: Readonly<Record<string, string>> = {
   "subscriptions.create": "Subscribed to",
   "subscriptions.update": "Changed the subscription",
   "subscriptions.delete": "Deleted the subscription",
+  "subscriptions.end": "Ended a subscription",
   "sharing.update": "Updated sharing",
   "identity.trust": "Updated verification settings",
   "request.disown": "Closed a request that they did not start",
