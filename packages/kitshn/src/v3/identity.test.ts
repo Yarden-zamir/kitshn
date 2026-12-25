@@ -839,3 +839,29 @@ it("logs of a service that may not read the recipe go by the kind that its Card 
     "/op/service.logs",
   ]);
 });
+it("an agent goes on with its approvals, and never asks everybody again by itself", async () => {
+  const approved = () =>
+    Response.json({
+      ok: true,
+      data: {
+        askId: "req",
+        op: "card.look",
+        job: null,
+        used: false,
+        state: "approved",
+        expiresAt,
+        answer: { duration: "once" },
+        nextAction: { kind: "retryExact" },
+      },
+    });
+  const gone = () =>
+    Response.json(
+      { ok: false, error: { code: "approval", message: "Another window used this." } },
+      { status: 403 },
+    );
+  const f = fixture(pending, approved, approved, gone);
+  expect(await runCli(["jobs", "app", "--json"], { ...f.io, env: agent })).not.toBe(0);
+  const sent = f.calls.filter(({ path }) => path === "/op/jobs.list");
+  expect(sent.map(({ headers }) => headers.get("x-kitshn-repeat"))).toEqual([null, "1"]);
+  expect(f.err.join(" ")).toContain("Another window used this.");
+});

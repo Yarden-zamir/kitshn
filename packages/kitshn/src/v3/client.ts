@@ -4,6 +4,7 @@ import {
   INTENT_HEADER,
   LOCAL_ROUTE_HEADER,
   NO_ASK_HEADER,
+  REPEAT_HEADER,
   REQUEST_HEADER,
   REQUEST_ID,
   hasCommandReceipt,
@@ -55,6 +56,8 @@ export interface CallOptions {
   };
   /** Refuse where the call would ask for an approval, and spend none (`NO_ASK_HEADER`). */
   readonly noAsk?: true;
+  /** This call goes out again on its approvals: never ask anew (`REPEAT_HEADER`). */
+  readonly repeats?: boolean;
   /** Why the caller asks. If the call makes an Ask, the approver sees it (`INTENT_HEADER`). */
   readonly intent?: string;
 }
@@ -202,6 +205,7 @@ export function opClient(
         ...(personal ? { "Kitshn-Identity": "1" } : {}),
         [REQUEST_HEADER]: requestId,
         ...(options.noAsk ? { [NO_ASK_HEADER]: "1" } : {}),
+        ...(options.repeats ? { [REPEAT_HEADER]: "1" } : {}),
         // The WebSocket of Node takes no certificate (session.ts).
         ...(process.versions.bun ? { [LOCAL_ROUTE_HEADER]: "1" } : {}),
         ...(options.intent === undefined ? {} : { [INTENT_HEADER]: encodeURIComponent(options.intent) }),

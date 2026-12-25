@@ -200,7 +200,14 @@ function ChangeView(props: HistoryDetailProps & { item: HistoryChangeItem }) {
           <div className="history-confirm" role="group" aria-label="Confirm Undo">
             <p>Undo puts every row above back as it was before this change.</p>
             <div className="history-actions">
-              <Button variant="primary" size="sm" onClick={() => onUndo(item)}>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  setConfirming(false);
+                  onUndo(item);
+                }}
+              >
                 Confirm Undo
               </Button>
               <Button size="sm" onClick={() => setConfirming(false)}>

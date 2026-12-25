@@ -620,10 +620,15 @@ export interface AskHint {
    * the real call, so a background read (Tab completion) can neither page an approver nor spend an approval.
    */
   readonly noAsk: boolean;
+  /** `REPEAT_HEADER` of the core: use the approvals that are there, and ask nobody anew. */
+  readonly repeats?: boolean;
 }
 
 /** The refusal of a call with `NO_ASK_HEADER` that would make an Ask. */
 export const NO_ASK_MESSAGE = "This needs an approval, and nobody was asked.";
+/** The refusal of a call with `REPEAT_HEADER` whose approvals are gone. */
+export const GONE_MESSAGE =
+  "Another window used this approval, or something changed since. Nobody was asked again.";
 
 export const NO_ASK_HINT: AskHint = { intent: null, requestedDuration: "once", labels: null, noAsk: false };
 
@@ -2147,6 +2152,7 @@ export function gate(
     throw new OpFailure("refused", "No approver covers every part of this change.");
   // Before the approval lookup: a call with no Ask allowed must not spend the approval of the real call.
   if (caller.ask.noAsk) throw new OpFailure("approval", NO_ASK_MESSAGE);
+  if (caller.ask.repeats) throw new OpFailure("approval", GONE_MESSAGE);
   return askOne(
     storage,
     graph,
@@ -2404,6 +2410,7 @@ const pluginCaller = (caller: Caller, basis: Basis = OWN_SHARES): OpContext["cal
   ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),
   ...(caller.lately ? { lately: caller.lately } : {}),
   ...(caller.ask.noAsk ? { noAsk: true } : {}),
+  ...(caller.ask.repeats ? { repeats: true } : {}),
   ...(caller.oidcPr === undefined ? {} : { oidcPr: caller.oidcPr }),
   ...(caller.oidcHeadRef === undefined ? {} : { oidcHeadRef: caller.oidcHeadRef }),
   ...(caller.oidcEvent === undefined ? {} : { oidcEvent: caller.oidcEvent }),

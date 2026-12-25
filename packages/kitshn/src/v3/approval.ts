@@ -70,7 +70,8 @@ export async function runApproved<T>(
   op: string,
   answer: OpAnswer<T>,
   options: Parameters<typeof approvals>[1] & {
-    readonly send: () => Promise<OpAnswer<T>>;
+    /** `repeats`: on the approvals that are there. Otherwise the request ended, and a new one may take its place. */
+    readonly send: (repeats: boolean) => Promise<OpAnswer<T>>;
     /** Also a request of combined approvals. Without it, the caller shows its link and ends. */
     readonly combined?: boolean;
   },
@@ -86,7 +87,7 @@ export async function runApproved<T>(
       return { stopped: null, answer };
     const step = await next(op, answer.askId, answer.requestRecovery === "unavailable");
     if (step.stopped !== null) return step;
-    answer = await options.send();
+    answer = await options.send(answer.identityRequest === true && !step.again);
     if (!step.again) return { stopped: null, answer };
   }
 }

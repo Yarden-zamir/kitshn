@@ -23,6 +23,7 @@ import {
   INTENT_HEADER,
   LOCAL_ROUTE_HEADER,
   NO_ASK_HEADER,
+  REPEAT_HEADER,
   REQUEST_HEADER,
   atLeast,
   externalCapability,
@@ -99,6 +100,7 @@ const FORWARD_HEADERS: ReadonlySet<string> = new Set([
   INTENT_HEADER,
   "x-kitshn-ask-duration",
   NO_ASK_HEADER,
+  REPEAT_HEADER,
   LOCAL_ROUTE_HEADER,
 ]);
 

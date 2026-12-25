@@ -6169,3 +6169,37 @@ describe("a service or a machine whose only share needs several approvals", () =
     ]);
   });
 });
+
+describe("a call that goes out again by itself", () => {
+  const input = { cardId: "api", key: "COLOR", value: "red", preview: false };
+  const call = async (f: Fixture, id: string, repeats = false) =>
+    (
+      await f.post("bot", "/op/values.set", JSON.stringify(input), {
+        "x-kitshn-request-id": id,
+        ...(repeats ? { "x-kitshn-repeat": "1" } : {}),
+      })
+    ).json<Answer>();
+  scenario("uses the approvals once, and a second window asks nobody again", async (f) => {
+    const first = await call(f, "window-one");
+    expect((await call(f, "window-two")).askId).toBe(first.askId);
+    await both(f, first.askId);
+    expect(await call(f, "window-one", true)).toMatchObject({ ok: true });
+    expect(await call(f, "window-two", true)).toMatchObject({ ok: false, error: { code: "approval" } });
+    expect(f.requests()).toEqual(["consumed"]);
+    // A person who does it again asks again.
+    expect(await call(f, "window-three")).toMatchObject(asks);
+  });
+  scenario("finds the request that still waits", async (f) => {
+    const { askId } = await call(f, "one");
+    expect(await call(f, "two", true)).toMatchObject({ ok: false, askId });
+    expect(f.requests()).toHaveLength(1);
+  });
+  scenario("asks nobody after the share changed", async (f) => {
+    const { askId } = await call(f, "one");
+    await both(f, askId);
+    f.share([approval("owner")]);
+    f.changed();
+    expect(await call(f, "two", true)).toMatchObject({ ok: false, error: { code: "approval" } });
+    expect(f.requests()).toHaveLength(1);
+  });
+});
