@@ -1814,45 +1814,79 @@ it("has a call for each kind that can be asked", () => {
   expect(kinds.filter((kind) => !(kind in STARTS))).toEqual([]);
 });
 
-for (const [kind, { op, input, card: capabilities }] of Object.entries(STARTS))
-  for (const [mode, how] of Object.entries(MODES)) {
+const starting = Object.entries(STARTS).flatMap(([kind, start]) =>
+  Object.entries(MODES).flatMap(([mode, how]) =>
     // The Worker makes the call itself, and always waits for its end.
-    if (kind === "http Action" && mode !== "done") continue;
-    scenario(`really starts after everybody approved, once: ${kind}, ${mode}`, async (f) => {
-      const done = { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
-      const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);
-      const outside = vi.mocked(globalThis.fetch);
-      const certs = outside.getMockImplementation()!;
-      const called = vi.fn(() => new Response("ok"));
-      outside.mockImplementation(async (to, init) =>
-        String(to instanceof Request ? to.url : to).includes("bell.example.org") ? called() : certs(to, init),
-      );
-      putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
-      if (capabilities) putCard(f.sql, card("tool", { roomId: "garden", placeId: "box", capabilities }));
-      const call = () =>
-        f.op("bot", op, { ...input, ...how, ...(mode === "session" ? { key: f.thumbprint } : {}) });
-      const starts = () => sent.mock.calls.length + called.mock.calls.length;
+    kind === "http Action" && mode !== "done"
+      ? []
+      : (["two approvers", "one approver", "one approver, combined approvals off"] as const).map((who) => ({
+          ...start,
+          kind,
+          mode,
+          how,
+          who,
+        })),
+  ),
+);
+for (const { kind, op, input, card: capabilities, mode, how, who } of starting)
+  scenario(`really starts after everybody approved, once: ${kind}, ${mode}, ${who}`, async (f) => {
+    if (who === "one approver") f.share([approval("owner")]);
+    if (who === "one approver, combined approvals off") {
+      f.unshare();
+      putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
+      f.flags.enabled = false;
+      f.grant("garden", "bot", { asks: "owner" });
+    }
+    const done = { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
+    const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);
+    const outside = vi.mocked(globalThis.fetch);
+    const certs = outside.getMockImplementation()!;
+    const called = vi.fn(() => new Response("ok"));
+    outside.mockImplementation(async (to, init) =>
+      String(to instanceof Request ? to.url : to).includes("bell.example.org") ? called() : certs(to, init),
+    );
+    putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+    if (capabilities) putCard(f.sql, card("tool", { roomId: "garden", placeId: "box", capabilities }));
+    const call = () =>
+      f.op("bot", op, { ...input, ...how, ...(mode === "session" ? { key: f.thumbprint } : {}) });
+    const starts = () => sent.mock.calls.length + called.mock.calls.length;
 
-      const asked = await call();
-      expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
-      await both(f, asked.askId);
-      expect(starts()).toBe(0);
-      const answer = await call();
-      expect(answer).toMatchObject({ ok: true, data: { kind: mode } });
-      // The machine opens the Session with the command that everybody approved.
-      if (mode === "session") {
-        expect(await f.opens(answer.data)).toMatchObject({ ok: true, job: { spec: { argv: run } } });
-        expect(await f.opens(answer.data)).toMatchObject({ ok: false });
-      } else expect(starts()).toBe(1);
+    const asked = await call();
+    expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
+    // One approver answers a new request, or an Ask as before.
+    const combined = asked.identityRequest === true;
+    if (who === "two approvers") await both(f, asked.askId);
+    else if (combined) await f.approve("owner", asked.askId);
+    else {
+      const once = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+      const answer = await f.op("owner", "ask.answer", { askId: asked.askId, ...once });
+      expect(answer).toMatchObject({ ok: true });
+    }
+    if (who.endsWith("off")) expect(combined).toBe(false);
+    if (mode === "started" && !combined) {
+      // This approval starts the command itself.
+      expect(starts()).toBe(1);
+      expect((await call()).askId).not.toBe(asked.askId);
+      expect(starts()).toBe(1);
+      return;
+    }
+    expect(starts()).toBe(0);
+    const answer = await call();
+    expect(answer).toMatchObject({ ok: true, data: { kind: mode } });
+    // The machine opens the Session with the command that everybody approved.
+    if (mode === "session") {
+      expect(await f.opens(answer.data)).toMatchObject({ ok: true, job: { spec: { argv: run } } });
+      expect(await f.opens(answer.data)).toMatchObject({ ok: false });
+    } else expect(starts()).toBe(1);
+    if (combined)
       expect(await f.view("owner", asked.askId!)).toMatchObject({
         state: "consumed",
         ran: mode === "done" ? "well" : "runs",
       });
-      // Its approvals are used, so the next one asks again.
-      expect((await call()).askId).not.toBe(asked.askId);
-      expect(starts()).toBe(mode === "session" ? 0 : 1);
-    });
-  }
+    // Its approvals are used, so the next one asks again.
+    expect((await call()).askId).not.toBe(asked.askId);
+    expect(starts()).toBe(mode === "session" ? 0 : 1);
+  });
 
 scenario("a command runs once after its approvals, whether one person gives them or two", async (f) => {
   const done = { code: 0, signal: null, stdout: "ok", stderr: "", truncated: false };

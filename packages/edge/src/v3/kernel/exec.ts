@@ -560,6 +560,12 @@ export async function runExec(
       const failure = { code: "internal", message: error.message, unconfirmed: true } as const;
       return { result: { ok: false, error: failure }, events: [] };
     }
+    const code = isRecord(error) && typeof error["code"] === "string" ? error["code"] : null;
+    if (approval === null && gated?.id && error instanceof Error && code)
+      throw new OpFailure(
+        code as OpFailure["code"],
+        `${error.message.replace(/\.?$/, ".")} It did not start, and its approvals are used. The next call asks again.`,
+      );
     throw error;
   }
 }
