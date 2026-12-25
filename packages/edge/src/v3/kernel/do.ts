@@ -36,6 +36,7 @@ import {
   identityPlugin,
   identitySwitchDue,
   type IdentitySwitchSource,
+  identitySwitchedOn,
 } from "./identity-switch.ts";
 import { Copies, within } from "./copies.ts";
 import { awaitsResume, CLOSED_MESSAGE, returnedCopy, waitsForResume, type Returned } from "./closed.ts";
@@ -3246,6 +3247,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       update: (graph, viewer, placeId, now) =>
         this.connectionsFor(placeId, disconnected(), now)(graph, viewer).update,
       deployment: () => this.deployment(),
+      map: (viewer, now) =>
+        identitySwitchedOn(this.ctx.storage.sql)
+          ? policyMap(identitySnapshot(this.ctx.storage.sql), viewer, now)
+          : undefined,
       flags: () => ({
         reconcileEnabled: this.cloudflare() !== null,
         daemonUpgradeEnabled: this.bridge() !== null && this.createConnect()?.upgradeLegacy !== false,

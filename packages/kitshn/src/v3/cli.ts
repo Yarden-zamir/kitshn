@@ -28,6 +28,7 @@ import {
   type BuiltinOutput,
   type RunOnTarget,
   ASK_RECOVERY_LIMIT,
+  DRIVERS,
 } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
@@ -1762,8 +1763,15 @@ async function kindOfCard(
       if (kind) return kind;
     }
   }
-  if (!existsSync(join(dir, RECIPE_FILE)))
-    return usage(`Name the plugin of ${cardId} with --plugin, such as --plugin compose.`);
+  if (!existsSync(join(dir, RECIPE_FILE))) {
+    // A caller that may not read the recipe still sees what kind of app it is.
+    const state = await remote.readState(client).catch(() => null);
+    const look = state && remote.findCard(state, cardId)?.look;
+    const seen = Object.entries(DRIVERS).find(([driver]) => driver === look)?.[1].logs?.ops[0];
+    return (
+      seen?.split(".")[0] ?? usage(`Name the plugin of ${cardId} with --plugin, such as --plugin compose.`)
+    );
+  }
   await warnUntrusted(dir, io, await deployContext(client));
   const apps = loadRecipe(dir, io, offlineZones(io.env)).apps;
   const entry = Object.entries(apps).find(([key, app]) => cardOf(key, app) === client.card());
