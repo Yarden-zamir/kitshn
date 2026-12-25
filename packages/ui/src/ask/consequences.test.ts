@@ -190,6 +190,8 @@ describe("the inputs of a call", () => {
   it("take the place of a text that names only the access, and of no other text", () => {
     expect(titles(decided({ lines: inputs }, bare))).toEqual(["What it asks for"]);
     expect(titles(decided({ lines: [] }, bare))).toEqual(["Exactly this"]);
+    const look = { ...bare, op: "card.look", command: "look inside the card Shop for an hour" };
+    expect(titles(decided({ lines: inputs }, look))).toEqual(["What it asks for"]);
     const text = `service.apply ${"y".repeat(120)}`;
     expect(titles(decided({ lines: inputs }, { ...bare, command: text }))).toEqual([
       "Exactly this",

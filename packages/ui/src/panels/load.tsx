@@ -162,7 +162,7 @@ export function NeedsApproval({
 }) {
   const waits = asked.at === "waits";
   return (
-    <div className="panel-note panel-locked" role="status">
+    <div className="panel-note panel-locked" role={waits ? "status" : undefined}>
       <Tag tone={waits ? "info" : "warning"}>{waits ? "Waiting" : "Needs approval"}</Tag>
       <span className="grow">
         {waits

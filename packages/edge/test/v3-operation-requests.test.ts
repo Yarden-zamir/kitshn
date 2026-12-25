@@ -620,6 +620,8 @@ const PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==";
 const changes: Record<(typeof mapOperations)[number], object> = {
   "room.rename": { roomId: "garden", name: "Orchard" },
+  "card.look": { cardId: "apple", ops: ["jobs.list"] },
+  "card.look_end": { cardId: "apple", request: "r1" },
   "card.set_tags": { cardId: "apple", tags: ["archived"] },
   "card.set_data": { cardId: "apple", notes: "ripe" },
   "card.stage_icon": { cardId: "apple", contentType: "image/png", base64: PNG },
@@ -642,7 +644,10 @@ const changes: Record<(typeof mapOperations)[number], object> = {
   },
   "change.undo": {},
 };
-for (const [op, named] of mapOperations.flatMap((op) => [[op, true] as const, [op, false] as const]))
+// `card.look_end` needs the open look of somebody else ("a look inside" in v3-site-two-approvals.test.ts).
+for (const [op, named] of mapOperations
+  .filter((op) => op !== "card.look_end")
+  .flatMap((op) => [[op, true] as const, [op, false] as const]))
   test(`${op} asks both people, and runs once after both${named ? ", by its request ID" : ""}`, async (f) => {
     const { call, yes } = await twoPeople(f);
     let args = changes[op];

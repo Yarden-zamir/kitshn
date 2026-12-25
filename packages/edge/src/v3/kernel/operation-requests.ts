@@ -1,6 +1,7 @@
 import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
 import {
   EVERYONE_MEMBER_ID,
+  LOOK_MS,
   deployOperations,
   canonicalJson,
   cardTarget,
@@ -12,6 +13,7 @@ import {
   isJsonObject,
   type AskId,
   type CardId,
+  type OpenLook,
   type Graph,
   type MemberId,
   type VerificationMethod,
@@ -45,6 +47,7 @@ import { newerRun } from "./first-deploy.ts";
 import { provenBy, type Basis } from "./passes.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { hasStart } from "./starts.ts";
+import { lookOpens, openLooks } from "./looks.ts";
 import { endRestart, oweRestart, restartOf, runState, type Run } from "./run-restarts.ts";
 import {
   NO_ASK_MESSAGE,
@@ -220,6 +223,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         projection.review.op !== op ||
         projection.identity.memberId !== origin.caller ||
         !currentIdentity(s.sql, projection.identity) ||
+        !sameProof(loadGraph(s.sql), projection) ||
         (!hooks.goesOnPaused && pauseModeOf(s.sql) !== "off")
       )
         return null;
@@ -359,6 +363,7 @@ export function gateSeveral(
       ? { start: { op: call.run.op, input: call.run.input, provenBy: provenBy(graph, caller.memberId) } }
       : {}),
     ...(call.window ? { window: call.window } : {}),
+    provenBy: provenBy(graph, caller.memberId),
     // Only for a command: its page cannot say what it is for.
     ...(call.command && caller.ask?.intent ? { intent: caller.ask.intent } : {}),
   });
@@ -467,6 +472,10 @@ function explained<T>(run: () => T): T {
   }
 }
 
+/** Whether the login or the computer that asked still proves the caller. A request from before kitshn kept that goes on. */
+const sameProof = (graph: Graph, { provenBy: asked, identity }: Projection) =>
+  asked === undefined || asked === provenBy(graph, identity.memberId);
+
 /** How long the approvals of a copy let its caller read the files in it, as for values that they got (`ran`). */
 const COPY_READ_MS = 24 * 60 * 60 * 1000;
 
@@ -474,7 +483,52 @@ const COPY_READ_MS = 24 * 60 * 60 * 1000;
 export function deployRequests(hooks: OperationHooks) {
   const { sessions } = hooks;
   const requests = () => requestMaintenance(sessions, operationKernel(hooks));
+  /** Whether a used request still counts at this time. */
+  const holds = (id: string, at = sessions.now(), goesOnPaused = false) => {
+    const used = operationReference(sessions.sql, id);
+    if (!used || used.ended || (used.until !== undefined && at >= used.until)) return false;
+    return requestMaintenance(sessions, operationKernel({ ...hooks, goesOnPaused })).holds(id, at);
+  };
+  const looks = (caller: Asking, cardId: string, covers: (look: OpenLook) => boolean = () => true) => {
+    const { sql } = sessions;
+    const identity = projectIdentity(caller);
+    if (!currentIdentity(sql, identity)) return [];
+    return openLooks(sql, sessions.now()).filter(
+      (look) =>
+        look.caller === caller.memberId &&
+        look.cardId === cardId &&
+        covers(look) &&
+        canonicalJson(operationReference(sql, look.id)!.identity) === canonicalJson(identity) &&
+        holds(look.id),
+    );
+  };
   return {
+    /**
+     * Gives a look its hour, or less: it never lasts longer than a share that it rests on. Each of these ends by its
+     * time, so the first end at which the request no longer holds is the end of the look.
+     */
+    openLook(id: string) {
+      const now = sessions.now();
+      const ends = [...reviewGraph(loadGraph(sessions.sql)).wires.values()].flatMap(({ endsAt }) =>
+        endsAt !== null && endsAt > now && endsAt < now + LOOK_MS ? [endsAt] : [],
+      );
+      const until = [...new Set(ends)].sort((a, b) => a - b).find((end) => !holds(id, end)) ?? now + LOOK_MS;
+      lookOpens(sessions.sql, id, until);
+      return until;
+    },
+    /** The looks of this caller into this Card that count now. */
+    looks,
+    /** The look that covers this read now, or null. */
+    look(caller: Asking, needs: readonly Requirement[]): string | null {
+      const [first] = needs;
+      if (!first) return null;
+      const covers = ({ cardId, ops }: OpenLook) =>
+        needs.every(
+          ({ targetKind, targetId, op }) =>
+            targetKind === "card" && targetId === cardId && op !== null && ops.includes(op),
+        );
+      return looks(caller, first.targetId, covers)[0]?.id ?? null;
+    },
     prepare: () => sessions.preparePlanning(),
     gate: (caller: Asking, call: SeveralCall, command?: Command) =>
       gateSeveral({ ...hooks, login: null }, caller, call, command),
@@ -515,11 +569,10 @@ export function deployRequests(hooks: OperationHooks) {
         canonicalJson(copy.identity) === canonicalJson(projectIdentity(caller)) &&
         // The share that reached the copy must reach its files too.
         requests().readers(caller.memberId, [need], sessions.now()) !== null &&
-        requests().holds(id, sessions.now())
+        holds(id)
       );
     },
-    holds: (id: string, at = sessions.now(), goesOnPaused = false) =>
-      requestMaintenance(sessions, operationKernel({ ...hooks, goesOnPaused })).holds(id, at),
+    holds,
     confirm: (id: string) => requests().confirm(id),
     end: (id: string) => sessions.store.transactionSync(() => requests().stale(id)),
   };

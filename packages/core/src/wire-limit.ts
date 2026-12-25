@@ -1,5 +1,6 @@
 // What a Wire is not good for when only combined approvals can check its requirements. The gate, the refusal, the sharing
 // editor, the review, the guide and the test read this one list. A kind of operation works once its line leaves the list.
+import { isLook } from "./look.ts";
 import { OPERATION_LEVELS } from "./levels.generated.ts";
 import { atLeast, opPatternCovers, type Level, type Wire } from "./model.ts";
 import { ordinaryConditions, type WireConditions } from "./wire-requirements.ts";
@@ -21,6 +22,11 @@ export const NOT_ASKED: readonly {
       ssh-agent.sign service.publish service.apply jobs.stop`),
   },
   {
+    what: "the live logs of a Worker",
+    why: "Cloudflare keeps them open for hours, and nobody can close them",
+    ops: ops("cf-app.logs_live"),
+  },
+  {
     what: "previews",
     why: "a pull request starts them, and nobody waits there for an answer",
     ops: ops("deploy.preview_ensure deploy.preview_remove"),
@@ -36,11 +42,9 @@ export const NOT_ASKED: readonly {
     ops: ops("member.* device.* machine.* identity.set copies.* pause.set routes.configure place.update"),
   },
   {
-    what: "reading logs and status, browsing data, and lists of keys",
+    what: "browsing data, and lists of keys",
     why: NO_PAGE,
-    ops: ops(`state.* plugins.list diagnostics.read identity.status place.stats jobs.get jobs.list jobs.output
-      compose.stats compose.logs compose.logs_live service.status service.logs cf-app.logs cf-app.logs_live
-      stores.check stores.consumers github.resolve_repo secrets.list secrets.names deploy.context deploy.recipe_list deploy.recipe_read
+    ops: ops(`state.* plugins.list identity.status stores.check stores.consumers github.resolve_repo secrets.list secrets.names deploy.context deploy.recipe_list deploy.recipe_read
       ssh-agent.identities site.deliveries site.kv_get site.releases site.rows_list site.time
       site.uploads_stats site.visitors`),
   },
@@ -61,9 +65,17 @@ export const NOT_ASKED: readonly {
   },
 ];
 
+/** Whoever can hold a share asks for these with `card.look`, for an hour. Nobody else can ask for them. */
+const LOOK_ALONE = {
+  what: "this read",
+  why: "only a caller that can hold a share of its own can ask for it",
+};
+
 /** Why combined approvals ask nobody for this operation, or undefined when they do ask. */
-export const notAsked = (op: string) =>
-  NOT_ASKED.find((line) => line.ops.some((pattern) => opPatternCovers(pattern, op)));
+export const notAsked = (op: string): { readonly what: string; readonly why: string } | undefined =>
+  isLook(op)
+    ? LOOK_ALONE
+    : NOT_ASKED.find((line) => line.ops.some((pattern) => opPatternCovers(pattern, op)));
 
 const listed = (lines: typeof NOT_ASKED) => lines.map(({ what }) => what).join("; ");
 

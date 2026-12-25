@@ -288,6 +288,8 @@ function callEffect(snapshot: RoomsSnapshot, call: Call, newId: string): RoomsSn
     case "client.revoke":
     case "routes.configure": // Only the gateway can confirm route availability.
 
+    case "card.look":
+    case "card.look_end":
     case "command.status":
     case "ask.read":
     case "change.undo":

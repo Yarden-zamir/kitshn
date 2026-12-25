@@ -251,6 +251,7 @@ function Review(props: RequestPromptProps) {
         ? actions[row.kind].filter((action) => row.actions.includes(action))
         : [],
   }));
+  const forHour = request.op === "card.look";
   const approvals = rows.filter((row) => row.kind === "approval");
   const verifies = rows.some((row) => row.choices.includes("verify"));
   // An open request that another login of this person started, whoever has to answer it.
@@ -341,7 +342,9 @@ function Review(props: RequestPromptProps) {
         ...(request.command ? [] : [inputsOf(decision)]),
       ]}
       changes={changesOf({ ...decision, headline: sent.headline === null ? null : plain(sent.headline) })}
-      counts={approvals.some((row) => row.choices.length > 0) ? <Tag>once</Tag> : null}
+      counts={
+        approvals.some((row) => row.choices.length > 0) ? <Tag>{forHour ? "1 hour" : "once"}</Tag> : null
+      }
       progress={{
         done: approvals.filter((row) => row.answered && !row.expired).length,
         total: approvals.length,
@@ -396,7 +399,7 @@ function Review(props: RequestPromptProps) {
       }
       actions={rows.flatMap((row) =>
         row.choices.map((action) => ({
-          label: labels[action],
+          label: action === "approve" && forHour ? "Approve for an hour" : labels[action],
           variant: action === "deny" ? ("danger" as const) : ("primary" as const),
           needsReading: action !== "deny",
           disabled: disowning,

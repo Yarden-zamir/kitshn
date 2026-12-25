@@ -251,6 +251,13 @@ it("does not wait for a call that its last approval starts", async () => {
   expect(f.calls).toHaveLength(1);
   expect(f.err.join("\n")).toContain("It starts by itself after the last approval. Do not send it again.");
 });
+it("waits for the hour that opens the logs, Jobs and status, and then reads", async () => {
+  const f = fixture(pending, () => inbox({ op: "card.look", state: "ready" }), done);
+  expect(await f.run(["op", "jobs.list", '{"cardId":"app"}'])).toBe(0);
+  const other = fixture(pending, () => inbox({ op: "card.look", state: "ready" }), done);
+  expect(await other.run(["op", "room.rename", '{"roomId":"room","name":"x"}'])).not.toBe(0);
+});
+
 it("waits for an Action, whose request names the Action itself", async () => {
   const f = fixture(pending, () => inbox({ op: "action.migrate", state: "ready" }), done);
   expect(await f.run(["op", "action.run", '{"cardId":"app","action":"migrate"}'])).toBe(0);
@@ -714,4 +721,107 @@ it("resumes an already reserved sharing review after an unrelated revision chang
   expect(f.commits).toHaveLength(2);
   expect(f.commits[1]).toEqual(f.commits[0]);
   expect(f.paths).toContain("status");
+});
+
+for (const [name, args, data] of [
+  ["jobs.list", ["jobs", "app", "--json"], { jobs: [] }],
+  ["compose.logs", ["logs", "app", "--plugin", "compose"], { text: "line" }],
+  ["compose.stats", ["stats", "app", "--kind", "compose", "--json"], { cardId: "app" }],
+] as const) {
+  const answer = () => Response.json({ ok: true, data });
+  it("a login waits for a look inside, then goes on with " + name, async () => {
+    const f = fixture(pending, () => inbox({ op: "card.look", state: "ready" }), answer);
+    expect(await f.run([...args]), f.err.join(" ")).toBe(0);
+    expect(f.calls.map(({ path }) => path)).toEqual(["/op/" + name, "/api/identity/inbox", "/op/" + name]);
+    expect(f.calls.at(-1)!.headers.get("x-kitshn-request-parent")).toBe("req");
+  });
+  it("an agent waits for a look inside, then goes on with " + name, async () => {
+    const approved = () =>
+      Response.json({
+        ok: true,
+        data: {
+          askId: "req",
+          op: "card.look",
+          job: null,
+          used: false,
+          state: "approved",
+          answer: { duration: "once" },
+          expiresAt,
+          nextAction: { kind: "retryExact" },
+        },
+      });
+    const f = fixture(pending, approved, approved, answer);
+    const code = await runCli([...args], { ...f.io, env: { ...f.io.env, KITSHN_TOKEN: "service:secret" } });
+    expect(code, f.calls.map(({ path }) => path).join(" ")).toBe(0);
+  });
+  it("a login reads at once where nobody has to approve: " + name, async () => {
+    const f = fixture(answer);
+    expect(await f.run([...args]), f.err.join(" ")).toBe(0);
+    expect(f.calls.map(({ path }) => path)).toEqual(["/op/" + name]);
+  });
+}
+
+const lookDenied = () =>
+  Response.json({
+    ok: true,
+    data: {
+      askId: "req",
+      op: "card.look",
+      job: null,
+      used: false,
+      state: "denied",
+      expiresAt,
+      answer: null,
+      nextAction: { kind: "stop" },
+    },
+  });
+const agent = { KITSHN_SERVER: origin, KITSHN_TOKEN: "service:secret" };
+const jobFinished = () => Response.json({ ok: true, data: { state: "succeeded", exitCode: 0 } });
+const jobPage = () =>
+  Response.json({ ok: true, data: { out: "line", err: "", next: { out: 4, err: 0 }, done: true } });
+const followArgs = ["jobs", "logs", "app", "j1", "--follow"];
+for (const args of [
+  ["jobs", "app", "--json"],
+  ["logs", "app", "--plugin", "compose"],
+  ["stats", "app", "--kind", "compose", "--json"],
+])
+  it("stops on a denied " + args[0], async () => {
+    const f = fixture(pending, lookDenied, lookDenied);
+    const code = await runCli(args, { ...f.io, env: agent });
+    expect(code).toBe(1);
+    expect(f.out).toEqual([]);
+    expect(f.calls).toHaveLength(3);
+    expect(f.err.join(" ")).toMatch(/denied/i);
+  });
+it("jobs logs --follow stops on a denial, even if the Job succeeded", async () => {
+  const f = fixture(pending, lookDenied, lookDenied, jobFinished, () =>
+    Response.json({ ok: false, error: { code: "refused", message: "Denied" } }, { status: 403 }),
+  );
+  const written: string[] = [];
+  const code = await runCli(followArgs, {
+    ...f.io,
+    env: agent,
+    write: (bytes) => {
+      written.push(new TextDecoder().decode(bytes));
+    },
+  });
+  expect({ paths: f.calls.map((c) => c.path), written, code }).toEqual({
+    paths: ["/op/jobs.output", "/op/ask.read", "/op/ask.read"],
+    written: [],
+    code: 255,
+  });
+});
+it("jobs logs --follow limits its first read too, without an approval", async () => {
+  const f = fixture(jobPage, jobFinished);
+  const bounded: boolean[] = [];
+  const code = await runCli(followArgs, {
+    ...f.io,
+    env: agent,
+    fetch: async (url, init) => {
+      bounded.push(!!init.signal);
+      return f.io.fetch!(url, init);
+    },
+  });
+  expect(code, f.err.join(" ")).toBe(0);
+  expect(bounded).toEqual([true, true]);
 });

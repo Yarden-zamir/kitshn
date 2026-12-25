@@ -12,6 +12,7 @@ import {
   type Card,
   type CardAlerts,
   type CardId,
+  type OpenLook,
   type CardHealth,
   type CardIssue,
   type Member,
@@ -49,6 +50,8 @@ export interface KernelState {
   readonly pageStop?: { readonly id: string; readonly closesAt: number; readonly canRestart: boolean };
   /** Who approves a Wire that needs several. */
   readonly approvers?: Readonly<Record<string, readonly MemberId[]>>;
+  /** The open looks inside that the viewer has, and those into the cards that they control. */
+  readonly looks?: readonly OpenLook[];
   readonly pageClosures?: readonly { host: string; closed: boolean }[];
   /** kitshn came back from a copy, and the owner still has something to look at (`copies.returned`). */
   readonly returned?: import("@kitshn/core/client").ReturnedState;

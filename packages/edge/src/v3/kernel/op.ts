@@ -86,7 +86,10 @@ import {
   checkK105,
   covers,
   parseWireRequirements,
+  decodeExecOpInput,
   decodeOpInput,
+  decodeStatsOpInput,
+  isExecOpName,
   effectiveAudience,
   evaluateAnswer,
   evaluateRule,
@@ -101,6 +104,10 @@ import {
   kernelOps,
   kernelAskContext,
   kernelRequirements,
+  lookOps,
+  lookLevel,
+  isLook,
+  isRestrictedVerifier,
   roomTarget,
   targetKey,
   holdsGrant,
@@ -252,6 +259,7 @@ import { trustSettings } from "../db/identity-store.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { keepApprovals } from "./ask-keep.ts";
 import type { DeployRequests } from "./operation-requests.ts";
+import { lookEnds, openLooks } from "./looks.ts";
 import { provedLately } from "../identity/proof.ts";
 import { methods } from "../requests/evidence.ts";
 import {
@@ -311,6 +319,7 @@ import {
 } from "./capability-hooks.ts";
 import { OWN_SHARES, type Basis } from "./passes.ts";
 import { actionRunNeeds, actionsOf, isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
+import { decodeOr } from "./decode.ts";
 import type { HttpActionRuntime } from "./http-action.ts";
 import { isStatsOp, runStats, type StatsRuntime } from "./stats.ts";
 import { isEventOp, runEventOp, type EventRuntime } from "./event-ops.ts";
@@ -808,6 +817,15 @@ export async function runOp(
       )
         throw new OpFailure("refused", "This operation or caller does not support identity requests.");
     }
+    const look = await lookFirst(storage, caller, name, rawInput, now, plugins);
+    if (look && !look.result.ok) return look;
+    if (look) {
+      // Its approvals are used up. They let this call run now, as any later one within the hour.
+      const { parentId: _used, ...login } = identity ?? {};
+      const next = { ...plugins, ...(identity && { identityRequest: login as OperationRequest }) };
+      const outcome = await runOp(storage, caller, name, rawInput, now, next);
+      return { ...outcome, events: [...look.events, ...outcome.events] };
+    }
     const command = await prepareCommand(
       storage.sql,
       caller,
@@ -851,6 +869,107 @@ export async function runOp(
   } catch (error) {
     return { result: { ok: false, error: toOpError(error) }, events: [] };
   }
+}
+
+/**
+ * Whether this caller can ask for a look. A connected client and a proxy token have what their owner gave, and a run
+ * of a repository asks for each read by itself, so that no other run reads on its approvals.
+ */
+const mayLook = (graph: Graph, id: MemberId) => {
+  const leaf = graph.members.get(id);
+  return (
+    id !== EVERYONE_MEMBER_ID &&
+    leaf?.kind === "leaf" &&
+    leaf.verifier !== "repo" &&
+    !isRestrictedVerifier(leaf.verifier) &&
+    !oauthMember(graph, id)
+  );
+};
+
+/** What this caller reads only with several approvals, and no open look covers. Anything else keeps its own way. */
+function lookNeeds(graph: Graph, caller: Caller, card: Card, now: number, combined: DeployRequests) {
+  const open = combined.looks(caller, card.id).flatMap(({ ops }) => ops);
+  return lookOps(card).filter((op) => {
+    if (open.includes(op)) return false;
+    const requirements = [{ ...cardTarget(card.id), level: lookLevel(op), op }];
+    const rule = evaluateRule(graph, { caller: caller.memberId, passkey: true, requirements }, now);
+    return (
+      rule.verdict === "refuse" &&
+      rule.reason === "missing" &&
+      combined.readers(caller.memberId, requirements) !== null
+    );
+  });
+}
+
+/** Why this look cannot work. It asks nobody then. */
+function checkLook(
+  graph: Graph,
+  caller: Caller,
+  { cardId, ops }: OpInput<"card.look">,
+  now: number,
+  plugins: PluginRun,
+) {
+  const card = getCard(graph, cardId);
+  const none = ops.find((op) => !lookOps(card).includes(op));
+  if (none) throw invalid(`${cardTitle(card)} has nothing for ${none} to read.`);
+  const combined = plugins.combined?.();
+  if (!combined || !mayLook(graph, caller.memberId))
+    throw new OpFailure("refused", "This caller cannot ask for a look inside. Ask for each read by itself.");
+  // An open look never lengthens itself.
+  const needs = lookNeeds(graph, caller, card, now, combined);
+  const reads = ops.filter((op) => !needs.includes(op));
+  if (reads.length > 0)
+    throw invalid(`You read this without a look inside: ${reads.join(", ")}. Leave it out.`);
+}
+
+/**
+ * Whoever may read the logs, Jobs or status of a Card only with several approvals asks once for all of it, for an hour
+ * (`card.look`). null: this call needs no look, or nobody could approve one.
+ */
+async function lookFirst(
+  storage: Storage,
+  caller: Caller,
+  name: string,
+  rawInput: unknown,
+  now: number,
+  plugins: PluginRun,
+): Promise<OpOutcome | null> {
+  const cardId = isRecord(rawInput) ? rawInput["cardId"] : null;
+  if (!isLook(name) || typeof cardId !== "string") return null;
+  if (caller.plugin || caller.siteButton || caller.siteAction || caller.preview || caller.cause) return null;
+  const combined = plugins.combined?.();
+  if (!combined) return null;
+  // Until this ran, a share that needs a verification counts as not there.
+  await combined.prepare();
+  const graph = loadGraph(storage.sql);
+  const card = graph.cards.get(cardId as CardId);
+  if (!card || !mayLook(graph, caller.memberId)) return null;
+  // Whoever started a Job follows it without any share.
+  const { jobId } = rawInput as { readonly jobId?: unknown };
+  if (typeof jobId === "string" && store.getJob(storage.sql, jobId)?.caller === caller.memberId) return null;
+  const ops = lookNeeds(graph, caller, card, now, combined);
+  if (!ops.includes(name)) return null;
+  // Nobody is asked for a read that its own input stops.
+  if (isExecOpName(name)) decodeOr(() => decodeExecOpInput(name, rawInput));
+  else if (isStatsOp(name)) decodeOr(() => decodeStatsOpInput(name, rawInput));
+  else plugins.registry.prepare(name, rawInput);
+  // The request ID belongs to the call that somebody sent.
+  const { requestId: _id, ...rest } = plugins;
+  return runOp(storage, caller, "card.look", { cardId, ops }, now, { ...rest, body: null });
+}
+
+const recordLook = (sql: SqlStorage, by: MemberId, summary: string, now: number) =>
+  recordChange(sql, new Writer(sql), by, summary, now, null, "Nothing takes back what somebody read.");
+const looked = (data: object, changeId: ChangeId): OpOutcome => ({
+  result: { ok: true, data: { ...data, changeId } },
+  events: [{ event: { type: "graph.changed", changeId: null }, to: "all" }],
+});
+const lookOf = (sql: SqlStorage, { cardId, request }: OpInput<"card.look_end">, now: number) =>
+  openLooks(sql, now).find((look) => look.id === request && look.cardId === cardId);
+function endLook(sql: SqlStorage, by: MemberId, input: OpInput<"card.look_end">, now: number) {
+  if (!lookOf(sql, input, now)) throw new OpFailure("not-found", "This look inside is over already.");
+  lookEnds(sql, input.request, now);
+  return looked({}, recordLook(sql, by, `card.look_end ${input.cardId}`, now));
 }
 
 /** Whether a call decides for somebody. It takes a verification of its own, never one that was given for something else. */
@@ -998,6 +1117,11 @@ async function run(
     throw invalid("Send a base64 PNG, JPEG or WebP image up to 100 KB that matches contentType.");
   if (call.op === "command.status")
     return commandStatus(storage.sql, caller, call.input.requestId, plugins.askKey);
+  if (call.op === "card.look_end") {
+    const own = lookOf(storage.sql, call.input, now)?.caller === caller.memberId;
+    if (own && caller.memberId !== EVERYONE_MEMBER_ID && !caller.plugin && !caller.siteButton)
+      return storage.transactionSync(() => endLook(storage.sql, caller.memberId, call.input, now));
+  }
   // Before the gate, so no one is asked to approve an op that can only fail.
   if (changesTopRoom(call))
     throw invalid("The kitshn Room stays as it is and holds no cards or folders: it only holds Wires.");
@@ -1353,7 +1477,8 @@ async function run(
           },
         }
       : {}),
-    ...(requestedWire ? { requestedWire, oneUse: true } : {}),
+    ...(requestedWire || call.op === "card.look" ? { oneUse: true } : {}),
+    ...(requestedWire ? { requestedWire } : {}),
     ...(share
       ? {
           share,
@@ -1373,6 +1498,7 @@ async function run(
   };
   /** What no approval can grant. Before the write, and before several people are asked. */
   const check = (approved: boolean) => {
+    if (call.op === "card.look") checkLook(graph, caller, call.input, now, plugins);
     const moveError = verifyMoves?.();
     if (moveError) throw invalid(moveError);
     if (call.op === "wire.set") {
@@ -1413,13 +1539,21 @@ async function run(
     if (taken !== null) throw new OpFailure("refused", hostTakenText(graph, taken, caller.memberId, now));
   };
   /** Writes the change, in the transaction that uses its approvals up. */
-  const write = (used: store.Ask | null): OpOutcome => {
+  const write = (used: store.Ask | null, request: string | null = null): OpOutcome => {
     if (call.op === "card.stage_icon") {
       if (image === null) throw new Error("Missing validated icon.");
       getCard(graph, call.input.cardId);
       const data = stageIcon(sql, call.input, image, now);
       if (!data) throw invalid("Icon storage is full. Images in use or in History stay available.");
       return { result: { ok: true, data }, events: [] };
+    }
+    if (call.op === "card.look_end") return endLook(sql, caller.memberId, call.input, now);
+    if (call.op === "card.look") {
+      // Only the try-out before somebody is asked has no request. `checkLook` lets nobody else come here.
+      if (!request) return looked({ request: "", endsAt: now }, NO_CHANGE);
+      const endsAt = plugins.combined!("any")!.openLook(request);
+      const summary = `card.look ${call.input.cardId} ${endsAt}`;
+      return looked({ request, endsAt }, recordLook(sql, caller.memberId, summary, now));
     }
     const data = execute(
       sql,
@@ -1540,7 +1674,7 @@ async function run(
   try {
     return storage.transactionSync(() => {
       gated.use(now);
-      const outcome = write(used);
+      const outcome = write(used, gated.id);
       if (gated.page && attempt && COMPARES_MAP.has(call.op)) {
         const { spec, readers } = gated.page;
         const page = describeAsk(sql, graph, caller, request, readers, hash, now, loadGraph(sql));
@@ -1777,6 +1911,9 @@ function ordinaryWaits(sql: SqlStorage, caller: Caller, { op, hash }: SeveralCal
 }
 
 type Rule = ReturnType<typeof askableVerdict>;
+/** Whether combined approvals ask nobody for this call. A look asks for the reads that it covers (`lookFirst`). */
+export const asksNobody = (op: string, caller: Pick<Caller, "oidcRunId">) =>
+  notAsked(op) !== undefined && !(isLook(op) && caller.oidcRunId !== undefined);
 /** Combined approvals, for a call that the ordinary rule does not simply run. null: they do not serve this caller. */
 export function severalOf(
   sql: SqlStorage,
@@ -1785,7 +1922,16 @@ export function severalOf(
   caller: Caller,
   { identityRequest: login, combined, command }: PluginRun,
 ) {
-  if (command?.legacyAsk() || notAsked(op)) return null;
+  if (command?.legacyAsk()) return null;
+  if (isLook(op) && caller.oidcRunId === undefined) {
+    if (caller.plugin || caller.siteButton || caller.siteAction || caller.preview || caller.cause)
+      return null;
+    return (call: SeveralCall, rule: Rule): Gated | null => {
+      const id = rule.verdict === "refuse" ? combined?.()?.look(caller, call.requirements) : null;
+      return id ? { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null } : null;
+    };
+  }
+  if (asksNobody(op, caller)) return null;
   const isMissing = (rule: Rule) => rule.verdict === "refuse" && rule.reason === "missing";
   // A command shows the same page for one approver as for several. What stays with the ordinary Ask: a request that
   // exists, and a passkey that only a login of the page could renew.
@@ -2180,7 +2326,7 @@ async function runPlugin(
     return { rule, combined };
   };
   if (!op.starts) {
-    if (call.requirements.length > 0 && !notAsked(name)) await ruled();
+    if (call.requirements.length > 0 && !asksNobody(name, caller)) await ruled();
     return runPrepared(storage, caller, call, rawInput, now, plugins, op.continues ? {} : null);
   }
   const { cardId } = call.input as { readonly cardId: CardId };
@@ -5202,6 +5348,9 @@ function execute(
       writer.card(cardId, null);
       return { changeId: done(`card.delete ${cardTitle(card)} ${cardId}`) };
     }
+    case "card.look":
+    case "card.look_end":
+      throw new Error("A look changes no map.");
     case "card.set_data":
     case "card.set_tags":
     case "room.rename":

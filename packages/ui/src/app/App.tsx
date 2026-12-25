@@ -102,7 +102,8 @@ import { CardChip, EntityText, RoomColors, RoomSwatch, type EntityNav } from "..
 import { cardFace, lookName, lookOf, placeLabel } from "../rooms/face.ts";
 import { HIDDEN_PLACE, NOT_HERE, Placements, howToReturn, placementWarning } from "../rooms/placement.ts";
 import { effectiveStatus, healthOf } from "../rooms/health.ts";
-import { logsGate } from "../rooms/logs.ts";
+import { logOps, logsGate } from "../rooms/logs.ts";
+import { LookInside, insideOf } from "../rooms/LookInside.tsx";
 import { GroupPanel } from "../rooms/GroupPanel.tsx";
 import { MemberEditor } from "../rooms/MemberEditor.tsx";
 import { NewMemberWizard, type NewMemberLaunch } from "../rooms/NewMemberWizard.tsx";
@@ -2317,6 +2318,8 @@ function CardPanel({
   const logs = logsEntry.stream;
   const gateOpts = gateOptionsOf(snapshot);
   const logsGated = logs === null ? null : logsGate(graph, snapshot.viewer, card, now, gateOpts);
+  const look = insideOf(graph, snapshot.viewer, card, now, gateOpts);
+  const shut: ReadonlySet<string> = new Set(look?.ops);
   const host = card.placeId === null ? undefined : graph.cards.get(card.placeId);
   const unseen = host === undefined ? unseenPlace(card.placeId) : null;
   const [tab, setTab] = useState<AppTab>("overview");
@@ -2553,7 +2556,8 @@ function CardPanel({
             {activity.text !== null && <span className="mono">{activity.text}</span>}
           </p>
         )}
-        {driver === "compose" && card.placeId !== null && (
+        {look && <LookInside key={snapshot.viewer} card={card} look={look} />}
+        {driver === "compose" && card.placeId !== null && !shut.has("compose.stats") && (
           <CardStats
             cardId={card.id}
             title={face.title}
@@ -2628,6 +2632,7 @@ function CardPanel({
           linked={linkedJob}
           card={card}
           source={source.apps}
+          shut={shut}
           jobs={source.jobs}
           runAction={source.runAction}
           actionSchedules={source.actionSchedules}
@@ -2669,7 +2674,7 @@ function CardPanel({
             gateOptions={gateOpts}
           />
         )}
-        {logs && (
+        {logs && !logOps(card).some((op) => shut.has(op)) && (
           <SessionViewer
             source={logs}
             passkeySource={logsEntry.passkeyStream}

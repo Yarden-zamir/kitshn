@@ -88,6 +88,8 @@ export const CHANGE_WORDS: Readonly<Record<string, string>> = {
   "card.set_data": "Updated",
   "card.set_capability": "Updated capability",
   "card.remove_capability": "Removed capability",
+  "card.look": "Opened a look inside",
+  "card.look_end": "Ended a look inside",
   "card.set_tags": "Updated tags",
   "site.configure": "Configured site",
   "site.go_back": "Asked to take the data back",

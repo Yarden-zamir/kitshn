@@ -18,6 +18,8 @@ export const OPERATION_LEVELS: Readonly<Record<string, Level>> = {
   "beam.send": "use",
   "card.create": "control",
   "card.delete": "control",
+  "card.look": "control",
+  "card.look_end": "control",
   "card.move": "control",
   "card.remove_capability": "control",
   "card.set_capability": "control",

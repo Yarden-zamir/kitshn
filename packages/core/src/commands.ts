@@ -5,6 +5,8 @@ import { receiptOperations } from "./receipts.generated.ts";
 /** The changes of the map that can ask several people. */
 export const mapOperations = [
   "room.rename",
+  "card.look",
+  "card.look_end",
   "card.set_tags",
   "card.set_data",
   "card.stage_icon",

@@ -8,6 +8,7 @@ import {
   callerLeaves,
   childrenOf,
   cardTarget,
+  evaluateRule,
   covers,
   effectiveAudience,
   fillKeyRefs,
@@ -23,6 +24,7 @@ import {
   type Card,
   type CardAlerts,
   type CardId,
+  type OpenLook,
   type Graph,
   type Member,
   type MemberId,
@@ -47,6 +49,7 @@ import { envStoreIds } from "../shared/store-env.ts";
 import { recipeMap } from "./recipes.ts";
 import { cachedMetas } from "./site-meta.ts";
 import { siteHeads } from "./release-store.ts";
+import { openLooks } from "./looks.ts";
 import { cardAlertsOf } from "./expiry.ts";
 import { cardHealthOf, cardIssuesOf } from "./stats.ts";
 
@@ -76,6 +79,8 @@ export interface V3State {
   readonly pauseMode: PauseMode;
   /** Who approves a Wire that needs several, as `Wire.asks` names only the first. */
   readonly approvers?: Readonly<Record<string, readonly MemberId[]>>;
+  /** The open looks inside (`card.look`) of the viewer, and those into the cards that they control. */
+  readonly looks?: readonly OpenLook[];
   readonly pageClosures?: ReturnType<typeof pageStatus>;
   /** The leaf Member of the viewer, so the UI can run the one rule for them before a call. */
   readonly viewer: MemberId;
@@ -336,6 +341,19 @@ const severalApprovers = (map: PolicyMap, wires: readonly Wire[]) =>
     }),
   );
 
+/** The open looks of the viewer, and those into the cards that they control. Nothing where there are none. */
+function looksFor(sql: SqlStorage, graph: Graph, viewer: MemberId, now: number): Pick<V3State, "looks"> {
+  const ends = (cardId: CardId) => {
+    const requirements = [{ ...cardTarget(cardId), level: "control", op: "card.look_end" } as const];
+    return (
+      graph.cards.has(cardId) &&
+      evaluateRule(graph, { caller: viewer, passkey: true, requirements }, now).verdict === "run"
+    );
+  };
+  const looks = openLooks(sql, now).filter(({ caller, cardId }) => caller === viewer || ends(cardId));
+  return looks.length > 0 ? { looks } : {};
+}
+
 export function readState(
   sql: SqlStorage,
   graph: Graph,
@@ -414,6 +432,7 @@ export function readState(
     ),
     wires,
     ...(map ? { approvers: severalApprovers(map, wires) } : {}),
+    ...looksFor(sql, graph, viewer, now),
     uiLayout,
     pauseMode,
     // Who reads the whole map also follows an address whose Card is gone.

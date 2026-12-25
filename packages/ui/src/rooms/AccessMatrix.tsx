@@ -89,6 +89,7 @@ import { useSharingSurface } from "./MapSharing.tsx";
 import { useSharing, WireInfo } from "./Share.tsx";
 import { nameOf } from "./sharing.ts";
 import { WireEditor } from "./WireEditor.tsx";
+import { OpenLooks } from "./LookInside.tsx";
 import { plural } from "../lib/format.ts";
 
 /** How far a press on a Wire chip moves before it is a drag and not a click. */
@@ -1176,6 +1177,13 @@ function MatrixBody({
         })
       )}
 
+      {!shown && card && (
+        <OpenLooks
+          looks={(snapshot.looks ?? []).filter(({ cardId, until }) => cardId === card.id && until > now)}
+          nameOf={memberName}
+          onEnd={(request) => void send({ name: "card.look_end", input: { cardId: card.id, request } })}
+        />
+      )}
       {!shown && (adding !== null || selectedWire !== null) && (
         <WireEditor
           identity={identity}

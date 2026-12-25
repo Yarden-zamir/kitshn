@@ -53,7 +53,8 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
   const told = new Set<string>();
   waiting = mine;
   const register: Watch = (id, operation) => {
-    if (watch !== register || mine.has(id)) return;
+    // A place on the page that shows the answer itself takes over from the general notice.
+    if (watch !== register || (mine.has(id) && !operation.reader)) return;
     mine.add(id, operation);
     refresh();
   };

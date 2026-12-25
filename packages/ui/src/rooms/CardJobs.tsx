@@ -74,6 +74,8 @@ export interface CardActionsProps {
   readonly run: RunAction;
   /** `actions.schedules`, read only when an Action that the viewer sees has a schedule. */
   readonly schedules: ActionSchedulesSource;
+  /** The reads that wait for `LookInside`. */
+  readonly shut?: ReadonlySet<string>;
   /** Changes when a job of the card moves, so the schedules load again (a scheduled run moved them). */
   readonly refreshKey: string;
   /** A run started this Job: show its output. */
@@ -99,6 +101,7 @@ const hasDetails = (action: CardAction) =>
  */
 export function CardActions(props: CardActionsProps) {
   const { card, graph, viewer, now, gateOptions, run, schedules, refreshKey, onStarted } = props;
+  const shut = props.shut?.has("actions.schedules") === true;
   const [open, setOpen] = useState<ActionSelection | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
@@ -110,8 +113,8 @@ export function CardActions(props: CardActionsProps) {
   );
   const scheduled = all.some((action) => action.schedule !== null || action.trigger !== null);
   const rows = useLoad(
-    async (call) => (scheduled ? schedules(card.id, call) : null),
-    `${card.id} ${card.capabilities.actions?.version} ${refreshKey} ${scheduled}`,
+    async (call) => (scheduled && !shut ? schedules(card.id, call) : null),
+    `${card.id} ${card.capabilities.actions?.version} ${refreshKey} ${scheduled} ${shut}`,
   );
   if (!busy && !outcome && shown.length === 0 && hiddenAuto.length === 0)
     return open && <UnavailableAction onClose={() => setOpen(null)} />;

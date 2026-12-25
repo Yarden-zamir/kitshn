@@ -37,6 +37,12 @@
 .share-row + .share-row {
   border-top: var(--bw) solid var(--hairline);
 }
+.open-look {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.9rem;
+}
 .share-row strong {
   display: inline-flex;
   align-items: center;

@@ -161,6 +161,7 @@ import {
   OWN_SHARES,
   type Basis,
   preparePass,
+  lookEndsAt,
   revokedJobs,
   type Holds,
   sessionUrls,
@@ -2148,7 +2149,7 @@ export class ConnectBridge {
       };
     };
     const { current, transitions, expiresAt } = projection
-      ? projection.schedule(now, deadline, view)
+      ? projection.schedule(now, deadline, view, lookEndsAt(sql, placeId, now))
       : machinePolicy(graph, now, deadline, view);
     const dispatch = captureCapabilitySync(sql, "daemon", placeId);
     this.pending.set(socket, {

@@ -1,0 +1,81 @@
+import { buildGraph, type CardId, type MemberId } from "@kitshn/core/client";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { insideOf, LookInside, OpenLooks } from "./LookInside.tsx";
+import { demoGraph } from "./demo.ts";
+
+const now = Date.now();
+const input = demoGraph(now);
+const you = "you" as MemberId;
+const card = input.cards.find(({ id }) => id === "minecraft")!;
+const options = { complete: true, approvers: { "w-games-you": ["dana", "sam"] as MemberId[] } };
+afterEach(() => vi.unstubAllGlobals());
+
+it("names only what the viewer has to ask for", () => {
+  const graph = buildGraph(input);
+  // `games` reaches you through a Wire that asks dana.
+  const look = insideOf(graph, you, card, now, options)!;
+  expect(look.gate.approverName).toBe("dana and sam");
+  // The share of your family shows the use and the logs already.
+  expect(look.ops).toEqual(["diagnostics.read", "jobs.list", "jobs.get", "jobs.output", "actions.schedules"]);
+  expect(insideOf(graph, you, graph.cards.get("riffle" as CardId)!, now, options)).toBeNull();
+});
+
+it("asks once for all of it, and only after a tap", async () => {
+  const fetch = vi.fn(async (_url: string, _init: RequestInit) =>
+    Response.json({ ok: true, data: { request: "r", endsAt: now + 1000, changeId: "1" } }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  const look = insideOf(buildGraph(input), you, card, now, options)!;
+  render(<LookInside card={card} look={look} />);
+  await screen.findByText("Jobs and problems, for an hour. dana and sam approve.");
+  expect(fetch).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+  const [url, { body }] = fetch.mock.calls[0]!;
+  expect(url).toContain("/op/card.look");
+  expect(JSON.parse(body as string)).toEqual({ cardId: "minecraft", ops: look.ops });
+});
+
+const open = (ops: readonly string[], until = now + 60_000) => ({
+  looks: [{ id: "request", caller: you, cardId: card.id, ops, until }],
+});
+
+it("opens for the viewer what the look covers, until its end, and nobody else's look does", () => {
+  const graph = buildGraph(input);
+  const { ops } = insideOf(graph, you, card, now, options)!;
+  expect(insideOf(graph, you, card, now, { ...options, ...open(ops) })).toBeNull();
+  expect(insideOf(graph, you, card, now, { ...options, ...open(["jobs.list"]) })!.ops).not.toContain(
+    "jobs.list",
+  );
+  expect(insideOf(graph, you, card, now, { ...options, ...open(ops, now) })!.ops).toEqual(ops);
+  const other = { looks: open(ops).looks.map((look) => ({ ...look, caller: "sam" as MemberId })) };
+  expect(insideOf(graph, you, card, now, { ...options, ...other })!.ops).toEqual(ops);
+});
+
+it("leaves an ordinary share with one approver its own controls", () => {
+  expect(insideOf(buildGraph(input), you, card, now, { complete: true })).toBeNull();
+});
+
+it("says who looks inside and until when, and ends it", () => {
+  const onEnd = vi.fn();
+  render(<OpenLooks looks={open(["jobs.list"]).looks} nameOf={() => "Kim"} onEnd={onEnd} />);
+  expect(screen.getByText(/Kim looks inside until \d/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "End" }));
+  expect(onEnd).toHaveBeenCalledWith("request");
+});
+
+it("the approved recent logs of a Worker show, also with no live ones", async () => {
+  const { logsGate } = await import("./logs.ts");
+  const worker = input.cards.find((item) => item.id === "docs")!;
+  const wire = input.wires.find((item) => item.id === "w-games-you")!;
+  const graph = buildGraph({ ...input, wires: [{ ...wire, targetKind: "card", targetId: worker.id }] });
+  const look = insideOf(graph, you, worker, now, options)!;
+  expect(look.ops).toContain("cf-app.logs");
+  expect(look.ops).not.toContain("cf-app.logs_live");
+  const approved = {
+    ...options,
+    looks: [{ id: "request", caller: you, cardId: worker.id, ops: look.ops, until: now + 60000 }],
+  };
+  expect(logsGate(graph, you, worker, now, approved).kind).toBe("allow");
+});
