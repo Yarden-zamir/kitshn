@@ -64,6 +64,8 @@ const HANDSHAKE_MS = 10_000;
 const CHUNK_BYTES = 64 * 1024;
 /** A Session opens at most this many TCP streams at once. */
 const MAX_STREAMS = 64;
+/** The ping after the last frame of a Session. */
+const LAST = "last";
 const LARGE = new Uint8Array(LARGE_BYTES);
 /** A Pass id: 32 random bytes in base64url (`newPassId`). */
 const PASS_ID = /^[A-Za-z0-9_-]{43}$/;
@@ -200,6 +202,8 @@ export class Session {
   #keepalive: ReturnType<typeof setInterval> | undefined;
   /** The keepalives that went out since the client was last heard. */
   #silent = 0;
+  /** The reason of a close that waits until the client has everything (`end`). */
+  #ending: string | null = null;
 
   constructor(
     private readonly ws: ServerWebSocket<SessionData>,
@@ -220,8 +224,9 @@ export class Session {
     return this.#phase === "closed";
   }
 
-  heard() {
+  heard(pong?: string) {
     this.#silent = 0;
+    if (this.#ending !== null && pong === LAST) this.close(SESSION_CLOSE.ended, this.#ending);
   }
 
   /**
@@ -231,7 +236,7 @@ export class Session {
   #keep() {
     if (this.#silent === SILENT_KEEPALIVES) return this.close(SESSION_CLOSE.ended, "the client went silent");
     this.#silent += 1;
-    this.ws.ping();
+    this.ws.ping(this.#ending === null ? undefined : LAST);
     this.send({ channel: "keepalive", stream: 0 });
   }
 
@@ -479,6 +484,17 @@ export class Session {
     this.send({ channel: "credit", stream, bytes });
   }
 
+  /**
+   * Closes the Session once the client has every frame before this. A socket that closes drops what is still on its way:
+   * Bun after about 20 s, and each proxy in between by its own rule. So the close waits for the answer to a ping that goes
+   * last, which every WebSocket client sends by itself. A client that is gone ends it too (`#keep`).
+   */
+  end(reason: string) {
+    if (this.#phase !== "open") return this.close(SESSION_CLOSE.ended, reason);
+    this.#ending ??= reason;
+    if (this.ws.ping(LAST) === 0) this.close(SESSION_CLOSE.ended, reason);
+  }
+
   /** Closes the Session from the daemon's side. */
   close(code: number, reason: string) {
     if (this.#phase === "closed") return;
@@ -505,7 +521,7 @@ export class Session {
     const wentOn = this.working && this.isClosed;
     this.working = false;
     if (wentOn) this.#settle();
-    else this.close(SESSION_CLOSE.ended, "the op ended");
+    else this.end("the op ended");
   }
 
   #settle() {
@@ -594,7 +610,7 @@ function processSession(
     output: (bytes, channel) => session.write(0, channel, bytes),
     exit(exit) {
       session.send(exitFrame(exit));
-      session.close(SESSION_CLOSE.ended, "the Job ended");
+      session.end("the Job ended");
     },
     replaced: () => session.close(SESSION_CLOSE.ended, "another Session attached to the Job"),
   };
@@ -605,7 +621,7 @@ function processSession(
     },
     (error: unknown) => {
       session.send({ channel: "exit", stream: 0, code: null, signal: null, error: errorText(error) });
-      session.close(SESSION_CLOSE.ended, "the command did not start");
+      session.end("the command did not start");
       return null;
     },
   );
@@ -926,7 +942,7 @@ function opSession(
         session.ownStatus = { code: null, signal: null };
         session.send({ channel: "exit", stream: 0, code: null, signal: null, error });
       }
-      session.close(SESSION_CLOSE.ended, error ?? "the plugin ended the Session");
+      session.end(error ?? "the plugin ended the Session");
     },
   });
   return { frame: (_frame, raw) => plugin.frame(raw), closed: () => plugin.close() };
@@ -1012,7 +1028,7 @@ export class SessionServer {
       message: (ws: ServerWebSocket<SessionData>, data: string | Buffer) =>
         sessionOf.get(ws)?.message(typeof data === "string" ? data : new Uint8Array(data)),
       drain: (ws: ServerWebSocket<SessionData>) => sessionOf.get(ws)?.drain(),
-      pong: (ws: ServerWebSocket<SessionData>) => sessionOf.get(ws)?.heard(),
+      pong: (ws: ServerWebSocket<SessionData>, data: Buffer) => sessionOf.get(ws)?.heard(data.toString()),
       close: (ws: ServerWebSocket<SessionData>, code: number) => {
         sessionOf.get(ws)?.closed(code);
         if (code === 1006) this.deps.broke?.();
