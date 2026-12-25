@@ -1391,7 +1391,10 @@ test("what changed before the start asks again or says why, and starts nothing",
   state.online = true;
   // Somebody takes the share away while the keys are read, right before the machine would start it.
   state.onInject = () => f.sql.exec("DELETE FROM wires WHERE id='rita'");
-  expect(await call()).toMatchObject({ ok: false });
+  expect(await call()).toMatchObject({
+    ok: false,
+    error: { message: expect.stringMatching(/changed before dispatch\. .* The next call asks again\.$/) },
+  });
   expect(state.started).toHaveLength(0);
   expect(jobs().map((job) => job.state)).toEqual(["failed"]);
   expect(requestCommand(f.sql, id).ran).toBe("refused");

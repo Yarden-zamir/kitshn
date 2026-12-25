@@ -61,7 +61,7 @@ const ends: Record<NonNullable<RequestView["ran"]>, string> = {
   well: "It ran and ended without an error.",
   badly: "It ran and ended with an error.",
   stopped: "It ran until somebody stopped it.",
-  refused: "Everybody approved, but it could not start.",
+  refused: "Everybody approved, but it could not start. The next call asks again.",
   lost: "It started, but kitshn lost track of it. It is not known how it ended.",
   unsure: "It is not known whether it started. Look at the Jobs before anybody sends it again.",
 };
