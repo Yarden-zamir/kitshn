@@ -2,6 +2,7 @@ import type { ContainerSnapshot, DeploySlot } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
 import {
   ComposeMetricsRing,
+  DiskWatch,
   HealthTracker,
   MAX_TRACKED_CARDS,
   METRICS_INTERVAL_MS,
@@ -134,6 +135,44 @@ describe("health tracker", () => {
     const migrate = container({ name: "shop-migrate-1", service: "migrate", state: "exited", exitCode: 0 });
     expect(tracker.observe(C("shop"), [container(), migrate], 1)).toBeUndefined();
     expect(tracker.observe(C("shop"), [migrate], 2)?.state).toBe("stopped");
+  });
+});
+
+describe("a disk that is nearly full", () => {
+  const GB = 1e9;
+  const watch = () => {
+    const disk = new DiskWatch();
+    return (freeGb: number, now = 0) => disk.observe((315 - freeGb) * GB, 315 * GB, now);
+  };
+
+  it("shows below 10 % free and stays until 15 % are free again", () => {
+    const at = watch();
+    expect(at(40)).toBeUndefined();
+    expect(at(22, 5)).toEqual([
+      {
+        kind: "machine_disk",
+        severity: "warning",
+        since: 5,
+        detail: "Disk nearly full: 22 GB of 315 GB free.",
+      },
+    ]);
+    // 12 % and 14 %: more than where it began, and not enough to end it. It keeps its start.
+    expect(at(38, 9)?.[0]).toMatchObject({ since: 5, detail: expect.stringContaining("38 GB of") });
+    expect(at(46, 10)?.[0]).toMatchObject({ since: 5, detail: expect.stringContaining("46 GB of") });
+    expect(at(48, 11)).toEqual([]);
+    expect(at(46, 12)).toBeUndefined();
+    expect(at(30, 13)?.[0]).toMatchObject({ since: 13 });
+  });
+
+  it("says something new only for another percent, as each report is a write in kitshn", () => {
+    const at = watch();
+    expect(at(22)).toHaveLength(1);
+    expect([at(21.9), at(21.5), at(20)]).toEqual([undefined, undefined, undefined]);
+    expect(at(18)).toHaveLength(1);
+  });
+
+  it("says nothing about a disk that cannot be read", () => {
+    expect(new DiskWatch().observe(0, 0, 0)).toBeUndefined();
   });
 });
 

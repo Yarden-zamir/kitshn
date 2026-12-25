@@ -6,7 +6,9 @@
 // `docker ps`, `docker stats --no-stream` and `docker inspect`, and a slow tick never overlaps the next one.
 import {
   healthRank,
+  storageText,
   type CardHealth,
+  type CardIssue,
   type CardHealthState,
   type CardId,
   type ComposeStatsData,
@@ -430,7 +432,31 @@ export async function readContainers(
   return result;
 }
 
+/** Below 10 % free, a disk is nearly full until 15 % are free again, so a value at the edge does not come and go. */
+export class DiskWatch {
+  #since: number | null = null;
+  #percent: number | null = null;
+
+  /** What the machine Card shows about the disk when that changed (nothing: enough is free), else undefined. */
+  observe(used: number, total: number, now: number): CardIssue[] | undefined {
+    if (total <= 0) return undefined;
+    const free = (total - used) / total;
+    const low = free < (this.#since === null ? 0.1 : 0.15);
+    this.#since = low ? (this.#since ?? now) : null;
+    // A new text for each percent at most, as each one is a write in kitshn.
+    const percent = low ? Math.floor(free * 100) : null;
+    if (percent === this.#percent) return undefined;
+    this.#percent = percent;
+    if (this.#since === null) return [];
+    // Two lines on a phone.
+    const detail = `Disk nearly full: ${storageText(total - used)} of ${storageText(total)} free.`;
+    return [{ kind: "machine_disk", severity: "warning", since: this.#since, detail }];
+  }
+}
+
 export interface MetricsDeps {
+  /** The disk of this machine got nearly full, or has room again (`DiskWatch`). */
+  readonly onDisk?: (issues: readonly CardIssue[]) => void;
   readonly runner: Runner;
   /** The Compose apps of this machine: the project that serves each now (a blue/green slot), to its card. */
   readonly apps: () => ReadonlyMap<string, CardId>;
@@ -446,6 +472,7 @@ export interface MetricsDeps {
 export class Metrics {
   readonly place = new PlaceMetricsRing();
   readonly health = new HealthTracker();
+  readonly #disk = new DiskWatch();
   readonly #compose = new Map<CardId, ComposeMetricsRing>();
   #lastCpu: HostReading["cpu"] | null = null;
   #cores = 0;
@@ -495,6 +522,8 @@ export class Metrics {
         diskUsedBytes: host.diskUsedBytes,
         diskTotalBytes: host.diskTotalBytes,
       });
+      const disk = this.#disk.observe(host.diskUsedBytes, host.diskTotalBytes, now);
+      if (disk !== undefined) this.deps.onDisk?.(disk);
       const apps = this.deps.apps();
       if (apps.size > 0) {
         const containers = await readContainers(this.deps.runner, new Set(apps.keys()));

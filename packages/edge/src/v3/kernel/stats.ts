@@ -311,7 +311,8 @@ export const isTransientIssue = (issue: Pick<CardIssue, "kind" | "severity">): b
 
 /**
  * Why the card may not carry an issue of `kind`, or null: a standard `accounts.*` kind on a card with `accounts`,
- * or `<plugin>.<kind>` on a card with `external:<plugin>`. A built-in Health kind is the Worker's own, never a report.
+ * or `<plugin>.<kind>` on a card with `external:<plugin>`. A machine reports
+ * `machine_disk`. Every other built-in Health kind is the Worker's own, never a report.
  */
 export function issueKindProblem(card: Card, kind: string): string | null {
   if (!ISSUE_KIND_PATTERN.test(kind)) return `${kind} is no issue kind`;
@@ -319,6 +320,7 @@ export function issueKindProblem(card: Card, kind: string): string | null {
     if (!ACCOUNT_ISSUE_KINDS.has(kind)) return `${kind} is no accounts issue kind`;
     return hasCapability(card, "accounts") ? null : `card ${card.id} keeps no accounts`;
   }
+  if (kind === "machine_disk") return hasCapability(card, "place") ? null : `card ${card.id} is no machine`;
   const dot = kind.indexOf(".");
   if (dot < 0) return `${kind} is a Health kind of kitshn itself`;
   const plugin = kind.slice(0, dot);

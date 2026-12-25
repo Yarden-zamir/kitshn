@@ -579,6 +579,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     apps: () => new Map(composeApps(data).map((app) => [activeProjectOf(data, app.cardId), app.cardId])),
     previewLimits: (cardId) => composePreviewLimits(data, cardId),
     onHealth: (cardId, health) => current?.cardHealth(cardId, health),
+    onDisk: (issues) => void cardIssues.report("kitshn", placeId, issues),
     host: () => readHost(data),
     log,
   });
