@@ -29,6 +29,13 @@ import type { Identity } from "../kernel/router.ts";
 /** The schema of a card id, taken from the kernel ops so that plugin and kernel ids never differ. */
 export const CardIdSchema = kernelOps["card.move"].input.fields.cardId;
 
+/** A call that would change nothing. Whoever could ask several people gets this answer, and nobody is asked. */
+export class Unchanged extends Error {
+  constructor(readonly data: Readonly<Record<string, unknown>>) {
+    super("Nothing to change");
+  }
+}
+
 /** An expected op failure with the code of the `/op` answer. Anything else that a handler throws is a bug. */
 export class PluginError extends Error {
   readonly code: OpError["code"];
@@ -363,6 +370,8 @@ interface OpBase<I extends Schema.Top> {
     find(input: I["Type"], parts: boolean): Promise<Found>;
     /** What takes the place of the lines of an ordinary request. */
     readonly page?: import("../kernel/service-page.ts").Page;
+    /** The same for a page that depends on the caller. Its `check` throws `Unchanged` for a call that does nothing. */
+    pageFor?(input: I["Type"], caller: PluginCaller): import("../kernel/service-page.ts").Page | null;
     /** Input fields that name a part of one thing, such as an offset. The approvals cover all of it. */
     readonly together?: readonly string[];
     /** The operation that reads a part of what this one gives, with a ticket (`OpContext.ticket`). */

@@ -574,6 +574,56 @@ describe("scheduled Actions", () => {
     expect(within(actions).getByRole("button", { name: "Restart" })).toBeTruthy();
   });
 
+  const sentTo = (sent: { mock: { calls: Parameters<typeof fetch>[] } }, path: string): unknown => {
+    const call = sent.mock.calls.find(([to]) => (to as string).includes(path));
+    return JSON.parse(call![1]!.body as string);
+  };
+
+  it("says who approved that it runs by itself, and ends it", async () => {
+    const approval = {
+      request: "req-1",
+      at: Date.UTC(2026, 10, 25, 12),
+      by: ["you" as MemberId],
+      people: 1,
+      ended: null,
+    };
+    const sent = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(Response.json({ ok: true, data: { changeId: "c1" } }));
+    onTestFinished(() => sent.mockRestore());
+    renderOps({ card: nas, graph: withNas, now: NOW, actionSchedules: async () => [row({ approval })] });
+    const nightly = await screen.findByRole("listitem", { name: "Back up" });
+    expect(await within(nightly).findByText(/^Runs by itself, approved by .+ on .*25/)).toBeTruthy();
+    await userEvent.click(within(nightly).getByRole("button", { name: "End" }));
+    expect(sentTo(sent, "/op/card.look_end")).toEqual({ cardId: "nas", request: "req-1", action: "nightly" });
+    expect(await screen.findByText(/does not run by itself any more/)).toBeTruthy();
+  });
+
+  it("says why it stopped, promises no next run, and asks again with the same definition", async () => {
+    const ended = { at: Date.UTC(2026, 10, 30, 12), why: "share", by: null };
+    const approval = { request: "req-1", at: 1, by: ["ghost" as MemberId], people: 1, ended };
+    const sent = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(Response.json({ ok: false, identityRequest: true, askId: "a1" }, { status: 202 }));
+    onTestFinished(() => sent.mockRestore());
+    renderOps({ card: nas, graph: withNas, now: NOW, actionSchedules: async () => [row({ approval })] });
+    const nightly = await screen.findByRole("listitem", { name: "Back up" });
+    expect(await within(nightly).findByText(/a share that it rests on changed or ended/)).toBeTruthy();
+    expect(within(nightly).queryByText(/^Next run/)).toBeNull();
+    await userEvent.click(within(nightly).getByRole("button", { name: "Ask again" }));
+    // kitshn takes what it stored. The map can hide the name of a key in it.
+    expect(sentTo(sent, "/op/actions.configure")).toEqual({ cardId: "nas", again: "nightly" });
+  });
+
+  it("says after a return from a copy that the approvals are not in it", async () => {
+    const ended = { at: 0, why: "copy", by: null };
+    const approval = { request: "req-1", at: 0, by: [], people: 0, ended };
+    renderOps({ card: nas, graph: withNas, now: NOW, actionSchedules: async () => [row({ approval })] });
+    const nightly = await screen.findByRole("listitem", { name: "Back up" });
+    expect(await within(nightly).findByText(/^Its approvals are not in this copy\./)).toBeTruthy();
+    expect(within(nightly).getByRole("button", { name: "Ask again" })).toBeTruthy();
+  });
+
   it("shows a failing http Action with its reason and its host, and nothing for a healthy one", async () => {
     const riffle = card("riffle", { ...COMPOSE, actions: RIFFLE_ACTIONS }, { roomId: "home-lab" });
     const actionSchedules = schedulesOf(async () => [

@@ -203,6 +203,7 @@ const PLUGIN_ASKS = [
   "proxy.list_tokens",
   "backup.list",
   "actions.schedules",
+  "actions.webhook_token",
   "beam.send",
   "localhost.stop",
   "ports.open_door",

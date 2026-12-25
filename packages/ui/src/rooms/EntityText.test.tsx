@@ -9,6 +9,12 @@ const NOW = Date.UTC(2026, 11, 1, 12);
 const graph = () => buildGraph(demoGraph(NOW));
 
 describe("EntityText and ChangeSummary", () => {
+  it("says which Action does not run by itself any more", () => {
+    expect(formatChangeText("card.look_end riffle backup", graph())).toBe(
+      "Ended that backup runs by itself on riffle",
+    );
+  });
+
   it("turns raw target keys and Worker-labeled refs into clickable card, Room and Member chips", async () => {
     const g = graph();
     const onOpenCard = vi.fn();

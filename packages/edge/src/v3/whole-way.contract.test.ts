@@ -933,6 +933,43 @@ export default defineApps({
       rmSync(join(app, ".git"), { recursive: true });
     });
 
+    it("runs an Action by itself on approvals, until End", { timeout: TIMEOUT }, async () => {
+      const ran = () =>
+        existsSync(join(home, "hook")) ? readFileSync(join(home, "hook"), "utf8").length : 0;
+      const command = ["sh", "-c", `printf x >> ${join(home, "hook")}`];
+      const actions = { hook: { title: "Hook", level: "control", run: command, trigger: "webhook" } };
+      await shared(null, async () => {
+        const ask = async (name: string, input: object) => {
+          const answer = await cloudflare.as(BOB, `/op/${name}`, input);
+          return { status: answer.status, body: (await answer.json()) as any };
+        };
+        const approvedCall = async (name: string, input: object) => {
+          expect(await ask(name, input), log).toMatchObject({ status: 202 });
+          const id = await approved();
+          const { status, body } = await ask(name, input);
+          expect(status, JSON.stringify(body) + log).toBe(200);
+          return { id, data: body.data };
+        };
+        const { id: request } = await approvedCall("actions.configure", { cardId: placeId, actions });
+        const { data } = await approvedCall("actions.webhook_token", { cardId: placeId, action: "hook" });
+        const call = () =>
+          cloudflare.visit(data.path, { method: "POST", headers: { authorization: `Bearer ${data.token}` } });
+        await call();
+        await until("the first run", () => ran() === 1 || null);
+        await until("its end", async () => {
+          const { schedules } = await op("actions.schedules", { cardId: placeId });
+          return schedules[0].lastStatus === "ok" || null;
+        });
+        await call();
+        await until("the second run", () => ran() === 2 || null);
+        await op("card.look_end", { cardId: placeId, request, action: "hook" }, KIM);
+        await call();
+        await sleep(2000);
+        expect(ran(), log).toBe(2);
+      });
+      await op("actions.configure", { cardId: placeId, actions: null });
+    });
+
     // The last one: the machine stays away.
     it("closes on time while the machine cannot reach kitshn", { timeout: TIMEOUT }, async () => {
       const endsAt = Date.now() + 30_000;

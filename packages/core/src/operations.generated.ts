@@ -59,6 +59,7 @@ export type AdapterOperations = {
           readonly secrets?: globalThis.ReadonlyArray<string>;
           readonly grantedBy?: string;
           readonly webhookNonce?: string;
+          readonly approval?: string;
         };
       } | null;
       readonly append?: {
@@ -90,10 +91,12 @@ export type AdapterOperations = {
           readonly secrets?: globalThis.ReadonlyArray<string>;
           readonly grantedBy?: string;
           readonly webhookNonce?: string;
+          readonly approval?: string;
         };
       };
+      readonly again?: string;
     };
-    readonly output: { readonly changeId: string };
+    readonly output: { readonly changeId: string; readonly stopped?: globalThis.ReadonlyArray<string> };
   };
   readonly "actions.schedules": {
     readonly input: { readonly cardId: string };
@@ -110,6 +113,17 @@ export type AdapterOperations = {
         readonly lastCheckedAt: number | null;
         readonly consecutiveFailures: number;
         readonly lastError: string | null;
+        readonly approval: {
+          readonly request: string;
+          readonly at: number;
+          readonly by: globalThis.ReadonlyArray<string>;
+          readonly people: number;
+          readonly ended: {
+            readonly at: number;
+            readonly why: "pause" | "share" | "end" | "copy";
+            readonly by?: string;
+          } | null;
+        } | null;
       }>;
     };
   };
@@ -631,6 +645,7 @@ export type AdapterOperations = {
           readonly secrets?: globalThis.ReadonlyArray<string>;
           readonly grantedBy?: string;
           readonly webhookNonce?: string;
+          readonly approval?: string;
         };
       };
       readonly previewLimits?: { readonly cpus?: number; readonly memory?: string };
@@ -658,6 +673,7 @@ export type AdapterOperations = {
             readonly certificate: string;
           };
           readonly machine: string;
+          readonly stopped?: globalThis.ReadonlyArray<string>;
         }
       | { readonly running: { readonly since: number; readonly jobId?: string } };
   };

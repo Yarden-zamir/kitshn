@@ -602,6 +602,50 @@ it("says in its title when a look is into the data", () => {
   expect(of("look inside the card trip for an hour")).toBe("Look inside");
 });
 
+it("says what can differ at each run before what cannot be undone, and when it runs for its reader", () => {
+  const { container } = render(
+    <RequestPrompt
+      request={{
+        ...request,
+        op: "actions.configure",
+        command: {
+          argv: ["restic", "backup"],
+          service: true,
+          schedule: "0 3 * * *",
+          facts: [],
+          variables: [],
+          input: "none",
+        },
+        decision: {
+          headline: 'Let "Nightly backup" run by itself',
+          lines: [
+            line.decides("It runs every day at 03:00 UTC, as Kim."),
+            line.differs("It runs the scripts as they are then."),
+            line.final("What a run does stays done."),
+          ],
+          undo: "call",
+          access: "none",
+        },
+      }}
+      onRespond={async () => {}}
+      onClose={() => {}}
+    />,
+  );
+  const text = container.textContent!;
+  expect(text).toContain("until it ends");
+  expect(screen.queryByRole("button", { name: "Approve once" })).toBeNull();
+  const order = [
+    'Let "Nightly backup" run by itself',
+    "every day at 03:00 UTC",
+    "Each run can differ",
+    "Cannot be undone",
+    "restic backup",
+    "The next time for you",
+  ].map((part) => text.indexOf(part));
+  expect(order).not.toContain(-1);
+  expect(order).toEqual(order.toSorted((a, b) => a - b));
+});
+
 it("the name of a variable cannot hide a part of itself", () => {
   const name = "A\u202e";
   const { container } = render(

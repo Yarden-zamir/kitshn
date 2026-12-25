@@ -370,6 +370,7 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
       break;
     case "card.look_end":
       if (parts.length === 2) return ["Ended the look inside ", cardPart(parts[1]!)];
+      if (parts.length === 3) return [`Ended that ${parts[2]} runs by itself on `, cardPart(parts[1]!)];
       break;
     case "card.set_tags":
       if (parts.length >= 3)

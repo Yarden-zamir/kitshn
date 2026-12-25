@@ -237,6 +237,8 @@ const HTTP_FIELDS = ["url", "method", "headers", "body", "expectStatus", "expect
  * - `timeoutMs`: the job-shim stops the program after this long (TERM, then KILL); an `http` call ends after it.
  * - `notify`: when a run pushes its caller; a scheduled run pushes `grantedBy`.
  * - `grantedBy`: the Member who defined the Actions. Only kitshn writes it; a scheduled run checks that Member's Wires.
+ * - `approval`: the request of the people who approved what `grantedBy` lacks. Only kitshn writes it; the Action runs by
+ *   itself while they still stand by it.
  * - `webhookNonce`: a random part of the token of a webhook Action. Only kitshn writes it; `actions.webhook_token` with
  *   `rotate` makes a new one, which ends the old token.
  */
@@ -289,6 +291,7 @@ export const RecipeAction = Schema.Struct({
   secrets: Schema.optionalKey(ExecStores),
   grantedBy: Schema.optionalKey(Schema.String),
   webhookNonce: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+  approval: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
 });
 export type RecipeAction = typeof RecipeAction.Type;
 /** A command Action, as `actionProblems` leaves it: it has `run`. */
@@ -499,6 +502,7 @@ function actionIssues(
       issue(`actions.${name}.${problem.field}`, problem.message);
     if (action.grantedBy !== undefined) issue(`actions.${name}.grantedBy`, "kitshn sets grantedBy.");
     if (action.webhookNonce !== undefined) issue(`actions.${name}.webhookNonce`, "kitshn sets webhookNonce.");
+    if (action.approval !== undefined) issue(`actions.${name}.approval`, "kitshn sets approval.");
     const used = new Set((action.run ?? []).flatMap(placeholdersOf));
     const declared = action.params ?? {};
     for (const placeholder of used)

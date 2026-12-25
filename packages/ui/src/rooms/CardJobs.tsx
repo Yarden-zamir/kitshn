@@ -6,7 +6,7 @@ import type { Card, CardId, Graph, JobId, JobView, MemberId } from "@kitshn/core
 import { ASK_RECOVERY_LIMIT, formatDoDraft, type DoDraft } from "@kitshn/core/client";
 import { useEffect, useId, useRef, useState } from "react";
 import { OpTransportError, type PluginOpResult } from "../lib/op.ts";
-import { BACKGROUND, resultNotice } from "../lib/plugin-op.ts";
+import { BACKGROUND, callPluginOp, resultNotice } from "../lib/plugin-op.ts";
 import { grantOf, type StreamSource } from "../lib/stream.ts";
 import { messageOf, useLoad, when, Blocked } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
@@ -21,6 +21,7 @@ import { activityTone } from "./activity.ts";
 import {
   actionFields,
   actionsOf,
+  approvalText,
   manualActions,
   notifyText,
   outcomeText,
@@ -156,6 +157,40 @@ export function CardActions(props: CardActionsProps) {
       </ActionGate>
     );
   };
+  /** Ends that an Action runs by itself, or asks for it again with the same definition. */
+  const standing: Standing = {
+    busy: busy !== null,
+    async end(action, request) {
+      setBusy(action.name);
+      setOutcome(
+        await standingCall(
+          "card.look_end",
+          { cardId: card.id, request, action: action.name },
+          {
+            done: `${action.title} does not run by itself any more. A run that goes on now ends by itself.`,
+            asked: "",
+          },
+        ),
+      );
+      setBusy(null);
+      rows.reload();
+    },
+    async again(action) {
+      setBusy(action.name);
+      setOutcome(
+        await standingCall(
+          "actions.configure",
+          { cardId: card.id, again: action.name },
+          {
+            done: `${action.title} runs by itself again.`,
+            asked: `${action.title} waits for approvals. After the last one, press Ask again once more, and it runs by itself.`,
+          },
+        ),
+      );
+      setBusy(null);
+      rows.reload();
+    },
+  };
   const plain = shown.filter(({ action }) => !hasDetails(action));
   const detailed = shown.filter(({ action }) => hasDetails(action));
   const views = rows.state.status === "ready" ? rows.state.data : null;
@@ -172,6 +207,7 @@ export function CardActions(props: CardActionsProps) {
                 action={each.action}
                 graph={graph}
                 view={views?.find((view) => view.actionName === each.action.name) ?? null}
+                standing={standing}
               />
               {button(each)}
             </li>
@@ -182,6 +218,7 @@ export function CardActions(props: CardActionsProps) {
                 action={action}
                 graph={graph}
                 view={views?.find((view) => view.actionName === action.name) ?? null}
+                standing={standing}
               />
             </li>
           ))}
@@ -212,6 +249,27 @@ export function CardActions(props: CardActionsProps) {
   );
 }
 
+interface Standing {
+  readonly busy: boolean;
+  readonly end: (action: CardAction, request: string) => Promise<void>;
+  readonly again: (action: CardAction) => Promise<void>;
+}
+
+async function standingCall(
+  op: "card.look_end" | "actions.configure",
+  input: object,
+  says: { readonly done: string; readonly asked: string },
+): Promise<Outcome> {
+  try {
+    const result = await callPluginOp(op, input);
+    if (result.ok) return { text: says.done, askId: null };
+    if ("askId" in result) return { text: says.asked, askId: result.askId };
+    return { text: resultNotice(result) ?? "kitshn refused it.", askId: null };
+  } catch (error) {
+    return { text: `Could not reach kitshn: ${messageOf(error)}`, askId: null };
+  }
+}
+
 /**
  * How an Action runs besides its button: its UTC cron with the next and last scheduled run, its health when it fails,
  * its notify policy, the method and host of an `http` call, its folder, and the names of its stores (never their
@@ -221,9 +279,11 @@ function ActionDetails({
   action,
   graph,
   view,
+  standing,
 }: {
   readonly action: CardAction;
   readonly graph: Graph;
+  readonly standing: Standing;
   /** The schedule row of the Action; null before it loads, or for an Action with no schedule. */
   readonly view: ActionSchedule | null;
 }) {
@@ -242,12 +302,34 @@ function ActionDetails({
           {notify !== null && <Tag tone={action.notify === "on-fail" ? "warning" : "plain"}>{notify}</Tag>}
         </span>
       )}
-      {view !== null && view.nextRunAt !== null && (
+      {view !== null && view.nextRunAt !== null && !view.approval?.ended && (
         <span className="muted ops-meta">
           Next run {when(view.nextRunAt)}
           {view.lastOutcome !== null &&
             // A skipped tick keeps `lastRunAt` of the run before it, so only a run that happened shows its time.
             ` · last run ${ranAt === null ? "" : `${when(ranAt)} `}${outcomeText(view.lastOutcome)}`}
+        </span>
+      )}
+      {view?.approval && (
+        <span className="card-panel-row action-standing">
+          {view.approval.ended && <Tag tone="coral">Stopped</Tag>}
+          <span className="ops-meta card-ops-wrap grow">
+            {approvalText(view.approval, (id) => (graph.members.has(id) ? memberName(graph, id) : null))}
+          </span>
+          {view.approval.ended ? (
+            <Button size="sm" disabled={standing.busy} onClick={() => void standing.again(action)}>
+              Ask again
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={standing.busy}
+              onClick={() => void standing.end(action, view.approval!.request)}
+            >
+              End
+            </Button>
+          )}
         </span>
       )}
       {view !== null && view.lastStatus === "failing" && (

@@ -861,11 +861,16 @@ describe("kitshn deploy", () => {
       "kitshn.recipe.ts":
         'import { defineApps, service, action } from "kitshn"; export default defineApps({ web: service({ card: "bot", command:["web"], actions:{ sync:action({title:"Sync",level:"control",run:()=>["sync"],schedule:"* * * * *"}) } }) });',
     });
-    expect(await cli(["deploy"], () => run({}))).toBe(EXIT.ok);
+    const answer = (call: Recorded) =>
+      run(call.path === "/op/actions.configure" ? { stopped: ["sync"] } : {});
+    expect(await cli(["deploy"], answer)).toBe(EXIT.ok);
     expect(op("actions.configure")?.input).toMatchObject({
       cardId: "bot",
       actions: { sync: { run: ["sync"], schedule: "* * * * *" } },
     });
+    expect(err.join("\n")).toContain(
+      `sync does not run by itself, because its approvals ended. To start it again: kitshn op actions.configure '{"cardId":"bot","again":"sync"}'`,
+    );
   });
 
   it("streams only committed source and sends the service env in the Session header", async () => {

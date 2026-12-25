@@ -13,13 +13,14 @@ import {
   type CardId,
   ENV_NAME,
   type Graph,
+  type Requirement,
 } from "@kitshn/core";
 import { machineOps } from "../../../../daemon/src/v3/driver-contracts.ts";
 import { PluginError, type Found } from "../plugins/contract.ts";
 import { inputsOf, type Inputs } from "./ask-names.ts";
 import { serviceVersion } from "./workload-placement.ts";
 import { coversNothing, type ShownCommand } from "./command-page.ts";
-import { appsThatItReads, keyStays } from "./terminal-page.ts";
+import { appsThatItReads, keyStays, reachesAll } from "./terminal-page.ts";
 
 type Call = {
   [Name in "service.publish" | "service.apply"]: {
@@ -135,12 +136,17 @@ const RUNS = {
 
 export interface Page {
   readonly inputs: Inputs;
-  readonly command: (names: AskNames) => ShownCommand;
+  readonly command?: (names: AskNames) => ShownCommand;
+  readonly headline?: string;
+  /** Takes the place of what the operation itself found. */
+  readonly found?: Found;
   /**
    * No part of the app itself: the start writes its addresses there, and would end the approvals that it runs on. What
    * the page reads of it counts until the start (`askNames`).
    */
   readonly fields: readonly [];
+  /** What the caller lacks besides what the operation needs from everybody. The approvals give it too. */
+  readonly needs?: readonly Requirement[];
   /** Throws why several people are not asked. One who approves alone is asked as before. */
   readonly check?: () => void;
   /** A workflow run that asks goes on by itself after the last approval, as for any deploy. */
@@ -176,10 +182,7 @@ export function servicePage(
       if (problem !== null) throw new PluginError("invalid", problem);
     },
     inputs: (names, titled, sees): readonly AskLine[] => [
-      line.decides(
-        said`It runs directly on ${names.card(placeId)}, not in a container. It can do everything there that the user ${user ?? "of kitshn"} can.`
-          .text,
-      ),
+      line.decides(reachesAll(names.card(placeId), user)),
       ...(files
         ? []
         : [

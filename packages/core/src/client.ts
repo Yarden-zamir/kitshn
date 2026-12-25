@@ -23,6 +23,7 @@ export * from "./signed-in.ts";
 export * from "./run-on.ts";
 export * from "./stranger-starts.ts";
 export { Said, said } from "./ask-inputs.ts";
+export { nextPlainTime } from "./schedule-words.ts";
 export * from "./new-app.ts";
 export * from "./code-change.ts";
 export * from "./k105.ts";

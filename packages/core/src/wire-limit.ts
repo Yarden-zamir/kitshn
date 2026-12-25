@@ -25,9 +25,9 @@ export const NOT_ASKED: readonly {
     ops: ops("deploy.preview_ensure deploy.preview_remove"),
   },
   {
-    what: "schedules, events and webhooks",
+    what: "events, and the webhooks of a Site",
     why: "they run later, when nobody can answer",
-    ops: ops("subscriptions.* deliveries.* events.* event:* actions.webhook_token site.replay"),
+    ops: ops("subscriptions.* deliveries.* events.* event:* site.replay"),
   },
   {
     what: "new people and machines, and Pause",

@@ -81,6 +81,8 @@ export interface RequestAuthority {
   invalidate(review: Review, attempt: Attempt): undefined;
   /** Consume evidence and commit local work or durable idempotent intent keyed by review.id. */
   commit(review: Review): "committed" | "confirmed";
+  /** The closed requests that no sweep deletes, because something still runs on their approvals. */
+  kept?(): readonly string[];
   /** Stage minimal socket invalidations and eligible prompt fan-out in the local outbox only. */
   stage(change: Change, review: Review, closed: boolean): undefined;
 }

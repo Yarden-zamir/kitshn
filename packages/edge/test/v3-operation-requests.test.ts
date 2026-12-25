@@ -197,9 +197,14 @@ async function setup(storage: DurableObjectStorage) {
   /** The rows that one answer reads, against one reading of everything that decides about access. */
   const answerCost = (id: string) => {
     const measured = (work: (sessions: Sessions) => unknown) => {
+      // Another change of the map, so nothing that an earlier step read still counts.
+      store.putRoom(sql, { id: "other", name: crypto.randomUUID(), parentRoomId: null });
       const tracked = trackSql(sql);
-      const store = { sql: tracked.sql, transactionSync: <T>(run: () => T) => storage.transactionSync(run) };
-      work(new Sessions(store, s.auth, s.now));
+      const counted = {
+        sql: tracked.sql,
+        transactionSync: <T>(run: () => T) => storage.transactionSync(run),
+      };
+      work(new Sessions(counted, s.auth, s.now));
       return tracked.cost().rowsRead;
     };
     const { response } = action("owner", id, "approve");
@@ -300,8 +305,8 @@ test("one answer looks at the request once before it records, and once after", a
     store.putRoom(sql, { id: "room-" + i, name: "Room " + i, parentRoomId: null });
   const { once, rows } = answerCost(pending(await run("sam")));
   expect(once).toBeGreaterThan(200);
-  // Who answers, what the request is about now, and what is left of it.
-  expect(rows).toBeLessThan(3.5 * once);
+  // Who answers, what the request is about now, and what is left of it, all from one reading of each map.
+  expect(rows).toBeLessThan(2.5 * once);
 });
 
 for (const who of ["svc", "repo"])

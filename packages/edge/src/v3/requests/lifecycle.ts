@@ -57,6 +57,7 @@ function check(ok: boolean): asserts ok {
 }
 
 /** Everybody approved, and the call has not come yet. */
+
 export const awaitsRetry = (sql: SqlStorage, id: string, now: number) =>
   sql
     .exec(
@@ -617,11 +618,14 @@ export class Requests {
     );
   }
 
+  /** Requests that something still runs on. They outlive all others. */
+  private kept = () => JSON.stringify(this.authority.kept?.() ?? []);
   nextDue() {
     return this.sql
       .exec<{ at: number | null }>(
-        "SELECT min(at) AS at FROM (SELECT min(expires_at) AS at FROM request_parents WHERE closed IS NULL UNION ALL SELECT min(closed_at)+? AS at FROM request_parents WHERE closed_at IS NOT NULL)",
+        `SELECT min(at) AS at FROM (SELECT min(expires_at) AS at FROM request_parents WHERE closed IS NULL UNION ALL SELECT min(closed_at)+? AS at FROM request_parents WHERE closed_at IS NOT NULL AND id NOT IN (SELECT value FROM json_each(?)))`,
         RECEIPT_TTL,
+        this.kept(),
       )
       .one().at;
   }
@@ -637,8 +641,9 @@ export class Requests {
       for (const { id } of due) this.close(this.load(id, now).review, "expired");
       this.sql.exec(
         `DELETE FROM request_parents WHERE id IN (SELECT id FROM request_parents
-        WHERE closed_at<=? ORDER BY closed_at LIMIT 32)`,
+        WHERE closed_at<=? AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY closed_at LIMIT 32)`,
         now - RECEIPT_TTL,
+        this.kept(),
       );
     });
   }

@@ -6,6 +6,7 @@ import {
   machinePlace,
   workloadDriver,
   said,
+  type Said,
   type AskLine,
   type Card,
   type CardId,
@@ -68,6 +69,11 @@ export function sshKeySays(
         lost: "A signature stays good for ever. Whoever trusts this key takes it for one of its owner.",
       };
 }
+
+/** What a program can do that runs as the user of kitshn on a machine. `user`: null while the machine never said it. */
+export const reachesAll = (machine: Said, user: string | null) =>
+  said`It runs directly on ${machine}, not in a container. It can do everything there that the user `.text +
+  `${user === null ? "of kitshn" : said`${user}`.text} can.`;
 
 /** The other apps of a machine, whose values the user of kitshn there can read. */
 export function appsThatItReads(

@@ -2469,6 +2469,9 @@ body:has(.pick-bar) {
 .card-action-row .ops-item-main {
   min-width: 12rem;
 }
+.action-standing {
+  align-items: center;
+}
 /* A cron is exact text: show it as typed, not uppercased like other tags. */
 .action-cron .tag {
   font-family: var(--mono);

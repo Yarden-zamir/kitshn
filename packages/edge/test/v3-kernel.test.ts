@@ -4189,6 +4189,9 @@ describe("plugin ops", () => {
           ...extra,
         };
         const actions = actionsPlugin({
+          seen: () => new Set(),
+          sql: state.storage.sql,
+          userOf: () => null,
           graph: () => loadGraph(state.storage.sql),
           schedules: () => [],
           reservedTargets: () => ({ hosts: [], zones: [] }),

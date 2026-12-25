@@ -18,6 +18,7 @@ import {
   commandMusts,
   changesOf,
   decisionOf,
+  differsOf,
   exactly,
   inputsOf,
   undoable,
@@ -262,6 +263,8 @@ function Review(props: RequestPromptProps) {
         : [],
   }));
   const minutes = lastsAnHour(request.op) ? lookMs(request.op) / 60_000 : null;
+  /** It runs by itself from now on, so one approval is for all of its runs. */
+  const stands = differsOf(decision).lines.length > 0;
   const time = minutes === 60 ? "an hour" : `${minutes} minutes`;
   const approvals = rows.filter((row) => row.kind === "approval");
   const verifies = rows.some((row) => row.choices.includes("verify"));
@@ -345,6 +348,7 @@ function Review(props: RequestPromptProps) {
       musts={[
         // What a service can reach decides more than its command.
         ...(request.command?.service ? [inputsOf(decision)] : []),
+        differsOf(decision),
         ...warningsOf(decision),
         ...(request.command
           ? commandMusts(request.command, plain(namesOf(request).caller))
@@ -357,7 +361,15 @@ function Review(props: RequestPromptProps) {
       changes={changesOf({ ...decision, headline: sent.headline === null ? null : plain(sent.headline) })}
       counts={
         approvals.some((row) => row.choices.length > 0) ? (
-          <Tag>{minutes === null ? "once" : minutes === 60 ? "1 hour" : `${minutes} min`}</Tag>
+          <Tag>
+            {stands
+              ? "until it ends"
+              : minutes === null
+                ? "once"
+                : minutes === 60
+                  ? "1 hour"
+                  : `${minutes} min`}
+          </Tag>
         ) : null
       }
       progress={{
@@ -414,7 +426,12 @@ function Review(props: RequestPromptProps) {
       }
       actions={rows.flatMap((row) =>
         row.choices.map((action) => ({
-          label: action === "approve" && minutes !== null ? `Approve for ${time}` : labels[action],
+          label:
+            action === "approve" && stands
+              ? "Approve"
+              : action === "approve" && minutes !== null
+                ? `Approve for ${time}`
+                : labels[action],
           variant: action === "deny" ? ("danger" as const) : ("primary" as const),
           needsReading: action !== "deny",
           disabled: disowning,

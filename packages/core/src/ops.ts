@@ -715,12 +715,16 @@ export const kernelOps = {
     }),
   }),
   "card.look_end": defineOp({
-    input: Schema.Struct({ cardId: CardId, request: Id }),
+    input: Schema.Struct({
+      cardId: CardId,
+      request: Id,
+      action: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(120))),
+    }),
     output: Changed,
     description:
-      "End an open look inside a card (request) now. The one who looks may always do it, and whoever controls the card.",
+      "End an open look inside a card (request) now. The one who looks may always do it, and whoever controls the card. With action: that Action of the card stops running by itself on the approvals of this request. Whoever set it up or approved it may do that too.",
     ask: { text: "end a look inside the card {cardId}" },
-    shows: { cardId: TARGET, request: PLUMBING },
+    shows: { cardId: TARGET, request: PLUMBING, action: decides("Stops running by itself") },
     after: { undo: { lost: "Only new approvals open it again." }, access: "none" },
   }),
   "card.set_tags": defineOp({

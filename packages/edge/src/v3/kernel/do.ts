@@ -212,6 +212,7 @@ import { EventEngine, EventError, LEASE_MS, type EndedDelivery } from "./pubsub.
 import { eventInput } from "@kitshn/core/subscription-rules";
 import { isMachineEventOp, opHandlerOutcome, subscriberCaller } from "./event-ops.ts";
 import { lookEnds, looksToEnd } from "./looks.ts";
+import { endLostStanding } from "./standing.ts";
 import { prunePasses, redeemPass, type StoreEnv, provenBy } from "./passes.ts";
 import { isPasskeyCliPath, nextPasskeyCliExpiry, passkeyCliRoute, sweepPasskeyCli } from "./passkey-cli.ts";
 import {
@@ -355,6 +356,8 @@ import {
   runRetest,
   runTriggers,
   runWebhook,
+  approvalRuns,
+  approvedActions,
   scheduleViews,
   syncBackupSchedule,
   syncSchedules,
@@ -555,6 +558,7 @@ import {
   readState,
   seesKey,
   topRoomGrants,
+  visibleGraph,
 } from "./state.ts";
 
 /** A failed alarm step runs again after a minute, so one bad run never stops expiry for good. */
@@ -3365,10 +3369,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       nameOf: (memberId) => nameOf(loadGraph(sql), memberId),
     });
     const actions = actionsPlugin({
+      sql,
+      userOf: (placeId) => this.bridge()?.osUser(placeId) ?? null,
       graph: () => loadGraph(sql),
       reservedTargets: () => this.reservedTargets(),
       configure: (cardId, configured, memberId) => this.configureActions(cardId, configured, memberId),
       schedules: (cardId) => scheduleViews(sql, cardId),
+      seen: (memberId) =>
+        new Set(
+          (identitySwitchedOn(sql)
+            ? policyMap(identitySnapshot(sql), memberId, Date.now()).visible
+            : visibleGraph(loadGraph(sql), memberId, Date.now())
+          ).members.map(({ id }) => id),
+        ),
       webhookToken: (cardId, actionName, grantedBy, nonce) =>
         this.webhookToken(cardId, actionName, grantedBy, nonce),
     });
@@ -4661,6 +4674,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       onOperation: (name) => this.recordOperation(name, "kitshn"),
       http: this.httpActionRuntime(),
       publish: (events) => this.publish(events),
+      holds: () => this.requestHolds(),
       dailyBackups: this.backups() === null ? null : (now) => this.dailyBackups(now),
       onHealthChange: (card, actionName, action, change, authError) =>
         this.announceActionHealth(card, actionName, action, change, authError, null, null),
@@ -6852,7 +6866,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           console.error("v3 end of a local port not reconciled", scheduleError);
         }),
       );
-    return over.length > 0;
+    let graph: Graph | undefined;
+    const stopped = endLostStanding(sql, now, {
+      // An error is no answer, so it ends nothing.
+      holds: (id) => on && (this.sessionHolds(id, now) || this.holdsFailed.has(id)),
+      covers: (each) => approvalRuns(sql, (graph ??= unattendedGraph(sql)), each, now),
+      paused: pauseModeOf(sql) !== "off",
+      named: () => approvedActions(loadGraph(sql)),
+    });
+    return over.length > 0 || stopped;
   }
 
   /** Subclasses with a `SITE_DO` binding override this to delete the `SiteDO` data and R2 uploads of a card. */
