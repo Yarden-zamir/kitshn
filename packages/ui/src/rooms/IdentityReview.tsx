@@ -1,7 +1,7 @@
 import { MapSharing } from "./MapSharing.tsx";
 import { RecoveryUnavailable } from "./sharing-client.ts";
 import { canonicalJson } from "@kitshn/core/client";
-import { useContext, useRef, useState, type ReactNode } from "react";
+import { useContext, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import type { IdentityEdit, IdentityReview, IdentitySharing, Proposal } from "./identity-sharing.ts";
 import { reasonFor, Refusal } from "../ask/identity.ts";
@@ -17,7 +17,6 @@ type Stage =
 export function useIdentityReview(
   identity: IdentitySharing | undefined,
   onCommitted: (proposal: Proposal) => void,
-  summary: (proposal: Proposal) => ReactNode,
   canConfirm: (proposal: Proposal) => boolean = () => true,
 ) {
   const runtime = useContext(MapSharing);
@@ -39,7 +38,7 @@ export function useIdentityReview(
     identity.viewer === proposal.viewer &&
     identity.revision === proposal.revision &&
     (!("trust" in proposal) || identity.manageTrust);
-  const start = async (edit: IdentityEdit) => {
+  const start = async (edit: IdentityEdit, atOnce = false) => {
     if (!identity || lock.current || active) return;
     const proposal = {
       ...edit,
@@ -59,6 +58,10 @@ export function useIdentityReview(
         !review.effects.some((effect) => effect.trim())
       )
         return failed("The review did not match this change. Check access again.");
+      if (atOnce && review.blocked === undefined) {
+        lock.current = false;
+        return await finish(review.proposal, review);
+      }
       setStage({ kind: "review", review });
     } catch (error) {
       failed(reasonFor(error, "Could not review this change. Check your connection and try again."));
@@ -120,7 +123,6 @@ export function useIdentityReview(
       {review && (
         <>
           <h3>Review changes</h3>
-          {!stale && summary(review.proposal)}
           {review.effects.map((effect, i) => (
             <p className="share-note" key={i}>
               {effect}

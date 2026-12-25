@@ -759,6 +759,8 @@ export function RoomsMap(props: RoomsMapProps) {
   const [left] = useState(readMapPlace);
   const [openFolder, setOpenFolder] = useState<RoomId | null>(props.passiveLink ? null : left.folder);
   /** The target of the floating Access Matrix: a Room, a Folder, or a card from its menu. */
+  /** Share in a menu always starts at the list of who has access, and not in an editor that was left open. */
+  const [shareTurn, setShareTurn] = useState(0);
   const [matrix, setMatrix] = useState<Target | null>(props.passiveLink ? null : left.matrix);
   const [cardMenu, setCardMenu] = useState<{ readonly cardId: CardId; readonly anchor: MenuAnchor } | null>(
     null,
@@ -3128,7 +3130,10 @@ export function RoomsMap(props: RoomsMapProps) {
   const shareItem = (target: Target): MenuItem => ({
     id: "access",
     label: store.access ? "Share" : "Access Matrix",
-    onSelect: () => setMatrix(target),
+    onSelect: () => {
+      setMatrix(target);
+      setShareTurn((turn) => turn + 1);
+    },
   });
   const cardItems = (card: Card): MenuItem[] => {
     const address = snapshot.siteReleases[card.id]?.state === "routing" ? null : cardFace(card).address;
@@ -3915,7 +3920,7 @@ export function RoomsMap(props: RoomsMapProps) {
           <AccessMatrix
             ref={bindMatrix}
             reviewDrop={reviewDrop}
-            key={targetKey(matrix)}
+            key={targetKey(matrix) + shareTurn}
             graph={graph}
             snapshot={snapshot}
             target={matrix}

@@ -41,6 +41,7 @@ import {
 } from "./identity-sharing.ts";
 import { nameOf, titleOf, lifetime } from "./sharing.ts";
 import { useState, type ReactNode } from "react";
+import { MenuPopover } from "../primitives/Menu.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Field } from "../primitives/Field.tsx";
@@ -378,7 +379,8 @@ export function AsksPicker({
 
 export interface WireEditorProps {
   readonly identity?: IdentitySharing | undefined;
-  readonly onReviewIdentity?: (edit: IdentityEdit) => void;
+  /** `atOnce`: without the review in between. */
+  readonly onReviewIdentity?: (edit: IdentityEdit, atOnce?: boolean) => void;
   readonly stale?: boolean;
   /** The change was sent and is kept, so this draft holds nothing any more. */
   readonly sent?: boolean;
@@ -412,13 +414,7 @@ export function WireEditor(props: WireEditorProps) {
   const who = byId && personId.trim() ? (personId.trim() as MemberId) : selected;
   const [level, setLevel] = useState<Level>(wire?.level ?? props.level);
   const [expiry, setExpiry] = useState<Expiry>(
-    wire
-      ? props.review && wire.endsAt !== null && wire.endsAt <= now
-        ? "custom"
-        : "keep"
-      : props.invite
-        ? "24h"
-        : "permanent",
+    wire ? (props.review && wire.endsAt !== null && wire.endsAt <= now ? "custom" : "keep") : "permanent",
   );
   const [deadline, setDeadline] = useState("");
   const custom = expiry === "custom";
@@ -462,9 +458,7 @@ export function WireEditor(props: WireEditorProps) {
   const members = [...graph.members.values()]
     .filter(
       (member) =>
-        canAssignMember(member) &&
-        (member.id !== KERNEL_SETS.signedIn.id || takesSignedIn(graph, target)) &&
-        (!props.invite || (member.kind === "leaf" && member.verifier === "person")),
+        canAssignMember(member) && (member.id !== KERNEL_SETS.signedIn.id || takesSignedIn(graph, target)),
     )
     .sort((a, b) => a.name.localeCompare(b.name));
   const memberName = (id: MemberId) => nameOf(graph, id);
@@ -487,7 +481,7 @@ export function WireEditor(props: WireEditorProps) {
           needsPasskey: extended ? rows.length > 0 : needsPasskey && passkeyOk,
           asks: extended ? null : asks,
         });
-  const save = () => {
+  const save = (atOnce = false) => {
     if (
       signedInError !== null ||
       (who === null && guest === null) ||
@@ -520,19 +514,22 @@ export function WireEditor(props: WireEditorProps) {
     }
     if (who === null) return;
     if (extended) {
-      props.onReviewIdentity?.({
-        wires: [
-          {
-            ...(target.targetKind === "card" ? cardTarget(target.targetId) : roomTarget(target.targetId)),
-            id: wire?.id ?? (crypto.randomUUID() as WireId),
-            who,
-            level,
-            ops: ops.length ? ops : null,
-            endsAt,
-            requirements: parseWireRequirements(rows),
-          },
-        ],
-      });
+      props.onReviewIdentity?.(
+        {
+          wires: [
+            {
+              ...(target.targetKind === "card" ? cardTarget(target.targetId) : roomTarget(target.targetId)),
+              id: wire?.id ?? (crypto.randomUUID() as WireId),
+              who,
+              level,
+              ops: ops.length ? ops : null,
+              endsAt,
+              requirements: parseWireRequirements(rows),
+            },
+          ],
+        },
+        atOnce,
+      );
       return;
     }
     props.onSend({
@@ -548,6 +545,15 @@ export function WireEditor(props: WireEditorProps) {
     });
     if (!props.review) props.onClose();
   };
+  const blocked =
+    (who === null && guest === null) ||
+    !!guestError ||
+    signedInError !== null ||
+    invalidEnd ||
+    !!error ||
+    props.canEdit === false ||
+    (who !== null && !members.some((m) => m.id === who) && !(byId && !graph.members.has(who)));
+  const [more, setMore] = useState<{ x: number; y: number } | null>(null);
   /** A quick change of the end time of the existing Wire, sent at once. */
   const setEnd = (endsAt: number | null) => {
     if (!wire) return;
@@ -647,7 +653,7 @@ export function WireEditor(props: WireEditorProps) {
       )}
       {wire === null ? (
         <>
-          <span className="label">{props.invite ? "Invite someone" : "Who"}</span>
+          <span className="label">Who</span>
           <div className="pick" role="group" aria-label="Who">
             <MemberChoices
               graph={graph}
@@ -670,7 +676,7 @@ export function WireEditor(props: WireEditorProps) {
                 setGuest(null);
                 setWho(id);
               }}
-              label={props.invite ? "Name or email address" : "Find a Member"}
+              label={props.invite && props.onShare ? "Name or email address" : "Find a Member"}
               icon={props.memberIcon}
             />
             {byId && guest === null && (
@@ -683,7 +689,7 @@ export function WireEditor(props: WireEditorProps) {
                 }}
               />
             )}
-            {!props.invite && props.onNewMember && (
+            {props.onNewMember && (
               <Button size="sm" onClick={() => props.onNewMember?.(target, level)}>
                 + Someone new…
               </Button>
@@ -814,24 +820,22 @@ export function WireEditor(props: WireEditorProps) {
 
         {extended && identity ? (
           <>
-            {!props.invite && (
-              <details className="wire-option" open={!!wire?.ops}>
-                <summary>
-                  <Icon name="stack" /> Operations{" "}
-                  <span>
-                    {ops.length
-                      ? ops.length + " selected"
-                      : limit
-                        ? "Limited by requirements"
-                        : "All " + level + " operations"}{" "}
-                    <Icon name="down" />
-                  </span>
-                </summary>
-                <div className="wire-options">
-                  <OpsField graph={graph} ops={ops} sent={props.sent} onChange={setOps} />
-                </div>
-              </details>
-            )}
+            <details className="wire-option" open={!!wire?.ops}>
+              <summary>
+                <Icon name="stack" /> Operations{" "}
+                <span>
+                  {ops.length
+                    ? ops.length + " selected"
+                    : limit
+                      ? "Limited by requirements"
+                      : "All " + level + " operations"}{" "}
+                  <Icon name="down" />
+                </span>
+              </summary>
+              <div className="wire-options">
+                <OpsField graph={graph} ops={ops} sent={props.sent} onChange={setOps} />
+              </div>
+            </details>
             <Requirements
               identity={identity}
               rows={rows}
@@ -859,48 +863,69 @@ export function WireEditor(props: WireEditorProps) {
             />
           </>
         ) : (
-          !props.invite && (
-            <details open={!!wire?.ops || !!wire?.asks || !!wire?.needsPasskey}>
-              <summary>Operations, approval and passkey</summary>
-              <div className="wire-options">
-                <OpsField graph={graph} ops={ops} sent={props.sent} onChange={setOps} />
-                <AsksPicker members={members.filter(canJoin)} asks={asks} onChange={setAsks} />
+          <details open={!!wire?.ops || !!wire?.asks || !!wire?.needsPasskey}>
+            <summary>Operations, approval and passkey</summary>
+            <div className="wire-options">
+              <OpsField graph={graph} ops={ops} sent={props.sent} onChange={setOps} />
+              <AsksPicker members={members.filter(canJoin)} asks={asks} onChange={setAsks} />
 
-                <Checkbox
-                  label="Needs a passkey"
-                  checked={needsPasskey && passkeyOk}
-                  disabled={!passkeyOk}
-                  onChange={(event) => setNeedsPasskey(event.target.checked)}
-                />
-                {who !== null && !passkeyOk && (
-                  <p className="matrix-note">Only a person can prove a passkey.</p>
-                )}
-              </div>
-            </details>
-          )
+              <Checkbox
+                label="Needs a passkey"
+                checked={needsPasskey && passkeyOk}
+                disabled={!passkeyOk}
+                onChange={(event) => setNeedsPasskey(event.target.checked)}
+              />
+              {who !== null && !passkeyOk && (
+                <p className="matrix-note">Only a person can prove a passkey.</p>
+              )}
+            </div>
+          </details>
         )}
       </>
 
       {guestError && <p role="alert">{guestError}</p>}
       {signedInError && <p role="alert">{signedInError}</p>}
       <div className="matrix-actions">
-        <Button
-          size="sm"
-          variant="primary"
-          disabled={
-            (who === null && guest === null) ||
-            !!guestError ||
-            signedInError !== null ||
-            invalidEnd ||
-            !!error ||
-            props.canEdit === false ||
-            (who !== null && !members.some((m) => m.id === who) && !(byId && !graph.members.has(who)))
-          }
-          onClick={save}
-        >
-          {props.review ? "Review access" : wire ? "Save" : "Add Wire"}
-          {extended && <span aria-hidden="true"> →</span>}
-        </Button>
+        <span className="split">
+          <Button size="sm" variant="primary" disabled={blocked} onClick={() => save()}>
+            {props.review ? "Review access" : wire ? "Save" : "Add Wire"}
+            {extended && <span aria-hidden="true"> →</span>}
+          </Button>
+          {extended && who !== null && (
+            <Button
+              size="sm"
+              variant="primary"
+              className="split-more"
+              aria-label="More ways to save"
+              aria-haspopup="menu"
+              disabled={blocked}
+              onClick={(event) => {
+                const { left, bottom } = event.currentTarget.getBoundingClientRect();
+                setMore({ x: left, y: bottom });
+              }}
+            >
+              ▾
+            </Button>
+          )}
+        </span>
+        {more && (
+          <MenuPopover
+            label="More ways to save"
+            anchor={more}
+            onClose={() => setMore(null)}
+            items={[
+              {
+                id: "now",
+                label: wire ? "Save without review" : "Share without review",
+                disabled: opensToAnyone(graph, who!, level, target),
+                hint: opensToAnyone(graph, who!, level, target)
+                  ? "This opens it to anyone on the internet, so look at it once."
+                  : "",
+                onSelect: () => save(true),
+              },
+            ]}
+          />
+        )}
         {dismiss}
       </div>
     </div>

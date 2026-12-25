@@ -5,6 +5,7 @@ import {
   type Graph,
   buildWirePolicy,
   canonicalJson,
+  cardHostnames,
   checkK105,
   COMBINED_LIMIT,
   describeOperations,
@@ -231,12 +232,12 @@ function routes(
       : {}),
   };
 }
-/** Why a share opens no address, port or Site: those check a login, and never a requirement like this. */
+/** Why a share opens no website, port or Site: those check a login, and never a requirement like this. */
 const NO_ADDRESS = {
-  approval: "an address cannot wait for an approval",
-  "signed-check": "an address cannot read a signed check",
-  "access-excluded": "an address knows no other passkey than the one at Cloudflare",
-  freshness: "an address cannot ask for a passkey more than once a day",
+  approval: "a website cannot wait for approvals",
+  "signed-check": "a website cannot read a signed check",
+  "access-excluded": "a website knows no other passkey than the one at Cloudflare",
+  freshness: "a website cannot ask for a passkey more than once a day",
   "operation-scope": "it covers only some operations",
 } satisfies Record<ReturnType<PolicyMap["projection"]["omitted"]["get"]> & string, string>;
 type ReviewGraphs = Pick<PolicyMap, "display" | "projection">;
@@ -299,11 +300,17 @@ function effects(
     if (affected.has(id)) {
       const wire = after.display.wires.get(id)!;
       bound.push(id);
-      lines.push(
-        line.change(
-          `This share of ${name(wire.who)} opens no address on ${targetText(names, targetKey(wire))}, because ${NO_ADDRESS[reason]}.`,
-        ),
-      );
+      const sites = impactTargets(after.display, [asTarget(wire)], null).flatMap((target) => {
+        const card = target.targetKind === "card" ? after.display.cards.get(target.targetId) : undefined;
+        return card ? cardHostnames(card) : [];
+      });
+      // Without a website there is nothing that somebody would miss.
+      if (sites.length > 0)
+        lines.push(
+          line.change(
+            `${name(wire.who)} cannot open ${sites.join(", ")} with this share: ${NO_ADDRESS[reason]}. Everything in kitshn works.`,
+          ),
+        );
     }
   return { lines, bound };
 }
@@ -340,7 +347,8 @@ export function prepare(
   const seen = { members: new Map(map.visible.members.map((m) => [m.id, m])) };
   const name = (id: MemberId) => distinctName(seen, id);
   const names = askNames(s.sql, map.display, p.viewer, now, p.viewer);
-  const share = (w: PolicyWire) => describe(w, targetText(names, targetKey(w)), trust.defaultAgeMs, name);
+  const on = (w: PolicyWire) => targetText(names, targetKey(w));
+  const share = (w: PolicyWire) => describe(w, trust.defaultAgeMs, name);
   if (p.trust) {
     allow(owner, { reason: "owners-only" });
     const { revision: _, ...prior } = snapshot.trust;
@@ -396,7 +404,7 @@ export function prepare(
         if (!snapshot.wires.some((w) => w.who === old.who && w.id !== old.id))
           lines.push(line.final("Revoke the remaining " + holder.verifier + " credential for " + old.who));
       }
-      say("Remove " + share(old));
+      if (!wire) say(`${name(old.who)} loses this share of ${on(old)} · ${share(old)}`);
     }
     if (wire) {
       allow(wire.endsAt === null || wire.endsAt > now, { reason: "end-passed" });
@@ -431,7 +439,11 @@ export function prepare(
       // A share that the person cannot see stays unnamed.
       allow(!same, { reason: map.sources.some(({ id }) => id === same?.id) ? "already-shared" : "hidden" });
       add(wire);
-      say("Grant " + share(wire));
+      say(
+        old && old.who === wire.who && targetKey(old) === targetKey(wire)
+          ? `${name(wire.who)} on ${on(wire)} · ${share(old)} → ${share(wire)}`
+          : `${name(wire.who)} gets ${share(wire)} on ${on(wire)}`,
+      );
       const limit = wireLimit(wire, trust.defaultAgeMs);
       if (limit !== null) say(limit);
     }
@@ -460,9 +472,13 @@ export function prepare(
     const { targetKind, targetId, level, who } = wire;
     lines.push(...newStarts({ grant: { targetKind, targetId, level, who: [who] } }, names));
   }
-  if (map.admin)
-    lines.push(...impact.lines, line.change("Owners afterwards · " + owners.owners.map(name).join(", ")));
-  else say("Some other access is hidden from you. It can still apply.");
+  const had = before.checkK105(now);
+  const same = had.ok && canonicalJson([...had.owners].sort()) === canonicalJson([...owners.owners].sort());
+  if (map.admin) {
+    lines.push(...impact.lines);
+    if (!same)
+      lines.push(line.change("Owners of this kitshn afterwards · " + owners.owners.map(name).join(", ")));
+  } else say("Some other access is hidden from you. It can still apply.");
   const requirements = p.trust
     ? [{ ...onTopRoom(op), op: null }]
     : [...targets.values()].map((t) => ({ ...t, level: "control" as const, op }));
@@ -499,11 +515,12 @@ export function prepare(
   };
   return { operation, after };
 }
-function describe(w: PolicyWire, target: string, defaultAgeMs: number, name: (id: MemberId) => string) {
+/** What a share gives. It leaves out what every plain share has: no limit, no end and nothing to ask for. */
+function describe(w: PolicyWire, defaultAgeMs: number, name: (id: MemberId) => string) {
   return [
-    `${w.level} on ${target} for ${name(w.who)}`,
-    describeOperations(w, defaultAgeMs),
-    w.endsAt === null ? "permanent" : "until " + utcTime(w.endsAt),
-    describeRequirements(w, defaultAgeMs, name),
+    w.level as string,
+    ...(w.ops === null ? [] : [describeOperations(w, defaultAgeMs)]),
+    ...(w.endsAt === null ? [] : ["until " + utcTime(w.endsAt)]),
+    ...(normalizeWireRequirements(w).length === 0 ? [] : [describeRequirements(w, defaultAgeMs, name)]),
   ].join(" · ");
 }

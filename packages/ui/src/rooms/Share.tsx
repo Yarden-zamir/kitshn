@@ -1,6 +1,5 @@
 import {
   canonicalJson,
-  describeOperations,
   describeRequirements,
   EVERYONE_MEMBER_ID,
   PRIVATE_ROOM_ID,
@@ -12,9 +11,11 @@ import {
   type MemberId,
   type Level,
   type AskId,
+  cardTarget,
+  normalizeWireRequirements,
+  roomTarget,
 } from "@kitshn/core/client";
 import { useEffect, useState, useLayoutEffect, useRef } from "react";
-import { hashOfRoute } from "../app/views.ts";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
@@ -74,53 +75,6 @@ function SitePolicy({ site, graph }: { site: Lookup["site"]; graph: Graph }) {
           {entry.publicRead ? "Anyone can read" : "Restricted"}
         </p>
       ))}
-    </div>
-  );
-}
-
-/** What the sharer sends to the recipient. */
-interface Message {
-  readonly text: string;
-  /** Where the text does not hold the link itself. */
-  readonly url?: string;
-}
-
-/** Invitations carry only a destination. A forwarded message cannot grant a Wire. */
-function messageFor(target: Target): Message {
-  const url = new URL("/", window.location.origin);
-  if (target.targetKind === "card") url.hash = hashOfRoute({ view: "map", cardId: target.targetId });
-  const text =
-    target.targetKind === "card"
-      ? "I shared a Card with you in Kitshn. Sign in with the invited email address."
-      : "I shared a Room with you in Kitshn. Sign in with the invited email address to see it on the map.";
-  return { text, url: url.href };
-}
-
-function Invitation({ message, recipient }: { message: Message; recipient: string }) {
-  const [failed, setFailed] = useState(false);
-  const { text, url } = message;
-  const share = async () => {
-    setFailed(false);
-    try {
-      await navigator.share(message);
-    } catch (error) {
-      if (!(error instanceof Error && error.name === "AbortError")) setFailed(true);
-    }
-  };
-  return (
-    <div className="share-note share-invitation">
-      <p>
-        Send the invitation to <bdi>{recipient}</bdi>. Kitshn doesn’t email invitations.
-      </p>
-      <div className="share-line">
-        <CopyButton idle="Copy invitation" label="Copy invitation" text={url ? text + "\n" + url : text} />
-        {typeof navigator.share === "function" && (
-          <Button size="sm" onClick={() => void share()}>
-            Share invitation…
-          </Button>
-        )}
-      </div>
-      {failed && <p role="alert">Sharing unavailable. Copy the invitation instead.</p>}
     </div>
   );
 }
@@ -302,21 +256,15 @@ export function useSharing(props: Props) {
     setEditor(null);
     setVersion((v) => v + 1);
   };
-  const [invited, setInvited] = useState<{ recipient: string; message: Message } | null>(null);
   const guests = useGuestShare({
     storageKey: key + ".guests",
     graph,
     snapshot,
     now,
     runCall,
-    onShared: ({ address, invitation, existing }) => {
+    onShared: ({ existing }) => {
       setCommitted(null);
-      setInvited(address && invitation ? { recipient: address, message: { text: invitation } } : null);
-      setStatus(
-        existing
-          ? "Nothing changed. This share is already there."
-          : "Map updated. The destination has not confirmed the change.",
-      );
+      setStatus(existing ? "Nothing changed. This share is already there." : "Shared.");
       refresh();
     },
   });
@@ -325,49 +273,10 @@ export function useSharing(props: Props) {
     identity,
     (proposal) => {
       const edited = "wires" in proposal ? proposal.wires[0] : null;
-      setCommitted(edited && !("delete" in edited) ? edited.who : null);
-      setStatus("Map updated. The destination has not confirmed the change.");
+      const given = edited && !("delete" in edited) ? edited.who : null;
+      setCommitted(given);
+      setStatus(given ? `Done. ${nameOf(graph, given)} has access.` : "Done. That share is gone.");
       refresh();
-    },
-    (proposal) => {
-      if (!identity || !("wires" in proposal)) return null;
-      const next = proposal.wires[0];
-      const before = identity.wires.get(next.id);
-      const summary = (wire: typeof before) =>
-        wire && (
-          <p>
-            <strong>
-              {nameOf(graph, wire.who)} · {wire.level} · {titleOf(graph, wire)}
-            </strong>
-            <br />
-            {describeOperations(wire, identity.trust.defaultAgeMs)} · {lifetime(wire.endsAt)}
-            <br />
-            {describeRequirements(
-              wire,
-              identity.trust.defaultAgeMs,
-              (id) => nameOf(graph, id),
-              identity.methods,
-            )}
-          </p>
-        );
-      return (
-        <>
-          {before && (
-            <>
-              <strong>Before</strong>
-              {summary(before)}
-            </>
-          )}
-          {"delete" in next ? (
-            <p className="share-warning">Remove this Wire. Other Wires can still apply.</p>
-          ) : (
-            <>
-              <strong>After</strong>
-              {summary(next)}
-            </>
-          )}
-        </>
-      );
     },
     (proposal) => {
       if (
@@ -390,7 +299,7 @@ export function useSharing(props: Props) {
         !privateRoom &&
         (!lookup.partial ||
           graph.members.get(next.who)?.kind === "leaf" ||
-          (identity.manageTrust && editor === "invite" && !graph.members.has(next.who))) &&
+          (identity.manageTrust && typeof editor === "string" && !graph.members.has(next.who))) &&
         (next.endsAt === null || next.endsAt > Date.now())
       );
     },
@@ -423,6 +332,8 @@ export function useSharing(props: Props) {
       }
     };
     void load().catch((e: unknown) => {
+      // The map moved on during the read, and a new read follows by itself.
+      if (e instanceof Error && e.name === "AbortError") return;
       if (active) setError(e instanceof Error ? e.message : "Could not check access.");
     });
     return () => {
@@ -463,6 +374,27 @@ export function useSharing(props: Props) {
     setStatus("");
     setError("");
     setReview(null);
+    if (identity?.extendedWrites) {
+      const { input } = call;
+      void changes.start({
+        wires: [
+          call.name === "wire.delete"
+            ? { id: before!.id, delete: true }
+            : {
+                ...(target.targetKind === "card" ? cardTarget(target.targetId) : roomTarget(target.targetId)),
+                id: before?.id ?? (crypto.randomUUID() as Wire["id"]),
+                who: call.input.who as MemberId,
+                level: call.input.level,
+                ops: call.input.ops,
+                endsAt: call.input.endsAt,
+                requirements: normalizeWireRequirements(
+                  before ? identity.wires.get(before.id)! : (input as unknown as Wire),
+                ),
+              },
+        ],
+      });
+      return;
+    }
     setIntent({ call, before, requestId: crypto.randomUUID() });
   };
   const remember = (item: PendingShare | null, id = pending?.askId) => {
@@ -591,8 +523,9 @@ export function useSharing(props: Props) {
         return;
       }
       remember(null);
-      setCommitted(intent.call.name === "wire.set" ? (intent.call.input.who as MemberId) : null);
-      setStatus("Map updated. The destination has not confirmed the change.");
+      const given = intent.call.name === "wire.set" ? (intent.call.input.who as MemberId) : null;
+      setCommitted(given);
+      setStatus(given ? `Done. ${nameOf(graph, given)} has access.` : "Done. That share is gone.");
       refresh();
     } catch {
       setError("Change unconfirmed. Check Activity and current access before retrying.");
@@ -681,10 +614,11 @@ export function useSharing(props: Props) {
       !identity?.wires.get(g.wireId as Wire["id"])?.requirements?.length &&
       (g.endsAt === null || g.endsAt > now),
   );
-  const recipient = committed && graph.members.get(committed);
   const controls = read && (
     <div className="share-inline" ref={section} tabIndex={-1} aria-label="Sharing" role="region">
-      {(review?.partial ?? lookup?.partial) && <p className="share-warning">Some access is hidden</p>}
+      {!changes.active && (review?.partial ?? lookup?.partial) && (
+        <p className="share-warning">Some access is hidden</p>
+      )}
       {status && (
         <p role="status" className="share-note">
           {status}
@@ -812,9 +746,9 @@ export function useSharing(props: Props) {
             graph={graph}
             target={target}
             wire={typeof editor === "string" ? null : editor}
-            level={typeof editor === "string" && editor !== "invite" ? editor : "view"}
+            level={typeof editor === "string" ? editor : "view"}
             now={now}
-            invite={editor === "invite"}
+            invite={typeof editor === "string"}
             canRemove={lookup.canRemove}
             canEdit={!!canInvite && (!selected || graph.members.has(selected.who))}
             review
@@ -828,23 +762,6 @@ export function useSharing(props: Props) {
       )}
       {lookup && !intent && !error && !editor && !guests.active && (
         <>
-          {invited && <Invitation recipient={invited.recipient} message={invited.message} />}
-          {recipient &&
-            recipient.kind === "leaf" &&
-            recipient.verifier === "person" &&
-            lookup.grants.some(
-              (g) =>
-                g.leafId === recipient.id &&
-                g.who === recipient.id &&
-                !g.inherited &&
-                (g.endsAt === null || g.endsAt > now),
-            ) && (
-              <Invitation
-                key={recipient.id}
-                message={messageFor(target)}
-                recipient={recipient.name || recipient.id}
-              />
-            )}
           {guests.waiting}
           {requests.map((request) => (
             <div className="share-note" key={request.askId}>
@@ -939,11 +856,10 @@ export function useSharing(props: Props) {
         variant="primary"
         onClick={() => {
           setStatus("");
-          setInvited(null);
-          setEditor("invite");
+          setEditor("view");
         }}
       >
-        Invite someone
+        Share
       </Button>
     ),
   };

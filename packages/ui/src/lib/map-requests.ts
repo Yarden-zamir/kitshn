@@ -16,8 +16,19 @@ export const mapRequestsWait = () => waiting.entries().length > 0;
 // never register work under the new account.
 export const mapRequestWatcher = () => watch;
 
+/** Whom a change waits for, and what happens then. */
+function waitingText({ rows }: RequestView) {
+  const open = rows.filter((row) => !row.answered);
+  const names = open.flatMap((row) => (row.kind === "approval" ? [row.label] : []));
+  const who = new Intl.ListFormat("en", { type: "conjunction" }).format(names);
+  return names.length === 0
+    ? "Verify this change in your Inbox. It happens by itself after that."
+    : `Waiting for ${who} to approve. It happens by itself after that, while this tab stays open.`;
+}
+
 export function watchMapRequests(member: string, refresh: () => void, finish: (message: string) => void) {
   const mine: typeof waiting = waitingChanges();
+  const told = new Set<string>();
   waiting = mine;
   const register: Watch = (id, operation) => {
     if (watch !== register || mine.has(id)) return;
@@ -32,7 +43,11 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
         const view = requests.find((r) => r.id === id);
         const exact =
           view && view.op === operation.op && view.caller === member && view.expiresAt > Date.now();
-        if (exact && view.state === "pending") continue;
+        if (exact && view.state === "pending") {
+          if (!told.has(id)) finish(waitingText(view));
+          told.add(id);
+          continue;
+        }
         if (!exact || view.state !== "ready") {
           mine.end(id);
           finish(REQUEST_CLOSED);
