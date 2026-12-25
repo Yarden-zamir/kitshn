@@ -66,6 +66,7 @@ import {
   everyoneViews,
   isOpName,
   isEventOpName,
+  type EventOpOutput,
   eventOps,
   principalOf,
   proxySetupProblem,
@@ -6632,8 +6633,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (github.length > 0) return { ...outcome, result: { ok: true, data: { ...data, github } } };
     }
     if (outcome.result.ok && name === "subscriptions.list") {
-      const github = await this.githubHook.listed(caller.memberId);
-      const data = outcome.result.data as object;
+      const data = outcome.result.data as EventOpOutput<"subscriptions.list">;
+      const ids = new Set(data.subscriptions.map(({ id }) => id));
+      const github = await this.githubHook.listed(caller.memberId, ids);
       if (github.length > 0) return { ...outcome, result: { ok: true, data: { ...data, github } } };
     }
     return outcome;
