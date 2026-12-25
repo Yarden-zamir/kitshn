@@ -587,7 +587,12 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
     const both = (command: ReturnType<typeof cli>) =>
       Promise.race([
         approved(),
-        command.then(({ said }) => Promise.reject<string>(new Error(`ended too early: ${said}`))),
+        // A command that needs no more than the approvals can be done before this function hears of the last one.
+        command.then(({ code, said }) =>
+          code === 0
+            ? new Promise<never>(() => {})
+            : Promise.reject<string>(new Error(`ended too early: ${said}`)),
+        ),
       ]);
     async function approved() {
       let id = "";
@@ -728,7 +733,7 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
           "ports.open_door",
           JSON.stringify({ cardId: gameId, ip: "127.0.0.1" }),
         );
-        const id = await approved();
+        const id = await both(command);
         const { code, said } = await command;
         expect(code, said + log).toBe(0);
         expect(await reaches(), said + log).toBe(true);
@@ -756,6 +761,62 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       );
       game.close();
     });
+
+    it(
+      "opens a local port at an address, and a machine that comes back does not",
+      { timeout: TIMEOUT },
+      async () => {
+        const dev = createServer((_request, response) => void response.end("dev"));
+        const port = await listen(dev);
+        const host = "dev.localhost";
+        const { cardId: devId } = await op("card.create", {
+          name: "Dev",
+          roomId: "private",
+          placeId,
+          capabilities: { workload: { driver: "local-port", hostname: host } },
+        });
+        const wire = { wireId: null, targetKind: "card", targetId: devId, needsPasskey: false, endsAt: null };
+        await op("wire.set", { ...wire, who: people.kim, level: "control", ops: null, asks: null });
+        await op("wire.set", { ...wire, who: "everyone", level: "view", ops: null, asks: null });
+        /** What a visitor of the address gets through the tunnel of the machine. */
+        const visitor = () =>
+          new Promise<string | null>((resolve) => {
+            const gate = tunnelOf(host);
+            if (gate === null) return resolve(null);
+            const headers = { host, "x-forwarded-proto": "https" };
+            const request = httpRequest({ host: "127.0.0.1", port: gate, path: "/", headers }, (answer) => {
+              let body = "";
+              answer.on("data", (chunk) => (body += String(chunk)));
+              answer.on("end", () => resolve(answer.statusCode === 200 ? body : null));
+            });
+            request.on("error", () => resolve(null));
+            request.end();
+          });
+        expect(await visitor()).toBeNull();
+        await shared(
+          null,
+          async () => {
+            const command = cli(BOB, "share", `localhost:${port}`, "--card", devId, "--hostname", host);
+            const id = await both(command);
+            const { code, said } = await command;
+            expect(code, said + log).toBe(0);
+            expect(said).toMatch(/kitshn closes this address at .*, as approved\./);
+            expect(await until("the address", visitor)).toBe("dev");
+            await op("card.look_end", { cardId: devId, request: id }, BOB);
+            await until("the end of the address", async () => ((await visitor()) === null ? true : null));
+            const gone = once(daemon, "exit");
+            daemon.kill();
+            await gone;
+            await start();
+            // Time for its report and for the answer of kitshn.
+            await sleep(3000);
+            expect(await visitor(), log).toBeNull();
+          },
+          devId,
+        );
+        dev.close();
+      },
+    );
 
     // The last one: the machine stays away.
     it("closes on time while the machine cannot reach kitshn", { timeout: TIMEOUT }, async () => {
