@@ -1713,6 +1713,31 @@ scenario("the approver and the ended login hear at once that a request was close
   expect(await admin.inbox()).toEqual([]);
 });
 
+scenario("only a change of a request tells the open windows, and never a read", async (f) => {
+  const { login, grant, admin } = f;
+  await grant([approval]);
+  const sam = await login("sam", true);
+  const { askId } = await (await sam.op("room.rename", input)).json<{ askId: string }>();
+  const socket = await admin.listen();
+  let heard = 0;
+  socket.addEventListener("message", () => (heard += 1));
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+  // What each window reads again when it hears of a change. One message here would start all of them over.
+  for (const who of [sam, admin]) {
+    for (const route of ["refresh", "inbox", "sharing/snapshot"])
+      expect((await who.post(route)).status).toBe(200);
+    expect((await who.op("state.access", { _passive: true, roomId: "garden" })).status).toBe(200);
+    expect((await who.op("jobs.list", { cardId: "app" })).status).toBeLessThan(500);
+  }
+  // The caller asks for the same thing again while it waits.
+  expect(await (await sam.op("room.rename", input, askId)).json()).toMatchObject({ askId });
+  await settle();
+  expect(heard).toBe(0);
+  expect((await admin.post("respond", { response: await admin.action(askId, "approve") })).status).toBe(200);
+  await settle();
+  expect(heard).toBeGreaterThan(0);
+});
+
 scenario("a request that is ready can still be closed, and then nothing runs", async (f) => {
   const { login, grant, admin, room } = f;
   await grant([approval]);

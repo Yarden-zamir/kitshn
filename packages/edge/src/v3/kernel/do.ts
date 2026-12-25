@@ -823,28 +823,43 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (!combined) return null;
     const { runtime, hooks } = combined;
     const requests = deployRequests(hooks);
-    const push = () => {
-      invalidate(this.ctx, runtime);
-      this.pushLater("identity request", () => this.pushRequests(runtime));
-    };
     return {
       ...requests,
       gate: (...call) => {
+        const before = this.requestChanges;
         try {
           return requests.gate(...call);
         } finally {
-          push();
+          this.announceRequests(runtime, before);
         }
       },
     };
   }
+  /** Counts each change of a request, whoever made it. */
+  private requestChanges = 0;
+  /**
+   * After a call: tells open windows if a request changed since `before`. A read must never tell them, because each
+   * window reads again when it hears of a change.
+   */
+  private announceRequests(runtime: ReturnType<typeof transport>, before: number): void {
+    invalidate(this.ctx, runtime, this.requestChanges !== before);
+    this.pushLater("identity request", () => this.pushRequests(runtime));
+  }
   private identityRuntime() {
     const bindings = this.identityBindings();
     if (!bindings || !store.identityEnabled(this.ctx.storage.sql)) return null;
-    const policy = bindings.runtime;
-    if (!policy) return transport(this.ctx.storage, bindings);
+    const { runtime } = bindings;
+    if (!runtime) return transport(this.ctx.storage, bindings);
+    const policy: typeof runtime = {
+      ...runtime,
+      stage: (change) => {
+        this.requestChanges += 1;
+        return runtime.stage(change);
+      },
+    };
     return transport(this.ctx.storage, {
       ...bindings,
+      runtime: policy,
       requests: (s) => runtimeRequests(s, policy, () => this.askKey()),
       dispatch: async (s, actor, caller, name, input, body, requestId, parentId) => {
         const identity = operationRequest(s, policy, actor, parentId);
@@ -5442,6 +5457,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (typeof hint === "string") return error(400, "invalid", hint);
       if (Option.isNone(input)) return error(400, "invalid", "The body is not JSON.");
       if (bytes && unsized(request)) return error(411, "invalid", UNSIZED);
+      const before = this.requestChanges;
       try {
         const actor = await operationSession(request, runtime, member);
         await runtime.sessions.preparePlanning();
@@ -5470,8 +5486,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         if (dailyLimit(cause)) throw cause;
         return error(403, "refused", "Could not confirm this operation.");
       } finally {
-        invalidate(this.ctx, runtime);
-        this.pushLater("identity request", () => this.pushRequests(runtime));
+        this.announceRequests(runtime, before);
         await this.scheduleAlarm(null);
       }
     }
@@ -5701,6 +5716,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         const policy = automated.bindings.runtime;
         if (!policy || caller.plugin || caller.preview)
           return error(403, "refused", "Unsupported automated request.");
+        const before = this.requestChanges;
         try {
           await automated.sessions.preparePlanning();
           const hooks = operations(automated.sessions, policy);
@@ -5726,8 +5742,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           if (dailyLimit(cause)) throw cause;
           return error(403, "refused", "Could not confirm this operation.");
         } finally {
-          invalidate(this.ctx, automated);
-          this.pushLater("identity request", () => this.pushRequests(automated));
+          this.announceRequests(automated, before);
           await this.scheduleAlarm(null);
         }
       }
