@@ -15,6 +15,7 @@ import {
 // 3. Each daemon on another daemon release gets one `update` job per release, so no machine is stranded (K-627).
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
 import { machineOps, RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
+import { ONLY_IN_ENV, serviceCall, servicePage, showsSecret } from "./service-page.ts";
 import {
   foundApps,
   holdServicePlace,
@@ -183,7 +184,7 @@ import {
 } from "./passes.ts";
 import { executionContext, jobAudience, type Broadcast } from "./events.ts";
 import { openLooks } from "./looks.ts";
-import { cardTitle, findLeaf, loadGraph, daemonCaller } from "./graph.ts";
+import { cardTitle, findLeaf, loadGraph, daemonCaller, nameOf } from "./graph.ts";
 import { unattendedGraph } from "./unattended.ts";
 import {
   DAEMON_EXPOSURES_KIND,
@@ -2626,6 +2627,7 @@ export class ConnectBridge {
       !plugin.external && name === COMPOSE_ROLLBACK_OP && isRecord(rawInput) && rawInput["env"] === undefined;
     const storedEnv = ({ memberId, passkey = false }: PluginCaller) =>
       this.appEnv(cardId, { memberId, passkey });
+    const service = plugin.external ? null : serviceCall(name, rawInput);
     const sent = passesOn(name, plugin.external === true, spec.mode === "session", rawInput);
     const base = {
       input: MachineTarget,
@@ -2654,6 +2656,7 @@ export class ConnectBridge {
           if (problem) throw new PluginError("invalid", problem);
         }
         if (asks && name === SERVICE_PUBLISH_OP) this.requireFiles(placeId, rawInput);
+        if (asks && service && showsSecret(service)) throw new PluginError("invalid", ONLY_IN_ENV);
       },
       ...(HOST_COMMAND_OPS.has(name) ? { requirementOps: ["exec.run"] } : {}),
       description: `The op ${short} of the ${kind} plugin on the machine ${placeId}.`,
@@ -2661,6 +2664,16 @@ export class ConnectBridge {
       // K-1504: only a built-in plugin may run during a Pause, so an external plugin cannot opt out of it.
       ...(spec.lowersAccess === true && !plugin.external ? { lowersAccess: true } : {}),
       ...(spec.ask === undefined ? {} : { ask: spec.ask }),
+      ...(service
+        ? {
+            several: servicePage(this.ctx.storage.sql, graph, service, {
+              card,
+              placeId,
+              user: this.osUser(placeId),
+              who: nameOf(graph, caller.memberId),
+            }),
+          }
+        : {}),
       ...(!plugin.external && Object.hasOwn(FOUND, name)
         ? {
             several: {

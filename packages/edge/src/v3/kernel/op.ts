@@ -2032,6 +2032,11 @@ type Rule = ReturnType<typeof askableVerdict>;
 /** Whether combined approvals ask nobody for this call. A look asks for the reads that it covers (`lookFirst`). */
 export const asksNobody = (op: string, caller: Pick<Caller, "oidcRunId">) =>
   notAsked(op) !== undefined && !(isLook(op) && caller.oidcRunId !== undefined);
+type Several = NonNullable<ReturnType<typeof severalOf>>;
+/** Whoever may ask one person keeps the ordinary request, with its own lines. */
+const withPage = (several: Several | null, page: Partial<SeveralCall> | undefined): Several | null =>
+  several && ((call, rule) => several(rule.verdict === "refuse" ? { ...call, ...page } : call, rule));
+
 /** Combined approvals, for a call that the ordinary rule does not simply run. null: they do not serve this caller. */
 export function severalOf(
   sql: SqlStorage,
@@ -2776,7 +2781,7 @@ async function runPrepared(
           name === SSH_SIGN_OP
             ? (_, rule) => (rule.verdict === "refuse" ? signsWithKey(caller, rawInput, plugins) : null)
             : !call.op.starts || deploy?.plan
-              ? severalOf(sql, name, graph, caller, plugins)
+              ? withPage(severalOf(sql, name, graph, caller, plugins), combined?.page)
               : null,
         );
   if (gated.kind === "ask") return gated.outcome;

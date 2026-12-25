@@ -865,6 +865,68 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       });
     });
 
+    it("starts a service from new files, once for each version", { timeout: TIMEOUT }, async () => {
+      const { cardId: statusId } = await op("card.create", {
+        name: "Status",
+        roomId: "private",
+        placeId,
+        capabilities: { workload: { driver: "service" } },
+      });
+      const wire = {
+        wireId: null,
+        targetKind: "card",
+        targetId: statusId,
+        needsPasskey: false,
+        endsAt: null,
+      };
+      await op("wire.set", { ...wire, who: people.kim, level: "control", ops: null, asks: null });
+      const git = (...args: string[]) =>
+        execFileSync("git", ["-C", app, "-c", "user.name=Bob", "-c", `user.email=${BOB}`, ...args], {
+          env: { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+          encoding: "utf8",
+          stdio: "pipe",
+        });
+      const version = (name: string) => {
+        writeFileSync(
+          join(app, "server.sh"),
+          `while :; do date > ${join(home, name)}; sleep 1 & wait $!; done\n`,
+        );
+        git("add", "kitshn.recipe.ts", "server.sh");
+        git("commit", "-q", "-m", name);
+      };
+      writeFileSync(
+        join(app, "kitshn.recipe.ts"),
+        `import { defineApps, service } from "kitshn";
+export default defineApps({
+  status: service({ card: "${statusId}", source: true, command: ["sh", "server.sh"] }),
+});`,
+      );
+      git("init", "-q");
+      const deploy = () => cli(BOB, "deploy", "--app", "status");
+      /** Ana and Kim say yes, and the same command then starts it. */
+      const approvedDeploy = async () => {
+        const asked = deploy();
+        await approved();
+        const { code } = await asked;
+        const { code: done, said } = code === 0 ? { code, said: "" } : await deploy();
+        expect(done, said + log).toBe(0);
+      };
+      const both = (during: () => Promise<void>) => shared(null, () => shared(null, during), statusId);
+      await both(async () => {
+        version("status-1");
+        await approvedDeploy();
+        await opened("status-1");
+        // The yes was for those files.
+        version("status-2");
+        await approvedDeploy();
+        await opened("status-2");
+        await until("the end of the version before", () => !runs("status-1") || null);
+      });
+      await op("service.remove", { cardId: statusId });
+      await until("the end of the service", () => !runs("status-2") || null);
+      rmSync(join(app, ".git"), { recursive: true });
+    });
+
     // The last one: the machine stays away.
     it("closes on time while the machine cannot reach kitshn", { timeout: TIMEOUT }, async () => {
       const endsAt = Date.now() + 30_000;

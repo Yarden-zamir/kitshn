@@ -8,6 +8,7 @@ import {
   said,
   type AskLine,
   type Card,
+  type CardId,
   type Graph,
   type MemberId,
 } from "@kitshn/core";
@@ -68,6 +69,28 @@ export function sshKeySays(
       };
 }
 
+/** The other apps of a machine, whose values the user of kitshn there can read. */
+export function appsThatItReads(
+  graph: Graph,
+  placeId: CardId,
+  who: string,
+  except: readonly CardId[],
+  sees: (id: CardId) => boolean,
+): readonly AskLine[] {
+  const apps = [...graph.cards.values()].filter(
+    (card) =>
+      !except.includes(card.id) &&
+      machinePlace(card) === placeId &&
+      ![null, "port"].includes(workloadDriver(card)),
+  );
+  if (apps.length === 0) return [];
+  const named = apps.filter(({ id }) => sees(id)).map(cardTitle);
+  const rest = apps.length - named.length;
+  const more = rest > 0 ? `${named.length > 0 ? " and " : ""}${rest} that not everybody here sees` : "";
+  const read = said`That user also runs kitshn there, so ${who} can read the values of its apps: ${named}`;
+  return [decides(`${read.text}${more}.`)];
+}
+
 export interface Terminal {
   readonly found: (readers: readonly MemberId[]) => Found;
   /** What it says of other Cards, by name only where everybody who approves sees them. */
@@ -116,12 +139,6 @@ export function terminalPage(
       }),
     };
   const user = to.user ?? "of kitshn";
-  const apps = [...graph.cards.values()].filter(
-    (card) =>
-      card.id !== place.id &&
-      machinePlace(card) === place.id &&
-      ![null, "port"].includes(workloadDriver(card)),
-  );
   return {
     found: () => ({
       says: [
@@ -133,13 +150,7 @@ export function terminalPage(
       ],
       lost: `What ${who} does there stays. ${keyStays(who, machine)}`,
     }),
-    inputs: (_names, _titled, sees): readonly AskLine[] => {
-      if (apps.length === 0) return [];
-      const named = apps.filter((card) => sees(cardTarget(card.id))).map(cardTitle);
-      const rest = apps.length - named.length;
-      const more = rest > 0 ? `${named.length > 0 ? " and " : ""}${rest} that not everybody here sees` : "";
-      const read = said`That user also runs kitshn there, so ${who} can read the values of its apps: ${named}`;
-      return [decides(read.text + more)];
-    },
+    inputs: (_names, _titled, sees) =>
+      appsThatItReads(graph, place.id, who, [place.id], (id) => sees(cardTarget(id))),
   };
 }

@@ -130,7 +130,7 @@ export function previousRelease(sql: SqlStorage, graph: Graph, cardId: CardId): 
 }
 
 /** When the version that runs now came: for a Site the release itself, else what the last finished Job did. */
-function versionAt(sql: SqlStorage, card: Card): number | null {
+export function versionAt(sql: SqlStorage, card: Card): number | null {
   const release = workloadDriver(card) === "site" ? siteReleases(sql, card).current : null;
   if (release !== null) return releaseTime(release);
   const [last] = sql

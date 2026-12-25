@@ -20,7 +20,7 @@ import { BACKGROUND, PluginOpRefused } from "../lib/plugin-op.ts";
 import type { SessionTransport } from "../lib/stream.ts";
 import type { ActionSchedule, ActionSchedulesSource, RunAction } from "./actions.ts";
 import type { AppOpsSource, CardDiagnostics } from "./app-ops.ts";
-import { CardOps, type CardOpsProps } from "./AppOps.tsx";
+import { AppDeleteDialog, CardOps, type CardOpsProps } from "./AppOps.tsx";
 import { demoJob, RIFFLE_ACTIONS } from "./demo-exec.ts";
 import { demoGraph, demoRoomsSource } from "./demo.ts";
 import type { JobsSource } from "./jobs.ts";
@@ -720,6 +720,23 @@ describe("card.delete of an app card", () => {
       }),
     );
     expect(call).toHaveBeenCalledWith("card.delete", { cardId: "riffle" });
+  });
+
+  it("says that it cannot stop what it does not know", () => {
+    const card = { id: "odd", name: "Odd", capabilities: { workload: { config: { driver: "future" } } } };
+    const nothing = () => {};
+    render(
+      <AppDeleteDialog
+        card={card as never}
+        app={null}
+        onOpenCard={nothing}
+        onDelete={nothing}
+        onClose={nothing}
+      />,
+    );
+    expect(screen.getByRole("alert").textContent).toBe(
+      "kitshn does not know what runs here, so it cannot stop it.",
+    );
   });
 
   it("deletes at once after this tab removed the app", async () => {

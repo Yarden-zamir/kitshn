@@ -58,6 +58,12 @@ const digestOf = (sql: SqlStorage, covered: Covered) =>
     ]),
   );
 
+/** For a page whose call holds all that counts. */
+export const coversNothing = (sql: SqlStorage): ShownCommand["covers"] => {
+  const covered = { stores: [], app: null, action: null };
+  return { ...covered, digest: digestOf(sql, covered) };
+};
+
 /** Whether the command of a used request is still the one that everybody approved. */
 export function stillCovered(sql: SqlStorage, request: string): boolean {
   const covers = operationReference(sql, request)?.review.spec.command?.covers;
@@ -212,13 +218,12 @@ export function queryPage(
   sql: SqlStorage,
   { text, values }: { readonly text: string; readonly values: Shown["facts"] },
 ): () => ShownCommand {
-  const covered = { stores: [], app: null, action: null };
   return () => ({
     argv: [text],
     query: true,
     facts: values,
     variables: [],
     input: "none",
-    covers: { ...covered, digest: digestOf(sql, covered) },
+    covers: coversNothing(sql),
   });
 }
