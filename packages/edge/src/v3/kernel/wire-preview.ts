@@ -257,7 +257,11 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
         recipient.verifier === "proxy_token" ||
         receivesWire(next, recipient.verifier)
       : full)
-      ? requestedWireEffects(graph, next).lines.map((each) => each.text)
+      ? requestedWireEffects(
+          graph,
+          next,
+          ({ targetId }) => full || visible!.cards.some(({ id }) => id === targetId),
+        ).lines.map((each) => each.text)
       : [];
   if (old) effects.unshift(previousWireEffect(graph, old, next ? "Replace" : "Remove"));
   if (next && unseen.includes(next.who)) effects.push(UNSEEN_RECIPIENT);
