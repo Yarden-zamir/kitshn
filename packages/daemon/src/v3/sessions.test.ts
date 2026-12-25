@@ -17,7 +17,8 @@ import { Session as ClientSession, sessionKey } from "../../../kitshn/src/v3/ses
 import { runCli } from "kitshn/v3";
 import { fakeKitshn, run as answer, refuse } from "../../../kitshn/src/v3/testkit.ts";
 import { writeFileSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
+import { once } from "node:events";
+import { type AddressInfo, type Socket, connect, createServer } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { UpdateHub } from "./update.ts";
@@ -257,6 +258,11 @@ describe("the session endpoint", () => {
           frames.push(frame);
           return frame.channel === "stdout" ? status : 1;
         },
+        ping: (mark: string) => {
+          expect([frames.at(-1)?.channel, closed]).toEqual(["exit", 0]);
+          queueMicrotask(() => session.heard(mark));
+          return 1;
+        },
         close: (code: number) => {
           closed = code;
         },
@@ -377,6 +383,14 @@ describe("the session endpoint", () => {
     async () => {
       const grants = new Map<string, Redeemed>();
       const { port, reports } = endpoint(({ passId }) => grants.get(passId) ?? new Error("unknown Pass"));
+      const ways = new Set<Socket>();
+      const way = createServer((near) => {
+        const far = connect(port, "127.0.0.1");
+        for (const socket of [near, far]) ways.add(socket.on("error", () => {}));
+        near.pipe(far).pipe(near);
+      }).listen(0, "127.0.0.1");
+      await once(way, "listening");
+      onTestFinished(() => void way.close());
       const api = await fakeKitshn((call) => {
         if (call.path === "/op/state.read")
           return answer({ places: [{ placeId: "box", name: "box", os: process.platform }] });
@@ -392,7 +406,7 @@ describe("the session endpoint", () => {
           pass,
           placeId: "box",
           jobId,
-          direct: `ws://127.0.0.1:${port}/session?pass=${pass}`,
+          direct: `ws://127.0.0.1:${(way.address() as AddressInfo).port}/session?pass=${pass}`,
           relay: "",
         });
       });
@@ -414,6 +428,13 @@ describe("the session endpoint", () => {
       expect(await cli("--sh", line)).toBe(0);
       expect(lines.join("")).toBe("ab");
       expect(await cli("--timeout", "0.5", "--", "sleep", "30")).toBe(255);
+      // The way breaks in the middle of the output.
+      lines.length = 0;
+      const broken = cli("--sh", "printf 12345; sleep 30");
+      await until(() => lines.includes("12345"), "the first output", SHIM.waitMs);
+      for (const socket of ways) socket.destroy();
+      expect(await broken).toBe(255);
+      expect(lines.at(-1)).toContain("Its output is not complete: 5 bytes arrived.");
       await until(
         () => reports.some((r) => r.jobId === "run2" && r.event.kind === "exit" && r.event.signal === "TERM"),
         "timeout stops the Job",
@@ -1363,6 +1384,79 @@ describe("the session endpoint", () => {
     }
     expect(pings).toBe(10);
     for (let i = 0; i < 3; i++) tick();
+    expect(closes).toEqual([]);
+    tick();
+    expect(closes).toEqual(["1000 the client went silent"]);
+  });
+
+  it("closes after the last frame only with the answer to a ping after it, also when the first one got lost", async () => {
+    const { jobs } = endpoint(() => new Error("unused"));
+    let tick = () => {};
+    const timers = vi.spyOn(globalThis, "setInterval").mockImplementation(((run: () => void) => {
+      tick = run;
+      return 0;
+    }) as never);
+    onTestFinished(() => timers.mockRestore());
+    const closes: string[] = [];
+    const pings: (string | undefined)[] = [];
+    const socket = {
+      data: { passId: PASS },
+      sendText: () => 1,
+      getBufferedAmount: () => 0,
+      sendBinary: () => 1,
+      ping: (mark?: string) => pings.push(mark),
+      close: (code: number, reason: string) => closes.push(`${code} ${reason}`),
+    } as unknown as ConstructorParameters<typeof Session>[0];
+    const spec = { kind: "op", op: "demo.tail", cardId: C("app"), caller: owner, input: {} } as const;
+    const redeem = async () => ({ jobId: J("last"), spec });
+    const deps = { jobs, host: new PluginHost([demo]), home: tempFolder(), log: () => {}, redeem };
+    const session = new Session(socket, deps, () => {});
+    const proof = { passId: PASS, jobId: "j", placeId: "m1", nonce: session.nonce };
+    session.message(JSON.stringify(await proveSession(await newSessionKey(), proof)));
+    await until(() => pings.length === 1, "the end of the op");
+    // The client still works on what came before: credit, and the answer to an older ping.
+    session.message(encodeFrame({ channel: "credit", stream: 0, bytes: 5 }));
+    session.heard("");
+    expect(closes).toEqual([]);
+    tick();
+    expect(pings[1]).toBe(pings[0]);
+    session.heard(pings[1]);
+    expect(closes).toEqual(["1000 the op ended"]);
+  });
+
+  it("ends without the answer to the last ping, also when the client still sends keepalives", async () => {
+    const { jobs } = endpoint(() => new Error("unused"));
+    let tick = () => {};
+    const timers = vi.spyOn(globalThis, "setInterval").mockImplementation(((run: () => void) => {
+      tick = run;
+      return 0;
+    }) as never);
+    onTestFinished(() => timers.mockRestore());
+    const closes: string[] = [];
+    let pings = 0;
+    const socket = {
+      data: { passId: PASS },
+      sendText: () => 1,
+      getBufferedAmount: () => 0,
+      sendBinary: () => 1,
+      ping: () => ++pings,
+      close: (code: number, reason: string) => closes.push(`${code} ${reason}`),
+    } as unknown as ConstructorParameters<typeof Session>[0];
+    const spec = { kind: "op", op: "demo.tail", cardId: C("app"), caller: owner, input: {} } as const;
+    const redeem = async () => ({ jobId: J("no-pong"), spec });
+    const deps = { jobs, host: new PluginHost([demo]), home: tempFolder(), log: () => {}, redeem };
+    const session = new Session(socket, deps, () => {});
+    const proof = { passId: PASS, jobId: "j", placeId: "m1", nonce: session.nonce };
+    session.message(JSON.stringify(await proveSession(await newSessionKey(), proof)));
+    await until(() => pings === 1, "the end of the op");
+    const keepalive = () => {
+      tick();
+      session.message(encodeFrame({ channel: "keepalive", stream: 0 }));
+    };
+    for (let i = 0; i < 2; i++) keepalive();
+    // Credit is for bytes that arrived, so the line still carries the rest.
+    session.message(encodeFrame({ channel: "credit", stream: 0, bytes: 5 }));
+    for (let i = 0; i < 3; i++) keepalive();
     expect(closes).toEqual([]);
     tick();
     expect(closes).toEqual(["1000 the client went silent"]);

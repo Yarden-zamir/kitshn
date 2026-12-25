@@ -8,6 +8,7 @@ import {
   EVERYONE_MEMBER_ID,
   machinePlace,
   type Requirement,
+  type Card,
   type CardId,
   type Graph,
   type MemberId,
@@ -25,6 +26,7 @@ import {
   newWebhookNonce,
   stampActions,
   stillRuns,
+  stoppedActions,
   changedActions,
   definerHolds,
   type Actions,
@@ -84,7 +86,7 @@ const ScheduleViewSchema = Schema.Struct({
       ended: Schema.NullOr(
         Schema.Struct({
           at: Schema.Number,
-          why: Schema.Literals(["pause", "share", "end"]),
+          why: Schema.Literals(["pause", "share", "end", "copy"]),
           by: Schema.optionalKey(Schema.String),
         }),
       ),
@@ -124,6 +126,13 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
       all = next;
     }
     const one = again === undefined ? undefined : againAction(card, again, caller.memberId);
+    if (one && !lacks) {
+      const missing: Requirement[] = [];
+      checkActions(graph, caller, card, one, now, config.reservedTargets(), missing);
+      // The caller did not write it, and the map can hide the names in it from them.
+      if (missing.some(({ op }) => op !== "exec.run"))
+        throw new PluginError("refused", `The Action ${again} uses a key or a store that you may not read.`);
+    }
     checkActions(graph, caller, card, one ?? append ?? actions ?? {}, now, config.reservedTargets(), lacks);
     return { graph, card, all };
   };
@@ -132,6 +141,10 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
     if (request === undefined) return;
     const names = Object.keys(actions).filter((name) => actions[name]!.approval === request);
     if (names.length > 0) standsFor(config.sql, request, names);
+  };
+  const stoppedOf = (card: Card, actions: Actions) => {
+    const stopped = stoppedActions(config.sql, card, actions);
+    return stopped.length === 0 ? {} : { stopped };
   };
   return {
     kind: "actions",
@@ -151,7 +164,11 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
               : "Supply one of actions, append and again.",
           ),
         ),
-        output: Schema.Struct({ changeId: Schema.String }),
+        output: Schema.Struct({
+          changeId: Schema.String,
+          /** Those of the call that do not run by themselves any more. `again` starts one. */
+          stopped: Schema.optionalKey(Schema.Array(Schema.String)),
+        }),
         ...onCard("control"),
         ask: { text: "set the Actions of {card}" },
         shows: SHOWS,
@@ -178,7 +195,10 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
             const check = () => {
               checked(input, caller, Date.now(), []);
               if (Object.keys(changed).length + gone.length === 0)
-                throw new Unchanged({ changeId: NO_CHANGE });
+                throw new Unchanged({
+                  changeId: NO_CHANGE,
+                  ...stoppedOf(card, input.actions ?? {}),
+                });
             };
             try {
               checked(input, caller, Date.now(), needs);
@@ -239,7 +259,8 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
                   request,
                 );
           stands(request, stamped ?? {});
-          return { changeId: await config.configure(card.id, stamped, memberId) };
+          const stopped = stoppedOf(card, actions);
+          return { changeId: await config.configure(card.id, stamped, memberId), ...stopped };
         },
       }),
       webhook_token: callOp({

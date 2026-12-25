@@ -615,6 +615,15 @@ describe("scheduled Actions", () => {
     expect(sentTo(sent, "/op/actions.configure")).toEqual({ cardId: "nas", again: "nightly" });
   });
 
+  it("says after a return from a copy that the approvals are not in it", async () => {
+    const ended = { at: 0, why: "copy", by: null };
+    const approval = { request: "req-1", at: 0, by: [], people: 0, ended };
+    renderOps({ card: nas, graph: withNas, now: NOW, actionSchedules: async () => [row({ approval })] });
+    const nightly = await screen.findByRole("listitem", { name: "Back up" });
+    expect(await within(nightly).findByText(/^Its approvals are not in this copy\./)).toBeTruthy();
+    expect(within(nightly).getByRole("button", { name: "Ask again" })).toBeTruthy();
+  });
+
   it("shows a failing http Action with its reason and its host, and nothing for a healthy one", async () => {
     const riffle = card("riffle", { ...COMPOSE, actions: RIFFLE_ACTIONS }, { roomId: "home-lab" });
     const actionSchedules = schedulesOf(async () => [

@@ -156,7 +156,14 @@ import { deleteCardSiteMeta } from "./site-meta.ts";
 import { hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { reservedSiteId, trackSiteCard } from "./site-retention.ts";
 import { actionsOf, endJob, jobEvent } from "./exec.ts";
-import { CONFIGURE_OP, changedActions, checkActions, definerHolds, stampActions } from "./schedules.ts";
+import {
+  CONFIGURE_OP,
+  changedActions,
+  checkActions,
+  definerHolds,
+  stampActions,
+  stoppedActions,
+} from "./schedules.ts";
 import { runsAlone, standsFor } from "./standing.ts";
 import { standingLines } from "./standing-page.ts";
 import type { ReservedTargets } from "./http-action.ts";
@@ -1986,7 +1993,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           'Start a deploy of a source bundle on the machine of the card (a Compose app). Answers the Pass of a Session: send one JSON line {"env":{...}} and then the tar.gz bundle on its stdin, and read the output; the exit code is the result. Fails at once when the machine is offline. While a deploy of the app runs, it starts nothing and answers `running`: read jobs.output of its jobId when it is the same deploy, else send the call again later.',
         input: StartInput,
         output: Schema.Union([
-          Schema.Struct({ ...execOps["exec.forward"].output.fields, machine: Schema.String }),
+          Schema.Struct({
+            ...execOps["exec.forward"].output.fields,
+            machine: Schema.String,
+            /** As for `actions.configure`. */
+            stopped: Schema.optionalKey(Schema.Array(Schema.String)),
+          }),
           /** The machine works on a deploy of the app now, so nothing started. `jobId`: it is this same deploy. */
           Schema.Struct({
             running: Schema.Struct({ since: Schema.Number, jobId: Schema.optionalKey(Text) }),
@@ -2119,9 +2131,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             await config.scheduleReconcile();
           }
           const placeCard = loadGraph(sql).cards.get(placeId);
+          const stopped = stoppedActions(sql, card, input.actions ?? {});
           return {
             ...grant,
             machine: placeCard ? cardTitle(placeCard) : placeId,
+            ...(stopped.length === 0 ? {} : { stopped }),
           };
         },
       }),
