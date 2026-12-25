@@ -3,10 +3,9 @@
 import { Option, Schema } from "effect";
 import {
   cardTarget,
-  expandSecretVariants,
+  holdsSecret,
   line,
   said,
-  secretValuesOf,
   timeText,
   type AskLine,
   type AskNames,
@@ -43,10 +42,7 @@ export const ONLY_IN_ENV =
 export function showsSecret({ name, input }: Call): boolean {
   if (name !== "service.apply") return false;
   const { env = {}, secretKeys = [], command, cwd, hostnames = [] } = input;
-  const secrets = expandSecretVariants(secretValuesOf(env, secretKeys));
-  return [...command, cwd, ...hostnames].some(
-    (field) => field && secrets.some((each) => field.includes(each)),
-  );
+  return holdsSecret([...command, cwd, ...hostnames], env, secretKeys);
 }
 
 const RUNS = {
@@ -82,6 +78,7 @@ export function servicePage(
   };
   const sends = call.name === "service.publish";
   const variables = sends ? (call.input.envNames ?? []) : Object.keys(call.input.env ?? {});
+  const stays = (machine: string) => `What it does stays done. ${keyStays(who, machine)}`;
   const page: Page = {
     inputs: (names, titled, sees): readonly AskLine[] => [
       line.decides(
@@ -97,6 +94,7 @@ export function servicePage(
           ]),
       ...appsThatItReads(graph, placeId, "it", [card.id], (each) => sees(cardTarget(each))),
       ...addresses(names, titled),
+      line.final(stays(names.card(placeId).text)),
     ],
     command: (names) => {
       // It makes a deploy of somebody else end the request, also after everybody approved it.
@@ -135,7 +133,7 @@ export function servicePage(
     page,
     find: () =>
       Promise.resolve({
-        lost: `What it does stays done. ${keyStays(who, "this machine")}`,
+        lost: stays("this machine"),
         // The files are fixed, so a deploy that failed may run again. Without files, the scripts can be others by then.
         ...(sends ? { version: String(versionAt(sql, card)) } : {}),
       }),

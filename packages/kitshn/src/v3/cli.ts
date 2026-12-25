@@ -2,6 +2,7 @@
 // remote.ts. Every command but `check`, `types`, `skill show`, `usage` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
 // same endpoint as the UI and `/mcp`.
 import { causeLabel, type UsageSummary } from "@kitshn/core/usage";
+import { holdsSecret } from "@kitshn/core";
 import { identityClient } from "./identity.ts";
 import { edgeSiteRulesProblem, siteFiles, siteOutputProblem } from "./site-output.ts";
 import { createHash } from "node:crypto";
@@ -822,6 +823,9 @@ async function deployService(
   const { env, secretKeys, ...settings } = input;
   let result: unknown;
   if (app.service?.source) {
+    // Only the machine gets the values, and it would refuse after everybody approved.
+    if (holdsSecret([...settings.command, ...settings.hostnames], env, secretKeys))
+      return fail("Pass the secrets of a service only through env. Its command would show one to others.");
     await withBundle("service", dir, undefined, async (bundle) => {
       const sessionKey = await newSessionKey();
       const grant = await callData(client, "service.publish", {

@@ -7,7 +7,7 @@
 // An update hands each service and its env to the next version (`takePrograms`), so it goes on.
 // Known limit: another end of the daemon ends its services. Then one that should run starts again, or with an env waits
 // in `needs-env` for the next `service.apply`, because the env never goes to the disk.
-import { createSecretByteScrubber, expandSecretVariants, secretValuesOf } from "@kitshn/core";
+import { createSecretByteScrubber, holdsSecret, secretValuesOf } from "@kitshn/core";
 import type { CardId } from "@kitshn/core/client";
 import {
   closeSync,
@@ -160,7 +160,6 @@ function serviceOf(
   if (secretKeys.some((key) => !Object.hasOwn(values, key)))
     throw new Error("Each service secret key needs a value in env.");
   // Only declared secrets can disqualify settings. A plain value can also be the recipe key.
-  const variants = expandSecretVariants(secretValuesOf(values, secretKeys));
   const fields = [
     ...input.command,
     input.cwd,
@@ -168,10 +167,7 @@ function serviceOf(
     input.recipeKey,
     ...(input.hostnames ?? []),
   ];
-  if (
-    input.secretKeys !== undefined &&
-    fields.some((field) => field && variants.some((secret) => field.includes(secret)))
-  )
+  if (input.secretKeys !== undefined && holdsSecret(fields, values, secretKeys))
     throw new Error("Pass service secrets only through env. Other service settings go to disk.");
   const service: ServiceRecord = {
     cardId,

@@ -108,7 +108,7 @@ export const requestWords = ({ op, target, text }: Pick<RequestView, "op" | "tar
     : op === "service.publish"
       ? "Start a new version of"
       : op === "service.apply"
-        ? "Run a command as"
+        ? "Start"
         : capital(wantWords(op, { kind: target.startsWith("room:") ? "room" : "card" }));
 
 /** Its caller and target as people know them. An older installation sends only the ids. */
@@ -120,6 +120,7 @@ export function RequestTitle({ request }: { readonly request: RequestView }) {
   return (
     <>
       {requestWords(request)} <RequestText value={namesOf(request).target} />
+      {request.op === "service.apply" && " with this command"}
     </>
   );
 }

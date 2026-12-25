@@ -116,6 +116,16 @@ const scan = (index: VariantIndex, mask: string, text: string, final: boolean) =
 };
 
 /** Replaces every variant (see `expandSecretVariants`) in `text` with `[secret]`, overlapping matches as one. */
+/** Whether one of these texts, such as an argument of a command, holds a secret of `values` in any of its forms. */
+export const holdsSecret = (
+  texts: readonly (string | null | undefined)[],
+  values: Readonly<Record<string, string>>,
+  secretKeys: Iterable<string>,
+): boolean => {
+  const secrets = expandSecretVariants(secretValuesOf(values, secretKeys));
+  return texts.some((text) => text && secrets.some((secret) => text.includes(secret)));
+};
+
 export const scrubSecrets = (text: string, variants: readonly string[]): string =>
   variants.length === 0 ? text : scan(indexVariants(variants), SECRET_MASK, text, true).out;
 

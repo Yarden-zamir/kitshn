@@ -3369,6 +3369,7 @@ export function describeAsk(
           ask.wireChange,
           next && plain ? namedGraph(next, plain, graph) : next,
           allSee(graph, readers, now),
+          approver === null,
         ));
   const lines = [
     ...(ask.lead ?? []),

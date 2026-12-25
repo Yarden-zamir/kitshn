@@ -7907,7 +7907,9 @@ describe("a service, which runs without a container", () => {
     for (const { text } of decision!.lines) expect(text).not.toMatch(/does not know|\(none\)/);
     const facts = Object.fromEntries(command!.facts.map(({ label, value }) => [label, value]));
     const lines = decision!.lines.flatMap(({ kind, text }) => (kind === "decides" ? [text] : []));
-    return { command: command!, facts, lines, undo: decision!.undo };
+    const of = (wanted: string) =>
+      decision!.lines.flatMap(({ kind, text }) => (kind === wanted ? [text] : []));
+    return { command: command!, facts, lines, final: of("final"), details: of("detail") };
   };
   const ended = (f: Fixture, jobId: string, code: number) => {
     f.report(jobId, { kind: "start" });
@@ -7918,7 +7920,7 @@ describe("a service, which runs without a container", () => {
     ready(f);
     const asked = await publish(f);
     expect(asked, JSON.stringify(asked)).toMatchObject(asks);
-    const { command, facts, lines, undo } = await page(f, asked.askId!);
+    const { command, facts, lines, final, details } = await page(f, asked.askId!);
     expect(lines[0]).toBe(
       "It runs directly on box, not in a container. It can do everything there that the user dana can.",
     );
@@ -7933,7 +7935,11 @@ describe("a service, which runs without a container", () => {
     expect(facts["Files"]).toContain("42, and the machine takes no others");
     expect(facts["After a restart of the machine"]).toContain("waits for another deploy");
     expect(facts).not.toHaveProperty("Replaces");
-    expect(JSON.stringify(undo)).toContain("copy the key of this machine");
+    expect(final).toEqual([expect.stringContaining("bot could copy the key of box.")]);
+    expect(details).toEqual([
+      "Needs the right to deploy status.",
+      expect.stringMatching(/^Needs the right to run .* box\.$/),
+    ]);
   });
 
   scenario("a command without files: says that the scripts can change, and shows no value", async (f) => {

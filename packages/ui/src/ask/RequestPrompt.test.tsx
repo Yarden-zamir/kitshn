@@ -157,7 +157,7 @@ it("says of a service what it can reach, before its command and the red boxes", 
   ].map((part) => text.indexOf(part));
   expect(order).not.toContain(-1);
   expect(order).toEqual(order.toSorted((a, b) => a - b));
-  expect(show("service.apply")).toContain("Run a command as Status page");
+  expect(show("service.apply")).toContain("Start Status page with this command");
 });
 
 it("says before the touch what else a verification opens, and for which login", () => {
