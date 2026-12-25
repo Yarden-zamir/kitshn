@@ -42,8 +42,8 @@ const outcomes = {
   ready: "Everybody approved. It goes ahead as soon as the one who asked sends it again.",
   consumed: "Everybody approved, and it went ahead.",
   expired: "Nobody answered in time, so nothing happened.",
-  stale: "Something that this depends on changed, so nothing happened. It can be asked again.",
-  cancelled: "The one who asked took it back. Nothing happened.",
+  stale: "Something changed or a newer request took its place, so nothing happened. It can be asked again.",
+  cancelled: "It was taken back, so nothing happened.",
   denied: "Somebody denied it, so nothing happened.",
 };
 const actions: Record<RequestView["rows"][number]["kind"], readonly RequestAction[]> = {

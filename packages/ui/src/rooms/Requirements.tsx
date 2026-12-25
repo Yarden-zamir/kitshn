@@ -309,9 +309,10 @@ export function Requirements({
         </p>
       )}
       {limit && (
-        <p role="status" className="share-warning">
+        <details className="share-warning">
+          <summary>Some things do not work with this yet.</summary>
           {limit}
-        </p>
+        </details>
       )}
       {rows.length > 0 && (
         <p className="muted">Another share can give the same person access without this.</p>

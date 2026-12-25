@@ -383,7 +383,7 @@ it.each(["pending", "ready"] as const)("offers to close a request until it is cl
   click("Sign it out");
   // The reply got lost. The page does not guess, and the request itself says what happened.
   await screen.findByText(/did not answer, so this may have worked/);
-  await screen.findByText(/took it back/);
+  await screen.findByText(/^It was taken back/);
   expect(screen.queryByText("This wasn’t me")).toBeNull();
 });
 

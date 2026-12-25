@@ -3,6 +3,7 @@ import { NO_FILE, howToPublish } from "@kitshn/core/publish";
 // The main Rooms app: the topbar, the Rooms map, the Inbox, the card panel (or the Group Detail panel of a selection),
 // the dialogs, the `⌘K` palette and the toasts. main.tsx gives it the built-in demo source for `?demo=1`, or the Worker source (`callOp` and `/ws`).
 import {
+  KITSHN_ROOM_ID,
   CARD_ICON_TYPES,
   GraphError,
   base64,
@@ -1453,14 +1454,16 @@ export function App({
             </div>
             {/* A view covers the map but keeps it mounted, so its place and zoom survive; inert takes it out of focus. */}
             <div className="map-host" inert={route.view !== "map" && !inboxOpen}>
-              {snapshot.graph.cards.length === 0 && !snapshot.admin && (
-                <div className="map-empty" role="status">
-                  <strong>Nothing is shared with you yet.</strong>
-                  <span>
-                    Ask the person who invited you to share a Room or a Card. It shows here at once.
-                  </span>
-                </div>
-              )}
+              {!snapshot.admin &&
+                snapshot.graph.cards.length === 0 &&
+                snapshot.graph.rooms.every(({ id }) => id === PRIVATE_ROOM_ID || id === KITSHN_ROOM_ID) && (
+                  <div className="map-empty" role="status">
+                    <strong>Nothing is shared with you yet.</strong>
+                    <span>
+                      Ask the person who invited you to share a Room or a Card. It shows here at once.
+                    </span>
+                  </div>
+                )}
               <RoomsMap
                 graph={ready}
                 snapshot={snapshot}
