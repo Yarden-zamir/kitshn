@@ -118,10 +118,15 @@ interface Page {
   readonly kinds?: readonly string[] | undefined;
   readonly headline?: unknown;
   readonly access?: unknown;
+  readonly passing?: readonly string[] | undefined;
 }
 /** What a page says, whatever the order of its lines: a new share gets another id with each try, and stands elsewhere. */
-export const saysOnPage = ({ effects = [], kinds = [], headline, access }: Page) =>
-  canonicalJson([headline ?? null, access ?? null, effects.map((text, at) => `${kinds[at]} ${text}`).sort()]);
+export const saysOnPage = ({ effects = [], kinds = [], headline, access, passing = [] }: Page) =>
+  canonicalJson([
+    headline ?? null,
+    access ?? null,
+    effects.flatMap((text, at) => (passing.includes(text) ? [] : [`${kinds[at]} ${text}`])).sort(),
+  ]);
 /** The run gave another map than the one that people approved. */
 export class OtherMap extends Error {}
 type Start = {
@@ -462,6 +467,9 @@ function explained<T>(run: () => T): T {
   }
 }
 
+/** How long the approvals of a copy let its caller read the files in it, as for values that they got (`ran`). */
+const COPY_READ_MS = 24 * 60 * 60 * 1000;
+
 /** The approvals of several people, for a call without a login that could verify. */
 export function deployRequests(hooks: OperationHooks) {
   const { sessions } = hooks;
@@ -487,6 +495,28 @@ export function deployRequests(hooks: OperationHooks) {
         )
         .toArray()[0]?.place,
     /** Whether a call that runs on this request, such as a deploy that started, may still go on. */
+    /** Whether this caller got the copy `id` of this Card through `op`, within a day, on approvals that still hold. */
+    copied: (caller: Asking, id: string, op: string, need: Requirement) => {
+      const { sql } = sessions;
+      const [row] = sql
+        .exec<{ closed: string | null; at: number | null }>(
+          "SELECT closed, closed_at AS at FROM request_parents WHERE id=?",
+          id,
+        )
+        .toArray();
+      const copy = row && operationReference(sql, id);
+      return (
+        !!copy &&
+        row.closed === "consumed" &&
+        row.at! > sessions.now() - COPY_READ_MS &&
+        copy.review.op === op &&
+        copy.review.spec.requirements.some((each) => targetKey(each) === targetKey(need)) &&
+        canonicalJson(copy.identity) === canonicalJson(projectIdentity(caller)) &&
+        // The share that reached the copy must reach its files too.
+        requests().readers(caller.memberId, [need], sessions.now()) !== null &&
+        requests().holds(id, sessions.now())
+      );
+    },
     holds: (id: string, at = sessions.now(), goesOnPaused = false) =>
       requestMaintenance(sessions, operationKernel({ ...hooks, goesOnPaused })).holds(id, at),
     confirm: (id: string) => requests().confirm(id),

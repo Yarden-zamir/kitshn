@@ -179,7 +179,21 @@ export interface PluginCaller {
   readonly ownRepoId?: string;
 }
 
+/** What `ready` found out for the page of a request with several approvals. */
+export interface Ready {
+  readonly says?: readonly AskLine[];
+  /** Lines that may be different by the time the call runs, such as how many files there are. */
+  readonly now?: readonly AskLine[];
+  /** Which version of a thing the call reads. Another one needs approvals of its own (`readsValues`). */
+  readonly version?: string;
+}
+
 export interface OpContext {
+  /**
+   * On a request with several approvals: a ticket for one part of what the call gives, which a later call of the same
+   * person sends to read that part on the same approvals, for a day (`fromCopy`).
+   */
+  readonly ticket?: (of: string) => Promise<string>;
   /** Consume the exact approval inside the Site config transaction, after validation. */
   readonly authorizeSiteCommit?: (commit: () => string) => string;
   /**
@@ -332,7 +346,13 @@ interface OpBase<I extends Schema.Top> {
    */
   beforeAsk?(input: I["Type"], memberId: MemberId, asks: boolean): void;
   /** The same for what takes time to find out. It throws, and only a caller who would ask reads why. */
-  ready?(input: I["Type"], caller: PluginCaller): Promise<unknown>;
+  ready?(input: I["Type"], caller: PluginCaller): Promise<Ready | void>;
+  /** The approved copy that this call belongs to, and what of it the call reads. Its ticket says so (`OpContext.ticket`). */
+  fromCopy?(input: I["Type"]): {
+    readonly op: string;
+    readonly ticket: string;
+    readonly of: () => Promise<string | null>;
+  } | null;
   /**
    * After authorization and before any run or Ask, check readiness and return redacted effects for one-time consent.
    * `memberId` is the caller.
@@ -357,7 +377,7 @@ interface OpBase<I extends Schema.Top> {
   /**
    * It only reads stored values, and an answer can get lost or be needed again: `kitshn deploy` reads the keys of an app
    * in each run. So on several approvals the same caller may make exactly this call again for a day, while no stored
-   * value changed. It answers where each value comes from for this caller now, or null when the input says it all: a
+   * value changed, or the `version` of `ready`. It answers where each value comes from for this caller now, or null when the input says it all: a
    * change of that asks again too. Never a value.
    */
   readsValues?(input: I["Type"], caller: PluginCaller): unknown;

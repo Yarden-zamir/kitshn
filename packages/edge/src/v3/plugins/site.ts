@@ -17,8 +17,10 @@ import {
   decides,
   details,
   leftOut,
+  line,
   lost,
   said,
+  sizeText,
   VISITOR_ID,
   type JsonObject,
 } from "@kitshn/core";
@@ -686,22 +688,46 @@ export function sitePlugin(config: SiteConfig): Plugin {
       }),
       export: callOp({
         description:
-          "Export the data of an Active Site as JSON: its KV keys, collection rows and the list of its uploads (not queued hook calls). site.upload_read gives the bytes of an upload.",
+          "Export the data of an Active Site as JSON: its KV keys, collection rows and the list of its uploads (not queued hook calls). site.upload_read gives the bytes of an upload. After several approvals, `files` has a ticket for each upload, which it takes as `copy`.",
         input: Schema.Struct({ cardId: CardIdSchema, ...BeforeMove }),
         output: Schema.Struct({
           version: Schema.Literal(1),
           kv: Schema.Array(SnapshotKv),
           rows: Schema.Array(SnapshotRow),
           uploads: Schema.Array(Upload),
+          files: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
         }),
         ...onCard("control"),
         read: "rule",
         ask: { text: "export the data of {card}" },
         shows: { cardId: TARGET, ...BEFORE_MOVE_SHOWN },
-        after: READS,
-        async run(_context, input) {
+        after: lost("Whoever asks gets a copy of everything, and nobody can take it back."),
+        async ready({ cardId, beforeMove }) {
+          if (!beforeMove) activeOf(cardId);
+          const { count, totalBytes } = await backendOf(cardId, beforeMove).uploadStats();
+          return {
+            says: [
+              line.decides(
+                said`Holds every entry and every stored value of all people, as they are at that moment.`
+                  .text,
+              ),
+              line.decides(
+                said`For a day after that, whoever asked can read each file that the copy names.`.text,
+              ),
+            ],
+            now: [
+              line.decides(
+                (count === 0
+                  ? said`Files: none now`
+                  : said`Files: ${count} now, ${sizeText(totalBytes)}, all of them`
+                ).text,
+              ),
+            ],
+          };
+        },
+        async run({ ticket }, input) {
           if (!input.beforeMove) activeOf(input.cardId);
-          const snapshot = await backendOf(input.cardId, input.beforeMove).exportSite();
+          const snapshot = await backendOf(input.cardId, input.beforeMove).exportMove();
           if (snapshot === null)
             throw new PluginError(
               "invalid",
@@ -711,7 +737,14 @@ export function sitePlugin(config: SiteConfig): Plugin {
             version: snapshot.version,
             kv: [...snapshot.kv],
             rows: [...snapshot.rows],
-            uploads: [...snapshot.uploads],
+            uploads: snapshot.uploads.map(({ r2Key: _, ...upload }) => upload),
+            ...(ticket && {
+              files: Object.fromEntries(
+                await Promise.all(
+                  snapshot.uploads.map(async ({ id, r2Key }) => [id, await ticket(r2Key)] as const),
+                ),
+              ),
+            }),
           };
         },
       }),

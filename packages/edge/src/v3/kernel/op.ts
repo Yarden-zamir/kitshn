@@ -182,6 +182,7 @@ import {
   type OpContext,
   type PluginOff,
   type PluginOp,
+  type Ready,
   type Start,
 } from "../plugins/contract.ts";
 import type { PreparedCall, Registry } from "../plugins/registry.ts";
@@ -1866,6 +1867,7 @@ export function gate(
     /** K-1780: the call that an approval of a new Ask starts (exec.ts). */
     run?: ApprovedRun;
     command?: Describing["command"];
+    found?: Ready | undefined;
   },
   paused: boolean,
   now: number,
@@ -2306,10 +2308,24 @@ async function runPrepared(
       };
     }
   }
+  let facts: Ready = {};
   const unready = await call.op.ready?.(call.input, pluginCaller(caller)).then(
-    () => null,
+    (found) => {
+      facts = found ?? {};
+      return null;
+    },
     (error: unknown) => ({ error }),
   );
+  const copy = call.op.fromCopy?.(call.input);
+  const ticketOf = (id: string, of: string) =>
+    askBinding(plugins.askKey, "copy.ticket", [id, caller.memberId, of]);
+  /** The request whose approvals cover this call, because it belongs to a copy that ran on them. */
+  let copied: string | null = null;
+  if (copy) {
+    const [id = ""] = copy.ticket.split(".");
+    const of = await copy.of();
+    if (of !== null && copy.ticket === `${id}.${await ticketOf(id, of)}`) copied = id;
+  }
   const graph = loadGraph(sql);
   // A deploy that started goes on with the approval that it used up. Without one, the rule decides again.
   const same = deploy && {
@@ -2381,8 +2397,18 @@ async function runPrepared(
       { ...same!, plan: deploy!.plan!, live: deploy!.live ?? null, approval, job: plugins.command?.id },
       now,
     );
+  if (copy) {
+    if (isPaused(sql)) throw new OpFailure("paused", PAUSED_MESSAGE);
+    const [need] = call.requirements;
+    if (!copied || !need || !plugins.combined?.()?.copied(caller, copied, copy.op, need))
+      throw new OpFailure(
+        "refused",
+        "The approvals of this copy do not cover the file, or no longer. Nobody was asked. Send the call without copy to ask for this one file.",
+      );
+  }
   const covered =
-    call.op.withDeploy && !caller.preview && deployCovers(sql, graph, caller, call.requirements, name, now);
+    copied !== null ||
+    (call.op.withDeploy && !caller.preview && deployCovers(sql, graph, caller, call.requirements, name, now));
   const gated =
     unchecked || started || covered
       ? allowed(sql, graph)
@@ -2403,8 +2429,11 @@ async function runPrepared(
             ...(call.op.readsValues
               ? {
                   reads: () => ({
-                    revision: store.getMeta(sql, store.STORES_REVISION_KEY) ?? "",
-                    sources: fingerprint(name, call.op.readsValues!(call.input, pluginCaller(caller))),
+                    revision: facts.version ?? store.getMeta(sql, store.STORES_REVISION_KEY) ?? "",
+                    sources: fingerprint(
+                      name,
+                      facts.version ?? call.op.readsValues!(call.input, pluginCaller(caller)),
+                    ),
                   }),
                 }
               : {}),
@@ -2415,6 +2444,7 @@ async function runPrepared(
             ...(call.op.joins ? { joins: () => call.op.joins!(call.input, caller.memberId) } : {}),
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
+            ...(facts.says || facts.now ? { found: facts } : {}),
             ...(call.op.query ? { command: queryPage(sql, call.op.query(call.input)) } : {}),
             beforeAsk(asks) {
               call.op.beforeAsk?.(call.input, caller.memberId, asks);
@@ -2475,8 +2505,10 @@ async function runPrepared(
       reusable(current, used, call.requirements, at, { accepted: true })
     );
   };
+  const { id: request } = gated;
   const context: OpContext = {
     authorized,
+    ...(request && { ticket: async (of: string) => `${request}.${await ticketOf(request, of)}` }),
     ...(siteConfig
       ? {
           authorizeSiteCommit: (commit: () => string) => {
@@ -2887,6 +2919,8 @@ export interface Describing {
   inputs?: Inputs;
   /** A command, apart from the words around it. */
   command?: ((names: AskNames) => ShownCommand) | undefined;
+  /** What `ready` found out about it. */
+  found?: Ready | undefined;
   spots?: readonly AskSpot[];
   /** `text` for several readers, in the names that all of them may see. */
   named?: (names: AskNames) => string;
@@ -2968,6 +3002,7 @@ export function describeAsk(
     ...(ask.spots === undefined || named ? {} : { spots: ask.spots }),
     ...(ask.inputs === undefined ? {} : { inputs: true }),
     // An ordinary Ask shows its text. What this reads of the map would only end it earlier.
+    ...(approver === null && ask.found?.now ? { passing: ask.found.now.map(({ text }) => text) } : {}),
     ...(ask.command === undefined || approver !== null ? {} : { command: ask.command(names) }),
     requirements: ask.requirements,
     pending: [],
@@ -3001,6 +3036,8 @@ export function describeAsk(
     ...(next && op === "change.undo" ? settingsBack(graph, next, names) : []),
     ...(next ? startsOnceFinished(sql, graph, next, readers, now, caller.memberId) : []),
     ...(ask.lines ?? []),
+    // An ordinary Ask shows its text, as before.
+    ...(approver === null ? [...(ask.found?.says ?? []), ...(ask.found?.now ?? [])] : []),
   ];
   const gained = [...proposal.gained, ...(ask.gained ?? [])];
   // A right to ask is no access that this approval gives, so it stays out of `gained`.

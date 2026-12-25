@@ -636,21 +636,19 @@ function Transfer({
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   useHold(pending !== null || busy);
+  const { asked, ask } = useAskedRead();
   if (gates.control.kind === "deny") return null;
   const title = cardFace(card).title;
-  const exportData = () => {
-    setBusy(true);
-    sites
-      .exportData(card.id)
-      .then(
-        (snapshot) => {
-          downloadFile(jsonFile(`${title}-${new Date().toISOString().slice(0, 10)}.json`, snapshot));
-          onNotice(`Exported ${snapshot.kv.length} keys and ${snapshot.rows.length} rows of ${title}.`);
-        },
-        (error: unknown) => onNotice(message(error)),
-      )
-      .finally(() => setBusy(false));
-  };
+  const asks = gates.control.kind === "ask" || asked.at === "waits";
+  const exportData = () =>
+    ask(
+      (call) => sites.exportData(card.id, call),
+      (snapshot) => {
+        downloadFile(jsonFile(`${title}-${new Date().toISOString().slice(0, 10)}.json`, snapshot));
+        onNotice(`Exported ${snapshot.kv.length} keys and ${snapshot.rows.length} rows of ${title}.`);
+      },
+      (error) => onNotice(message(error)),
+    );
   const pick = async (file: File | undefined) => {
     if (file === undefined) return;
     if (file.size > MAX_IMPORT_BYTES) {
@@ -701,12 +699,24 @@ function Transfer({
         <GateTag gate={gates.control} />
       </div>
       <p className="muted as-hint">
-        A JSON snapshot of keys and rows. Uploaded file bytes and queued hook calls stay out.
+        A JSON snapshot of keys and rows. It names the uploaded files, and <code>site.upload_read</code> of
+        the command line gives their bytes. Queued hook calls stay out.
       </p>
+      {asks && (
+        <NeedsApproval
+          what="one copy of all the data, with its files"
+          who={gates.control.approverName}
+          asked={asked}
+          disabled={busy}
+          onAsk={exportData}
+        />
+      )}
       <div className="as-row">
-        <Button size="sm" disabled={busy} onClick={exportData}>
-          Export .json
-        </Button>
+        {!asks && (
+          <Button size="sm" disabled={busy || asked.at === "asking"} onClick={exportData}>
+            Export .json
+          </Button>
+        )}
         <Button size="sm" disabled={busy} onClick={() => input.current?.click()}>
           Import .json…
         </Button>

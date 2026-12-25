@@ -1,3 +1,4 @@
+import { ASK } from "../lib/plugin-op.ts";
 import {
   buildGraph,
   KERNEL_SETS,
@@ -251,7 +252,7 @@ describe("ActiveSitePanel", () => {
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     await userEvent.click(screen.getByRole("button", { name: "Export .json" }));
     await waitFor(() => expect(click).toHaveBeenCalled());
-    expect(exportData).toHaveBeenCalledWith(SITE);
+    expect(exportData).toHaveBeenCalledWith(SITE, ASK);
     expect((click.mock.contexts[0] as HTMLAnchorElement).download).toMatch(/^trek-site-.*\.json$/);
   });
 

@@ -2523,7 +2523,7 @@ export class ConnectBridge {
       spec.mode === "call"
         ? callOp({
             ...base,
-            ...(takesEnv ? { ready: (_input, caller) => storedEnv(caller) } : {}),
+            ...(takesEnv ? { ready: async (_input, caller) => void (await storedEnv(caller)) } : {}),
             output: Schema.Unknown,
             run: async (context) => {
               // The running Job already holds the card, so a check in this turn fences a move that came first.
