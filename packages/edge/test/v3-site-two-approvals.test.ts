@@ -7278,7 +7278,7 @@ describe("one exact thing on a machine", () => {
         const repairs = f.repairs();
         await end(f, id);
         expect(addresses(f)).toEqual([]);
-        // Cloudflare has to take the address away, and the machine serves nothing there, also while the card names it.
+        // The machine serves nothing there, also while the card names the address. Cloudflare plans again.
         expect(repairs).toHaveBeenCalled();
         expect(await served(f)).toEqual([]);
         f.pause(false);
@@ -7294,6 +7294,155 @@ describe("one exact thing on a machine", () => {
         expect(addresses(f)).toEqual([]);
         expect(await call(f)).toMatchObject(asks);
       });
+
+    const dev = (more: object = {}, workload: object = {}) => {
+      const capabilities = { workload: { driver: "local-port", hostname: at.hostname, ...workload } };
+      return card("dev", { roomId: "garden", placeId: "box", capabilities: capabilities as never, ...more });
+    };
+    /** What each card serves through the tunnel of the machine. */
+    const hosts = async (f: Fixture) => {
+      f.sites.sent.length = 0;
+      await f.push();
+      type Sent = { type: string; tables: { cardId: string; tunnelHosts?: string[] }[] };
+      const sent = (f.sites.sent as Sent[]).findLast(({ type }) => type === "grants");
+      return Object.fromEntries((sent?.tables ?? []).map((each) => [each.cardId, each.tunnelHosts ?? []]));
+    };
+    const combined = (f: Fixture, on: boolean) => {
+      putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: on ? "on" : "off" }));
+      f.flags.enabled = on;
+    };
+    const changes: Readonly<Record<string, readonly [(f: Fixture) => unknown, ((f: Fixture) => unknown)?]>> =
+      {
+        "another machine": [
+          (f) => {
+            putCard(f.sql, card("box2", { roomId: "garden", capabilities: { place: {} } }));
+            putCard(f.sql, dev({ placeId: "box2" }));
+          },
+        ],
+        "another address on the card": [(f) => putCard(f.sql, dev({}, { hostname: "new.example.com" }))],
+        "a deleted card": [(f) => f.sql.exec("DELETE FROM cards WHERE id='dev'")],
+        "a lockdown": [
+          (f) => putMeta(f.sql, PAUSE_MODE_KEY, "lockdown"),
+          (f) => putMeta(f.sql, PAUSE_MODE_KEY, "off"),
+        ],
+        "combined approvals switched off": [(f) => combined(f, false), (f) => combined(f, true)],
+      };
+    for (const [what, [end, back]] of Object.entries(changes))
+      scenario(`the address goes with ${what}, and does not come back`, async (f) => {
+        ready(f);
+        const id = await open(f);
+        await end(f);
+        f.changed();
+        await f.settle();
+        expect(addresses(f)).toEqual([]);
+        expect((await hosts(f))["dev"] ?? []).toEqual([]);
+        await back?.(f);
+        putCard(f.sql, dev());
+        f.changed();
+        reports(f, id);
+        expect(addresses(f)).toEqual([]);
+        expect(openLooks(f.sql, Date.now())).toEqual([]);
+      });
+
+    scenario("names each address of the card that opens", async (f) => {
+      ready(f);
+      const other = { hostname: "other.example.com" };
+      expect(await page(f, (await call(f)).askId)).not.toContain("it opens with this one");
+      const asked = await call(f, other);
+      expect(await page(f, asked.askId)).toContain(
+        `The card has the address ${at.hostname} too, and it opens with this one.`,
+      );
+      await both(f, asked.askId);
+      expect(await call(f, other)).toMatchObject({ ok: true });
+      const service = { kind: "port", port: at.port };
+      f.reports("localhost", [{ kind: "tunnel", cardId: "dev", ...other, service, approved: asked.askId }]);
+      expect((await hosts(f))["dev"]!.toSorted()).toEqual([at.hostname, other.hostname]);
+    });
+
+    scenario("a card that turns public after the approvals asks again", async (f) => {
+      ready(f);
+      const asked = await call(f);
+      await both(f, asked.askId);
+      putWire(f.sql, {
+        id: "pub",
+        targetKind: "card",
+        targetId: "dev",
+        who: "everyone",
+        level: "view",
+        ops: null,
+        endsAt: null,
+        asks: null,
+        needsPasskey: false,
+      } as never);
+      f.changed();
+      const again = await call(f);
+      expect(again).toMatchObject(asks);
+      expect(again.askId).not.toBe(asked.askId);
+      expect(await page(f, again.askId)).toContain("Anyone on the internet can open this app.");
+    });
+
+    scenario("a lost answer of the machine leaves the end as it is", async (f) => {
+      ready(f);
+      const asked = await call(f);
+      await both(f, asked.askId);
+      f.sites.fails = true;
+      expect(await call(f)).toMatchObject({ ok: false });
+      const { until } = openLooks(f.sql, Date.now())[0]!;
+      f.sites.fails = false;
+      f.advance(600_000);
+      expect((await call(f)).data.endsAt).toBe(until);
+    });
+
+    scenario("two ports, one after the other: each End ends its own", async (f) => {
+      ready(f);
+      const one = await open(f);
+      const asked = await call(f, { port: 5174 });
+      await both(f, asked.askId);
+      expect(await call(f, { port: 5174 })).toMatchObject({ ok: true });
+      reports(f, asked.askId);
+      const { looks } = readState(f.sql, loadGraph(f.sql), "owner" as never, Date.now());
+      expect(new Set(looks!.map(({ from }) => from))).toEqual(new Set(["5173", "5174"]));
+      const end = (request: string) => f.op("bot", "card.look_end", { cardId: "dev", request });
+      await end(one);
+      expect(addresses(f)).toEqual([at.hostname]);
+      await end(asked.askId!);
+      expect(addresses(f)).toEqual([]);
+    });
+
+    scenario("only a local port that nobody opened loses its address", async (f) => {
+      ready(f);
+      const put = (id: string, workload: object) =>
+        putCard(f.sql, card(id, { roomId: "garden", placeId: "box", capabilities: { workload } as never }));
+      put("compose", { driver: "compose", hostnames: ["c1.example.com", "c2.example.com"] });
+      put("service", { driver: "service", hostnames: ["s.example.com"] });
+      put("site", { driver: "site", hostnames: ["p.example.com"] });
+      put("port", { driver: "port", hostname: "g.example.com", port: 25565, protocol: "tcp" });
+      put("opened", { driver: "local-port", hostname: "l1.example.com" });
+      put("closed", { driver: "local-port", hostname: "l2.example.com" });
+      put("elsewhere", { driver: "local-port", hostname: "l3.example.com" });
+      f.changed();
+      const tunnel = (id: string, hostname: string) => {
+        return { kind: "tunnel", cardId: id, hostname, service: { kind: "port", port: 4000 } };
+      };
+      f.reports("localhost", [tunnel("opened", "l1.example.com")]);
+      f.reports("mods", [tunnel("elsewhere", "l4.example.com")]);
+      const served = {
+        compose: ["c1.example.com", "c2.example.com"],
+        service: ["s.example.com"],
+        site: ["p.example.com"],
+        port: ["g.example.com"],
+        opened: ["l1.example.com"],
+        closed: [],
+        elsewhere: ["l3.example.com", "l4.example.com"],
+      };
+      expect(await hosts(f)).toMatchObject(served);
+      f.restart();
+      expect(await hosts(f)).toMatchObject(served);
+      // A row of a later version, on no machine. It must not stop the policy of the others.
+      const future = { workload: { driver: "future", hostname: "odd.example.com" } } as never;
+      putCard(f.sql, card("future", { roomId: "garden", capabilities: future }));
+      expect(await hosts(f)).toMatchObject(served);
+    });
 
     scenario("the machine hears ahead when the address goes", async (f) => {
       ready(f);
@@ -7313,6 +7462,14 @@ describe("one exact thing on a machine", () => {
       const hosts = (tables: Tables) => tables.find(({ cardId: id }) => id === "dev")!.tunnelHosts;
       expect(hosts(sent.tables)).toEqual([at.hostname]);
       expect(hosts(sent.policy.transitions.find((each) => each.at === until)!.value.tables)).toEqual([]);
+    });
+
+    scenario("asks nobody for a card on the local network, whose door no approval closes", async (f) => {
+      ready(f);
+      putCard(f.sql, dev({}, { ingress: "lan", lanPort: 8080 }));
+      f.changed();
+      expect((await call(f)).error!.message).toContain("answers only on the local network");
+      expect(f.requests()).toEqual([]);
     });
 
     scenario("asks nobody where it cannot work", async (f) => {

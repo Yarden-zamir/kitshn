@@ -22,7 +22,7 @@ import {
 } from "./common.ts";
 import { shareTtlOf } from "./syntax.ts";
 import { runApproved, stoppedText } from "./approval.ts";
-import { findPlace, readState, type Place, type Remote } from "./remote.ts";
+import { clockTime, findPlace, readState, type Place, type Remote } from "./remote.ts";
 
 const DEFAULT_TTL = "1h";
 
@@ -235,7 +235,10 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
       io.err(`kitshn: stopping; removing ${label}.`);
       return (await removeCard(remote, cardId, name, exposed)) ? EXIT.ok : EXIT.failed;
     }
-    const publicEnd = share.public ? Date.now() + ttl : null;
+    // Several approvals open the address for a time of their own.
+    const approvedEnd =
+      isRecord(shared) && typeof shared["endsAt"] === "number" ? shared["endsAt"] : Infinity;
+    const publicEnd = share.public ? Math.min(Date.now() + ttl, approvedEnd) : null;
     if (publicEnd !== null)
       await setup("wire.set", {
         wireId: null,
@@ -253,17 +256,22 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
       io.err(`kitshn: stopping; removing ${label}.`);
       return (await removeCard(remote, cardId, name, exposed)) ? EXIT.ok : EXIT.failed;
     }
-    const remaining = publicEnd === null ? ttl : publicEnd - Date.now();
-    if (remaining <= 0) return fail("The public share expired during setup.");
+    const approvedFor = approvedEnd - Date.now();
+    const remaining = Math.min(publicEnd === null ? ttl : publicEnd - Date.now(), approvedFor);
+    if (remaining <= 0) return fail("The share expired during setup.");
     io.out(`https://${hostname}`);
     if (isRecord(shared) && shared["online"] === false)
       io.err(
         `kitshn: nothing listens on port ${share.port} yet; the address shows the offline page until it does.`,
       );
     const duration = ttl - remaining >= 1000 ? Math.ceil(remaining / 1000) + "s" : ttlText;
-    io.err(`kitshn: Ctrl-C to stop; expires in ${duration}.`);
+    const byApproval = approvedFor < ttl;
+    const ends = byApproval ? `closes at ${clockTime(approvedEnd)}, as approved` : `expires in ${duration}`;
+    io.err(`kitshn: Ctrl-C to stop; ${ends}.`);
     const reason = await waitForStop(io, remaining, signalPromise);
-    io.err(`kitshn: ${reason === "ttl" ? `${ttlText} passed` : "stopping"}; removing ${label}.`);
+    io.err(
+      `kitshn: ${reason === "ttl" ? `${byApproval ? "the approved time" : ttlText} passed` : "stopping"}; removing ${label}.`,
+    );
     return (await removeCard(remote, cardId, name, exposed)) ? EXIT.ok : EXIT.failed;
   } catch (error) {
     if (keep) {

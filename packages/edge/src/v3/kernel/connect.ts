@@ -689,8 +689,13 @@ const FOUND = {
     ],
     lost: "What somebody does over the port stays.",
   }),
-  "localhost.share": (): Found => ({
+  "localhost.share": (input: unknown, _ingress: unknown, addresses: readonly string[]): Found => ({
     says: [
+      ...addresses.flatMap((each) =>
+        isRecord(input) && input["hostname"] !== each
+          ? [line.decides(`The card has the address ${each} too, and it opens with this one.`)]
+          : [],
+      ),
       line.decides("Whoever may open this card reaches the program behind the port at that address."),
       line.decides("Such a program often asks for no password, and can show the files of its folder."),
     ],
@@ -2147,7 +2152,7 @@ export class ConnectBridge {
       const card = graph.cards.get(id);
       if (
         // Its card names the address of a local port, and only an open port answers there.
-        (card && workloadDriver(card) === "local-port" && !tunnels.has(id)) ||
+        (card && capabilityConfig(card, "workload")?.["driver"] === "local-port" && !tunnels.has(id)) ||
         (lanCards.has(id) && id !== placeId) ||
         !runsOn(graph, id, placeId) ||
         tunnelHostProblem(hostname, rules.zone, rules.reserved, rules.extraZones) !== null
@@ -2666,7 +2671,11 @@ export class ConnectBridge {
                   (each) => each.cardId === cardId,
                 );
                 if (name === LOCAL_PORT_OP) this.checkLocalPort(placeId, card, open, rawInput, graph);
-                return FOUND[name as keyof typeof FOUND](rawInput, open && ingressOf(open.service));
+                return FOUND[name as keyof typeof FOUND](
+                  rawInput,
+                  open && ingressOf(open.service),
+                  card ? cardHostnames(card) : [],
+                );
               },
             },
           }
@@ -2731,7 +2740,8 @@ export class ConnectBridge {
                 basis?.kind === "request" &&
                 isRecord(rawInput)
               ) {
-                const approved = { request: basis.id, until: this.sessions.opens!(basis.id) };
+                const until = this.sessions.opens!(basis.id, String(rawInput["port"]));
+                const approved = { request: basis.id, until };
                 const opened = await this.untilEnd(approved.until, () =>
                   this.call(placeId, { ...message(memberId), input: { ...rawInput, approved } }),
                 );
@@ -3120,6 +3130,12 @@ export class ConnectBridge {
     const share = decodeShare(input);
     if (Option.isNone(share)) throw new PluginError("invalid", "Name the hostname and the port.");
     const { hostname, port } = share.value;
+    // Its door on the network knows no approvals, so they could not close it.
+    if (lanCardsOf(graph).has(card.id))
+      throw new PluginError(
+        "refused",
+        `${cardTitle(card)} answers only on the local network, so nothing would open at ${hostname}.`,
+      );
     const exposure = { kind: "tunnel", cardId: card.id, hostname, service: { kind: "port", port } } as const;
     const rules = this.exposureRules(placeId, "localhost", graph);
     const [problem] = acceptExposures(graph, placeId, [exposure], rules, "localhost").dropped;

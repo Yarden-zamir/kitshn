@@ -79,7 +79,7 @@ export interface OpenLook {
   readonly ops: readonly string[];
   /** One of `TERMINALS`. It covers no read, and only the same call again. */
   readonly terminal?: string;
-  /** `ports.open_door`: the one IP address that the port is open for. */
+  /** `ports.open_door`: the one IP address that the port is open for. `localhost.share`: the port of the machine. */
   readonly from?: string;
   readonly until: number;
 }

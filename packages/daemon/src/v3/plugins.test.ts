@@ -550,6 +550,44 @@ describe("localhost plugin", () => {
     expect(host.exposures()[0]).not.toHaveProperty("approved");
   });
 
+  it("closes an approved port when the policy takes its address back, also in the mesh", async () => {
+    const data = tempFolder();
+    const plugin = localhostPlugin({ data, probe: async () => true });
+    const host = new PluginHost([plugin]);
+    const at5173 = { hostname: "dev.example.com", port: 5173 };
+    const approved = { request: "req", until: Date.now() + 60_000 };
+    await host.call("localhost.share", at("dev", { ...at5173, approved }));
+    await host.call("localhost.share", at("plain", { hostname: "plain.example.com", port: 4000 }));
+    const grants = new GrantTable();
+    const policy = (tunnelHosts: string[]) =>
+      grants.replace([{ cardId: C("dev"), public: false, rows: [], tunnelHosts }], "h");
+    // The first policy can come before kitshn knows the port.
+    policy([]);
+    expect(plugin.closeEnded(grants)).toBe(false);
+    expect(host.localService("dev")).toEqual({ kind: "port", port: 5173 });
+    policy([at5173.hostname]);
+    expect(plugin.closeEnded(grants)).toBe(false);
+    await host.call("localhost.share", at("dev", { ...at5173, approved }));
+    // End, while the machine starts again.
+    policy([]);
+    expect(localhostPlugin({ data }).closeEnded(grants)).toBe(true);
+    expect(host.localService("dev")).toBeNull();
+    expect(host.localService("plain")).toEqual({ kind: "port", port: 4000 });
+  });
+
+  it("keeps an approved port away from a daemon that knows no end", async () => {
+    const data = tempFolder();
+    const host = new PluginHost([localhostPlugin({ data, probe: async () => true })]);
+    const share = (more: object = {}) =>
+      host.call("localhost.share", at("dev", { hostname: "dev.example.com", port: 5173, ...more }));
+    const older = () => JSON.parse(readFileSync(join(data, "localhost.json"), "utf8")) as unknown[];
+    await share();
+    expect(older()).toHaveLength(1);
+    await share({ approved: { request: "req", until: Date.now() + 60_000 } });
+    expect(older()).toEqual([]);
+    expect(host.exposures()).toHaveLength(1);
+  });
+
   it("finds a server that listens on the IPv6 loopback address alone, as Vite does on macOS", async () => {
     const server = Bun.serve({ hostname: "::1", port: 0, fetch: () => new Response("dev") });
     onTestFinished(() => void server.stop(true));

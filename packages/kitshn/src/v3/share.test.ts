@@ -146,6 +146,22 @@ describe("kitshn share <port> with no --card", () => {
     );
   });
 
+  it("ends with the approvals of its address, not with a longer --ttl", async () => {
+    const endsAt = Date.now() + 3_600_000;
+    const waited: number[] = [];
+    const code = await cli(
+      ["share", "5173", "--machine", "my box", "--public", "--ttl", "4h"],
+      answers({ "localhost.share": { json: { ok: true, data: { online: true, endsAt } } } }),
+      { sleep: async (ms) => void waited.push(ms) },
+    );
+    expect(code).toBe(EXIT.ok);
+    expect(input("wire.set")).toMatchObject({ endsAt });
+    expect(waited[0]).toBeLessThanOrEqual(3_600_000);
+    expect(waited[0]).toBeGreaterThan(3_500_000);
+    expect(err.join("\n")).toMatch(/Ctrl-C to stop; closes at .+, as approved\./);
+    expect(err.at(-1)).toContain("the approved time passed; removing");
+  });
+
   it("asks one person as before", async () => {
     let creates = 0;
     const answer = (call: Recorded): Reply =>
