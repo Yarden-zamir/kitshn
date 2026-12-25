@@ -17,7 +17,7 @@ import {
   type Card,
 } from "@kitshn/core";
 import { DRIVERS, PLACE_PROVIDERS, pluginNameProblem } from "@kitshn/core/plugin-names";
-import { validMachineOp } from "../../../../daemon/src/v3/driver-contracts.ts";
+import { machineOps, validMachineOp } from "../../../../daemon/src/v3/driver-contracts.ts";
 import type { PluginReport } from "../../../../daemon/src/v3/protocol.ts";
 
 type Report = Pick<PluginReport, "plugin" | "external" | "capability"> & Partial<Pick<PluginReport, "ops">>;
@@ -32,6 +32,17 @@ export function validReport(report: Report): boolean {
     names.add(op.name);
   }
   return true;
+}
+
+/** Whether a machine serves this op of kitshn for such a card, once it is there. */
+export function builtInServes(name: string, card: Card): boolean {
+  const kind = name.slice(0, name.indexOf("."));
+  const driver = workloadDriver(card);
+  return (
+    Object.hasOwn(machineOps, name) &&
+    ((driver !== null && DRIVERS[driver].machine === kind) ||
+      (PLACE_PROVIDERS.some((each) => each === kind) && isPlaceCard(card)))
+  );
 }
 
 /** Whether the ops of a plugin of a machine reach this card. */
