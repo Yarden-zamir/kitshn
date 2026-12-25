@@ -111,7 +111,11 @@ function fixture(partial = false, approval = false, viewer = M("alice")) {
   );
   const open = (localGraph = graph, identity?: IdentitySharing) => render(matrix(localGraph, identity));
   const user = userEvent.setup();
-  const click = async (name: string | RegExp) => user.click(await screen.findByRole("button", { name }));
+  /** `group`: where the same name stands twice, as for a person who can also approve. */
+  const click = async (name: string | RegExp, group?: string) => {
+    const place = group ? within(await screen.findByRole("group", { name: group })) : screen;
+    await user.click(await place.findByRole("button", { name }));
+  };
   return { open, matrix, click, read, runCall };
 }
 
@@ -164,7 +168,7 @@ it("shows visible sources, no write controls on partial view, and follows the in
   const { open, click, read, runCall } = fixture(true);
   open();
   expect(await screen.findByText("Some access is hidden")).toBeTruthy();
-  expect(screen.queryByText("Invite someone")).toBeNull();
+  expect(screen.queryByText("Share")).toBeNull();
   expect(screen.queryByText("Review removal")).toBeNull();
   expect(screen.queryByRole("button", { name: /Add a Member/ })).toBeNull();
   await click(/^bob ends/);
@@ -191,7 +195,7 @@ it("keeps an unambiguous selection and draft through search, review, refusal and
   await user.click(who.getByRole("button", { name: /Show more/ }));
   expect(who.getAllByRole("button").length).toBeGreaterThan(10);
   await user.type(field, "missing");
-  expect(who.getByText("No matches")).toBeTruthy();
+  expect(who.getByText(/^No matches/)).toBeTruthy();
   await user.keyboard("{Escape}");
   await user.type(field, "runner-39{Enter}");
   expect(document.activeElement).toBe(who.getByRole("button", { name: "Change recipient" }));
@@ -234,8 +238,8 @@ it("explains top-level access without opening installation-wide sharing", async 
 it("rechecks the audience before enabling Finish sharing", async () => {
   const { open, read, click, runCall } = fixture(false, true);
   open();
-  await click("Invite someone");
-  await click("bob");
+  await click("Share");
+  await click("bob", "Who");
   await click("Review access");
   runCall.mockResolvedValueOnce({ ok: false, askId: "approval" as AskId });
   await click("Request approval");
@@ -313,13 +317,19 @@ it("reviews surviving access before removing an unchanged direct Wire and recove
   expect(runCall).toHaveBeenCalledTimes(1);
 });
 
-it("requires explicit Everyone review. An ordinary invite lists only people", async () => {
+it("lists the same members for every way to share, and requires a review of Everyone", async () => {
   const { open, click, runCall } = fixture();
   open();
-  await click("Invite someone");
-  expect(screen.queryByRole("button", { name: "everyone" })).toBeNull();
+  const listed = async () =>
+    within(await screen.findByRole("group", { name: "Who" }))
+      .getAllByRole("button")
+      .map((each) => each.textContent);
+  await click("Share");
+  const first = await listed();
+  expect(first).toContain("everyone");
   await click("Cancel");
   await click("Add a Member at VIEW");
+  expect(await listed()).toEqual(first);
   await userEvent.click(
     within(screen.getByRole("group", { name: "Who" })).getByRole("button", { name: "everyone" }),
   );
@@ -331,8 +341,9 @@ it("requires explicit Everyone review. An ordinary invite lists only people", as
 it("retains the exact deadline and request ID across an Ask and reload and only retries on retryExact", async () => {
   const { open, click, runCall, read } = fixture(false, true);
   const first = open();
-  await click("Invite someone");
-  await click("bob");
+  await click("Share");
+  await click("bob", "Who");
+  await click("24h");
   await click("Review access");
   expect(await screen.findByText(/bob already has view directly on app/)).toBeTruthy();
   expect(screen.getByText(/bob already has view through team on work/)).toBeTruthy();
@@ -345,7 +356,6 @@ it("retains the exact deadline and request ID across an Ask and reload and only 
   await click("Request approval");
   expect(runCall.mock.calls[0]?.[1]).toMatchObject({ click: true, passkey: true });
   await screen.findByText("Open approval");
-  expect(screen.queryByRole("button", { name: "Copy invitation" })).toBeNull();
   first.unmount();
   open();
   await click("Resume approval");
@@ -361,12 +371,8 @@ it("retains the exact deadline and request ID across an Ask and reload and only 
   expect(screen.queryByText("Finish sharing")).toBeNull();
   await click("Check approval");
   await click("Finish sharing");
-  await screen.findByText(/Map updated/);
+  await screen.findByText(/Done|Shared/);
   expect(runCall.mock.calls[3]).toEqual(runCall.mock.calls[0]);
-  await click("Copy invitation");
-  const invitation = await navigator.clipboard.readText();
-  expect(invitation.split("\n")[1]).toBe(window.location.origin + "/#card/app");
-  expect(invitation).not.toContain("bob");
   expect(runCall).toHaveBeenCalledTimes(4);
 });
 
@@ -420,8 +426,8 @@ it("withholds the routing Site's address from the tile, metadata reader and Shar
 it("keeps the pending request through navigation and a lost read until cancellation is confirmed", async () => {
   const { open, click, runCall, read } = fixture(false, true);
   const first = open();
-  await click("Invite someone");
-  await click("bob");
+  await click("Share");
+  await click("bob", "Who");
   await click("Review access");
   runCall.mockResolvedValueOnce({ ok: false, askId: "waiting" as AskId });
   await click("Request approval");
@@ -449,8 +455,8 @@ it("keeps the pending request through navigation and a lost read until cancellat
 it("explains a refused recheck without directing the person to finish", async () => {
   const { open, click, runCall, read } = fixture(false, true);
   open();
-  await click("Invite someone");
-  await click("bob");
+  await click("Share");
+  await click("bob", "Who");
   await click("Review access");
   runCall.mockResolvedValueOnce({ ok: false, askId: "waiting" as AskId });
   await click("Request approval");
@@ -475,8 +481,8 @@ it("explains a refused recheck without directing the person to finish", async ()
 it("refreshes a failed review on wait and reconciles cancellation with a terminal Ask", async () => {
   const { open, click, runCall, read } = fixture(false, true);
   open();
-  await click("Invite someone");
-  await click("bob");
+  await click("Share");
+  await click("bob", "Who");
   await click("Review access");
   runCall.mockResolvedValueOnce({ ok: false, askId: "waiting" as AskId });
   await click("Request approval");
@@ -505,8 +511,8 @@ it("refreshes a failed review on wait and reconciles cancellation with a termina
 it("cancels the unused approval after a failed read without sending the Wire", async () => {
   const { open, click, runCall, read } = fixture(false, true);
   open();
-  await click("Invite someone");
-  await click("bob");
+  await click("Share");
+  await click("bob", "Who");
   await click("Review access");
   runCall.mockResolvedValueOnce({ ok: false, askId: "waiting" as AskId });
   await click("Request approval");
@@ -668,8 +674,8 @@ it.each(["invite", "edit", "remove"])(
     const { open, click, read, runCall } = fixture();
     open(graph, identity);
     if (kind === "invite") {
-      await click("Invite someone");
-      await click("bob");
+      await click("Share");
+      await click("bob", "Who");
     } else {
       await click(/^bob ends/);
       if (kind === "edit") await click("USE");
@@ -734,7 +740,6 @@ it("says what a share allows before anyone saves requirements that only combined
   expect(limit()).toMatch(/going back in time/);
   expect(screen.getByText(/Limited by requirements/)).toBeTruthy();
   await click("Review access");
-  expect(screen.getByText(/Operations limited by its requirements · .*Approval by alice/)).toBeTruthy();
   await click("Edit draft");
   await click("Remove requirement 2");
   expect(limit()).toBeUndefined();
@@ -886,32 +891,6 @@ it("stops an ordinary review if the source becomes explicit before confirmation"
   expect(runCall).not.toHaveBeenCalled();
 });
 
-it("offers the system share sheet only after confirming access and retains a copy fallback", async () => {
-  const share = vi.fn().mockRejectedValue(new Error("not supported"));
-  Object.defineProperty(navigator, "share", { configurable: true, value: share });
-  try {
-    const { open, click, runCall } = fixture();
-    const identity = identityFixture();
-    open(graph, identity);
-    await click(/^bob ends/);
-    await click("USE");
-    await click("Review access");
-    expect(screen.queryByText("Copy invitation")).toBeNull();
-    await click("Confirm changes");
-    await click("Share invitation…");
-    expect(share).toHaveBeenCalledWith({
-      text: expect.stringContaining("Sign in"),
-      url: window.location.origin + "/#card/app",
-    });
-    expect(await screen.findByText(/Sharing unavailable/)).toBeTruthy();
-    await click("Copy invitation");
-    expect(identity.commit).toHaveBeenCalledTimes(1);
-    expect(runCall).not.toHaveBeenCalled();
-  } finally {
-    Reflect.deleteProperty(navigator, "share");
-  }
-});
-
 it("lets a gated owner review a default without editing hidden providers", async () => {
   const identity = identityFixture();
   const { click } = fixture();
@@ -953,7 +932,7 @@ it("lets a gated owner address a known person without a directory", async () => 
   const { open, click } = fixture();
   const identity = identityFixture();
   open(graph, { ...identity, partial: true });
-  await click("Invite someone");
+  await click("Share");
   fireEvent.change(screen.getByLabelText("Invite by exact person ID"), { target: { value: "known-person" } });
   await click("Review access");
   expect(identity.review).toHaveBeenCalledWith(
@@ -994,8 +973,8 @@ it("lets another view replace sent verification settings", async () => {
 it("lets another view replace a request for approval once the browser keeps it", async () => {
   const { open, click, runCall } = fixture(false, true);
   open();
-  await click("Invite someone");
-  await click("bob");
+  await click("Share");
+  await click("bob", "Who");
   await click("Review access");
   await screen.findByText("Request approval");
   expect(viewHeld()).toBe(true);
@@ -1044,7 +1023,7 @@ const typeAddress = async (text: string) =>
 it("invites an address that nobody has as a guest, in the review of the same change", async () => {
   const { open, click, runCall, read } = fixture();
   open();
-  await click("Invite someone");
+  await click("Share");
   await typeAddress(" Dana@Example.com{Enter}");
   expect(screen.getByRole("button", { name: /New guest/ }).textContent).toBe("dana@example.comNew guest");
   const reads = read.mock.calls.length;
@@ -1070,16 +1049,13 @@ it("invites an address that nobody has as a guest, in the review of the same cha
         ops: null,
         needsPasskey: false,
         asks: null,
-        endsAt: expect.any(Number),
+        endsAt: null,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       },
     },
     { click: true, quiet: true, sharing: { requestId: expect.any(String) } },
   );
-  expect(await screen.findByText("dana@example.com")).toBeTruthy();
-  await click("Copy invitation");
-  // The text of the Worker holds the link, so nothing adds another one.
-  expect(await navigator.clipboard.readText()).toBe("app is shared with you: https://app.example.com/");
+  await screen.findByText(/Shared/);
   expect(read.mock.calls.slice(reads).some(([query]) => "call" in query)).toBe(false);
 });
 
@@ -1089,7 +1065,7 @@ it("takes a whole address as it is typed, and drops it with the next letter that
   const people = [{ ...leaf("sam", "person"), name: "Sam", externalId: "xdana@example.com" }];
   const { open, click, runCall } = fixture();
   open(buildGraph({ ...input, members: [...input.members, ...people] }));
-  await click("Invite someone");
+  await click("Share");
   await typeAddress("dana@example");
   expect(review()).toHaveProperty("disabled", true);
   await typeAddress(".com");
@@ -1111,7 +1087,7 @@ it("takes the person who has the address that was typed, and lets go of them wit
   const people = [{ ...leaf("dana", "person"), name: "Dana", externalId: "dana@example.co" }];
   const { open, click, read } = fixture();
   open(buildGraph({ ...input, members: [...input.members, ...people] }));
-  await click("Invite someone");
+  await click("Share");
   await typeAddress("dana@example.co");
   expect(review()).toHaveProperty("disabled", false);
   await typeAddress("m");
@@ -1124,7 +1100,7 @@ it("takes the person who has the address that was typed, and lets go of them wit
 /** Opens the review of a share with `dana@example.com`. */
 async function reviewGuest({ open, click }: ReturnType<typeof fixture>, localGraph = graph) {
   const view = open(localGraph);
-  await click("Invite someone");
+  await click("Share");
   await typeAddress("dana@example.com");
   await click("Review access");
   return view;
@@ -1147,7 +1123,7 @@ it("sends one request until its outcome is known, also after the view was closed
   await click("Resume request");
   runCall.mockResolvedValueOnce(guestAnswer("Hello"));
   await click("Try again");
-  await screen.findByText(/Map updated/);
+  await screen.findByText(/Done|Shared/);
   const [id, ...others] = requestIds(runCall);
   expect(id).toEqual(expect.any(String));
   expect(others).toEqual([id, id]);
@@ -1166,7 +1142,7 @@ it("keeps a request on its way, for a page that reloads before the answer", asyn
   await click("Resume request");
   runCall.mockResolvedValueOnce(guestAnswer("Hello"));
   await click("Try again");
-  await screen.findByText(/Map updated/);
+  await screen.findByText(/Done|Shared/);
   expect(runCall.mock.calls[1]).toEqual(runCall.mock.calls[0]);
   expect(screen.queryByText("Resume request")).toBeNull();
 });
@@ -1181,7 +1157,7 @@ it("starts a new request once the last one was refused", async () => {
   await click(/^(Share|Request approval)$/);
   expect((await screen.findByRole("alert")).textContent).toBe("Not now.");
   await click(/^(Share|Request approval)$/);
-  await screen.findByText(/Map updated/);
+  await screen.findByText(/Done|Shared/);
   const [first, second] = requestIds(runCall);
   expect(second).toEqual(expect.any(String));
   expect(second).not.toBe(first);
@@ -1193,7 +1169,7 @@ it("says that a share which is already there changed nothing", async () => {
   world.runCall.mockResolvedValueOnce(guestAnswer("Hello", true));
   await world.click(/^(Share|Request approval)$/);
   expect(await screen.findByText("Nothing changed. This share is already there.")).toBeTruthy();
-  expect(screen.queryByText(/Map updated/)).toBeNull();
+  expect(screen.queryByText(/Done|Shared/)).toBeNull();
 });
 
 it("asks for the passkey of a viewer whose own access to the target needs one", async () => {
@@ -1229,10 +1205,10 @@ it("finds a person by address, and offers no second one", async () => {
   ];
   const { open, click, read } = fixture();
   open(buildGraph({ ...input, members: [...input.members, ...people] }));
-  await click("Invite someone");
+  await click("Share");
   await typeAddress("DANA@example.com");
   expect(screen.queryByText("New guest")).toBeNull();
-  await click("Dana");
+  await click("Dana", "Who");
   await click("Review access");
   expect(read.mock.calls.at(-1)?.[0]).toMatchObject({ call: { op: "wire.set", input: { who: "dana" } } });
 });
@@ -1240,7 +1216,7 @@ it("finds a person by address, and offers no second one", async () => {
 it("keeps a guest that waits for approval, and sends it again only once it is approved", async () => {
   const { open, click, runCall } = fixture();
   const first = open();
-  await click("Invite someone");
+  await click("Share");
   await typeAddress("dana@example.com{Enter}");
   await click("Review access");
   runCall.mockResolvedValueOnce({ ok: false, askId: "guest-ask" as AskId });
@@ -1260,7 +1236,7 @@ it("keeps a guest that waits for approval, and sends it again only once it is ap
   await click("Finish sharing");
   expect(await screen.findByText("It is pending.")).toBeTruthy();
   await click("Finish sharing");
-  await screen.findByText(/Map updated/);
+  await screen.findByText(/Done|Shared/);
   expect(runCall.mock.calls.map(([call]) => call.name)).toEqual([
     "wire.share",
     "ask.read",
@@ -1274,7 +1250,7 @@ it("keeps a guest that waits for approval, and sends it again only once it is ap
 it("does not ask again after a refusal, unless the person sends it", async () => {
   const { open, click, runCall } = fixture();
   open();
-  await click("Invite someone");
+  await click("Share");
   await typeAddress("dana@example.com{Enter}");
   await click("Review access");
   runCall.mockResolvedValueOnce({ ok: false, askId: "guest-ask" as AskId }).mockResolvedValueOnce({
@@ -1294,7 +1270,7 @@ it("invites a guest with combined approvals on, but not with requirements in the
   const identity = identityFixture();
   const { open, click, runCall } = fixture();
   open(graph, identity);
-  await click("Invite someone");
+  await click("Share");
   await typeAddress("dana@example.com{Enter}");
   await click("+ Add requirement");
   await click("Verify caller");

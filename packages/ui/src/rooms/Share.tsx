@@ -238,7 +238,7 @@ export function useSharing(props: Props) {
   const kept = pending !== undefined && savedShares(key).some((r) => r.askId === pending.askId);
   useHold(review !== null || intent !== null, ASK_HOLD_MS);
   useHold((review !== null || intent !== null) && !kept);
-  const [editor, setEditor] = useState<"invite" | Level | Wire | null>(null);
+  const [editor, setEditor] = useState<Level | Wire | null>(null);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);

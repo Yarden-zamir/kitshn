@@ -348,7 +348,7 @@ export function prepare(
   const name = (id: MemberId) => distinctName(seen, id);
   const names = askNames(s.sql, map.display, p.viewer, now, p.viewer);
   const on = (w: PolicyWire) => targetText(names, targetKey(w));
-  const share = (w: PolicyWire) => describe(w, trust.defaultAgeMs, name);
+  const share = (w: PolicyWire, place = "") => describe(w, place, trust.defaultAgeMs, name);
   if (p.trust) {
     allow(owner, { reason: "owners-only" });
     const { revision: _, ...prior } = snapshot.trust;
@@ -404,7 +404,7 @@ export function prepare(
         if (!snapshot.wires.some((w) => w.who === old.who && w.id !== old.id))
           lines.push(line.final("Revoke the remaining " + holder.verifier + " credential for " + old.who));
       }
-      if (!wire) say(`${name(old.who)} loses this share of ${on(old)} · ${share(old)}`);
+      if (!wire) say(`${name(old.who)} loses this share: ${share(old, " on " + on(old))}`);
     }
     if (wire) {
       allow(wire.endsAt === null || wire.endsAt > now, { reason: "end-passed" });
@@ -442,7 +442,7 @@ export function prepare(
       say(
         old && old.who === wire.who && targetKey(old) === targetKey(wire)
           ? `${name(wire.who)} on ${on(wire)} · ${share(old)} → ${share(wire)}`
-          : `${name(wire.who)} gets ${share(wire)} on ${on(wire)}`,
+          : `${name(wire.who)} gets ${share(wire, " on " + on(wire))}`,
       );
       const limit = wireLimit(wire, trust.defaultAgeMs);
       if (limit !== null) say(limit);
@@ -516,9 +516,9 @@ export function prepare(
   return { operation, after };
 }
 /** What a share gives. It leaves out what every plain share has: no limit, no end and nothing to ask for. */
-function describe(w: PolicyWire, defaultAgeMs: number, name: (id: MemberId) => string) {
+function describe(w: PolicyWire, place: string, defaultAgeMs: number, name: (id: MemberId) => string) {
   return [
-    w.level as string,
+    w.level + place,
     ...(w.ops === null ? [] : [describeOperations(w, defaultAgeMs)]),
     ...(w.endsAt === null ? [] : ["until " + utcTime(w.endsAt)]),
     ...(normalizeWireRequirements(w).length === 0 ? [] : [describeRequirements(w, defaultAgeMs, name)]),

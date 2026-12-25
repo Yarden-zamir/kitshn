@@ -147,7 +147,9 @@ export function useSharingSurface(read?: ReadAccess) {
 export function SharingReceipts() {
   const runtime = useContext(MapSharing);
   // The access list shows a change that was saved. Only one that still needs somebody belongs here.
-  const receipts = runtime?.receipts.filter((item) => item.state !== "committed") ?? [];
+  const receipts = (runtime?.receipts ?? []).flatMap(({ state, ...rest }) =>
+    state === "committed" ? [] : [{ ...rest, state }],
+  );
   if (!runtime?.client || !receipts.length) return null;
   const { client, map } = runtime;
   return (

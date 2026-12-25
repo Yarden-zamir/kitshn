@@ -391,17 +391,17 @@ scenario("a review says what a share allows when only combined approvals can che
   ]);
 });
 
-scenario("a review names the approvers and never says all operations on a limited share", async (f) => {
+scenario("a review says once who gets what, with the names of the approvers", async (f) => {
   // A new member has a UUID, so an id alone says nothing to a person.
   const body = { name: "Alice" };
   putMember(f.sql, { kind: "leaf", id: "jo", verifier: "person", externalId: "jo@example.com", body });
   const line = async (requirements: unknown[]) =>
-    ((await f.grant(requirements)).body as { effects: string[] }).effects.find((e) => e.startsWith("Grant "));
-  expect(await line([approval])).toMatch(
-    / for sam · All operations at this level · permanent · Approval by owner$/,
-  );
-  expect(await line([second, approval])).toMatch(
-    / for sam · Operations limited by its requirements · permanent · Approval by Alice \+ Approval by owner$/,
+    ((await f.grant(requirements)).body as { effects: string[] }).effects.find((e) =>
+      e.startsWith("sam gets "),
+    );
+  expect(await line([approval])).toBe("sam gets control on Room Garden · Approval by owner");
+  expect(await line([second, approval])).toBe(
+    "sam gets control on Room Garden · Approval by Alice + Approval by owner",
   );
 });
 
