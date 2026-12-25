@@ -14925,6 +14925,20 @@ describe("the buttons of a Site on the approvals of several people", () => {
     expect(await press(f)).toMatchObject({ status: "ok" });
   });
 
+  scenario("the page shows the fixed values, which whoever sees the card reads already", async (f) => {
+    await ready(f);
+    const lamp = { ...kv, fixedInput: { key: "lamp", colors: ["red", ""] } };
+    const asked = await set(f, { ops: { lamp } });
+    const page = (await f.view("jo", asked.askId!))!.effects.join("\n");
+    expect(page).toContain("Button lamp · Always sends: key: lamp, colors.0: red, colors.1: empty");
+    expect(page).not.toContain("Works only while bot");
+    await both(f, asked.askId);
+    expect(await set(f, { ops: { lamp } })).toMatchObject({ ok: true });
+    f.shareWith("kim", { level: "view" });
+    f.changed();
+    expect(JSON.stringify(await f.own("kim", "state.read", {}))).toContain('"colors":["red",""]');
+  });
+
   scenario("a button on approvals never stops in silence", async (f) => {
     await ready(f);
     const request = await passed(f, () => set(f));

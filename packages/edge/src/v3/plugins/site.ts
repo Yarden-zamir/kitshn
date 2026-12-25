@@ -450,13 +450,22 @@ export function sitePlugin(config: SiteConfig): Plugin {
               restartsRun: true,
               inputs: (names, titled) => [
                 ...entryLines(card, next, entries, nameOf(graph, memberId), names),
-                ...lines(names, titled).map((each) =>
-                  entries.some(({ kind, name }) =>
-                    each.text.startsWith(`${kind[0]!.toUpperCase()}${kind.slice(1)} ${name}: `),
+                ...lines(names, titled)
+                  // On approvals it works although whoever set it up may not do it.
+                  .filter(
+                    ({ text }) =>
+                      !entries.some(
+                        ({ kind, name }) =>
+                          kind === "button" && text.startsWith(`Button ${name} · Works only while`),
+                      ),
                   )
-                    ? line.detail(each.text)
-                    : each,
-                ),
+                  .map((each) =>
+                    entries.some(({ kind, name }) =>
+                      each.text.startsWith(`${kind[0]!.toUpperCase()}${kind.slice(1)} ${name}: `),
+                    )
+                      ? line.detail(each.text)
+                      : each,
+                  ),
               ],
             };
           },
