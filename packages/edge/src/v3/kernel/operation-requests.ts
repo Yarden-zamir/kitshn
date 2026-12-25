@@ -237,9 +237,10 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       const { spec, readers, app, lent = [] } = projection.review;
       if (!scope.checkK105(s.now()).ok || !spec.requirements.every((need) => exists(scope, need)))
         return null;
-      // A deploy that started goes on, whatever became of the app since.
+      // A deploy that started goes on, whatever became of the app since. So do the Actions that it brought.
       if (
         app &&
+        !saved?.stands &&
         appState(s.sql, scope.cards.get(app.cardId)) !== app.before &&
         !(bindsOf(op).untilStart && hasStart(s.sql, id))
       )

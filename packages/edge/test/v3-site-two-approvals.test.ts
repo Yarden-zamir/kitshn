@@ -1647,6 +1647,132 @@ describe("a Compose app under a share that needs two approvals", () => {
     expect(await f.deployApp()).toMatchObject({ ok: false, identityRequest: true });
   });
 
+  describe("with Actions that run by themselves", () => {
+    const DAY = 24 * HOUR;
+    const backup = {
+      title: "Backup",
+      level: "control",
+      run: ["restic", "backup"],
+      schedule: "0 3 * * *",
+    };
+    /** The share also reaches the machine. */
+    const ready = (f: Fixture) => {
+      putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+      f.restart();
+      f.changed();
+      return vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue({ pid: 1 });
+    };
+    const lands = async (f: Fixture, data: { pass: string; jobId: string }) => {
+      expect(await f.opens(data)).toMatchObject({ ok: true });
+      f.report(data.jobId, { kind: "start" });
+      f.report(data.jobId, live);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+    const send = (f: Fixture, actions: object, digest = "a") => f.deployApp(digest, {}, { actions });
+    const deployed = async (f: Fixture, actions: object, digest?: string) => {
+      const { askId } = await send(f, actions, digest);
+      await both(f, askId);
+      const done = await send(f, actions, digest);
+      expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+      await lands(f, done.data);
+      return askId!;
+    };
+    const night = async (f: Fixture) => {
+      f.advance(DAY);
+      await f.ticks();
+    };
+    const approvalOf = async (f: Fixture, name = "backup") => {
+      const { data } = await f.op("owner", "actions.schedules", { cardId: "app" });
+      return data.schedules.find((each: { actionName: string }) => each.actionName === name)?.approval;
+    };
+
+    scenario("one request covers the app and what it runs at night", async (f) => {
+      const start = ready(f);
+      const { askId } = await send(f, { backup });
+      const { lines } = (await f.view("jo", askId!))!.decision!;
+      const of = (wanted: string) => lines.flatMap(({ kind, text }) => (kind === wanted ? [text] : []));
+      expect(of("decides").join()).toContain(
+        "backup runs by itself, every day at 03:00 UTC, as bot. Nobody is asked again.",
+      );
+      expect(of("differs").join()).toContain("programs and scripts as they are on the machine");
+      expect(of("decides").join()).toContain("Variables: TOKEN");
+      const request = await deployed(f, { backup });
+      expect(request).toBe(askId);
+      expect(await approvalOf(f)).toMatchObject({ request, by: ["jo", "owner"], ended: null });
+      for (let nights = 1; nights <= 9; nights++) {
+        await night(f);
+        f.sweeps();
+        const { id } = f.sql
+          .exec("SELECT id FROM jobs WHERE card_id='app' ORDER BY rowid DESC LIMIT 1")
+          .one();
+        f.report(id as string, { kind: "start" });
+        f.report(id as string, { kind: "exit", code: 0, signal: null });
+      }
+      expect(start).toHaveBeenCalledTimes(9);
+    });
+
+    scenario("the next deploy leaves an Action as it is, also one that somebody ended", async (f) => {
+      const start = ready(f);
+      const clean = { ...backup, title: "Clean", run: ["prune"] };
+      const request = await deployed(f, { backup, clean });
+      const ended = { cardId: "app", request, action: "backup" };
+      expect(await f.op("jo", "card.look_end", ended)).toMatchObject({ ok: true });
+      const { askId } = await send(f, { backup, clean }, "b");
+      expect((await f.view("jo", askId!))!.decision!.lines.filter(({ kind }) => kind === "differs")).toEqual(
+        [],
+      );
+      await deployed(f, { backup, clean }, "b");
+      expect(await approvalOf(f)).toMatchObject({ request, ended: { why: "end" } });
+      expect(await approvalOf(f, "clean")).toMatchObject({ request, ended: null });
+      // A changed one rests on the deploy that brings it.
+      const other = { backup, clean: { ...clean, run: ["prune", "all"] } };
+      const next = await deployed(f, other, "c");
+      expect(await approvalOf(f, "clean")).toMatchObject({ request: next, ended: null });
+      await night(f);
+      expect(start).toHaveBeenCalledTimes(1);
+    });
+
+    scenario("a deploy that fails changes no Action", async (f) => {
+      ready(f);
+      await both(f, (await send(f, { backup })).askId);
+      const { data } = await send(f, { backup });
+      expect(await f.opens(data)).toMatchObject({ ok: true });
+      f.report(data.jobId, { kind: "start" });
+      f.report(data.jobId, { kind: "exit", code: 1, signal: null });
+      expect(await approvalOf(f)).toBeUndefined();
+      const again = await send(f, { backup });
+      await lands(f, again.data);
+      expect(await approvalOf(f)).toMatchObject({ ended: null });
+    });
+
+    scenario("asks nobody when the share does not reach what an Action needs", async (f) => {
+      // The machine stands in another Room.
+      const refused = await send(f, { backup });
+      expect(refused.error!.message).toContain("exec.run on the machine box");
+      ready(f);
+      f.unshare();
+      f.share(TWO, { ops: ["deploy.*"] });
+      f.changed();
+      const ping = { kind: "http", title: "Ping", level: "use", url: "https://up.example.org/" };
+      const alone = await send(f, { ping: { ...ping, schedule: "0 3 * * *" } });
+      expect(alone.error!.message).toContain("does not set up Actions that run by themselves");
+      expect(f.requests()).toEqual([]);
+      expect(await send(f, { ping })).toMatchObject(asks);
+    });
+
+    scenario("an owner deploys them as before", async (f) => {
+      const start = ready(f);
+      f.unshare();
+      f.grant("garden", "bot");
+      f.changed();
+      const { data } = await send(f, { backup });
+      await lands(f, data);
+      expect(await approvalOf(f)).toBeNull();
+      await night(f);
+      expect(start).toHaveBeenCalledTimes(1);
+    });
+  });
+
   scenario("goes on after new shares, before and after its start", async (f) => {
     const { askId } = await f.deployApp();
     await f.approve("owner", askId);

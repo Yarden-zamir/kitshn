@@ -2063,7 +2063,11 @@ const withPage = (several: Several | null, page: Page | null | undefined): Sever
   several &&
   ((call, rule) => {
     if (rule.verdict !== "refuse" || !page) return several(call, rule);
-    const { check, needs, ...shown } = page;
+    const { check, needs, adds, ...own } = page;
+    const said = call.inputs;
+    const shown = adds
+      ? { ...own, inputs: ((...by) => [...(said?.(...by) ?? []), ...adds(...by)]) satisfies Inputs }
+      : own;
     if (!needs) {
       const beforeAsk = (asks: boolean) => {
         call.beforeAsk?.(asks);
@@ -2073,7 +2077,7 @@ const withPage = (several: Several | null, page: Page | null | undefined): Sever
     }
     const requirements = [...call.requirements, ...needs];
     try {
-      const asked = several({ ...call, ...shown, requirements, beforeAsk: () => check?.() }, rule);
+      const asked = several({ ...call, ...shown, requirements, beforeAsk: check ?? call.beforeAsk }, rule);
       // Nobody may give what the caller lacks. The call without it says in its own words why it cannot run.
       return asked ?? several(call, rule);
     } catch (error) {

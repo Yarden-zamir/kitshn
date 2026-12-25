@@ -135,22 +135,25 @@ const RUNS = {
 };
 
 export interface Page {
-  readonly inputs: Inputs;
+  /** They take the place of the lines of an ordinary request. */
+  readonly inputs?: Inputs;
+  /** They follow the lines of an ordinary request. */
+  readonly adds?: Inputs;
   readonly command?: (names: AskNames) => ShownCommand;
   readonly headline?: string;
   /** Takes the place of what the operation itself found. */
   readonly found?: Found;
   /**
    * No part of the app itself: the start writes its addresses there, and would end the approvals that it runs on. What
-   * the page reads of it counts until the start (`askNames`).
+   * the page reads of it counts until the start (`askNames`). A deploy has a rule of its own.
    */
-  readonly fields: readonly [];
+  readonly fields?: readonly [];
   /** What the caller lacks besides what the operation needs from everybody. The approvals give it too. */
   readonly needs?: readonly Requirement[];
-  /** Throws why several people are not asked. One who approves alone is asked as before. */
+  /** Throws why several people are not asked. With `needs`, it takes the place of the check of an ordinary request. */
   readonly check?: () => void;
   /** A workflow run that asks goes on by itself after the last approval, as for any deploy. */
-  readonly restartsRun: true;
+  readonly restartsRun?: true;
 }
 
 /** `user`: the one that kitshn runs as on the machine. The page takes the place of the lines of an ordinary request. */

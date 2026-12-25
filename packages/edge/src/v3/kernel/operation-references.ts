@@ -1,6 +1,6 @@
 import { deployOperations, isJsonObject, mapOperations } from "@kitshn/core";
 import type { OpInput, OpName, CardId, MemberId, Requirement } from "@kitshn/core";
-import { getMember } from "../db/store.ts";
+import { getMember, identityEnabled } from "../db/store.ts";
 import type { Identity } from "../requests/planning.ts";
 import type { AskSpec, Classified } from "./asks.ts";
 import type { Caller } from "./op.ts";
@@ -91,6 +91,9 @@ export function currentIdentity(sql: SqlStorage, identity: Identity) {
   return identity;
 }
 
+/** Whether several people approve it. An ordinary request has no row here. */
+export const isSeveral = (sql: SqlStorage, id: string) =>
+  identityEnabled(sql) && operationReference(sql, id) !== null;
 export function operationReference(sql: SqlStorage, id: string) {
   const row = sql
     .exec<{ projection: string }>("SELECT projection FROM request_operation_refs WHERE parent=?", id)

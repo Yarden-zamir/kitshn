@@ -149,14 +149,16 @@ import { ProxyAliasesSchema } from "../plugins/machine-contracts.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { keepApprovals } from "./ask-keep.ts";
 import { callerRepo, repoRunOf } from "./asks.ts";
-import { cardTitle, loadGraph, daemonCaller, isProxy, proxyLinks } from "./graph.ts";
+import { cardTitle, loadGraph, daemonCaller, isProxy, nameOf, proxyLinks } from "./graph.ts";
 import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
 import { hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { reservedSiteId, trackSiteCard } from "./site-retention.ts";
 import { actionsOf, endJob, jobEvent } from "./exec.ts";
-import { checkActions, definerHolds, stampActions } from "./schedules.ts";
+import { CONFIGURE_OP, changedActions, checkActions, definerHolds, stampActions } from "./schedules.ts";
+import { runsAlone, standsFor } from "./standing.ts";
+import { standingLines } from "./standing-page.ts";
 import type { ReservedTargets } from "./http-action.ts";
 import type { StoreEnv } from "./passes.ts";
 import { appOf, endRequests, firstDeployText, type RepoApp } from "./first-deploy.ts";
@@ -385,20 +387,32 @@ export function withHostAccess(config: JsonObject, next: readonly string[] | und
   return next.length === 0 ? rest : { ...rest, hostAccess: [...next] };
 }
 
-/** Gives a card the Actions of the deploy that runs now. `checkActions` allowed them when the deploy started. */
+/**
+ * Gives a card the Actions of the deploy that runs now. `checkActions` allowed them when the deploy started. `approval`:
+ * the request of several people, who approved with the deploy that its new and changed Actions run by themselves.
+ */
 export function writeActions(
   sql: SqlStorage,
   cardId: CardId,
   caller: MemberId,
   actions: string,
   now: number,
+  approval?: string,
 ) {
   const card = store.getCard(sql, cardId);
   if (card === null) return false;
   const kept = definerHolds(loadGraph(sql), card, now);
   const wanted = JSON.parse(actions) as Parameters<typeof stampActions>[0];
-  const config = stampActions(wanted, caller, actionsOf(card), kept) as JsonObject;
-  return writeDeployedCapability(sql, cardId, "actions", { config, grantedBy: null }, true);
+  const stamped = stampActions(wanted, caller, actionsOf(card), kept, approval);
+  const names = Object.keys(stamped).filter((name) => approval && stamped[name]!.approval === approval);
+  if (names.length > 0) standsFor(sql, approval!, names);
+  return writeDeployedCapability(
+    sql,
+    cardId,
+    "actions",
+    { config: stamped as JsonObject, grantedBy: null },
+    true,
+  );
 }
 
 /**
@@ -649,8 +663,52 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     }
   }
 
+  /** The Actions that a deploy changes, and what they need besides the deploy: what the caller lacks, and to set them up. */
+  function actionsOfStart(input: StartInput, { memberId, passkey = false, preview }: PluginCaller) {
+    const graph = loadGraph(sql);
+    const card = graph.cards.get(input.cardId);
+    if (!card || input.actions === undefined) return null;
+    const lacks: Requirement[] = [];
+    const reserved = config.reservedTargets();
+    checkActions(graph, { memberId, passkey, preview }, card, input.actions, Date.now(), reserved, lacks);
+    const changed = changedActions(graph, card, { actions: input.actions }, memberId);
+    const alone = Object.values(changed).some(runsAlone);
+    const configure = { ...cardTarget(card.id), level: "control", op: CONFIGURE_OP } as const;
+    return { card, changed, lacks, needs: [...lacks, ...(alone ? [configure] : [])] };
+  }
+
+  /** Refuses Actions that the caller may not set up, unless the several people whom the deploy asks can give that too. */
+  async function checkActionsOfStart(input: StartInput, caller: PluginCaller) {
+    const found = actionsOfStart(input, caller);
+    if (!found?.needs.length) return;
+    const { memberId, passkey = false } = caller;
+    const graph = loadGraph(sql);
+    const requirements = startNeeds(input);
+    const rule = evaluateRule(graph, { caller: memberId, passkey, requirements }, Date.now());
+    const asks =
+      rule.verdict === "refuse" && rule.reason === "missing" && !rule.passkeyHelps && !caller.preview
+        ? config.combined?.()
+        : null;
+    await asks?.prepare();
+    if (asks?.readers(memberId, [...requirements, ...found.needs])) return;
+    if (found.lacks.length > 0)
+      checkActions(
+        graph,
+        { memberId, passkey, preview: caller.preview },
+        found.card,
+        input.actions!,
+        Date.now(),
+        config.reservedTargets(),
+      );
+    if (asks?.readers(memberId, requirements))
+      throw new PluginError(
+        "refused",
+        `Your share deploys ${input.cardId}, but it does not set up Actions that run by themselves. That needs ${CONFIGURE_OP} there.`,
+      );
+  }
+
   /** The app of a Compose deploy, or why nobody can deploy it like this. No approval changes any of these. */
-  function startable(input: StartInput, caller: PluginCaller) {
+  async function startable(input: StartInput, caller: PluginCaller) {
     const now = Date.now();
     const card = store.getCard(sql, input.cardId);
     if (card === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
@@ -683,15 +741,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       if (problem !== null) throw new PluginError("invalid", `env.${String(name)}: ${problem}.`);
     }
     // Plan #401, section 5: a deploy defines the Actions of its card, with the checks of actions.configure.
-    if (input.actions !== undefined)
-      checkActions(
-        loadGraph(sql),
-        { memberId, passkey, preview: caller.preview },
-        card,
-        input.actions,
-        now,
-        config.reservedTargets(),
-      );
+    await checkActionsOfStart(input, caller);
     if (input.proxies !== undefined)
       syncProxyLinks(
         storage,
@@ -1944,7 +1994,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         ]),
         level: "control",
         async starts(input, caller) {
-          startable(input, caller);
+          await startable(input, caller);
           const running = await workedOn(input.cardId, caller.memberId);
           const { key: _key, ...plan } = input;
           const { files, commit: _commit, ...bundle } = input.bundle;
@@ -1967,6 +2017,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           if (asks && placeId != null && placeId !== PLACE_EDGE_ID)
             bridge?.requireFiles(placeId as CardId, input.bundle);
         },
+        several: {
+          find: () => Promise.resolve({}),
+          pageFor(input, caller) {
+            const found = actionsOfStart(input, caller);
+            if (!found?.needs.length) return null;
+            const { card, changed, needs } = found;
+            const who = nameOf(loadGraph(sql), caller.memberId);
+            return { needs, adds: standingLines(sql, card, machinePlace(card), changed, who) };
+          },
+        },
         // `bundle.envNames` names the variables of the app. Their values go over the Session.
         unbound: ["key"],
         shows: {
@@ -1981,7 +2041,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           if (bridge === null) throw new PluginError("offline", "This kitshn takes no daemon connections.");
           const { caller } = context;
           const start = context.start!;
-          const { card, placeId } = startable(input, caller);
+          const { card, placeId } = await startable(input, caller);
           const requirements = startNeeds(input);
           // The machine started again in the middle, so only its release says whether the deploy went live.
           if (store.getJob(sql, start.job)?.state === "lost") {

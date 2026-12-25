@@ -21,7 +21,7 @@ import {
   type TimedWire,
 } from "./external-projection.ts";
 import { uuid } from "../sharing/proposal.ts";
-import { isMapOperation, isSharing } from "./operation-references.ts";
+import { isMapOperation, isSeveral, isSharing } from "./operation-references.ts";
 import {
   requestStatus,
   deployRequests,
@@ -1853,7 +1853,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         job.state === "succeeded" && job.summary === COMPOSE_BUNDLE_OP ? endStart(sql, job.id) : undefined;
       if (start?.approval) this.deployRequests()?.confirm(start.approval);
       const { actions, says } = JSON.parse(start?.upload ?? "{}") as Partial<Landing>;
-      const wrote = actions && writeActions(sql, start!.card_id, start!.caller, actions, Date.now());
+      const approval = start?.approval && isSeveral(sql, start.approval) ? start.approval : undefined;
+      const wrote =
+        actions && writeActions(sql, start!.card_id, start!.caller, actions, Date.now(), approval);
       if (recordDeployment(this.ctx.storage.sql, job) === false || job.state !== "succeeded") return;
       if (job.kind === "teardown") removed(this.driftDeps(), job.cardId as CardId);
       else if (job.kind === "deploy" || job.kind === "rollback")
