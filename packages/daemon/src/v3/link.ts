@@ -701,6 +701,7 @@ export function linkListener(
           : connectTcp({ host: target.hostname, port }));
     }
     const sendUpgrade = () => {
+      if (client.destroyed) return void upstream.destroy();
       const lines = [
         `GET ${target.pathname}${target.search} HTTP/1.1`,
         `Host: ${target.host}`,

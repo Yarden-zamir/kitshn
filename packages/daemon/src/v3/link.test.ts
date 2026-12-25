@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
-import { ReachTable, linkTarget } from "./link.ts";
-import { C } from "./testkit.ts";
+import { once } from "node:events";
+import { type AddressInfo, connect, createServer } from "node:net";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { ReachTable, linkListener, linkTarget } from "./link.ts";
+import { C, until } from "./testkit.ts";
+import { machine } from "./tls-helper.fixture.ts";
 
 const reachOf = (address: string) => {
   const reach = new ReachTable(() => true);
@@ -46,5 +49,51 @@ describe("linkTarget (Sessions)", () => {
       ["/M1/session", "example.com"],
     ] as const)
       expect(linkTarget(reach, url(path), "https", zone), path).toHaveProperty("error");
+  });
+});
+
+describe("a WebSocket to another machine", () => {
+  it("asks nothing for a caller that left before the TLS connection was up", async () => {
+    const far = await machine("localhost");
+    vi.stubEnv("NODE_TLS_REJECT_UNAUTHORIZED", "0");
+    onTestFinished(() => void vi.unstubAllEnvs());
+    // The other machine answers the dial only when the caller is gone.
+    const left = Promise.withResolvers<void>();
+    let [dials, closed, asked] = [0, false, 0];
+    const line = createServer({ pauseOnConnect: true, allowHalfOpen: true }, (near) => {
+      dials += 1;
+      near.on("error", () => near.destroy()).on("close", () => (closed = true));
+      void left.promise.then(() => {
+        const on = connect({ port: far.port, host: "127.0.0.1", allowHalfOpen: true }).on("error", () => {});
+        near.pipe(on).pipe(near);
+      });
+    }).listen(0, "127.0.0.1");
+    const cardId = C("app");
+    const reach = new ReachTable(() => true);
+    reach.replace([{ cardId, machineId: "m2", address: "app.example.com" }]);
+    await once(line, "listening");
+    const target = new URL(`https://localhost:${(line.address() as AddressInfo).port}/ws`);
+    const link = linkListener(() => ({ cardId, target }), {
+      reach,
+      token: () => ({ clientId: "id", clientSecret: "secret" }),
+      log: () => {},
+      silentMs: 30,
+      through: async () => ((asked += 1), "yes"),
+    });
+    link.listener.listen(0, "127.0.0.1");
+    await once(link.listener, "listening");
+    onTestFinished(() => {
+      link.stop();
+      line.close();
+    });
+    const caller = connect((link.listener.address() as AddressInfo).port, "127.0.0.1");
+    caller.write("GET /ws HTTP/1.1\r\nhost: app\r\nconnection: upgrade\r\nupgrade: websocket\r\n\r\n");
+    await until(() => dials === 1, "the dial");
+    caller.resume().end();
+    await until(() => caller.destroyed, "the caller left");
+    left.resolve();
+    await until(() => closed, "the end of the dial", 3000);
+    await Bun.sleep(100);
+    expect([far.seen.text, asked]).toEqual(["", 0]);
   });
 });
