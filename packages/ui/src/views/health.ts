@@ -95,6 +95,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   machine_session: "Machine Session problem",
   machine_ssh: "Machine SSH not ready",
   machine_unguarded: "Unguarded Compose machine",
+  machine_disk: "Disk of a machine nearly full",
   app_health: "App unhealthy",
   app_drift: "App runs with old values",
   app_missing: "App not on its new computer",
@@ -910,7 +911,7 @@ const reportedIssues = (input: HealthInput): Issue[] =>
           id: `card-issue:${card.id}:${each.kind}:${slotId ?? ""}`,
           kind: each.kind,
           when: each.severity === "critical" ? "now" : "later",
-          icon: account ? "person" : "plug",
+          icon: account ? "person" : each.kind === "machine_disk" ? "machine" : "plug",
           name: cardFace(card).title,
           text: reportedText(card, each, input.now),
           // An account that signs out later did nothing yet.

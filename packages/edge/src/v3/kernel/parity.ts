@@ -939,7 +939,8 @@ export function cardIssuePush(
   now: number,
 ): PushBatch | null {
   const card = graph.cards.get(cardId);
-  if (card === undefined) return null;
+  // A disk fills over days, so Health is enough and no phone rings.
+  if (card === undefined || issue.kind === "machine_disk") return null;
   const controllers = issueControllers(graph, cardId, issue.kind, now);
   const owners = sql
     .exec<{ scope_key: string }>("SELECT scope_key FROM plugin_kv WHERE plugin_kind = ?", PUSH_KIND)

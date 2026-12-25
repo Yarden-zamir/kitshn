@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { processOf } from "./sessions.ts";
 import { serviceActionContext } from "./plugins/service.ts";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { PluginHost } from "./plugin.ts";
 import { backoffMs, restarts, servicePlugin, type ServiceStatus } from "./plugins/service.ts";
@@ -11,13 +11,14 @@ import { C, owner, tempFolder, until } from "./testkit.ts";
 const call = (host: PluginHost, op: string, cardId: string, input: unknown = {}) =>
   host.call(op, { cardId: C(cardId), caller: owner, input });
 
-function serviceHost(data = tempFolder(), backoffMs = 20) {
+function serviceHost(data = tempFolder(), backoffMs = 20, inUse?: (folder: string) => boolean) {
   const messages: string[] = [];
   const plugin = servicePlugin({
     data,
     log: (text) => messages.push(text),
     backoff: () => backoffMs,
     onPublished: () => host.refreshExposures(),
+    ...(inUse ? { inUse } : {}),
     baseEnv: { PATH: process.env["PATH"] },
   });
   onTestFinished(() => plugin.stopAll());
@@ -113,6 +114,56 @@ describe("the service driver", () => {
     expect((await statusOf(host, cardId)).state).toBe("running");
     expect(serviceActionContext(data, cardId)?.env.KITSHN_DATA_DIR).toBe(job.env["KITSHN_DATA_DIR"]);
   });
+  it("keeps the source of now, the one before it and those of running Jobs, and drops the others", async () => {
+    const used = new Set<string>();
+    const { host, data } = serviceHost(undefined, 20, (folder) => used.has(folder));
+    const route = host.session("service.publish");
+    if (route.kind !== "builtIn") throw new Error("Expected service plugin");
+    const source = tempFolder();
+    writeFileSync(join(source, "web.sh"), "exec sleep 30");
+    const archive = execFileSync("tar", ["-czf", "-", "-C", source, "web.sh"]);
+    const cardId = C("web");
+    const publish = async (command = ["sh", "web.sh"]) => {
+      const { code } = await route.open(
+        { cardId, caller: owner, input: { command } },
+        {
+          signal: new AbortController().signal,
+          write: async () => {},
+          stdin: (async function* () {
+            yield Buffer.from(JSON.stringify({ env: {}, secretKeys: [] }) + "\n");
+            yield archive;
+          })(),
+        },
+      );
+      return { code, cwd: serviceActionContext(data, cardId)!.cwd };
+    };
+    const app = join(data, "apps", "web");
+    const sources = () => readdirSync(app).filter((name) => name.startsWith("source-"));
+    const names = (...folders: string[]) => folders.map((folder) => basename(folder)).sort();
+    const first = (await publish()).cwd;
+    used.add(first);
+    const second = (await publish()).cwd;
+    const third = (await publish()).cwd;
+    expect(sources().sort()).toEqual(names(first, second, third));
+    // A deploy that fails drops only its own source.
+    expect((await publish(["/does-not-exist-kitshn"])).code).toBe(1);
+    expect(sources().sort()).toEqual(names(first, second, third));
+    const fourth = (await publish()).cwd;
+    await until(() => sources().length === 3, "the end of the second source");
+    expect(sources().sort()).toEqual(names(first, third, fourth));
+    // Its Job ended, so the next deploy drops the first source too.
+    used.clear();
+    const fifth = (await publish()).cwd;
+    await until(() => sources().length === 2, "the end of the first source");
+    expect(sources().sort()).toEqual(names(fourth, fifth));
+    expect((await statusOf(host, "web")).state).toBe("running");
+    used.add(fifth);
+    await call(host, "service.remove", "web");
+    await until(() => sources().length === 1, "the end of the sources of a removed app");
+    expect(sources()).toEqual(names(fifth));
+    expect(existsSync(join(app, "data"))).toBe(true);
+  });
+
   it("restarts by its policy, with a backoff that doubles up to a minute", () => {
     expect([restarts("always", 0), restarts("on-failure", 0), restarts("on-failure", 1)]).toEqual([
       true,

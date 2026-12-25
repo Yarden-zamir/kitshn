@@ -46,6 +46,7 @@ import {
   redeemOverLink,
   showPublicAddresses,
 } from "./connect.ts";
+import { cacheCleaner } from "./build-cache.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { LanDoors, wantedDoors } from "./lan-doors.ts";
 import { LocalDoor } from "./local-door.ts";
@@ -572,11 +573,13 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   });
   const sshAgent = sshAgentEnv(process.env);
   let current: Connection | null = null;
+  const cleanCache = cacheCleaner({ data, runner, log });
   const metrics = new Metrics({
     runner,
     apps: () => new Map(composeApps(data).map((app) => [activeProjectOf(data, app.cardId), app.cardId])),
     previewLimits: (cardId) => composePreviewLimits(data, cardId),
     onHealth: (cardId, health) => current?.cardHealth(cardId, health),
+    onDisk: (issues) => void cardIssues.report("kitshn", placeId, issues),
     host: () => readHost(data),
     log,
   });
@@ -592,7 +595,13 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     onReport: () => reportSoon(),
     protect: async (folder) => (await import("../winpipe.ts")).onlyForThisUser(folder),
   });
-  const service = servicePlugin({ data, access, log, onPublished: () => host.refreshExposures() });
+  const service = servicePlugin({
+    data,
+    access,
+    log,
+    onPublished: () => host.refreshExposures(),
+    inUse: (folder) => jobs.uses(folder),
+  });
   const ports = portsPlugin({ data, runner, grants, publicAddresses: options.publicAddresses, log });
   const sites = sitePlugin({
     data,
@@ -617,6 +626,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         metrics.deployed(cardId);
         host.refreshExposures();
       },
+      onBuilt: () => void cleanCache(),
       onRemoved: (cardId) => metrics.remove(cardId),
     }),
     localhost,
@@ -1013,8 +1023,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     },
     async sync() {
       helper?.renew();
-      const liveCards = new Set(grants.all().map((table) => table.cardId));
-      cardIssues.pruneCards(liveCards);
+      cardIssues.pruneCards(grants, placeId);
       const wanted = wantedDoors(grants.all());
       void tellLocal();
       await Promise.all([lanDoors.sync(wanted), cardMesh.sync(), ports.syncDoors(), syncMesh()]);
@@ -1471,7 +1480,10 @@ export class CardIssueStore {
     }
   }
 
-  pruneCards(liveCards: ReadonlySet<CardId>): void {
+  /** Drops the reports about cards that left the machine. Without a lease nobody knows which did, so all stay. */
+  pruneCards(grants: Pick<GrantTable, "all" | "validUntil">, placeId: CardId): void {
+    if (grants.validUntil === 0) return;
+    const liveCards = new Set([placeId, ...grants.all().map((table) => table.cardId)]);
     for (const [plugin, cards] of this.#byPlugin) {
       for (const cardId of cards.keys()) {
         if (liveCards.has(cardId)) continue;
