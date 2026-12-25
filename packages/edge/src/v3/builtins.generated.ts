@@ -80,6 +80,7 @@ export const builtinOperations: ReadonlySet<string> = new Set([
   "exec.forward",
   "exec.run",
   "exec.ssh",
+  "exec.ssh_key",
   "files.delete",
   "files.drop_offline",
   "github.delete_run_logs",

@@ -82,6 +82,7 @@ export const OPERATION_LEVELS: Readonly<Record<string, Level>> = {
   "exec.forward": "control",
   "exec.run": "control",
   "exec.ssh": "control",
+  "exec.ssh_key": "control",
   "files.delete": "control",
   "files.drop_offline": "use",
   "github.delete_run_logs": "control",

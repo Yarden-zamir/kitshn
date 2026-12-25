@@ -109,7 +109,7 @@ import {
   lookLevel,
   isLook,
   isTerminal,
-  LOOK_MS,
+  lookMs,
   type Level,
   looksIntoData,
   type LookOp,
@@ -263,6 +263,8 @@ import {
 } from "./ask-state.ts";
 import { trustSettings } from "../db/identity-store.ts";
 import { bindsOf } from "./ask-binds.ts";
+import { keyUse } from "./terminal-page.ts";
+import { SSH_SIGN_OP } from "../../../../kitshn/src/ssh-agent.ts";
 import { keepApprovals } from "./ask-keep.ts";
 import type { DeployRequests } from "./operation-requests.ts";
 import { lookEnds, openLooks } from "./looks.ts";
@@ -1992,6 +1994,29 @@ function ordinaryWaits(sql: SqlStorage, caller: Caller, { op, hash }: SeveralCal
   );
 }
 
+/**
+ * A signature on the approvals of `exec.ssh_key`: with the key and for the purpose of their page. The machine refuses
+ * data that is something else. Nobody is asked for a single signature, because the other side does not wait that long.
+ */
+function signsWithKey(caller: Caller, input: unknown, { combined }: PluginRun): Gated | null {
+  const { cardId, purpose, fingerprint } = isRecord(input) ? input : {};
+  const requests = combined?.();
+  if (!requests || typeof cardId !== "string") return null;
+  const use = keyUse(String(purpose), String(fingerprint));
+  const [open] = requests.looks(
+    caller,
+    cardId,
+    ({ terminal, from }) => terminal === "exec.ssh_key" && from === use,
+  );
+  if (open) return { kind: "run", id: open.id, approval: null, page: null, use: () => {}, again: () => null };
+  const need: Requirement = { ...cardTarget(cardId as CardId), level: "control", op: SSH_SIGN_OP };
+  if (requests.readers(caller.memberId, [need]) === null) return null;
+  throw new OpFailure(
+    "refused",
+    "Nobody approved this key for this now. Start kitshn ssh-agent again: it asks first.",
+  );
+}
+
 type Rule = ReturnType<typeof askableVerdict>;
 /** Whether combined approvals ask nobody for this call. A look asks for the reads that it covers (`lookFirst`). */
 export const asksNobody = (op: string, caller: Pick<Caller, "oidcRunId">) =>
@@ -2726,7 +2751,7 @@ async function runPrepared(
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
             ...(combined ? { found: facts } : {}),
-            ...(combined && isTerminal(name) ? { after: { ...after, access: { ms: LOOK_MS } } } : {}),
+            ...(combined && isTerminal(name) ? { after: { ...after, access: { ms: lookMs(name) } } } : {}),
             ...(call.op.query ? { command: queryPage(sql, call.op.query(call.input)) } : {}),
             beforeAsk(asks) {
               call.op.beforeAsk?.(call.input, caller.memberId, asks);
@@ -2738,7 +2763,11 @@ async function runPrepared(
           paused,
           now,
           plugins.command,
-          !call.op.starts || deploy?.plan ? severalOf(sql, name, graph, caller, plugins) : null,
+          name === SSH_SIGN_OP
+            ? (_, rule) => (rule.verdict === "refuse" ? signsWithKey(caller, rawInput, plugins) : null)
+            : !call.op.starts || deploy?.plan
+              ? severalOf(sql, name, graph, caller, plugins)
+              : null,
         );
   if (gated.kind === "ask") return gated.outcome;
   // The caller could not deploy when this call came.

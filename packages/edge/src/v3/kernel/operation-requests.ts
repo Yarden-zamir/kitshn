@@ -3,7 +3,7 @@ import {
   EVERYONE_MEMBER_ID,
   EACH_ASKS,
   isTerminal,
-  LOOK_MS,
+  lookMs,
   deployOperations,
   canonicalJson,
   cardTarget,
@@ -550,13 +550,16 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     if (!used || used.ended || (used.until !== undefined && at >= used.until)) return false;
     return requestMaintenance(sessions, operationKernel({ ...hooks, goesOnPaused })).holds(id, at);
   };
-  const looks = (caller: Asking, cardId: string, covers: (look: OpenLook) => boolean = () => true) => {
+  const looks = (
+    caller: Asking,
+    cardId: string,
+    covers: (look: OpenLook) => boolean = ({ terminal }) => terminal === undefined,
+  ) => {
     const { sql } = sessions;
     const identity = projectIdentity(caller);
     if (!currentIdentity(sql, identity)) return [];
     return openLooks(sql, sessions.now()).filter(
       (look) =>
-        look.terminal === undefined &&
         look.caller === caller.memberId &&
         look.cardId === cardId &&
         covers(look) &&
@@ -573,12 +576,13 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     openLook(id: string, from?: string) {
       const now = sessions.now();
       // A terminal opens again on the same approvals. Its end stays.
-      const { until: had } = operationReference(sessions.sql, id)!;
+      const { until: had, review } = operationReference(sessions.sql, id)!;
       if (had !== undefined) return had;
+      const ms = lookMs(review.op);
       const ends = [...reviewGraph(loadGraph(sessions.sql)).wires.values()].flatMap(({ endsAt }) =>
-        endsAt !== null && endsAt > now && endsAt < now + LOOK_MS ? [endsAt] : [],
+        endsAt !== null && endsAt > now && endsAt < now + ms ? [endsAt] : [],
       );
-      const until = [...new Set(ends)].sort((a, b) => a - b).find((end) => !holds(id, end)) ?? now + LOOK_MS;
+      const until = [...new Set(ends)].sort((a, b) => a - b).find((end) => !holds(id, end)) ?? now + ms;
       lookOpens(sessions.sql, id, until, from);
       return until;
     },
@@ -588,7 +592,8 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     look(caller: Asking, needs: readonly Requirement[]): string | null {
       const [first] = needs;
       if (!first) return null;
-      const covers = ({ cardId, ops }: OpenLook) =>
+      const covers = ({ cardId, ops, terminal }: OpenLook) =>
+        terminal === undefined &&
         needs.every(
           ({ targetKind, targetId, op }) =>
             targetKind === "card" && targetId === cardId && op !== null && ops.includes(op),

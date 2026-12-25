@@ -357,6 +357,34 @@ export const execOps = {
     shows: { cardId: TARGET, port: decides("Port"), key: PLUMBING },
     after: SESSION,
   }),
+  /**
+   * Asks for one SSH key of a machine before SSH starts, because the other side waits only a moment. The share is the
+   * one of `ssh-agent.sign`. With several approvals, that operation then signs with this key, for this purpose.
+   */
+  "exec.ssh_key": defineExecOp({
+    input: Schema.Struct({
+      cardId: CardId,
+      purpose: Schema.Literals(["ssh-auth", "sshsig"]),
+      fingerprint: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^SHA256:[A-Za-z0-9+/]{43}$/))),
+    }),
+    output: Schema.Struct({
+      keyBlob: Schema.String,
+      comment: Schema.String,
+      fingerprint: Schema.String,
+      endsAt: Schema.optionalKey(Time),
+    }),
+    level: "control",
+    target: "place",
+    description:
+      "Ask to use one SSH key of a machine, to log in elsewhere (ssh-auth) or to sign commits and files (sshsig). kitshn ssh-agent sends it. fingerprint: needed when the machine offers several keys.",
+    ask: { text: "use an SSH key of {card}" },
+    shows: {
+      cardId: TARGET,
+      purpose: leftOut("The page of its own says what the key is for."),
+      fingerprint: details("Key"),
+    },
+    after: lost("A signature cannot be taken back."),
+  }),
   /** The static MCP form of `action.<name>`; the rule checks `action.<name>`, never `action.run`. */
   "action.run": defineExecOp({
     input: Schema.Struct({ ...actionRunInput.fields, action: ActionName }),
