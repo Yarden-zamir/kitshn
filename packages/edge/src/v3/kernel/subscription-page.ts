@@ -197,9 +197,9 @@ function changedParts({ spec, asks, before }: Entry): string[] {
 }
 
 /**
- * What is new since the last approvals, before everything else: people see this page with each deploy. It claims only what
- * kitshn compared, which is the recipe and the rights. The repository behind a card is not among it. `its`: what a deploy
- * calls them, because the app itself can have changed too.
+ * What is new since the last approvals, before everything else: people see this page with each deploy. It speaks only of the
+ * entries on this page, and claims only what kitshn compared: the recipe and the rights, not the repository of a card.
+ * `its`: what a deploy calls them, because the app itself can have changed too.
  */
 function newsOf(all: readonly Entry[], gone: readonly string[], its: string | null): string[] {
   const removed =
@@ -226,27 +226,26 @@ function newsOf(all: readonly Entry[], gone: readonly string[], its: string | nu
   const rest = news.filter(({ before, parts }) => before?.ended === false && parts.length === 0);
   const names = (some: typeof news) => listed(some.map(({ name }) => name));
   const code = rest.some((each) => each.code);
+  // One that ended can have taken a commit that nobody approved, so the first line names it.
+  const commits = new Set(all.flatMap(({ spec, before }) => (before?.ended ? [revision(spec)] : [])));
+  const [commit] = commits;
+  const from = commits.size === 1 && commit ? `, from commit ${commit.slice(0, 7)}` : "";
   if (rest.length === news.length) {
-    const one = all.length === 1;
-    const whose = one ? "its" : "their";
+    const whose = all.length === 1 ? "its" : "their";
     if (its !== null)
-      return [
-        code
-          ? `${its}: only ${whose} code is new, and the recipe changes nothing else about ${one ? "it" : "them"}.`
-          : `${its}: the recipe changes nothing.`,
-      ];
-    if (removed.length > 0) return [...(code ? [`${one ? "Its" : "Their"} code is new.`] : []), ...removed];
-    return [
-      code ? `Only ${whose} code is new. The recipe changes nothing else.` : "The recipe changes nothing.",
-    ];
+      return [code ? `${its}: only ${whose} code is new.` : `${its}: the recipe changes nothing.`];
+    if (removed.length > 0)
+      return [...(code ? [`${whose === "its" ? "Its" : "Their"} code is new.`] : []), ...removed];
+    return [code ? `Only ${whose} code is new.` : "The recipe changes nothing here."];
   }
   return [
     ...(ended.length === 0
       ? []
       : [
-          all.length === 1 && its === null
-            ? "Its approvals ended, and it starts again."
-            : `The approvals of ${names(ended)} ended, and ${ended.length === 1 ? "it starts" : "they start"} again.`,
+          (all.length === 1 && its === null
+            ? "Its approvals ended, and it starts again"
+            : `The approvals of ${names(ended)} ended, and ${ended.length === 1 ? "it starts" : "they start"} again`) +
+            `${from}.`,
         ]),
     ...(fresh.length === 0 ? [] : [`New: ${names(fresh)}.`]),
     ...changed.map(
@@ -255,7 +254,7 @@ function newsOf(all: readonly Entry[], gone: readonly string[], its: string | nu
     ...(rest.length === 0
       ? []
       : [
-          `The recipe changes ${code ? "only the code of" : "nothing about"} ${its === null ? "the others" : "its other functions"}.`,
+          `The ${its === null ? "others" : "other functions"} here ${code ? "have only new code" : "are as before"}.`,
         ]),
     ...removed,
   ];
@@ -315,7 +314,8 @@ export function subscriptionPage(
       : all.length === 1
         ? nameIn(all[0]!)
         : within === "deploy"
-          ? `Its ${all.length} ${kindsOf(all)}`
+          ? // Another one of the app can need no approvals, and then nobody reads about it here.
+            `The ${all.length} ${kindsOf(all)} here`
           : all.length === 2
             ? "Both"
             : "All of them";
@@ -369,7 +369,7 @@ export function subscriptionPage(
             handler.kind === "recipe" ? canonicalJson([handler.repo, handler.revision ?? null]) : null,
           (it, many, { spec: { handler } }) =>
             handler.kind === "recipe"
-              ? `${it} ${it.endsWith(" functions") ? "belong to" : many ? "are functions of" : "is a function of"} the recipe of ${names.card(handler.repo).text}, from commit ${(handler.revision ?? "").slice(0, 7)}.`
+              ? `${it} ${it.endsWith(" functions here") ? "belong to" : many ? "are functions of" : "is a function of"} the recipe of ${names.card(handler.repo).text}, from commit ${(handler.revision ?? "").slice(0, 7)}.`
               : "",
         ),
         ...decides(
