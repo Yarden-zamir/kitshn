@@ -309,6 +309,8 @@ import { previewWire } from "./wire-preview.ts";
 import { READ_MAP, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
 import { FilesData, siteHostnames } from "../plugins/files.ts";
 import { sha256Hex } from "./parity.ts";
+import { identitySnapshot } from "../db/identity-store.ts";
+import { policyMap } from "../sharing/map.ts";
 import { claimedHostnames, configHostnames } from "./hosts.ts";
 import {
   CapabilityError,
@@ -1104,12 +1106,20 @@ function decode(name: string, rawInput: unknown): DecodedCall {
 }
 
 /**
- * The Member of the machine itself, for a caller who sees its card. One that they do not see answers as one that does
- * not exist.
+ * The Member of the machine itself, for a caller whose map shows its card. One that it does not show answers as one that
+ * does not exist.
  */
-export function machineMember(graph: Graph, caller: MemberId, cardId: CardId, now: number): MemberId {
+export function machineMember(
+  sql: SqlStorage,
+  graph: Graph,
+  caller: MemberId,
+  cardId: CardId,
+  now: number,
+): MemberId {
   const card = graph.cards.get(cardId);
-  if (card === undefined || !seesTarget(graph, caller, cardTarget(cardId), now))
+  // Also one that they see only through a share with several approvals.
+  const shown = policyMap(identitySnapshot(sql), caller, now).visible.cards;
+  if (card === undefined || !shown.some(({ id }) => id === cardId))
     throw new OpFailure("not-found", `No card ${cardId}.`);
   const member = machineLeaf(graph, card);
   if (member === null) throw invalid(`${cardTitle(card)} is no machine.`);
@@ -1133,7 +1143,8 @@ async function run(
       : null;
   const decoded = decode(name, reviewed ? reviewed["input"] : rawInput);
   // Before the text and the binding of an Ask, so an approval is for this machine and not for whatever has its card later.
-  const machine = (cardId: CardId) => machineMember(loadGraph(storage.sql), caller.memberId, cardId, now);
+  const machine = (cardId: CardId) =>
+    machineMember(storage.sql, loadGraph(storage.sql), caller.memberId, cardId, now);
   const call =
     decoded.op === "wire.share" ? { ...decoded, input: normalShare(decoded.input, machine) } : decoded;
   const image = call.op === "card.stage_icon" ? iconBytes(call.input) : null;
@@ -3242,6 +3253,7 @@ export function describeAsk(
           now,
           ask.wireChange,
           next && plain ? namedGraph(next, plain, graph) : next,
+          allSee(graph, readers, now),
         ));
   const lines = [
     ...(ask.lead ?? []),

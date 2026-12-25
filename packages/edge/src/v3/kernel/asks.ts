@@ -101,7 +101,7 @@ import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { SuggestedWireView, cardRooms, suggestsSignedIn } from "./suggest.ts";
 import { canAnswer, isPerson } from "./person-gate.ts";
 import { READ_MAP, holdsTopRoom } from "./top-room.ts";
-import { machineLine, recipientViews, shareEffects, shareGrant, shareHolders } from "./share.ts";
+import { machineLine, recipientViews, shareEffects, shareGrant, shareHolders, type Sees } from "./share.ts";
 
 /** A pending Ask expires after a day. */
 export const ASK_TTL_MS = 24 * 60 * 60 * 1000;
@@ -1414,6 +1414,7 @@ export const previousWireEffect = (graph: Graph, wire: Wire, verb: "Replace" | "
 export function requestedWireEffects(
   graph: Graph,
   wire: OpInput<"wire.set">,
+  sees: Sees,
   /** Of a combined Wire that the graph does not hold, such as one that Undo brings back. */
   requirements?: readonly WireRequirement[],
 ) {
@@ -1424,7 +1425,7 @@ export function requestedWireEffects(
   if (receivesWire(grant, "everyone") && leavesOf(graph, grant.who).has(EVERYONE_MEMBER_ID))
     lines.push(line.open("This Wire includes Everyone. Anyone on the internet receives this access."));
   const recipient = graph.members.get(grant.who);
-  const machine = machineLine(graph, grant.who);
+  const machine = machineLine(graph, grant.who, sees);
   if (machine !== null) lines.push(machine);
   if (grant.who === KERNEL_SETS.signedIn.id) lines.push(SIGNED_IN_LINE);
   else if (recipient?.kind !== "leaf") {
@@ -1488,7 +1489,7 @@ const roomOf = (graph: Graph, on: Target) =>
     ? graph.rooms.get(on.targetId)?.parentRoomId
     : graph.cards.get(on.targetId)?.roomId) ?? null;
 /** Who may open and use what, before a change and after it. Only the finished map shows that for each kind of change. */
-function mapEffects(before: Graph, after: Graph, op: string, now: number) {
+function mapEffects(before: Graph, after: Graph, op: string, now: number, sees: Sees) {
   const lines: AskLine[] = [];
   const add = (text: string) => lines.push(line.change(text));
   const gained: { readonly endsAt: number | null }[] = [];
@@ -1578,7 +1579,7 @@ function mapEffects(before: Graph, after: Graph, op: string, now: number) {
     const was = before.wires.get(wire.id);
     if (was) add(previousWireEffect(before, was, "Replace"));
     const terms = { ...wire, wireId: null };
-    lines.push(...requestedWireEffects(after, terms, combinedRequirements(after, wire.id)).lines);
+    lines.push(...requestedWireEffects(after, terms, sees, combinedRequirements(after, wire.id)).lines);
     gained.push(wire);
   }
   const gone = [...before.wires.values()].filter(({ id }) => !after.wires.has(id));
@@ -1606,12 +1607,14 @@ export function proposedEffects(
   wireChange = spec.requestedWire,
   /** The map with the change in it, for one that `COMPARES_MAP` names. */
   finished?: Graph,
+  /** What everybody who reads the request sees. */
+  sees: Sees = () => false,
 ): Proposal {
   // The effects of a page (`pageAsk`) name what it adds and who can open it.
   if (spec.publish) return { lines: [], gained: [] };
   const graph = reviewGraph(ordinary);
-  if (spec.share) return shareEffects(graph, spec.share);
-  const map = finished && mapEffects(graph, reviewGraph(finished), spec.op, now);
+  if (spec.share) return shareEffects(graph, spec.share, sees);
+  const map = finished && mapEffects(graph, reviewGraph(finished), spec.op, now, sees);
   const lines: AskLine[] = [...(map?.lines ?? [])];
   let headline = map && moves.has(spec.op) ? map.lines[0]?.text : undefined;
   const add = (...texts: string[]) => lines.push(...texts.map(line.change));
@@ -1623,7 +1626,7 @@ export function proposedEffects(
   } else if (spec.run && !spec.command)
     lines.push(line.final("Start a detached Job immediately. Approval cannot undo its effects."));
   if (wireChange) {
-    const wire = requestedWireEffects(graph, wireChange);
+    const wire = requestedWireEffects(graph, wireChange, sees);
     headline = wire.headline;
     lines.push(...wire.lines);
   }

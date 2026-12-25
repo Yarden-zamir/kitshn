@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { localTimeZone, REQUEST_HEADER, SHARE_MAX, UNSEEN_RECIPIENT } from "@kitshn/core/client";
 import { decodeOpInput } from "@kitshn/core";
 import { runCli } from "./cli.ts";
+import { parseAccess } from "./access.ts";
 import { COMMAND_SPECS } from "./commands.ts";
 import { endTime } from "./until.ts";
 
@@ -96,7 +97,7 @@ const asked = { ok: false, askId: "ask-1" };
 const reads = [catalog, ok(state)];
 
 const attic = { id: "box-1", name: "Attic", look: "place" };
-async function cli(args: string, replies: unknown[]) {
+async function cli(args: string, replies: unknown[], allowUnusedReplies = false) {
   const out: string[] = [],
     err: string[] = [];
   const calls: { path: string; body: Record<string, unknown>; requestId: string | undefined }[] = [];
@@ -117,7 +118,7 @@ async function cli(args: string, replies: unknown[]) {
       return Response.json(reply ?? { ok: false, error: { code: "unexpected", message: "extra call" } });
     },
   });
-  expect(replies).toHaveLength(0);
+  if (!allowUnusedReplies) expect(replies).toHaveLength(0);
   const made = calls.filter((call) => call.path === "/op/wire.share");
   const shares = made.map((call) => call.body);
   return {
@@ -367,4 +368,68 @@ describe("access grant for machines", () => {
     expect(r.code).not.toBe(0);
     expect(r.shares).toEqual([]);
   });
+});
+
+describe("machine recipient boundaries", () => {
+  it.each(["--level wrong --permanent", "--level use"])("rejects %s before any call", async (flags) => {
+    const result = await cli("menu machine:Attic " + flags, []);
+    expect([result.code, result.paths]).toEqual([2, []]);
+  });
+
+  it("does not submit a partial share for an unknown second machine", async () => {
+    const result = await cli("menu machine:Attic machine:unknown --level use --permanent", [
+      catalog,
+      ok({ ...state, cards: [...state.cards, attic] }),
+    ]);
+    expect(result.code).not.toBe(0);
+    expect(result.shares).toEqual([]);
+  });
+
+  it("refuses equal names, and an ID still chooses just that machine", async () => {
+    const seen = ok({ ...state, cards: [...state.cards, attic, { ...attic, id: "box-2" }] });
+    const flags = " --level use --permanent";
+    const ambiguous = await cli("menu machine:Attic" + flags, [catalog, seen]);
+    expect(ambiguous.shares).toEqual([]);
+    expect(ambiguous.error).toContain("2 cards");
+    const exact = await cli("menu machine:box-2" + flags, [catalog, seen, asked]);
+    expect(exact.shares).toMatchObject([{ who: [{ machine: "box-2" }], level: "use", endsAt: null }]);
+  });
+
+  it("keeps all conditions in one request and does not retry a refused subset", async () => {
+    const seen = ok({ ...state, cards: [...state.cards, attic, { ...attic, id: "box-2", name: "Den" }] });
+    const result = await cli("menu machine:Attic machine:Den --level use --op exec.run --permanent", [
+      catalog,
+      seen,
+      { ok: false, error: { code: "refused", message: "refused" } },
+    ]);
+    expect(result.code).not.toBe(0);
+    expect(result.shares).toMatchObject([
+      {
+        who: [{ machine: "box-1" }, { machine: "box-2" }],
+        level: "use",
+        ops: ["exec.run"],
+        endsAt: null,
+      },
+    ]);
+  });
+});
+
+it("never substitutes a group for a machine with an empty name", async () => {
+  const members = [...state.members, { id: "group", kind: "set", name: "Machine" }];
+  const seen = ok({ ...state, cards: [...state.cards, attic], members });
+  const result = await cli(
+    "menu machine:Attic machine: --level use --permanent",
+    [catalog, seen, asked],
+    true,
+  );
+  expect(result.code).not.toBe(0);
+  expect(result.shares).toEqual([]);
+});
+
+it.each(["machine:", "machine:%20", "MACHINE:"])("refuses %s before any call", async (word) => {
+  const argv = `menu ${word} --level use --permanent`.split(" ").map((each) => each.replace("%20", " "));
+  expect(() => parseAccess(["grant", ...argv.slice(0, 2)], { level: "use", permanent: true })).toThrow(
+    "Name the machine",
+  );
+  if (!word.includes("%")) expect((await cli(argv.join(" "), [])).paths).toEqual([]);
 });

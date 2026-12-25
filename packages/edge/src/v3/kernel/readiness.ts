@@ -223,7 +223,7 @@ export const readiness = (source: IntrospectSource) =>
         let proposed = call as Parameters<typeof previewWire>[1];
         if (named !== null && proposed.op === "wire.set")
           try {
-            const who = machineMember(graph, memberId, named.machine, now);
+            const who = machineMember(sql, graph, memberId, named.machine, now);
             proposed = { ...proposed, input: { ...proposed.input, who } };
           } catch (error) {
             if (!(error instanceof OpFailure)) throw error;

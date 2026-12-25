@@ -46,6 +46,7 @@ import {
   PLACE_MESH_MODES,
   isCapabilityKey,
   parseCardIcon,
+  isRecord,
 } from "./card.ts";
 import { CapabilityConfig } from "./capability-config.ts";
 import { endText, isAddress, isTimeZone, SHARE_MAX } from "./guest.ts";
@@ -1101,7 +1102,16 @@ export type RouteOpName = (typeof routeOpNames)[number];
 export const isOpName = (name: string): name is OpName => Object.hasOwn(kernelOps, name);
 
 /** Decodes the input of a kernel op. Throws a `SchemaError` on input that does not match. */
+/** A schema drops the keys that it does not know, so an entry with two recipients would silently mean one of them. */
+function checkRecipients(input: unknown) {
+  const who = isRecord(input) && Array.isArray(input["who"]) ? (input["who"] as unknown[]) : [];
+  for (const each of who)
+    if (isRecord(each) && ["memberId", "machine", "create"].filter((kind) => kind in each).length > 1)
+      throw new Error("Name each recipient in one way: memberId, machine or create.");
+}
+
 export function decodeOpInput<K extends OpName>(name: K, input: unknown): OpInput<K> {
+  if (name === "wire.share") checkRecipients(input);
   const schema: Schema.Decoder<OpInput<K>> = kernelOps[name].input;
   return Schema.decodeUnknownSync(schema)(
     input,

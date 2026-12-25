@@ -108,7 +108,6 @@ export async function ready(
         return name === null ? null : `machine:${findCard(state, name)?.id ?? name}`;
       };
       const member = (word: string) =>
-        machine(word) ??
         repositoryId(word) ??
         pickNamed(state.members, word, "Members", ({ id, name: label }) => ({ id, label }))?.id ??
         word;
@@ -116,7 +115,7 @@ export async function ready(
         op,
         findCard(state, id)?.id ?? id,
         flags.approver === undefined ? flags : { ...flags, approver: member(flags.approver) },
-        op === "wire.set" && value !== undefined ? member(value) : value,
+        op === "wire.set" && value !== undefined ? (machine(value) ?? member(value)) : value,
       );
       if (JSON.stringify(named) !== JSON.stringify(call)) {
         call = named;
