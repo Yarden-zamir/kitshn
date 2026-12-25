@@ -52,6 +52,7 @@ export interface Gate {
   readonly viaWhoName?: string;
   /** Who answers the Ask. */
   readonly approverName?: string;
+  readonly approvers?: readonly MemberId[];
   /** More than one person has to. */
   readonly several?: boolean;
   /** One sentence: why this gate applies. */
@@ -171,6 +172,7 @@ export function gateOf(
       kind: "ask",
       ...via(graph, wire),
       approverName,
+      approvers: all,
       several: all.length > 1,
       reason: `Asks ${approverName}${wire ? ` via ${wireText(graph, wire)}` : ""}.`,
     };

@@ -53,6 +53,7 @@ import {
   isRecord,
   LOOK_MS,
   isTerminal,
+  leavesOf,
   line,
   utcTime,
 } from "@kitshn/core";
@@ -466,7 +467,7 @@ interface Plan {
   /** Checks after the rule, before any write: the machine is connected, the SSH user is the daemon's. */
   readonly check: () => void;
   /** What the page of a request with several approvals says about it, or why nobody can approve it. */
-  readonly found?: () => Found;
+  readonly found?: (readers: readonly MemberId[]) => Found;
   /** More of that page, which says by name only what everybody sees who approves. */
   readonly inputs?: Inputs | undefined;
   /** The writes of the call, in the transaction that uses its approval. */
@@ -605,7 +606,6 @@ async function runOnce(
         inputs,
         ...(run === undefined ? {} : { run }),
         ...(plan.command === undefined ? {} : { command: plan.command }),
-        ...(several && plan.found ? { found: plan.found() } : {}),
       },
       paused,
       now,
@@ -615,7 +615,7 @@ async function runOnce(
         ((call, rule) => {
           const combined = plugins.identityRequest?.enabled() || plugins.combined?.("any");
           if (offered && combined) throw new WithoutInput();
-          return several({ ...call, ...page, beforeAsk: () => plan.check() }, rule);
+          return several({ ...call, ...page, finds: plan.found, beforeAsk: () => plan.check() }, rule);
         }),
     );
     if (answer.kind === "ask") return answer.outcome;
@@ -974,7 +974,9 @@ function planOf(
           runsOnApproval: null,
           session: null,
           check: () => {},
-          ...(op === "jobs.stop" ? { found: () => stopSays(graph, job) } : {}),
+          ...(op === "jobs.stop"
+            ? { found: (readers: readonly MemberId[]) => stopSays(graph, job, readers, now) }
+            : {}),
           write: () => {
             if (op === "jobs.stop") stopRun(plugins, job.id, now);
           },
@@ -1012,7 +1014,10 @@ function planOf(
           card,
           placeId,
           spec: { kind: "attach", jobId },
-          terminal: terminalPage(graph, caller.memberId, card, { job: job.summary ?? job.kind }),
+          terminal: terminalPage(graph, caller.memberId, card, {
+            job: (readers) => (allRead(graph, readers, job, now) ? (job.summary ?? job.kind) : null),
+            id: job.id,
+          }),
           requirements,
           text,
           bound: input,
@@ -1045,7 +1050,9 @@ function planOf(
               "A deploy does not stop, because its app could stay half replaced. Wait for its end.",
             );
         },
-        ...(op === "jobs.stop" ? { found: () => stopSays(graph, job) } : {}),
+        ...(op === "jobs.stop"
+          ? { found: (readers: readonly MemberId[]) => stopSays(graph, job, readers, now) }
+          : {}),
         write: () => {
           if (op !== "jobs.stop") return;
           sendStop = stopRun(plugins, jobId, now) || requestJobStop(sql, jobId);
@@ -1616,9 +1623,9 @@ function launchPlan(input: LaunchInput): Plan {
       ...(options.stdin && !input.spec.input && input.op === "exec.run"
         ? {
             terminal: {
-              found: {
+              found: () => ({
                 lost: `Undo cannot take back what a command did. ${keyStays(nameOf(loadGraph(sql), caller.memberId), cardTitle(input.card))}`,
-              },
+              }),
             },
           }
         : {}),
@@ -1839,7 +1846,7 @@ function sessionPlan(input: SessionInput): Plan {
     lowersAccess: false,
     runsOnApproval: null,
     ...(input.command ? { command: input.command } : {}),
-    ...(input.terminal ? { found: () => input.terminal!.found, inputs: input.terminal.inputs } : {}),
+    ...(input.terminal ? { found: input.terminal.found, inputs: input.terminal.inputs } : {}),
     session: input.spec,
     check: () => {
       if (!runtime.connected(placeId)) throw offline(placeId);
@@ -1887,15 +1894,28 @@ function sessionPlan(input: SessionInput): Plan {
   };
 }
 
-/** Whose work somebody wants to stop, and what stays. A Job that ended is no question for anybody. */
-function stopSays(graph: Graph, job: store.Job): Found {
+/** Whether everybody who reads the page of a request may read this Job. An approver may be allowed less than the caller. */
+function allRead(graph: Graph, readers: readonly MemberId[], job: store.Job, now: number): boolean {
+  const leaves = readers.flatMap((each) => [...leavesOf(graph, each)]);
+  return leaves.length > 0 && leaves.every((leaf) => seesJob(graph, leaf, job, now));
+}
+
+/**
+ * Whose work somebody wants to stop, and what stays. Whoever approves may be allowed to stop Jobs and not to read them,
+ * so the page names the Job only where all of its readers may. A Job that ended is no question for anybody.
+ */
+function stopSays(graph: Graph, job: store.Job, readers: readonly MemberId[], now: number): Found {
   if (!ACTIVE_JOB_STATES.some((state) => state === job.state))
     throw invalid("This Job is over already, so there is nothing to stop.");
+  const known = allRead(graph, readers, job, now);
   return {
-    says: [
-      said`Stops the Job: ${job.summary ?? job.kind}`,
-      said`${nameOf(graph, job.caller)} started it on ${utcTime(job.createdAt)}.`,
-    ].map(({ text }) => line.decides(text)),
+    says: (known
+      ? [
+          said`Stops the Job: ${job.summary ?? job.kind}`,
+          said`${nameOf(graph, job.caller)} started it on ${utcTime(job.createdAt)}.`,
+        ]
+      : [said`Stops the Job ${job.id}. What it does stays unnamed: not everybody here may read Jobs.`]
+    ).map(({ text }) => line.decides(text)),
     lost: "It does not go on from there. What it did until then stays.",
   };
 }

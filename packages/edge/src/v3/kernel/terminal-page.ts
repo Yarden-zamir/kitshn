@@ -22,7 +22,7 @@ export const keyStays = (who: string, machine: string) =>
   `${who} could copy the key of ${machine}. With it, ${who} can act as ${machine} later too, until an owner connects ${machine} again.`;
 
 export interface Terminal {
-  readonly found: Found;
+  readonly found: (readers: readonly MemberId[]) => Found;
   /** The apps of the machine by name, where everybody who approves sees them. */
   readonly inputs?: Inputs;
 }
@@ -31,47 +31,54 @@ export function terminalPage(
   graph: Graph,
   caller: MemberId,
   place: Card,
-  to: { readonly user: string | null } | { readonly port: number } | { readonly job: string },
+  to:
+    | { readonly user: string | null }
+    | { readonly port: number }
+    | { readonly job: (readers: readonly MemberId[]) => string | null; readonly id: string },
 ): Terminal {
   const [who, machine] = [nameOf(graph, caller), cardTitle(place)];
+  const often = decides(`${who} can open it as often as they like in this hour.`);
   if ("port" in to)
     return {
-      found: {
+      found: () => ({
         says: [
           UNSEEN,
+          often,
           decides(
             `${who} reaches whatever answers on port ${to.port} of ${machine}, as a program on ${machine} does.`,
           ),
           decides("Such a program often asks for no password, because it expects nobody from outside."),
         ],
         lost: `What ${who} does over this connection stays.`,
-      },
+      }),
     };
   if ("job" in to)
     return {
-      found: {
+      found: (readers) => ({
         says: [
           UNSEEN,
-          decides(said`The Job: ${to.job}`.text),
+          often,
+          decides(said`The Job: ${to.job(readers) ?? to.id}`.text),
           decides(`${who} reads what it writes, and can type into it if it takes input.`),
         ],
         lost: `What ${who} types stays done.`,
-      },
+      }),
     };
   const user = to.user ?? "of kitshn";
   const apps = [...graph.cards.values()].filter(
     (card) => card.id !== place.id && machinePlace(card) === place.id,
   );
   return {
-    found: {
+    found: () => ({
       says: [
         UNSEEN,
+        often,
         decides(said`${who} can do everything there that the user ${user} can.`.text),
         decides(said`kitshn does not know whether ${user} can become administrator there.`.text),
         decides("What starts there can go on after the terminal is closed."),
       ],
       lost: `What ${who} does there stays. ${keyStays(who, machine)}`,
-    },
+    }),
     inputs: (_names, _titled, sees): readonly AskLine[] => {
       if (apps.length === 0) return [];
       const named = apps.filter((card) => sees(cardTarget(card.id))).map(cardTitle);

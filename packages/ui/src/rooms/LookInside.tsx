@@ -1,7 +1,8 @@
 // The one line of a card for all that shows its inside: its logs, Jobs, problems and metrics. Whoever needs several approvals for
 // them asks once, for an hour (`card.look`). The parts themselves show once it is open.
 import {
-  LEVELS,
+  approverList,
+  cardTarget,
   isLook,
   looksIntoData,
   lookKind,
@@ -22,14 +23,23 @@ import { Button } from "../primitives/Button.tsx";
 import { Icon } from "../primitives/Icons.tsx";
 import { clock } from "../viewers/Sparkline.tsx";
 import type { RoomsSnapshot } from "./source.ts";
-import { cardOpGate, type Gate, type GateOptions } from "./impact.ts";
+import { memberName } from "./face.ts";
+import { cardOpGate, gateOf, type Gate, type GateOptions } from "./impact.ts";
 
 export interface Look {
   readonly ops: readonly LookOp[];
-  readonly gate: Gate;
+  /** Everybody who has to approve, also where several shares cover the parts. */
+  readonly who: string;
   /** Only for the data of a Site. */
   readonly level?: Level;
 }
+/** One approver keeps deciding on each read by itself. */
+const asksSeveral = (gate: Gate) => gate.kind === "ask" && gate.several === true;
+const named = (graph: Graph, gates: readonly Gate[]) =>
+  approverList([...new Set(gates.flatMap(({ approvers }) => approvers ?? []))], (id) =>
+    memberName(graph, id),
+  );
+
 /** What of the inside of this card the viewer has to ask for. null: nothing. */
 export function insideOf(
   graph: Graph,
@@ -37,26 +47,58 @@ export function insideOf(
   card: Card,
   now: number,
   options?: GateOptions,
-  level?: Level,
 ): Look | null {
-  const asks = lookOps(card, level !== undefined).flatMap((op) => {
-    const gate = cardOpGate(graph, viewer, card, lookLevel(op, level), op, now, options);
-    // One approver keeps deciding on each read by itself.
-    return gate.kind === "ask" && gate.several ? [{ op, gate }] : [];
+  const asks = lookOps(card).flatMap((op) => {
+    const gate = cardOpGate(graph, viewer, card, lookLevel(op), op, now, options);
+    return asksSeveral(gate) ? [{ op, gate }] : [];
   });
-  return asks.length === 0
-    ? null
-    : { ops: asks.map(({ op }) => op), gate: asks[0]!.gate, ...(level ? { level } : {}) };
+  if (asks.length === 0) return null;
+  return {
+    ops: asks.map(({ op }) => op),
+    who: named(
+      graph,
+      asks.map(({ gate }) => gate),
+    ),
+  };
 }
-/** The same for the data of a Site, at the highest level that a share with approvals gives. */
-export function dataOf(...of: [Graph, MemberId, Card, number, GateOptions?]): Look | null {
-  const [graph, viewer, card, now, options] = of;
-  for (const level of LEVELS.toReversed()) {
-    const look = insideOf(graph, viewer, card, now, options, level);
-    if (look) return look;
-  }
-  return null;
+/** The same for the data of a Site, at the highest level that a share with approvals gives (`lookRequires`). */
+export function dataOf(
+  graph: Graph,
+  viewer: MemberId,
+  card: Card,
+  now: number,
+  options?: GateOptions,
+): Look | null {
+  const full = (["control", "use"] as const)
+    .map((level) => ({
+      level,
+      gate: gateOf(graph, viewer, [{ ...cardTarget(card.id), level, op: null }], now, options),
+    }))
+    .find(({ gate }) => asksSeveral(gate));
+  const open = openLookInto(card, viewer, now, options);
+  const asks = lookOps(card, true).flatMap((op) => {
+    if (open?.ops.includes(op)) return [];
+    const gate = cardOpGate(graph, viewer, card, lookLevel(op), op, now, options);
+    // An ordinary share shows a part of it, and the look the rest.
+    return asksSeveral(gate) || (full && gate.kind === "allow") ? [{ op, gate }] : [];
+  });
+  if (asks.length === 0) return null;
+  const gates = [...asks.map(({ gate }) => gate), ...(full ? [full.gate] : [])].filter(asksSeveral);
+  return {
+    ops: asks.map(({ op }) => op),
+    who: named(graph, gates),
+    ...(full ? { level: full.level } : {}),
+  };
 }
+/** The look into the data of this Site that the viewer has open. */
+export const openLookInto = (card: Card, viewer: MemberId, now: number, options?: GateOptions) =>
+  options?.looks?.find(
+    ({ caller, cardId, ops, until }) =>
+      caller === viewer &&
+      cardId === card.id &&
+      until > now &&
+      ops.some((op) => isLook(op) && looksIntoData(op)),
+  );
 
 const LIST = new Intl.ListFormat("en", { type: "conjunction" });
 const WORDS = {
@@ -76,7 +118,7 @@ export function LookInside({ card, look }: { readonly card: Card; readonly look:
   return (
     <NeedsApproval
       what={`${capital(LIST.format(parts))}, for an hour`}
-      who={look.gate.approverName}
+      who={look.who}
       asked={asked}
       why={why}
       onAsk={() =>
@@ -101,9 +143,9 @@ export function LookInside({ card, look }: { readonly card: Card; readonly look:
 
 const openWords = (ops: readonly string[], terminal: string | undefined) =>
   terminal === "exec.ssh"
-    ? "has a terminal here"
+    ? "can open a terminal here"
     : terminal !== undefined
-      ? "has a connection here"
+      ? "can connect here"
       : `looks ${ops.some((op) => isLook(op) && looksIntoData(op)) ? "into the data" : "inside"}`;
 
 /** Who looks inside this card now or works in it, for whoever controls it and for the one who looks. */

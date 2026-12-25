@@ -107,11 +107,8 @@ import {
   lookOps,
   lookLevel,
   isLook,
-  atLeast,
   type Level,
-  LEVELS,
   looksIntoData,
-  plainLevel,
   type LookOp,
   isRestrictedVerifier,
   roomTarget,
@@ -897,49 +894,46 @@ const mayLook = (graph: Graph, id: MemberId) => {
   );
 };
 
+/** Whether only several people can give this caller what `need` asks for. */
+function onlyApproved(
+  graph: Graph,
+  caller: Caller,
+  need: Requirement,
+  now: number,
+  combined: DeployRequests,
+) {
+  const rule = evaluateRule(graph, { caller: caller.memberId, passkey: true, requirements: [need] }, now);
+  return (
+    rule.verdict === "refuse" &&
+    rule.reason === "missing" &&
+    combined.readers(caller.memberId, [need]) !== null
+  );
+}
+/** The highest level above `view` at which this caller sees the data of a Site only with several approvals. */
+const dataLevel = (graph: Graph, caller: Caller, card: Card, now: number, combined: DeployRequests) =>
+  (["control", "use"] as const).find((level) =>
+    onlyApproved(graph, caller, { ...cardTarget(card.id), level, op: null }, now, combined),
+  );
+
 /** What this caller reads only with several approvals, and no open look covers. Anything else keeps its own way. */
 function lookNeeds(
   graph: Graph,
   caller: Caller,
   card: Card,
-  data: { readonly level?: Level } | null,
+  data: { readonly level?: Level | undefined } | null,
   now: number,
   combined: DeployRequests,
 ): readonly LookOp[] {
   const open = combined.looks(caller, card.id).flatMap(({ ops }) => ops);
+  const more = data?.level !== undefined && data.level !== "view";
   return lookOps(card, data !== null).filter((op) => {
     if (open.includes(op)) return false;
-    const requirements = [{ ...cardTarget(card.id), level: lookLevel(op, data?.level), op }];
-    const rule = evaluateRule(graph, { caller: caller.memberId, passkey: true, requirements }, now);
-    return (
-      rule.verdict === "refuse" &&
-      rule.reason === "missing" &&
-      combined.readers(caller.memberId, requirements) !== null
-    );
+    const need = { ...cardTarget(card.id), level: lookLevel(op), op };
+    if (onlyApproved(graph, caller, need, now, combined)) return true;
+    // An ordinary share reads a part of the data, and the look shows the rest.
+    const asker = { caller: caller.memberId, passkey: true, requirements: [need] };
+    return more && evaluateRule(graph, asker, now).verdict === "run";
   });
-}
-
-/**
- * The level at which this caller reads the data of a Site only with several approvals: the highest that such a share
- * gives. null: an ordinary share already shows as much, or nobody could approve it.
- */
-function dataLevel(
-  graph: Graph,
-  caller: Caller,
-  card: Card,
-  op: LookOp,
-  now: number,
-  combined: DeployRequests,
-) {
-  const level = LEVELS.toReversed().find(
-    (each) =>
-      atLeast(each, plainLevel(op)) &&
-      combined.readers(caller.memberId, [{ ...cardTarget(card.id), level: each, op }]) !== null,
-  );
-  const requirements = [{ ...cardTarget(card.id), level: plainLevel(op), op }];
-  // An ordinary share reads the data as its rules allow, and asks nobody for that.
-  const rule = evaluateRule(graph, { caller: caller.memberId, passkey: true, requirements }, now);
-  return rule.verdict === "refuse" ? (level ?? null) : null;
 }
 
 /** Why this look cannot work. It asks nobody then. */
@@ -961,7 +955,7 @@ function checkLook(
   if (!combined || !mayLook(graph, caller.memberId))
     throw new OpFailure("refused", "This caller cannot ask for a look inside. Ask for each read by itself.");
   // An open look never lengthens itself.
-  const needs = lookNeeds(graph, caller, card, data ? (level ? { level } : {}) : null, now, combined);
+  const needs = lookNeeds(graph, caller, card, data ? { level } : null, now, combined);
   const reads = ops.filter((op) => !needs.includes(op));
   if (reads.length > 0)
     throw invalid(`You read this without a look inside: ${reads.join(", ")}. Leave it out.`);
@@ -992,9 +986,15 @@ async function lookFirst(
   // Whoever started a Job follows it without any share.
   const { jobId } = rawInput as { readonly jobId?: unknown };
   if (typeof jobId === "string" && store.getJob(storage.sql, jobId)?.caller === caller.memberId) return null;
-  const level = looksIntoData(name) ? dataLevel(graph, caller, card, name, now, combined) : undefined;
-  if (level === null) return null;
-  const ops = lookNeeds(graph, caller, card, level ? { level } : null, now, combined);
+  const data = looksIntoData(name);
+  if (data) {
+    // An ordinary share reads the data as its rules allow, and asks nobody for that.
+    const requirements = [{ ...cardTarget(card.id), level: lookLevel(name), op: name }];
+    const asker = { caller: caller.memberId, passkey: true, requirements };
+    if (evaluateRule(graph, asker, now).verdict !== "refuse") return null;
+  }
+  const level = data ? dataLevel(graph, caller, card, now, combined) : undefined;
+  const ops = lookNeeds(graph, caller, card, data ? { level } : null, now, combined);
   if (!ops.includes(name)) return null;
   // Nobody is asked for a read that its own input stops.
   if (isExecOpName(name)) decodeOr(() => decodeExecOpInput(name, rawInput));
@@ -2399,8 +2399,8 @@ async function runPlugin(
     const graph = loadGraph(storage.sql);
     const [need] = call.requirements;
     const card = need && graph.cards.get(need.targetId as CardId);
-    const level = card && combined ? dataLevel(graph, caller, card, name, now, combined) : null;
-    if (need && level) call = { ...call, requirements: [{ ...need, level }] };
+    const level = card && combined ? dataLevel(graph, caller, card, now, combined) : undefined;
+    if (need && level) call = { ...call, requirements: [need, { ...need, level, op: null }] };
   }
   if (!op.starts) {
     if (call.requirements.length > 0 && !asksNobody(name, caller)) await ruled();
@@ -2762,8 +2762,10 @@ async function runPrepared(
     !used && isLook(name) && looksIntoData(name)
       ? (gated.id ?? plugins.combined?.()?.look(caller, call.requirements))
       : null;
-  const level =
-    reads && operationReference(sql, reads)?.review.spec.requirements.find(({ op }) => op === name)?.level;
+  const level = reads
+    ? (operationReference(sql, reads)?.review.spec.requirements.find(({ op }) => op === null)?.level ??
+      "view")
+    : null;
   const context: OpContext = {
     authorized,
     ...(request && { ticket: async (of: string) => `${request}.${await ticketOf(request, of)}` }),

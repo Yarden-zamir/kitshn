@@ -15,7 +15,7 @@ it("names only what the viewer has to ask for", () => {
   const graph = buildGraph(input);
   // `games` reaches you through a Wire that asks dana.
   const look = insideOf(graph, you, card, now, options)!;
-  expect(look.gate.approverName).toBe("dana and sam");
+  expect(look.who).toBe("dana and sam");
   // The share of your family shows the use and the logs already.
   expect(look.ops).toEqual(["diagnostics.read", "jobs.list", "jobs.get", "jobs.output", "actions.schedules"]);
   expect(insideOf(graph, you, graph.cards.get("riffle" as CardId)!, now, options)).toBeNull();
@@ -80,6 +80,34 @@ it("the approved recent logs of a Worker show, also with no live ones", async ()
   expect(logsGate(graph, you, worker, now, approved).kind).toBe("allow");
 });
 
+it("names all approvers for separate data shares", () => {
+  const site = input.cards.find(({ id }) => id === "trek-site")!;
+  const wire = input.wires.find(({ id }) => id === "w-games-you")!;
+  const rows = {
+    ...wire,
+    level: "view" as const,
+    targetKind: "card" as const,
+    targetId: site.id,
+    ops: ["site.rows_list"],
+  };
+  const state = { ...rows, id: "second" as typeof wire.id, ops: ["site.kv_get"] };
+  const kim = {
+    kind: "leaf" as const,
+    id: "kim" as MemberId,
+    verifier: "person" as const,
+    name: "kim",
+    externalId: "kim@example.com",
+  };
+  const graph = buildGraph({ ...input, members: [...input.members, kim], wires: [rows, state] });
+  const approvers = { ...options.approvers, second: ["dana", "kim"] as MemberId[] };
+  const look = dataOf(graph, you, site, now, { ...options, approvers })!;
+  expect(look.ops).toEqual(["site.rows_list", "site.kv_get"]);
+  render(<LookInside card={site} look={look} />);
+  const line = screen.getByText(/^The data of this app, for an hour/);
+  expect(line.textContent).toContain("sam");
+  expect(line.textContent).toContain("kim");
+});
+
 it("asks for the data of a Site at the level of the share, apart from its logs", () => {
   const of = (config: object) => ({ version: 1, grantedBy: null, config });
   const capabilities = { workload: of({ driver: "site" }), data: of({ kv: true }) } as never;
@@ -93,7 +121,7 @@ it("asks for the data of a Site at the level of the share, apart from its logs",
     });
   const viewed = dataOf(at("view"), you, site, now, options)!;
   expect([viewed.level, viewed.ops]).toEqual([
-    "view",
+    undefined,
     ["site.rows_list", "site.kv_get", "site.uploads_stats"],
   ]);
   const all = dataOf(at("control"), you, site, now, options)!;
@@ -113,7 +141,7 @@ it("says who has a terminal or a connection here, and until when", () => {
     { id: terminal, caller: you, cardId: card.id, ops: [terminal], terminal, until: now + 60_000 },
   ];
   render(<OpenLooks looks={open("exec.ssh")} nameOf={() => "Kim"} onEnd={vi.fn()} />);
-  expect(screen.getByText(/Kim has a terminal here until \d/)).toBeTruthy();
+  expect(screen.getByText(/Kim can open a terminal here until \d/)).toBeTruthy();
   render(<OpenLooks looks={open("exec.forward")} nameOf={() => "Kim"} onEnd={vi.fn()} />);
-  expect(screen.getByText(/Kim has a connection here until \d/)).toBeTruthy();
+  expect(screen.getByText(/Kim can connect here until \d/)).toBeTruthy();
 });

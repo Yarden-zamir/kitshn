@@ -2,7 +2,7 @@
 // named, for the caller who asked. It is no share, so nobody can pass it on, and nothing brings it back. `until` in the
 // projection of its request is the end: `holds` (operation-requests.ts) says no from then on, to a read as to a Session.
 import { LOOK_MS, TERMINALS, type CardId, type OpenLook } from "@kitshn/core";
-import { getJob, identityEnabled } from "../db/store.ts";
+import { identityEnabled } from "../db/store.ts";
 import type { Projection } from "./operation-references.ts";
 
 /** The looks that kitshn did not end yet, also one whose time ran out just now: its Sessions still have to close. */
@@ -19,11 +19,9 @@ export function looksToEnd(sql: SqlStorage, now: number): readonly OpenLook[] {
     )
     .toArray()
     .flatMap(({ id, op, projection }) => {
-      const { until, ended, identity, review, job } = JSON.parse(projection) as Projection;
+      const { until, ended, identity, review } = JSON.parse(projection) as Projection;
       const { requirements } = review.spec;
       if (until === undefined || ended) return [];
-      // A terminal that somebody closed is over, also before its hour is.
-      if (op !== "card.look" && job && getJob(sql, job)?.endedAt != null) return [];
       return [
         {
           id,

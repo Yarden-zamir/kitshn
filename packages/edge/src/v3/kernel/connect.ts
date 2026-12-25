@@ -122,6 +122,7 @@ import {
   validateJsonSchema,
   type JsonSchema,
   line,
+  said,
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { signedOutAt, siteLoginApps } from "./content.ts";
@@ -181,6 +182,7 @@ import {
   claimsOf,
   daemonTunnels,
   exposureScopeKey,
+  ingressOf,
   type DaemonTunnel,
 } from "./hosts.ts";
 import { claimRequirements, type Claimer } from "./zones.ts";
@@ -680,8 +682,12 @@ const FOUND = {
       ],
     };
   },
-  "localhost.stop": (): Found => ({
-    says: [line.decides("Nobody reaches the port at its address any more. The program behind it goes on.")],
+  // The approvals are for the port that is open there now. Another one on the same card is another question.
+  "localhost.stop": (_input: unknown, open: string | undefined): Found => ({
+    says: [
+      line.decides("Nobody reaches the port at its address any more. The program behind it goes on."),
+      ...(open ? [line.decides(said`Open there now: ${open}`.text)] : []),
+    ],
   }),
 } as const;
 
@@ -2556,7 +2562,16 @@ export class ConnectBridge {
       ...(spec.lowersAccess === true && !plugin.external ? { lowersAccess: true } : {}),
       ...(spec.ask === undefined ? {} : { ask: spec.ask }),
       ...(!plugin.external && Object.hasOwn(FOUND, name)
-        ? { several: { find: async () => FOUND[name as keyof typeof FOUND](rawInput) } }
+        ? {
+            several: {
+              find: async () => {
+                const open = daemonTunnels(this.ctx.storage.sql, graph).find(
+                  (each) => each.cardId === cardId,
+                );
+                return FOUND[name as keyof typeof FOUND](rawInput, open && ingressOf(open.service));
+              },
+            },
+          }
         : {}),
       passesOn: sent,
       // What a plugin of kitshn does is known here. An outside plugin cannot make its own op look harmless.
