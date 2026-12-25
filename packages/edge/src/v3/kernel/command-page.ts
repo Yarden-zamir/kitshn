@@ -1,5 +1,5 @@
 // What a request says about a command, and what its approval covers. Both come from here, so an input that the page
-// leaves out cannot be approved: `parts` takes every input of the call apart, and a new one fails to compile.
+// leaves out cannot be approved: `commandPage` takes every input of the call apart, and a new one fails to compile.
 import {
   spanText,
   WAIT_TIMEOUT_MS,
@@ -64,9 +64,6 @@ export interface CommandPlace {
   readonly notify: ActionNotify;
 }
 
-/** Starts a script that the command only names, so what it does can change without the command. */
-const SCRIPTS = /^(npm|pnpm|yarn|bun|make|just|task|npx|bunx)$/;
-
 type Call = Omit<ExecOpInput<"exec.run">, "cardId" | "argv" | "env">;
 export function commandPage(
   sql: SqlStorage,
@@ -101,13 +98,13 @@ export function commandPage(
             : `${held.length}, whose names not everybody here may see`,
       );
     }
-    if (SCRIPTS.test(argv[0] ?? ""))
-      add(
-        "Script",
-        versionOf(sql, at.app)
-          ? "It runs what this version of the app holds."
-          : "It runs whatever the script is then.",
-      );
+    // A command names its programs and scripts, and each of them can change without the command.
+    add(
+      "What it runs",
+      at.inherits && versionOf(sql, at.app)
+        ? "programs and scripts as this version of the app holds them"
+        : "programs and scripts as they are at that moment",
+    );
     add("Stops after", Number.isFinite(limit) && spanText(limit).text);
     add("Goes on", detach === true && "when the one who asked is gone");
     add("Output", wait === true && "goes to the one who asked");

@@ -289,5 +289,5 @@ it("shows each hidden character in a row of a command, so a folder cannot look l
   const rows = commandMusts({ argv: ["ls"], facts, variables: [], input: "none" }, "Kim").find(
     ({ title }) => title === "Where and with what",
   )!.lines;
-  expect(rows).toEqual(["Folder · \u2068/srv/\\u202egpj.exe\\u000a/etc\u2069"]);
+  expect(rows).toEqual(["\u2068Folder\u2069 · \u2068/srv/\\u202egpj.exe\\u000a/etc\u2069"]);
 });

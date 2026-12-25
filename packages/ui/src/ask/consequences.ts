@@ -152,7 +152,9 @@ export function commandMusts({ argv, facts, variables, input }: Command, caller:
       tone: "plain",
       lines: [
         // Marks around a value keep text that runs from right to left inside of it.
-        ...facts.map(({ label, value }) => `${label} · \u2068${visibleText(value)}\u2069`),
+        ...facts.map(
+          ({ label, value }) => `\u2068${visibleText(label)}\u2069 · \u2068${visibleText(value)}\u2069`,
+        ),
         ...(typeof input === "object"
           ? [`Input · ${storageText(input.bytes)}, exactly these: SHA-256 ${input.sha256.slice(0, 12)}`]
           : []),
