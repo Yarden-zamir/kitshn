@@ -12,6 +12,7 @@ export const receiptOperations: ReadonlySet<string> = new Set([
   "backup.run",
   "card.create",
   "card.delete",
+  "card.look",
   "card.move",
   "card.remove_capability",
   "card.set_capability",

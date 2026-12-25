@@ -620,6 +620,7 @@ const PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==";
 const changes: Record<(typeof mapOperations)[number], object> = {
   "room.rename": { roomId: "garden", name: "Orchard" },
+  "card.look": { cardId: "apple", ops: ["jobs.list"] },
   "card.set_tags": { cardId: "apple", tags: ["archived"] },
   "card.set_data": { cardId: "apple", notes: "ripe" },
   "card.stage_icon": { cardId: "apple", contentType: "image/png", base64: PNG },

@@ -2561,6 +2561,96 @@ for (const what of ["pause", "unshare"] as const)
     expect(result.ok).toBe(false);
   });
 
+describe("a look inside for an hour", () => {
+  const cardId = "app";
+  const all = ["jobs.list", "jobs.output", "diagnostics.read", "compose.stats"] as const;
+  const look = (f: Fixture, ops: readonly string[] = all, who = "bot") =>
+    f.op(who, "card.look", { cardId, ops });
+  const jobs = (f: Fixture, who = "bot") => f.op(who, "jobs.list", { cardId });
+  const wires = (f: Fixture) =>
+    f.sql.exec("SELECT who, level, ops, asks, ends_at FROM wires WHERE target_id=?", cardId).toArray();
+  const opened = async (f: Fixture, ops?: readonly string[]) => {
+    const asked = await look(f, ops);
+    expect(asked).toMatchObject(asks);
+    await both(f, asked.askId);
+    const done = await look(f, ops);
+    expect(done).toMatchObject({ ok: true, data: { endsAt: expect.any(Number) } });
+    return done.data as { wireId: string; endsAt: number };
+  };
+
+  scenario("opens exactly what its page says, for one hour, on one request", async (f) => {
+    const { askId } = await look(f);
+    const seen = await f.view("jo", askId!);
+    expect(seen).toMatchObject({
+      op: "card.look",
+      decision: { access: { ms: HOUR }, undo: { lost: expect.stringContaining("stays known") } },
+    });
+    expect(seen!.decision!.lines.filter(({ kind }) => kind !== "detail").map((line) => line.text)).toEqual([
+      "Opens the Jobs, what they wrote, and when the next ones run.",
+      "Opens how it is doing: its problems, and the memory and processor time that it uses.",
+    ]);
+    expect(wires(f)).toEqual([]);
+    await opened(f);
+    expect(wires(f)).toEqual([
+      {
+        who: "bot",
+        level: "control",
+        ops: JSON.stringify([...all].sort()),
+        asks: null,
+        ends_at: expect.any(Number),
+      },
+    ]);
+    for (let n = 0; n < 3; n++) expect(await jobs(f)).toMatchObject({ ok: true });
+    expect(await f.op("bot", "diagnostics.read", { cardId })).toMatchObject({ ok: true });
+    expect(f.requests()).toEqual(["consumed"]);
+    // Nothing else: a command still asks, and another person still may not.
+    expect(await f.op("bot", "card.set_tags", { cardId, tags: ["archived"] })).toMatchObject(asks);
+    expect((await jobs(f, "kim")).ok).toBe(false);
+    f.advance(HOUR + 1000);
+    expect((await jobs(f)).ok).toBe(false);
+    expect(await look(f)).toMatchObject(asks);
+  });
+
+  scenario("never lengthens itself, and gives nobody a share for what they can read", async (f) => {
+    const { endsAt } = await opened(f, ["jobs.list"]);
+    const before = f.requests().length;
+    f.advance(HOUR / 2);
+    for (const [ops, who] of [
+      [["jobs.list"], "bot"],
+      [["jobs.list", "jobs.output"], "bot"],
+      [["jobs.list"], "jo"],
+    ] as const)
+      expect(await look(f, ops, who)).toMatchObject({
+        ok: false,
+        error: { code: "invalid", message: expect.stringContaining("already: jobs.list") },
+      });
+    f.grant("garden", "kim", { needsPasskey: true });
+    expect((await look(f, ["jobs.list"], "kim")).ok).toBe(false);
+    expect(f.requests()).toHaveLength(before);
+    expect(wires(f).map((wire) => wire["ends_at"])).toEqual([endsAt]);
+  });
+
+  scenario("asks nobody for what the card does not have", async (f) => {
+    expect(await look(f, ["service.logs"])).toMatchObject({
+      ok: false,
+      error: { code: "invalid", message: expect.stringContaining("nothing for service.logs") },
+    });
+    expect(f.requests()).toEqual([]);
+  });
+
+  scenario(
+    "ends at once when somebody removes the share, and gives nothing to a share that covers less",
+    async (f) => {
+      const { wireId } = await opened(f);
+      expect(await f.op("owner", "wire.delete", { wireId })).toMatchObject({ ok: true });
+      expect((await jobs(f)).ok).toBe(false);
+      f.share(TWO, { ops: ["jobs.list"] });
+      expect((await look(f, ["jobs.list", "jobs.output"])).askId).toBeUndefined();
+      expect(await look(f, ["jobs.list"])).toMatchObject(asks);
+    },
+  );
+});
+
 describe("settings and Site data under a share that needs two approvals", () => {
   const cardId = "site";
 

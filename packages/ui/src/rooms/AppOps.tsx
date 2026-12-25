@@ -55,6 +55,8 @@ export interface CardOpsProps {
   readonly card: Card;
   readonly source: AppOpsSource;
   readonly jobs: JobsSource;
+  /** The reads that the line of the card asks for (`LookInside`). They wait, and show nothing of their own. */
+  readonly shut?: ReadonlySet<string>;
   readonly runAction: RunAction;
   /** `actions.schedules`: the next and last run of each scheduled Action. */
   readonly actionSchedules: ActionSchedulesSource;
@@ -73,11 +75,17 @@ export interface CardOpsProps {
 /** Problems, Actions, Deploys / Jobs, and the lifecycle action of an app card. */
 export function CardOps(props: CardOpsProps) {
   const { card, source, jobs: jobsSource, refreshKey, onRemoved, linked = null } = props;
-  const problems = useLoad((call) => source.diagnostics(card.id, call), `${card.id} ${refreshKey}`);
+  const shutProblems = props.shut?.has("diagnostics.read") === true;
+  const shutJobs = props.shut?.has("jobs.list") === true;
+  const problems = useLoad(
+    async (call) => (shutProblems ? null : await source.diagnostics(card.id, call)),
+    `${card.id} ${refreshKey} ${shutProblems}`,
+  );
   const { state, reload } = problems;
   /** What one approval opened, while the second read still waits for another. */
   const got = useRef<ExecOpOutput<"jobs.list"> | null>(null);
   const jobs = useLoad(async (call) => {
+    if (shutJobs) return null;
     const listed =
       got.current ?? (pluginData(await jobsSource.list(card.id, call)) as ExecOpOutput<"jobs.list">);
     got.current = null;
@@ -87,7 +95,7 @@ export function CardOps(props: CardOpsProps) {
     const old = pluginData(await jobsSource.get(card.id, linked, call)) as ExecOpOutput<"jobs.get">;
     got.current = null;
     return { ...listed, jobs: [...listed.jobs, old] };
-  }, `${card.id} ${refreshKey}`);
+  }, `${card.id} ${refreshKey} ${shutJobs}`);
   /** The Job whose output shows. */
   const [open, setOpen] = useState<JobId | null>(linked);
   const app = appKindOf(card);
@@ -101,7 +109,7 @@ export function CardOps(props: CardOpsProps) {
       {state.status === "failed" && !state.locked && !problems.asks && (
         <p className="muted card-ops-hint">Problems are hidden: {state.message}</p>
       )}
-      {state.status === "ready" && <Problems rows={problemsOf(state.data.cloudflare)} />}
+      {state.status === "ready" && state.data && <Problems rows={problemsOf(state.data.cloudflare)} />}
       <CardActions
         {...props}
         run={props.runAction}
@@ -115,7 +123,7 @@ export function CardOps(props: CardOpsProps) {
       {jobs.state.status === "failed" && !jobs.locked && !jobs.asks && (
         <p className="muted card-ops-hint">Jobs are hidden: {jobs.state.message}</p>
       )}
-      {jobs.state.status === "ready" && app !== null && (
+      {jobs.state.status === "ready" && jobs.state.data && app !== null && (
         <CardDeployments
           {...props}
           jobs={jobs.state.data.jobs}
@@ -124,7 +132,7 @@ export function CardOps(props: CardOpsProps) {
           onChanged={jobs.reload}
         />
       )}
-      {jobs.state.status === "ready" && (
+      {jobs.state.status === "ready" && jobs.state.data && (
         <CardJobs
           {...props}
           jobs={jobs.state.data.jobs}

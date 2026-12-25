@@ -1,0 +1,46 @@
+// A look inside an app or a machine: its logs, its Jobs and how it is doing, for an hour. Whoever may read these only
+// with approvals asks once, and gets a share that ends by itself (`card.look`).
+import { hasCapability, workloadDriver } from "./card.ts";
+import { isMachineCard } from "./model.ts";
+import { resourceLogs } from "./drivers.ts";
+import { OPERATION_LEVELS } from "./levels.generated.ts";
+import type { Card, Level } from "./model.ts";
+
+export const LOOK_MS = 60 * 60 * 1000;
+
+/** What one look can open. Each is a read, and none of them opens a connection to a process. */
+export const LOOKS = {
+  "compose.logs_live": "logs",
+  "compose.logs": "logs",
+  "service.logs": "logs",
+  "cf-app.logs": "logs",
+  "cf-app.logs_live": "logs",
+  "jobs.list": "jobs",
+  "jobs.get": "jobs",
+  "jobs.output": "jobs",
+  "actions.schedules": "jobs",
+  "compose.stats": "how",
+  "service.status": "how",
+  "place.stats": "how",
+  "diagnostics.read": "how",
+} as const;
+export type LookOp = keyof typeof LOOKS;
+export const LOOK_OPS = Object.keys(LOOKS) as [LookOp, ...LookOp[]];
+
+/** What a look can open on this card. */
+export function lookOps(card: Card): readonly LookOp[] {
+  const driver = workloadDriver(card);
+  return [
+    ...((resourceLogs(card)?.ops ?? []) as readonly LookOp[]),
+    ...(driver === "compose" ? (["compose.stats"] as const) : []),
+    ...(driver === "service" ? (["service.status"] as const) : []),
+    ...(isMachineCard(card) ? (["place.stats"] as const) : []),
+    "diagnostics.read",
+    "jobs.list",
+    "jobs.get",
+    "jobs.output",
+    ...(hasCapability(card, "actions") ? (["actions.schedules"] as const) : []),
+  ];
+}
+/** The level that its contract asks for. */
+export const lookLevel = (op: LookOp): Level => OPERATION_LEVELS[op]!;

@@ -175,6 +175,7 @@ describe("CHANGE_WORDS", () => {
       "card.set_data": "card.set_data riffle note",
       "card.set_capability": "card.set_capability riffle workload",
       "card.remove_capability": "card.remove_capability riffle workload",
+      "card.look": "card.look riffle",
       "card.set_tags": "card.set_tags riffle tools",
       "site.configure": "site.configure riffle",
       "site.block_visitor": `site.block_visitor riffle visitor-${"0".repeat(40)}`,

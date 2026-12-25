@@ -5,6 +5,7 @@ export * from "./discovery.ts";
 export * from "./do-draft.ts";
 export * from "./model.ts";
 export * from "./card.ts";
+export * from "./look.ts";
 export * from "./card-look.ts";
 export * from "./capability-rules.ts";
 export * from "./build.ts";

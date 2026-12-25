@@ -23,6 +23,7 @@ import {
   type Shows,
 } from "./ask-inputs.ts";
 import { rulesOf } from "./capability-rules.ts";
+import { LOOKS, LOOK_MS, LOOK_OPS, type LookOp } from "./look.ts";
 import {
   ASK_STATES,
   LEVELS,
@@ -65,6 +66,11 @@ const MemberIdBase = Schema.String.check(Schema.isPattern(MEMBER_ID_PATTERN));
 
 const RoomId = ColonId.pipe(Schema.brand("RoomId"));
 const CardId = Id.pipe(Schema.brand("CardId"));
+const LOOK_SAID = {
+  logs: said`Opens the logs, the old lines and the new ones.`,
+  jobs: said`Opens the Jobs, what they wrote, and when the next ones run.`,
+  how: said`Opens how it is doing: its problems, and the memory and processor time that it uses.`,
+};
 const WireId = ColonId.pipe(Schema.brand("WireId"));
 const MemberId = MemberIdBase.pipe(Schema.brand("MemberId"));
 const AskId = Id.pipe(Schema.brand("AskId"));
@@ -675,6 +681,26 @@ export const kernelOps = {
     shows: { cardId: TARGET, capability: decides("Capability") },
     after: ({ capability }) =>
       isCapabilityKey(capability) && rulesOf(capability).undoable ? BY_HISTORY : BY_CALL,
+  }),
+  "card.look": defineOp({
+    input: Schema.Struct({
+      cardId: CardId,
+      ops: Schema.Array(Schema.Literals(LOOK_OPS)).check(Schema.isMinLength(1), Schema.isUnique()),
+    }),
+    output: Schema.Struct({ ...Changed.fields, wireId: WireId, endsAt: Time }),
+    description:
+      "Open a look inside a card for an hour: its logs, Jobs, problems and metrics (ops), for a caller who needs approvals for them. The caller gets a share for exactly these ops, which ends by itself. Whoever may read one of them already leaves it out.",
+    ask: { text: "look inside the card {cardId} for an hour" },
+    shows: {
+      cardId: TARGET,
+      ops: decides.line((ops: readonly LookOp[]) =>
+        [...new Set(ops.map((op) => LOOKS[op]))].map((what) => LOOK_SAID[what]),
+      ),
+    },
+    after: {
+      undo: { lost: "Logs and Jobs can hold names, addresses and keys. What was read stays known." },
+      access: { ms: LOOK_MS },
+    },
   }),
   "card.set_tags": defineOp({
     input: Schema.Struct({

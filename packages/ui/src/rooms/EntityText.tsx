@@ -363,6 +363,8 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
           cardPart(parts[1]!),
         ];
       break;
+    case "card.look":
+      return ["Opened a look inside ", cardPart(parts[1]!), " for an hour"];
     case "card.set_tags":
       if (parts.length >= 3)
         return ["Updated tags on ", cardPart(parts[1]!), ` (${parts.slice(2).join(" ")})`];

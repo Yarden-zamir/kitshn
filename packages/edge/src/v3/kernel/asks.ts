@@ -1639,7 +1639,7 @@ export function proposedEffects(
   if (spec.requirements.length > 1 && !moves.has(spec.op) && !spec.newApp)
     for (const need of spec.requirements)
       lines.push(
-        line[spec.op === "release.deploy" ? "detail" : "change"](
+        line[spec.op === "release.deploy" || spec.op === "card.look" ? "detail" : "change"](
           `${need.level} on ${label(graph, need)} · ${need.op ?? "full level"}`,
         ),
       );

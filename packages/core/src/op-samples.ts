@@ -52,6 +52,7 @@ export const samples = {
   "card.set_data": { cardId: "c1", name: "Keys", notes: "the API keys" },
   "card.set_capability": { cardId: "c1", capability: "values_meta", config: { allowInPreviews: false } },
   "card.remove_capability": { cardId: "c1", capability: "external:t3" },
+  "card.look": { cardId: "c1", ops: ["jobs.list"] },
   "card.set_tags": { cardId: "c1", tags: ["archived"] },
   "card.delete": { cardId: "c1" },
   "room.rename": { roomId: "r1", name: "Games" },

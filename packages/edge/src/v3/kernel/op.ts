@@ -101,6 +101,11 @@ import {
   kernelOps,
   kernelAskContext,
   kernelRequirements,
+  lookOps,
+  lookLevel,
+  LOOK_MS,
+  isRestrictedVerifier,
+  higherLevel,
   roomTarget,
   targetKey,
   holdsGrant,
@@ -1353,7 +1358,8 @@ async function run(
           },
         }
       : {}),
-    ...(requestedWire ? { requestedWire, oneUse: true } : {}),
+    ...(requestedWire || call.op === "card.look" ? { oneUse: true } : {}),
+    ...(requestedWire ? { requestedWire } : {}),
     ...(share
       ? {
           share,
@@ -5175,6 +5181,36 @@ function execute(
         throw invalid(`Card ${cardId} holds values. Delete them first.`);
       writer.card(cardId, null);
       return { changeId: done(`card.delete ${cardTitle(card)} ${cardId}`) };
+    }
+    case "card.look": {
+      const { cardId, ops } = call.input;
+      const card = getCard(graph, cardId);
+      const none = ops.find((op) => !lookOps(card).includes(op));
+      if (none) throw invalid(`${cardTitle(card)} has nothing for ${none} to read.`);
+      const leaf = graph.members.get(caller);
+      // Their shares follow a login, a token or a run, and not a person or an agent.
+      if (leaf?.kind !== "leaf" || isRestrictedVerifier(leaf.verifier) || oauthMember(graph, caller))
+        throw new OpFailure("refused", "This caller cannot hold a share of its own.");
+      // With a passkey counts too: this share asks for none. An open hour would lengthen itself. And a share for somebody who has the access would outlive the end of it.
+      const reads = ops.filter((op) => {
+        const [requirement] = kernelRequirements(graph, { op: call.op, input: { cardId, ops: [op] } });
+        const asker = { caller, passkey: true, requirements: [requirement!] };
+        return evaluateRule(graph, asker, now).verdict === "run";
+      });
+      if (reads.length > 0) throw invalid(`You can read this already: ${reads.join(", ")}. Leave it out.`);
+      const wireId = crypto.randomUUID() as WireId;
+      const endsAt = now + LOOK_MS;
+      writer.wire(wireId, {
+        id: wireId,
+        ...cardTarget(cardId),
+        who: caller,
+        level: ops.map(lookLevel).reduce((a, b) => higherLevel(a, b)),
+        ops: [...ops].sort(),
+        needsPasskey: false,
+        asks: null,
+        endsAt,
+      });
+      return { wireId, endsAt, changeId: done(`card.look ${cardId}`) };
     }
     case "card.set_data":
     case "card.set_tags":

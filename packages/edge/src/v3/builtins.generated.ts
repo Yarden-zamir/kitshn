@@ -16,6 +16,7 @@ export const builtinOperations: ReadonlySet<string> = new Set([
   "beam.send",
   "card.create",
   "card.delete",
+  "card.look",
   "card.move",
   "card.remove_capability",
   "card.set_capability",
