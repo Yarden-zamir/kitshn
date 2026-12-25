@@ -100,7 +100,7 @@ import {
 } from "./op.ts";
 import { inputsOf } from "./ask-names.ts";
 import { linkJob, requestCommand } from "./operation-requests.ts";
-import { commandPage, stillCovered, type ShownCommand } from "./command-page.ts";
+import { commandPage, httpPage, stillCovered, type ShownCommand } from "./command-page.ts";
 import {
   preparePass,
   processEnv,
@@ -126,7 +126,10 @@ export const SSH_CERT_TTL_MS = 5 * 60_000;
 /** An SSH certificate starts this much before its signing, so a machine clock that runs a little behind takes it. */
 const SSH_CLOCK_SKEW_MS = 60_000;
 /** The input fields that each call sends anew, which an approval does not bind (K-1714). */
-const PER_CALL_FIELDS = ["key", "sshPublicKey"];
+const PER_CALL_FIELDS = ["key", "sshPublicKey", "stdinByDefault"];
+
+/** The call has to wait for approvals, and its client offers input only because it always does. */
+class WithoutInput extends Error {}
 /** The newest Jobs that `jobs.list` answers. */
 export const JOBS_LIST_MAX = 50;
 
@@ -449,7 +452,7 @@ interface Plan {
     /** What it runs on. */
     basis: Basis,
   ) => void;
-  /** The command and all that decides how it runs, as a page shows it. An `http` Action has none. */
+  /** The command, or the call of an `http` Action, and all that decides how it runs, as a page shows it. */
   readonly command?: (names: AskNames) => ShownCommand;
   /** After the write: what the call answers. It may wait for the daemon. */
   readonly finish: () => Promise<unknown>;
@@ -467,11 +470,26 @@ export interface ApprovedRun {
   readonly preview: boolean;
 }
 
+/** One exec call. Under approvals it gets only the input that somebody asked for, so the page warns only then. */
+export async function runExec(...call: Parameters<typeof runOnce>): Promise<OpOutcome> {
+  try {
+    return await runOnce(...call);
+  } catch (error) {
+    if (!(error instanceof WithoutInput)) throw error;
+    const [storage, caller, name, rawInput, ...rest] = call;
+    const outcome = await runOnce(storage, caller, name, { ...(rawInput as object), stdin: false }, ...rest);
+    const { result } = outcome;
+    return result.ok && isRecord(result.data) && result.data["kind"] === "session"
+      ? { ...outcome, result: { ...result, data: { ...result.data, stdin: false } } }
+      : outcome;
+  }
+}
+
 /**
  * Runs one exec op. With `approved`, `ask.answer` starts the detached Job of an approved Ask (K-1780): the Ask is decided
  * and used already, so only a refusal of the rule, or a call that no longer gives the binding of the Ask, stops it.
  */
-export async function runExec(
+async function runOnce(
   storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
   caller: Caller,
   name: string,
@@ -485,6 +503,7 @@ export async function runExec(
   } | null = null,
 ): Promise<OpOutcome> {
   const sql = storage.sql;
+  const offered = isRecord(rawInput) && rawInput["stdinByDefault"] === true && rawInput["stdin"] === true;
   const plan = planOf(sql, loadGraph(sql), caller, name, rawInput, now, plugins);
   // Each call sends its own Session key and SSH key: the Pass binds them, the approval does not.
   const bound = withoutFields(plan.bound, PER_CALL_FIELDS);
@@ -547,7 +566,12 @@ export async function runExec(
       now,
       // A private Session binds its per-call key in the Pass, outside the Ask.
       plan.session === null ? command : undefined,
-      several && ((call, rule) => several({ ...call, beforeAsk: () => plan.check() }, rule)),
+      several &&
+        ((call, rule) => {
+          const combined = plugins.identityRequest?.enabled() || plugins.combined?.("any");
+          if (offered && combined) throw new WithoutInput();
+          return several({ ...call, beforeAsk: () => plan.check() }, rule);
+        }),
     );
     if (answer.kind === "ask") return answer.outcome;
     gated = answer;
@@ -1097,6 +1121,7 @@ function actionPlan(
       // A command in a running app sees what the app sees.
       inherits: runsAt.service !== null || runsAt.supervised,
       app: card.id,
+      action: { name: actionName, title: action.title },
       limit: action.timeoutMs,
       notify: notifyOf(requested.notify, action.notify),
     }),
@@ -1146,6 +1171,7 @@ function httpActionPlan(
     lowersAccess: false,
     runsOnApproval: null,
     session: null,
+    command: httpPage(sql, card.id, actionName, action, notifyOf(requested.notify, action.notify)),
     check: () => {},
     write: (_pass, basis) => {
       run = startHttpAction({

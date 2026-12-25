@@ -181,6 +181,7 @@ const AskSpec = Schema.Struct({
       covers: Schema.Struct({
         stores: Schema.Array(Schema.String),
         app: Schema.NullOr(Schema.String),
+        action: Schema.NullOr(Schema.String),
         digest: Schema.String,
       }),
     }),

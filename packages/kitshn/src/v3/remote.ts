@@ -26,6 +26,7 @@ import { dirname, join, posix, resolve, win32 } from "node:path";
 import type { Writable } from "node:stream";
 import { CliError, RefusedError, SignedOutError, UsageError, errorText, fail } from "../cli-error.ts";
 import {
+  type OpAnswer,
   HttpAnswerError,
   askLink,
   credentials,
@@ -53,6 +54,7 @@ import {
   type CliIo,
   type LocalSignal,
 } from "./common.ts";
+import { runApproved, stoppedText } from "./approval.ts";
 import { sessionLoginMessage, shellLine } from "./help.ts";
 import { linuxPackageManager, onPath, opensshClientMissing } from "./install-hint.ts";
 import { onOwnNetwork } from "./local-network.ts";
@@ -617,6 +619,8 @@ export interface RunFlags {
   readonly secrets: readonly string[];
   /** Send this process's stdin to the command, over the Session. */
   readonly stdin: boolean;
+  /** Nobody named it, so a command that waits for approvals runs without it. */
+  readonly stdinByDefault?: boolean;
   readonly detach: boolean;
   readonly notify: boolean;
   /** Wait on kitshn for the end (`wait: true`), with no Session, and print the result as JSON. */
@@ -647,6 +651,7 @@ async function runInput(flags: RunFlags) {
     ...(Object.keys(flags.env).length === 0 ? {} : { env: flags.env }),
     ...(flags.secrets.length === 0 ? {} : { secrets: flags.secrets }),
     stdin: session && flags.stdin,
+    ...(session && flags.stdin && flags.stdinByDefault ? { stdinByDefault: true } : {}),
     ...(flags.detach ? { detach: true } : flags.json ? { wait: true } : {}),
     ...(flags.json && flags.timeoutMs !== null ? { timeoutMs: flags.timeoutMs } : {}),
     ...(flags.notify ? { notify: true } : {}),
@@ -691,14 +696,48 @@ async function finishRun(
   const grant = grantOf(name, data);
   if (key === null || route === null)
     return fail(`${name} answered a Session that this call did not ask for.`);
+  const without = data["stdin"] === false;
+  if (without)
+    io.err("kitshn: the command gets no input, because it needed approvals. To send some, add --stdin.");
   return runJobSession(
     io,
     await openSession(remote, grant, key, route),
-    flags.stdin,
+    flags.stdin && !without,
     flags.timeoutMs,
     shellHint,
     { cardId, jobId: grant.jobId },
   );
+}
+
+/** How long a command waits for its approvals, for an agent as for a person. */
+const APPROVALS_MS = 15 * 60_000;
+
+/** A call that waits until everybody approved it, says for whom, and then goes out again. A login waits in its client. */
+async function callApproved(remote: Remote, name: string, input: object): Promise<OpAnswer> {
+  const { io, client } = remote;
+  const send = () => client.call(name, input);
+  const answer = await send();
+  if (answer.ok || !("askId" in answer) || !answer.identityRequest) return answer;
+  const { data } = await pollAsk(remote, answer.askId, 0);
+  const asked = isRecord(data) ? data : {};
+  io.err(
+    safeText(
+      `Waiting for ${text(asked["approverName"]) || "approval"} to approve: ${text(asked["text"]) || name}`,
+    ),
+  );
+  const result = await runApproved(remote, name, answer, {
+    ms: APPROVALS_MS,
+    combined: true,
+    send,
+    waiting: (askId) => io.err(`${askLink(client.server, askId)}?request=1`),
+  });
+  if (result.stopped === null) return result.answer;
+  if (result.stopped === "verify")
+    return fail(`The approval of ${name} was used already. Look at the Jobs before you run it again.`);
+  if (result.stopped === "denied" || result.stopped === "expired" || result.stopped === "resubmit")
+    return fail(stoppedText(name, result.stopped));
+  // Nobody answered in time. The request stays open, and the same command goes on with it.
+  return { ok: false, askId: result.askId, identityRequest: true };
 }
 
 /** `kitshn run <word>` of a caller that kitshn tells no machines: the word may be the machine or the command. */
@@ -737,7 +776,7 @@ export async function run(remote: Remote, target: string, argv: readonly string[
     safeText(target) === target
       ? "For a shell command, use " + shellLine(["kitshn", "run", target, "--sh", line])
       : undefined;
-  const answer = await remote.client.call("exec.run", { cardId, argv: command, ...input });
+  const answer = await callApproved(remote, "exec.run", { cardId, argv: command, ...input });
   if (hint && !answer.ok && "error" in answer && MISSING_PROGRAM.test(answer.error.message))
     return fail(hint);
   const data = dataOf(remote.client, "exec.run", answer);
@@ -765,7 +804,7 @@ export async function doAction(
   const name = `action.${action}`;
   const route = flags.json || flags.detach ? null : await sessionRoute(remote);
   const { input, key } = await runInput(flags);
-  const data = await callData(remote.client, name, { cardId, params, ...input });
+  const data = dataOf(remote.client, name, await callApproved(remote, name, { cardId, params, ...input }));
   return finishRun(remote, name, cardId, data, key, route, flags);
 }
 

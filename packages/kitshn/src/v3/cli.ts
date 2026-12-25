@@ -2233,6 +2233,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       env: envOf(values.env ?? []),
       secrets,
       stdin: command === "do" ? (values.stdin ?? false) : !(values["no-stdin"] ?? false),
+      stdinByDefault: !values.stdin,
       detach: values.detach ?? false,
       notify: values.notify ?? false,
       json: values.json ?? false,

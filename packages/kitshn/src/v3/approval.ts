@@ -64,11 +64,21 @@ export async function runApproved<T>(
   remote: Remote,
   op: string,
   answer: OpAnswer<T>,
-  options: Parameters<typeof approvals>[1] & { readonly send: () => Promise<OpAnswer<T>> },
+  options: Parameters<typeof approvals>[1] & {
+    readonly send: () => Promise<OpAnswer<T>>;
+    /** Also a request of combined approvals. Without it, the caller shows its link and ends. */
+    readonly combined?: boolean;
+  },
 ): Promise<Approved<T>> {
   const next = approvals(remote, options);
   for (;;) {
-    if (answer.ok || !("askId" in answer) || answer.identityRequest) return { stopped: null, answer };
+    if (
+      answer.ok ||
+      !("askId" in answer) ||
+      answer.startsItself ||
+      (answer.identityRequest && !options.combined)
+    )
+      return { stopped: null, answer };
     const step = await next(op, answer.askId, answer.requestRecovery === "unavailable");
     if (step.stopped !== null) return step;
     answer = await options.send();

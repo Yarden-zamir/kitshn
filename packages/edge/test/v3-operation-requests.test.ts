@@ -1506,6 +1506,96 @@ test("only a command inside of an app says that the version of the app pins what
   expect(await runs("web")).toBe("programs and scripts as this version of the app holds them");
 });
 
+test("a command that waits gets no input that nobody asked for", async (f) => {
+  const { call, approve } = machine(f);
+  const key = "a".repeat(43);
+  const session = (more: object, id: string) => call({ detach: false, key, stdin: true, ...more }, id);
+  const offered = { stdinByDefault: true };
+  const id = pending(await session(offered, "one"));
+  expect(requestCommand(f.sql, id).command?.input).toBe("none");
+  approve(id, "owner", "rita");
+  // The client learns that it sends nothing.
+  expect(await session(offered, "two")).toMatchObject({ ok: true, data: { kind: "session", stdin: false } });
+  const stdin = f.sql.exec("SELECT json_extract(spec,'$.stdin') AS stdin FROM passes").one()["stdin"];
+  expect(stdin).toBe(0);
+  // Somebody asked for it, so the page says so.
+  const typed = pending(await session({}, "three"));
+  expect(typed).not.toBe(id);
+  expect(requestCommand(f.sql, typed).command?.input).toBe("typed");
+});
+
+test("a command that needs no approval gets its input as before", async (f) => {
+  const { exec } = machine(f);
+  const answer = await f.run("owner", { exec, combined: () => deployRequests(f.hooks) }, {}, "exec.run", {
+    cardId: "studio",
+    argv: ["cat"],
+    key: "a".repeat(43),
+    stdin: true,
+    stdinByDefault: true,
+  });
+  expect(answer).toMatchObject({ ok: true, data: { kind: "session" } });
+  expect((answer as { data: object }).data).not.toHaveProperty("stdin");
+  expect(f.sql.exec("SELECT json_extract(spec,'$.stdin') AS stdin FROM passes").one()["stdin"]).toBe(1);
+});
+
+test("the page of an http Action shows its call, and another body asks again", async (f) => {
+  const { approve } = machine(f);
+  const bell = (body: string) =>
+    store.putCard(
+      f.sql,
+      card("bell", {
+        roomId: "garden",
+        capabilities: {
+          actions: {
+            ring: {
+              kind: "http",
+              title: "Ring the bell",
+              level: "control",
+              method: "POST",
+              url: "https://bell.example.org/ring",
+              headers: { "x-loud": "yes" },
+              body,
+            },
+          },
+        },
+      }),
+    );
+  bell("one");
+  const calls: unknown[] = [];
+  const httpActions = {
+    reserved: () => ({ hosts: [], zones: [] }),
+    holds: async () => deployRequests(f.hooks).holds,
+    fetch: async (...sent: unknown[]) => {
+      calls.push(sent);
+      return new Response("ok");
+    },
+  } as never;
+  const act = () =>
+    f.run("sam", { httpActions, requestId: "ring" }, {}, "action.run", { cardId: "bell", action: "ring" });
+  const id = pending(await act());
+  expect(requestCommand(f.sql, id).command).toEqual({
+    argv: ["POST", "https://bell.example.org/ring"],
+    http: true,
+    facts: [
+      { label: "Action", value: "Ring the bell" },
+      { label: "Who calls", value: "kitshn itself, not a machine" },
+      { label: "Headers", value: "x-loud" },
+      { label: "Sends a text", value: "3 characters, not shown" },
+      { label: "Stops after", value: "15 seconds" },
+    ],
+    variables: [],
+    input: "none",
+  });
+  approve(id, "owner", "rita");
+  // As long as before, so the page looks the same. The approval still covers it.
+  bell("two");
+  const next = pending(await act());
+  expect(next).not.toBe(id);
+  approve(next, "owner", "rita");
+  expect(await act()).toMatchObject({ ok: true });
+  expect(calls).toHaveLength(1);
+});
+
 test("nobody is asked for a command on a machine that is offline", async (f) => {
   const { state, call } = machine(f);
   state.online = false;
@@ -1556,7 +1646,7 @@ test("each input of a command changes what its request shows", async ({ sql }) =
     notify: true,
   };
   // The card is the machine of the page. The key belongs to one Session, and its Pass binds it.
-  const elsewhere = ["cardId", "key"];
+  const elsewhere = ["cardId", "key", "stdinByDefault"];
   for (const op of ["exec.run", "action.run"] as const)
     for (const field of Object.keys(execOps[op].input.fields)) {
       // An Action has these in its definition, or they are part of its command line.

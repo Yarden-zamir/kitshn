@@ -122,7 +122,10 @@ export const exactly = (op: string, text: string, decision: AskDecision): Must =
 };
 
 /** The boxes of a command: what somebody can type into it, the command itself, and where it runs. */
-export function commandMusts({ argv, facts, variables, input }: Command, caller: string): readonly Must[] {
+export function commandMusts(
+  { argv, facts, variables, input, http }: Command,
+  caller: string,
+): readonly Must[] {
   const lines = commandLines(argv);
   const [values, they] = variables.length === 1 ? ["its value", "it"] : ["their values", "they"];
   const names = new Intl.ListFormat("en", { type: "conjunction" }).format(variables);
@@ -143,7 +146,7 @@ export function commandMusts({ argv, facts, variables, input }: Command, caller:
       ],
     },
     {
-      title: lines.length > 1 ? `The command, ${lines.length} lines` : "The command",
+      title: http ? "The call" : lines.length > 1 ? `The command, ${lines.length} lines` : "The command",
       icon: "command",
       tone: "warning",
       lines: [lines.join("\n")],

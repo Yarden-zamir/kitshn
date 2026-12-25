@@ -774,6 +774,11 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         about: "run one quoted line in /bin/sh on Linux or macOS",
       },
       { name: "no-stdin", short: "n", about: "send no stdin", not: ["json"] },
+      {
+        name: "stdin",
+        about: "send stdin also to a command that waits for approvals, which its request then says",
+        not: ["json", "no-stdin"],
+      },
       { name: "cwd", value: "dir", completes: "text", about: "the folder on the machine" },
       { name: "env", value: "K=V", completes: "text", multiple: true, about: "an env value (repeat)" },
       SECRETS,

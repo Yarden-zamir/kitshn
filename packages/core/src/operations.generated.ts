@@ -159,6 +159,7 @@ export type AdapterOperations = {
       readonly expiresAt: number;
       readonly direct: string;
       readonly relay: string;
+      readonly stdin?: boolean;
       readonly local?: {
         readonly addresses: globalThis.ReadonlyArray<string>;
         readonly port: number;
@@ -276,6 +277,7 @@ export type AdapterOperations = {
       readonly expiresAt: number;
       readonly direct: string;
       readonly relay: string;
+      readonly stdin?: boolean;
       readonly local?: {
         readonly addresses: globalThis.ReadonlyArray<string>;
         readonly port: number;
@@ -642,6 +644,7 @@ export type AdapterOperations = {
           readonly expiresAt: number;
           readonly direct: string;
           readonly relay: string;
+          readonly stdin?: boolean;
           readonly local?: {
             readonly addresses: globalThis.ReadonlyArray<string>;
             readonly port: number;
@@ -1924,6 +1927,7 @@ export type AdapterOperations = {
       readonly expiresAt: number;
       readonly direct: string;
       readonly relay: string;
+      readonly stdin?: boolean;
       readonly local?: {
         readonly addresses: globalThis.ReadonlyArray<string>;
         readonly port: number;

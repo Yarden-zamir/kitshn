@@ -95,6 +95,8 @@ const runOptions = {
   cwd: defaultTo(Schema.NullOr(Text), null),
   secrets: defaultTo(ExecStores, []),
   stdin: defaultTo(Schema.Boolean, false),
+  /** The client sends `stdin` only because it always does. A call that has to wait for approvals then runs without it. */
+  stdinByDefault: Schema.optionalKey(Schema.Boolean),
   wait: Schema.optionalKey(Schema.Boolean),
   timeoutMs: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: WAIT_MAX_TIMEOUT_MS })),
@@ -121,6 +123,8 @@ const SessionGrant = Schema.Struct({
   expiresAt: Time,
   direct: Text,
   relay: Text,
+  /** false: the command runs without the input that the client offers by default (`stdinByDefault`). */
+  stdin: Schema.optionalKey(Schema.Boolean),
   /** Only for a caller on the network of the machine (`LocalRoute`). */
   local: Schema.optionalKey(
     Schema.Struct({ addresses: Schema.Array(Text), port: Schema.Int, name: Text, certificate: Text }),
@@ -236,6 +240,7 @@ const runShows = {
     ids.length === 0 ? null : said`${ids.map((id) => names.card(id))}`,
   ),
   stdin: decides.when("The caller sends its input."),
+  stdinByDefault: PLUMBING,
   wait: details.when("The caller waits for the end and gets the output."),
   timeoutMs: details(
     "Stops after",
