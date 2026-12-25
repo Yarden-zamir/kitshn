@@ -196,6 +196,8 @@ const PLUGIN_ASKS = [
   ...["configure", "import", "kv_set", "kv_patch", "kv_delete", "rows_mutate", "upload_add"].map(
     (name) => "site." + name,
   ),
+  "site.replay",
+  "site.approvals",
   "site.block_visitor",
   "site.unblock_visitor",
   "site.sql",

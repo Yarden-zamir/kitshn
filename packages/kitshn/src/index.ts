@@ -456,6 +456,7 @@ type SiteConfig = {
       readonly turnstile?:
         false | { readonly secretStore: { readonly storeId: string; readonly key: string } };
       readonly level?: "use" | "control";
+      readonly approval?: string;
     };
   };
   readonly collections?: {
@@ -518,6 +519,7 @@ type SiteConfig = {
         | { readonly kind: "kv"; readonly key: string; readonly mode?: "put" | "patch" };
       readonly maxBodyBytes?: number;
       readonly rateLimit?: false | { readonly max: number; readonly windowSec: number };
+      readonly approval?: string;
     };
   };
   readonly notify?: {

@@ -104,9 +104,13 @@ function sample(ast: SchemaAST.AST, path: string, turn: number, other: string, p
 
 /** What the page never says, and why. */
 const NEVER: Readonly<Record<string, readonly string[]>> = {
-  "kitshn writes who sends the release here, whatever the manifest says.": [
+  "kitshn writes who sends the release and who approved it here, whatever the manifest says.": [
+    ".active.hooks{}.approval",
+    ".active.hooks{}.approval?",
     ".active.hooks{}.grantedBy",
     ".active.hooks{}.grantedBy?",
+    ".active.inbound{}.approval",
+    ".active.inbound{}.approval?",
     ".active.inbound{}.grantedBy",
     ".active.inbound{}.grantedBy?",
     ".active.ops{}.grantedBy",

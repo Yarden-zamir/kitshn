@@ -248,7 +248,9 @@ describe("the page of a request", () => {
         "service.remove.cardId",
         "service.stop.cardId",
         "site.configure.active.crons{}.value.payload",
+        "site.configure.active.hooks{}.value.approval",
         "site.configure.active.hooks{}.value.grantedBy",
+        "site.configure.active.inbound{}.value.approval",
         "site.configure.active.inbound{}.value.grantedBy",
         "site.configure.active.ops{}.value.fixedInput{}.value",
         "site.configure.active.ops{}.value.grantedBy",
@@ -355,6 +357,8 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
     "github.set_check_run.checkRunId",
     "github.set_check_run.headSha",
     "member.set.serviceTokenId",
+    "site.configure.active",
+    "site.configure.again",
   ],
   "It only checks the call or labels its result.": [
     "beam.send.sha256",

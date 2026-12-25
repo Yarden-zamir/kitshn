@@ -13407,7 +13407,7 @@ describe("the hooks and webhooks of a Site on the approvals of several people", 
         const resolution = await send(f);
         await runInDurableObject(site, async (object) => {
           const fetcher = () => async (_url: string, init: RequestInit) => {
-            sent.push(String(init.body));
+            sent.push(init.body as string);
             return new Response("ok");
           };
           const resolver = () => ({ siteMayAct: async () => true, resolveHook: async () => resolution });
@@ -13449,6 +13449,57 @@ describe("the hooks and webhooks of a Site on the approvals of several people", 
       expect(sent).toHaveLength(2);
     },
   );
+
+  scenario("a deploy that changes nothing about them keeps the approvals", async (f) => {
+    await ready(f);
+    const request = await passed(f, () => set(f));
+    const deploy = async (config: object) => {
+      const manifest = await manifestOf(FILES, { hostnames: [], active: config as never });
+      return f.op("bot", "release.deploy", { cardId, manifest });
+    };
+    const { hooks } = active;
+    const other = { ...active, hooks: { ...hooks, contact: { ...hooks.contact, maxAttempts: 2 } } };
+    // A deploy brings no new hook on approvals yet, and nobody is asked for it.
+    expect(await deploy(other)).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("Hook contact needs permission to read URL of vault") },
+    });
+    const asked = await deploy(active);
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await both(f, asked.askId);
+    const started = await deploy(active);
+    expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
+    const { revision } = started.data;
+    await f.upload(revision);
+    const manifest = await manifestOf(FILES, { hostnames: [], active: active as never });
+    const live = await f.op("bot", "release.activate", { cardId, revision, manifest });
+    expect(live, JSON.stringify(live)).toMatchObject({ ok: true });
+    expect(await views(f)).toMatchObject({ "hook:contact": { request, ended: null } });
+    expect(await send(f)).toMatchObject({ ok: true });
+  });
+
+  scenario("sends a call again on approvals, and asks nobody for one that is not there", async (f) => {
+    await ready(f);
+    await passed(f, () => set(f));
+    const replay = { cardId, deliveryId: "d-1" };
+    expect(await f.op("bot", "site.replay", replay)).toMatchObject({
+      ok: false,
+      error: { code: "not-found" },
+    });
+    const call = { id: "d-1", hook: "contact", status: "failed", createdAt: 0, updatedAt: 0, attempts: 1 };
+    const rest = { maxAttempts: 1, nextRetryAt: null, targetCard: null, targetPlace: null };
+    const delivery = { ...call, ...rest, lastStatus: null, lastError: null, createdBy: null };
+    vi.spyOn(SiteDO.prototype, "delivery").mockResolvedValue(delivery as never);
+    const sent = vi.spyOn(SiteDO.prototype, "replay").mockResolvedValue(delivery as never);
+    const asked = await f.op("bot", "site.replay", replay);
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    expect((await f.view("jo", asked.askId!))!.effects.join()).toContain(
+      'Sends the call of the hook "contact"',
+    );
+    await both(f, asked.askId);
+    expect(await f.op("bot", "site.replay", replay)).toMatchObject({ ok: true });
+    expect(sent).toHaveBeenCalledTimes(1);
+  });
 
   scenario("one call reads few rows and writes none", async (f) => {
     await ready(f);

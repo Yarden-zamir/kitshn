@@ -165,9 +165,14 @@ export const entryApproval =
     }
   };
 
-const ENDS = line.detail(
-  "Each of them ends by itself: with End, with a change of it, with a Pause, or when a share that it rests on changes or ends, also one of somebody who approved it. A call that waits then is not sent any more.",
-);
+const ENDS = {
+  one: line.detail(
+    "It ends with End, with a change of it, with a Pause, or when a share that it rests on changes or ends, also one of somebody who approved it. A call that waits then is not sent any more.",
+  ),
+  more: line.detail(
+    "Each of them has its own End, and a change of one ends only that one. All of them end with a Pause, or when a share that one of them rests on changes or ends, also one of somebody who approved it. A call that waits then is not sent any more.",
+  ),
+};
 const keyOf = ({ key, storeId }: SecretRef, names: AskNames) =>
   said`the key ${key} of ${names.card(storeId)}`;
 
@@ -253,6 +258,6 @@ export function entryLines(
     ...rest,
     line.differs("Who may open and use the app can change later, also to everybody on the internet."),
     line.final("Nothing takes back what a call sent or wrote."),
-    ENDS,
+    resting.length === 1 ? ENDS.one : ENDS.more,
   ];
 }

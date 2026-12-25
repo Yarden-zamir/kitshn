@@ -595,7 +595,7 @@ export const hookAgain = parts((key: string | undefined, input: unknown, names) 
     ? hooks.line(name, hook, names)
     : webhook
       ? inbound.line(name, webhook, names)
-      : said`${key}`;
+      : said`Nothing of the app has this name: ${key}`;
   return [deciding(said`Starts this once more`), deciding(what)];
 });
 

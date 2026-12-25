@@ -6,7 +6,7 @@ import type { Card, CardId, Graph, JobId, JobView, MemberId } from "@kitshn/core
 import { ASK_RECOVERY_LIMIT, formatDoDraft, type DoDraft } from "@kitshn/core/client";
 import { useEffect, useId, useRef, useState } from "react";
 import { OpTransportError, type PluginOpResult } from "../lib/op.ts";
-import { BACKGROUND, callPluginOp, resultNotice } from "../lib/plugin-op.ts";
+import { BACKGROUND, resultNotice } from "../lib/plugin-op.ts";
 import { grantOf, type StreamSource } from "../lib/stream.ts";
 import { messageOf, useLoad, when, Blocked } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
@@ -21,7 +21,6 @@ import { activityTone } from "./activity.ts";
 import {
   actionFields,
   actionsOf,
-  approvalText,
   manualActions,
   notifyText,
   outcomeText,
@@ -32,6 +31,7 @@ import {
   type ParamDrafts,
   type RunAction,
 } from "./actions.ts";
+import { OutcomeNote, StandingRow, standingCall, type Outcome } from "./Standing.tsx";
 import { cardFace, cardTitle, memberName } from "./face.ts";
 import { ALLOW, type Gate, type GateOptions } from "./impact.ts";
 import {
@@ -48,24 +48,6 @@ import {
 } from "./jobs.ts";
 
 /** What a run or a stop says to people, with the Ask link when it waits on one. */
-interface Outcome {
-  readonly text: string;
-  readonly askId: string | null;
-}
-
-function OutcomeNote({ outcome }: { readonly outcome: Outcome }) {
-  return (
-    <p className="panel-note" role="status">
-      <span>{outcome.text}</span>
-      {outcome.askId !== null && (
-        <a href={`/ask/${encodeURIComponent(outcome.askId)}`} target="_blank" rel="noreferrer">
-          Open the request ↗
-        </a>
-      )}
-    </p>
-  );
-}
-
 export interface CardActionsProps {
   readonly card: Card;
   readonly graph: Graph;
@@ -255,21 +237,6 @@ interface Standing {
   readonly again: (action: CardAction) => Promise<void>;
 }
 
-async function standingCall(
-  op: "card.look_end" | "actions.configure",
-  input: object,
-  says: { readonly done: string; readonly asked: string },
-): Promise<Outcome> {
-  try {
-    const result = await callPluginOp(op, input);
-    if (result.ok) return { text: says.done, askId: null };
-    if ("askId" in result) return { text: says.asked, askId: result.askId };
-    return { text: resultNotice(result) ?? "kitshn refused it.", askId: null };
-  } catch (error) {
-    return { text: `Could not reach kitshn: ${messageOf(error)}`, askId: null };
-  }
-}
-
 /**
  * How an Action runs besides its button: its UTC cron with the next and last scheduled run, its health when it fails,
  * its notify policy, the method and host of an `http` call, its folder, and the names of its stores (never their
@@ -311,26 +278,13 @@ function ActionDetails({
         </span>
       )}
       {view?.approval && (
-        <span className="card-panel-row action-standing">
-          {view.approval.ended && <Tag tone="coral">Stopped</Tag>}
-          <span className="ops-meta card-ops-wrap grow">
-            {approvalText(view.approval, (id) => (graph.members.has(id) ? memberName(graph, id) : null))}
-          </span>
-          {view.approval.ended ? (
-            <Button size="sm" disabled={standing.busy} onClick={() => void standing.again(action)}>
-              Ask again
-            </Button>
-          ) : (
-            <Button
-              size="sm"
-              variant="danger"
-              disabled={standing.busy}
-              onClick={() => void standing.end(action, view.approval!.request)}
-            >
-              End
-            </Button>
-          )}
-        </span>
+        <StandingRow
+          approval={view.approval}
+          graph={graph}
+          busy={standing.busy}
+          onEnd={() => void standing.end(action, view.approval!.request)}
+          onAgain={() => void standing.again(action)}
+        />
       )}
       {view !== null && view.lastStatus === "failing" && (
         <span className="card-panel-row">

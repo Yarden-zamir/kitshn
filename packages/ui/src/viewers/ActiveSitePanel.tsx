@@ -190,7 +190,14 @@ export function ActiveSitePanel(props: ActiveSitePanelProps) {
         />
       )}
       {shown === "automation" && (
-        <ActiveSiteAutomation card={card} graph={graph} config={config} editable={editable} save={save} />
+        <ActiveSiteAutomation
+          card={card}
+          graph={graph}
+          config={config}
+          editable={editable}
+          save={save}
+          sites={sites}
+        />
       )}
     </div>
   );

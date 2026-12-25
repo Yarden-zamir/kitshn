@@ -21,6 +21,7 @@ import {
   lost,
   said,
   sizeText,
+  timeText,
   VISITOR_ID,
   EVERYONE_MEMBER_ID,
   canonicalJson,
@@ -30,7 +31,7 @@ import {
 import { inputsOf } from "../kernel/ask-names.ts";
 import { nameOf } from "../kernel/graph.ts";
 import { NO_CHANGE } from "../kernel/op.ts";
-import { entryLines, entryRuns, siteEntries, standingEntries } from "../kernel/site-standing.ts";
+import { entryLines, entryRuns, hookName, siteEntries, standingEntries } from "../kernel/site-standing.ts";
 import { approvalSeen, approvalView, standsFor } from "../kernel/standing.ts";
 import { ApprovalViewSchema } from "./actions.ts";
 import type { EdgeSiteBackend } from "../site/submissions.ts";
@@ -567,6 +568,32 @@ export function sitePlugin(config: SiteConfig): Plugin {
         ask: { text: "replay the hook call {deliveryId} of {card}" },
         shows: { cardId: TARGET, deliveryId: decides("Hook call") },
         after: lost("The hook runs again. Undo cannot take back what it does."),
+        several: {
+          async find({ cardId, deliveryId }) {
+            const call = await activeBackend(cardId)?.delivery(deliveryId);
+            if (!call || call.status === "queued" || call.status === "retrying")
+              throw new PluginError(
+                "not-found",
+                `${cardId} has no delivered, completed or failed hook call ${deliveryId}.`,
+              );
+            const hook = siteEntries(storedOf(cardId)).get(hookName(call.hook));
+            if (!hook || !runsNow(cardId, hookName(call.hook)))
+              throw new PluginError(
+                "refused",
+                `The hook ${call.hook} does not work now, so it sends nothing.`,
+              );
+            return {
+              says: [
+                line.decides(
+                  said`Sends the call of the hook "${call.hook}" from ${timeText(call.createdAt)} again, to where that hook sends now. You do not see what is in it.`
+                    .text,
+                ),
+              ],
+              // The same call stays one that somebody can send again.
+              version: `${call.hook}.${call.updatedAt}`,
+            };
+          },
+        },
         async run(_context, input) {
           const backend = activeBackend(input.cardId);
           const { card } = readWorkload(config.cards, input.cardId, ["site"], Schema.Unknown);

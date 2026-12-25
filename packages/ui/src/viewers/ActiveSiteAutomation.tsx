@@ -1,6 +1,9 @@
 // The Automation section of an Active Site: outgoing hooks, op buttons, inbound webhooks and crons. Each list edits one
 // record of the `active` config; `site.configure` checks the rest (targets exist, the caller uses them, names match).
 import type { Card, CardId, Graph } from "@kitshn/core/client";
+import { useState } from "react";
+import { Blocked, useLoad } from "../panels/load.tsx";
+import { OutcomeNote, StandingRow, standingCall, type Outcome } from "../rooms/Standing.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { cardFace } from "../rooms/face.ts";
@@ -13,6 +16,7 @@ import {
   type InboundConfig,
   type Json,
   type OpButtonConfig,
+  type SitesSource,
 } from "./active-site.ts";
 import {
   ConfigSection,
@@ -33,12 +37,68 @@ export interface ActiveSiteAutomationProps {
   readonly config: ActiveConfig;
   readonly editable: boolean;
   readonly save: Save;
+  readonly sites: SitesSource;
 }
 
 type RecordKey = "hooks" | "ops" | "inbound" | "crons";
 type Entry<K extends RecordKey> = NonNullable<ActiveConfig[K]>[string];
 
-export function ActiveSiteAutomation({ card, graph, config, editable, save }: ActiveSiteAutomationProps) {
+const WORKS = { runs: "Works", over: "It takes no calls." };
+
+export function ActiveSiteAutomation({
+  card,
+  graph,
+  config,
+  editable,
+  save,
+  sites,
+}: ActiveSiteAutomationProps) {
+  const [busy, setBusy] = useState(false);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const entries = [...Object.values(config.hooks ?? {}), ...Object.values(config.inbound ?? {})];
+  const rests = entries.some(({ approval }) => approval !== undefined);
+  // The time of the last End is in no config, so the End itself loads again.
+  const approvals = useLoad(
+    async (call) => (rests ? sites.approvals(card.id, call) : null),
+    `${card.id} ${card.capabilities.data?.version} ${rests}`,
+  );
+  const views = approvals.state.status === "ready" ? approvals.state.data : null;
+  const send = async (...call: Parameters<typeof standingCall>) => {
+    setBusy(true);
+    setOutcome(await standingCall(...call));
+    setBusy(false);
+    approvals.reload();
+  };
+  const standing = (kind: "hook" | "webhook") => (name: string) => {
+    const key = `${kind}:${name}`;
+    const approval = views?.get(key);
+    if (!approval) return null;
+    return (
+      <StandingRow
+        approval={approval}
+        graph={graph}
+        busy={busy}
+        words={WORKS}
+        onEnd={() =>
+          void send(
+            "card.look_end",
+            { cardId: card.id, request: approval.request, action: key },
+            { done: `${name} takes no calls any more.`, asked: "" },
+          )
+        }
+        onAgain={() =>
+          void send(
+            "site.configure",
+            { cardId: card.id, again: key },
+            {
+              done: `${name} works again.`,
+              asked: `${name} waits for approvals. After the last one, press Ask again once more, and it works.`,
+            },
+          )
+        }
+      />
+    );
+  };
   /** Saves `config` with one entry of `key` set, removed (null) or renamed (`before`). */
   const saveEntry =
     <K extends RecordKey>(key: K) =>
@@ -61,14 +121,20 @@ export function ActiveSiteAutomation({ card, graph, config, editable, save }: Ac
     <div className="as-section">
       <p className="muted">
         Saving signs every hook, op button and inbound webhook with your own access: they keep working while
-        you hold it.
+        you hold it. One that rests on approvals keeps them until somebody changes it.
       </p>
+      <Blocked load={approvals} what="who approved the hooks" />
+      {approvals.state.status === "failed" && !approvals.locked && !approvals.asks && (
+        <p className="muted">Who approved the hooks is hidden: {approvals.state.message}</p>
+      )}
+      {outcome !== null && <OutcomeNote outcome={outcome} />}
       <ConfigSection<HookConfig, HookForm>
         title="Outgoing hooks"
         hint="A page POSTs to the hook; kitshn forwards it to a card or a secret URL, with no token in the browser."
         entries={config.hooks}
         editable={editable}
         route={(name) => `/_kitshn/hook/${name}`}
+        below={standing("hook")}
         summary={(hook) =>
           `${hook.target.kind === "card" ? `${title(hook.target.cardId)} ${hook.target.path}` : `URL in ${title(hook.target.urlStore.storeId)}`} · ${hook.delivery ?? "sync"}`
         }
@@ -97,6 +163,7 @@ export function ActiveSiteAutomation({ card, graph, config, editable, save }: Ac
         entries={config.inbound}
         editable={editable}
         route={(name) => `/_kitshn/in/${name}`}
+        below={standing("webhook")}
         summary={(inbound) =>
           `${inbound.auth === "wire" ? "kitshn login" : "shared secret"} → ${inbound.target.kind === "collection" ? `rows of ${inbound.target.collection}` : `key ${inbound.target.key}`}`
         }
