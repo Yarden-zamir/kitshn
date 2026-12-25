@@ -25,7 +25,7 @@ const listed = (cert: string) => {
 };
 
 describe("the SSH user CA of exec.ssh", () => {
-  it("signs a user certificate that OpenSSH reads, for one principal, with pty and port forwarding only", async () => {
+  it("signs a user certificate that OpenSSH reads, for one principal and the loopback addresses, with pty and port forwarding only", async () => {
     const ca = await newSshCa();
     const now = Date.UTC(2026, 11, 6, 12, 0, 0);
     for (const type of ["ed25519", "ecdsa"] as const) {
@@ -40,7 +40,7 @@ describe("the SSH user CA of exec.ssh", () => {
       expect(text).toContain("user certificate");
       expect(text).toContain('Key ID: "kitshn job-1"');
       expect(text).toMatch(/Principals:\s+deploy\s/);
-      expect(text).toMatch(/Critical Options: \(none\)/);
+      expect(text).toMatch(/Critical Options:\s+source-address 127\.0\.0\.1\/32,::1\/128\s+Extensions:/);
       expect(text).toMatch(/Extensions:\s+permit-port-forwarding\s+permit-pty\s*$/);
       expect(text).toContain("2026-12-06T");
       // The CA that signed it is the one that sshd trusts.
