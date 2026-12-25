@@ -2,9 +2,9 @@
 // machine has to bring all of it.
 import { once } from "node:events";
 import { type IncomingMessage, get } from "node:http";
-import { type AddressInfo, type Socket, connect, createServer } from "node:net";
+import { type AddressInfo, Socket, connect, createServer } from "node:net";
 import { join } from "node:path";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { LanDoors } from "./lan-doors.ts";
 import { ReachTable } from "./link.ts";
@@ -163,10 +163,8 @@ describe.skipIf(process.platform === "win32")("the last bytes of an app", () => 
   it.each(CASES.filter(({ way, kind, talks }) => way !== "a Compose port" && kind !== "HTTP" && !talks))(
     "of a visitor who left do not reach the app through $way over $kind once the access ended",
     async ({ way: name, kind }) => {
-      // A Mac takes 8 KiB for such a socket, and Linux about 200.
-      const size = (process.platform === "darwin" ? 80 : 300) * 1024;
       let [arrived, slow] = [0, undefined as Socket | undefined];
-      // The socket of an app takes little by itself, so the rest waits in the daemon.
+      const toApp: Socket[] = [];
       const path = join(tempFolder(), "s");
       const server = createServer((socket) => {
         slow = socket.on("error", () => {});
@@ -177,18 +175,45 @@ describe.skipIf(process.platform === "win32")("the last bytes of an app", () => 
       }).listen(path);
       await once(server, "listening");
       onTestFinished(() => void server.close());
+      // The connection of the daemon to the app: only what waits there is the matter of kitshn.
+      const dial = Socket.prototype.connect;
+      const dials = vi.spyOn(Socket.prototype, "connect").mockImplementation(function (this: Socket, ...to) {
+        const [at] = to.flat();
+        if (typeof at === "object" && "path" in at) toApp.push(this);
+        return dial.apply(this, to as never);
+      });
+      onTestFinished(() => dials.mockRestore());
+      const waiting = () =>
+        (toApp.at(-1) as unknown as { _handle: { writeQueueSize: number } | null } | undefined)?._handle
+          ?.writeQueueSize ?? 0;
       for (const ends of [false, true]) {
         const way = await WAYS[name]!({ kind: "unix", path });
         const { socket } = await answerOf(way, kind);
         if (kind === "TCP") await once(socket, "data");
         arrived = 0;
-        socket.end(Buffer.alloc(size, 65));
-        await Promise.race([once(socket.resume(), "close"), Bun.sleep(500)]);
+        // How much the system takes for an app that reads nothing differs. Much more than that, and the daemon stops
+        // reading, so the visitor cannot leave.
+        let [sent, held] = [0, 0];
+        while (held === 0 && sent < 16 * MB) {
+          socket.write(Buffer.alloc(32_768, 65));
+          sent += 32_768;
+          // Something can wait for a moment only. It stays the same once nobody takes more.
+          do {
+            held = waiting();
+            await Bun.sleep(held === 0 ? 5 : 100);
+          } while (waiting() !== held);
+        }
+        socket.resume().end();
+        await until(() => socket.destroyed, "the visitor left");
+        held = waiting();
+        console.log(`${name}: the system took ${sent - held} bytes, and the daemon held ${held}`);
+        expect(held).toBeGreaterThan(0);
         if (ends) await way.forbid!();
         slow!.resume();
         await until(() => slow!.destroyed, "the end", 3000);
-        if (ends) expect(arrived).toBeLessThan(size);
-        else expect(arrived).toBe(size);
+        const numbers = `of ${sent} bytes, the daemon held ${held}`;
+        if (ends) expect(arrived, numbers).toBeLessThanOrEqual(sent - held);
+        else expect(arrived, numbers).toBe(sent);
       }
     },
     15_000,
