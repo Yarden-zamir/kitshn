@@ -1,5 +1,6 @@
 // A deploy to a Site that exists already, under a share that needs two approvals: both read one request, the start uses
 // it up, and the release goes live once.
+import { noSuchJob } from "../../daemon/src/v3/protocol.ts";
 import { base64Of, concatBytes, sshString, utf8 } from "../../kitshn/src/ssh-agent.ts";
 import {
   buildGraph,
@@ -48,6 +49,7 @@ import { endRestart, oweRestart, restartOf } from "../src/v3/kernel/run-restarts
 import { recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { readState } from "../src/v3/kernel/state.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
+import { serviceStops } from "../src/v3/kernel/workload-placement.ts";
 import { looksToEnd, openLooks } from "../src/v3/kernel/looks.ts";
 import { runWebhook } from "../src/v3/kernel/schedules.ts";
 import { externalFacts } from "../src/v3/kernel/external-projection.ts";
@@ -520,6 +522,9 @@ async function fixture(state: DurableObjectState) {
     });
     return machine.sessions.redeem("box", { passId: grant.pass, nonce, proof }, protocol);
   };
+  /** The machine connects with a daemon that started anew. */
+  const boots = (id: string) =>
+    (machine as unknown as { booted(place: string, boot: string): void }).booted("box", id);
   const report = (jobId: string, event: { kind: string; [more: string]: unknown }) => {
     map.works(event.kind === "start");
     machine.jobReport("box", { type: "job-report", jobId, event });
@@ -607,6 +612,7 @@ async function fixture(state: DurableObjectState) {
     thumbprint,
     opens,
     report,
+    boots,
     finishBackup: (id: string, ok: boolean) =>
       machine.jobResult(
         { placeId: "box" },
@@ -1647,6 +1653,193 @@ describe("a Compose app under a share that needs two approvals", () => {
     expect(await f.deployApp()).toMatchObject({ ok: false, identityRequest: true });
   });
 
+  describe("with Actions that run by themselves", () => {
+    const DAY = 24 * HOUR;
+    const backup = {
+      title: "Backup",
+      level: "control",
+      run: ["restic", "backup"],
+      schedule: "0 3 * * *",
+    };
+    /** The share also reaches the machine. */
+    const ready = (f: Fixture) => {
+      putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+      f.restart();
+      f.changed();
+      return vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue({ pid: 1 });
+    };
+    const lands = async (f: Fixture, data: { pass: string; jobId: string }) => {
+      expect(await f.opens(data)).toMatchObject({ ok: true });
+      f.report(data.jobId, { kind: "start" });
+      f.report(data.jobId, live);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+    const send = (f: Fixture, actions: object, digest = "a") => f.deployApp(digest, {}, { actions });
+    const deployed = async (f: Fixture, actions: object, digest?: string) => {
+      const { askId } = await send(f, actions, digest);
+      await both(f, askId);
+      const done = await send(f, actions, digest);
+      expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+      await lands(f, done.data);
+      return askId!;
+    };
+    const night = async (f: Fixture) => {
+      f.advance(DAY);
+      await f.ticks();
+    };
+    const approvalOf = async (f: Fixture, name = "backup") => {
+      const { data } = await f.op("owner", "actions.schedules", { cardId: "app" });
+      return data.schedules.find((each: { actionName: string }) => each.actionName === name)?.approval;
+    };
+
+    describe("second look at #1007", () => {
+      const clean = { ...backup, title: "Clean", run: ["prune"] };
+      const onCard = (f: Fixture) =>
+        loadGraph(f.sql).cards.get("app" as never)!.capabilities["actions"]?.config;
+      const set = (f: Fixture, actions: object) =>
+        f.op("owner", "actions.configure", { cardId: "app", actions });
+      scenario("the next try leaves what the owner changed since the first", async (f) => {
+        ready(f);
+        await set(f, { backup, clean });
+        const next = { backup, clean: { ...clean, run: ["prune", "all"] } };
+        await both(f, (await send(f, next)).askId);
+        const { data } = await send(f, next);
+        expect(await f.opens(data)).toMatchObject({ ok: true });
+        f.report(data.jobId, { kind: "start" });
+        f.report(data.jobId, { kind: "exit", code: 1, signal: null });
+        await set(f, { clean: { ...clean, run: ["safe"] } });
+        const again = await send(f, next);
+        if (!again.ok) return;
+        await lands(f, again.data);
+        expect(onCard(f)).not.toHaveProperty("backup");
+        expect(onCard(f)).toMatchObject({ clean: { run: ["safe"], grantedBy: "owner" } });
+      });
+      scenario("a deploy that an older kitshn started still changes the Actions", async (f) => {
+        ready(f);
+        f.flags.enabled = false;
+        f.unshare();
+        f.grant("garden", "bot", { id: "outright" });
+        f.changed();
+        await lands(f, (await send(f, { backup })).data);
+        const { data } = await send(f, { backup: { ...backup, run: ["new"] } }, "b");
+        f.sql.exec("UPDATE deploy_starts SET upload=json_remove(upload,'$.before')");
+        await lands(f, data);
+        expect(onCard(f)).toMatchObject({ backup: { run: ["new"] } });
+      });
+    });
+
+    scenario("one request covers the app and what it runs at night", async (f) => {
+      const start = ready(f);
+      const { askId } = await send(f, { backup });
+      const { lines } = (await f.view("jo", askId!))!.decision!;
+      const of = (wanted: string) => lines.flatMap(({ kind, text }) => (kind === wanted ? [text] : []));
+      expect(of("decides").join()).toContain(
+        '"backup" runs by itself, every day at 03:00 UTC, as bot. Nobody is asked again.',
+      );
+      expect(of("decides").join()).not.toContain("0 3 * * *");
+      expect(of("detail").join()).toContain('Its schedule: "0 3 * * *" (UTC)');
+      expect(of("differs").join()).toContain("programs and scripts as they are on the machine");
+      expect(of("decides").join()).toContain("Variables: TOKEN");
+      expect(of("final")).toHaveLength(1);
+      const request = await deployed(f, { backup });
+      expect(request).toBe(askId);
+      expect(await approvalOf(f)).toMatchObject({ request, by: ["jo", "owner"], ended: null });
+      for (let nights = 1; nights <= 9; nights++) {
+        await night(f);
+        f.sweeps();
+        const { id } = f.sql
+          .exec("SELECT id FROM jobs WHERE kind='action' ORDER BY rowid DESC LIMIT 1")
+          .one();
+        f.report(id as string, { kind: "start" });
+        f.report(id as string, { kind: "exit", code: 0, signal: null });
+      }
+      console.log(
+        "DBG",
+        JSON.stringify((await f.op("owner", "actions.schedules", { cardId: "app" })).data),
+        JSON.stringify(f.sql.exec("SELECT id,kind,state,summary,card_id FROM jobs").toArray()),
+      );
+      expect(start).toHaveBeenCalledTimes(9);
+    });
+
+    scenario("the next deploy leaves an Action as it is, also one that somebody ended", async (f) => {
+      const start = ready(f);
+      const clean = { ...backup, title: "Clean", run: ["prune"] };
+      const request = await deployed(f, { backup, clean });
+      const ended = { cardId: "app", request, action: "backup" };
+      expect(await f.op("jo", "card.look_end", ended)).toMatchObject({ ok: true });
+      const { askId } = await send(f, { backup, clean }, "b");
+      expect((await f.view("jo", askId!))!.decision!.lines.filter(({ kind }) => kind === "differs")).toEqual(
+        [],
+      );
+      await deployed(f, { backup, clean }, "b");
+      expect(await approvalOf(f)).toMatchObject({ request, ended: { why: "end" } });
+      expect(await approvalOf(f, "clean")).toMatchObject({ request, ended: null });
+      // A changed one rests on the deploy that brings it.
+      const other = { backup, clean: { ...clean, run: ["prune", "all"] } };
+      const next = await deployed(f, other, "c");
+      expect(await approvalOf(f, "clean")).toMatchObject({ request: next, ended: null });
+      await night(f);
+      expect(start).toHaveBeenCalledTimes(1);
+    });
+
+    scenario("a deploy that fails changes no Action", async (f) => {
+      ready(f);
+      await both(f, (await send(f, { backup })).askId);
+      const { data } = await send(f, { backup });
+      expect(await f.opens(data)).toMatchObject({ ok: true });
+      f.report(data.jobId, { kind: "start" });
+      f.report(data.jobId, { kind: "exit", code: 1, signal: null });
+      expect(await approvalOf(f)).toBeUndefined();
+      const again = await send(f, { backup });
+      await lands(f, again.data);
+      expect(await approvalOf(f)).toMatchObject({ ended: null });
+    });
+
+    scenario("leaves what the owner took away while the machine worked on it", async (f) => {
+      const start = ready(f);
+      const clean = { ...backup, title: "Clean", run: ["prune"] };
+      await deployed(f, { backup, clean });
+      const next = { backup: { ...backup, run: ["new"] }, clean };
+      await both(f, (await send(f, next, "b")).askId);
+      const { data } = await send(f, next, "b");
+      const left = { backup: { ...backup } };
+      expect(await f.op("owner", "actions.configure", { cardId: "app", actions: left })).toMatchObject({
+        ok: true,
+      });
+      await lands(f, data);
+      expect(await approvalOf(f, "clean")).toBeUndefined();
+      await night(f);
+      expect(start).toHaveBeenCalledTimes(1);
+    });
+
+    scenario("asks nobody when the share does not reach what an Action needs", async (f) => {
+      // The machine stands in another Room.
+      const refused = await send(f, { backup });
+      expect(refused.error!.message).toContain("exec.run on the machine box");
+      ready(f);
+      f.unshare();
+      f.share(TWO, { ops: ["deploy.*"] });
+      f.changed();
+      const ping = { kind: "http", title: "Ping", level: "use", url: "https://up.example.org/" };
+      const alone = await send(f, { ping: { ...ping, schedule: "0 3 * * *" } });
+      expect(alone.error!.message).toContain("cannot give what it also needs: actions.configure on app");
+      expect(f.requests()).toEqual([]);
+      expect(await send(f, { ping })).toMatchObject(asks);
+    });
+
+    scenario("an owner deploys them as before", async (f) => {
+      const start = ready(f);
+      f.unshare();
+      f.grant("garden", "bot");
+      f.changed();
+      const { data } = await send(f, { backup });
+      await lands(f, data);
+      expect(await approvalOf(f)).toBeNull();
+      await night(f);
+      expect(start).toHaveBeenCalledTimes(1);
+    });
+  });
+
   scenario("goes on after new shares, before and after its start", async (f) => {
     const { askId } = await f.deployApp();
     await f.approve("owner", askId);
@@ -1987,6 +2180,25 @@ const once = async (f: Fixture, name: string, input: object, page: RegExp, more:
   expect(again.askId, name).not.toBe(asked.askId);
   return done;
 };
+/** Kim proves with a passkey on the page of a request that it is them. */
+async function kimVerifies(f: Fixture, id: string) {
+  const row = (await f.view("kim", id))!.rows.find((r) => r.actions.includes("verify"))!;
+  const verify = {
+    purpose: "access",
+    response: { requestId: id, rowId: row.id, nonce: row.nonce, action: "verify" },
+  };
+  const browser = await f.post("kim", "/api/identity/capabilities", JSON.stringify({ version: 1 }), {
+    origin,
+  });
+  const headers = { origin, cookie: browser.headers.get("set-cookie")!.split(";")[0]! };
+  const challenge = await f.post("kim", "/api/identity/challenge", JSON.stringify(verify), headers);
+  const { nonce } = await challenge.json<{ nonce: string }>();
+  const verified = await f.post("kim", "/op/passkey/identity/respond", JSON.stringify({ ...verify, nonce }), {
+    ...headers,
+    "cf-access-jwt-assertion": await accessToken("step", { email: "kim@example.com" }),
+  });
+  expect(await verified.json()).toMatchObject({ accepted: true });
+}
 type RunMode = (typeof execOps)["exec.run"]["output"]["Type"]["kind"];
 const run = ["npm", "run", "x"];
 const command = { title: "X", level: "control", run };
@@ -7954,6 +8166,481 @@ describe("a service, which runs without a container", () => {
     f.report(jobId, { kind: "exit", code, signal: null });
   };
 
+  describe("with Actions, which the card gets when it is live", () => {
+    const backup = {
+      title: "Backup",
+      level: "control",
+      run: ["restic", "backup"],
+      schedule: "0 3 * * *",
+    };
+    const set = (f: Fixture, actions: object, who = "bot") =>
+      f.op(who, "actions.configure", { cardId: "status", actions });
+    const started = async (f: Fixture, actions: object = { backup }) => {
+      const { askId } = await apply(f, { actions });
+      await both(f, askId);
+      expect(await apply(f, { actions })).toMatchObject({ ok: true });
+      // The machine never hears of them.
+      expect(f.sites.inputs.at(-1)).toMatchObject({ command: APPLY.command });
+      expect(JSON.stringify(f.sites.inputs)).not.toContain("restic");
+      return askId!;
+    };
+    const approvalOf = async (f: Fixture) => {
+      const { data } = await f.op("owner", "actions.schedules", { cardId: "status" });
+      return data.schedules[0]?.approval;
+    };
+    const night = async (f: Fixture) => {
+      f.advance(24 * HOUR);
+      await f.ticks();
+    };
+
+    const onCard = (f: Fixture) =>
+      loadGraph(f.sql).cards.get("status" as never)!.capabilities["actions"]?.config;
+
+    scenario("one request covers both, and they go on when the service stops", async (f) => {
+      ready(f);
+      const start = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue({ pid: 1 });
+      const { askId } = await publish(f, { actions: { backup } });
+      const { lines, final } = await page(f, askId!);
+      expect(lines.join()).toContain('"backup" runs by itself, every day at 03:00 UTC, as bot.');
+      expect(final).toHaveLength(1);
+      const request = await started(f);
+      expect(await set(f, { backup })).toMatchObject({ ok: true });
+      expect(await approvalOf(f)).toMatchObject({ request, by: ["jo", "owner"], ended: null });
+      f.sites.plugins = f.sites.plugins!.map((each: any) => ({
+        ...each,
+        ops: [...each.ops, { name: "service.stop", mode: "call", level: "control", lowersAccess: true }],
+      }));
+      f.restart();
+      // Whoever stops it reads that its Action goes on.
+      expect((await f.op("owner", "service.stop", { cardId: "status" })).data.goesOn).toEqual([
+        'Its Action "backup" still runs by itself, every day at 03:00 UTC. End it on the card.',
+      ]);
+      f.changed();
+      await night(f);
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(await approvalOf(f)).toMatchObject({ ended: null });
+    });
+
+    scenario("covers exactly these Actions, for this start", async (f) => {
+      ready(f);
+      const request = await started(f);
+      expect(await approvalOf(f)).toMatchObject({ request, ended: null });
+      // The call of an older command line has nothing left to do.
+      expect(await set(f, { backup })).toEqual({ ok: true, data: { changeId: "0" } });
+      expect(await set(f, { backup: { ...backup, run: ["rm"] } })).toMatchObject(asks);
+    });
+
+    /** The machine works on the files. */
+    const under = async (f: Fixture, actions: object = { backup }) => {
+      const input = { key: f.thumbprint, actions };
+      await both(f, (await publish(f, input)).askId);
+      const { data } = await publish(f, input);
+      expect(data).toMatchObject({ bringsActions: true });
+      expect(await f.opens(data)).toMatchObject({ ok: true });
+      f.report(data.jobId, { kind: "start" });
+      return async () => {
+        f.report(data.jobId, { kind: "exit", code: 0, signal: null });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      };
+    };
+
+    scenario("says that they are not set up when the start fails", async (f) => {
+      ready(f);
+      const { askId } = await apply(f, { actions: { backup } });
+      await both(f, askId);
+      f.sites.fails = true;
+      const { error } = await apply(f, { actions: { backup } });
+      expect(error!.message).toContain("Its Actions are not set up. Deploy it again for that.");
+      expect(onCard(f)).toBeUndefined();
+    });
+
+    for (const [what, over] of [
+      ["the machine starts again", (f: Fixture) => f.boots("second")],
+      [
+        "the card is on another machine",
+        (f: Fixture) => {
+          putCard(f.sql, card("box2", { roomId: "garden", capabilities: { place: {} } }));
+          putCard(f.sql, { ...loadGraph(f.sql).cards.get("status" as never)!, placeId: "box2" } as never);
+          f.changed();
+        },
+      ],
+      [
+        "somebody stops it as the refusal says",
+        async (f: Fixture, message: string) => {
+          const [, cardId, jobId] = /kitshn jobs stop (\S+) (\S+)$/.exec(message)!;
+          // The machine does not know this Job any more.
+          vi.spyOn(ConnectBridge.prototype, "stopJob").mockRejectedValue(
+            new Error(noSuchJob(jobId as never)),
+          );
+          expect(await f.op("owner", "jobs.stop", { cardId, jobId })).toMatchObject({ ok: true });
+        },
+      ],
+    ] as const)
+      scenario(`a deploy whose end nobody heard blocks the next one only until ${what}`, async (f) => {
+        ready(f);
+        f.boots("first");
+        await under(f);
+        f.unshare();
+        f.grant("garden", "bot");
+        f.changed();
+        const next = () => publish(f, { key: f.thumbprint, actions: { backup } });
+        const refused = await next();
+        expect(refused.error!.message).toContain("Another deploy of this service works right now");
+        await over(f, refused.error!.message);
+        expect(await next()).toMatchObject({ ok: true });
+      });
+
+    scenario("whoever deploys follows the Job without a share for Jobs, and asks nobody", async (f) => {
+      ready(f);
+      const input = { key: f.thumbprint, actions: { backup } };
+      await both(f, (await publish(f, input)).askId);
+      const { jobId } = (await publish(f, input)).data;
+      const before = f.requests().length;
+      expect(await f.op("bot", "jobs.get", { cardId: "status", jobId })).toMatchObject({ ok: true });
+      expect(f.requests()).toHaveLength(before);
+    });
+
+    scenario("History says who brought them", async (f) => {
+      ready(f);
+      await started(f);
+      const last = "SELECT member, summary FROM changes ORDER BY at DESC, id DESC LIMIT 1";
+      expect(f.sql.exec(last).one()).toEqual({ member: "bot", summary: "actions.configure status" });
+    });
+
+    scenario("brings them when the service is live, not before", async (f) => {
+      ready(f);
+      const lands = await under(f);
+      expect(onCard(f)).toBeUndefined();
+      await lands();
+      expect(onCard(f)).toMatchObject({ backup: { run: ["restic", "backup"], grantedBy: "bot" } });
+      expect(await approvalOf(f)).toMatchObject({ ended: null });
+    });
+
+    for (const [what, during, why] of [
+      [
+        "a Pause that is over by then",
+        async (f: Fixture) => {
+          await f.op("owner", "pause.set", { paused: true });
+          await f.op("owner", "pause.set", { paused: false });
+        },
+        "pause",
+      ],
+      [
+        "an approver who lost the share for a moment",
+        async (f: Fixture) => {
+          f.grant("shed", "jo", { id: "jo" });
+          f.changed();
+          f.grant("garden", "jo", { id: "jo" });
+          f.changed();
+        },
+        "share",
+      ],
+    ] as const)
+      scenario(`ends them before the service is live with ${what}`, async (f) => {
+        ready(f);
+        const start = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue({ pid: 1 });
+        const lands = await under(f);
+        await during(f);
+        await lands();
+        await night(f);
+        expect(start).not.toHaveBeenCalled();
+        const approval = await approvalOf(f);
+        if (approval) expect(approval).toMatchObject({ ended: { why } });
+      });
+
+    scenario("leaves what the owner changed while the machine worked on it", async (f) => {
+      ready(f);
+      const clean = { ...backup, title: "Clean", run: ["prune"] };
+      expect(await set(f, { backup, clean }, "owner")).toMatchObject({ ok: true });
+      const lands = await under(f, { backup: { ...backup, run: ["new"] }, clean, more: clean });
+      const theirs = { backup: { ...backup, run: ["safe"] }, extra: { ...backup, title: "Extra" } };
+      expect(await set(f, theirs, "owner")).toMatchObject({ ok: true });
+      await lands();
+      const config = onCard(f) as Record<string, object>;
+      expect(Object.keys(config).sort()).toEqual(["backup", "extra", "more"]);
+      expect(config["backup"]).toMatchObject({ run: ["safe"], grantedBy: "owner" });
+    });
+
+    scenario("asks once under a share that also verifies its caller", async (f) => {
+      ready(f);
+      const start = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue({ pid: 1 });
+      f.share([...TWO, { kind: "verification", methods: ["access-passkey"], maxAgeMs: 600_000 }], {
+        who: "kim",
+      });
+      f.changed();
+      const call = (parent?: string) =>
+        f.own("kim", "service.apply", { ...APPLY, actions: { backup } }, parent ? { parent } : {});
+      const { askId } = await call();
+      await both(f, askId);
+      await kimVerifies(f, askId!);
+      expect(await call(askId)).toMatchObject({ ok: true, data: { bringsActions: true } });
+      expect(await approvalOf(f)).toMatchObject({ request: askId, ended: null });
+      await night(f);
+      expect(start).toHaveBeenCalledTimes(1);
+    });
+
+    scenario("an approval of one person covers the service alone, and the answer says so", async (f) => {
+      ready(f);
+      f.unshare();
+      f.grant("garden", "bot", { id: "bot-asks", asks: "owner" });
+      f.grant("garden", "bot", { id: "bot-run", ops: ["exec.run"] });
+      f.changed();
+      const { askId } = await apply(f, { actions: { backup } });
+      const once = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+      expect(await f.op("owner", "ask.answer", { askId, ...once })).toMatchObject({ ok: true });
+      const done = await apply(f, { actions: { backup } });
+      expect(done).toMatchObject({ ok: true });
+      expect(done.data).not.toHaveProperty("bringsActions");
+      expect(onCard(f)).toBeUndefined();
+    });
+
+    scenario("names the right that nobody can give", async (f) => {
+      ready(f);
+      f.unshare();
+      f.shareAll([
+        { id: "share", targetId: "garden", requirements: TWO, ops: ["service.*", "actions.*", "exec.run"] },
+      ]);
+      f.changed();
+      const store = { ...backup, secrets: ["photos"] };
+      const { error } = await apply(f, { actions: { backup: store } });
+      expect(error!.message).toContain("cannot give what it also needs: secrets.read.* on photos");
+      expect(f.requests()).toEqual([]);
+    });
+
+    describe("second look at #1007", () => {
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+      const clean = { ...backup, title: "Clean", run: ["prune"] };
+      const ordinary = (f: Fixture) => {
+        f.flags.enabled = false;
+        f.unshare();
+        f.grant("garden", "bot", { id: "outright" });
+        f.changed();
+      };
+      const running = async (f: Fixture, input: object) => {
+        const { data } = await publish(f, { key: f.thumbprint, ...input });
+        expect(await f.opens(data)).toMatchObject({ ok: true });
+        f.report(data.jobId, { kind: "start" });
+        return async (code = 0) => {
+          f.report(data.jobId, { kind: "exit", code, signal: null });
+          await settle();
+        };
+      };
+      // The machine refuses the second one, because the first still runs (`withCardLock`).
+      scenario("an ordinary deploy keeps its Actions when another one is refused meanwhile", async (f) => {
+        ready(f);
+        ordinary(f);
+        const ends = await running(f, { actions: { backup } });
+        await publish(f, { key: f.thumbprint, actions: { clean } });
+        await ends();
+        expect(onCard(f)).toMatchObject({ backup: { grantedBy: "bot" } });
+      });
+      scenario("the same with a second start without files", async (f) => {
+        ready(f);
+        ordinary(f);
+        const ends = await running(f, { actions: { backup } });
+        f.sites.fails = true;
+        expect(await apply(f, { actions: { clean } })).toMatchObject({ ok: false });
+        await ends();
+        expect(onCard(f)).toMatchObject({ backup: { grantedBy: "bot" } });
+      });
+      scenario("the next try leaves what the owner changed since the first", async (f) => {
+        ready(f);
+        await set(f, { backup, clean }, "owner");
+        const input = { key: f.thumbprint, actions: { backup, clean: { ...clean, run: ["prune", "all"] } } };
+        await both(f, (await publish(f, input)).askId);
+        await (
+          await running(f, input)
+        )(1);
+        await set(f, { clean: { ...clean, run: ["safe"] } }, "owner");
+        const second = await publish(f, input);
+        if (!second.ok) return;
+        expect(await f.opens(second.data)).toMatchObject({ ok: true });
+        ended(f, second.data.jobId, 0);
+        await settle();
+        expect(onCard(f)).not.toHaveProperty("backup");
+        expect(onCard(f)).toMatchObject({ clean: { run: ["safe"], grantedBy: "owner" } });
+      });
+      scenario("a refusal names no key and no card that the caller does not see", async (f) => {
+        ready(f);
+        f.unshare();
+        f.shareAll([
+          { id: "share", targetId: "garden", requirements: TWO, ops: ["service.*", "actions.*", "exec.run"] },
+        ]);
+        f.changed();
+        const http = { kind: "http", title: "Ping", level: "use", url: "https://up.example.org/" };
+        const headers = { authorization: "Bearer {secret:PRIVATE_NAME}" };
+        const actions = {
+          backup: { ...backup, secrets: ["diary"] },
+          ping: { ...http, schedule: "0 3 * * *", headers },
+        };
+        expect(await set(f, actions, "owner")).toMatchObject({ ok: true });
+        for (const again of ["backup", "ping"]) {
+          const { error } = await f.op("bot", "actions.configure", { cardId: "status", again });
+          expect(error!.message).not.toMatch(/diary|PRIVATE_NAME/);
+        }
+      });
+      scenario("Actions that do not fit on the card are refused before the service is live", async (f) => {
+        ready(f);
+        ordinary(f);
+        const large = Object.fromEntries(
+          Array.from({ length: 18 }, (_, at) => ["a" + at, { ...clean, run: ["x".repeat(1000)] }]),
+        );
+        const answer = await publish(f, { key: f.thumbprint, actions: large });
+        expect(answer).toMatchObject({ ok: false, error: { code: "invalid" } });
+      });
+      // This holds: the command line of `main` names no Actions in the start.
+      scenario("an older command line asks for the Actions after the start, as before", async (f) => {
+        ready(f);
+        await both(f, (await apply(f)).askId);
+        const { ok, data } = await apply(f);
+        expect([ok, data.bringsActions]).toEqual([true, undefined]);
+        const { askId } = await set(f, { backup });
+        await both(f, askId);
+        expect(await set(f, { backup })).toMatchObject({ ok: true });
+        expect(await approvalOf(f)).toMatchObject({ request: askId, ended: null });
+      });
+    });
+
+    describe("review of #1007", () => {
+      const shareOf = (f: Fixture, ops: readonly string[]) => {
+        f.unshare();
+        f.shareAll([{ id: "share", targetId: "garden", requirements: TWO, ops }]);
+        f.changed();
+      };
+      const nightJobs = async (f: Fixture) => {
+        const start = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue({ pid: 1 });
+        await night(f);
+        return start.mock.calls.length;
+      };
+      const ping = { kind: "http", title: "Ping", level: "use", url: "https://up.example.org/" };
+
+      // These fail on f7bc42ec.
+      scenario(
+        "two starts do not give two uses, and nothing comes back that the owner took away",
+        async (f) => {
+          ready(f);
+          await started(f);
+          f.advance(HOUR);
+          await started(f);
+          expect(await set(f, { backup })).toMatchObject({ ok: true });
+          expect(await set(f, {}, "owner")).toMatchObject({ ok: true });
+          expect(await set(f, { backup })).toMatchObject(asks);
+          expect(await nightJobs(f)).toBe(0);
+        },
+      );
+      scenario("a deploy that changed no Action leaves nothing to use", async (f) => {
+        ready(f);
+        await started(f);
+        expect(await set(f, { backup })).toMatchObject({ ok: true });
+        f.advance(HOUR);
+        await started(f);
+        expect(await set(f, { backup })).toMatchObject({ ok: true, data: { changeId: "0" } });
+        expect(await set(f, {}, "owner")).toMatchObject({ ok: true });
+        expect(await set(f, { backup })).toMatchObject(asks);
+      });
+      scenario("asks again when somebody changed the Actions in between", async (f) => {
+        ready(f);
+        await started(f);
+        const theirs = { backup: { ...backup, run: ["safe"] }, extra: { ...backup, title: "Extra" } };
+        expect(await set(f, theirs, "owner")).toMatchObject({ ok: true });
+        expect(await set(f, { backup })).toMatchObject(asks);
+        const card = loadGraph(f.sql).cards.get("status" as never)!;
+        expect(card.capabilities["actions"]!.config).toMatchObject({ backup: { run: ["safe"] }, extra: {} });
+      });
+      scenario("a start that failed brings no Action", async (f) => {
+        ready(f);
+        f.sites.fails = true;
+        await both(f, (await apply(f, { actions: { backup } })).askId);
+        expect(await apply(f, { actions: { backup } })).toMatchObject({ ok: false });
+        expect(await set(f, { backup })).toMatchObject(asks);
+        expect(await nightJobs(f)).toBe(0);
+      });
+      scenario("files that failed bring no Action", async (f) => {
+        ready(f);
+        const input = { key: f.thumbprint, actions: { backup } };
+        await both(f, (await publish(f, input)).askId);
+        const { data } = await publish(f, input);
+        expect(await f.opens(data)).toMatchObject({ ok: true });
+        ended(f, data.jobId, 1);
+        expect(await set(f, { backup })).toMatchObject(asks);
+      });
+      scenario("asks nobody without the page of the service, and never shows a secret", async (f) => {
+        ready(f);
+        shareOf(f, ["service.*", "exec.run"]);
+        const asked = await apply(f, { actions: { ping } });
+        if (asked.askId)
+          expect((await page(f, asked.askId)).lines.join()).toContain("It runs directly on box");
+        const shown = await apply(f, { command: ["./x", `--token=${SECRET}`], actions: { ping } });
+        expect(shown.askId).toBeUndefined();
+        const kept = f.sql.exec("SELECT projection FROM request_operation_refs").toArray();
+        expect(JSON.stringify(kept)).not.toContain(SECRET);
+      });
+
+      // These hold.
+      scenario("files, twice: the unchanged Action keeps its approvals", async (f) => {
+        ready(f);
+        const send = async (digest: string) => {
+          const input = {
+            key: f.thumbprint,
+            actions: { backup },
+            files: { ...files, digest: digest.repeat(64) },
+          };
+          const { askId } = await publish(f, input);
+          await both(f, askId);
+          const { data } = await publish(f, input);
+          expect(await f.opens(data)).toMatchObject({ ok: true });
+          ended(f, data.jobId, 0);
+          f.advance(5000);
+          expect(await set(f, { backup })).toMatchObject({ ok: true });
+          return askId;
+        };
+        const request = await send("a");
+        await send("b");
+        serviceStops(f.sql, "status" as never);
+        f.changed();
+        expect(await nightJobs(f)).toBe(1);
+        expect(await approvalOf(f)).toMatchObject({ request, ended: null });
+      });
+      scenario("the card moves to another machine: they stop", async (f) => {
+        ready(f);
+        putCard(f.sql, card("box2", { roomId: "garden", capabilities: { place: {} } }));
+        await started(f);
+        putCard(f.sql, { ...loadGraph(f.sql).cards.get("status" as never)!, placeId: "box2" } as never);
+        f.changed();
+        expect(await approvalOf(f)).toMatchObject({ ended: { why: "share" } });
+      });
+      scenario("a workflow run asks once, and another run may not go on with it", async (f) => {
+        ready(f);
+        f.share(TWO, { who: "shop" });
+        f.changed();
+        const call = (run: string, name: string, input: object) => f.run(run, undefined, { name, input });
+        const input = { ...APPLY, actions: { backup } };
+        await both(f, (await call("9", "service.apply", input)).askId);
+        await f.settle();
+        expect(f.github.started).toEqual(["9"]);
+        expect(await call("9", "service.apply", input)).toMatchObject({ ok: true });
+        const configure = { cardId: "status", actions: { backup } };
+        const other = { cardId: "status", actions: { backup: { ...backup, run: ["rm"] } } };
+        expect(await call("10", "actions.configure", other)).toMatchObject(asks);
+        expect(await call("9", "actions.configure", configure)).toMatchObject({ ok: true });
+        expect(await nightJobs(f)).toBe(1);
+      });
+    });
+
+    scenario("asks nobody when nobody could give what the Actions need", async (f) => {
+      ready(f);
+      f.unshare();
+      f.shareAll([{ id: "share", targetId: "garden", requirements: TWO, ops: ["service.*", "exec.run"] }]);
+      f.changed();
+      const store = { ...backup, secrets: ["photos"] };
+      const refused = await apply(f, { actions: { backup: store } });
+      expect(refused).toMatchObject({ ok: false, error: { code: "refused" } });
+      expect(f.requests()).toEqual([]);
+      const wrong = await apply(f, { actions: { backup: { title: "No command" } } });
+      expect(wrong).toMatchObject({ ok: false, error: { code: "invalid" } });
+    });
+  });
+
   scenario("new files: says first what it can reach, then the command and the files", async (f) => {
     ready(f);
     const asked = await publish(f);
@@ -9691,27 +10378,7 @@ describe("a terminal and other connections, for an hour", () => {
       expect(asked, JSON.stringify(asked)).toMatchObject(asks);
       const id = asked.askId!;
       await both(f, id);
-      const row = (await f.view("kim", id))!.rows.find((r) => r.actions.includes("verify"))!;
-      const verify = {
-        purpose: "access",
-        response: { requestId: id, rowId: row.id, nonce: row.nonce, action: "verify" },
-      };
-      const browser = await f.post("kim", "/api/identity/capabilities", JSON.stringify({ version: 1 }), {
-        origin,
-      });
-      const headers = { origin, cookie: browser.headers.get("set-cookie")!.split(";")[0]! };
-      const challenge = await f.post("kim", "/api/identity/challenge", JSON.stringify(verify), headers);
-      const { nonce } = await challenge.json<{ nonce: string }>();
-      const verified = await f.post(
-        "kim",
-        "/op/passkey/identity/respond",
-        JSON.stringify({ ...verify, nonce }),
-        {
-          ...headers,
-          "cf-access-jwt-assertion": await accessToken("step", { email: "kim@example.com" }),
-        },
-      );
-      expect(await verified.json()).toMatchObject({ accepted: true });
+      await kimVerifies(f, id);
       // Cloudflare renews the sign-in in between: a new token, and the same login.
       f.advance(1500);
       const first = await call(id);

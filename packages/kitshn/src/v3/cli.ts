@@ -30,7 +30,6 @@ import {
   type RunOnTarget,
   ASK_RECOVERY_LIMIT,
   DRIVERS,
-  EACH_ASKS,
 } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
@@ -620,7 +619,16 @@ async function deployComposeBundle(
       const running = isRecord(started) ? started["running"] : undefined;
       if (!isRecord(running)) {
         saysStopped(target.io, cardId, started);
-        return openBundleSession(target, cardId, bundle, started, sessionKey, env);
+        return openBundleSession(
+          target,
+          cardId,
+          bundle,
+          started,
+          sessionKey,
+          env,
+          "deploy.start",
+          Object.keys(actions).length > 0,
+        );
       }
       if (typeof running["jobId"] === "string") {
         target.io.err(`kitshn: this deploy of ${cardId} runs already. Its output from the start:`);
@@ -830,26 +838,6 @@ function serviceInput(
   };
 }
 
-/**
- * An Action that runs on the machine needs the right to run commands there outright. Without it, the service would go
- * live and the deploy would fail after everybody approved it, so this says it before anybody is asked. It answers what
- * the start gave where nobody has to approve it, else null.
- */
-async function actionsFirst(client: OpClient, app: App, op: string, input: { readonly cardId: string }) {
-  const onMachine = Object.entries(app.actions ?? {}).filter(([, action]) => action.kind !== "http");
-  if (onMachine.length === 0) return null;
-  const started = await client.call(op, input, { noAsk: true });
-  if (started.ok) return started.data;
-  if (!("error" in started) || started.error.message !== EACH_ASKS) return null;
-  const { cardId } = input;
-  const set = await client.call("actions.configure", { cardId, actions: app.actions }, { noAsk: true });
-  if (set.ok || !("error" in set) || set.error.code !== "refused") return null;
-  const names = onMachine.map(([name]) => name).join(", ");
-  return fail(
-    `Nobody was asked. Several people can approve this service, but not yet its Actions that run on the machine (${names}): ${set.error.message} Take them out of the recipe, or let somebody deploy who may run commands there without approvals.`,
-  );
-}
-
 async function deployService(
   target: remote.Remote,
   dir: string,
@@ -858,6 +846,18 @@ async function deployService(
 ) {
   const { client } = target;
   const { env, secretKeys, ...settings } = input;
+  // kitshn gives them to the card when the service is live.
+  const brings = app.actions === undefined ? {} : { actions: app.actions };
+  const start = (op: string, call: object) =>
+    callData(client, op, { ...call, ...brings }).catch((error: unknown) => {
+      // An older kitshn does not know a start that brings Actions, and says that the machine is offline.
+      if (app.actions !== undefined && error instanceof CliError && error.message.includes("is offline"))
+        return fail(
+          `${error.message} If the machine is online, this kitshn is older than the command line. Update kitshn first.`,
+        );
+      throw error;
+    });
+  let answer: unknown;
   let result: unknown;
   if (app.service?.source) {
     // Only the machine gets the values, and it would refuse after everybody approved.
@@ -874,9 +874,8 @@ async function deployService(
         envNames: Object.keys(env).sort(),
         key: sessionKey.thumbprint,
       };
-      const grant =
-        (await actionsFirst(client, app, "service.publish", call)) ??
-        (await callData(client, "service.publish", call));
+      const grant = await start("service.publish", call);
+      answer = grant;
       await openBundleSession(
         target,
         input.cardId,
@@ -885,21 +884,26 @@ async function deployService(
         sessionKey,
         { values: env, secretKeys: new Set(secretKeys) },
         "service.publish",
+        isRecord(grant) && grant["bringsActions"] === true,
       );
     });
     result = { started: true };
   } else {
-    result =
-      (await actionsFirst(client, app, "service.apply", input)) ??
-      (await callData(client, "service.apply", input));
+    answer = await start("service.apply", input);
+    result = answer;
   }
   if (app.actions !== undefined) {
     const { cardId } = input;
-    saysStopped(
-      target.io,
-      cardId,
-      await callData(client, "actions.configure", { cardId, actions: app.actions }),
-    );
+    const call = { cardId, actions: app.actions };
+    // An ordinary approval of the start does not cover them, so they ask by themselves.
+    if (!isRecord(answer) || answer["bringsActions"] !== true)
+      answer = await callData(client, "actions.configure", call).catch((error: unknown) => {
+        target.io.err(
+          `kitshn: ${cardId} is live, but its Actions are not set up yet. To finish: kitshn op actions.configure '${JSON.stringify(call)}'`,
+        );
+        throw error;
+      });
+    saysStopped(target.io, cardId, answer);
   }
   return result;
 }
@@ -929,6 +933,7 @@ async function openBundleSession(
   sessionKey: Awaited<ReturnType<typeof newSessionKey>>,
   env: AppEnv,
   op: "deploy.start" | "service.publish" = "deploy.start",
+  brings = false,
 ) {
   const grant = remote.grantOf(op, started);
   const machine = grant.placeId;
@@ -953,6 +958,26 @@ async function openBundleSession(
   }
   if (code !== 0)
     fail(`the deploy of ${cardId} failed (exit ${code}).${op === "deploy.start" ? TRY_AGAIN : ""}`);
+  if (brings) await untilHeard(target, cardId, grant.jobId);
+}
+
+/** How long a deploy waits until kitshn heard from the machine that the app is live. */
+const HEARD_MS = 10_000;
+/**
+ * The command line hears the end of a deploy from the machine. kitshn hears it by itself, and gives the card its Actions
+ * in the same step. So a deploy is over when kitshn says so too.
+ */
+async function untilHeard({ client, io }: remote.Remote, cardId: string, jobId: string) {
+  for (let waited = 0; waited < HEARD_MS; waited += 500) {
+    // It is a Job of its own, which needs no share. No answer is worth a request to somebody.
+    const job = await callData(client, "jobs.get", { cardId, jobId }, { noAsk: true }).catch(() => null);
+    // An older kitshn answers something else, or nothing.
+    if (!isRecord(job) || (job["state"] !== "running" && job["state"] !== "queued")) return;
+    await (io.sleep ?? remote.wait)(500);
+  }
+  io.err(
+    `kitshn: ${cardId} is live. Its machine did not tell kitshn yet, and its Actions change when it does.`,
+  );
 }
 
 const TRY_AGAIN = " Run the same command again to try it once more: it needs no new approval for 24 hours.";

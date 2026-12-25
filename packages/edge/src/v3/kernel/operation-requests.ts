@@ -50,7 +50,7 @@ import type { Found } from "../plugins/contract.ts";
 import { provenBy, type Basis } from "./passes.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { hasStart } from "./starts.ts";
-import { SERVICE_APPLY_OP, SERVICE_PUBLISH_OP, stoppedSince } from "./workload-placement.ts";
+import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
 import { lookOpens, openLooks } from "./looks.ts";
 import { standingRequests } from "./standing.ts";
 import { endRestart, oweRestart, restartOf, runState, type Run } from "./run-restarts.ts";
@@ -237,9 +237,10 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       const { spec, readers, app, lent = [] } = projection.review;
       if (!scope.checkK105(s.now()).ok || !spec.requirements.every((need) => exists(scope, need)))
         return null;
-      // A deploy that started goes on, whatever became of the app since.
+      // A deploy that started goes on, whatever became of the app since. So do the Actions that it brought.
       if (
         app &&
+        !saved?.stands &&
         appState(s.sql, scope.cards.get(app.cardId)) !== app.before &&
         !(bindsOf(op).untilStart && hasStart(s.sql, id))
       )
@@ -314,9 +315,6 @@ export type SeveralCall = Describing & {
 };
 type Asking = Asker &
   Partial<Pick<Caller, "ask">> & { noAsk?: boolean; repeats?: boolean; oidcRunAttempt?: string | null };
-
-/** What starts a service. As for a deploy, a newer one of the same app takes the place of the older request. */
-const SERVICE_STARTS: readonly string[] = [SERVICE_PUBLISH_OP, SERVICE_APPLY_OP];
 
 /** Whether combined approvals keep an open request of exactly this call. They answer it, whatever changed since. */
 export function severalWaits(hooks: OperationRequest, caller: Asking, call: SeveralCall): boolean {
@@ -562,7 +560,8 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
   const holds = (id: string, at = sessions.now(), goesOnPaused = false) => {
     const used = operationReference(sessions.sql, id);
     if (!used || used.ended || (used.until !== undefined && at >= used.until)) return false;
-    if (stoppedSince(sessions.sql, used)) return false;
+    // Its Actions go on, whatever became of the service that they came with.
+    if (!(used.stands && !hasStart(sessions.sql, id)) && stoppedSince(sessions.sql, used)) return false;
     return requestMaintenance(sessions, operationKernel({ ...hooks, goesOnPaused })).holds(id, at);
   };
   const looks = (

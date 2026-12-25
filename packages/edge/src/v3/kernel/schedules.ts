@@ -7,6 +7,7 @@
 // card and runs in the Worker itself (http-action.ts). Each row also keeps the health of its Action (`recordHealth`):
 // its last pass or failure, and the failures in a row that make it `failing`.
 import {
+  CAPABILITY_CONFIG_MAX_CHARS,
   EVERYONE_MEMBER_ID,
   canonicalJson,
   hidesKey,
@@ -62,6 +63,7 @@ import {
   runsAlone,
   standingBy,
   standingEnd,
+  whenOf,
   type ApprovedAction,
   type StandingEnd,
 } from "./standing.ts";
@@ -377,6 +379,40 @@ export function againAction(card: CardRef, name: string, memberId: MemberId, app
       `The Action ${name} has no schedule and no trigger, so it never runs by itself.`,
     );
   return stampActions({ [name]: action }, memberId, before, () => false, approval);
+}
+
+/** What the Actions of a card still do by themselves, for whoever stops its service. */
+export const stillStarts = (sql: SqlStorage, graph: Graph, card: Card): string[] =>
+  Object.entries(actionsOf(card)).flatMap(([name, action]) =>
+    runsAlone(action) && stillRuns(sql, graph, card, name, Date.now())
+      ? [
+          `Its Action "${name}" still runs by itself, ${whenOf(action)}. ${action.approval ? "End it" : "Change it"} on the card.`,
+        ]
+      : [],
+  );
+
+/** Refuses Actions that a card cannot hold, before anything starts. */
+export function checkSize(card: CardRef, actions: Actions, memberId: MemberId): void {
+  const all = stampActions(actions, memberId, actionsOf(card), () => false, crypto.randomUUID());
+  if (JSON.stringify(all).length > CAPABILITY_CONFIG_MAX_CHARS)
+    throw new PluginError(
+      "invalid",
+      `The Actions of ${card.id} are too large for its card, which holds ${CAPABILITY_CONFIG_MAX_CHARS} characters of them.`,
+    );
+}
+
+/** The Actions that a deploy changes, and what they need: what the caller lacks (`lacks`), and to set them up. */
+export function actionsOfDeploy(
+  graph: Graph,
+  card: Card,
+  actions: Actions,
+  caller: Parameters<typeof checkActions>[1],
+  reserved: ReservedTargets,
+) {
+  const lacks: Requirement[] = [];
+  checkActions(graph, caller, card, actions, Date.now(), reserved, lacks);
+  const configure: Requirement = { ...cardTarget(card.id), level: "control", op: CONFIGURE_OP };
+  return { changed: changedActions(graph, card, { actions }, caller.memberId), lacks, configure };
 }
 
 /** Whether an Action of the card still runs by itself, so nothing has to start it again. */

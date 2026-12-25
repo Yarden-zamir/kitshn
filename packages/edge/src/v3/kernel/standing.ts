@@ -4,6 +4,7 @@
 import {
   canonicalJson,
   evaluateRule,
+  scheduleWords,
   type CardId,
   type Graph,
   type MemberId,
@@ -16,6 +17,18 @@ import { operationReference, type Projection } from "./operation-references.ts";
 /** Whether something else than a person at a button starts it. Only such an Action rests on approvals. */
 export const runsAlone = ({ schedule, trigger }: RecipeAction) =>
   schedule !== undefined || trigger !== undefined;
+
+const TRIGGERS = {
+  login: "each time kitshn starts on the machine",
+  wake: "each time the machine connects again",
+  webhook: "each time somebody calls its address",
+};
+/** When it runs, in the words of a page. */
+export const whenOf = ({ schedule, trigger }: RecipeAction) =>
+  [
+    ...(schedule === undefined ? [] : [scheduleWords(schedule)]),
+    ...(trigger === undefined ? [] : [TRIGGERS[trigger]]),
+  ].join(", and ");
 
 /** Why it does not run any more. `by`: who pressed End. */
 export interface StandingEnd {

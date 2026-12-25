@@ -23,7 +23,13 @@ import {
 } from "./operation-requests.ts";
 import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
 import { previewCardId } from "./deploy.ts";
-import { teardownProblem, moveProblem, checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
+import {
+  SERVICE_STARTS,
+  teardownProblem,
+  moveProblem,
+  checkSiteMoves,
+  type CheckSiteFiles,
+} from "./workload-placement.ts";
 import { bindDrop, dropAudience, sameDrop } from "./site-drop.ts";
 import {
   endDayApprovals,
@@ -182,6 +188,7 @@ import {
   type Refusal,
   type WireRequirement,
   type AskNames,
+  machinePlace,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { BARE_PLUGIN_OPS } from "@kitshn/core/attest";
@@ -2059,11 +2066,21 @@ export const asksNobody = (op: string, caller: Pick<Caller, "oidcRunId">) =>
   notAsked(op) !== undefined && !(isLook(op) && caller.oidcRunId !== undefined);
 type Several = NonNullable<ReturnType<typeof severalOf>>;
 /** Whoever may ask one person keeps the ordinary request, with its own lines. */
-const withPage = (several: Several | null, page: Page | null | undefined): Several | null =>
+const withPage = (
+  several: Several | null,
+  page: Page | null | undefined,
+  /** Whether the people whom the caller can ask can give all of this. */
+  give: (needs: readonly Requirement[]) => boolean,
+  nameOfCard: (id: string) => string,
+): Several | null =>
   several &&
   ((call, rule) => {
     if (rule.verdict !== "refuse" || !page) return several(call, rule);
-    const { check, needs, ...shown } = page;
+    const { check, needs, adds, ...own } = page;
+    const said = call.inputs;
+    const shown = adds
+      ? { ...own, inputs: ((...by) => [...(said?.(...by) ?? []), ...adds(...by)]) satisfies Inputs }
+      : own;
     if (!needs) {
       const beforeAsk = (asks: boolean) => {
         call.beforeAsk?.(asks);
@@ -2073,9 +2090,18 @@ const withPage = (several: Several | null, page: Page | null | undefined): Sever
     }
     const requirements = [...call.requirements, ...needs];
     try {
-      const asked = several({ ...call, ...shown, requirements, beforeAsk: () => check?.() }, rule);
-      // Nobody may give what the caller lacks. The call without it says in its own words why it cannot run.
-      return asked ?? several(call, rule);
+      const asked = several({ ...call, ...shown, requirements, beforeAsk: check ?? call.beforeAsk }, rule);
+      if (asked || !give(call.requirements)) return asked;
+      // The operation knows what its caller may not see. A service leaves the right that is missing to the line below.
+      if (!SERVICE_STARTS.includes(call.op)) call.beforeAsk?.(true);
+      // Without its page nobody may be asked, because the page says what it can do and hides what is secret.
+      const missing = needs.find((need) => !give([...call.requirements, need]));
+      throw new OpFailure(
+        "refused",
+        missing
+          ? `Nobody was asked. The people who approve this cannot give what it also needs: ${missing.op} on ${nameOfCard(missing.targetId)}.`
+          : "Nobody was asked, because nobody can give all that this needs.",
+      );
     } catch (error) {
       if (!(error instanceof Unchanged)) throw error;
       return { kind: "ask", outcome: { result: { ok: true, data: error.data }, events: [] } };
@@ -2827,7 +2853,19 @@ async function runPrepared(
           name === SSH_SIGN_OP
             ? (_, rule) => (rule.verdict === "refuse" ? signsWithKey(caller, rawInput, plugins) : null)
             : !call.op.starts || deploy?.plan
-              ? withPage(severalOf(sql, name, graph, caller, plugins), combined?.page ?? forCaller)
+              ? withPage(
+                  severalOf(sql, name, graph, caller, plugins),
+                  combined?.page ?? forCaller,
+                  (needs) => plugins.combined?.("any")?.readers(caller.memberId, needs) != null,
+                  (id) => {
+                    const card = graph.cards.get(id as CardId);
+                    return card === undefined
+                      ? id
+                      : machinePlace(card) === card.id
+                        ? `the machine ${id}`
+                        : id;
+                  },
+                )
               : null,
         );
   if (gated.kind === "ask") return gated.outcome;

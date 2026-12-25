@@ -4,6 +4,7 @@
 import {
   addressText,
   command,
+  cronText,
   deciding,
   hiddenText,
   joined,
@@ -50,8 +51,9 @@ const whatRuns = (action: RecipeAction) =>
   isHttp(action)
     ? said`${action.method ?? "GET"} ${addressText(action.url ?? "")}`
     : command(action.run ?? [""]);
+/** In words. Details has the cron itself. */
 const startsAlone = ({ schedule, trigger }: RecipeAction) => [
-  ...(schedule === undefined ? [] : [said`on the schedule ${schedule} (UTC)`]),
+  ...(schedule === undefined ? [] : [cronText(schedule)]),
   ...(trigger === undefined ? [] : [STARTS[trigger]]),
 ];
 /** In their order: a later store wins a key, and with it whether the key is a secret (`injectStores`). */
@@ -100,6 +102,12 @@ const kindOf = (supervised: boolean): Kind<RecipeAction> => ({
         words: (action) => (startsAlone(action).length === 0 ? said`never` : said`${startsAlone(action)}`),
         says: said`It starts by itself`,
       },
+      part(
+        "detail",
+        ({ schedule = null }) => schedule,
+        (cron) => (cron === null ? null : said`${cron} (UTC)`),
+        said`Its schedule`,
+      ),
     ],
     // The part of the schedule says it.
     trigger: [],

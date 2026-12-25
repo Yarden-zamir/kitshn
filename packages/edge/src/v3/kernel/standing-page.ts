@@ -6,7 +6,6 @@ import {
   keyRefsOf,
   line,
   said,
-  scheduleWords,
   spanText,
   type AskLine,
   type AskNames,
@@ -17,22 +16,12 @@ import { HTTP_ACTION_TIMEOUT_MS, type RecipeAction } from "../../../../kitshn/sr
 import { valueKeys } from "../db/store.ts";
 import { coversNothing } from "./command-page.ts";
 import { removes } from "../plugins/action-shows.ts";
+import type { Inputs } from "./ask-names.ts";
 import type { Page } from "./service-page.ts";
-import { runsAlone } from "./standing.ts";
+import { runsAlone, whenOf } from "./standing.ts";
 import { keyStays, reachesAll } from "./terminal-page.ts";
 
 export type Actions = Readonly<Record<string, RecipeAction>>;
-
-const TRIGGERS = {
-  login: "each time kitshn starts on the machine",
-  wake: "each time the machine connects again",
-  webhook: "each time somebody calls its address",
-};
-const whenOf = ({ schedule, trigger }: RecipeAction) =>
-  [
-    ...(schedule === undefined ? [] : [scheduleWords(schedule)]),
-    ...(trigger === undefined ? [] : [TRIGGERS[trigger]]),
-  ].join(", and ");
 
 /** What nobody can know when they approve: the lines of the box "Each run can differ". */
 function differs(sql: SqlStorage, card: Card, action: RecipeAction, names: AskNames): AskLine[] {
@@ -78,6 +67,35 @@ function differs(sql: SqlStorage, card: Card, action: RecipeAction, names: AskNa
   ];
 }
 
+const onMachine = ({ kind, service }: RecipeAction) => kind !== "http" && service === undefined;
+const stays = (changed: Actions, names: AskNames, placeId: CardId | null, who: string) =>
+  Object.values(changed).some(onMachine)
+    ? line.final(`What a run does stays done. ${keyStays(who, names.card(placeId!).text)}`)
+    : line.final("What a run does stays done.");
+const ENDS = line.detail(
+  "It stops running by itself with End, with a change of it, with a Pause, or when a share that it rests on changes or ends, also one of somebody who approved it. A run that goes on then ends by itself, or with Stop under Jobs.",
+);
+/** The lines name the machine. This only keeps the page from promising that somebody can undo it. */
+export const RUNS_STAY = { lost: "What a run does stays done." } as const;
+/** What the ordinary lines about these Actions do not say, for whoever sees none of the runs. */
+export const standingLines =
+  (sql: SqlStorage, card: Card, placeId: CardId | null, changed: Actions, who: string) =>
+  (names: AskNames): AskLine[] => {
+    const alone = Object.entries(changed).filter(([, action]) => runsAlone(action));
+    return [
+      ...alone.map(([name, action]) =>
+        line.decides(
+          `"${name}" runs by itself, ${whenOf(action)}, as ${said`${who}`.text}. Nobody is asked again.`,
+        ),
+      ),
+      ...alone.flatMap(([name, action]) =>
+        differs(sql, card, action, names).map((each) => line.differs(`"${name}": ${each.text}`)),
+      ),
+      ...(Object.keys(changed).length === 0 ? [] : [stays(changed, names, placeId, who)]),
+      ...(alone.length === 0 ? [] : [ENDS]),
+    ];
+  };
+
 /** `changed`: the Actions that this call adds or changes. The others keep what they have. */
 export function standingPage(
   sql: SqlStorage,
@@ -92,40 +110,22 @@ export function standingPage(
   }: {
     readonly user: string | null;
     readonly who: string;
-    readonly lines: Page["inputs"];
+    readonly lines: Inputs;
     /** The Actions that this call takes away. */
     readonly gone: readonly string[];
   },
 ): Page & { readonly headline?: string } {
   const alone = Object.entries(changed).filter(([, action]) => runsAlone(action));
   const one = alone.length === 1 && Object.keys(changed).length === 1 ? alone[0]! : null;
-  const onMachine = ({ kind, service }: RecipeAction) => kind !== "http" && service === undefined;
   const reaches = (names: AskNames) => reachesAll(names.card(placeId!), user);
   const as = said`${who}`.text;
-  const stays = (names: AskNames) =>
-    Object.values(changed).some(onMachine)
-      ? [line.final(`What a run does stays done. ${keyStays(who, names.card(placeId!).text)}`)]
-      : [line.final("What a run does stays done.")];
-  const ends = line.detail(
-    "It stops running by itself with End, with a change of it, with a Pause, or when a share that it rests on changes or ends, also one of somebody who approved it. A run that goes on then ends by itself, or with Stop under Jobs.",
-  );
-  // The lines name the machine. This only keeps the page from promising that somebody can undo it.
-  const shared = { fields: [], restartsRun: true, found: { lost: "What a run does stays done." } } as const;
+  const shared = { fields: [], restartsRun: true, found: RUNS_STAY } as const;
   if (one === null)
     return {
       ...shared,
       inputs: (names, titled, sees) => [
         ...lines(names, titled, sees),
-        ...alone.map(([name, action]) =>
-          line.decides(
-            said`${name} runs by itself, `.text + `${whenOf(action)}, as ${as}. Nobody is asked again.`,
-          ),
-        ),
-        ...alone.flatMap(([name, action]) =>
-          differs(sql, card, action, names).map((each) => line.differs(said`${name}: `.text + each.text)),
-        ),
-        ...stays(names),
-        ...(alone.length > 0 ? [ends] : []),
+        ...standingLines(sql, card, placeId, changed, who)(names),
       ],
     };
   const [name, action] = one;
@@ -146,10 +146,9 @@ export function standingPage(
       ),
       ...(removal === null ? [] : [line.decides(removal)]),
       ...differs(sql, card, action, names),
-      ...stays(names),
-      ...(action.schedule === undefined ? [] : [line.detail(`Its schedule: ${action.schedule} (UTC)`)]),
+      stays(changed, names, placeId, who),
       ...lines(names, titled, sees).flatMap(({ text }) => (text === removal ? [] : [line.detail(text)])),
-      ends,
+      ENDS,
     ],
     command: () => {
       const row = (label: string, value: string | null | undefined) => (value ? [{ label, value }] : []);

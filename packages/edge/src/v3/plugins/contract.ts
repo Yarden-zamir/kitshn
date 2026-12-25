@@ -253,7 +253,15 @@ export interface Start {
    * the settings that this deploy just wrote. `actions`: what the card gets once the app runs. false: a newer deploy
    * took its place.
    */
-  attempt(next: { job: string; live: string | null; actions: string | null }, now: number): boolean;
+  attempt(
+    next: {
+      job: string;
+      live: string | null;
+      actions: string | null;
+      before: import("../kernel/schedules.ts").Actions;
+    },
+    now: number,
+  ): boolean;
   end(): void;
 }
 
