@@ -6127,3 +6127,45 @@ for (const timed of [false, true])
       expect((closes?.at ?? plan.expiresAt) - until).toBeLessThanOrEqual(0);
     },
   );
+
+describe("a service or a machine whose only share needs several approvals", () => {
+  const state = async (f: Fixture, who = "bot") => (await f.op(who, "state.read", {})).data;
+  const ids = (list: { id: string }[]) => list.map(({ id }) => id);
+  const access = async (f: Fixture, cardId: string) =>
+    (await f.op("bot", "state.access", { _passive: true, cardId })).data;
+
+  scenario("sees its Cards, as a person does on the map", async (f) => {
+    putRoom(f.sql, { id: "attic", name: "Attic", parentRoomId: null });
+    putCard(f.sql, card("hidden", { roomId: "attic" }));
+    f.changed();
+    const seen = await state(f);
+    expect(ids(seen.cards)).toEqual(expect.arrayContaining(["app", "api"]));
+    expect(ids(seen.cards)).not.toContain("hidden");
+    expect(ids(seen.rooms)).toEqual(["garden"]);
+    expect(seen.admin).toBe(false);
+    expect((await access(f, "app")).kind).not.toBe("unavailable");
+    expect((await access(f, "hidden")).kind).toBe("unavailable");
+    // To see a Card asks nobody, and opens nothing.
+    expect(f.requests()).toEqual([]);
+    expect(await f.op("bot", "jobs.list", { cardId: "app" })).toMatchObject(asks);
+  });
+  scenario("sees nothing after the share ended, or while combined approvals are off", async (f) => {
+    f.unshare();
+    f.changed();
+    expect((await state(f)).cards).toEqual([]);
+    f.share(TWO);
+    f.changed();
+    expect(ids((await state(f)).cards)).toContain("app");
+    putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
+    f.changed();
+    expect((await state(f)).cards).toEqual([]);
+  });
+  scenario("sees one approver, as with an ordinary share, and only that there is another", async (f) => {
+    const seen = await state(f);
+    expect(ids(seen.members)).toEqual(["all:signed-in", "bot", "jo"]);
+    expect(seen.rooms[0].wires[0].requirements).toMatchObject([
+      { memberId: "jo" },
+      { memberId: expect.stringMatching(/^:hidden/) },
+    ]);
+  });
+});
