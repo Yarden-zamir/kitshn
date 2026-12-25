@@ -171,6 +171,45 @@ async function slowLine(port: number, rate: number) {
   return line;
 }
 
+/** A way to `port` that loses each pong of the client, as a proxy could. */
+async function losesPongs(port: number) {
+  const way = { port: 0, lost: 0 };
+  const server = createServer((near) => {
+    const far = connectTcp(port, HOST);
+    far.on("error", () => near.destroy()).pipe(near);
+    let rest = Buffer.alloc(0);
+    let upgraded = false;
+    near.on("error", () => far.destroy());
+    near.on("end", () => far.end());
+    near.on("data", (bytes: Buffer) => {
+      rest = Buffer.concat([rest, bytes]);
+      if (!upgraded) {
+        const head = rest.indexOf("\r\n\r\n") + 4;
+        if (head < 4) return;
+        far.write(rest.subarray(0, head));
+        rest = rest.subarray(head);
+        upgraded = true;
+      }
+      // A frame of a client: two bytes, the longer lengths, the mask, the content.
+      while (rest.length >= 2) {
+        const short = rest[1]! & 127;
+        const header = 6 + (short === 126 ? 2 : short === 127 ? 8 : 0);
+        if (rest.length < header) return;
+        const length =
+          short === 126 ? rest.readUInt16BE(2) : short === 127 ? Number(rest.readBigUInt64BE(2)) : short;
+        if (rest.length < header + length) return;
+        if ((rest[0]! & 15) === 10) way.lost += 1;
+        else far.write(rest.subarray(0, header + length));
+        rest = rest.subarray(header + length);
+      }
+    });
+  }).listen(0, HOST);
+  await once(server, "listening");
+  onTestFinished(() => void server.close());
+  way.port = (server.address() as { port: number }).port;
+  return way;
+}
+
 const DEAD = "ws://127.0.0.1:1";
 async function open(grant: Parameters<typeof ClientSession.open>[0], socket: OpenSocket = webSocket) {
   return ClientSession.open(grant, await sessionKey(), { kind: "direct", headers: {} }, socket);
@@ -733,6 +772,21 @@ describe("a direct Session", () => {
       line.cut();
       expect(await said).toContain(`Its output is not complete: ${arrived} bytes arrived.`);
     }, 20_000);
+  });
+
+  it("ends at the exit code, not at the close, when no pong ever comes", async () => {
+    const here = await machine();
+    const way = await losesPongs(here.service.port);
+    const { local: _, ...grant } = here.grant({ tunnel: `ws://${HOST}:${way.port}` });
+    const session = await open(grant);
+    // Nobody reads yet, so the client does not close by itself. The machine still waits for the answer to its last ping.
+    await until(() => way.lost === 1, "the lost pong");
+    expect(here.server.size).toBe(1);
+    const began = performance.now();
+    expect(await hello(session)).toBe("hello 0");
+    expect(performance.now() - began).toBeLessThan(1000);
+    // The close of the client ends it, so no update waits for it.
+    await until(() => here.server.size === 0, "the end of the Session", 1000);
   });
 
   // Longer than the 20 s after which a silent direct route counts as gone.

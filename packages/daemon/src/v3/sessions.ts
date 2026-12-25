@@ -241,6 +241,7 @@ export class Session {
   }
 
   message(data: string | Uint8Array) {
+    const silent = this.#silent;
     this.heard();
     if (this.deps.authorized?.(this.jobId) === false)
       return this.close(SESSION_CLOSE.lease, "Machine policy expired.");
@@ -262,7 +263,11 @@ export class Session {
       return this.close(SESSION_CLOSE.protocol, errorText(error));
     }
     this.diagnostics?.frame(frame, false);
-    if (frame.channel === "keepalive") return;
+    if (frame.channel === "keepalive") {
+      // At the end only the last ping counts. A client whose pongs get lost on the way would keep the Session for ever.
+      if (this.#ending !== null) this.#silent = silent;
+      return;
+    }
     if (this.passthrough) return this.#kind?.frame(frame, data);
     if (frame.channel === "credit") {
       this.#sendCredit.set(frame.stream, this.#credit(frame.stream) + frame.bytes);
@@ -487,7 +492,8 @@ export class Session {
   /**
    * Closes the Session once the client has every frame before this. A socket that closes drops what is still on its way:
    * Bun after about 20 s, and each proxy in between by its own rule. So the close waits for the answer to a ping that goes
-   * last, which every WebSocket client sends by itself. A client that is gone ends it too (`#keep`).
+   * last, which every WebSocket client sends by itself. Without one it ends when the client closes, as each does at the
+   * `exit`, or after some keepalives (`#keep`).
    */
   end(reason: string) {
     if (this.#phase !== "open") return this.close(SESSION_CLOSE.ended, reason);

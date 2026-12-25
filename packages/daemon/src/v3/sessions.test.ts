@@ -1424,6 +1424,41 @@ describe("the session endpoint", () => {
     expect(closes).toEqual(["1000 the op ended"]);
   });
 
+  it("ends without the answer to the last ping, also when the client still sends keepalives", async () => {
+    const { jobs } = endpoint(() => new Error("unused"));
+    let tick = () => {};
+    const timers = vi.spyOn(globalThis, "setInterval").mockImplementation(((run: () => void) => {
+      tick = run;
+      return 0;
+    }) as never);
+    onTestFinished(() => timers.mockRestore());
+    const closes: string[] = [];
+    let pings = 0;
+    const socket = {
+      data: { passId: PASS },
+      sendText: () => 1,
+      getBufferedAmount: () => 0,
+      sendBinary: () => 1,
+      ping: () => ++pings,
+      close: (code: number, reason: string) => closes.push(`${code} ${reason}`),
+    } as unknown as ConstructorParameters<typeof Session>[0];
+    const spec = { kind: "op", op: "demo.tail", cardId: C("app"), caller: owner, input: {} } as const;
+    const redeem = async () => ({ jobId: J("no-pong"), spec });
+    const deps = { jobs, host: new PluginHost([demo]), home: tempFolder(), log: () => {}, redeem };
+    const session = new Session(socket, deps, () => {});
+    const proof = { passId: PASS, jobId: "j", placeId: "m1", nonce: session.nonce };
+    session.message(JSON.stringify(await proveSession(await newSessionKey(), proof)));
+    await until(() => pings === 1, "the end of the op");
+    const alive = () => session.message(encodeFrame({ channel: "keepalive", stream: 0 }));
+    for (let i = 0; i < 2; i++) (tick(), alive());
+    // Credit is for bytes that arrived, so the line still carries the rest.
+    session.message(encodeFrame({ channel: "credit", stream: 0, bytes: 5 }));
+    for (let i = 0; i < 3; i++) (tick(), alive());
+    expect(closes).toEqual([]);
+    tick();
+    expect(closes).toEqual(["1000 the client went silent"]);
+  });
+
   it("fails the Job of an op whose connection breaks as the op starts", async () => {
     const { jobs, reports } = endpoint(() => new Error("unused"));
     let gone = 0;
