@@ -33,7 +33,10 @@ export type EdgeDriverKind = (typeof DRIVERS)[WorkloadDriver]["edge"][number];
 
 export const PLACE_PROVIDERS = ["exec", "beam", "ssh-agent"] as const;
 
-export function resourceLogs(card: HasCapabilities) {
+/** What kitshn knows about the driver of the card, or null for no workload and for a driver of a later version. */
+export function driverOf(card: HasCapabilities) {
   const driver = workloadDriver(card);
-  return driver === null ? null : DRIVERS[driver].logs;
+  return driver === null || driver === "unknown" ? null : DRIVERS[driver];
 }
+
+export const resourceLogs = (card: HasCapabilities) => driverOf(card)?.logs ?? null;

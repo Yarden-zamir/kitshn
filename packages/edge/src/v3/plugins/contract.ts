@@ -135,7 +135,7 @@ export function readWorkload<T>(
   const card = cards.get(id);
   if (card === null) throw missing(id);
   const driver = workloadDriver(card);
-  if (driver === null || !drivers.includes(driver))
+  if (!drivers.some((each) => each === driver))
     throw new PluginError(
       "invalid",
       `Card ${id} is ${driver === null ? "no workload" : `a ${driver} workload`}, not a ${drivers.join(" or ")} workload.`,

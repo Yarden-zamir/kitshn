@@ -914,7 +914,8 @@ export async function reconcileCloudflare(input: {
     scriptOwners: (script: string) =>
       sqlWorkerScriptOwners(sql)(script).filter((id) => {
         const card = graph.cards.get(id);
-        return card === undefined || workloadDriver(card) === "cf-worker";
+        // Also where a later version runs something that this one does not know.
+        return card === undefined || ["cf-worker", "unknown"].includes(workloadDriver(card) ?? "");
       }),
     takeovers,
     pauseMode: () => pauseModeOf(sql),

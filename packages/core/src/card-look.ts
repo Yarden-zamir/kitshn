@@ -42,7 +42,7 @@ export function cardLook(card: HasCapabilities): CardLook {
   if (hasCapability(card, "place")) return "place";
   const driver = workloadDriver(card);
   if (driver === "site" && siteFile(card) !== null) return "file";
-  if (driver !== null) return driver;
+  if (driver !== null && driver !== "unknown") return driver;
   if (hasCapability(card, "proxy")) return "proxy";
   if (hasCapability(card, "repo")) return "repo";
   if (hasCapability(card, "zone")) return "zone";
