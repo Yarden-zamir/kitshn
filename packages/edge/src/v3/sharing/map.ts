@@ -1,4 +1,5 @@
 import {
+  KITSHN_ROOM_ID,
   buildGraph,
   callerLeaves,
   inheritanceChain,
@@ -11,8 +12,11 @@ import {
   INITIAL_VERIFICATION_AGE_MS,
   externalProjection,
   normalizeWireRequirements,
+  unseenApprover,
   type MemberId,
+  type PolicyWire,
   type Wire,
+  type WireRequirement,
 } from "@kitshn/core";
 import { type identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { visibleDescendants } from "../kernel/descendants.ts";
@@ -83,7 +87,28 @@ export function policyMap(snapshot: Snapshot, member: MemberId, now: number, inp
     snapshot.trust.defaultAgeMs === INITIAL_VERIFICATION_AGE_MS &&
     !sources.some((wire) => "requirements" in wire) &&
     holdsTopRoom(authority, member, "member.set", now);
-  const conditions = (id: Wire["id"]) => (ids.has(id) ? (details.get(id) ?? {}) : {});
+  // An owner may name everybody by their ID, also one whose share needs approvals.
+  const names = new Set(visible.members.map(({ id }) => id));
+  const owns = visible.wires.some(
+    (w) =>
+      w.targetId === KITSHN_ROOM_ID &&
+      w.level === "control" &&
+      w.ops === null &&
+      isActive(w, now) &&
+      leaves.some((id) => leavesOf(display, w.who).has(id)),
+  );
+  const hides = !admin && !owns;
+  /** Nobody can save such rows: the review refuses an approver whom the person does not see. */
+  const redacted = (rows: readonly WireRequirement[]) =>
+    rows.map((row, n) =>
+      hides && row.kind === "approval" && !names.has(row.memberId)
+        ? { ...row, memberId: unseenApprover(n) }
+        : row,
+    );
+  const conditions = (id: Wire["id"]) => {
+    const all = ids.has(id) ? details.get(id) : undefined;
+    return all ? { ...all, requirements: redacted(all.requirements) } : {};
+  };
   return {
     canReview,
     canEdit: Object.values(reviewTargets).some((targets) => targets.size > 0),
@@ -94,7 +119,13 @@ export function policyMap(snapshot: Snapshot, member: MemberId, now: number, inp
     display,
     admin,
     visible,
-    sources: sources.filter((w) => ids.has(w.id)),
+    sources: sources
+      .filter((w) => ids.has(w.id))
+      .map((w) =>
+        "requirements" in w
+          ? ({ ...w, requirements: redacted(normalizeWireRequirements(w)) } as PolicyWire)
+          : w,
+      ),
   };
 }
 export type PolicyMap = ReturnType<typeof policyMap>;
