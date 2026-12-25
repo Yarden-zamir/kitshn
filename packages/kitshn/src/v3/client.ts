@@ -178,7 +178,14 @@ export function opClient(
   /** Makes a login of kitshn from one that is from before combined approvals. False: there is nothing to make. */
   renew?: () => Promise<boolean>,
 ): OpClient {
-  async function call(name: string, input: unknown, own: CallOptions = {}): Promise<OpAnswer> {
+  const call = (name: string, input: unknown, own?: CallOptions) => attempt(name, input, own);
+  /** `renewed`: the second try of a call, with a new login. There is no third one. */
+  async function attempt(
+    name: string,
+    input: unknown,
+    own: CallOptions = {},
+    renewed = false,
+  ): Promise<OpAnswer> {
     const options = { ...defaults, ...own };
     const authHeaders = await callHeaders(
       headers,
@@ -239,8 +246,8 @@ export function opClient(
           ...(parent ? { headers: { ...init.headers, "x-kitshn-request-parent": parent } } : {}),
         }).catch(transportFailure);
         const again = async () =>
-          !personal && !service && !oidc && !options.passkey && (await renew?.())
-            ? call(name, input, { ...own, requestId })
+          !renewed && !personal && !service && !oidc && !options.passkey && (await renew?.())
+            ? attempt(name, input, { ...own, requestId }, true)
             : null;
         // Only the refusal of a login from before says so. Nothing happened, so the same call goes once more.
         if (response.status === 403 && response.headers.get("Kitshn-Identity") === "on") {

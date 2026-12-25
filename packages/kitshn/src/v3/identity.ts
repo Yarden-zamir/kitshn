@@ -138,7 +138,7 @@ const decodeInbox = Schema.decodeUnknownSync(Inbox);
 // One command owns a snapshot. Even an exact retry must stop if another login replaced it.
 export function identityClient(origin: string, store: LoginStore, fetcher: Fetch, io: CliIo, quiet = false) {
   let pinned: LoginTokens | undefined;
-  let renewed = false;
+  let renewing: Promise<boolean> | undefined;
   async function current() {
     const tokens = await loginTokens(store, origin);
     pinned ??= tokens;
@@ -155,14 +155,24 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
   }
   /**
    * A login from before combined approvals gets what `kitshn login` would give it now: a login of kitshn, for the same
-   * sign-in at Cloudflare, which still counts. It proves nothing more, and no passkey. Once for a command, so a call
-   * never goes out a third time.
+   * sign-in at Cloudflare, which still counts. It proves nothing more, and no passkey. Calls that meet the old login at
+   * the same time wait for one renewal. One that failed can be tried again by a later call.
    */
-  async function renew() {
-    if (renewed || !pinned || pinned.identity) return false;
-    renewed = true;
+  function renew(): Promise<boolean> {
+    return (renewing ??= makeLogin().then(
+      (made) => {
+        if (!made) renewing = undefined;
+        return made;
+      },
+      (error: unknown) => {
+        renewing = undefined;
+        throw error;
+      },
+    ));
+  }
+  async function makeLogin() {
     if (!(await current())) {
-      const { kitshn } = pinned;
+      const { kitshn } = pinned ?? invalid();
       const identity = await connectIdentity(origin, kitshn, fetcher, store).catch((error: unknown) => {
         if (!(error instanceof IdentityRefusal)) throw error;
         throw new SignedOutError("Your login is from before combined approvals. Run kitshn login.");
@@ -170,7 +180,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
       if (!identity) return false;
       // The login that another command saved first wins.
       if (!(await current())) {
-        pinned = { ...pinned, identity };
+        pinned = { ...(pinned ?? invalid()), identity };
         await store.write(origin, pinned);
       }
     }

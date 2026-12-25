@@ -228,6 +228,66 @@ describe("a login from before combined approvals", () => {
     expect(f.saved()).toEqual(before);
   });
 
+  it("renews once for two calls at the same time, and both go on", async () => {
+    const calls: string[] = [];
+    let saved: LoginTokens = before;
+    let writes = 0;
+    const says: string[] = [];
+    const store = {
+      read: async () => saved,
+      write: async (_: string, next: LoginTokens) => ((saved = next), writes++, "memory"),
+    };
+    const reached = Promise.withResolvers<void>();
+    const fetcher = async (url: URL, init: RequestInit) => {
+      const handle = new Headers(init.headers).get("Kitshn-Login");
+      calls.push(url.pathname + (handle ? " again" : ""));
+      if (url.pathname === capabilities) return login();
+      if (handle) return done();
+      // Both meet the old login, and the second refusal comes when the new login is there already.
+      const first = calls.filter((path) => !path.endsWith("again") && path !== capabilities).length === 1;
+      if (!first) await reached.promise;
+      return old();
+    };
+    const io = { err: (text: string) => says.push(text) } as unknown as CliIo;
+    const client = identityClient(origin, store, fetcher, io);
+    const ops = opClient(origin, client.credentials, fetcher, {}, client.wait, client.renew);
+    const one = ops.call("room.rename", { name: "One" });
+    const two = ops.call("room.rename", { name: "Two" });
+    expect(await one).toMatchObject({ ok: true });
+    reached.resolve();
+    expect(await two).toMatchObject({ ok: true });
+    const three = [ops.call("room.rename", { name: "Three" }), ops.call("room.rename", { name: "Four" })];
+    for (const answer of await Promise.all(three)) expect(answer).toMatchObject({ ok: true });
+    expect(calls.filter((path) => path === capabilities)).toHaveLength(1);
+    expect(calls.filter((path) => path === "/op/room.rename")).toHaveLength(2);
+    expect([writes, says]).toEqual([1, ["kitshn renewed your login."]]);
+  });
+
+  it("both calls wait for a renewal that still runs", async () => {
+    let saved: LoginTokens = before;
+    const store = {
+      read: async () => saved,
+      write: async (_: string, next: LoginTokens) => ((saved = next), "m"),
+    };
+    const gate = Promise.withResolvers<void>();
+    let logins = 0;
+    const fetcher = async (url: URL, init: RequestInit) => {
+      if (url.pathname === capabilities) {
+        logins++;
+        await gate.promise;
+        return login();
+      }
+      return new Headers(init.headers).has("Kitshn-Login") ? done() : old();
+    };
+    const client = identityClient(origin, store, fetcher, { err: () => {} } as unknown as CliIo);
+    const ops = opClient(origin, client.credentials, fetcher, {}, client.wait, client.renew);
+    const both = [ops.call("room.rename", { name: "One" }), ops.call("room.rename", { name: "Two" })];
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    gate.resolve();
+    for (const answer of await Promise.all(both)) expect(answer).toMatchObject({ ok: true });
+    expect(logins).toBe(1);
+  });
+
   it("asks for kitshn login where the old one no longer counts", async () => {
     const f = fixture(old, refusedAs({}));
     f.save(before);
