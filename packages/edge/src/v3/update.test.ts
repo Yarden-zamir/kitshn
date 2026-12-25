@@ -203,7 +203,7 @@ const path = (program: string) =>
   spawnSync("sh", ["-c", "command -v " + program], { encoding: "utf8" }).stdout.trim();
 const CURL = `#!/bin/sh
 # The real curl, with each https address on the local port.
-start=$(cat "$CLOCK") limit=none visit="" last="" url=""
+start=$(cat "$CLOCK") limit=none visit="" page="" last="" url=""
 for arg do
   shift
   [ "$last" != --max-time ] || limit=$arg
@@ -213,6 +213,7 @@ for arg do
     url=$arg
     arg="http://127.0.0.1:$PORT/\${arg#https://}" ;;
   "%{http_code} "*) visit=1 ;;
+  */page[0-9]*) page=\${arg##*/page} ;;
   esac
   set -- "$@" "$arg"
 done
@@ -224,10 +225,13 @@ code=$?
 case "$out" in
 "${SILENT} "*) exit 0 ;;
 "${HANGS} "*)
-  # It takes all the time that it has, and 0 is no limit. The others of its group start in the meantime.
-  /bin/sleep 1
-  echo $((start + (limit > 0 ? limit : 1000))) >"$CLOCK.$$"
-  mv "$CLOCK.$$" "$CLOCK"
+  # It takes all the time that it has, and 0 is no limit. The 20 of a group start at once, also when this computer is
+  # slow: whoever comes first notes for all of them when that was.
+  group="$CLOCK.$PPID.$(((page - 1) / 20))"
+  echo "$start" >"$CLOCK.$$"
+  ln "$CLOCK.$$" "$group" 2>/dev/null || start=$(cat "$group")
+  echo $((start + (limit > 0 ? limit : 1000))) >"$CLOCK.$$.end"
+  mv "$CLOCK.$$.end" "$CLOCK"
   out="000 \${out#* }" code=28 ;;
 esac
 printf '%s\\n' "$out"
