@@ -111,6 +111,19 @@ export interface StandingNeeds {
   readonly needs: readonly Requirement[];
 }
 
+/** One more of them. It ends with the request, also when that is over already. */
+export function standsAlso(sql: SqlStorage, id: string, { name, needs }: StandingNeeds): void {
+  const stands = projectionOf(sql, id)?.stands ?? [];
+  if (stands.some((each) => each.name === name)) return;
+  write(sql, id, "$.stands", [...stands, { name, needs: needs.map((need) => canonicalJson(need)) }]);
+}
+/** All that the people of a request approved, for whatever it is about. */
+export const requestNeeds = (sql: SqlStorage, id: string): ReadonlySet<string> =>
+  new Set((projectionOf(sql, id)?.review.spec.requirements ?? []).map((need) => canonicalJson(need)));
+/** Whether somebody ended this one on purpose. A Pause or a lost share says nothing about what comes next. */
+export const endedByHand = (sql: SqlStorage, id: string, name: string) =>
+  standingEnd(sql, id, name)?.why === "end";
+
 /** How many events waited when it ended. The card says it. */
 export function countDropped(sql: SqlStorage, id: string, name: string, dropped: number): void {
   const stands = projectionOf(sql, id)?.stands;

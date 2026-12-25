@@ -110,7 +110,7 @@ import { gitCred } from "./git-cred.ts";
 import { mcpStdio } from "./mcp-stdio.ts";
 import { syncRun } from "./sync-run.ts";
 import { fallbackProblems } from "./fallback-workflow.ts";
-import { syncSubscriptions } from "./subscription-sync.ts";
+import { broughtBy, syncSubscriptions, type RecipeId } from "./subscription-sync.ts";
 import { toolArguments, toolCall, toolDescriptors, toolList, type McpTarget } from "./tool.ts";
 import { send } from "./send.ts";
 import { clip, paste, systemClipboard } from "./clip.ts";
@@ -585,7 +585,7 @@ async function deployComposeBundle(
   hostnames: readonly string[],
   env: AppEnv,
   dump: { readonly service: string; readonly command: readonly string[] } | null,
-  actions: NonNullable<App["actions"]>,
+  brings: { readonly actions: NonNullable<App["actions"]> } & ReturnType<typeof broughtBy>,
   previewLimits: PreviewLimitsField,
   commit: string | undefined,
 ): Promise<string[]> {
@@ -610,7 +610,7 @@ async function deployComposeBundle(
         envNames: Object.keys(env.values).sort(),
         ...releaseFields(compose, commit),
       },
-      actions,
+      ...brings,
       ...composeAccessFields(compose),
       ...previewLimits,
     };
@@ -627,7 +627,7 @@ async function deployComposeBundle(
           sessionKey,
           env,
           "deploy.start",
-          Object.keys(actions).length > 0,
+          Object.keys(brings.actions).length > 0 || brings.subscriptions !== undefined,
         );
       }
       if (typeof running["jobId"] === "string") {
@@ -790,6 +790,7 @@ async function apply(
         dir,
         app,
         serviceInput(app.service!, { cardId, key, environment: "prod", env }),
+        {},
       );
       io.out(`${appLabel}: running \`${app.service!.command.join(" ")}\` on ${place.name}`);
     } else {
@@ -843,15 +844,16 @@ async function deployService(
   dir: string,
   app: App,
   input: ReturnType<typeof serviceInput>,
+  events: ReturnType<typeof broughtBy>,
 ) {
   const { client } = target;
   const { env, secretKeys, ...settings } = input;
   // kitshn gives them to the card when the service is live.
-  const brings = app.actions === undefined ? {} : { actions: app.actions };
+  const brings = { ...(app.actions === undefined ? {} : { actions: app.actions }), ...events };
   const start = (op: string, call: object) =>
     callData(client, op, { ...call, ...brings }).catch((error: unknown) => {
-      // An older kitshn does not know a start that brings Actions, and says that the machine is offline.
-      if (app.actions !== undefined && error instanceof CliError && error.message.includes("is offline"))
+      // An older kitshn does not know a start that brings anything, and says that the machine is offline.
+      if (Object.keys(brings).length > 0 && error instanceof CliError && error.message.includes("is offline"))
         return fail(
           `${error.message} If the machine is online, this kitshn is older than the command line. Update kitshn first.`,
         );
@@ -884,7 +886,7 @@ async function deployService(
         sessionKey,
         { values: env, secretKeys: new Set(secretKeys) },
         "service.publish",
-        isRecord(grant) && grant["bringsActions"] === true,
+        (isRecord(grant) && grant["bringsActions"] === true) || events.subscriptions !== undefined,
       );
     });
     result = { started: true };
@@ -976,7 +978,7 @@ async function untilHeard({ client, io }: remote.Remote, cardId: string, jobId: 
     await (io.sleep ?? remote.wait)(500);
   }
   io.err(
-    `kitshn: ${cardId} is live. Its machine did not tell kitshn yet, and its Actions change when it does.`,
+    `kitshn: ${cardId} is live. Its machine did not tell kitshn yet, and its Actions and functions change when it does.`,
   );
 }
 
@@ -1264,6 +1266,7 @@ async function deployApp(
   deployParams: DeployParams,
   artifact: Artifact | null,
   deployedCards: ReadonlyMap<string, string>,
+  recipe: RecipeId,
 ): Promise<{ readonly cardId: string; readonly prodCardId: string; readonly lines: string[] } | null> {
   const { client, io } = target;
   const field = pluginFieldOf(app);
@@ -1358,6 +1361,8 @@ async function deployApp(
     targetCardId = ensured.cardId;
   }
 
+  /** The subscriptions of this app. Only a production deploy changes them. */
+  const events = preview ? {} : broughtBy(app, { appCard: prodCardId, machine: null }, recipe, io.env);
   switch (field) {
     case "compose": {
       const compose = app.compose!;
@@ -1382,7 +1387,7 @@ async function deployApp(
           hostnames,
           env,
           dump,
-          actions,
+          { actions, ...events },
           previewLimits,
           commit,
         ),
@@ -1616,6 +1621,7 @@ async function deployApp(
         dir,
         app,
         serviceInput(app.service!, { cardId: targetCardId, key, environment, env }),
+        events,
       );
       return done([`${app.service!.command.join(" ")}`, JSON.stringify(status)]);
     }
@@ -1701,6 +1707,7 @@ async function deploy(
           only,
           gh.eventName === "pull_request" || closing,
         ),
+        { source: loaded.source, revision: commitOf(dir, io.env) },
       );
       if (deployed !== null) {
         cards[key] = deployed.prodCardId;

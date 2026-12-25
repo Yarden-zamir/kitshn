@@ -55,6 +55,12 @@ const problem = (
   permanent,
 });
 
+/** What the queue notes of a call before kitshn knows where it goes. */
+function waitingFor(graph: Graph, { target }: HookConfig) {
+  const card = target.kind === "card" ? graph.cards.get(target.cardId as CardId) : undefined;
+  return { targetCard: card?.id ?? null, targetPlace: card?.placeId ?? null, turnstileSecret: null };
+}
+
 /** The hostname of a card's own address, lowercase, or null. */
 function hostOf(graph: Graph, cardId: CardId): string | null {
   const card = graph.cards.get(cardId);
@@ -99,7 +105,11 @@ export async function resolveHook(
   const approved =
     hook.approval === undefined ? undefined : deps.approved(hook.approval, standingKey(hookName));
   if (approved === null)
-    return problem(503, "approvals", `kitshn cannot check the approvals of the hook ${hookName} now.`, false);
+    return {
+      ...problem(503, "approvals", `kitshn cannot check the approvals of the hook ${hookName} now.`, false),
+      // A new call waits in the queue. Only Turnstile needs a key right away, and that rests on the approvals too.
+      ...(withTurnstile && hook.turnstile ? {} : { held: waitingFor(graph, hook) }),
+    };
   if (approved?.stands === false)
     return problem(403, "refused", `The approvals of the hook ${hookName} ended.`, true);
   const may = (need: Requirement) => entryCovers(graph, grantor, [need], now, approved?.needs);

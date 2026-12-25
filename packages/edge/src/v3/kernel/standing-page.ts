@@ -73,6 +73,18 @@ const stays = (changed: Actions, names: AskNames, placeId: CardId | null, who: s
 const ENDS = line.detail(
   "It stops running by itself with End, with a change of it, with a Pause, or when a share that it rests on changes or ends, also one of somebody who approved it. A run that goes on then ends by itself, or with Stop under Jobs.",
 );
+/** Every share of a request counts for all that runs on it, also the one of the app in a deploy. */
+export const endsTogether = (...what: readonly (string | false | null | undefined)[]): AskLine[] => {
+  const all = what.filter((each) => typeof each === "string");
+  return all.length === 0
+    ? []
+    : [
+        line.detail(
+          `When a share that anything in this request rests on changes or ends, all of it stops running by itself: ${new Intl.ListFormat("en").format(all)}.`,
+        ),
+      ];
+};
+export const actionsAlone = (changed: Actions) => Object.values(changed).some(runsAlone) && "the Actions";
 /** The lines name the machine. This only keeps the page from promising that somebody can undo it. */
 export const RUNS_STAY = { lost: "What a run does stays done." } as const;
 /** What the ordinary lines about these Actions do not say, for whoever sees none of the runs. */
@@ -124,6 +136,7 @@ export function standingPage(
       inputs: (names, titled, sees) => [
         ...lines(names, titled, sees),
         ...standingLines(sql, card, placeId, changed, who)(names),
+        ...endsTogether(alone.length > 1 && "the Actions"),
       ],
     };
   const [name, action] = one;

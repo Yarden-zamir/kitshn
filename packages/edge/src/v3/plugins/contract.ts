@@ -259,6 +259,8 @@ export interface Start {
       live: string | null;
       actions: string | null;
       before: import("../kernel/schedules.ts").Actions;
+      ended: readonly string[];
+      events?: readonly import("../kernel/brought-events.ts").BroughtEvent[];
     },
     now: number,
   ): boolean;

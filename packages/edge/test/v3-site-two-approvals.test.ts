@@ -1764,6 +1764,789 @@ describe("a Compose app under a share that needs two approvals", () => {
       });
     });
 
+    describe("and functions that events start", () => {
+      const A = "a".repeat(40);
+      const B = "b".repeat(40);
+      const fn = (name: string, revision = A, more: object = {}) => ({
+        on: "site.submitted",
+        where: { subject: "form" },
+        runOn: "studio",
+        handler: { kind: "recipe", repo: "app", export: name, revision },
+        recipe: { source: "acme/shop", name },
+        ...more,
+      });
+      const prepared = (f: Fixture) => {
+        ready(f);
+        machineOf(f);
+        vi.spyOn(ConnectBridge.prototype, "takesRuns").mockReturnValue(true);
+        const site = { workload: { driver: "site" } };
+        putCard(f.sql, card("form", { roomId: "garden", capabilities: site as never }));
+        const repo = { owner: "acme", name: "shop", slug: "shop", repoId: "777", defaultBranch: "main" };
+        const workload = { driver: "compose", hostname: "app.example.com" };
+        const app = { roomId: "garden", placeId: "box", capabilities: { workload, repo } };
+        putCard(f.sql, card("app", app as never));
+        f.restart();
+        f.changed();
+      };
+      const send = (f: Fixture, specs: readonly object[], actions: object = {}, digest = "a") =>
+        f.deployApp(digest, {}, { actions, subscriptions: { source: "acme/shop", specs } });
+      const deployed = async (f: Fixture, specs: readonly object[], actions: object = {}, digest = "a") => {
+        const asked = await send(f, specs, actions, digest);
+        expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+        await both(f, asked.askId);
+        const done = await send(f, specs, actions, digest);
+        expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+        return { request: asked.askId!, data: done.data };
+      };
+      const all = async (f: Fixture) => (await f.op("bot", "subscriptions.list", {})).data.subscriptions;
+      const seen = async (f: Fixture) =>
+        Object.fromEntries(
+          (await all(f)).map(({ spec, approval }: any) => [
+            spec.recipe.name,
+            [spec.handler.revision?.slice(0, 1), approval?.request, approval?.ended?.why ?? null],
+          ]),
+        );
+      /** What `kitshn deploy` does afterwards. */
+      const compares = async (f: Fixture, specs: readonly object[]) =>
+        f.op("bot", "subscriptions.replace", {
+          source: "acme/shop",
+          expected: (await all(f)).map(({ id, version }: any) => ({ id, version })),
+          keep: [],
+          specs,
+        });
+
+      scenario("one request covers the app, its Actions and its functions", async (f) => {
+        prepared(f);
+        const specs = [fn("welcome"), fn("tidy", A, { on: "place.wake", where: { subject: "box" } })];
+        const { request, data } = await deployed(f, specs, { backup });
+        const { lines } = (await f.view("jo", request))!.decision!;
+        const texts = lines.map(({ text }) => text);
+        expect(texts).toContain('"welcome" when somebody adds a row to form');
+        expect(texts.join()).toContain("The 2 functions here run directly on box, not in a container.");
+        expect(texts).toContain("The 2 functions here belong to the recipe of app, from commit aaaaaaa.");
+        expect(texts.join()).toContain('"backup" runs by itself');
+        // Nothing changes before the app is live.
+        expect(await all(f)).toEqual([]);
+        await lands(f, data);
+        expect(await seen(f)).toEqual({ welcome: ["a", request, null], tidy: ["a", request, null] });
+        expect(await approvalOf(f)).toMatchObject({ request, ended: null });
+        expect(await compares(f, specs)).toMatchObject({ ok: true, data: { changed: 0 } });
+        expect(f.requests()).toEqual(["consumed"]);
+        f.hears({ id: "w1", type: "place.wake", subject: "box", data: { placeId: "box" } });
+        const claimed = await f.as({ verifier: "place", externalId: "box" }, "deliveries.claim", {
+          pinnedRecipes: true,
+        });
+        expect(claimed.data.delivery).toMatchObject({ handler: { revision: A } });
+      });
+
+      scenario("the page says that the whole request ends together, and it does", async (f) => {
+        prepared(f);
+        const { request, data } = await deployed(f, [fn("welcome")], { backup });
+        const said = (await f.view("jo", request))!.decision!.lines.map(({ text }) => text);
+        const together = said.filter((text) => text.includes("stops running by itself:"));
+        expect(together).toEqual([
+          "When a share that anything in this request rests on changes or ends, all of it stops running by itself: the functions and the Actions.",
+        ]);
+        expect(said.join()).not.toContain("all of them end together");
+        await lands(f, data);
+        f.unshare();
+        f.changed();
+        expect((await seen(f))["welcome"]).toEqual(["a", request, "share"]);
+        expect(await approvalOf(f)).toMatchObject({ request, ended: { why: "share" } });
+      });
+
+      scenario('a machine that joined a label is no part of "only its code is new"', async (f) => {
+        prepared(f);
+        putMember(f.sql, {
+          kind: "set",
+          id: "builders",
+          source: "manual",
+          body: { name: "Builders" },
+        } as never);
+        addMemberEdge(f.sql, "builders", "studio");
+        f.changed();
+        const group = { runOn: "builders" };
+        await lands(f, (await deployed(f, [fn("welcome", A, group)])).data);
+        const first = async (revision: string, digest: string) => {
+          const asked = await send(f, [fn("welcome", revision, group)], {}, digest);
+          return (await f.view("jo", asked.askId!))!
+            .decision!.lines.map(({ text }) => text)
+            .find((text) => text.includes("code is new"));
+        };
+        expect(await first(B, "b")).toBe('"welcome": only its code is new.');
+        const key = { kind: "public", publicKey: "x", fingerprint: "y" };
+        const place = { machine: { clientId: "den.access", key } } as JsonObject;
+        putCard(f.sql, card("den", { roomId: "shed", capabilities: { place } }));
+        putMember(f.sql, { kind: "leaf", id: "den", verifier: "place", externalId: "den", body: {} });
+        addMemberEdge(f.sql, "builders", "den");
+        f.grant("shed", "bot", { id: "bot-shed" });
+        f.changed();
+        expect(await first(B, "c")).toBe('"welcome": its code is new.');
+      });
+
+      scenario("a deploy that asks for no function does not stop at the limit of them", async (f) => {
+        prepared(f);
+        f.grant("garden", "bot", { id: "outright" });
+        f.changed();
+        const ids = Array.from({ length: 101 }, (_, index) => `many-${index}`);
+        const real = f.events().allSubscriptions();
+        const spec = { on: "place.wake", where: { subject: "box" }, handler: { kind: "command", run: "x" } };
+        vi.spyOn(Object.getPrototypeOf(f.events()), "allSubscriptions").mockReturnValue([
+          ...real,
+          ...ids.map((id) => ({ id, owner: "bot", version: 1, createdAt: 0, spec })),
+        ]);
+        expect(await send(f, [fn("welcome")])).toMatchObject({ ok: true });
+        f.sql.exec("DELETE FROM wires WHERE id='outright'");
+        f.changed();
+        const { askId, error } = await send(f, [fn("welcome")], {}, "b");
+        expect(askId).toBeUndefined();
+        expect(error!.message).toContain("holds at most");
+      });
+
+      scenario("a deploy that fails leaves the functions of the last one", async (f) => {
+        prepared(f);
+        const first = await deployed(f, [fn("welcome")]);
+        await lands(f, first.data);
+        const { data } = await deployed(f, [fn("welcome", B)], {}, "b");
+        expect(await f.opens(data)).toMatchObject({ ok: true });
+        f.report(data.jobId, { kind: "start" });
+        f.report(data.jobId, { kind: "exit", code: 1, signal: null });
+        expect(await seen(f)).toEqual({ welcome: ["a", first.request, null] });
+        // The next try needs no new approval, and brings them.
+        const again = await send(f, [fn("welcome", B)], {}, "b");
+        expect(again, JSON.stringify(again)).toMatchObject({ ok: true });
+        await lands(f, again.data);
+        expect((await seen(f))["welcome"][0]).toBe("b");
+        expect(await all(f)).toHaveLength(1);
+      });
+
+      scenario("a Pause before the app is live ends them, and End holds for the next commit", async (f) => {
+        prepared(f);
+        const { request, data } = await deployed(f, [fn("welcome"), fn("tidy")]);
+        await lands(f, data);
+        const { id } = (await all(f)).find(({ spec }: any) => spec.recipe.name === "welcome");
+        await f.op("jo", "subscriptions.end", { subscriptionId: id });
+        const next = await deployed(f, [fn("welcome", B), fn("tidy", B)], {}, "b");
+        expect(JSON.stringify((await f.view("jo", next.request))!.decision)).not.toContain("welcome");
+        await lands(f, next.data);
+        // The deploy brought only the other one. The comparison notes the commit, asks nobody and starts nothing.
+        const after = await compares(f, [fn("welcome", B), fn("tidy", B)]);
+        expect(after).toMatchObject({ ok: true, data: { changed: 1, stopped: ["welcome"] } });
+        expect(await seen(f)).toEqual({ welcome: ["b", request, "end"], tidy: ["b", next.request, null] });
+        const last = await deployed(f, [fn("welcome", B), fn("tidy", A)], {}, "c");
+        await f.op("owner", "pause.set", { paused: true });
+        await f.op("owner", "pause.set", { paused: false });
+        await lands(f, last.data);
+        expect((await seen(f))["tidy"]).toEqual(["a", last.request, "pause"]);
+      });
+
+      scenario("what somebody changed since the start stays, and the comparison asks", async (f) => {
+        prepared(f);
+        const first = await deployed(f, [fn("welcome")]);
+        await lands(f, first.data);
+        const { data } = await deployed(f, [fn("welcome", B)], {}, "b");
+        const [{ id }] = await all(f);
+        await f.op("bot", "subscriptions.delete", { subscriptionId: id });
+        await lands(f, data);
+        expect(await all(f)).toEqual([]);
+        expect(await compares(f, [fn("welcome", B)])).toMatchObject(asks);
+      });
+
+      scenario("nobody is asked about a deploy whose function nobody can approve", async (f) => {
+        prepared(f);
+        const far = fn("tidy", A, { secrets: ["vault"] });
+        putCard(f.sql, card("vault", { roomId: "shed" }));
+        await f.op("owner", "values.set", { cardId: "vault", key: "K", value: "v", preview: false });
+        f.changed();
+        const { askId, error } = await send(f, [fn("welcome"), far]);
+        expect(askId).toBeUndefined();
+        expect(error!.message).toContain('cannot give what "tidy" needs: secrets.read.* on vault');
+        expect(f.requests()).toEqual([]);
+      });
+
+      scenario("an ordinary deploy leaves them to the comparison", async (f) => {
+        prepared(f);
+        f.unshare();
+        f.grant("garden", "bot", { id: "outright" });
+        f.changed();
+        const { data } = await send(f, [fn("welcome")]);
+        await lands(f, data);
+        expect(await all(f)).toEqual([]);
+        expect(await compares(f, [fn("welcome")])).toMatchObject({ ok: true, data: { changed: 1 } });
+        expect(f.requests()).toEqual([]);
+      });
+
+      scenario("each function rests only on its own needs, and so does an Action", async (f) => {
+        prepared(f);
+        putCard(f.sql, card("vault", { roomId: "garden" }));
+        await f.op("owner", "values.set", { cardId: "vault", key: "K", value: "v", preview: false });
+        f.changed();
+        const { request, data } = await deployed(f, [fn("welcome"), fn("keys", A, { secrets: ["vault"] })], {
+          backup,
+        });
+        await lands(f, data);
+        const needs = (name: string) => [...approvedFor(f.sql, request, name).needs].join();
+        const idOf = (name: string) =>
+          "event:" +
+          f
+            .events()
+            .allSubscriptions()
+            .find(({ spec }) => spec.recipe!.name === name)!.id;
+        expect(needs(idOf("keys"))).toContain('"targetId":"vault"');
+        expect(needs(idOf("welcome"))).toContain('"targetId":"form"');
+        for (const other of ['"targetId":"vault"', "actions.configure", "deploy.start"])
+          expect(needs(idOf("welcome"))).not.toContain(other);
+        expect(needs("backup")).toContain("actions.configure");
+        expect(needs("backup")).not.toContain("events.run");
+      });
+
+      scenario("the page of the next deploy says what is new about its functions", async (f) => {
+        prepared(f);
+        const first = await deployed(f, [fn("welcome"), fn("tidy")]);
+        await lands(f, first.data);
+        const news = async (specs: readonly object[], digest: string) =>
+          (await f.view("jo", (await send(f, specs, {}, digest)).askId!))!
+            .decision!.lines.map(({ text }) => text)
+            .filter((text) => /new|^Changed|^New|^The recipe changes/.test(text));
+        expect(await news([fn("welcome", B), fn("tidy", B)], "b")).toContain(
+          "The 2 functions here: only their code is new.",
+        );
+        const wake = { on: "place.wake", where: { subject: "box" } };
+        const mixed = await news([fn("welcome", B), fn("tidy", B, wake), fn("extra", B)], "c");
+        for (const text of [
+          'New: "extra".',
+          'Changed: "tidy", when it starts, what it can reach and its code.',
+          "The other functions here have only new code.",
+        ])
+          expect(mixed).toContain(text);
+      });
+
+      scenario(
+        "a function that needs nobody is not on the page, and the page claims nothing about it",
+        async (f) => {
+          prepared(f);
+          putCard(f.sql, card("attic", { roomId: "shed", capabilities: { place: {} } }));
+          putCard(f.sql, card("mail", { roomId: "shed" }));
+          for (const id of ["attic", "mail"]) f.grant(id, "bot", { targetKind: "card" });
+          f.changed();
+          const own = (run: string) => ({
+            ...fn("own", A, { on: "job.ended", where: { subject: "mail" }, runOn: "attic" }),
+            handler: { kind: "command", run },
+          });
+          const { data } = await deployed(f, [fn("welcome"), fn("tidy"), own("one")]);
+          await lands(f, data);
+          await compares(f, [fn("welcome"), fn("tidy"), own("one")]);
+          const next = await send(f, [fn("welcome", B), fn("tidy", B), own("two")], {}, "b");
+          const texts = (await f.view("jo", next.askId!))!.decision!.lines.map(({ text }) => text);
+          expect(texts).toContain("The 2 functions here: only their code is new.");
+          expect(texts.join()).not.toMatch(/"own"|nothing else|Its 2 functions/);
+        },
+      );
+
+      scenario("a deploy leaves the open request of another app of the recipe alone", async (f) => {
+        prepared(f);
+        const web = await compares(f, [fn("web")]);
+        expect(web).toMatchObject(asks);
+        const { data } = await deployed(f, [fn("welcome")]);
+        await lands(f, data);
+        // `web` was never live, so the command line cannot name it as one that it keeps.
+        expect(await compares(f, [fn("welcome")])).toMatchObject({ ok: true, data: { changed: 0 } });
+        expect((await f.view("jo", web.askId!))!.state).toBe("pending");
+      });
+
+      describe("what happens around the deploy", () => {
+        const wake = (name: string, revision = A, more: object = {}) =>
+          fn(name, revision, { on: "place.wake", where: { subject: "box" }, ...more });
+        const fails = async (f: Fixture, data: { pass: string; jobId: string }) => {
+          expect(await f.opens(data)).toMatchObject({ ok: true });
+          f.report(data.jobId, { kind: "start" });
+          f.report(data.jobId, { kind: "exit", code: 1, signal: null });
+        };
+        const idOf = async (f: Fixture, name: string) =>
+          (await all(f)).find(({ spec }: any) => spec.recipe.name === name)?.id;
+
+        scenario("a function with a long name can end, change and go", async (f) => {
+          prepared(f);
+          const name = "notify_customers_about_orders";
+          const { data } = await deployed(f, [fn(name)]);
+          await lands(f, data);
+          const id = await idOf(f, name);
+          const same = await compares(f, [fn(name)]);
+          const end = await f.op("jo", "subscriptions.end", { subscriptionId: id });
+          const del = await f.op("bot", "subscriptions.delete", { subscriptionId: id });
+          expect([same.ok, end.ok, del.ok]).toEqual([true, true, true]);
+        });
+        scenario("what somebody ends while the deploy runs stays ended", async (f) => {
+          prepared(f);
+          const first = await deployed(f, [fn("welcome")]);
+          await lands(f, first.data);
+          const { data } = await deployed(f, [fn("welcome", B)], {}, "b");
+          expect(
+            await f.op("jo", "subscriptions.end", { subscriptionId: await idOf(f, "welcome") }),
+          ).toMatchObject({ ok: true });
+          await lands(f, data);
+          const now = await seen(f);
+          expect(now["welcome"][2]).toBe("end");
+        });
+        scenario("the next try brings nothing that the page did not name", async (f) => {
+          prepared(f);
+          const first = await deployed(f, [fn("welcome"), fn("tidy")]);
+          await lands(f, first.data);
+          await f.op("jo", "subscriptions.end", { subscriptionId: await idOf(f, "welcome") });
+          const specs = [fn("welcome", B), fn("tidy", B)];
+          const next = await deployed(f, specs, {}, "b");
+          expect(JSON.stringify((await f.view("jo", next.request))!.decision)).not.toContain("welcome");
+          await fails(f, next.data);
+          expect(
+            await f.op("bot", "subscriptions.delete", { subscriptionId: await idOf(f, "welcome") }),
+          ).toMatchObject({ ok: true });
+          const again = await send(f, specs, {}, "b");
+          if (again.ok) await lands(f, again.data);
+          const now = await seen(f);
+          expect(now["welcome"]).toBeUndefined();
+        });
+        scenario("the same without a second try: deleted between approval and start", async (f) => {
+          prepared(f);
+          const first = await deployed(f, [fn("welcome"), fn("tidy")]);
+          await lands(f, first.data);
+          await f.op("jo", "subscriptions.end", { subscriptionId: await idOf(f, "welcome") });
+          const specs = [fn("welcome", B), fn("tidy", B)];
+          const asked = await send(f, specs, {}, "b");
+          await both(f, asked.askId);
+          await f.op("bot", "subscriptions.delete", { subscriptionId: await idOf(f, "welcome") });
+          const again = await send(f, specs, {}, "b");
+          expect(again.ok).toBe(false);
+        });
+        scenario("what somebody deleted between two tries stays away", async (f) => {
+          prepared(f);
+          const first = await deployed(f, [fn("welcome")]);
+          await lands(f, first.data);
+          const next = await deployed(f, [fn("welcome", B)], {}, "b");
+          await fails(f, next.data);
+          const gone = await f.op("owner", "subscriptions.delete", {
+            subscriptionId: await idOf(f, "welcome"),
+          });
+          expect(gone, JSON.stringify(gone)).toMatchObject({ ok: true });
+          const again = await send(f, [fn("welcome", B)], {}, "b");
+          expect(again.ok).toBe(true);
+          await lands(f, again.data);
+          expect(await all(f)).toEqual([]);
+        });
+        scenario("the limit of 100 holds", async (f) => {
+          prepared(f);
+          const many = (from: number, count: number) =>
+            Array.from({ length: count }, (_, i) => fn("f" + (from + i)));
+          for (let i = 0; i < 98; i++)
+            f.events().putSubscription(
+              "other" + i,
+              "bot" as never,
+              { ...fn("o" + i), recipe: { source: "acme/other", name: "o" + i } } as never,
+              Date.now(),
+              Date.now(),
+            );
+          const asked = await send(f, many(0, 5));
+          expect(asked.askId).toBeUndefined();
+          expect(asked.error!.message).toContain("at most 100 subscriptions");
+          expect(f.requests()).toEqual([]);
+          expect(await send(f, many(0, 2))).toMatchObject(asks);
+        });
+        scenario("a hundred long commands", async (f) => {
+          prepared(f);
+          const big = Array.from({ length: 100 }, (_, i) =>
+            wake("f" + i, A, { handler: { kind: "command", run: `echo ${i} ` + "x".repeat(4000) } }),
+          );
+          const { data } = await deployed(f, big);
+          await lands(f, data);
+          expect(await all(f)).toHaveLength(100);
+          expect(await compares(f, big)).toMatchObject({ ok: true, data: { changed: 0 } });
+        });
+        for (const [what, change] of Object.entries({
+          "the share of the caller goes": (f: Fixture) => f.unshare(),
+          "the caller gets the same share anew": async (f: Fixture) => {
+            f.unshare();
+            f.changed();
+            f.share(TWO);
+          },
+          "one who approved loses the Room": (f: Fixture) =>
+            putWire(f.sql, {
+              id: "jo",
+              targetKind: "room",
+              targetId: "shed",
+              who: "jo",
+              level: "control",
+              ops: null,
+              endsAt: null,
+              asks: null,
+              needsPasskey: false,
+            } as never),
+        }))
+          scenario("before the app is live: " + what, async (f) => {
+            prepared(f);
+            const { data } = await deployed(f, [wake("tidy")]);
+            expect(await f.opens(data)).toMatchObject({ ok: true });
+            f.report(data.jobId, { kind: "start" });
+            await change(f);
+            f.changed();
+            f.report(data.jobId, live);
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            const rows = f.events().allSubscriptions();
+            const { approvalStands } = await import("../src/v3/kernel/standing.ts");
+            const stands = rows.map((sub) => approvalStands(f.sql, sub.request, "event:" + sub.id));
+            f.hears({ id: "w1", type: "place.wake", subject: "box", data: { placeId: "box" } });
+            const claimed = await f.as({ verifier: "place", externalId: "box" }, "deliveries.claim", {
+              pinnedRecipes: true,
+            });
+            expect(claimed.data?.delivery ?? null).toBeNull();
+            expect(stands.every((each) => !each)).toBe(true);
+          });
+        scenario("storing fails after the app is live, and the comparison repairs it", async (f) => {
+          prepared(f);
+          const { data } = await deployed(f, [fn("welcome"), fn("tidy")], { backup });
+          const put = vi
+            .spyOn(Object.getPrototypeOf(f.events()), "putSubscription")
+            .mockImplementationOnce(() => {
+              throw new Error("full");
+            });
+          await lands(f, data);
+          put.mockRestore();
+          expect(await all(f)).toEqual([]);
+          expect(await approvalOf(f)).toMatchObject({ ended: null });
+          const after = await compares(f, [fn("welcome"), fn("tidy")]);
+          expect(after).toMatchObject(asks);
+          await both(f, after.askId);
+          expect(await compares(f, [fn("welcome"), fn("tidy")])).toMatchObject({
+            ok: true,
+            data: { changed: 2 },
+          });
+        });
+        scenario("kitshn restarts while the machine works", async (f) => {
+          prepared(f);
+          const { data, request } = await deployed(f, [fn("welcome")]);
+          expect(await f.opens(data)).toMatchObject({ ok: true });
+          f.report(data.jobId, { kind: "start" });
+          f.restart();
+          f.changed();
+          f.report(data.jobId, live);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          expect(await seen(f)).toEqual({ welcome: ["a", request, null] });
+        });
+        scenario("of two deploys only the newer one lands", async (f) => {
+          prepared(f);
+          const first = await deployed(f, [fn("welcome")]);
+          const second = await deployed(f, [fn("welcome", B)], {}, "b");
+          await lands(f, second.data);
+          f.report(first.data.jobId, live);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          expect(await seen(f)).toEqual({ welcome: ["b", second.request, null] });
+        });
+        scenario("a function that moves, and another recipe with the same name", async (f) => {
+          prepared(f);
+          const other = { ...fn("welcome"), recipe: { source: "acme/other", name: "welcome" } };
+          f.events().putSubscription("other", "bot" as never, other as never, Date.now(), Date.now());
+          const old = fn("welcome", A, {
+            handler: { kind: "recipe", repo: "form", export: "old", revision: A },
+          });
+          f.events().putSubscription("moved", "bot" as never, old as never, Date.now(), Date.now());
+          f.events().putSubscription("left", "bot" as never, fn("left") as never, Date.now(), Date.now());
+          const { data } = await deployed(f, [fn("welcome")]);
+          await lands(f, data);
+          const now = (await all(f))
+            .map(({ id, spec }: any) => [id, spec.recipe.source, spec.handler.repo])
+            .sort();
+          expect(now).toEqual([
+            ["left", "acme/shop", "app"],
+            ["moved", "acme/shop", "app"],
+            ["other", "acme/other", "app"],
+          ]);
+          // The comparison removes what left the recipe, and asks nobody.
+          expect(await compares(f, [fn("welcome")])).toMatchObject({ error: { code: "invalid" } });
+        });
+
+        scenario("every command line reads the list of a function with a long name", async (f) => {
+          prepared(f);
+          const { data } = await deployed(f, [fn("notify_customers_about_orders")]);
+          await lands(f, data);
+          const { eventOps } = await import("@kitshn/core");
+          const { Schema } = await import("effect");
+          const list = (await f.op("owner", "subscriptions.list", {})).data;
+          const read = Schema.decodeUnknownOption(eventOps["subscriptions.list"].output as never)(list);
+          expect((read as any)._tag).toBe("Some");
+        });
+        scenario("a deploy that cannot work asks nobody, also with functions", async (f) => {
+          prepared(f);
+          const bad = { envNames: ["1 BAD"] };
+          const withThem = await f.deployApp("a", bad, {
+            actions: {},
+            subscriptions: { source: "acme/shop", specs: [fn("welcome")] },
+          });
+          const unguarded = await f.deployApp(
+            "a",
+            { files: undefined },
+            { subscriptions: { source: "acme/shop", specs: [fn("welcome")] } },
+          );
+          expect([withThem.askId, unguarded.askId]).toEqual([undefined, undefined]);
+        });
+        scenario("a repository gets what several people can give, and one person the rest", async (f) => {
+          prepared(f);
+          f.share(TWO, { who: "shop" });
+          putCard(f.sql, card("vault", { roomId: "shed" }));
+          await f.op("owner", "values.set", { cardId: "vault", key: "K", value: "v", preview: false });
+          f.changed();
+          const specs = [fn("welcome"), fn("far", A, { secrets: ["vault"] })];
+          const input = {
+            cardId: "app",
+            key: f.thumbprint,
+            hostnames: ["app.example.com"],
+            bundle: {
+              file: "compose.yaml",
+              port: null,
+              environment: "production",
+              recipeKey: "app",
+              dump: null,
+              files: { count: 1, digest: "a".repeat(64) },
+              envNames: ["TOKEN"],
+            },
+            actions: {},
+            subscriptions: { source: "acme/shop", specs },
+          };
+          const start = () => f.run("1", undefined, { name: "deploy.start", input });
+          const asked = await start();
+          expect(asked).toMatchObject(asks);
+          const text = JSON.stringify((await f.view("jo", asked.askId!))!.decision);
+          expect(text).not.toContain("far");
+          expect(text).not.toContain("vault");
+          await both(f, asked.askId);
+          await lands(f, (await start()).data);
+          const subs = f.events().allSubscriptions();
+          const after = await f.run("1", undefined, {
+            name: "subscriptions.replace",
+            input: {
+              source: "acme/shop",
+              expected: subs.map(({ id, version }) => ({ id, version })),
+              keep: [],
+              specs,
+            },
+          });
+          expect(subs.map(({ spec }) => spec.recipe!.name)).toEqual(["welcome"]);
+          expect(after.ok).toBe(false);
+        });
+        for (const [what, spec] of Object.entries({
+          "runs offline": {
+            on: "place.boot",
+            where: { subject: "box" },
+            handler: { kind: "command", run: "make" },
+            offline: true,
+          },
+          "starts an operation": {
+            on: "place.boot",
+            where: { subject: "box" },
+            runOn: undefined,
+            handler: { kind: "op", op: "action.run", input: { cardId: "app", action: "x" } },
+          },
+        }))
+          scenario("an app whose function " + what, async (f) => {
+            prepared(f);
+            const one = await send(f, [JSON.parse(JSON.stringify(fn("boot", A, spec)))]);
+            expect(one, JSON.stringify(one)).toMatchObject(asks);
+            expect(JSON.stringify((await f.view("jo", one.askId!))!.decision)).not.toContain("boot");
+            await both(f, one.askId);
+            await lands(f, (await send(f, [JSON.parse(JSON.stringify(fn("boot", A, spec)))])).data);
+            expect(await all(f)).toEqual([]);
+            const after = await compares(f, [JSON.parse(JSON.stringify(fn("boot", A, spec)))]);
+            expect(after.error!.message).toMatch(/^"boot": /);
+          });
+        scenario("Actions: End while the deploy runs", async (f) => {
+          prepared(f);
+          const first = await deployed(f, [], { backup });
+          await lands(f, first.data);
+          const next = await deployed(f, [], { backup: { ...backup, run: ["other"] } }, "b");
+          const ended = await f.op("jo", "card.look_end", {
+            cardId: "app",
+            request: first.request,
+            action: "backup",
+          });
+          await lands(f, next.data);
+          expect(ended, JSON.stringify(ended)).toMatchObject({ ok: true });
+          expect(await approvalOf(f)).toMatchObject({ request: first.request, ended: { why: "end" } });
+        });
+        const kinds: Record<string, (f: Fixture) => unknown> = {
+          "outright, on elsewhere": (f) => {
+            f.share(TWO, { who: "kim" });
+            f.grant("garden", "bot", { id: "outright" });
+          },
+          "outright, off": (f) => {
+            f.unshare();
+            f.flags.enabled = false;
+            f.grant("garden", "bot", { id: "outright" });
+          },
+          "only the app, on elsewhere": (f) => {
+            f.share(TWO, { who: "kim" });
+            f.grant("app", "bot", { id: "outright", targetKind: "card" });
+          },
+          "only the app, off": (f) => {
+            f.unshare();
+            f.flags.enabled = false;
+            f.grant("app", "bot", { id: "outright", targetKind: "card" });
+          },
+          "the app outright, the rest with two": (f) =>
+            f.grant("app", "bot", { id: "outright", targetKind: "card" }),
+          "one approver, on elsewhere": (f) => {
+            f.share(TWO, { who: "kim" });
+            f.grant("garden", "bot", { id: "outright", asks: "owner" });
+          },
+          "one approver, off": (f) => {
+            f.unshare();
+            f.flags.enabled = false;
+            f.grant("garden", "bot", { id: "outright", asks: "owner" });
+          },
+          "the owner, on elsewhere": () => {},
+          "the owner, off": (f) => {
+            f.unshare();
+            f.flags.enabled = false;
+          },
+          "a workflow run, outright": (f) => f.grant("garden", "shop", { id: "outright" }),
+          "a workflow run, only the app": (f) =>
+            f.grant("app", "shop", { id: "outright", targetKind: "card" }),
+          "a workflow run, two approvals": (f) => f.share(TWO, { who: "shop" }),
+        };
+        for (const way of ["compose", "service.apply", "service.publish"])
+          for (const [what, share] of Object.entries(kinds))
+            scenario(`${way}, as before for the others: ${what}`, async (f) => {
+              prepared(f);
+              share(f);
+              const service = way !== "compose";
+              if (service) {
+                vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("dana");
+                const repo = {
+                  owner: "acme",
+                  name: "shop",
+                  slug: "shop",
+                  repoId: "777",
+                  defaultBranch: "main",
+                };
+                putCard(
+                  f.sql,
+                  card("app", {
+                    roomId: "garden",
+                    placeId: "box",
+                    capabilities: { repo, workload: { driver: "service", hostnames: [] } } as never,
+                  }),
+                );
+                f.sites.plugins = [
+                  {
+                    plugin: "service",
+                    version: "3.0.0",
+                    external: false,
+                    capability: { workload: ["service"] },
+                    ops: [
+                      { name: "service.publish", mode: "session", level: "control" },
+                      { name: "service.apply", mode: "call", level: "control" },
+                    ],
+                  },
+                ];
+                f.restart();
+              }
+              f.changed();
+              const who = what.startsWith("the owner") ? "owner" : "bot";
+              const runs = what.startsWith("a workflow run");
+              const call = (name: string, input: object): Promise<Answer> =>
+                runs ? f.run("1", undefined, { name, input }) : f.op(who, name, input);
+              const subscriptions = { source: "acme/shop", specs: [fn("welcome")] };
+              const base = { cardId: "app", key: f.thumbprint };
+              const start = () =>
+                way === "compose"
+                  ? call("deploy.start", {
+                      ...base,
+                      hostnames: ["app.example.com"],
+                      bundle: {
+                        file: "compose.yaml",
+                        port: null,
+                        environment: "production",
+                        recipeKey: "app",
+                        dump: null,
+                        files: { count: 1, digest: "a".repeat(64) },
+                        envNames: ["TOKEN"],
+                      },
+                      actions: {},
+                      subscriptions,
+                    })
+                  : way === "service.apply"
+                    ? call(way, { cardId: "app", command: ["./run"], subscriptions })
+                    : call(way, {
+                        ...base,
+                        command: ["./run"],
+                        files: { count: 2, digest: "a".repeat(64) },
+                        envNames: [],
+                        subscriptions,
+                      });
+              const log: string[] = [];
+              const short = (a: Answer) =>
+                a.ok
+                  ? "ok" +
+                    (a.data?.changed === undefined
+                      ? ""
+                      : " changed " + a.data.changed + (a.data.askId ? " +asks one" : ""))
+                  : a.askId
+                    ? a.identityRequest
+                      ? "asks several"
+                      : "asks one"
+                    : "no: " + a.error!.message;
+              const stored = () =>
+                f
+                  .events()
+                  .allSubscriptions()
+                  .map(({ request }) => (request ? "on approvals" : "own"))
+                  .join() || "none";
+              let done = await start();
+              log.push(short(done));
+              if (done.askId) {
+                if (done.identityRequest) {
+                  log.push(
+                    "names it: " +
+                      JSON.stringify((await f.view("jo", done.askId))!.decision).includes("welcome"),
+                  );
+                  await both(f, done.askId);
+                } else {
+                  log.push("names it: " + JSON.stringify(f.asks()).includes("welcome"));
+                  await f.op("owner", "ask.answer", {
+                    askId: done.askId,
+                    answer: "approve",
+                    duration: "once",
+                    targetScope: "card",
+                    opScope: "op",
+                  });
+                }
+                done = await start();
+                log.push("again " + short(done));
+              }
+              if (done.ok && way !== "service.apply") {
+                expect(await f.opens(done.data)).toMatchObject({ ok: true });
+                f.report(done.data.jobId, { kind: "start" });
+                f.report(done.data.jobId, way === "compose" ? live : { kind: "exit", code: 0, signal: null });
+                await new Promise((resolve) => setTimeout(resolve, 20));
+              }
+              log.push("stands " + stored());
+              const expected = f
+                .events()
+                .allSubscriptions()
+                .map(({ id, version }) => ({ id, version }));
+              const after = await call("subscriptions.replace", {
+                source: "acme/shop",
+                expected,
+                keep: [],
+                specs: subscriptions.specs,
+              });
+              log.push("compare " + short(after), "stands " + stored());
+              const several = log.includes("asks several");
+              expect(log.filter((each) => each.startsWith("names it"))).toEqual(
+                log.some((each) => each.startsWith("asks")) ? [`names it: ${several}`] : [],
+              );
+              expect(log).toContain(several ? "stands on approvals" : "stands none");
+              if (several) expect(log).toContain("compare ok changed 0");
+            });
+      });
+    });
+
     scenario("one request covers the app and what it runs at night", async (f) => {
       const start = ready(f);
       const { askId } = await send(f, { backup });
@@ -1789,11 +2572,6 @@ describe("a Compose app under a share that needs two approvals", () => {
         f.report(id as string, { kind: "start" });
         f.report(id as string, { kind: "exit", code: 0, signal: null });
       }
-      console.log(
-        "DBG",
-        JSON.stringify((await f.op("owner", "actions.schedules", { cardId: "app" })).data),
-        JSON.stringify(f.sql.exec("SELECT id,kind,state,summary,card_id FROM jobs").toArray()),
-      );
       expect(start).toHaveBeenCalledTimes(9);
     });
 
@@ -8280,6 +9058,128 @@ describe("a service, which runs without a container", () => {
       expect(await approvalOf(f)).toMatchObject({ ended: null });
     });
 
+    scenario("brings the functions of its recipe too, with files and without", async (f) => {
+      ready(f);
+      const fn = (name: string, revision: string) => ({
+        on: "place.boot",
+        where: { subject: "box" },
+        runOn: "studio",
+        handler: { kind: "command", run: "make " + revision },
+        recipe: { source: "acme/shop", name },
+      });
+      const input = (revision: string) => ({
+        subscriptions: { source: "acme/shop", specs: [fn("welcome", revision)] },
+      });
+      const all = async () =>
+        (await f.op("bot", "subscriptions.list", {})).data.subscriptions.map(({ spec, approval }: any) => [
+          spec.handler.run,
+          approval?.request,
+        ]);
+      const first = await apply(f, input("one"));
+      expect(first, JSON.stringify(first)).toMatchObject(asks);
+      expect((await page(f, first.askId!)).lines.join()).toContain('"welcome" when box starts up');
+      await both(f, first.askId);
+      expect(await apply(f, input("one"))).toMatchObject({ ok: true });
+      expect(await all()).toEqual([["make one", first.askId]]);
+      expect(JSON.stringify(f.sites.inputs)).not.toContain("acme/shop");
+      const files = { key: f.thumbprint, ...input("two") };
+      const { askId } = await publish(f, files);
+      await both(f, askId);
+      const { data } = await publish(f, files);
+      expect(data).not.toHaveProperty("bringsActions");
+      expect(await f.opens(data)).toMatchObject({ ok: true });
+      expect(await all()).toEqual([["make one", first.askId]]);
+      ended(f, data.jobId, 0);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(await all()).toEqual([["make two", askId]]);
+    });
+
+    scenario("the next try of a service brings nothing that the page did not name", async (f) => {
+      ready(f);
+      const fn = (name: string, revision: string) => ({
+        on: "place.boot",
+        where: { subject: "box" },
+        runOn: "studio",
+        handler: { kind: "recipe", repo: "status", export: name, revision: revision.repeat(40) },
+        recipe: { source: "acme/shop", name },
+      });
+      vi.spyOn(ConnectBridge.prototype, "takesRuns").mockReturnValue(true);
+      const repo = { owner: "acme", name: "shop", slug: "shop", repoId: "777", defaultBranch: "main" };
+      putCard(
+        f.sql,
+        card("status", {
+          roomId: "garden",
+          placeId: "box",
+          capabilities: {
+            repo,
+            workload: { driver: "service", hostnames: ["status.example.com"] },
+          } as never,
+        }),
+      );
+      f.changed();
+      const input = (revision: string) => ({
+        key: f.thumbprint,
+        subscriptions: { source: "acme/shop", specs: [fn("welcome", revision), fn("tidy", revision)] },
+      });
+      const all = () => f.events().allSubscriptions();
+      const go = async (revision: string, code: number) => {
+        let done = await publish(f, input(revision));
+        const asked = done.askId;
+        if (asked) {
+          await both(f, asked);
+          done = await publish(f, input(revision));
+        }
+        expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+        expect(await f.opens(done.data)).toMatchObject({ ok: true });
+        ended(f, done.data.jobId, code);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return asked;
+      };
+      await go("a", 0);
+      const welcome = all().find(({ spec }) => spec.recipe!.name === "welcome")!.id;
+      expect(await f.op("jo", "subscriptions.end", { subscriptionId: welcome })).toMatchObject({
+        ok: true,
+      });
+      const second = await go("b", 1);
+      expect((await page(f, second!)).lines.join()).not.toContain("welcome");
+      await f.op("bot", "subscriptions.delete", { subscriptionId: welcome });
+      const again = await publish(f, input("b"));
+      if (again.ok) {
+        await f.opens(again.data);
+        ended(f, again.data.jobId, 0);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(all().map(({ spec }) => spec.recipe!.name)).toEqual(["tidy"]);
+    });
+    scenario("the answer of the machine gets lost", async (f) => {
+      ready(f);
+      const spec = {
+        on: "place.boot",
+        where: { subject: "box" },
+        runOn: "studio",
+        handler: { kind: "command", run: "make" },
+        recipe: { source: "acme/shop", name: "welcome" },
+      };
+      const input = { subscriptions: { source: "acme/shop", specs: [spec] }, actions: { backup } };
+      const { askId } = await apply(f, input);
+      await both(f, askId);
+      f.sites.fails = true;
+      const lost = await apply(f, input);
+      f.sites.fails = false;
+      const next = await apply(f, input);
+      expect(lost.error!.message).toContain("Its Actions and functions are not set up.");
+      expect(next).toMatchObject(asks);
+      expect(f.events().allSubscriptions()).toEqual([]);
+      const bad = await apply(f, {
+        subscriptions: { source: "acme/shop", specs: [{ ...spec, on: "never.heard" }] },
+      });
+      const owner = await apply(
+        f,
+        { subscriptions: { source: "acme/shop", specs: [{ ...spec, on: "never.heard" }] } },
+        "owner",
+      );
+      expect([bad.error!.code, owner.error!.code]).toEqual(["invalid", "invalid"]);
+    });
     scenario("covers exactly these Actions, for this start", async (f) => {
       ready(f);
       const request = await started(f);
@@ -13528,6 +14428,380 @@ describe("the hooks and webhooks of a Site on the approvals of several people", 
   });
 });
 
+describe("what the hooks and webhooks of a Site keep to", () => {
+  const cardId = "site";
+  const ADDRESS = "https://hooks.example.org/T0/secret-part";
+  const ext = (key: string) => ({ kind: "external", urlStore: { storeId: "vault", key } });
+  const contact = { target: ext("URL"), delivery: "queue" };
+  const mail = { target: { kind: "card", cardId: "mailer", path: "/in" } };
+  const ci = {
+    auth: { secretStore: { storeId: "vault", key: "CI" } },
+    target: { kind: "collection", collection: "notes" },
+  };
+  const active = { collections: { notes: {} }, hooks: { contact, mail }, inbound: { ci } };
+  const ready = async (f: Fixture) => {
+    putCard(f.sql, card("vault", { roomId: "garden" }));
+    const workload = { driver: "url", url: "https://mail.example.org" };
+    putCard(f.sql, card("mailer", { roomId: "garden", capabilities: { workload } as never }));
+    const values = { URL: ADDRESS, CI: "ci-token", OTHER: "https://other.example.org/x" };
+    for (const [key, value] of Object.entries(values))
+      expect(
+        await f.op("owner", "secrets.set", { cardId: "vault", key, value, preview: false }),
+      ).toMatchObject({ ok: true });
+  };
+  const set = (f: Fixture, config: object = active, who = "bot") =>
+    f.op(who, "site.configure", { cardId, active: config });
+  const again = (f: Fixture, name: string, who = "bot") =>
+    f.op(who, "site.configure", { cardId, again: name });
+  const passed = async (f: Fixture, send: () => Promise<Answer>) => {
+    const asked = await send();
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await both(f, asked.askId);
+    const done = await send();
+    expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+    return asked.askId!;
+  };
+  const end = (f: Fixture, request: string, action: string, who = "owner") =>
+    f.op(who, "card.look_end", { cardId, request, action });
+  const send = (f: Fixture, hook = "contact") => f.site().resolveHook(cardId, hook, false);
+  const calls = (f: Fixture) => f.site().inboundSecretMatches(cardId, "ci", "ci-token");
+  // oxlint-disable-next-line typescript/no-explicit-any
+  const stored = (f: Fixture): any => loadGraph(f.sql).cards.get(cardId as never)!.capabilities.data!.config;
+  const page = async (f: Fixture, id: string | undefined) => (await f.view("jo", id!))!.effects.join("\n");
+  /** The queue of a Site, with an address that answers as told. */
+  const queue = (f: Fixture) => {
+    const site = settings.SITE_DO!.getByName(crypto.randomUUID()) as unknown as DurableObjectStub<SiteDO>;
+    const sent: string[] = [];
+    const answers: number[] = [];
+    const quiet = runInDurableObject(site, (object) => void Object.assign(object, { alarm: async () => {} }));
+    return {
+      sent,
+      answers,
+      call: async (body: string) => {
+        await quiet;
+        return (await site.enqueue({
+          siteId: cardId,
+          hook: "contact",
+          targetCard: null,
+          targetPlace: null,
+          createdBy: null,
+          body,
+          envelope: "raw",
+          hop: 0,
+          maxAttempts: 5,
+        })) as { id: string };
+      },
+      /** Everything that waits is due now. */
+      due: async () => {
+        const resolution = await send(f);
+        await runInDurableObject(site, async (object, state) => {
+          state.storage.sql.exec(
+            "UPDATE hook_deliveries SET next_retry_at=1 WHERE next_retry_at IS NOT NULL",
+          );
+          const fetcher = () => async (_url: string, init: RequestInit) => {
+            sent.push(init.body as string);
+            return new Response("", { status: answers.shift() ?? 200 });
+          };
+          const resolver = () => ({ siteMayAct: async () => true, resolveHook: async () => resolution });
+          Object.assign(object, { resolver, fetcher });
+          await SiteDO.prototype.alarm.call(object);
+        });
+      },
+      row: (id: string) =>
+        runInDurableObject(
+          site,
+          (_, state) =>
+            state.storage.sql
+              .exec("SELECT status, attempts, last_error FROM hook_deliveries WHERE id=?", id)
+              .toArray()[0],
+        ),
+    };
+  };
+  const broken = () => {
+    const real = ProductionKitshnV3.prototype as unknown as { deployRequests(any?: "any"): object | null };
+    const orig = real.deployRequests;
+    return vi.spyOn(real, "deployRequests").mockImplementation(function (this: typeof real, any) {
+      const requests = orig.call(this, any);
+      const holds = () => {
+        throw new Error("Exceeded allowed rows read");
+      };
+      return requests && { ...requests, holds };
+    });
+  };
+
+  for (const on of [true, false])
+    scenario(`a call of an ordinary Site reads as on main, feature ${on ? "on" : "off"}`, async (f) => {
+      await ready(f);
+      expect(await set(f, active, "owner")).toMatchObject({ ok: true });
+      f.flags.enabled = on;
+      await send(f);
+      const cost = async (work: () => Promise<unknown>) => (await f.costOf(work)).rowsRead;
+      // `main` reads five for each of them.
+      expect([
+        await cost(() => send(f)),
+        await cost(() => send(f, "mail")),
+        await cost(() => calls(f)),
+      ]).toEqual([5, 5, 5]);
+    });
+
+  scenario("a deploy with a changed webhook refuses, or keeps it working", async (f) => {
+    await ready(f);
+    await passed(f, () => set(f));
+    expect(await calls(f)).toBe(true);
+    const next = { ...active, inbound: { ci: { ...ci, maxBodyBytes: 1000 } } };
+    const manifest = await manifestOf(FILES, { hostnames: [], active: next as never });
+    const deploy = () => f.op("bot", "release.deploy", { cardId, manifest });
+    const asked = await deploy();
+    // As for a hook: "A new or changed hook in a deploy is refused as before, and nobody is asked."
+    expect.soft(asked).toMatchObject({ ok: false, error: { message: expect.stringContaining("ci") } });
+    if (!asked.askId) return;
+    expect.soft(await page(f, asked.askId)).toMatch(/ci.*(stops|does not work)/);
+    await both(f, asked.askId);
+    const { revision } = (await deploy()).data;
+    await f.upload(revision);
+    expect(await f.op("bot", "release.activate", { cardId, revision, manifest })).toMatchObject({ ok: true });
+    expect.soft(await calls(f)).toBe(true);
+    expect.soft(stored(f).inbound.ci).toHaveProperty("approval");
+  });
+
+  scenario("Ask again for a webhook refuses somebody who may not read its key", async (f) => {
+    await ready(f);
+    const request = await passed(f, () => set(f));
+    expect(await end(f, request, "webhook:ci")).toMatchObject({ ok: true });
+    f.shareWith("kim", { level: "control" });
+    // The hook says why.
+    expect(await end(f, request, "hook:contact")).toMatchObject({ ok: true });
+    expect(await again(f, "hook:contact", "kim")).toMatchObject({ ok: false, error: { code: "refused" } });
+    const answer = await again(f, "webhook:ci", "kim");
+    expect.soft(answer).toMatchObject({ ok: false });
+    expect.soft(await calls(f)).toBe(answer.ok);
+    expect.soft(stored(f).inbound.ci).toMatchObject({ approval: request });
+  });
+
+  scenario("a call that waited at End is not sent, also when one person starts the hook alone", async (f) => {
+    await ready(f);
+    const request = await passed(f, () => set(f));
+    const { call, due, sent, answers } = queue(f);
+    answers.push(500);
+    await call("waits");
+    await due();
+    expect(sent).toEqual(["waits"]);
+    await end(f, request, "hook:contact");
+    expect(await again(f, "hook:contact", "owner")).toMatchObject({ ok: true });
+    await due();
+    expect(sent).toEqual(["waits"]);
+  });
+
+  scenario("the page names whose access a kept hook uses", async (f) => {
+    await ready(f);
+    await passed(f, () => set(f));
+    f.shareAll([{ id: "kim-two", targetId: "garden", who: "kim", requirements: TWO }]);
+    const next = { ...active, hooks: { contact, mail, extra: { target: ext("OTHER") } } };
+    const asked = await set(f, next, "kim");
+    expect.soft(await page(f, asked.askId)).not.toContain("Hook contact: works with the access of: kim");
+    await both(f, asked.askId);
+    expect(await set(f, next, "kim")).toMatchObject({ ok: true });
+    expect(stored(f).hooks.contact.grantedBy).toBe("bot");
+  });
+
+  scenario("the page says that the sender goes along, and that the answer comes back", async (f) => {
+    await ready(f);
+    const asked = await set(f);
+    const text = await page(f, asked.askId);
+    expect.soft(text).toContain("With it goes who sent it: their name and their groups.");
+    // `mail` is `sync`: the visitor reads the answer of an app that they may not open.
+    expect.soft(text).toMatch(/answer/);
+  });
+
+  scenario("the page of Ask again shows what the schedule sends", async (f) => {
+    await ready(f);
+    const crons = { daily: { hook: "contact", schedule: "0 6 * * *", payload: { all: "customers" } } };
+    const request = await passed(f, () => set(f, { ...active, crons }));
+    await end(f, request, "hook:contact");
+    const asked = await again(f, "hook:contact");
+    expect(await page(f, asked.askId)).toContain("Data that the schedule sends (values hidden)");
+  });
+
+  scenario("a queue hook takes a new call while kitshn cannot check the approvals", async (f) => {
+    await ready(f);
+    await passed(f, () => set(f));
+    const spy = broken();
+    const resolution = await send(f);
+    spy.mockRestore();
+    expect(resolution).toMatchObject({ ok: false, code: "approvals", permanent: false });
+    // Without `held` the router answers 503 and queues nothing (`site-router.ts`).
+    expect(resolution).toHaveProperty("held");
+  });
+
+  scenario("a refusal in a deploy promises approvals only to somebody who can ask for them", async (f) => {
+    await ready(f);
+    // An ordinary share of the Site, while the feature is on for the share of somebody else.
+    f.shareWith("kim", { level: "control" });
+    const manifest = await manifestOf(FILES, { hostnames: [], active: { hooks: { contact } } as never });
+    const refused = await f.op("kim", "release.deploy", { cardId, manifest });
+    expect(refused).toMatchObject({ ok: false, error: { code: "refused" } });
+    const advised = await set(f, { hooks: { contact } }, "kim");
+    expect(advised).toMatchObject({ ok: false, error: {} });
+    expect(refused.error!.message).not.toContain("asks the people who can approve it");
+  });
+
+  scenario("a call waits through an error without an attempt, and goes out once", async (f) => {
+    await ready(f);
+    await passed(f, () => set(f));
+    const { call, due, row, sent } = queue(f);
+    const { id } = await call("one");
+    const spy = broken();
+    await due();
+    await due();
+    expect(await row(id)).toMatchObject({ status: "queued", attempts: 0 });
+    spy.mockRestore();
+    await due();
+    await due();
+    expect([await row(id), sent]).toEqual([expect.objectContaining({ status: "delivered" }), ["one"]]);
+  });
+
+  scenario("End, an error and new approvals send nothing that waited", async (f) => {
+    await ready(f);
+    const request = await passed(f, () => set(f));
+    const { call, due, row, sent, answers } = queue(f);
+    answers.push(500);
+    const { id } = await call("old");
+    await due();
+    await end(f, request, "hook:contact");
+    const spy = broken();
+    await due();
+    spy.mockRestore();
+    f.advance(1000);
+    await passed(f, () => again(f, "hook:contact"));
+    await due();
+    expect(sent).toEqual(["old"]);
+    expect(await row(id)).toMatchObject({
+      status: "failed",
+      last_error: expect.stringMatching(/not sent|ended/),
+    });
+  });
+
+  scenario("a change of another hook drops nothing of this one", async (f) => {
+    await ready(f);
+    await passed(f, () => set(f));
+    const { call, due, sent, answers } = queue(f);
+    answers.push(500);
+    await call("mine");
+    await due();
+    f.advance(1000);
+    await passed(f, () =>
+      set(f, { ...active, hooks: { contact, mail: { target: { ...mail.target, path: "/b" } } } }),
+    );
+    await due();
+    expect(sent).toEqual(["mine", "mine"]);
+  });
+
+  scenario("a restart checks again, also before the login settings are there", async (f) => {
+    await ready(f);
+    await passed(f, () => set(f));
+    f.flags.passkeys = false;
+    f.flags.late = true;
+    f.restart();
+    expect([(await send(f)).ok, await calls(f)]).toEqual([true, true]);
+    f.sql.exec("DELETE FROM wires WHERE id='jo'");
+    f.restart();
+    expect([(await send(f)).ok, await calls(f)]).toEqual([false, false]);
+  });
+
+  scenario("swapped, renamed or changed ones ask, each input that counts", async (f) => {
+    await ready(f);
+    const cron = { hook: "contact", schedule: "0 6 * * *" };
+    const base = { ...active, crons: { daily: cron } };
+    await passed(f, () => set(f, base));
+    const hook = (more: object) => ({ ...base, hooks: { contact: { ...contact, ...more }, mail } });
+    const { target } = mail;
+    const changes: Record<string, object> = {
+      swap: { ...base, hooks: { contact: mail, mail: contact } },
+      rename: { ...base, crons: {}, hooks: { other: contact, mail } },
+      key: hook({ target: ext("OTHER") }),
+      envelope: hook({ envelope: "raw" }),
+      delivery: hook({ delivery: "sync" }),
+      level: hook({ level: "control" }),
+      limit: hook({ rateLimit: false }),
+      attempts: hook({ maxAttempts: 2 }),
+      path: { ...base, hooks: { contact, mail: { target: { ...target, path: "/new" } } } },
+      card: { ...base, hooks: { contact, mail: { target: { ...target, cardId: "api" } } } },
+      schedule: { ...base, crons: { daily: { ...cron, schedule: "* * * * *" } } },
+      payload: { ...base, crons: { daily: { ...cron, payload: 1 } } },
+      second: { ...base, crons: { daily: cron, more: cron } },
+      webhook: { ...base, inbound: { ci: { ...ci, target: { kind: "kv", key: "x" } } }, kv: true },
+    };
+    for (const [name, config] of Object.entries(changes)) {
+      const asked = await set(f, config);
+      expect(asked, name).toMatchObject(asks);
+      expect(await page(f, asked.askId), name).toContain("This works on your approvals, as bot.");
+    }
+  });
+
+  scenario("no other way writes a request into the config", async (f) => {
+    await ready(f);
+    const request = await passed(f, () => set(f));
+    const forged = { hooks: { contact: { ...contact, approval: request, grantedBy: "bot" } } };
+    const workload = { version: 1, grantedBy: null, config: { driver: "site" } };
+    const data = { version: 1, grantedBy: null, config: forged };
+    const made = {
+      cardId: "copy",
+      title: "Copy",
+      roomId: "garden",
+      placeId: null,
+      capabilities: { workload, data },
+    };
+    for (const [name, input] of [
+      ["card.create", made],
+      ["card.set_capability", { cardId, capability: "data", config: forged }],
+    ] as const)
+      expect((await f.op("owner", name, input)).ok, name).toBe(false);
+    // Undo of a change brings no ended or replaced approvals back.
+    const { changeId } = (await set(f, { hooks: { mail } }, "owner")).data;
+    expect(await f.op("owner", "change.undo", { changeId })).toMatchObject({ ok: false });
+    // Set again after it was gone: another hook, also while the request still keeps `mail`.
+    expect(stored(f).hooks.mail.approval).toBe(request);
+    expect(await set(f)).toMatchObject(asks);
+  });
+
+  scenario("approvals for one change start nothing that somebody else changed since", async (f) => {
+    await ready(f);
+    await passed(f, () => set(f));
+    const next = { ...active, hooks: { contact, mail: { target: { ...mail.target, path: "/new" } } } };
+    const asked = await set(f, next);
+    await both(f, asked.askId);
+    await set(f, { ...active, hooks: { contact: { ...contact, maxAttempts: 2 }, mail } }, "owner");
+    const answer = await set(f, next);
+    expect(answer).toMatchObject(asks);
+    expect(answer.askId).not.toBe(asked.askId);
+  });
+
+  scenario("a reader sees no names of people whom they do not see", async (f) => {
+    await ready(f);
+    await passed(f, () => set(f));
+    f.shareWith("kim", { level: "view" });
+    f.shareWith("everyone", { level: "view" });
+    const { data } = await f.op("kim", "site.approvals", { cardId });
+    expect(data.approvals).toHaveLength(3);
+    for (const { approval } of data.approvals) expect(approval).toMatchObject({ by: [], people: 2 });
+    expect(JSON.stringify(data)).not.toMatch(/owner|jo\b|secret-part/);
+    expect(await f.as({ memberId: "everyone" }, "site.approvals", { cardId })).toMatchObject({ ok: false });
+  });
+
+  scenario("one approver on an ordinary share opens no webhook, as on main", async (f) => {
+    await ready(f);
+    f.unshare();
+    f.grant("garden", "bot", { asks: "jo" });
+    const only = { collections: { notes: {} }, inbound: { ci } };
+    const { askId } = await set(f, only);
+    const answer = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+    expect(await f.op("jo", "ask.answer", answer)).toMatchObject({ ok: true });
+    expect(await set(f, only)).toMatchObject({ ok: true });
+    expect(stored(f).inbound.ci).not.toHaveProperty("approval");
+    expect(await calls(f)).toBe(false);
+  });
+});
+
 describe("the buttons of a Site on the approvals of several people", () => {
   const cardId = "site";
   const kv = { cardId: "panel", op: "site.kv_set", fixedInput: { key: "lamp" }, allowInputKeys: ["value"] };
@@ -13565,11 +14839,12 @@ describe("the buttons of a Site on the approvals of several people", () => {
     const asked = await set(f);
     const page = (await f.view("jo", asked.askId!))!.effects.join("\n");
     expect(page).toContain(
-      'Whoever is signed in, may use the app and may do the same without it can press the button "lamp". It runs site.kv_set on panel.',
+      "Only somebody who is signed in, may use the app and has that right already can press them.",
     );
-    expect(page).toContain("It runs the Action restart of app.");
-    expect(page).toContain('The page can press "lamp" by itself, for such a person who has the app open.');
-    expect(page).toContain("Each press runs as the person who presses it.");
+    expect(page).toContain('Button "lamp": change the data of panel.');
+    expect(page).toContain("Always sends: key: lamp");
+    expect(page).toContain('Button "restart": run the Action restart of app.');
+    expect(page).toContain("The page can press them by itself for such a person.");
     expect(page).not.toContain("when a call comes");
     await both(f, asked.askId);
     expect(await set(f)).toMatchObject({ ok: true });
@@ -13648,5 +14923,31 @@ describe("the buttons of a Site on the approvals of several people", () => {
     expect(await f.op("owner", "site.configure", { cardId, active })).toMatchObject({ ok: true });
     expect((await f.op("owner", "site.approvals", { cardId })).data).toEqual({ approvals: [] });
     expect(await press(f)).toMatchObject({ status: "ok" });
+  });
+
+  scenario("a button on approvals never stops in silence", async (f) => {
+    await ready(f);
+    const request = await passed(f, () => set(f));
+    f.shareWith("kim", { level: "control" });
+    f.grant("panel", "kim", { targetKind: "card", level: "use", ops: ["site.kv_get"] });
+    f.grant("app", "kim", { targetKind: "card", level: "view" });
+    f.changed();
+    const next = { ops: { ...active.ops, lamp: { ...kv, fixedInput: { key: "door" } } } };
+    for (const send of [
+      () => f.op("kim", "site.configure", { cardId, active: next }),
+      () => f.op("kim", "site.configure", { cardId, again: "button:lamp" }),
+    ])
+      expect((await send()).data?.changeId ?? "0").toBe("0");
+    const manifest = await manifestOf(FILES, { hostnames: [], active: next as never });
+    const deploy = await f.op("bot", "release.deploy", { cardId, manifest });
+    expect(deploy).not.toHaveProperty("askId");
+    expect(deploy.error!.message).toMatch(
+      /^Button lamp needs site\.kv_set on panel .* Run site\.configure with it first/,
+    );
+    expect(await press(f)).toMatchObject({ status: "ok" });
+    expect((await f.op("owner", "site.approvals", { cardId })).data.approvals[0].approval).toMatchObject({
+      request,
+      ended: null,
+    });
   });
 });

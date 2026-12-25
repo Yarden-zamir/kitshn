@@ -10,6 +10,7 @@ import {
   line,
   said,
   secretReadOp,
+  wantWords,
   type AskLine,
   type AskNames,
   type Card,
@@ -108,17 +109,31 @@ function buttonNeeds(graph: Graph, button: OpButtonConfig): readonly Requirement
 const cronsOf = (active: ActiveConfig, hook: string) =>
   Object.values(active.crons ?? {}).filter((cron) => cron.hook === hook);
 
+/** An entry as somebody wrote it, without what kitshn adds. */
+export function ownPart<E extends Config>(entry: E): Omit<E, Stamped> {
+  const own: Record<string, unknown> = { ...entry };
+  for (const key of STAMPED) delete own[key];
+  return own as Omit<E, Stamped>;
+}
+const STAMPED = ["grantedBy", "approval", "since"] as const;
+type Stamped = (typeof STAMPED)[number];
+/** One that rests on approvals and stays the same keeps them, whoever sends it. null: it is another one. */
+export function keptOf(old: SiteEntry | undefined, entry: SiteEntry) {
+  const { grantedBy, approval } = old?.config ?? {};
+  return approval !== undefined && grantedBy !== undefined && old!.same === entry.same
+    ? { grantedBy, approval }
+    : null;
+}
 /** The hooks, webhooks and buttons of a Site, by their name among what runs by itself. */
 export function siteEntries(active: ActiveConfig | null): ReadonlyMap<string, SiteEntry> {
-  const own = ({ grantedBy: _by, approval: _request, ...rest }: Config) => rest;
   return new Map<string, SiteEntry>([
     ...Object.entries(active?.hooks ?? {}).map(([name, config]) => {
       const starts = cronsOf(active!, name).map((cron) => canonicalJson(cron));
-      const same = canonicalJson([own(config), starts.sort()]);
+      const same = canonicalJson([ownPart(config), starts.sort()]);
       return [hookName(name), { kind: "hook", name, config, needs: () => hookNeeds(config), same }] as const;
     }),
     ...Object.entries(active?.inbound ?? {}).map(([name, config]) => {
-      const same = canonicalJson(own(config));
+      const same = canonicalJson(ownPart(config));
       return [
         webhookName(name),
         { kind: "webhook", name, config, needs: () => webhookNeeds(config), same },
@@ -128,7 +143,7 @@ export function siteEntries(active: ActiveConfig | null): ReadonlyMap<string, Si
       const needs = (graph: Graph) => buttonNeeds(graph, config);
       return [
         buttonName(name),
-        { kind: "button", name, config, needs, same: canonicalJson(own(config)) },
+        { kind: "button", name, config, needs, same: canonicalJson(ownPart(config)) },
       ] as const;
     }),
   ]);
@@ -138,8 +153,11 @@ export function siteEntries(active: ActiveConfig | null): ReadonlyMap<string, Si
 export function withoutApprovals(active: ActiveConfig): ActiveConfig {
   const strip = <E extends Config>(all: Readonly<Record<string, E>>) =>
     Object.fromEntries(
-      Object.entries(all).map(([name, { approval: _request, ...rest }]) => [name, rest]),
-    ) as Record<string, E>;
+      Object.entries(all).map(([name, entry]) => {
+        const { grantedBy } = entry;
+        return [name, { ...ownPart(entry), ...(grantedBy === undefined ? {} : { grantedBy }) }];
+      }),
+    ) as unknown as Record<string, E>;
   return {
     ...active,
     ...(active.hooks && { hooks: strip(active.hooks) }),
@@ -256,8 +274,12 @@ function hookLines(
       ? said``
       : said` With it goes who sent it: their name and their groups.`;
   const crons = cronsOf(active, name);
+  const answers = target.kind === "card" ? names.card(target.cardId) : said`that address`;
   return [
     line.decides(said`${who} can send this: the hook "${name}" sends data to ${where}.`.text),
+    ...(config.delivery === "queue"
+      ? []
+      : [line.decides(said`Whoever sends "${name}" reads the answer of ${answers}.`.text)]),
     ...(crons.length === 0
       ? []
       : [
@@ -308,17 +330,12 @@ function buttonLines(
   const { op, cardId, level = "use" } = config;
   const card = names.card(cardId);
   const action = actionIn(config);
-  const who = level === "control" ? said`controls the app` : said`may use the app`;
-  const what = action ? said`the Action ${action} of ${card}` : said`${op} on ${card}`;
+  const does = action
+    ? said`run the Action ${action} of ${card}`.text
+    : `${wantWords(op, { kind: "card" })} ${card.text}`;
+  const only = level === "control" ? " Only for whoever controls the app." : "";
   return [
-    line.decides(
-      said`Whoever is signed in, ${who} and may do the same without it can press the button "${name}". It runs ${what}.`
-        .text,
-    ),
-    line.differs(
-      said`The page can press "${name}" by itself, for such a person who has the app open. Whoever deploys the app can change that.`
-        .text,
-    ),
+    line.decides(`${said`Button "${name}"`.text}: ${does}.${only}`),
     ...(action
       ? [
           line.differs(
@@ -344,7 +361,8 @@ export function entryLines(
         ? buttonLines(entry as SiteEntry & { config: OpButtonConfig }, names)
         : webhookLines(entry as SiteEntry & { config: InboundConfig }, card.id, names),
   );
-  const presses = resting.some(({ kind }) => kind === "button");
+  const presses = resting.filter(({ kind }) => kind === "button").length;
+  const it = presses === 1 ? "it" : "them";
   const calls = resting.some(({ kind }) => kind !== "button");
   const decides = each.filter(({ kind }) => kind === "decides");
   const rest = each.filter(({ kind }) => kind !== "decides");
@@ -357,19 +375,22 @@ export function entryLines(
           ),
         ]
       : []),
-    ...(presses
-      ? [
+    ...(presses === 0
+      ? []
+      : [
           line.decides(
-            "Each press runs as the person who presses it. Nobody is asked again about the button.",
+            `Only somebody who is signed in, may use the app and has that right already can press ${it}. Nobody is asked again at a press, and whoever presses gets the answer.`,
           ),
-        ]
-      : []),
+          line.differs(
+            `The page can press ${it} by itself for such a person. Whoever deploys the app can change that.`,
+          ),
+        ]),
     ...rest,
     ...(names.uses(card.id)
       ? []
       : [line.differs("Who may open and use the app can change later, also to everybody on the internet.")]),
     line.final(
-      `Nothing takes back what ${calls ? `a call sent or wrote${presses ? ", or what a press did" : ""}` : "a press did"}.`,
+      `Nothing takes back what ${calls ? `a call sent or wrote${presses > 0 ? ", or what a press did" : ""}` : "a press did"}.`,
     ),
     line.detail((resting.length === 1 ? ENDS.one : ENDS.more) + (calls ? ENDS.waits : "")),
   ];

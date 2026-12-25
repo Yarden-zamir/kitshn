@@ -24,8 +24,9 @@ import { coversNothing, type ShownCommand } from "./command-page.ts";
 import { appsThatItReads, keyStays, reachesAll } from "./terminal-page.ts";
 import { allActions } from "../plugins/action-shows.ts";
 import { actionsOf } from "./exec.ts";
+import type { Brought } from "./brought-events.ts";
 import type { Actions, actionsOfDeploy } from "./schedules.ts";
-import { standingLines } from "./standing-page.ts";
+import { actionsAlone, endsTogether, standingLines } from "./standing-page.ts";
 
 type Call = {
   [Name in "service.publish" | "service.apply"]: {
@@ -274,31 +275,44 @@ export function withActions(
     readonly card: Card;
     readonly placeId: CardId;
     readonly who: string;
-    readonly actions: Actions;
-    readonly find: () => ReturnType<typeof actionsOfDeploy>;
+    readonly actions: Actions | null;
+    readonly find: () => ReturnType<typeof actionsOfDeploy> | null;
+    readonly events: () => Brought | null;
     readonly ready: () => void;
   } | null,
 ) {
   if (brought === null) return { find, page };
   const { sql, card, placeId, who, actions, ready } = brought;
-  const lines = inputsOf({ shows: { cardId: TARGET, actions: allActions } }, { cardId: card.id, actions });
+  const lines: Inputs = actions
+    ? inputsOf({ shows: { cardId: TARGET, actions: allActions } }, { cardId: card.id, actions })
+    : () => [];
   return {
     find,
     pageFor(): Page {
-      const { changed, lacks, configure } = brought.find();
-      const gone = Object.keys(actionsOf(card)).some((name) => !Object.hasOwn(actions, name));
+      const { changed = {}, lacks = [], configure } = brought.find() ?? {};
+      const gone = actions && Object.keys(actionsOf(card)).some((name) => !Object.hasOwn(actions, name));
+      const events = brought.events();
       return {
         ...page,
-        needs: [...lacks, ...(gone || Object.keys(changed).length > 0 ? [configure] : [])],
+        needs: [
+          ...lacks,
+          ...(configure && (gone || Object.keys(changed).length > 0) ? [configure] : []),
+          ...(events?.needs ?? []),
+        ],
         check() {
           ready();
           page.check?.();
+          events?.check();
         },
         inputs: (names, titled, sees) => [
           ...page.inputs!(names, titled, sees),
-          ...lines(names, titled),
+          ...lines(names, titled, sees),
           // The service itself says already what stays done.
-          ...standingLines(sql, card, placeId, changed, who)(names).filter(({ kind }) => kind !== "final"),
+          ...[
+            ...standingLines(sql, card, placeId, changed, who)(names),
+            ...(events?.adds(names, titled, sees) ?? []),
+            ...endsTogether(...(events?.kinds ?? []), actionsAlone(changed)),
+          ].filter(({ kind }) => kind !== "final"),
         ],
       };
     },

@@ -648,6 +648,68 @@ export type AdapterOperations = {
           readonly approval?: string;
         };
       };
+      readonly subscriptions?: {
+        readonly source: string;
+        readonly specs: globalThis.ReadonlyArray<{
+          readonly on:
+            | "place.login"
+            | "place.wake"
+            | "place.boot"
+            | "job.ended"
+            | "service.crashed"
+            | "github.pushed"
+            | "github.pr_synced"
+            | "github.tagged"
+            | "site.submitted"
+            | "site.uploaded"
+            | "app.event"
+            | "action.failed"
+            | "action.recovered"
+            | "value.expiring"
+            | "value.expired"
+            | "accounts.logged_out"
+            | "accounts.stale"
+            | "accounts.expiring"
+            | "accounts.ready";
+          readonly where: {
+            readonly subject: string | { readonly room: string };
+            readonly match?: { readonly [x: string]: string | number | boolean | null };
+          };
+          readonly runOn?:
+            string | globalThis.ReadonlyArray<string> | { readonly allOf: globalThis.ReadonlyArray<string> };
+          readonly handler:
+            | { readonly kind: "command"; readonly run: string }
+            | {
+                readonly kind: "recipe";
+                readonly repo: string;
+                readonly export: string;
+                readonly revision?: string;
+              }
+            | {
+                readonly kind: "op";
+                readonly op: string;
+                readonly input: { readonly [x: string]: Schema.Json };
+              };
+          readonly concurrency?: {
+            readonly mode: "queue" | "cancel-previous" | "drop";
+            readonly limit?: number;
+            readonly key?: string;
+          };
+          readonly debounce?: { readonly key?: string; readonly period: number };
+          readonly throttle?: { readonly key?: string; readonly limit: number; readonly period: number };
+          readonly retry?: { readonly maxAttempts?: number };
+          readonly onLost?: "wait-for-place" | "retry-elsewhere" | "fail";
+          readonly catchUp?: boolean;
+          readonly startTimeout?: number;
+          readonly timeout?: number;
+          readonly offline?: boolean;
+          readonly secrets?: globalThis.ReadonlyArray<string>;
+          readonly files?: globalThis.ReadonlyArray<string>;
+          readonly notify?: "on-fail" | "always" | "never";
+          readonly fallback?: string;
+          readonly recipe?: { readonly repo?: string; readonly source: string; readonly name: string };
+        }>;
+      };
       readonly previewLimits?: { readonly cpus?: number; readonly memory?: string };
       readonly proxies?: globalThis.ReadonlyArray<string>;
       readonly proxyAliases?: { readonly [x: string]: string };
@@ -1469,6 +1531,7 @@ export type AdapterOperations = {
               readonly level?: "use" | "control";
               readonly grantedBy?: string;
               readonly approval?: string;
+              readonly since?: number;
             };
           };
           readonly collections?: {
@@ -1606,6 +1669,7 @@ export type AdapterOperations = {
               readonly level?: "use" | "control";
               readonly grantedBy?: string;
               readonly approval?: string;
+              readonly since?: number;
             };
           };
           readonly collections?: {
@@ -1743,6 +1807,7 @@ export type AdapterOperations = {
               readonly level?: "use" | "control";
               readonly grantedBy?: string;
               readonly approval?: string;
+              readonly since?: number;
             };
           };
           readonly collections?: {
@@ -2072,6 +2137,7 @@ export type AdapterOperations = {
             readonly level?: "use" | "control";
             readonly grantedBy?: string;
             readonly approval?: string;
+            readonly since?: number;
           };
         };
         readonly collections?: {

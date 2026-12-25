@@ -119,6 +119,8 @@ export const inputsOf = (decision: AskDecision): Must => ({
 /** The text of an operation that says no more than its title: only the access that it needs (`requirementsText`), a look or a terminal. */
 const isBare = (op: string, text: string) =>
   lastsAnHour(op) ||
+  // Its lines name each feature that changes, and say so when none does.
+  op === "site.configure" ||
   (text.startsWith(`${op} `) && /^(view|use|control) on (card|room):/.test(text.slice(op.length + 1)));
 /** The exact text of the call. Nothing shows when the lines of its inputs say more than it does. */
 export const exactly = (op: string, text: string, decision: AskDecision): Must => {

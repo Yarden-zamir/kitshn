@@ -47,7 +47,6 @@ import {
   type JobsSource,
 } from "./jobs.ts";
 
-/** What a run or a stop says to people, with the Ask link when it waits on one. */
 export interface CardActionsProps {
   readonly card: Card;
   readonly graph: Graph;
