@@ -110,6 +110,8 @@ export interface IntrospectSource {
   /** Why the update of a machine waits, as a viewer may know it. */
   readonly update?: (graph: Graph, viewer: MemberId, placeId: CardId, now: number) => UpdateWait | undefined;
   readonly deployment: () => Deployment | null;
+  /** The map with the shares that need several approvals, while combined approvals are on. */
+  readonly map?: (viewer: MemberId, now: number) => PolicyMap | undefined;
   readonly flags: () => {
     readonly reconcileEnabled: boolean;
     readonly daemonUpgradeEnabled: boolean;
@@ -390,6 +392,8 @@ export function readStateSummary(
   viewer: MemberId,
   now: number,
   map?: PolicyMap,
+  /** What the old requests go by, which know no share with several approvals. */
+  asking = graph,
 ): StateSummary {
   const registry = source.registry();
   const { visible, scope } = scopeOf(graph, viewer, READ_MAP, now, map);
@@ -424,10 +428,10 @@ export function readStateSummary(
       managedBy: member.kind === "set" ? (member.managedBy ?? null) : null,
       ...(isGuest(member) ? { guest: true as const } : {}),
     })),
-    asksToAnswer: answerableAsks(source.sql, graph, viewer, now).map((ask) =>
+    asksToAnswer: answerableAsks(source.sql, asking, viewer, now).map((ask) =>
       askSummary(ask, graph, now, viewer),
     ),
-    myAsks: callerAsks(source.sql, graph, viewer, now).map((ask) => askSummary(ask, graph, now, viewer)),
+    myAsks: callerAsks(source.sql, asking, viewer, now).map((ask) => askSummary(ask, graph, now, viewer)),
   };
 }
 
@@ -907,7 +911,14 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
           read: "caller",
           passive: true,
           requires: () => [],
-          run: async (context, input) => readAccess(sql, context, input),
+          // The look at a change of a share stays with the ordinary rules.
+          run: async (context, input) =>
+            readAccess(
+              sql,
+              context,
+              input,
+              "call" in input ? undefined : source.map?.(context.caller.memberId, context.now),
+            ),
         }),
         read: callOp({
           description:
@@ -919,14 +930,19 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
           passive: true,
           requires: () => [],
           run: async (context) =>
-            sampleSql(sql, "state.read", (measured) =>
-              readStateSummary(
+            sampleSql(sql, "state.read", (measured) => {
+              const { memberId } = context.caller;
+              const graph = wholeGraph(sql);
+              const map = source.map?.(memberId, context.now);
+              return readStateSummary(
                 { ...source, sql: measured },
-                wholeGraph(sql),
-                context.caller.memberId,
+                map?.authority ?? graph,
+                memberId,
                 context.now,
-              ),
-            ),
+                map,
+                graph,
+              );
+            }),
         }),
       },
     },
