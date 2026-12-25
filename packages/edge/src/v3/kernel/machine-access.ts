@@ -373,8 +373,7 @@ export class MachineAccess {
             this.observed = undefined;
           }
           if (this.checkedAt !== now) return true;
-          this.previous ??= getMeta(this.sql, OBSERVATION) ?? "";
-          const changed = digest !== this.previous;
+          const changed = digest !== this.last;
           if (changed) putMeta(this.sql, OBSERVATION, digest);
           this.previous = digest;
           this.observed = digest;
@@ -394,6 +393,15 @@ export class MachineAccess {
       this.paths.clear();
       this.observed = undefined;
     }
+  }
+
+  private get last() {
+    return (this.previous ??= getMeta(this.sql, OBSERVATION) ?? "");
+  }
+
+  /** The last listing had a proof, also one of a kernel before this one. */
+  get expected() {
+    return this.last !== "";
   }
 
   get observing() {
