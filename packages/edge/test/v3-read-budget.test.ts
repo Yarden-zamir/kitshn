@@ -38,6 +38,8 @@ import { TestKitshnV3, type TestEnv } from "./v3-kernel-worker.ts";
 
 const DAY = 86_400_000;
 const machines = 5;
+/** `connect.ts` of the daemon, which does not load here. */
+const ASK_BEFORE_MS = KEEPALIVE_MS + 20_000;
 const namespace = (env as unknown as TestEnv).KITSHN_V3;
 const wire = (id: string, overrides: Partial<store.Wire> = {}): store.Wire => ({
   id,
@@ -485,9 +487,9 @@ it("tops up clipped Access evidence on mid-cycle pushes without lapsing or loopi
           policy.fresh();
           if (message.type === "policy-lease") {
             if (policy.extend(message.revision, message.expiresAt))
-              refreshAt = Math.min(wall() + POLICY_REFRESH_MS, message.expiresAt - KEEPALIVE_MS);
+              refreshAt = Math.min(wall() + POLICY_REFRESH_MS, message.expiresAt - ASK_BEFORE_MS);
           } else if (message.type === "grants" && message.policy && message.places) {
-            refreshAt = Math.min(wall() + POLICY_REFRESH_MS, message.policy.expiresAt - KEEPALIVE_MS);
+            refreshAt = Math.min(wall() + POLICY_REFRESH_MS, message.policy.expiresAt - ASK_BEFORE_MS);
             const applied = await policy.apply(message.policy, {
               tables: message.tables,
               places: message.places,
