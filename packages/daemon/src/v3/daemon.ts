@@ -92,6 +92,7 @@ import { sshAgentEnv, sshAgentPlugin } from "./plugins/ssh-agent.ts";
 import { type PublicAddresses, portsPlugin } from "./plugins/ports.ts";
 import { type Argv, type Runner, bunRunner, errorText } from "./run.ts";
 import {
+  type Passes,
   edgeSource,
   largePasses,
   probeEdge,
@@ -885,7 +886,18 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     process.platform === "win32"
       ? null
       : new TlsHelper({ data, command: selfCommand(), lease: () => grants.validUntil, log });
+  const through = new Map<string, Promise<Passes>>();
   const linkOptions = {
+    // Many requests can wait for one machine, and one look tells all of them.
+    through: (machineId: string) => {
+      const origin = sessionOrigin(machineId);
+      if (origin === null) return Promise.resolve<Passes>("unsure");
+      const look =
+        through.get(machineId) ??
+        largePasses(origin, identity, 8000).finally(() => through.delete(machineId));
+      through.set(machineId, look);
+      return look;
+    },
     ...(helper === null ? {} : { helper }),
     reach,
     token: () => identity,
