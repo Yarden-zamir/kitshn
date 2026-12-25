@@ -4,20 +4,20 @@ import {
   evaluateRule,
   line,
   namesCommit,
+  namesItem,
   said,
   spanText,
   DEFAULT_HANDLER_TIMEOUT_MS,
   type AskLine,
   type AskNames,
-  type CardId,
   type Graph,
   type MemberId,
   type Requirement,
   type SubscriptionSpec,
 } from "@kitshn/core";
-import { readAllNeed } from "../plugins/stores.ts";
+import { concurrencyOf, oneChance } from "@kitshn/core/subscription-rules";
 import { coversNothing } from "./command-page.ts";
-import { eventNeeds, machinesOf, runNeed } from "./pubsub.ts";
+import { DEFAULT_MAX_ATTEMPTS, eventNeeds, keyNeeds, machinesOf, runNeed } from "./pubsub.ts";
 import type { Page } from "./service-page.ts";
 import { RUNS_STAY, storeDiffers } from "./standing-page.ts";
 import { keyStays, reachesAll } from "./terminal-page.ts";
@@ -30,7 +30,7 @@ export function subscriptionNeeds(graph: Graph, owner: MemberId, spec: Subscript
   const machines = machinesOf(graph, spec).map(runNeed);
   const needs = [
     ...eventNeeds(graph, owner, spec),
-    ...(spec.secrets ?? []).map((id) => readAllNeed(id as CardId)),
+    ...keyNeeds(spec),
     // One machine of its own is enough, as without approvals.
     ...(machines.some((need) => runs(graph, owner, need, now)) ? [] : machines),
   ];
@@ -46,9 +46,9 @@ export function subscriptionNeeds(graph: Graph, owner: MemberId, spec: Subscript
 export function standsNever({ offline, handler }: SubscriptionSpec): string | null {
   if (offline === true)
     return "A machine starts this alone while it is offline, and then no End and no Pause reaches it. Leave offline out, or let somebody set it up who needs no approvals.";
-  return handler.kind === "op"
-    ? "An event that starts another operation of kitshn does not work with approvals. Use a command, or let somebody set it up who needs no approvals."
-    : null;
+  if (handler.kind === "command") return null;
+  const what = handler.kind === "op" ? "another operation of kitshn" : "a function of a recipe";
+  return `An event that starts ${what} does not work with approvals. Use a command, or let somebody set it up who needs no approvals.`;
 }
 
 /** `any branch`, `the branch main`, or `a branch like release/*`. */
@@ -77,6 +77,34 @@ function whenOf({ on, where }: SubscriptionSpec, names: AskNames): string {
   return event + only.join("");
 }
 
+const times = (count: number, one: string) => (count === 1 ? `one ${one}` : `${count} ${one}s`);
+
+/** How often one event can start it, and how many of its runs go on at once. */
+function limitsOf(spec: SubscriptionSpec) {
+  const { mode, limit = 1, key } = concurrencyOf(spec) ?? {};
+  const each = key === undefined ? "" : ` for each ${key}`;
+  const tries = spec.retry?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
+  return [
+    {
+      label: "Tries",
+      value: oneChance(spec)
+        ? "one for each machine"
+        : tries === 1
+          ? "one for each event"
+          : `up to ${tries} for each event, until one succeeds`,
+    },
+    {
+      label: "At the same time",
+      value:
+        mode === undefined
+          ? "any number of runs"
+          : mode === "cancel-previous"
+            ? `one run${each}. A new event stops it`
+            : `${times(limit, "run")}${each}. ${mode === "queue" ? "The next event waits" : "An event that comes then is skipped"}`,
+    },
+  ];
+}
+
 const ENDS = line.detail(
   "It stops running by itself with End, with a change of it, with a Pause, or when a share that it rests on changes or ends, also one of somebody who approved it. Events that wait then never run. A run that goes on ends by itself, or with Cancel under Deliveries.",
 );
@@ -86,6 +114,8 @@ export function subscriptionPage(
   graph: Graph,
   spec: SubscriptionSpec,
   who: string,
+  /** Whether the commit shows how each run goes. */
+  tells: boolean,
 ): Page & { readonly headline: string } {
   const { handler, secrets = [], fallback, files } = spec;
   const places = machinesOf(graph, spec);
@@ -108,6 +138,16 @@ export function subscriptionPage(
                 .text,
             ),
           ]),
+      ...(places.length > 0 && (namesItem(spec.on) ? spec.catchUp !== false : spec.catchUp === true)
+        ? [line.decides("If every machine is offline, it runs later, when one is back.")]
+        : []),
+      ...(tells
+        ? [
+            line.decides(
+              "Whoever sees the commit on GitHub reads there how the run went, with the end of its log.",
+            ),
+          ]
+        : []),
       ...(files === undefined
         ? []
         : [line.decides(said`It puts these files into the release of the tag: ${files}`.text)]),
@@ -116,6 +156,14 @@ export function subscriptionPage(
           ? "Whoever can push to that repository writes the code that runs."
           : "It runs the programs and scripts as they are on the machine at that moment.",
       ),
+      ...(namesCommit(spec.on) && typeof spec.where.subject === "string"
+        ? [
+            line.differs(
+              said`An owner can link ${names.card(spec.where.subject)} to another repository. Then it runs the code of that one.`
+                .text,
+            ),
+          ]
+        : []),
       ...secrets.map((id) => storeDiffers(sql, id, names)),
       line.final(
         places.length === 0 ? RUNS_STAY.lost : `${RUNS_STAY.lost} ${keyStays(who, machines(names).text)}`,
@@ -130,6 +178,7 @@ export function subscriptionPage(
             service: true,
             facts: [
               { label: "Stops after", value: spanText(spec.timeout ?? DEFAULT_HANDLER_TIMEOUT_MS).text },
+              ...limitsOf(spec),
             ],
             variables: [],
             input: "none" as const,

@@ -110,6 +110,16 @@ export function oweWorkflow(exec: Exec, run: string, event: EventEnvelope, file:
   );
 }
 
+/** Whether GitHub Actions has this run, and did not say yet that it started. */
+export const workflowWaits = (sql: SqlStorage, run: string) =>
+  sql
+    .exec(
+      `SELECT 1 FROM commit_checks WHERE run = ? AND json_type(record, '$.workflow') = 'object'
+         AND json_type(record, '$.workflow.id') IS NULL AND json_type(record, '$.workflow.conclusion') IS NULL`,
+      run,
+    )
+    .toArray().length > 0;
+
 /** Runs in the transaction that ends a Pause: the workflows that waited for that start now. */
 export const afterPause = (sql: SqlStorage) =>
   void sql.exec(

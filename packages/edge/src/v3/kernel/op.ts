@@ -2099,11 +2099,12 @@ export const withPage = (
       // Without its page nobody may be asked, because the page says what it can do and hides what is secret.
       const missing = needs.find((need) => !give([...call.requirements, need]));
       const card = missing && graph.cards.get(missing.targetId as CardId);
-      const machine = card && machinePlace(card) === card.id ? "the machine " : "";
+      const machine = card && machinePlace(card) === card.id;
+      const hidden = machine && combined?.("any")?.sees(caller.memberId, card.id) !== true;
       throw new OpFailure(
         "refused",
         missing
-          ? `Nobody was asked. The people who approve this cannot give what it also needs: ${missing.op} on ${machine}${missing.targetId}.`
+          ? `Nobody was asked. The people who approve this cannot give what it also needs: ${missing.op} on ${hidden ? "a machine that you do not see" : `${machine ? "the machine " : ""}${missing.targetId}`}.`
           : "Nobody was asked, because nobody can give all that this needs.",
       );
     } catch (error) {
@@ -2506,8 +2507,7 @@ async function runPlugin(
 ): Promise<OpOutcome> {
   let call = plugins.registry.prepare(name, rawInput);
   const { op } = call;
-  const own = caller.subscriber ? forOwnRepo(call) : null;
-  const repoId = own === null ? null : ownRepoId(loadGraph(storage.sql), caller.memberId, own);
+  const repoId = caller.subscriber ? ownRepoOf(storage.sql, caller.memberId, call) : null;
   if (repoId !== null) {
     call = { ...call, requirements: [] };
     caller = { ...caller, ownRepoId: repoId };
@@ -2625,6 +2625,11 @@ const pluginCaller = (caller: Caller, basis: Basis = OWN_SHARES): OpContext["cal
 });
 
 /** What a subscription may do with its own repository without a share (`events/own-repo`). */
+/** The number of the repository that calls this about its own card, or null. */
+export function ownRepoOf(sql: SqlStorage, memberId: MemberId, call: PreparedCall): string | null {
+  const own = forOwnRepo(call);
+  return own === null ? null : ownRepoId(loadGraph(sql), memberId, own);
+}
 const forOwnRepo = ({ name, input }: PreparedCall): string | null =>
   isRecord(input) &&
   (name === "github.set_check_run" ||

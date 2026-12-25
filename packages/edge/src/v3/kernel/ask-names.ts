@@ -47,7 +47,7 @@ import { restorePoints } from "./backup.ts";
 import { iconProblem } from "./card-icons.ts";
 import { authorOf, cardTitle, proxyLinks } from "./graph.ts";
 import { actionsOf } from "./exec.ts";
-import { manages, readsCommand, uploadHandlers, type Subscription } from "./pubsub.ts";
+import { approvedOf, manages, readsCommand, uploadHandlers, type Subscription } from "./pubsub.ts";
 import { definerHolds, stampActions } from "./schedules.ts";
 import { keptHostnames } from "../plugins/cf-app.ts";
 import { workflowOf } from "./recipes.ts";
@@ -314,7 +314,7 @@ function plainNames(
   const shown = (sub: Subscription): UploadHandler => {
     const { on, where } = sub.spec;
     const hidden = { kind: "command", run: HIDDEN_RUN } as const;
-    if (all((reader) => readsCommand(graph, reader, sub, now))) return sub.spec;
+    if (all((reader) => readsCommand(graph, reader, sub, now, approvedOf(sql, sub)))) return sub.spec;
     if (!all((reader) => manages(graph, { memberId: reader, passkey: true }, sub, "subscriptions.list", now)))
       return { on, where, handler: hidden };
     return sub.spec.handler.kind === "command" ? { ...sub.spec, handler: hidden } : sub.spec;

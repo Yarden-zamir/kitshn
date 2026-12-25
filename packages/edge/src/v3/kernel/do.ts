@@ -25,6 +25,7 @@ import { isMapOperation, isSharing } from "./operation-references.ts";
 import {
   requestStatus,
   deployRequests,
+  inTime,
   type OperationRequest,
   type DeployRequests,
 } from "./operation-requests.ts";
@@ -470,6 +471,7 @@ import {
   type OpOutcome,
   type PluginCaller,
   startGoesOn,
+  ownRepoOf,
 } from "./op.ts";
 import { deviceMachines, devicePlugin, exchangeDevice, type DeviceMachine } from "./devices.ts";
 import {
@@ -1529,6 +1531,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   private wakeDaemons(now: number): void {
     const graph = () => unattendedGraph(this.ctx.storage.sql);
+    // A machine can give a run back that may not start again.
+    this.events().dropEnded(now);
     if (pauseModeOf(this.ctx.storage.sql) === "off")
       this.events().endStranded(now, graph, (placeId) => this.machineStatus(placeId).online);
     this.notifyEnded();
@@ -1570,7 +1574,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async runDueOpDeliveries(): Promise<number> {
     const sql = this.ctx.storage.sql;
     const engine = this.events();
-    const holds = engine.asksApprovals() ? await this.requestHolds() : undefined;
+    const rests = engine.restsDue(
+      () => unattendedGraph(sql),
+      () => PLACE_EDGE_ID,
+      Date.now(),
+    );
+    const holds = rests ? await this.requestHolds() : undefined;
     for (let runs = 0; runs < OP_RUNS_PER_DRAIN; runs += 1) {
       // K-1504: a Pause halts dispatch; the Resume drains again.
       if (pauseModeOf(sql) !== "off") return runs;
@@ -1920,7 +1929,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** Whether what runs on a used request may go on. Null requests: combined approvals are off, so nothing does. */
   private async requestHolds() {
     const requests = this.deployRequests("any");
-    await requests?.prepare();
+    await inTime(requests?.prepare());
     return (id: string, at: number) => requests?.holds(id, at) === true;
   }
 
@@ -6598,8 +6607,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async coveredOp(memberId: MemberId, name: SubscriberRead, input: unknown): Promise<OpOutcome> {
     try {
       const registry = this.registry();
-      const caller = { memberId, passkey: false, preview: false };
-      const data = await registry.run(registry.prepare(name, input), { caller, now: Date.now(), body: null });
+      const call = registry.prepare(name, input);
+      const repoId = ownRepoOf(this.ctx.storage.sql, memberId, call);
+      const caller = {
+        memberId,
+        passkey: false,
+        preview: false,
+        ...(repoId === null ? {} : { ownRepoId: repoId }),
+      };
+      const data = await registry.run(call, { caller, now: Date.now(), body: null });
       return { result: { ok: true, data }, events: [] };
     } catch (error) {
       return { result: { ok: false, error: toOpError(error) }, events: [] };
@@ -6930,7 +6946,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return named;
       },
     });
-    this.events().dropEnded(now);
+    if (on) this.events().dropEnded(now);
     return over.length > 0 || stopped;
   }
 

@@ -24,6 +24,7 @@ import {
   type RequestView,
 } from "@kitshn/core";
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
+import { policyMap } from "../sharing/map.ts";
 import { getJob, identityEnabled } from "../db/store.ts";
 import { Refused, type Sessions } from "../identity/session.ts";
 import { ASK_TTL_MS, COMPARES_MAP, askUrl, fingerprint, repoRunOf } from "./asks.ts";
@@ -552,6 +553,16 @@ function mayGoOn(s: Sessions, id: string, login: OperationRequest["login"]) {
 /** How long the approvals of a copy let its caller read the files in it, as for values that they got (`ran`). */
 const COPY_READ_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * Waits for the login settings from Cloudflare, but not for long. Without them `holds` says itself what it cannot know,
+ * and other work goes on.
+ */
+export async function inTime(prepared: Promise<unknown> | undefined): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise((resolve) => (timer = setTimeout(resolve, 5000)));
+  await Promise.race([prepared, late]).finally(() => clearTimeout(timer));
+}
+
 /** The approvals of several people. `login`: the one of the call, if it brings one. Its gate asks without it. */
 export function deployRequests(hooks: OperationHooks, login: OperationRequest["login"] = null) {
   const { sessions } = hooks;
@@ -619,6 +630,11 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       gateSeveral({ ...hooks, login: null }, caller, call, command),
     readers: (caller: MemberId, requirements: readonly Requirement[]) =>
       requests().readers(caller, requirements, sessions.now()),
+    /** Whether this caller has the card on their map, also through a share with several approvals. */
+    sees: (caller: MemberId, cardId: string) =>
+      policyMap(identitySnapshot(sessions.sql), caller, sessions.now()).visible.cards.some(
+        ({ id }) => id === cardId,
+      ),
     /** Where the open request of this caller puts the new app. */
     askedPlace: (caller: MemberId, cardId: CardId) =>
       sessions.sql

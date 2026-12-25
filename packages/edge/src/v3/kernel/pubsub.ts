@@ -59,7 +59,7 @@ import {
   type RunsWait,
   canonicalJson,
 } from "@kitshn/core";
-import { approvedFor, countDropped, type Approved } from "./standing.ts";
+import { approvedFor, countDropped, holdsNeed, type Approved } from "./standing.ts";
 import { deliveryCause, deliveryExecutionId, jobCause, runOfJob, type ExecutionCause } from "./events.ts";
 import {
   concurrencyOf,
@@ -74,7 +74,8 @@ import { activeConfigOf, uploadRulesOf } from "@kitshn/core/active-site";
 import { Schema } from "effect";
 import { sampleSql } from "../db/cost.ts";
 import * as store from "../db/store.ts";
-import { commitOf, oweCheck, oweWorkflow } from "./commit-checks.ts";
+import { readAllNeed } from "../plugins/stores.ts";
+import { commitOf, oweCheck, oweWorkflow, workflowWaits } from "./commit-checks.ts";
 import { ownRepoId, resolveRunOn } from "./placement.ts";
 
 /** A lease lasts 2 minutes; the daemon heartbeats on its 30 s `/connect` keepalive. */
@@ -244,15 +245,21 @@ export const deliveryProblem = (
   row: DeliveryRow,
   now: number,
   place: CardId,
-  approved?: ReadonlySet<string>,
+  approved: ReadonlySet<string>,
 ): string | null =>
-  rowProblem(graph, sub, JSON.parse(row.event) as EventEnvelope, now) ??
+  rowProblem(graph, sub, JSON.parse(row.event) as EventEnvelope, now, approved) ??
   (row.target !== "machine"
     ? eventProblem(graph, sub.owner, sub.spec, now, approved)
     : subscriberProblem(graph, sub.owner, sub.spec, now, approved, place));
 
 /** What the subscriber lacks for the event of a run, which is older than the run. */
-function rowProblem(graph: Graph, sub: Subscription, event: EventEnvelope, now: number): string | null {
+function rowProblem(
+  graph: Graph,
+  sub: Subscription,
+  event: EventEnvelope,
+  now: number,
+  approved: ReadonlySet<string>,
+): string | null {
   const card = graph.cards.get(event.subject);
   const { repo, repoId } = event.data as EventPayload<"github.tagged">;
   if (oneChance(sub.spec) && card === undefined) return `The card ${event.subject} is gone.`;
@@ -260,22 +267,29 @@ function rowProblem(graph: Graph, sub: Subscription, event: EventEnvelope, now: 
   // Somebody can link the card to another repository while its run waits or goes on.
   return oneChance(sub.spec) && card !== undefined && repoIdOf(card) !== repoId
     ? `${event.subject} belongs to another repository now, and this event is from ${repo}.`
-    : privateProblem(graph, sub.owner, event, now);
+    : privateProblem(graph, sub.owner, event, now, approved);
 }
 
 /** The end of a build without its commit, for a subscriber who may not see the commits of the app (`events/unlinked-app`). */
 function shownTo(graph: Graph, owner: MemberId, event: EventEnvelope, now: number): EventEnvelope {
   if (event.type !== "job.ended" || !isRecord(event.data) || event.data["sha"] === undefined) return event;
-  if (repoProblem(graph, owner, { ...event, type: "github.pushed" }, now) === null) return event;
+  if (repoProblem(graph, owner, { ...event, type: "github.pushed" }, now, NOT_APPROVED) === null)
+    return event;
   const { sha: _sha, tag: _tag, branch: _branch, pr: _pr, ...data } = event.data;
   return { ...event, data };
 }
 
 /** What the subscriber lacks for the data of this one event: the name of a key, or an upload. Null when nothing. */
-const privateProblem = (graph: Graph, owner: MemberId, event: EventEnvelope, now: number): string | null =>
+const privateProblem = (
+  graph: Graph,
+  owner: MemberId,
+  event: EventEnvelope,
+  now: number,
+  approved: ReadonlySet<string>,
+): string | null =>
   keyNameProblem(graph, owner, event, now) ??
-  repoProblem(graph, owner, event, now) ??
-  (namesUpload(event.type) ? uploadProblem(graph, owner, event.subject, now) : null);
+  repoProblem(graph, owner, event, now, approved) ??
+  (namesUpload(event.type) ? uploadProblem(graph, owner, event.subject, now, approved) : null);
 
 /** Whoever sees an app does not see the commits of its repository, unless somebody linked it to the card for that. */
 const eventLevel = (graph: Graph, type: EventType, subject: string): Level => {
@@ -291,11 +305,12 @@ export const repoProblem = (
   owner: MemberId,
   { type, subject }: Pick<EventEnvelope, "type" | "subject">,
   now: number,
+  approved: ReadonlySet<string>,
 ) => {
   const level = isEventType(type) && eventLevel(graph, type, subject);
   return !level || level === BUILT_IN_EVENTS[type].level
     ? null
-    : ruleProblem(graph, owner, [{ ...cardTarget(subject), level, op: eventOpName(type) }], now);
+    : ruleProblem(graph, owner, [{ ...cardTarget(subject), level, op: eventOpName(type) }], now, approved);
 };
 
 /** The level that reads the uploads of a page now, and so its `site.uploaded`. Without uploads only `control` is left. */
@@ -314,12 +329,18 @@ const uploadNeed = (graph: Graph, cardId: CardId): Requirement => ({
  * Why a subscriber gets no upload of this page, or null. The page itself decides, also for a subscription on its Room:
  * a Room says nothing about who reads the uploads of one page.
  */
-function uploadProblem(graph: Graph, owner: MemberId, cardId: CardId, now: number): string | null {
+function uploadProblem(
+  graph: Graph,
+  owner: MemberId,
+  cardId: CardId,
+  now: number,
+  approved: ReadonlySet<string>,
+): string | null {
   const card = graph.cards.get(cardId);
   if (activeConfigOf(card)?.uploads?.enabled !== true)
     return "The page takes no uploads. Turn on uploads in its site config first.";
   const need = uploadNeed(graph, cardId);
-  const lacks = ruleProblem(graph, owner, [need], now);
+  const lacks = ruleProblem(graph, owner, [need], now, approved);
   return lacks !== null && need.level === "control"
     ? `Only control reads the uploads of this page. ${lacks}`
     : lacks;
@@ -331,9 +352,10 @@ export const uploadSubscriptionProblem = (
   member: MemberId,
   spec: SubscriptionSpec,
   now: number,
+  approved: ReadonlySet<string>,
 ): string | null =>
   namesUpload(spec.on) && typeof spec.where.subject === "string"
-    ? uploadProblem(graph, member, spec.where.subject as CardId, now)
+    ? uploadProblem(graph, member, spec.where.subject as CardId, now, approved)
     : null;
 
 /** Whether `member` may see this event in a list: it can hold the name of a key or of a visitor's file. */
@@ -368,10 +390,11 @@ export function waitsForMachine(
   now: number,
   isOnline: IsOnline,
   takesRuns: IsOnline,
+  approved: ReadonlySet<string>,
 ): string | null {
   if (delivery.state !== "pending" || delivery.target !== "machine") return null;
   if (delivery.nextAt !== null && delivery.nextAt > now) return null;
-  const authorized = authorizedPlaces(graph, sub.owner, sub.spec, now);
+  const authorized = authorizedPlaces(graph, sub.owner, sub.spec, now, approved);
   if ("problem" in authorized) return null;
   const online = authorized.places.filter(
     (place) => (delivery.placeId === null || delivery.placeId === place) && isOnline(place),
@@ -486,17 +509,21 @@ export const backoffMs = (spent: number) =>
 
 const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10);
 
-const NONE: ReadonlySet<string> = new Set();
+/** For whoever acts on their own shares alone. */
+export const NOT_APPROVED: ReadonlySet<string> = new Set();
+/** What several people approved for this subscription. Every check of its subscriber takes it, or it would end the wrong one. */
+export const approvedOf = (sql: SqlStorage, { id, request }: Pick<Subscription, "id" | "request">) =>
+  request === undefined ? NOT_APPROVED : approvedFor(sql, request, standingName(id)).needs;
 /**
- * The one rule for a subscriber, with no passkey (a delivery has no session to prove one) and no Ask (nobody waits to
- * approve it). Null when it runs, else what the subscriber lacks.
+ * The one rule for a subscriber, with no passkey (a delivery has no session to prove one) and no Ask: what several
+ * people approved is in `approved`. Null when it runs, else what the subscriber lacks.
  */
 function ruleProblem(
   graph: Graph,
   owner: MemberId,
   needs: readonly Requirement[],
   now: number,
-  approved: ReadonlySet<string> = NONE,
+  approved: ReadonlySet<string>,
 ) {
   const requirements = needs.filter((need) => !approved.has(canonicalJson(need)));
   if (requirements.length === 0 && needs.length > 0) return null;
@@ -523,7 +550,7 @@ export function eventProblem(
   owner: MemberId,
   spec: SubscriptionSpec,
   now: number,
-  approved?: ReadonlySet<string>,
+  approved: ReadonlySet<string>,
 ): string | null {
   const subject = subjectTarget(spec);
   const exists =
@@ -552,6 +579,9 @@ export function eventNeeds(graph: Graph, owner: MemberId, spec: SubscriptionSpec
     requirements.push({ ...subject, level: "control", op: "github.dispatch" });
   return requirements;
 }
+/** The keys that its runs get. */
+export const keyNeeds = ({ secrets = [] }: Pick<SubscriptionSpec, "secrets">) =>
+  secrets.map((id) => readAllNeed(id));
 export const runNeed = (place: CardId): Requirement => ({
   ...cardTarget(place),
   level: "control",
@@ -584,7 +614,7 @@ export function authorizedPlaces(
   owner: MemberId,
   spec: SubscriptionSpec,
   now: number,
-  approved?: ReadonlySet<string>,
+  approved: ReadonlySet<string>,
 ): { readonly places: readonly CardId[] } | { readonly problem: string } {
   const resolved = resolveRunOn(graph, spec.runOn, null, "without");
   if ("problem" in resolved) return { problem: `runOn: ${resolved.problem}` };
@@ -640,11 +670,12 @@ export function readsCommand(
   reader: MemberId,
   { owner, spec }: Pick<Subscription, "owner" | "spec">,
   now: number,
+  approved: ReadonlySet<string>,
 ): boolean {
   const person = (id: MemberId) => graph.identityOf.get(id) ?? id;
   if (person(reader) === person(owner)) return true;
   if (!runsOnMachine(spec.handler)) return false;
-  const found = authorizedPlaces(graph, owner, spec, now);
+  const found = authorizedPlaces(graph, owner, spec, now, approved);
   return (
     "places" in found &&
     found.places.every((place) => {
@@ -664,7 +695,7 @@ export function subscriberProblem(
   owner: MemberId,
   spec: SubscriptionSpec,
   now: number,
-  approved?: ReadonlySet<string>,
+  approved: ReadonlySet<string>,
   place?: CardId,
 ): string | null {
   const problem = eventProblem(graph, owner, spec, now, approved);
@@ -709,11 +740,17 @@ const missed = (graph: Graph, { spec }: Pick<Subscription, "spec">, card: Card |
  * The Sites that a handler of a Room covers and whose new files it cannot get, as far as the subscriber may know them.
  * `all`: it gets files of no other Site there.
  */
-export function missedSites(graph: Graph, owner: MemberId, spec: SubscriptionSpec, now: number) {
+export function missedSites(
+  graph: Graph,
+  owner: MemberId,
+  spec: SubscriptionSpec,
+  now: number,
+  approved: ReadonlySet<string>,
+) {
   const sites = [...graph.cards.values()].filter(
     (card) =>
       (missed(graph, { spec }, card) || isSubject(graph, spec, card.id)) &&
-      uploadProblem(graph, owner, card.id, now) === null,
+      uploadProblem(graph, owner, card.id, now, approved) === null,
   );
   const cardIds = sites.filter((card) => missed(graph, { spec }, card)).map(({ id }) => id);
   return cardIds.length === 0
@@ -729,15 +766,21 @@ export function isSubject(graph: Graph, spec: SubscriptionSpec, cardId: CardId):
 
 const matches = (spec: SubscriptionSpec, data: unknown) => matchesEvent(spec.where.match, data);
 
+export const checkNeed = (cardId: CardId): Requirement => ({
+  ...cardTarget(cardId),
+  level: "control",
+  op: "github.set_check_run",
+});
 /** Whether the commit of a run may show how it goes. */
-const writesCheck = (graph: Graph, owner: MemberId, cardId: CardId, now: number) =>
+export const writesCheck = (
+  graph: Graph,
+  owner: MemberId,
+  cardId: CardId,
+  now: number,
+  approved: ReadonlySet<string>,
+) =>
   ownRepoId(graph, owner, cardId) !== null ||
-  ruleProblem(
-    graph,
-    owner,
-    [{ ...cardTarget(cardId), level: "control", op: "github.set_check_run" }],
-    now,
-  ) === null;
+  ruleProblem(graph, owner, [checkNeed(cardId)], now, approved) === null;
 
 type Attempt = Pick<
   Execution,
@@ -1247,30 +1290,62 @@ export class EventEngine {
   #approved(sub: Subscription): Approved | undefined {
     return sub.request === undefined ? undefined : approvedFor(this.#sql, sub.request, standingName(sub.id));
   }
-  asksApprovals(): boolean {
-    return this.allSubscriptions().some(({ request }) => request !== undefined);
+  /** Whether this run rests on approvals. */
+  rests(deliveryId: string): boolean {
+    const row = this.#row(deliveryId);
+    return row !== null && this.subscription(row.subscription_id)?.request !== undefined;
+  }
+  /** Whether this machine could start something now that rests on approvals. Only that waits until kitshn knows more. */
+  restsDue(graph: () => Graph, placeOf: (graph: Graph) => CardId | null, now: number): boolean {
+    const subs = this.allSubscriptions().filter(({ request }) => request !== undefined);
+    if (subs.length === 0) return false;
+    const current = graph();
+    const place = placeOf(current);
+    const onEdge = place === PLACE_EDGE_ID;
+    return subs.some(
+      ({ id, spec }) =>
+        (onEdge ? spec.fallback !== undefined : machinesOf(current, spec).includes(place as CardId)) &&
+        this.#sql
+          .exec(
+            `SELECT 1 FROM deliveries WHERE subscription_id = ? AND state = 'pending' AND next_at <= ?
+               AND target ${onEdge ? "!=" : "="} 'machine' AND (place_id IS NULL OR place_id = ?) LIMIT 1`,
+            id,
+            now,
+            place,
+          )
+          .toArray().length > 0,
+    );
   }
   /** What a run that already started may still do: its approvals count until it is over. */
   problemOf(graph: Graph, sub: Subscription, row: DeliveryRow, now: number, place: CardId): string | null {
-    return deliveryProblem(graph, sub, row, now, place, this.#approved(sub)?.needs);
+    return deliveryProblem(graph, sub, row, now, place, approvedOf(this.#sql, sub));
   }
   /** Those that rest on approvals, for `endLostStanding`. */
   approved(graph: () => Graph, now: number) {
     let loaded: Graph | undefined;
     return this.allSubscriptions().flatMap((sub) => {
       const { id, owner, spec, request } = sub;
-      const covers = () =>
-        subscriberProblem((loaded ??= graph()), owner, spec, now, this.#approved(sub)?.needs) === null;
+      const covers = () => {
+        const [current, approved] = [(loaded ??= graph()), approvedOf(this.#sql, sub)];
+        return (
+          subscriberProblem(current, owner, spec, now, approved) === null &&
+          keyNeeds(spec).every((need) => holdsNeed(current, owner, need, approved, now))
+        );
+      };
       return request === undefined ? [] : [{ request, name: standingName(id), covers }];
     });
   }
-  /** What waits for a machine after the approvals ended never runs, also not on new ones. */
+  /** What did not start before the approvals ended never runs, also not on new ones. */
   dropEnded(now: number): void {
     for (const sub of this.allSubscriptions()) {
       if (sub.request === undefined || this.#approved(sub)!.stands) continue;
       const waiting = this.#sql
-        .exec<DeliveryRow>("SELECT * FROM deliveries WHERE subscription_id = ? AND state = 'pending'", sub.id)
-        .toArray();
+        .exec<DeliveryRow>(
+          "SELECT * FROM deliveries WHERE subscription_id = ? AND state IN ('pending', 'leased')",
+          sub.id,
+        )
+        .toArray()
+        .filter(({ id, state }) => state === "pending" || workflowWaits(this.#sql, id));
       const dropped = waiting.filter((row) => this.#end(row, "dropped", APPROVALS_ENDED, now)).length;
       if (dropped > 0) countDropped(this.#sql, sub.request, standingName(sub.id), dropped);
     }
@@ -1372,8 +1447,9 @@ export class EventEngine {
     }
     // A subscriber that lost the event, or that may not learn what it names, gets nothing and costs no row.
     const approved = this.#approved(sub);
-    if (eventProblem(graph, sub.owner, spec, now, approved?.needs) !== null) return null;
-    if (privateProblem(graph, sub.owner, event, now) !== null) return null;
+    const needs = approved?.needs ?? NOT_APPROVED;
+    if (eventProblem(graph, sub.owner, spec, now, needs) !== null) return null;
+    if (privateProblem(graph, sub.owner, event, now, needs) !== null) return null;
     let target: ExecutionTarget = runsOnMachine(spec.handler) ? "machine" : "edge-op";
     const debounceKey = policyKey(debounce, event.data);
     const throttleKey = policyKey(throttle, event.data);
@@ -1423,7 +1499,7 @@ export class EventEngine {
           id,
           event,
           spec.recipe?.name ?? spec.on,
-          !writesCheck(graph, sub.owner, event.subject as CardId, now),
+          !writesCheck(graph, sub.owner, event.subject as CardId, now, needs),
           now,
         );
       this.#noteEnd(sub, id, json, state);
@@ -1451,7 +1527,7 @@ export class EventEngine {
     if (event.depth >= MAX_EVENT_DEPTH)
       return insert("dead", null, `Loop guard: the event is ${event.depth} handlers deep.`);
     if (target === "machine") {
-      const authorized = authorizedPlaces(graph, sub.owner, spec, now, approved?.needs);
+      const authorized = authorizedPlaces(graph, sub.owner, spec, now, needs);
       // No machine may run it: a dead letter that says why, never a silent drop.
       if ("problem" in authorized) return insert("dead", null, authorized.problem);
       if (authorized.places.some((place) => isOnline(place))) {
@@ -1577,7 +1653,9 @@ export class EventEngine {
     canRunRecipes: IsOnline = isOnline,
     takesRuns: IsOnline = isOnline,
     /** Whether the people of a request still stand by it. Asked right before a start. */
-    holds: (id: string, at: number) => boolean = () => false,
+    holds: (id: string, at: number) => boolean = () => {
+      throw new Error("Nobody asked the people");
+    },
   ): {
     row: DeliveryRow;
     sub: Subscription;
@@ -1605,13 +1683,14 @@ export class EventEngine {
       const approved = this.#approved(sub);
       // `dropEnded` ends what waits.
       if (approved && !approved.stands) continue;
-      const problem = eventProblem(graph, sub.owner, sub.spec, now, approved?.needs);
+      const needs = approved?.needs ?? NOT_APPROVED;
+      const problem = eventProblem(graph, sub.owner, sub.spec, now, needs);
       const machines =
         problem !== null
           ? { problem }
           : onEdge
             ? { places: [PLACE_EDGE_ID] }
-            : authorizedPlaces(graph, sub.owner, sub.spec, now, approved?.needs);
+            : authorizedPlaces(graph, sub.owner, sub.spec, now, needs);
       if (!onEdge && needsRuntime(sub.spec) && pinnedRecipes === "missing" && !("problem" in machines)) {
         if (!machines.places.includes(placeId)) continue;
         // Skip while another authorized machine is capable, unknown or offline; stop the delivery only when every
@@ -1657,7 +1736,7 @@ export class EventEngine {
         continue;
       }
       const rowEvent = JSON.parse(row.event) as EventEnvelope;
-      const hidden = rowProblem(graph, sub, rowEvent, now);
+      const hidden = rowProblem(graph, sub, rowEvent, now, approvedOf(this.#sql, sub));
       if (hidden !== null) {
         this.#end(row, "dead", hidden, now);
         continue;
@@ -2151,7 +2230,7 @@ export class EventEngine {
         )
         .toArray();
       if (rows.length === 0) continue;
-      const machines = authorizedPlaces(graph(), sub.owner, sub.spec, now);
+      const machines = authorizedPlaces(graph(), sub.owner, sub.spec, now, approvedOf(this.#sql, sub));
       for (const row of rows) {
         const had = hadIt(row);
         const left = "problem" in machines ? [] : machines.places.filter((place) => !had.has(place));
@@ -2210,12 +2289,12 @@ export class EventEngine {
       const subjects = cards.filter((card) => isSubject(graph, spec, card.id)).map((card) => card.id);
       if (
         subjects.length === 0 ||
-        subscriberProblem(graph, sub.owner, spec, now, undefined, placeId) !== null
+        subscriberProblem(graph, sub.owner, spec, now, NOT_APPROVED, placeId) !== null
       )
         continue;
       const until = triggerUntil(
         ends,
-        (at) => subscriberProblem(graph, sub.owner, spec, at, undefined, placeId) !== null,
+        (at) => subscriberProblem(graph, sub.owner, spec, at, NOT_APPROVED, placeId) !== null,
       );
       if (until !== null && until <= now) continue;
       triggers.push({
@@ -2351,7 +2430,7 @@ export class EventEngine {
       return false;
     const resolved = resolveRunOn(graph, spec.runOn, null, "without");
     if (!("places" in resolved) || !resolved.places.includes(placeId)) return false;
-    return subscriberProblem(graph, sub.owner, spec, now, undefined, placeId) === null;
+    return subscriberProblem(graph, sub.owner, spec, now, NOT_APPROVED, placeId) === null;
   }
 
   // ── The alarm ──────────────────────────────────────────────────────────────
@@ -2501,14 +2580,15 @@ export class EventEngine {
     };
     for (const sub of this.allSubscriptions()) {
       if (pending("1", "AND subscription_id = ? LIMIT 1", sub.id).length === 0) continue;
-      const problem = eventProblem(current, sub.owner, sub.spec, now);
+      const approved = approvedOf(sql, sub);
+      const problem = eventProblem(current, sub.owner, sub.spec, now, approved);
       if (problem !== null) {
         end(problem, "", sub.id);
         continue;
       }
       // A fallback row runs in kitshn: it needs only the event, never a machine.
       if (!runsOnMachine(sub.spec.handler)) continue;
-      const machines = authorizedPlaces(current, sub.owner, sub.spec, now);
+      const machines = authorizedPlaces(current, sub.owner, sub.spec, now, approved);
       if ("problem" in machines) {
         end(machines.problem, "AND target = 'machine'", sub.id);
         continue;
@@ -2624,11 +2704,12 @@ export class EventEngine {
         viewer,
         [{ ...subjectTarget(sub.spec), level: "control", op: "deliveries.list" }],
         now,
+        NOT_APPROVED,
       ) === null;
     for (const sub of this.allSubscriptions()) {
       if (left === 0) break;
       if (!runsOnMachine(sub.spec.handler) || !manages(sub)) continue;
-      const authorized = authorizedPlaces(graph, sub.owner, sub.spec, now);
+      const authorized = authorizedPlaces(graph, sub.owner, sub.spec, now, approvedOf(sql, sub));
       if ("problem" in authorized) continue;
       const away = authorized.places.filter((place) => !isOnline(place));
       // A row with no machine waits for any of them, a row with one for that one.
@@ -2742,7 +2823,9 @@ export class EventEngine {
     const event = { ...(JSON.parse(row.event) as EventEnvelope), id: key };
     if (!oneChance(sub.spec) || startsNothing(sub.spec.handler, event) || !matches(sub.spec, event.data))
       throw refuse(`The subscription of delivery ${id} no longer takes its event.`);
-    const problem = eventProblem(graph, sub.owner, sub.spec, now) ?? rowProblem(graph, sub, event, now);
+    const approved = approvedOf(this.#sql, sub);
+    const problem =
+      eventProblem(graph, sub.owner, sub.spec, now, approved) ?? rowProblem(graph, sub, event, now, approved);
     if (problem !== null) throw refuse(problem);
     const cause = { commandId: null, parentExecutionId: null };
     let run = null as string | null;
@@ -2798,6 +2881,7 @@ export class EventEngine {
         viewer,
         [{ ...subjectTarget(spec), level: "control", op: "deliveries.list" }],
         now,
+        NOT_APPROVED,
       ) === null;
     return cards
       .filter((card) => this.allSubscriptions().some((sub) => missed(graph, sub, card) && manages(sub)))

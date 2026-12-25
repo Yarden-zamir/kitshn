@@ -21,7 +21,7 @@ import { GITHUB_WEBHOOK_PATH, webhookSecret } from "../plugins/github-webhook.ts
 import type { InstallationRead } from "../shared/reads.ts";
 import { sha256Hex } from "../shared/sha256.ts";
 import { cardTitle, repoNumberOf } from "./graph.ts";
-import { repoProblem, type Subscription } from "./pubsub.ts";
+import { approvedOf, repoProblem, type Subscription } from "./pubsub.ts";
 import { visibleGraph } from "./state.ts";
 
 const DAY = 24 * 60 * 60_000;
@@ -106,21 +106,24 @@ interface Wanted {
 
 /** `cards`: those that the reader of the answer may see. Without a `reader` it is for an owner. */
 function wantedBy(
-  subs: readonly Pick<Subscription, "owner" | "spec">[],
+  sql: SqlStorage,
+  subs: readonly Pick<Subscription, "id" | "owner" | "spec" | "request">[],
   graph: Graph,
   cards: readonly Card[] = [...graph.cards.values()],
   reader?: MemberId,
 ): Wanted {
   const wanted: Wanted = { needs: new Set(), repos: new Map() };
-  for (const { owner, spec } of subs) {
+  for (const sub of subs) {
+    const { owner, spec } = sub;
+    const approved = approvedOf(sql, sub);
     const member = graph.members.get(owner);
     const want = (need: Need, held: readonly Card[]) => {
       wanted.needs.add(need);
       for (const card of held) {
         const repoId = repoIdOf(card);
         // Whoever gets no event of this app learns nothing of its repository (`events/unlinked-app`).
-        if (repoId === null || repoProblem(graph, owner, { type: spec.on, subject: card.id }, Date.now()))
-          continue;
+        const about = { type: spec.on, subject: card.id };
+        if (repoId === null || repoProblem(graph, owner, about, Date.now(), approved)) continue;
         const link = capabilityConfig(card, "repo")?.["repo"];
         const name =
           typeof link === "string"
@@ -326,7 +329,7 @@ export class GitHubHook {
     const graph = this.ports.graph();
     const cards = owner === undefined ? undefined : visibleGraph(graph, owner, Date.now()).cards;
     const state = this.#state();
-    const wanted = wantedBy(subs, graph, cards, owner);
+    const wanted = wantedBy(this.ports.sql(), subs, graph, cards, owner);
     const gaps = gapsOf(state, wanted, setting.address);
     const silence = state === null ? null : silenceOf(state, wanted.repos, this.#heardAt());
     return silence === null ? gaps : [...gaps, silence];
@@ -366,7 +369,7 @@ export class GitHubHook {
     // From before the calls, because GitHub can send its first message before it answers them.
     const started = Date.now();
     this.#tried = started;
-    const { repos } = wantedBy(this.#subs(), this.ports.graph());
+    const { repos } = wantedBy(this.ports.sql(), this.#subs(), this.ports.graph());
     const asked = this.#state()?.asked ?? {};
     const next = [...repos]
       .map(([id, { repo }]) => [id, repo] as const)
