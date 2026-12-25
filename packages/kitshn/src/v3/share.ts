@@ -5,7 +5,7 @@ import { HOSTNAME, isIncluded, zoneCardId, zoneOfCard, type CardId } from "@kits
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { ASK_RECOVERY_LIMIT } from "@kitshn/core/client";
+import { ASK_RECOVERY_LIMIT, EACH_ASKS } from "@kitshn/core/client";
 import { askLink } from "./client.ts";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import {
@@ -161,9 +161,22 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
   let keep = false;
   const setup = async (op: string, input: Record<string, unknown>) => {
     keep = true;
-    let answer = await client.call(op, input, {
-      requestWait: { signal: stop.signal, timeoutMs: share.approvalMs },
-    });
+    const send = (noAsk?: true) =>
+      client.call(op, input, {
+        requestWait: { signal: stop.signal, timeoutMs: share.approvalMs },
+        ...(noAsk ? { noAsk } : {}),
+      });
+    // Before the first step asks somebody: whether each of the steps would.
+    let answer = await send(op === "card.create" || undefined);
+    if (!answer.ok && "error" in answer && answer.error.code === "approval") {
+      if (answer.error.message === EACH_ASKS) {
+        keep = false;
+        return fail(
+          `This makes a card, opens its address and deletes the card again, and each step would ask for approvals. With a card that stays, it asks once: kitshn share localhost:${share.port} --card <card> --hostname ${hostname}`,
+        );
+      }
+      answer = await send();
+    }
     if (share.approvalMs !== undefined && !signalled) {
       const result = await runApproved(remote, op, answer, {
         ms: share.approvalMs,

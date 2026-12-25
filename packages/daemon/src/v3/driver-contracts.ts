@@ -115,6 +115,11 @@ export const SetInput = Schema.Struct({
 export const DOOR_SECONDS = 12 * 3600;
 export const DoorInput = Schema.Struct({ ip: Text });
 export const ShareInput = Schema.Struct({ hostname: Hostname, port: Port });
+/** What the machine gets. `approved`: the request that several people approved, and its end. No caller sends it. */
+export const MachineShareInput = Schema.Struct({
+  ...ShareInput.fields,
+  approved: Schema.optionalKey(Schema.Struct({ request: Text, until: Schema.Int })),
+});
 export const SiteRollbackInput = Schema.Struct({ release: Schema.optionalKey(Schema.String) });
 
 const status = Schema.Struct({

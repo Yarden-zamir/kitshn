@@ -389,7 +389,7 @@ scenario("a review says what a share allows when only combined approvals can che
   expect(await effects([approval, verification])).toEqual([]);
   expect(await effects([second, approval])).toEqual([
     expect.stringMatching(
-      /^With these requirements, kitshn refuses this without asking anyone: a local port/,
+      /^With these requirements, kitshn refuses this without asking anyone: signing with/,
     ),
   ]);
 });
@@ -413,7 +413,7 @@ scenario("a share with two approvals shares and removes a share, as its review s
   const { body } = await f.grant([second, approval]);
   expect((body as { effects: string[] }).effects).toContainEqual(
     expect.stringMatching(
-      /^With these requirements, kitshn refuses this without asking anyone: a local port/,
+      /^With these requirements, kitshn refuses this without asking anyone: signing with/,
     ),
   );
   putMember(f.sql, { kind: "leaf", id: "kim", verifier: "person", externalId: "kim@example.com", body: {} });

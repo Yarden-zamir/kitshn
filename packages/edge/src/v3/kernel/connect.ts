@@ -94,6 +94,7 @@ import {
   speaksBundleFiles,
   doorOp,
   speaksDoors,
+  speaksApprovedPorts,
   speaksExactInput,
   type PolicyView,
   decodeDaemonMessage,
@@ -361,6 +362,7 @@ export function acceptExposures(
       hostname,
       service,
       ...(plugin === "site" && exposure.siteSocket ? { siteSocket: exposure.siteSocket } : {}),
+      ...(plugin === "localhost" && exposure.approved ? { approved: exposure.approved } : {}),
     });
   }
   const order = (tunnel: DaemonTunnel) => `${tunnel.cardId} ${tunnel.hostname}`;
@@ -684,6 +686,13 @@ const FOUND = {
     ],
     lost: "What somebody does over the port stays.",
   }),
+  "localhost.share": (): Found => ({
+    says: [
+      line.decides("Whoever may open this card reaches the program behind the port at that address."),
+      line.decides("Such a program often asks for no password, and can show the files of its folder."),
+    ],
+    lost: "What somebody does there stays.",
+  }),
   [BEAM_OP]: (input: unknown): Found => {
     // Without it, the approvals would also count for another file with this name.
     if (!isRecord(input) || typeof input["sha256"] !== "string")
@@ -708,9 +717,11 @@ const FOUND = {
 } as const;
 
 const DOOR_OP = "ports.open_door";
+const LOCAL_PORT_OP = "localhost.share";
 const isDoor = (look: OpenLook): look is OpenLook & { readonly from: string } =>
   look.terminal === DOOR_OP && look.from !== undefined;
 
+const decodeShare = Schema.decodeUnknownOption(machineOps["localhost.share"].input);
 const decodePublish = Schema.decodeUnknownOption(machineOps["service.publish"].input, {
   onExcessProperty: "error",
 });
@@ -745,8 +756,8 @@ interface PendingCall {
 export interface SessionHooks {
   /** Whether a used request of combined approvals still holds (`Holds`). Missing: this kitshn has none. */
   readonly holds?: Holds;
-  /** Several people approved a port for this IP address. Answers until when it is open. */
-  readonly opens?: (request: string, from: string) => number;
+  /** Several people approved a port, for this IP address or at an address of its own. Answers until when it is open. */
+  readonly opens?: (request: string, from?: string) => number;
   /** `session-redeem` (passes.ts `redeemPass`). */
   readonly redeem: (
     placeId: CardId,
@@ -1664,6 +1675,28 @@ export class ConnectBridge {
       this.jobDone(next);
   }
 
+  /** What an address of a machine must not be, for `acceptExposures`. */
+  private exposureRules(placeId: CardId, plugin: string, graph: Graph): ExposureRules {
+    const { sql } = this.ctx.storage;
+    const heldNow = claimedHostnames(sql, graph);
+    return {
+      zone: this.config.zone || null,
+      extraZones: this.config.extraZones ?? [],
+      reserved: this.reservedHosts(),
+      claimed: claimedHostnames(sql, graph, placeId, plugin),
+      // Against every claim, this report's own earlier one included: a hostname that the card held stays free.
+      zoneRefusal: (cardId, hostname) =>
+        machineZoneRefusal(
+          graph,
+          heldNow,
+          placeId,
+          { cardId, hostnames: [hostname] },
+          "zone.expose" satisfies RouteOpName,
+          Date.now(),
+        ),
+    };
+  }
+
   /**
    * Capability 3: keeps the tunnel exposures that the Worker takes from one plugin's bucket, and runs the reconciler
    * when stored exposures changed. The daemon gets `exposure-result` for each bucket, also for a list that changed
@@ -1679,29 +1712,8 @@ export class ConnectBridge {
   ) {
     const { placeId } = attachment;
     const sql = this.ctx.storage.sql;
-    const heldNow = claimedHostnames(sql, graph);
-    const { accepted, dropped } = acceptExposures(
-      graph,
-      placeId,
-      reported,
-      {
-        zone: this.config.zone || null,
-        extraZones: this.config.extraZones ?? [],
-        reserved: this.reservedHosts(),
-        claimed: claimedHostnames(sql, graph, placeId, plugin),
-        // Against every claim, this report's own earlier one included: a hostname that the card held stays free.
-        zoneRefusal: (cardId, hostname) =>
-          machineZoneRefusal(
-            graph,
-            heldNow,
-            placeId,
-            { cardId, hostnames: [hostname] },
-            "zone.expose" satisfies RouteOpName,
-            Date.now(),
-          ),
-      },
-      plugin,
-    );
+    const rules = this.exposureRules(placeId, plugin, graph);
+    const { accepted, dropped } = acceptExposures(graph, placeId, reported, rules, plugin);
     for (const { reason } of dropped) console.warn(`v3 dropped a tunnel exposure of ${placeId}: ${reason}`);
     const key = exposureScopeKey(placeId, plugin);
     const stored = store.getPluginKv(sql, DAEMON_EXPOSURES_KIND, key);
@@ -2145,6 +2157,13 @@ export class ConnectBridge {
     const mesh =
       placeCard !== undefined ? { mesh: placeMesh(placeCard), localNetwork: localNetworkOf(placeCard) } : {};
     const bindings = readRoutes(sql, placeId);
+    /** The addresses of local ports that several people approved, and their ends. */
+    const approvedHosts = new Map<string, number>();
+    if (exposures.some(({ approved }) => approved !== undefined)) {
+      const looks = new Map(openLooks(sql, now).map(({ id, until }) => [id, until]));
+      for (const { hostname, approved } of exposures)
+        if (approved !== undefined) approvedHosts.set(hostname, looks.get(approved) ?? now);
+    }
     const doors = speaksDoors(attachment.protocol ?? "") ? openLooks(sql, now).filter(isDoor) : [];
     /** The addresses that this port is open for on approvals. The machine closes each one by its own clock too. */
     const approvedDoors = (cardId: CardId, at: number) =>
@@ -2210,7 +2229,9 @@ export class ConnectBridge {
               }
             : {}),
           ...(workloadDriver(graph.cards.get(table.cardId)!) === "site" ? { siteRoute: true } : {}),
-          tunnelHosts: hosts.get(table.cardId) ?? [],
+          tunnelHosts: (hosts.get(table.cardId) ?? []).filter(
+            (host) => at < (approvedHosts.get(host) ?? Infinity),
+          ),
         })),
         at,
         adminHost,
@@ -2225,7 +2246,11 @@ export class ConnectBridge {
         ...mesh,
       };
     };
-    const ends = [...lookEndsAt(sql, placeId, now), ...doors.map(({ until }) => until)];
+    const ends = [
+      ...lookEndsAt(sql, placeId, now),
+      ...doors.map(({ until }) => until),
+      ...approvedHosts.values(),
+    ];
     const { current, transitions, expiresAt } = projection
       ? projection.schedule(now, deadline, view, ends)
       : machinePolicy(graph, now, deadline, view);
@@ -2618,6 +2643,7 @@ export class ConnectBridge {
                 const open = daemonTunnels(this.ctx.storage.sql, graph).find(
                   (each) => each.cardId === cardId,
                 );
+                if (name === LOCAL_PORT_OP) this.checkLocalPort(placeId, card, open, rawInput, graph);
                 return FOUND[name as keyof typeof FOUND](rawInput, open && ingressOf(open.service));
               },
             },
@@ -2677,9 +2703,30 @@ export class ConnectBridge {
               const { basis } = context.caller;
               if (name === DOOR_OP && !plugin.external && basis?.kind === "request")
                 return await this.openDoor(placeId, basis.id, rawInput, message(memberId));
+              if (
+                name === LOCAL_PORT_OP &&
+                !plugin.external &&
+                basis?.kind === "request" &&
+                isRecord(rawInput)
+              ) {
+                const approved = { request: basis.id, until: this.sessions.opens!(basis.id) };
+                const opened = await this.untilEnd(approved.until, () =>
+                  this.call(placeId, { ...message(memberId), input: { ...rawInput, approved } }),
+                );
+                return { ...(opened as object), endsAt: approved.until };
+              }
               return this.call(placeId, {
                 ...message(memberId),
-                ...(isRecord(rawInput) ? { input: { ...rawInput, ...chosen } } : {}),
+                // An ordinary share opens a local port with no end.
+                ...(isRecord(rawInput)
+                  ? {
+                      input: {
+                        ...rawInput,
+                        ...chosen,
+                        ...(name === LOCAL_PORT_OP && !plugin.external ? { approved: undefined } : {}),
+                      },
+                    }
+                  : {}),
               });
             },
           })
@@ -3006,11 +3053,44 @@ export class ConnectBridge {
     message: Parameters<ConnectBridge["call"]>[1],
   ) {
     const from = isRecord(input) && typeof input["ip"] === "string" ? input["ip"] : "";
-    const until = this.sessions.opens!(request, from);
-    try {
+    return await this.untilEnd(this.sessions.opens!(request, from), async () => {
       const { sql } = this.ctx.storage;
       await this.pushTo(this.socketOf(placeId)!.socket, externalFacts(sql), Date.now());
       return await this.call(placeId, message);
+    });
+  }
+
+  /** Why nobody can open this local port on approvals. It asks nobody then. */
+  private checkLocalPort(
+    placeId: CardId,
+    card: Card,
+    open: DaemonTunnel | undefined,
+    input: unknown,
+    graph: Graph,
+  ) {
+    if (!speaksApprovedPorts(this.socketOf(placeId)?.attachment.protocol ?? ""))
+      throw new PluginError(
+        "refused",
+        `The machine of ${cardTitle(card)} cannot close a local port by itself yet. Update that machine first.`,
+      );
+    if (open && open.approved === undefined)
+      throw new PluginError(
+        "refused",
+        `${cardTitle(card)} has a port at ${open.hostname} already, for as long as nobody stops it. Stop that one first.`,
+      );
+    const share = decodeShare(input);
+    if (Option.isNone(share)) throw new PluginError("invalid", "Name the hostname and the port.");
+    const { hostname, port } = share.value;
+    const exposure = { kind: "tunnel", cardId: card.id, hostname, service: { kind: "port", port } } as const;
+    const rules = this.exposureRules(placeId, "localhost", graph);
+    const [problem] = acceptExposures(graph, placeId, [exposure], rules, "localhost").dropped;
+    if (problem) throw new PluginError("refused", `${hostname} cannot be the address: ${problem.reason}.`);
+  }
+
+  /** The approvals of a call are used, also where the machine fails. Whoever reads why can try again until their end. */
+  private async untilEnd<T>(until: number, run: () => Promise<T>): Promise<T> {
+    try {
+      return await run();
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       throw new PluginError(

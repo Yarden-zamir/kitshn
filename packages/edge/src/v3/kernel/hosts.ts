@@ -4,6 +4,7 @@ import { workloadDriver, cardHostnames, isIncluded, runsOn, type CardId, type Gr
 import { Schema } from "effect";
 import { Service } from "../../../../daemon/src/v3/protocol.ts";
 import { CardIdSchema } from "../plugins/contract.ts";
+import { openLooks } from "./looks.ts";
 
 /** Capability 3: the `plugin_kv` kind of the tunnel exposures that a daemon reported. Scope key: `<placeId>/<plugin>`. */
 export const DAEMON_EXPOSURES_KIND = "daemon-exposures";
@@ -82,6 +83,7 @@ const DaemonTunnel = Schema.Struct({
   hostname: Schema.String,
   service: Service,
   siteSocket: Schema.optionalKey(Schema.String),
+  approved: Schema.optionalKey(Schema.String),
 });
 export type DaemonTunnel = typeof DaemonTunnel.Type;
 export const ingressOf = (service: Service) =>
@@ -109,9 +111,14 @@ function rawDaemonTunnels(
     .sort((a, b) =>
       a.placeId !== b.placeId ? (a.placeId < b.placeId ? -1 : 1) : a.plugin.localeCompare(b.plugin),
     );
+  let open: ReadonlySet<string> | undefined;
+  // Its approvals are over, or nobody knows them any more. A machine that comes back opens nothing with it.
+  const over = (approved: string) =>
+    !(open ??= new Set(openLooks(sql, Date.now()).map(({ id }) => id))).has(approved);
   return rows.flatMap(({ placeId, plugin, blob }) =>
     decodeTunnels(JSON.parse(new TextDecoder().decode(blob)))
       .filter((tunnel) => {
+        if (tunnel.approved !== undefined && over(tunnel.approved)) return false;
         if (!runsOn(graph, tunnel.cardId, placeId)) return false;
         // During a move both plugins can report the same card. Only its current driver owns this route.
         const card = graph.cards.get(tunnel.cardId);

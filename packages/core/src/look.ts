@@ -62,8 +62,11 @@ export const TERMINALS = [
   "ports.connect",
   "jobs.attach",
   "ports.open_door",
+  "localhost.share",
 ] as const;
 export const isTerminal = (op: string) => TERMINALS.some((each) => each === op);
+/** kitshn says so to a caller who wants to ask nobody. `kitshn share` reads it, so the words stay as they are. */
+export const EACH_ASKS = "This needs approvals of its own, and nobody was asked.";
 /** Whether the approvals of this operation count for an hour, and not only for one moment. */
 export const lastsAnHour = (op: string) => op === "card.look" || isTerminal(op);
 

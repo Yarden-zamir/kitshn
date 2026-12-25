@@ -1850,11 +1850,14 @@ async function redeploy(client: OpClient, io: CliIo, cardId: string, rebuild: bo
 // ── share ────────────────────────────────────────────────────────────────────
 
 /** `share localhost:<port> --card`: an address of a card that stays. */
-async function sharePort(client: OpClient, io: CliIo, port: number, cardId: string, hostname: string) {
-  const data = await callData(client, "localhost.share", { cardId, hostname, port });
+async function sharePort(target: remote.Remote, port: number, cardId: string, hostname: string) {
+  const { io } = target;
+  const data = await remote.readApproved(target, "localhost.share", { cardId, hostname, port });
   io.out(`https://${hostname}`);
   if (isRecord(data) && data["online"] === false)
     io.err(`kitshn: nothing listens on port ${port} yet; the address shows the offline page until it does.`);
+  if (isRecord(data) && typeof data["endsAt"] === "number")
+    io.err(`kitshn closes this address at ${remote.clockTime(data["endsAt"])}, as approved.`);
   return EXIT.ok;
 }
 
@@ -2350,7 +2353,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         const what = rest[0] ?? "";
         const port = portOf(what) ?? usage(SHARE_FILE);
         if (values.card !== undefined)
-          return await sharePort(client, io, port, values.card, required("hostname"));
+          return await sharePort(target, port, values.card, required("hostname"));
         return await shareEphemeral(target, {
           ...(wait === undefined ? {} : { approvalMs: Math.round(Number(wait) * 1000) }),
           port,

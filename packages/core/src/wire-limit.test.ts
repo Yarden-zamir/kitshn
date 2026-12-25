@@ -83,7 +83,7 @@ it("shows a kind only when the level is enough for an operation that the share c
   expect(limit(TWO, { level: "view", ops: ["action.restart"] })).toBeNull();
   expect(limit(TWO, { level: "control", ops: ["clipboard.read", "beam.send", "jobs.stop"] })).toBeNull();
   expect(limit(TWO, { level: "use", ops: ["ports.open_door"] })).toBeNull();
-  expect(limit(TWO, { level: "control", ops: ["localhost.share"] })).toContain("a local port at an address");
+  expect(limit(TWO, { level: "control", ops: ["localhost.share"] })).toBeNull();
   expect(limit(TWO, { level: "control", ops: ["exec.ssh", "jobs.attach"] })).toBeNull();
   // A command and an Action ask.
   expect(limit(TWO, { level: "control", ops: ["exec.run", "action.restart"] })).toBeNull();

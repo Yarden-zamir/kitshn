@@ -2829,6 +2829,16 @@ describe("kitshn share", () => {
     expect(out).toEqual(["https://dev.example.com"]);
     expect(err.join("\n")).toContain("nothing listens on port 3000");
   });
+
+  it("says when an approved address closes", async () => {
+    const endsAt = Date.now() + 60_000;
+    const code = await cli(
+      ["share", "localhost:3000", "--card", "dev", "--hostname", "dev.example.com"],
+      () => run({ online: true, endsAt }),
+    );
+    expect(code).toBe(EXIT.ok);
+    expect(err.join("\n")).toMatch(/kitshn closes this address at .*, as approved\./);
+  });
 });
 
 describe("kitshn op", () => {

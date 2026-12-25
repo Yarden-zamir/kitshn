@@ -2,6 +2,7 @@
 // it up, and the release goes live once.
 import {
   buildGraph,
+  EACH_ASKS,
   isTerminal,
   approvalDecision,
   KERNEL_SETS,
@@ -47,6 +48,7 @@ import { recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { readState } from "../src/v3/kernel/state.ts";
 import { looksToEnd, openLooks } from "../src/v3/kernel/looks.ts";
 import { externalFacts } from "../src/v3/kernel/external-projection.ts";
+import { daemonTunnels } from "../src/v3/kernel/hosts.ts";
 import { terminalPage } from "../src/v3/kernel/terminal-page.ts";
 import { lookEndsAt, revokedJobs } from "../src/v3/kernel/passes.ts";
 import { beginProjectionDrain, currentProjection } from "../src/v3/kernel/external-projection.ts";
@@ -639,6 +641,15 @@ async function fixture(state: DurableObjectState) {
         pushTo(socket: unknown, graph: unknown, now: number): Promise<void>;
       };
       return bridge.pushTo(bridge.socketOf("box").socket, externalFacts(sql), Date.now());
+    },
+    /** The machine says what its plugin exposes. */
+    reports: (plugin: string, exposures: readonly object[]) => {
+      const bridge = (map as unknown as { bridge(): never }).bridge() as {
+        socketOf(place: string): { socket: unknown; attachment: unknown };
+        exposures(...of: unknown[]): void;
+      };
+      const { socket, attachment } = bridge.socketOf("box");
+      bridge.exposures(socket, attachment, exposures, loadGraph(sql), plugin);
     },
     changed: () => map.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]),
     pause: (on: boolean) => putMeta(sql, PAUSE_MODE_KEY, on ? "pause" : "off"),
@@ -6995,9 +7006,153 @@ describe("one exact thing on a machine", () => {
     });
   });
 
-  scenario("asks nobody for what stays open or cannot wait", async (f) => {
+  describe("a local port at an address of its own", () => {
+    const at = { cardId: "dev", hostname: "dev.example.com", port: 5173 };
+    const HOUR = 3_600_000;
+    const ready = (f: Fixture, protocol = V3_PROTOCOL) => {
+      f.sites.protocol = protocol;
+      machine(f);
+      putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+      const capabilities = { workload: { driver: "local-port", hostname: at.hostname } };
+      putCard(f.sql, card("dev", { roomId: "garden", placeId: "box", capabilities: capabilities as never }));
+      f.changed();
+    };
+    const call = (f: Fixture, more: object = {}) => f.op("bot", "localhost.share", { ...at, ...more });
+    /** The machine reports what it exposes, as after a call and each time that it connects. */
+    const reports = (f: Fixture, approved?: string) =>
+      f.reports("localhost", [
+        {
+          kind: "tunnel",
+          cardId: "dev",
+          hostname: at.hostname,
+          service: { kind: "port", port: at.port },
+          ...(approved === undefined ? {} : { approved }),
+        },
+      ]);
+    const addresses = (f: Fixture) => daemonTunnels(f.sql, loadGraph(f.sql)).map(({ hostname }) => hostname);
+    const open = async (f: Fixture) => {
+      const asked = await call(f);
+      expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+      await both(f, asked.askId);
+      const opened = await call(f);
+      expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true });
+      reports(f, asked.askId);
+      expect(addresses(f)).toEqual([at.hostname]);
+      return asked.askId!;
+    };
+
+    scenario("says what it opens, and the machine gets the end with it", async (f) => {
+      ready(f);
+      const asked = await call(f);
+      const text = await page(f, asked.askId);
+      for (const part of ["5173", at.hostname, "asks for no password", "can show the files of its folder"])
+        expect(text).toContain(part);
+      expect((await f.view("jo", asked.askId!))!.decision!.access).toEqual({ ms: HOUR });
+      await both(f, asked.askId);
+      expect(await call(f)).toMatchObject({ ok: true });
+      const [look] = openLooks(f.sql, Date.now());
+      expect(look).toMatchObject({ caller: "bot", cardId: "dev", terminal: "localhost.share" });
+      const approved = { request: asked.askId, until: look!.until };
+      expect(f.sites.inputs.at(-1)).toEqual({ ...at, approved });
+      expect(await call(f)).toMatchObject({ ok: true });
+      expect(f.sites.inputs.at(-1)).toEqual({ ...at, approved });
+      expect(await call(f, { port: 5174 })).toMatchObject(asks);
+    });
+
+    const ends: Readonly<Record<string, (f: Fixture, id: string) => unknown>> = {
+      End: (f, request) => f.op("bot", "card.look_end", { cardId: "dev", request }),
+      "its time": async (f) => (f.advance(HOUR + 10), f.settle()),
+      "the share": (f) => (f.unshare(), f.changed()),
+      "an approver": (f) => (f.grant("shed", "jo", { id: "jo" }), f.changed()),
+      Pause: (f) => (f.pause(true), f.changed()),
+    };
+    for (const [what, end] of Object.entries(ends))
+      scenario(`the address goes with ${what}, and a machine that comes back opens nothing`, async (f) => {
+        ready(f);
+        const id = await open(f);
+        await end(f, id);
+        expect(addresses(f)).toEqual([]);
+        f.pause(false);
+        f.share(TWO);
+        f.grant("garden", "jo", { id: "jo" });
+        f.changed();
+        reports(f, id);
+        expect(addresses(f)).toEqual([]);
+        // Also when kitshn does not know the approvals any more.
+        f.advance(5 * HOUR);
+        reports(f, id);
+        expect(addresses(f)).toEqual([]);
+        expect(await call(f)).toMatchObject(asks);
+      });
+
+    scenario("the machine hears ahead when the address goes", async (f) => {
+      ready(f);
+      f.share(TWO, { endsAt: Date.now() + 60_000 });
+      await open(f);
+      const [{ until }] = openLooks(f.sql, Date.now()) as unknown as [{ until: number }];
+      f.sites.sent.length = 0;
+      await f.push();
+      type Tables = { cardId: string; tunnelHosts?: string[] }[];
+      const sent = (
+        f.sites.sent as {
+          type: string;
+          tables: Tables;
+          policy: { transitions: { at: number; value: { tables: Tables } }[] };
+        }[]
+      ).findLast(({ type }) => type === "grants")!;
+      const hosts = (tables: Tables) => tables.find(({ cardId: id }) => id === "dev")!.tunnelHosts;
+      expect(hosts(sent.tables)).toEqual([at.hostname]);
+      expect(hosts(sent.policy.transitions.find((each) => each.at === until)!.value.tables)).toEqual([]);
+    });
+
+    scenario("asks nobody where it cannot work", async (f) => {
+      ready(f, "4.22.0");
+      expect((await call(f)).error!.message).toContain("Update that machine first");
+      ready(f);
+      expect((await call(f, { hostname: "dev.example.org" })).error!.message).toContain(
+        "cannot be the address",
+      );
+      reports(f);
+      expect((await call(f)).error!.message).toContain("has a port at dev.example.com already");
+      expect(f.requests()).toEqual([]);
+    });
+
+    scenario(
+      "tells a caller who wants to ask nobody that this step needs approvals of its own",
+      async (f) => {
+        ready(f);
+        const workload = { driver: "local-port", hostname: "x.example.org" };
+        const input = { name: "x", roomId: "garden", placeId: "box", capabilities: { workload } };
+        const create = async () =>
+          (
+            await f.post("bot", "/op/card.create", JSON.stringify(input), { "x-kitshn-no-ask": "1" })
+          ).json<Answer>();
+        expect(await create()).toMatchObject({ error: { code: "approval", message: EACH_ASKS } });
+        expect(f.requests()).toEqual([]);
+        // One person who approves alone is asked in the old way.
+        f.unshare();
+        f.grant("garden", "bot", { id: "asks", asks: "owner" });
+        const { error } = await create();
+        expect(error).toMatchObject({ code: "approval" });
+        expect(error!.message).not.toBe(EACH_ASKS);
+      },
+    );
+
+    scenario("an ordinary share opens it as before, for as long as nobody stops it", async (f) => {
+      ready(f, "4.22.0");
+      f.grant("garden", "bot", { id: "plain" });
+      expect(await call(f, { approved: { request: "x", until: 1 } })).toMatchObject({ ok: true });
+      expect(JSON.parse(JSON.stringify(f.sites.inputs.at(-1)))).toEqual(at);
+      reports(f);
+      f.advance(5 * HOUR);
+      expect(addresses(f)).toEqual([at.hostname]);
+      expect(openLooks(f.sql, Date.now())).toEqual([]);
+    });
+  });
+
+  scenario("asks nobody for what cannot wait", async (f) => {
     machine(f);
-    for (const op of ["ssh-agent.sign", "localhost.share"])
+    for (const op of ["ssh-agent.sign"])
       expect((await f.op("bot", op, { cardId })).askId, op).toBeUndefined();
     expect(f.requests()).toEqual([]);
   });

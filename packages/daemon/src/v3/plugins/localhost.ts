@@ -7,12 +7,14 @@ import { loopback } from "../apphost.ts";
 import type { MachinePlugin } from "../plugin.ts";
 import type { Exposure } from "../protocol.ts";
 import { cardOf, decode, readJson, writeJson } from "./common.ts";
-import { ShareInput } from "../driver-contracts.ts";
+import { MachineShareInput } from "../driver-contracts.ts";
 
 interface Shared {
   readonly cardId: CardId;
   readonly hostname: string;
   readonly port: number;
+  /** Several people approved it until then. */
+  readonly approved?: { readonly request: string; readonly until: number };
 }
 
 /** Whether something accepts a TCP connection on the loopback port within one second. */
@@ -35,7 +37,10 @@ export interface LocalhostOptions {
 
 export function localhostPlugin({ data, probe = probeLoopback }: LocalhostOptions) {
   const file = join(data, "localhost.json");
-  const shared = () => readJson<Shared[]>(file, []);
+  const shared = () =>
+    readJson<Shared[]>(file, []).filter(
+      ({ approved }) => approved === undefined || Date.now() < approved.until,
+    );
   const plugin = {
     name: "localhost",
     capability: { workload: ["local-port"] },
@@ -53,6 +58,7 @@ export function localhostPlugin({ data, probe = probeLoopback }: LocalhostOption
         service: { kind: "port", port: entry.port },
         // A dev server such as Vite refuses a name that it does not know, and each one knows this one (K-1105).
         httpHostHeader: "localhost",
+        ...(entry.approved ? { approved: entry.approved.request } : {}),
       })),
     ops: {
       /** `kitshn share <port>` places the card; this op starts its exposure. */
@@ -61,7 +67,7 @@ export function localhostPlugin({ data, probe = probeLoopback }: LocalhostOption
         level: "control",
         async run(context) {
           const cardId = cardOf(context, "localhost.share");
-          const input = decode(ShareInput, context.input);
+          const input = decode(MachineShareInput, context.input);
           writeJson(file, [...shared().filter((entry) => entry.cardId !== cardId), { cardId, ...input }]);
           return { online: await probe(input.port) };
         },

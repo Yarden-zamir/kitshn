@@ -6814,6 +6814,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const on = this.deployRequests("any") !== null;
     const over = looksToEnd(sql, now).filter(({ id }) => !on || !this.sessionHolds(id, now));
     for (const { id } of over) lookEnds(sql, id, now);
+    // Its address goes away with it.
+    if (over.some(({ terminal }) => terminal === "localhost.share"))
+      this.ctx.waitUntil(
+        this.exposuresChanged().catch((scheduleError: unknown) => {
+          console.error("v3 end of a local port not reconciled", scheduleError);
+        }),
+      );
     return over.length > 0;
   }
 

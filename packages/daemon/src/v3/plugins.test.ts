@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { appSocketFolder } from "./apphost.ts";
 import { PluginHost } from "./plugin.ts";
@@ -529,6 +529,25 @@ describe("localhost plugin", () => {
     await host.call("localhost.stop", at("dev", null));
     expect(host.exposures()).toEqual([]);
     await expect(host.call("localhost.stop", at("dev", null))).rejects.toThrow("not shared");
+  });
+
+  it("keeps the approvals of a port with it, and drops the port at their end, also after a restart", async () => {
+    const data = tempFolder();
+    const host = new PluginHost([localhostPlugin({ data, probe: async () => true })]);
+    const share = (approved?: object) =>
+      host.call(
+        "localhost.share",
+        at("dev", { hostname: "dev.example.com", port: 5173, ...(approved && { approved }) }),
+      );
+    const until = Date.now() + 60_000;
+    await share({ request: "req", until });
+    expect(host.exposures()).toMatchObject([{ hostname: "dev.example.com", approved: "req" }]);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(until);
+    onTestFinished(() => clock.mockRestore());
+    expect(host.exposures()).toEqual([]);
+    expect(new PluginHost([localhostPlugin({ data })]).exposures()).toEqual([]);
+    await share();
+    expect(host.exposures()[0]).not.toHaveProperty("approved");
   });
 
   it("finds a server that listens on the IPv6 loopback address alone, as Vite does on macOS", async () => {
