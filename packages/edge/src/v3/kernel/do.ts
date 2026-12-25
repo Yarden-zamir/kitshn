@@ -3044,10 +3044,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * Starts the workflow runs again that wait for it, after an approval and at each due time (run-restarts.ts). It
-   * never throws, and the page of a request that is open reads it again when the state of its run changes.
-   */
-  /**
    * Sends the call of a request again, with the login that asked. Its approvals and its Job commit together, so a second
    * try after a lost answer starts nothing.
    */
@@ -3077,9 +3073,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         throw new NotStarted("The login that asked has ended. Somebody has to ask again.", true);
       }
       const as: Caller = {
-        memberId: caller,
+        ...caller,
         passkey: false,
-        preview: false,
         plugin: null,
         ask: NO_ASK_HINT,
         ...(by ? { current: () => actor() !== null } : {}),
@@ -3091,7 +3086,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.publish(events);
       if (result.ok || ("error" in result && result.error.unconfirmed)) return true;
       if ("askId" in result)
-        throw new NotStarted("Something changed, so a new request waits for approval.", true);
+        throw new NotStarted(
+          result.askId === request
+            ? "Somebody has to verify again. Then it starts."
+            : "Something changed, so a new request waits for approval.",
+          true,
+        );
       throw new NotStarted(
         result.error.code === "offline"
           ? "Its machine is offline. It starts when the machine is back, for up to an hour."
@@ -3104,6 +3104,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       cancel: async () => {},
     };
   }
+  /**
+   * Starts the workflow runs again that wait for it, after an approval and at each due time (run-restarts.ts). It
+   * never throws, and the page of a request that is open reads it again when the state of its run changes.
+   */
   private restartRuns(): void {
     const sql = this.ctx.storage.sql;
     this.ctx.waitUntil(

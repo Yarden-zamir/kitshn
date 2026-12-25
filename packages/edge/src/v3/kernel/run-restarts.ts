@@ -4,7 +4,7 @@
 // only while kitshn has something left to do.
 import * as store from "../db/store.ts";
 import { GitHubError, NotInstalled, type WorkflowRun } from "../plugins/github-app.ts";
-import type { MemberId } from "@kitshn/core";
+import type { Identity } from "../requests/planning.ts";
 import type { AskSpec } from "./asks.ts";
 
 /** How long kitshn goes on after the approval. */
@@ -20,7 +20,8 @@ export type Run = NonNullable<AskSpec["repoRun"]>;
 export interface CommandCall {
   readonly op: string;
   readonly input: unknown;
-  readonly caller: MemberId;
+  /** As the request knows them, such as the workflow run of a repository. */
+  readonly caller: Identity;
 }
 /** kitshn sent the call, and it did not run. `final`: another try could not start it either. */
 export class NotStarted extends Error {
@@ -52,7 +53,10 @@ export function oweRestart(sql: SqlStorage, request: string, run: Run | CommandC
   const restart: Restart = { until: now + RESTART_FOR_MS, due: now };
   sql.exec("DELETE FROM run_restarts WHERE json_extract(restart,'$.until')<?", now - KEEP_MS);
   sql.exec(
-    "INSERT OR IGNORE INTO run_restarts(request,run,restart) VALUES(?,?,?)",
+    // A command can get ready twice: a verification ran out while its machine was offline, and somebody verified again.
+    `INSERT INTO run_restarts(request,run,restart) VALUES(?,?,?) ON CONFLICT DO ${
+      "op" in run ? "UPDATE SET restart=excluded.restart" : "NOTHING"
+    }`,
     request,
     JSON.stringify(run),
     JSON.stringify(restart),
@@ -172,7 +176,7 @@ export async function runRestarts(
     if (over && "op" in call)
       after = {
         ...settled,
-        why: `kitshn tried for an hour. Send it again to start it.`.trim(),
+        why: "kitshn tried for an hour. Send it again to start it.",
       };
     else if (isPausedNow) after = { ...withoutRuns(current), why: "kitshn is paused." };
     else if (run === null) after = { ...settled, why: "This kitshn has no GitHub App." };

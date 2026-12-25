@@ -28,6 +28,7 @@ import { card } from "../src/v3/db/testkit.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { ACTION_KINDS } from "../../kitshn/src/v3/recipe.ts";
+import { endRestart, oweRestart, restartOf } from "../src/v3/kernel/run-restarts.ts";
 import { recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
@@ -1990,6 +1991,38 @@ describe("a detached command that waits for its machine", () => {
       expect(f.sql.exec("SELECT caller FROM jobs").toArray()).toEqual([{ caller: who }]);
     });
 
+  scenario("starts for a workflow run, which ends long before the approvals", async (f) => {
+    const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue({
+      code: 0,
+      signal: null,
+      stdout: "",
+      stderr: "",
+      truncated: false,
+    });
+    putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+    f.share(TWO, { who: "shop" });
+    const asked = await f.run("1", FILES, { name: "exec.run", input });
+    expect(asked).toMatchObject({ startsItself: true });
+    await both(f, asked.askId);
+    await f.settle();
+    await expect.poll(() => sent.mock.calls.length).toBe(1);
+    expect(f.requests()).toEqual(["consumed"]);
+  });
+
+  scenario("owes a start again when the same request is ready once more", async (f) => {
+    // A verification can run out while the machine is offline. The next one makes the request ready again.
+    const { askId } = await waiting(f, "bot");
+    const call = {
+      op: "exec.run",
+      input,
+      caller: { memberId: "bot" as MemberId, plugin: null, preview: false },
+    };
+    endRestart(f.sql, askId);
+    expect(restartOf(f.sql, askId)?.due).toBeUndefined();
+    oweRestart(f.sql, askId, call, Date.now());
+    expect(restartOf(f.sql, askId)?.due).toBeDefined();
+  });
+
   scenario("starts as soon as its machine connects again", async (f) => {
     const { started } = await waiting(f);
     f.sites.offline = false;
@@ -2054,14 +2087,16 @@ describe("a detached command that waits for its machine", () => {
     await expect.poll(started).toBe(1);
   });
   scenario("tries for an hour, also when nobody looked in the meantime", async (f) => {
-    const { back, started } = await waiting(f, "bot");
+    const { askId, back, started } = await waiting(f, "bot");
     f.pause(true);
     await back();
     f.pause(false);
     await back(HOUR + 60_000);
     await back(HOUR / 4);
     expect(started()).toBe(0);
-    // The approvals still hold for the one who asked.
+    // The approvals still hold for the one who asked, who reads that they have to send it.
+    const { data } = await f.op("bot", "ask.read", { askId });
+    expect(data).toMatchObject({ state: "approved", nextAction: { kind: "retryExact" } });
     expect(await f.op("bot", "exec.run", input)).toMatchObject({ ok: true, data: { kind: "started" } });
     expect(started()).toBe(1);
   });

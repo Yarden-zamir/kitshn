@@ -197,7 +197,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
     source: () => operationSource(hooks),
     stage(change) {
       const saved = change.ready ? stored(change.requestId) : undefined;
-      const run = saved?.run ?? (saved?.start && { ...saved.start, caller: saved.identity.memberId });
+      const run = saved?.run ?? (saved?.start && { ...saved.start, caller: saved.identity });
       if (run) oweRestart(s.sql, change.requestId, run, s.now());
       return hooks.stage(change);
     },
@@ -605,7 +605,9 @@ export async function requestStatus(
   const { start, job } = operationReference(sessions.sql, id)!;
   const ran = job === undefined ? null : getJob(sessions.sql, job);
   const [state, next, nextAction]: (typeof STATUS)[RequestView["state"]] =
-    start && (view.state === "ready" || view.state === "pending")
+    // After its hour, only the caller can still start it.
+    start &&
+    (view.state === "pending" || (view.state === "ready" && restartOf(sessions.sql, id)?.due !== undefined))
       ? [
           STATUS[view.state][0],
           (view.state === "ready"
