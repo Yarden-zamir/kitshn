@@ -13,7 +13,6 @@ import type { CardHealth, CardId, CardIssue, JobId, PlaceMeshMode, UidCheckMode 
 import type { MachinePolicy } from "./policy.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
-import { request } from "node:https";
 import { join } from "node:path";
 import { readJson } from "./plugins/common.ts";
 import { writeJsonFile } from "./job-shim.ts";
@@ -954,22 +953,6 @@ export async function setStateOverLink(
       }
     if (Date.now() >= end) throw new Error("the daemon is not connected to kitshn");
     await new Promise((resolve) => setTimeout(resolve, 250));
-  }
-}
-
-/**
- * Lets kitshn see the public address of this machine over IPv4 and over IPv6 (#930). `/connect` itself uses only one of
- * them, and a caller on the same Wi-Fi may use the other. A family that this network lacks fails, which is an answer too.
- */
-export function showPublicAddresses({ server, clientId, clientSecret }: MachineIdentity) {
-  const url = new URL("/connect", server);
-  if (url.protocol !== "https:") return;
-  const headers = { "CF-Access-Client-Id": clientId, "CF-Access-Client-Secret": clientSecret };
-  for (const family of [4, 6]) {
-    const signal = AbortSignal.timeout(HANDSHAKE_MS);
-    request(url, { family, headers, signal }, (response) => response.resume())
-      .on("error", () => {})
-      .end();
   }
 }
 

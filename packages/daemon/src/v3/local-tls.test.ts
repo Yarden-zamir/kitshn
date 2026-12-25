@@ -1,5 +1,4 @@
 import { fileURLToPath } from "node:url";
-import { networkInterfaces } from "node:os";
 import { expect, it } from "vitest";
 
 const run = async (fixture: string) => {
@@ -12,12 +11,3 @@ const run = async (fixture: string) => {
 it("sends no byte to a machine with another certificate, whatever a variable says", async () => {
   await run("./local-tls.fixture.ts");
 }, 60_000);
-
-const ipv6 = Object.values(networkInterfaces()).some((all) => all?.some(({ address }) => address === "::1"));
-it.skipIf(!ipv6)(
-  "shows the machine to kitshn over IPv4 and IPv6",
-  async () => {
-    await run("./public-family.fixture.ts");
-  },
-  30_000,
-);

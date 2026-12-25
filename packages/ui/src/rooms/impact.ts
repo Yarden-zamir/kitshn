@@ -32,8 +32,9 @@ import {
   type Target,
   type Wire,
   roomTarget,
+  approverList,
 } from "@kitshn/core/client";
-import type { Approvers, RoomsSnapshot } from "./source.ts";
+import type { RoomsSnapshot } from "./source.ts";
 import { kernelCall, publicCalls } from "./apply.ts";
 import { cardFace, memberName } from "./face.ts";
 import { activeMapWire, cardsInside, isConnectedApp } from "./model.ts";
@@ -73,7 +74,7 @@ export interface GateOptions {
   /** Current pause mode (`snapshot.pauseMode`). Pause and lockdown refuse every op that can raise access, and new Asks. */
   readonly pauseMode?: PauseMode;
   /** Everybody who approves a Wire, where that is more than the one that the graph names. */
-  readonly approvers?: Readonly<Record<string, Approvers>> | undefined;
+  readonly approvers?: Readonly<Record<string, readonly MemberId[]>> | undefined;
 }
 export const gateOptionsOf = (
   snapshot: Pick<RoomsSnapshot, "admin" | "pauseMode" | "approvers">,
@@ -151,16 +152,13 @@ export function gateOf(
       graph,
       myGrants(graph, viewer, first.requirement, false, now).find((grant) => grant.asks === approver),
     );
-    const { members, more } = (wire && options?.approvers?.[wire.id]) ?? { members: [approver], more: 0 };
-    const approverName = new Intl.ListFormat("en", { type: "conjunction" }).format([
-      ...members.map((id) => memberName(graph, id)),
-      ...(more === 0 ? [] : [more === 1 ? "one more" : `${more} more`]),
-    ]);
+    const all = (wire && options?.approvers?.[wire.id]) ?? [approver];
+    const approverName = approverList(all, (id) => memberName(graph, id));
     return {
       kind: "ask",
       ...via(graph, wire),
       approverName,
-      several: members.length + more > 1,
+      several: all.length > 1,
       reason: `Asks ${approverName}${wire ? ` via ${wireText(graph, wire)}` : ""}.`,
     };
   }

@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { removePlace } from "./photo-place.ts";
+import { Reader } from "./photo-stream.ts";
 import {
   LOOKS,
   PLACE_NUMBERS,
@@ -204,16 +205,20 @@ describe("a file that it cannot read", () => {
       join("RIFF", Uint8Array.of(0, 0, 0, 0x7f), "WEBP", many(riff("ALPH", new Uint8Array(0)))),
       join(webp(false).subarray(0, 12), "XMP ", Uint8Array.of(0, 0, 0, 1), many(join("<a b='c'>"))),
     ];
-    const start = performance.now();
+    // The work, and not the time, which says more about the machine. Each file has a million parts or long lists in few.
+    const [looks, spends] = [vi.spyOn(Reader.prototype, "look"), vi.spyOn(Reader.prototype, "spend")];
+    onTestFinished(() => void vi.restoreAllMocks());
     for (const [n, file] of files.entries()) {
+      looks.mockClear();
+      spends.mockClear();
       if (n > 0) expect(same(through(file), file)).toBe(true);
       else expect(through(file)).toHaveLength(file.length);
       // It gave up long before the end, so a place behind them stays. No camera makes such a file.
       const last = join(file, box("moov", box("gps ", "+52.3731")), chunk("eXIf", exif("MM", false)));
       expect(latin1(through(last)).endsWith(latin1(last.subarray(file.length)))).toBe(true);
+      // Two walks of at most 20,000 steps each. Without a limit, each of these files takes a million.
+      for (const { mock } of [looks, spends]) expect(mock.calls.length).toBeLessThan(100_000);
     }
-    // Each of them stops after a fixed number of steps. This leaves room for a slow machine.
-    expect(performance.now() - start).toBeLessThan(2000);
   });
 });
 

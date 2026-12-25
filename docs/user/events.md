@@ -288,7 +288,12 @@ kitshn gives its GitHub App the address and the secret of the webhook itself: wh
 
 If something is missing, the deploy names it with a link and goes on, and so do `subscriptions.create`, `subscriptions.update` and `subscriptions.list` in `github` of their answer. For an owner, **Health** shows the same until it is repaired. Deploy again or open Health to check again, at most once a minute.
 
-Health also says when kitshn has no GitHub App at all, and when everything looks right and still nothing came from GitHub a day after the setup. Then look at **Advanced → Recent Deliveries** of the App.
+kitshn also asks GitHub what it sent, and says in the same places:
+
+- **"GitHub's last message failed with 401"** or got no answer: send it again under **Advanced → Recent Deliveries** of the App. GitHub keeps it for three days and never sends it again by itself.
+- **"GitHub has not sent anything since …":** if there were pushes since then, tick **Active** under Webhook. GitHub takes the address also when the webhook is off, so kitshn cannot see that.
+
+Health also says when kitshn has no GitHub App at all.
 
 ## Kernel events
 

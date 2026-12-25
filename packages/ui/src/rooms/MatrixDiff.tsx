@@ -1,7 +1,17 @@
 // The one read-only Access Matrix of a change: who holds each tier after it, with what it gains and loses. The card
 // panel, `Move to…`, the drag bar, the group panel and a pending move all show this component, so a move reads the
 // same wherever it shows. The model comes from `tierDiff` (impact.ts).
-import type { Card, Graph, Level, Member, Room, Wire, WireRequirement } from "@kitshn/core/client";
+import {
+  approverList,
+  type Card,
+  type Graph,
+  type Level,
+  type Member,
+  type Room,
+  type Wire,
+  type WireRequirement,
+} from "@kitshn/core/client";
+import { memberName } from "./face.ts";
 import type { ReactNode } from "react";
 import { roomPath } from "../primitives/room-path.tsx";
 import { cx } from "../primitives/cx.ts";
@@ -78,7 +88,7 @@ export function WireTags({
       {asked.length > 0 && (
         <span className="chip-tag">
           <Icon name="bell" />
-          {`asks ${asked.map((id) => graph.members.get(id)?.name ?? id).join(" and ")}`}
+          {`asks ${approverList(asked, (id) => memberName(graph, id))}`}
         </span>
       )}
       {requirements?.some((row) => row.kind === "signed-check") && (

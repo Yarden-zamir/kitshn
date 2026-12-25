@@ -140,8 +140,10 @@ const decodeGrants = Schema.decodeUnknownSync(Grants);
 /** What GitHub said when kitshn set up the webhook of the App. */
 export const AppAnswer = Schema.Struct({
   ...GrantFields,
-  /** false: the App has no webhook until a person ticks Active. */
+  /** false: the App has no webhook until a person ticks Active. true says only that GitHub took the address. */
   active: Schema.Boolean,
+  /** The newest message that GitHub sent, and the HTTP status that it got. null: none in three days. Missing: unknown. */
+  last: Schema.optionalKey(Schema.NullOr(Schema.Struct({ at: Schema.Number, status: Schema.Number }))),
   /** The settings of the App, and where somebody installs it. */
   page: Schema.String,
   install: Schema.String,
@@ -183,6 +185,24 @@ export const setUpWebhook = (
   repos: readonly (readonly [id: string, name: string | null])[],
 ): Promise<AppAnswer | "refused"> => within(SET_UP_MS, (signal) => setUp(app, url, secret, repos, signal));
 
+const decodeSent = Schema.decodeUnknownSync(
+  Schema.Array(Schema.Struct({ delivered_at: Schema.String, status_code: Schema.Number })),
+);
+/** One page of what GitHub sent. It keeps that for three days, and does not say in which order it lists them. */
+async function lastSent(app: GitHubApp, jwt: string, signal: AbortSignal): Promise<Pick<AppAnswer, "last">> {
+  try {
+    const page = await call(app, jwt, "GET", "/app/hook/deliveries", undefined, signal).catch(on(404, []));
+    const sent = decodeSent(page).map((each) => ({
+      at: Date.parse(each.delivered_at),
+      status: each.status_code,
+    }));
+    return { last: sent.toSorted((a, b) => b.at - a.at)[0] ?? null };
+  } catch (error) {
+    console.error("v3 GitHub did not say what it sent", error);
+    return {};
+  }
+}
+
 async function setUp(
   app: GitHubApp,
   url: string,
@@ -203,6 +223,7 @@ async function setUp(
     () => true,
     on(404, false),
   );
+  const sent = active ? lastSent(app, jwt, signal) : Promise.resolve({});
   const held = await Promise.allSettled(
     repos.map(async ([id, name]) => {
       // GitHub leads there from the old name of a repository too.
@@ -224,6 +245,7 @@ async function setUp(
   return {
     ...decodeGrants(said),
     active,
+    ...(await sent),
     page,
     install: `${publicPage}/installations/new`,
     repos: Object.fromEntries(

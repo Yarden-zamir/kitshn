@@ -1,6 +1,8 @@
 import { integrationLooks } from "@kitshn/core/plugin-names";
 // The face of a card (plugin capability 1). Its own module, so the ask route reads card titles without the map code.
 import {
+  UNSEEN_PERSON,
+  isUnseenApprover,
   HIDDEN_PLACE,
   PLACE_EDGE_ID,
   unseenPlace,
@@ -140,7 +142,7 @@ export function cardFace(card: Card): CardFace {
 
 /** A partial map can omit the Member. Keep the name supplied with the event in that case. */
 export const memberName = (graph: Graph, id: string, fallback = id) =>
-  graph.members.get(id as MemberId)?.name ?? fallback;
+  graph.members.get(id as MemberId)?.name ?? (isUnseenApprover(id) ? UNSEEN_PERSON : fallback);
 
 export function cardTitle(graph: Graph | undefined, id: string): string {
   const card = graph?.cards.get(id as CardId);
