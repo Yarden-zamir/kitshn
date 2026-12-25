@@ -175,7 +175,16 @@ const AskSpec = Schema.Struct({
   /** `effects` hold what the call sends (`inputsOf`). Missing: a deploy or page, or a request from before that rule. */
   inputs: Schema.optionalKey(Schema.Literal(true)),
   /** A command as its page shows it, and what the approval rests on besides (`ShownCommand`). */
-  command: Schema.optionalKey(Schema.Struct({ ...CommandShown.fields, covers: Schema.String })),
+  command: Schema.optionalKey(
+    Schema.Struct({
+      ...CommandShown.fields,
+      covers: Schema.Struct({
+        stores: Schema.Array(Schema.String),
+        app: Schema.NullOr(Schema.String),
+        digest: Schema.String,
+      }),
+    }),
+  ),
   /** Every requirement of the call: the approver must hold all of them (no granting above one's own level). */
   requirements: Schema.Array(RequirementSchema),
   /** The requirements that only an `asks` Wire covers; an approval with a duration grants a Wire for each. */

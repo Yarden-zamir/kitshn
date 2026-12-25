@@ -82,7 +82,18 @@ export const RequestView = Schema.Struct({
   command: Schema.optionalKey(CommandShown),
   /** How the command ended that this request started. Never what it wrote. `unsure`: the machine gave no answer. */
   ran: Schema.optionalKey(
-    Schema.Literals(["starts", "runs", "well", "badly", "stopped", "refused", "lost", "unsure"]),
+    Schema.Literals([
+      "waits",
+      "starts",
+      "runs",
+      "well",
+      "badly",
+      "stopped",
+      "unused",
+      "refused",
+      "lost",
+      "unsure",
+    ]),
   ),
   /** Why a command that everybody approved did not start yet. */
   why: Schema.optionalKey(Schema.String),

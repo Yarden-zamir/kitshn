@@ -1879,7 +1879,36 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async requestHolds() {
     const requests = this.deployRequests("any");
     await requests?.prepare();
-    return (id: string) => requests?.holds(id) === true;
+    return (id: string, at: number) => requests?.holds(id, at) === true;
+  }
+
+  /** Whether kitshn prepares the check of a Session, or did and still could not make it. */
+  private holdsCheck: "ready" | "prepares" | "prepared" = "ready";
+  /**
+   * The check of an open Session, in one turn. After a restart nothing may be prepared yet. Then a Session stays open
+   * while kitshn prepares, for half a minute at most, and one more check decides. An error after that counts as no.
+   */
+  private sessionHolds(id: string, at: number): boolean {
+    try {
+      const holds = this.deployRequests("any")?.holds(id, at) === true;
+      if (this.holdsCheck === "prepared") this.holdsCheck = "ready";
+      return holds;
+    } catch (error) {
+      console.error("v3 request of a Session not checked", error);
+      if (this.holdsCheck === "ready") {
+        this.holdsCheck = "prepares";
+        const prepared = this.deployRequests("any")?.prepare() ?? Promise.resolve();
+        this.ctx.waitUntil(
+          Promise.race([prepared, new Promise((resolve) => setTimeout(resolve, 30_000))])
+            .catch(() => undefined)
+            .then(() => {
+              this.holdsCheck = "prepared";
+              this.pushGrants();
+            }),
+        );
+      }
+      return this.holdsCheck === "prepares";
+    }
   }
 
   private async injectStores(
@@ -3342,7 +3371,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return bridge.sessionOp(placeId, cardId, loginOp, input, {
           memberId: caller.memberId,
           machineClient: caller.machineClient,
-          ...(caller.approvalId ? { approvalId: caller.approvalId } : {}),
+          ...(caller.basis ? { basis: caller.basis } : {}),
           preview: caller.preview,
           passkey: true,
           requirements: [{ ...cardTarget(cardId), level: "control", op: "accounts.login" }],
@@ -3535,15 +3564,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                     },
                     protocol,
                   ),
-                holds: (id) => {
-                  try {
-                    return this.deployRequests("any")?.holds(id) === true;
-                  } catch (error) {
-                    // It could not find out, and the next change asks again. A guess would close a Session that may run.
-                    console.error("v3 request of a Session not checked", error);
-                    return true;
-                  }
-                },
+                holds: (id, at) => this.sessionHolds(id, at),
                 sshCaPublicKey: async () => {
                   const ca = await this.sshCa();
                   return ca === null ? null : caPublicLine(ca);

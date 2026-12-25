@@ -352,3 +352,15 @@ describe("liveApps", () => {
     expect(riffleOf(liveApps(steady(), [ask()], {}))).toMatchObject({ off: { label: "Waits for approval" } });
   });
 });
+
+it("Activity does not describe an unconfirmed start as Running", () => {
+  const item = job({ kind: "exec.run", state: "queued", summary: "df" });
+  const execution = jobExecution({
+    ...item.job,
+    id: item.job.jobId,
+    progress: { unconfirmed: true },
+  });
+  expect(execution.state).toBe("unconfirmed");
+  const view = { ...item, job: { ...item.job, execution } };
+  expect(sentenceOf(view, demo().graph).pill?.text).toMatch(/not confirmed/i);
+});

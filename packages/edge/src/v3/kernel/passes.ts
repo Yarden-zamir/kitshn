@@ -23,6 +23,7 @@ import {
   type Redeemed,
 } from "../../../../daemon/src/v3/protocol.ts";
 import * as store from "../db/store.ts";
+import { stillCovered } from "./command-page.ts";
 import {
   PASS_TTL_MS,
   jobSpecHash,
@@ -191,8 +192,8 @@ export function storePass(
     readonly keyThumbprint: string;
     /** The client id with which the machine of the caller signed in this request, undefined for kitshn's own calls. */
     readonly machineClient: string | undefined;
-    readonly context: PassContext;
-    readonly approvalId?: AskId;
+    readonly context: Omit<PassContext, "request" | "approval">;
+    readonly basis: Basis;
   },
   urls: { readonly direct: string; readonly relay: string },
   now: number,
@@ -201,9 +202,14 @@ export function storePass(
   // The request came from the old computer, and another one took its place while the request ran, or it was cut off.
   if (claims.machineClient !== undefined && claims.machineClient !== machineClient)
     throw new OpFailure("refused", "Another computer took the place of this machine, so it gets no Session.");
-  let context = { ...claims.context, ...(machineClient === undefined ? {} : { machineClient }) };
-  if (claims.approvalId) {
-    const ask = store.getAsk(sql, claims.approvalId);
+  const { basis } = claims;
+  let context: PassContext = {
+    ...claims.context,
+    ...(machineClient === undefined ? {} : { machineClient }),
+    ...(basis.kind === "request" ? { request: basis.id } : {}),
+  };
+  if (basis.kind === "ask") {
+    const ask = store.getAsk(sql, basis.id);
     if (!ask || ask.caller !== context.caller || ask.state !== "approved")
       throw new OpFailure("refused", "The Session approval changed.");
     const spec = decodeSpec(ask.spec);
@@ -252,8 +258,18 @@ export function storePass(
 export const BUNDLE_FILES_UPDATE =
   "This machine cannot check yet that the approved files and variables arrive. Update kitshn on it, then deploy again.";
 
-/** Whether a used request of combined approvals still has its shares and approvers. */
-export type Holds = (request: string) => boolean;
+/** Whether a used request of combined approvals still has its shares and approvers at that time. */
+export type Holds = (request: string, at: number) => boolean;
+
+/**
+ * What lets a call start or open a Session: the caller's own shares, an ordinary Ask, or a request of combined
+ * approvals. Each start and each Pass has to name it, so none can lose the approval that it runs on.
+ */
+export type Basis =
+  | { readonly kind: "shares" }
+  | { readonly kind: "ask"; readonly id: AskId }
+  | { readonly kind: "request"; readonly id: string };
+export const OWN_SHARES: Basis = { kind: "shares" };
 
 /** What the redeem needs besides the store: the store values of a caller, through `secrets.inject`. */
 export interface RedeemDeps {
@@ -321,6 +337,8 @@ export async function redeemPass(
     if (pauseModeOf(sql) !== "off") return "kitshn is paused, so it opens no Session.";
     if (!gatePasses(graph, context, now, holds)) return "The Wire of this Session is gone.";
     if (!goesOn()) return "This deploy no longer goes on. Run the same command again.";
+    if (context.request !== undefined && !stillCovered(sql, context.request))
+      return "Something that the approvals cover changed. Run the same command again.";
     const job = store.getJob(sql, pass.jobId);
     if (job === null || !(ACTIVE_JOB_STATES as readonly string[]).includes(job.state))
       return "The Job of this Pass is not running.";
@@ -349,14 +367,9 @@ export async function redeemPass(
   if (pass.expiresAt <= Date.now()) return refuse("The Pass expired.");
   const used = storage.transactionSync(() => {
     if (pass.usedNonce === null && !store.usePass(sql, hash, message.nonce)) return false;
-    const gate: SessionGate = {
-      caller: context.caller,
-      requirements: context.requirements,
-      passkey: context.passkey,
-      ...(context.start ? { start: true } : {}),
-      ...(context.machineClient === undefined ? {} : { machineClient: context.machineClient }),
-      ...(context.approval ? { approval: context.approval } : {}),
-    };
+    // All of the Pass that says who may, so a new part of it cannot get lost here.
+    const { stores: _stores, preview: _preview, ...gate } = context;
+    gate satisfies SessionGate;
     const sessions = sessionsOf(job.progress);
     if (!sessions.some((each) => JSON.stringify(each) === JSON.stringify(gate)))
       store.putJob(sql, {
@@ -387,7 +400,7 @@ export function gatePasses(graph: Graph, gate: SessionGate, now: number, holds: 
   if (gate.machineClient !== undefined && gate.machineClient !== machineClientOf(graph, gate.caller))
     return false;
   if (gate.requirements.length === 0 || gate.start) return true;
-  if (gate.request !== undefined) return holds(gate.request);
+  if (gate.request !== undefined) return holds(gate.request, now);
   try {
     const request = {
       caller: gate.caller as MemberId,

@@ -3,6 +3,8 @@
 import {
   spanText,
   WAIT_TIMEOUT_MS,
+  canonicalJson,
+  capabilityConfig,
   type AskNames,
   type CardId,
   type ExecOpInput,
@@ -10,13 +12,37 @@ import {
 } from "@kitshn/core";
 import type { ActionNotify } from "../../../../kitshn/src/v3/recipe.ts";
 import * as store from "../db/store.ts";
+import { PREVIEW_PREFIX } from "../plugins/stores.ts";
+import { operationReference } from "./operation-references.ts";
 import { digest } from "../identity/session.ts";
 
 type Shown = NonNullable<RequestView["command"]>;
 type Facts = Shown["facts"][number][];
 /** `covers`: what the approval rests on and not everybody may read, as a digest. It never reaches a page. */
 export interface ShownCommand extends Shown {
-  readonly covers: string;
+  readonly covers: Covered & { readonly digest: string };
+}
+
+/** What an approval covers beside the page: the names of the keys, and the version of the app. */
+interface Covered {
+  readonly stores: readonly string[];
+  readonly app: string | null;
+}
+/** The keys that a process gets. A value for previews is no key of its own. */
+const keysOf = (sql: SqlStorage, id: CardId) =>
+  [...store.valueKeys(sql, id)].filter((key) => !key.startsWith(PREVIEW_PREFIX)).sort();
+/** The version of the app that a deploy of kitshn put there, or null: kitshn does not know what runs. */
+const versionOf = (sql: SqlStorage, app: string | null) => {
+  const card = app === null ? null : store.getCard(sql, app as CardId);
+  return (card && capabilityConfig(card, "workload")?.["deploy"]) ?? null;
+};
+const digestOf = (sql: SqlStorage, { stores, app }: Covered) =>
+  digest(canonicalJson([stores.map((id) => [id, keysOf(sql, id as CardId)]), versionOf(sql, app)]));
+
+/** Whether the command of a used request is still the one that everybody approved. */
+export function stillCovered(sql: SqlStorage, request: string): boolean {
+  const covers = operationReference(sql, request)?.review.spec.command?.covers;
+  return covers === undefined || digestOf(sql, covers) === covers.digest;
 }
 
 /** Where the machine runs it, as kitshn knows it before the start. */
@@ -28,8 +54,10 @@ export interface CommandPlace {
   /** The folder, or null: `home` says which one that is. */
   readonly folder: string | null;
   readonly home: string;
-  /** The version of the app that a deploy of kitshn put there, or null: kitshn does not know what runs. */
-  readonly version: string | null;
+  /** Whether it also gets the variables of the app that it runs in. */
+  readonly inherits?: boolean;
+  /** The app that it belongs to: another version of it is another command. */
+  readonly app: CardId | null;
   /** The time limit in the definition of an Action. */
   readonly limit?: number | undefined;
   /** Whom kitshn tells at the end: the call, or the definition of an Action. */
@@ -51,6 +79,7 @@ export function commandPage(
   none satisfies Record<string, never>;
   const limits = [at.limit, wait === true ? (timeoutMs ?? WAIT_TIMEOUT_MS) : undefined];
   const limit = Math.min(...limits.filter((ms) => ms !== undefined));
+  const covered = { stores: secrets, app: at.app };
   return (names) => {
     const facts: Facts = [{ label: "Machine", value: names.card(at.machine).text }];
     const add = (label: string, value: string | null | undefined | false) => {
@@ -58,8 +87,9 @@ export function commandPage(
     };
     add("As the user", at.user ?? "the one that kitshn runs as there");
     add("Service", at.service);
+    add("Variables", at.inherits && "also those of the running app");
     add("Folder", at.folder ?? at.home);
-    const keys = secrets.map((id) => ({ id, keys: [...store.valueKeys(sql, id)].sort() }));
+    const keys = secrets.map((id) => ({ id, keys: keysOf(sql, id) }));
     for (const { id, keys: held } of keys) {
       const seen = held.every((name) => names.held(id, name, "app") !== undefined);
       add(
@@ -67,14 +97,16 @@ export function commandPage(
         held.length === 0
           ? "none now"
           : seen
-            ? `${held.join(", ")} (values not shown)`
+            ? `${held.join(", ")} (not shown: what they hold when it runs counts)`
             : `${held.length}, whose names not everybody here may see`,
       );
     }
     if (SCRIPTS.test(argv[0] ?? ""))
       add(
         "Script",
-        at.version ? "It runs what this version of the app holds." : "It runs whatever the script is then.",
+        versionOf(sql, at.app)
+          ? "It runs what this version of the app holds."
+          : "It runs whatever the script is then.",
       );
     add("Stops after", Number.isFinite(limit) && spanText(limit).text);
     add("Goes on", detach === true && "when the one who asked is gone");
@@ -96,7 +128,7 @@ export function commandPage(
       facts,
       variables: [...variables],
       input: stdin ? "typed" : "none",
-      covers: digest(JSON.stringify([keys, at.version])),
+      covers: { ...covered, digest: digestOf(sql, covered) },
     };
   };
 }

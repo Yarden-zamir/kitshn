@@ -40,7 +40,7 @@ export interface HttpActionRuntime {
   readonly readKey: (memberId: MemberId, cardId: CardId, ref: KeyRef, preview: boolean) => Promise<string>;
   readonly reserved: () => ReservedTargets;
   /** Whether a used request of combined approvals still holds. */
-  readonly holds?: () => Promise<Holds>;
+  readonly holds: () => Promise<Holds>;
   /** The `fetch` of the Worker; tests pass their own. */
   readonly fetch?: typeof fetch;
 }
