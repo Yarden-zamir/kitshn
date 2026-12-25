@@ -198,6 +198,8 @@ export const PROTOCOL_ERROR = 4400;
 export const REPLACED = 4001;
 /** A cold kernel waits this long for its first listing of Cloudflare. A listing usually takes some hundred ms. */
 const FIRST_LISTING_MS = 2000;
+/** Somebody waits for the start of a Session, so that waits only this long. */
+const SESSION_LISTING_MS = 300;
 /** Another computer takes the place of this one, so its access ended. */
 export const KEY_CHANGED = 4005;
 
@@ -1459,10 +1461,20 @@ export class ConnectBridge {
     placeId: CardId,
     message: Extract<DaemonV3Message, { type: "session-redeem" }>,
   ) {
+    const before = attachmentOf(socket);
+    const facts = () => externalFacts(this.ctx.storage.sql);
+    // The policy that the machine has lets a new Session start. Without one, or while a change waits, it can refuse it.
+    const has =
+      this.listing === undefined &&
+      before?.revision !== undefined &&
+      before.applied === before.revision &&
+      (before.expiresAt ?? 0) > Date.now();
+    let listing: Promise<void> | null = null;
     let result: RedeemResult;
     try {
-      // Before the Pass is spent, because the policy below goes out with the answer.
-      await this.firstListing(placeId, externalFacts(this.ctx.storage.sql), Date.now());
+      listing = this.firstListing(placeId, facts(), Date.now());
+      // Before the Pass is spent, so a connection that ends meanwhile costs none.
+      if (listing && !has) await Promise.race([listing, scheduler.wait(SESSION_LISTING_MS)]);
       result = await this.sessions.redeem(placeId, message, attachmentOf(socket)?.protocol ?? "");
     } catch (redeemError) {
       if (dailyLimit(redeemError)) throw redeemError;
@@ -1472,10 +1484,12 @@ export class ConnectBridge {
     if (socket.readyState !== WebSocket.OPEN) return;
     const attached = attachmentOf(socket);
     if (!attached || this.withheld(attached)) return;
-    if (result.ok) {
+    // An attach joins a Job that this policy can name as ended.
+    const later = has && this.listing && result.ok && result.job.spec.kind !== "attach";
+    if (result.ok && !later) {
       // Include the new gate before the daemon starts the Session. A timed Wire can end while offline.
       const current = attachmentOf(socket)!;
-      this.sendPolicy(socket, current, externalFacts(this.ctx.storage.sql), Date.now());
+      this.sendPolicy(socket, current, facts(), Date.now());
     }
     send(
       socket,
@@ -1483,6 +1497,8 @@ export class ConnectBridge {
         ? { type: "session-redeemed", requestId: message.requestId, ok: true, job: result.job }
         : { type: "session-redeemed", requestId: message.requestId, ok: false, error: result.error },
     );
+    // The new gate follows with the proof.
+    if (later) await this.pushTo(socket, facts(), Date.now());
   }
 
   /**

@@ -768,7 +768,7 @@ async function passkeyMachine(
   run: (made: {
     sql: SqlStorage;
     apps: { updated_at: string }[];
-    start: (redeem?: () => void) => ConnectBridge;
+    start: (redeem?: () => void, kind?: "run" | "attach") => ConnectBridge;
     push: (kernel: ConnectBridge) => Promise<Policy[]>;
     pass: (ms: number) => void;
     now: () => number;
@@ -855,9 +855,9 @@ async function passkeyMachine(
       await run({
         sql,
         apps,
-        start: (redeem = () => {}) =>
+        start: (redeem = () => {}, kind = "run") =>
           new ConnectBridge(ctx, settings, () => {}, undefined, undefined, {
-            redeem: async () => (redeem(), { ok: true, job: {} as never }),
+            redeem: async () => (redeem(), { ok: true, job: { jobId: "new", spec: { kind } } as never }),
             sshCaPublicKey: async () => null,
           }),
         push: async (kernel) => {
@@ -975,27 +975,92 @@ it("sends one policy with the proof to a machine that connects again, and to one
     expect(await proofs(start(), { type: "policy-refresh" })).toEqual([true]);
   }));
 
-it("waits before it spends a Pass, and the policy before the answer has the proof", () =>
-  passkeyMachine(async ({ sql, start, push, answers, socket, settle }) => {
-    await push(start());
+/** A listing of 100 ms, one of a second, and none. */
+const LISTINGS = [100, 1000, Infinity];
+
+it.each(LISTINGS)(
+  "starts a Session at once on a machine that has its policy, with a listing of %s ms",
+  (ms) =>
+    redeemed(ms, true, ({ sent, waited, allowed }) => {
+      if (ms > 100) expect(waited).toBeLessThan(500);
+      // The machine starts it with the policy that it has. The new one ends it in time when the connection breaks.
+      expect(allowed).toBe(true);
+      expect(sent[0]).toEqual(["session-redeemed", false]);
+      expect(sent[1]).toEqual(["grants", ms !== Infinity]);
+    }),
+);
+
+it.each(LISTINGS)("waits 300 ms at most for a machine without a policy, with a listing of %s ms", (ms) =>
+  redeemed(ms, false, ({ sent, waited }) => {
+    expect(waited).toBeGreaterThan(Math.min(ms, 300) - 10);
+    if (ms > 100) expect(waited).toBeLessThan(900);
+    // It would refuse a Session before its first policy.
+    expect(sent.slice(0, 2)).toEqual([
+      ["grants", ms === 100],
+      ["session-redeemed", false],
+    ]);
+  }),
+);
+
+it.each([
+  ["a change waits, such as the end of a lockdown", { changed: true }],
+  ["somebody joins a Job, which the policy of the machine can name as ended", { kind: "attach" as const }],
+  ["the lease of the machine ended", { later: LEASE_MS }],
+])("sends the policy before the answer when %s", (_, how) =>
+  redeemed(Infinity, true, ({ sent }) => expect(sent[0]?.[0]).toBe("grants"), how),
+);
+
+/** A redeem that wakes the kernel: what the machine got and whether with the proof, and how long the answer took. */
+function redeemed(
+  ms: number,
+  known: boolean,
+  check: (seen: { sent: [type: string, proof: boolean][]; waited: number; allowed: boolean }) => void,
+  { changed = false, kind = "run" as "run" | "attach", later = 0 } = {},
+) {
+  return passkeyMachine(async ({ sql, start, push, answers, socket, settle, messages, pass: wait }) => {
+    const policy = new MachinePolicy({
+      grants: { validUntil: 0, authority: () => false, policyTime: Date.now, replace: () => [] },
+      reach: { authority: () => false, replace: () => {} },
+      access: { replace: () => {} },
+      close: () => {},
+      sync: async () => {},
+      log: () => {},
+    });
+    const kernel = start();
+    await push(kernel);
+    const last = messages().findLast((m) => m.type === "grants")!;
+    if (last.type !== "grants") throw new Error("no policy");
+    if (known) {
+      await policy.apply(last.policy, { ...last, peers: [], revoked: last.policy.revoked });
+      const applied = { type: "policy-applied", revision: last.policy.revision, supportsLeaseExtend: true };
+      await kernel.message(socket, JSON.stringify(applied), () => loadGraph(sql));
+    }
     const listing = Promise.withResolvers<void>();
-    answers(() => listing.promise);
-    const spent = vi.fn();
+    answers(() => (ms === Infinity ? listing.promise : scheduler.wait(ms)));
+    wait(later);
     const send = vi.spyOn(socket, "send");
-    const request = { type: "session-redeem", requestId: "r", passId: "p", nonce: "n" };
+    const began = performance.now();
+    let waited = 0;
+    send.mockImplementation((text) => {
+      if ((text as string).includes("session-redeemed")) waited = performance.now() - began;
+    });
+    const cold = start(undefined, kind);
+    const waits = changed ? cold.pushGrants(loadGraph(sql), Date.now()) : undefined;
+    const pass = { type: "session-redeem", requestId: "r", passId: "p", nonce: "n" };
     const proof = { signature: "s", jwk: {} };
-    const done = start(spent).message(socket, JSON.stringify({ ...request, proof }), () => loadGraph(sql));
-    await scheduler.wait(50);
-    expect(spent).not.toHaveBeenCalled();
+    await cold.message(socket, JSON.stringify({ ...pass, proof }), () => loadGraph(sql));
+    const sent = send.mock.calls.map(([text]): [string, boolean] => {
+      const said = JSON.parse(text as string) as { type: string; policy?: Policy };
+      return [said.type, proofOf(said.policy) !== undefined];
+    });
+    const allowed = policy.allowsSession("new" as never);
+    policy.clear();
     listing.resolve();
-    await done;
+    await waits;
     await settle();
-    const sent = send.mock.calls.map(
-      ([text]) => JSON.parse(text as string) as { type: string; policy?: Policy },
-    );
-    expect(sent.map(({ type }) => type)).toEqual(["grants", "session-redeemed"]);
-    expect(proofOf(sent[0]!.policy)).toEqual(expect.any(Number));
-  }));
+    check({ sent, waited, allowed });
+  });
+}
 
 it("lets no lockdown wait", () =>
   passkeyMachine(async ({ sql, start, push, answers, messages }) => {
