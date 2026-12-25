@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { EACH_ASKS } from "@kitshn/core/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
 import type { CliIo, LocalSignal } from "./common.ts";
@@ -124,6 +125,59 @@ describe("kitshn share <port> with no --card", () => {
     expect(out).toEqual(["https://5173-my-box.example.com"]);
     expect(err.join("\n")).toContain("Ctrl-C to stop; expires in 30m");
     expect(err.at(-1)).toBe("kitshn: 30m passed; removing localhost:5173 on My Box (lp-1).");
+  });
+
+  const noAsks = () =>
+    server!.calls
+      .filter(({ path }) => path === "/op/card.create")
+      .map(({ headers }) => headers["x-kitshn-no-ask"]);
+  const refusedAs = (message: string): Reply => ({
+    json: { ok: false, error: { code: "approval", message } },
+    status: 403,
+  });
+
+  it("asks nobody where each step needs approvals, and names the way that asks once", async () => {
+    const argv = ["share", "5173", "--machine", "my box"];
+    expect(await cli(argv, answers({ "card.create": refusedAs(EACH_ASKS) }))).toBe(EXIT.failed);
+    expect(paths()).toEqual(["card.create"]);
+    expect(noAsks()).toEqual(["1"]);
+    expect(err.join("\n")).toContain(
+      "kitshn share localhost:5173 --card <card> --hostname 5173-my-box.example.com",
+    );
+  });
+
+  it("ends with the approvals of its address, not with a longer --ttl", async () => {
+    const endsAt = Date.now() + 3_600_000;
+    const waited: number[] = [];
+    const code = await cli(
+      ["share", "5173", "--machine", "my box", "--public", "--ttl", "4h"],
+      answers({ "localhost.share": { json: { ok: true, data: { online: true, endsAt } } } }),
+      { sleep: async (ms) => void waited.push(ms) },
+    );
+    expect(code).toBe(EXIT.ok);
+    expect(input("wire.set")).toMatchObject({ endsAt });
+    expect(waited[0]).toBeLessThanOrEqual(3_600_000);
+    expect(waited[0]).toBeGreaterThan(3_500_000);
+    expect(err.join("\n")).toMatch(/Ctrl-C to stop; closes at .+, as approved\./);
+    expect(err.at(-1)).toContain("the approved time passed; removing");
+  });
+
+  it("asks one person as before", async () => {
+    let creates = 0;
+    const answer = (call: Recorded): Reply =>
+      call.path === "/op/card.create" && ++creates === 1
+        ? refusedAs("This needs an approval, and nobody was asked.")
+        : answers()(call);
+    const code = await cli(["share", "5173", "--machine", "my box"], answer, { sleep: async () => {} });
+    expect(code).toBe(EXIT.ok);
+    expect(paths()).toEqual([
+      "card.create",
+      "card.create",
+      "localhost.share",
+      "localhost.stop",
+      "card.delete",
+    ]);
+    expect(noAsks()).toEqual(["1", undefined]);
   });
 
   it("deletes the card on Ctrl-C, with no Wire without --public, and takes --room and --hostname", async () => {

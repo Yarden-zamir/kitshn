@@ -6514,6 +6514,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return Response.json({ ok: true, data: { scope } });
   }
 
+  private holdsLocalPort(input: unknown): boolean {
+    const id = isRecord(input) ? input["cardId"] : undefined;
+    const card = typeof id === "string" ? store.getCard(this.ctx.storage.sql, id) : null;
+    return card?.capabilities.workload?.config["driver"] === "local-port";
+  }
   /**
    * A daemon reported other tunnel exposures (connect.ts): daemons get their new `reach`, and the alarm runs the
    * reconciler, which then pushes the `access` of the new Access applications.
@@ -6674,6 +6679,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         (isEventOpName(name) && !eventOps[name].read))
     ) {
       if (startsDeliveries(name, outcome.result.data) || recipeCapabilityDropped) this.deliveriesDue();
+      // End takes the address of a local port away as well.
+      if (name === "card.look_end" && this.holdsLocalPort(input)) await this.exposuresChanged();
       const reconcile = (impact === null || !!impact?.cloudflare) && this.cloudflare() !== null;
       if (reconcile) this.reconcileAgain = true;
       // The reconciler runs only in the alarm, so two runs never interleave their Cloudflare calls.
@@ -6833,6 +6840,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const on = this.deployRequests("any") !== null;
     const over = looksToEnd(sql, now).filter(({ id }) => !on || !this.sessionHolds(id, now));
     for (const { id } of over) lookEnds(sql, id, now);
+    // Its address goes away with it.
+    if (over.some(({ terminal }) => terminal === "localhost.share"))
+      this.ctx.waitUntil(
+        this.exposuresChanged().catch((scheduleError: unknown) => {
+          console.error("v3 end of a local port not reconciled", scheduleError);
+        }),
+      );
     return over.length > 0;
   }
 

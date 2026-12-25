@@ -1,6 +1,7 @@
 import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
 import {
   EVERYONE_MEMBER_ID,
+  EACH_ASKS,
   isTerminal,
   LOOK_MS,
   deployOperations,
@@ -436,7 +437,7 @@ export function gateSeveral(
       if (started.state === "gone") throw new OpFailure("approval", GONE_MESSAGE);
       if (started.state !== "direct" && cannot !== undefined) throw cannot;
       if (started.state !== "direct" && (caller.noAsk || caller.ask?.noAsk))
-        throw new OpFailure("approval", NO_ASK_MESSAGE);
+        throw new OpFailure("approval", EACH_ASKS);
       return started;
     }),
   );

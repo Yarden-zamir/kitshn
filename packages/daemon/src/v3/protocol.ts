@@ -90,8 +90,10 @@ import { Schema } from "effect";
  * would start it with whatever arrives, so it gets no such command (`speaksExactInput`).
  *
  * Minor 4.22 opens a port for one IP address on approvals, and closes it at their end (`doorOp`).
+ *
+ * Minor 4.23 keeps the approvals of a local port with it (`Exposure.approved`), so kitshn knows a port that comes back.
  */
-export const V3_PROTOCOL = "4.22.0";
+export const V3_PROTOCOL = "4.23.0";
 
 /** What a machine answers to a stop of a Job that it does not know. kitshn reads it, so the words stay as they are. */
 export const noSuchJob = (jobId: string) => `no Job ${jobId} runs on this machine`;
@@ -146,6 +148,8 @@ export const speaksExactInput = (protocol: string) => atLeast(protocol, 4, 21);
 
 /** Whether a daemon opens a port for one IP address until its approvals end (4.22 or later). */
 export const speaksDoors = (protocol: string) => atLeast(protocol, 4, 22);
+/** Whether a daemon keeps the approvals of a local port, and drops it at their end (4.23 or later). */
+export const speaksApprovedPorts = (protocol: string) => atLeast(protocol, 4, 23);
 /** The `op` of a client grant that opens exactly this port of its card for this IP address. */
 export const doorOp = (
   { port, protocol }: { readonly port: number; readonly protocol: string },
@@ -434,6 +438,8 @@ export const Exposure = Schema.Union([
     siteSocket: Schema.optionalKey(Text),
     /** K-1105: a dev server gets the Host header `localhost`. */
     httpHostHeader: Schema.optionalKey(Schema.Literal("localhost")),
+    /** The request whose approvals opened it. kitshn takes the address away when they end. */
+    approved: Schema.optionalKey(Text),
   }),
   Schema.Struct({ kind: Schema.Literal("dns"), cardId: CardId, records: Schema.Array(DnsRecord) }),
 ]);

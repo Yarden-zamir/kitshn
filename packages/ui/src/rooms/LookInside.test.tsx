@@ -147,6 +147,9 @@ it("says who has a terminal or a connection here, and until when", () => {
   const door = open("ports.open_door").map((look) => ({ ...look, from: "203.0.113.7" }));
   render(<OpenLooks looks={door} nameOf={() => "Kim"} onEnd={vi.fn()} />);
   expect(screen.getByText(/Kim can connect here from 203\.0\.113\.7 until \d/)).toBeTruthy();
+  const port = open("localhost.share").map((look) => ({ ...look, from: "5173" }));
+  render(<OpenLooks looks={port} nameOf={() => "Kim"} onEnd={vi.fn()} />);
+  expect(screen.getByText(/Kim opened the local port 5173 here, until \d/)).toBeTruthy();
 });
 
 it("one attachment does not preapprove a different Job on the same card", async () => {

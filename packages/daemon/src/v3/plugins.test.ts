@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { appSocketFolder } from "./apphost.ts";
 import { PluginHost } from "./plugin.ts";
@@ -529,6 +529,63 @@ describe("localhost plugin", () => {
     await host.call("localhost.stop", at("dev", null));
     expect(host.exposures()).toEqual([]);
     await expect(host.call("localhost.stop", at("dev", null))).rejects.toThrow("not shared");
+  });
+
+  it("keeps the approvals of a port with it, and drops the port at their end, also after a restart", async () => {
+    const data = tempFolder();
+    const host = new PluginHost([localhostPlugin({ data, probe: async () => true })]);
+    const share = (approved?: object) =>
+      host.call(
+        "localhost.share",
+        at("dev", { hostname: "dev.example.com", port: 5173, ...(approved && { approved }) }),
+      );
+    const until = Date.now() + 60_000;
+    await share({ request: "req", until });
+    expect(host.exposures()).toMatchObject([{ hostname: "dev.example.com", approved: "req" }]);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(until);
+    onTestFinished(() => clock.mockRestore());
+    expect(host.exposures()).toEqual([]);
+    expect(new PluginHost([localhostPlugin({ data })]).exposures()).toEqual([]);
+    await share();
+    expect(host.exposures()[0]).not.toHaveProperty("approved");
+  });
+
+  it("closes an approved port when the policy takes its address back, also in the mesh", async () => {
+    const data = tempFolder();
+    const plugin = localhostPlugin({ data, probe: async () => true });
+    const host = new PluginHost([plugin]);
+    const at5173 = { hostname: "dev.example.com", port: 5173 };
+    const approved = { request: "req", until: Date.now() + 60_000 };
+    await host.call("localhost.share", at("dev", { ...at5173, approved }));
+    await host.call("localhost.share", at("plain", { hostname: "plain.example.com", port: 4000 }));
+    const grants = new GrantTable();
+    const policy = (tunnelHosts: string[]) =>
+      grants.replace([{ cardId: C("dev"), public: false, rows: [], tunnelHosts }], "h");
+    // The first policy can come before kitshn knows the port.
+    policy([]);
+    expect(plugin.closeEnded(grants)).toBe(false);
+    expect(host.localService("dev")).toEqual({ kind: "port", port: 5173 });
+    policy([at5173.hostname]);
+    expect(plugin.closeEnded(grants)).toBe(false);
+    await host.call("localhost.share", at("dev", { ...at5173, approved }));
+    // End, while the machine starts again.
+    policy([]);
+    expect(localhostPlugin({ data }).closeEnded(grants)).toBe(true);
+    expect(host.localService("dev")).toBeNull();
+    expect(host.localService("plain")).toEqual({ kind: "port", port: 4000 });
+  });
+
+  it("keeps an approved port away from a daemon that knows no end", async () => {
+    const data = tempFolder();
+    const host = new PluginHost([localhostPlugin({ data, probe: async () => true })]);
+    const share = (more: object = {}) =>
+      host.call("localhost.share", at("dev", { hostname: "dev.example.com", port: 5173, ...more }));
+    const older = () => JSON.parse(readFileSync(join(data, "localhost.json"), "utf8")) as unknown[];
+    await share();
+    expect(older()).toHaveLength(1);
+    await share({ approved: { request: "req", until: Date.now() + 60_000 } });
+    expect(older()).toEqual([]);
+    expect(host.exposures()).toHaveLength(1);
   });
 
   it("finds a server that listens on the IPv6 loopback address alone, as Vite does on macOS", async () => {

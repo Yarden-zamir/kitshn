@@ -501,6 +501,9 @@ export function grantOf(name: string, data: unknown): SessionGrant {
   return fail(`${name} answered no Pass for a Session.`);
 }
 
+export const clockTime = (at: number) =>
+  new Date(at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+
 /** The Sessions that ended because their time was over, which is no failure to explain. */
 const endedInTime = new WeakSet<Session>();
 /** A terminal closes without a warning otherwise, and takes the work in it along. */
@@ -523,7 +526,7 @@ async function openTimed(
   const { endsAt } = grant;
   if (endsAt === undefined) return session;
   const { io } = remote;
-  const at = new Date(endsAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  const at = clockTime(endsAt);
   const left = endsAt - Date.now();
   const closes = `kitshn closes this ${what} at ${at}, as approved.`;
   let timer: ReturnType<typeof setTimeout> | undefined;

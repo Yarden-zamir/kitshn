@@ -1108,6 +1108,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     async sync() {
       helper?.renew();
       cardIssues.pruneCards(grants, placeId);
+      // Without a lease nothing is open, and that says nothing about the approvals.
+      if (policy?.fresh() && localhost.closeEnded(grants)) host.refreshExposures();
       const wanted = wantedDoors(grants.all());
       void tellLocal();
       await Promise.all([lanDoors.sync(wanted), cardMesh.sync(), ports.syncDoors(), syncMesh()]);
