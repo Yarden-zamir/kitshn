@@ -6,7 +6,6 @@ import {
   keyRefsOf,
   line,
   said,
-  scheduleWords,
   spanText,
   type AskLine,
   type AskNames,
@@ -19,21 +18,10 @@ import { coversNothing } from "./command-page.ts";
 import { removes } from "../plugins/action-shows.ts";
 import type { Inputs } from "./ask-names.ts";
 import type { Page } from "./service-page.ts";
-import { runsAlone } from "./standing.ts";
+import { runsAlone, whenOf } from "./standing.ts";
 import { keyStays, reachesAll } from "./terminal-page.ts";
 
 export type Actions = Readonly<Record<string, RecipeAction>>;
-
-const TRIGGERS = {
-  login: "each time kitshn starts on the machine",
-  wake: "each time the machine connects again",
-  webhook: "each time somebody calls its address",
-};
-const whenOf = ({ schedule, trigger }: RecipeAction) =>
-  [
-    ...(schedule === undefined ? [] : [scheduleWords(schedule)]),
-    ...(trigger === undefined ? [] : [TRIGGERS[trigger]]),
-  ].join(", and ");
 
 /** What nobody can know when they approve: the lines of the box "Each run can differ". */
 function differs(sql: SqlStorage, card: Card, action: RecipeAction, names: AskNames): AskLine[] {
@@ -97,12 +85,11 @@ export const standingLines =
     return [
       ...alone.map(([name, action]) =>
         line.decides(
-          said`${name} runs by itself, `.text +
-            `${whenOf(action)}, as ${said`${who}`.text}. Nobody is asked again.`,
+          `"${name}" runs by itself, ${whenOf(action)}, as ${said`${who}`.text}. Nobody is asked again.`,
         ),
       ),
       ...alone.flatMap(([name, action]) =>
-        differs(sql, card, action, names).map((each) => line.differs(said`${name}: `.text + each.text)),
+        differs(sql, card, action, names).map((each) => line.differs(`"${name}": ${each.text}`)),
       ),
       ...(Object.keys(changed).length === 0 ? [] : [stays(changed, names, placeId, who)]),
       ...(alone.length === 0 ? [] : [ENDS]),
@@ -160,7 +147,6 @@ export function standingPage(
       ...(removal === null ? [] : [line.decides(removal)]),
       ...differs(sql, card, action, names),
       stays(changed, names, placeId, who),
-      ...(action.schedule === undefined ? [] : [line.detail(`Its schedule: ${action.schedule} (UTC)`)]),
       ...lines(names, titled, sees).flatMap(({ text }) => (text === removal ? [] : [line.detail(text)])),
       ENDS,
     ],

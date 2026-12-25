@@ -16,7 +16,7 @@ import {
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
 import { machineOps, RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
 import { serviceCall, servicePage, withActions } from "./service-page.ts";
-import { actionsOfDeploy, checkActions } from "./schedules.ts";
+import { actionsOfDeploy, checkActions, stillStarts } from "./schedules.ts";
 import type { ReservedTargets } from "./http-action.ts";
 import { RecipeActions } from "../../../../kitshn/src/v3/recipe.ts";
 import {
@@ -2820,7 +2820,11 @@ export class ConnectBridge {
                   : {}),
               });
               if (name === "ports.set" && !plugin.external) this.namePort(cardId, rawInput);
-              return done;
+              const goesOn =
+                !plugin.external && ["service.stop", "service.remove"].includes(name)
+                  ? stillStarts(this.ctx.storage.sql, loadGraph(this.ctx.storage.sql), card)
+                  : [];
+              return goesOn.length > 0 && isRecord(done) ? { ...done, goesOn } : done;
             },
           })
         : callOp({

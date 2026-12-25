@@ -62,6 +62,7 @@ import {
   runsAlone,
   standingBy,
   standingEnd,
+  whenOf,
   type ApprovedAction,
   type StandingEnd,
 } from "./standing.ts";
@@ -378,6 +379,16 @@ export function againAction(card: CardRef, name: string, memberId: MemberId, app
     );
   return stampActions({ [name]: action }, memberId, before, () => false, approval);
 }
+
+/** What the Actions of a card still do by themselves, for whoever stops its service. */
+export const stillStarts = (sql: SqlStorage, graph: Graph, card: Card): string[] =>
+  Object.entries(actionsOf(card)).flatMap(([name, action]) =>
+    runsAlone(action) && stillRuns(sql, graph, card, name, Date.now())
+      ? [
+          `Its Action "${name}" still runs by itself, ${whenOf(action)}. ${action.approval ? "End it" : "Change it"} on the card.`,
+        ]
+      : [],
+  );
 
 /** The Actions that a deploy changes, and what they need: what the caller lacks (`lacks`), and to set them up. */
 export function actionsOfDeploy(

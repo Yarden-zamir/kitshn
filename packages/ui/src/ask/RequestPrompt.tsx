@@ -365,7 +365,7 @@ function Review(props: RequestPromptProps) {
             {stands
               ? request.op === "actions.configure"
                 ? "until it ends"
-                : "for this deploy and its Actions"
+                : "for this deploy and what runs by itself"
               : minutes === null
                 ? "once"
                 : minutes === 60

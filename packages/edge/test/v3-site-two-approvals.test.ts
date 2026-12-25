@@ -48,7 +48,6 @@ import { endRestart, oweRestart, restartOf } from "../src/v3/kernel/run-restarts
 import { recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { readState } from "../src/v3/kernel/state.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
-import { serviceStops } from "../src/v3/kernel/workload-placement.ts";
 import { looksToEnd, openLooks } from "../src/v3/kernel/looks.ts";
 import { runWebhook } from "../src/v3/kernel/schedules.ts";
 import { externalFacts } from "../src/v3/kernel/external-projection.ts";
@@ -1693,8 +1692,10 @@ describe("a Compose app under a share that needs two approvals", () => {
       const { lines } = (await f.view("jo", askId!))!.decision!;
       const of = (wanted: string) => lines.flatMap(({ kind, text }) => (kind === wanted ? [text] : []));
       expect(of("decides").join()).toContain(
-        "backup runs by itself, every day at 03:00 UTC, as bot. Nobody is asked again.",
+        '"backup" runs by itself, every day at 03:00 UTC, as bot. Nobody is asked again.',
       );
+      expect(of("decides").join()).not.toContain("0 3 * * *");
+      expect(of("detail").join()).toContain('Its schedule: "0 3 * * *" (UTC)');
       expect(of("differs").join()).toContain("programs and scripts as they are on the machine");
       expect(of("decides").join()).toContain("Variables: TOKEN");
       expect(of("final")).toHaveLength(1);
@@ -8119,12 +8120,20 @@ describe("a service, which runs without a container", () => {
       const start = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue({ pid: 1 });
       const { askId } = await publish(f, { actions: { backup } });
       const { lines, final } = await page(f, askId!);
-      expect(lines.join()).toContain("backup runs by itself, every day at 03:00 UTC, as bot.");
+      expect(lines.join()).toContain('"backup" runs by itself, every day at 03:00 UTC, as bot.');
       expect(final).toHaveLength(1);
       const request = await started(f);
       expect(await set(f, { backup })).toMatchObject({ ok: true });
       expect(await approvalOf(f)).toMatchObject({ request, by: ["jo", "owner"], ended: null });
-      serviceStops(f.sql, "status" as never);
+      f.sites.plugins = f.sites.plugins!.map((each: any) => ({
+        ...each,
+        ops: [...each.ops, { name: "service.stop", mode: "call", level: "control", lowersAccess: true }],
+      }));
+      f.restart();
+      // Whoever stops it reads that its Action goes on.
+      expect((await f.op("owner", "service.stop", { cardId: "status" })).data.goesOn).toEqual([
+        'Its Action "backup" still runs by itself, every day at 03:00 UTC. End it on the card.',
+      ]);
       f.changed();
       await night(f);
       expect(start).toHaveBeenCalledTimes(1);

@@ -668,7 +668,7 @@ it("says what a deploy runs by itself before how its runs can differ, and what t
     />,
   );
   const text = container.textContent!;
-  expect(text).toContain("for this deploy and its Actions");
+  expect(text).toContain("for this deploy and what runs by itself");
   expect(text).not.toContain("Undo by hand");
   expect(text.split("What it asks for")).toHaveLength(2);
   expect(text.indexOf("every day at 03:00 UTC")).toBeLessThan(text.indexOf("Each run can differ"));
