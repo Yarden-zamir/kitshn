@@ -1375,7 +1375,7 @@ test("the request shows the command alone, and no value of a variable or a key",
       { label: "As the user", value: "shop" },
       { label: "Folder", value: "the home folder" },
       { label: "Every key of keys", value: "STRIPE_KEY (not shown: what they hold when it runs counts)" },
-      { label: "Script", value: "It runs whatever the script is then." },
+      { label: "What it runs", value: "programs and scripts as they are at that moment" },
       { label: "Goes on", value: "when the one who asked is gone" },
       { label: "Starts", value: "when the one who asked sends it again" },
     ],
@@ -1450,7 +1450,7 @@ test("an Action asks for its command, and again when its app or its definition c
     "As the user": "the one that the service sets",
     Folder: "the one that the service sets",
     Variables: "also those of the running app",
-    Script: "It runs whatever the script is then.",
+    "What it runs": "programs and scripts as they are at that moment",
     "Stops after": "1 minute",
   });
   for (const change of [() => app("v1"), () => app("v2"), () => app("v2", 120_000)]) {
@@ -1461,7 +1461,7 @@ test("an Action asks for its command, and again when its app or its definition c
     seen.push(next);
   }
   expect(facts(seen.at(-1)!)).toMatchObject({
-    Script: "It runs what this version of the app holds.",
+    "What it runs": "programs and scripts as this version of the app holds them",
     "Stops after": "2 minutes",
   });
   expect(state.started).toHaveLength(0);
@@ -1469,6 +1469,35 @@ test("an Action asks for its command, and again when its app or its definition c
   expect(await act("one")).toMatchObject({ ok: true, data: { kind: "started" } });
   expect(await act("one")).toMatchObject({ ok: false });
   expect(state.started).toHaveLength(1);
+});
+
+test("only a command inside of an app says that the version of the app pins what it runs", async (f) => {
+  const { exec } = machine(f);
+  const runs = async (service?: string) => {
+    store.putCard(
+      f.sql,
+      card("shop", {
+        roomId: "garden",
+        placeId: "studio",
+        capabilities: {
+          workload: { driver: "compose", deploy: { activeRelease: "v1" } },
+          actions: {
+            tidy: { title: "Tidy", level: "control", run: ["./tidy.sh"], ...(service && { service }) },
+          },
+        },
+      }),
+    );
+    const id = pending(
+      await f.run("sam", { exec, requestId: service ?? "host" }, {}, "action.run", {
+        cardId: "shop",
+        action: "tidy",
+        wait: true,
+      }),
+    );
+    return requestCommand(f.sql, id).command!.facts.find(({ label }) => label === "What it runs")?.value;
+  };
+  expect(await runs()).toBe("programs and scripts as they are at that moment");
+  expect(await runs("web")).toBe("programs and scripts as this version of the app holds them");
 });
 
 test("nobody is asked for a command on a machine that is offline", async (f) => {

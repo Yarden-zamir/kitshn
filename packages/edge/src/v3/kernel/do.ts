@@ -1871,10 +1871,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return JSON.parse(text) as StoredCa;
   }
 
-  /**
-   * The values of the stores that a process gets (`--secrets`), through `secrets.inject` as the caller, so the preview
-   * rules of the stores apply. The one rule ran on the call already.
-   */
   /** Whether what runs on a used request may go on. Null requests: combined approvals are off, so nothing does. */
   private async requestHolds() {
     const requests = this.deployRequests("any");
@@ -1911,6 +1907,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
   }
 
+  /**
+   * The values of the stores that a process gets (`--secrets`), through `secrets.inject` as the caller, so the preview
+   * rules of the stores apply. The one rule ran on the call already.
+   */
   private async injectStores(
     caller: { readonly memberId: MemberId; readonly preview: boolean },
     stores: readonly CardId[],
@@ -6650,9 +6650,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     for (const { event } of broadcasts) {
       if (event.type !== "job.updated") continue;
-      const progress = store.identityEnabled(this.ctx.storage.sql)
-        ? store.getJob(this.ctx.storage.sql, event.jobId)?.progress
-        : null;
+      const asked = event.kind === "exec.run" || event.kind === "action";
+      const progress =
+        asked && store.identityEnabled(this.ctx.storage.sql)
+          ? store.getJob(this.ctx.storage.sql, event.jobId)?.progress
+          : null;
       // The page of the request that started it says how it goes.
       if (isRecord(progress) && progress["request"]) invalidate(this.ctx, this.identityRuntime());
       if ((ACTIVE_JOB_STATES as readonly string[]).includes(event.state)) continue;
