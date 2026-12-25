@@ -321,7 +321,8 @@ function Review(props: RequestPromptProps) {
           : sent.headline === null
             ? [exactly(request.op, plain(request.text), decision)]
             : []),
-        inputsOf(decision),
+        // The command above says these already.
+        ...(request.command ? [] : [inputsOf(decision)]),
       ]}
       changes={changesOf({ ...decision, headline: sent.headline === null ? null : plain(sent.headline) })}
       counts={approvals.some((row) => row.choices.length > 0) ? <Tag>once</Tag> : null}
@@ -351,7 +352,7 @@ function Review(props: RequestPromptProps) {
                       className="btn"
                       href={"/#activity/" + encodeURIComponent(request.target.replace(/^card:/, ""))}
                     >
-                      Open its Jobs
+                      Open Jobs
                     </a>
                   )}
                   {leave}

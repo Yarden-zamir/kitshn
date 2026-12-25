@@ -228,6 +228,15 @@ it("waits for the verification of an operation that is no change of the map", as
   expect(f.calls[3]!.headers.get("x-kitshn-request-parent")).toBe("req");
   expect(f.err.join("\n")).toContain("Verify this request on a device where you are signed in.");
 });
+it("waits for an Action, whose request names the Action itself", async () => {
+  const f = fixture(pending, () => inbox({ op: "action.migrate", state: "ready" }), done);
+  expect(await f.run(["op", "action.run", '{"cardId":"app","action":"migrate"}'])).toBe(0);
+  expect(f.calls.map(({ path }) => path)).toEqual([
+    "/op/action.run",
+    "/api/identity/inbox",
+    "/op/action.run",
+  ]);
+});
 it.each(["token", "handle", "account", "installation", "caller", "operation"])(
   "stops before spending on a changed %s",
   async (change) => {

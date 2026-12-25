@@ -481,6 +481,21 @@ it("blocks a response after a proof lapses and refreshes without submitting", as
   expect(source.load).toHaveBeenCalledTimes(2);
 });
 
+it("keeps Approve when somebody else approves in the meantime", async () => {
+  const { source, refresh } = fixture();
+  const other = { ...approval, id: "other", label: "Dana", actions: [], nonce: null };
+  const at = (answered: boolean) => ({ ...request, rows: [approval, { ...other, answered }] });
+  source.load.mockResolvedValue({ ...account, requests: [at(false)] });
+  render(<RequestInbox source={source} opened="one" />);
+  await enabled("Approve once");
+  source.load.mockResolvedValue({ ...account, requests: [at(true)] });
+  await refresh();
+  expect(screen.getByText(/1 of 2 approved/i)).toBeTruthy();
+  await enabled("Approve once");
+  await act(async () => click("Approve once"));
+  expect(source.respond).toHaveBeenCalledOnce();
+});
+
 it("shows the way to the next request only after this one has a result", async () => {
   const { source, refresh } = fixture();
   const second = { ...request, id: "two", target: "Wiki" };

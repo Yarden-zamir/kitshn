@@ -54,6 +54,10 @@ function trusted(source: RequestSource) {
   );
 }
 
+/** What a person decides on. An answer of somebody else changes nothing about it. */
+const readOf = (request: RequestView) =>
+  JSON.stringify({ ...request, rows: request.rows.filter((row) => row.actions.length > 0) });
+
 export function RequestInbox({ source, opened, only, onClose, children }: Props) {
   if (!trusted(source)) return <p role="alert">Connect to a verified Kitshn account to review requests.</p>;
   return (
@@ -158,7 +162,7 @@ function Inbox({ source, opened, only, onClose, children }: Props) {
   const list = typeof snapshot === "string" ? [] : snapshot;
   const review = list.find((item) => item.id === selected);
   const pending = list.filter((item) => item.state === "pending" && now < item.expiresAt);
-  const text = review && JSON.stringify(review);
+  const text = review && readOf(review);
   if (text && seen === null) see(text);
   const others = pending.filter((item) => item.id !== selected);
   const next = others[0] && { count: others.length, go: () => select(others[0]!.id) };
@@ -181,8 +185,7 @@ function Inbox({ source, opened, only, onClose, children }: Props) {
       if (!latest || generation.current !== token) return;
       const current = latest.find((item) => item.id === request.id);
       // The screen shows what is new and takes no answer until they look again.
-      if (JSON.stringify(current) !== JSON.stringify(request) || !(Date.now() < validThrough(request)))
-        return;
+      if (!current || readOf(current) !== readOf(request) || !(Date.now() < validThrough(request))) return;
       attempted = true;
       const result =
         response.action === "verify" ? await source.verify(response) : await source.respond(response);

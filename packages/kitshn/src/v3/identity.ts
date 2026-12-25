@@ -351,7 +351,9 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     for (;;) {
       if (stop.aborted) return fail("Stopped waiting. Check the request before acting again.");
       const { person, view } = await read(id, stop);
-      if (view.op !== name || view.caller !== person.member) return invalid();
+      // A request names the Action itself.
+      const same = view.op === name || (name === "action.run" && view.op.startsWith("action."));
+      if (!same || view.caller !== person.member) return invalid();
       if (view.expiresAt <= Date.now()) return fail("Request expired. Check the target before acting again.");
       if (view.state === "ready") {
         if (!view.rows.length || view.rows.some((row) => !row.answered))
