@@ -1017,8 +1017,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     },
     async sync() {
       helper?.renew();
-      const liveCards = new Set(grants.all().map((table) => table.cardId));
-      cardIssues.pruneCards(liveCards);
+      cardIssues.pruneCards(grants, placeId);
       const wanted = wantedDoors(grants.all());
       void tellLocal();
       await Promise.all([lanDoors.sync(wanted), cardMesh.sync(), ports.syncDoors(), syncMesh()]);
@@ -1475,7 +1474,10 @@ export class CardIssueStore {
     }
   }
 
-  pruneCards(liveCards: ReadonlySet<CardId>): void {
+  /** Drops the reports about cards that left the machine. Without a lease nobody knows which did, so all stay. */
+  pruneCards(grants: Pick<GrantTable, "all" | "validUntil">, placeId: CardId): void {
+    if (grants.validUntil === 0) return;
+    const liveCards = new Set([placeId, ...grants.all().map((table) => table.cardId)]);
     for (const [plugin, cards] of this.#byPlugin) {
       for (const cardId of cards.keys()) {
         if (liveCards.has(cardId)) continue;
