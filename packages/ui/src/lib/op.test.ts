@@ -575,7 +575,13 @@ it("retries a ready map operation once with the exact parent, body and command i
     state: "ready",
     expiresAt: Date.now() + 60000,
   } as import("@kitshn/core/client").RequestView;
-  watcher.update([{ ...ready, state: "pending" }]);
+  const row = { id: "a", kind: "approval", label: "Robin", answered: false } as (typeof ready.rows)[number];
+  const pending = { ...ready, state: "pending" as const, rows: [row, { ...row, id: "b", label: "Dana" }] };
+  watcher.update([pending]);
+  watcher.update([pending]);
+  expect(finish).toHaveBeenCalledExactlyOnceWith(
+    "Waiting for Robin and Dana to approve. It happens by itself after that, while this tab stays open.",
+  );
   expect(fetch).toHaveBeenCalledOnce();
   fetch.mockImplementationOnce(async () => Response.json({ ok: true, data: {} }));
   watcher.update([ready]);

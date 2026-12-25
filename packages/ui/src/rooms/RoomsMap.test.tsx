@@ -472,7 +472,7 @@ describe("Access Matrix", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Home lab 5" }));
     const matrix = screen.getByRole("dialog", { name: "Access for Home lab" });
     expect(within(matrix).getByTestId("rollup").textContent).toBe(
-      "+3 direct Wires on 3 cards and Folders inside",
+      "3 things inside have shares of their own.",
     );
     const use = within(matrix).getByText("USE").closest(".tier") as HTMLElement;
     expect(within(use).getByText("family")).toBeTruthy();

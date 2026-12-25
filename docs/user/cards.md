@@ -24,9 +24,9 @@ When a change requires a passkey, Kitshn tries to open confirmation from the act
 
 Open **⋯ → Share** to see the Access Matrix. Select a direct Wire to edit it. Select a dashed Wire to see who inherits access and where it comes from. **Some access is hidden** means other Wires, group members or Site rules may apply. Open the source Room to manage an inherited Wire. Installation-wide access is shown for context and cannot be edited from a Card.
 
-Choose **Invite someone** and type a name or an email address. An address that nobody has shows as **New guest**. The review then covers the person and the access together. If you do not control the whole map, it asks somebody who does. Choose **Finish sharing** after the approval. The default is **View** for 24 hours. Choose **Until…** to set a local date and time. Review the time zone, recipient and affected Cards before saving. The Wire starts when the map changes and ends at the displayed deadline, even if nobody opens the link.
+Choose **Share** and type a name or an email address. An address that nobody has shows as **New guest**. The review then covers the person and the access together. If you do not control the whole map, it asks somebody who does. Choose **Finish sharing** after the approval. The default is **View** without an end. Choose an end under **Expiry**, or **Until…** for a local date and time. Review the time zone, recipient and affected Cards before saving. The Wire starts when the map changes and ends at the displayed deadline, even if nobody opens the link.
 
-After Kitshn confirms a direct grant to a person, choose **Copy invitation** or **Share invitation…** if your device supports sharing. Send the message yourself. A Card link opens that Card on the map. A Room link opens the map. The recipient signs in with the email you invited. Forwarding the message grants no access.
+**Review access** shows what changes before you confirm it. Its small arrow has **Share without review**, except for a share with everybody on the internet. kitshn sends no email: send the person the link of the Card or of your kitshn yourself. A Card link opens that Card on the map. A Room link opens the map. The recipient signs in with the email you invited. Forwarding the message grants no access.
 
 For a group, agent or scoped Wire, choose **+** beside a level. Search long lists by name, type or Member ID. Check the ID when names match. Expand **Operations, approval and passkey** to limit the Wire. Choose **Review access** to check the effects. **Back** returns to your draft.
 
@@ -55,7 +55,7 @@ During an outage, the last confirmed owners can stop pages. Someone who just los
 
 ## Share with someone who has never signed in
 
-On the map, choose **⋯ → Share → Invite someone** and type their email address. In a terminal, this one command adds the person and shares the Card:
+On the map, choose **⋯ → Share → Share** and type their email address. In a terminal, this one command adds the person and shares the Card:
 
 ```sh
 kitshn access grant menu dana@example.com --level view --until friday
