@@ -104,6 +104,7 @@ export function commandPage(
     notify: _tells,
     key: _session,
     stdinByDefault: _offered,
+    input: exact,
     ...none
   }: Call,
   at: CommandPlace,
@@ -157,7 +158,7 @@ export function commandPage(
       argv: [...argv],
       facts,
       variables: [...variables],
-      input: stdin ? "typed" : "none",
+      input: exact ?? (stdin ? "typed" : "none"),
       covers: { ...covered, digest: digestOf(sql, covered) },
     };
   };

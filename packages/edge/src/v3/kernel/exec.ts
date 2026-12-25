@@ -109,6 +109,7 @@ import {
   type PreparedPass,
   type Basis,
   OWN_SHARES,
+  EXACT_INPUT_UPDATE,
   type Holds,
   type RedeemDeps,
   type SessionHosts,
@@ -154,6 +155,8 @@ export interface ExecRuntime extends SessionHosts, Pick<RedeemDeps, "inject" | "
   ) => Promise<unknown>;
   /** K-638: the OS user of the daemon of a place, the only principal of `exec.ssh`; null when it reported none. */
   readonly osUser: (placeId: CardId) => string | null;
+  /** Whether the machine checks an input before it starts a command (`speaksExactInput`). */
+  readonly checksInput: (placeId: CardId) => boolean;
   /** Why the machine still runs an older version, or null. */
   readonly update: (placeId: CardId) => MachineUpdate | null;
   /** Closes what "Update now" names. False: the machine is offline. */
@@ -672,6 +675,7 @@ function planOf(
           env: { ...input.env },
           tty: false,
           stdin: input.stdin,
+          ...(input.input ? { input: input.input } : {}),
         },
         options: input,
         requirements,
@@ -1101,6 +1105,7 @@ function actionPlan(
       env: {},
       tty: false,
       stdin: input.stdin,
+      ...(input.input ? { input: input.input } : {}),
     },
     options: input,
     notify: notifyOf(requested.notify, action.notify),
@@ -1530,6 +1535,12 @@ function launchPlan(input: LaunchInput): Plan {
       throw invalid("This service Action is already running.");
   };
   const spec = input.spec as JobSpec;
+  if (input.spec.input) {
+    if (!options.stdin || options.wait === true || options.detach === true)
+      throw invalid("An exact input needs stdin and a Session: it goes with neither wait nor detach.");
+    // Before anybody is asked: an older machine would start the command with whatever arrives.
+    if (runtime.connected(placeId) && !runtime.checksInput(placeId)) throw invalid(EXACT_INPUT_UPDATE);
+  }
   const notify = input.notify ?? notifyOf(options.notify, undefined);
   if (options.wait !== true && options.detach !== true) {
     if (options.key === undefined) throw invalid("A Session needs key: the thumbprint of the Session key.");

@@ -140,6 +140,11 @@ export function commandMusts(
               `${caller} set ${names}. You do not see ${values}, and ${they} can change what the command does.`,
             ]
           : []),
+        ...(typeof input === "object"
+          ? [
+              `${caller} sends a file of ${storageText(input.bytes)} to it. You do not see what is in the file.`,
+            ]
+          : []),
         ...(input === "typed"
           ? [`${caller} can type anything into it while it runs, and you do not see it.`]
           : []),

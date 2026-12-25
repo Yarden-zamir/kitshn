@@ -779,6 +779,13 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         about: "send stdin also to a command that waits for approvals, which its request then says",
         not: ["json", "no-stdin"],
       },
+      {
+        name: "stdin-file",
+        value: "path",
+        completes: "file",
+        about: "send this file as the whole stdin; the machine starts nothing if other bytes arrive",
+        not: ["json", "stdin", "no-stdin"],
+      },
       { name: "cwd", value: "dir", completes: "text", about: "the folder on the machine" },
       { name: "env", value: "K=V", completes: "text", multiple: true, about: "an env value (repeat)" },
       SECRETS,
@@ -838,6 +845,13 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     flags: [
       SECRETS,
       { name: "stdin", about: "send stdin to the Action", not: ["json"] },
+      {
+        name: "stdin-file",
+        value: "path",
+        completes: "file",
+        about: "send this file as the whole stdin; the machine starts nothing if other bytes arrive",
+        not: ["json", "stdin"],
+      },
       DETACH,
       NOTIFY,
       JSON_FLAG,

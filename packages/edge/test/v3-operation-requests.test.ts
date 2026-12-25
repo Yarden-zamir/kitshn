@@ -1253,7 +1253,13 @@ function machine({ sql, hooks, run, allow, action }: Awaited<ReturnType<typeof s
   store.putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
   const by = (id: string) => ({ kind: "approval", memberId: member(id), self: true }) as const;
   allow("sam", by("owner"), by("rita"));
-  const state = { online: true, lost: false, started: [] as { env?: object }[], onInject: () => {} };
+  const state = {
+    online: true,
+    lost: false,
+    checks: true,
+    started: [] as { env?: object }[],
+    onInject: () => {},
+  };
   const exec = {
     zone: "example.com",
     host: "home.example.com",
@@ -1264,6 +1270,7 @@ function machine({ sql, hooks, run, allow, action }: Awaited<ReturnType<typeof s
       return { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
     },
     osUser: () => "shop",
+    checksInput: () => state.checks,
     inject: async () => {
       state.onInject();
       return { values: { STRIPE_KEY: "x" }, secretKeys: ["STRIPE_KEY"] };
@@ -1524,6 +1531,32 @@ test("a command that waits gets no input that nobody asked for", async (f) => {
   expect(requestCommand(f.sql, typed).command?.input).toBe("typed");
 });
 
+test("a file as input shows its size and digest, and another one asks again", async (f) => {
+  const { call, approve, state } = machine(f);
+  const file = (sha256: string) => ({
+    detach: false,
+    key: "a".repeat(43),
+    stdin: true,
+    input: { bytes: 3, sha256: sha256.repeat(64) },
+  });
+  // An older machine would start the command with whatever arrives, so nobody is asked.
+  state.checks = false;
+  expect(await call(file("a"), "old")).toMatchObject({
+    ok: false,
+    error: { message: expect.stringContaining("Update kitshn on it") },
+  });
+  expect(f.count("request_parents")).toBe(0);
+  state.checks = true;
+  const id = pending(await call(file("a"), "one"));
+  expect(requestCommand(f.sql, id).command?.input).toEqual({ bytes: 3, sha256: "a".repeat(64) });
+  approve(id, "owner", "rita");
+  expect(pending(await call(file("b"), "two"))).not.toBe(id);
+  expect(await call(file("a"), "three")).toMatchObject({ ok: true, data: { kind: "session" } });
+  // The machine gets what it has to compare.
+  const spec = JSON.parse(f.sql.exec<{ spec: string }>("SELECT spec FROM passes").one().spec) as object;
+  expect(spec).toMatchObject({ stdin: true, input: { bytes: 3, sha256: "a".repeat(64) } });
+});
+
 test("a command that needs no approval gets its input as before", async (f) => {
   const { exec } = machine(f);
   const answer = await f.run("owner", { exec, combined: () => deployRequests(f.hooks) }, {}, "exec.run", {
@@ -1644,6 +1677,7 @@ test("each input of a command changes what its request shows", async ({ sql }) =
     timeoutMs: 5000,
     detach: true,
     notify: true,
+    input: { bytes: 3, sha256: "0".repeat(64) },
   };
   // The card is the machine of the page. The key belongs to one Session, and its Pass binds it.
   const elsewhere = ["cardId", "key", "stdinByDefault"];

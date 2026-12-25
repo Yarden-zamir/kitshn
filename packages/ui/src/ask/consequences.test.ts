@@ -268,13 +268,16 @@ it("puts a name in place of an id only where kitshn put the target", () => {
 });
 
 it("says in one red box what of a command stays hidden, and nothing when all shows", () => {
-  const red = (variables: string[], input: "none" | "typed" = "none") =>
+  const red = (variables: string[], input: Parameters<typeof commandMusts>[0]["input"] = "none") =>
     merged(commandMusts({ argv: ["ls"], facts: [], variables, input }, "Kim")).filter(
       ({ tone }) => tone === "coral",
     );
   expect(red([])).toEqual([]);
   expect(red(["NODE_OPTIONS", "DATABASE_URL"])[0]!.lines).toEqual([
     "Kim set NODE_OPTIONS and DATABASE_URL. You do not see their values, and they can change what the command does.",
+  ]);
+  expect(red([], { bytes: 2048, sha256: "a".repeat(64) })[0]!.lines).toEqual([
+    "Kim sends a file of 2 KB to it. You do not see what is in the file.",
   ]);
   const both = red(["LEVEL"], "typed");
   expect(both).toHaveLength(1);

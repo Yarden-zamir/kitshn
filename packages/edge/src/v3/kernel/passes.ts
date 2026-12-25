@@ -19,6 +19,7 @@ import { Option, Schema } from "effect";
 import {
   actionEnvProblem,
   speaksBundleFiles,
+  speaksExactInput,
   type JobSpec,
   type Redeemed,
 } from "../../../../daemon/src/v3/protocol.ts";
@@ -265,6 +266,9 @@ export function storePass(
 export const BUNDLE_FILES_UPDATE =
   "This machine cannot check yet that the approved files and variables arrive. Update kitshn on it, then deploy again.";
 
+export const EXACT_INPUT_UPDATE =
+  "This machine cannot check yet that exactly this input arrives. Update kitshn on it, or run the command without the file.";
+
 /** Whether a used request of combined approvals still has its shares and approvers at that time. */
 export type Holds = (request: string, at: number) => boolean;
 
@@ -336,6 +340,8 @@ export async function redeemPass(
     !speaksBundleFiles(protocol)
   )
     return refuse(BUNDLE_FILES_UPDATE);
+  if ((spec.kind === "run" || spec.kind === "action") && spec.input && !speaksExactInput(protocol))
+    return refuse(EXACT_INPUT_UPDATE);
   const { start, passkey } = context;
   const holds = context.request === undefined ? () => false : await deps.holds();
   const goesOn = start === undefined ? () => true : await deps.goesOn(pass.jobId, { start, passkey });

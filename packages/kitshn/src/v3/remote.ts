@@ -3,7 +3,7 @@
 // (session.ts). A machine name resolves to its place card through `state.read`.
 import { connectIdentity, loginHeaders } from "./identity.ts";
 import { remoteEndpoint, validPort } from "./syntax.ts";
-import { ACTION_NAME, ghAddMaskLines, secretValuesOf } from "@kitshn/core";
+import { ACTION_NAME, EXACT_INPUT_MAX_BYTES, ghAddMaskLines, secretValuesOf } from "@kitshn/core";
 import type { OpError, SessionGrant } from "@kitshn/core/client";
 import {
   EVERYONE_MEMBER_ID,
@@ -621,6 +621,8 @@ export interface RunFlags {
   readonly stdin: boolean;
   /** Nobody named it, so a command that waits for approvals runs without it. */
   readonly stdinByDefault?: boolean;
+  /** A file as the whole input, which the machine checks before it starts the command. */
+  readonly stdinFile?: string;
   readonly detach: boolean;
   readonly notify: boolean;
   /** Wait on kitshn for the end (`wait: true`), with no Session, and print the result as JSON. */
@@ -642,22 +644,45 @@ export function runArgv(machine: Place, argv: readonly string[], sh: string | un
   return ["/bin/sh", "-c", "--", sh];
 }
 
+/** All of a file, read before anybody is asked, so a later change of it changes nothing. */
+function inputFile(path: string): Uint8Array {
+  let bytes: Uint8Array;
+  try {
+    bytes = readFileSync(path);
+  } catch (error) {
+    return usage(`--stdin-file cannot read ${safeText(path)}: ${errorText(error)}`);
+  }
+  if (bytes.byteLength <= EXACT_INPUT_MAX_BYTES) return bytes;
+  return usage(
+    `--stdin-file takes at most ${EXACT_INPUT_MAX_BYTES / 1024 / 1024} MB. Copy a larger file with kitshn cp first.`,
+  );
+}
+async function* only(bytes: Uint8Array): AsyncIterable<Uint8Array> {
+  yield bytes;
+}
+
 /** The input fields of `exec.run` and `action.<name>` besides the target, and the Session key when one opens. */
 async function runInput(flags: RunFlags) {
   const session = !flags.json && !flags.detach;
+  const file = flags.stdinFile === undefined ? null : inputFile(flags.stdinFile);
+  if (file && !session)
+    return usage("--stdin-file needs the output here: it goes with neither --json nor --detach.");
   const key = session ? await sessionKey() : null;
   const input = {
     ...(flags.cwd === null ? {} : { cwd: flags.cwd }),
     ...(Object.keys(flags.env).length === 0 ? {} : { env: flags.env }),
     ...(flags.secrets.length === 0 ? {} : { secrets: flags.secrets }),
-    stdin: session && flags.stdin,
-    ...(session && flags.stdin && flags.stdinByDefault ? { stdinByDefault: true } : {}),
+    stdin: session && (flags.stdin || file !== null),
+    ...(file
+      ? { input: { bytes: file.byteLength, sha256: createHash("sha256").update(file).digest("hex") } }
+      : {}),
+    ...(session && flags.stdin && flags.stdinByDefault && !file ? { stdinByDefault: true } : {}),
     ...(flags.detach ? { detach: true } : flags.json ? { wait: true } : {}),
     ...(flags.json && flags.timeoutMs !== null ? { timeoutMs: flags.timeoutMs } : {}),
     ...(flags.notify ? { notify: true } : {}),
     ...(key === null ? {} : { key: key.thumbprint }),
   };
-  return { input, key };
+  return { input, key, file };
 }
 
 /** What `exec.run` and `action.<name>` answered: a Session, the end of the Job (`wait`), or the started Job. */
@@ -669,6 +694,7 @@ async function finishRun(
   key: SessionKey | null,
   route: SessionRoute | null,
   flags: RunFlags,
+  file: Uint8Array | null,
   shellHint?: string,
 ): Promise<number> {
   const { io } = remote;
@@ -702,7 +728,7 @@ async function finishRun(
   return runJobSession(
     io,
     await openSession(remote, grant, key, route),
-    flags.stdin && !without,
+    file ? only(file) : flags.stdin && !without,
     flags.timeoutMs,
     shellHint,
     { cardId, jobId: grant.jobId },
@@ -765,7 +791,7 @@ export async function run(remote: Remote, target: string, argv: readonly string[
   const cardId = machine.placeId;
   const command = runArgv(machine, argv, flags.sh);
   const route = flags.json || flags.detach ? null : await sessionRoute(remote);
-  const { input, key } = await runInput(flags);
+  const { input, key, file } = await runInput(flags);
   // A single word may be a valid executable path. Suggest a shell only after the actual spawn failed.
   const line = command.length === 1 ? command[0] : undefined;
   const hint =
@@ -780,7 +806,7 @@ export async function run(remote: Remote, target: string, argv: readonly string[
   if (hint && !answer.ok && "error" in answer && MISSING_PROGRAM.test(answer.error.message))
     return fail(hint);
   const data = dataOf(remote.client, "exec.run", answer);
-  return finishRun(remote, "exec.run", cardId, data, key, route, flags, hint);
+  return finishRun(remote, "exec.run", cardId, data, key, route, flags, file, hint);
 }
 
 /** `kitshn do <card> <action> [name=value...]`: `action.<name>`, with the argv that the card body holds. */
@@ -803,9 +829,9 @@ export async function doAction(
   }
   const name = `action.${action}`;
   const route = flags.json || flags.detach ? null : await sessionRoute(remote);
-  const { input, key } = await runInput(flags);
+  const { input, key, file } = await runInput(flags);
   const data = dataOf(remote.client, name, await callApproved(remote, name, { cardId, params, ...input }));
-  return finishRun(remote, name, cardId, data, key, route, flags);
+  return finishRun(remote, name, cardId, data, key, route, flags, file);
 }
 
 // ── ssh ─────────────────────────────────────────────────────────────────────

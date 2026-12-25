@@ -9,6 +9,7 @@
 // Each sender keeps to the credit of the receiver (64 KiB per stream to start, which a `credit` frame widens to
 // `STREAM_WINDOW_BYTES`), and both sides send a keepalive every 30 s. The client never names an argv or a port: both
 // come from the spec that the Worker stored with the Pass.
+import { createHash } from "node:crypto";
 import type { CardId, JobId } from "@kitshn/core/client";
 import {
   CHANNELS,
@@ -309,6 +310,7 @@ export class Session {
           spec.kind === "run" &&
           spec.argv[0] === COPY_COMMAND &&
           spec.stdin &&
+          !spec.input &&
           spec.cwd === null &&
           !Object.keys(spec.env).length
         ) {
@@ -332,11 +334,15 @@ export class Session {
           });
         }
         const process = processOf(spec, deps.home, deps.env, deps.projectOf, deps.serviceContext);
-        return processSession(
+        const input = spec.input ? exactInput(this, spec.input) : null;
+        const kind = processSession(
           this,
           async (sink) => {
             try {
-              return await deps.jobs.start(jobId, process, sink);
+              const bytes = await input?.whole;
+              const job = await deps.jobs.start(jobId, process, sink);
+              if (bytes) void job.stdin(bytes).then(() => job.endStdin());
+              return job;
             } catch (error) {
               deps.jobs.failBeforeStart(jobId);
               throw error;
@@ -344,6 +350,7 @@ export class Session {
           },
           true,
         );
+        return input ? input.before(kind) : kind;
       }
       case "attach": {
         this.target = spec.jobId;
@@ -510,6 +517,52 @@ const exitFrame = (exit: ShimExit, stream = 0): SessionFrame => ({
       ? { error: "the job-shim is gone, so the end of the Job is unknown" }
       : {}),
 });
+
+/**
+ * The input of a command that somebody approved by its size and digest. It keeps the bytes until all arrived, and
+ * `whole` fails for any other ones, so the command never starts.
+ */
+function exactInput(session: Session, expected: { readonly bytes: number; readonly sha256: string }) {
+  const { promise: whole, resolve, reject } = Promise.withResolvers<Uint8Array>();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  let ended = false;
+  const refuse = (why: string) => {
+    ended = true;
+    parts.length = 0;
+    reject(new Error(`${why}, so the command did not start. Run it again.`));
+  };
+  const take = (frame: SessionFrame) => {
+    if (frame.channel === "close") {
+      const bytes = Buffer.concat(parts);
+      if (size !== expected.bytes || createHash("sha256").update(bytes).digest("hex") !== expected.sha256)
+        return refuse("The input is not the one that this command was asked with");
+      ended = true;
+      return resolve(bytes);
+    }
+    if (frame.channel !== "stdin") return;
+    if (size === 0) session.widen(0);
+    size += frame.bytes.byteLength;
+    if (size > expected.bytes)
+      return refuse("The input is longer than the one that this command was asked with");
+    parts.push(frame.bytes.slice());
+    session.grant(0, frame.bytes.byteLength);
+  };
+  return {
+    whole,
+    before: (kind: SessionKind): SessionKind => ({
+      frame(frame, raw) {
+        if (frame.stream !== 0 || (frame.channel !== "stdin" && frame.channel !== "close"))
+          return kind.frame(frame, raw);
+        if (!ended) take(frame);
+      },
+      closed() {
+        if (!ended) refuse("The Session closed before all of the input arrived");
+        kind.closed();
+      },
+    }),
+  };
+}
 
 /**
  * A process on stream 0: the Session that started it (`owner`), or one that attached. Closing the Session of its

@@ -1509,3 +1509,50 @@ describe("the session endpoint", () => {
     expect(seenChunks).toBe(1);
   });
 });
+
+describe("an input that somebody approved by its size and digest", () => {
+  const approved = new TextEncoder().encode("one\ntwo\n");
+  const input = {
+    bytes: approved.byteLength,
+    sha256: new Bun.CryptoHasher("sha256").update(approved).digest("hex"),
+  };
+  const send = async (parts: readonly Uint8Array[], close = true) => {
+    const spec = { ...run("echo started; cat", true), input } as JobSpec;
+    const { port, reports } = endpoint(() => ({ jobId: J("j"), spec }));
+    const session = await client(port);
+    await session.ready();
+    for (const bytes of parts) session.send({ channel: "stdin", stream: 0, bytes });
+    if (close) session.send({ channel: "close", stream: 0 });
+    return { session, reports };
+  };
+
+  it("starts the command once all of it arrived", async () => {
+    const { session, reports } = await send([approved.slice(0, 3), approved.slice(3)]);
+    await session.ended;
+    expect(session.text("stdout")).toBe("started\none\ntwo\n");
+    expect(reports.map(({ event }) => event.kind)).toEqual(["start", "exit"]);
+  });
+
+  for (const [what, parts] of [
+    ["other bytes", [new TextEncoder().encode("one\nTWO\n")]],
+    ["fewer bytes", [approved.slice(0, 4)]],
+    ["more bytes", [approved, approved]],
+    ["nothing", []],
+  ] as const)
+    it(`never starts the command with ${what}`, async () => {
+      const { session, reports } = await send(parts);
+      await session.ended;
+      expect(session.text("stdout")).toBe("");
+      const exit = session.frames.find((frame) => frame.channel === "exit");
+      expect(exit).toMatchObject({ code: null, error: expect.stringContaining("the command did not start") });
+      expect(reports.map(({ event }) => event.kind)).not.toContain("start");
+    });
+
+  it("never starts the command when the client leaves before the end", async () => {
+    const { session, reports } = await send([approved], false);
+    session.ws.close();
+    await session.ended;
+    await Bun.sleep(200);
+    expect(reports.map(({ event }) => event.kind)).not.toContain("start");
+  });
+});
