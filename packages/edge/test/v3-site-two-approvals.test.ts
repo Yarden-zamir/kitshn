@@ -47,6 +47,7 @@ import { ACTION_KINDS } from "../../kitshn/src/v3/recipe.ts";
 import { endRestart, oweRestart, restartOf } from "../src/v3/kernel/run-restarts.ts";
 import { recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { readState } from "../src/v3/kernel/state.ts";
+import { trackSql } from "../src/v3/db/cost.ts";
 import { looksToEnd, openLooks } from "../src/v3/kernel/looks.ts";
 import { runWebhook } from "../src/v3/kernel/schedules.ts";
 import { externalFacts } from "../src/v3/kernel/external-projection.ts";
@@ -693,6 +694,20 @@ async function fixture(state: DurableObjectState) {
         Date.now(),
       ),
     changed: () => map.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]),
+    /** The rows that kitshn reads after a change, to find what nobody stands by any more. */
+    readsToEnd: () => {
+      const { storage } = (map as unknown as { ctx: { storage: DurableObjectStorage } }).ctx;
+      const plainSql = Object.getOwnPropertyDescriptor(storage, "sql");
+      const { sql: value, cost } = trackSql(storage.sql);
+      Object.defineProperty(storage, "sql", { value, configurable: true, enumerable: true });
+      try {
+        (map as unknown as { endLooks(): boolean }).endLooks();
+      } finally {
+        if (plainSql) Object.defineProperty(storage, "sql", plainSql);
+        else Reflect.deleteProperty(storage, "sql");
+      }
+      return cost().rowsRead;
+    },
     pause: (on: boolean) => putMeta(sql, PAUSE_MODE_KEY, on ? "pause" : "off"),
     op,
     view,
@@ -8679,6 +8694,25 @@ describe("an Action that runs by itself on the approvals of several people", () 
     expect(of("detail").join()).toContain("with a Pause");
     expect(decision!.undo).toEqual({ lost: "What a run does stays done." });
     expect(command).toMatchObject({ argv: ["restic", "backup"], schedule: "0 3 * * *", service: true });
+  });
+
+  scenario("more of them do not read the whole map more often", async (f) => {
+    ready(f);
+    const actions: Record<string, object> = {};
+    const grows = async (count: number) => {
+      while (Object.keys(actions).length < count) {
+        const name = `backup${Object.keys(actions).length}`;
+        await approved(f, { ...actions, [name]: { ...backup, title: name } });
+        actions[name] = { ...backup, title: name };
+      }
+      putCard(f.sql, card(`new-${count}`, { roomId: "garden" }));
+      return f.readsToEnd();
+    };
+    for (let i = 0; i < 100; i++) putCard(f.sql, card(`other-${i}`, { roomId: "garden" }));
+    const [two, six] = [await grows(2), await grows(6)];
+    // One reading of the map has more than 100 rows, and four more Actions need less than one.
+    expect(two).toBeGreaterThan(200);
+    expect(six - two).toBeLessThan(120);
   });
 
   scenario("approved once, it runs each night, and the card says who approved it", async (f) => {

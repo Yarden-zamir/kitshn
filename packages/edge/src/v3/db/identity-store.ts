@@ -11,6 +11,7 @@ import {
   type WireRequirement,
 } from "@kitshn/core/client";
 import type { CheckTrust } from "../plugins/signed-check.ts";
+import { storageKey } from "./cost.ts";
 import {
   IDENTITY_SWITCH_KEY,
   PRIVATE_IDENTITY_TABLES,
@@ -22,6 +23,7 @@ import {
   putWire,
   deleteMeta,
   dropGuestsWithoutShare,
+  getMeta,
   identityEnabled,
   insertExtendedWire,
   policyGraphRows,
@@ -112,11 +114,19 @@ export function toPolicyWire(row: StoredPolicyWire): PolicyWire {
   return { ...row, ...base };
 }
 
-export function identitySnapshot(sql: SqlStorage) {
-  return { ...policyGraphRows(sql), trust: trustSettings(sql) };
+const readSnapshot = (sql: SqlStorage) => ({ ...policyGraphRows(sql), trust: trustSettings(sql) });
+type Snapshot = Readonly<ReturnType<typeof readSnapshot>>;
+// Each change of the graph or the trust gives a new random `graph_revision`, also inside a transaction, and one that is
+// taken back gives the old one again. So many requests that are checked at once read the map once.
+const snapshots = new WeakMap<SqlStorage, Snapshot>();
+export function identitySnapshot(sql: SqlStorage): Snapshot {
+  const prior = snapshots.get(storageKey(sql));
+  if (prior && prior.revision === getMeta(sql, "graph_revision")) return prior;
+  const next = readSnapshot(sql);
+  snapshots.set(storageKey(sql), next);
+  return next;
 }
 
-type Snapshot = ReturnType<typeof identitySnapshot>;
 type Review = (snapshot: Snapshot) => boolean;
 
 // Only the last Wire retires the credential. A connection may still cover other
