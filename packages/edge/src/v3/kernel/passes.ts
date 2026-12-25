@@ -64,6 +64,8 @@ const SessionGate = Schema.Struct({
   machineClient: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** The request of combined approvals that this Session runs on. It answers for the rule, as long as it holds. */
   request: Schema.optionalKey(Schema.String),
+  /** The one of it that runs here (`RunsOn`). */
+  part: Schema.optionalKey(Schema.String),
   approval: Schema.optionalKey(
     Schema.Struct({
       by: Schema.String,
@@ -218,6 +220,7 @@ export function storePass(
     ...claims.context,
     ...(machineClient === undefined ? {} : { machineClient }),
     ...(basis.kind === "request" ? { request: basis.id } : {}),
+    ...(basis.kind === "request" && basis.part !== undefined ? { part: basis.part } : {}),
   };
   if (basis.kind === "ask") {
     const ask = store.getAsk(sql, basis.id);
@@ -272,8 +275,15 @@ export const BUNDLE_FILES_UPDATE =
 export const EXACT_INPUT_UPDATE =
   "This machine cannot check yet that exactly this input arrives. Update kitshn on it, or run the command without the file.";
 
+/** A used request. `part`: the Action or subscription that runs on it, which only needs its own shares (standing.ts). */
+export interface RunsOn {
+  readonly request: string;
+  readonly part: string | undefined;
+}
+/** For a call that needs all that its request asked for. */
+export const allOf = (request: string): RunsOn => ({ request, part: undefined });
 /** Whether a used request of combined approvals still has its shares and approvers at that time. */
-export type Holds = (request: string, at: number) => boolean;
+export type Holds = (on: RunsOn, at: number) => boolean;
 
 /**
  * What lets a call start or open a Session: the caller's own shares, an ordinary Ask, or a request of combined
@@ -283,7 +293,7 @@ export type Basis =
   | { readonly kind: "shares" }
   | { readonly kind: "ask"; readonly id: AskId }
   /** `level`: the one that was approved, for the data of a Site, whose rules show more to a higher one. */
-  | { readonly kind: "request"; readonly id: string; readonly level?: Level };
+  | { readonly kind: "request"; readonly id: string; readonly level?: Level; readonly part?: string };
 export const OWN_SHARES: Basis = { kind: "shares" };
 
 /** What the redeem needs besides the store: the store values of a caller, through `secrets.inject`. */
@@ -419,7 +429,7 @@ export function gatePasses(graph: Graph, gate: SessionGate, now: number, holds: 
   if (gate.machineClient !== undefined && gate.machineClient !== machineClientOf(graph, gate.caller))
     return false;
   if (gate.requirements.length === 0 || gate.start) return true;
-  if (gate.request !== undefined) return holds(gate.request, now);
+  if (gate.request !== undefined) return holds({ request: gate.request, part: gate.part }, now);
   try {
     const request = {
       caller: gate.caller as MemberId,

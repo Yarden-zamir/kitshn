@@ -58,7 +58,7 @@ import { runWebhook } from "../src/v3/kernel/schedules.ts";
 import { externalFacts } from "../src/v3/kernel/external-projection.ts";
 import { daemonTunnels } from "../src/v3/kernel/hosts.ts";
 import { terminalPage } from "../src/v3/kernel/terminal-page.ts";
-import { lookEndsAt, revokedJobs } from "../src/v3/kernel/passes.ts";
+import { allOf, type Holds, lookEndsAt, revokedJobs, type RunsOn } from "../src/v3/kernel/passes.ts";
 import { beginProjectionDrain, currentProjection } from "../src/v3/kernel/external-projection.ts";
 import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
 import type { WorkflowRun } from "../src/v3/plugins/github-app.ts";
@@ -617,8 +617,8 @@ async function fixture(state: DurableObjectState) {
       vi
         .spyOn(map as unknown as { sshCa(): Promise<unknown> }, "sshCa")
         .mockRejectedValueOnce(new Error("signer unavailable")),
-    sessionHolds: (request: string, at: number) =>
-      (machine.sessions as unknown as { holds(id: string, at: number): boolean }).holds(request, at),
+    sessionHolds: (on: string | RunsOn, at: number) =>
+      (machine.sessions as unknown as { holds: Holds }).holds(typeof on === "string" ? allOf(on) : on, at),
     awake,
     unguarded,
     shareAll,
@@ -725,11 +725,11 @@ async function fixture(state: DurableObjectState) {
     holds: (id: string, at: number) =>
       (
         map as unknown as {
-          deployRequests(any: "any"): { holds(id: string, at: number): boolean } | null;
+          deployRequests(any: "any"): { holds: Holds } | null;
         }
       )
         .deployRequests("any")
-        ?.holds(id, at) === true,
+        ?.holds(allOf(id), at) === true,
     /** kitshn hears an event, and a machine works on one. */
     hears: (event: object) => {
       const all = { v: 1, time: Date.now(), seq: 0, causationId: null, depth: 0, source: "test", ...event };
@@ -1824,20 +1824,89 @@ describe("a Compose app under a share that needs two approvals", () => {
         expect(claimed.data.delivery).toMatchObject({ handler: { revision: A } });
       });
 
-      scenario("the page says that the whole request ends together, and it does", async (f) => {
+      scenario("each of a deploy ends for itself, and what stays goes on running", async (f) => {
         prepared(f);
-        const { request, data } = await deployed(f, [fn("welcome")], { backup });
+        putRoom(f.sql, { id: "attic", name: "Attic", parentRoomId: null });
+        putCard(f.sql, card("vault", { roomId: "attic" }));
+        await f.op("owner", "values.set", { cardId: "vault", key: "K", value: "v", preview: false });
+        f.shareAll([{ id: "keys", targetKind: "room", targetId: "attic", requirements: TWO }]);
+        f.grant("attic", "jo");
+        f.changed();
+        const specs = [
+          fn("welcome", A, { on: "place.wake", where: { subject: "box" } }),
+          fn("tidy", A, { on: "place.wake", where: { subject: "box" }, secrets: ["vault"] }),
+        ];
+        const { request, data } = await deployed(f, specs, { backup });
         const said = (await f.view("jo", request))!.decision!.lines.map(({ text }) => text);
-        const together = said.filter((text) => text.includes("stops running by itself:"));
-        expect(together).toEqual([
-          "When a share that anything in this request rests on changes or ends, all of it stops running by itself: the functions and the Actions.",
-        ]);
-        expect(said.join()).not.toContain("all of them end together");
+        expect(said).toContain(
+          "Each of them ends for itself, and the others go on. Only a Pause ends them all.",
+        );
         await lands(f, data);
+        f.sql.exec("DELETE FROM wires WHERE id='keys'");
+        // A run that goes on for one of them does not stop because of the other one.
+        const on = (part: string | undefined) => f.sessionHolds({ request, part }, Date.now());
+        expect([on("backup"), on(undefined)]).toEqual([true, false]);
+        // Before kitshn wrote anything down.
+        f.hears({ id: "w1", type: "place.wake", subject: "box", data: { placeId: "box" } });
+        const claim = () =>
+          f.as({ verifier: "place", externalId: "box" }, "deliveries.claim", { pinnedRecipes: true });
+        const { delivery } = (await claim()).data;
+        expect(delivery).toMatchObject({ handler: { export: "welcome" } });
+        const lease = { deliveryId: delivery.id, attempt: delivery.attempt };
+        expect(
+          (await f.as({ verifier: "place", externalId: "box" }, "deliveries.credentials", lease)).error
+            ?.message ?? "",
+        ).not.toContain("approvals");
+        expect((await claim()).data.delivery).toBeNull();
+        f.changed();
+        expect(await seen(f)).toEqual({ welcome: ["a", request, null], tidy: ["a", request, "share"] });
+        expect(await approvalOf(f)).toMatchObject({ request, ended: null });
+        // It never comes back by itself.
+        f.shareAll([{ id: "keys", targetKind: "room", targetId: "attic", requirements: TWO }]);
+        f.changed();
+        expect((await seen(f))["tidy"]).toEqual(["a", request, "share"]);
         f.unshare();
         f.changed();
         expect((await seen(f))["welcome"]).toEqual(["a", request, "share"]);
         expect(await approvalOf(f)).toMatchObject({ request, ended: { why: "share" } });
+      });
+
+      scenario("the page names only the machines where a function can run", async (f) => {
+        prepared(f);
+        putMember(f.sql, {
+          kind: "set",
+          id: "builders",
+          source: "manual",
+          body: { name: "Builders" },
+        } as never);
+        const key = { kind: "public", publicKey: "x", fingerprint: "y" };
+        const place = { machine: { clientId: "den.access", key } } as JsonObject;
+        putCard(f.sql, card("den", { roomId: "shed", capabilities: { place } }));
+        putMember(f.sql, { kind: "leaf", id: "den", verifier: "place", externalId: "den", body: {} });
+        for (const machine of ["studio", "den"]) addMemberEdge(f.sql, "builders", machine);
+        f.grant("shed", "bot", { id: "bot-shed" });
+        f.changed();
+        const asked = await send(f, [fn("welcome", A, { runOn: "builders" })]);
+        const said = (await f.view("jo", asked.askId!))!.decision!.lines.map(({ text }) => text).join("\n");
+        expect(said).toContain('"welcome" runs directly on den, not in a container.');
+        expect(said).not.toContain("box or den");
+        expect(said).not.toContain("den or box");
+      });
+
+      scenario("End on an Action after the last approval makes the deploy ask again", async (f) => {
+        prepared(f);
+        const first = await deployed(f, [], { backup });
+        await lands(f, first.data);
+        const next = { backup: { ...backup, run: ["new"] } };
+        const asked = await send(f, [], next, "b");
+        await both(f, asked.askId);
+        const end = { cardId: "app", request: first.request, action: "backup" };
+        expect(await f.op("jo", "card.look_end", end)).toMatchObject({ ok: true });
+        const again = await send(f, [], next, "b");
+        expect(again).toMatchObject(asks);
+        expect(again.askId).not.toBe(asked.askId);
+        const said = (await f.view("jo", again.askId!))!.decision!.lines.map(({ text }) => text);
+        expect(said).toContain("The approvals of the Action backup ended, and it starts again.");
       });
 
       scenario('a machine that joined a label is no part of "only its code is new"', async (f) => {
@@ -3604,8 +3673,8 @@ it("keeps a Session open only while kitshn prepares its check once, and then an 
     deployRequests: () => ({ holds: () => answer(), prepare: () => prepared.promise }),
     endLooks: () => undefined,
     pushGrants: again,
-  }) as { sessionHolds(id: string, at: number): boolean };
-  const holds = () => kitshn.sessionHolds("request", 0);
+  }) as { sessionHolds: Holds };
+  const holds = () => kitshn.sessionHolds(allOf("request"), 0);
   expect([holds(), holds()]).toEqual([true, true]);
   expect(waits).toHaveLength(1);
   prepared.resolve();
@@ -7173,20 +7242,20 @@ it("checking a healthy request cannot renew the grace of another failing request
     holdsFailed: new Map(),
     ctx: { waitUntil: (work: Promise<unknown>) => waits.push(work) },
     deployRequests: () => ({
-      holds: (id: string) => {
-        if (id === "good") return true;
+      holds: ({ request }: RunsOn) => {
+        if (request === "good") return true;
         throw Error("could not check the second request");
       },
       prepare,
     }),
     endLooks: () => {},
     pushGrants: () => {},
-  }) as { sessionHolds(id: string, at: number): boolean };
-  expect(instance.sessionHolds("bad", 1)).toBe(true);
+  }) as { sessionHolds: Holds };
+  expect(instance.sessionHolds(allOf("bad"), 1)).toBe(true);
   await waits[0];
   // Recheck both jobs in the same order as on a grant push.
-  expect(instance.sessionHolds("good", 30_002)).toBe(true);
-  expect(instance.sessionHolds("bad", 30_002)).toBe(false);
+  expect(instance.sessionHolds(allOf("good"), 30_002)).toBe(true);
+  expect(instance.sessionHolds(allOf("bad"), 30_002)).toBe(false);
   expect(prepare).toHaveBeenCalledTimes(1);
 });
 
@@ -12733,7 +12802,7 @@ describe("an event on approvals, step by step", () => {
         expect(await claim(f)).not.toBeNull();
       });
 
-      scenario("a lost share ends all that rest on one request, and the page says so", async (f) => {
+      scenario("a lost share ends only what rests on it, and the page says so", async (f) => {
         ready(f);
         await vault(f);
         f.shareAll([{ id: "keys", targetKind: "card", targetId: "vault", requirements: TWO }]);
@@ -12743,10 +12812,10 @@ describe("an event on approvals, step by step", () => {
         f.sql.exec("DELETE FROM wires WHERE id='keys'");
         f.changed();
         const now = await standing(f);
-        expect([now["check"].ended, now["release"].ended]).toEqual(["share", "share"]);
+        expect([now["check"].ended, now["release"].ended]).toEqual([null, "share"]);
         const { decision } = (await f.view("jo", now["check"].request))!;
         expect(decision!.lines.map(({ text }) => text)).toContain(
-          "When a share that one of them rests on changes or ends, all of them end together.",
+          "Each of them ends for itself, and the others go on. Only a Pause ends them all.",
         );
       });
       const switched = async (f: Fixture) => {
@@ -13713,7 +13782,7 @@ describe("an event on approvals, step by step", () => {
         loadGraph(f.sql),
         { deliveryId: leased.row.id, attempt: leased.row.attempt },
         Date.now(),
-        f.holds,
+        ({ request }: RunsOn, at) => f.holds(request, at),
       );
   scenario(
     "the page says that the commit shows the log, also when the subscriber controls the card",

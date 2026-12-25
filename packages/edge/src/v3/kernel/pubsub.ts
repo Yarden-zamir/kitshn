@@ -3,6 +3,7 @@
 // subscribes), and a machine leases a row, runs its handler, and ends the lease. An `op` handler leases its
 // row to `place-edge`, the Worker itself, through the same claim. No paid Queue or Workflow (K-004). Every write
 // carries the fencing token `attempt`, so a late heartbeat of a lost lease never revives it.
+import type { Holds, RunsOn } from "./passes.ts";
 import {
   BUILT_IN_EVENTS,
   DEFAULT_HANDLER_TIMEOUT_MS,
@@ -204,7 +205,7 @@ export const subjectTarget = (spec: SubscriptionSpec): Target =>
 
 // Trigger ids also fence reports queued by a machine on an earlier subscription version.
 const triggerId = (sub: Subscription) => (sub.version === 1 ? sub.id : `${sub.id}_v${sub.version}`);
-const runsOnMachine = (handler: Handler) => handler.kind === "command" || handler.kind === "recipe";
+export const runsOnMachine = (handler: Handler) => handler.kind === "command" || handler.kind === "recipe";
 /** Only a machine with Bun or Node takes this function. A build goes to each machine, and one without them gives it back. */
 const needsRuntime = (spec: SubscriptionSpec) => spec.handler.kind === "recipe" && !oneChance(spec);
 
@@ -512,6 +513,11 @@ const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10);
 /** For whoever acts on their own shares alone. */
 export const NOT_APPROVED: ReadonlySet<string> = new Set();
 /** What several people approved for this subscription. Every check of its subscriber takes it, or it would end the wrong one. */
+/** The approvals of this one, for `Holds`. */
+export const runsOn = ({ id, request }: Pick<Subscription, "id" | "request">): RunsOn => ({
+  request: request!,
+  part: standingName(id),
+});
 export const approvedOf = (sql: SqlStorage, { id, request }: Pick<Subscription, "id" | "request">) =>
   request === undefined ? NOT_APPROVED : approvedFor(sql, request, standingName(id)).needs;
 /**
@@ -1359,13 +1365,13 @@ export class EventEngine {
     graph: Graph,
     lease: { readonly deliveryId: string; readonly attempt: number },
     now: number,
-    holds: (id: string, at: number) => boolean,
+    holds: Holds,
   ): boolean {
     if (this.heartbeat(graph, PLACE_EDGE_ID, lease, now) !== "ok") return false;
     const row = this.#row(lease.deliveryId)!;
     const sub = this.subscription(row.subscription_id)!;
     if (sub.request === undefined || !workflowWaits(this.#sql, row.id)) return true;
-    if (this.#approved(sub)!.stands && holds(sub.request, now)) return true;
+    if (this.#approved(sub)!.stands && holds(runsOn(sub), now)) return true;
     this.#drop(sub, [row], now);
     return false;
   }
@@ -1686,7 +1692,7 @@ export class EventEngine {
      * Whether the people of a request still stand by it. Asked right before a start. Without it, nothing starts that
      * rests on approvals: the caller asks for that once nothing else is due, because it can take a moment.
      */
-    holds?: (id: string, at: number) => boolean,
+    holds?: Holds,
   ): {
     row: DeliveryRow;
     sub: Subscription;
@@ -1808,7 +1814,7 @@ export class EventEngine {
       if (sub.request !== undefined && holds) {
         let stand: boolean;
         try {
-          stand = holds(sub.request, now);
+          stand = holds(runsOn(sub), now);
         } catch (error) {
           // Nobody knows, so it waits for the next claim, and the approvals stay.
           console.error(`v3 approvals of subscription ${sub.id} not checked`, error);

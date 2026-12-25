@@ -997,7 +997,10 @@ async function runOne(
       const fresh = unattendedGraph(deps.sql).cards.get(cardId);
       if (!fresh || canonicalJson(actionsOf(fresh)[actionName]) !== canonicalJson(action)) return ended;
       if (deps.isPaused()) return { outcome: "skipped:paused" };
-      if (!approvalStands(deps.sql, approval, actionName) || holds?.(approval, Date.now()) !== true)
+      if (
+        !approvalStands(deps.sql, approval, actionName) ||
+        holds?.({ request: approval, part: actionName }, Date.now()) !== true
+      )
         return ended;
     } catch (error) {
       // Nobody knows whether they still stand by it, so this run does not start, and the approvals stay.
@@ -1005,7 +1008,7 @@ async function runOne(
       fails("kitshn could not check its approvals.", false);
       return { outcome: "failed" };
     }
-    basis = { kind: "request", id: approval };
+    basis = { kind: "request", id: approval, part: actionName };
   }
   // Read here, after the rule and before any wait, so a run that started meanwhile counts.
   const lastJobId = currentLastJob(deps.sql, cardId, actionName);

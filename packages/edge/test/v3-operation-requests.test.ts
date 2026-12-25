@@ -7,6 +7,7 @@ import {
   type SubscriptionSpec,
   type WireRequirement,
 } from "@kitshn/core";
+import { allOf, type RunsOn } from "../src/v3/kernel/passes.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { SignJWT, generateKeyPair } from "jose";
@@ -1285,7 +1286,7 @@ function machine({ sql, hooks, run, allow, action }: Awaited<ReturnType<typeof s
       state.onInject();
       return { values: { STRIPE_KEY: "x" }, secretKeys: ["STRIPE_KEY"] };
     },
-    holds: async () => (id: string) => deployRequests(hooks).holds(id),
+    holds: async () => (on: RunsOn) => deployRequests(hooks).holds(on),
   } as unknown as ExecRuntime;
   const call = (args: object = {}, requestId = "first") =>
     run("sam", { exec, requestId }, {}, "exec.run", {
@@ -1374,7 +1375,7 @@ test("an http Action makes its call once after everybody approved", async (f) =>
       calls.push(sent);
       return new Response("ok");
     },
-    holds: async () => (id: string) => deployRequests(f.hooks).holds(id),
+    holds: async () => (on: RunsOn) => deployRequests(f.hooks).holds(on),
   } as never;
   const act = () =>
     f.run("sam", { httpActions, requestId: "ring" }, {}, "action.run", { cardId: "bell", action: "ring" });
@@ -1748,13 +1749,13 @@ test("a Session keeps its valid request until one of the approvers loses access"
   startedJob(f.sql, jobId);
   const holds = deployRequests(f.hooks).holds;
   const revoked = () => revokedJobs(f.sql, loadGraph(f.sql), now, holds).get(placeId) ?? [];
-  expect(holds(id)).toBe(true);
+  expect(holds(allOf(id))).toBe(true);
   expect
     .soft(store.getJob(f.sql, jobId)?.progress)
     .toMatchObject({ request: id, sessions: [{ request: id }] });
   expect.soft(revoked()).toEqual([]);
   f.sql.exec("DELETE FROM wires WHERE id='rita'");
-  expect(holds(id)).toBe(false);
+  expect(holds(allOf(id))).toBe(false);
   expect(revoked()).toEqual([jobId]);
   endJob(f.sql, jobId, { code: 0, signal: null }, now);
   expect(store.getJob(f.sql, jobId)?.progress).toMatchObject({ request: id });
@@ -1996,7 +1997,7 @@ test("approval holds after sign-out but stops at Pause, lockdown or loss of shar
   const id = pending(await send());
   approve(id, "owner", "rita");
   expect(await send()).toMatchObject({ ok: true });
-  const holds = () => deployRequests(f.hooks).holds(id);
+  const holds = () => deployRequests(f.hooks).holds(allOf(id));
   expect(holds()).toBe(true);
   f.hooks.sessions.end(f.hooks.sessions.live(login.sessionRef));
   expect(holds()).toBe(true);
@@ -2050,8 +2051,8 @@ test("a request-backed gate schedules loss of an approver's timed Wire", async (
   const sessions = f.hooks.sessions;
   const holds = deployRequests(f.hooks).holds;
   const atExpiry = new Sessions(f.storage, sessions.auth, () => expiry);
-  expect(holds(id)).toBe(true);
-  expect(deployRequests({ ...f.hooks, sessions: atExpiry }).holds(id)).toBe(false);
+  expect(holds(allOf(id))).toBe(true);
+  expect(deployRequests({ ...f.hooks, sessions: atExpiry }).holds(allOf(id))).toBe(false);
   // Supply the gate as it should look once redemption copies the request.
   const gate = {
     caller: "sam",
@@ -2172,7 +2173,7 @@ test("a Wire expiring during injection is checked again at the time of redemptio
         return exec.inject(...args);
       },
     });
-    expect(holds(id), "authority after the key read").toBe(false);
+    expect(holds(allOf(id)), "authority after the key read").toBe(false);
     expect(redeemed.ok, "approval has expired by redemption").toBe(false);
   } finally {
     clock.mockRestore();

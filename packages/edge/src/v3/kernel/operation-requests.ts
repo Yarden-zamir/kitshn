@@ -49,7 +49,7 @@ import { heardAs, versionChanged } from "./ask-state.ts";
 import { siteState } from "./release-store.ts";
 import { newerRun } from "./first-deploy.ts";
 import type { Found } from "../plugins/contract.ts";
-import { provenBy, type Basis } from "./passes.ts";
+import { allOf, provenBy, type Basis, type RunsOn } from "./passes.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { hasStart } from "./starts.ts";
 import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
@@ -224,7 +224,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         ? currentIdentity(s.sql, projection.identity)
         : null;
     },
-    operation({ id, op, origin, scope, started }) {
+    operation({ id, op, origin, scope, started, needs }) {
       const saved = stored(id);
       const projection = saved ?? start?.projection;
       if (
@@ -237,7 +237,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       )
         return null;
       const { spec, readers, app, lent = [] } = projection.review;
-      if (!scope.checkK105(s.now()).ok || !spec.requirements.every((need) => exists(scope, need)))
+      if (!scope.checkK105(s.now()).ok || !(needs ?? spec.requirements).every((need) => exists(scope, need)))
         return null;
       // A deploy that started goes on, whatever became of the app since. So do the Actions that it brought.
       if (
@@ -250,7 +250,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       const graph = loadGraph(s.sql);
       const caller = origin.caller as MemberId;
       const may = lender(graph, caller, readers);
-      if (!lent.every((need) => lends(may, graph, need, s.now()))) return null;
+      if (!needs && !lent.every((need) => lends(may, graph, need, s.now()))) return null;
       // It deletes files, and another version is live now.
       if (!app && versionChanged(s.sql, spec)) return null;
       const { names } = spec;
@@ -577,14 +577,24 @@ export async function inTime(prepared: Promise<unknown> | undefined): Promise<vo
     .finally(() => clearTimeout(timer));
 }
 
+type Stands = NonNullable<Projection["stands"]>[number];
+/** The needs of each, as the request asked for them. What it did not ask for, whoever set it up holds alone. */
+const partsIn = ({ review }: Projection, all: readonly Stands[]) =>
+  all.map((each) => {
+    const own = new Set(each.needs);
+    return { ...each, needs: review.spec.requirements.filter((need) => own.has(canonicalJson(need))) };
+  });
+
 /** The approvals of several people. `login`: the one of the call, if it brings one. Its gate asks without it. */
 export function deployRequests(hooks: OperationHooks, login: OperationRequest["login"] = null) {
   const { sessions } = hooks;
   const requests = () => requestMaintenance(sessions, operationKernel(hooks));
   /** Whether a used request still counts at this time. */
-  const holds = (id: string, at = sessions.now(), goesOnPaused = false) => {
+  const holds = ({ request: id, part }: RunsOn, at = sessions.now(), goesOnPaused = false) => {
     const used = operationReference(sessions.sql, id);
     if (!used || used.ended || (used.until !== undefined && at >= used.until)) return false;
+    const own = part === undefined ? undefined : used.stands?.find(({ name }) => name === part);
+    if (own?.part) return hooks.enabled() && requests().parts(id, partsIn(used, [own]), at)[0]!.part !== null;
     // Its Actions go on, whatever became of the service that they came with.
     if (!(used.stands && !hasStart(sessions.sql, id)) && stoppedSince(sessions.sql, used)) return false;
     return requestMaintenance(sessions, operationKernel({ ...hooks, goesOnPaused })).holds(id, at);
@@ -604,7 +614,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
         covers(look) &&
         canonicalJson(operationReference(sql, look.id)!.identity) === canonicalJson(identity) &&
         mayGoOn(sessions, look.id, login) &&
-        holds(look.id),
+        holds(allOf(look.id)),
     );
   };
   return {
@@ -621,7 +631,8 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       const ends = [...reviewGraph(loadGraph(sessions.sql)).wires.values()].flatMap(({ endsAt }) =>
         endsAt !== null && endsAt > now && endsAt < now + ms ? [endsAt] : [],
       );
-      const until = [...new Set(ends)].sort((a, b) => a - b).find((end) => !holds(id, end)) ?? now + ms;
+      const until =
+        [...new Set(ends)].sort((a, b) => a - b).find((end) => !holds(allOf(id), end)) ?? now + ms;
       lookOpens(sessions.sql, id, until, from);
       return until;
     },
@@ -696,10 +707,16 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
         mayGoOn(sessions, id, login) &&
         // The share that reached the copy must reach its files too.
         requests().readers(caller.memberId, [need], sessions.now()) !== null &&
-        holds(id)
+        holds(allOf(id))
       );
     },
     holds,
+    /** What runs on this request and did not end, each with what it rests on now. `part: null`: on nothing any more. */
+    parts(id: string, at: number) {
+      const used = operationReference(sessions.sql, id);
+      const all = used?.stands?.filter(({ ended }) => ended === undefined) ?? [];
+      return hooks.enabled() && used ? requests().parts(id, partsIn(used, all), at) : null;
+    },
     confirm: (id: string) => requests().confirm(id),
     end: (id: string) => sessions.store.transactionSync(() => requests().stale(id)),
   };

@@ -337,7 +337,7 @@ import {
   removeCapability,
   setCapability,
 } from "./capability-hooks.ts";
-import { OWN_SHARES, type Basis } from "./passes.ts";
+import { allOf, OWN_SHARES, type Basis } from "./passes.ts";
 import { actionRunNeeds, actionsOf, isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
 import { decodeOr } from "./decode.ts";
 import type { HttpActionRuntime } from "./http-action.ts";
@@ -2912,7 +2912,7 @@ async function runPrepared(
     const at = Date.now();
     if (started?.approval && !used) return holds(started, current, at);
     if (gated.id !== null && !used)
-      return plugins.combined?.()?.holds(gated.id, undefined, call.op.lowersAccess === true) === true;
+      return plugins.combined?.()?.holds(allOf(gated.id), undefined, call.op.lowersAccess === true) === true;
     if (!used)
       return (
         unchecked ||
@@ -3033,7 +3033,7 @@ export function startGoesOn(
   const ask = store.getAsk(sql, start.approval);
   return ask
     ? !approvalLapsed(graph, ask, decodeSpec(ask.spec), now, true)
-    : combined()?.holds(start.approval) === true;
+    : combined()?.holds(allOf(start.approval)) === true;
 }
 
 /** Each step of a release needs what its start needed. */

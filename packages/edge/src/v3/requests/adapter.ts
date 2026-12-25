@@ -17,6 +17,8 @@ import type {
   Attempt,
   Change,
   FrozenAsk,
+  Needs,
+  Part,
   RequestAuthority,
   Review,
   Row,
@@ -44,7 +46,8 @@ export interface Kernel {
   identity(locator: Locator): Identity | null;
   /** Null for observed drift, Pause, failed owner simulation or restrictions. Throw on transient failure. */
   operation(
-    locator: Locator & Partial<Pick<Review, "started">> & { scope: ReturnType<typeof index>["scope"] },
+    locator: Locator &
+      Partial<Pick<Review, "started">> & { scope: ReturnType<typeof index>["scope"]; needs?: Needs },
   ): Operation | null;
   /** Persist redacted operation references needed by the two lookups above. */
   reserve(locator: Locator): undefined;
@@ -171,6 +174,29 @@ class Authority implements RequestAuthority {
       return false;
     this.plans.set(review.origin, plan);
     return true;
+  }
+  part(review: Review, needs: Needs, noted: Part | undefined) {
+    const locator = locate(review);
+    const source = this.source(review);
+    const operation = this.kernel.operation({ ...locator, scope: source.scope, started: true, needs });
+    if (!operation || needs.length === 0) return null;
+    const answered = new Set(review.rows.flatMap(({ answer }) => (answer ? [answer.leaf as MemberId] : [])));
+    // The page was one for everybody. Only the shares of this part, and the people who answered for them, count.
+    const { readers: _all, lent: _lent, ...own } = operation;
+    // One share for each need, in the same order.
+    const all = own.spec.requirements.map((need) => canonicalJson(need));
+    const paths = noted?.paths ?? needs.map((need) => review.paths[all.indexOf(canonicalJson(need))]!);
+    const plan = source.plan(
+      locator,
+      { ...own, spec: { ...own.spec, requirements: needs } },
+      review.now,
+      paths,
+      answered,
+    );
+    if (!plan?.decision) return null;
+    if (plan.evaluate(reservations(plan, review), answerProofsForEligibility).verdict === "refuse")
+      return null;
+    return { digest: plan.ask.scopeDigest, paths: plan.ask.paths };
   }
   plan(review: Review) {
     if (!this.plans.has(review.origin)) steady(this.current(review));
@@ -607,6 +633,11 @@ export function requestMaintenance(s: Sessions, kernel: Kernel) {
     },
     stale: (id: string) => requests.stale(id, s.now()),
     holds: (id: string, at = s.now()) => kernel.enabled() === true && requests.holds(id, at),
+    parts: <T extends { readonly needs: Needs; readonly part?: Part }>(
+      id: string,
+      all: readonly T[],
+      at: number,
+    ) => requests.parts(id, all, at),
     confirm: (id: string) => {
       steady(kernel.enabled() === true);
       return requests.confirm(id);

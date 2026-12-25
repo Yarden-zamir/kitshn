@@ -1623,7 +1623,7 @@ function dispatchAllowed(
     return false;
   if (basis.kind === "request")
     return (
-      holds(basis.id, Date.now()) &&
+      holds({ request: basis.id, part: basis.part }, Date.now()) &&
       stillCovered(sql, basis.id) &&
       // What the caller holds alone can go in that time too.
       (name === undefined ||

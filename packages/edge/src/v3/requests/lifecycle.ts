@@ -1,3 +1,4 @@
+import type { Needs, Part } from "./authority.ts";
 import { EVERYONE_MEMBER_ID, RECEIPT_TTL } from "@kitshn/core/client";
 import type { Refusal } from "@kitshn/core";
 import { allow } from "../identity/session.ts";
@@ -598,14 +599,37 @@ export class Requests {
 
   /** Whether a request that ran still says what is true, of people who can still approve it. */
   holds(id: string, now: number) {
-    if (!this.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length) return false;
+    const review = this.consumed(id, now);
+    return review !== null && this.whole(review);
+  }
+  private consumed(id: string, now: number): Review | null {
+    if (!this.sql.exec("SELECT 1 FROM request_parents WHERE id=?", id).toArray().length) return null;
     const { review, closed } = this.load(id, now);
-    return (
-      closed === "consumed" &&
-      this.authority.origin(review) === true &&
-      this.authority.current(review) === true &&
-      this.authority.feasible(review) === true
-    );
+    return closed === "consumed" && this.authority.origin(review) === true ? review : null;
+  }
+  private whole = (review: Review) =>
+    this.authority.current(review) === true && this.authority.feasible(review) === true;
+
+  /**
+   * The same for each thing that runs on it, by its own needs: a share that only another one rests on ends that one.
+   * `part`: what it rested on when the request ran. The first look notes it, and only while all of the request holds.
+   */
+  parts<T extends { readonly needs: Needs; readonly part?: Part }>(
+    id: string,
+    all: readonly T[],
+    now: number,
+  ) {
+    const review = this.consumed(id, now);
+    let whole: boolean | undefined;
+    return all.map((each) => {
+      if (review === null) return { each, part: null };
+      if (each.part) {
+        const current = this.authority.part(review, each.needs, each.part);
+        return { each, part: current?.digest === each.part.digest ? each.part : null };
+      }
+      whole ??= this.whole(review);
+      return { each, part: whole ? this.authority.part(review, each.needs, undefined) : null };
+    });
   }
 
   /** Called by the owning reconciler after it observes the effect of the persisted intent. */
