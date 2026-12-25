@@ -415,6 +415,33 @@ function provesPasskey(audiences: CardAccess["audiences"], payload: JWTPayload, 
   );
 }
 
+/** Who a verified token names under the current logins of the card. Null: nobody, or they signed out since. */
+function visitorOf(access: AccessTable, cardId: CardId, payload: JWTPayload) {
+  const audiences = access.audiences(cardId);
+  const { email, common_name: clientId } = payload;
+  if (typeof email === "string" && email !== "") {
+    if (audiences.some(({ signedOutAt = 0 }) => (payload.iat ?? 0) < signedOutAt)) return null;
+    return {
+      verifier: "person" as const,
+      externalId: email.toLowerCase(),
+      passkey: provesPasskey(audiences, payload, email),
+    };
+  }
+  if (typeof clientId === "string" && clientId !== "")
+    return { verifier: "token" as const, externalId: clientId, passkey: false };
+  return null;
+}
+
+/** The visitor of a token that `verifyVisitor` took before, now that the logins of the card changed. */
+export function visitorAgain(access: AccessTable, cardId: CardId, payload: JWTPayload): Visitor | null {
+  const tags = [payload.aud].flat();
+  const counts =
+    payload.iss === `https://${access.teamDomain}` &&
+    (payload.exp ?? Infinity) > Date.now() / 1000 &&
+    access.audiences(cardId).some(({ aud }) => tags.includes(aud));
+  return counts ? visitorOf(access, cardId, payload) : null;
+}
+
 /**
  * Verifies the Access token of a request to a card. A person token has an `email`; a service token has the client
  * id as `common_name` and no email. Returns null for a missing or invalid token.
@@ -441,8 +468,8 @@ export async function verifyVisitor(
   const stillValid = () => access.teamDomain === team && preservesAccess(audiences, access.audiences(cardId));
   if (!stillValid()) return null;
   const email = payload["email"];
+  if (visitorOf(access, cardId, payload) === null) return null;
   if (typeof email === "string" && email !== "") {
-    if (audiences.some(({ signedOutAt = 0 }) => (payload.iat ?? 0) < signedOutAt)) return null;
     const tags = typeof payload.aud === "string" ? [payload.aud] : payload.aud;
     const observed = () =>
       tags?.length === 1 ? access.audiences(cardId).find((a) => a.aud === tags[0]) : undefined;
@@ -470,14 +497,6 @@ export async function verifyVisitor(
         before = latest;
       }
     }
-    return {
-      verifier: "person",
-      externalId: email.toLowerCase(),
-      passkey: provesPasskey(access.audiences(cardId), payload, email),
-    };
   }
-  const clientId = payload["common_name"];
-  if (typeof clientId === "string" && clientId !== "")
-    return { verifier: "token", externalId: clientId, passkey: false };
-  return null;
+  return visitorOf(access, cardId, payload);
 }

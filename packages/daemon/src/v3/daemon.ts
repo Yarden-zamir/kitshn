@@ -1001,6 +1001,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     await keptPort(data, "gate-port"),
     undefined,
     until,
+    log,
   );
   policy = new MachinePolicy({
     gateway,
