@@ -595,7 +595,13 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     onReport: () => reportSoon(),
     protect: async (folder) => (await import("../winpipe.ts")).onlyForThisUser(folder),
   });
-  const service = servicePlugin({ data, access, log, onPublished: () => host.refreshExposures() });
+  const service = servicePlugin({
+    data,
+    access,
+    log,
+    onPublished: () => host.refreshExposures(),
+    inUse: (folder) => jobs.uses(folder),
+  });
   const ports = portsPlugin({ data, runner, grants, publicAddresses: options.publicAddresses, log });
   const sites = sitePlugin({
     data,

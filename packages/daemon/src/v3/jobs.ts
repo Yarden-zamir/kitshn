@@ -20,7 +20,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { type Socket, connect } from "node:net";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { type SignalName } from "@kitshn/core/client";
 import {
   JOB_FILES,
@@ -341,6 +341,13 @@ export class Jobs {
 
   get(jobId: JobId): JobHandle | null {
     return this.#running.get(jobId) ?? null;
+  }
+
+  /** Whether a running Job started in `folder`. Yes too while one runs that does not say where. */
+  uses(folder: string): boolean {
+    const cwdOf = (job: JobHandle) => readJson<ShimInfo>(join(job.folder, JOB_FILES.info))?.cwd;
+    const cwds = [...this.#running.values()].map(cwdOf);
+    return cwds.some((cwd) => !cwd || `${cwd}${sep}`.startsWith(folder + sep));
   }
 
   #newFolder(jobId: JobId): string {
