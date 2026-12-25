@@ -14480,8 +14480,15 @@ describe("what the hooks and webhooks of a Site keep to", () => {
       call: async (body: string) => {
         await quiet;
         return (await site.enqueue({
-          ...{ siteId: cardId, hook: "contact", targetCard: null, targetPlace: null, createdBy: null },
-          ...{ body, envelope: "raw", hop: 0, maxAttempts: 5 },
+          siteId: cardId,
+          hook: "contact",
+          targetCard: null,
+          targetPlace: null,
+          createdBy: null,
+          body,
+          envelope: "raw",
+          hop: 0,
+          maxAttempts: 5,
         })) as { id: string };
       },
       /** Everything that waits is due now. */
