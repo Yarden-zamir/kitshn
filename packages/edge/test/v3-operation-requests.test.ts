@@ -10,7 +10,7 @@ import {
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { SignJWT, generateKeyPair } from "jose";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import * as store from "../src/v3/db/store.ts";
@@ -46,7 +46,13 @@ import {
   type SessionGrant,
 } from "@kitshn/core";
 import { card } from "../src/v3/db/testkit.ts";
-import { UnconfirmedJobRequest, type ExecRuntime, endJob, startedJob } from "../src/v3/kernel/exec.ts";
+import {
+  activeServiceAction,
+  UnconfirmedJobRequest,
+  type ExecRuntime,
+  endJob,
+  startedJob,
+} from "../src/v3/kernel/exec.ts";
 import { gatePasses, redeemPass, revokedJobs, prunePasses } from "../src/v3/kernel/passes.ts";
 import { currentProjection } from "../src/v3/kernel/external-projection.ts";
 import { commandPage } from "../src/v3/kernel/command-page.ts";
@@ -1905,4 +1911,137 @@ test("a request-backed gate schedules loss of an approver's timed Wire", async (
     p.compileOffline((graph) => gatePasses(graph, gate, at, holds)),
   );
   expect(policy).toMatchObject({ current: true, transitions: [{ at: expiry, value: false }] });
+});
+
+test("a lost end after a wait timeout cannot leave a running service Action forever", async (f) => {
+  const { exec, approve } = machine(f);
+  const runtime = {
+    ...exec,
+    startJob: async (_place: unknown, job: JobId) => {
+      startedJob(f.sql, job);
+      throw Error("the command ran longer than 5000 ms, so it was stopped");
+    },
+  };
+  store.putCard(
+    f.sql,
+    card("shop", {
+      roomId: "garden",
+      placeId: "studio",
+      capabilities: {
+        workload: { driver: "service" },
+        actions: { check: { title: "Check", level: "control", run: ["sleep", "10"] } },
+      },
+    }),
+  );
+  const send = () =>
+    f.run("sam", { exec: runtime }, {}, "action.run", {
+      cardId: "shop",
+      action: "check",
+      wait: true,
+      timeoutMs: 5000,
+    });
+  const id = pending(await send());
+  approve(id, "owner", "rita");
+  await send();
+  expect(requestCommand(f.sql, id).ran).toBe("runs");
+  const future = now + 120 * 86_400_000;
+  store.pruneHistory(f.sql, future);
+  const job = f.sql.exec<{ state: string }>("SELECT state FROM jobs").toArray()[0];
+  expect.soft(job?.state).not.toBe("running");
+  expect(activeServiceAction(f.sql, loadGraph(f.sql).cards.get("shop" as CardId)!, "check", future)).toBe(
+    false,
+  );
+});
+
+test("a stop frees a Job whose end nobody reported, and no other one", async (f) => {
+  const { exec, approve } = machine(f);
+  let answer = "";
+  const runtime = {
+    ...exec,
+    startJob: async (_place: unknown, job: JobId) => {
+      startedJob(f.sql, job);
+      throw Error("the command ran longer than 5000 ms, so it was stopped");
+    },
+    stopJob: async () => {
+      throw Error(answer);
+    },
+  };
+  const send = () =>
+    f.run("sam", { exec: runtime }, {}, "exec.run", {
+      cardId: "studio",
+      argv: ["sleep", "10"],
+      wait: true,
+      timeoutMs: 5000,
+    });
+  const id = pending(await send());
+  approve(id, "owner", "rita");
+  await send();
+  const job = f.sql.exec<{ id: string }>("SELECT id FROM jobs").one().id;
+  const stop = () =>
+    f.run("sam", { exec: runtime, requestId: crypto.randomUUID() }, {}, "jobs.stop", {
+      cardId: "studio",
+      jobId: job,
+    });
+  // Another problem of the machine says nothing about the Job.
+  answer = "the machine is busy";
+  expect(await stop()).toMatchObject({ ok: false });
+  expect(requestCommand(f.sql, id).ran).toBe("runs");
+  answer = `no Job ${job} runs on this machine`;
+  expect(await stop()).toMatchObject({ ok: true });
+  expect(requestCommand(f.sql, id).ran).toBe("lost");
+});
+
+test("a Wire expiring during injection is checked again at the time of redemption", async (f) => {
+  const { exec, call, approve } = machine(f);
+  const expires = now + 20_000;
+  f.sql.exec("UPDATE wires SET ends_at=? WHERE id='rita'", expires);
+  const pair = await newSessionKey();
+  const key = await jwkThumbprint(await exportSessionJwk(pair.publicKey));
+  const send = () => call({ key, detach: false });
+  const id = pending(await send());
+  approve(id, "owner", "rita");
+  const result = await send();
+  if (!result.ok) throw Error(JSON.stringify(result));
+  const { jobId, placeId, pass: passId } = result.data as SessionGrant;
+  const nonce = "test";
+  const proof = await proveSession(pair, { jobId, placeId, passId, nonce });
+  let time = now;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => time);
+  try {
+    const { sessions } = f.hooks;
+    const current = new Sessions(f.storage, sessions.auth, () => time);
+    const holds = deployRequests({ ...f.hooks, sessions: current }).holds;
+    const redeemed = await redeemPass(f.storage, placeId, { passId, nonce, proof }, now, {
+      holds: async () => holds,
+      goesOn: async () => () => false,
+      inject: async (...args) => {
+        time = expires + 1;
+        return exec.inject(...args);
+      },
+    });
+    expect(holds(id), "authority after the key read").toBe(false);
+    expect(redeemed.ok, "approval has expired by redemption").toBe(false);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("an unconfirmed dispatch stays uncertain when queued history is swept", async (f) => {
+  const { call, approve, state } = machine(f);
+  const id = pending(await call());
+  approve(id, "owner", "rita");
+  state.lost = true;
+  await call();
+  expect(requestCommand(f.sql, id).ran).toBe("unsure");
+  store.pruneHistory(f.sql, now + 2 * 86_400_000);
+  expect(requestCommand(f.sql, id).ran).toBe("unsure");
+});
+
+test("redeeming the Pass is not a start report", async (f) => {
+  const { id, jobId, redeem } = await approvedSession(f);
+  expect(await redeem()).toMatchObject({ ok: true });
+  expect(store.getJob(f.sql, jobId)?.state).toBe("queued");
+  expect(requestCommand(f.sql, id).ran).toBe("starts");
+  startedJob(f.sql, jobId);
+  expect(requestCommand(f.sql, id).ran).toBe("runs");
 });

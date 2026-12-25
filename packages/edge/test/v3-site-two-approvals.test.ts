@@ -29,7 +29,8 @@ import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { ACTION_KINDS } from "../../kitshn/src/v3/recipe.ts";
 import { recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
-import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
+import { revokedJobs } from "../src/v3/kernel/passes.ts";
+import { beginProjectionDrain, currentProjection } from "../src/v3/kernel/external-projection.ts";
 import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
 import type { WorkflowRun } from "../src/v3/plugins/github-app.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
@@ -491,6 +492,8 @@ async function fixture(state: DurableObjectState) {
     workers,
     sites,
     storage: state.storage,
+    sessionHolds: (request: string, at: number) =>
+      (machine.sessions as unknown as { holds(id: string, at: number): boolean }).holds(request, at),
     awake,
     unguarded,
     shareAll,
@@ -1881,7 +1884,8 @@ for (const { kind, op, input, card: capabilities, mode, how, who } of starting)
     if (combined)
       expect(await f.view("owner", asked.askId!)).toMatchObject({
         state: "consumed",
-        ran: mode === "done" ? "well" : "runs",
+        // The machine reports the start of a Session itself.
+        ran: { done: "well", started: "runs", session: "starts" }[mode],
       });
     // Its approvals are used, so the next one asks again.
     expect((await call()).askId).not.toBe(asked.askId);
@@ -1897,7 +1901,7 @@ it("keeps a Session open only while kitshn prepares its check once, and then an 
     throw new Error("not prepared");
   };
   const kitshn = Object.assign(Object.create(ProductionKitshnV3.prototype), {
-    holdsCheck: "ready",
+    holdsFailed: new Map(),
     ctx: {
       storage: { sql: { exec: () => ({ toArray: () => [], one: () => ({}) }) } },
       waitUntil: (work: Promise<unknown>) => waits.push(work),
@@ -4159,3 +4163,194 @@ for (const change of ["binding", "value"])
       expect(next.askId).not.toBe(asked.askId);
     },
   );
+
+it("checking a healthy request cannot renew the grace of another failing request", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const waits: Promise<unknown>[] = [];
+  const prepare = vi.fn(async () => {});
+  const instance = Object.assign(Object.create(ProductionKitshnV3.prototype), {
+    holdsFailed: new Map(),
+    ctx: { waitUntil: (work: Promise<unknown>) => waits.push(work) },
+    deployRequests: () => ({
+      holds: (id: string) => {
+        if (id === "good") return true;
+        throw Error("could not check the second request");
+      },
+      prepare,
+    }),
+    pushGrants: () => {},
+  }) as { sessionHolds(id: string, at: number): boolean };
+  expect(instance.sessionHolds("bad", 1)).toBe(true);
+  await waits[0];
+  // Recheck both jobs in the same order as on a grant push.
+  expect(instance.sessionHolds("good", 30_002)).toBe(true);
+  expect.soft(instance.sessionHolds("bad", 30_002)).toBe(false);
+  expect(prepare).toHaveBeenCalledTimes(1);
+});
+
+for (const op of ["compose.logs_live", "exec.run"]) {
+  scenario(
+    "ordinary approval and Session survive restart with combined approvals off for " + op,
+    async (f) => {
+      f.unshare();
+      putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
+      f.flags.enabled = false;
+      f.grant("garden", "bot", { asks: "owner" });
+      putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+      f.sites.plugins = [
+        {
+          plugin: "compose",
+          version: "3.0.0",
+          external: false,
+          capability: { workload: ["compose"] },
+          ops: [{ name: "compose.logs_live", mode: "session", level: "use" }],
+        },
+      ];
+      f.restart();
+      const call = () =>
+        f.op(
+          "bot",
+          op,
+          op === "exec.run"
+            ? { cardId: "box", argv: ["ls"], key: f.thumbprint }
+            : { cardId: "app", key: f.thumbprint },
+        );
+      const asked = await call();
+      expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
+      expect(
+        await f.op("owner", "ask.answer", {
+          askId: asked.askId,
+          answer: "approve",
+          duration: "once",
+          targetScope: "card",
+          opScope: "op",
+        }),
+      ).toMatchObject({ ok: true });
+      const opened = await call();
+      expect(opened).toMatchObject({ ok: true, data: { kind: "session" } });
+      const job = opened.data.jobId;
+      const context = JSON.parse(
+        f.sql.exec<{ context: string }>("SELECT context FROM passes WHERE job_id=?", job).one().context,
+      );
+      expect(context).toMatchObject({ caller: "bot", approval: { by: "owner" } });
+      // The merge base wrote this context, with neither a basis nor a request.
+      const requirements = [
+        {
+          targetKind: "card",
+          targetId: op === "exec.run" ? "box" : "app",
+          level: op === "exec.run" ? "control" : "use",
+          op,
+        },
+      ];
+      const oldGate = {
+        caller: "bot",
+        requirements,
+        passkey: false,
+        approval: { by: "owner", approver: "owner", passkey: false, pending: requirements },
+      };
+      const oldContext = { ...oldGate, stores: [], preview: false };
+      expect(context).toEqual(oldContext);
+      expect(
+        f.sql.exec("SELECT json_extract(spec,'$.names.asked') AS names FROM asks LIMIT 1").one().names,
+      ).toBeNull();
+      f.sql.exec("UPDATE passes SET context=? WHERE job_id=?", JSON.stringify(oldContext), job);
+      f.restart();
+      expect(await f.opens(opened.data)).toMatchObject({ ok: true });
+      f.report(job, { kind: "start" });
+      const sessions = f.sql
+        .exec<{ gates: string }>(
+          "SELECT json_extract(progress,'$.sessions') AS gates FROM jobs WHERE id=?",
+          job,
+        )
+        .one().gates;
+      expect(JSON.parse(sessions)).toEqual([oldGate]);
+      f.sql.exec(
+        "UPDATE jobs SET progress=json_set(progress,'$.sessions',json(?)) WHERE id=?",
+        JSON.stringify([oldGate]),
+        job,
+      );
+      f.restart();
+      const revoked = (graph: ReturnType<typeof loadGraph>) =>
+        revokedJobs(f.sql, graph, Date.now(), () => false).get("box" as never) ?? [];
+      expect(revoked(loadGraph(f.sql))).toEqual([]);
+      // This is what both revisions currently do after activation followed by deactivation.
+      expect(currentProjection(f.sql)!.compileOffline(revoked)).toEqual([job]);
+      f.sql.exec("DELETE FROM wires WHERE id='garden-bot'");
+      expect(revoked(loadGraph(f.sql))).toEqual([job]);
+    },
+  );
+}
+
+scenario("a machine plugin Session carries both approvals through restart", async (f) => {
+  f.sites.plugins = [
+    {
+      plugin: "sample",
+      version: "3.0.0",
+      external: true,
+      ops: [{ name: "sample.follow", mode: "session", level: "use" }],
+    },
+  ];
+  putCard(
+    f.sql,
+    card("activity", { roomId: "garden", placeId: "box", capabilities: { "external:sample": {} } }),
+  );
+  f.restart();
+  const send = () => f.op("bot", "sample.follow", { cardId: "activity", key: f.thumbprint });
+  const asked = await send();
+  expect(asked).toMatchObject({ ok: false, identityRequest: true, askId: expect.any(String) });
+  await both(f, asked.askId);
+  const opened = await send();
+  expect(opened).toMatchObject({ ok: true, data: { kind: "session" } });
+  const job = opened.data.jobId;
+  const context = JSON.parse(
+    f.sql.exec<{ context: string }>("SELECT context FROM passes WHERE job_id=?", job).one().context,
+  );
+  expect(context.request).toBe(asked.askId);
+  f.restart();
+  expect(await f.opens(opened.data)).toMatchObject({ ok: true });
+  const gate = f.sql
+    .exec<{ request: string }>(
+      "SELECT json_extract(progress,'$.sessions[0].request') AS request FROM jobs WHERE id=?",
+      job,
+    )
+    .one();
+  expect(gate.request).toBe(asked.askId);
+  const revoked = () =>
+    currentProjection(f.sql)!.compileOffline(
+      (graph) => revokedJobs(f.sql, graph, Date.now(), f.sessionHolds).size,
+    );
+  expect(revoked()).toBe(0);
+  f.unshare();
+  expect(revoked()).toBe(1);
+});
+
+scenario("opening a Session and then upgrading the app keeps it open", async (f) => {
+  const app = (activeRelease: string) =>
+    putCard(
+      f.sql,
+      card("tool", {
+        roomId: "garden",
+        placeId: "box",
+        capabilities: {
+          workload: { driver: "compose", deploy: { activeRelease } },
+          actions: { check: { title: "Check", level: "control", run: ["npm", "test"], service: "web" } },
+        },
+      }),
+    );
+  app("v1");
+  const call = () => f.op("bot", "action.run", { cardId: "tool", action: "check", key: f.thumbprint });
+  const asked = await call();
+  await both(f, asked.askId);
+  const opened = await call();
+  expect(opened).toMatchObject({ ok: true, data: { kind: "session" } });
+  expect(await f.opens(opened.data)).toMatchObject({ ok: true });
+  f.report(opened.data.jobId, { kind: "start" });
+  app("v2");
+  const revoked = () =>
+    currentProjection(f.sql)!.compileOffline(
+      (graph) => revokedJobs(f.sql, graph, Date.now(), f.sessionHolds).size,
+    );
+  expect(revoked()).toBe(0);
+  f.unshare();
+  expect(revoked()).toBe(1);
+});

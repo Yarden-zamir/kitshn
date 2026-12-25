@@ -333,9 +333,9 @@ export async function redeemPass(
   const holds = context.request === undefined ? () => false : await deps.holds();
   const goesOn = start === undefined ? () => true : await deps.goesOn(pass.jobId, { start, passkey });
   /** The Job of the Pass while the Pause, the rule and the state of the Job let the Session open, else why not. */
-  const check = (graph: Graph): store.Job | string => {
+  const check = (graph: Graph, at: number): store.Job | string => {
     if (pauseModeOf(sql) !== "off") return "kitshn is paused, so it opens no Session.";
-    if (!gatePasses(graph, context, now, holds)) return "The Wire of this Session is gone.";
+    if (!gatePasses(graph, context, at, holds)) return "The Wire of this Session is gone.";
     if (!goesOn()) return "This deploy no longer goes on. Run the same command again.";
     if (context.request !== undefined && !stillCovered(sql, context.request))
       return "Something that the approvals cover changed. Run the same command again.";
@@ -344,7 +344,7 @@ export async function redeemPass(
       return "The Job of this Pass is not running.";
     return job;
   };
-  const early = check(loadGraph(sql));
+  const early = check(loadGraph(sql), now);
   if (typeof early === "string") return refuse(early);
   // The store values come before the use of the Pass, so a refusal never leaves a used Pass with a queued Job.
   let env: ReturnType<typeof processEnv> | null = null;
@@ -362,7 +362,7 @@ export async function redeemPass(
     }
   }
   // No await from here to the write, so the rule and the use of the Pass see one graph.
-  const job = check(loadGraph(sql));
+  const job = check(loadGraph(sql), Date.now());
   if (typeof job === "string") return refuse(job);
   if (pass.expiresAt <= Date.now()) return refuse("The Pass expired.");
   const used = storage.transactionSync(() => {

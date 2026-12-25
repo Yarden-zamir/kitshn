@@ -544,17 +544,17 @@ function howItRan(sql: SqlStorage, id: string): NonNullable<RequestView["ran"]> 
     case "succeeded":
       return "well";
     case "lost":
-      return "lost";
+      return progress["unconfirmed"] ? "unsure" : "lost";
     case "unconfirmed":
       return "unsure";
     case "failed":
       return job.exitCode === null && job.signal === null ? "refused" : "badly";
     case "canceled":
       return progress["stopped"] || progress["sessions"] ? "stopped" : "unused";
-    case "queued": {
-      if (progress["sessions"]) return "runs";
-      return sql.exec("SELECT 1 FROM passes WHERE job_id=?", id).toArray().length > 0 ? "waits" : "starts";
-    }
+    case "queued":
+      return sql.exec("SELECT 1 FROM passes WHERE job_id=? AND used_nonce IS NULL", id).toArray().length > 0
+        ? "waits"
+        : "starts";
     default:
       return "runs";
   }

@@ -149,6 +149,10 @@
   border-left: 6px solid var(--must);
   border-radius: var(--r-card);
 }
+/* Off the rim, where rounding would hide the one pixel of an edge. */
+.must [data-must] {
+  scroll-margin: 4px;
+}
 .must-end {
   position: absolute;
   inset: auto 0 0;

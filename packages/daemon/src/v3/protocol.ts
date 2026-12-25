@@ -87,6 +87,9 @@ import { Schema } from "effect";
  * policy with `localNetwork: "direct"`, so it says nothing to an older Worker.
  */
 export const V3_PROTOCOL = "4.20.0";
+
+/** What a machine answers to a stop of a Job that it does not know. kitshn reads it, so the words stay as they are. */
+export const noSuchJob = (jobId: string) => `no Job ${jobId} runs on this machine`;
 /** The `installation` of a machine that joined before its daemon named one. */
 export const FIRST_INSTALLATION = "first";
 /**

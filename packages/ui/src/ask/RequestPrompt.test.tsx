@@ -112,7 +112,7 @@ it("shows a line of a kind that it does not know first, and promises no Undo", (
   unmount();
   // The same for an Undo and an access that it cannot read.
   show({ lines: [], undo: { within: 60 }, access: "sometimes" });
-  expect(screen.getByText("kitshn does not know if this can be undone.")).toBeTruthy();
+  expect(document.body.textContent).toContain("kitshn does not know if this can be undone.");
   expect(screen.getByText("Access time not stated")).toBeTruthy();
 });
 
