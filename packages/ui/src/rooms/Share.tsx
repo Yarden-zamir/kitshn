@@ -880,7 +880,12 @@ export function WireInfo({
         {nameOf(graph, wire.who)} · {wire.level}
       </strong>
       {/* The next line says what it needs. */}
-      <p>{conditions(graph, source?.requirements ? { ...wire, asks: null, needsPasskey: false } : wire)}</p>
+      <p>
+        {conditions(
+          graph,
+          source?.requirements ? { ...wire, asks: null, needsPasskey: false, requirements: undefined } : wire,
+        )}
+      </p>
       {source && identity && (
         <p>
           {describeRequirements(

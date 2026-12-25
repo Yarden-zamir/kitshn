@@ -10,7 +10,6 @@ import {
   type RoomId,
   type CardId,
   type Wire,
-  type WireRequirement,
   type Target,
   type AskId,
 } from "@kitshn/core/client";
@@ -55,14 +54,16 @@ export const lifetime = (endsAt: number | null) =>
 export function conditions(
   graph: Graph,
   wire: Pick<Lookup["wires"][number], "ops" | "asks" | "endsAt" | "needsPasskey"> &
-    Partial<Pick<Wire, "self">> & { readonly requirements?: readonly WireRequirement[] | undefined },
+    Partial<Pick<Wire, "self">> & {
+      readonly requirements?: Lookup["wires"][number]["requirements"] | undefined;
+    },
 ) {
   // `asks` names only the first of several.
   const all = (wire.requirements ?? []).flatMap((row) => (row.kind === "approval" ? [row.memberId] : []));
   return [
     wire.ops?.join(", "),
     all.length > 1
-      ? "Approval by " + approverList(all, (id) => nameOf(graph, id))
+      ? "Approval by " + approverList(all as MemberId[], (id) => nameOf(graph, id))
       : wire.asks && "Approval by " + approverText(nameOf(graph, wire.asks), wire.self),
     wire.needsPasskey && "Passkey",
     lifetime(wire.endsAt),
