@@ -124,6 +124,8 @@ it("requires observed content MFA duration before issuing identity passkey inter
       ["24h", "24h", true],
       ["24h", "15m", true],
     ] as const) {
+      // Each round is an installation that never looked.
+      storage.sql.exec("DELETE FROM meta WHERE key='machine-access-observation'");
       const proof = new MachineAccess(
         storage.sql,
         async () => [

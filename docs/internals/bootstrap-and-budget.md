@@ -45,7 +45,7 @@ The idle model charges a cold start for each of five machines renewing every min
 - **budget/schema-probe** A lookup in `sqlite_master` scans every table, index and trigger. On a normal wake, the installation prepares queries against required tables and uses `EXPLAIN` to check identity triggers without changing them. Only migrations need the catalog scan. See the [schema wake tests](../../packages/edge/test/v3-db.test.ts).
 - **budget/socket-quiet** The Worker discards `link-audit` and `card-status` frames (K-1108). The daemon omits both to avoid waking the Durable Object and drops the link audit event (K-1610). See the [daemon WebSocket test](../../packages/daemon/src/v3/connect.test.ts).
 
-- **budget/passkey-observation** The proof of passkey logins survives a cold start in one row of `meta`. A change of it goes there at once. Its time alone goes there at most twice a minute, for all machines and hosts together. So it costs at most 2,880 of the 100,000 rows a day, and nothing without a card that needs it. The alternative was a mark "proof follows" in the policy: it costs no row, but the daemon would have to let logins go on that nobody can prove at that moment.
+- **budget/passkey-observation** The proof of passkey logins survives a cold start in one row of `meta`. A change of it goes there at once. Its time alone goes there at most twice a minute, for all machines and hosts together. So it costs at most 2,880 of the 100,000 rows a day, and nothing without a card that needs it. The alternative was a mark "proof follows" in the policy: it costs no row, but the daemon would have to let logins go on that nobody can prove at that moment. See the [test](../../packages/edge/test/v3-read-budget.test.ts).
 
 ### Retention and upgrades
 

@@ -339,9 +339,6 @@ function pathEvidence(entries: readonly unknown[], previous: ReadonlySet<string>
   return { paths, scoped };
 }
 
-const fresh = (observedAt: number, now: number) =>
-  Math.floor(observedAt / 1000) * 1000 + LEASE_MS > now + 15000;
-
 /** Refresh on policy pushes. Never block delivery of a revocation on the provider. */
 export class MachineAccess {
   private pathAudiences: Set<string>;
@@ -380,12 +377,13 @@ export class MachineAccess {
 
   /**
    * Before a policy or a login is built. Without the saved observation, the first policy after a cold start has no proof,
-   * and each machine ends the logins that need it.
+   * and each machine ends the logins that need it. An old one, or one from later than now, counts as little as in a warm
+   * kernel (`current`, `refresh`).
    */
   private look(now: number) {
     const saved = !this.restored && this.observed === undefined ? this.last() : null;
     this.restored = true;
-    if (saved && saved.observedAt <= now && fresh(saved.observedAt, now)) {
+    if (saved) {
       this.observedAt = saved.observedAt;
       this.observed = saved.digest;
       this.proofs = new Map(saved.proofs);
@@ -468,7 +466,7 @@ export class MachineAccess {
   /** Passkey timestamps use whole seconds. A snapshot built inside the final
    * fifteen seconds omits evidence and needs a follow-up after the provider read. */
   current(now: number) {
-    return this.observed !== undefined && fresh(this.observedAt, now);
+    return this.observed !== undefined && Math.floor(this.observedAt / 1000) * 1000 + LEASE_MS > now + 15000;
   }
 
   /** After a cold start it can be the saved one. A renewal needs a fresh listing all the same (`extend`). */
