@@ -8,6 +8,7 @@ import { Tag } from "../primitives/Tag.tsx";
 import { approvalText, type ActionApproval } from "./actions.ts";
 import { memberName } from "./face.ts";
 
+/** What a run or a stop says to people, with the Ask link when it waits on one. */
 export interface Outcome {
   readonly text: string;
   readonly askId: string | null;

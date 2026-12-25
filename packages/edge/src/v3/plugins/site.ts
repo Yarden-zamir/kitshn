@@ -470,7 +470,11 @@ export function sitePlugin(config: SiteConfig): Plugin {
           if (again !== undefined && runsNow(cardId, again)) return { changeId: NO_CHANGE };
           const request = basis?.kind === "request" ? basis.id : undefined;
           const granted = () =>
-            withGrants(cardId, input.active ?? storedOf(cardId), memberId, undefined, { request, again });
+            withGrants(cardId, input.active ?? storedOf(cardId), memberId, undefined, {
+              request,
+              again,
+              now: context.now,
+            });
           const active = granted();
           const changeId = await config.configure(input.cardId, active, context.caller.memberId, (commit) => {
             if (!context.authorizeSiteCommit) throw new PluginError("refused", "Missing Site authorization.");

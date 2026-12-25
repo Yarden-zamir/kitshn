@@ -63,17 +63,31 @@ const webhookNeeds = (webhook: InboundConfig): Requirement[] => {
 const cronsOf = (active: ActiveConfig, hook: string) =>
   Object.values(active.crons ?? {}).filter((cron) => cron.hook === hook);
 
+/** An entry as somebody wrote it, without what kitshn adds. */
+export function ownPart<E extends HookConfig | InboundConfig>(entry: E): Omit<E, Stamped> {
+  const own: Record<string, unknown> = { ...entry };
+  for (const key of STAMPED) delete own[key];
+  return own as Omit<E, Stamped>;
+}
+const STAMPED = ["grantedBy", "approval", "since"] as const;
+type Stamped = (typeof STAMPED)[number];
+/** One that rests on approvals and stays the same keeps them, whoever sends it. null: it is another one. */
+export function keptOf(old: SiteEntry | undefined, entry: SiteEntry) {
+  const { grantedBy, approval } = old?.config ?? {};
+  return approval !== undefined && grantedBy !== undefined && old!.same === entry.same
+    ? { grantedBy, approval }
+    : null;
+}
 /** The hooks and webhooks of a Site, by their name among what runs by itself. */
 export function siteEntries(active: ActiveConfig | null): ReadonlyMap<string, SiteEntry> {
-  const own = ({ grantedBy: _by, approval: _request, ...rest }: HookConfig | InboundConfig) => rest;
   return new Map<string, SiteEntry>([
     ...Object.entries(active?.hooks ?? {}).map(([name, config]) => {
       const starts = cronsOf(active!, name).map((cron) => canonicalJson(cron));
-      const same = canonicalJson([own(config), starts.sort()]);
+      const same = canonicalJson([ownPart(config), starts.sort()]);
       return [hookName(name), { kind: "hook", name, config, needs: hookNeeds(config), same }] as const;
     }),
     ...Object.entries(active?.inbound ?? {}).map(([name, config]) => {
-      const same = canonicalJson(own(config));
+      const same = canonicalJson(ownPart(config));
       return [
         webhookName(name),
         { kind: "webhook", name, config, needs: webhookNeeds(config), same },
@@ -86,8 +100,11 @@ export function siteEntries(active: ActiveConfig | null): ReadonlyMap<string, Si
 export function withoutApprovals(active: ActiveConfig): ActiveConfig {
   const strip = <E extends HookConfig | InboundConfig>(all: Readonly<Record<string, E>>) =>
     Object.fromEntries(
-      Object.entries(all).map(([name, { approval: _request, ...rest }]) => [name, rest]),
-    ) as Record<string, E>;
+      Object.entries(all).map(([name, entry]) => {
+        const { grantedBy } = entry;
+        return [name, { ...ownPart(entry), ...(grantedBy === undefined ? {} : { grantedBy }) }];
+      }),
+    ) as unknown as Record<string, E>;
   return {
     ...active,
     ...(active.hooks && { hooks: strip(active.hooks) }),
@@ -203,8 +220,12 @@ function hookLines(
       ? said``
       : said` With it goes who sent it: their name and their groups.`;
   const crons = cronsOf(active, name);
+  const answers = target.kind === "card" ? names.card(target.cardId) : said`that address`;
   return [
     line.decides(said`${who} can send this: the hook "${name}" sends data to ${where}.`.text),
+    ...(config.delivery === "queue"
+      ? []
+      : [line.decides(said`Whoever sends "${name}" reads the answer of ${answers}.`.text)]),
     ...(crons.length === 0
       ? []
       : [

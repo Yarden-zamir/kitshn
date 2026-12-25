@@ -242,6 +242,8 @@ export const HookConfigSchema = Schema.Struct({
   grantedBy: Schema.optionalKey(Schema.String),
   /** The request whose approvals it rests on, for what that Member does not hold alone. kitshn writes it. */
   approval: Schema.optionalKey(Schema.String),
+  /** When somebody started it alone after approvals. A call that waits since before is not sent. kitshn writes it. */
+  since: Schema.optionalKey(Schema.Number),
 });
 export type HookConfig = typeof HookConfigSchema.Type;
 
@@ -1417,7 +1419,7 @@ export interface HookDispatch {
 export type HookResolution = {
   /** The Site runs on a machine, so its pages hear of the call there (`hookChanged`). */
   readonly onMachine?: true;
-  /** When several people approved the hook. A call that waits since before is not sent. */
+  /** When the hook began to work as it does now. A call that waits since before is not sent. */
   readonly since?: number;
 } & (
   | {
@@ -1440,7 +1442,7 @@ export type HookResolution = {
        * waits without spending attempts.
        */
       readonly held?: {
-        readonly targetCard: string;
+        readonly targetCard: string | null;
         readonly targetPlace: string | null;
         readonly turnstileSecret: string | null;
       };

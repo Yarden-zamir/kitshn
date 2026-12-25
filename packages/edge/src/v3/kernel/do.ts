@@ -4463,10 +4463,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       hook,
       withTurnstile,
     );
+    const since = request === undefined ? activeConfigOf(site)?.hooks?.[hook]?.since : closedAt(sql, request);
     return {
       ...resolution,
       ...(site !== null && machinePlace(site) !== null && { onMachine: true as const }),
-      ...(request !== undefined && { since: closedAt(sql, request) }),
+      ...(since !== undefined && { since }),
     };
   }
 

@@ -17,7 +17,15 @@ import {
   inboundStore,
   type ActiveConfig,
 } from "@kitshn/core/active-site";
-import { entryCovers, hookName, siteEntries, webhookName, type SiteEntry } from "../kernel/site-standing.ts";
+import {
+  entryCovers,
+  hookName,
+  keptOf,
+  ownPart,
+  siteEntries,
+  webhookName,
+  type SiteEntry,
+} from "../kernel/site-standing.ts";
 import { PluginError, type CardReader, type Need } from "./contract.ts";
 /**
  * What configuring needs besides `control` on the site: `use` on every card that a hook calls and on the card of every
@@ -92,14 +100,6 @@ export function refuseBorrowedHookGrants(
   }
 }
 
-/** One that rests on approvals and stays the same keeps them, whoever sends it. null: it is another one. */
-function keptOf(old: SiteEntry | undefined, entry: SiteEntry) {
-  const { grantedBy, approval } = old?.config ?? {};
-  return approval !== undefined && grantedBy !== undefined && old!.same === entry.same
-    ? { grantedBy, approval }
-    : null;
-}
-
 /** How a write of the config rests on several people. */
 export interface OnApprovals {
   /** The request that they approved. What the caller does not hold alone then rests on it. */
@@ -108,10 +108,14 @@ export interface OnApprovals {
   readonly rests?: Map<string, readonly Requirement[]>;
   /** Only this one starts again (`hookName`). Everything else stays as it is, also whose access it uses. */
   readonly again?: string | undefined;
-  /** What a refusal says besides, such as what to do instead. */
-  readonly instead?: string | undefined;
+  /** What a refusal says besides, such as what to do instead. Only a refusal asks for it. */
+  readonly instead?: (lacks: Requirement) => string;
+  /** The time of the write. */
+  readonly now?: number;
 }
 
+const sinceOf = (old: SiteEntry | undefined) =>
+  old !== undefined && "since" in old.config ? old.config.since : undefined;
 export function siteGrants(config: { readonly cards: CardReader; readonly graph: () => Graph }) {
   /**
    * The checks that the schema cannot make: each target card and store exists (and is no site-to-itself loop), then
@@ -123,7 +127,7 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
     active: ActiveConfig,
     memberId: MemberId,
     snapshot?: Graph,
-    { request, rests, again, instead = "" }: OnApprovals = {},
+    { request, rests, again, instead = () => "", now: at = Date.now() }: OnApprovals = {},
   ): ActiveConfig {
     const graph = () => (snapshot ??= config.graph());
     const before = siteEntries(activeConfigOf(graph().cards.get(cardId)));
@@ -135,10 +139,16 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
       if (kept) return kept;
       const now = Date.now();
       const lacks = entry.needs.filter((need) => !entryCovers(graph(), memberId, [need], now));
-      if (lacks.length === 0) return { grantedBy: memberId };
+      // What waited for it on approvals does not go out because one person starts it alone.
+      const since = old?.config.approval === undefined ? sinceOf(old) : at;
+      const alone = {
+        grantedBy: memberId,
+        ...(since === undefined || entry.kind !== "hook" ? {} : { since }),
+      };
+      if (lacks.length === 0) return alone;
       rests?.set(key, lacks);
       if (request === undefined && !rests) refuse(lacks[0]!);
-      return { grantedBy: memberId, ...(request === undefined ? {} : { approval: request }) };
+      return request === undefined ? alone : { grantedBy: memberId, approval: request };
     };
     const isStore = (storeId: string) => config.cards.get(storeId as CardId) !== null;
     const ops: Record<string, NonNullable<ActiveConfig["ops"]>[string]> = {};
@@ -174,9 +184,16 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
           "invalid",
           `The inbound webhook ${name} writes a kv key, so the site turns on kv.`,
         );
-      const { approval: _sent, ...own } = each;
-      // The request of one person asked for the key already.
-      inbound[name] = { ...own, ...grantOf(key, () => undefined) };
+      // One person's request asked for the key already, as before. One on approvals would stop, and nobody would hear it.
+      const grant = grantOf(key, (lacks) => {
+        if (before.get(key)?.config.approval === undefined) return;
+        const what = `permission to read ${lacks.op!.slice("secrets.read.".length)} of ${lacks.targetId}`;
+        throw new PluginError(
+          "refused",
+          `Webhook ${name} needs ${what} without an Ask or passkey.${instead(lacks)}`,
+        );
+      });
+      inbound[name] = { ...ownPart(each), ...grant };
     }
     for (const recipient of active.notify?.recipients ?? [])
       if (!graph().members.has(recipient as MemberId))
@@ -200,9 +217,12 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
     cardId: CardId,
     given: NonNullable<ActiveConfig["hooks"]>,
     graph: Graph,
-    grantOf: (key: string, refuse: (lacks: Requirement) => void) => { grantedBy: string; approval?: string },
+    grantOf: (
+      key: string,
+      refuse: (lacks: Requirement) => void,
+    ) => { grantedBy: string; approval?: string; since?: number },
     again: string | undefined,
-    instead: string,
+    instead: (lacks: Requirement) => string,
   ): NonNullable<ActiveConfig["hooks"]> {
     const hooks: Record<string, (typeof given)[string]> = {};
     for (const [name, hook] of Object.entries(given)) {
@@ -225,15 +245,18 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
         if (!graph.cards.has(ref.storeId as CardId))
           throw new PluginError("invalid", `The hook ${name} reads ${ref.storeId}, which is no card.`);
       }
-      const { approval: _sent, ...own } = hook;
-      const grant = grantOf(key, ({ op, targetId }) => {
+      const grant = grantOf(key, (lacks) => {
+        const { op, targetId } = lacks;
         const what =
           op === HOOK_TARGET_OP
             ? `use for site.hook on ${targetId}`
             : `permission to read ${op!.slice("secrets.read.".length)} of ${targetId}`;
-        throw new PluginError("refused", `Hook ${name} needs ${what} without an Ask or passkey.${instead}`);
+        throw new PluginError(
+          "refused",
+          `Hook ${name} needs ${what} without an Ask or passkey.${instead(lacks)}`,
+        );
       });
-      hooks[name] = { ...own, ...grant };
+      hooks[name] = { ...ownPart(hook), ...grant };
     }
     return hooks;
   }

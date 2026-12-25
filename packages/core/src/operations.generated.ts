@@ -1531,6 +1531,7 @@ export type AdapterOperations = {
               readonly level?: "use" | "control";
               readonly grantedBy?: string;
               readonly approval?: string;
+              readonly since?: number;
             };
           };
           readonly collections?: {
@@ -1667,6 +1668,7 @@ export type AdapterOperations = {
               readonly level?: "use" | "control";
               readonly grantedBy?: string;
               readonly approval?: string;
+              readonly since?: number;
             };
           };
           readonly collections?: {
@@ -1803,6 +1805,7 @@ export type AdapterOperations = {
               readonly level?: "use" | "control";
               readonly grantedBy?: string;
               readonly approval?: string;
+              readonly since?: number;
             };
           };
           readonly collections?: {
@@ -2131,6 +2134,7 @@ export type AdapterOperations = {
             readonly level?: "use" | "control";
             readonly grantedBy?: string;
             readonly approval?: string;
+            readonly since?: number;
           };
         };
         readonly collections?: {

@@ -542,11 +542,11 @@ export function releasePlugin(
     const lan = placeId !== PLACE_EDGE_ID && workloadIngress(graph, { ...card, placeId }) === "lan";
     config.validateHostnames?.(card.id, hostnames, undefined, lan, viewer, placeId === PLACE_EDGE_ID);
   }
-  /** Without combined approvals, no request could give it either. */
-  const hooksFirst = () =>
-    config.combined?.()
-      ? " A deploy brings no new or changed hook on approvals yet. Run site.configure with it first, which asks the people who can approve it. Then deploy again."
-      : undefined;
+  /** What to do about a hook that this caller may not set up alone, if several people can approve it for them. */
+  const hooksFirst = (memberId: MemberId) => (lacks: Requirement) =>
+    config.combined?.()?.readers(memberId, [lacks])
+      ? " A deploy brings no new or changed one on approvals yet. Run site.configure with it first, which asks the people who can approve it. Then deploy again."
+      : "";
   const grants = siteGrants({
     cards: sqlCards(sql),
     graph: () => loadGraph(sql),
@@ -958,7 +958,7 @@ export function releasePlugin(
           op: n.op ?? "site.configure",
         })),
       );
-      grants(cardId, manifest.active, caller.memberId, graph, { instead: hooksFirst() });
+      grants(cardId, manifest.active, caller.memberId, graph, { instead: hooksFirst(caller.memberId) });
     }
     if (caller.preview && requirements.some((n) => n.level === "control" && n.targetId !== cardId)) changed();
     const before = snapshot(graph, card);
@@ -1235,7 +1235,9 @@ export function releasePlugin(
     const begin = (combinedId: string | null = null) => {
       const fresh = getCard(caller, cardId);
       if (manifest.active?.hooks)
-        grants(cardId, manifest.active, caller.memberId, fresh.graph, { instead: hooksFirst() });
+        grants(cardId, manifest.active, caller.memberId, fresh.graph, {
+          instead: hooksFirst(caller.memberId),
+        });
       if (snapshot(fresh.graph, fresh.card) !== before) changed();
       const at = Date.now();
       if (combinedId) plan.combinedId = combinedId;
@@ -1364,7 +1366,9 @@ export function releasePlugin(
         card: fresh.card,
         active:
           manifest.active &&
-          grants(card.id, manifest.active, caller.memberId, fresh.graph, { instead: hooksFirst() }),
+          grants(card.id, manifest.active, caller.memberId, fresh.graph, {
+            instead: hooksFirst(caller.memberId),
+          }),
       };
     };
     let socket: string | null = null;

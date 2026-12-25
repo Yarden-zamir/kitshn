@@ -162,7 +162,7 @@ const events = Object.entries(BUILT_IN_EVENTS);
 const { type: _type, data: _data, ...envelope } = EventEnvelopeSchema.fields;
 // The kernel stamps authority and webhook nonces after it accepts a recipe.
 const { grantedBy: _by, webhookNonce: _nonce, ...actionFields } = RecipeAction.fields;
-function authored({ grantedBy: _stamp, ...fields }: Schema.Struct.Fields) {
+function authored({ grantedBy: _by, approval: _request, since: _at, ...fields }: Schema.Struct.Fields) {
   return Schema.optionalKey(Schema.Record(Schema.String, Schema.Struct(fields)));
 }
 const recipes = Object.entries({

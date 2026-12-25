@@ -46,6 +46,7 @@ import {
   type RateLimit,
   type UploadsConfig,
 } from "@kitshn/core/active-site";
+import { hookName, keptOf, siteEntries, webhookName } from "../kernel/site-standing.ts";
 import { differenceOf, part, stays, type Kind, type Part } from "./entry-shows.ts";
 
 const WHO = {
@@ -160,6 +161,7 @@ const hooks: Kind<HookConfig> = {
     grantedBy: [works()],
     // The page of the request says it (`entryLines`).
     approval: [],
+    since: [],
   },
 };
 
@@ -536,17 +538,29 @@ const FEATURES: { readonly [K in keyof ActiveConfig]-?: Feature<K> } = {
         },
 };
 
-/** The features as kitshn stores them (`siteGrants`): each entry with whoever sends the call. */
-const stored = (active: ActiveConfig, by: string): ActiveConfig => {
-  const stamped = <E extends object>(entries: Readonly<Record<string, E>>) =>
-    Object.fromEntries(Object.entries(entries).map(([name, each]) => [name, { ...each, grantedBy: by }]));
+/** The features as kitshn stores them (`siteGrants`): each entry with whoever sends the call, or as it was. */
+function stored(before: ActiveConfig, active: ActiveConfig, by: string): ActiveConfig {
+  const [was, is] = [siteEntries(before), siteEntries(active)];
+  const stamped = <E extends object>(entries: Readonly<Record<string, E>>, key: (name: string) => string) =>
+    Object.fromEntries(
+      Object.entries(entries).map(([name, each]) => {
+        const entry = is.get(key(name));
+        return [name, { ...each, grantedBy: by, ...(entry && keptOf(was.get(key(name)), entry)) }];
+      }),
+    );
   return {
     ...active,
-    ...(active.hooks && { hooks: stamped(active.hooks) }),
-    ...(active.ops && { ops: stamped(active.ops) }),
-    ...(active.inbound && { inbound: stamped(active.inbound) }),
+    ...(active.hooks && { hooks: stamped(active.hooks, hookName) }),
+    ...(active.ops && { ops: stamped(active.ops, String) }),
+    ...(active.inbound && { inbound: stamped(active.inbound, webhookName) }),
   };
-};
+}
+function changesOf(before: ActiveConfig, after: ActiveConfig, names: AskNames) {
+  const all = (Object.keys(FEATURES) as (keyof ActiveConfig)[]).map((key) =>
+    (FEATURES[key] as Feature<never>)(before[key] as never, after[key] as never, names),
+  );
+  return { lines: all.flatMap(({ lines }) => [...lines]), same: all.flatMap(({ same }) => [...same]) };
+}
 /** What a call changes about the features of a Site. `undefined`: it names none, so all of them stay. */
 export function featureChanges(
   active: ActiveConfig | undefined,
@@ -554,11 +568,8 @@ export function featureChanges(
   names: AskNames,
 ): FeatureChange {
   const before = names.features(cardId);
-  const after = active === undefined ? before : stored(active, names.caller());
-  const all = (Object.keys(FEATURES) as (keyof ActiveConfig)[]).map((key) =>
-    (FEATURES[key] as Feature<never>)(before[key] as never, after[key] as never, names),
-  );
-  const lines = all.flatMap(({ lines }) => lines);
+  const after = active === undefined ? before : stored(before, active, names.caller());
+  const { lines, same } = changesOf(before, after, names);
   if (after.uploads?.enabled === true) {
     const { maxTotalBytes } = after.uploads;
     const { create } = uploadRulesOf(after.uploads);
@@ -569,7 +580,7 @@ export function featureChanges(
     lines.push(line.decides(MACHINE_VISITORS));
   return {
     lines: lines.length === 0 ? [] : [...lines, ...openApp(cardId, names)],
-    same: all.flatMap(({ same }) => same),
+    same,
   };
 }
 /** The call names the whole set of features (`site.configure`). */
@@ -585,18 +596,17 @@ export const siteFeatures = parts((active: ActiveConfig | undefined, input: unkn
 /** A hook or webhook once more, as whoever set it up wrote it. */
 export const hookAgain = parts((key: string | undefined, input: unknown, names) => {
   if (key === undefined) return [];
-  const { hooks: all = {}, inbound: calls = {} } = names.features(targetOf(input));
+  const { hooks: all = {}, inbound: calls = {}, crons = {} } = names.features(targetOf(input));
   const [kind, name = ""] = key.split(":");
-  const [hook, webhook] = [
-    kind === "hook" ? all[name] : undefined,
-    kind === "webhook" ? calls[name] : undefined,
-  ];
-  const what = hook
-    ? hooks.line(name, hook, names)
-    : webhook
-      ? inbound.line(name, webhook, names)
-      : said`Nothing of the app has this name: ${key}`;
-  return [deciding(said`Starts this once more`), deciding(what)];
+  const only = <E>(entries: Readonly<Record<string, E>>, of: string): Readonly<Record<string, E>> =>
+    kind === of && Object.hasOwn(entries, name) ? { [name]: entries[name]! } : {};
+  const [hook, webhook] = [only(all, "hook"), only(calls, "webhook")];
+  const own = Object.entries(crons).filter(([, cron]) => Object.hasOwn(hook, cron.hook));
+  const active = { hooks: hook, inbound: webhook, crons: Object.fromEntries(own) };
+  const { lines } = changesOf({}, stored({}, active, names.caller()), names);
+  return lines.length === 0
+    ? [deciding(said`Nothing of the app has this name: ${key}`)]
+    : [deciding(said`Starts this once more`), ...lines];
 });
 
 const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
