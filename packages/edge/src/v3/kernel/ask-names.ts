@@ -200,7 +200,7 @@ export function askNames(
   const basis: Readonly<Record<string, (id: string, other: string, last: string) => unknown>> = {
     storedActions: (id) => {
       const found = card(id);
-      return found && [actionsOf(found), definerHolds(graph, found, now)];
+      return found && [actionsOf(found), definerHolds(sql, graph, found, now)];
     },
     // The page may not say it to everybody, and the call still depends on it.
     // A removal and a stop leave the same words behind as no version at all.
@@ -362,7 +362,7 @@ function plainNames(
         actions as Readonly<Record<string, RecipeAction>>,
         caller,
         actionsOf(card),
-        definerHolds(graph, card, now),
+        definerHolds(sql, graph, card, now),
       );
       return after as Readonly<Record<string, A>>;
     },

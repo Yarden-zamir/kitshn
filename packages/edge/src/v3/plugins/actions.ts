@@ -6,6 +6,8 @@
 import {
   capabilityConfig,
   EVERYONE_MEMBER_ID,
+  machinePlace,
+  type Requirement,
   type CardId,
   type Graph,
   type MemberId,
@@ -21,15 +23,23 @@ import {
   checkActions,
   newWebhookNonce,
   stampActions,
+  changedActions,
   definerHolds,
   type Actions,
   type ScheduleView,
 } from "../kernel/schedules.ts";
 import type { ReservedTargets } from "../kernel/http-action.ts";
+import { inputsOf } from "../kernel/ask-names.ts";
+import { nameOf } from "../kernel/graph.ts";
+import { standingPage } from "../kernel/standing-page.ts";
+import { standsFor } from "../kernel/standing.ts";
 import { addedAction, allActions } from "./action-shows.ts";
 import { CardIdSchema, PluginError, callOp, onCard, type Plugin } from "./contract.ts";
 
 export interface ActionsPluginConfig {
+  readonly sql: SqlStorage;
+  /** The user of kitshn on a machine, or null. */
+  readonly userOf: (placeId: CardId) => string | null;
   readonly graph: () => Graph;
   /** The hosts and zones of kitshn itself, which no `http` Action calls. */
   readonly reservedTargets: () => ReservedTargets;
@@ -68,6 +78,7 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
     { cardId, actions, append }: { cardId: CardId; actions?: Actions | null; append?: Actions },
     caller: Parameters<typeof checkActions>[1],
     now: number,
+    lacks?: Requirement[],
   ) => {
     const graph = config.graph();
     const card = graph.cards.get(cardId);
@@ -85,8 +96,14 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
         throw new PluginError("invalid", "Check existing Actions and the 20 Action limit.");
       all = next;
     }
-    checkActions(graph, caller, card, append ?? actions ?? {}, now, config.reservedTargets());
+    checkActions(graph, caller, card, append ?? actions ?? {}, now, config.reservedTargets(), lacks);
     return { graph, card, all };
+  };
+  /** The approvals of this write keep the Actions running that it added or changed. */
+  const stands = (request: string | undefined, actions: Actions) => {
+    if (request === undefined) return;
+    const names = Object.keys(actions).filter((name) => actions[name]!.approval === request);
+    if (names.length > 0) standsFor(config.sql, request, names);
   };
   return {
     kind: "actions",
@@ -110,27 +127,72 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
         ask: { text: "set the Actions of {card}" },
         shows: { cardId: TARGET, actions: allActions, append: addedAction },
         after: BY_CALL,
-        // The caller must hold what an Action runs with, and no approval lends that. `run` knows their passkey.
+        // The caller must hold what an Action runs with, and one approval does not lend that. `run` knows their passkey.
         beforeAsk: (input, memberId) => void checked(input, { memberId, passkey: true }, Date.now()),
+        several: {
+          find: () => Promise.resolve({}),
+          pageFor(input, { memberId }) {
+            const card = config.graph().cards.get(input.cardId);
+            if (card === undefined) return null;
+            const needs: Requirement[] = [];
+            const caller = { memberId, passkey: false };
+            const check = () => void checked(input, caller, Date.now(), []);
+            try {
+              checked(input, caller, Date.now(), needs);
+            } catch {
+              // `check` says it, before anybody is asked.
+            }
+            const changed = changedActions(config.sql, config.graph(), card, input, memberId);
+            const placeId = machinePlace(card);
+            const lines = inputsOf(
+              { shows: { cardId: TARGET, actions: allActions, append: addedAction } },
+              input,
+            );
+            return {
+              ...standingPage(config.sql, card, placeId, changed, {
+                user: placeId === null ? null : config.userOf(placeId),
+                who: nameOf(config.graph(), memberId),
+                lines,
+              }),
+              needs,
+              check,
+            };
+          },
+        },
         async run(context, input) {
-          const { memberId, preview } = context.caller;
+          const { memberId, preview, basis } = context.caller;
+          const request = basis?.kind === "request" ? basis.id : undefined;
           // A scheduled run acts as `grantedBy`, so it must name one person or machine.
           if (memberId === EVERYONE_MEMBER_ID)
             throw new PluginError("refused", "Only a signed-in Member defines Actions.");
           if (preview) throw new PluginError("refused", "A pull request run defines no Actions.");
           const actions = input.append ?? input.actions ?? {};
           const caller = { memberId, passkey: context.caller.passkey ?? false, preview };
-          const { graph, card, all } = checked(input, caller, context.now);
+          // The gate compared what the caller lacks with what everybody approved, in this turn.
+          const { graph, card, all } = checked(
+            input,
+            caller,
+            context.now,
+            request === undefined ? undefined : [],
+          );
           if (input.append !== undefined) {
             // Read through the graph and commit synchronously before yielding. Preserve even blocked
             // schedules and their original authority. A name collision must never replace a definition.
-            const next = { ...all, ...stampActions(actions, memberId, {}, () => false) };
+            const next = { ...all, ...stampActions(actions, memberId, {}, () => false, request) };
+            stands(request, next);
             return { changeId: await config.configure(card.id, next, memberId) };
           }
           const stamped =
             Object.keys(actions).length === 0
               ? null
-              : stampActions(actions, memberId, actionsOf(card), definerHolds(graph, card, context.now));
+              : stampActions(
+                  actions,
+                  memberId,
+                  actionsOf(card),
+                  definerHolds(config.sql, graph, card, context.now),
+                  request,
+                );
+          stands(request, stamped ?? {});
           return { changeId: await config.configure(card.id, stamped, memberId) };
         },
       }),

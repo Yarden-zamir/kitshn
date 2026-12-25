@@ -5,6 +5,7 @@ import type { Identity } from "../requests/planning.ts";
 import type { AskSpec, Classified } from "./asks.ts";
 import type { Caller } from "./op.ts";
 import type { Run } from "./run-restarts.ts";
+import type { StandingEnd } from "./standing.ts";
 
 type LocalName = (typeof mapOperations)[number];
 export type DeployName = (typeof deployOperations)[number];
@@ -51,6 +52,10 @@ export type Projection = {
   from?: string;
   /** kitshn closed what ran on that look. */
   ended?: true;
+  /** The Actions that run by themselves on its approvals, and how one of them ended (standing.ts). */
+  stands?: readonly { readonly name: string; readonly ended?: StandingEnd }[];
+  /** How all of them ended. */
+  standsUntil?: StandingEnd;
 };
 export const isDeploy = (name: string) => deployOperations.some((op) => op === name);
 /** Sharing and the verification settings have a review of their own. This kernel keeps every other request. */

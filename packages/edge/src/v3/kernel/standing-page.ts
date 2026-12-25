@@ -1,0 +1,169 @@
+// What a request says before several people let an Action run by itself. They approve it once and see none of its runs,
+// so the page says what can differ at each of them.
+import {
+  addressText,
+  hiddenText,
+  keyRefsOf,
+  line,
+  said,
+  scheduleWords,
+  type AskLine,
+  type AskNames,
+  type Card,
+  type CardId,
+} from "@kitshn/core";
+import type { RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
+import { valueKeys } from "../db/store.ts";
+import { coversNothing } from "./command-page.ts";
+import type { Page } from "./service-page.ts";
+import { keyStays } from "./terminal-page.ts";
+
+export type Actions = Readonly<Record<string, RecipeAction>>;
+
+export const runsAlone = ({ schedule, trigger }: RecipeAction) =>
+  schedule !== undefined || trigger !== undefined;
+
+const TRIGGERS = {
+  login: "each time the machine starts",
+  wake: "each time the machine connects again",
+  webhook: "each time somebody calls its address",
+};
+const whenOf = ({ schedule, trigger }: RecipeAction) =>
+  [
+    ...(schedule === undefined ? [] : [scheduleWords(schedule)]),
+    ...(trigger === undefined ? [] : [TRIGGERS[trigger]]),
+  ].join(", and ");
+
+/** What nobody can know when they approve: the lines of the box "Each run can differ". */
+function differs(sql: SqlStorage, card: Card, action: RecipeAction, names: AskNames): AskLine[] {
+  const { kind, service, secrets = [], headers = {}, body = "", trigger } = action;
+  const keys = [...new Set([...Object.values(headers), body].flatMap((text) => keyRefsOf(text)))];
+  return [
+    ...(kind === "http"
+      ? keys.length === 0
+        ? []
+        : [
+            line.differs(
+              said`It sends the keys ${keys.map(({ key }) => key)}, with what they hold then.`.text,
+            ),
+          ]
+      : [
+          line.differs(
+            service === undefined
+              ? "It runs the programs and scripts as they are on the machine at that moment."
+              : "It runs the programs of the version that the app has at that moment.",
+          ),
+        ]),
+    ...secrets.map((id) => {
+      const held = [...valueKeys(sql, id)].sort();
+      const seen = held.every((key) => names.held(id, key, "app") !== undefined);
+      const now =
+        held.length === 0
+          ? said`none`
+          : seen
+            ? said`${held}`
+            : said`${held.length} that not everybody here sees`;
+      return line.differs(
+        said`It gets every key of ${names.card(id)}, also a new one, with what it holds then. Now: ${now}`
+          .text,
+      );
+    }),
+    ...(trigger === "webhook"
+      ? [
+          line.differs(
+            "Whoever has its address and token can start it, as often as they like. A call that comes while it still runs starts nothing.",
+          ),
+        ]
+      : []),
+  ];
+}
+
+/** `changed`: the Actions that this call adds or changes. The others keep what they have. */
+export function standingPage(
+  sql: SqlStorage,
+  card: Card,
+  placeId: CardId | null,
+  changed: Actions,
+  {
+    user,
+    who,
+    lines,
+  }: { readonly user: string | null; readonly who: string; readonly lines: Page["inputs"] },
+): Page & { readonly headline?: string } {
+  const alone = Object.entries(changed).filter(([, action]) => runsAlone(action));
+  const one = alone.length === 1 && Object.keys(changed).length === 1 ? alone[0]! : null;
+  const onMachine = ({ kind, service }: RecipeAction) => kind !== "http" && service === undefined;
+  const reaches = (names: AskNames) =>
+    said`It runs directly on ${names.card(placeId!)}, not in a container. It can do everything there that the user ${user ?? "of kitshn"} can.`
+      .text;
+  const stays = (names: AskNames) =>
+    Object.values(changed).some(onMachine)
+      ? [line.final(`What a run does stays done. ${keyStays(who, names.card(placeId!).text)}`)]
+      : [line.final("What a run does stays done.")];
+  const ends = line.detail(
+    "It stops running by itself with End, with a change of it, with a Pause, or when the one who set it up or somebody who approved it loses the access that it rests on. A run that goes on then ends by itself, or with Stop under Jobs.",
+  );
+  const shared = { fields: [], restartsRun: true } as const;
+  if (one === null)
+    return {
+      ...shared,
+      inputs: (names, titled, sees) => [
+        ...lines(names, titled, sees),
+        ...alone.map(([name, action]) =>
+          line.decides(
+            said`${name} runs by itself, ${whenOf(action)}, as ${who}. Nobody is asked again.`.text,
+          ),
+        ),
+        ...alone.flatMap(([name, action]) =>
+          differs(sql, card, action, names).map((each) => line.differs(said`${name}: `.text + each.text)),
+        ),
+        ...stays(names),
+        ...(alone.length > 0 ? [ends] : []),
+      ],
+    };
+  const [name, action] = one;
+  const http = action.kind === "http";
+  return {
+    ...shared,
+    headline: said`Let “${action.title || name}” run by itself`.text,
+    inputs: (names, titled, sees) => [
+      line.decides(said`It runs ${whenOf(action)}, as ${who}. Nobody is asked again.`.text),
+      line.decides(
+        http
+          ? "kitshn itself makes the call, and no machine takes part."
+          : onMachine(action)
+            ? reaches(names)
+            : said`It runs inside the app, in its service ${action.service!}.`.text,
+      ),
+      ...differs(sql, card, action, names),
+      ...stays(names),
+      ...lines(names, titled, sees).map(({ text }) => line.detail(text)),
+      ends,
+    ],
+    command: () => {
+      const row = (label: string, value: string | null | undefined) => (value ? [{ label, value }] : []);
+      return {
+        argv: http ? [action.method ?? "GET", addressText(action.url!).text] : [...action.run!],
+        ...(http ? { http: true as const } : {}),
+        service: true,
+        ...(action.schedule === undefined ? {} : { schedule: action.schedule }),
+        facts: [
+          ...row("Folder", action.cwd && JSON.stringify(action.cwd)),
+          ...row(
+            "Headers",
+            Object.keys(action.headers ?? {}).length > 0 ? hiddenText(action.headers).text : null,
+          ),
+          ...row("Body", action.body ? `a text of ${action.body.length} characters, not shown` : null),
+          ...row(
+            "When the last run still goes on",
+            action.concurrency === "replace" ? "it stops that one first" : "it skips this one",
+          ),
+          ...row("Stops after", action.timeoutMs === undefined ? null : `${action.timeoutMs / 1000} seconds`),
+        ],
+        variables: [],
+        input: "none",
+        covers: coversNothing(sql),
+      };
+    },
+  };
+}

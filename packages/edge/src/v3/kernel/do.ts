@@ -3365,6 +3365,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       nameOf: (memberId) => nameOf(loadGraph(sql), memberId),
     });
     const actions = actionsPlugin({
+      sql,
+      userOf: (placeId) => this.bridge()?.osUser(placeId) ?? null,
       graph: () => loadGraph(sql),
       reservedTargets: () => this.reservedTargets(),
       configure: (cardId, configured, memberId) => this.configureActions(cardId, configured, memberId),
@@ -4661,6 +4663,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       onOperation: (name) => this.recordOperation(name, "kitshn"),
       http: this.httpActionRuntime(),
       publish: (events) => this.publish(events),
+      holds: () => this.requestHolds(),
       dailyBackups: this.backups() === null ? null : (now) => this.dailyBackups(now),
       onHealthChange: (card, actionName, action, change, authError) =>
         this.announceActionHealth(card, actionName, action, change, authError, null, null),
@@ -6852,7 +6855,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           console.error("v3 end of a local port not reconciled", scheduleError);
         }),
       );
-    return over.length > 0;
+    const stopped = endLostStanding(sql, now, {
+      holds: (id) => on && this.sessionHolds(id, now),
+      paused: pauseModeOf(sql) !== "off",
+      named: () =>
+        new Set(
+          [...loadGraph(sql).cards.values()].flatMap((card) =>
+            Object.values(actionsOf(card)).flatMap(({ approval }) => approval ?? []),
+          ),
+        ),
+    });
+    return over.length > 0 || stopped;
   }
 
   /** Subclasses with a `SITE_DO` binding override this to delete the `SiteDO` data and R2 uploads of a card. */

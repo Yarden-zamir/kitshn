@@ -54,7 +54,8 @@ import {
   type HttpActionRuntime,
   type ReservedTargets,
 } from "./http-action.ts";
-import { OWN_SHARES } from "./passes.ts";
+import { OWN_SHARES, type Basis, type Holds } from "./passes.ts";
+import { approvalCovers, approvalStands } from "./standing.ts";
 import { unattendedGraph } from "./unattended.ts";
 
 export type Actions = Readonly<Record<string, RecipeAction>>;
@@ -162,6 +163,8 @@ export function checkActions(
   actions: Actions,
   now: number,
   reserved: ReservedTargets,
+  /** Collects what the caller lacks and several people can give, instead of refusing it. */
+  lacks?: Requirement[],
 ): void {
   const entries = Object.entries(actions);
   if (entries.length === 0) return;
@@ -187,7 +190,9 @@ export function checkActions(
     if (!isHttpAction(action)) continue;
     for (const requirement of httpActionGrants(card.id as CardId, action)) {
       const request = { caller: caller.memberId, passkey: caller.passkey, requirements: [requirement] };
-      if (evaluateRule(graph, request, now).verdict !== "run")
+      if (evaluateRule(graph, request, now).verdict === "run") continue;
+      if (lacks) lacks.push(requirement);
+      else
         throw new PluginError(
           "refused",
           `The Action ${name} sends a key of ${card.id}, so it needs ${requirement.op} there.`,
@@ -205,6 +210,10 @@ export function checkActions(
   for (const requirement of actionGrants(graph, placeId, actions)) {
     const request = { caller: caller.memberId, passkey: caller.passkey, requirements: [requirement] };
     if (evaluateRule(graph, request, now).verdict === "run") continue;
+    if (lacks) {
+      lacks.push(requirement);
+      continue;
+    }
     const host = commands.filter(([, action]) => action.service === undefined).map(([name]) => name);
     throw new PluginError(
       "refused",
@@ -215,9 +224,9 @@ export function checkActions(
   }
 }
 
-/** An Action as its definer wrote it: without the `grantedBy` and `webhookNonce` that kitshn stamps. */
+/** An Action as its definer wrote it: without the fields that kitshn stamps. */
 const definition = (action: RecipeAction) => {
-  const { grantedBy: _by, webhookNonce: _nonce, ...rest } = action;
+  const { grantedBy: _by, webhookNonce: _nonce, approval: _approval, ...rest } = action;
   return canonicalJson(rest);
 };
 
@@ -234,6 +243,8 @@ export function stampActions(
   memberId: MemberId,
   previous: Actions,
   keeps: (name: string, action: RecipeAction) => boolean,
+  /** The request that several people approved for this write, if it runs on one. */
+  approval?: string,
 ): Actions {
   return Object.fromEntries(
     Object.entries(actions).map(([name, action]) => {
@@ -246,13 +257,14 @@ export function stampActions(
         keeps(name, before)
       )
         return [name, before];
-      const { webhookNonce: _sent, ...rest } = action;
+      const { webhookNonce: _sent, approval: _other, ...rest } = action;
       const kept = before?.trigger === "webhook" ? before.webhookNonce : undefined;
       return [
         name,
         {
           ...rest,
           grantedBy: memberId,
+          ...(approval === undefined ? {} : { approval }),
           ...(action.trigger === "webhook" ? { webhookNonce: kept ?? newWebhookNonce() } : {}),
         },
       ];
@@ -273,8 +285,11 @@ function definerNeeds(graph: Graph, card: CardRef, name: string, action: RecipeA
   return [control, ...actionGrants(graph, placeId, { [name]: action })];
 }
 
-/** Whether the Member who defined an Action of `card` still holds, outright, what its runs need (`definerNeeds`). */
-export function definerHolds(graph: Graph, card: CardRef, now: number) {
+/**
+ * Whether the Member who defined an Action of `card` still holds what its runs need (`definerNeeds`): outright, or with
+ * the people who approved it.
+ */
+export function definerHolds(sql: SqlStorage, graph: Graph, card: CardRef, now: number) {
   return (name: string, action: RecipeAction): boolean => {
     const grantedBy = action.grantedBy as MemberId | undefined;
     if (
@@ -285,11 +300,31 @@ export function definerHolds(graph: Graph, card: CardRef, now: number) {
       return false;
     try {
       const requirements = definerNeeds(graph, card, name, action);
-      return evaluateRule(graph, { caller: grantedBy, passkey: false, requirements }, now).verdict === "run";
+      return (
+        evaluateRule(graph, { caller: grantedBy, passkey: false, requirements }, now).verdict === "run" ||
+        approvalStands(sql, action.approval, name)
+      );
     } catch {
       return false;
     }
   };
+}
+
+/** The Actions that a write of `actions.configure` adds or changes, as this Member would define them. */
+export function changedActions(
+  sql: SqlStorage,
+  graph: Graph,
+  card: Card,
+  {
+    actions,
+    append,
+  }: { readonly actions?: Actions | null | undefined; readonly append?: Actions | undefined },
+  memberId: MemberId,
+): Actions {
+  if (append) return append;
+  const before = actionsOf(card);
+  const after = stampActions(actions ?? {}, memberId, before, definerHolds(sql, graph, card, Date.now()));
+  return Object.fromEntries(Object.entries(after).filter(([name, action]) => action !== before[name]));
 }
 
 /** 128 random bits for the token of a webhook Action. */
@@ -538,6 +573,8 @@ export interface ScheduleDeps {
   /** Override for tests; defaults to `SCHEDULE_START_TIMEOUT_MS`. */
   readonly startTimeoutMs?: number;
   /** K-1817: starts the daily backups; null when backups are off. Answers the cards whose backup started. */
+  /** Whether the approvals of an Action hold now, asked again at the start of each run. Missing: this kitshn has none. */
+  readonly holds?: () => Promise<Holds>;
   readonly dailyBackups?: ((now: number) => Promise<readonly CardId[] | null>) | null;
   /** Announces a health change that happened without a Job (such as `skipped:unauthorized`). */
   readonly onHealthChange?: (
@@ -795,10 +832,24 @@ async function runOne(
   if (
     grantedBy === undefined ||
     grantedBy === EVERYONE_MEMBER_ID ||
-    graph.members.get(grantedBy)?.kind !== "leaf" ||
-    evaluateRule(graph, { caller: grantedBy, passkey: false, requirements }, now).verdict !== "run"
+    graph.members.get(grantedBy)?.kind !== "leaf"
   )
     return unauthorized();
+  let basis: Basis = OWN_SHARES;
+  if (evaluateRule(graph, { caller: grantedBy, passkey: false, requirements }, now).verdict !== "run") {
+    const { approval } = action;
+    if (approval === undefined || !approvalCovers(deps.sql, approval, actionName, requirements))
+      return unauthorized();
+    const holds = await deps.holds?.();
+    // The Action can change, or end, while kitshn prepares the check.
+    const fresh = unattendedGraph(deps.sql).cards.get(cardId);
+    if (!fresh || canonicalJson(actionsOf(fresh)[actionName]) !== canonicalJson(action))
+      return unauthorized();
+    if (deps.isPaused()) return { outcome: "skipped:paused" };
+    if (!approvalStands(deps.sql, approval, actionName) || holds?.(approval, Date.now()) !== true)
+      return unauthorized();
+    basis = { kind: "request", id: approval };
+  }
   // Read here, after the rule and before any wait, so a run that started meanwhile counts.
   const lastJobId = currentLastJob(deps.sql, cardId, actionName);
   const previous = lastJobId === null ? null : getJob(deps.sql, lastJobId);
@@ -828,7 +879,7 @@ async function runOne(
       runtime: deps.http,
       publish: deps.publish,
       onJob,
-      basis: OWN_SHARES,
+      basis,
     });
     return { outcome: "started", jobId: run.jobId };
   }
@@ -877,6 +928,7 @@ async function runOne(
       publish: deps.publish,
       startTimeoutMs: deps.startTimeoutMs ?? SCHEDULE_START_TIMEOUT_MS,
       onJob,
+      basis,
     });
     return { outcome: "started", jobId };
   } catch (error) {

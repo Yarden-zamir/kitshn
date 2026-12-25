@@ -1489,6 +1489,7 @@ export async function startScheduledAction(input: {
   readonly startTimeoutMs?: number;
   /** Runs with the write of the Job row, before the daemon starts it, with its id. */
   readonly onJob?: (jobId: JobId) => void;
+  readonly basis: Basis;
 }): Promise<JobId> {
   const { sql, card, action } = input;
   if (action.service !== undefined && workloadDriver(card) !== "compose")
@@ -1536,7 +1537,7 @@ export async function startScheduledAction(input: {
     ...(input.onJob === undefined ? {} : { onJob: input.onJob }),
   });
   plan.check();
-  plan.write(null, OWN_SHARES);
+  plan.write(null, input.basis);
   const started = (await plan.finish()) as { readonly jobId: JobId };
   return started.jobId;
 }
@@ -1615,7 +1616,15 @@ function dispatchAllowed(
   const name = input.name ?? input.actionName;
   if (name !== undefined && canonicalJson(actionsOf(fresh)[name]) !== canonicalJson(actionsOf(card)[name]))
     return false;
-  if (basis.kind === "request") return holds(basis.id, Date.now()) && stillCovered(sql, basis.id);
+  if (basis.kind === "request")
+    return (
+      holds(basis.id, Date.now()) &&
+      stillCovered(sql, basis.id) &&
+      // Somebody can press End while kitshn prepares the run.
+      (name === undefined ||
+        actionsOf(fresh)[name]?.approval !== basis.id ||
+        approvalStands(sql, basis.id, name))
+    );
   const approved = basis.kind === "ask";
   const verdict = evaluateRule(
     graph,

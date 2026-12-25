@@ -363,6 +363,19 @@ interface OpBase<I extends Schema.Top> {
     find(input: I["Type"], parts: boolean): Promise<Found>;
     /** What takes the place of the lines of an ordinary request. */
     readonly page?: import("../kernel/service-page.ts").Page;
+    /**
+     * The same for a page that depends on the caller. `needs`: what they lack besides `requires`, which the approvals
+     * give too. `check`: `beforeAsk` for them.
+     */
+    pageFor?(
+      input: I["Type"],
+      caller: PluginCaller,
+    ):
+      | (import("../kernel/service-page.ts").Page & {
+          readonly needs: readonly Requirement[];
+          readonly check: () => void;
+        })
+      | null;
     /** Input fields that name a part of one thing, such as an offset. The approvals cover all of it. */
     readonly together?: readonly string[];
     /** The operation that reads a part of what this one gives, with a ticket (`OpContext.ticket`). */

@@ -238,8 +238,9 @@ const kindOf = (supervised: boolean): Kind<RecipeAction> => ({
     kind: [],
     method: [],
     url: [],
-    // Only kitshn writes it, and a deploy keeps it.
+    // Only kitshn writes these, and a deploy keeps them.
     webhookNonce: [],
+    approval: [],
   },
 });
 

@@ -2036,6 +2036,23 @@ type Several = NonNullable<ReturnType<typeof severalOf>>;
 /** Whoever may ask one person keeps the ordinary request, with its own lines. */
 const withPage = (several: Several | null, page: Partial<SeveralCall> | undefined): Several | null =>
   several && ((call, rule) => several(rule.verdict === "refuse" ? { ...call, ...page } : call, rule));
+/** Nobody may give what the caller lacks: the call without it says in its own words why it cannot run. */
+const withNeeds = (
+  several: Several | null,
+  {
+    needs,
+    check,
+    ...page
+  }: NonNullable<ReturnType<NonNullable<NonNullable<PluginOp["several"]>["pageFor"]>>>,
+): Several | null =>
+  several &&
+  ((call, rule) =>
+    rule.verdict === "refuse"
+      ? (several(
+          { ...call, ...page, requirements: [...call.requirements, ...needs], beforeAsk: check },
+          rule,
+        ) ?? several(call, rule))
+      : several(call, rule));
 
 /** Combined approvals, for a call that the ordinary rule does not simply run. null: they do not serve this caller. */
 export function severalOf(
@@ -2731,6 +2748,7 @@ async function runPrepared(
   const covered =
     copied !== null ||
     (call.op.withDeploy && !caller.preview && deployCovers(sql, graph, caller, call.requirements, name, now));
+  const forCaller = combined?.pageFor?.(call.input, pluginCaller(caller));
   const gated =
     unchecked || started || covered
       ? allowed(sql, graph)
@@ -2781,7 +2799,9 @@ async function runPrepared(
           name === SSH_SIGN_OP
             ? (_, rule) => (rule.verdict === "refuse" ? signsWithKey(caller, rawInput, plugins) : null)
             : !call.op.starts || deploy?.plan
-              ? withPage(severalOf(sql, name, graph, caller, plugins), combined?.page)
+              ? forCaller
+                ? withNeeds(severalOf(sql, name, graph, caller, plugins), forCaller)
+                : withPage(severalOf(sql, name, graph, caller, plugins), combined?.page)
               : null,
         );
   if (gated.kind === "ask") return gated.outcome;
