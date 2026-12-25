@@ -783,7 +783,8 @@ export async function callApproved(
   const { io, client } = remote;
   const answer = await client.call(name, input, options);
   if (answer.ok || !("askId" in answer) || !answer.identityRequest) return answer;
-  const send = () => client.call(name, answer.withoutInput ? withoutStdin(input) : input, options);
+  const send = (repeats: boolean) =>
+    client.call(name, answer.withoutInput ? withoutStdin(input) : input, { ...options, repeats });
   const { data } = await pollAsk(remote, answer.askId, 0);
   const asked = isRecord(data) ? data : {};
   const who = text(asked["approverName"]);

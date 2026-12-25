@@ -315,7 +315,8 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
   }
   const originOf = (call: Call) =>
     authority.source().origin(identity, s.auth.installation, bound(call, call.continuation));
-  function start(call: Call, id?: string) {
+  /** `repeats`: only for a request that is there already. */
+  function start(call: Call, id?: string, repeats = false) {
     return s.store.transactionSync(() => {
       const { source, actor } = context();
       const now = s.now();
@@ -347,6 +348,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
         steady(plan);
         if (!plan.decision) return { state: "refused", reason: plan.refused } as const;
         if (plan.decision.verdict === "run") return { state: "direct" } as const;
+        if (repeats) return { state: "gone" } as const;
         // Only a login of a person can verify.
         if (!login && plan.requirements.some(({ kind }) => kind === "verification"))
           return { state: "refused", reason: "verification" } as const;

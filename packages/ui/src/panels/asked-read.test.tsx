@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { RequestView } from "@kitshn/core/client";
 import { readFileSync, readdirSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
-import { watchMapRequests } from "../lib/map-requests.ts";
+import { mapRequestsWait, watchMapRequests } from "../lib/map-requests.ts";
 import { ASK, BACKGROUND, PluginOpRefused, type ReadCall } from "../lib/plugin-op.ts";
 import { Blocked, useLoad } from "./load.tsx";
 
@@ -43,13 +43,62 @@ it("asks only after a tap, says who still has to approve, and then shows the ans
   expect(screen.getByRole("link", { name: "See the request" }).getAttribute("href")).toBe(
     "/ask/one?request=1",
   );
-  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.getAllByRole("button").map((each) => each.textContent)).toEqual(["Stop waiting"]);
   watch.update(view("pending", row("Dana", true), row("Robin", false)));
   await screen.findByText("Dana approved. Still waiting for Robin.");
   at.approved = true;
   watch.update(view("ready", row("Dana", true), row("Robin", true)));
   await screen.findByText("the tokens");
-  expect(read.mock.calls).toEqual([[BACKGROUND], [ASK], [ASK]]);
+  const signal = expect.any(AbortSignal);
+  // The page goes on by itself, so it asks nobody again.
+  expect(read.mock.calls).toEqual([[BACKGROUND], [{ ...ASK, signal }], [{ ...ASK, signal, repeats: true }]]);
+  expect(mapRequestsWait()).toBe(false);
+});
+
+for (const how of ["stops", "leaves"] as const)
+  it(`sends nothing more once somebody ${how}`, async () => {
+    watch = watching();
+    const { at, read } = server();
+    const { unmount } = render(<List read={read} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Ask" }));
+    const stop = await screen.findByRole("button", { name: "Stop waiting" });
+    expect(mapRequestsWait()).toBe(true);
+    if (how === "stops") fireEvent.click(stop);
+    else unmount();
+    expect(mapRequestsWait()).toBe(false);
+    at.approved = true;
+    watch.update(view("ready"));
+    await Promise.resolve();
+    expect(read).toHaveBeenCalledTimes(2);
+    if (how === "stops") expect(screen.getByRole("button", { name: "Ask" })).toBeTruthy();
+  });
+
+it("ends a call that is on its way once somebody leaves, such as one that waits for a passkey", async () => {
+  watch = watching();
+  let sent: AbortSignal | undefined;
+  const read = (call: ReadCall) => {
+    if (call.interactive === false) return Promise.reject(new PluginOpRefused("No.", false, "approval"));
+    sent = call.signal;
+    return new Promise<string>(() => {});
+  };
+  const { unmount } = render(<List read={read} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Ask" }));
+  expect(sent?.aborted).toBe(false);
+  unmount();
+  expect(sent?.aborted).toBe(true);
+});
+
+it("offers Show once the page does not hear about the request any more, and Show is no new question", async () => {
+  watch = watching();
+  const { at, read } = server();
+  render(<List read={read} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Ask" }));
+  await screen.findByText("Waiting for approval.");
+  watch.close();
+  at.approved = true;
+  fireEvent.click(await screen.findByRole("button", { name: "Show" }));
+  await screen.findByText("the tokens");
+  expect(read.mock.calls.at(-1)![0].repeats).toBe(true);
 });
 
 it("offers Ask again when somebody denied it", async () => {

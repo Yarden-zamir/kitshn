@@ -5,7 +5,7 @@ import { VISITOR_ID, type Card } from "@kitshn/core/client";
 import { useEffect, useRef, useState } from "react";
 import { downloadFile } from "../lib/download.ts";
 import { useAskedRead } from "../lib/asked-read.ts";
-import { BACKGROUND, type ReadCall } from "../lib/plugin-op.ts";
+import { BACKGROUND, PluginOpRefused, type ReadCall } from "../lib/plugin-op.ts";
 import { NeedsApproval } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Field } from "../primitives/Field.tsx";
@@ -681,7 +681,11 @@ function Transfer({
           onImported();
           onNotice(`Imported ${counts.kv} keys and ${counts.rows} rows into ${title}.`);
         },
-        (error: unknown) => setProblem(message(error)),
+        (error: unknown) => {
+          // The request is out, so there is nothing here to cancel any more.
+          if (error instanceof PluginOpRefused && error.request) setPending(null);
+          setProblem(message(error));
+        },
       )
       .finally(() => setBusy(false));
   };

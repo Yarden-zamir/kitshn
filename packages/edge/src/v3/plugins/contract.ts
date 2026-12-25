@@ -161,6 +161,8 @@ export interface PluginCaller {
   readonly lately?: true;
   /** `NO_ASK_HEADER` (`x-kitshn-no-ask: 1`): a `gate: "handler"` op must refuse instead of making or spending an Ask. */
   readonly noAsk?: boolean;
+  /** `REPEAT_HEADER`: use the approvals that are there, and ask nobody anew. */
+  readonly repeats?: boolean;
   /** Verified pull request number from a GitHub Actions OIDC token, when present. */
   readonly oidcPr?: number | null;
   /** Verified pull request head branch (`head_ref`) from a GitHub Actions OIDC token, when present. */

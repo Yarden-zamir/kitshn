@@ -30,7 +30,7 @@ const headerJson = (input: unknown) =>
   );
 
 /** Who starts a read: the page itself, or a person on Unlock, which already knows that the read needs the passkey. */
-export type ReadCall = Pick<CallOpOptions, "interactive" | "passkey" | "silent">;
+export type ReadCall = Pick<CallOpOptions, "interactive" | "passkey" | "silent" | "signal" | "repeats">;
 export const BACKGROUND: ReadCall = { interactive: false };
 export const UNLOCK: ReadCall = { interactive: true, passkey: true };
 /** A person pressed Ask. */

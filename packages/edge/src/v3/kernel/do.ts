@@ -83,6 +83,7 @@ import {
   type MemberId,
   type Outcome,
   type Requirement,
+  REPEAT_HEADER,
   REQUEST_HEADER,
   type OpError,
   type OpInput,
@@ -626,7 +627,8 @@ function askHint(request: Request): AskHint | string {
   if (requestedDuration === undefined) return `${ASK_DURATION_HEADER} is one of ${ASK_DURATIONS.join(", ")}.`;
   const noAsk = request.headers.get(NO_ASK_HEADER);
   if (noAsk !== null && noAsk !== "1") return `${NO_ASK_HEADER} is 1 when it is set.`;
-  return { intent, requestedDuration, labels: null, noAsk: noAsk === "1" };
+  const repeats = request.headers.get(REPEAT_HEADER) === "1";
+  return { intent, requestedDuration, labels: null, noAsk: noAsk === "1", ...(repeats ? { repeats } : {}) };
 }
 
 /**

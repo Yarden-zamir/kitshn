@@ -160,7 +160,7 @@ describe("passive metrics", () => {
     const ask = await screen.findByRole("button", { name: "Ask" });
     expect(compose.mock.calls).toEqual([["minecraft", "6h", BACKGROUND]]);
     await userEvent.click(ask);
-    expect(stats.compose).toHaveBeenLastCalledWith("minecraft", "6h", ASK);
+    expect(stats.compose).toHaveBeenLastCalledWith("minecraft", "6h", expect.objectContaining(ASK));
   });
 
   it("resets the Load metrics prompt when switching to another card or machine", async () => {

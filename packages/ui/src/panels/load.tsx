@@ -179,6 +179,11 @@ export function NeedsApproval({
           {waits ? "Show" : "Ask"}
         </Button>
       )}
+      {waits && (
+        <Button size="sm" onClick={asked.stop}>
+          Stop waiting
+        </Button>
+      )}
       {!waits && why !== null && <p className="panel-locked-why">{why}</p>}
     </div>
   );
