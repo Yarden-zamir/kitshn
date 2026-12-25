@@ -373,7 +373,8 @@ scenario(
       (await sam.op("state.access", { _passive: true, cardId: "orchard", roomId: "garden" })).status,
     ).toBe(403);
     expect((await sam.op("state.access", { cardId: "orchard" })).status).toBe(403);
-    const old = await sam.op("state.read", { viewer: "owner" });
+    expect((await sam.op("state.read", { viewer: "owner" })).status).toBe(403);
+    const old = await sam.legacy("/op/state.read", {});
     expect(old.status).toBe(403);
     // The command line gets a new login by itself then.
     expect(old.headers.get("Kitshn-Identity")).toBe("on");
@@ -384,9 +385,8 @@ scenario(
     });
     flags.enabled = false;
     expect((await sam.state()).status).toBe(403);
-    const off = await sam.op("state.read", {});
-    expect(off.status).toBe(403);
-    expect(off.headers.get("Kitshn-Identity")).toBeNull();
+    expect((await sam.op("state.read", {})).status).toBe(403);
+    expect((await sam.legacy("/op/state.read", {})).headers.get("Kitshn-Identity")).toBeNull();
   },
 );
 
