@@ -5,6 +5,8 @@ import { join } from "node:path";
 
 export const REGIONS = ["region1.v2.argotunnel.com", "region2.v2.argotunnel.com"] as const;
 export const EDGE_PORT = 7844;
+/** One address of the first region. It only asks the system for the way there, so it may be out of date. */
+export const EDGE_ADDRESS = "198.41.192.7";
 
 /**
  * K-632: the metrics port of the tunnel. It moves only when the tunnel does not run and another program holds the port,

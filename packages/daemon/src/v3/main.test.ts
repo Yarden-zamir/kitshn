@@ -774,6 +774,7 @@ describe("the folder of a group plugin socket", () => {
           ready = true;
           return { ok: true, output: "" };
         },
+        http2: async () => false,
         policy: { downMs: 0, backoffMs: [60_000] },
         recheckMs: 10,
       },

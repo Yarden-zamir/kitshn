@@ -5,7 +5,13 @@ import type { CardId, CardIssue, PlaceMeshMode, UidCheckMode } from "@kitshn/cor
 import { fingerprintOf, parsePrivateKey, type MachinePrivateKey } from "@kitshn/core/machine";
 import { MachinePolicy } from "./policy.ts";
 import { tunnelGate } from "./tunnel-gate.ts";
-import { KEEPALIVE_MS, SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
+import {
+  KEEPALIVE_MS,
+  SESSION_CLOSE,
+  SESSION_PATH,
+  probeSession,
+  sessionHostname,
+} from "@kitshn/core/client";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -85,8 +91,23 @@ import { localhostPlugin } from "./plugins/localhost.ts";
 import { sshAgentEnv, sshAgentPlugin } from "./plugins/ssh-agent.ts";
 import { type PublicAddresses, portsPlugin } from "./plugins/ports.ts";
 import { type Argv, type Runner, bunRunner, errorText } from "./run.ts";
-import { probeEdge, probeTunnel, sessionProblem, singleSince, tunnelStatus } from "./session-health.ts";
-import { CALM, type TunnelWatch, dropPin, serviceTunnelWatch, watchTunnel } from "./tunnel-watchdog.ts";
+import {
+  edgeSource,
+  largePasses,
+  probeEdge,
+  probeTunnel,
+  sessionProblem,
+  singleSince,
+  tunnelStatus,
+} from "./session-health.ts";
+import {
+  CALM,
+  LargeAnswers,
+  type TunnelWatch,
+  dropPin,
+  serviceTunnelWatch,
+  watchTunnel,
+} from "./tunnel-watchdog.ts";
 import { type SessionListen, SessionServer, execPlugin, execPort } from "./sessions.ts";
 import { keepCaKey, sshProblem } from "./ssh.ts";
 import {
@@ -676,7 +697,14 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   // A restarted daemon follows the Jobs that still run, and reports the ones that ended or are lost.
   await jobs.recover();
   let policy: MachinePolicy | undefined;
+  /** The session host of a machine, or null before kitshn named its zone. */
+  const sessionOrigin = (machineId: string) => {
+    const { zone } = machine.get();
+    const host = zone === null ? null : sessionHostname(machineId, zone);
+    return host === null ? null : `https://${host}`;
+  };
   const sessions = new SessionServer({
+    broke: () => large?.soon(),
     generation: () => (current?.accepted ? current.generation : null),
     authorized: (id) => policy?.allowsSession(id) ?? false,
     jobs,
@@ -721,6 +749,42 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     recheck = setTimeout(() => void checkSessions(), watch.recheckMs);
     recheck.unref?.();
   };
+  const places = osProbes(runner);
+  let boot: Promise<string | null> | undefined;
+  const large =
+    tunnelWatch &&
+    new LargeAnswers({
+      data,
+      log,
+      large: async () => {
+        const origin = sessionOrigin(placeId);
+        return origin === null ? "unsure" : largePasses(origin, identity, 15_000);
+      },
+      small: async () => {
+        const [origin, generation] = [sessionOrigin(placeId), current?.generation];
+        if (origin === null || generation === undefined) return false;
+        const login = {
+          "cf-access-client-id": identity.clientId,
+          "cf-access-client-secret": identity.clientSecret,
+        };
+        const url = new URL(SESSION_PATH, origin);
+        return (await probeSession(fetch, url, login, generation)).outcome === "reached";
+      },
+      place: async () => {
+        boot ??= places.bootKey().catch(() => null);
+        const [started, source] = await Promise.all([boot, edgeSource()]);
+        return source === null ? null : `${started} ${source}`;
+      },
+      http2: async (on) => {
+        if (!tunnelWatch.installed() || isTunnelRemoved(data)) return false;
+        restarting = true;
+        try {
+          return await tunnelWatch.http2(on);
+        } finally {
+          restarting = false;
+        }
+      },
+    });
   let checkAfterAccept = false;
   let single: number | null = null;
   const checkSessions = async () => {
@@ -747,10 +811,19 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       };
       const session = sessionProblem(factsForSession);
       const keptCopies = copies.report();
+      const { since: lost = null, changedAt = null } = large?.state() ?? {};
       if (connection === current)
         connection?.reportTunnel({
           sample: { observedAt, state: tunnelStatus(factsForSession) },
           ...(single === null ? {} : { singleMs: Math.max(0, observedAt - single) }),
+          ...(lost === null && changedAt === null
+            ? {}
+            : {
+                large: {
+                  ...(lost === null ? {} : { lostMs: Math.max(0, observedAt - lost) }),
+                  ...(changedAt === null ? {} : { changedMs: Math.max(0, observedAt - changedAt) }),
+                },
+              }),
           update: updates.waits(),
           ...(keptCopies === undefined ? {} : { copies: keptCopies }),
         });
@@ -769,6 +842,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         watchState = step.state;
         if (step.restart && (tunnel === "down" || tunnel === "stopped"))
           void restartTunnel(tunnelWatch, step.state.restarts, tunnel);
+        else void large?.look(tunnelStatus(factsForSession) === "ready" && connection?.accepted === true);
       }
     } finally {
       checking = false;
@@ -1048,8 +1122,11 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   const placeWatch = new PlaceWatch({
     data,
     placeId,
-    probes: osProbes(runner),
-    emit: (event) => localEvents.emit(event),
+    probes: places,
+    emit: (event) => {
+      if (event.type === "place.wake") large?.soon();
+      localEvents.emit(event);
+    },
     log,
   });
   void placeWatch.start().catch((error: unknown) => log(`the place events do not run: ${errorText(error)}`));
