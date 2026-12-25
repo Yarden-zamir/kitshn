@@ -14,6 +14,7 @@ import {
   type MemberId,
   type RequestView,
   type WireRequirement,
+  execOps,
 } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -26,6 +27,7 @@ import { addMemberEdge, putCard, putJob, putMember, putMeta, putRoom, putWire } 
 import { card } from "../src/v3/db/testkit.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
+import { ACTION_KINDS } from "../../kitshn/src/v3/recipe.ts";
 import { recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
@@ -496,6 +498,7 @@ async function fixture(state: DurableObjectState) {
     identity,
     releaseOf,
     deployApp,
+    thumbprint,
     opens,
     report,
     finishBackup: (id: string, ok: boolean) =>
@@ -1770,6 +1773,87 @@ const once = async (f: Fixture, name: string, input: object, page: RegExp, more:
   expect(again.askId, name).not.toBe(asked.askId);
   return done;
 };
+type RunMode = (typeof execOps)["exec.run"]["output"]["Type"]["kind"];
+const run = ["npm", "run", "x"];
+const command = { title: "X", level: "control", run };
+/** Each kind of command and Action that somebody can ask for, with its call. A kind without an entry fails. */
+const STARTS: Record<string, { op: string; input: object; card?: Record<string, JsonObject> }> = {
+  "exec.run": { op: "exec.run", input: { cardId: "box", argv: run } },
+  "command Action": {
+    op: "action.run",
+    input: { cardId: "tool", action: "x" },
+    card: { actions: { x: command } },
+  },
+  "command Action in a service": {
+    op: "action.run",
+    input: { cardId: "tool", action: "x" },
+    card: { workload: { driver: "compose" }, actions: { x: { ...command, service: "web" } } },
+  },
+  "command Action of a service card": {
+    op: "action.run",
+    input: { cardId: "tool", action: "x" },
+    card: { workload: { driver: "service" }, actions: { x: command } },
+  },
+  "http Action": {
+    op: "action.run",
+    input: { cardId: "tool", action: "x" },
+    card: {
+      actions: { x: { kind: "http", title: "X", level: "control", url: "https://bell.example.org/" } },
+    },
+  },
+};
+const MODES: Record<RunMode, object> = { done: { wait: true }, started: { detach: true }, session: {} };
+
+it("has a call for each kind that can be asked", () => {
+  const kinds = [
+    ...Object.entries(execOps).flatMap(([op, { read }]) =>
+      read || notAsked(op) || op === "action.run" ? [] : [op],
+    ),
+    ...ACTION_KINDS.map((kind) => `${kind} Action`),
+  ];
+  expect(kinds.filter((kind) => !(kind in STARTS))).toEqual([]);
+});
+
+for (const [kind, { op, input, card: capabilities }] of Object.entries(STARTS))
+  for (const [mode, how] of Object.entries(MODES)) {
+    // The Worker makes the call itself, and always waits for its end.
+    if (kind === "http Action" && mode !== "done") continue;
+    scenario(`really starts after everybody approved, once: ${kind}, ${mode}`, async (f) => {
+      const done = { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
+      const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);
+      const outside = vi.mocked(globalThis.fetch);
+      const certs = outside.getMockImplementation()!;
+      const called = vi.fn(() => new Response("ok"));
+      outside.mockImplementation(async (to, init) =>
+        String(to instanceof Request ? to.url : to).includes("bell.example.org") ? called() : certs(to, init),
+      );
+      putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+      if (capabilities) putCard(f.sql, card("tool", { roomId: "garden", placeId: "box", capabilities }));
+      const call = () =>
+        f.op("bot", op, { ...input, ...how, ...(mode === "session" ? { key: f.thumbprint } : {}) });
+      const starts = () => sent.mock.calls.length + called.mock.calls.length;
+
+      const asked = await call();
+      expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
+      await both(f, asked.askId);
+      expect(starts()).toBe(0);
+      const answer = await call();
+      expect(answer).toMatchObject({ ok: true, data: { kind: mode } });
+      // The machine opens the Session with the command that everybody approved.
+      if (mode === "session") {
+        expect(await f.opens(answer.data)).toMatchObject({ ok: true, job: { spec: { argv: run } } });
+        expect(await f.opens(answer.data)).toMatchObject({ ok: false });
+      } else expect(starts()).toBe(1);
+      expect(await f.view("owner", asked.askId!)).toMatchObject({
+        state: "consumed",
+        ran: mode === "done" ? "well" : "runs",
+      });
+      // Its approvals are used, so the next one asks again.
+      expect((await call()).askId).not.toBe(asked.askId);
+      expect(starts()).toBe(mode === "session" ? 0 : 1);
+    });
+  }
+
 scenario("a command runs once after its approvals, whether one person gives them or two", async (f) => {
   const done = { code: 0, signal: null, stdout: "ok", stderr: "", truncated: false };
   const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);
