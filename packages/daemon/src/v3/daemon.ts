@@ -46,6 +46,7 @@ import {
   redeemOverLink,
   showPublicAddresses,
 } from "./connect.ts";
+import { cacheCleaner } from "./build-cache.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { LanDoors, wantedDoors } from "./lan-doors.ts";
 import { LocalDoor } from "./local-door.ts";
@@ -572,6 +573,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   });
   const sshAgent = sshAgentEnv(process.env);
   let current: Connection | null = null;
+  const cleanCache = cacheCleaner({ data, runner, log });
   const metrics = new Metrics({
     runner,
     apps: () => new Map(composeApps(data).map((app) => [activeProjectOf(data, app.cardId), app.cardId])),
@@ -617,6 +619,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         metrics.deployed(cardId);
         host.refreshExposures();
       },
+      onBuilt: () => void cleanCache(),
       onRemoved: (cardId) => metrics.remove(cardId),
     }),
     localhost,

@@ -578,6 +578,26 @@ describe("compose releases", () => {
     );
   });
 
+  it("tells when a build worked, after the answer of its deploy, and not for a failed one or one without a build", async () => {
+    const data = tempFolder();
+    let builds = 0;
+    const host = (upCode?: number) =>
+      new PluginHost([
+        composePlugin({
+          data,
+          runner: docker(upCode === undefined ? {} : { upCode }).runner,
+          onBuilt: () => builds++,
+        }),
+      ]);
+    await deployApp(host(), at("shop", deployInput));
+    expect(builds).toBe(0);
+    await until(() => builds === 1, "the end of the build");
+    await expect(deployApp(host(1), at("shop", deployInput))).rejects.toThrow();
+    await deployApp(host(), at("shop", { ...deployInput, build: false }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(builds).toBe(1);
+  });
+
   it("keeps the running slot when the new one fails its health check", async () => {
     const data = tempFolder();
     const { runner, calls } = docker({ healthy: (project) => project !== "shop-g" });
