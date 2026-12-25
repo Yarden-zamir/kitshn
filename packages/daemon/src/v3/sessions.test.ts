@@ -1449,11 +1449,14 @@ describe("the session endpoint", () => {
     const proof = { passId: PASS, jobId: "j", placeId: "m1", nonce: session.nonce };
     session.message(JSON.stringify(await proveSession(await newSessionKey(), proof)));
     await until(() => pings === 1, "the end of the op");
-    const alive = () => session.message(encodeFrame({ channel: "keepalive", stream: 0 }));
-    for (let i = 0; i < 2; i++) (tick(), alive());
+    const keepalive = () => {
+      tick();
+      session.message(encodeFrame({ channel: "keepalive", stream: 0 }));
+    };
+    for (let i = 0; i < 2; i++) keepalive();
     // Credit is for bytes that arrived, so the line still carries the rest.
     session.message(encodeFrame({ channel: "credit", stream: 0, bytes: 5 }));
-    for (let i = 0; i < 3; i++) (tick(), alive());
+    for (let i = 0; i < 3; i++) keepalive();
     expect(closes).toEqual([]);
     tick();
     expect(closes).toEqual(["1000 the client went silent"]);
