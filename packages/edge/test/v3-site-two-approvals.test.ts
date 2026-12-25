@@ -2666,6 +2666,22 @@ describe("the accounts of an app under a share that needs two approvals", () => 
     expect((await login(f, true)).askId).not.toBe(askId);
   });
 
+  scenario("spends no ordinary approval on a sign-in without a fresh passkey", async (f) => {
+    withSeats(f);
+    f.unshare();
+    f.grant("garden", "kim", { asks: "owner" });
+    const used = () =>
+      f.sql.exec("SELECT count(*) AS n FROM asks WHERE json_extract(spec,'$.usedAt') IS NOT NULL").one()["n"];
+    expect(await login(f, false)).toMatchObject({ ok: false, error: { code: "passkey" } });
+    const { askId } = await login(f, true);
+    const once = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+    expect(await f.op("owner", "ask.answer", { askId, ...once })).toMatchObject({ ok: true });
+    expect(await login(f, false)).toMatchObject({ ok: false, error: { code: "passkey" } });
+    expect(used()).toBe(0);
+    expect(await login(f, true)).toMatchObject({ ok: true, data: { kind: "session" } });
+    expect(used()).toBe(1);
+  });
+
   scenario("closes a sign-in whose share is gone before the window opens", async (f) => {
     withSeats(f);
     await both(f, (await login(f, true)).askId);
