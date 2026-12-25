@@ -2152,7 +2152,7 @@ export class ConnectBridge {
       const card = graph.cards.get(id);
       if (
         // Its card names the address of a local port, and only an open port answers there.
-        (card && capabilityConfig(card, "workload")?.["driver"] === "local-port" && !tunnels.has(id)) ||
+        (card && workloadDriver(card) === "local-port" && !tunnels.has(id)) ||
         (lanCards.has(id) && id !== placeId) ||
         !runsOn(graph, id, placeId) ||
         tunnelHostProblem(hostname, rules.zone, rules.reserved, rules.extraZones) !== null
@@ -3464,8 +3464,7 @@ function reachOf(
     }
     const machineId = machinePlace(card);
     if (machineId === null) {
-      // A card with a broken workload must not keep every other card from the machine, so no `workloadDriver` here.
-      if (capabilityConfig(card, "workload")?.["driver"] !== "site") continue;
+      if (workloadDriver(card) !== "site") continue;
       const address = cardHostnames(card).find(
         (host) => rules.leadsHere(host) && rules.claimed.get(host) === card.id,
       );

@@ -7524,6 +7524,37 @@ describe("one exact thing on a machine", () => {
     });
   });
 
+  scenario("a card with a driver of a later version stops nothing for the others", async (f) => {
+    f.unshare();
+    machine(f);
+    putCard(f.sql, card("next", { roomId: "garden", capabilities: { place: {} } }));
+    const at = (id: string, workload: object) =>
+      putCard(f.sql, card(id, { roomId: "garden", placeId: "box", capabilities: { workload } as never }));
+    at("app", { driver: "compose", hostnames: ["app.example.com"] });
+    at("odd", { driver: "future", hostname: "odd.example.com" });
+    const works = async (name: string) => {
+      f.changed();
+      expect(await f.op("owner", "card.set_data", { cardId: "app", name })).toMatchObject({ ok: true });
+      const state = readState(f.sql, loadGraph(f.sql), "owner" as never, Date.now());
+      expect(state.cards.map(({ id }) => id)).toEqual(expect.arrayContaining(["app", "odd"]));
+      f.sites.sent.length = 0;
+      await f.push();
+      type Sent = { type: string; tables: { cardId: string; tunnelHosts?: string[] }[] };
+      const policy = (f.sites.sent as Sent[]).findLast(({ type }) => type === "grants")!;
+      expect(policy.tables.find((each) => each.cardId === "app")!.tunnelHosts).toEqual(["app.example.com"]);
+    };
+    await works("One");
+    f.restart();
+    await works("Two");
+    // Something can run there, so it does not count as an empty card.
+    const moved = await f.op("owner", "card.set_place", { cardId: "odd", placeId: "next" });
+    expect(moved.error!.message).toContain("does not know what runs here");
+    const workload = { driver: "compose", hostnames: ["odd.example.com"] };
+    const set = { cardId: "odd", capability: "workload", config: workload };
+    expect((await f.op("owner", "card.set_capability", set)).error!.message).toContain("remove its workload");
+    expect(await f.op("owner", "card.delete", { cardId: "odd" })).toMatchObject({ ok: true });
+  });
+
   describe("an SSH key, for a quarter of an hour", () => {
     const MINUTES = 15 * 60_000;
     const dana = { keyBlob: "a2V5", comment: "dana@macbook", fingerprint: "SHA256:" + "A".repeat(43) };

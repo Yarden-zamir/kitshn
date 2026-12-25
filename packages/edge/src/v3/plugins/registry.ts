@@ -324,7 +324,7 @@ export function createRegistry(list: readonly Plugin[]): Registry {
     },
     exposuresOf(card) {
       const driver = workloadDriver(card);
-      const owner = driver === null ? undefined : adapters.get(driver);
+      const owner = driver === null || driver === "unknown" ? undefined : adapters.get(driver);
       if (!owner) return [];
       const { exposures } = owner;
       const desired = exposures.desired(card);
