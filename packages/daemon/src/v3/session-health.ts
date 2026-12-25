@@ -2,10 +2,11 @@
 // through the Durable Object. Local diagnostics include no session host, a tunnel with no connection to
 // Cloudflare (often port 7844 blocked), a session host that kitshn did not accept, or an sshd that does not trust kitshn.
 import { readFileSync } from "node:fs";
+import { createSocket } from "node:dgram";
 import { connect } from "node:net";
-import { isRecord } from "@kitshn/core/client";
+import { CHECK_HEADER, SESSION_PATH, isRecord } from "@kitshn/core/client";
 import { join } from "node:path";
-import { EDGE_PORT, REGIONS } from "../tunnel.ts";
+import { EDGE_ADDRESS, EDGE_PORT, REGIONS } from "../tunnel.ts";
 import type { ExposureOutcome } from "./protocol.ts";
 
 /**
@@ -94,6 +95,49 @@ export async function probeTunnel(data: string, timeoutMs = 2000): Promise<Tunne
 /** Since when the tunnel holds one connection. `before` is the answer of the last probe. */
 export const singleSince = (before: number | null, probe: TunnelProbe, now: number): number | null =>
   probe.state === "ready" && probe.connections === 1 ? (before ?? now) : null;
+
+/** An answer of this size needs full packets. A path that loses only those still lets every small answer through. */
+export const LARGE_BYTES = 64 * 1024;
+/** `no`: silence, or an error of Cloudflare. `unsure`: something else answered, such as a login page. */
+export type Passes = "yes" | "no" | "unsure";
+
+/** Fetches a large answer from the daemon behind a session host (`https://<host>`), the way that a visitor gets one. */
+export async function largePasses(
+  origin: string,
+  token: { readonly clientId: string; readonly clientSecret: string },
+  timeoutMs: number,
+): Promise<Passes> {
+  try {
+    const answer = await fetch(new URL(SESSION_PATH, origin), {
+      headers: {
+        [CHECK_HEADER]: crypto.randomUUID(),
+        "cf-access-client-id": token.clientId,
+        "cf-access-client-secret": token.clientSecret,
+      },
+      redirect: "manual",
+      // A connection of before could be the broken part.
+      keepalive: false,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const { byteLength } = await answer.arrayBuffer();
+    if (answer.status === 200 && byteLength === LARGE_BYTES) return "yes";
+    return answer.status >= 500 ? "no" : "unsure";
+  } catch {
+    return "no";
+  }
+}
+
+/** The address that this machine uses towards the tunnel edge, so a VPN counts. It sends nothing. null: no network. */
+export const edgeSource = () =>
+  new Promise<string | null>((resolve) => {
+    const socket = createSocket("udp4");
+    const done = (address: string | null) => {
+      socket.close();
+      resolve(address);
+    };
+    socket.once("error", () => done(null));
+    socket.connect(EDGE_PORT, EDGE_ADDRESS, () => done(socket.address().address));
+  });
 
 /** Whether TCP to the first tunnel region on port 7844 connects. */
 export const probeEdge = (timeoutMs = 3000) =>

@@ -2826,9 +2826,7 @@ describe("kitshn connection", () => {
   });
   it.each([
     ["off", "Local network switched off for this machine"],
-    ["families", "one of the two over IPv4 and the other over IPv6"],
-    ["elsewhere", "at different public addresses"],
-    ["ready", "Local network maybe shared"],
+    ["ready", "Local network possible"],
   ])("says why a Session goes straight to the machine or not: %s", async (localRoute, words) => {
     state = { ...sample, places: [{ ...sample.places[0]!, localRoute }] } as never;
     await cli(["connection", "box"], () => refuse("never"), null);

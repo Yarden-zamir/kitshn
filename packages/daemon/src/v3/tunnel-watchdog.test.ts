@@ -3,13 +3,16 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { type Platform, tunnelCommands, tunnelServiceFile } from "../service.ts";
 import { fakeRunner, tempFolder } from "./testkit.ts";
+import type { Passes } from "./session-health.ts";
 import {
   CALM,
+  LargeAnswers,
   WATCH_POLICY,
   type WatchFacts,
   type WatchState,
   dropPin,
   runRestart,
+  serviceTunnelWatch,
   watchTunnel,
 } from "./tunnel-watchdog.ts";
 
@@ -115,6 +118,148 @@ describe("the restart of the tunnel service", () => {
     expect(result.ok).toBe(false);
     expect(result.output).toContain("timed out after 30ms");
   });
+});
+
+describe("large answers that get lost in the tunnel (#964)", () => {
+  /** A machine that looks once a minute. `large`: what a large answer does on QUIC and on HTTP/2. */
+  function machine(large: { quic: Passes; http2: Passes }, own = false, data = tempFolder()) {
+    const box = { place: "boot-1 10.0.0.5" as string | null, small: true, http2: false, looks: 0, large };
+    const changes: boolean[] = [];
+    const lines: string[] = [];
+    let minute = 0;
+    const start = () =>
+      new LargeAnswers({
+        data,
+        waitMs: 0,
+        log: (line) => lines.push(line),
+        large: async () => {
+          box.looks++;
+          return box.http2 ? box.large.http2 : box.large.quic;
+        },
+        small: async () => box.small,
+        place: async () => box.place,
+        http2: async (on) => {
+          if (own || on === box.http2) return false;
+          changes.push(on);
+          box.http2 = on;
+          return true;
+        },
+      });
+    let answers = start();
+    return {
+      box,
+      changes,
+      lines,
+      state: () => answers.state(),
+      soon: () => answers.soon(),
+      restart: () => (answers = start()),
+      /** Lets this many minutes pass. */
+      pass: async (minutes: number, ready = true) => {
+        for (let i = 0; i < minutes; i++) await answers.look(ready, ++minute * MINUTE);
+      },
+    };
+  }
+
+  it("changes to HTTP/2 after three looks that lose only the large answer, and says since when", async () => {
+    const { box, changes, state, pass, lines } = machine({ quic: "no", http2: "yes" });
+    await pass(2);
+    expect(box.looks).toBe(3);
+    expect(changes).toEqual([true]);
+    expect(state()).toEqual({ since: null, changedAt: 2 * MINUTE });
+    await pass(60);
+    expect(changes).toEqual([true]);
+    expect(lines).toEqual([
+      "large answers do not get through the tunnel, but small ones do",
+      "the tunnel changed its protocol from QUIC to HTTP/2",
+    ]);
+  });
+
+  it("changes nothing when small answers fail too, when a login answers, or without a tunnel", async () => {
+    const network = machine({ quic: "no", http2: "yes" });
+    network.box.small = false;
+    const login = machine({ quic: "unsure", http2: "unsure" });
+    const away = machine({ quic: "no", http2: "yes" });
+    await Promise.all([network.pass(30), login.pass(30), away.pass(30, false)]);
+    for (const each of [network, login, away]) {
+      expect(each.changes).toEqual([]);
+      expect(each.state()).toEqual({ since: null, changedAt: null });
+    }
+    expect(away.box.looks).toBe(0);
+  });
+
+  it("does not change for one lost answer, and looks every five minutes while all is well", async () => {
+    const { box, changes, pass, soon } = machine({ quic: "yes", http2: "yes" });
+    await pass(61);
+    expect(box.looks).toBe(12);
+    // A machine that woke does not wait for its time.
+    soon();
+    await pass(1);
+    expect(box.looks).toBe(13);
+    expect(changes).toEqual([]);
+  });
+
+  it("keeps HTTP/2 over a restart of the daemon, and goes back on a new network or a new start", async () => {
+    for (const next of ["boot-1 192.168.1.7", "boot-2 10.0.0.5"]) {
+      const { box, changes, pass, restart, state } = machine({ quic: "no", http2: "yes" });
+      await pass(2);
+      restart();
+      await pass(10);
+      expect(state().changedAt).toBe(2 * MINUTE);
+      // No network, and one that goes again at once, are no new place.
+      for (const each of [null, next, "boot-1 10.0.0.5"]) {
+        box.place = each;
+        await pass(1);
+      }
+      await pass(5);
+      expect(changes).toEqual([true]);
+      box.large = { quic: "yes", http2: "yes" };
+      box.place = next;
+      await pass(3);
+      expect(changes).toEqual([true, false]);
+      expect(state()).toEqual({ since: null, changedAt: null });
+    }
+  });
+
+  it("changes once when HTTP/2 does not help, and never a protocol of the owner", async () => {
+    const lost = machine({ quic: "no", http2: "no" });
+    const own = machine({ quic: "no", http2: "no" }, true);
+    await Promise.all([lost.pass(60), own.pass(60)]);
+    expect(lost.changes).toEqual([true]);
+    expect(lost.state()).toEqual({ since: 3 * MINUTE, changedAt: 2 * MINUTE });
+    expect(own.state()).toEqual({ since: 2 * MINUTE, changedAt: null });
+    lost.box.large = own.box.large = { quic: "yes", http2: "yes" };
+    await Promise.all([lost.pass(6), own.pass(6)]);
+    expect(lost.state().since).toBeNull();
+    expect(own.state().since).toBeNull();
+  });
+
+  it.each(["linux", "darwin", "win32"] as const)(
+    "sets and removes the protocol in the %s service",
+    async (platform) => {
+      const encoding = platform === "win32" ? "utf16le" : "utf8";
+      const file = join(tempFolder(), "tunnel-service");
+      const text = (...args: string[]) =>
+        (platform === "win32" ? "\ufeff" : "") +
+        tunnelServiceFile(platform, "/d/cloudflared", "/d/token", { USERNAME: "ya" }, [
+          "--metrics",
+          "127.0.0.1:1",
+          ...args,
+        ]);
+      writeFileSync(file, text(), encoding);
+      const fake = fakeRunner();
+      const watch = serviceTunnelWatch(platform, file, 501, fake.runner);
+      const restart = tunnelCommands(platform, file, 501).restart.map((step) => step.argv.join(" "));
+      expect(await watch.http2(true)).toBe(true);
+      expect(readFileSync(file, encoding)).toBe(text("--protocol", "http2"));
+      expect(fake.commands()).toEqual(restart);
+      // It has one already, whoever set it.
+      expect(await watch.http2(true)).toBe(false);
+      expect(await watch.http2(false)).toBe(true);
+      expect(readFileSync(file, encoding)).toBe(text());
+      expect(await watch.http2(false)).toBe(false);
+      expect(fake.commands()).toEqual([...restart, ...restart]);
+    },
+  );
 });
 
 describe("the edge pin that kitshn 2 left (K-632)", () => {

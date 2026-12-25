@@ -61,11 +61,6 @@ import {
 /** One op call. The union keeps `name` and `input` in step. */
 export type Call = { readonly [K in OpName]: { readonly name: K; readonly input: OpInput<K> } }[OpName];
 
-export interface Approvers {
-  readonly members: readonly MemberId[];
-  /** How many approve besides, whom this viewer does not see. */
-  readonly more: number;
-}
 export interface RoomsSnapshot {
   readonly connections?: Readonly<Record<string, MachineConnection>>;
   readonly siteStorageBound?: boolean;
@@ -80,7 +75,7 @@ export interface RoomsSnapshot {
   readonly pauseMode: PauseMode;
   readonly pageStop?: { readonly id: string; readonly closesAt: number; readonly canRestart: boolean };
   /** Everybody who approves a Wire that needs several. `Wire.asks` names only the first. */
-  readonly approvers?: Readonly<Record<string, Approvers>> | undefined;
+  readonly approvers?: Readonly<Record<string, readonly MemberId[]>> | undefined;
   readonly pageClosures?: readonly { host: string; closed: boolean }[];
   /** kitshn came back from a copy: it waits for the first Resume, or something is left to do after it. */
   readonly returned?: KernelState["returned"];

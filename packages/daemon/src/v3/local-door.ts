@@ -1,4 +1,4 @@
-// The direct route of a Session on the local network (#930). A caller that shares the public address of this machine
+// The direct route of a Session on the local network (#930). A caller that can use it
 // gets, with its Pass, the local addresses, a port, a server name that works once, and the certificate of this daemon.
 // The port is open only until the announced caller is in, or its Pass ended. Behind the TLS, the bytes go to the
 // session endpoint that the tunnel uses too, so the Pass, the key proof and the lease decide there as always.
@@ -97,12 +97,12 @@ export class LocalDoor {
 
   /**
    * Tells kitshn where callers come, when that is new for it. A machine that does not want them says nothing, and takes
-   * back what it said on this connection. True: the first words on a connection.
+   * back what it said on this connection.
    */
-  async tell(by: { localNetwork(at: LocalDoorAt | null): boolean } | null): Promise<boolean> {
+  async tell(by: { localNetwork(at: LocalDoorAt | null): boolean } | null): Promise<void> {
     // Also while kitshn is away: an invitation from before must not outlive the switch.
     if (!this.#options.wanted()) this.close();
-    if (by === null) return false;
+    if (by === null) return;
     const identity = this.#options.wanted() ? await (this.#identity ??= newIdentity()) : null;
     // The switch can change during the wait.
     const addresses = this.#options.wanted() ? this.#addresses() : [];
@@ -114,11 +114,9 @@ export class LocalDoor {
     if (at === null) this.close();
     const text = JSON.stringify(at);
     const first = this.#told?.by !== by;
-    if (first ? at === null : this.#told?.at === text) return false;
+    if (first ? at === null : this.#told?.at === text) return;
     if (this.#told !== null && this.#told.at !== text) this.close();
-    if (!by.localNetwork(at)) return false;
-    this.#told = { by, at: text };
-    return first;
+    if (by.localNetwork(at)) this.#told = { by, at: text };
   }
 
   #addresses = () => (this.#options.addresses ?? localAddresses)();
