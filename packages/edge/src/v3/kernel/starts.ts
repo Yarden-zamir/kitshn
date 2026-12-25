@@ -7,6 +7,7 @@ import type { Start } from "../plugins/contract.ts";
 import { OpFailure } from "./op.ts";
 import type { Actions } from "./schedules.ts";
 import type { Says } from "./version-lines.ts";
+import { SERVICE_PUBLISH_OP } from "./workload-placement.ts";
 
 /** The op of the machine that deploys a Compose app, which names its Job. */
 export const COMPOSE_BUNDLE_OP = "compose.deploy_bundle";
@@ -39,6 +40,13 @@ export interface Landing {
   readonly before?: Actions;
   readonly says?: Says;
 }
+/** People approved what changes against the card of the first try. The next one goes by that too. */
+const seenBefore = (older: StartRow | undefined, approval: string | null): Pick<Landing, "before"> => {
+  const { before } = older && approval !== null && older.approval === approval ? landingOf(older) : {};
+  return before === undefined ? {} : { before };
+};
+export const SERVICE_WORKS =
+  "Another deploy of this service works right now, so this one did not start. Start it again when that one is over.";
 export const landingOf = (start: StartRow | undefined) =>
   JSON.parse(start?.upload ?? '{"actions":null}') as Landing;
 type Same = Pick<StartRow, "card_id" | "op" | "caller"> & Partial<Pick<StartRow, "plan" | "live">>;
@@ -99,14 +107,20 @@ export function beginStart(
     .one();
 }
 
-/** The start of a service that brings Actions. The next start of the same app takes its place. */
+/**
+ * The start of a service that brings Actions. The next start of the same app takes its place, but not while this one
+ * works: the machine refuses a second one then, and the first would go live without its Actions.
+ */
 export function beginBringing(
   sql: SqlStorage,
   start: Pick<StartRow, "card_id" | "job" | "op" | "caller" | "approval">,
   landing: Landing,
   now: number,
 ): void {
-  sql.exec("DELETE FROM deploy_starts WHERE card_id=?", start.card_id);
+  if (openedDeploy(sql, start.card_id, SERVICE_PUBLISH_OP)) throw new OpFailure("refused", SERVICE_WORKS);
+  const [older] = sql
+    .exec<StartRow>("DELETE FROM deploy_starts WHERE card_id=? RETURNING *", start.card_id)
+    .toArray();
   sql.exec(
     `INSERT INTO deploy_starts(card_id,job,op,caller,plan,live,approval,state,upload,at)
      VALUES (?,?,?,?,'',NULL,?,'activating',?,?)`,
@@ -115,7 +129,7 @@ export function beginBringing(
     start.op,
     start.caller,
     start.approval,
-    JSON.stringify(landing),
+    JSON.stringify({ ...landing, ...seenBefore(older, start.approval) }),
     now,
   );
 }
@@ -139,14 +153,14 @@ export function endOldStarts(sql: SqlStorage, now: number) {
   endJobs(sql, old, "This deploy did not finish within 24 hours. Deploy again.", now);
 }
 
-/** The Job of a Compose deploy whose Session opened on this machine and that did not end, as far as kitshn knows. */
-export const openedDeploy = (sql: SqlStorage, cardId: CardId) =>
+/** The Job of a deploy whose Session opened on this machine and that did not end, as far as kitshn knows. */
+export const openedDeploy = (sql: SqlStorage, cardId: CardId, op = COMPOSE_BUNDLE_OP) =>
   sql
     .exec<{ job: string; since: number }>(
       `SELECT id AS job, created_at AS since FROM jobs
         WHERE card_id=?1 AND place_id=(SELECT place_id FROM cards WHERE id=?1) AND ${OPENED.replace("?", "?2")}`,
       cardId,
-      COMPOSE_BUNDLE_OP,
+      op,
     )
     .toArray()[0];
 /** A Session can open while a call waits for something else. */
@@ -202,7 +216,14 @@ export function startHandle(
         "job=?, live=?, upload=?",
         next.job,
         next.live,
-        says ? JSON.stringify({ actions: next.actions, before: next.before, says } satisfies Landing) : null,
+        says
+          ? JSON.stringify({
+              actions: next.actions,
+              before: next.before,
+              ...seenBefore(startOf(sql, job), approval),
+              says,
+            } satisfies Landing)
+          : null,
       );
     },
     end: () => void endStart(sql, job),

@@ -23,7 +23,13 @@ import {
 } from "./operation-requests.ts";
 import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
 import { previewCardId } from "./deploy.ts";
-import { teardownProblem, moveProblem, checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
+import {
+  SERVICE_STARTS,
+  teardownProblem,
+  moveProblem,
+  checkSiteMoves,
+  type CheckSiteFiles,
+} from "./workload-placement.ts";
 import { bindDrop, dropAudience, sameDrop } from "./site-drop.ts";
 import {
   endDayApprovals,
@@ -2088,6 +2094,8 @@ export const withPage = (
     try {
       const asked = several({ ...call, ...shown, requirements, beforeAsk: check ?? call.beforeAsk }, rule);
       if (asked || !give(call.requirements)) return asked;
+      // The operation knows what its caller may not see. A service leaves the right that is missing to the line below.
+      if (!SERVICE_STARTS.includes(call.op)) call.beforeAsk?.(true);
       // Without its page nobody may be asked, because the page says what it can do and hides what is secret.
       const missing = needs.find((need) => !give([...call.requirements, need]));
       const card = missing && graph.cards.get(missing.targetId as CardId);

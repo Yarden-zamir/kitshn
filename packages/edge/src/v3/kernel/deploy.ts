@@ -96,7 +96,7 @@ import { RecipeList } from "../shared/reads.ts";
 import { KERNEL_NAMESPACES } from "@kitshn/core";
 import { sqlValues, sqlWorkerScriptOwners } from "../plugins/sql.ts";
 import { Writer } from "./changes.ts";
-import { writeDeployedCapability } from "./capability-hooks.ts";
+import { setCapability, writeDeployedCapability } from "./capability-hooks.ts";
 import { askableVerdict, commit, pickApprover, spendApproval, recordApprovalGrants } from "./op.ts";
 import {
   checkRecipeSize,
@@ -157,7 +157,15 @@ import { deleteCardSiteMeta } from "./site-meta.ts";
 import { hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { reservedSiteId, trackSiteCard } from "./site-retention.ts";
 import { actionsOf, endJob, jobEvent } from "./exec.ts";
-import { actionsOfDeploy, checkActions, definerHolds, stampActions, stoppedActions } from "./schedules.ts";
+import {
+  CONFIGURE_OP,
+  checkSize,
+  actionsOfDeploy,
+  checkActions,
+  definerHolds,
+  stampActions,
+  stoppedActions,
+} from "./schedules.ts";
 import { runsAlone, standsFor } from "./standing.ts";
 import { isSeveral, operationReference } from "./operation-references.ts";
 import type { Actions } from "./schedules.ts";
@@ -415,33 +423,35 @@ export function approveActions(
 }
 
 /**
- * Gives a card the Actions of the deploy that is live now. `checkActions` allowed them when it started. What somebody
- * changed since then on the card stays as they left it.
+ * Gives a card the Actions of the deploy that is live now, as a change in History. `checkActions` allowed them when it
+ * started. What somebody changed since then on the card stays as they left it. Whether it changed the card.
  */
 export function writeActions(
   sql: SqlStorage,
   start: StartRow,
-  { actions, before = {} }: Landing,
+  { actions, before }: Landing,
   now: number,
-) {
+): boolean {
   const card = store.getCard(sql, start.card_id);
   if (card === null || !actions) return false;
   const current = actionsOf(card);
-  const same = (name: string) => canonicalJson(current[name] ?? null) === canonicalJson(before[name] ?? null);
+  // An older kitshn did not note the Actions of the card.
+  const same = (name: string) =>
+    !before || canonicalJson(current[name] ?? null) === canonicalJson(before[name] ?? null);
   const kept = definerHolds(loadGraph(sql), card, now);
   const wanted = JSON.parse(actions) as Actions;
   const stamped = stampActions(wanted, start.caller, current, kept, severalOf(sql, start.approval));
   const config = Object.fromEntries([
     ...Object.entries(stamped).filter(([name]) => same(name)),
     ...Object.entries(current).filter(([name]) => !same(name)),
-  ]);
-  return writeDeployedCapability(
-    sql,
-    start.card_id,
-    "actions",
-    { config: config as JsonObject, grantedBy: null },
-    true,
-  );
+  ]) as JsonObject;
+  const writer = new Writer(sql);
+  if (Object.keys(config).length > 0)
+    setCapability(sql, writer, card.id as CardId, "actions", { config, grantedBy: null });
+  else if (card.capabilities.actions !== undefined) writer.capability(card.id as CardId, "actions", null);
+  if (!writer.patch.length) return false;
+  commit(sql, writer, start.caller, `${CONFIGURE_OP} ${card.id}`, now, null);
+  return true;
 }
 
 /**
@@ -755,6 +765,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     }
     // Plan #401, section 5: a deploy defines the Actions of its card, with the checks of actions.configure.
     await checkActionsOfStart(input, caller);
+    if (input.actions) checkSize(card, input.actions, memberId);
     if (input.proxies !== undefined)
       syncProxyLinks(
         storage,

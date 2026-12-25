@@ -7,6 +7,7 @@
 // card and runs in the Worker itself (http-action.ts). Each row also keeps the health of its Action (`recordHealth`):
 // its last pass or failure, and the failures in a row that make it `failing`.
 import {
+  CAPABILITY_CONFIG_MAX_CHARS,
   EVERYONE_MEMBER_ID,
   canonicalJson,
   hidesKey,
@@ -380,6 +381,16 @@ export const stillStarts = (sql: SqlStorage, graph: Graph, card: Card): string[]
         ]
       : [],
   );
+
+/** Refuses Actions that a card cannot hold, before anything starts. */
+export function checkSize(card: CardRef, actions: Actions, memberId: MemberId): void {
+  const all = stampActions(actions, memberId, actionsOf(card), () => false, crypto.randomUUID());
+  if (JSON.stringify(all).length > CAPABILITY_CONFIG_MAX_CHARS)
+    throw new PluginError(
+      "invalid",
+      `The Actions of ${card.id} are too large for its card, which holds ${CAPABILITY_CONFIG_MAX_CHARS} characters of them.`,
+    );
+}
 
 /** The Actions that a deploy changes, and what they need: what the caller lacks (`lacks`), and to set them up. */
 export function actionsOfDeploy(

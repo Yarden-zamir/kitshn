@@ -923,7 +923,7 @@ export default defineApps({
         version("status-1");
         await approvedDeploy();
         await opened("status-1");
-        // The same yes was for its Action, which the command line set up after the start.
+        // The same yes was for its Action, and the command line is done only when the card has it.
         const approvals = async () =>
           (await op("actions.schedules", { cardId: statusId })).schedules.map((each: any) => each.approval);
         const [first] = await approvals();
