@@ -969,7 +969,8 @@ const HEARD_MS = 10_000;
  */
 async function untilHeard({ client, io }: remote.Remote, cardId: string, jobId: string) {
   for (let waited = 0; waited < HEARD_MS; waited += 500) {
-    const job = await callData(client, "jobs.get", { cardId, jobId }).catch(() => null);
+    // It is a Job of its own, which needs no share. No answer is worth a request to somebody.
+    const job = await callData(client, "jobs.get", { cardId, jobId }, { noAsk: true }).catch(() => null);
     // An older kitshn answers something else, or nothing.
     if (!isRecord(job) || (job["state"] !== "running" && job["state"] !== "queued")) return;
     await (io.sleep ?? remote.wait)(500);

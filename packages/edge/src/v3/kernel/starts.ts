@@ -117,7 +117,13 @@ export function beginBringing(
   landing: Landing,
   now: number,
 ): void {
-  if (openedDeploy(sql, start.card_id, SERVICE_PUBLISH_OP)) throw new OpFailure("refused", SERVICE_WORKS);
+  // It ends when the machine says so, starts again or is another computer. A Job whose end nobody heard needs a stop.
+  const works = openedDeploy(sql, start.card_id, SERVICE_PUBLISH_OP);
+  if (works)
+    throw new OpFailure(
+      "refused",
+      `${SERVICE_WORKS} If it hangs, stop it first: kitshn jobs stop ${start.card_id} ${works.job}`,
+    );
   const [older] = sql
     .exec<StartRow>("DELETE FROM deploy_starts WHERE card_id=? RETURNING *", start.card_id)
     .toArray();
