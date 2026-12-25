@@ -70,6 +70,20 @@ const ScheduleViewSchema = Schema.Struct({
   lastCheckedAt: Schema.NullOr(Schema.Number),
   consecutiveFailures: Schema.Int,
   lastError: Schema.NullOr(Schema.String),
+  approval: Schema.NullOr(
+    Schema.Struct({
+      request: Schema.String,
+      at: Schema.Number,
+      by: Schema.Array(Schema.String),
+      ended: Schema.NullOr(
+        Schema.Struct({
+          at: Schema.Number,
+          why: Schema.Literals(["pause", "share", "end"]),
+          by: Schema.optionalKey(Schema.String),
+        }),
+      ),
+    }),
+  ),
 });
 
 export function actionsPlugin(config: ActionsPluginConfig): Plugin {

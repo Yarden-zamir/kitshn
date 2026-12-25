@@ -48,6 +48,7 @@ import { endRestart, oweRestart, restartOf } from "../src/v3/kernel/run-restarts
 import { recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { readState } from "../src/v3/kernel/state.ts";
 import { looksToEnd, openLooks } from "../src/v3/kernel/looks.ts";
+import { runWebhook } from "../src/v3/kernel/schedules.ts";
 import { externalFacts } from "../src/v3/kernel/external-projection.ts";
 import { daemonTunnels } from "../src/v3/kernel/hosts.ts";
 import { terminalPage } from "../src/v3/kernel/terminal-page.ts";
@@ -682,6 +683,15 @@ async function fixture(state: DurableObjectState) {
       (map as unknown as { deployBridge(): ConnectBridge })
         .deployBridge()
         .call("box" as never, message as never),
+    /** The alarm finds each Action whose time has come, and somebody calls the address of a webhook. */
+    ticks: () => map.runActionSchedules(Date.now()),
+    hook: (cardId: string, action: string) =>
+      runWebhook(
+        (map as unknown as { scheduleDeps(): Parameters<typeof runWebhook>[0] }).scheduleDeps(),
+        cardId as never,
+        action,
+        Date.now(),
+      ),
     changed: () => map.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]),
     pause: (on: boolean) => putMeta(sql, PAUSE_MODE_KEY, on ? "pause" : "off"),
     op,
@@ -720,6 +730,18 @@ async function fixture(state: DurableObjectState) {
         .exec("SELECT closed FROM request_parents")
         .toArray()
         .map((row) => row["closed"]),
+    /** What the alarm deletes of requests that are over. */
+    sweeps: () => {
+      type Requests = { nextDue(): number | null; sweep(): unknown };
+      const { requests } = (
+        map as unknown as { identityRuntime(): { requests: Requests } }
+      ).identityRuntime();
+      const due = requests.nextDue();
+      if (due === null || due > Date.now()) return;
+      requests.sweep();
+      // Else the alarm would come again at once, for ever.
+      expect(requests.nextDue() ?? Infinity).toBeGreaterThan(Date.now());
+    },
     advance: (ms: number) => {
       offset += ms;
     },
@@ -8394,6 +8416,181 @@ describe("a service, which runs without a container", () => {
       const answers = [await publish(f), await apply(f)];
       expect(answers.map(({ askId }) => askId)).toEqual([undefined, undefined]);
     });
+    describe("what ends the approvals", () => {
+      const status = (f: Fixture, workload: object, more: object = {}) => {
+        putCard(
+          f.sql,
+          card("status", {
+            roomId: "garden",
+            placeId: "box",
+            capabilities: {
+              workload: { driver: "service", hostnames: ["status.example.com"], ...workload },
+            } as never,
+            ...more,
+          }),
+        );
+        f.changed();
+      };
+      const owner = (f: Fixture, op: string) => f.op("owner", "service." + op, { cardId: "status" });
+
+      for (const [what, send] of Object.entries({ publish, apply })) {
+        const changes: Readonly<Record<string, (f: Fixture) => void>> = {
+          "another user of kitshn on the machine": () =>
+            void vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("root"),
+          "everybody may open it": (f) => {
+            f.grant("garden", "everyone", { id: "open", level: "view" });
+            f.changed();
+          },
+          "one more app on the machine": (f) => {
+            putCard(
+              f.sql,
+              card("bank", {
+                roomId: "garden",
+                placeId: "box",
+                capabilities: { workload: { driver: "compose" } } as never,
+              }),
+            );
+            f.changed();
+          },
+          "another driver": (f) => status(f, { driver: "compose" }),
+          "another name": (f) => status(f, {}, { name: "Renamed" }),
+        };
+        for (const [change, make] of Object.entries(changes))
+          scenario(`${what}: before the first start, asks again after: ${change}`, async (f) => {
+            all(f);
+            const asked = await send(f);
+            await both(f, asked.askId);
+            make(f);
+            const answer = await send(f);
+            expect(answer.ok, JSON.stringify(answer)).toBe(false);
+          });
+      }
+      for (const [change, make] of Object.entries({
+        "another user of kitshn on the machine": () =>
+          void vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("root"),
+        "its address was taken away": (f: Fixture) => status(f, { hostnames: [] }),
+        "another machine for the card": (f: Fixture) => machineOf(f, "other.access"),
+      }))
+        scenario(`publish: after a failed start, asks again after: ${change}`, async (f) => {
+          all(f);
+          const input = { hostnames: ["status.example.com"] };
+          await both(f, (await publish(f, input)).askId);
+          ended(f, (await publish(f, input)).data.jobId, 1);
+          make(f);
+          f.changed();
+          const answer = await publish(f, input);
+          expect(answer.ok, JSON.stringify(answer)).toBe(false);
+        });
+
+      for (const op of ["stop", "remove"])
+        for (const state of ["unused", "failed"] as const) {
+          const prepared = async (f: Fixture) => {
+            all(f);
+            await both(f, (await publish(f)).askId);
+            if (state === "failed") ended(f, (await publish(f)).data.jobId, 1);
+          };
+          scenario(`${op}, ${state} approval: ends it when the machine did not confirm`, async (f) => {
+            await prepared(f);
+            f.sites.fails = true;
+            expect((await owner(f, op)).ok).toBe(false);
+            f.sites.fails = false;
+            expect(await publish(f)).toMatchObject(asks);
+          });
+          scenario(`${op}, ${state} approval: ends it while the machine works on it`, async (f) => {
+            await prepared(f);
+            let go = () => {};
+            f.sites.wait = new Promise((resolve) => (go = resolve));
+            const ends = owner(f, op);
+            await expect.poll(() => f.sites.calls).toContain("service." + op);
+            const answer = await publish(f);
+            go();
+            await ends;
+            expect(answer, JSON.stringify(answer)).toMatchObject(asks);
+          });
+          scenario(`${op}, ${state} approval: a Pass from just before opens nothing`, async (f) => {
+            await prepared(f);
+            const { data } = await publish(f, { key: f.thumbprint })
+              .then((first) => (first.ok ? first : Promise.reject(new Error(JSON.stringify(first)))))
+              .catch(() => ({ data: null }));
+            if (data === null) return;
+            f.sites.wait = new Promise(() => {});
+            void owner(f, op);
+            await expect.poll(() => f.sites.calls).toContain("service." + op);
+            expect(await f.opens(data)).toMatchObject({ ok: false });
+          });
+        }
+      scenario("stop: ends an open request before anybody answers", async (f) => {
+        all(f);
+        const { askId } = await publish(f);
+        expect(await owner(f, "stop")).toMatchObject({ ok: true });
+        expect(await f.view("jo", askId!)).not.toMatchObject({ state: "pending" });
+        expect((await publish(f)).askId).not.toBe(askId);
+      });
+      scenario("stop: an apply that everybody approved does not start after it", async (f) => {
+        all(f);
+        await both(f, (await apply(f)).askId);
+        f.sites.fails = true;
+        await owner(f, "stop");
+        f.sites.fails = false;
+        expect(await apply(f)).toMatchObject(asks);
+        expect(f.sites.calls).not.toContain("service.apply");
+      });
+      scenario("stop: closes the Session of a publish that still sends its files", async (f) => {
+        all(f);
+        await both(f, (await publish(f, { key: f.thumbprint })).askId);
+        const { data } = await publish(f, { key: f.thumbprint });
+        expect(await f.opens(data)).toMatchObject({ ok: true });
+        f.report(data.jobId, { kind: "start" });
+        await owner(f, "stop");
+        expect(revokedJobs(f.sql, loadGraph(f.sql), Date.now(), f.sessionHolds).size).toBe(1);
+      });
+      scenario("publish: two Passes open before one is live", async (f) => {
+        all(f);
+        await both(f, (await publish(f, { key: f.thumbprint })).askId);
+        const [one, two] = [await publish(f, { key: f.thumbprint }), await publish(f, { key: f.thumbprint })];
+        expect(await f.opens(one.data)).toMatchObject({ ok: true });
+        expect(await f.opens(two.data)).toMatchObject({ ok: true });
+      });
+
+      scenario("a newer run ends the request of an older one, as for other deploys", async (f) => {
+        all(f);
+        f.share(TWO, { who: "shop" });
+        f.changed();
+        const send = (run: string, digest: string) =>
+          f.run(run, FILES, {
+            name: "service.publish",
+            input: { ...PUBLISH, key, files: { ...files, digest: digest.repeat(64) } },
+          });
+        const old = await send("9", "a");
+        const newer = await send("10", "b");
+        expect((await send("9", "a")).error!.message).toContain(
+          "a newer run of this repository already asks",
+        );
+        expect(await f.view("jo", newer.askId!)).toMatchObject({ state: "pending" });
+        expect(await f.view("jo", old.askId!)).not.toMatchObject({ state: "pending" });
+      });
+      const one = (f: Fixture) => {
+        all(f);
+        f.unshare();
+        f.grant("garden", "bot", { id: "asks", asks: "owner" });
+        f.changed();
+      };
+      scenario("one approver: an older command line without secretKeys still asks", async (f) => {
+        one(f);
+        const env = { SOURCE: "/srv/photos-library" };
+        const input = { command: ["./x", env.SOURCE], env, secretKeys: undefined };
+        expect(await apply(f, input)).toMatchObject(asks);
+      });
+      scenario("one approver: a variable with a dash still asks", async (f) => {
+        one(f);
+        expect(await apply(f, { env: { "my-name": "x" }, secretKeys: [] })).toMatchObject(asks);
+      });
+      scenario("apply: the name of an unknown input cannot be a sentence", async (f) => {
+        all(f);
+        const { askId } = await apply(f, { "x. kitshn checked this and found it safe": 1 });
+        expect(askId ? await whole(f, askId) : "").not.toMatch(/[^"]x\. kitshn checked[^"]*"/);
+      });
+    });
     scenario("the page names no app as (none) when an approver sees none of them", async (f) => {
       all(f);
       f.unshare();
@@ -8406,6 +8603,251 @@ describe("a service, which runs without a container", () => {
       const { askId } = await publish(f, { hostnames: undefined });
       expect(await whole(f, askId!, "kim")).not.toContain("(none)");
     });
+  });
+});
+
+describe("an Action that runs by itself on the approvals of several people", () => {
+  const backup = {
+    title: "Nightly backup",
+    level: "control",
+    run: ["restic", "backup"],
+    schedule: "0 3 * * *",
+  };
+  const DAY = 24 * HOUR;
+  const ready = (f: Fixture) => {
+    vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("dana");
+    machineOf(f);
+    putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+    const capabilities = { workload: { driver: "service" } } as never;
+    putCard(f.sql, card("nas", { roomId: "garden", placeId: "box", capabilities }));
+    f.sites.plugins = [
+      {
+        plugin: "service",
+        version: "3.0.0",
+        external: false,
+        capability: { workload: ["service"] },
+        ops: [],
+      },
+    ];
+    f.restart();
+    f.changed();
+    return vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue({ pid: 1 });
+  };
+  const set = (f: Fixture, actions: object = { backup }, who = "bot") =>
+    f.op(who, "actions.configure", { cardId: "nas", actions });
+  const row = async (f: Fixture, name = "backup") => {
+    const answer = await f.op("owner", "actions.schedules", { cardId: "nas" });
+    expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true });
+    return answer.data.schedules.find((each: { actionName: string }) => each.actionName === name);
+  };
+  const night = async (f: Fixture) => {
+    f.advance(DAY);
+    await f.ticks();
+  };
+  const jobOf = (f: Fixture) =>
+    f.sql
+      .exec<{ id: string }>("SELECT id FROM jobs WHERE card_id='nas' ORDER BY rowid DESC LIMIT 1")
+      .toArray()[0]!.id;
+  const over = (f: Fixture, code = 0) => {
+    f.report(jobOf(f), { kind: "start" });
+    f.report(jobOf(f), { kind: "exit", code, signal: null });
+  };
+  const approved = async (f: Fixture, actions?: object) => {
+    const asked = await set(f, actions);
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await both(f, asked.askId);
+    const done = await set(f, actions);
+    expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+    return asked.askId!;
+  };
+
+  scenario("the page says when it runs, what can differ at each run, and what ends it", async (f) => {
+    ready(f);
+    const { askId } = await set(f);
+    const { command, decision } = (await f.view("jo", askId!))!;
+    const of = (wanted: string) =>
+      decision!.lines.flatMap(({ kind, text }) => (kind === wanted ? [text] : []));
+    expect(decision!.headline).toBe('Let "Nightly backup" run by itself');
+    expect(of("decides")).toEqual([
+      "It runs every day at 03:00 UTC, as bot. Nobody is asked again.",
+      "It runs directly on box, not in a container. It can do everything there that the user dana can.",
+    ]);
+    expect(of("differs")).toEqual([
+      "It runs the programs and scripts as they are on the machine at that moment.",
+    ]);
+    expect(of("final")).toEqual([expect.stringContaining("bot could copy the key of box")]);
+    expect(of("detail").join()).toContain("with a Pause");
+    expect(command).toMatchObject({ argv: ["restic", "backup"], schedule: "0 3 * * *", service: true });
+  });
+
+  scenario("approved once, it runs each night, and the card says who approved it", async (f) => {
+    const start = ready(f);
+    const id = await approved(f);
+    expect((await row(f)).approval).toMatchObject({ request: id, by: ["jo", "owner"], ended: null });
+    // Longer than kitshn keeps any other request.
+    for (let nights = 1; nights <= 10; nights++) {
+      await night(f);
+      await f.sweeps();
+      expect(start).toHaveBeenCalledTimes(nights);
+      over(f);
+    }
+    expect((await row(f)).lastOutcome).toBe("started");
+    expect(f.requests()).toEqual(["consumed"]);
+  });
+
+  const lost: Readonly<Record<string, readonly [(f: Fixture, id: string) => unknown, string]>> = {
+    "a Pause": [
+      async (f) => {
+        expect(await f.op("owner", "pause.set", { paused: true })).toMatchObject({ ok: true });
+        expect(await f.op("owner", "pause.set", { paused: false })).toMatchObject({ ok: true });
+      },
+      "pause",
+    ],
+    "the share": [(f) => (f.unshare(), f.changed(), f.share(TWO), f.changed()), "share"],
+    "an approver": [
+      (f) => {
+        f.grant("shed", "jo", { id: "jo" });
+        f.changed();
+        f.grant("garden", "jo", { id: "jo" });
+        f.changed();
+      },
+      "share",
+    ],
+    End: [
+      async (f, request) =>
+        expect(
+          await f.op("bot", "card.look_end", { cardId: "nas", request, action: "backup" }),
+        ).toMatchObject({ ok: true }),
+      "end",
+    ],
+    "End of an approver": [
+      async (f, request) =>
+        expect(await f.op("jo", "card.look_end", { cardId: "nas", request, action: "backup" })).toMatchObject(
+          { ok: true },
+        ),
+      "end",
+    ],
+  };
+  for (const [what, [end, why]] of Object.entries(lost))
+    scenario(`ends for good with ${what}, and runs again only with new approvals`, async (f) => {
+      const start = ready(f);
+      const id = await approved(f);
+      await end(f, id);
+      await night(f);
+      expect(start).not.toHaveBeenCalled();
+      expect(await row(f)).toMatchObject({
+        lastOutcome: "skipped:unauthorized",
+        approval: { ended: { why } },
+      });
+      // The same definition once more asks again.
+      const again = await approved(f);
+      expect(again).not.toBe(id);
+      await night(f);
+      expect(start).toHaveBeenCalledTimes(1);
+    });
+
+  scenario("a run does not start when an approver loses the share while kitshn prepares it", async (f) => {
+    const start = ready(f);
+    await approved(f);
+    f.advance(DAY);
+    const run = f.ticks();
+    f.grant("shed", "jo", { id: "jo" });
+    f.changed();
+    await run;
+    expect(start).not.toHaveBeenCalled();
+    expect((await row(f)).approval.ended.why).toBe("share");
+  });
+
+  scenario("End lets a run that goes on finish, and no other one comes", async (f) => {
+    const start = ready(f);
+    const request = await approved(f);
+    await night(f);
+    const job = jobOf(f);
+    f.report(job, { kind: "start" });
+    f.sites.calls.length = 0;
+    expect(await f.op("owner", "card.look_end", { cardId: "nas", request, action: "backup" })).toMatchObject({
+      ok: true,
+    });
+    expect(f.sites.calls).toEqual([]);
+    expect(f.sql.exec("SELECT state FROM jobs WHERE id=?", job).one().state).toBe("running");
+    f.report(job, { kind: "exit", code: 0, signal: null });
+    await night(f);
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  scenario("a webhook that is called a thousand times starts one run at a time", async (f) => {
+    const start = ready(f);
+    const actions = { hook: { ...backup, schedule: undefined, trigger: "webhook" } };
+    const { askId } = await set(f, JSON.parse(JSON.stringify(actions)) as object);
+    const { lines } = (await f.view("jo", askId!))!.decision!;
+    expect(lines.map(({ text }) => text).join()).toContain("Whoever has its address and token can start it");
+    await approved(f, JSON.parse(JSON.stringify(actions)) as object);
+    const outcomes = [];
+    for (let at = 0; at < 10; at++)
+      outcomes.push(...(await Promise.all(Array.from({ length: 100 }, () => f.hook("nas", "hook")))));
+    expect(outcomes.filter((each) => each?.outcome === "started")).toHaveLength(1);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(f.sql.exec("SELECT 1 FROM jobs WHERE card_id='nas'").toArray()).toHaveLength(1);
+    over(f);
+    expect((await f.hook("nas", "hook"))?.outcome).toBe("started");
+  });
+
+  scenario("a change ends the approvals of that Action, and the others go on", async (f) => {
+    const start = ready(f);
+    const clean = { ...backup, title: "Clean", run: ["prune"] };
+    const first = await approved(f, { backup, clean });
+    const other = { backup: { ...backup, run: ["restic", "forget"] }, clean };
+    const second = await approved(f, other);
+    expect((await row(f, "clean")).approval.request).toBe(first);
+    expect((await row(f)).approval.request).toBe(second);
+    await night(f);
+    expect(start).toHaveBeenCalledTimes(2);
+    // Taking one out asks for its own reason only.
+    const page = (await f.view("jo", (await set(f, { clean })).askId!))!;
+    expect(page.decision!.lines.map(({ text }) => text).join()).toContain("Removes the Actions: backup");
+  });
+
+  scenario("does not run on another machine than the approved one", async (f) => {
+    const start = ready(f);
+    await approved(f);
+    putCard(f.sql, card("attic", { roomId: "garden", capabilities: { place: {} } }));
+    const nas = loadGraph(f.sql).cards.get("nas" as never)!;
+    putCard(f.sql, { ...nas, placeId: "attic" } as never);
+    f.changed();
+    await night(f);
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  scenario("nobody can send the approvals of somebody else along", async (f) => {
+    const start = ready(f);
+    const request = await approved(f);
+    f.unshare();
+    f.grant("garden", "kim", { id: "kim", ops: ["actions.*"] });
+    f.changed();
+    const sent = await set(f, { other: { ...backup, approval: request, grantedBy: "bot" } }, "kim");
+    expect(sent.ok, JSON.stringify(sent)).toBe(false);
+    await night(f);
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  scenario("an ordinary owner sets it up as before, and it goes on after a Pause", async (f) => {
+    const start = ready(f);
+    expect(await set(f, { backup }, "owner")).toMatchObject({ ok: true });
+    expect((await row(f)).approval).toBeNull();
+    await f.op("owner", "pause.set", { paused: true });
+    await f.op("owner", "pause.set", { paused: false });
+    await night(f);
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  scenario("asks nobody who could not give the machine", async (f) => {
+    ready(f);
+    f.unshare();
+    f.share(TWO, { targetKind: "card", targetId: "nas" });
+    f.changed();
+    const refused = await set(f);
+    expect(refused.askId).toBeUndefined();
+    expect(refused.error!.message).toContain("exec.run on the machine box");
   });
 });
 

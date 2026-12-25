@@ -32,7 +32,7 @@ import {
   type ActionTrigger,
   type RecipeAction,
 } from "../../../../kitshn/src/v3/recipe.ts";
-import { getJob, type JobCause } from "../db/store.ts";
+import { getCard, getJob, type JobCause } from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { nextCronTime } from "@kitshn/core/active-site";
 import { readAllNeed } from "../plugins/stores.ts";
@@ -55,7 +55,7 @@ import {
   type ReservedTargets,
 } from "./http-action.ts";
 import { OWN_SHARES, type Basis, type Holds } from "./passes.ts";
-import { approvalCovers, approvalStands } from "./standing.ts";
+import { approvalCovers, approvalStands, standingBy, standingEnd, type StandingEnd } from "./standing.ts";
 import { unattendedGraph } from "./unattended.ts";
 
 export type Actions = Readonly<Record<string, RecipeAction>>;
@@ -110,6 +110,14 @@ export interface ScheduleView {
   readonly consecutiveFailures: number;
   /** Why the last run failed, with no secret of the card; null after a pass. */
   readonly lastError: string | null;
+  /** The people who approved that it runs by itself, and how that ended. Null: it needs none. */
+  readonly approval: ScheduleApproval | null;
+}
+export interface ScheduleApproval {
+  readonly request: string;
+  readonly at: number;
+  readonly by: readonly MemberId[];
+  readonly ended: StandingEnd | null;
 }
 
 /** Failures in a row that make an Action `failing`: one 401 or 403 of an `http` Action, else 2 (flap protection). */
@@ -460,6 +468,16 @@ export function nextScheduleAt(sql: SqlStorage): number | null {
 
 /** The schedule rows of one card, by Action name. */
 export function scheduleViews(sql: SqlStorage, cardId: CardId): ScheduleView[] {
+  const card = getCard(sql, cardId);
+  const actions = card === null ? {} : actionsOf(card);
+  const approvalOf = (name: string): ScheduleApproval | null => {
+    const request = Object.hasOwn(actions, name) ? actions[name]!.approval : undefined;
+    const by = request === undefined ? null : standingBy(sql, request);
+    // Another Member can set it up again with an ordinary share, and then it carries no request.
+    return request === undefined || by === null
+      ? null
+      : { request, ...by, ended: standingEnd(sql, request, name) ?? null };
+  };
   return sql
     .exec<{
       action_name: string;
@@ -487,6 +505,7 @@ export function scheduleViews(sql: SqlStorage, cardId: CardId): ScheduleView[] {
       lastCheckedAt: row.last_checked_at,
       consecutiveFailures: row.consecutive_failures,
       lastError: row.last_error,
+      approval: approvalOf(row.action_name),
     }));
 }
 

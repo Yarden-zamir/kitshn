@@ -62,15 +62,19 @@ export function endStanding(sql: SqlStorage, id: string, name: string, end: Stan
 }
 
 /** Who said yes to it, and when it began. */
-export function standingBy(sql: SqlStorage, id: string): { readonly at: number; readonly by: readonly MemberId[] } | null {
+export function standingBy(
+  sql: SqlStorage,
+  id: string,
+): { readonly at: number; readonly by: readonly MemberId[] } | null {
   const [row] = sql
     .exec<{ at: number | null }>("SELECT closed_at AS at FROM request_parents WHERE id=?", id)
     .toArray();
   if (!row?.at) return null;
   const by = sql
     .exec<{ id: MemberId }>(
-      `SELECT DISTINCT json_extract(requirement,'$.memberId') AS id FROM request_rows
-        WHERE parent=? AND json_extract(requirement,'$.kind')='approval' ORDER BY id`,
+      `SELECT DISTINCT json_extract(a.decision,'$.leaf') AS id FROM request_answers a
+        JOIN request_rows r ON r.parent=a.parent AND r.id=a.row_id
+        WHERE a.parent=? AND json_extract(r.requirement,'$.kind')='approval' ORDER BY 1`,
       id,
     )
     .toArray()
@@ -85,7 +89,11 @@ export function standingBy(sql: SqlStorage, id: string): { readonly at: number; 
 export function endLostStanding(
   sql: SqlStorage,
   now: number,
-  { holds, paused, named }: {
+  {
+    holds,
+    paused,
+    named,
+  }: {
     readonly holds: (id: string) => boolean;
     readonly paused: boolean;
     /** The requests that the Actions of the map name. */
@@ -104,7 +112,10 @@ export function endLostStanding(
   let ended = false;
   for (const { id, over } of all) {
     if (!names.has(id))
-      sql.exec("UPDATE request_operation_refs SET projection=json_remove(projection,'$.stands') WHERE parent=?", id);
+      sql.exec(
+        "UPDATE request_operation_refs SET projection=json_remove(projection,'$.stands') WHERE parent=?",
+        id,
+      );
     else if (!over && (paused || !holds(id))) {
       write(sql, id, "$.standsUntil", { at: now, why: paused ? "pause" : "share" } satisfies StandingEnd);
       ended = true;

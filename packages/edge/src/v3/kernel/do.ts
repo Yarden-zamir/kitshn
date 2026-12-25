@@ -212,6 +212,7 @@ import { EventEngine, EventError, LEASE_MS, type EndedDelivery } from "./pubsub.
 import { eventInput } from "@kitshn/core/subscription-rules";
 import { isMachineEventOp, opHandlerOutcome, subscriberCaller } from "./event-ops.ts";
 import { lookEnds, looksToEnd } from "./looks.ts";
+import { endLostStanding } from "./standing.ts";
 import { prunePasses, redeemPass, type StoreEnv, provenBy } from "./passes.ts";
 import { isPasskeyCliPath, nextPasskeyCliExpiry, passkeyCliRoute, sweepPasskeyCli } from "./passkey-cli.ts";
 import {

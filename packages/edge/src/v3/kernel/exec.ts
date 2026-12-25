@@ -105,6 +105,7 @@ import {
   withoutFields,
 } from "./op.ts";
 import { openLooks } from "./looks.ts";
+import { approvalStands } from "./standing.ts";
 import { inputsOf, type Inputs } from "./ask-names.ts";
 import { keyStays, keyUse, sshKeySays, terminalPage, type Terminal } from "./terminal-page.ts";
 import { SSH_SIGN_OP, type SshIdentity } from "../../../../kitshn/src/ssh-agent.ts";

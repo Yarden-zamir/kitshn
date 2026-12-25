@@ -268,6 +268,8 @@ import { SSH_SIGN_OP, sshsigNamespace } from "../../../../kitshn/src/ssh-agent.t
 import { keepApprovals } from "./ask-keep.ts";
 import type { DeployRequests } from "./operation-requests.ts";
 import { lookEnds, openLooks } from "./looks.ts";
+import { endStanding, standingBy } from "./standing.ts";
+import type { Page } from "./service-page.ts";
 import { provedLately } from "../identity/proof.ts";
 import { methods } from "../requests/evidence.ts";
 import {
@@ -1025,7 +1027,19 @@ const looked = (data: object, changeId: ChangeId): OpOutcome => ({
 });
 const lookOf = (sql: SqlStorage, { cardId, request }: OpInput<"card.look_end">, now: number) =>
   openLooks(sql, now).find((look) => look.id === request && look.cardId === cardId);
+/** The Action that this End is about, if it runs by itself on the approvals of that request. */
+const standingOf = (sql: SqlStorage, { cardId, request, action = "" }: OpInput<"card.look_end">) => {
+  const card = store.getCard(sql, cardId);
+  const found = card === null ? undefined : actionsOf(card)[action];
+  return found?.approval === request ? found : undefined;
+};
 function endLook(sql: SqlStorage, by: MemberId, input: OpInput<"card.look_end">, now: number) {
+  const { cardId, request, action } = input;
+  if (action !== undefined) {
+    if (!standingOf(sql, input) || !endStanding(sql, request, action, { at: now, why: "end", by }))
+      throw new OpFailure("not-found", "This Action does not run by itself on these approvals any more.");
+    return looked({}, recordLook(sql, by, `card.look_end ${cardId}`, now));
+  }
   if (!lookOf(sql, input, now)) throw new OpFailure("not-found", "This look inside is over already.");
   lookEnds(sql, input.request, now);
   return looked({}, recordLook(sql, by, `card.look_end ${input.cardId}`, now));
@@ -1202,7 +1216,11 @@ async function run(
   if (call.op === "command.status")
     return commandStatus(storage.sql, caller, call.input.requestId, plugins.askKey);
   if (call.op === "card.look_end") {
-    const own = lookOf(storage.sql, call.input, now)?.caller === caller.memberId;
+    const standing = call.input.action !== undefined && standingOf(storage.sql, call.input);
+    const own = standing
+      ? standing.grantedBy === caller.memberId ||
+        standingBy(storage.sql, call.input.request)?.by.includes(caller.memberId) === true
+      : lookOf(storage.sql, call.input, now)?.caller === caller.memberId;
     if (own && caller.memberId !== EVERYONE_MEMBER_ID && !caller.plugin && !caller.siteButton)
       return storage.transactionSync(() => endLook(storage.sql, caller.memberId, call.input, now));
   }
@@ -2034,25 +2052,23 @@ export const asksNobody = (op: string, caller: Pick<Caller, "oidcRunId">) =>
   notAsked(op) !== undefined && !(isLook(op) && caller.oidcRunId !== undefined);
 type Several = NonNullable<ReturnType<typeof severalOf>>;
 /** Whoever may ask one person keeps the ordinary request, with its own lines. */
-const withPage = (several: Several | null, page: Partial<SeveralCall> | undefined): Several | null =>
-  several && ((call, rule) => several(rule.verdict === "refuse" ? { ...call, ...page } : call, rule));
-/** Nobody may give what the caller lacks: the call without it says in its own words why it cannot run. */
-const withNeeds = (
-  several: Several | null,
-  {
-    needs,
-    check,
-    ...page
-  }: NonNullable<ReturnType<NonNullable<NonNullable<PluginOp["several"]>["pageFor"]>>>,
-): Several | null =>
+const withPage = (several: Several | null, page: Page | null | undefined): Several | null =>
   several &&
-  ((call, rule) =>
-    rule.verdict === "refuse"
-      ? (several(
-          { ...call, ...page, requirements: [...call.requirements, ...needs], beforeAsk: check },
-          rule,
-        ) ?? several(call, rule))
-      : several(call, rule));
+  ((call, rule) => {
+    if (rule.verdict !== "refuse" || !page) return several(call, rule);
+    const { check, needs, ...shown } = page;
+    if (!needs) {
+      const beforeAsk = (asks: boolean) => {
+        call.beforeAsk?.(asks);
+        check?.();
+      };
+      return several({ ...call, ...shown, beforeAsk }, rule);
+    }
+    const requirements = [...call.requirements, ...needs];
+    const asked = several({ ...call, ...shown, requirements, beforeAsk: () => check?.() }, rule);
+    // Nobody may give what the caller lacks. The call without it says in its own words why it cannot run.
+    return asked ?? several(call, rule);
+  });
 
 /** Combined approvals, for a call that the ordinary rule does not simply run. null: they do not serve this caller. */
 export function severalOf(
@@ -2799,9 +2815,7 @@ async function runPrepared(
           name === SSH_SIGN_OP
             ? (_, rule) => (rule.verdict === "refuse" ? signsWithKey(caller, rawInput, plugins) : null)
             : !call.op.starts || deploy?.plan
-              ? forCaller
-                ? withNeeds(severalOf(sql, name, graph, caller, plugins), forCaller)
-                : withPage(severalOf(sql, name, graph, caller, plugins), combined?.page)
+              ? withPage(severalOf(sql, name, graph, caller, plugins), combined?.page ?? forCaller)
               : null,
         );
   if (gated.kind === "ask") return gated.outcome;

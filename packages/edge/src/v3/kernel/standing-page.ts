@@ -16,7 +16,7 @@ import type { RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
 import { valueKeys } from "../db/store.ts";
 import { coversNothing } from "./command-page.ts";
 import type { Page } from "./service-page.ts";
-import { keyStays } from "./terminal-page.ts";
+import { keyStays, reachesAll } from "./terminal-page.ts";
 
 export type Actions = Readonly<Record<string, RecipeAction>>;
 
@@ -93,9 +93,8 @@ export function standingPage(
   const alone = Object.entries(changed).filter(([, action]) => runsAlone(action));
   const one = alone.length === 1 && Object.keys(changed).length === 1 ? alone[0]! : null;
   const onMachine = ({ kind, service }: RecipeAction) => kind !== "http" && service === undefined;
-  const reaches = (names: AskNames) =>
-    said`It runs directly on ${names.card(placeId!)}, not in a container. It can do everything there that the user ${user ?? "of kitshn"} can.`
-      .text;
+  const reaches = (names: AskNames) => reachesAll(names.card(placeId!), user);
+  const as = said`${who}`.text;
   const stays = (names: AskNames) =>
     Object.values(changed).some(onMachine)
       ? [line.final(`What a run does stays done. ${keyStays(who, names.card(placeId!).text)}`)]
@@ -111,7 +110,7 @@ export function standingPage(
         ...lines(names, titled, sees),
         ...alone.map(([name, action]) =>
           line.decides(
-            said`${name} runs by itself, ${whenOf(action)}, as ${who}. Nobody is asked again.`.text,
+            said`${name} runs by itself, `.text + `${whenOf(action)}, as ${as}. Nobody is asked again.`,
           ),
         ),
         ...alone.flatMap(([name, action]) =>
@@ -125,9 +124,9 @@ export function standingPage(
   const http = action.kind === "http";
   return {
     ...shared,
-    headline: said`Let “${action.title || name}” run by itself`.text,
+    headline: said`Let ${action.title || name} run by itself`.text,
     inputs: (names, titled, sees) => [
-      line.decides(said`It runs ${whenOf(action)}, as ${who}. Nobody is asked again.`.text),
+      line.decides(`It runs ${whenOf(action)}, as ${as}. Nobody is asked again.`),
       line.decides(
         http
           ? "kitshn itself makes the call, and no machine takes part."
