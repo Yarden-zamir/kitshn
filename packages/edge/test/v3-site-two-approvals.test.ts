@@ -6685,6 +6685,7 @@ describe("one exact thing on a machine", () => {
       expect((await f.op("bot", op, { cardId })).askId, op).toBeUndefined();
     expect(f.requests()).toEqual([]);
   });
+});
 
 describe("a look into the data of a Site", () => {
   let cardId = "";
