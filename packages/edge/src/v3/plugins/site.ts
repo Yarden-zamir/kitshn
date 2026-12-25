@@ -737,7 +737,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
             version: snapshot.version,
             kv: [...snapshot.kv],
             rows: [...snapshot.rows],
-            uploads: snapshot.uploads.map(({ r2Key: _, ...upload }) => upload),
+            uploads: snapshot.uploads.map(({ r2Key: _key, ...upload }) => upload),
             ...(ticket && {
               files: Object.fromEntries(
                 await Promise.all(

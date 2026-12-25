@@ -2692,7 +2692,7 @@ describe("settings and Site data under a share that needs two approvals", () => 
     const { askId } = await take();
     const seen = await f.view("jo", askId!);
     expect(seen!.effects).toContain("Files: 2 now, 11 B, all of them");
-    expect((await f.view("bot", askId!))!.effects).toEqual([]);
+    expect((await f.op("bot", "ask.read", { askId })).data.effects).toEqual([]);
     // Another file changes the number, and not the request.
     await add("three", "third");
     expect((await take()).askId).toBe(askId);
