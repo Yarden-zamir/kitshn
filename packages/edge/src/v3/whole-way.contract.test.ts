@@ -846,8 +846,8 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       const commit = (message: string) =>
         cli(
           BOB,
-          ...["ssh-agent", "--target", placeId, "--"],
-          ...["git", "-C", repo, "commit", "-q", "--allow-empty", "-S", "-m", message],
+          ...`ssh-agent --target ${placeId} -- git -C ${repo} commit -q --allow-empty -S -m`.split(" "),
+          message,
         );
       await shared(null, async () => {
         const first = commit("one");

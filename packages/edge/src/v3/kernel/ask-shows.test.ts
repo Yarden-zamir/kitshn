@@ -361,6 +361,7 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
   ],
   "Another line says it: the name of the check, the text of the request, or a line that the Worker adds.": [
     "exec.ssh.user",
+    "exec.ssh_key.fingerprint",
     "github.set_check_run.title",
     "routes.configure.serveOffline",
   ],

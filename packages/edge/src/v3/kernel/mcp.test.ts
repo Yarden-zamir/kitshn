@@ -75,6 +75,7 @@ describe("exec tools", () => {
   it("offer the exec ops that need no Session, as static tools beside the kernel ops", () => {
     expect(execTools.map((tool) => tool.name)).toEqual([
       "exec.run",
+      "exec.ssh_key",
       "action.run",
       "jobs.list",
       "jobs.get",
