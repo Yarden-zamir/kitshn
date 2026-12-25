@@ -905,14 +905,13 @@ export default defineApps({
       const deploy = () => cli(BOB, "deploy", "--app", "status");
       /** Ana and Kim say yes, and the same command then starts it. */
       const approvedDeploy = async () => {
-        const asked = deploy();
-        await approved();
-        const { code } = await asked;
-        const { code: done, said } = code === 0 ? { code, said: "" } : await deploy();
-        expect(done, said + log).toBe(0);
+        const command = deploy();
+        await both(command);
+        expect(await command, log).toMatchObject({ code: 0 });
       };
-      const both = (during: () => Promise<void>) => shared(null, () => shared(null, during), statusId);
-      await both(async () => {
+      /** Bob needs the app and its machine. */
+      const mayDeploy = (during: () => Promise<void>) => shared(null, () => shared(null, during), statusId);
+      await mayDeploy(async () => {
         version("status-1");
         await approvedDeploy();
         await opened("status-1");

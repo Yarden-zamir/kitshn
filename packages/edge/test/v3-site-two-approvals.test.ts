@@ -7960,6 +7960,27 @@ describe("a service, which runs without a container", () => {
     expect(await apply(f, { hostnames: [] })).toMatchObject(asks);
   });
 
+  scenario(
+    "the machine may open what everybody approved, also when the start changes the address",
+    async (f) => {
+      ready(f);
+      const input = { hostnames: [], key: f.thumbprint };
+      await both(f, (await publish(f, input)).askId);
+      const { data } = await publish(f, input);
+      expect(
+        loadGraph(f.sql).cards.get("status" as never)!.capabilities.workload!.config["hostnames"] ?? [],
+      ).toEqual([]);
+      expect(await f.opens(data)).toMatchObject({ ok: true });
+      // Not with approvals that ended in between.
+      ended(f, data.jobId, 1);
+      const again = await publish(f, input);
+      expect(again, JSON.stringify(again)).toMatchObject({ ok: true });
+      f.unshare();
+      f.changed();
+      expect(await f.opens(again.data)).toMatchObject({ ok: false });
+    },
+  );
+
   scenario("without variables, it says that the service starts again by itself", async (f) => {
     ready(f);
     const { facts } = await page(f, (await publish(f, { envNames: [], restart: "never" })).askId!);

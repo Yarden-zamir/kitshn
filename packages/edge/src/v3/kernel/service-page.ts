@@ -54,6 +54,11 @@ const RUNS = {
 export interface Page {
   readonly inputs: Inputs;
   readonly command: (names: AskNames) => ShownCommand;
+  /**
+   * No part of the app itself: the start writes its addresses there, and would end the approvals that it runs on. What
+   * the page reads of it counts until the start (`askNames`).
+   */
+  readonly fields: readonly [];
 }
 
 /** `user`: the one that kitshn runs as on the machine. The page takes the place of the lines of an ordinary request. */
@@ -80,6 +85,7 @@ export function servicePage(
   const variables = sends ? (call.input.envNames ?? []) : Object.keys(call.input.env ?? {});
   const stays = (machine: string) => `What it does stays done. ${keyStays(who, machine)}`;
   const page: Page = {
+    fields: [],
     inputs: (names, titled, sees): readonly AskLine[] => [
       line.decides(
         said`It runs directly on ${names.card(placeId)}, not in a container. It can do everything there that the user ${user ?? "of kitshn"} can.`
