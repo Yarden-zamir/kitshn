@@ -51,7 +51,7 @@ import {
   PLACE_EDGE_ID,
   afterOf,
   isRecord,
-  LOOK_MS,
+  lookMs,
   isTerminal,
   leavesOf,
   line,
@@ -106,7 +106,8 @@ import {
 } from "./op.ts";
 import { openLooks } from "./looks.ts";
 import { inputsOf, type Inputs } from "./ask-names.ts";
-import { keyStays, terminalPage, type Terminal } from "./terminal-page.ts";
+import { keyStays, keyUse, sshKeySays, terminalPage, type Terminal } from "./terminal-page.ts";
+import { SSH_SIGN_OP, type SshIdentity } from "../../../../kitshn/src/ssh-agent.ts";
 import { linkJob, requestCommand } from "./operation-requests.ts";
 import { commandPage, httpPage, stillCovered, type ShownCommand } from "./command-page.ts";
 import {
@@ -169,6 +170,8 @@ export interface ExecRuntime extends SessionHosts, Pick<RedeemDeps, "inject" | "
   readonly update: (placeId: CardId) => MachineUpdate | null;
   /** Closes what "Update now" names. False: the machine is offline. */
   readonly closeForUpdate: (placeId: CardId, jobIds: readonly JobId[]) => boolean;
+  /** The SSH keys that a machine offers (`ssh-agent.identities`). */
+  readonly sshKeys: (placeId: CardId, memberId: MemberId) => Promise<readonly SshIdentity[]>;
   /** Signs an SSH user certificate (ssh.ts); null when kitshn has no SSH CA (no KITSHN_STORES_KEY). */
   readonly sshCertificate: ((request: SshCertRequest) => Promise<string>) | null;
 }
@@ -465,11 +468,15 @@ interface Plan {
   /** The spec of the Pass of a `session` call. */
   readonly session: JobSpec | null;
   /** Checks after the rule, before any write: the machine is connected, the SSH user is the daemon's. */
-  readonly check: () => void;
+  readonly check: (asks?: true) => void;
   /** What the page of a request with several approvals says about it, or why nobody can approve it. */
   readonly found?: (readers: readonly MemberId[]) => Found;
+  /** The title of that page, where the operation alone does not say enough. */
+  readonly headline?: string;
   /** More of that page, which says by name only what everybody sees who approves. */
   readonly inputs?: Inputs | undefined;
+  /** What an approved call opens for a while, where its card alone does not say it (`OpenLook.from`). */
+  readonly from?: string;
   /** The writes of the call, in the transaction that uses its approval. */
   readonly write: (
     pass: PreparedPass | null,
@@ -537,7 +544,10 @@ async function runOnce(
   const sql = storage.sql;
   const offered =
     isRecord(rawInput) && rawInput["stdinByDefault"] !== undefined && rawInput["stdin"] === true;
-  const plan = planOf(sql, loadGraph(sql), caller, name, rawInput, now, plugins);
+  const plan =
+    name === "exec.ssh_key"
+      ? await sshKeyPlan(sql, caller, rawInput, now, plugins)
+      : planOf(sql, loadGraph(sql), caller, name, rawInput, now, plugins);
   // Each call sends its own Session key and SSH key: the Pass binds them, the approval does not.
   const bound = withoutFields(plan.bound, PER_CALL_FIELDS);
   const [pass, hash] = await Promise.all([
@@ -588,7 +598,8 @@ async function runOnce(
     );
     /** Several people approve a terminal for an hour, and their page says what it can reach. */
     const page = {
-      ...(isTerminal(plan.op) ? { after: { ...after, access: { ms: LOOK_MS } } } : {}),
+      ...(isTerminal(plan.op) ? { after: { ...after, access: { ms: lookMs(plan.op) } } } : {}),
+      ...(plan.headline === undefined ? {} : { headline: plan.headline }),
       ...(plan.inputs
         ? { inputs: ((...of) => [...inputs(of[0], of[1]), ...plan.inputs!(...of)]) satisfies Inputs }
         : {}),
@@ -615,7 +626,7 @@ async function runOnce(
         ((call, rule) => {
           const combined = plugins.identityRequest?.enabled() || plugins.combined?.("any");
           if (offered && combined) throw new WithoutInput();
-          return several({ ...call, ...page, finds: plan.found, beforeAsk: () => plan.check() }, rule);
+          return several({ ...call, ...page, finds: plan.found, beforeAsk: () => plan.check(true) }, rule);
         }),
     );
     if (answer.kind === "ask") return answer.outcome;
@@ -637,7 +648,7 @@ async function runOnce(
     command?.dispatch(gated?.id ?? undefined);
     plan.write(pass, basis);
     return basis.kind === "request" && isTerminal(plan.op)
-      ? plugins.combined!("any")!.openLook(basis.id)
+      ? plugins.combined!("any")!.openLook(basis.id, plan.from)
       : null;
   });
   // "Who has access" names a terminal from now on.
@@ -686,6 +697,74 @@ async function fromDaemon<T>(call: () => Promise<T>): Promise<T> {
 const noMachines = (name: string) =>
   new OpFailure("not-found", `No op ${name}: this kitshn takes no machines.`);
 
+/** A login and a signature are two things to give away, so the title of the page says which one it is. */
+const KEY_FOR = {
+  "ssh-auth": {
+    title: "Log in elsewhere with an SSH key",
+    ask: { text: "log in elsewhere with an SSH key of {card}" },
+  },
+  sshsig: { title: "Sign with an SSH key", ask: { text: "sign with an SSH key of {card}" } },
+};
+/**
+ * One SSH key of a machine, for one purpose. The machine names the key for the page, and the caller learns of it only
+ * after the approvals, or with a share that lets them sign already.
+ */
+async function sshKeyPlan(
+  sql: SqlStorage,
+  caller: Caller,
+  rawInput: unknown,
+  now: number,
+  plugins: Pick<PluginRun, "exec" | "combined">,
+): Promise<Plan> {
+  const { exec: runtime } = plugins;
+  if (runtime === undefined) throw noMachines("exec.ssh_key");
+  const input = decodeOr(() => decodeExecOpInput("exec.ssh_key", rawInput));
+  const graph = loadGraph(sql);
+  const card = targetCard(sql, graph, caller, input.cardId, "place", "control", SSH_SIGN_OP, now);
+  const requirements = [need(card.id, "control", SSH_SIGN_OP)];
+  // Only for somebody whom the rule or the approvals can let through, so nobody else learns whether there are keys.
+  const asker = { caller: caller.memberId, passkey: caller.passkey, requirements };
+  const may =
+    evaluateRule(graph, asker, now).verdict !== "refuse" ||
+    plugins.combined?.("any")?.readers(caller.memberId, requirements) != null;
+  const keys = may && runtime.connected(card.id) ? await runtime.sshKeys(card.id, caller.memberId) : [];
+  const named = keys.filter(({ fingerprint }) => !input.fingerprint || fingerprint === input.fingerprint);
+  const key = named.length === 1 ? named[0] : undefined;
+  const shows = "Its owner sees them with kitshn ssh-agent list --target <machine>";
+  const problem = !runtime.connected(card.id)
+    ? "This machine is offline, so nobody was asked. Try again when it is back."
+    : key
+      ? null
+      : named.length > 1
+        ? `This machine offers several SSH keys. Name the right one with --key <fingerprint>. ${shows}.`
+        : input.fingerprint
+          ? `This machine offers no SSH key with this fingerprint. ${shows}. A key with a certificate has another one there than in ssh-add -l.`
+          : "This machine offers no SSH key.";
+  const check = (asks?: true) => {
+    // `kitshn ssh-agent` stops on `invalid`. Whoever signs without approvals needs no single key, and goes on.
+    if (asks && problem) throw invalid(problem);
+    if (!runtime.connected(card.id)) throw offline(card.id);
+    if (problem) throw new OpFailure("not-found", problem);
+  };
+  const { cardId, purpose } = input;
+  return {
+    op: "exec.ssh_key",
+    requirements,
+    text: renderCardText(KEY_FOR[purpose].ask, input, {}, graph, card.id),
+    headline: KEY_FOR[purpose].title,
+    bound: { cardId, purpose, fingerprint: key?.fingerprint ?? null },
+    read: false,
+    lowersAccess: false,
+    runsOnApproval: null,
+    session: null,
+    check,
+    found: () => (check(true), sshKeySays(nameOf(graph, caller.memberId), cardTitle(card), purpose, key!)),
+    from: keyUse(purpose, key?.fingerprint ?? ""),
+    write: () => {},
+    finish: () => Promise.resolve(key),
+  };
+}
+
 function planOf(
   sql: SqlStorage,
   graph: Graph,
@@ -702,7 +781,9 @@ function planOf(
     if (plugins.exec === undefined) throw noMachines(name);
     return plugins.exec;
   };
-  if (!isExecOpName(name) || name === "action.run") throw new OpFailure("not-found", `No op ${name}.`);
+  // The key has a plan of its own (`sshKeyPlan`).
+  if (!isExecOpName(name) || name === "action.run" || name === "exec.ssh_key")
+    throw new OpFailure("not-found", `No op ${name}.`);
   const op = name;
   const def = execOps[op];
   const textOf = (

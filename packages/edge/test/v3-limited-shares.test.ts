@@ -66,6 +66,7 @@ const inputs: Record<string, object> = {
   "exec.run": { cardId: "m1", argv: ["ls"], detach: true },
   "exec.ssh": { cardId: "m1", sshPublicKey: "ssh-ed25519 AAAAC3Nz me@laptop", key },
   "exec.forward": { cardId: "m1", port: 5432, key },
+  "exec.ssh_key": { cardId: "m1", purpose: "ssh-auth" },
   "action.run": { cardId: "c1", action: "restart" },
   "ports.connect": { cardId: "c1", key },
   "jobs.get": { cardId: "c1", jobId: "j1" },
@@ -206,6 +207,9 @@ const PLUGIN_ASKS = [
   "localhost.stop",
   "ports.open_door",
   "localhost.share",
+  // The key asks, and a signature runs on its approvals.
+  "exec.ssh_key",
+  "ssh-agent.sign",
   ...["write", "read", "clear"].map((name) => "clipboard." + name),
 ];
 

@@ -636,12 +636,12 @@ kitshn paste --from laptop -c
 ### `ssh-agent` (npm and daemon)
 
 ~~~text
-kitshn ssh-agent --target <machine> [--socket <path>] [--ask-timeout <s>] [--env] [-- <command...>]
+kitshn ssh-agent --target <machine> [--for login|sign] [--key <fingerprint>] [--socket <path>] [--ask-timeout <s>] [--env] [-- <command...>]
 kitshn ssh-agent init [--data <dir>] [--comment <label>] [--force]
 kitshn ssh-agent list [--target <machine> | --data <dir>] [--json]
 ~~~
 
-**Flags**  `--target <machine>` (main form, list only), `--socket <path>` (main form only), `--ask-timeout <s>` (main form only), `--env` (main form only), `--data <dir>` (init, list only), `--comment <label>` (init only), `--force` (init only), `--json` (list only), `--server <url>` (with --target only), `--passkey` (with --target only), `--intent <text>` (with --target only), `-h, --help`
+**Flags**  `--target <machine>` (main form, list only), `--socket <path>` (main form only), `--ask-timeout <s>` (main form only), `--for <login|sign>` (main form only), `--key <fingerprint>` (main form only), `--env` (main form only), `--data <dir>` (init, list only), `--comment <label>` (init only), `--force` (init only), `--json` (list only), `--server <url>` (with --target only), `--passkey` (with --target only), `--intent <text>` (with --target only), `-h, --help`
 
 **Daemon only**  `--as-machine` (with --target only)
 

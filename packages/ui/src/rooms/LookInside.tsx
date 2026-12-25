@@ -144,11 +144,13 @@ export function LookInside({ card, look }: { readonly card: Card; readonly look:
 const openWords = ({ ops, terminal, from }: NonNullable<RoomsSnapshot["looks"]>[number]) =>
   terminal === "exec.ssh"
     ? "can open a terminal here"
-    : terminal === "localhost.share"
-      ? `opened the local port ${from} here,`
-      : terminal !== undefined
-        ? `can connect here${from ? ` from ${from}` : ""}`
-        : `looks ${ops.some((op) => isLook(op) && looksIntoData(op)) ? "into the data" : "inside"}`;
+    : terminal === "exec.ssh_key"
+      ? `can ${from?.startsWith("sshsig") ? "sign" : "log in elsewhere"} with an SSH key of it`
+      : terminal === "localhost.share"
+        ? `opened the local port ${from} here,`
+        : terminal !== undefined
+          ? `can connect here${from ? ` from ${from}` : ""}`
+          : `looks ${ops.some((op) => isLook(op) && looksIntoData(op)) ? "into the data" : "inside"}`;
 
 /** Who looks inside this card now or works in it, for whoever controls it and for the one who looks. */
 export function OpenLooks({

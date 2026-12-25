@@ -2,6 +2,7 @@ import { PLAN_LIMIT_CLOSE, type OperationSource, type StorageParts } from "@kits
 import { OperationUsage } from "./operation-usage.ts";
 import { dailyLimit, nextReset } from "../plan-limit.ts";
 import { digest } from "../identity/session.ts";
+import { SSH_IDENTITIES_OP, type SshIdentity } from "../../../../kitshn/src/ssh-agent.ts";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { CloudflareError } from "../plugins/cloudflare.ts";
 import { countSeats, holdsSignedInWire, seatsDue, seatsMissed, seatsUsed, signInStatus } from "./seats.ts";
@@ -2154,6 +2155,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       closeForUpdate: (placeId, jobIds) => bridge.closeForUpdate(placeId, jobIds),
       inject: (caller, stores) => this.injectStores(caller, stores),
       holds: () => this.requestHolds(),
+      sshKeys: async (placeId, memberId) => {
+        const answer = await bridge.machineCall(placeId, placeId, SSH_IDENTITIES_OP, memberId, {});
+        return (answer as { readonly identities: readonly SshIdentity[] }).identities;
+      },
       sshCertificate:
         this.secretsKey() === null
           ? null

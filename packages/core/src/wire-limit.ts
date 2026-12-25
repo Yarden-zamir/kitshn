@@ -16,11 +16,6 @@ export const NOT_ASKED: readonly {
   readonly ops: readonly string[];
 }[] = [
   {
-    what: "signing with an SSH key of a machine",
-    why: "the other side waits only a moment, and the next try signs something else",
-    ops: ops("ssh-agent.sign"),
-  },
-  {
     what: "starting a service from new files or with a new command",
     why: NO_PAGE,
     ops: ops("service.publish service.apply"),

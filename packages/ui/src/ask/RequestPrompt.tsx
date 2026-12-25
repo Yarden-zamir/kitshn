@@ -3,6 +3,7 @@ import {
   visibleText,
   DATA_WORDS,
   lastsAnHour,
+  lookMs,
   wantWords,
   type RequestAction,
   type RequestResponse,
@@ -255,7 +256,8 @@ function Review(props: RequestPromptProps) {
         ? actions[row.kind].filter((action) => row.actions.includes(action))
         : [],
   }));
-  const forHour = lastsAnHour(request.op);
+  const minutes = lastsAnHour(request.op) ? lookMs(request.op) / 60_000 : null;
+  const time = minutes === 60 ? "an hour" : `${minutes} minutes`;
   const approvals = rows.filter((row) => row.kind === "approval");
   const verifies = rows.some((row) => row.choices.includes("verify"));
   // An open request that another login of this person started, whoever has to answer it.
@@ -347,7 +349,9 @@ function Review(props: RequestPromptProps) {
       ]}
       changes={changesOf({ ...decision, headline: sent.headline === null ? null : plain(sent.headline) })}
       counts={
-        approvals.some((row) => row.choices.length > 0) ? <Tag>{forHour ? "1 hour" : "once"}</Tag> : null
+        approvals.some((row) => row.choices.length > 0) ? (
+          <Tag>{minutes === null ? "once" : minutes === 60 ? "1 hour" : `${minutes} min`}</Tag>
+        ) : null
       }
       progress={{
         done: approvals.filter((row) => row.answered && !row.expired).length,
@@ -403,7 +407,7 @@ function Review(props: RequestPromptProps) {
       }
       actions={rows.flatMap((row) =>
         row.choices.map((action) => ({
-          label: action === "approve" && forHour ? "Approve for an hour" : labels[action],
+          label: action === "approve" && minutes !== null ? `Approve for ${time}` : labels[action],
           variant: action === "deny" ? ("danger" as const) : ("primary" as const),
           needsReading: action !== "deny",
           disabled: disowning,

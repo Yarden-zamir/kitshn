@@ -822,6 +822,49 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       },
     );
 
+    it("signs commits with a key that stays on the machine", { timeout: TIMEOUT }, async () => {
+      const bun = execFileSync("which", ["bun"], { encoding: "utf8" }).trim();
+      const init = ["ssh-agent", "init", "--data", data, "--comment", "dana@macbook"];
+      const publicKey = execFileSync(bun, [DAEMON, ...init], { env, encoding: "utf8" }).trim();
+      const repo = join(home, "repo");
+      const keyFile = join(home, "dana.pub");
+      const signers = join(home, "signers");
+      writeFileSync(keyFile, `${publicKey}\n`);
+      writeFileSync(signers, `dana@example.com ${publicKey}\n`);
+      const quiet = { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+      const git = (...args: string[]) =>
+        execFileSync("git", ["-C", repo, ...args], { env: quiet, encoding: "utf8", stdio: "pipe" });
+      execFileSync("git", ["init", "-q", repo], { env: quiet });
+      for (const [name, value] of Object.entries({
+        "user.name": "Bob",
+        "user.email": "dana@example.com",
+        "gpg.format": "ssh",
+        "gpg.ssh.allowedSignersFile": signers,
+        "user.signingkey": keyFile,
+      }))
+        git("config", name, value);
+      const commit = (message: string) =>
+        cli(
+          BOB,
+          ...`ssh-agent --target ${placeId} -- git -C ${repo} commit -q --allow-empty -S -m`.split(" "),
+          message,
+        );
+      await shared(null, async () => {
+        const first = commit("one");
+        const id = await both(first);
+        expect(await first, log).toMatchObject({ code: 0 });
+        // The same approvals sign the next one.
+        expect(await commit("two"), log).toMatchObject({ code: 0 });
+        // Git itself checks both signatures with the public key.
+        for (const revision of ["HEAD", "HEAD~1"]) git("verify-commit", revision);
+        const again = async (purpose: string) =>
+          (await cloudflare.as(BOB, "/op/exec.ssh_key", { cardId: placeId, purpose })).status;
+        expect([await again("sshsig"), await again("ssh-auth")]).toEqual([200, 202]);
+        await op("card.look_end", { cardId: placeId, request: id }, BOB);
+        expect(await again("sshsig")).toBe(202);
+      });
+    });
+
     // The last one: the machine stays away.
     it("closes on time while the machine cannot reach kitshn", { timeout: TIMEOUT }, async () => {
       const endsAt = Date.now() + 30_000;

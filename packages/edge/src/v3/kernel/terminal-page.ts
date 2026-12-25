@@ -11,6 +11,7 @@ import {
   type Graph,
   type MemberId,
 } from "@kitshn/core";
+import { shownName, utf8, type SshIdentity } from "../../../../kitshn/src/ssh-agent.ts";
 import type { Found } from "../plugins/contract.ts";
 import type { Inputs } from "./ask-names.ts";
 import { cardTitle, nameOf } from "./graph.ts";
@@ -21,6 +22,51 @@ const decides = (text: string) => line.decides(text);
 /** What stays with whoever worked on a machine as the user that kitshn runs as. */
 export const keyStays = (who: string, machine: string) =>
   `${who} could copy the key of ${machine}. With it, ${who} can act as ${machine} later too, until an owner connects ${machine} again.`;
+
+/** What an open approval of `exec.ssh_key` signs: only this kind, with only this key. */
+export const keyUse = (purpose: string, fingerprint: string) => `${purpose} ${fingerprint}`;
+
+/** What the page of an SSH key says. A login and a signature are two different things to give away. */
+export function sshKeySays(
+  who: string,
+  machine: string,
+  purpose: "ssh-auth" | "sshsig",
+  key: Pick<SshIdentity, "comment" | "fingerprint">,
+): Found {
+  const login = purpose === "ssh-auth";
+  const both = [
+    // Its owner wrote the name. A quote in it would end the quotation, and the rest would read like words of kitshn.
+    decides(
+      `The key: "${shownName(utf8(key.comment)).replaceAll('"', "'") || "no name"}", as its owner named it.`,
+    ),
+    line.detail(`Its fingerprint: ${key.fingerprint}`),
+    decides(`It stays on ${machine}. ${who} gets single signatures, and never the key.`),
+  ];
+  return login
+    ? {
+        says: [
+          ...both,
+          decides(
+            `With it, ${who} can log in to every server that knows this key, and do there what its owner can do. If GitHub knows it, that includes pushing code.`,
+          ),
+          decides("kitshn does not know which servers know it, and does not see what happens there."),
+          decides(
+            `If ${who} hands their SSH agent on to a server (ssh -A), that server can use the key in this time too.`,
+          ),
+          decides("Only for logins. To sign a commit is another request."),
+        ],
+        lost: `A login goes on after this time. On a server, ${who} can also leave a key of their own, and come back without this one.`,
+      }
+    : {
+        says: [
+          ...both,
+          decides(`With it, ${who} can sign any commit, tag or file, and as many as they want in this time.`),
+          decides("kitshn does not see what a signature is for, only that it is one for git or for a file."),
+          decides("It opens no login. That is another request."),
+        ],
+        lost: "A signature stays good for ever. Whoever trusts this key takes it for one of its owner.",
+      };
+}
 
 export interface Terminal {
   readonly found: (readers: readonly MemberId[]) => Found;

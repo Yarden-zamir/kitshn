@@ -8,6 +8,7 @@ const samples = {
   "exec.run": { cardId: "box", argv: ["ls", "-la"] },
   "exec.ssh": { cardId: "box", sshPublicKey: "ssh-ed25519 AAAAC3Nz me@laptop", key },
   "exec.forward": { cardId: "box", port: 5432, key },
+  "exec.ssh_key": { cardId: "box", purpose: "ssh-auth" },
   "action.run": { cardId: "app", action: "restart" },
   "ports.connect": { cardId: "mc", key },
   "jobs.list": { cardId: "box" },

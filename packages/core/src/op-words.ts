@@ -85,6 +85,7 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "events.run": ["run commands for events on", "ran a command for an event on"],
   "exec.ssh": ["open a terminal on", "opened a terminal on"],
   "exec.forward": PORT,
+  "exec.ssh_key": ["use an SSH key of", "used an SSH key of"],
   action: ACTION,
   "action.run": ACTION,
   "jobs.list": JOBS,

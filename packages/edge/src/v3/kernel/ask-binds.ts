@@ -62,6 +62,7 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "exec.run": ITSELF,
   "exec.ssh": ITSELF,
   "exec.forward": ITSELF,
+  "exec.ssh_key": ITSELF,
   "action.run": to("action"),
   "ports.connect": WORKLOAD,
   "jobs.attach": ITSELF,
