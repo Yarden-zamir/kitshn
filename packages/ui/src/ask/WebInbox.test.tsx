@@ -180,7 +180,7 @@ it("requires a fresh approval gesture after Access proof and never retries a los
   });
   render(<MobileInbox opened="one" />);
   await press("Approve once");
-  await screen.findByText(/Verification recorded/);
+  await screen.findByText(/^Verified/);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(op.identityLogin).toHaveBeenCalledWith("passkey", expect.anything());
   const sent = (path: string) =>
@@ -243,7 +243,7 @@ it("opens the passkey login with the press on Verify, and closes it once the req
   expect(screen.queryByRole("dialog")).toBeNull();
   resolved = true;
   await act(async () => Socket.last.onmessage?.(new MessageEvent("message", { data: "{}" })));
-  await screen.findByText(/no longer pending/);
+  await screen.findByText(/This request is over/);
   expect(window?.aborted).toBe(true);
   expect(calls.mock.calls.some(([path]) => path.endsWith("respond"))).toBe(false);
 });
@@ -262,7 +262,7 @@ it("asks for another press when the browser blocks the passkey window, and stops
   await screen.findByRole("dialog");
   resolved = true;
   await act(async () => Socket.last.onmessage?.(new MessageEvent("message", { data: '{"type":"changed"}' })));
-  await screen.findByText(/no longer pending/);
+  await screen.findByText(/This request is over/);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(calls.mock.calls.some(([path]) => path.endsWith("challenge") || path.endsWith("respond"))).toBe(
     false,
@@ -312,7 +312,7 @@ it("sends a denial once and trusts only the refreshed inbox for dismissal", asyn
   });
   render(<MobileInbox opened="one" />);
   fireEvent.click(await screen.findByText("Deny"));
-  await screen.findByText(/no longer pending/);
+  await screen.findByText(/This request is over/);
   const replies = calls.mock.calls.filter(([path]) => path.endsWith("/respond"));
   expect(replies).toHaveLength(1);
   expect(jsonBody(replies[0]?.[1].body)).toEqual({

@@ -79,11 +79,14 @@ function Inbox({ source, opened, only, onClose, children }: Props) {
   const [moved, setMoved] = useState(false);
   const [snapshot, setSnapshot] = useState<Snapshot>("loading");
   const [notice, setNotice] = useState("");
+  /** What the person just did. The request itself says it, together with what happens now. */
+  const [did, setDid] = useState("");
   const select = (id: string | undefined) => {
     setSelected(id);
     see(null);
     setMoved(true);
     setNotice("");
+    setDid("");
   };
   /** null: the controls of the account show by themselves when no request waits. */
   const [account, setAccount] = useState<boolean | null>(null);
@@ -183,13 +186,13 @@ function Inbox({ source, opened, only, onClose, children }: Props) {
       attempted = true;
       const result =
         response.action === "verify" ? await source.verify(response) : await source.respond(response);
-      setNotice(
-        result === "verified"
-          ? "Verified. Look at the request once more, and then answer."
-          : { approve: "You approved.", deny: "You denied it.", verify: "Verified.", attest: "Check sent." }[
-              response.action
-            ],
-      );
+      if (result === "verified") setNotice("Verified. Look at the request once more, and then answer.");
+      else
+        setDid(
+          { approve: "You approved.", deny: "You denied it.", verify: "Verified.", attest: "Check sent." }[
+            response.action
+          ],
+        );
       // Our own answer changed it, and the notice says so.
       see(null);
       setMoved(true);
@@ -228,20 +231,23 @@ function Inbox({ source, opened, only, onClose, children }: Props) {
       {only === "request" ? null : children ? (
         <details
           className="request-account"
-          open={account ?? (quiet && !selected)}
+          open={account ?? (only !== "account" && quiet && !selected)}
           onToggle={(event) => {
             const { open } = event.currentTarget;
-            if (event.target === event.currentTarget && open !== (account ?? (quiet && !selected)))
+            if (
+              event.target === event.currentTarget &&
+              open !== (account ?? (only !== "account" && quiet && !selected))
+            )
               setAccount(open);
           }}
         >
-          <summary>{who}</summary>
+          <summary>{only === "account" ? "Your passkeys and sign-in" : who}</summary>
           {children}
         </details>
       ) : (
-        <div className="request-account">{who}</div>
+        only !== "account" && <div className="request-account">{who}</div>
       )}
-      {notice && !(selected && review) && <div role="status">{notice}</div>}
+      {notice && <div role="status">{notice}</div>}
       {snapshot === "offline" || snapshot === "mismatch" ? (
         <>
           <div role="alert">
@@ -261,7 +267,7 @@ function Inbox({ source, opened, only, onClose, children }: Props) {
           {review ? (
             <RequestPrompt
               request={review}
-              {...(notice && { notice })}
+              {...(did && { notice: did })}
               arriving={moved}
               next={next ?? null}
               onLookAgain={

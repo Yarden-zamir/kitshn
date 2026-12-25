@@ -583,15 +583,12 @@ it("reviews combinations and reconciles a lost reply without replaying the write
   open(graph, identity);
   await click(/^bob ends/);
   expect(screen.getByText("None")).toBeTruthy();
-  await click("+ Add requirement");
-  await click("Approval by Member or set");
-  fireEvent.change(screen.getByLabelText("Find an approver"), { target: { value: "team" } });
-  await click("team");
-  await click("+ Add requirement");
+  await click("team", "Who has to approve");
+  await click("+ Add condition");
   await click("Verify caller");
   await click("Every time");
   expect(screen.getByText(/Requires at least 10 minutes/)).toBeTruthy();
-  await click("+ Add requirement");
+  await click("+ Add condition");
   await click(/passed · project/);
   await click("+ Add parameter");
   fireEvent.change(screen.getByLabelText("Parameter name"), { target: { value: "revision" } });
@@ -628,21 +625,13 @@ it("offers a person's own requests only where that can matter, and says no when 
   const { click, open } = fixture();
   open(graph, identity);
   await click(/^bob ends/);
-  await click("+ Add requirement");
-  await click("Approval by Member or set");
-  const choice = () => screen.queryByRole("checkbox", { name: "May approve their own requests" });
-  const approver = async (name: string) => {
-    fireEvent.change(screen.getByLabelText("Find an approver"), { target: { value: name } });
-    await click(name);
-  };
+  const choice = () => screen.queryByRole("checkbox", { name: /may approve their own requests$/ });
   // Bob gets the share, and alice is somebody else.
-  await approver("alice");
+  await click("alice", "Who has to approve");
   expect(choice()).toBeNull();
-  // The team has bob in it.
-  await click("Remove requirement 1");
-  await click("+ Add requirement");
-  await click("Approval by Member or set");
-  await approver("team");
+  // The team has bob in it. A second tap takes alice out again.
+  await click("alice", "Who has to approve");
+  await click("team", "Who has to approve");
   expect(choice()).toHaveProperty("checked", true);
   fireEvent.click(choice()!);
   expect(choice()).toHaveProperty("checked", false);
@@ -709,12 +698,7 @@ it("says what a share allows before anyone saves requirements that only combined
   const { open, click } = fixture();
   open(graph, identityFixture());
   await click(/^bob ends/);
-  const approver = async (name: string) => {
-    await click("+ Add requirement");
-    await click("Approval by Member or set");
-    fireEvent.change(screen.getByLabelText("Find an approver"), { target: { value: name } });
-    await click(name);
-  };
+  const approver = (name: string) => click(name, "Who has to approve");
   const limit = () =>
     screen.queryByText(/^With these requirements, kitshn refuses this without asking anyone/)?.textContent;
   await approver("team");
@@ -727,7 +711,7 @@ it("says what a share allows before anyone saves requirements that only combined
   expect(screen.getByText(/Limited by requirements/)).toBeTruthy();
   await click("Review access");
   await click("Back");
-  await click("Remove requirement 2");
+  await approver("alice");
   expect(limit()).toBeUndefined();
   expect(screen.getByText(/All control operations/)).toBeTruthy();
 });
@@ -759,7 +743,7 @@ it("blocks incapable methods and restores the inherited duration", async () => {
   const { open, click } = fixture();
   open(graph, { ...identity, methods: identity.methods.slice(0, 1) });
   await click(/^bob ends/);
-  await click("+ Add requirement");
+  await click("+ Add condition");
   await click("Verify caller");
   await click("1 minute");
   expect((screen.getByText("Review access") as HTMLButtonElement).disabled).toBe(true);
@@ -792,24 +776,17 @@ it("reviews installation-wide changes, blocks stale consent and hides settings w
   expect(screen.queryByText("Trusted methods")).toBeNull();
 });
 
-it("keeps duplicate approval decisions out of a review and lets the editor clear them", async () => {
-  const identity = identityFixture();
+it("offers as approvers only people and their groups, and each of them once", async () => {
   const { open, click } = fixture();
-  open(graph, identity);
+  const members = [...input.members, leaf("robot", "token")];
+  open(buildGraph({ ...input, members }), identityFixture());
   await click(/^bob ends/);
-  for (let i = 0; i < 2; i++) {
-    await click("+ Add requirement");
-    await click("Approval by Member or set");
-    const input = screen.getByLabelText("Find an approver");
-    fireEvent.change(input, { target: { value: "alice" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-  }
-  expect(screen.getByText("Remove duplicate requirements.")).toBeTruthy();
-  expect((screen.getByText("Review access") as HTMLButtonElement).disabled).toBe(true);
-  await click("Remove requirement 2");
-  await click("Remove requirement 1");
-  expect(screen.getByText("None")).toBeTruthy();
-  expect(identity.review).not.toHaveBeenCalled();
+  const offered = within(await screen.findByRole("group", { name: "Who has to approve" }));
+  const names = offered.getAllByRole("button").map((each) => each.textContent);
+  expect(names).toContain("alice");
+  expect(names).not.toContain("robot");
+  expect(names).not.toContain("everyone");
+  expect(new Set(names).size).toBe(names.length);
 });
 it("reviews only public pin fields and checks independent proof refusal before saving", async () => {
   const identity = identityFixture();
@@ -1318,7 +1295,7 @@ it("invites a guest with combined approvals on, but not with requirements in the
   open(graph, identity);
   await click("Share");
   await typeAddress("dana@example.com{Enter}");
-  await click("+ Add requirement");
+  await click("+ Add condition");
   await click("Verify caller");
   expect(screen.getByText(/Invite this person without requirements/)).toBeTruthy();
   expect(screen.getByRole("button", { name: /Review access/ })).toHaveProperty("disabled", true);

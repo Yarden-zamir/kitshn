@@ -128,7 +128,11 @@ export function Requirements({
             ),
         )}
       </div>
-      {asked.length > 1 && <p>{asked.length === 2 ? "Both" : `All ${asked.length}`} have to approve. From a group, one is enough.</p>}
+      {asked.length > 1 && (
+        <p>
+          {asked.length === 2 ? "Both" : `All ${asked.length}`} have to approve. From a group, one is enough.
+        </p>
+      )}
       {/* It shows only where it matters, or where it says no already. */}
       {asked
         .filter((row) => !row.self || mayAsk(row.memberId))

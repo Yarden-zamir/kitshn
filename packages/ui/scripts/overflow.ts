@@ -633,6 +633,7 @@ const CHECKS: readonly Check[] = [
   // Every request of the Inbox, one after the other.
   map("inbox", async (page) => {
     await page.getByRole("button", { name: /^Inbox/ }).click();
+    await page.locator(".request-pick", { hasNotText: "@example.com" }).first().click();
     const next = page.getByRole("button", { name: "Next request" });
     for (;;) {
       const title = await page.locator(".decision-title").textContent();
@@ -645,11 +646,14 @@ const CHECKS: readonly Check[] = [
       await page.waitForFunction((was) => document.querySelector(".ask-count")?.textContent !== was, place);
     }
   }),
-  // The Inbox with approvals and requests of the account.
+  map("inbox-list", async (page) => {
+    await page.getByRole("button", { name: /^Inbox/ }).click();
+    await page.locator(".request-pick", { hasText: "dana@example.com" }).waitFor();
+  }),
+  // A request of several people, from the same list.
   map("inbox-account", async (page) => {
     await page.getByRole("button", { name: /^Inbox/ }).click();
-    await page.getByRole("button", { name: "Combined" }).click();
-    await page.getByRole("button", { name: /^Change who can use Journal/ }).click();
+    await page.locator(".request-pick", { hasText: "dana@example.com" }).click();
     await firstScreen(page);
   }),
   map("pending-move", async (page) => {

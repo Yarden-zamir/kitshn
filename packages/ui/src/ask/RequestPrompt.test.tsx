@@ -147,7 +147,7 @@ it("rechecks the deadline at click even while a background timer is suspended", 
   expect(onRespond).not.toHaveBeenCalled();
   await act(async () => vi.advanceTimersByTimeAsync(1000));
   expect(approve()).toBeNull();
-  expect(screen.getByText("Request expired.")).toBeTruthy();
+  expect(screen.getByText(/^Nobody answered in time/)).toBeTruthy();
 });
 
 it.each(["ready", "consumed", "denied", "cancelled", "stale", "expired"] as const)(
@@ -192,7 +192,7 @@ it("counts the approvals of a shared request, also after your own one", () => {
   const waiting = { ...approval, id: "2", actions: [], nonce: null };
   rerender(<RequestPrompt request={{ ...request, rows: [rows[0]!, waiting] }} {...props} />);
   expect(approve()).toBeNull();
-  expect(bar()).toBe("1 of 2 approved");
+  expect(bar()).toBe(`Waiting for ${waiting.label}.Close`);
   // One approval needs no count.
   rerender(<RequestPrompt request={request} {...props} />);
   expect(bar()).not.toContain("of 1 approved");
@@ -270,7 +270,7 @@ it("drops a delayed preflight after dismissal on another device", async () => {
   await act(async () => pending.resolve({ ...account, requests: [request] }));
   expect(source.respond).not.toHaveBeenCalled();
   expect(approve()).toBeNull();
-  expect(screen.getByText(/no longer pending/)).toBeTruthy();
+  expect(screen.getByText(/This request is over/)).toBeTruthy();
 });
 
 it("reconciles a lost reply without replaying a denial or leaking transport errors", async () => {
@@ -284,7 +284,7 @@ it("reconciles a lost reply without replaying a denial or leaking transport erro
   // A request that opens after a tap rests first.
   await enabled("Approve once");
   click("Deny");
-  await screen.findByText(/no longer pending/);
+  await screen.findByText(/This request is over/);
   expect(source.respond).toHaveBeenCalledExactlyOnceWith({ ...response, action: "deny" });
   expect(screen.queryByText(/private/)).toBeNull();
 });
@@ -383,7 +383,7 @@ it.each(["pending", "ready"] as const)("offers to close a request until it is cl
   click("Sign it out");
   // The reply got lost. The page does not guess, and the request itself says what happened.
   await screen.findByText(/did not answer, so this may have worked/);
-  await screen.findByText(/Request cancelled/);
+  await screen.findByText(/took it back/);
   expect(screen.queryByText("This wasn’t me")).toBeNull();
 });
 
@@ -430,7 +430,7 @@ it("rereads after focus returns before the verification callback settles", async
   source.load.mockResolvedValue({ ...account, requests: [] });
   await act(async () => result.resolve());
   expect(screen.queryByText("Verify")).toBeNull();
-  expect(screen.getByText(/no longer pending/)).toBeTruthy();
+  expect(screen.getByText(/This request is over/)).toBeTruthy();
   expect(source.verify).toHaveBeenCalledOnce();
 });
 
