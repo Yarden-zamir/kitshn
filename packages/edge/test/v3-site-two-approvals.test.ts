@@ -13244,6 +13244,9 @@ describe("the hooks and webhooks of a Site on the approvals of several people", 
     expect(page).toContain(
       'Everybody who can open the app and knows the key CI of vault can call the webhook "ci". Each call adds an entry to the collection notes.',
     );
+    expect(page).toContain(
+      "Who may open and use the app can change later, also to everybody on the internet.",
+    );
     expect(JSON.stringify(seen)).not.toContain("secret-part");
     expect((await send(f)).ok).toBe(false);
     await both(f, asked.askId);
@@ -13365,6 +13368,7 @@ describe("the hooks and webhooks of a Site on the approvals of several people", 
     );
     expect(page[0]).toContain('Everybody on the internet can send this: the hook "contact" sends data to');
     expect(page.join()).toContain("Everybody on the internet who knows the key CI of vault");
+    expect(page.join()).not.toContain("can change later");
   });
 
   scenario("Ask again counts only for the hook as it was on the page", async (f) => {

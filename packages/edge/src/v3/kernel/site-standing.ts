@@ -193,8 +193,7 @@ function hookLines(
     target.kind === "card"
       ? said`${names.card(target.cardId)}, at the path ${addressText(target.path)}`
       : said`the address that ${keyOf(target.urlStore, names)} holds`;
-  const what =
-    target.kind === "card" ? said`` : said` It sends to the address in that key, also another one.`;
+  const what = target.kind === "card" ? said`` : said` It goes to whatever address that key holds then.`;
   const crons = cronsOf(active, name);
   return [
     line.decides(said`${who} can send this: the hook "${name}" sends data to ${where}.`.text),
@@ -254,9 +253,13 @@ export function entryLines(
   const rest = each.filter(({ kind }) => kind !== "decides");
   return [
     ...decides,
-    line.decides(said`This works with your approvals, as ${who}. Nobody is asked again at a call.`.text),
+    line.decides(
+      said`This works on your approvals, as ${who}. Nobody is asked again when a call comes.`.text,
+    ),
     ...rest,
-    line.differs("Who may open and use the app can change later, also to everybody on the internet."),
+    ...(names.uses(card.id)
+      ? []
+      : [line.differs("Who may open and use the app can change later, also to everybody on the internet.")]),
     line.final("Nothing takes back what a call sent or wrote."),
     resting.length === 1 ? ENDS.one : ENDS.more,
   ];
