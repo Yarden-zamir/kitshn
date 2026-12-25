@@ -903,9 +903,10 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       };
       writeFileSync(
         join(app, "kitshn.recipe.ts"),
-        `import { defineApps, service } from "kitshn";
+        `import { action, defineApps, service } from "kitshn";
+const clean = action({ title: "Clean", level: "control", schedule: "0 3 * * *", run: () => ["true"] });
 export default defineApps({
-  status: service({ card: "${statusId}", source: true, command: ["sh", "server.sh"] }),
+  status: service({ card: "${statusId}", source: true, command: ["sh", "server.sh"], actions: { clean } }),
 });`,
       );
       git("init", "-q");
@@ -922,11 +923,17 @@ export default defineApps({
         version("status-1");
         await approvedDeploy();
         await opened("status-1");
+        // The same yes was for its Action, which the command line set up after the start.
+        const approvals = async () =>
+          (await op("actions.schedules", { cardId: statusId })).schedules.map((each: any) => each.approval);
+        const [first] = await approvals();
+        expect(first).toMatchObject({ people: 2, ended: null });
         // The yes was for those files.
         version("status-2");
         await approvedDeploy();
         await opened("status-2");
         await until("the end of the version before", () => !runs("status-1") || null);
+        expect(await approvals()).toEqual([first]);
       });
       await op("service.remove", { cardId: statusId });
       await until("the end of the service", () => !runs("status-2") || null);

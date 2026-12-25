@@ -48,6 +48,7 @@ import { endRestart, oweRestart, restartOf } from "../src/v3/kernel/run-restarts
 import { recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { readState } from "../src/v3/kernel/state.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
+import { serviceStops } from "../src/v3/kernel/workload-placement.ts";
 import { looksToEnd, openLooks } from "../src/v3/kernel/looks.ts";
 import { runWebhook } from "../src/v3/kernel/schedules.ts";
 import { externalFacts } from "../src/v3/kernel/external-projection.ts";
@@ -1696,6 +1697,7 @@ describe("a Compose app under a share that needs two approvals", () => {
       );
       expect(of("differs").join()).toContain("programs and scripts as they are on the machine");
       expect(of("decides").join()).toContain("Variables: TOKEN");
+      expect(of("final")).toHaveLength(1);
       const request = await deployed(f, { backup });
       expect(request).toBe(askId);
       expect(await approvalOf(f)).toMatchObject({ request, by: ["jo", "owner"], ended: null });
@@ -1703,11 +1705,16 @@ describe("a Compose app under a share that needs two approvals", () => {
         await night(f);
         f.sweeps();
         const { id } = f.sql
-          .exec("SELECT id FROM jobs WHERE card_id='app' ORDER BY rowid DESC LIMIT 1")
+          .exec("SELECT id FROM jobs WHERE kind='action' ORDER BY rowid DESC LIMIT 1")
           .one();
         f.report(id as string, { kind: "start" });
         f.report(id as string, { kind: "exit", code: 0, signal: null });
       }
+      console.log(
+        "DBG",
+        JSON.stringify((await f.op("owner", "actions.schedules", { cardId: "app" })).data),
+        JSON.stringify(f.sql.exec("SELECT id,kind,state,summary,card_id FROM jobs").toArray()),
+      );
       expect(start).toHaveBeenCalledTimes(9);
     });
 
@@ -8079,6 +8086,90 @@ describe("a service, which runs without a container", () => {
     f.report(jobId, { kind: "start" });
     f.report(jobId, { kind: "exit", code, signal: null });
   };
+
+  describe("with Actions, which the next call sets up", () => {
+    const backup = {
+      title: "Backup",
+      level: "control",
+      run: ["restic", "backup"],
+      schedule: "0 3 * * *",
+    };
+    const set = (f: Fixture, actions: object, who = "bot") =>
+      f.op(who, "actions.configure", { cardId: "status", actions });
+    const started = async (f: Fixture, actions: object = { backup }) => {
+      const { askId } = await apply(f, { actions });
+      await both(f, askId);
+      const call = vi.spyOn(ConnectBridge.prototype, "call").mockResolvedValue({ status: "online" });
+      expect(await apply(f, { actions })).toMatchObject({ ok: true });
+      // The machine never hears of them.
+      expect(JSON.stringify(call.mock.calls)).not.toContain("restic");
+      return askId!;
+    };
+    const approvalOf = async (f: Fixture) => {
+      const { data } = await f.op("owner", "actions.schedules", { cardId: "status" });
+      return data.schedules[0]?.approval;
+    };
+    const night = async (f: Fixture) => {
+      f.advance(24 * HOUR);
+      await f.ticks();
+    };
+
+    scenario("one request covers both, and they go on when the service stops", async (f) => {
+      ready(f);
+      const start = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue({ pid: 1 });
+      const { askId } = await publish(f, { actions: { backup } });
+      const { lines, final } = await page(f, askId!);
+      expect(lines.join()).toContain("backup runs by itself, every day at 03:00 UTC, as bot.");
+      expect(final).toHaveLength(1);
+      const request = await started(f);
+      expect(await set(f, { backup })).toMatchObject({ ok: true });
+      expect(await approvalOf(f)).toMatchObject({ request, by: ["jo", "owner"], ended: null });
+      serviceStops(f.sql, "status" as never);
+      f.changed();
+      await night(f);
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(await approvalOf(f)).toMatchObject({ ended: null });
+    });
+
+    scenario("covers exactly these Actions, once, for this caller", async (f) => {
+      ready(f);
+      await started(f);
+      const other = { backup: { ...backup, run: ["rm"] } };
+      expect(await set(f, other)).toMatchObject(asks);
+      f.share(TWO, { id: "kim", who: "kim" });
+      f.changed();
+      expect(await set(f, { backup }, "kim")).toMatchObject(asks);
+      expect(await set(f, { backup })).toMatchObject({ ok: true });
+      // The owner takes them away, and the approvals of the start do not bring them back.
+      expect(await set(f, {}, "owner")).toMatchObject({ ok: true });
+      expect(await set(f, { backup })).toMatchObject(asks);
+    });
+
+    scenario("covers nothing any more after a lost approver, or a day", async (f) => {
+      ready(f);
+      await started(f);
+      f.advance(25 * HOUR);
+      expect(await set(f, { backup })).toMatchObject(asks);
+      const again = { backup: { ...backup, title: "Again" } };
+      await started(f, again);
+      f.grant("shed", "jo", { id: "jo" });
+      f.changed();
+      expect(await set(f, again)).toMatchObject({ ok: false });
+    });
+
+    scenario("asks nobody when nobody could give what the Actions need", async (f) => {
+      ready(f);
+      f.unshare();
+      f.shareAll([{ id: "share", targetId: "garden", requirements: TWO, ops: ["service.*", "exec.run"] }]);
+      f.changed();
+      const store = { ...backup, secrets: ["photos"] };
+      const refused = await apply(f, { actions: { backup: store } });
+      expect(refused).toMatchObject({ ok: false, error: { code: "refused" } });
+      expect(f.requests()).toEqual([]);
+      const wrong = await apply(f, { actions: { backup: { title: "No command" } } });
+      expect(wrong).toMatchObject({ ok: false, error: { code: "invalid" } });
+    });
+  });
 
   scenario("new files: says first what it can reach, then the command and the files", async (f) => {
     ready(f);

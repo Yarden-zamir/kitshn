@@ -372,6 +372,11 @@ interface OpBase<I extends Schema.Top> {
     readonly page?: import("../kernel/service-page.ts").Page;
     /** The same for a page that depends on the caller. Its `check` throws `Unchanged` for a call that does nothing. */
     pageFor?(input: I["Type"], caller: PluginCaller): import("../kernel/service-page.ts").Page | null;
+    /**
+     * What a second call of the same caller sets up after a start that several people approved. The same value from both
+     * lets that call run on the approvals of the start, once.
+     */
+    brings?(input: I["Type"]): unknown;
     /** Input fields that name a part of one thing, such as an offset. The approvals cover all of it. */
     readonly together?: readonly string[];
     /** The operation that reads a part of what this one gives, with a ticket (`OpContext.ticket`). */

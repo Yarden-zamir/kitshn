@@ -87,6 +87,8 @@ const stays = (changed: Actions, names: AskNames, placeId: CardId | null, who: s
 const ENDS = line.detail(
   "It stops running by itself with End, with a change of it, with a Pause, or when a share that it rests on changes or ends, also one of somebody who approved it. A run that goes on then ends by itself, or with Stop under Jobs.",
 );
+/** The lines name the machine. This only keeps the page from promising that somebody can undo it. */
+export const RUNS_STAY = { lost: "What a run does stays done." } as const;
 /** What the ordinary lines about these Actions do not say, for whoever sees none of the runs. */
 export const standingLines =
   (sql: SqlStorage, card: Card, placeId: CardId | null, changed: Actions, who: string) =>
@@ -130,8 +132,7 @@ export function standingPage(
   const one = alone.length === 1 && Object.keys(changed).length === 1 ? alone[0]! : null;
   const reaches = (names: AskNames) => reachesAll(names.card(placeId!), user);
   const as = said`${who}`.text;
-  // The lines name the machine. This only keeps the page from promising that somebody can undo it.
-  const shared = { fields: [], restartsRun: true, found: { lost: "What a run does stays done." } } as const;
+  const shared = { fields: [], restartsRun: true, found: RUNS_STAY } as const;
   if (one === null)
     return {
       ...shared,

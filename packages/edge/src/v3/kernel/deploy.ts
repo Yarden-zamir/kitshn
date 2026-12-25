@@ -158,14 +158,14 @@ import { reservedSiteId, trackSiteCard } from "./site-retention.ts";
 import { actionsOf, endJob, jobEvent } from "./exec.ts";
 import {
   CONFIGURE_OP,
-  changedActions,
+  actionsOfDeploy,
   checkActions,
   definerHolds,
   stampActions,
   stoppedActions,
 } from "./schedules.ts";
 import { runsAlone, standsFor } from "./standing.ts";
-import { standingLines } from "./standing-page.ts";
+import { RUNS_STAY, standingLines } from "./standing-page.ts";
 import type { ReservedTargets } from "./http-action.ts";
 import type { StoreEnv } from "./passes.ts";
 import { appOf, endRequests, firstDeployText, type RepoApp } from "./first-deploy.ts";
@@ -675,13 +675,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     const graph = loadGraph(sql);
     const card = graph.cards.get(input.cardId);
     if (!card || input.actions === undefined) return null;
-    const lacks: Requirement[] = [];
-    const reserved = config.reservedTargets();
-    checkActions(graph, { memberId, passkey, preview }, card, input.actions, Date.now(), reserved, lacks);
-    const changed = changedActions(graph, card, { actions: input.actions }, memberId);
-    const alone = Object.values(changed).some(runsAlone);
-    const configure = { ...cardTarget(card.id), level: "control", op: CONFIGURE_OP } as const;
-    return { card, changed, lacks, needs: [...lacks, ...(alone ? [configure] : [])] };
+    const by = { memberId, passkey, preview };
+    const found = actionsOfDeploy(graph, card, input.actions, by, config.reservedTargets());
+    const alone = Object.values(found.changed).some(runsAlone);
+    return { card, ...found, needs: [...found.lacks, ...(alone ? [found.configure] : [])] };
   }
 
   /** Refuses Actions that the caller may not set up, unless the several people whom the deploy asks can give that too. */
@@ -2036,7 +2033,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (!found?.needs.length) return null;
             const { card, changed, needs } = found;
             const who = nameOf(loadGraph(sql), caller.memberId);
-            return { needs, adds: standingLines(sql, card, machinePlace(card), changed, who) };
+            const adds = standingLines(sql, card, machinePlace(card), changed, who);
+            return { needs, adds, found: RUNS_STAY };
           },
         },
         // `bundle.envNames` names the variables of the app. Their values go over the Session.

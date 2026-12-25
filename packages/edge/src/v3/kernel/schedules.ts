@@ -379,6 +379,20 @@ export function againAction(card: CardRef, name: string, memberId: MemberId, app
   return stampActions({ [name]: action }, memberId, before, () => false, approval);
 }
 
+/** The Actions that a deploy changes, and what they need: what the caller lacks (`lacks`), and to set them up. */
+export function actionsOfDeploy(
+  graph: Graph,
+  card: Card,
+  actions: Actions,
+  caller: Parameters<typeof checkActions>[1],
+  reserved: ReservedTargets,
+) {
+  const lacks: Requirement[] = [];
+  checkActions(graph, caller, card, actions, Date.now(), reserved, lacks);
+  const configure: Requirement = { ...cardTarget(card.id), level: "control", op: CONFIGURE_OP };
+  return { changed: changedActions(graph, card, { actions }, caller.memberId), lacks, configure };
+}
+
 /** Whether an Action of the card still runs by itself, so nothing has to start it again. */
 export function stillRuns(sql: SqlStorage, graph: Graph, card: CardRef, name: string, now: number): boolean {
   const all = actionsOf(card);

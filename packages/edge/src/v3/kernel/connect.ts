@@ -15,13 +15,17 @@ import {
 // 3. Each daemon on another daemon release gets one `update` job per release, so no machine is stranded (K-627).
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
 import { machineOps, RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
-import { serviceCall, servicePage } from "./service-page.ts";
+import { serviceCall, servicePage, withActions } from "./service-page.ts";
+import { actionsOfDeploy, checkActions } from "./schedules.ts";
+import type { ReservedTargets } from "./http-action.ts";
+import { RecipeActions } from "../../../../kitshn/src/v3/recipe.ts";
 import {
   foundApps,
   holdServicePlace,
   markMissing,
   SERVICE_APPLY_OP,
   SERVICE_PUBLISH_OP,
+  SERVICE_STARTS,
   serviceProblem,
   serviceStops,
   teardownProblem,
@@ -246,6 +250,8 @@ export interface ConnectConfig {
   readonly hookClientIds?: (graph: Graph, now: number) => ReadonlyMap<CardId, string>;
   /** Throws why a card may not hold these hostnames, before a machine deploy that names them (`deploy.start` too). */
   readonly validateHostnames?: (cardId: CardId, hostnames: readonly string[], viewer: MemberId) => void;
+  /** The hosts and zones of kitshn itself, which no `http` Action calls. */
+  readonly reservedTargets?: () => ReservedTargets;
   /** The DNS zone of tunnel exposures that daemons report. Missing or empty: the Worker takes none (fails closed). */
   readonly zone?: string;
   /** K-1111, K-817: further DNS zones from `KITSHN_ZONES` whose apex and subdomains cards may expose. */
@@ -733,6 +739,7 @@ const isDoor = (look: OpenLook): look is OpenLook & { readonly from: string } =>
 
 const decodeShare = Schema.decodeUnknownOption(machineOps["localhost.share"].input);
 const decodePort = Schema.decodeUnknownOption(machineOps["ports.set"].input);
+const decodeActions = Schema.decodeUnknownOption(RecipeActions);
 const decodePublish = Schema.decodeUnknownOption(machineOps["service.publish"].input, {
   onExcessProperty: "error",
 });
@@ -2551,10 +2558,14 @@ export class ConnectBridge {
   machinePlugin(
     graph: Graph,
     name: string,
-    rawInput: unknown,
+    given: unknown,
     caller: Claimer,
     builtInOnly = false,
   ): Plugin | null {
+    // The Actions that `actions.configure` sets up after the start. The machine has no use for them.
+    const { actions: brought, ...sentOn } =
+      SERVICE_STARTS.includes(name) && isRecord(given) ? given : { actions: undefined };
+    const rawInput = brought === undefined ? given : sentOn;
     if (isOpName(name) || retiredOp(name) !== null) return null;
     const dot = name.indexOf(".");
     const kind = name.slice(0, dot);
@@ -2629,7 +2640,29 @@ export class ConnectBridge {
     const storedEnv = ({ memberId, passkey = false }: PluginCaller) =>
       this.appEnv(cardId, { memberId, passkey });
     const service = plugin.external ? null : serviceCall(name, rawInput);
+    const actions =
+      brought === undefined || plugin.external ? null : Option.getOrNull(decodeActions(brought));
+    const reserved = () => this.config.reservedTargets?.() ?? { hosts: [], zones: [] };
     const sent = passesOn(name, plugin.external === true, spec.mode === "session", rawInput);
+    const who = nameOf(graph, caller.memberId);
+    /** Why the machine would refuse it, or why nobody could give it. */
+    const ready = (memberId: MemberId, asks: boolean) => {
+      if (brought !== undefined && actions === null)
+        throw new PluginError("invalid", "The Actions of this service do not fit their schema.");
+      if (configIssues.length > 0)
+        throw new PluginError("invalid", `The config of ${kind} does not fit its schema: ${issuesText}.`);
+      // No approval gives an address that the card may not hold, so such a call never asks.
+      if (addresses !== null) validateAddresses(memberId);
+      // The page could not say what it does, and the machine would refuse it.
+      if (asks && sent.wrong) throw new PluginError("invalid", sent.wrong);
+      if (asks) checkPlace();
+      if (asks && name === COMPOSE_ROLLBACK_OP && !plugin.external) {
+        const { releaseTag } = rawInput as { readonly releaseTag?: string };
+        const problem = noSuchRelease(this.ctx.storage.sql, graph, cardId, releaseTag);
+        if (problem) throw new PluginError("invalid", problem);
+      }
+      if (asks && name === SERVICE_PUBLISH_OP) this.requireFiles(placeId, rawInput);
+    };
     const base = {
       input: MachineTarget,
       level: spec.level,
@@ -2644,19 +2677,9 @@ export class ConnectBridge {
         }),
       ],
       beforeAsk: (_input: unknown, memberId: MemberId, asks: boolean) => {
-        if (configIssues.length > 0)
-          throw new PluginError("invalid", `The config of ${kind} does not fit its schema: ${issuesText}.`);
-        // No approval gives an address that the card may not hold, so such a call never asks.
-        if (addresses !== null) validateAddresses(memberId);
-        // The page could not say what it does, and the machine would refuse it.
-        if (asks && sent.wrong) throw new PluginError("invalid", sent.wrong);
-        if (asks) checkPlace();
-        if (asks && name === COMPOSE_ROLLBACK_OP && !plugin.external) {
-          const { releaseTag } = rawInput as { readonly releaseTag?: string };
-          const problem = noSuchRelease(this.ctx.storage.sql, graph, cardId, releaseTag);
-          if (problem) throw new PluginError("invalid", problem);
-        }
-        if (asks && name === SERVICE_PUBLISH_OP) this.requireFiles(placeId, rawInput);
+        ready(memberId, asks);
+        // Else the service would go live without them. `actions.configure` knows the passkey of the caller.
+        if (actions) checkActions(graph, { memberId, passkey: true }, card, actions, Date.now(), reserved());
       },
       ...(HOST_COMMAND_OPS.has(name) ? { requirementOps: ["exec.run"] } : {}),
       description: `The op ${short} of the ${kind} plugin on the machine ${placeId}.`,
@@ -2666,12 +2689,30 @@ export class ConnectBridge {
       ...(spec.ask === undefined ? {} : { ask: spec.ask }),
       ...(service
         ? {
-            several: servicePage(this.ctx.storage.sql, graph, service, {
-              card,
-              placeId,
-              user: this.osUser(placeId),
-              who: nameOf(graph, caller.memberId),
-            }),
+            several: withActions(
+              servicePage(this.ctx.storage.sql, graph, service, {
+                card,
+                placeId,
+                user: this.osUser(placeId),
+                who,
+              }),
+              actions && {
+                sql: this.ctx.storage.sql,
+                card,
+                placeId,
+                who,
+                actions,
+                find: () =>
+                  actionsOfDeploy(
+                    graph,
+                    card,
+                    actions,
+                    { memberId: caller.memberId, passkey: false },
+                    reserved(),
+                  ),
+                ready: () => ready(caller.memberId, true),
+              },
+            ),
           }
         : {}),
       ...(!plugin.external && Object.hasOwn(FOUND, name)

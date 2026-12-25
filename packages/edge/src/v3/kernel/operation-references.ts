@@ -52,6 +52,8 @@ export type Projection = {
   from?: string;
   /** kitshn closed what ran on that look. */
   ended?: true;
+  /** What the next call of its caller may set up on these approvals, once (`OpBase.several.brings`), as a keyed digest. */
+  brings?: string;
   /** The Actions that run by themselves on its approvals, and how one of them ended (standing.ts). */
   stands?: readonly { readonly name: string; readonly ended?: StandingEnd }[];
   /** How all of them ended. */

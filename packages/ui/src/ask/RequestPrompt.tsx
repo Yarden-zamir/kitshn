@@ -346,8 +346,8 @@ function Review(props: RequestPromptProps) {
         </>
       }
       musts={[
-        // What a service can reach decides more than its command.
-        ...(request.command?.service ? [inputsOf(decision)] : []),
+        // What a service can reach decides more than its command. What runs comes before how its runs can differ.
+        ...(request.command?.service || stands ? [inputsOf(decision)] : []),
         differsOf(decision),
         ...warningsOf(decision),
         ...(request.command
@@ -356,14 +356,16 @@ function Review(props: RequestPromptProps) {
             ? [exactly(request.op, plain(request.text), decision)]
             : []),
         // The command above says these already.
-        ...(request.command ? [] : [inputsOf(decision)]),
+        ...(request.command || stands ? [] : [inputsOf(decision)]),
       ]}
       changes={changesOf({ ...decision, headline: sent.headline === null ? null : plain(sent.headline) })}
       counts={
         approvals.some((row) => row.choices.length > 0) ? (
           <Tag>
             {stands
-              ? "until it ends"
+              ? request.op === "actions.configure"
+                ? "until it ends"
+                : "for this deploy and its Actions"
               : minutes === null
                 ? "once"
                 : minutes === 60

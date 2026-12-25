@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { EACH_ASKS, MAX_MODULE_CHARS, REQUEST_HEADER, jobSpecHash } from "@kitshn/core/client";
+import { MAX_MODULE_CHARS, REQUEST_HEADER, jobSpecHash } from "@kitshn/core/client";
 import { skillText } from "../skill.ts";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -958,34 +958,32 @@ describe("kitshn deploy", () => {
   });
 
   describe("a service that several people approve", () => {
-    const several = (call: Recorded): Reply =>
-      call.path === "/op/service.apply" && call.headers["x-kitshn-no-ask"]
-        ? { json: { ok: false, error: { code: "approval", message: EACH_ASKS } }, status: 403 }
-        : call.path === "/op/actions.configure"
-          ? refuse("They need exec.run on the machine box.", "refused")
-          : run({});
     const recipe = (options: string) =>
       files({
         "kitshn.recipe.ts": `import { action, defineApps, service, secret } from "kitshn"; export default defineApps({ web: service({ card: "web", ${options} }) });`,
       });
 
-    it("asks nobody when its Actions run on the machine and could not be set afterwards", async () => {
-      recipe(
-        'command:["web"], actions: { sync: action({ title: "Sync", level: "use", run: () => ["sync"] }) }',
-      );
-      expect(await cli(["deploy"], several)).toBe(EXIT.failed);
-      expect(server!.calls.filter(({ path }) => path === "/op/service.apply")).toHaveLength(1);
-      expect(err.join("\n")).toContain("Nobody was asked.");
-      expect(err.join("\n")).toContain("(sync): They need exec.run on the machine box.");
-    });
-
-    it("starts it at once and sets the Actions where nobody has to approve", async () => {
+    it("names its Actions in the start, and sets them up after it", async () => {
       recipe(
         'command:["web"], actions: { sync: action({ title: "Sync", level: "use", run: () => ["sync"] }) }',
       );
       expect(await cli(["deploy"], () => run({}))).toBe(EXIT.ok);
-      expect(server!.calls.filter(({ path }) => path === "/op/service.apply")).toHaveLength(1);
-      expect(op("actions.configure")).toBeDefined();
+      const sent = server!.calls.filter(({ path }) => path.startsWith("/op/service."));
+      expect(sent).toHaveLength(1);
+      const { actions } = op("actions.configure")!.input as { actions: object };
+      expect(actions).toMatchObject({ sync: { run: ["sync"] } });
+      expect(sent[0]!.input).toMatchObject({ actions });
+    });
+
+    it("sets up no Actions when nobody approved the start yet", async () => {
+      recipe(
+        'command:["web"], actions: { sync: action({ title: "Sync", level: "use", run: () => ["sync"] }) }',
+      );
+      const asks: Reply = { json: { ok: false, askId: "a1", identityRequest: true }, status: 202 };
+      expect(await cli(["deploy"], (call) => (call.path === "/op/service.apply" ? asks : run({})))).not.toBe(
+        EXIT.ok,
+      );
+      expect(op("actions.configure")).toBeUndefined();
     });
 
     it("sends nothing when a secret stands in the command", async () => {

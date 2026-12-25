@@ -14,6 +14,7 @@ import {
   ENV_NAME,
   type Graph,
   type Requirement,
+  TARGET,
 } from "@kitshn/core";
 import { machineOps } from "../../../../daemon/src/v3/driver-contracts.ts";
 import { PluginError, type Found } from "../plugins/contract.ts";
@@ -21,6 +22,10 @@ import { inputsOf, type Inputs } from "./ask-names.ts";
 import { serviceVersion } from "./workload-placement.ts";
 import { coversNothing, type ShownCommand } from "./command-page.ts";
 import { appsThatItReads, keyStays, reachesAll } from "./terminal-page.ts";
+import { allActions } from "../plugins/action-shows.ts";
+import { actionsOf } from "./exec.ts";
+import type { Actions, actionsOfDeploy } from "./schedules.ts";
+import { standingLines } from "./standing-page.ts";
 
 type Call = {
   [Name in "service.publish" | "service.apply"]: {
@@ -258,5 +263,45 @@ export function servicePage(
         // The files are fixed, so a deploy that failed may run again. Without files, the scripts can be others by then.
         ...(files ? { version: `${serviceVersion(sql, card.id)}.${encodeURIComponent(user ?? "")}` } : {}),
       }),
+  };
+}
+
+/** The page of a service whose start also says which Actions the next call sets up (`OpBase.several.brings`). */
+export function withActions(
+  { find, page }: ReturnType<typeof servicePage>,
+  brought: {
+    readonly sql: SqlStorage;
+    readonly card: Card;
+    readonly placeId: CardId;
+    readonly who: string;
+    readonly actions: Actions;
+    readonly find: () => ReturnType<typeof actionsOfDeploy>;
+    readonly ready: () => void;
+  } | null,
+) {
+  if (brought === null) return { find, page };
+  const { sql, card, placeId, who, actions, ready } = brought;
+  const lines = inputsOf({ shows: { cardId: TARGET, actions: allActions } }, { cardId: card.id, actions });
+  return {
+    find,
+    brings: () => ({ cardId: card.id, actions }),
+    pageFor(): Page {
+      const { changed, lacks, configure } = brought.find();
+      const gone = Object.keys(actionsOf(card)).some((name) => !Object.hasOwn(actions, name));
+      return {
+        ...page,
+        needs: [...lacks, ...(gone || Object.keys(changed).length > 0 ? [configure] : [])],
+        check() {
+          ready();
+          page.check?.();
+        },
+        inputs: (names, titled, sees) => [
+          ...page.inputs!(names, titled, sees),
+          ...lines(names, titled),
+          // The service itself says already what stays done.
+          ...standingLines(sql, card, placeId, changed, who)(names).filter(({ kind }) => kind !== "final"),
+        ],
+      };
+    },
   };
 }

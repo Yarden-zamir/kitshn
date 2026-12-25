@@ -3579,6 +3579,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 },
                 listAccessApps: () => this.cloudflare()?.client.listAccessApps() ?? Promise.resolve([]),
                 hookClientIds: (graph, now) => this.hookClientIds(graph, now),
+                reservedTargets: () => this.reservedTargets(),
                 validateHostnames: (cardId, hostnames, viewer) =>
                   this.validateDeployHostnames(cardId, hostnames, undefined, false, undefined, viewer),
               },

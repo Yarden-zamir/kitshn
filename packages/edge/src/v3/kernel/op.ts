@@ -2658,6 +2658,8 @@ async function runPrepared(
       ? { plan: deploy.plan, live: deploy.live }
       : withoutFields(rawInput, [...(call.op.unbound ?? []), ...(combined?.together ?? [])]),
   );
+  const brought = combined?.brings?.(call.input);
+  const brings = brought === undefined ? null : await askBinding(plugins.askKey, "brings", brought);
   const sameCall = deploy?.plan
     ? await askBinding(plugins.askKey, name + ".same", { plan: deploy.plan })
     : undefined;
@@ -2816,6 +2818,7 @@ async function runPrepared(
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
             ...(combined ? { found: facts } : {}),
+            ...(brings ? { brings } : {}),
             ...(combined && isTerminal(name) ? { after: { ...after, access: { ms: lookMs(name) } } } : {}),
             ...(call.op.query ? { command: queryPage(sql, call.op.query(call.input)) } : {}),
             beforeAsk(asks) {

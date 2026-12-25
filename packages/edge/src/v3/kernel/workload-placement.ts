@@ -95,6 +95,8 @@ export function recoverServiceCalls(sql: SqlStorage, now: number) {
 export const SERVICE_PUBLISH_OP = "service.publish";
 /** The call that replaces a service in place. It records a `deploy` Job. */
 export const SERVICE_APPLY_OP = "service.apply";
+/** What starts a service. As for a deploy, a newer one of the same app takes the place of the older request. */
+export const SERVICE_STARTS: readonly string[] = [SERVICE_PUBLISH_OP, SERVICE_APPLY_OP];
 
 /** The placement record of a driver that keeps one. */
 const recordKind = (card: Pick<store.Card, "capabilities">) => {

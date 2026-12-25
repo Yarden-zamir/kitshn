@@ -30,7 +30,6 @@ import {
   type RunOnTarget,
   ASK_RECOVERY_LIMIT,
   DRIVERS,
-  EACH_ASKS,
 } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
@@ -830,26 +829,6 @@ function serviceInput(
   };
 }
 
-/**
- * An Action that runs on the machine needs the right to run commands there outright. Without it, the service would go
- * live and the deploy would fail after everybody approved it, so this says it before anybody is asked. It answers what
- * the start gave where nobody has to approve it, else null.
- */
-async function actionsFirst(client: OpClient, app: App, op: string, input: { readonly cardId: string }) {
-  const onMachine = Object.entries(app.actions ?? {}).filter(([, action]) => action.kind !== "http");
-  if (onMachine.length === 0) return null;
-  const started = await client.call(op, input, { noAsk: true });
-  if (started.ok) return started.data;
-  if (!("error" in started) || started.error.message !== EACH_ASKS) return null;
-  const { cardId } = input;
-  const set = await client.call("actions.configure", { cardId, actions: app.actions }, { noAsk: true });
-  if (set.ok || !("error" in set) || set.error.code !== "refused") return null;
-  const names = onMachine.map(([name]) => name).join(", ");
-  return fail(
-    `Nobody was asked. Several people can approve this service, but not yet its Actions that run on the machine (${names}): ${set.error.message} Take them out of the recipe, or let somebody deploy who may run commands there without approvals.`,
-  );
-}
-
 async function deployService(
   target: remote.Remote,
   dir: string,
@@ -858,6 +837,8 @@ async function deployService(
 ) {
   const { client } = target;
   const { env, secretKeys, ...settings } = input;
+  // The request for the service names its Actions too, so the call that sets them up below asks nobody.
+  const brings = app.actions === undefined ? {} : { actions: app.actions };
   let result: unknown;
   if (app.service?.source) {
     // Only the machine gets the values, and it would refuse after everybody approved.
@@ -873,10 +854,9 @@ async function deployService(
         files: bundle.files,
         envNames: Object.keys(env).sort(),
         key: sessionKey.thumbprint,
+        ...brings,
       };
-      const grant =
-        (await actionsFirst(client, app, "service.publish", call)) ??
-        (await callData(client, "service.publish", call));
+      const grant = await callData(client, "service.publish", call);
       await openBundleSession(
         target,
         input.cardId,
@@ -889,9 +869,7 @@ async function deployService(
     });
     result = { started: true };
   } else {
-    result =
-      (await actionsFirst(client, app, "service.apply", input)) ??
-      (await callData(client, "service.apply", input));
+    result = await callData(client, "service.apply", { ...input, ...brings });
   }
   if (app.actions !== undefined) {
     const { cardId } = input;
