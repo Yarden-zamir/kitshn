@@ -1868,8 +1868,17 @@ scenario("a detached command starts by itself once, and checks everything again"
 
   // One approver works as several do.
   f.share([approval("owner")]);
-  await f.approve("owner", (await call()).askId);
+  const first = await call();
+  expect(first).toMatchObject({ identityRequest: true, startsItself: true });
+  const read = async () => (await f.op("bot", "ask.read", { askId: first.askId })).data;
+  expect(await read()).toMatchObject({
+    state: "pending",
+    next: expect.stringMatching("do not send it again"),
+    nextAction: { kind: "wait", onApproval: "startJob" },
+  });
+  await f.approve("owner", first.askId);
   await expect.poll(started).toBe(1);
+  expect(await read()).toMatchObject({ state: "approved", nextAction: { kind: "followJob", cardId: "box" } });
 
   // kitshn keeps no value of a variable, so the caller sends this one again.
   const env = { env: { LEVEL: "private-value" } };

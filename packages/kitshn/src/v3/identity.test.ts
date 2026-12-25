@@ -228,6 +228,14 @@ it("waits for the verification of an operation that is no change of the map", as
   expect(f.calls[3]!.headers.get("x-kitshn-request-parent")).toBe("req");
   expect(f.err.join("\n")).toContain("Verify this request on a device where you are signed in.");
 });
+it("does not wait for a call that its last approval starts", async () => {
+  const f = fixture(() =>
+    Response.json({ ok: false, askId: "req", identityRequest: true, startsItself: true }, { status: 202 }),
+  );
+  expect(await f.run(["op", "exec.run", '{"cardId":"app","argv":["ls"],"detach":true}'])).toBe(3);
+  expect(f.calls).toHaveLength(1);
+  expect(f.err.join("\n")).toContain("It starts by itself after the last approval. Do not send it again.");
+});
 it("waits for an Action, whose request names the Action itself", async () => {
   const f = fixture(pending, () => inbox({ op: "action.migrate", state: "ready" }), done);
   expect(await f.run(["op", "action.run", '{"cardId":"app","action":"migrate"}'])).toBe(0);

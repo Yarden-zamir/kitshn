@@ -115,7 +115,10 @@ export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknow
       `${name} waits for approval. Approve it here: ${askLink(client.server, answer.askId)}${answer.identityRequest ? "?request=1" : ""}\n` +
         scope +
         (answer.requestRecovery === "unavailable" ? ASK_RECOVERY_LIMIT + "\n" : "") +
-        `Check the decision before repeating the call. Approval can start a Job.`,
+        (answer.startsItself
+          ? "It starts by itself after the last approval. Do not send it again.\n" +
+            `See how it goes: kitshn asks wait ${answer.askId}`
+          : "Check the decision before repeating the call. Approval can start a Job."),
       answer.askId,
     );
   }

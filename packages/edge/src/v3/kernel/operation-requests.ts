@@ -422,6 +422,7 @@ export function gateSeveral(
         result: {
           ok: false,
           identityRequest: true,
+          ...(projection.start ? { startsItself: true as const } : {}),
           askId: id as AskId,
           ...(outcome.continuation ? { continuation: outcome.continuation } : {}),
         },
@@ -581,7 +582,24 @@ export async function requestStatus(
   if (!view) return null;
   const { op, text, effects, expiresAt } = view;
   const graph = loadGraph(sessions.sql);
-  const [state, next, nextAction] = STATUS[view.state];
+  const { start, job } = operationReference(sessions.sql, id)!;
+  const ran = job === undefined ? null : getJob(sessions.sql, job);
+  const [state, next, nextAction]: (typeof STATUS)[RequestView["state"]] =
+    start && (view.state === "ready" || view.state === "pending")
+      ? [
+          STATUS[view.state][0],
+          (view.state === "ready"
+            ? "Everybody approved. kitshn starts it"
+            : "Waiting for approval. The last one starts it") + " by itself, so do not send it again.",
+          { kind: "wait", onApproval: "startJob" },
+        ]
+      : ran?.cardId
+        ? [
+            "approved",
+            "It started. Its Job says how it goes.",
+            { kind: "followJob", cardId: ran.cardId as CardId, jobId: ran.id },
+          ]
+        : STATUS[view.state];
   const byName = view.rows.map(({ label }) => label).join(" and ");
   return {
     askId: id as AskId,
@@ -599,7 +617,7 @@ export async function requestStatus(
     effects,
     review: null,
     grants: null,
-    job: null,
+    job: job ?? null,
     used: view.state === "consumed",
     next,
     nextAction: viewer === view.caller || state === "pending" ? nextAction : { kind: "returnToClient" },

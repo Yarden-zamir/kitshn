@@ -627,6 +627,8 @@ export interface OpOutcome {
         readonly ok: false;
         readonly askId: AskId;
         readonly identityRequest: true;
+        /** The last approval starts the call, so nobody has to send it again. */
+        readonly startsItself?: true;
         readonly continuation?: string;
         readonly requestRecovery?: "unavailable";
       };

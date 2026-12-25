@@ -26,6 +26,8 @@ export type OpAnswer<T = unknown> =
       readonly ok: false;
       readonly askId: string;
       readonly identityRequest?: true;
+      /** The last approval starts the call, so nobody has to wait or send it again. */
+      readonly startsItself?: true;
       readonly continuation?: string;
       readonly requestRecovery?: "unavailable";
     }
@@ -245,6 +247,8 @@ export function opClient(
             "data" in raw
           )
             return fail("Cannot continue this identity request. Check the request before acting again.");
+          if (raw["startsItself"] === true)
+            return { ok: false, askId: raw["askId"], identityRequest: true, startsItself: true };
           if ((service || oidc) && !("handle" in raw))
             return { ok: false, askId: raw["askId"], identityRequest: true };
           if (!personal)

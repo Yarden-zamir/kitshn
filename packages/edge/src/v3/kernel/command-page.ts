@@ -81,7 +81,9 @@ export function commandPage(
     add(
       "Starts",
       detach === true &&
-        (stdin || variables.length > 0 ? "when it is sent again" : "as soon as everybody approved"),
+        (stdin || variables.length > 0
+          ? "when the one who asked sends it again"
+          : "as soon as everybody approved"),
     );
     add("Output", wait === true && "goes to the one who asked");
     add(
