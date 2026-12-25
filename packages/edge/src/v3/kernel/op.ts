@@ -308,6 +308,7 @@ import {
   removeCapability,
   setCapability,
 } from "./capability-hooks.ts";
+import { OWN_SHARES, type Basis } from "./passes.ts";
 import { actionRunNeeds, actionsOf, isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
 import type { HttpActionRuntime } from "./http-action.ts";
 import { isStatsOp, runStats, type StatsRuntime } from "./stats.ts";
@@ -2224,8 +2225,8 @@ async function inTurn<T>(turns = new Map<string, Promise<unknown>>(), key: strin
   }
 }
 
-const pluginCaller = (caller: Caller, approvalId?: AskId): OpContext["caller"] => ({
-  ...(approvalId ? { approvalId } : {}),
+const pluginCaller = (caller: Caller, basis: Basis = OWN_SHARES): OpContext["caller"] => ({
+  basis,
   memberId: caller.memberId,
   ...(caller.machineClient === undefined ? {} : { machineClient: caller.machineClient }),
   preview: caller.preview,
@@ -2450,7 +2451,7 @@ async function runPrepared(
     const at = Date.now();
     if (started?.approval && !used) return holds(started, current, at);
     if (gated.id !== null && !used)
-      return plugins.combined?.()?.holds(gated.id, call.op.lowersAccess === true) === true;
+      return plugins.combined?.()?.holds(gated.id, undefined, call.op.lowersAccess === true) === true;
     if (!used)
       return (
         unchecked ||
@@ -2507,7 +2508,14 @@ async function runPrepared(
         }
       : {}),
     chosenRelease: chosen,
-    caller: pluginCaller(caller, used?.id as AskId | undefined),
+    caller: pluginCaller(
+      caller,
+      used
+        ? { kind: "ask", id: used.id as AskId }
+        : gated.id !== null
+          ? { kind: "request", id: gated.id }
+          : OWN_SHARES,
+    ),
     now,
     body: plugins.body,
     ...(start ? { start } : {}),
@@ -2952,7 +2960,8 @@ export function describeAsk(
     text: named ? named(names) : (ask.text as string),
     ...(ask.spots === undefined || named ? {} : { spots: ask.spots }),
     ...(ask.inputs === undefined ? {} : { inputs: true }),
-    ...(ask.command === undefined ? {} : { command: ask.command(names) }),
+    // An ordinary Ask shows its text. What this reads of the map would only end it earlier.
+    ...(ask.command === undefined || approver !== null ? {} : { command: ask.command(names) }),
     requirements: ask.requirements,
     pending: [],
     usedAt: null,

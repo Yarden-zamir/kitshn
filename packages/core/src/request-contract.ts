@@ -81,7 +81,20 @@ export const RequestView = Schema.Struct({
   /** A command, apart from the words around it, because it can hold any words itself. */
   command: Schema.optionalKey(CommandShown),
   /** How the command ended that this request started. Never what it wrote. `unsure`: the machine gave no answer. */
-  ran: Schema.optionalKey(Schema.Literals(["runs", "well", "badly", "stopped", "refused", "lost", "unsure"])),
+  ran: Schema.optionalKey(
+    Schema.Literals([
+      "waits",
+      "starts",
+      "runs",
+      "well",
+      "badly",
+      "stopped",
+      "unused",
+      "refused",
+      "lost",
+      "unsure",
+    ]),
+  ),
   text: Schema.String,
   effects: Schema.Array(Schema.String),
   /** Missing from an older installation: nothing in it says what an approval leaves behind. */

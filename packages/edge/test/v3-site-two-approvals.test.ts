@@ -1888,6 +1888,37 @@ for (const { kind, op, input, card: capabilities, mode, how, who } of starting)
     expect(starts()).toBe(mode === "session" ? 0 : 1);
   });
 
+it("keeps a Session open only while kitshn prepares its check once, and then an error counts as no", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const prepared = Promise.withResolvers<void>();
+  const waits: Promise<unknown>[] = [];
+  const again = vi.fn();
+  let answer: () => boolean = () => {
+    throw new Error("not prepared");
+  };
+  const kitshn = Object.assign(Object.create(ProductionKitshnV3.prototype), {
+    holdsCheck: "ready",
+    ctx: {
+      storage: { sql: { exec: () => ({ toArray: () => [], one: () => ({}) }) } },
+      waitUntil: (work: Promise<unknown>) => waits.push(work),
+    },
+    deployRequests: () => ({ holds: () => answer(), prepare: () => prepared.promise }),
+    pushGrants: again,
+  }) as { sessionHolds(id: string, at: number): boolean };
+  const holds = () => kitshn.sessionHolds("request", 0);
+  expect([holds(), holds()]).toEqual([true, true]);
+  expect(waits).toHaveLength(1);
+  prepared.resolve();
+  await Promise.all(waits);
+  expect(again).toHaveBeenCalledOnce();
+  // It is prepared now, so a second error is no excuse.
+  expect([holds(), holds()]).toEqual([false, false]);
+  answer = () => true;
+  expect(holds()).toBe(true);
+  answer = () => false;
+  expect(holds()).toBe(false);
+});
+
 scenario("a command runs once after its approvals, whether one person gives them or two", async (f) => {
   const done = { code: 0, signal: null, stdout: "ok", stderr: "", truncated: false };
   const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);

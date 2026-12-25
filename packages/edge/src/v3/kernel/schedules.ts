@@ -54,6 +54,7 @@ import {
   type HttpActionRuntime,
   type ReservedTargets,
 } from "./http-action.ts";
+import { OWN_SHARES } from "./passes.ts";
 import { unattendedGraph } from "./unattended.ts";
 
 export type Actions = Readonly<Record<string, RecipeAction>>;
@@ -827,6 +828,7 @@ async function runOne(
       runtime: deps.http,
       publish: deps.publish,
       onJob,
+      basis: OWN_SHARES,
     });
     return { outcome: "started", jobId: run.jobId };
   }

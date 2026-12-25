@@ -601,7 +601,7 @@ export function requestMaintenance(s: Sessions, kernel: Kernel) {
       if (kernel.enabled() === true) requests.sweep(s.now());
     },
     stale: (id: string) => requests.stale(id, s.now()),
-    holds: (id: string) => kernel.enabled() === true && requests.holds(id, s.now()),
+    holds: (id: string, at = s.now()) => kernel.enabled() === true && requests.holds(id, at),
     confirm: (id: string) => {
       steady(kernel.enabled() === true);
       return requests.confirm(id);

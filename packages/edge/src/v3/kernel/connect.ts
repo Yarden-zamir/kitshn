@@ -158,6 +158,8 @@ import { machineZoneRefusal, pauseModeOf } from "./op.ts";
 import { COMPOSE_BUNDLE_OP } from "./starts.ts";
 import {
   dropRevokedGates,
+  OWN_SHARES,
+  type Basis,
   preparePass,
   revokedJobs,
   type Holds,
@@ -751,7 +753,7 @@ export class ConnectBridge {
   readonly machineAccess: MachineAccess | undefined;
   private accessGraph: Graph | undefined;
 
-  private readonly holds: Holds = (id) => this.sessions.holds?.(id) ?? false;
+  private readonly holds: Holds = (id, at) => this.sessions.holds?.(id, at) ?? false;
   constructor(
     private readonly ctx: DurableObjectState,
     private readonly config: ConnectConfig,
@@ -2558,7 +2560,7 @@ export class ConnectBridge {
                 : this.sessionOp(placeId, cardId, name, rawInput, {
                     memberId: context.caller.memberId,
                     machineClient: context.caller.machineClient,
-                    ...(context.caller.approvalId ? { approvalId: context.caller.approvalId } : {}),
+                    ...(context.caller.basis ? { basis: context.caller.basis } : {}),
                     preview: context.caller.preview,
                     passkey: context.caller.passkey ?? false,
                     requirements: [
@@ -2599,7 +2601,7 @@ export class ConnectBridge {
       readonly spec: JobSpec;
       /** The kind of its Job: `session` for a plugin op, `deploy` for `deploy.start`. */
       readonly jobKind?: Extract<JobKind, "session" | "deploy">;
-      readonly approvalId?: import("@kitshn/core").AskId;
+      readonly basis?: Basis;
       /** A deploy that started: whether it goes on with the approval that it used up. */
       readonly approved?: boolean;
       readonly commandId?: string;
@@ -2657,7 +2659,7 @@ export class ConnectBridge {
           op: name,
           keyThumbprint: key,
           machineClient: call.machineClient,
-          ...(call.approvalId ? { approvalId: call.approvalId } : {}),
+          basis: call.basis ?? OWN_SHARES,
           context: {
             caller: call.memberId,
             requirements: call.requirements,

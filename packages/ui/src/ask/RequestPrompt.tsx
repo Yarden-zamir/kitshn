@@ -56,10 +56,13 @@ const outcomes = {
   denied: "Somebody denied it, so nothing happened.",
 };
 const ends: Record<NonNullable<RequestView["ran"]>, string> = {
+  waits: "Everybody approved. It waits for the one who asked to start it.",
+  starts: "Everybody approved. It starts now.",
   runs: "Everybody approved. It runs now.",
   well: "It ran and ended without an error.",
   badly: "It ran and ended with an error.",
   stopped: "It ran until somebody stopped it.",
+  unused: "Everybody approved, but the one who asked never started it.",
   refused: "Everybody approved, but it could not start. The next call asks again.",
   lost: "It started, but kitshn lost track of it. It is not known how it ended.",
   unsure: "It is not known whether it started. Look at the Jobs before anybody sends it again.",
@@ -347,14 +350,17 @@ function Review(props: RequestPromptProps) {
                       Open the run
                     </a>
                   )}
-                  {props.onMap && request.ran && !request.target.startsWith("room:") && (
-                    <a
-                      className="btn"
-                      href={"/#activity/" + encodeURIComponent(request.target.replace(/^card:/, ""))}
-                    >
-                      Open Jobs
-                    </a>
-                  )}
+                  {props.onMap &&
+                    request.ran &&
+                    request.ran !== "waits" &&
+                    !request.target.startsWith("room:") && (
+                      <a
+                        className="btn"
+                        href={"/#activity/" + encodeURIComponent(request.target.replace(/^card:/, ""))}
+                      >
+                        Open Jobs
+                      </a>
+                    )}
                   {leave}
                 </>
               ),
@@ -384,6 +390,15 @@ function Review(props: RequestPromptProps) {
       )}
       details={
         <>
+          {/* The page cuts a long one. */}
+          {request.intent && (
+            <section className="ask-part" aria-label="Reason">
+              <span className="label">Reason</span>
+              <p className="request-reason">
+                <RequestText value={request.intent} />
+              </p>
+            </section>
+          )}
           <section className="ask-part" aria-label="Requirements">
             <div className="request-line">
               <span className="label">Requirements</span>

@@ -94,14 +94,16 @@ import {
   withoutFields,
 } from "./op.ts";
 import { inputsOf } from "./ask-names.ts";
-import { linkJob } from "./operation-requests.ts";
-import { commandPage, type ShownCommand } from "./command-page.ts";
+import { linkJob, requestCommand } from "./operation-requests.ts";
+import { commandPage, stillCovered, type ShownCommand } from "./command-page.ts";
 import {
   preparePass,
   processEnv,
   sessionUrls,
   storePass,
   type PreparedPass,
+  type Basis,
+  OWN_SHARES,
   type Holds,
   type RedeemDeps,
   type SessionHosts,
@@ -433,10 +435,8 @@ interface Plan {
   /** The writes of the call, in the transaction that uses its approval. */
   readonly write: (
     pass: PreparedPass | null,
-    approved?: boolean,
-    approvalId?: AskId,
-    /** The used request of combined approvals. */
-    request?: string,
+    /** What it runs on. */
+    basis: Basis,
   ) => void;
   /** The command and all that decides how it runs, as a page shows it. An `http` Action has none. */
   readonly command?: (names: AskNames) => ShownCommand;
@@ -542,16 +542,16 @@ export async function runExec(
     gated = answer;
   }
   plan.check();
-  const approval = gated?.approval ?? null;
+  const askId = approved?.askId ?? (gated?.approval?.id as AskId | undefined);
+  const basis: Basis = askId
+    ? { kind: "ask", id: askId }
+    : gated?.id
+      ? { kind: "request", id: gated.id }
+      : OWN_SHARES;
   storage.transactionSync(() => {
     gated?.use(now);
     command?.dispatch(gated?.id ?? undefined);
-    plan.write(
-      pass,
-      approval !== null || approved !== null,
-      approved?.askId ?? (approval?.id as AskId | undefined),
-      approval === null ? (gated?.id ?? undefined) : undefined,
-    );
+    plan.write(pass, basis);
   });
   try {
     return { result: { ok: true, data: await plan.finish() }, events: [] };
@@ -561,7 +561,12 @@ export async function runExec(
       return { result: { ok: false, error: failure }, events: [] };
     }
     const code = isRecord(error) && typeof error["code"] === "string" ? error["code"] : null;
-    if (approval === null && gated?.id && error instanceof Error && code)
+    if (
+      basis.kind === "request" &&
+      requestCommand(sql, basis.id).ran === "refused" &&
+      error instanceof Error &&
+      code
+    )
       throw new OpFailure(
         code as OpFailure["code"],
         `${error.message.replace(/\.?$/, ".")} It did not start, and its approvals are used. The next call asks again.`,
@@ -649,7 +654,7 @@ function planOf(
           user: runtime.osUser(card.id),
           folder: input.cwd,
           home: "the home folder",
-          version: null,
+          app: null,
           notify: notifyOf(input.notify, undefined),
         }),
         summary: input.argv[0] ?? op,
@@ -1036,7 +1041,6 @@ function actionPlan(
     supervised: workloadDriver(card) === "service",
     cwd: input.cwd,
   };
-  const deploy = capabilityConfig(card, "workload")?.["deploy"];
   const plan = launchPlan({
     sql,
     caller,
@@ -1063,11 +1067,18 @@ function actionPlan(
     bound: requested,
     command: commandPage(sql, built.argv, [], input, {
       machine: machineOf(card),
-      user: runtime.osUser(machineOf(card)),
+      user: runsAt.service === null ? runtime.osUser(machineOf(card)) : "the one that the service sets",
       service: runsAt.service,
       folder: runsAt.cwd,
-      home: runsAt.supervised ? "the folder of the app" : "its own folder",
-      version: deploy === undefined ? null : canonicalJson(deploy),
+      home:
+        runsAt.service !== null
+          ? "the one that the service sets"
+          : runsAt.supervised
+            ? "the folder of the app"
+            : "the home folder",
+      // A command in a running app sees what the app sees.
+      inherits: runsAt.service !== null || runsAt.supervised,
+      app: card.id,
       limit: action.timeoutMs,
       notify: notifyOf(requested.notify, action.notify),
     }),
@@ -1118,10 +1129,9 @@ function httpActionPlan(
     runsOnApproval: null,
     session: null,
     check: () => {},
-    write: (_pass, approved = false, _ask, request) => {
+    write: (_pass, basis) => {
       run = startHttpAction({
-        approved,
-        ...(request ? { request, onJob: (jobId) => linkJob(sql, request, jobId) } : {}),
+        basis,
         sql,
         card,
         name: actionName,
@@ -1168,9 +1178,7 @@ export async function startHttpAction(input: {
   readonly card: Card;
   readonly name: string;
   readonly action: HttpAction;
-  readonly approved?: boolean;
-  /** The used request of combined approvals. */
-  readonly request?: string;
+  readonly basis: Basis;
   readonly origin?: ExecutionOrigin;
   readonly caller: JobCaller;
   readonly requirements: readonly Requirement[];
@@ -1197,14 +1205,14 @@ export async function startHttpAction(input: {
   });
   const job: store.Job = { ...queued, state: "running" };
   store.putJob(sql, job);
+  linkJob(sql, input.basis, job.id);
   caller.siteAction?.action.trackJob(job.id);
   if (caller.cause !== undefined) store.putJobCause(sql, job.id, caller.cause);
   input.onJob?.(job.id as JobId);
   input.publish([jobEvent(job)]);
   let check: HttpActionRun["check"];
   try {
-    const { request } = input;
-    const holds = request === undefined ? undefined : ((await input.runtime.holds?.()) ?? (() => false));
+    const holds = await holdsFor(input.basis, input.runtime);
     check = await runHttpCheck(
       input.runtime,
       caller.memberId,
@@ -1216,7 +1224,7 @@ export async function startHttpAction(input: {
         return (
           current?.state === "running" &&
           current.placeId === PLACE_EDGE_ID &&
-          dispatchAllowed(input, caller, input.approved, holds && { id: request!, holds })
+          dispatchAllowed(input, caller, input.basis, holds)
         );
       },
     );
@@ -1317,7 +1325,7 @@ export async function startScheduledAction(input: {
     ...(input.onJob === undefined ? {} : { onJob: input.onJob }),
   });
   plan.check();
-  plan.write(null);
+  plan.write(null, OWN_SHARES);
   const started = (await plan.finish()) as { readonly jobId: JobId };
   return started.jobId;
 }
@@ -1370,6 +1378,10 @@ type JobCaller = Pick<
   readonly commandId?: string;
 };
 
+/** Prepared before the last check, which has to stay in one turn with the start. */
+const holdsFor = (basis: Basis, runtime: Pick<RedeemDeps, "holds">): Promise<Holds> =>
+  basis.kind === "request" ? runtime.holds() : Promise.resolve(() => false);
+
 /** Recheck the actual Action and authority after any key reads, just before dispatch. */
 function dispatchAllowed(
   input: {
@@ -1381,8 +1393,8 @@ function dispatchAllowed(
     readonly actionName?: string;
   },
   caller: JobCaller,
-  approved = false,
-  request?: { readonly id: string; readonly holds: Holds },
+  basis: Basis,
+  holds: Holds,
 ): boolean {
   const { sql, card, requirements } = input;
   if (pauseModeOf(sql) !== "off") return false;
@@ -1392,7 +1404,8 @@ function dispatchAllowed(
   const name = input.name ?? input.actionName;
   if (name !== undefined && canonicalJson(actionsOf(fresh)[name]) !== canonicalJson(actionsOf(card)[name]))
     return false;
-  if (request) return request.holds(request.id);
+  if (basis.kind === "request") return holds(basis.id, Date.now()) && stillCovered(sql, basis.id);
+  const approved = basis.kind === "ask";
   const verdict = evaluateRule(
     graph,
     { caller: caller.memberId, passkey: caller.passkey, requirements },
@@ -1514,8 +1527,7 @@ function launchPlan(input: LaunchInput): Plan {
     now,
   });
   const jobId = job.id as JobId;
-  let approved = false;
-  let request: string | undefined;
+  let basis = OWN_SHARES;
   const wait =
     options.wait === true
       ? { timeoutMs: options.timeoutMs ?? WAIT_TIMEOUT_MS, maxBytes: WAIT_OUTPUT_MAX_BYTES }
@@ -1538,14 +1550,13 @@ function launchPlan(input: LaunchInput): Plan {
       if (!runtime.connected(placeId)) throw offline(placeId);
       checkOverlap();
     },
-    write: (_pass, usedApproval = false, approvalId, used) => {
-      approved = usedApproval;
-      request = used;
+    write: (_pass, used) => {
+      basis = used;
       store.putJob(sql, job);
-      if (used) linkJob(sql, used, jobId);
+      linkJob(sql, basis, jobId);
       // Save the link atomically. Only the acknowledgement below proves dispatch.
-      if (approvalId && options.detach)
-        sql.exec("UPDATE asks SET spec=json_set(spec, '$.jobId', ?) WHERE id=?", jobId, approvalId);
+      if (basis.kind === "ask" && options.detach)
+        sql.exec("UPDATE asks SET spec=json_set(spec, '$.jobId', ?) WHERE id=?", jobId, basis.id);
       caller.siteAction?.action.trackJob(job.id);
       if (caller.cause !== undefined) store.putJobCause(sql, job.id, caller.cause);
       input.onJob?.(jobId);
@@ -1554,6 +1565,10 @@ function launchPlan(input: LaunchInput): Plan {
       input.publish([jobEvent(job)]);
       const fail = (error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
+        const now = store.getJob(sql, job.id);
+        // It started. Such an error, like its time limit, says nothing about how it ended. The machine reports that.
+        if (basis.kind === "request" && now?.state === "running")
+          return void store.putJob(sql, { ...now, summary: message.slice(0, 2000) });
         const ended = endJob(sql, job.id, { error: message }, Date.now());
         if (ended !== null) input.publish([jobEvent(ended)]);
       };
@@ -1562,14 +1577,14 @@ function launchPlan(input: LaunchInput): Plan {
           options.secrets.length === 0
             ? { values: {}, secretKeys: [] }
             : await runtime.inject({ memberId: caller.memberId, preview: caller.preview }, options.secrets);
-        const holds = request === undefined ? null : await runtime.holds();
+        const holds = await holdsFor(basis, runtime);
         const current = store.getJob(sql, jobId);
         if (
           !current ||
           current.state !== "queued" ||
           current.placeId !== placeId ||
           jobExecution(current).state === "stopping" ||
-          !dispatchAllowed(input, caller, approved, holds ? { id: request!, holds } : undefined)
+          !dispatchAllowed(input, caller, basis, holds)
         )
           throw new OpFailure("refused", "The Job, Action or authority changed before dispatch.");
         const { env, secretKeys } = processEnv(input.spec, injected);
@@ -1691,11 +1706,11 @@ function sessionPlan(input: SessionInput): Plan {
       if (!runtime.connected(placeId)) throw offline(placeId);
       input.check();
     },
-    write: (pass, _approved, approvalId, request) => {
+    write: (pass, basis) => {
       if (pass === null) throw new Error("A session call needs its prepared Pass");
       if (input.job === null) {
         store.putJob(sql, job);
-        if (request) linkJob(sql, request, job.id);
+        linkJob(sql, basis, job.id);
         caller.siteAction?.action.trackJob(job.id);
         if (caller.cause !== undefined) store.putJobCause(sql, job.id, caller.cause);
       }
@@ -1708,7 +1723,7 @@ function sessionPlan(input: SessionInput): Plan {
           op: input.op,
           keyThumbprint: input.keyThumbprint,
           machineClient: caller.machineClient,
-          ...(approvalId ? { approvalId } : {}),
+          basis,
           context: {
             caller: caller.memberId,
             // A caller with no Wire (the owner of a Job) has no requirement; the Pass then rides on the Job itself.
@@ -1716,7 +1731,6 @@ function sessionPlan(input: SessionInput): Plan {
             passkey: caller.passkey,
             stores: input.stores ?? [],
             preview: caller.preview,
-            ...(request === undefined ? {} : { request }),
           },
         },
         urls(pass.passId),

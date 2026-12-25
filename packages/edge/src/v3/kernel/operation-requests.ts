@@ -9,6 +9,7 @@ import {
   targetKey,
   type Requirement,
   jobExecution,
+  isJsonObject,
   type AskId,
   type CardId,
   type Graph,
@@ -41,6 +42,7 @@ import { askNames, heardNow, targetText } from "./ask-names.ts";
 import { heardAs, versionChanged } from "./ask-state.ts";
 import { siteState } from "./release-store.ts";
 import { newerRun } from "./first-deploy.ts";
+import type { Basis } from "./passes.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { hasStart } from "./starts.ts";
 import { endRestart, oweRestart, restartOf, runState, type Run } from "./run-restarts.ts";
@@ -480,8 +482,8 @@ export function deployRequests(hooks: OperationHooks) {
         )
         .toArray()[0]?.place,
     /** Whether a call that runs on this request, such as a deploy that started, may still go on. */
-    holds: (id: string, goesOnPaused = false) =>
-      requestMaintenance(sessions, operationKernel({ ...hooks, goesOnPaused })).holds(id),
+    holds: (id: string, at = sessions.now(), goesOnPaused = false) =>
+      requestMaintenance(sessions, operationKernel({ ...hooks, goesOnPaused })).holds(id, at),
     confirm: (id: string) => requests().confirm(id),
   };
 }
@@ -520,25 +522,42 @@ export function requestNames(sql: SqlStorage, reader: MemberId, now: number) {
 }
 
 /** Both ways, so the page finds the end of the Job, and the end finds the page. */
-export function linkJob(sql: SqlStorage, id: string, job: string) {
-  sql.exec(
-    "UPDATE request_operation_refs SET projection=json_set(projection,'$.job',?) WHERE parent=?",
-    job,
-    id,
-  );
-  sql.exec("UPDATE jobs SET progress=json_set(coalesce(progress,'{}'),'$.request',?) WHERE id=?", id, job);
+export function linkJob(sql: SqlStorage, basis: Basis, job: string) {
+  if (basis.kind !== "request") return;
+  const set = (table: string, column: string, path: string, value: string, id: string) =>
+    sql.exec(
+      `UPDATE ${table} SET ${column}=json_set(coalesce(${column},'{}'),?,?) WHERE ${table === "jobs" ? "id" : "parent"}=?`,
+      path,
+      value,
+      id,
+    );
+  set("request_operation_refs", "projection", "$.job", job, basis.id);
+  set("jobs", "progress", "$.request", basis.id, job);
 }
 
 function howItRan(sql: SqlStorage, id: string): NonNullable<RequestView["ran"]> | null {
   const job = getJob(sql, id);
   if (!job) return null;
   const { state } = jobExecution(job);
-  if (state === "succeeded") return "well";
-  if (state === "canceled") return "stopped";
-  if (state === "lost") return "lost";
-  if (state === "unconfirmed") return "unsure";
-  if (state === "failed") return job.exitCode === null && job.signal === null ? "refused" : "badly";
-  return "runs";
+  const progress: Readonly<Record<string, unknown>> = isJsonObject(job.progress) ? job.progress : {};
+  switch (state) {
+    case "succeeded":
+      return "well";
+    case "lost":
+      return "lost";
+    case "unconfirmed":
+      return "unsure";
+    case "failed":
+      return job.exitCode === null && job.signal === null ? "refused" : "badly";
+    case "canceled":
+      return progress["stopped"] || progress["sessions"] ? "stopped" : "unused";
+    case "queued": {
+      if (progress["sessions"]) return "runs";
+      return sql.exec("SELECT 1 FROM passes WHERE job_id=?", id).toArray().length > 0 ? "waits" : "starts";
+    }
+    default:
+      return "runs";
+  }
 }
 
 /** The command of a request as its page shows it, why the caller asks, and how it ended. */

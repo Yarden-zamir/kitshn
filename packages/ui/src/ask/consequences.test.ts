@@ -283,3 +283,11 @@ it("says in one red box what of a command stays hidden, and nothing when all sho
     "Kim can type anything into it while it runs, and you do not see it.",
   ]);
 });
+
+it("shows each hidden character in a row of a command, so a folder cannot look like another one", () => {
+  const facts = [{ label: "Folder", value: "/srv/\u202Egpj.exe\n/etc" }];
+  const rows = commandMusts({ argv: ["ls"], facts, variables: [], input: "none" }, "Kim").find(
+    ({ title }) => title === "Where and with what",
+  )!.lines;
+  expect(rows).toEqual(["Folder · \u2068/srv/\\u202egpj.exe\\u000a/etc\u2069"]);
+});

@@ -131,6 +131,14 @@ function MustLine({ must, index }: { readonly must: Must; readonly index: number
   ));
 }
 
+/** What shows of the box that scrolls. */
+const visibleRoom = (box: HTMLElement | null) => {
+  const rect = box?.getBoundingClientRect();
+  const top = Math.max(rect?.top ?? 0, 0);
+  const bottom = Math.min(rect?.bottom ?? 0, window.innerHeight);
+  return { top, bottom, height: bottom - top };
+};
+
 /**
  * Whether all of `musts` was on screen, in whatever box scrolls. Nothing else counts as read: not what a hidden tab
  * holds, nor what a jump to the end skips.
@@ -139,6 +147,8 @@ function useReading(body: RefObject<HTMLElement | null>, musts: readonly Must[])
   const [seen, setSeen] = useState<ReadonlySet<string>>(new Set());
   /** The first report tells whether it fits. Until then Approve is off, and the bar does not say that it does not fit. */
   const [measured, setMeasured] = useState(false);
+  /** The pieces that are taller than the screen and filled it once. */
+  const filled = useRef(new Set<string>());
   const all = musts.flatMap((must) => [
     ...must.lines.flatMap((line, index) =>
       piecesOf(must, line).map((piece, at) => pieceId(must, index, at, piece)),
@@ -161,15 +171,38 @@ function useReading(body: RefObject<HTMLElement | null>, musts: readonly Must[])
       { threshold: WHOLE },
     );
     targets().forEach((target) => observer.observe(target));
-    return () => observer.disconnect();
+    // On a small or enlarged screen a piece can be taller than what shows, so it is never whole on it. It is read once
+    // it filled the screen and its end was on it.
+    const scrolled = () => {
+      const room = visibleRoom(body.current);
+      const read = targets().filter((target) => {
+        const { top, bottom } = target.getBoundingClientRect();
+        if (room.height <= 0 || bottom - top <= room.height) return false;
+        const shows = Math.min(bottom, room.bottom) - Math.max(top, room.top);
+        if (shows >= WHOLE * room.height) filled.current.add(idOf(target));
+        return filled.current.has(idOf(target)) && bottom > room.top && bottom <= room.bottom + 1;
+      });
+      if (read.length > 0) setSeen((before) => new Set([...before, ...read.map(idOf)]));
+    };
+    const quiet = { capture: true, passive: true } as const;
+    document.addEventListener("scroll", scrolled, quiet);
+    window.addEventListener("resize", scrolled);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("scroll", scrolled, quiet);
+      window.removeEventListener("resize", scrolled);
+    };
   }, [all.join()]);
   return {
     unread: all.some((id) => !seen.has(id)),
     measured,
-    readOn: () =>
-      targets()
-        .find((target) => !seen.has(idOf(target)))
-        ?.scrollIntoView(),
+    readOn: () => {
+      const next = targets().find((target) => !seen.has(idOf(target)));
+      if (!next) return;
+      // An edge is one pixel high. At the rim of the screen, rounding would hide it.
+      const edge = next.classList.contains("must-end");
+      next.scrollIntoView({ block: edge ? "center" : filled.current.has(idOf(next)) ? "end" : "start" });
+    },
   };
 }
 
