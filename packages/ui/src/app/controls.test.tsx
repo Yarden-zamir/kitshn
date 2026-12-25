@@ -1,10 +1,10 @@
-import type { AskId } from "@kitshn/core/client";
+import type { AskId, RoomId } from "@kitshn/core/client";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { reloadView } from "../lib/reload.ts";
 import { demoRoomsSource } from "../rooms/demo.ts";
-import type { LiveEvent, RoomsSource } from "../rooms/source.ts";
+import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
 import { callOp, resetPasskeySession, SESSION_EXPIRED } from "../lib/op.ts";
 import { App } from "./App.tsx";
 
@@ -1134,5 +1134,30 @@ describe("login prompts", () => {
     fireEvent(passkey, new Event("close"));
     expect(await closed).toMatchObject({ status: 401, message: "Passkey confirmation cancelled." });
     expect(open).not.toHaveBeenCalled();
+  });
+});
+
+describe("a map without a Card", () => {
+  /** What somebody without control over the map sees. */
+  async function visit(rooms: RoomsSnapshot["graph"]["rooms"]) {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const load = async () => {
+      const snapshot = await source.load();
+      const members = snapshot.graph.members.filter(({ id }) => id === snapshot.viewer);
+      return { ...snapshot, admin: false, graph: { cards: [], rooms, members, wires: [] } };
+    };
+    render(<App demo source={{ ...source, load }} />);
+    await screen.findByRole("button", { name: "Fit" });
+  }
+  const said = () => screen.queryByText("Nothing is shared with you yet.");
+
+  it("says that nothing is shared, with no Room on it", async () => {
+    await visit([]);
+    expect(said()).toBeTruthy();
+  });
+  it("says nothing over an empty Room that somebody shared", async () => {
+    await visit([{ id: "shed" as RoomId, name: "Shed", parentRoomId: null }]);
+    expect(await screen.findByRole("button", { name: /^Shed/ })).toBeTruthy();
+    expect(said()).toBeNull();
   });
 });

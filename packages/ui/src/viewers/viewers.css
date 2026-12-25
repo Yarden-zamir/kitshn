@@ -164,36 +164,28 @@
   min-height: 0;
   padding: 0;
 }
-.inbox-tabs {
-  flex: none;
-  margin: 10px 14px 0;
-}
-.inbox-tabs button {
-  min-height: 36px;
-  font-size: 0.85rem;
-}
 .inbox-pane {
   display: flex;
   flex-direction: column;
   gap: 12px;
   min-height: 0;
+  padding: 12px;
   overflow: auto;
 }
-.inbox-pane[hidden] {
-  display: none;
-}
-.inbox-account {
-  padding: 12px;
+.inbox-pane:has(.decision) > .inbox-back {
+  align-self: flex-start;
+  flex: none;
+  margin: 10px 14px 0;
 }
 /* The panel is the frame of an open request. */
-.inbox-account:has(.decision) {
+.inbox-pane:has(.decision) {
   gap: 0;
   padding: 0;
 }
-.inbox-account .request-inbox:has(.decision) {
+.inbox-pane .request-inbox:has(.decision) {
   gap: 0;
 }
-.inbox-account:has(.decision) .request-account {
+.inbox-pane:has(.decision) .request-account {
   padding: 10px 14px 0;
   background: none;
   border: 0;

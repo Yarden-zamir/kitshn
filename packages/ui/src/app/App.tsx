@@ -3,6 +3,7 @@ import { NO_FILE, howToPublish } from "@kitshn/core/publish";
 // The main Rooms app: the topbar, the Rooms map, the Inbox, the card panel (or the Group Detail panel of a selection),
 // the dialogs, the `⌘K` palette and the toasts. main.tsx gives it the built-in demo source for `?demo=1`, or the Worker source (`callOp` and `/ws`).
 import {
+  KITSHN_ROOM_ID,
   CARD_ICON_TYPES,
   GraphError,
   base64,
@@ -122,6 +123,7 @@ import type { DropPaused } from "../rooms/drop/deploy.ts";
 import type { DropCandidate, DropFormat, DropOps, DropResult } from "../rooms/drop/types.ts";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
 import { isSessionExpired, moveCards, RELOAD_FAILED, useRooms } from "../rooms/store.ts";
+import { Portrait } from "../primitives/Portrait.tsx";
 import { AddressPill } from "../viewers/AddressPill.tsx";
 import { FileViewer } from "../viewers/FileViewer.tsx";
 import { AskToast, InboxPanel, type OpenedAsk } from "../viewers/Inbox.tsx";
@@ -1369,7 +1371,6 @@ export function App({
             <Button
               ref={panelButton}
               size="sm"
-              icon
               className="top-menu"
               aria-label="Menu"
               aria-haspopup="menu"
@@ -1379,6 +1380,14 @@ export function App({
                 setPanelMenu(panelMenu || !rect ? null : { x: rect.right, y: rect.bottom + 4 });
               }}
             >
+              {snapshot && (
+                <>
+                  <Portrait id={snapshot.viewer} size={24} />
+                  <span className="top-name">
+                    {ready?.members.get(snapshot.viewer as MemberId)?.name ?? snapshot.viewer}
+                  </span>
+                </>
+              )}
               <Icon name="menu" />
             </Button>
           </Tooltip>
@@ -1445,6 +1454,16 @@ export function App({
             </div>
             {/* A view covers the map but keeps it mounted, so its place and zoom survive; inert takes it out of focus. */}
             <div className="map-host" inert={route.view !== "map" && !inboxOpen}>
+              {!snapshot.admin &&
+                snapshot.graph.cards.length === 0 &&
+                snapshot.graph.rooms.every(({ id }) => id === PRIVATE_ROOM_ID || id === KITSHN_ROOM_ID) && (
+                  <div className="map-empty" role="status">
+                    <strong>Nothing is shared with you yet.</strong>
+                    <span>
+                      Ask the person who invited you to share a Room or a Card. It shows here at once.
+                    </span>
+                  </div>
+                )}
               <RoomsMap
                 graph={ready}
                 snapshot={snapshot}

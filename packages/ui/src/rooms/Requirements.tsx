@@ -90,6 +90,7 @@ export function Requirements({
   rows,
   change,
   approvers,
+  nameOf,
   mayAsk,
   error,
   limit,
@@ -97,7 +98,9 @@ export function Requirements({
   identity: IdentitySharing;
   rows: readonly WireRequirement[];
   change: (rows: readonly WireRequirement[]) => void;
-  approvers: (id: MemberId | null, choose: (id: MemberId) => void) => ReactNode;
+  /** The names of everybody who can approve. A tap adds or removes one. */
+  approvers: (picked: readonly MemberId[], toggle: (id: MemberId) => void) => ReactNode;
+  nameOf: (id: MemberId) => string;
   /** Whether somebody who gets this share can also give the approval of this Member. */
   mayAsk: (approver: MemberId) => boolean;
   error: string | null;
@@ -110,14 +113,43 @@ export function Requirements({
     setAdding(false);
   };
   const { providers, defaultAgeMs } = identity.trust;
+  const asked = rows.flatMap((row) => (row.kind === "approval" ? [row] : []));
   return (
     <div className="identity-stack" role="group" aria-label="Requirements">
+      <span className="label">Who has to approve each change</span>
+      <div className="pick" role="group" aria-label="Who has to approve">
+        {approvers(
+          asked.map((row) => row.memberId),
+          (memberId) =>
+            change(
+              asked.some((row) => row.memberId === memberId)
+                ? rows.filter((row) => row.kind !== "approval" || row.memberId !== memberId)
+                : [...rows, { kind: "approval", memberId, self: true }],
+            ),
+        )}
+      </div>
+      {asked.length > 1 && (
+        <p>
+          {asked.length === 2 ? "Both" : `All ${asked.length}`} have to approve. From a group, one is enough.
+        </p>
+      )}
+      {/* It shows only where it matters, or where it says no already. */}
+      {asked
+        .filter((row) => !row.self || mayAsk(row.memberId))
+        .map((row) => (
+          <Checkbox
+            key={row.memberId}
+            label={`${nameOf(row.memberId)} may approve their own requests`}
+            checked={row.self}
+            onChange={() => change(rows.map((each) => (each === row ? { ...row, self: !row.self } : each)))}
+          />
+        ))}
       <div className="share-line requirement-heading">
-        <strong>Requirements</strong>
-        {!rows.length && <span className="muted">None</span>}
+        <strong>Other conditions</strong>
+        {rows.length === asked.length && <span className="muted">None</span>}
         <button
           type="button"
-          aria-label="+ Add requirement"
+          aria-label="+ Add condition"
           aria-expanded={adding}
           disabled={rows.length >= 32}
           onClick={() => setAdding(!adding)}
@@ -125,18 +157,11 @@ export function Requirements({
           <Icon name="plus" /> Add
         </button>
       </div>
-      {rows.filter((r) => r.kind === "approval").length > 1 && (
-        <p>Each row needs a different approver. Any eligible member of a set can approve for it.</p>
-      )}
       {rows.map((row, index) => {
+        if (row.kind === "approval") return null;
         const replace = (next: WireRequirement) => change(rows.map((r, i) => (i === index ? next : r)));
         const age = row.kind === "verification" ? (row.maxAgeMs ?? defaultAgeMs) : 0;
-        const title =
-          row.kind === "verification"
-            ? "Verify caller"
-            : row.kind === "approval"
-              ? "Approval by Member or set"
-              : "Signed check";
+        const title = row.kind === "verification" ? "Verify caller" : "Signed check";
         return (
           <div
             key={index + "-" + row.kind}
@@ -154,21 +179,6 @@ export function Requirements({
                 <Icon name="x" />
               </Button>
             </div>
-            {row.kind === "approval" && (
-              <>
-                <div className="pick">
-                  {approvers(row.memberId || null, (memberId) => replace({ ...row, memberId }))}
-                </div>
-                {/* It shows only where it matters, or where it says no already. */}
-                {(!row.self || (row.memberId && mayAsk(row.memberId))) && (
-                  <Checkbox
-                    label="May approve their own requests"
-                    checked={row.self}
-                    onChange={() => replace({ ...row, self: !row.self })}
-                  />
-                )}
-              </>
-            )}
             {row.kind === "verification" && (
               <>
                 <Duration
@@ -299,20 +309,16 @@ export function Requirements({
         </p>
       )}
       {limit && (
-        <p role="status" className="share-warning">
+        <details className="share-warning">
+          <summary>Some things do not work with this yet.</summary>
           {limit}
-        </p>
+        </details>
       )}
       {rows.length > 0 && (
-        <p className="muted">
-          Every requirement must pass for this Wire. Other Wires can grant access separately.
-        </p>
+        <p className="muted">Another share can give the same person access without this.</p>
       )}
       {adding && (
         <div className="identity-stack identity-row">
-          <Button size="sm" onClick={() => add({ kind: "approval", memberId: "" as MemberId, self: true })}>
-            Approval by Member or set
-          </Button>
           <Button
             size="sm"
             onClick={() =>

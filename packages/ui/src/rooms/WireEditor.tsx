@@ -199,7 +199,6 @@ const PAGE = 6;
 function MemberChoices({
   members,
   selected,
-  compact,
   choose,
   label,
   graph,
@@ -208,7 +207,6 @@ function MemberChoices({
 }: {
   members: readonly Member[];
   selected: MemberId | null;
-  compact?: boolean;
   choose: (id: MemberId) => void;
   label: string;
   graph?: Graph;
@@ -272,30 +270,12 @@ function MemberChoices({
       )}
     </Button>
   );
-  if (compact && current && collapsed)
-    return (
-      <button
-        type="button"
-        className="approver-choice"
-        autoFocus={collapsed === "picked"}
-        onClick={() => setCollapsed(false)}
-      >
-        <Portrait id={current.id} kind={icon?.(current.id)} />
-        <span>
-          <small>Approval from</small>
-          <strong>
-            {current.name} <Icon name="down" />
-          </strong>
-          {duplicates.has(current.name.trim().toLowerCase()) && <small>{current.id}</small>}
-        </span>
-      </button>
-    );
   if (crowded && current && collapsed)
     return (
       <>
         {choice(current)}
         <Button size="sm" autoFocus={collapsed === "picked"} onClick={() => setCollapsed(false)}>
-          Change {graph ? "recipient" : "approver"}
+          Change recipient
         </Button>
       </>
     );
@@ -348,6 +328,59 @@ function MemberChoices({
       {matches.length > limit && (
         <Button size="sm" onClick={() => setLimit(limit + PAGE)}>
           Show more ({matches.length - limit})
+        </Button>
+      )}
+    </>
+  );
+}
+
+/** A machine or a token has no eyes to read a request, so only people and their groups are offered. */
+const hasPerson = (graph: Graph, id: MemberId) =>
+  [...leavesOf(graph, id)].some((leaf) => {
+    const member = graph.members.get(leaf);
+    return member?.kind === "leaf" && member.verifier === "person";
+  });
+
+/** People first, then groups. Whoever is picked stays in sight. */
+function ApproverChips({
+  members,
+  picked,
+  toggle,
+  icon,
+}: {
+  readonly members: readonly Member[];
+  readonly picked: readonly MemberId[];
+  readonly toggle: (id: MemberId) => void;
+  readonly icon: (id: MemberId) => IconName;
+}) {
+  const [query, setQuery] = useState("");
+  const [all, setAll] = useState(false);
+  const duplicates = duplicateNames(members);
+  const group = (m: Member) => (m.kind === "set" ? 1 : 0);
+  const sorted = [...members].sort((a, b) => group(a) - group(b) || a.name.localeCompare(b.name));
+  const needle = query.trim().toLowerCase();
+  const found = sorted.filter((m) => [m.name, m.id].some((text) => text.toLowerCase().includes(needle)));
+  const shown = all || needle ? found : found.filter((m, i) => i < PAGE || picked.includes(m.id));
+  return (
+    <>
+      {(all || members.length > 3 * PAGE) && (
+        <Field
+          type="search"
+          label="Find somebody who approves"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+      )}
+      {shown.map((m) => (
+        <Button key={m.id} size="sm" pressed={picked.includes(m.id)} onClick={() => toggle(m.id)}>
+          <Portrait id={m.id} kind={icon(m.id)} size={22} />
+          <span>{m.name}</span>
+          {duplicates.has(m.name.trim().toLowerCase()) && <small className="mono">{m.id}</small>}
+        </Button>
+      ))}
+      {shown.length < found.length && (
+        <Button size="sm" onClick={() => setAll(true)}>
+          Show more ({found.length - shown.length})
         </Button>
       )}
     </>
@@ -848,16 +881,15 @@ export function WireEditor(props: WireEditorProps) {
                 graph.members.has(approver) &&
                 mayAskThemselves(graph, who, approver)
               }
-              approvers={(selected, choose) => (
-                <MemberChoices
-                  members={[...graph.members.values()]
-                    .filter(canJoin)
-                    .sort((a, b) => a.name.localeCompare(b.name))}
-                  compact
+              nameOf={memberName}
+              approvers={(picked, toggle) => (
+                <ApproverChips
+                  members={[...graph.members.values()].filter(
+                    (m) => canJoin(m) && (hasPerson(graph, m.id) || picked.includes(m.id)),
+                  )}
+                  picked={picked}
+                  toggle={toggle}
                   icon={props.memberIcon}
-                  selected={selected}
-                  choose={choose}
-                  label="Find an approver"
                 />
               )}
             />

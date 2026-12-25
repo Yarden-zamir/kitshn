@@ -159,6 +159,43 @@ body,
   gap: 10px;
   font-weight: 700;
 }
+/* Somebody whom nothing is shared with sees no Room, so the map says it. */
+.map-empty {
+  position: absolute;
+  z-index: 5;
+  inset: 0;
+  margin: auto;
+  width: min(24rem, calc(100% - 32px));
+  height: fit-content;
+  display: grid;
+  gap: 6px;
+  padding: 16px;
+  text-align: center;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow);
+}
+.top-menu {
+  gap: 6px;
+}
+.top-name {
+  max-width: 8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 720px) {
+  .top-name {
+    display: none;
+  }
+}
+/* On the smallest phones the picture alone opens the menu, so the bar stays in one line. */
+@media (max-width: 380px) {
+  .top-menu > svg:nth-of-type(2) {
+    display: none;
+  }
+}
 .map-actions {
   display: flex;
   flex-wrap: wrap;

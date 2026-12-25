@@ -28,6 +28,8 @@ export interface RequestPromptProps {
   /** The request differs from the one that the person read. Set: it takes no answer until they look again. */
   readonly onLookAgain?: (() => void) | undefined;
   readonly next?: { readonly count: number; readonly go: () => void } | null;
+  /** What the person just did. It leads the sentence that says what happens now. */
+  readonly notice?: string;
 }
 
 const labels: Record<RequestAction, string> = {
@@ -37,12 +39,12 @@ const labels: Record<RequestAction, string> = {
   attest: "Sign check",
 };
 const outcomes = {
-  ready: "Requirements met. Waiting for the caller.",
-  consumed: "Request used. Check the result on the original device.",
-  expired: "Request expired.",
-  stale: "The request changed. Start a new request.",
-  cancelled: "Request cancelled.",
-  denied: "Request denied.",
+  ready: "Everybody approved. It goes ahead as soon as the one who asked sends it again.",
+  consumed: "Everybody approved, and it went ahead.",
+  expired: "Nobody answered in time, so nothing happened.",
+  stale: "Something changed or a newer request took its place, so nothing happened. It can be asked again.",
+  cancelled: "It was taken back, so nothing happened.",
+  denied: "Somebody denied it, so nothing happened.",
 };
 const actions: Record<RequestView["rows"][number]["kind"], readonly RequestAction[]> = {
   approval: ["deny", "approve"],
@@ -208,7 +210,21 @@ function Review(props: RequestPromptProps) {
     now < request.expiresAt &&
     onDisown !== undefined &&
     request.login?.current === false;
-  const text = ended ?? (submission === "sent" ? "Response sent. Waiting for an update." : null);
+  /** Nothing is left for this person, and others still have to answer. */
+  const others = rows.flatMap((row) => (row.kind === "approval" && !row.answered ? [row.label] : []));
+  const waits =
+    !ended && others.length > 0 && rows.every((row) => row.choices.length === 0)
+      ? `Waiting for ${new Intl.ListFormat("en", { type: "conjunction" }).format(others)}.`
+      : null;
+  const outcome = ended ?? waits;
+  const text =
+    outcome !== null
+      ? props.notice === "You denied it." && request.state === "denied"
+        ? "You denied it, so nothing happened."
+        : [waits !== null && props.notice, outcome].filter(Boolean).join(" ")
+      : submission === "sent"
+        ? (props.notice ?? "Checking what happens now…")
+        : null;
   const leave = next ? (
     <Button variant="primary" onClick={next.go}>
       Next ({next.count})
