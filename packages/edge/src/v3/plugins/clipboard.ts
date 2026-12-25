@@ -164,6 +164,12 @@ export function clipboardPlugin(config: ClipboardPluginConfig): Plugin {
           ),
         },
         after: BY_CALL,
+        several: {
+          find: async () => ({
+            says: [line.decides("It takes the place of the text that lies there now.")],
+            lost: "The text that lies there now goes for good.",
+          }),
+        },
         async run(context, input) {
           const { key, slot } = slotOf(context.caller, input);
           const bytes = utf8Bytes(input.text);
@@ -206,6 +212,15 @@ export function clipboardPlugin(config: ClipboardPluginConfig): Plugin {
         ask: { text: "read the clipboard[ of {card}][ and clear it{clear}]" },
         shows: { cardId: ownClipboard, clear: decides.when("Clears the clipboard after this read.") },
         after: ({ clear }) => (clear === true ? lost("The clipboard is empty after this read.") : READS),
+        several: {
+          find: async () => ({
+            says: [
+              line.decides("kitshn does not know what lies there. It is often a password."),
+              line.decides("It can be another text by the time that somebody reads it."),
+            ],
+            lost: "Whoever asks knows the text then, and nobody can take that back.",
+          }),
+        },
         async run(context, input) {
           const { key } = slotOf(context.caller, input);
           const slot = store.get(key, context.now);

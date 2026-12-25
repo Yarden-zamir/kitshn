@@ -2530,6 +2530,9 @@ export class ConnectBridge {
       // K-1504: only a built-in plugin may run during a Pause, so an external plugin cannot opt out of it.
       ...(spec.lowersAccess === true && !plugin.external ? { lowersAccess: true } : {}),
       ...(spec.ask === undefined ? {} : { ask: spec.ask }),
+      ...(!plugin.external && Object.hasOwn(FOUND, name)
+        ? { several: { find: () => FOUND[name as keyof typeof FOUND](rawInput) } }
+        : {}),
       passesOn: sent,
       // What a plugin of kitshn does is known here. An outside plugin cannot make its own op look harmless.
       after: () =>

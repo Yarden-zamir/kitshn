@@ -766,7 +766,7 @@ export const readApproved = async (remote: Remote, name: string, input: object, 
   dataOf(remote.client, name, await callApproved(remote, name, input, options));
 
 /** A call that waits until everybody approved it, says for whom, and then goes out again. A login waits in its client. */
-async function callApproved(
+export async function callApproved(
   remote: Remote,
   name: string,
   input: object,
@@ -1738,7 +1738,7 @@ export async function jobs(
       io.out(JSON.stringify(await readApproved(remote, "jobs.get", { cardId, jobId }), null, 2));
       return EXIT.ok;
     case "stop":
-      await callData(client, "jobs.stop", { cardId, jobId });
+      await readApproved(remote, "jobs.stop", { cardId, jobId });
       io.err(`kitshn: stopped ${jobId}.`);
       return EXIT.ok;
     case "attach": {

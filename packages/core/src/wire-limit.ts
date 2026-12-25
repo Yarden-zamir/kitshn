@@ -18,8 +18,17 @@ export const NOT_ASKED: readonly {
   {
     what: "terminals and other connections",
     why: "no request can show what happens in them",
-    ops: ops(`exec.ssh exec.forward jobs.attach ports.connect ports.open_door beam.send clipboard.* localhost.*
-      ssh-agent.sign service.publish service.apply jobs.stop`),
+    ops: ops("exec.ssh exec.forward jobs.attach ports.connect"),
+  },
+  {
+    what: "opening a port for one address, and a local port at an address of its own",
+    why: "both stay open after the approval, and kitshn cannot close them together with it yet",
+    ops: ops("ports.open_door localhost.share"),
+  },
+  {
+    what: "starting a service from new files or with a new command",
+    why: NO_PAGE,
+    ops: ops("service.publish service.apply"),
   },
   {
     what: "the live logs of a Worker",

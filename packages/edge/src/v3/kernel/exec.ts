@@ -455,6 +455,8 @@ interface Plan {
   readonly session: JobSpec | null;
   /** Checks after the rule, before any write: the machine is connected, the SSH user is the daemon's. */
   readonly check: () => void;
+  /** What the page of a request with several approvals says about it, or why nobody can approve it. */
+  readonly found?: () => Found;
   /** The writes of the call, in the transaction that uses its approval. */
   readonly write: (
     pass: PreparedPass | null,
@@ -579,6 +581,7 @@ async function runOnce(
         ),
         ...(run === undefined ? {} : { run }),
         ...(plan.command === undefined ? {} : { command: plan.command }),
+        ...(several && plan.found ? { found: plan.found() } : {}),
       },
       paused,
       now,
@@ -1002,6 +1005,7 @@ function planOf(
               "A deploy does not stop, because its app could stay half replaced. Wait for its end.",
             );
         },
+        ...(op === "jobs.stop" ? { found: () => stopSays(graph, job) } : {}),
         write: () => {
           if (op !== "jobs.stop") return;
           sendStop = stopRun(plugins, jobId, now) || requestJobStop(sql, jobId);
@@ -1835,6 +1839,17 @@ function sessionPlan(input: SessionInput): Plan {
  * names none. It refuses root. The daemon user's own OS privileges still apply. It runs before the rule and again before
  * the write; a key that kitshn cannot sign fails before any row.
  */
+/** Whose work somebody wants to stop, and what it does. A Job that ended is no question for anybody. */
+function stopSays(graph: Graph, job: store.Job): Found {
+  const active = ACTIVE_JOB_STATES.some((state) => state === job.state);
+  const what = said`The Job: ${job.summary ?? job.kind}`;
+  const whose = said`${nameOf(graph, job.caller)} started it on ${utcTime(job.createdAt)}.`;
+  return {
+    says: active ? [what, whose].map(({ text }) => line.decides(text)) : [],
+    lost: "What it did so far stays, and what it did not finish stays undone.",
+  };
+}
+
 function sshUser(runtime: ExecRuntime, placeId: CardId, input: ExecOpInput<"exec.ssh">): string {
   if (runtime.sshCertificate === null)
     throw new OpFailure("refused", "This kitshn has no SSH CA: set the Worker secret KITSHN_STORES_KEY.");

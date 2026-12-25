@@ -140,7 +140,7 @@ export async function send(remote: Remote, path: string, target: string, flags: 
     sha256,
     key: key.thumbprint,
   };
-  const answer = await remote.client.call(BEAM_OP, input);
+  const answer = await callApproved(remote, BEAM_OP, input);
   if (!answer.ok && "error" in answer && answer.error.code === "not-found")
     return fail(
       `${machine.name} offers no ${BEAM_OP}: it went offline, or its daemon is older than kitshn send. Update kitshn on it.`,
