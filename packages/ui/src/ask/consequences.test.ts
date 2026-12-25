@@ -14,7 +14,16 @@ import {
 import { renderAsk } from "../../../core/src/ask.ts";
 import { describe, expect, it } from "vitest";
 import { demoGraph } from "../rooms/demo.ts";
-import { accessText, changesOf, merged, mustsOf, revisionOf, sentenceOf, undoable } from "./consequences.ts";
+import {
+  accessText,
+  changesOf,
+  commandMusts,
+  merged,
+  mustsOf,
+  revisionOf,
+  sentenceOf,
+  undoable,
+} from "./consequences.ts";
 import { demoCallAsks } from "./demo-calls.ts";
 import { demoDeployAsks } from "./demo-deploy.ts";
 import { demoReleaseAsks } from "./demo-releases.ts";
@@ -256,4 +265,29 @@ it("puts a name in place of an id only where kitshn put the target", () => {
   expect(text({ ...notes, spots: [{ at: 21, length: 5, is: "card" }] })).toBe(
     "Change the card box: notes box",
   );
+});
+
+it("says in one red box what of a command stays hidden, and nothing when all shows", () => {
+  const red = (variables: string[], input: "none" | "typed" = "none") =>
+    merged(commandMusts({ argv: ["ls"], facts: [], variables, input }, "Kim")).filter(
+      ({ tone }) => tone === "coral",
+    );
+  expect(red([])).toEqual([]);
+  expect(red(["NODE_OPTIONS", "DATABASE_URL"])[0]!.lines).toEqual([
+    "Kim set NODE_OPTIONS and DATABASE_URL. You do not see their values, and they can change what the command does.",
+  ]);
+  const both = red(["LEVEL"], "typed");
+  expect(both).toHaveLength(1);
+  expect(both[0]!.lines).toEqual([
+    "Kim set LEVEL. You do not see its value, and it can change what the command does.",
+    "Kim can type anything into it while it runs, and you do not see it.",
+  ]);
+});
+
+it("shows each hidden character in a row of a command, so a folder cannot look like another one", () => {
+  const facts = [{ label: "Folder", value: "/srv/\u202Egpj.exe\n/etc" }];
+  const rows = commandMusts({ argv: ["ls"], facts, variables: [], input: "none" }, "Kim").find(
+    ({ title }) => title === "Where and with what",
+  )!.lines;
+  expect(rows).toEqual(["\u2068Folder\u2069 · \u2068/srv/\\u202egpj.exe\\u000a/etc\u2069"]);
 });

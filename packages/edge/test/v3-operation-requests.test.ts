@@ -10,7 +10,7 @@ import {
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { SignJWT, generateKeyPair } from "jose";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import * as store from "../src/v3/db/store.ts";
@@ -35,6 +35,28 @@ import {
 
 import { createRegistry } from "../src/v3/plugins/registry.ts";
 import { samples } from "../../core/src/op-samples.ts";
+import {
+  execOps,
+  type JobId,
+  type CardId,
+  newSessionKey,
+  jwkThumbprint,
+  exportSessionJwk,
+  proveSession,
+  type SessionGrant,
+} from "@kitshn/core";
+import { card } from "../src/v3/db/testkit.ts";
+import {
+  activeServiceAction,
+  UnconfirmedJobRequest,
+  type ExecRuntime,
+  endJob,
+  startedJob,
+} from "../src/v3/kernel/exec.ts";
+import { gatePasses, redeemPass, revokedJobs, prunePasses } from "../src/v3/kernel/passes.ts";
+import { currentProjection } from "../src/v3/kernel/external-projection.ts";
+import { commandPage } from "../src/v3/kernel/command-page.ts";
+import { requestCommand } from "../src/v3/kernel/operation-requests.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
 import { requestAdapter } from "../src/v3/requests/adapter.ts";
 import type { V3Env } from "../src/v3/worker.ts";
@@ -1201,4 +1223,825 @@ test("a named request that is about something else is refused", async (f) => {
     error: { code: "refused" },
   });
   expect(f.count("changes")).toBe(0);
+});
+
+/** A machine in the Garden, whose daemon answers as `state` says. Owner and Rita both have to approve what Sam runs. */
+function machine({ sql, hooks, run, allow, action }: Awaited<ReturnType<typeof setup>>) {
+  store.putMember(sql, {
+    id: "rita",
+    kind: "leaf",
+    verifier: "person",
+    externalId: "rita@example.com",
+    body: {},
+  });
+  store.putWire(sql, {
+    id: "rita",
+    who: "rita",
+    targetKind: "room",
+    targetId: "garden",
+    level: "control",
+    ops: null,
+    endsAt: null,
+    asks: null,
+    needsPasskey: false,
+  });
+  store.putCard(sql, card("studio", { roomId: "garden", capabilities: { place: {} } }));
+  store.putCard(sql, card("keys", { roomId: "garden" }));
+  const key = (name: string) =>
+    store.putValue(sql, { cardId: "keys", key: name, value: "sealed", encrypted: true, setAt: now } as never);
+  key("STRIPE_KEY");
+  store.putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
+  const by = (id: string) => ({ kind: "approval", memberId: member(id), self: true }) as const;
+  allow("sam", by("owner"), by("rita"));
+  const state = { online: true, lost: false, started: [] as { env?: object }[], onInject: () => {} };
+  const exec = {
+    zone: "example.com",
+    host: "home.example.com",
+    connected: () => state.online,
+    startJob: async (_place: string, _job: JobId, spec: object) => {
+      state.started.push(spec);
+      if (state.lost) throw new UnconfirmedJobRequest("no answer");
+      return { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
+    },
+    osUser: () => "shop",
+    inject: async () => {
+      state.onInject();
+      return { values: { STRIPE_KEY: "x" }, secretKeys: ["STRIPE_KEY"] };
+    },
+    holds: async () => (id: string) => deployRequests(hooks).holds(id),
+  } as unknown as ExecRuntime;
+  const call = (args: object = {}, requestId = "first") =>
+    run("sam", { exec, requestId }, {}, "exec.run", {
+      cardId: "studio",
+      argv: ["npm", "run", "db:migrate"],
+      env: { DATABASE_URL: "sensitive" },
+      secrets: ["keys"],
+      detach: true,
+      ...args,
+    });
+  const approve = (id: string, ...who: string[]) => {
+    for (const each of who) {
+      const { api, response } = action(each, id, "approve");
+      expect(api.answer(response)).toBe(true);
+    }
+  };
+  const jobs = () => sql.exec<{ state: string }>("SELECT state FROM jobs").toArray();
+  return { state, exec, call, approve, key, jobs };
+}
+
+test("a command waits for both people, runs exactly once, and asks again the next time", async (f) => {
+  const { state, call, approve, jobs } = machine(f);
+  const id = pending(await call());
+  approve(id, "owner");
+  expect(pending(await call())).toBe(id);
+  expect([state.started.length, jobs().length]).toEqual([0, 0]);
+  approve(id, "rita");
+  expect(state.started).toHaveLength(0);
+  expect(await call()).toMatchObject({ ok: true, data: { kind: "started" } });
+  // A lost reply: the same call again says that it ran, and starts nothing.
+  expect(await call()).toMatchObject({ ok: false, error: { message: expect.stringMatching("committed") } });
+  expect([state.started.length, jobs().length]).toEqual([1, 1]);
+  expect(pending(await call({}, "second"))).not.toBe(id);
+  expect(state.started).toHaveLength(1);
+});
+
+test("one approver gets the same request for a command as several", async (f) => {
+  const { state, exec, call, approve, jobs } = machine(f);
+  f.allow("sam", { kind: "approval", memberId: member("owner"), self: true });
+  const combined = () => deployRequests(f.hooks);
+  for (const [requestId, identityRequest] of [
+    ["login", f.hooks],
+    ["agent", undefined],
+  ] as const) {
+    const options = { exec, requestId, combined, identityRequest } as object;
+    const send = (how: object = { wait: true }) =>
+      f.run("sam", options, {}, "exec.run", { cardId: "studio", argv: ["ls", requestId], ...how });
+    const id = pending(await send());
+    expect(requestCommand(f.sql, id).command?.argv).toEqual(["ls", requestId]);
+    approve(id, "owner");
+    expect(await send()).toMatchObject({ ok: true, data: { kind: "done" } });
+  }
+  expect([state.started.length, jobs().length, f.count("asks")]).toEqual([2, 2, 0]);
+  // Nobody waits for this one, so its approval starts it, as before. Without combined approvals nothing changes.
+  pending(await call({}, "detached"));
+  pending(await call({ detach: false, wait: true }, "off"));
+  expect([f.count("asks"), state.started.length]).toEqual([2, 2]);
+});
+
+test("another value of a variable is another command, and never runs on the approvals of the first", async (f) => {
+  const { state, call, approve } = machine(f);
+  const env = (NODE_OPTIONS: string) => ({ env: { NODE_OPTIONS } });
+  const id = pending(await call(env("--trace-warnings"), "one"));
+  approve(id, "owner", "rita");
+  expect(pending(await call(env("--require=/tmp/x.js"), "two"))).not.toBe(id);
+  // Also under the ID of the approved call.
+  expect(await call(env("--require=/tmp/x.js"), "one")).toMatchObject({ ok: false });
+  expect(state.started).toHaveLength(0);
+  expect(await call(env("--trace-warnings"), "one")).toMatchObject({ ok: true });
+});
+
+test("an http Action makes its call once after everybody approved", async (f) => {
+  const { approve, jobs } = machine(f);
+  const ring = {
+    kind: "http",
+    title: "Ring",
+    level: "control",
+    method: "POST",
+    url: "https://bell.example.org/",
+  };
+  store.putCard(f.sql, card("bell", { roomId: "garden", capabilities: { actions: { ring } } }));
+  const calls: unknown[] = [];
+  const httpActions = {
+    reserved: () => ({ hosts: [], zones: [] }),
+    fetch: async (...sent: unknown[]) => {
+      calls.push(sent);
+      return new Response("ok");
+    },
+    holds: async () => (id: string) => deployRequests(f.hooks).holds(id),
+  } as never;
+  const act = () =>
+    f.run("sam", { httpActions, requestId: "ring" }, {}, "action.run", { cardId: "bell", action: "ring" });
+  const id = pending(await act());
+  approve(id, "owner", "rita");
+  expect(calls).toHaveLength(0);
+  expect(await act()).toMatchObject({ ok: true, data: { exitCode: 0, stderr: "" } });
+  expect(calls).toHaveLength(1);
+  expect(jobs().map(({ state }) => state)).toEqual(["succeeded"]);
+  expect(await act()).toMatchObject({ ok: false });
+  expect(calls).toHaveLength(1);
+});
+
+test("the request shows the command alone, and no value of a variable or a key", async (f) => {
+  const { call } = machine(f);
+  const id = pending(await call());
+  expect(requestCommand(f.sql, id).command).toEqual({
+    argv: ["npm", "run", "db:migrate"],
+    facts: [
+      { label: "Machine", value: "studio" },
+      { label: "As the user", value: "shop" },
+      { label: "Folder", value: "the home folder" },
+      { label: "Every key of keys", value: "STRIPE_KEY (not shown: what they hold when it runs counts)" },
+      { label: "What it runs", value: "programs and scripts as they are at that moment" },
+      { label: "Goes on", value: "when the one who asked is gone" },
+    ],
+    variables: ["DATABASE_URL"],
+    input: "none",
+  });
+  for (const table of ["request_operation_refs", "request_parents"])
+    expect(JSON.stringify(f.sql.exec(`SELECT * FROM ${table}`).toArray())).not.toMatch(/sensitive|sealed/);
+});
+
+test("what changed before the start asks again or says why, and starts nothing", async (f) => {
+  const { state, call, approve, key, jobs } = machine(f);
+  let id = pending(await call());
+  approve(id, "owner", "rita");
+  // The store has one more key than the page showed.
+  key("NEW_KEY");
+  const next = pending(await call());
+  expect(next).not.toBe(id);
+  id = next;
+  approve(id, "owner", "rita");
+  state.online = false;
+  expect(await call()).toMatchObject({ ok: false, error: { code: "offline" } });
+  // The approvals wait for the machine.
+  state.online = true;
+  // Somebody takes the share away while the keys are read, right before the machine would start it.
+  state.onInject = () => f.sql.exec("DELETE FROM wires WHERE id='rita'");
+  expect(await call()).toMatchObject({
+    ok: false,
+    error: { message: expect.stringMatching(/changed before dispatch\. .* The next call asks again\.$/) },
+  });
+  expect(state.started).toHaveLength(0);
+  expect(jobs().map((job) => job.state)).toEqual(["failed"]);
+  expect(requestCommand(f.sql, id).ran).toBe("refused");
+});
+
+test("an Action asks for its command, and again when its app or its definition changed", async (f) => {
+  const { state, exec, approve } = machine(f);
+  const app = (activeRelease: string | null, timeoutMs = 60_000) =>
+    store.putCard(
+      f.sql,
+      card("shop", {
+        roomId: "garden",
+        placeId: "studio",
+        capabilities: {
+          workload: { driver: "compose", ...(activeRelease ? { deploy: { activeRelease } } : {}) },
+          actions: {
+            migrate: {
+              title: "Migrate",
+              level: "control",
+              service: "web",
+              run: ["npm", "run", "migrate"],
+              timeoutMs,
+            },
+          },
+        },
+      }),
+    );
+  app(null);
+  const act = (requestId: string) =>
+    f.run("sam", { exec, requestId }, {}, "action.run", {
+      cardId: "shop",
+      action: "migrate",
+      detach: true,
+    });
+  const facts = (id: string) =>
+    Object.fromEntries(requestCommand(f.sql, id).command!.facts.map(({ label, value }) => [label, value]));
+  const seen = [pending(await act("one"))];
+  expect(facts(seen[0]!)).toMatchObject({
+    Machine: "studio",
+    Service: "web",
+    // The daemon only starts it: Docker runs it in the service.
+    "As the user": "the one that the service sets",
+    Folder: "the one that the service sets",
+    Variables: "also those of the running app",
+    "What it runs": "programs and scripts as they are at that moment",
+    "Stops after": "1 minute",
+  });
+  for (const change of [() => app("v1"), () => app("v2"), () => app("v2", 120_000)]) {
+    approve(seen.at(-1)!, "owner", "rita");
+    change();
+    const next = pending(await act("one"));
+    expect(seen).not.toContain(next);
+    seen.push(next);
+  }
+  expect(facts(seen.at(-1)!)).toMatchObject({
+    "What it runs": "programs and scripts as this version of the app holds them",
+    "Stops after": "2 minutes",
+  });
+  expect(state.started).toHaveLength(0);
+  approve(seen.at(-1)!, "owner", "rita");
+  expect(await act("one")).toMatchObject({ ok: true, data: { kind: "started" } });
+  expect(await act("one")).toMatchObject({ ok: false });
+  expect(state.started).toHaveLength(1);
+});
+
+test("only a command inside of an app says that the version of the app pins what it runs", async (f) => {
+  const { exec } = machine(f);
+  const runs = async (service?: string) => {
+    store.putCard(
+      f.sql,
+      card("shop", {
+        roomId: "garden",
+        placeId: "studio",
+        capabilities: {
+          workload: { driver: "compose", deploy: { activeRelease: "v1" } },
+          actions: {
+            tidy: { title: "Tidy", level: "control", run: ["./tidy.sh"], ...(service && { service }) },
+          },
+        },
+      }),
+    );
+    const id = pending(
+      await f.run("sam", { exec, requestId: service ?? "host" }, {}, "action.run", {
+        cardId: "shop",
+        action: "tidy",
+        wait: true,
+      }),
+    );
+    return requestCommand(f.sql, id).command!.facts.find(({ label }) => label === "What it runs")?.value;
+  };
+  expect(await runs()).toBe("programs and scripts as they are at that moment");
+  expect(await runs("web")).toBe("programs and scripts as this version of the app holds them");
+});
+
+test("nobody is asked for a command on a machine that is offline", async (f) => {
+  const { state, call } = machine(f);
+  state.online = false;
+  expect(await call()).toMatchObject({ ok: false, error: { code: "offline" } });
+  expect(f.count("request_parents")).toBe(0);
+});
+
+test("a machine that gives no answer gets no second start", async (f) => {
+  const { state, call, approve, jobs } = machine(f);
+  const id = pending(await call());
+  approve(id, "owner", "rita");
+  state.lost = true;
+  expect(await call()).toMatchObject({ ok: false, error: { unconfirmed: true } });
+  expect(requestCommand(f.sql, id).ran).toBe("unsure");
+  state.lost = false;
+  expect(await call()).toMatchObject({ ok: false });
+  expect([state.started.length, jobs().length]).toEqual([1, 1]);
+});
+
+test("each input of a command changes what its request shows", async ({ sql }) => {
+  const at = {
+    machine: "studio",
+    user: "shop",
+    folder: null,
+    home: "home",
+    version: null,
+  } as unknown as Parameters<typeof commandPage>[4];
+  const names = askNames(sql, loadGraph(sql), member("owner"), now, member("sam"));
+  type Input = Parameters<typeof commandPage>[3] & { argv: string[]; env: Record<string, string> };
+  const page = ({ argv, env, ...rest }: Input) =>
+    JSON.stringify(
+      commandPage(sql, argv, Object.keys(env), rest, {
+        ...at,
+        folder: rest.cwd,
+        notify: rest.notify ? "always" : "never",
+      })(names),
+    );
+  const base: Input = { argv: ["ls"], env: {}, cwd: null, secrets: [], stdin: false };
+  const other: Record<string, unknown> = {
+    argv: ["ls", "-a"],
+    env: { A: "1" },
+    cwd: "/app",
+    secrets: ["apple"],
+    stdin: true,
+    wait: true,
+    timeoutMs: 5000,
+    detach: true,
+    notify: true,
+  };
+  // The card is the machine of the page. The key belongs to one Session, and its Pass binds it.
+  const elsewhere = ["cardId", "key"];
+  for (const op of ["exec.run", "action.run"] as const)
+    for (const field of Object.keys(execOps[op].input.fields)) {
+      // An Action has these in its definition, or they are part of its command line.
+      if (elsewhere.includes(field) || ["action", "params"].includes(field)) continue;
+      expect(other, field).toHaveProperty(field);
+      // Only a run that waits has this limit.
+      const from = field === "timeoutMs" ? { ...base, wait: true } : base;
+      expect(page({ ...from, [field]: other[field] }), field).not.toBe(page(from));
+    }
+});
+
+async function approvedSession(f: Awaited<ReturnType<typeof setup>>) {
+  const { exec, call, approve } = machine(f);
+  const pair = await newSessionKey();
+  const key = await jwkThumbprint(await exportSessionJwk(pair.publicKey));
+  const send = () => call({ key, detach: false, secrets: [] });
+  const id = pending(await send());
+  approve(id, "owner", "rita");
+  const result = await send();
+  if (!result.ok) throw Error(JSON.stringify(result));
+  const grant = result.data as SessionGrant;
+  const { jobId, placeId, pass: passId } = grant;
+  const nonce = "local-test";
+  const proof = await proveSession(pair, { jobId, placeId, passId, nonce });
+  const redeem = () =>
+    redeemPass(f.storage, placeId, { passId, nonce, proof }, now, {
+      inject: exec.inject,
+      holds: exec.holds,
+      goesOn: async () => () => false,
+    });
+  return { id, jobId, placeId, redeem };
+}
+
+test("a Session keeps its valid request until one of the approvers loses access", async (f) => {
+  const { id, jobId, placeId, redeem } = await approvedSession(f);
+  expect(await redeem()).toMatchObject({ ok: true });
+  startedJob(f.sql, jobId);
+  const holds = deployRequests(f.hooks).holds;
+  const revoked = () => revokedJobs(f.sql, loadGraph(f.sql), now, holds).get(placeId) ?? [];
+  expect(holds(id)).toBe(true);
+  expect
+    .soft(store.getJob(f.sql, jobId)?.progress)
+    .toMatchObject({ request: id, sessions: [{ request: id }] });
+  expect.soft(revoked()).toEqual([]);
+  f.sql.exec("DELETE FROM wires WHERE id='rita'");
+  expect(holds(id)).toBe(false);
+  expect(revoked()).toEqual([jobId]);
+  endJob(f.sql, jobId, { code: 0, signal: null }, now);
+  expect(store.getJob(f.sql, jobId)?.progress).toMatchObject({ request: id });
+  expect(requestCommand(f.sql, id).ran).toBe("well");
+});
+
+test("unredeemed Pass cannot report that the process ran and was stopped", async (f) => {
+  const { id, jobId } = await approvedSession(f);
+  expect(store.getJob(f.sql, jobId)?.state).toBe("queued");
+  expect(requestCommand(f.sql, id).ran).toBe("waits");
+  expect(prunePasses(f.sql, now + 61000)).toHaveLength(1);
+  expect(requestCommand(f.sql, id).ran).toBe("unused");
+});
+
+test("approved http Action actually reaches the pretend service and links its result", async (f) => {
+  const { approve } = machine(f);
+  const ping = { kind: "http", title: "Ping", level: "use", url: "https://up.example.org/", method: "GET" };
+  store.putCard(f.sql, card("site", { roomId: "garden", capabilities: { actions: { ping } } }));
+  let sent = 0;
+  const httpActions = {
+    reserved: () => ({ hosts: [], zones: [] }),
+    readKey: async () => "",
+    holds: async () => deployRequests(f.hooks).holds,
+    fetch: async () => {
+      sent++;
+      return new Response("OK");
+    },
+  };
+  const send = () => f.run("sam", { httpActions }, {}, "action.run", { cardId: "site", action: "ping" });
+  const id = pending(await send());
+  approve(id, "owner", "rita");
+  const result = await send();
+  expect.soft(result).toMatchObject({ ok: true, data: { exitCode: 0 } });
+  expect.soft(sent).toBe(1);
+  expect(requestCommand(f.sql, id).ran).toBe("well");
+});
+
+test("concurrent retries with the same and other IDs start just one job after rebuilding Sessions", async (f) => {
+  const { call, approve, jobs, state, exec } = machine(f);
+  const id = pending(await call());
+  approve(id, "owner", "rita");
+  const { sessions } = f.hooks;
+  const identityRequest = { ...f.hooks, sessions: new Sessions(f.storage, sessions.auth, sessions.now) };
+  const retry = (requestId: string) =>
+    f.run("sam", { exec, identityRequest, requestId }, {}, "exec.run", {
+      cardId: "studio",
+      argv: ["npm", "run", "db:migrate"],
+      env: { DATABASE_URL: "sensitive" },
+      secrets: ["keys"],
+      detach: true,
+    });
+  const results = await Promise.all(["first", "first", "other"].map(retry));
+  expect(results.filter((r) => r.ok)).toHaveLength(1);
+  expect([jobs().length, state.started.length]).toEqual([1, 1]);
+});
+
+test("caller env is bound, a rotation of an existing store value is live", async (f) => {
+  const { call, approve, state } = machine(f);
+  const id = pending(await call());
+  approve(id, "owner", "rita");
+  const changed = { env: { DATABASE_URL: "other" } };
+  expect(await call(changed)).toMatchObject({ ok: false });
+  expect(pending(await call(changed, "other"))).not.toBe(id);
+  expect(state.started).toHaveLength(0);
+  store.putValue(f.sql, {
+    cardId: "keys",
+    key: "STRIPE_KEY",
+    value: "rotated",
+    encrypted: true,
+    setAt: now + 1,
+  } as never);
+  expect(await call()).toMatchObject({ ok: true });
+  expect(state.started).toHaveLength(1);
+});
+
+test("a late report settles an uncertain start, and a second end cannot change it", async (f) => {
+  const { call, approve, state } = machine(f);
+  const id = pending(await call());
+  approve(id, "owner", "rita");
+  state.lost = true;
+  expect(await call()).toMatchObject({ ok: false, error: { unconfirmed: true } });
+  const job = f.sql.exec<{ id: string }>("SELECT id FROM jobs").one().id;
+  expect(requestCommand(f.sql, id).ran).toBe("unsure");
+  startedJob(f.sql, job);
+  expect(requestCommand(f.sql, id).ran).toBe("runs");
+  endJob(f.sql, job, { code: 1, signal: null }, now);
+  endJob(f.sql, job, { code: 0, signal: null }, now + 1);
+  expect(requestCommand(f.sql, id).ran).toBe("badly");
+  expect(store.getJob(f.sql, job)?.progress).toMatchObject({ request: id });
+});
+
+test("a change of machine asks anew and starts nothing on the previous approval", async (f) => {
+  const { exec, approve, state } = machine(f);
+  store.putCard(f.sql, card("other", { roomId: "garden", capabilities: { place: {} } }));
+  const app = (placeId: string) =>
+    store.putCard(
+      f.sql,
+      card("app", {
+        roomId: "garden",
+        placeId,
+        capabilities: {
+          actions: { check: { title: "Check", level: "control", run: ["echo", "ok"] } },
+        },
+      }),
+    );
+  app("studio");
+  const send = () => f.run("sam", { exec }, {}, "action.run", { action: "check", cardId: "app", wait: true });
+  const id = pending(await send());
+  approve(id, "owner", "rita");
+  app("other");
+  const next = pending(await send());
+  expect(next).not.toBe(id);
+  expect(requestCommand(f.sql, next).command?.facts).toContainEqual({ label: "Machine", value: "other" });
+  expect(state.started).toHaveLength(0);
+});
+
+test("the pre-dispatch check still enforces the reviewed key set", async (f) => {
+  const { exec, approve, state, key } = machine(f);
+  const runtime = {
+    ...exec,
+    inject: async () => {
+      key("ADDED");
+      return { values: { STRIPE_KEY: "x", ADDED: "y" }, secretKeys: ["STRIPE_KEY", "ADDED"] };
+    },
+  };
+  const send = () =>
+    f.run("sam", { exec: runtime }, {}, "exec.run", {
+      cardId: "studio",
+      argv: ["env"],
+      secrets: ["keys"],
+      wait: true,
+    });
+  const id = pending(await send());
+  approve(id, "owner", "rita");
+  await send();
+  expect(state.started).toHaveLength(0);
+});
+
+test("an app version changing between a Pass and its use cannot start the approved Action", async (f) => {
+  const { exec, approve } = machine(f);
+  const app = (activeRelease: string) =>
+    store.putCard(
+      f.sql,
+      card("shop", {
+        roomId: "garden",
+        placeId: "studio",
+        capabilities: {
+          workload: { driver: "compose", deploy: { activeRelease } },
+          actions: { check: { title: "Check", level: "control", run: ["npm", "test"], service: "web" } },
+        },
+      }),
+    );
+  app("v1");
+  const pair = await newSessionKey();
+  const key = await jwkThumbprint(await exportSessionJwk(pair.publicKey));
+  const send = () => f.run("sam", { exec }, {}, "action.run", { action: "check", cardId: "shop", key });
+  const id = pending(await send());
+  approve(id, "owner", "rita");
+  const result = await send();
+  if (!result.ok) throw Error(JSON.stringify(result));
+  const { jobId, placeId, pass: passId } = result.data as SessionGrant;
+  app("v2");
+  const nonce = "local-test";
+  const proof = await proveSession(pair, { jobId, placeId, passId, nonce });
+  const redeemed = await redeemPass(f.storage, placeId, { passId, nonce, proof }, now, {
+    inject: exec.inject,
+    holds: exec.holds,
+    goesOn: async () => () => false,
+  });
+  expect(redeemed.ok).toBe(false);
+});
+
+test("a wait timeout following a start report cannot mean the command never started", async (f) => {
+  const { exec, approve } = machine(f);
+  const runtime = {
+    ...exec,
+    startJob: async (_place: unknown, jobId: JobId) => {
+      startedJob(f.sql, jobId);
+      throw Error("the command ran longer than 5000 ms, so it was stopped");
+    },
+  };
+  const send = () =>
+    f.run("sam", { exec: runtime }, {}, "exec.run", {
+      cardId: "studio",
+      argv: ["sleep", "10"],
+      wait: true,
+      timeoutMs: 5000,
+    });
+  const id = pending(await send());
+  approve(id, "owner", "rita");
+  await send();
+  expect(requestCommand(f.sql, id).ran).toBe("runs");
+  // The report of the machine decides.
+  const job = f.sql.exec<{ id: string }>("SELECT id FROM jobs").one().id;
+  endJob(f.sql, job, { code: null, signal: "TERM" }, now);
+  expect(requestCommand(f.sql, id).ran).toBe("badly");
+});
+
+test("a new Session key with the same request ID is currently rejected by the receipt", async (f) => {
+  const { call, approve } = machine(f);
+  const send = (key: string) => call({ key, detach: false, secrets: [] });
+  const id = pending(await send("a".repeat(43)));
+  approve(id, "owner", "rita");
+  const result = await send("b".repeat(43));
+  expect(result).toMatchObject({
+    ok: false,
+    error: { code: "invalid", message: expect.stringContaining("different command") },
+  });
+});
+
+test("with combined approvals off the ordinary Ask should not depend on undisplayed key names", async (f) => {
+  const { exec } = machine(f);
+  f.allow("sam", { kind: "approval", memberId: member("owner"), self: true });
+  store.putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
+  const send = () =>
+    f.run("sam", { exec, identityRequest: undefined, combined: () => null } as object, {}, "exec.run", {
+      cardId: "studio",
+      argv: ["ls"],
+      secrets: ["keys"],
+      wait: true,
+    });
+  const id = pending(await send());
+  const ask = store.getAsk(f.sql, id)!;
+  expect(ask.state).toBe("pending");
+  expect.soft(ask.spec).not.toHaveProperty("command");
+  f.sql.exec('DELETE FROM "values" WHERE card_id=? AND key=?', "keys", "STRIPE_KEY");
+  expect(pending(await send())).toBe(id);
+});
+
+test("approval holds after sign-out but stops at Pause, lockdown or loss of share", async (f) => {
+  const { exec, approve } = machine(f);
+  const login = await f.login();
+  const send = () =>
+    f.run("sam", { exec, identityRequest: { ...f.hooks, login } }, {}, "exec.run", {
+      cardId: "studio",
+      argv: ["ls"],
+      detach: true,
+    });
+  const id = pending(await send());
+  approve(id, "owner", "rita");
+  expect(await send()).toMatchObject({ ok: true });
+  const holds = () => deployRequests(f.hooks).holds(id);
+  expect(holds()).toBe(true);
+  f.hooks.sessions.end(f.hooks.sessions.live(login.sessionRef));
+  expect(holds()).toBe(true);
+  for (const mode of ["pause", "lockdown"]) {
+    store.putMeta(f.sql, "pause_mode", mode);
+    expect(holds()).toBe(false);
+  }
+  store.putMeta(f.sql, "pause_mode", "off");
+  expect(holds()).toBe(true);
+  f.sql.exec("DELETE FROM wires WHERE id='grant'");
+  expect(holds()).toBe(false);
+});
+
+test("a fresh request ID with a new Session key can use the same approval", async (f) => {
+  const { call, approve } = machine(f);
+  const send = (key: string, requestId: string) => call({ key, detach: false, secrets: [] }, requestId);
+  const id = pending(await send("a".repeat(43), "first"));
+  approve(id, "owner", "rita");
+  expect(await send("b".repeat(43), "second")).toMatchObject({ ok: true });
+});
+
+test("preview rows are not additional injected variables", async (f) => {
+  const { key, call } = machine(f);
+  key("preview:STRIPE_KEY");
+  const id = pending(await call());
+  expect(requestCommand(f.sql, id).command?.facts).toContainEqual({
+    label: "Every key of keys",
+    value: "STRIPE_KEY (not shown: what they hold when it runs counts)",
+  });
+});
+
+test("an existing approval does not survive caller share removal during injection", async (f) => {
+  const { call, approve, state } = machine(f);
+  const id = pending(await call());
+  approve(id, "owner", "rita");
+  state.onInject = () => {
+    f.sql.exec("DELETE FROM wires WHERE id='grant'");
+  };
+  expect(await call()).toMatchObject({ ok: false });
+  expect(state.started).toHaveLength(0);
+  expect(requestCommand(f.sql, id).ran).toBe("refused");
+});
+
+test("a request-backed gate schedules loss of an approver's timed Wire", async (f) => {
+  const { call, approve } = machine(f);
+  const expiry = now + 30_000;
+  f.sql.exec("UPDATE wires SET ends_at=? WHERE id='rita'", expiry);
+  const id = pending(await call());
+  approve(id, "owner", "rita");
+  expect(await call()).toMatchObject({ ok: true });
+  const sessions = f.hooks.sessions;
+  const holds = deployRequests(f.hooks).holds;
+  const atExpiry = new Sessions(f.storage, sessions.auth, () => expiry);
+  expect(holds(id)).toBe(true);
+  expect(deployRequests({ ...f.hooks, sessions: atExpiry }).holds(id)).toBe(false);
+  // Supply the gate as it should look once redemption copies the request.
+  const gate = {
+    caller: "sam",
+    passkey: false,
+    request: id,
+    requirements: [{ targetKind: "card", targetId: "studio" as CardId, level: "control", op: "exec.run" }],
+  } as const;
+  const p = currentProjection(f.sql)!;
+  const policy = p.schedule(now, now + 120_000, (at) =>
+    p.compileOffline((graph) => gatePasses(graph, gate, at, holds)),
+  );
+  expect(policy).toMatchObject({ current: true, transitions: [{ at: expiry, value: false }] });
+});
+
+test("a lost end after a wait timeout cannot leave a running service Action forever", async (f) => {
+  const { exec, approve } = machine(f);
+  const runtime = {
+    ...exec,
+    startJob: async (_place: unknown, job: JobId) => {
+      startedJob(f.sql, job);
+      throw Error("the command ran longer than 5000 ms, so it was stopped");
+    },
+  };
+  store.putCard(
+    f.sql,
+    card("shop", {
+      roomId: "garden",
+      placeId: "studio",
+      capabilities: {
+        workload: { driver: "service" },
+        actions: { check: { title: "Check", level: "control", run: ["sleep", "10"] } },
+      },
+    }),
+  );
+  const send = () =>
+    f.run("sam", { exec: runtime }, {}, "action.run", {
+      cardId: "shop",
+      action: "check",
+      wait: true,
+      timeoutMs: 5000,
+    });
+  const id = pending(await send());
+  approve(id, "owner", "rita");
+  await send();
+  expect(requestCommand(f.sql, id).ran).toBe("runs");
+  const future = now + 120 * 86_400_000;
+  store.pruneHistory(f.sql, future);
+  const job = f.sql.exec<{ state: string }>("SELECT state FROM jobs").toArray()[0];
+  expect.soft(job?.state).not.toBe("running");
+  expect(activeServiceAction(f.sql, loadGraph(f.sql).cards.get("shop" as CardId)!, "check", future)).toBe(
+    false,
+  );
+});
+
+test("a stop frees a Job whose end nobody reported, and no other one", async (f) => {
+  const { exec, approve } = machine(f);
+  let answer = "";
+  const runtime = {
+    ...exec,
+    startJob: async (_place: unknown, job: JobId) => {
+      startedJob(f.sql, job);
+      throw Error("the command ran longer than 5000 ms, so it was stopped");
+    },
+    stopJob: async () => {
+      throw Error(answer);
+    },
+  };
+  const send = () =>
+    f.run("sam", { exec: runtime }, {}, "exec.run", {
+      cardId: "studio",
+      argv: ["sleep", "10"],
+      wait: true,
+      timeoutMs: 5000,
+    });
+  const id = pending(await send());
+  approve(id, "owner", "rita");
+  await send();
+  const job = f.sql.exec<{ id: string }>("SELECT id FROM jobs").one().id;
+  const stop = () =>
+    f.run("sam", { exec: runtime, requestId: crypto.randomUUID() }, {}, "jobs.stop", {
+      cardId: "studio",
+      jobId: job,
+    });
+  // Another problem of the machine says nothing about the Job.
+  answer = "the machine is busy";
+  expect(await stop()).toMatchObject({ ok: false });
+  expect(requestCommand(f.sql, id).ran).toBe("runs");
+  answer = `no Job ${job} runs on this machine`;
+  expect(await stop()).toMatchObject({ ok: true });
+  expect(requestCommand(f.sql, id).ran).toBe("lost");
+});
+
+test("a Wire expiring during injection is checked again at the time of redemption", async (f) => {
+  const { exec, call, approve } = machine(f);
+  const expires = now + 20_000;
+  f.sql.exec("UPDATE wires SET ends_at=? WHERE id='rita'", expires);
+  const pair = await newSessionKey();
+  const key = await jwkThumbprint(await exportSessionJwk(pair.publicKey));
+  const send = () => call({ key, detach: false });
+  const id = pending(await send());
+  approve(id, "owner", "rita");
+  const result = await send();
+  if (!result.ok) throw Error(JSON.stringify(result));
+  const { jobId, placeId, pass: passId } = result.data as SessionGrant;
+  const nonce = "test";
+  const proof = await proveSession(pair, { jobId, placeId, passId, nonce });
+  let time = now;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => time);
+  try {
+    const { sessions } = f.hooks;
+    const current = new Sessions(f.storage, sessions.auth, () => time);
+    const holds = deployRequests({ ...f.hooks, sessions: current }).holds;
+    const redeemed = await redeemPass(f.storage, placeId, { passId, nonce, proof }, now, {
+      holds: async () => holds,
+      goesOn: async () => () => false,
+      inject: async (...args) => {
+        time = expires + 1;
+        return exec.inject(...args);
+      },
+    });
+    expect(holds(id), "authority after the key read").toBe(false);
+    expect(redeemed.ok, "approval has expired by redemption").toBe(false);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("an unconfirmed dispatch stays uncertain when queued history is swept", async (f) => {
+  const { call, approve, state } = machine(f);
+  const id = pending(await call());
+  approve(id, "owner", "rita");
+  state.lost = true;
+  await call();
+  expect(requestCommand(f.sql, id).ran).toBe("unsure");
+  store.pruneHistory(f.sql, now + 2 * 86_400_000);
+  expect(requestCommand(f.sql, id).ran).toBe("unsure");
+});
+
+test("redeeming the Pass is not a start report", async (f) => {
+  const { id, jobId, redeem } = await approvedSession(f);
+  expect(await redeem()).toMatchObject({ ok: true });
+  expect(store.getJob(f.sql, jobId)?.state).toBe("queued");
+  expect(requestCommand(f.sql, id).ran).toBe("starts");
+  startedJob(f.sql, jobId);
+  expect(requestCommand(f.sql, id).ran).toBe("runs");
 });

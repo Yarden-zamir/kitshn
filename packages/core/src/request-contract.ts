@@ -40,6 +40,19 @@ export const DecisionSchema = Schema.Struct({
   ),
 });
 
+export const CommandShown = Schema.Struct({
+  argv: Schema.Array(Schema.String),
+  /** Where and with what it runs, one row for each. */
+  facts: Schema.Array(Schema.Struct({ label: Schema.String, value: Schema.String })),
+  /** The names of the variables that the caller sets. Their values never show, but the approval covers them. */
+  variables: Schema.Array(Schema.String),
+  /** What the command reads: nothing, what the caller types later, or bytes that the approval covers. */
+  input: Schema.Union([
+    Schema.Literals(["none", "typed"]),
+    Schema.Struct({ bytes: Schema.Number, sha256: Schema.String }),
+  ]),
+});
+
 export const RequestView = Schema.Struct({
   id: Schema.String,
   installation: Schema.String,
@@ -63,6 +76,25 @@ export const RequestView = Schema.Struct({
   target: Schema.String,
   /** `caller` and `target` as people know them. Missing from an older installation, which sends only the ids. */
   names: Schema.optionalKey(Schema.Struct({ caller: Schema.String, target: Schema.String })),
+  /** Why the caller asks, in its own words. */
+  intent: Schema.optionalKey(Schema.String),
+  /** A command, apart from the words around it, because it can hold any words itself. */
+  command: Schema.optionalKey(CommandShown),
+  /** How the command ended that this request started. Never what it wrote. `unsure`: the machine gave no answer. */
+  ran: Schema.optionalKey(
+    Schema.Literals([
+      "waits",
+      "starts",
+      "runs",
+      "well",
+      "badly",
+      "stopped",
+      "unused",
+      "refused",
+      "lost",
+      "unsure",
+    ]),
+  ),
   text: Schema.String,
   effects: Schema.Array(Schema.String),
   /** Missing from an older installation: nothing in it says what an approval leaves behind. */

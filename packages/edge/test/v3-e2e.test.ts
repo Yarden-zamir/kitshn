@@ -7313,7 +7313,11 @@ describe("exec ops, Passes and Sessions (#401)", () => {
             "vps-2" as never,
             { passId: other.pass, nonce: "n2", proof: { signature: "", jwk: {} } },
             Date.now(),
-            { inject: async () => ({ values: {}, secretKeys: [] }), goesOn: async () => () => false },
+            {
+              inject: async () => ({ values: {}, secretKeys: [] }),
+              holds: async () => () => false,
+              goesOn: async () => () => false,
+            },
           ),
         ),
       ).toEqual({ ok: false, error: "No such Pass on this machine." });
@@ -8506,12 +8510,14 @@ it("ends direct Sessions at the transition to approval-only access and rechecks 
   const authority = testWire("authority", { card: "mac" }, "bob", { level: "control", endsAt: 90000 });
   const graph = testWorld([temporary, ask, authority]);
   const snapshot = (session: Parameters<typeof gatePasses>[1]) =>
-    machinePolicy(graph, 1, 120001, (t) => gatePasses(graph, session, t));
+    machinePolicy(graph, 1, 120001, (t) => gatePasses(graph, session, t, () => false));
   expect(snapshot(gate)).toMatchObject({ current: true, transitions: [{ at: 60000, value: false }] });
   const approval = { by: "bob", approver: "bob", passkey: false, pending: [requirement] };
   expect(snapshot({ ...gate, approval })).toMatchObject({
     current: true,
     transitions: [{ at: 90000, value: false }],
   });
-  expect(gatePasses(graph, { ...gate, approval: { ...approval, pending: [] } }, 70000)).toBe(false);
+  expect(gatePasses(graph, { ...gate, approval: { ...approval, pending: [] } }, 70000, () => false)).toBe(
+    false,
+  );
 });

@@ -112,7 +112,7 @@ it("shows a line of a kind that it does not know first, and promises no Undo", (
   unmount();
   // The same for an Undo and an access that it cannot read.
   show({ lines: [], undo: { within: 60 }, access: "sometimes" });
-  expect(screen.getByText("kitshn does not know if this can be undone.")).toBeTruthy();
+  expect(document.body.textContent).toContain("kitshn does not know if this can be undone.");
   expect(screen.getByText("Access time not stated")).toBeTruthy();
 });
 
@@ -157,6 +157,27 @@ it.each(["ready", "consumed", "denied", "cancelled", "stale", "expired"] as cons
     expect(approve()).toBeNull();
   },
 );
+
+it("says how a command ended, and leads to its Jobs", () => {
+  const shown = (ran: NonNullable<RequestView["ran"]>, onMap = true) => {
+    const { container, unmount } = render(
+      <RequestPrompt
+        request={{ ...request, state: "consumed", target: "card:studio", ran }}
+        onMap={onMap}
+        onRespond={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    const found = [container.textContent, screen.queryByRole("link")?.getAttribute("href") ?? null];
+    unmount();
+    return found;
+  };
+  const jobs = "/#activity/studio";
+  expect(shown("well")).toEqual([expect.stringContaining("It ran and ended without an error."), jobs]);
+  expect(shown("badly")).toEqual([expect.stringContaining("It ran and ended with an error."), jobs]);
+  expect(shown("unsure")).toEqual([expect.stringContaining("It is not known whether it started."), jobs]);
+  expect(shown("unsure", false)[1]).toBeNull();
+});
 
 it("says what happens with the workflow run, and links it only when somebody has to start it", () => {
   const url = "https://github.com/acme/shop/actions/runs/1";
@@ -458,6 +479,21 @@ it("blocks a response after a proof lapses and refreshes without submitting", as
   expect(approve()).toBeNull();
   expect(source.respond).not.toHaveBeenCalled();
   expect(source.load).toHaveBeenCalledTimes(2);
+});
+
+it("keeps Approve when somebody else approves in the meantime", async () => {
+  const { source, refresh } = fixture();
+  const other = { ...approval, id: "other", label: "Dana", actions: [], nonce: null };
+  const at = (answered: boolean) => ({ ...request, rows: [approval, { ...other, answered }] });
+  source.load.mockResolvedValue({ ...account, requests: [at(false)] });
+  render(<RequestInbox source={source} opened="one" />);
+  await enabled("Approve once");
+  source.load.mockResolvedValue({ ...account, requests: [at(true)] });
+  await refresh();
+  expect(screen.getByText(/1 of 2 approved/i)).toBeTruthy();
+  await enabled("Approve once");
+  await act(async () => click("Approve once"));
+  expect(source.respond).toHaveBeenCalledOnce();
 });
 
 it("shows the way to the next request only after this one has a result", async () => {

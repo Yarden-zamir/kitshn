@@ -4,7 +4,10 @@
 import {
   LINE_KINDS,
   isRecord,
+  commandLines,
+  visibleText,
   labelOf,
+  storageText,
   type Access,
   type AskDecision,
   type RequestView,
@@ -12,6 +15,11 @@ import {
 import type { ReactNode } from "react";
 import type { IconName } from "../primitives/Icons.tsx";
 import { targetName, wants, type AskView } from "./model.ts";
+
+type Command = NonNullable<RequestView["command"]>;
+
+/** The block of what nobody can take back. */
+export const FINAL = "Cannot be undone";
 
 /** A block that Approve waits for: it never folds away, and the screen says so when it does not fit. */
 export interface Must {
@@ -74,7 +82,7 @@ export function warningsOf(decision: AskDecision): Must[] {
   const unread = decision.lines.filter(isUnread).map(({ text }) => text);
   return [
     { title: "Read this first", icon: "warn", tone: "warning", lines: unread },
-    { title: "Cannot be undone", icon: "warn", tone: "coral", lines: final },
+    { title: FINAL, icon: "warn", tone: "coral", lines: final },
     isOpen(linesOf(decision, "public")),
   ];
 }
@@ -112,6 +120,51 @@ export const exactly = (op: string, text: string, decision: AskDecision): Must =
     mono: true,
   };
 };
+
+/** The boxes of a command: what somebody can type into it, the command itself, and where it runs. */
+export function commandMusts({ argv, facts, variables, input }: Command, caller: string): readonly Must[] {
+  const lines = commandLines(argv);
+  const [values, they] = variables.length === 1 ? ["its value", "it"] : ["their values", "they"];
+  const names = new Intl.ListFormat("en", { type: "conjunction" }).format(variables);
+  return [
+    {
+      title: "You do not see everything",
+      icon: "warn",
+      tone: "coral",
+      lines: [
+        ...(variables.length > 0
+          ? [
+              `${caller} set ${names}. You do not see ${values}, and ${they} can change what the command does.`,
+            ]
+          : []),
+        ...(input === "typed"
+          ? [`${caller} can type anything into it while it runs, and you do not see it.`]
+          : []),
+      ],
+    },
+    {
+      title: lines.length > 1 ? `The command, ${lines.length} lines` : "The command",
+      icon: "command",
+      tone: "warning",
+      lines: [lines.join("\n")],
+      mono: true,
+    },
+    {
+      title: "Where and with what",
+      icon: "machine",
+      tone: "plain",
+      lines: [
+        // Marks around a value keep text that runs from right to left inside of it.
+        ...facts.map(
+          ({ label, value }) => `\u2068${visibleText(label)}\u2069 · \u2068${visibleText(value)}\u2069`,
+        ),
+        ...(typeof input === "object"
+          ? [`Input · ${storageText(input.bytes)}, exactly these: SHA-256 ${input.sha256.slice(0, 12)}`]
+          : []),
+      ],
+    },
+  ];
+}
 
 /** The other effects, less the one that the sentence says. */
 export const changesOf = (decision: AskDecision): readonly string[] =>

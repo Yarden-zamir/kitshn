@@ -57,7 +57,7 @@ const inputs: Record<string, object> = {
   "change.undo": { changeId: "1" },
   "room.create": { name: "Games", parentRoomId: "r1" },
   "wire.delete": { wireId: "admin" },
-  "exec.run": { cardId: "m1", argv: ["ls"] },
+  "exec.run": { cardId: "m1", argv: ["ls"], detach: true },
   "exec.ssh": { cardId: "m1", sshPublicKey: "ssh-ed25519 AAAAC3Nz me@laptop", key },
   "exec.forward": { cardId: "m1", port: 5432, key },
   "action.run": { cardId: "c1", action: "restart" },
@@ -178,6 +178,7 @@ const PLUGIN_ASKS = [
   // It belongs to a deploy, and none started.
   "cf-app.assets_upload",
   "deploy.redeploy",
+  "exec.run",
   ...["link_repo", "mint_token", "set_check_run", "dispatch", "rerun_on_allow", "delete_run_logs"].map(
     (name) => "github." + name,
   ),
@@ -190,7 +191,11 @@ const PLUGIN_ASKS = [
 
 /** Its refusal must not answer "sharing" to a person who just tried to share. */
 const ASK_OWNER = `${HOLDS}, but it cannot add a person to kitshn. Ask an owner to share this.`;
-const OWN_REASON: Record<string, string> = { "wire.share": ASK_OWNER };
+const OWN_REASON: Record<string, string> = {
+  "wire.share": ASK_OWNER,
+  // The card is on the map of the caller, who learns that it has no such Action.
+  "action.run": "has no Action restart",
+};
 
 function setup(storage: DurableObjectStorage, on = true) {
   const { sql } = storage;

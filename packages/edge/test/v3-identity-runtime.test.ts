@@ -125,10 +125,11 @@ async function fixture(state: DurableObjectState) {
   }
   let map = new Integrated(state, settings);
   const bindings = { ...settings, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
-  async function login(id: string, browser = false, minutes = 5) {
+  /** `at`: when Cloudflare signed the person in. Two logins of one moment share that sign-in. */
+  async function login(id: string, browser = false, minutes = 5, at = Date.now()) {
     const email = id + "@example.com";
-    const expiresAt = Math.floor(Date.now() / 1000) + minutes * 60;
-    const token = await accessToken("admin", { email }, { expiresAt });
+    const issuedAt = Math.floor(at / 1000);
+    const token = await accessToken("admin", { email }, { issuedAt, expiresAt: issuedAt + minutes * 60 });
     const proof = await accessToken("step", { email });
     const headers: Record<string, string> = browser ? { origin } : {};
     async function post(
@@ -387,7 +388,7 @@ scenario("a review says what a share allows when only combined approvals can che
   expect(await effects([approval])).toEqual([]);
   expect(await effects([approval, verification])).toEqual([]);
   expect(await effects([second, approval])).toEqual([
-    expect.stringMatching(/^With these requirements, kitshn refuses this without asking anyone: commands, /),
+    expect.stringMatching(/^With these requirements, kitshn refuses this without asking anyone: terminals /),
   ]);
 });
 
@@ -409,7 +410,7 @@ scenario("a share with two approvals shares and removes a share, as its review s
   putWire(f.sql, { ...owner, id: "second", who: "jo" });
   const { body } = await f.grant([second, approval]);
   expect((body as { effects: string[] }).effects).toContainEqual(
-    expect.stringMatching(/^With these requirements, kitshn refuses this without asking anyone: commands/),
+    expect.stringMatching(/^With these requirements, kitshn refuses this without asking anyone: terminals/),
   );
   putMember(f.sql, { kind: "leaf", id: "kim", verifier: "person", externalId: "kim@example.com", body: {} });
   // A share names only people whom sam sees. Of the two approvers, the map shows sam only the first.
@@ -1756,7 +1757,8 @@ scenario(
   async (f) => {
     const { login, grant } = f;
     await grant([approval]);
-    const [thief, sam] = [await login("sam"), await login("sam", true)];
+    const at = Date.now();
+    const [thief, sam] = [await login("sam", false, 5, at), await login("sam", true, 5, at)];
     named(f);
     const { askId } = await (await thief.op("room.rename", input)).json<{ askId: string }>();
     expect((await sam.inbox(askId))[0]).toMatchObject({ login: { current: false, shared: true } });

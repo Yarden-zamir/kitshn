@@ -11,9 +11,9 @@ These requirements limit what a share does:
 - A verification on a trusted device only, without the Cloudflare passkey.
 - A verification from less than ten minutes ago.
 
-A share with one of them works for changes of the map, for deploys, for a new app, for sharing, for secrets and values, for settings, files and the data of a Site, and for starting, stopping and removing apps. kitshn refuses these without asking anyone:
+A share with one of them works for changes of the map, for deploys, for a new app, for sharing, for secrets and values, for settings, files and the data of a Site, and for starting, stopping and removing apps, and for commands and Actions. kitshn refuses these without asking anyone:
 
-- Commands, Actions and connections: no request can show what happens in them.
+- Terminals and other connections: no request can show what happens in them.
 - Previews: a pull request starts them, and nobody waits there for an answer.
 - Schedules, events and webhooks: they run later, when nobody can answer.
 - New people and machines, and Pause: only an owner decides that.
@@ -37,6 +37,8 @@ A new app asks twice, once in its life: first for the app, then for its files. T
 A service can't ask several people yet either.
 
 A request for a secret or a value names the key, never the value. It says whether there is one now that gets replaced or deleted, and since when. If somebody sets another one before the call runs, the same call asks again. Each approval lets the call run once. Only a call that reads may run again for a day, by the same caller and exactly as it was, until any stored value changes or the call would read from another place. So a deploy from the command line that reads its keys from kitshn asks once for the keys and once for the files. kitshn never stores an answer with a value.
+
+A request for a command shows it exactly as the machine gets it, with the machine, the folder, the names of the variables and the names of the keys that it reads, never a value. It says too whether the command gets input that somebody types. After the last approval, send the same command again. It then runs once. If a store has another key by then, or kitshn put another version of the app there, the same command asks again, also in the moment before it starts. A key whose value changed does not: what the keys hold when the command runs counts. If the machine is offline, the approvals wait. If a break leaves it open whether the command started, kitshn says so and never starts it a second time by itself.
 
 A request to remove an app names the version that goes and the addresses that stop answering. If the data goes too, it says when kitshn keeps no backup. If the app changes before everybody answered, the same call asks again.
 

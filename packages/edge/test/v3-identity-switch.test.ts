@@ -677,23 +677,12 @@ scenario("a command runs once after its one approval, and with a passkey login",
   });
   expect(sent).toHaveBeenCalledTimes(1);
 
-  const waits = await run({ wait: true });
-  expect(await f.op("ask.answer", approve(waits))).toMatchObject({ ok: true });
-  expect(await run({ wait: true })).toMatchObject({ ok: true, data: { kind: "done", stdout: "ok" } });
-  expect(sent).toHaveBeenCalledTimes(2);
   // The approval was for one run.
-  expect(await run({ wait: true })).toMatchObject({ ok: false, askId: expect.any(String) });
-
-  // Without the share, its approval starts nothing.
-  const late = await run({ wait: true, cwd: "/tmp" });
-  expect(await f.op("ask.answer", approve(late))).toMatchObject({ ok: true });
-  putWire(f.sql, { ...share, id: "bot", who: "bot", level: "view", asks: "owner" as MemberId });
-  expect(await run({ wait: true, cwd: "/tmp" })).toMatchObject({ ok: false, error: { code: "refused" } });
-  expect(sent).toHaveBeenCalledTimes(2);
+  expect(await run({ detach: true })).toMatchObject({ ok: false, askId: expect.any(String) });
 
   putWire(f.sql, { ...share, id: "sam", who: "sam", needsPasskey: true });
   expect(await run({ wait: true }, { person: "sam" })).toMatchObject({ ok: true, data: { kind: "done" } });
-  expect(sent).toHaveBeenCalledTimes(3);
+  expect(sent).toHaveBeenCalledTimes(2);
 });
 
 scenario("an unchecked Pause never eases a lockdown that came first", async (f) => {

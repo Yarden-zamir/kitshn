@@ -52,6 +52,7 @@ import {
   type WaitResult,
   type WaitingUpdate,
   actionEnvProblem,
+  noSuchJob,
 } from "./protocol.ts";
 import { errorText } from "./run.ts";
 
@@ -1130,7 +1131,7 @@ export function execPort(
       if (jobs.get(jobId) !== null) return jobs.stop(jobId, signal);
       // A Session with no process ends when its Job stops.
       if (sessions.close([jobId], SESSION_CLOSE.ended, "the Job was stopped") > 0) return;
-      throw new Error(`no Job ${jobId} runs on this machine`);
+      throw new Error(noSuchJob(jobId));
     },
     output: (jobId, from, maxBytes) => jobs.output(jobId, from, maxBytes),
     closeSessions: (jobIds, reason) =>

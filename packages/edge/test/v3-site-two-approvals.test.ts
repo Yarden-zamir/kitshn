@@ -14,6 +14,7 @@ import {
   type MemberId,
   type RequestView,
   type WireRequirement,
+  execOps,
 } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -26,13 +27,15 @@ import { addMemberEdge, putCard, putJob, putMember, putMeta, putRoom, putWire } 
 import { card } from "../src/v3/db/testkit.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
+import { ACTION_KINDS } from "../../kitshn/src/v3/recipe.ts";
 import { recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
-import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
+import { revokedJobs } from "../src/v3/kernel/passes.ts";
+import { beginProjectionDrain, currentProjection } from "../src/v3/kernel/external-projection.ts";
 import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
 import type { WorkflowRun } from "../src/v3/plugins/github-app.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
 import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
-import type { ConnectBridge } from "../src/v3/kernel/connect.ts";
+import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { CARD_BUSY, V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { PluginError } from "../src/v3/plugins/contract.ts";
 import { githubPlugin } from "../src/v3/plugins/github.ts";
@@ -489,6 +492,8 @@ async function fixture(state: DurableObjectState) {
     workers,
     sites,
     storage: state.storage,
+    sessionHolds: (request: string, at: number) =>
+      (machine.sessions as unknown as { holds(id: string, at: number): boolean }).holds(request, at),
     awake,
     unguarded,
     shareAll,
@@ -496,6 +501,7 @@ async function fixture(state: DurableObjectState) {
     identity,
     releaseOf,
     deployApp,
+    thumbprint,
     opens,
     report,
     finishBackup: (id: string, ok: boolean) =>
@@ -1770,6 +1776,198 @@ const once = async (f: Fixture, name: string, input: object, page: RegExp, more:
   expect(again.askId, name).not.toBe(asked.askId);
   return done;
 };
+type RunMode = (typeof execOps)["exec.run"]["output"]["Type"]["kind"];
+const run = ["npm", "run", "x"];
+const command = { title: "X", level: "control", run };
+/** Each kind of command and Action that somebody can ask for, with its call. A kind without an entry fails. */
+const STARTS: Record<string, { op: string; input: object; card?: Record<string, JsonObject> }> = {
+  "exec.run": { op: "exec.run", input: { cardId: "box", argv: run } },
+  "command Action": {
+    op: "action.run",
+    input: { cardId: "tool", action: "x" },
+    card: { actions: { x: command } },
+  },
+  "command Action in a service": {
+    op: "action.run",
+    input: { cardId: "tool", action: "x" },
+    card: { workload: { driver: "compose" }, actions: { x: { ...command, service: "web" } } },
+  },
+  "command Action of a service card": {
+    op: "action.run",
+    input: { cardId: "tool", action: "x" },
+    card: { workload: { driver: "service" }, actions: { x: command } },
+  },
+  "http Action": {
+    op: "action.run",
+    input: { cardId: "tool", action: "x" },
+    card: {
+      actions: { x: { kind: "http", title: "X", level: "control", url: "https://bell.example.org/" } },
+    },
+  },
+};
+const MODES: Record<RunMode, object> = { done: { wait: true }, started: { detach: true }, session: {} };
+
+it("has a call for each kind that can be asked", () => {
+  const kinds = [
+    ...Object.entries(execOps).flatMap(([op, { read }]) =>
+      read || notAsked(op) || op === "action.run" ? [] : [op],
+    ),
+    ...ACTION_KINDS.map((kind) => `${kind} Action`),
+  ];
+  expect(kinds.filter((kind) => !(kind in STARTS))).toEqual([]);
+});
+
+const starting = Object.entries(STARTS).flatMap(([kind, start]) =>
+  Object.entries(MODES).flatMap(([mode, how]) =>
+    // The Worker makes the call itself, and always waits for its end.
+    kind === "http Action" && mode !== "done"
+      ? []
+      : (["two approvers", "one approver", "one approver, combined approvals off"] as const).map((who) => ({
+          ...start,
+          kind,
+          mode,
+          how,
+          who,
+        })),
+  ),
+);
+for (const { kind, op, input, card: capabilities, mode, how, who } of starting)
+  scenario(`really starts after everybody approved, once: ${kind}, ${mode}, ${who}`, async (f) => {
+    if (who === "one approver") f.share([approval("owner")]);
+    if (who === "one approver, combined approvals off") {
+      f.unshare();
+      putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
+      f.flags.enabled = false;
+      f.grant("garden", "bot", { asks: "owner" });
+    }
+    const done = { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
+    const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);
+    const outside = vi.mocked(globalThis.fetch);
+    const certs = outside.getMockImplementation()!;
+    const called = vi.fn(() => new Response("ok"));
+    outside.mockImplementation(async (to, init) =>
+      String(to instanceof Request ? to.url : to).includes("bell.example.org") ? called() : certs(to, init),
+    );
+    putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+    if (capabilities) putCard(f.sql, card("tool", { roomId: "garden", placeId: "box", capabilities }));
+    const call = () =>
+      f.op("bot", op, { ...input, ...how, ...(mode === "session" ? { key: f.thumbprint } : {}) });
+    const starts = () => sent.mock.calls.length + called.mock.calls.length;
+
+    const asked = await call();
+    expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
+    // One approver answers a new request, or an Ask as before.
+    const combined = asked.identityRequest === true;
+    if (who === "two approvers") await both(f, asked.askId);
+    else if (combined) await f.approve("owner", asked.askId);
+    else {
+      const once = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+      const answer = await f.op("owner", "ask.answer", { askId: asked.askId, ...once });
+      expect(answer).toMatchObject({ ok: true });
+    }
+    if (who.endsWith("off")) expect(combined).toBe(false);
+    if (mode === "started" && !combined) {
+      // This approval starts the command itself.
+      expect(starts()).toBe(1);
+      expect((await call()).askId).not.toBe(asked.askId);
+      expect(starts()).toBe(1);
+      return;
+    }
+    expect(starts()).toBe(0);
+    const answer = await call();
+    expect(answer).toMatchObject({ ok: true, data: { kind: mode } });
+    // The machine opens the Session with the command that everybody approved.
+    if (mode === "session") {
+      expect(await f.opens(answer.data)).toMatchObject({ ok: true, job: { spec: { argv: run } } });
+      expect(await f.opens(answer.data)).toMatchObject({ ok: false });
+    } else expect(starts()).toBe(1);
+    if (combined)
+      expect(await f.view("owner", asked.askId!)).toMatchObject({
+        state: "consumed",
+        // The machine reports the start of a Session itself.
+        ran: { done: "well", started: "runs", session: "starts" }[mode],
+      });
+    // Its approvals are used, so the next one asks again.
+    expect((await call()).askId).not.toBe(asked.askId);
+    expect(starts()).toBe(mode === "session" ? 0 : 1);
+  });
+
+it("keeps a Session open only while kitshn prepares its check once, and then an error counts as no", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const prepared = Promise.withResolvers<void>();
+  const waits: Promise<unknown>[] = [];
+  const again = vi.fn();
+  let answer: () => boolean = () => {
+    throw new Error("not prepared");
+  };
+  const kitshn = Object.assign(Object.create(ProductionKitshnV3.prototype), {
+    holdsFailed: new Map(),
+    ctx: {
+      storage: { sql: { exec: () => ({ toArray: () => [], one: () => ({}) }) } },
+      waitUntil: (work: Promise<unknown>) => waits.push(work),
+    },
+    deployRequests: () => ({ holds: () => answer(), prepare: () => prepared.promise }),
+    pushGrants: again,
+  }) as { sessionHolds(id: string, at: number): boolean };
+  const holds = () => kitshn.sessionHolds("request", 0);
+  expect([holds(), holds()]).toEqual([true, true]);
+  expect(waits).toHaveLength(1);
+  prepared.resolve();
+  await Promise.all(waits);
+  expect(again).toHaveBeenCalledOnce();
+  // It is prepared now, so a second error is no excuse.
+  expect([holds(), holds()]).toEqual([false, false]);
+  answer = () => true;
+  expect(holds()).toBe(true);
+  answer = () => false;
+  expect(holds()).toBe(false);
+});
+
+scenario("a command runs once after its approvals, whether one person gives them or two", async (f) => {
+  const done = { code: 0, signal: null, stdout: "ok", stderr: "", truncated: false };
+  const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);
+  const at = { targetKind: "card", targetId: "box" } as const;
+  const plain = {
+    ...at,
+    level: "control",
+    ops: null,
+    endsAt: null,
+    asks: null,
+    needsPasskey: false,
+  } as const;
+  putWire(f.sql, { ...plain, id: "jo-box", who: "jo" as MemberId });
+  const ran = { ok: true, data: { kind: "done", stdout: "ok" } };
+  let starts = 0;
+  for (const requirements of [TWO, [approval("owner")]]) {
+    f.share(requirements, at);
+    const run = (more: object = {}) =>
+      f.op("bot", "exec.run", { cardId: "box", argv: ["ls", "a b"], wait: true, ...more });
+    const asked = await run();
+    expect(await f.view("owner", asked.askId!)).toMatchObject({
+      command: { argv: ["ls", "a b"], input: "none" },
+    });
+    if (requirements === TWO) await f.approve("jo", asked.askId);
+    expect((await run()).askId).toBe(asked.askId);
+    await f.approve("owner", asked.askId);
+    expect(sent).toHaveBeenCalledTimes(starts);
+    expect(await run()).toMatchObject(ran);
+    expect(sent).toHaveBeenCalledTimes((starts += 1));
+    const after = await f.view("owner", asked.askId!);
+    expect(after).toMatchObject({ state: "consumed", ran: "well" });
+    expect(JSON.stringify(after)).not.toContain('"ok"');
+    // The approvals were for one run.
+    expect((await run()).askId).not.toBe(asked.askId);
+
+    // Without the share, its approvals start nothing.
+    const late = await run({ cwd: "/tmp" });
+    if (requirements === TWO) await f.approve("jo", late.askId);
+    await f.approve("owner", late.askId);
+    f.share(requirements, { ...at, level: "view" });
+    expect(await run({ cwd: "/tmp" })).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(sent).toHaveBeenCalledTimes(starts);
+  }
+});
+
 scenario("nobody is asked for two Actions to append at once", async (f) => {
   const ping = { kind: "http", title: "Ping", level: "use", url: "https://up.example.org/", method: "GET" };
   const input = { cardId: "api", append: { ping, pong: ping } };
@@ -3965,3 +4163,194 @@ for (const change of ["binding", "value"])
       expect(next.askId).not.toBe(asked.askId);
     },
   );
+
+it("checking a healthy request cannot renew the grace of another failing request", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const waits: Promise<unknown>[] = [];
+  const prepare = vi.fn(async () => {});
+  const instance = Object.assign(Object.create(ProductionKitshnV3.prototype), {
+    holdsFailed: new Map(),
+    ctx: { waitUntil: (work: Promise<unknown>) => waits.push(work) },
+    deployRequests: () => ({
+      holds: (id: string) => {
+        if (id === "good") return true;
+        throw Error("could not check the second request");
+      },
+      prepare,
+    }),
+    pushGrants: () => {},
+  }) as { sessionHolds(id: string, at: number): boolean };
+  expect(instance.sessionHolds("bad", 1)).toBe(true);
+  await waits[0];
+  // Recheck both jobs in the same order as on a grant push.
+  expect(instance.sessionHolds("good", 30_002)).toBe(true);
+  expect.soft(instance.sessionHolds("bad", 30_002)).toBe(false);
+  expect(prepare).toHaveBeenCalledTimes(1);
+});
+
+for (const op of ["compose.logs_live", "exec.run"]) {
+  scenario(
+    "ordinary approval and Session survive restart with combined approvals off for " + op,
+    async (f) => {
+      f.unshare();
+      putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
+      f.flags.enabled = false;
+      f.grant("garden", "bot", { asks: "owner" });
+      putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+      f.sites.plugins = [
+        {
+          plugin: "compose",
+          version: "3.0.0",
+          external: false,
+          capability: { workload: ["compose"] },
+          ops: [{ name: "compose.logs_live", mode: "session", level: "use" }],
+        },
+      ];
+      f.restart();
+      const call = () =>
+        f.op(
+          "bot",
+          op,
+          op === "exec.run"
+            ? { cardId: "box", argv: ["ls"], key: f.thumbprint }
+            : { cardId: "app", key: f.thumbprint },
+        );
+      const asked = await call();
+      expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
+      expect(
+        await f.op("owner", "ask.answer", {
+          askId: asked.askId,
+          answer: "approve",
+          duration: "once",
+          targetScope: "card",
+          opScope: "op",
+        }),
+      ).toMatchObject({ ok: true });
+      const opened = await call();
+      expect(opened).toMatchObject({ ok: true, data: { kind: "session" } });
+      const job = opened.data.jobId;
+      const context = JSON.parse(
+        f.sql.exec<{ context: string }>("SELECT context FROM passes WHERE job_id=?", job).one().context,
+      );
+      expect(context).toMatchObject({ caller: "bot", approval: { by: "owner" } });
+      // The merge base wrote this context, with neither a basis nor a request.
+      const requirements = [
+        {
+          targetKind: "card",
+          targetId: op === "exec.run" ? "box" : "app",
+          level: op === "exec.run" ? "control" : "use",
+          op,
+        },
+      ];
+      const oldGate = {
+        caller: "bot",
+        requirements,
+        passkey: false,
+        approval: { by: "owner", approver: "owner", passkey: false, pending: requirements },
+      };
+      const oldContext = { ...oldGate, stores: [], preview: false };
+      expect(context).toEqual(oldContext);
+      expect(
+        f.sql.exec("SELECT json_extract(spec,'$.names.asked') AS names FROM asks LIMIT 1").one().names,
+      ).toBeNull();
+      f.sql.exec("UPDATE passes SET context=? WHERE job_id=?", JSON.stringify(oldContext), job);
+      f.restart();
+      expect(await f.opens(opened.data)).toMatchObject({ ok: true });
+      f.report(job, { kind: "start" });
+      const sessions = f.sql
+        .exec<{ gates: string }>(
+          "SELECT json_extract(progress,'$.sessions') AS gates FROM jobs WHERE id=?",
+          job,
+        )
+        .one().gates;
+      expect(JSON.parse(sessions)).toEqual([oldGate]);
+      f.sql.exec(
+        "UPDATE jobs SET progress=json_set(progress,'$.sessions',json(?)) WHERE id=?",
+        JSON.stringify([oldGate]),
+        job,
+      );
+      f.restart();
+      const revoked = (graph: ReturnType<typeof loadGraph>) =>
+        revokedJobs(f.sql, graph, Date.now(), () => false).get("box" as never) ?? [];
+      expect(revoked(loadGraph(f.sql))).toEqual([]);
+      // This is what both revisions currently do after activation followed by deactivation.
+      expect(currentProjection(f.sql)!.compileOffline(revoked)).toEqual([job]);
+      f.sql.exec("DELETE FROM wires WHERE id='garden-bot'");
+      expect(revoked(loadGraph(f.sql))).toEqual([job]);
+    },
+  );
+}
+
+scenario("a machine plugin Session carries both approvals through restart", async (f) => {
+  f.sites.plugins = [
+    {
+      plugin: "sample",
+      version: "3.0.0",
+      external: true,
+      ops: [{ name: "sample.follow", mode: "session", level: "use" }],
+    },
+  ];
+  putCard(
+    f.sql,
+    card("activity", { roomId: "garden", placeId: "box", capabilities: { "external:sample": {} } }),
+  );
+  f.restart();
+  const send = () => f.op("bot", "sample.follow", { cardId: "activity", key: f.thumbprint });
+  const asked = await send();
+  expect(asked).toMatchObject({ ok: false, identityRequest: true, askId: expect.any(String) });
+  await both(f, asked.askId);
+  const opened = await send();
+  expect(opened).toMatchObject({ ok: true, data: { kind: "session" } });
+  const job = opened.data.jobId;
+  const context = JSON.parse(
+    f.sql.exec<{ context: string }>("SELECT context FROM passes WHERE job_id=?", job).one().context,
+  );
+  expect(context.request).toBe(asked.askId);
+  f.restart();
+  expect(await f.opens(opened.data)).toMatchObject({ ok: true });
+  const gate = f.sql
+    .exec<{ request: string }>(
+      "SELECT json_extract(progress,'$.sessions[0].request') AS request FROM jobs WHERE id=?",
+      job,
+    )
+    .one();
+  expect(gate.request).toBe(asked.askId);
+  const revoked = () =>
+    currentProjection(f.sql)!.compileOffline(
+      (graph) => revokedJobs(f.sql, graph, Date.now(), f.sessionHolds).size,
+    );
+  expect(revoked()).toBe(0);
+  f.unshare();
+  expect(revoked()).toBe(1);
+});
+
+scenario("opening a Session and then upgrading the app keeps it open", async (f) => {
+  const app = (activeRelease: string) =>
+    putCard(
+      f.sql,
+      card("tool", {
+        roomId: "garden",
+        placeId: "box",
+        capabilities: {
+          workload: { driver: "compose", deploy: { activeRelease } },
+          actions: { check: { title: "Check", level: "control", run: ["npm", "test"], service: "web" } },
+        },
+      }),
+    );
+  app("v1");
+  const call = () => f.op("bot", "action.run", { cardId: "tool", action: "check", key: f.thumbprint });
+  const asked = await call();
+  await both(f, asked.askId);
+  const opened = await call();
+  expect(opened).toMatchObject({ ok: true, data: { kind: "session" } });
+  expect(await f.opens(opened.data)).toMatchObject({ ok: true });
+  f.report(opened.data.jobId, { kind: "start" });
+  app("v2");
+  const revoked = () =>
+    currentProjection(f.sql)!.compileOffline(
+      (graph) => revokedJobs(f.sql, graph, Date.now(), f.sessionHolds).size,
+    );
+  expect(revoked()).toBe(0);
+  f.unshare();
+  expect(revoked()).toBe(1);
+});

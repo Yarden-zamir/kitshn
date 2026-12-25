@@ -185,6 +185,20 @@ export const visibleText = (text: string): string =>
       ).join(""),
   );
 
+/**
+ * A command as a person reads it: each argument apart, in quotes where it is more than a plain word. A line break shows
+ * as `↵` at the end of its line, so nobody takes a new line for a new command.
+ */
+export const commandLines = (argv: readonly string[]): readonly string[] =>
+  argv
+    .map((arg) => {
+      if (PLAIN_WORD.test(arg)) return arg;
+      const quoted = arg.replace(/[\\"]/g, "\\$&").replaceAll("↵", "\\u21b5").replaceAll("\t", "\\t");
+      return `"${quoted.split("\n").map(visibleText).join("↵\n")}"`;
+    })
+    .join(" ")
+    .split("\n");
+
 /** One value as the approver reads it: a list as words, a plain word bare, any other text quoted. */
 export function showValue(value: unknown): string {
   if (value === null || value === undefined) return NONE;

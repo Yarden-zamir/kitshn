@@ -15,7 +15,7 @@ import {
   type MemberId,
 } from "@kitshn/core/client";
 import { readFileSync } from "node:fs";
-import { execOpNames, JOB_KINDS, JOB_STATES, opNames } from "@kitshn/core";
+import { execOpNames, JOB_KINDS, JOB_STATES, jobExecution, opNames } from "@kitshn/core";
 import {
   CHANGE_WORDS,
   type HistoryAskItem,
@@ -24,6 +24,7 @@ import {
   type HistoryJobItem,
 } from "@kitshn/core/history";
 import { describe, expect, it } from "vitest";
+import { statusTag } from "../panels/history.ts";
 import { demoGraph } from "../rooms/demo.ts";
 import { errorLineOf, foldEqual, plainText, sentenceOf } from "./activity.ts";
 import { liveApps, siteRecoveryCommand } from "./releases.ts";
@@ -37,7 +38,10 @@ const demo = (): { input: GraphInput; graph: Graph } => {
   return { input, graph: buildGraph(input) };
 };
 
-const job = (over: Partial<JobView> & Pick<JobView, "kind" | "state">): HistoryJobItem => {
+const job = (
+  over: Partial<JobView> & Pick<JobView, "kind" | "state">,
+  progress: object | null = null,
+): HistoryJobItem => {
   const view = {
     jobId: "job-1",
     cardId: C("riffle"),
@@ -59,7 +63,7 @@ const job = (over: Partial<JobView> & Pick<JobView, "kind" | "state">): HistoryJ
     actorName: "you",
     cardId: view.cardId,
     roomId: null,
-    job: { ...view, progress: null },
+    job: { ...view, execution: jobExecution({ ...view, id: view.jobId, progress }), progress: null },
   };
 };
 
@@ -79,6 +83,12 @@ const change = (over: Partial<HistoryChangeItem>): HistoryChangeItem => ({
   undoable: true,
   linkedAsk: null,
   ...over,
+});
+
+it("never says that a Job runs when its machine gave no answer", () => {
+  const lost = job({ kind: "exec.run", state: "queued", endedAt: null }, { unconfirmed: true });
+  expect(statusTag(lost)).toEqual({ text: "NOT CONFIRMED", tone: "warning" });
+  expect(statusTag(job({ kind: "exec.run", state: "queued", endedAt: null }))?.text).toBe("QUEUED");
 });
 
 describe("responsibilityFor", () => {
@@ -341,4 +351,16 @@ describe("liveApps", () => {
     });
     expect(riffleOf(liveApps(steady(), [ask()], {}))).toMatchObject({ off: { label: "Waits for approval" } });
   });
+});
+
+it("Activity does not describe an unconfirmed start as Running", () => {
+  const item = job({ kind: "exec.run", state: "queued", summary: "df" });
+  const execution = jobExecution({
+    ...item.job,
+    id: item.job.jobId,
+    progress: { unconfirmed: true },
+  });
+  expect(execution.state).toBe("unconfirmed");
+  const view = { ...item, job: { ...item.job, execution } };
+  expect(sentenceOf(view, demo().graph).pill?.text).toMatch(/not confirmed/i);
 });

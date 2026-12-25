@@ -2,6 +2,7 @@
 // machine and fits any card. Headers and body may hold `{secret:KEY}` and `{value:KEY}` of the card, which kitshn reads
 // at each run as the Member who runs it (the caller, or `grantedBy` for a scheduled or webhook run) and never logs:
 // every error text loses the values of those keys and of the query first. kitshn follows no redirect and reads at most 64 KB of the answer.
+import type { Holds } from "./passes.ts";
 import {
   addressText,
   cardTarget,
@@ -38,6 +39,8 @@ export interface HttpActionRuntime {
   /** One key of a card as `memberId` reads it (`secrets.read` or `values.read`). Throws when it cannot. */
   readonly readKey: (memberId: MemberId, cardId: CardId, ref: KeyRef, preview: boolean) => Promise<string>;
   readonly reserved: () => ReservedTargets;
+  /** Whether a used request of combined approvals still holds. */
+  readonly holds: () => Promise<Holds>;
   /** The `fetch` of the Worker; tests pass their own. */
   readonly fetch?: typeof fetch;
 }

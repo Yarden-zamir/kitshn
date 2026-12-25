@@ -158,8 +158,11 @@ import { machineZoneRefusal, pauseModeOf } from "./op.ts";
 import { COMPOSE_BUNDLE_OP } from "./starts.ts";
 import {
   dropRevokedGates,
+  OWN_SHARES,
+  type Basis,
   preparePass,
   revokedJobs,
+  type Holds,
   sessionUrls,
   storePass,
   type RedeemResult,
@@ -682,6 +685,8 @@ interface PendingCall {
 
 /** What the bridge asks of the Durable Object for Sessions (section 3). */
 export interface SessionHooks {
+  /** Whether a used request of combined approvals still holds (`Holds`). Missing: this kitshn has none. */
+  readonly holds?: Holds;
   /** `session-redeem` (passes.ts `redeemPass`). */
   readonly redeem: (
     placeId: CardId,
@@ -748,6 +753,7 @@ export class ConnectBridge {
   readonly machineAccess: MachineAccess | undefined;
   private accessGraph: Graph | undefined;
 
+  private readonly holds: Holds = (id, at) => this.sessions.holds?.(id, at) ?? false;
   constructor(
     private readonly ctx: DurableObjectState,
     private readonly config: ConnectConfig,
@@ -1417,7 +1423,8 @@ export class ConnectBridge {
           if (pending.projectionRevision !== projection?.revision) return;
           settleCapabilitySync(sql, pending.dispatch);
           if (pending.revoked.length > 0) {
-            const drop = (index: Graph) => dropRevokedGates(sql, index, Date.now(), pending.revoked);
+            const drop = (index: Graph) =>
+              dropRevokedGates(sql, index, Date.now(), pending.revoked, this.holds);
             if (projection) projection.compileOffline(drop);
             else drop(graph());
           }
@@ -1849,8 +1856,8 @@ export class ConnectBridge {
     const revoked = lockdown
       ? new Map<CardId, JobId[]>()
       : projection
-        ? projection.compileOffline((index) => revokedJobs(sql, index, now))
-        : revokedJobs(sql, graph, now);
+        ? projection.compileOffline((index) => revokedJobs(sql, index, now, this.holds))
+        : revokedJobs(sql, graph, now, this.holds);
     for (const socket of this.ctx.getWebSockets(placeId === undefined ? DAEMON_TAG : placeTag(placeId))) {
       const attachment = attachmentOf(socket);
       if (attachment?.phase !== "v3" || socket.readyState !== WebSocket.OPEN) continue;
@@ -1985,8 +1992,8 @@ export class ConnectBridge {
     const projection = delivery === "identity" ? currentProjection(sql, true) : undefined;
     const revokedAt = (at: number) =>
       projection
-        ? projection.compileOffline((index) => revokedJobs(sql, index, at))
-        : revokedJobs(sql, graph, at);
+        ? projection.compileOffline((index) => revokedJobs(sql, index, at, this.holds))
+        : revokedJobs(sql, graph, at, this.holds);
     if (projection) graph = projection.facts;
     const block = 1_000_000;
     let revision = (attachment.revision ?? 0) + 1;
@@ -2553,7 +2560,7 @@ export class ConnectBridge {
                 : this.sessionOp(placeId, cardId, name, rawInput, {
                     memberId: context.caller.memberId,
                     machineClient: context.caller.machineClient,
-                    ...(context.caller.approvalId ? { approvalId: context.caller.approvalId } : {}),
+                    ...(context.caller.basis ? { basis: context.caller.basis } : {}),
                     preview: context.caller.preview,
                     passkey: context.caller.passkey ?? false,
                     requirements: [
@@ -2594,7 +2601,7 @@ export class ConnectBridge {
       readonly spec: JobSpec;
       /** The kind of its Job: `session` for a plugin op, `deploy` for `deploy.start`. */
       readonly jobKind?: Extract<JobKind, "session" | "deploy">;
-      readonly approvalId?: import("@kitshn/core").AskId;
+      readonly basis?: Basis;
       /** A deploy that started: whether it goes on with the approval that it used up. */
       readonly approved?: boolean;
       readonly commandId?: string;
@@ -2652,7 +2659,7 @@ export class ConnectBridge {
           op: name,
           keyThumbprint: key,
           machineClient: call.machineClient,
-          ...(call.approvalId ? { approvalId: call.approvalId } : {}),
+          basis: call.basis ?? OWN_SHARES,
           context: {
             caller: call.memberId,
             requirements: call.requirements,

@@ -8,6 +8,8 @@ import {
   leavesOf,
   targetKey,
   type Requirement,
+  jobExecution,
+  isJsonObject,
   type AskId,
   type CardId,
   type Graph,
@@ -18,7 +20,7 @@ import {
   type RequestView,
 } from "@kitshn/core";
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
-import { identityEnabled } from "../db/store.ts";
+import { getJob, identityEnabled } from "../db/store.ts";
 import { Refused, type Sessions } from "../identity/session.ts";
 import { ASK_TTL_MS, COMPARES_MAP, askUrl, fingerprint, repoRunOf } from "./asks.ts";
 import type { Command } from "./commands.ts";
@@ -40,6 +42,7 @@ import { askNames, heardNow, targetText } from "./ask-names.ts";
 import { heardAs, versionChanged } from "./ask-state.ts";
 import { siteState } from "./release-store.ts";
 import { newerRun } from "./first-deploy.ts";
+import type { Basis } from "./passes.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { hasStart } from "./starts.ts";
 import { endRestart, oweRestart, restartOf, runState, type Run } from "./run-restarts.ts";
@@ -276,6 +279,8 @@ export type SeveralCall = Describing & {
   readonly reads?: (() => { readonly revision: string; readonly sources: string }) | undefined;
   /** Only the person who calls is asked, to verify: `Projection.window`. */
   readonly window?: true;
+  /** The call that its one approval starts by itself. Several approvals start nothing: the caller sends it again. */
+  readonly run?: object | undefined;
   /** The app of a deploy. */
   readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
 };
@@ -345,6 +350,8 @@ export function gateSeveral(
     },
     ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),
     ...(call.window ? { window: call.window } : {}),
+    // Only for a command: its page cannot say what it is for.
+    ...(call.command && caller.ask?.intent ? { intent: caller.ask.intent } : {}),
   });
   const projection = project();
   // Another version can go live between two calls with one ID, so a deploy is known by its plan only.
@@ -404,6 +411,7 @@ export function gateSeveral(
     canonicalJson(spec.requirements) === canonicalJson(call.requirements) &&
     spec.sources === reads?.sources &&
     // The run compares such a change of the map with what it really did.
+    canonicalJson(spec.command ?? null) === canonicalJson(projection.review.spec.command ?? null) &&
     (COMPARES_MAP.has(op) || saysOnPage(spec) === saysOnPage(projection.review.spec));
   if (!same) return again();
   if (state === "pending")
@@ -474,8 +482,8 @@ export function deployRequests(hooks: OperationHooks) {
         )
         .toArray()[0]?.place,
     /** Whether a call that runs on this request, such as a deploy that started, may still go on. */
-    holds: (id: string, goesOnPaused = false) =>
-      requestMaintenance(sessions, operationKernel({ ...hooks, goesOnPaused })).holds(id),
+    holds: (id: string, at = sessions.now(), goesOnPaused = false) =>
+      requestMaintenance(sessions, operationKernel({ ...hooks, goesOnPaused })).holds(id, at),
     confirm: (id: string) => requests().confirm(id),
   };
 }
@@ -511,6 +519,57 @@ export function requestNames(sql: SqlStorage, reader: MemberId, now: number) {
       .map((key) => targetText(names, key))
       .join(", "),
   });
+}
+
+/** Both ways, so the page finds the end of the Job, and the end finds the page. */
+export function linkJob(sql: SqlStorage, basis: Basis, job: string) {
+  if (basis.kind !== "request") return;
+  const set = (table: string, column: string, path: string, value: string, id: string) =>
+    sql.exec(
+      `UPDATE ${table} SET ${column}=json_set(coalesce(${column},'{}'),?,?) WHERE ${table === "jobs" ? "id" : "parent"}=?`,
+      path,
+      value,
+      id,
+    );
+  set("request_operation_refs", "projection", "$.job", job, basis.id);
+  set("jobs", "progress", "$.request", basis.id, job);
+}
+
+function howItRan(sql: SqlStorage, id: string): NonNullable<RequestView["ran"]> | null {
+  const job = getJob(sql, id);
+  if (!job) return null;
+  const { state } = jobExecution(job);
+  const progress: Readonly<Record<string, unknown>> = isJsonObject(job.progress) ? job.progress : {};
+  switch (state) {
+    case "succeeded":
+      return "well";
+    case "lost":
+      return progress["unconfirmed"] ? "unsure" : "lost";
+    case "unconfirmed":
+      return "unsure";
+    case "failed":
+      return job.exitCode === null && job.signal === null ? "refused" : "badly";
+    case "canceled":
+      return progress["stopped"] || progress["sessions"] ? "stopped" : "unused";
+    case "queued":
+      return sql.exec("SELECT 1 FROM passes WHERE job_id=? AND used_nonce IS NULL", id).toArray().length > 0
+        ? "waits"
+        : "starts";
+    default:
+      return "runs";
+  }
+}
+
+/** The command of a request as its page shows it, why the caller asks, and how it ended. */
+export function requestCommand(sql: SqlStorage, id: string): Pick<RequestView, "command" | "intent" | "ran"> {
+  const stored = operationReference(sql, id);
+  const { covers: _, ...command } = stored?.review.spec.command ?? { covers: "" };
+  const ran = stored?.job ? howItRan(sql, stored.job) : null;
+  return {
+    ...("argv" in command ? { command } : {}),
+    ...(stored?.intent ? { intent: stored.intent } : {}),
+    ...(ran ? { ran } : {}),
+  };
 }
 
 /** What becomes of the workflow run that waits for this request, for whoever reads it. */

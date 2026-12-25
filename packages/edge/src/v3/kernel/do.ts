@@ -811,15 +811,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** Made with the plugins, before any machine connects. */
   private release: ReturnType<typeof releasePlugin> | undefined;
 
-  /** null while combined approvals are off, or no share needs them. */
-  private combined() {
-    const runtime = requiresPolicyReader(this.ctx.storage.sql) ? this.identityRuntime() : null;
+  /** null while combined approvals are off, or no share needs them (`any`: also then). */
+  private combined(any?: "any") {
+    const runtime = any || requiresPolicyReader(this.ctx.storage.sql) ? this.identityRuntime() : null;
     const policy = runtime?.bindings.runtime;
     return runtime && policy?.enabled() ? { runtime, hooks: operations(runtime.sessions, policy) } : null;
   }
   /** Combined approvals for a deploy, whoever starts it. */
-  private deployRequests(): DeployRequests | null {
-    const combined = this.combined();
+  private deployRequests(any?: "any"): DeployRequests | null {
+    const combined = this.combined(any);
     if (!combined) return null;
     const { runtime, hooks } = combined;
     const requests = deployRequests(hooks);
@@ -1863,6 +1863,42 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return JSON.parse(text) as StoredCa;
   }
 
+  /** Whether what runs on a used request may go on. Null requests: combined approvals are off, so nothing does. */
+  private async requestHolds() {
+    const requests = this.deployRequests("any");
+    await requests?.prepare();
+    return (id: string, at: number) => requests?.holds(id, at) === true;
+  }
+
+  /** The requests whose check failed: kitshn prepares it, or did and asks once more. One that works leaves. */
+  private readonly holdsFailed = new Map<string, "prepares" | "prepared">();
+  /**
+   * The check of an open Session, in one turn. After a restart nothing may be prepared yet. Then a Session stays open
+   * while kitshn prepares, for half a minute at most, and one more check decides. An error after that counts as no.
+   */
+  private sessionHolds(id: string, at: number): boolean {
+    try {
+      const holds = this.deployRequests("any")?.holds(id, at) === true;
+      this.holdsFailed.delete(id);
+      return holds;
+    } catch (error) {
+      console.error("v3 request of a Session not checked", error);
+      if (!this.holdsFailed.has(id)) {
+        this.holdsFailed.set(id, "prepares");
+        const prepared = this.deployRequests("any")?.prepare() ?? Promise.resolve();
+        this.ctx.waitUntil(
+          Promise.race([prepared, new Promise((resolve) => setTimeout(resolve, 30_000))])
+            .catch(() => undefined)
+            .then(() => {
+              this.holdsFailed.set(id, "prepared");
+              this.pushGrants();
+            }),
+        );
+      }
+      return this.holdsFailed.get(id) === "prepares";
+    }
+  }
+
   /**
    * The values of the stores that a process gets (`--secrets`), through `secrets.inject` as the caller, so the preview
    * rules of the stores apply. The one rule ran on the call already.
@@ -2094,6 +2130,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       update: (placeId) => bridge.update(placeId, Date.now()),
       closeForUpdate: (placeId, jobIds) => bridge.closeForUpdate(placeId, jobIds),
       inject: (caller, stores) => this.injectStores(caller, stores),
+      holds: () => this.requestHolds(),
       sshCertificate:
         this.secretsKey() === null
           ? null
@@ -3268,7 +3305,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return bridge.sessionOp(placeId, cardId, loginOp, input, {
           memberId: caller.memberId,
           machineClient: caller.machineClient,
-          ...(caller.approvalId ? { approvalId: caller.approvalId } : {}),
+          ...(caller.basis ? { basis: caller.basis } : {}),
           preview: caller.preview,
           passkey: true,
           requirements: [{ ...cardTarget(cardId), level: "control", op: "accounts.login" }],
@@ -3443,6 +3480,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                     Date.now(),
                     {
                       inject: (caller, stores) => this.injectStores(caller, stores),
+                      holds: () => this.requestHolds(),
                       goesOn: async (job, { start: approved, passkey }) => {
                         const { sql } = this.ctx.storage;
                         const requests = this.deployRequests();
@@ -3460,6 +3498,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                     },
                     protocol,
                   ),
+                holds: (id, at) => this.sessionHolds(id, at),
                 sshCaPublicKey: async () => {
                   const ca = await this.sshCa();
                   return ca === null ? null : caPublicLine(ca);
@@ -4324,6 +4363,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return {
       readKey: (memberId, cardId, ref, preview) => this.readKey(memberId, cardId, ref, preview),
       reserved: () => this.reservedTargets(),
+      holds: () => this.requestHolds(),
     };
   }
 
@@ -6408,7 +6448,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       registry,
       off: this.offOnce,
       turns: this.turns,
-      combined: () => this.deployRequests(),
+      combined: (any) => this.deployRequests(any),
       body,
       publish: (events) => this.publish(events),
       machineStatus: (placeId) => this.machineStatus(placeId),
@@ -6543,6 +6583,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     for (const { event } of broadcasts) {
       if (event.type !== "job.updated") continue;
+      const asked = event.kind === "exec.run" || event.kind === "action";
+      const progress =
+        asked && store.identityEnabled(this.ctx.storage.sql)
+          ? store.getJob(this.ctx.storage.sql, event.jobId)?.progress
+          : null;
+      // The page of the request that started it says how it goes.
+      if (isRecord(progress) && progress["request"]) invalidate(this.ctx, this.identityRuntime());
       if ((ACTIVE_JOB_STATES as readonly string[]).includes(event.state)) continue;
       // A run of an event pushes once, at the end of its delivery.
       const quiet = this.actionJobEnded(event.jobId) || runOfJob(event.jobId) !== null;

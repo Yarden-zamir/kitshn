@@ -35,6 +35,10 @@ export type Projection = {
   window?: true;
   /** Which stored values a read got: their version, and a digest of their sources (`OpBase.readsValues`). */
   values?: string;
+  /** Why the caller asks, in its own words. */
+  intent?: string;
+  /** The Job that the request started. */
+  job?: string;
 };
 export const isDeploy = (name: string) => deployOperations.some((op) => op === name);
 /** Sharing and the verification settings have a review of their own. This kernel keeps every other request. */
