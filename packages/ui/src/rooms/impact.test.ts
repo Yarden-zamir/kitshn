@@ -87,6 +87,17 @@ describe("gates of the one rule for the viewer", () => {
     });
   });
 
+  it("names everybody who has to approve", () => {
+    const g = graph();
+    const options = {
+      approvers: { "w-games-you": { members: ["dana", "claude-laptop"] as MemberId[], more: 1 } },
+    };
+    expect(moveGate(g, you, [card(g, "riffle")], room("games"), NOW, options)).toMatchObject({
+      several: true,
+      reason: expect.stringMatching(/^Asks dana, .*, and one more via/),
+    });
+  });
+
   it("allows a move that full Wires cover, and takes the worst gate of a batch", () => {
     const g = graph();
     expect(moveGate(g, you, [card(g, "riffle")], room("sites"), NOW).kind).toBe("allow");

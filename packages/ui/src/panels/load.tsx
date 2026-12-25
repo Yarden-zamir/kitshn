@@ -1,6 +1,7 @@
 // One async read of a panel: its state, a reload, and the view of the loading and failed states as text (no spinner).
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
-import { BACKGROUND, isLocked, onUnlock, UNLOCK, type ReadCall } from "../lib/plugin-op.ts";
+import { useAskedRead, type Asked } from "../lib/asked-read.ts";
+import { BACKGROUND, isLocked, onUnlock, PluginOpRefused, UNLOCK, type ReadCall } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 
@@ -8,7 +9,13 @@ export type Load<T> =
   | { readonly status: "loading" }
   | { readonly status: "ready"; readonly data: T }
   /** `locked`: the read needs a passkey, and only a person may start that (`unlock`). */
-  | { readonly status: "failed"; readonly message: string; readonly locked: boolean };
+  | {
+      readonly status: "failed";
+      readonly message: string;
+      readonly locked: boolean;
+      /** It needs an approval, and only a person may ask for that (`ask`). */
+      readonly asks?: boolean;
+    };
 
 export const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -95,7 +102,13 @@ export function useLoad<T>(
         if (current()) setState({ status: "ready", data });
       } catch (error) {
         refusal = messageOf(error);
-        if (current()) setState({ status: "failed", message: refusal, locked: isLocked(error) });
+        if (current())
+          setState({
+            status: "failed",
+            message: refusal,
+            locked: isLocked(error),
+            asks: needsApproval(error),
+          });
       }
       // The page may read again while the prompt waits: the person still learns how it ended.
       if (person || (current() && refusal === null)) setWhy(refusal);
@@ -111,7 +124,64 @@ export function useLoad<T>(
     asked.current = true;
     reload();
   };
-  return { state, reload, unlock, locked, why };
+  const request = useAskedRead();
+  return {
+    state,
+    reload,
+    unlock,
+    locked,
+    why,
+    asked: request.asked,
+    asks: state.status === "failed" && state.asks === true,
+    ask: () =>
+      request.ask(
+        read,
+        (data) => setState({ status: "ready", data }),
+        (error) => setWhy(messageOf(error)),
+      ),
+  };
+}
+
+const needsApproval = (error: unknown) => error instanceof PluginOpRefused && error.code === "approval";
+
+/** What stands in for what an approval shows. `who`: the people who approve. */
+export function NeedsApproval({
+  what,
+  who,
+  asked,
+  onAsk,
+  why = null,
+  disabled = false,
+}: {
+  readonly what: string;
+  readonly who: string | undefined;
+  readonly asked: Asked;
+  readonly onAsk: () => void;
+  readonly why?: string | null;
+  readonly disabled?: boolean;
+}) {
+  const waits = asked.at === "waits";
+  return (
+    <div className="panel-note panel-locked" role="status">
+      <Tag tone={waits ? "info" : "warning"}>{waits ? "Waiting" : "Needs approval"}</Tag>
+      <span className="grow">
+        {waits
+          ? asked.text
+          : `${what.charAt(0).toUpperCase()}${what.slice(1)}. ${who ? `${who} ${/ and /.test(who) ? "approve" : "approves"}.` : ""}`}
+      </span>
+      {waits && (
+        <a className="btn sm" href={asked.link} target="_blank" rel="noreferrer">
+          See the request
+        </a>
+      )}
+      {(!waits || asked.byHand) && (
+        <Button size="sm" disabled={disabled || asked.at === "asking"} onClick={onAsk}>
+          {waits ? "Show" : "Ask"}
+        </Button>
+      )}
+      {!waits && why !== null && <p className="panel-locked-why">{why}</p>}
+    </div>
+  );
 }
 
 /** What stands in for data that needs a passkey. `why`: why the last Unlock failed. */
@@ -136,6 +206,27 @@ export function Locked({
   );
 }
 
+type Waits = Pick<ReturnType<typeof useLoad>, "asks" | "asked" | "ask" | "locked" | "unlock" | "why">;
+interface BlockedProps {
+  readonly load: Waits;
+  /** For the text, such as `the keys of this card`. */
+  readonly what: string;
+  /** The people who approve, where the map knows them. */
+  readonly who?: string | undefined;
+}
+/** The line with Ask, for a read that needs an approval. Nothing for any other. */
+export const AskLine = ({ load, what, who }: BlockedProps) =>
+  load.asks ? (
+    <NeedsApproval what={what} who={who} asked={load.asked} onAsk={load.ask} why={load.why} />
+  ) : null;
+/** What stands in for a read that a person has to start: with an approval, or with their passkey. */
+export const Blocked = (props: BlockedProps) =>
+  props.load.locked ? (
+    <Locked what={props.what} onUnlock={props.load.unlock} why={props.load.why} />
+  ) : (
+    <AskLine {...props} />
+  );
+
 /** The loading and failed text of a read, or `children` with its data. */
 export function Loaded<T>({
   state,
@@ -143,9 +234,12 @@ export function Loaded<T>({
   onRetry,
   onUnlock,
   why = null,
+  load,
   children,
 }: {
   readonly state: Load<T>;
+  /** The read, where it can need an approval. */
+  readonly load?: Waits;
   /** For the text, such as `the History`. */
   readonly what: string;
   readonly onRetry: () => void;
@@ -155,6 +249,7 @@ export function Loaded<T>({
   readonly children: (data: T) => ReactNode;
 }) {
   if (state.status === "loading") return <p className="label">Loading {what}…</p>;
+  if (load?.asks) return <AskLine load={load} what={what} />;
   if (state.status === "failed" && state.locked && onUnlock)
     return <Locked what={what} onUnlock={onUnlock} why={why} />;
   if (state.status === "failed")

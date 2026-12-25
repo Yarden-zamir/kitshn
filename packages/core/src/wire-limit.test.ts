@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { mapOperations, deployOperations } from "./commands.ts";
 import { OPERATION_LEVELS } from "./levels.generated.ts";
 import { opPatternCovers } from "./model.ts";
+import { wantWords } from "./op-words.ts";
 import { M } from "./testkit.ts";
 import { COMBINED_LIMIT, NOT_ASKED, notAsked, wireLimit } from "./wire-limit.ts";
 import { ACCESS_WINDOW_MS, type WireRequirement } from "./wire-requirements.ts";
@@ -42,7 +43,7 @@ it("names only what the share covers", () => {
     "going back in time with the data of a Site",
   );
   expect(limit(TWO, { level: "view", ops: null })).toBe(
-    "With these requirements, kitshn refuses this without asking anyone: schedules, events and webhooks; reading logs and data.",
+    "With these requirements, kitshn refuses this without asking anyone: schedules, events and webhooks; reading logs and status, browsing data, and lists of keys.",
   );
 });
 
@@ -74,7 +75,9 @@ it("lists the same kinds and reasons in the guide", () => {
 
 it("shows a kind only when the level is enough for an operation that the share covers", () => {
   expect(limit(TWO, { level: "view", ops: ["jobs.output"] })).toBeNull();
-  expect(limit(TWO, { level: "control", ops: ["jobs.output"] })).toContain("reading logs and data");
+  expect(limit(TWO, { level: "control", ops: ["jobs.output"] })).toContain(
+    "reading logs and status, browsing data, and lists of keys",
+  );
   // Names that only the installation knows.
   expect(limit(TWO, { level: "view", ops: ["action.restart"] })).toBeNull();
   expect(limit(TWO, { level: "control", ops: ["clipboard.other"] })).toContain(
@@ -104,4 +107,12 @@ it("shows the limit for events from the level that each of them needs", () => {
   ] as const)
     expect(limit(TWO, { level, ops: [op] }), op).toContain("schedules, events and webhooks");
   expect(limit(TWO, { level: "view", ops: ["event:place.boot"] })).toBeNull();
+});
+
+it("calls no read a change", () => {
+  const reads = NOT_ASKED.find(({ what }) => what.startsWith("reading"))!.ops.filter(
+    (op) => !op.includes("*"),
+  );
+  for (const op of [...reads, "site.sql", "proxy.list_tokens", "backup.list", "actions.schedules"])
+    expect(wantWords(op, { kind: "card" }), op).not.toBe("change");
 });

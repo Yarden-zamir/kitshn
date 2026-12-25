@@ -280,7 +280,7 @@ import {
 } from "./version-lines.ts";
 import { beginStart, findStart, startHandle, startOf, stillOpen, type StartRow } from "./starts.ts";
 import { digest } from "../identity/session.ts";
-import type { ShownCommand } from "./command-page.ts";
+import { queryPage, type ShownCommand } from "./command-page.ts";
 import {
   cardTitle,
   combinedRequirements,
@@ -613,7 +613,7 @@ export interface AskHint {
 }
 
 /** The refusal of a call with `NO_ASK_HEADER` that would make an Ask. */
-export const NO_ASK_MESSAGE = "Skipped because X-Kitshn-No-Ask is set.";
+export const NO_ASK_MESSAGE = "This needs an approval, and nobody was asked.";
 
 export const NO_ASK_HINT: AskHint = { intent: null, requestedDuration: "once", labels: null, noAsk: false };
 
@@ -1998,7 +1998,7 @@ export function gate(
   if (call.op === "organize.createRoomAndMove" && !organizeApprover(verdict.pending))
     throw new OpFailure("refused", "No approver covers every part of this change.");
   // Before the approval lookup: a call with no Ask allowed must not spend the approval of the real call.
-  if (caller.ask.noAsk) throw new OpFailure("refused", NO_ASK_MESSAGE);
+  if (caller.ask.noAsk) throw new OpFailure("approval", NO_ASK_MESSAGE);
   return askOne(
     storage,
     graph,
@@ -2415,6 +2415,7 @@ async function runPrepared(
             ...(call.op.joins ? { joins: () => call.op.joins!(call.input, caller.memberId) } : {}),
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
+            ...(call.op.query ? { command: queryPage(sql, call.op.query(call.input)) } : {}),
             beforeAsk(asks) {
               call.op.beforeAsk?.(call.input, caller.memberId, asks);
               if (asks && unready) throw unready.error;
@@ -3392,11 +3393,11 @@ export async function gateDeployEnsure(
     newApp = { owner: asked.owner, asked: app.asked, text: app.text };
   }
   if (verdict.verdict === "refuse") throw refusal(sql, graph, memberId, verdict, options.op, options.now);
-  if (options.noAsk && verdict.verdict === "ask") throw new OpFailure("refused", NO_ASK_MESSAGE);
+  if (options.noAsk && verdict.verdict === "ask") throw new OpFailure("approval", NO_ASK_MESSAGE);
   const changed = options.first
     ? changedAnswer(sql, { caller: memberId, op: options.op }, options.first)
     : null;
-  if (options.noAsk && changed) throw new OpFailure("refused", NO_ASK_MESSAGE);
+  if (options.noAsk && changed) throw new OpFailure("approval", NO_ASK_MESSAGE);
   const approval = unusedApproval(sql, { caller: memberId, op: options.op, argsHash: hash }, options.now);
   if (
     approval !== null &&

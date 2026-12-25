@@ -9,7 +9,7 @@ import { capabilityConfig, previewOf } from "@kitshn/core/client";
 import type { StoreConsumers } from "@kitshn/edge/store-env";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { resultNotice } from "../lib/plugin-op.ts";
-import { Locked, useLoad } from "../panels/load.tsx";
+import { Locked, useLoad, AskLine } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
@@ -471,7 +471,10 @@ export function StoreEditor({
 
       {load.status === "loading" && <p className="muted">Loading the keys…</p>}
       {locked && <Locked what="the keys and their readers" onUnlock={locked.unlock} why={locked.why} />}
-      {load.status === "failed" && !load.locked && (
+      <AskLine load={keys} what="the keys" />
+      <AskLine load={readBy} what="the apps that read them" />
+      <AskLine load={health} what="the schedules of its tests" />
+      {load.status === "failed" && !load.locked && !keys.asks && (
         <p className="matrix-alert" role="alert">
           Could not list the keys: {load.message}
         </p>

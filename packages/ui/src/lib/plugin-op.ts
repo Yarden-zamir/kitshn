@@ -33,6 +33,8 @@ const headerJson = (input: unknown) =>
 export type ReadCall = Pick<CallOpOptions, "interactive" | "passkey" | "silent">;
 export const BACKGROUND: ReadCall = { interactive: false };
 export const UNLOCK: ReadCall = { interactive: true, passkey: true };
+/** A person pressed Ask. */
+export const ASK: ReadCall = { interactive: true };
 
 /** Hears each passkey that a person confirmed for an op, so the other locked reads of the page load too. */
 const unlocks = new Set<() => void>();
@@ -69,13 +71,15 @@ export async function callPluginOp(
           headers: { "content-type": "application/octet-stream", [INPUT_HEADER]: headerJson(input) },
           body: bytes,
         };
+  // Whoever looks at a page asks nobody. Only a person who presses a button does.
+  const noAsk = !interactive;
   if (!passkey) {
-    const first = await postOp(name, init, { ...rest, interactive, silent });
+    const first = await postOp(name, init, { ...rest, interactive, silent, noAsk });
     if (!isPasskeyRefusal(first)) return first;
   }
   const prompts = interactive && !silent;
   try {
-    const result = await postOp(name, init, { ...rest, interactive, passkey: true, silent: !prompts });
+    const result = await postOp(name, init, { ...rest, interactive, noAsk, passkey: true, silent: !prompts });
     if (prompts && result.ok) for (const listener of unlocks) listener();
     return result;
   } catch (error) {
@@ -154,10 +158,18 @@ export class PluginOpRefused extends Error {
   readonly locked: boolean;
   /** Why kitshn said no. null: it waits for an approval, or another part of this page refused. */
   readonly code: string | null;
-  constructor(message: string, locked = false, code: string | null = null) {
+  /** The request that it waits for. `combined`: the Inbox of this page follows it. */
+  readonly request: { readonly askId: string; readonly combined: boolean } | null;
+  constructor(
+    message: string,
+    locked = false,
+    code: string | null = null,
+    request: PluginOpRefused["request"] = null,
+  ) {
     super(message);
     this.locked = locked;
     this.code = code;
+    this.request = request;
   }
 }
 export const isLocked = (error: unknown) => error instanceof PluginOpRefused && error.locked;
@@ -192,5 +204,9 @@ export const resultNotice = (result: PluginOpResult): string | null =>
 export function pluginData(result: PluginOpResult): unknown {
   if (result.ok) return result.data;
   const code = "error" in result ? result.error.code : null;
-  throw new PluginOpRefused(refusalText(result), isPasskeyRefusal(result), code);
+  const request =
+    "askId" in result
+      ? { askId: result.askId, combined: "identityRequest" in result && result.identityRequest === true }
+      : null;
+  throw new PluginOpRefused(refusalText(result), isPasskeyRefusal(result), code, request);
 }

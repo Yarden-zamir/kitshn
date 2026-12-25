@@ -8,7 +8,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { OpTransportError, type PluginOpResult } from "../lib/op.ts";
 import { BACKGROUND, resultNotice } from "../lib/plugin-op.ts";
 import { grantOf, type StreamSource } from "../lib/stream.ts";
-import { Locked, messageOf, useLoad, when } from "../panels/load.tsx";
+import { messageOf, useLoad, when, Blocked } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
@@ -184,8 +184,8 @@ export function CardActions(props: CardActionsProps) {
           ))}
         </ul>
       )}
-      {rows.locked && <Locked what="the next runs" onUnlock={rows.unlock} why={rows.why} />}
-      {scheduled && rows.state.status === "failed" && !rows.locked && (
+      <Blocked load={rows} what="the next runs" />
+      {scheduled && rows.state.status === "failed" && !rows.locked && !rows.asks && (
         <p className="muted card-ops-hint">Next runs are hidden: {rows.state.message}</p>
       )}
       {outcome !== null && <OutcomeNote outcome={outcome} />}

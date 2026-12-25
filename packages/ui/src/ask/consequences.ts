@@ -123,10 +123,14 @@ export const exactly = (op: string, text: string, decision: AskDecision): Must =
 
 /** The boxes of a command: what somebody can type into it, the command itself, and where it runs. */
 export function commandMusts(
-  { argv, facts, variables, input, http }: Command,
+  { argv, facts, variables, input, http, query }: Command,
   caller: string,
 ): readonly Must[] {
-  const lines = commandLines(argv);
+  // A query has no arguments to keep apart, so it needs no quotes around it.
+  const lines = query
+    ? argv.join(" ").replaceAll("↵", "\\u21b5").replaceAll("\t", "  ").split("\n").map(visibleText)
+    : commandLines(argv);
+  const many = lines.length > 1 ? `, ${lines.length} lines` : "";
   const [values, they] = variables.length === 1 ? ["its value", "it"] : ["their values", "they"];
   const names = new Intl.ListFormat("en", { type: "conjunction" }).format(variables);
   return [
@@ -151,15 +155,15 @@ export function commandMusts(
       ],
     },
     {
-      title: http ? "The call" : lines.length > 1 ? `The command, ${lines.length} lines` : "The command",
+      title: http ? "The call" : (query ? "The query" : "The command") + many,
       icon: "command",
       tone: "warning",
-      lines: [lines.join("\n")],
+      lines: [lines.join(query ? "↵\n" : "\n")],
       mono: true,
     },
     {
-      title: "Where and with what",
-      icon: "machine",
+      title: query ? "The values in it" : "Where and with what",
+      icon: query ? "sliders" : "machine",
       tone: "plain",
       lines: [
         // Marks around a value keep text that runs from right to left inside of it.

@@ -107,7 +107,7 @@ export interface SitesSource {
     id: string,
     ifVersion: number | string,
   ) => Promise<void>;
-  readonly sql: (cardId: CardId, sql: string) => Promise<QueryResult>;
+  readonly sql: (cardId: CardId, sql: string, opts?: ReadCall) => Promise<QueryResult>;
   readonly uploadStats: (cardId: CardId, call?: ReadCall) => Promise<UploadStats>;
   readonly deliveries: (cardId: CardId, call?: ReadCall) => Promise<readonly HookDelivery[]>;
   readonly replay: (cardId: CardId, deliveryId: string) => Promise<HookDelivery>;
@@ -201,7 +201,7 @@ export const httpSites: SitesSource = {
   async deleteRow(cardId, collection, id, ifVersion) {
     await call("site.rows_mutate", { cardId, collection, action: "delete", id, ifVersion });
   },
-  sql: async (cardId, sql) => decodeQuery(await call("site.sql", { cardId, sql })),
+  sql: async (cardId, sql, opts) => decodeQuery(await call("site.sql", { cardId, sql }, opts)),
   async uploadStats(cardId, opts) {
     const data = await call("site.uploads_stats", { cardId }, opts);
     if (!isRecord(data) || typeof data.count !== "number" || typeof data.totalBytes !== "number")

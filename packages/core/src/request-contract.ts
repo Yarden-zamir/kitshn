@@ -44,6 +44,8 @@ export const CommandShown = Schema.Struct({
   argv: Schema.Array(Schema.String),
   /** kitshn itself makes this HTTP call: `argv` is its method and address. */
   http: Schema.optionalKey(Schema.Literal(true)),
+  /** It is a query on the data of an app: `argv` is its text, and `facts` are the values that go into it. */
+  query: Schema.optionalKey(Schema.Literal(true)),
   /** Where and with what it runs, one row for each. */
   facts: Schema.Array(Schema.Struct({ label: Schema.String, value: Schema.String })),
   /** The names of the variables that the caller sets. Their values never show, but the approval covers them. */

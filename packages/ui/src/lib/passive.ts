@@ -25,11 +25,11 @@ export function canRunPassive(
 }
 
 /**
- * How a metrics panel reads: `open` on open (`canRunPassive`), `load` on Load metrics, or `passkey` on Load metrics
+ * How a metrics panel reads: `open` on open, where a read that needs an approval shows Ask, or `passkey` on Load metrics
  * straight through `/op/passkey/<op>` (K-1723). Going there first matters: the plain `/op` cookie can expire while the
  * passkey one still holds, and then the plain call fails before the passkey retry.
  */
-export type StatsRead = "open" | "load" | "passkey";
+export type StatsRead = "open" | "passkey";
 
 export function statsRead(
   graph: Graph,
@@ -39,8 +39,7 @@ export function statsRead(
   now: number,
 ): StatsRead {
   const verdict = viewVerdict(graph, viewer, cardId, op, now);
-  if (verdict?.verdict === "run") return "open";
   return verdict?.verdict === "refuse" && verdict.reason === "missing" && verdict.passkeyHelps
     ? "passkey"
-    : "load";
+    : "open";
 }

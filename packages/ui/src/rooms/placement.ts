@@ -16,13 +16,16 @@ export const howToReturn = (card: Card) => {
     : "Deploy the app again. This machine was set up again.";
 };
 
-// The Worker also redacts a deployment place the viewer cannot see. Neither
-// that nor a different machine confirms the status at the configured place.
+/** No fault: kitshn knows the place, and the share of this viewer does not show it. */
+export const HIDDEN_PLACE = "Runs on a machine that you do not see";
+
+// Neither a place that the viewer cannot see nor a different machine confirms the status at the configured place.
 export function placementWarning(card: Card, records: PlacementRecords) {
   const record = records && Object.hasOwn(records, card.id) ? records[card.id] : undefined;
   if (record?.missing) return NOT_HERE;
   if (record?.unconfirmed) return "Service activation unconfirmed";
   if (!record?.deployed) return null;
+  if (record.hidden) return HIDDEN_PLACE;
   if (!record.lastDeploy) return "Deployment place unknown";
   return record.lastDeploy === card.placeId ? null : "Place differs from last deployment";
 }

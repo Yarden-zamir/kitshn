@@ -21,6 +21,9 @@ import { migrateV3 } from "../src/v3/db/schema.ts";
 import { putCard, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { NO_ASK_HINT, runOp, type OpOutcome, type PluginRun } from "../src/v3/kernel/op.ts";
+import { readState } from "../src/v3/kernel/state.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { policyMap } from "../src/v3/sharing/map.ts";
 import { onCard, PluginError, type Need, type PluginOp } from "../src/v3/plugins/contract.ts";
 import { createRegistry, type Registry } from "../src/v3/plugins/registry.ts";
 import type { V3Env } from "../src/v3/worker.ts";
@@ -187,6 +190,10 @@ const PLUGIN_ASKS = [
   ),
   "site.block_visitor",
   "site.unblock_visitor",
+  "site.sql",
+  "proxy.list_tokens",
+  "backup.list",
+  "actions.schedules",
 ];
 
 /** Its refusal must not answer "sharing" to a person who just tried to share. */
@@ -269,10 +276,16 @@ const runtime = {
   events: { engine: { subscription: () => null, delivery: () => null, allSubscriptions: () => [] } },
 } as unknown as Pick<PluginRun, "exec" | "stats" | "events">;
 
-const call = (storage: DurableObjectStorage, name: string, input: unknown, who = "sam"): Promise<OpOutcome> =>
+const call = (
+  storage: DurableObjectStorage,
+  name: string,
+  input: unknown,
+  who = "sam",
+  ask = NO_ASK_HINT,
+): Promise<OpOutcome> =>
   runOp(
     storage,
-    { memberId: who as MemberId, plugin: null, preview: false, ask: NO_ASK_HINT, passkey: false },
+    { memberId: who as MemberId, plugin: null, preview: false, ask, passkey: false },
     name,
     input,
     now,
@@ -324,6 +337,39 @@ inside("every operation asks, says why a limited share refuses it, or needs no s
   });
   expect(unexplained).toEqual([]);
   expect(Object.keys(WITHOUT_SHARE).filter((name) => !refusals.has(name))).toEqual([]);
+});
+
+inside("the map names everybody who approves a share, where one name would not be all", async (storage) => {
+  const { sql } = storage;
+  const { share, unshare } = setup(storage);
+  const approvers = () => {
+    const map = policyMap(identitySnapshot(sql), "sam" as MemberId, now);
+    return readState(sql, loadGraph(sql), "sam" as MemberId, now, undefined, map).approvers;
+  };
+  share(TWO);
+  // sam sees the first one, as before. Of the other, not even the ID goes out.
+  expect(approvers()).toEqual({ share: { members: ["jo"], more: 1 } });
+  unshare();
+  share([approval("owner"), verification(600_000, "access-passkey")]);
+  expect(approvers()).toEqual({});
+});
+
+inside("a page that only looks asks nobody, whatever it calls", async (storage) => {
+  const { share } = setup(storage);
+  share([approval("owner")]);
+  const asks = () => storage.sql.exec("SELECT id FROM asks").toArray().length;
+  const look = { ...NO_ASK_HINT, noAsk: true };
+  let needs = 0;
+  for (const name of Object.keys(contracts(storage).all)) {
+    const input = inputs[name as keyof typeof inputs] ?? { cardId: "c1" };
+    const { result } = await call(storage, name, input, "sam", look);
+    expect("askId" in result, name).toBe(false);
+    if (!result.ok && "error" in result && result.error.code === "approval") needs++;
+  }
+  expect(needs).toBeGreaterThan(20);
+  expect(asks()).toBe(0);
+  await call(storage, "backup.list", { cardId: "c1" });
+  expect(asks()).toBe(1);
 });
 
 inside("an ordinary share, no share and the share of somebody else never name the limit", async (storage) => {

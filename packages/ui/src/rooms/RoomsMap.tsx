@@ -105,7 +105,7 @@ import { MoveTo } from "./MoveTo.tsx";
 import { RoomChip } from "./EntityText.tsx";
 import { ImpactBar, type ImpactPreview } from "./Impact.tsx";
 import { MoveHeadline, cardsSubject, memberIcon } from "./MatrixDiff.tsx";
-import { folderMoveDiff, kernelGate, moveDiff, moveGate } from "./impact.ts";
+import { gateOptionsOf, folderMoveDiff, kernelGate, moveDiff, moveGate } from "./impact.ts";
 import { GATE_GLYPH, gateSentence } from "./ActionGate.tsx";
 import {
   CELL_H,
@@ -1571,7 +1571,7 @@ export function RoomsMap(props: RoomsMapProps) {
   }, []);
 
   // --- ops -------------------------------------------------------------------------------------------------
-  const gateOpts = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
+  const gateOpts = gateOptionsOf(snapshot);
 
   const land = (target: Target) => {
     const key = targetKey(target);

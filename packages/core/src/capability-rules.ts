@@ -188,6 +188,8 @@ export interface Placement {
   readonly unconfirmed?: boolean;
   /** Another computer took over the machine, and this app is not on it yet. */
   readonly missing?: boolean;
+  /** It ran on another machine last, which this viewer does not see. */
+  readonly hidden?: boolean;
   readonly busy: boolean;
   readonly deployed: boolean;
 }

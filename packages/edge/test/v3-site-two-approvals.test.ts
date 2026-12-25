@@ -2579,6 +2579,77 @@ describe("settings and Site data under a share that needs two approvals", () => 
     );
   });
 
+  scenario("runs one query once, with all that decides what it finds on its page", async (f) => {
+    const active = { collections: { items: { read: "view", write: "use" } } };
+    expect(await f.op("owner", "site.configure", { cardId, active })).toMatchObject({ ok: true });
+    const row = { cardId, collection: "items", action: "create", id: "one", data: { name: "Pear" } };
+    expect(await f.op("owner", "site.rows_mutate", row)).toMatchObject({ ok: true });
+    const query = {
+      cardId,
+      sql: "SELECT id FROM rows\nWHERE data_json->>'name' = :name;",
+      params: { name: "Pear", n: 1, text: "1", old: false, none: null },
+    };
+    const asked = await f.op("bot", "site.sql", query);
+    const seen = await f.view("jo", asked.askId!);
+    // Alone, so nothing in it can look like the words around it.
+    expect(seen!.command).toEqual({
+      argv: [query.sql],
+      query: true,
+      facts: [
+        { label: "Value name, a text", value: "Pear" },
+        { label: "Value n", value: "1" },
+        { label: "Value text, a text", value: "1" },
+        { label: "Value old", value: "no" },
+        { label: "Value none", value: "empty" },
+      ],
+      variables: [],
+      input: "none",
+    });
+    await both(f, asked.askId);
+    const other = await f.op("bot", "site.sql", { ...query, params: { ...query.params, name: "Plum" } });
+    expect(other).toMatchObject(asks);
+    expect(other.askId).not.toBe(asked.askId);
+    expect(await f.op("bot", "site.sql", query)).toMatchObject({ ok: true, data: { rows: [{ id: "one" }] } });
+    expect((await f.op("bot", "site.sql", query)).askId).not.toBe(asked.askId);
+    const before = f.requests().length;
+    for (const [sql, says] of [
+      ["SELECT nme FROM rows", "no such column: nme"],
+      ["DELETE FROM rows", "SELECT"],
+      ["SELECT id FROM rows WHERE id = :one", "The query uses :one"],
+    ] as const)
+      expect(await f.op("bot", "site.sql", { cardId, sql })).toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining(says) },
+      });
+    expect(f.requests()).toHaveLength(before);
+  });
+
+  for (const [name, on, data] of [
+    ["proxy.list_tokens", "gate", { tokens: [] }],
+    ["backup.list", "app", { points: [] }],
+    ["actions.schedules", "app", { schedules: [] }],
+  ] as const)
+    scenario(`shows one list once: ${name}`, async (f) => {
+      if (on === "gate")
+        putCard(f.sql, card("gate", { roomId: "garden", capabilities: { proxy: { routes: [] } } }));
+      const read = () => f.op("bot", name, { cardId: on });
+      /** As a page that only looks. */
+      const look = async () =>
+        (
+          await f.post("bot", "/op/" + name, JSON.stringify({ cardId: on }), { "x-kitshn-no-ask": "1" })
+        ).json<Answer>();
+      const needs = { ok: false, error: { code: "approval" } };
+      expect(await look()).toMatchObject(needs);
+      expect(f.requests()).toEqual([]);
+      const { askId } = await read();
+      expect(await look()).toMatchObject(needs);
+      await both(f, askId);
+      // Nor does it use up the approvals.
+      expect(await look()).toMatchObject(needs);
+      expect(await read()).toMatchObject({ ok: true, data });
+      expect((await read()).askId).not.toBe(askId);
+    });
+
   scenario("takes one uploaded file, lets a visitor back in, and deletes the files", async (f) => {
     const active = { uploads: { enabled: true, create: "use", read: "view" } };
     expect(await f.op("owner", "site.configure", { cardId, active })).toMatchObject({ ok: true });
@@ -2695,6 +2766,7 @@ describe("settings and Site data under a share that needs two approvals", () => 
       ["site.rows_mutate", { cardId, collection: "x", action: "delete", id: "1" }, "no Active Site"],
       ["site.import", { cardId, snapshot: { version: 1, rows: [] } }, "no Active Site"],
       ["site.block_visitor", { cardId: "lan", visitorId }, "runs on a machine"],
+      ["site.sql", { cardId, sql: "SELECT 1" }, "no Active Site"],
       ["github.link_repo", { cardId: "api", repo: "no name" }, "is not a GitHub owner/name"],
     ] as const) {
       if (name === "github.link_repo") f.share(TWO, { targetId: KITSHN_ROOM_ID });

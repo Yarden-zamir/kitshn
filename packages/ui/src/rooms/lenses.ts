@@ -35,7 +35,7 @@ import { appKindOf } from "./app-ops.ts";
 import { configDriftOf } from "./deployments.ts";
 import { cardFace, placeLabel } from "./face.ts";
 import { CELL_H, CELL_W, HEAD, PAD, cellOrigin, spanPx, type Box, type WindowPlace } from "./grid.ts";
-import { placementWarning, type PlacementRecords } from "./placement.ts";
+import { HIDDEN_PLACE, placementWarning, type PlacementRecords } from "./placement.ts";
 import { effectiveStatus, healthOf } from "./health.ts";
 import { winHeadHeight } from "./FolderWindow.tsx";
 import {
@@ -570,7 +570,8 @@ export function prepareLens(input: LensInput): PreparedLens {
         const host = machinePlace(card);
         const place = host === null ? undefined : graph.cards.get(host);
         const health = healthOf(cardHealth, card.id);
-        const warning = placementWarning(card, input.placements);
+        const found = placementWarning(card, input.placements);
+        const warning = found === HIDDEN_PLACE ? null : found;
         const status = effectiveStatus(cardFace(card).status, health);
         // Stores, repos and zones report no status, so their `unknown` is no warning.
         const reportsStatus = health !== undefined || appKindOf(card) !== null || cardLook(card) === "place";

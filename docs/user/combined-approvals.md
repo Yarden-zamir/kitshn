@@ -17,7 +17,7 @@ A share with one of them works for changes of the map, for deploys, for a new ap
 - Previews: a pull request starts them, and nobody waits there for an answer.
 - Schedules, events and webhooks: they run later, when nobody can answer.
 - New people and machines, and Pause: only an owner decides that.
-- Reading logs and data: no request can show yet what that does.
+- Reading logs and status, browsing data, and lists of keys: no request can show yet what that does.
 - Accounts: no request can show yet what that does.
 - Storing a recipe without a deploy: the approvals of a deploy cover its recipe, and only in the same workflow run.
 - Going back in time with the data of a Site: a person confirms it with a passkey on the spot.

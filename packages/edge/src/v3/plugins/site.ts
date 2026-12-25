@@ -48,6 +48,7 @@ import {
   SLUG_PATTERN,
   STATE_KEY,
   activeConfigOf,
+  queryProblem,
   hasActiveFeatures,
   keyProblem,
   readScope,
@@ -63,6 +64,7 @@ import {
   type RowChange,
   type RuleCaller,
   type SiteRow,
+  type SqlParam,
 } from "@kitshn/core/active-site";
 import {
   CardIdSchema,
@@ -159,6 +161,14 @@ const SnapshotRow = Schema.Struct({
   version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
 });
 
+type Values = Readonly<Record<string, SqlParam>>;
+/** Another value finds other rows, and the text 1 is not the number 1. */
+const valuesOf = (params: Values = {}) =>
+  Object.entries(params).map(([name, value]) => ({
+    name,
+    isText: typeof value === "string",
+    value: value === null ? "empty" : value === true ? "yes" : value === false ? "no" : String(value),
+  }));
 const ROW_ACTIONS = { create: said`adding it`, patch: said`changing it`, delete: said`deleting it` };
 
 export function sitePlugin(config: SiteConfig): Plugin {
@@ -620,10 +630,34 @@ export function sitePlugin(config: SiteConfig): Plugin {
         ask: { text: "run SQL on {card}: {sql}" },
         shows: {
           cardId: TARGET,
-          params: details.names("Params"),
+          params: decides.line((params: Values | undefined) =>
+            valuesOf(params).map(({ name, isText, value }) =>
+              isText ? said`Value ${name}, a text: ${value}` : said`Value ${name}: ${value}`,
+            ),
+          ),
           sql: decides("SQL"),
         },
-        after: READS,
+        after: lost("Whoever asks gets what the query finds at that moment, and nobody can take it back."),
+        query: ({ sql, params }) => ({
+          text: sql,
+          values: valuesOf(params).map(({ name, isText, value }) => ({
+            label: `Value ${name}${isText ? ", a text" : ""}`,
+            value,
+          })),
+        }),
+        beforeAsk({ cardId, sql, params }, _caller, asks) {
+          activeOf(cardId);
+          const problem = asks ? queryProblem({ sql, params: Object.keys(params ?? {}) }) : null;
+          if (problem !== null) throw new PluginError("invalid", problem);
+        },
+        /** The database reads the query, and no row, so a typing mistake uses up no approval. */
+        async ready({ cardId, sql }) {
+          const tried = `SELECT * FROM (${sql.trim().replace(/;$/, "")}) LIMIT 0`;
+          // What is only a little shorter than the limit goes on without this.
+          if (tried.length > MAX_QUERY_SQL_CHARS) return;
+          const result = await backendOf(cardId).runQuery(tried, {});
+          if ("problem" in result) throw new PluginError("invalid", result.problem);
+        },
         async run(context, input) {
           activeOf(input.cardId);
           const params = { ...input.params, [ME_PARAM]: config.principalOf(context.caller.memberId) };

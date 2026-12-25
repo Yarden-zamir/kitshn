@@ -294,3 +294,14 @@ it("shows each hidden character in a row of a command, so a folder cannot look l
   )!.lines;
   expect(rows).toEqual(["\u2068Folder\u2069 · \u2068/srv/\\u202egpj.exe\\u000a/etc\u2069"]);
 });
+
+it("shows a query alone, with its line breaks and every character that hides", () => {
+  const facts = [{ label: "Value name, a text", value: "Pear" }];
+  const argv = ["SELECT 1\nWHERE 'a' = \"b\u200b\" -- Approve once"];
+  const command = { argv, query: true, facts, variables: [], input: "none" } as const;
+  const musts = commandMusts(command, "Kim").filter(({ lines }) => lines.length > 0);
+  expect(musts.map(({ title, lines }) => [title, ...lines])).toEqual([
+    ["The query, 2 lines", "SELECT 1↵\nWHERE 'a' = \"b\\u200b\" -- Approve once"],
+    ["The values in it", "\u2068Value name, a text\u2069 · \u2068Pear\u2069"],
+  ]);
+});

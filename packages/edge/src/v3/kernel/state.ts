@@ -31,8 +31,10 @@ import {
   type Room,
   type Target,
   type Wire,
+  type WireRequirement,
 } from "@kitshn/core";
 import { Schema } from "effect";
+import type { PolicyMap } from "../sharing/map.ts";
 import type { SiteMeta } from "../shared/reads.ts";
 import * as store from "../db/store.ts";
 import { answerableAsks } from "./ask-state.ts";
@@ -72,6 +74,8 @@ export interface V3State {
   /** Each `ui_layout` scope with its body. */
   readonly uiLayout: Readonly<Record<string, store.Json>>;
   readonly pauseMode: PauseMode;
+  /** Who approves a Wire that needs several, as `Wire.asks` names only the first. */
+  readonly approvers?: Readonly<Record<string, Approvers>>;
   readonly pageClosures?: ReturnType<typeof pageStatus>;
   /** The leaf Member of the viewer, so the UI can run the one rule for them before a call. */
   readonly viewer: MemberId;
@@ -323,13 +327,28 @@ export function visibleReleases(
   return Object.fromEntries(summaries);
 }
 
+/** `more`: how many approve besides, whom this viewer does not see. */
+interface Approvers {
+  readonly members: readonly MemberId[];
+  readonly more: number;
+}
+const severalApprovers = (map: PolicyMap, wires: readonly Wire[], shown: ReadonlySet<MemberId>) =>
+  Object.fromEntries(
+    wires.flatMap(({ id }) => {
+      const { requirements = [] } = map.conditions(id) as { requirements?: readonly WireRequirement[] };
+      const all = requirements.flatMap((row) => (row.kind === "approval" ? [row.memberId] : []));
+      const members = all.filter((memberId) => shown.has(memberId));
+      return all.length > 1 ? [[id, { members, more: all.length - members.length }] as const] : [];
+    }),
+  );
+
 export function readState(
   sql: SqlStorage,
   graph: Graph,
   viewer: MemberId,
   now: number,
   liveOf?: (placeId: CardId) => PlaceLive | null,
-  map?: import("../sharing/map.ts").PolicyMap,
+  map?: PolicyMap,
 ): V3State {
   const grants = topRoomGrants(graph, viewer, READ_MAP, now);
   const admin = grants.length > 0;
@@ -400,6 +419,7 @@ export function readState(
         .map((memberId) => ({ setId: member.id, memberId })),
     ),
     wires,
+    ...(map ? { approvers: severalApprovers(map, wires, shown) } : {}),
     uiLayout,
     pauseMode,
     // Who reads the whole map also follows an address whose Card is gone.
@@ -416,7 +436,7 @@ export function readState(
         placement.lastDeploy &&
         placement.lastDeploy !== graph.cards.get(id as CardId)?.placeId &&
         !cards.some((card) => card.id === placement.lastDeploy)
-          ? { ...placement, lastDeploy: null }
+          ? { ...placement, lastDeploy: null, hidden: true }
           : placement,
       ]),
     ),

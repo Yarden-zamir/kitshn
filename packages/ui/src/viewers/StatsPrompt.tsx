@@ -1,4 +1,4 @@
-// The metrics section before its first read, when reading on open would ask for an approval or a passkey.
+// The metrics section before its first read, when reading on open would ask for a passkey.
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import "./stats.css";
@@ -22,7 +22,7 @@ export function StatsPrompt({
         </Button>
       </div>
       <p className="muted">
-        Reading the metrics needs an approval or your passkey, so they load only when you ask.
+        Reading the metrics needs your passkey, so they load only when you press Load metrics.
       </p>
     </section>
   );

@@ -649,6 +649,7 @@ export const attestedGroupId = async (placeId: string, plugin: string, group: st
 const STATUS: Record<OpError["code"], number> = {
   invalid: 400,
   refused: 403,
+  approval: 403,
   passkey: 403,
   k105: 409,
   paused: 423,

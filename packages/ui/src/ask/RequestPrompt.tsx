@@ -298,7 +298,7 @@ function Review(props: RequestPromptProps) {
       }}
       onClose={text ? undefined : onClose}
       title={
-        request.command ? (
+        request.command && !request.command.query ? (
           <CommandTitle command={request.command} on={namesOf(request).target} />
         ) : sent.headline === null ? (
           <RequestTitle request={request} />

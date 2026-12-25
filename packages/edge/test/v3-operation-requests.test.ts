@@ -356,7 +356,7 @@ test("Pause, stale effects, disabled routes and noAsk prevent writes", async ({
   expect(await run("sam")).toMatchObject({ error: { code: "refused" } });
   state.enabled = true;
   expect(await run("sam", {}, { ask: { ...NO_ASK_HINT, noAsk: true } })).toMatchObject({
-    error: { code: "refused" },
+    error: { code: "approval" },
   });
   expect(count("request_parents")).toBe(0);
   const id = pending(await run("sam"));

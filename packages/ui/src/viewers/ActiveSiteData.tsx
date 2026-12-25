@@ -4,7 +4,9 @@
 import { VISITOR_ID, type Card } from "@kitshn/core/client";
 import { useEffect, useRef, useState } from "react";
 import { downloadFile } from "../lib/download.ts";
+import { useAskedRead } from "../lib/asked-read.ts";
 import { BACKGROUND, type ReadCall } from "../lib/plugin-op.ts";
+import { NeedsApproval } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
@@ -445,24 +447,28 @@ function RowsBrowser({
           <span className="mono">{current}</span>
         )}
       </div>
-      <form
-        className="as-row"
-        onSubmit={(event) => {
-          event.preventDefault();
-          load(current, false);
-        }}
-      >
-        <Field
-          label="Filter"
-          className="mono"
-          placeholder="status=open, votes=3"
-          value={filter}
-          onChange={(event) => setFilter(event.currentTarget.value)}
-        />
-        <Button size="sm" type="submit" className="as-row-end">
-          {page === null ? "Load rows" : "Apply"}
-        </Button>
-      </form>
+      {gates.view.several ? (
+        <p className="muted">Each look at the rows would need its own approvals. Ask for one query below.</p>
+      ) : (
+        <form
+          className="as-row"
+          onSubmit={(event) => {
+            event.preventDefault();
+            load(current, false);
+          }}
+        >
+          <Field
+            label="Filter"
+            className="mono"
+            placeholder="status=open, votes=3"
+            value={filter}
+            onChange={(event) => setFilter(event.currentTarget.value)}
+          />
+          <Button size="sm" type="submit" className="as-row-end">
+            {page === null ? "Load rows" : "Apply"}
+          </Button>
+        </form>
+      )}
       {problem !== null && (
         <p className="as-problem" role="alert">
           {problem}
@@ -521,15 +527,15 @@ function SqlConsole({ card, sites, gates }: Pick<ActiveSiteDataProps, "card" | "
   const [sql, setSql] = useState("SELECT collection, count(*) AS rows FROM rows GROUP BY collection");
   useDraftHold(sql);
   const [result, setResult] = useState<QueryResult | { readonly problem: string } | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { asked, ask, reset } = useAskedRead();
   if (gates.control.kind === "deny") return null;
-  const run = () => {
-    setBusy(true);
-    sites
-      .sql(card.id, sql)
-      .then(setResult, (error: unknown) => setResult({ problem: message(error) }))
-      .finally(() => setBusy(false));
-  };
+  const asks = gates.control.kind === "ask" || asked.at === "waits";
+  const run = () =>
+    ask(
+      (call) => sites.sql(card.id, sql, call),
+      setResult,
+      (error) => setResult({ problem: message(error) }),
+    );
   const columns =
     result === null || "problem" in result
       ? []
@@ -542,12 +548,36 @@ function SqlConsole({ card, sites, gates }: Pick<ActiveSiteDataProps, "card" | "
         <span className="grow" />
         <GateTag gate={gates.control} />
       </div>
-      <TextArea label="Query" value={sql} rows={3} onChange={setSql} />
-      <div className="as-row">
-        <Button size="sm" variant="primary" disabled={busy || sql.trim() === ""} onClick={run}>
-          Run
-        </Button>
-      </div>
+      <TextArea
+        label="Query"
+        value={sql}
+        rows={3}
+        onChange={(text) => {
+          // The approvals are for the query as it was.
+          reset();
+          setSql(text);
+        }}
+      />
+      {asks ? (
+        <NeedsApproval
+          what="this query, as you wrote it"
+          who={gates.control.approverName}
+          asked={asked}
+          disabled={sql.trim() === ""}
+          onAsk={run}
+        />
+      ) : (
+        <div className="as-row">
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={asked.at === "asking" || sql.trim() === ""}
+            onClick={run}
+          >
+            Run
+          </Button>
+        </div>
+      )}
       {result !== null && "problem" in result && (
         <p className="as-problem" role="alert">
           {result.problem}

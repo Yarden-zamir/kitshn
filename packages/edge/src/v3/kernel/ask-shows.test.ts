@@ -261,7 +261,6 @@ describe("the page of a request", () => {
         "site.rows_list.where{}.value",
         "site.rows_mutate.data{}.value",
         "site.rows_mutate.patch",
-        "site.sql.params{}.value",
         "site.upload_add.contentType",
         "stores.check.candidate.value",
         "stores.check.env{}.value.default",

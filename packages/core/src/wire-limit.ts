@@ -36,12 +36,12 @@ export const NOT_ASKED: readonly {
     ops: ops("member.* device.* machine.* identity.set copies.* pause.set routes.configure place.update"),
   },
   {
-    what: "reading logs and data",
+    what: "reading logs and status, browsing data, and lists of keys",
     why: NO_PAGE,
     ops: ops(`state.* plugins.list diagnostics.read identity.status place.stats jobs.get jobs.list jobs.output
       compose.stats compose.logs compose.logs_live service.status service.logs cf-app.logs cf-app.logs_live
-      stores.check stores.consumers github.resolve_repo secrets.list secrets.names proxy.list_tokens backup.list actions.schedules deploy.context deploy.recipe_list deploy.recipe_read
-      ssh-agent.identities site.deliveries site.export site.kv_get site.releases site.rows_list site.sql site.time
+      stores.check stores.consumers github.resolve_repo secrets.list secrets.names deploy.context deploy.recipe_list deploy.recipe_read
+      ssh-agent.identities site.deliveries site.export site.kv_get site.releases site.rows_list site.time
       site.upload_read site.uploads_stats site.visitors`),
   },
   {

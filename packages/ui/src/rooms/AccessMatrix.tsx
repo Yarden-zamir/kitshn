@@ -42,7 +42,15 @@ import { resultNotice } from "../lib/plugin-op.ts";
 import { kernelCall, localRefusal, wireSetInput } from "./apply.ts";
 import { MenuPopover, type MenuAnchor, type MenuItem } from "../primitives/Menu.tsx";
 import { GATE_GLYPH, GateTag, gateSentence } from "./ActionGate.tsx";
-import { diffNarrows, diffWidens, kernelGate, worstGate, type Gate, type TierDiff } from "./impact.ts";
+import {
+  gateOptionsOf,
+  diffNarrows,
+  diffWidens,
+  kernelGate,
+  worstGate,
+  type Gate,
+  type TierDiff,
+} from "./impact.ts";
 import {
   cardHoist,
   cardRoom,
@@ -447,7 +455,7 @@ function MatrixBody({
     setSelected(null);
   };
 
-  const gateOpts = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
+  const gateOpts = gateOptionsOf(snapshot);
   const gateOf = (call: Call): Gate => kernelGate(graph, snapshot.viewer, kernelCall(call), now, gateOpts);
   const draggedWire = wireDrag?.moved ? direct.find((wire) => wire.id === wireDrag.wireId) : undefined;
   /** What a drop of the dragged Wire on its hovered tier does: the K-105 refusal, or the gate of the one rule. */

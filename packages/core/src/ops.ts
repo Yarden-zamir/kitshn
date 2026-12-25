@@ -1020,10 +1020,20 @@ export interface OpError {
   readonly unconfirmed?: true;
   /**
    * `offline`: the machine that runs the target card is not connected now. `budget`: kitshn wrote its event rows of
-   * today, and the same call works after midnight UTC.
+   * today, and the same call works after midnight UTC. `approval`: the call needs one and said to ask nobody
+   * (`NO_ASK_HEADER`), so nobody was asked.
    */
   readonly code:
-    "invalid" | "refused" | "passkey" | "not-found" | "k105" | "paused" | "offline" | "budget" | "internal";
+    | "invalid"
+    | "refused"
+    | "passkey"
+    | "not-found"
+    | "k105"
+    | "paused"
+    | "offline"
+    | "budget"
+    | "approval"
+    | "internal";
   readonly message: string;
 }
 

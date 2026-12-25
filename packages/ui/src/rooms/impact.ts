@@ -33,6 +33,7 @@ import {
   type Wire,
   roomTarget,
 } from "@kitshn/core/client";
+import type { Approvers, RoomsSnapshot } from "./source.ts";
 import { kernelCall, publicCalls } from "./apply.ts";
 import { cardFace, memberName } from "./face.ts";
 import { activeMapWire, cardsInside, isConnectedApp } from "./model.ts";
@@ -50,6 +51,8 @@ export interface Gate {
   readonly viaWhoName?: string;
   /** Who answers the Ask. */
   readonly approverName?: string;
+  /** More than one person has to. */
+  readonly several?: boolean;
   /** One sentence: why this gate applies. */
   readonly reason: string;
   /** The word on the gate tag when it is not the word of `kind`: `Paused`. */
@@ -69,7 +72,16 @@ export interface GateOptions {
   readonly requireVisibleWire?: boolean;
   /** Current pause mode (`snapshot.pauseMode`). Pause and lockdown refuse every op that can raise access, and new Asks. */
   readonly pauseMode?: PauseMode;
+  /** Everybody who approves a Wire, where that is more than the one that the graph names. */
+  readonly approvers?: Readonly<Record<string, Approvers>> | undefined;
 }
+export const gateOptionsOf = (
+  snapshot: Pick<RoomsSnapshot, "admin" | "pauseMode" | "approvers">,
+): GateOptions => ({
+  complete: snapshot.admin,
+  pauseMode: snapshot.pauseMode,
+  approvers: snapshot.approvers,
+});
 
 const isPaused = (options?: GateOptions) => options?.pauseMode !== undefined && options.pauseMode !== "off";
 
@@ -139,11 +151,16 @@ export function gateOf(
       graph,
       myGrants(graph, viewer, first.requirement, false, now).find((grant) => grant.asks === approver),
     );
-    const approverName = memberName(graph, approver);
+    const { members, more } = (wire && options?.approvers?.[wire.id]) ?? { members: [approver], more: 0 };
+    const approverName = new Intl.ListFormat("en", { type: "conjunction" }).format([
+      ...members.map((id) => memberName(graph, id)),
+      ...(more === 0 ? [] : [more === 1 ? "one more" : `${more} more`]),
+    ]);
     return {
       kind: "ask",
       ...via(graph, wire),
       approverName,
+      several: members.length + more > 1,
       reason: `Asks ${approverName}${wire ? ` via ${wireText(graph, wire)}` : ""}.`,
     };
   }

@@ -4,6 +4,7 @@
 import { type CardHealth, type CardId, type StatsWindow, memoryText } from "@kitshn/core/client";
 import { useState } from "react";
 import type { StatsRead } from "../lib/passive.ts";
+import { UNLOCK } from "../lib/plugin-op.ts";
 import { Loaded, useLoad } from "../panels/load.tsx";
 import type { StatsSource } from "../panels/source.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -21,13 +22,13 @@ export interface CardStatsProps {
   readonly stats: StatsSource;
   /** The live health of the card from the map, which can be newer than the last read. */
   readonly health: CardHealth | null;
-  /** `open` reads on open; `load` and `passkey` wait for Load metrics (`statsRead`). */
+  /** `passkey` waits for Load metrics. The others read on open, and what needs an approval shows Ask (`statsRead`). */
   readonly read: StatsRead;
 }
 
 export function CardStats(props: CardStatsProps) {
   const [askedFor, setAskedFor] = useState<CardId | null>(null);
-  return props.read === "open" || askedFor === props.cardId ? (
+  return props.read !== "passkey" || askedFor === props.cardId ? (
     <CardStatsRead {...props} />
   ) : (
     <StatsPrompt title={props.title} onLoad={() => setAskedFor(props.cardId)} />
@@ -36,16 +37,12 @@ export function CardStats(props: CardStatsProps) {
 
 function CardStatsRead({ cardId, title, stats, health, read }: CardStatsProps) {
   const [window, setWindow] = useState<StatsWindow>("6h");
-  // Past Load metrics, a click starts each read: the window, Refresh or Load metrics itself.
-  const { state, reload, unlock, why } = useLoad(
-    (call) =>
-      stats.compose(
-        cardId,
-        window,
-        read === "open" ? call : { interactive: true, passkey: read === "passkey" },
-      ),
+  // Past Load metrics, a click starts each read with the passkey: the window, Refresh or Load metrics itself.
+  const load = useLoad(
+    (call) => stats.compose(cardId, window, read === "passkey" ? UNLOCK : call),
     `${cardId} ${window}`,
   );
+  const { state, reload, unlock, why } = load;
   return (
     <section className="stats" aria-label={`Metrics of ${title}`}>
       <div className="stats-bar">
@@ -58,10 +55,11 @@ function CardStatsRead({ cardId, title, stats, health, read }: CardStatsProps) {
       </div>
       <Loaded
         state={state}
+        load={load}
         what="the metrics"
         onRetry={reload}
         onUnlock={unlock}
-        why={read !== "open" && state.status === "failed" ? state.message : why}
+        why={read === "passkey" && state.status === "failed" ? state.message : why}
       >
         {(data) => {
           const { from, to } = windowSpan(window, data.samples);
