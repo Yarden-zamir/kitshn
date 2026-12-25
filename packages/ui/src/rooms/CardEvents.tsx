@@ -8,7 +8,7 @@ import { placeLabel } from "./face.ts";
 import { useState } from "react";
 import type { PluginOpResult } from "../lib/op.ts";
 import { resultNotice } from "../lib/plugin-op.ts";
-import { Locked, messageOf, useLoad, when } from "../panels/load.tsx";
+import { Locked, messageOf, useLoad, when, Blocked } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Tag } from "../primitives/Tag.tsx";
@@ -53,8 +53,7 @@ export function CardEvents(props: CardEventsProps) {
   /** The subscription whose Delete waits for its confirm. */
   const [deleting, setDeleting] = useState<SubscriptionView | null>(null);
   if (loaded.state.status === "loading") return null;
-  if (loaded.locked)
-    return <Locked what="the events of this card" onUnlock={loaded.unlock} why={loaded.why} />;
+  if (loaded.locked || loaded.asks) return <Blocked load={loaded} what="the events of this card" />;
   if (loaded.state.status === "failed")
     return <p className="muted card-ops-hint">Events are hidden: {loaded.state.message}</p>;
   const { subscriptions, deliveries, locked } = cardEvents(graph, card, loaded.state.data);

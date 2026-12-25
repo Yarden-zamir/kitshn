@@ -527,7 +527,7 @@ function SqlConsole({ card, sites, gates }: Pick<ActiveSiteDataProps, "card" | "
   const [sql, setSql] = useState("SELECT collection, count(*) AS rows FROM rows GROUP BY collection");
   useDraftHold(sql);
   const [result, setResult] = useState<QueryResult | { readonly problem: string } | null>(null);
-  const { asked, ask, reset } = useAskedRead("site.sql");
+  const { asked, ask, reset } = useAskedRead();
   if (gates.control.kind === "deny") return null;
   const asks = gates.control.kind === "ask" || asked.at === "waits";
   const run = () =>
@@ -560,7 +560,7 @@ function SqlConsole({ card, sites, gates }: Pick<ActiveSiteDataProps, "card" | "
       />
       {asks ? (
         <NeedsApproval
-          what="This query, as you wrote it."
+          what="this query, as you wrote it"
           who={gates.control.approverName}
           asked={asked}
           disabled={sql.trim() === ""}

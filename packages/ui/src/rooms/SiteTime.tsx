@@ -3,7 +3,7 @@ import type { CardId } from "@kitshn/core/client";
 import { useState, type ReactNode } from "react";
 import { fullTime, plural } from "../lib/format.ts";
 import type { ReadCall } from "../lib/plugin-op.ts";
-import { Locked, messageOf, useLoad, when } from "../panels/load.tsx";
+import { messageOf, useLoad, when, Blocked } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
@@ -32,18 +32,15 @@ type Props = {
 export function SiteTime({ cardId, sites, viewer, liveTick, now }: Props) {
   const [asking, setAsking] = useState<"back" | "undo" | null>(null);
   // The Worker tells open tabs about each step (`liveTick`), so a closed app needs no timer here.
-  const { state, reload, unlock, why } = useLoad(
-    (call: ReadCall) => sites.time(cardId, call),
-    `${viewer}/${cardId}`,
-    liveTick,
-  );
+  const load = useLoad((call: ReadCall) => sites.time(cardId, call), `${viewer}/${cardId}`, liveTick);
+  const { state, reload } = load;
   const last = state.status === "ready" ? state.data.last : null;
   const closed = last !== null && CLOSED[last.state] !== undefined;
 
   if (state.status === "loading") return null;
   if (state.status === "failed")
-    return state.locked ? (
-      <Locked what="the earlier data of this app" onUnlock={unlock} why={why} />
+    return load.locked || load.asks ? (
+      <Blocked load={load} what="the earlier data of this app" />
     ) : (
       <div className="panel-note" role="alert">
         Could not check the earlier data: {state.message}

@@ -7,11 +7,11 @@ import { ASK, PluginOpRefused, type ReadCall } from "./plugin-op.ts";
 export type Asked =
   | { readonly at: "idle" | "asking" }
   /** `byHand`: this page does not hear about the request, so the person looks again. */
-  | { readonly at: "waits"; readonly askId: string; readonly text: string; readonly byHand: boolean };
+  | { readonly at: "waits"; readonly link: string; readonly text: string; readonly byHand: boolean };
 
 const IDLE: Asked = { at: "idle" };
 
-export function useAskedRead(op: string) {
+export function useAskedRead() {
   const [asked, setAsked] = useState<Asked>(IDLE);
   /** Another read of this place took over. */
   const latest = useRef(0);
@@ -34,15 +34,20 @@ export function useAskedRead(op: string) {
       read(ASK).then(
         (data) => over(() => onData(data)),
         (error: unknown) => {
-          const askId = error instanceof PluginOpRefused ? error.askId : null;
-          if (askId === null) return over(() => onProblem(error));
+          const request = error instanceof PluginOpRefused ? error.request : null;
+          if (request === null) return over(() => onProblem(error));
           if (!holds()) return;
+          const { askId, combined } = request;
+          const link = `/ask/${encodeURIComponent(askId)}${combined ? "?request=1" : ""}`;
+          // An ordinary request is in no list that this page follows. There, not to be listed would mean that it ended.
+          const follow = combined ? watch : undefined;
           const waits = (text: string) => {
-            if (holds()) setAsked({ at: "waits", askId, text, byHand: !watch });
+            if (holds()) setAsked({ at: "waits", link, text, byHand: !follow });
           };
-          waits("Waiting for approval.");
-          watch?.(askId, {
-            op,
+          waits(
+            follow ? "Waiting for approval." : "Waiting for approval. Press Show once somebody approved.",
+          );
+          follow?.(askId, {
             retry: null,
             reader: {
               waits,

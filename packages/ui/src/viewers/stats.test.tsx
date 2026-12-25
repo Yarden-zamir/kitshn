@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { DEMO_PREVIEW_LIMITS, demoStats } from "../panels/demo-stats.ts";
 import type { StatsSource } from "../panels/source.ts";
 import { canRunPassive, statsRead } from "../lib/passive.ts";
+import { ASK, BACKGROUND, PluginOpRefused } from "../lib/plugin-op.ts";
 import { demoGraph } from "../rooms/demo.ts";
 import { CardStats } from "./CardStats.tsx";
 import { PlaceStats } from "./PlaceStats.tsx";
@@ -126,7 +127,7 @@ describe("passive metrics", () => {
     expect(canRunPassive(graph, you, C("minecraft"), "compose.stats", now)).toBe(false);
     expect(canRunPassive(graph, you, C("studio"), "place.stats", now)).toBe(false);
     expect(statsRead(graph, you, C("riffle"), "compose.stats", now)).toBe("open");
-    expect(statsRead(graph, you, C("minecraft"), "compose.stats", now)).toBe("load");
+    expect(statsRead(graph, you, C("minecraft"), "compose.stats", now)).toBe("open");
     expect(statsRead(graph, you, C("studio"), "place.stats", now)).toBe("passkey");
   });
 
@@ -149,29 +150,25 @@ describe("passive metrics", () => {
     expect(stats.place).toHaveBeenCalledWith("studio", "6h", { interactive: true, passkey: true });
   });
 
-  it("sends no stats request on open for an asks or passkey Wire, and reads on Load metrics", async () => {
-    const stats = source();
-    render(
-      <>
-        <CardStats cardId={C("minecraft")} title="minecraft" stats={stats} health={null} read="load" />
-        <PlaceStats placeId={C("studio")} name="studio" stats={stats} read="load" />
-      </>,
-    );
-    const card = screen.getByRole("region", { name: "Metrics of minecraft" });
-    expect(card.textContent).toContain("needs an approval or your passkey");
-    expect(stats.compose).not.toHaveBeenCalled();
-    expect(stats.place).not.toHaveBeenCalled();
-    await userEvent.click(within(card).getByRole("button", { name: "Load metrics" }));
-    expect(stats.compose).toHaveBeenCalledWith("minecraft", "6h", { interactive: true, passkey: false });
-    expect(stats.place).not.toHaveBeenCalled();
+  it("only looks on open, shows Ask where that needs an approval, and asks after a tap", async () => {
+    const compose = vi.fn<StatsSource["compose"]>(async (_card, _window, call) => {
+      if (call?.interactive === false) throw new PluginOpRefused("Nobody was asked.", false, "approval");
+      return new Promise(() => {});
+    });
+    const stats = { ...source(), compose };
+    render(<CardStats cardId={C("minecraft")} title="minecraft" stats={stats} health={null} read="open" />);
+    const ask = await screen.findByRole("button", { name: "Ask" });
+    expect(compose.mock.calls).toEqual([["minecraft", "6h", BACKGROUND]]);
+    await userEvent.click(ask);
+    expect(stats.compose).toHaveBeenLastCalledWith("minecraft", "6h", ASK);
   });
 
   it("resets the Load metrics prompt when switching to another card or machine", async () => {
     const stats = source();
     const { rerender } = render(
       <>
-        <CardStats cardId={C("minecraft")} title="minecraft" stats={stats} health={null} read="load" />
-        <PlaceStats placeId={C("studio")} name="studio" stats={stats} read="load" />
+        <CardStats cardId={C("minecraft")} title="minecraft" stats={stats} health={null} read="passkey" />
+        <PlaceStats placeId={C("studio")} name="studio" stats={stats} read="passkey" />
       </>,
     );
     await userEvent.click(
@@ -189,8 +186,8 @@ describe("passive metrics", () => {
 
     rerender(
       <>
-        <CardStats cardId={C("riffle")} title="riffle" stats={stats} health={null} read="load" />
-        <PlaceStats placeId={C("pi")} name="pi" stats={stats} read="load" />
+        <CardStats cardId={C("riffle")} title="riffle" stats={stats} health={null} read="passkey" />
+        <PlaceStats placeId={C("pi")} name="pi" stats={stats} read="passkey" />
       </>,
     );
     expect(

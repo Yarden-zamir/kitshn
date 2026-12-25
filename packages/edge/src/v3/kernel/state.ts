@@ -74,8 +74,8 @@ export interface V3State {
   /** Each `ui_layout` scope with its body. */
   readonly uiLayout: Readonly<Record<string, store.Json>>;
   readonly pauseMode: PauseMode;
-  /** Everybody who approves a Wire that needs several. `Wire.asks` names only the first. */
-  readonly approvers?: Readonly<Record<string, readonly MemberId[]>>;
+  /** Who approves a Wire that needs several, as `Wire.asks` names only the first. */
+  readonly approvers?: Readonly<Record<string, Approvers>>;
   readonly pageClosures?: ReturnType<typeof pageStatus>;
   /** The leaf Member of the viewer, so the UI can run the one rule for them before a call. */
   readonly viewer: MemberId;
@@ -327,12 +327,18 @@ export function visibleReleases(
   return Object.fromEntries(summaries);
 }
 
-const severalApprovers = (map: PolicyMap, wires: readonly Wire[]) =>
+/** `more`: how many approve besides, whom this viewer does not see. */
+interface Approvers {
+  readonly members: readonly MemberId[];
+  readonly more: number;
+}
+const severalApprovers = (map: PolicyMap, wires: readonly Wire[], shown: ReadonlySet<MemberId>) =>
   Object.fromEntries(
     wires.flatMap(({ id }) => {
       const { requirements = [] } = map.conditions(id) as { requirements?: readonly WireRequirement[] };
       const all = requirements.flatMap((row) => (row.kind === "approval" ? [row.memberId] : []));
-      return all.length > 1 ? [[id, all] as const] : [];
+      const members = all.filter((memberId) => shown.has(memberId));
+      return all.length > 1 ? [[id, { members, more: all.length - members.length }] as const] : [];
     }),
   );
 
@@ -413,7 +419,7 @@ export function readState(
         .map((memberId) => ({ setId: member.id, memberId })),
     ),
     wires,
-    ...(map ? { approvers: severalApprovers(map, wires) } : {}),
+    ...(map ? { approvers: severalApprovers(map, wires, shown) } : {}),
     uiLayout,
     pauseMode,
     // Who reads the whole map also follows an address whose Card is gone.

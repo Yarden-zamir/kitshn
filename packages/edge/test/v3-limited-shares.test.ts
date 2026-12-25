@@ -347,7 +347,8 @@ inside("the map names everybody who approves a share, where one name would not b
     return readState(sql, loadGraph(sql), "sam" as MemberId, now, undefined, map).approvers;
   };
   share(TWO);
-  expect(approvers()).toEqual({ share: ["jo", "owner"] });
+  // sam sees the first one, as before. Of the other, not even the ID goes out.
+  expect(approvers()).toEqual({ share: { members: ["jo"], more: 1 } });
   unshare();
   share([approval("owner"), verification(600_000, "access-passkey")]);
   expect(approvers()).toEqual({});

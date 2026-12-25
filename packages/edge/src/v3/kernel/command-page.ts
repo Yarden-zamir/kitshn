@@ -206,3 +206,19 @@ export function httpPage(
     };
   };
 }
+
+/** The page of a query that the caller wrote. */
+export function queryPage(
+  sql: SqlStorage,
+  { text, values }: { readonly text: string; readonly values: Shown["facts"] },
+): () => ShownCommand {
+  const covered = { stores: [], app: null, action: null };
+  return () => ({
+    argv: [text],
+    query: true,
+    facts: values,
+    variables: [],
+    input: "none",
+    covers: { ...covered, digest: digestOf(sql, covered) },
+  });
+}

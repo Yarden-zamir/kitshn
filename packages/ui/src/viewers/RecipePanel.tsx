@@ -5,7 +5,7 @@ import type { CardId, Graph } from "@kitshn/core/client";
 import type { EnvSpec, RecipeSnapshot } from "@kitshn/edge/store-env";
 import { useState, type ReactNode } from "react";
 import { ago } from "../panels/history.ts";
-import { Locked, useLoad } from "../panels/load.tsx";
+import { useLoad, Blocked } from "../panels/load.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { Icon } from "../primitives/Icons.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
@@ -33,14 +33,15 @@ export interface RecipePanelProps {
 }
 
 export function RecipePanel({ cardId, recipes, graph, nav, now = Date.now() }: RecipePanelProps) {
-  const { state, locked, unlock, why } = useLoad((call) => recipes.read({ cardId }, call), cardId);
+  const load = useLoad((call) => recipes.read({ cardId }, call), cardId);
+  const { state } = load;
   const [appKey, setAppKey] = useState<string | null>(null);
   const [view, setView] = useState<"summary" | "json">("summary");
   const [diff, setDiff] = useState(true);
   const [onlyChanges, setOnlyChanges] = useState(false);
 
   if (state.status === "loading") return <p className="muted">Reading the stored recipe…</p>;
-  if (locked) return <Locked what="the stored recipe" onUnlock={unlock} why={why} />;
+  if (load.locked || load.asks) return <Blocked load={load} what="the stored recipe" />;
   if (state.status === "failed")
     return (
       <p className="matrix-alert" role="alert">

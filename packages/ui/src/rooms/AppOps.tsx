@@ -2,10 +2,10 @@
 // an app card, its Deploys / Jobs (`jobs.list`), and for an app card the lifecycle action that stops the app but keeps the card (Remove or Tear down).
 // The delete dialog of an app card warns that `card.delete` alone leaves the app running.
 import type { Card, CardId, ExecOpOutput, Graph, JobId, JobView, MemberId } from "@kitshn/core/client";
-import { useState } from "react";
+import { useState, useRef } from "react";
 import type { PluginOpResult } from "../lib/op.ts";
 import { pluginData, resultNotice } from "../lib/plugin-op.ts";
-import { Locked, messageOf, useLoad, when } from "../panels/load.tsx";
+import { Locked, messageOf, useLoad, when, AskLine } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Tag } from "../primitives/Tag.tsx";
@@ -75,11 +75,17 @@ export function CardOps(props: CardOpsProps) {
   const { card, source, jobs: jobsSource, refreshKey, onRemoved, linked = null } = props;
   const problems = useLoad((call) => source.diagnostics(card.id, call), `${card.id} ${refreshKey}`);
   const { state, reload } = problems;
+  /** What one approval opened, while the second read still waits for another. */
+  const got = useRef<ExecOpOutput<"jobs.list"> | null>(null);
   const jobs = useLoad(async (call) => {
-    const listed = pluginData(await jobsSource.list(card.id, call)) as ExecOpOutput<"jobs.list">;
+    const listed =
+      got.current ?? (pluginData(await jobsSource.list(card.id, call)) as ExecOpOutput<"jobs.list">);
+    got.current = null;
     if (linked === null || listed.jobs.some(({ jobId }) => jobId === linked)) return listed;
     // The list holds only the newest Jobs.
+    if (call.interactive) got.current = listed;
     const old = pluginData(await jobsSource.get(card.id, linked, call)) as ExecOpOutput<"jobs.get">;
+    got.current = null;
     return { ...listed, jobs: [...listed.jobs, old] };
   }, `${card.id} ${refreshKey}`);
   /** The Job whose output shows. */
@@ -91,7 +97,8 @@ export function CardOps(props: CardOpsProps) {
       {locked && (
         <Locked what="the problems and Jobs of this card" onUnlock={locked.unlock} why={locked.why} />
       )}
-      {state.status === "failed" && !state.locked && (
+      <AskLine load={problems} what="the problems of this card" />
+      {state.status === "failed" && !state.locked && !problems.asks && (
         <p className="muted card-ops-hint">Problems are hidden: {state.message}</p>
       )}
       {state.status === "ready" && <Problems rows={problemsOf(state.data.cloudflare)} />}
@@ -104,7 +111,8 @@ export function CardOps(props: CardOpsProps) {
           jobs.reload();
         }}
       />
-      {jobs.state.status === "failed" && !jobs.locked && (
+      <AskLine load={jobs} what="the Jobs of this card" />
+      {jobs.state.status === "failed" && !jobs.locked && !jobs.asks && (
         <p className="muted card-ops-hint">Jobs are hidden: {jobs.state.message}</p>
       )}
       {jobs.state.status === "ready" && app !== null && (

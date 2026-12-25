@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { mapOperations, deployOperations } from "./commands.ts";
 import { OPERATION_LEVELS } from "./levels.generated.ts";
 import { opPatternCovers } from "./model.ts";
+import { wantWords } from "./op-words.ts";
 import { M } from "./testkit.ts";
 import { COMBINED_LIMIT, NOT_ASKED, notAsked, wireLimit } from "./wire-limit.ts";
 import { ACCESS_WINDOW_MS, type WireRequirement } from "./wire-requirements.ts";
@@ -106,4 +107,12 @@ it("shows the limit for events from the level that each of them needs", () => {
   ] as const)
     expect(limit(TWO, { level, ops: [op] }), op).toContain("schedules, events and webhooks");
   expect(limit(TWO, { level: "view", ops: ["event:place.boot"] })).toBeNull();
+});
+
+it("calls no read a change", () => {
+  const reads = NOT_ASKED.find(({ what }) => what.startsWith("reading"))!.ops.filter(
+    (op) => !op.includes("*"),
+  );
+  for (const op of [...reads, "site.sql", "proxy.list_tokens", "backup.list", "actions.schedules"])
+    expect(wantWords(op, { kind: "card" }), op).not.toBe("change");
 });

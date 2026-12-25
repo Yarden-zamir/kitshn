@@ -161,7 +161,14 @@ const SnapshotRow = Schema.Struct({
   version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
 });
 
-const EMPTY_TRUE_FALSE = { null: said`empty`, true: said`true`, false: said`false` };
+type Values = Readonly<Record<string, SqlParam>>;
+/** Another value finds other rows, and the text 1 is not the number 1. */
+const valuesOf = (params: Values = {}) =>
+  Object.entries(params).map(([name, value]) => ({
+    name,
+    isText: typeof value === "string",
+    value: value === null ? "empty" : value === true ? "yes" : value === false ? "no" : String(value),
+  }));
 const ROW_ACTIONS = { create: said`adding it`, patch: said`changing it`, delete: said`deleting it` };
 
 export function sitePlugin(config: SiteConfig): Plugin {
@@ -623,19 +630,21 @@ export function sitePlugin(config: SiteConfig): Plugin {
         ask: { text: "run SQL on {card}: {sql}" },
         shows: {
           cardId: TARGET,
-          // Another value finds other rows, and the text 1 is not the number 1.
-          params: decides.line((params: Readonly<Record<string, SqlParam>> | undefined) =>
-            Object.entries(params ?? {}).map(([name, value]) =>
-              typeof value === "string"
-                ? said`Value ${name}, a text: ${value}`
-                : typeof value === "number"
-                  ? said`Value ${name}: ${value}`
-                  : said`Value ${name} is ${EMPTY_TRUE_FALSE[String(value) as "null"]}`,
+          params: decides.line((params: Values | undefined) =>
+            valuesOf(params).map(({ name, isText, value }) =>
+              isText ? said`Value ${name}, a text: ${value}` : said`Value ${name}: ${value}`,
             ),
           ),
           sql: decides("SQL"),
         },
         after: lost("Whoever asks gets what the query finds at that moment, and nobody can take it back."),
+        query: ({ sql, params }) => ({
+          text: sql,
+          values: valuesOf(params).map(({ name, isText, value }) => ({
+            label: `Value ${name}${isText ? ", a text" : ""}`,
+            value,
+          })),
+        }),
         beforeAsk({ cardId, sql, params }, _caller, asks) {
           activeOf(cardId);
           const problem = asks ? queryProblem({ sql, params: Object.keys(params ?? {}) }) : null;

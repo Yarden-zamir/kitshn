@@ -2591,16 +2591,20 @@ describe("settings and Site data under a share that needs two approvals", () => 
     };
     const asked = await f.op("bot", "site.sql", query);
     const seen = await f.view("jo", asked.askId!);
-    expect(seen!.text).toBe(
-      String.raw`run SQL on site: "SELECT id FROM rows\nWHERE data_json->>'name' = :name;"`,
-    );
-    expect(seen!.decision!.lines.map(({ text }) => text)).toEqual([
-      "Value name, a text: Pear",
-      "Value n: 1",
-      "Value text, a text: 1",
-      "Value old is false",
-      "Value none is empty",
-    ]);
+    // Alone, so nothing in it can look like the words around it.
+    expect(seen!.command).toEqual({
+      argv: [query.sql],
+      query: true,
+      facts: [
+        { label: "Value name, a text", value: "Pear" },
+        { label: "Value n", value: "1" },
+        { label: "Value text, a text", value: "1" },
+        { label: "Value old", value: "no" },
+        { label: "Value none", value: "empty" },
+      ],
+      variables: [],
+      input: "none",
+    });
     await both(f, asked.askId);
     const other = await f.op("bot", "site.sql", { ...query, params: { ...query.params, name: "Plum" } });
     expect(other).toMatchObject(asks);

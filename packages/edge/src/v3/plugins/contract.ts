@@ -318,6 +318,11 @@ interface OpBase<I extends Schema.Top> {
   readonly passesOn?: { readonly shows: AnyShows; readonly input: unknown };
   /** Why a `gate: "handler"` op needs no `shows`: its handler makes a screen of its own, or never a request. */
   readonly ownScreen?: string;
+  /** A query that the caller wrote. It stands alone in its box, because it can hold any words, and its values below it. */
+  query?(input: I["Type"]): {
+    readonly text: string;
+    readonly values: readonly { readonly label: string; readonly value: string }[];
+  };
   /** What a call does in one sentence, when its `ask` text is too technical for the first line of a request. */
   headline?(input: I["Type"]): string;
   /**

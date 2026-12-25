@@ -4,7 +4,7 @@ import { REQUEST_CLOSED, waitingChanges } from "./waiting.ts";
 
 /** `retry`: null for a call whose answer somebody must see, so they send it again themselves. */
 type Pending = {
-  op: string;
+  op?: string;
   retry: (() => Promise<PluginOpResult>) | null;
   /** A read shows its answer in one place, so it hears there how the request goes. */
   reader?: Reader;
@@ -64,7 +64,10 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
       for (const [id, operation] of mine.entries()) {
         const view = requests.find((r) => r.id === id);
         const exact =
-          view && view.op === operation.op && view.caller === member && view.expiresAt > Date.now();
+          view &&
+          (operation.op ?? view.op) === view.op &&
+          view.caller === member &&
+          view.expiresAt > Date.now();
         const { reader } = operation;
         if (reader && exact && view.state === "pending") {
           reader.waits(readerText(view));

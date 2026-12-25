@@ -25,7 +25,7 @@ export interface StreamLine {
  */
 export type StreamEnd =
   | SessionEnd
-  | { readonly kind: "done" | "failed" | "passkey"; readonly text: string }
+  | { readonly kind: "done" | "failed" | "passkey" | "asks"; readonly text: string }
   | { readonly kind: "asked"; readonly text: string; readonly askId: string };
 
 export interface StreamHandlers {
@@ -74,6 +74,7 @@ export function refusalEnd(
     };
   if (result.error.code === "passkey")
     return { kind: "passkey", text: `${what} need a passkey. ${result.error.message}` };
+  if (result.error.code === "approval") return { kind: "asks", text: `${what} need an approval.` };
   const reason = result.error.code === "not-found" ? notFound : result.error.message;
   return { kind: "failed", text: `kitshn refused ${what.toLowerCase()}: ${reason}` };
 }

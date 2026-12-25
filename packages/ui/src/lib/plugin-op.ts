@@ -158,13 +158,18 @@ export class PluginOpRefused extends Error {
   readonly locked: boolean;
   /** Why kitshn said no. null: it waits for an approval, or another part of this page refused. */
   readonly code: string | null;
-  /** The request that it waits for. */
-  readonly askId: string | null;
-  constructor(message: string, locked = false, code: string | null = null, askId: string | null = null) {
+  /** The request that it waits for. `combined`: the Inbox of this page follows it. */
+  readonly request: { readonly askId: string; readonly combined: boolean } | null;
+  constructor(
+    message: string,
+    locked = false,
+    code: string | null = null,
+    request: PluginOpRefused["request"] = null,
+  ) {
     super(message);
     this.locked = locked;
     this.code = code;
-    this.askId = askId;
+    this.request = request;
   }
 }
 export const isLocked = (error: unknown) => error instanceof PluginOpRefused && error.locked;
@@ -199,6 +204,9 @@ export const resultNotice = (result: PluginOpResult): string | null =>
 export function pluginData(result: PluginOpResult): unknown {
   if (result.ok) return result.data;
   const code = "error" in result ? result.error.code : null;
-  const askId = "askId" in result ? result.askId : null;
-  throw new PluginOpRefused(refusalText(result), isPasskeyRefusal(result), code, askId);
+  const request =
+    "askId" in result
+      ? { askId: result.askId, combined: "identityRequest" in result && result.identityRequest === true }
+      : null;
+  throw new PluginOpRefused(refusalText(result), isPasskeyRefusal(result), code, request);
 }

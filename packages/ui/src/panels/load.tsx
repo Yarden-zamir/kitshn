@@ -83,8 +83,6 @@ export function useLoad<T>(
   key = "",
   liveTick = 0,
   partly: (data: T) => string | null = () => null,
-  /** The operation of the read, when a request can show it. */
-  op = "",
 ) {
   const [state, setState] = useState<Load<T>>({ status: "loading" });
   const [why, setWhy] = useState<string | null>(null);
@@ -126,7 +124,7 @@ export function useLoad<T>(
     asked.current = true;
     reload();
   };
-  const request = useAskedRead(op);
+  const request = useAskedRead();
   return {
     state,
     reload,
@@ -167,15 +165,12 @@ export function NeedsApproval({
     <div className="panel-note panel-locked" role="status">
       <Tag tone={waits ? "info" : "warning"}>{waits ? "Waiting" : "Needs approval"}</Tag>
       <span className="grow">
-        {waits ? asked.text : `${what} ${who ? `${who} approve${/ and |,/.test(who) ? "" : "s"}.` : ""}`}
+        {waits
+          ? asked.text
+          : `${what.charAt(0).toUpperCase()}${what.slice(1)}. ${who ? `${who} ${/ and /.test(who) ? "approve" : "approves"}.` : ""}`}
       </span>
       {waits && (
-        <a
-          className="btn sm"
-          href={`/ask/${encodeURIComponent(asked.askId)}?request=1`}
-          target="_blank"
-          rel="noreferrer"
-        >
+        <a className="btn sm" href={asked.link} target="_blank" rel="noreferrer">
           See the request
         </a>
       )}
@@ -211,6 +206,27 @@ export function Locked({
   );
 }
 
+type Waits = Pick<ReturnType<typeof useLoad>, "asks" | "asked" | "ask" | "locked" | "unlock" | "why">;
+interface BlockedProps {
+  readonly load: Waits;
+  /** For the text, such as `the keys of this card`. */
+  readonly what: string;
+  /** The people who approve, where the map knows them. */
+  readonly who?: string | undefined;
+}
+/** The line with Ask, for a read that needs an approval. Nothing for any other. */
+export const AskLine = ({ load, what, who }: BlockedProps) =>
+  load.asks ? (
+    <NeedsApproval what={what} who={who} asked={load.asked} onAsk={load.ask} why={load.why} />
+  ) : null;
+/** What stands in for a read that a person has to start: with an approval, or with their passkey. */
+export const Blocked = (props: BlockedProps) =>
+  props.load.locked ? (
+    <Locked what={props.what} onUnlock={props.load.unlock} why={props.load.why} />
+  ) : (
+    <AskLine {...props} />
+  );
+
 /** The loading and failed text of a read, or `children` with its data. */
 export function Loaded<T>({
   state,
@@ -218,9 +234,12 @@ export function Loaded<T>({
   onRetry,
   onUnlock,
   why = null,
+  load,
   children,
 }: {
   readonly state: Load<T>;
+  /** The read, where it can need an approval. */
+  readonly load?: Waits;
   /** For the text, such as `the History`. */
   readonly what: string;
   readonly onRetry: () => void;
@@ -230,6 +249,7 @@ export function Loaded<T>({
   readonly children: (data: T) => ReactNode;
 }) {
   if (state.status === "loading") return <p className="label">Loading {what}…</p>;
+  if (load?.asks) return <AskLine load={load} what={what} />;
   if (state.status === "failed" && state.locked && onUnlock)
     return <Locked what={what} onUnlock={onUnlock} why={why} />;
   if (state.status === "failed")
