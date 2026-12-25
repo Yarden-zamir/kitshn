@@ -1,3 +1,4 @@
+import type { Brought, BroughtEvent } from "./brought-events.ts";
 import { isIP } from "node:net";
 import { dailyLimit } from "../plan-limit.ts";
 import { KITSHN_FEATURES, LOGIN_PASSKEY_PATH, type ActiveConfig } from "@kitshn/core/active-site";
@@ -40,6 +41,8 @@ import {
   teardownProblem,
 } from "./workload-placement.ts";
 import {
+  RecipeEventsSchema,
+  type RecipeEvents,
   KEEPALIVE_MS,
   LEASE_MS,
   machinePolicy,
@@ -263,7 +266,13 @@ export interface ConnectConfig {
   readonly reservedTargets?: () => ReservedTargets;
   /** The Actions that a service brings. The card gets them once the start of this Job ended well. */
   readonly brings?: {
-    begin(start: Pick<StartRow, "card_id" | "job" | "op" | "caller" | "approval">, actions: Actions): void;
+    begin(
+      start: Pick<StartRow, "card_id" | "job" | "op" | "caller" | "approval">,
+      actions: Actions | null,
+      events: readonly BroughtEvent[],
+    ): void;
+    /** The subscriptions of the recipe, where several people decide about them. */
+    events(caller: MemberId, events: RecipeEvents): Brought | null;
     land(job: string): void;
     end(job: string): void;
   };
@@ -754,6 +763,7 @@ const isDoor = (look: OpenLook): look is OpenLook & { readonly from: string } =>
 
 const decodeShare = Schema.decodeUnknownOption(machineOps["localhost.share"].input);
 const decodePort = Schema.decodeUnknownOption(machineOps["ports.set"].input);
+const decodeEvents = Schema.decodeUnknownOption(RecipeEventsSchema);
 const decodeActions = Schema.decodeUnknownOption(RecipeActions);
 const decodePublish = Schema.decodeUnknownOption(machineOps["service.publish"].input, {
   onExcessProperty: "error",
@@ -2581,9 +2591,14 @@ export class ConnectBridge {
     builtInOnly = false,
   ): Plugin | null {
     // kitshn gives them to the card when the service is live. The machine has no use for them.
-    const { actions: brought, ...sentOn } =
-      SERVICE_STARTS.includes(name) && isRecord(given) ? given : { actions: undefined };
-    const rawInput = brought === undefined ? given : sentOn;
+    const {
+      actions: brought,
+      subscriptions: sentEvents,
+      ...sentOn
+    } = SERVICE_STARTS.includes(name) && isRecord(given)
+      ? given
+      : { actions: undefined, subscriptions: undefined };
+    const rawInput = brought === undefined && sentEvents === undefined ? given : sentOn;
     if (isOpName(name) || retiredOp(name) !== null) return null;
     const dot = name.indexOf(".");
     const kind = name.slice(0, dot);
@@ -2660,21 +2675,30 @@ export class ConnectBridge {
     const service = plugin.external ? null : serviceCall(name, rawInput);
     const actions =
       brought === undefined || plugin.external ? null : Option.getOrNull(decodeActions(brought));
+    const recipeEvents =
+      sentEvents === undefined || plugin.external ? null : Option.getOrNull(decodeEvents(sentEvents));
+    const eventsOf = (memberId: MemberId) =>
+      recipeEvents ? (this.config.brings?.events(memberId, recipeEvents) ?? null) : null;
     const reserved = () => this.config.reservedTargets?.() ?? { hosts: [], zones: [] };
-    /** Notes the Actions that this start brings. An ordinary approval of the start does not cover them. */
-    const bring = ({ memberId, passkey = false, basis }: PluginCaller, job: string): boolean => {
-      if (!actions || !this.config.brings) return false;
+    /**
+     * Notes what this start brings: its Actions, and the subscriptions that its people approved. An ordinary approval
+     * of the start does not cover them. `actions`: whether it brings those.
+     */
+    const bring = ({ memberId, passkey = false, basis }: PluginCaller, job: string) => {
+      if ((!actions && !recipeEvents) || !this.config.brings) return null;
       const need = { ...cardTarget(cardId), level: "control", op: CONFIGURE_OP } as const;
       const alone = evaluateRule(graph, { caller: memberId, passkey, requirements: [need] }, Date.now());
       const approval = basis?.kind === "request" ? basis.id : null;
-      if (approval === null && alone.verdict !== "run") return false;
+      const events = (approval !== null && eventsOf(memberId)?.on(approval)) || [];
+      const sets = approval !== null || alone.verdict === "run" ? actions : null;
+      if (sets === null && events.length === 0) return null;
       if (this.applying.has(cardId)) throw new PluginError("refused", SERVICE_WORKS);
-      this.config.brings.begin({ card_id: cardId, job, op: name, caller: memberId, approval }, actions);
-      return true;
+      this.config.brings.begin({ card_id: cardId, job, op: name, caller: memberId, approval }, sets, events);
+      return { actions: sets !== null };
     };
     /** Tells the caller that `actions.configure` has nothing left to do. */
-    const says = (answer: unknown, brings: boolean) => {
-      if (!brings || !isRecord(answer)) return answer;
+    const says = (answer: unknown, brings: ReturnType<typeof bring>) => {
+      if (!brings?.actions || !isRecord(answer)) return answer;
       const stopped = stoppedActions(this.ctx.storage.sql, card, actions!);
       return { ...answer, bringsActions: true, ...(stopped.length > 0 ? { stopped } : {}) };
     };
@@ -2682,6 +2706,8 @@ export class ConnectBridge {
     const who = nameOf(graph, caller.memberId);
     /** Why the machine would refuse it, or why nobody could give it. */
     const ready = (memberId: MemberId, asks: boolean) => {
+      if (sentEvents !== undefined && recipeEvents === null)
+        throw new PluginError("invalid", "The subscriptions of this service do not fit their schema.");
       if (brought !== undefined && actions === null)
         throw new PluginError("invalid", "The Actions of this service do not fit their schema.");
       if (configIssues.length > 0)
@@ -2732,22 +2758,26 @@ export class ConnectBridge {
                 user: this.osUser(placeId),
                 who,
               }),
-              actions && {
-                sql: this.ctx.storage.sql,
-                card,
-                placeId,
-                who,
-                actions,
-                find: () =>
-                  actionsOfDeploy(
-                    graph,
+              actions === null && recipeEvents === null
+                ? null
+                : {
+                    events: () => eventsOf(caller.memberId),
+                    sql: this.ctx.storage.sql,
                     card,
+                    placeId,
+                    who,
                     actions,
-                    { memberId: caller.memberId, passkey: false },
-                    reserved(),
-                  ),
-                ready: () => ready(caller.memberId, true),
-              },
+                    find: () =>
+                      actions &&
+                      actionsOfDeploy(
+                        graph,
+                        card,
+                        actions,
+                        { memberId: caller.memberId, passkey: false },
+                        reserved(),
+                      ),
+                    ready: () => ready(caller.memberId, true),
+                  },
             ),
           }
         : {}),
@@ -2863,13 +2893,13 @@ export class ConnectBridge {
                   this.config.brings!.end(start);
                   // Also when only the answer got lost and the service runs.
                   if (error instanceof Error)
-                    error.message += " Its Actions are not set up. Deploy it again for that.";
+                    error.message += ` Its ${brings.actions ? "Actions" : "functions"} are not set up. Deploy it again for that.`;
                   throw error;
                 })
-                .finally(() => brings && this.applying.delete(cardId));
+                .finally(() => void (brings && this.applying.delete(cardId)));
               if (brings) {
                 this.config.brings!.land(start);
-                return says(done, true);
+                return says(done, brings);
               }
               if (name === "ports.set" && !plugin.external) this.namePort(cardId, rawInput);
               const goesOn =
@@ -2886,7 +2916,7 @@ export class ConnectBridge {
             unbound: ["key"],
             output: Schema.Unknown,
             run: async (context) => {
-              let brings = false;
+              let brings: ReturnType<typeof bring> = null;
               const answer = await (short === DEPLOY_BUNDLE_OP
                 ? Promise.reject(
                     new PluginError(

@@ -8,6 +8,8 @@
 import { moveProblem } from "./workload-placement.ts";
 import { joinedMachine } from "./gateway-routes.ts";
 import {
+  RecipeEventsSchema,
+  type RecipeEvents,
   hasFullControl,
   DEPLOY_SET_NAME,
   RunOnTargetSchema,
@@ -68,6 +70,7 @@ import {
   SIGNED_IN_LINE,
   isRecord,
   PLUMBING,
+  leftOut,
   TARGET,
   addresses,
   decides,
@@ -122,6 +125,8 @@ import { inheritedAccess, isOpen, type AskSpec } from "./asks.ts";
 import { canAnswer, loginsOf } from "./person-gate.ts";
 import { digest } from "../identity/session.ts";
 import { computerOf } from "./ask-binds.ts";
+import type { Brought, BroughtEvent } from "./brought-events.ts";
+import { standingName } from "./pubsub.ts";
 import { startOf, type Landing, type StartRow } from "./starts.ts";
 import { COMPOSE_BUNDLE_OP, openedDeploy } from "./starts.ts";
 import * as store from "../db/store.ts";
@@ -403,14 +408,15 @@ const severalOf = (sql: SqlStorage, approval: string | null | undefined) =>
   approval && isSeveral(sql, approval) ? approval : undefined;
 
 /**
- * From the start on, the approvals of a deploy stand for the Actions that it brings. So a Pause or a lost share before
+ * From the start on, the approvals of a deploy stand for the Actions and the subscriptions that it brings. So a Pause or a lost share before
  * the app is live ends them too.
  */
-export function approveActions(
+export function approveBrought(
   sql: SqlStorage,
   cardId: CardId,
   caller: MemberId,
   actions: Actions,
+  events: readonly BroughtEvent[],
   approval: string | null | undefined,
 ): void {
   const card = store.getCard(sql, cardId);
@@ -418,7 +424,10 @@ export function approveActions(
   if (card === null || request === undefined || operationReference(sql, request)?.stands) return;
   const kept = definerHolds(loadGraph(sql), card, Date.now());
   const stamped = stampActions(actions, caller, actionsOf(card), kept, request);
-  const names = Object.keys(stamped).filter((name) => stamped[name]!.approval === request);
+  const names = [
+    ...Object.keys(stamped).filter((name) => stamped[name]!.approval === request),
+    ...events.map(({ id }) => standingName(id)),
+  ];
   if (names.length > 0) standsFor(sql, request, names);
 }
 
@@ -477,6 +486,8 @@ export interface DeployPluginConfig {
   readonly askKey: () => Promise<Uint8Array<ArrayBuffer>>;
   /** null while combined approvals are off, or no share of this kitshn needs them. */
   readonly combined?: () => DeployRequests | null;
+  /** The subscriptions that a deploy of this caller brings, where several people decide about them. */
+  readonly brought?: (caller: MemberId, events: RecipeEvents) => Brought | null;
   /** Live daemon status of a machine, for the machine choice of `deploy.ensure_card`. */
   readonly machineStatus: (placeId: CardId) => PlaceRuntimeInfo;
   readonly bridge: Pick<
@@ -560,6 +571,11 @@ const StartInput = Schema.Struct({
    * Missing: the card keeps the Actions that it has.
    */
   actions: Schema.optionalKey(RecipeActions),
+  /**
+   * The subscriptions of the recipe about this app. Where several people decide, they approve them with the deploy, and
+   * the app has them once it is live. Else `subscriptions.replace` stores them afterwards.
+   */
+  subscriptions: Schema.optionalKey(RecipeEventsSchema),
   /** K-906: the shared cap of the previews of the app. Only a preview card forwards it. */
   previewLimits: Schema.optionalKey(RecipePreviewLimits),
   /** A Compose app: the proxy cards of its mesh socket (`syncProxyLinks`). Missing leaves the links alone. */
@@ -713,6 +729,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     return { card, ...found, needs: [...found.lacks, ...(alone ? [found.configure] : [])] };
   }
 
+  /** The subscriptions of a deploy that several people decide about. */
+  const eventsOfStart = (input: StartInput, { memberId, preview }: PluginCaller) =>
+    input.subscriptions === undefined || preview
+      ? null
+      : (config.brought?.(memberId, input.subscriptions) ?? null);
+
   /** Refuses Actions that the caller may not set up. Where several people decide, they can give it (`OpBase.several`). */
   async function checkActionsOfStart(input: StartInput, caller: PluginCaller) {
     const found = actionsOfStart(input, caller);
@@ -728,6 +750,14 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     }
     const reserved = config.reservedTargets();
     checkActions(graph, { memberId, passkey, preview }, found.card, input.actions!, Date.now(), reserved);
+  }
+
+  function ready(input: StartInput, memberId: MemberId, asks: boolean) {
+    // No approval gives an address that the card may not hold, so such a call never asks.
+    config.validateHostnames?.(input.cardId, input.hostnames, undefined, undefined, memberId);
+    const placeId = store.getCard(sql, input.cardId)?.placeId;
+    if (asks && placeId != null && placeId !== PLACE_EDGE_ID)
+      bridge?.requireFiles(placeId as CardId, input.bundle);
   }
 
   /** The app of a Compose deploy, or why nobody can deploy it like this. No approval changes any of these. */
@@ -2039,22 +2069,33 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         },
         requires: (input) =>
           startNeeds(input).map(({ op, ...need }): Need => (op === START_OP ? need : { ...need, op })),
-        beforeAsk(input, memberId, asks) {
-          // No approval gives an address that the card may not hold, so such a call never asks.
-          config.validateHostnames?.(input.cardId, input.hostnames, undefined, undefined, memberId);
-          const placeId = store.getCard(sql, input.cardId)?.placeId;
-          if (asks && placeId != null && placeId !== PLACE_EDGE_ID)
-            bridge?.requireFiles(placeId as CardId, input.bundle);
-        },
+        beforeAsk: ready,
         several: {
           find: () => Promise.resolve({}),
           pageFor(input, caller) {
             const found = actionsOfStart(input, caller);
-            if (!found?.needs.length) return null;
-            const { card, changed, needs } = found;
+            const events = eventsOfStart(input, caller);
+            if (!found?.needs.length && !events) return null;
             const who = nameOf(loadGraph(sql), caller.memberId);
-            const adds = standingLines(sql, card, machinePlace(card), changed, who);
-            return { needs, adds, found: RUNS_STAY };
+            const actions =
+              found?.needs.length &&
+              standingLines(sql, found.card, machinePlace(found.card), found.changed, who);
+            return {
+              needs: [...(found?.needs ?? []), ...(events?.needs ?? [])],
+              adds: (names, titled, sees) => [
+                ...(actions ? actions(names) : []),
+                ...(events?.adds(names, titled, sees) ?? []),
+              ],
+              found: RUNS_STAY,
+              ...(events
+                ? {
+                    check: () => {
+                      ready(input, caller.memberId, true);
+                      events.check();
+                    },
+                  }
+                : {}),
+            };
           },
         },
         // `bundle.envNames` names the variables of the app. Their values go over the Session.
@@ -2065,6 +2106,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           hostnames: addresses,
           bundle: bundlePlace,
           ...deployExtras,
+          subscriptions: leftOut(
+            "Several people read about them on their own page. Else subscriptions.replace asks for them afterwards.",
+          ),
         },
         after: BY_CALL,
         async run(context, input) {
@@ -2125,15 +2169,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 // A try that fails leaves the Actions of the version that runs.
                 const actions = input.actions === undefined ? null : JSON.stringify(input.actions);
                 const before = actionsOf(store.getCard(sql, input.cardId)!);
-                if (input.actions)
-                  approveActions(
-                    sql,
-                    input.cardId,
-                    caller.memberId,
-                    input.actions,
-                    startOf(sql, start.job)?.approval,
-                  );
-                if (!start.attempt({ job, live: liveOf(sql, input.cardId), actions, before }, Date.now()))
+                const approval = severalOf(sql, startOf(sql, start.job)?.approval);
+                const events = (approval && eventsOfStart(input, caller)?.on(approval)) || [];
+                approveBrought(sql, input.cardId, caller.memberId, input.actions ?? {}, events, approval);
+                const lands = { actions, before, ...(events.length > 0 ? { events } : {}) };
+                if (!start.attempt({ job, live: liveOf(sql, input.cardId), ...lands }, Date.now()))
                   throw new PluginError("refused", refusalSentence({ reason: "deploy-replaced" }));
               },
               requirements,

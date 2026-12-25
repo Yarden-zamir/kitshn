@@ -51,8 +51,7 @@ import {
   standingBy,
   standsFor,
 } from "./standing.ts";
-import { standsNever, subscriptionNeeds, subscriptionPage } from "./subscription-page.ts";
-import { Unchanged } from "../plugins/contract.ts";
+import { subscriptionPage } from "./subscription-page.ts";
 import { valueKeys } from "../db/store.ts";
 import { Writer } from "./changes.ts";
 import {
@@ -63,22 +62,17 @@ import {
   pauseModeOf,
   severalOf,
   withPage,
-  needText,
   type AnyOpResult,
   type Caller,
   type OpOutcome,
   type PluginRun,
 } from "./op.ts";
-import type { Requirement } from "@kitshn/core";
+import { entriesOf, staysEnded, type Change } from "./brought-events.ts";
 import { inTime } from "./operation-requests.ts";
 import {
   APPROVALS_ENDED,
-  NOT_APPROVED,
   approvedOf,
-  checkNeed,
-  isSubject,
   keyNeeds,
-  writesCheck,
   EventEngine,
   EventError,
   codeProblem,
@@ -317,11 +311,6 @@ export async function runEventOp(
   }
 }
 
-/** One subscription that a call stores. `old`: the one whose place it takes. */
-interface Change {
-  readonly old: Subscription | null;
-  readonly spec: SubscriptionSpec;
-}
 /** What several people approved for a call, and for which subscriptions of it. */
 interface Given {
   readonly id: string;
@@ -385,14 +374,6 @@ function changesOf(
   return old?.owner === caller.memberId ? [{ old, spec: input.spec }] : null;
 }
 
-/** Whether somebody ended this one, and the deploy brings nothing else than the next commit. Then it stays ended. */
-function staysEnded(sql: SqlStorage, { old, spec }: Change): boolean {
-  if (old?.request === undefined || approvalStands(sql, old.request, standingName(old.id))) return false;
-  const plain = ({ handler, ...rest }: SubscriptionSpec) =>
-    canonicalJson({ ...rest, handler: { ...handler, revision: null } });
-  return plain(old.spec) === plain(spec);
-}
-
 /**
  * What only several people can give a subscriber: they approve it once, for each run (standing.ts). One request covers
  * all that the call changes. Null: it needs nobody, or nobody could give it, and `validate` says why.
@@ -415,49 +396,14 @@ function severalPeople(
   const combined = plugins.combined?.("any");
   if (!several || !combined) return null;
   const replaces = name === "subscriptions.replace";
-  const entries = changes.flatMap((change) => {
-    if (replaces && staysEnded(sql, change)) return [];
-    const { asks, alone } = subscriptionNeeds(graph, caller.memberId, change.spec, now);
-    if (alone) return [];
-    const tells = tellsCommit(graph, caller.memberId, change.spec, asks, now, combined);
-    return [{ ...change, asks: typeof tells === "object" ? [...asks, tells] : asks, tells: tells !== false }];
-  });
-  const gives = (needs: readonly Requirement[]) => combined.readers(caller.memberId, needs) !== null;
+  const asked = entriesOf(sql, graph, caller.memberId, changes, replaces, combined, now);
+  const { entries, requirements, given } = asked;
   if (entries.length === 0) return null;
   // One person may give a repository a lasting share for its builds instead (builds.ts).
-  if (replaces && repoRunOf(graph, caller) !== undefined && !entries.some(({ asks }) => gives(asks)))
-    return null;
+  if (replaces && repoRunOf(graph, caller) !== undefined && given.length === 0) return null;
   // One request covers them all, so one that nobody can give holds up the others.
-  const stuck = entries.length > 1 ? entries.find(({ asks }) => !gives(asks)) : undefined;
-  if (stuck) {
-    const missing = stuck.asks.find((need) => !gives([need]));
-    throw refused(
-      `Nobody was asked. The people who approve this cannot give what ${JSON.stringify(stuck.spec.recipe?.name ?? stuck.spec.on)} needs${missing ? `: ${needText(graph, caller, missing, combined)}` : ""}. The others wait for it, because one request covers them all.`,
-    );
-  }
-  const requirements = [
-    ...new Map(entries.flatMap(({ asks }) => asks.map((need) => [canonicalJson(need), need]))).values(),
-  ];
-  const check = () => {
-    for (const { old, spec, asks } of entries) {
-      const never = standsNever(spec);
-      if (never !== null) throw refused(never);
-      const approved = new Set(asks.map((need) => canonicalJson(need)));
-      try {
-        storable(sql, graph, engine, caller.memberId, replaces ? "recipe" : old, spec, now, approved);
-      } catch (error) {
-        if (!(error instanceof OpFailure) || entries.length === 1) throw error;
-        throw new OpFailure(error.code, `${JSON.stringify(spec.recipe?.name)}: ${error.message}`);
-      }
-      // It runs already, exactly like this.
-      if (
-        old?.request !== undefined &&
-        canonicalJson(old.spec) === canonicalJson(spec) &&
-        approvalStands(sql, old.request, standingName(old.id))
-      )
-        throw new Unchanged({});
-    }
-  };
+  if (entries.length > 1) asked.requireAll();
+  const check = () => asked.check(engine);
   const [event, ...needs] = requirements;
   const page = { ...subscriptionPage(sql, graph, entries, nameOf(graph, caller.memberId)), needs, check };
   const rule = evaluateRule(graph, { caller: caller.memberId, passkey: caller.passkey, requirements }, now);
@@ -471,30 +417,6 @@ function severalPeople(
   return gated.id === null
     ? null
     : { id: gated.id, use: gated.use, specs: new Set(entries.map(({ spec }) => spec)) };
-}
-
-/**
- * Whether a commit shows its run, or what else the subscriber needs for that, when the people who approve the rest can
- * give it too. Nobody else is asked for it, because the run needs it not.
- */
-function tellsCommit(
-  graph: Graph,
-  owner: MemberId,
-  spec: SubscriptionSpec,
-  asks: readonly Requirement[],
-  now: number,
-  combined: ReturnType<NonNullable<EventPlugins["combined"]>> | undefined,
-): Requirement | boolean {
-  if (!oneChance(spec)) return false;
-  const cards = [...graph.cards.values()].filter(({ id }) => isSubject(graph, spec, id));
-  if (cards.some(({ id }) => writesCheck(graph, owner, id, now, NOT_APPROVED))) return true;
-  const cardId = spec.where.subject;
-  if (typeof cardId !== "string") return false;
-  const readers = (needs: readonly Requirement[]) =>
-    JSON.stringify(combined?.readers(owner, needs)?.toSorted() ?? null);
-  const need = checkNeed(cardId as CardId);
-  const all = readers([...asks, need]);
-  return all !== "null" && all === readers(asks) ? need : false;
 }
 
 const done = (data: unknown): OpOutcome => ({ result: { ok: true, data }, events: [] });
@@ -677,7 +599,7 @@ function aloneOf(
 }
 
 /** Refuses each change that nobody may store, whoever approves it. Answers which Sites it gets no files of. */
-function storable(
+export function storable(
   sql: SqlStorage,
   graph: Graph,
   engine: EventEngine,

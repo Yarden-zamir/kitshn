@@ -159,6 +159,7 @@ const nameIn = ({ spec }: Entry) => JSON.stringify(spec.recipe?.name ?? spec.on)
 /** The entries that say the same, in one sentence. Nothing names them when all of them do. */
 function together(
   all: readonly Entry[],
+  everyOne: string,
   keyOf: (entry: Entry) => string | null,
   say: (who: string, many: boolean, entry: Entry) => string,
 ): string[] {
@@ -168,17 +169,14 @@ function together(
     const many = entries.length > 1;
     const rest = all.filter((each) => !entries.includes(each));
     const who =
-      all.length === 1
-        ? "It"
-        : rest.length === 0
-          ? EACH(all.length)
-          : rest.length < 3 && entries.length > 3
-            ? `All except ${listed(rest.map(nameIn))}`
-            : listed(entries.map(nameIn));
+      rest.length === 0
+        ? everyOne
+        : rest.length < 3 && entries.length > 3
+          ? `All except ${listed(rest.map(nameIn))}`
+          : listed(entries.map(nameIn));
     return [say(who, many, entries[0]!)];
   });
 }
-const EACH = (count: number) => (count === 2 ? "Both" : "All of them");
 /** The same words in the middle of a sentence. */
 const inside = (who: string) => who.replace(/^[A-Z]/, (first) => first.toLowerCase());
 const listed = (names: readonly string[]) =>
@@ -197,9 +195,22 @@ export function subscriptionPage(
   graph: Graph,
   all: readonly Entry[],
   who: string,
+  /** A deploy brings them, so each sentence names them, also when it is only one. */
+  within: "deploy" | null = null,
 ): Page & { readonly headline: string } {
-  const one = all.length === 1 ? all[0]!.spec : null;
+  const one = all.length === 1 && within === null ? all[0]!.spec : null;
   const as = said`${who}`.text;
+  /** Who a sentence is about that holds for each of them. A deploy says more than this, so it names them. */
+  const everyOne =
+    one !== null
+      ? "It"
+      : all.length === 1
+        ? nameIn(all[0]!)
+        : within === "deploy"
+          ? `Its ${all.length} ${kindsOf(all)}`
+          : all.length === 2
+            ? "Both"
+            : "All of them";
   const placesOf = (spec: SubscriptionSpec) => machinesOf(graph, spec);
   const run = (many: boolean, verb: string, plural = verb.replace(/s$/, "")) => (many ? plural : verb);
   const machine = all.some(({ spec }) => placesOf(spec).length > 0);
@@ -226,15 +237,16 @@ export function subscriptionPage(
     inputs: (names): AskLine[] => {
       const machines = (spec: SubscriptionSpec) => either(placesOf(spec), names);
       const decides = (
-        ...group: Parameters<typeof together> extends [unknown, ...infer Rest] ? Rest : never
-      ) => together(all, ...group).map(line.decides);
-      const differs = (...group: Parameters<typeof decides>) => together(all, ...group).map(line.differs);
+        ...group: Parameters<typeof together> extends [unknown, unknown, ...infer Rest] ? Rest : never
+      ) => together(all, everyOne, ...group).map(line.decides);
+      const differs = (...group: Parameters<typeof decides>) =>
+        together(all, everyOne, ...group).map(line.differs);
       const reached = [...new Set(all.flatMap(({ spec }) => placesOf(spec)))];
       return [
         ...(one === null
           ? [
               line.decides(
-                `${EACH(all.length)} start by themselves, as ${as}, however often it happens. Nobody is asked again.`,
+                `${everyOne} ${all.length === 1 ? "starts by itself" : "start by themselves"}, as ${as}, however often it happens. Nobody is asked again.`,
               ),
               ...all.map((each) => line.decides(`${nameIn(each)} when ${whenOf(each.spec, names)}`)),
             ]
@@ -248,8 +260,7 @@ export function subscriptionPage(
             handler.kind === "recipe" ? canonicalJson([handler.repo, handler.revision ?? null]) : null,
           (it, many, { spec: { handler } }) =>
             handler.kind === "recipe"
-              ? said``.text +
-                `${it} ${run(many, "is", "are")} ${many ? "functions" : "a function"} of the recipe of ${names.card(handler.repo).text}, from commit ${(handler.revision ?? "").slice(0, 7)}.`
+              ? `${it} ${it.endsWith(" functions") ? "belong to" : many ? "are functions of" : "is a function of"} the recipe of ${names.card(handler.repo).text}, from commit ${(handler.revision ?? "").slice(0, 7)}.`
               : "",
         ),
         ...decides(
@@ -318,6 +329,7 @@ export function subscriptionPage(
         ...[...new Set(all.flatMap(({ spec }) => spec.secrets ?? []))].map((id) => {
           const [it] = together(
             all,
+            everyOne,
             ({ spec }) => (spec.secrets?.includes(id) ? "keys" : null),
             (group, many) => `${group} ${run(many, "gets")}`,
           );
@@ -333,6 +345,7 @@ export function subscriptionPage(
         ...(one === null
           ? together(
               all,
+              everyOne,
               ({ spec }) => canonicalJson(factsOf(spec)),
               (it, _many, { spec }) =>
                 `${it}: ${factsOf(spec)

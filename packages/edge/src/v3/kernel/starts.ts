@@ -5,6 +5,7 @@ import { refusalSentence, type CardId, type MemberId } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import type { Start } from "../plugins/contract.ts";
 import { OpFailure } from "./op.ts";
+import type { BroughtEvent } from "./brought-events.ts";
 import type { Actions } from "./schedules.ts";
 import type { Says } from "./version-lines.ts";
 import { SERVICE_PUBLISH_OP } from "./workload-placement.ts";
@@ -39,6 +40,8 @@ export interface Landing {
   /** The Actions of the card when it started. */
   readonly before?: Actions;
   readonly says?: Says;
+  /** The subscriptions that its people approved with it. */
+  readonly events?: readonly BroughtEvent[];
 }
 /** People approved what changes against the card of the first try. The next one goes by that too. */
 const seenBefore = (older: StartRow | undefined, approval: string | null): Pick<Landing, "before"> => {
@@ -226,6 +229,7 @@ export function startHandle(
           ? JSON.stringify({
               actions: next.actions,
               before: next.before,
+              ...(next.events ? { events: next.events } : {}),
               ...seenBefore(startOf(sql, job), approval),
               says,
             } satisfies Landing)

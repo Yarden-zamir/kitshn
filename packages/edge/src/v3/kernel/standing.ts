@@ -105,6 +105,12 @@ export const standsFor = (sql: SqlStorage, id: string, names: readonly string[])
     names.map((name) => ({ name })),
   );
 
+/** One more of them. It ends with the request, also when that is over already. */
+export function standsAlso(sql: SqlStorage, id: string, name: string): void {
+  const stands = projectionOf(sql, id)?.stands;
+  if (!stands?.some((each) => each.name === name)) write(sql, id, "$.stands", [...(stands ?? []), { name }]);
+}
+
 /** How many events waited when it ended. The card says it. */
 export function countDropped(sql: SqlStorage, id: string, name: string, dropped: number): void {
   const stands = projectionOf(sql, id)?.stands;

@@ -1,5 +1,5 @@
 // One compare-and-replace per recipe. A skipped app keeps its subscriptions at the versions we read.
-import { CALLBACK_REVISION, eventOps, type SubscriptionSpec } from "@kitshn/core";
+import { CALLBACK_REVISION, eventOps, type RecipeEvents, type SubscriptionSpec } from "@kitshn/core";
 import { oneChance, recipeSubscriptions, replacementPlan } from "@kitshn/core/subscription-rules";
 import { Option, Schema } from "effect";
 import { CliError, fail } from "../cli-error.ts";
@@ -17,6 +17,42 @@ async function listSubscriptions(client: OpClient) {
     : fail(
         "subscriptions.list answered in a shape this CLI does not know; use the CLI of the server's release.",
       );
+}
+
+/** The specs of one app of the recipe, or why kitshn cannot take them. */
+function specsOf(
+  app: Pick<Apps[string], "subscriptions">,
+  at: { readonly appCard: string; readonly machine: string | null },
+  recipe: RecipeId,
+  env: CliIo["env"],
+): SubscriptionSpec[] | { readonly problem: string } {
+  const specs: SubscriptionSpec[] = [];
+  for (const [name, each] of Object.entries(app.subscriptions ?? {})) {
+    const spec = subscriptionSpecOf(name, each, { ...at, source: recipe.source });
+    if ("problem" in spec) return spec;
+    if (spec.handler.kind === "recipe") {
+      const revision = recipe.revision ?? env["GITHUB_SHA"];
+      if (!revision || !CALLBACK_REVISION.test(revision))
+        return { problem: `${name} needs the full Git revision of the recipe.` };
+      specs.push({ ...spec, handler: { ...spec.handler, revision } });
+    } else specs.push(spec);
+  }
+  return specs;
+}
+
+/**
+ * What a deploy brings along for its app. Where several people decide, they approve it with the deploy, and kitshn
+ * stores it when the app is live. `syncSubscriptions` still compares everything afterwards, and says what is wrong.
+ */
+export function broughtBy(
+  app: Pick<Apps[string], "subscriptions">,
+  at: { readonly appCard: string; readonly machine: string | null },
+  recipe: RecipeId,
+  env: CliIo["env"],
+): { readonly subscriptions?: RecipeEvents } {
+  // `kitshn apply` marks its own with the machine, and a deploy never touches those.
+  const specs = at.machine === null ? specsOf(app, at, recipe, env) : [];
+  return "problem" in specs || specs.length === 0 ? {} : { subscriptions: { source: recipe.source, specs } };
 }
 
 export type SyncResult = "ok" | "asked" | "failed";
@@ -80,21 +116,14 @@ async function sync(
   for (const [appKey, app] of Object.entries(apps)) {
     const appCard = cards[appKey];
     if (appCard === undefined) continue;
-    for (const [name, each] of Object.entries(app.subscriptions ?? {})) {
-      const spec = subscriptionSpecOf(name, each, { appCard, machine, source: recipe.source });
-      if ("problem" in spec) {
-        io.err(`kitshn: subscription ${spec.problem}`);
-        return "failed";
-      }
-      if (spec.handler.kind === "recipe") {
-        const revision = recipe.revision ?? io.env["GITHUB_SHA"];
-        if (!revision || !CALLBACK_REVISION.test(revision)) {
-          io.err(`kitshn: subscription ${name} needs the full Git revision of the recipe.`);
-          return "failed";
-        }
-        specs.push({ ...spec, handler: { ...spec.handler, revision } });
-      } else specs.push(spec);
-      deployed.add(name);
+    const own = specsOf(app, { appCard, machine }, recipe, io.env);
+    if ("problem" in own) {
+      io.err(`kitshn: subscription ${own.problem}`);
+      return "failed";
+    }
+    for (const spec of own) {
+      specs.push(spec);
+      deployed.add(spec.recipe!.name);
     }
   }
   listed ??= await listSubscriptions(client);
