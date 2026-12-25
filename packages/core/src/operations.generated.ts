@@ -96,7 +96,7 @@ export type AdapterOperations = {
       };
       readonly again?: string;
     };
-    readonly output: { readonly changeId: string };
+    readonly output: { readonly changeId: string; readonly stopped?: globalThis.ReadonlyArray<string> };
   };
   readonly "actions.schedules": {
     readonly input: { readonly cardId: string };
@@ -120,7 +120,7 @@ export type AdapterOperations = {
           readonly people: number;
           readonly ended: {
             readonly at: number;
-            readonly why: "pause" | "share" | "end";
+            readonly why: "pause" | "share" | "end" | "copy";
             readonly by?: string;
           } | null;
         } | null;
@@ -673,6 +673,7 @@ export type AdapterOperations = {
             readonly certificate: string;
           };
           readonly machine: string;
+          readonly stopped?: globalThis.ReadonlyArray<string>;
         }
       | { readonly running: { readonly since: number; readonly jobId?: string } };
   };

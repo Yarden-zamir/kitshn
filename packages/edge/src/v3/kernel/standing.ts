@@ -20,7 +20,8 @@ export const runsAlone = ({ schedule, trigger }: RecipeAction) =>
 /** Why it does not run any more. `by`: who pressed End. */
 export interface StandingEnd {
   readonly at: number;
-  readonly why: "pause" | "share" | "end";
+  /** `copy`: kitshn came back from a copy, which holds no requests. */
+  readonly why: "pause" | "share" | "end" | "copy";
   readonly by?: MemberId;
 }
 

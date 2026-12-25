@@ -371,6 +371,11 @@ export function againAction(card: CardRef, name: string, memberId: MemberId, app
   const before = actionsOf(card);
   const action = Object.hasOwn(before, name) ? before[name] : undefined;
   if (action === undefined) throw new PluginError("not-found", `Card ${card.id} has no Action ${name}.`);
+  if (!runsAlone(action))
+    throw new PluginError(
+      "invalid",
+      `The Action ${name} has no schedule and no trigger, so it never runs by itself.`,
+    );
   return stampActions({ [name]: action }, memberId, before, () => false, approval);
 }
 
@@ -382,6 +387,19 @@ export function stillRuns(sql: SqlStorage, graph: Graph, card: CardRef, name: st
   return action.approval === undefined
     ? definerHolds(graph, card, now)(name, action)
     : approvalStands(sql, action.approval, name);
+}
+
+/** Those of a write that stay as they are, and that do not run by themselves any more. */
+export function stoppedActions(sql: SqlStorage, card: CardRef, actions: Actions): string[] {
+  const before = actionsOf(card);
+  return Object.keys(actions).filter((name) => {
+    const old = Object.hasOwn(before, name) ? before[name]! : undefined;
+    return (
+      old?.approval !== undefined &&
+      definition(old) === definition(actions[name]!) &&
+      !approvalStands(sql, old.approval, name)
+    );
+  });
 }
 
 /** The Actions that a write of `actions.configure` adds or changes, as this Member would define them on approvals. */
@@ -546,11 +564,13 @@ export function scheduleViews(sql: SqlStorage, cardId: CardId): ScheduleView[] {
   const actions = card === null ? {} : actionsOf(card);
   const approvalOf = (name: string): ScheduleApproval | null => {
     const request = Object.hasOwn(actions, name) ? actions[name]!.approval : undefined;
-    const by = request === undefined ? null : standingBy(sql, request);
     // Another Member can set it up again with an ordinary share, and then it carries no request.
-    return request === undefined || by === null
-      ? null
-      : { request, ...by, people: by.by.length, ended: standingEnd(sql, request, name) ?? null };
+    if (request === undefined) return null;
+    const ended = standingEnd(sql, request, name);
+    const by = ended === undefined ? null : standingBy(sql, request);
+    return by === null
+      ? { request, at: 0, by: [], people: 0, ended: { at: 0, why: "copy" } }
+      : { request, ...by, people: by.by.length, ended: ended ?? null };
   };
   return sql
     .exec<{
@@ -910,16 +930,19 @@ async function runOne(
   if (approval !== undefined && !approvalRuns(deps.sql, graph, { cardId, name: actionName, action }, now))
     return ended;
   const grantedBy = definerOf(graph, action);
-  const unauthorized = (): { readonly outcome: ScheduleOutcome } => {
+  const fails = (error: string, authError: boolean) => {
     const change = recordHealth(deps.sql, {
       cardId: card.id,
       actionName,
       passed: false,
-      authError: true,
-      error: "The Member who defined this Action lost access.",
+      authError,
+      error,
       at: now,
     });
-    if (change !== null) deps.onHealthChange?.(card, actionName, action, change, true);
+    if (change !== null) deps.onHealthChange?.(card, actionName, action, change, authError);
+  };
+  const unauthorized = (): { readonly outcome: ScheduleOutcome } => {
+    fails("The Member who defined this Action lost access.", true);
     return { outcome: "skipped:unauthorized" };
   };
   let requirements: Requirement[];
@@ -946,6 +969,7 @@ async function runOne(
     } catch (error) {
       // Nobody knows whether they still stand by it, so this run does not start, and the approvals stay.
       console.error(`v3 approvals of Action ${actionName} of ${cardId} not checked`, error);
+      fails("kitshn could not check its approvals.", false);
       return { outcome: "failed" };
     }
     basis = { kind: "request", id: approval };

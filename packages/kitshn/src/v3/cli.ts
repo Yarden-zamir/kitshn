@@ -567,6 +567,15 @@ type PreviewLimitsField = { readonly previewLimits?: NonNullable<NonNullable<App
  * over it (one JSON line with the env, then the tar.gz), and prints the output of the machine. The bundle holds the
  * source, or only the Compose file of an app that builds nothing. No copy rests in kitshn.
  */
+/** Says which Actions of the recipe do not run by themselves any more. A deploy never starts one again. */
+function saysStopped(io: Pick<CliIo, "err">, cardId: string, answer: unknown) {
+  const stopped = isRecord(answer) && Array.isArray(answer["stopped"]) ? answer["stopped"] : [];
+  for (const name of stopped)
+    io.err(
+      `kitshn: ${name} does not run by itself, because its approvals ended. To start it again: kitshn op actions.configure '${JSON.stringify({ cardId, again: name })}'`,
+    );
+}
+
 async function deployComposeBundle(
   target: remote.Remote,
   dir: string,
@@ -609,7 +618,10 @@ async function deployComposeBundle(
     for (let tries = 0; ; tries++) {
       const started = await callData(target.client, "deploy.start", input);
       const running = isRecord(started) ? started["running"] : undefined;
-      if (!isRecord(running)) return openBundleSession(target, cardId, bundle, started, sessionKey, env);
+      if (!isRecord(running)) {
+        saysStopped(target.io, cardId, started);
+        return openBundleSession(target, cardId, bundle, started, sessionKey, env);
+      }
       if (typeof running["jobId"] === "string") {
         target.io.err(`kitshn: this deploy of ${cardId} runs already. Its output from the start:`);
         return followDeploy(target, cardId, running["jobId"]);
@@ -774,7 +786,11 @@ async function apply(
       io.out(`${appLabel}: running \`${app.service!.command.join(" ")}\` on ${place.name}`);
     } else {
       const actions = app.actions ?? {};
-      await callData(client, FIELD_TARGETS["card-actions"].deploy, { cardId, actions });
+      saysStopped(
+        io,
+        cardId,
+        await callData(client, FIELD_TARGETS["card-actions"].deploy, { cardId, actions }),
+      );
       io.out(`${appLabel}: ${Object.keys(actions).length} Action(s)`);
     }
     cards[key] = cardId;
@@ -877,8 +893,14 @@ async function deployService(
       (await actionsFirst(client, app, "service.apply", input)) ??
       (await callData(client, "service.apply", input));
   }
-  if (app.actions !== undefined)
-    await callData(client, "actions.configure", { cardId: input.cardId, actions: app.actions });
+  if (app.actions !== undefined) {
+    const { cardId } = input;
+    saysStopped(
+      target.io,
+      cardId,
+      await callData(client, "actions.configure", { cardId, actions: app.actions }),
+    );
+  }
   return result;
 }
 
@@ -1575,7 +1597,8 @@ async function deployApp(
     case "card-actions": {
       // Always sent, so an Action that the recipe drops leaves the card body too.
       const actions = app.actions ?? {};
-      await callData(client, FIELD_TARGETS["card-actions"].deploy, { cardId: targetCardId, actions });
+      const set = { cardId: targetCardId, actions };
+      saysStopped(io, targetCardId, await callData(client, FIELD_TARGETS["card-actions"].deploy, set));
       const scheduled = Object.values(actions).filter((action) => action.schedule !== undefined).length;
       return done([`${Object.keys(actions).length} Action(s), ${scheduled} scheduled`]);
     }
