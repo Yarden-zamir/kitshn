@@ -1,6 +1,6 @@
 // What a Wire is not good for when only combined approvals can check its requirements. The gate, the refusal, the sharing
 // editor, the review, the guide and the test read this one list. A kind of operation works once its line leaves the list.
-import { isLook } from "./look.ts";
+import { isLook, looksIntoData } from "./look.ts";
 import { OPERATION_LEVELS } from "./levels.generated.ts";
 import { atLeast, opPatternCovers, type Level, type Wire } from "./model.ts";
 import { ordinaryConditions, type WireConditions } from "./wire-requirements.ts";
@@ -45,8 +45,7 @@ export const NOT_ASKED: readonly {
     what: "browsing data",
     why: NO_PAGE,
     ops: ops(`state.* plugins.list identity.status stores.check stores.consumers github.resolve_repo secrets.names deploy.context deploy.recipe_list deploy.recipe_read
-      ssh-agent.identities site.deliveries site.kv_get site.releases site.rows_list site.time
-      site.uploads_stats site.visitors`),
+      ssh-agent.identities site.releases`),
   },
   {
     what: "storing a recipe without a deploy",
@@ -66,10 +65,17 @@ const LOOK_ALONE = {
   why: "only a caller that can hold a share of its own can ask for it",
 };
 
+const DATA_ALONE = {
+  what: "the data of a Site",
+  why: "only a person, a service or a machine whose share gives `control` can ask for it",
+};
+
 /** Why combined approvals ask nobody for this operation, or undefined when they do ask. */
 export const notAsked = (op: string): { readonly what: string; readonly why: string } | undefined =>
   isLook(op)
-    ? LOOK_ALONE
+    ? looksIntoData(op)
+      ? DATA_ALONE
+      : LOOK_ALONE
     : NOT_ASKED.find((line) => line.ops.some((pattern) => opPatternCovers(pattern, op)));
 
 const listed = (lines: typeof NOT_ASKED) => lines.map(({ what }) => what).join("; ");

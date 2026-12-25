@@ -280,7 +280,8 @@ export type Holds = (request: string, at: number) => boolean;
 export type Basis =
   | { readonly kind: "shares" }
   | { readonly kind: "ask"; readonly id: AskId }
-  | { readonly kind: "request"; readonly id: string };
+  /** `look`: an open look (`card.look`), which was approved for all that its page says. */
+  | { readonly kind: "request"; readonly id: string; readonly look?: true };
 export const OWN_SHARES: Basis = { kind: "shares" };
 
 /** What the redeem needs besides the store: the store values of a caller, through `secrets.inject`. */

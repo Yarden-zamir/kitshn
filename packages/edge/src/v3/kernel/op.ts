@@ -107,6 +107,9 @@ import {
   lookOps,
   lookLevel,
   isLook,
+  looksIntoData,
+  plainLevel,
+  type LookOp,
   isRestrictedVerifier,
   roomTarget,
   targetKey,
@@ -892,9 +895,16 @@ const mayLook = (graph: Graph, id: MemberId) => {
 };
 
 /** What this caller reads only with several approvals, and no open look covers. Anything else keeps its own way. */
-function lookNeeds(graph: Graph, caller: Caller, card: Card, now: number, combined: DeployRequests) {
+function lookNeeds(
+  graph: Graph,
+  caller: Caller,
+  card: Card,
+  data: boolean,
+  now: number,
+  combined: DeployRequests,
+): readonly LookOp[] {
   const open = combined.looks(caller, card.id).flatMap(({ ops }) => ops);
-  return lookOps(card).filter((op) => {
+  return lookOps(card, data).filter((op) => {
     if (open.includes(op)) return false;
     const requirements = [{ ...cardTarget(card.id), level: lookLevel(op), op }];
     const rule = evaluateRule(graph, { caller: caller.memberId, passkey: true, requirements }, now);
@@ -915,13 +925,16 @@ function checkLook(
   plugins: PluginRun,
 ) {
   const card = getCard(graph, cardId);
-  const none = ops.find((op) => !lookOps(card).includes(op));
+  const data = ops.some(looksIntoData);
+  if (data && !ops.every(looksIntoData))
+    throw invalid("The data of a Site has a look of its own. Ask for it by itself.");
+  const none = ops.find((op) => !lookOps(card, data).includes(op));
   if (none) throw invalid(`${cardTitle(card)} has nothing for ${none} to read.`);
   const combined = plugins.combined?.();
   if (!combined || !mayLook(graph, caller.memberId))
     throw new OpFailure("refused", "This caller cannot ask for a look inside. Ask for each read by itself.");
   // An open look never lengthens itself.
-  const needs = lookNeeds(graph, caller, card, now, combined);
+  const needs = lookNeeds(graph, caller, card, data, now, combined);
   const reads = ops.filter((op) => !needs.includes(op));
   if (reads.length > 0)
     throw invalid(`You read this without a look inside: ${reads.join(", ")}. Leave it out.`);
@@ -952,7 +965,12 @@ async function lookFirst(
   // Whoever started a Job follows it without any share.
   const { jobId } = rawInput as { readonly jobId?: unknown };
   if (typeof jobId === "string" && store.getJob(storage.sql, jobId)?.caller === caller.memberId) return null;
-  const ops = lookNeeds(graph, caller, card, now, combined);
+  const data = looksIntoData(name);
+  // An ordinary share reads the data as its rules allow, and asks nobody for that.
+  const plain = [{ ...cardTarget(card.id), level: plainLevel(name), op: name }];
+  const asker = { caller: caller.memberId, passkey: true, requirements: plain };
+  if (data && evaluateRule(graph, asker, now).verdict !== "refuse") return null;
+  const ops = lookNeeds(graph, caller, card, data, now, combined);
   if (!ops.includes(name)) return null;
   // Nobody is asked for a read that its own input stops.
   if (isExecOpName(name)) decodeOr(() => decodeExecOpInput(name, rawInput));
@@ -1918,7 +1936,7 @@ function ordinaryWaits(sql: SqlStorage, caller: Caller, { op, hash }: SeveralCal
 type Rule = ReturnType<typeof askableVerdict>;
 /** Whether combined approvals ask nobody for this call. A look asks for the reads that it covers (`lookFirst`). */
 export const asksNobody = (op: string, caller: Pick<Caller, "oidcRunId">) =>
-  notAsked(op) !== undefined && !(isLook(op) && caller.oidcRunId !== undefined);
+  notAsked(op) !== undefined && !(isLook(op) && !looksIntoData(op) && caller.oidcRunId !== undefined);
 /** Combined approvals, for a call that the ordinary rule does not simply run. null: they do not serve this caller. */
 export function severalOf(
   sql: SqlStorage,
@@ -2700,6 +2718,17 @@ async function runPrepared(
     );
   };
   const request = combined && parts && !gated.approval ? gated.id : null;
+  /** The look that this read runs on, also where an ordinary share would show a part of the data. */
+  const look =
+    !used && isLook(name)
+      ? gated.id !== null
+        ? operationReference(sql, gated.id)?.review.op === "card.look" && gated.id
+        : looksIntoData(name) &&
+          plugins.combined?.()?.look(
+            caller,
+            call.requirements.map((need) => ({ ...need, level: "control" as const })),
+          )
+      : null;
   const context: OpContext = {
     authorized,
     ...(request && { ticket: async (of: string) => `${request}.${await ticketOf(request, of)}` }),
@@ -2745,9 +2774,11 @@ async function runPrepared(
       caller,
       used
         ? { kind: "ask", id: used.id as AskId }
-        : gated.id !== null
-          ? { kind: "request", id: gated.id }
-          : OWN_SHARES,
+        : look
+          ? { kind: "request", id: look, look: true }
+          : gated.id !== null
+            ? { kind: "request", id: gated.id }
+            : OWN_SHARES,
     ),
     now,
     body: plugins.body,
