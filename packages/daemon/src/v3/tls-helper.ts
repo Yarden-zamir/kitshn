@@ -7,6 +7,7 @@ import { rmSync } from "node:fs";
 import { type Socket, connect, createServer } from "node:net";
 import { join } from "node:path";
 import { connect as connectTls } from "node:tls";
+import { endTogether } from "../ends.ts";
 import { carried, carry, isLeaving } from "../kept.ts";
 import { errorText } from "./run.ts";
 
@@ -98,11 +99,13 @@ export async function runTlsHelper(): Promise<void> {
       if (!far.authorized)
         near.end(reply({ ok: false, error: error.message || (error.code ?? "no connection") }));
     });
-    far.on("close", () => near.destroySoon());
-    near.on("close", () => {
-      streams.delete(id);
-      far.destroy();
-    });
+    endTogether(near, far);
+    // `destroy` needs both until both closed.
+    for (const [side, other] of [
+      [near, far],
+      [far, near],
+    ] as const)
+      side.once("close", () => other.destroyed && streams.delete(id));
   };
   const server = createServer({ allowHalfOpen: true }, (near) => {
     near.on("error", () => near.destroy());

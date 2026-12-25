@@ -486,12 +486,6 @@ export async function bindProxy(data: string, cardId: CardId, port: number, upst
   const proxy: Proxy = { server: createServer(), upstream };
   proxy.server.on("connection", (client: Socket) => {
     const target = connect({ host: "127.0.0.1", port: proxy.upstream });
-    const close = () => {
-      client.destroy();
-      target.destroy();
-    };
-    client.on("error", close).on("close", close);
-    target.on("error", close).on("close", close);
     stream(proxy.server, { cardId } satisfies ProxyStream, client, target);
   });
   // Who may use the port decides whoever connects to it. But it can belong to another card by now.

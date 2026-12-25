@@ -12,6 +12,7 @@ import { chmodSync, readFileSync, renameSync, statSync, writeFileSync } from "no
 import { connect, createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { endTogether } from "../ends.ts";
 import { APP_SOCKET, appSocketFolder, connectSafeUnixSocket } from "./apphost.ts";
 import { siteSocketOf } from "./plugins/site.ts";
 import type { PolicyView, Service } from "./protocol.ts";
@@ -133,18 +134,15 @@ function relay(path: string, route: Route, now: () => number, local: Local) {
         upstream.destroy();
         return;
       }
-      for (const [from, to] of [
-        [client, upstream],
-        [upstream, client],
-      ] as const) {
-        from.once("close", () => to.destroy());
-        from.on("data", (chunk) => {
-          if (!allowed()) return from.destroy();
-          if (!to.write(chunk)) from.pause();
+      endTogether(client, upstream);
+      // Before the pipe takes the same bytes: a computer that slept can be past the lease before its timer runs.
+      for (const from of [client, upstream])
+        from.on("data", () => {
+          if (allowed()) return;
+          client.destroy();
+          upstream.destroy();
         });
-        to.on("drain", () => from.resume());
-        from.on("end", () => to.end());
-      }
+      client.pipe(upstream).pipe(client);
     }
     void bridge().catch(() => client.destroy());
   });

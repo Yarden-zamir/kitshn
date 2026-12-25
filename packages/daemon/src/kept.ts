@@ -24,6 +24,7 @@ import type { Server as HttpServer } from "node:http";
 import { type Server, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { endTogether } from "./ends.ts";
 import { OPENING_MS } from "./v3/opening.ts";
 
 export type Place = { readonly path: string } | { readonly port: number; readonly host: string };
@@ -509,14 +510,11 @@ function opened(fd: number, sent: Buffer): Socket | null {
   }
 }
 
-/** Both ends close together, and only streams that both ends still have go along. */
+/** Only streams that both ends still have go along. */
 function hold(server: Server, info: unknown, near: Socket, far: Socket) {
   streams.set(near, { server, info, far, open: false });
-  near.once("close", () => {
-    streams.delete(near);
-    far.destroy();
-  });
-  far.once("close", () => near.destroy());
+  near.once("close", () => streams.delete(near));
+  endTogether(near, far);
 }
 
 /**
@@ -528,6 +526,7 @@ export function stream(server: Server, info: unknown, near: Socket, far: Socket)
   if (quiet.has(near)) return;
   // One that begins after the others were taken would end in the middle, so it does not begin.
   if (near.destroyed || far.destroyed || streamsTaken) {
+    if (!streamsTaken) return endTogether(near, far);
     near.destroy();
     far.destroy();
     return;
