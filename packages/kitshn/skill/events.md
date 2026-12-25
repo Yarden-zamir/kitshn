@@ -282,7 +282,7 @@ kitshn op github.dispatch '{"cardId":"repo-1","workflow":"ci.yml","ref":"main","
 
 kitshn gives its GitHub App the address and the secret of the webhook itself: when you subscribe to a `github.*` event, and then once a day. This replaces the address and the secret that the App had before. Some things only a person can do on GitHub:
 
-- **Active** under Webhook, if the App never had a webhook. The deploy gives you the address to enter.
+- **Active** under Webhook, if the App never had a webhook. The deploy gives you the address to enter. Save it.
 - **Permissions & events:** the box Push for `github.pushed` and `github.tagged`, or Pull request for `github.pr_synced`. Contents (write) for `files`. Checks (write) for the check of each commit and for `github.set_check_run`. Actions (write) for a `fallback` and for `github.dispatch`.
 - **A new permission:** each account that installed the App has to accept it once.
 
@@ -291,7 +291,7 @@ If something is missing, the deploy names it with a link and goes on, and so do 
 kitshn also asks GitHub what it sent, and says in the same places:
 
 - **"GitHub's last message failed with 401"** or got no answer: send it again under **Advanced → Recent Deliveries** of the App. GitHub keeps it for three days and never sends it again by itself.
-- **"GitHub has not sent anything since …":** if there were pushes since then, tick **Active** under Webhook. GitHub takes the address also when the webhook is off, so kitshn cannot see that.
+- **"GitHub has not sent anything since kitshn set up the webhook on …":** if there were pushes since then, tick **Active** under Webhook and save. GitHub takes the address also when the webhook is off, so kitshn cannot see that.
 
 Health also says when kitshn has no GitHub App at all.
 
