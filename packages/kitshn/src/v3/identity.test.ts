@@ -729,13 +729,13 @@ for (const [name, args, data] of [
   ["compose.stats", ["stats", "app", "--kind", "compose", "--json"], { cardId: "app" }],
 ] as const) {
   const answer = () => Response.json({ ok: true, data });
-  it("review 971 personal login waits and continues " + name, async () => {
+  it("a login waits for a look inside, then goes on with " + name, async () => {
     const f = fixture(pending, () => inbox({ op: "card.look", state: "ready" }), answer);
     expect(await f.run([...args]), f.err.join(" ")).toBe(0);
     expect(f.calls.map(({ path }) => path)).toEqual(["/op/" + name, "/api/identity/inbox", "/op/" + name]);
     expect(f.calls.at(-1)!.headers.get("x-kitshn-request-parent")).toBe("req");
   });
-  it("review 971 service token waits and continues " + name, async () => {
+  it("an agent waits for a look inside, then goes on with " + name, async () => {
     const approved = () =>
       Response.json({
         ok: true,
@@ -754,7 +754,7 @@ for (const [name, args, data] of [
     const code = await runCli([...args], { ...f.io, env: { ...f.io.env, KITSHN_TOKEN: "service:secret" } });
     expect(code, f.calls.map(({ path }) => path).join(" ")).toBe(0);
   });
-  it("review 971 personal login reads directly with the feature off " + name, async () => {
+  it("a login reads at once where nobody has to approve: " + name, async () => {
     const f = fixture(answer);
     expect(await f.run([...args]), f.err.join(" ")).toBe(0);
     expect(f.calls.map(({ path }) => path)).toEqual(["/op/" + name]);
