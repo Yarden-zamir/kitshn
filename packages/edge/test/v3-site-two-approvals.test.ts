@@ -642,6 +642,8 @@ async function fixture(state: DurableObjectState) {
       };
       return bridge.pushTo(bridge.socketOf("box").socket, externalFacts(sql), Date.now());
     },
+    /** Counts how often kitshn plans to repair Cloudflare, because other addresses are open. */
+    repairs: () => vi.spyOn(map as unknown as { exposuresChanged(): Promise<void> }, "exposuresChanged"),
     /** The machine says what its plugin exposes. */
     reports: (plugin: string, exposures: readonly object[]) => {
       const bridge = (map as unknown as { bridge(): never }).bridge() as {
@@ -7029,6 +7031,14 @@ describe("one exact thing on a machine", () => {
           ...(approved === undefined ? {} : { approved }),
         },
       ]);
+    /** The addresses that the machine lets through its tunnel. */
+    const served = async (f: Fixture) => {
+      f.sites.sent.length = 0;
+      await f.push();
+      type Sent = { type: string; tables: { cardId: string; tunnelHosts?: string[] }[] };
+      const { tables } = (f.sites.sent as Sent[]).findLast(({ type }) => type === "grants")!;
+      return tables.find(({ cardId: id }) => id === "dev")!.tunnelHosts;
+    };
     const addresses = (f: Fixture) => daemonTunnels(f.sql, loadGraph(f.sql)).map(({ hostname }) => hostname);
     const open = async (f: Fixture) => {
       const asked = await call(f);
@@ -7038,6 +7048,7 @@ describe("one exact thing on a machine", () => {
       expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true });
       reports(f, asked.askId);
       expect(addresses(f)).toEqual([at.hostname]);
+      expect(await served(f)).toEqual([at.hostname]);
       return asked.askId!;
     };
 
@@ -7070,14 +7081,19 @@ describe("one exact thing on a machine", () => {
       scenario(`the address goes with ${what}, and a machine that comes back opens nothing`, async (f) => {
         ready(f);
         const id = await open(f);
+        const repairs = f.repairs();
         await end(f, id);
         expect(addresses(f)).toEqual([]);
+        // Cloudflare has to take the address away, and the machine serves nothing there, also while the card names it.
+        expect(repairs).toHaveBeenCalled();
+        expect(await served(f)).toEqual([]);
         f.pause(false);
         f.share(TWO);
         f.grant("garden", "jo", { id: "jo" });
         f.changed();
         reports(f, id);
         expect(addresses(f)).toEqual([]);
+        expect(await served(f)).toEqual([]);
         // Also when kitshn does not know the approvals any more.
         f.advance(5 * HOUR);
         reports(f, id);

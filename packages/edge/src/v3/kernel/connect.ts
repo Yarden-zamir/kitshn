@@ -2131,7 +2131,10 @@ export class ConnectBridge {
     // A `lan` card gets no tunnel host: the shared machine's tunnel gate never serves it.
     const lanCards = lanCardsOf(graph);
     for (const [hostname, id] of rules.claimed) {
+      const card = graph.cards.get(id);
       if (
+        // Its card names the address of a local port, and only an open port answers there.
+        (card && workloadDriver(card) === "local-port" && !tunnels.has(id)) ||
         (lanCards.has(id) && id !== placeId) ||
         !runsOn(graph, id, placeId) ||
         tunnelHostProblem(hostname, rules.zone, rules.reserved, rules.extraZones) !== null
@@ -2157,12 +2160,12 @@ export class ConnectBridge {
     const mesh =
       placeCard !== undefined ? { mesh: placeMesh(placeCard), localNetwork: localNetworkOf(placeCard) } : {};
     const bindings = readRoutes(sql, placeId);
-    /** The addresses of local ports that several people approved, and their ends. */
-    const approvedHosts = new Map<string, number>();
+    /** The cards with a local port that several people approved, and its end. */
+    const approvedPorts = new Map<CardId, number>();
     if (exposures.some(({ approved }) => approved !== undefined)) {
       const looks = new Map(openLooks(sql, now).map(({ id, until }) => [id, until]));
-      for (const { hostname, approved } of exposures)
-        if (approved !== undefined) approvedHosts.set(hostname, looks.get(approved) ?? now);
+      for (const { cardId, approved } of exposures)
+        if (approved !== undefined) approvedPorts.set(cardId, looks.get(approved) ?? now);
     }
     const doors = speaksDoors(attachment.protocol ?? "") ? openLooks(sql, now).filter(isDoor) : [];
     /** The addresses that this port is open for on approvals. The machine closes each one by its own clock too. */
@@ -2229,9 +2232,8 @@ export class ConnectBridge {
               }
             : {}),
           ...(workloadDriver(graph.cards.get(table.cardId)!) === "site" ? { siteRoute: true } : {}),
-          tunnelHosts: (hosts.get(table.cardId) ?? []).filter(
-            (host) => at < (approvedHosts.get(host) ?? Infinity),
-          ),
+          tunnelHosts:
+            at < (approvedPorts.get(table.cardId) ?? Infinity) ? (hosts.get(table.cardId) ?? []) : [],
         })),
         at,
         adminHost,
@@ -2249,7 +2251,7 @@ export class ConnectBridge {
     const ends = [
       ...lookEndsAt(sql, placeId, now),
       ...doors.map(({ until }) => until),
-      ...approvedHosts.values(),
+      ...approvedPorts.values(),
     ];
     const { current, transitions, expiresAt } = projection
       ? projection.schedule(now, deadline, view, ends)
