@@ -1,6 +1,6 @@
 import { runInDurableObject } from "cloudflare:test";
 import { KITSHN_ROOM_ID } from "@kitshn/core";
-import { newMachineKey, openJoin } from "@kitshn/core/machine";
+import { connectText, newMachineKey, openJoin, signText } from "@kitshn/core/machine";
 import { describe, expect, it } from "vitest";
 import {
   deleteCard,
@@ -17,7 +17,7 @@ import {
   putWire,
 } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { DAEMON_EXPOSURES_KIND, placeOfClient } from "../src/v3/kernel/connect.ts";
+import { DAEMON_EXPOSURES_KIND, KEY_CHANGED, placeOfClient } from "../src/v3/kernel/connect.ts";
 import { exposureScopeKey } from "../src/v3/kernel/hosts.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { cleanJoins, JOIN_KIND, JOIN_ORPHAN_KIND, RETIRED_KIND } from "../src/v3/kernel/join.ts";
@@ -671,6 +671,73 @@ describe("Connect again", () => {
     expect((await op(object, "ana", "card.set_place", { cardId: "app", placeId: "mac" })).body.ok).toBe(true);
     expect(await placed()).toMatchObject({ deployed: false, missing: true });
   });
+
+  for (const cutOff of [false, true])
+    it(`ends the old key at once${cutOff ? " with cut off" : ""}, also for a copy of it that is connected`, async () => {
+      const object = await seed();
+      // This one takes daemons.
+      await runInDurableObject(stub(object), (instance) => {
+        instance.offlineZones = true;
+        (instance as unknown as { connectOnce: undefined }).connectOnce = undefined;
+      });
+      const key = await newMachineKey();
+      await inDb(object, (sql) => {
+        const machine = { ...old, key: { kind: "public", publicKey: key.x, fingerprint: "SHA256:old" } };
+        putCard(sql, {
+          ...getCard(sql, "mac")!,
+          capabilities: { place: { version: 1, grantedBy: null, config: { machine } } },
+        } as never);
+      });
+      const headers = {
+        upgrade: "websocket",
+        [TEST_OBJECT_HEADER]: object,
+        [TEST_IDENTITY_HEADER]: JSON.stringify({
+          verifier: "token",
+          externalId: old.clientId,
+          passkeyApp: false,
+        }),
+      };
+      const connect = () =>
+        worker.fetch(new Request("https://kit.example.com/connect", { headers }), testEnv);
+      /** A computer with the key: Studio itself, or whoever copied it. */
+      const computer = async () => {
+        const socket = (await connect()).webSocket!;
+        const ended = new Promise<number>((done) =>
+          socket.addEventListener("close", ({ code }) => done(code)),
+        );
+        socket.accept();
+        const accepted = new Promise<void>((done) =>
+          socket.addEventListener("message", async ({ data }) => {
+            const message = JSON.parse(String(data)) as { type: string; challenge?: string };
+            if (message.type === "accepted") done();
+            if (message.type !== "challenge") return;
+            const signature = await signText(key, connectText("kit.example.com", "mac", message.challenge!));
+            socket.send(JSON.stringify({ type: "answer", signature }));
+          }),
+        );
+        return { accepted, ended };
+      };
+      const own = await computer();
+      await own.accepted;
+      // One connection for each machine: the copy takes the place of Studio itself, until somebody connects it again.
+      const copy = await computer();
+      await copy.accepted;
+      expect(await own.ended).toBe(4001);
+      const code = await again(object, cutOff ? { cutOff } : {});
+      if (!cutOff) expect((await trade(object, code)).status).toBe(200);
+      expect(await copy.ended).toBe(KEY_CHANGED);
+      // Neither the connection nor a call works with it again.
+      expect((await connect()).status).toBe(403);
+      const call = await worker.fetch(
+        new Request("https://kit.example.com/op/state.read", {
+          method: "POST",
+          headers: { ...headers, upgrade: "" },
+          body: "{}",
+        }),
+        testEnv,
+      );
+      expect(call.status).toBe(403);
+    });
 
   it("cannot be undone, so no old computer comes back", async () => {
     const object = await seed();
