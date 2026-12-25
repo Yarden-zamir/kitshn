@@ -138,6 +138,7 @@
 }
 
 .must {
+  position: relative;
   --must: var(--stone);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -147,6 +148,11 @@
   border: var(--bw) solid var(--border);
   border-left: 6px solid var(--must);
   border-radius: var(--r-card);
+}
+.must-end {
+  position: absolute;
+  inset: auto 0 0;
+  height: 1px;
 }
 .must.coral {
   --must: var(--coral);

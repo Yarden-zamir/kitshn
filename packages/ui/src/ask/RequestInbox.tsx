@@ -266,6 +266,7 @@ function Inbox({ source, opened, only, onClose, children }: Props) {
         <>
           {review ? (
             <RequestPrompt
+              onMap
               request={review}
               {...(did && { notice: did })}
               arriving={moved}

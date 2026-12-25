@@ -8,6 +8,7 @@ import {
   leavesOf,
   targetKey,
   type Requirement,
+  jobExecution,
   type AskId,
   type CardId,
   type Graph,
@@ -18,7 +19,7 @@ import {
   type RequestView,
 } from "@kitshn/core";
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
-import { identityEnabled } from "../db/store.ts";
+import { getJob, identityEnabled } from "../db/store.ts";
 import { Refused, type Sessions } from "../identity/session.ts";
 import { ASK_TTL_MS, COMPARES_MAP, askUrl, fingerprint, repoRunOf } from "./asks.ts";
 import type { Command } from "./commands.ts";
@@ -518,13 +519,37 @@ export function requestNames(sql: SqlStorage, reader: MemberId, now: number) {
   });
 }
 
-/** The command of a request as its page shows it, and why the caller asks. */
-export function requestCommand(sql: SqlStorage, id: string): Pick<RequestView, "command" | "intent"> {
+/** Both ways, so the page finds the end of the Job, and the end finds the page. */
+export function linkJob(sql: SqlStorage, id: string, job: string) {
+  sql.exec(
+    "UPDATE request_operation_refs SET projection=json_set(projection,'$.job',?) WHERE parent=?",
+    job,
+    id,
+  );
+  sql.exec("UPDATE jobs SET progress=json_set(coalesce(progress,'{}'),'$.request',?) WHERE id=?", id, job);
+}
+
+function howItRan(sql: SqlStorage, id: string): NonNullable<RequestView["ran"]> | null {
+  const job = getJob(sql, id);
+  if (!job) return null;
+  const { state } = jobExecution(job);
+  if (state === "succeeded") return "well";
+  if (state === "canceled") return "stopped";
+  if (state === "lost") return "lost";
+  if (state === "unconfirmed") return "unsure";
+  if (state === "failed") return job.exitCode === null && job.signal === null ? "refused" : "badly";
+  return "runs";
+}
+
+/** The command of a request as its page shows it, why the caller asks, and how it ended. */
+export function requestCommand(sql: SqlStorage, id: string): Pick<RequestView, "command" | "intent" | "ran"> {
   const stored = operationReference(sql, id);
   const { covers: _, ...command } = stored?.review.spec.command ?? { covers: "" };
+  const ran = stored?.job ? howItRan(sql, stored.job) : null;
   return {
     ...("argv" in command ? { command } : {}),
     ...(stored?.intent ? { intent: stored.intent } : {}),
+    ...(ran ? { ran } : {}),
   };
 }
 

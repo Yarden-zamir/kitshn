@@ -1799,6 +1799,9 @@ scenario("a command runs once after its approvals, whether one person gives them
     expect(sent).toHaveBeenCalledTimes(starts);
     expect(await run()).toMatchObject(ran);
     expect(sent).toHaveBeenCalledTimes((starts += 1));
+    const after = await f.view("owner", asked.askId!);
+    expect(after).toMatchObject({ state: "consumed", ran: "well" });
+    expect(JSON.stringify(after)).not.toContain('"ok"');
     // The approvals were for one run.
     expect((await run()).askId).not.toBe(asked.askId);
 

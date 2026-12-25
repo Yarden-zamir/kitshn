@@ -158,6 +158,27 @@ it.each(["ready", "consumed", "denied", "cancelled", "stale", "expired"] as cons
   },
 );
 
+it("says how a command ended, and leads to its Jobs", () => {
+  const shown = (ran: NonNullable<RequestView["ran"]>, onMap = true) => {
+    const { container, unmount } = render(
+      <RequestPrompt
+        request={{ ...request, state: "consumed", target: "card:studio", ran }}
+        onMap={onMap}
+        onRespond={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    const found = [container.textContent, screen.queryByRole("link")?.getAttribute("href") ?? null];
+    unmount();
+    return found;
+  };
+  const jobs = "/#activity/studio";
+  expect(shown("well")).toEqual([expect.stringContaining("It ran and ended without an error."), jobs]);
+  expect(shown("badly")).toEqual([expect.stringContaining("It ran and ended with an error."), jobs]);
+  expect(shown("unsure")).toEqual([expect.stringContaining("It is not known whether it started."), jobs]);
+  expect(shown("unsure", false)[1]).toBeNull();
+});
+
 it("says what happens with the workflow run, and links it only when somebody has to start it", () => {
   const url = "https://github.com/acme/shop/actions/runs/1";
   const shown = (state: "started" | "failed", why: string | null) => {

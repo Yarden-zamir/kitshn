@@ -388,6 +388,9 @@ describe("ApprovalCard", () => {
       press("Read on");
       expect(into).toHaveBeenCalledExactlyOnceWith("Delete two");
       scroll("Delete two");
+      // The lower edge of the box is still hidden, so it seems to go on.
+      expect(note()).toBeTruthy();
+      scroll("");
       expect(note()).toBeNull();
       // Approve takes the place of nothing, but it rests as any new button does.
       expect(approveButton()).toHaveProperty("disabled", true);

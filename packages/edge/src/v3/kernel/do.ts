@@ -6561,6 +6561,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     for (const { event } of broadcasts) {
       if (event.type !== "job.updated") continue;
+      const progress = store.identityEnabled(this.ctx.storage.sql)
+        ? store.getJob(this.ctx.storage.sql, event.jobId)?.progress
+        : null;
+      // The page of the request that started it says how it goes.
+      if (isRecord(progress) && progress["request"]) invalidate(this.ctx, this.identityRuntime());
       if ((ACTIVE_JOB_STATES as readonly string[]).includes(event.state)) continue;
       // A run of an event pushes once, at the end of its delivery.
       const quiet = this.actionJobEnded(event.jobId) || runOfJob(event.jobId) !== null;

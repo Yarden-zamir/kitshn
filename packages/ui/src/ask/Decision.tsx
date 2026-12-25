@@ -111,6 +111,8 @@ const piecesOf = (must: Must, line: string) => {
 };
 const pieceId = (must: Must, line: number, at: number, piece: string) =>
   JSON.stringify([must.title, line, at, piece]);
+/** The lower edge of the box, so nobody approves while a box seems to go on below. */
+const endOf = (must: Must) => JSON.stringify([must.title, "end"]);
 function MustLine({ must, index }: { readonly must: Must; readonly index: number }) {
   const line = must.lines[index]!;
   const url = linkOf(must, line)?.url;
@@ -137,11 +139,12 @@ function useReading(body: RefObject<HTMLElement | null>, musts: readonly Must[])
   const [seen, setSeen] = useState<ReadonlySet<string>>(new Set());
   /** The first report tells whether it fits. Until then Approve is off, and the bar does not say that it does not fit. */
   const [measured, setMeasured] = useState(false);
-  const all = musts.flatMap((must) =>
-    must.lines.flatMap((line, index) =>
+  const all = musts.flatMap((must) => [
+    ...must.lines.flatMap((line, index) =>
       piecesOf(must, line).map((piece, at) => pieceId(must, index, at, piece)),
     ),
-  );
+    endOf(must),
+  ]);
   const idOf = (target: Element) => (target as HTMLElement).dataset["must"]!;
   const targets = () => [...(body.current?.querySelectorAll("[data-must]") ?? [])];
   useLayoutEffect(() => {
@@ -276,6 +279,7 @@ export function Decision(props: DecisionProps) {
                 ))}
               </ul>
             )}
+            <span className="must-end" data-must={endOf(must)} />
           </section>
         ))}
         {props.children}

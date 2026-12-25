@@ -1350,6 +1350,7 @@ test("what changed before the start asks again or says why, and starts nothing",
   expect(await call()).toMatchObject({ ok: false });
   expect(state.started).toHaveLength(0);
   expect(jobs().map((job) => job.state)).toEqual(["failed"]);
+  expect(requestCommand(f.sql, id).ran).toBe("refused");
 });
 
 test("an Action asks for its command, and again when its app or its definition changed", async (f) => {
@@ -1421,6 +1422,7 @@ test("a machine that gives no answer gets no second start", async (f) => {
   approve(id, "owner", "rita");
   state.lost = true;
   expect(await call()).toMatchObject({ ok: false, error: { unconfirmed: true } });
+  expect(requestCommand(f.sql, id).ran).toBe("unsure");
   state.lost = false;
   expect(await call()).toMatchObject({ ok: false });
   expect([state.started.length, jobs().length]).toEqual([1, 1]);

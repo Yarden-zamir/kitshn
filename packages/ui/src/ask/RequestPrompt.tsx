@@ -30,6 +30,8 @@ export interface RequestPromptProps {
   readonly onClose: () => void;
   /** The person did not start it: close it and sign out the login that did. */
   readonly onDisown?: (() => Promise<void>) | undefined;
+  /** Whether the map, with its Jobs, is at the address of this page. */
+  readonly onMap?: boolean;
   /** It follows another screen: its buttons rest first. */
   readonly arriving?: boolean;
   /** The request differs from the one that the person read. Set: it takes no answer until they look again. */
@@ -52,6 +54,15 @@ const outcomes = {
   stale: "Something changed or a newer request took its place, so nothing happened. It can be asked again.",
   cancelled: "It was taken back, so nothing happened.",
   denied: "Somebody denied it, so nothing happened.",
+};
+const ends: Record<NonNullable<RequestView["ran"]>, string> = {
+  runs: "Everybody approved. It runs now.",
+  well: "It ran and ended without an error.",
+  badly: "It ran and ended with an error.",
+  stopped: "It ran until somebody stopped it.",
+  refused: "Everybody approved, but it could not start.",
+  lost: "It started, but kitshn lost track of it. It is not known how it ended.",
+  unsure: "It is not known whether it started. Look at the Jobs before anybody sends it again.",
 };
 const actions: Record<RequestView["rows"][number]["kind"], readonly RequestAction[]> = {
   approval: ["deny", "approve"],
@@ -191,7 +202,9 @@ function Review(props: RequestPromptProps) {
     request.state !== "pending"
       ? request.run
         ? runText(request.run)
-        : outcomes[request.state]
+        : request.ran
+          ? ends[request.ran]
+          : outcomes[request.state]
       : now >= request.expiresAt
         ? outcomes.expired
         : !(now < validThrough(request))
@@ -331,6 +344,14 @@ function Review(props: RequestPromptProps) {
                   {request.run && runNeedsYou(request.run) && (
                     <a className="btn" href={request.run.url} target="_blank" rel="noreferrer">
                       Open the run
+                    </a>
+                  )}
+                  {props.onMap && request.ran && !request.target.startsWith("room:") && (
+                    <a
+                      className="btn"
+                      href={"/#activity/" + encodeURIComponent(request.target.replace(/^card:/, ""))}
+                    >
+                      Open its Jobs
                     </a>
                   )}
                   {leave}

@@ -94,6 +94,7 @@ import {
   withoutFields,
 } from "./op.ts";
 import { inputsOf } from "./ask-names.ts";
+import { linkJob } from "./operation-requests.ts";
 import { commandPage, type ShownCommand } from "./command-page.ts";
 import {
   preparePass,
@@ -1530,6 +1531,7 @@ function launchPlan(input: LaunchInput): Plan {
       approved = usedApproval;
       request = used;
       store.putJob(sql, job);
+      if (used) linkJob(sql, used, jobId);
       // Save the link atomically. Only the acknowledgement below proves dispatch.
       if (approvalId && options.detach)
         sql.exec("UPDATE asks SET spec=json_set(spec, '$.jobId', ?) WHERE id=?", jobId, approvalId);
@@ -1594,6 +1596,7 @@ function launchPlan(input: LaunchInput): Plan {
               ...current,
               progress: { ...(isRecord(current.progress) ? current.progress : {}), unconfirmed: true },
             });
+            input.publish([jobEvent(current)]);
           }
           if (wait === null && current && current.state !== "queued")
             return { ...notifies(sql, caller.memberId, notify), kind: "started", jobId };
@@ -1681,6 +1684,7 @@ function sessionPlan(input: SessionInput): Plan {
       if (pass === null) throw new Error("A session call needs its prepared Pass");
       if (input.job === null) {
         store.putJob(sql, job);
+        if (request) linkJob(sql, request, job.id);
         caller.siteAction?.action.trackJob(job.id);
         if (caller.cause !== undefined) store.putJobCause(sql, job.id, caller.cause);
       }

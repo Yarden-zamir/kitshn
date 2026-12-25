@@ -174,6 +174,12 @@ pub struct Request {
     target: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     names: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    intent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ran: Option<String>,
     text: String,
     effects: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
