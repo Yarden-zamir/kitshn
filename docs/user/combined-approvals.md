@@ -16,6 +16,7 @@ A share with one of them works for changes of the map, for deploys, for a new ap
 - The live logs of a Worker: Cloudflare keeps them open for hours, and nobody can close them.
 - Previews: a pull request starts them, and nobody waits there for an answer.
 - The webhooks of a Site: they run later, when nobody can answer.
+- Seeing, repeating and ending what events started: only its subscriber does that, or whoever controls the card without approvals.
 - New people and machines, and Pause: only an owner decides that.
 - Browsing data: no request can show yet what that does.
 - Storing a recipe without a deploy: the approvals of a deploy cover its recipe, and only in the same workflow run.
