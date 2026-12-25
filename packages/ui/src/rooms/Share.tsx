@@ -290,8 +290,6 @@ export function useSharing(props: Props) {
         return false;
       const next = proposal.wires[0];
       const before = lookup.wires.find((w) => w.id === next.id);
-      if (typeof editor === "object" && editor && canonicalJson(editor) !== canonicalJson(before ?? null))
-        return false;
       if ("delete" in next) return lookup.canRemove && !!before;
       return (
         !!lookup.canInvite &&
@@ -617,7 +615,7 @@ export function useSharing(props: Props) {
   const controls = read && (
     <div className="share-inline" ref={section} tabIndex={-1} aria-label="Sharing" role="region">
       {!changes.active && (review?.partial ?? lookup?.partial) && (
-        <p className="share-warning">Some access is hidden</p>
+        <p className="share-warning">You do not see everybody who has access here.</p>
       )}
       {status && (
         <p role="status" className="share-note">
@@ -643,7 +641,7 @@ export function useSharing(props: Props) {
               Check approval
             </Button>
           )}
-          {canRevise && <Button onClick={back}>Edit draft</Button>}
+          {canRevise && <Button onClick={back}>Back</Button>}
           <Button
             disabled={busy}
             onClick={() => {
@@ -802,12 +800,7 @@ export function useSharing(props: Props) {
               Private has no Room Wires. Moving a Card here removes its direct Wires. Top-level access still
               applies.
             </p>
-          ) : (
-            lookup.kind === "room" && <p>Current and future Cards inherit Room Wires.</p>
-          )}
-          {lookup.inheritedWires.some((w) => w.targetId === KITSHN_ROOM_ID) && (
-            <p>Installation-wide access applies to every Room, including Private.</p>
-          )}
+          ) : null}
           <SitePolicy graph={graph} site={lookup.site} />
           {lookup.kind === "room" && (
             <details>

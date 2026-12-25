@@ -1,6 +1,7 @@
 import {
   ACCESS_WINDOW_MS,
   ageLabel,
+  atLeast,
   asTarget,
   type Graph,
   buildWirePolicy,
@@ -348,7 +349,7 @@ export function prepare(
   const name = (id: MemberId) => distinctName(seen, id);
   const names = askNames(s.sql, map.display, p.viewer, now, p.viewer);
   const on = (w: PolicyWire) => targetText(names, targetKey(w));
-  const share = (w: PolicyWire, place = "") => describe(w, place, trust.defaultAgeMs, name);
+  const share = (w: PolicyWire, place = "", end = true) => describe(w, place, end, trust.defaultAgeMs, name);
   if (p.trust) {
     allow(owner, { reason: "owners-only" });
     const { revision: _, ...prior } = snapshot.trust;
@@ -374,7 +375,17 @@ export function prepare(
     for (const pin of [...prior.providers, ...providers]) {
       const was = prior.providers.includes(pin);
       if (!(was ? providers : prior.providers).some((other) => canonicalJson(other) === canonicalJson(pin)))
-        say([(was ? "Remove " : "Trust ") + pin.id, pin.issuer, pin.predicate, pin.subject].join(" · "));
+        say(
+          [
+            (was ? "Remove " : "Trust ") + pin.id,
+            pin.issuer,
+            pin.predicate,
+            pin.subject,
+            "at most " + ageLabel(pin.maxLifetimeMs) + " old",
+            pin.algorithm,
+            canonicalJson(pin.publicKey),
+          ].join(" · "),
+        );
     }
     // Only the rows that name no window follow the default, as a plain passkey share does.
     if (ordinaryConditions({ asks: null, needsPasskey: true }, trust.defaultAgeMs) === null)
@@ -404,7 +415,7 @@ export function prepare(
         if (!snapshot.wires.some((w) => w.who === old.who && w.id !== old.id))
           lines.push(line.final("Revoke the remaining " + holder.verifier + " credential for " + old.who));
       }
-      if (!wire) say(`${name(old.who)} loses this share: ${share(old, " on " + on(old))}`);
+      if (!wire) say(`${name(old.who)} loses this share: ${share(old, " on " + on(old), false)}`);
     }
     if (wire) {
       allow(wire.endsAt === null || wire.endsAt > now, { reason: "end-passed" });
@@ -441,9 +452,11 @@ export function prepare(
       add(wire);
       say(
         old && old.who === wire.who && targetKey(old) === targetKey(wire)
-          ? `${name(wire.who)} on ${on(wire)} · ${share(old)} → ${share(wire)}`
+          ? `${name(wire.who)} on ${on(wire)} · ${share(old, "", old.endsAt !== wire.endsAt)} → ${share(wire, "", old.endsAt !== wire.endsAt)}`
           : `${name(wire.who)} gets ${share(wire, " on " + on(wire))}`,
       );
+      if (!old && wire.targetKind === "room")
+        say(`This also covers what somebody puts into ${on(wire)} later.`);
       const limit = wireLimit(wire, trust.defaultAgeMs);
       if (limit !== null) say(limit);
     }
@@ -478,7 +491,8 @@ export function prepare(
     lines.push(...impact.lines);
     if (!same)
       lines.push(line.change("Owners of this kitshn afterwards · " + owners.owners.map(name).join(", ")));
-  } else say("Some other access is hidden from you. It can still apply.");
+  } else if (old && (!wire || (atLeast(old.level, wire.level) && old.level !== wire.level)))
+    say(`${name(old.who)} may still have more access in a way that you cannot see.`);
   const requirements = p.trust
     ? [{ ...onTopRoom(op), op: null }]
     : [...targets.values()].map((t) => ({ ...t, level: "control" as const, op }));
@@ -515,12 +529,18 @@ export function prepare(
   };
   return { operation, after };
 }
-/** What a share gives. It leaves out what every plain share has: no limit, no end and nothing to ask for. */
-function describe(w: PolicyWire, place: string, defaultAgeMs: number, name: (id: MemberId) => string) {
+/** What a share gives, without the limits that it does not have. `end`: also says when it ends, or that it never does. */
+function describe(
+  w: PolicyWire,
+  place: string,
+  end: boolean,
+  defaultAgeMs: number,
+  name: (id: MemberId) => string,
+) {
   return [
     w.level + place,
     ...(w.ops === null ? [] : [describeOperations(w, defaultAgeMs)]),
-    ...(w.endsAt === null ? [] : ["until " + utcTime(w.endsAt)]),
+    ...(end ? [w.endsAt === null ? "without an end" : "until " + utcTime(w.endsAt)] : []),
     ...(normalizeWireRequirements(w).length === 0 ? [] : [describeRequirements(w, defaultAgeMs, name)]),
   ].join(" · ");
 }

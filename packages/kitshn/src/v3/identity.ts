@@ -362,7 +362,12 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
       if (view.state !== "pending")
         return fail(`Request ${id} is ${view.state}. Check the target before acting again.`);
       if (!shown) {
-        io.err(safeText(`${person.email} · ${name} · ${requestLink(origin, id)}`));
+        const names = view.rows.flatMap((row) =>
+          row.kind === "approval" && !row.answered ? [row.label] : [],
+        );
+        const who = new Intl.ListFormat("en", { type: "conjunction" }).format(names);
+        io.err(safeText(names.length ? `Waiting for ${who} to approve: ${view.text}` : view.text));
+        io.err(safeText(requestLink(origin, id)));
         if (view.rows.some((row) => row.kind === "verification" && !row.answered))
           io.err("Verify this request on a device where you are signed in.");
         shown = true;

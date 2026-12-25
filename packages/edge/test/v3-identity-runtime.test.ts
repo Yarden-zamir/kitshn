@@ -399,9 +399,9 @@ scenario("a review says once who gets what, with the names of the approvers", as
     ((await f.grant(requirements)).body as { effects: string[] }).effects.find((e) =>
       e.startsWith("sam gets "),
     );
-  expect(await line([approval])).toBe("sam gets control on Room Garden · Approval by owner");
+  expect(await line([approval])).toBe("sam gets control on Room Garden · without an end · Approval by owner");
   expect(await line([second, approval])).toBe(
-    "sam gets control on Room Garden · Approval by Alice + Approval by owner",
+    "sam gets control on Room Garden · without an end · Approval by Alice + Approval by owner",
   );
 });
 

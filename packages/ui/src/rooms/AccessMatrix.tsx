@@ -930,13 +930,11 @@ function MatrixBody({
           zone. Hostnames that a card holds already stay with it.
         </p>
       )}
-      {inside && (
+      {inside && inside.wires > 0 && (
         <p className="matrix-rollup" data-testid="rollup">
-          {inside.wires === 0
-            ? "No direct Wires on cards or Folders inside."
-            : `+${inside.wires} direct ${inside.wires === 1 ? "Wire" : "Wires"} on ${inside.targets} ${
-                inside.targets === 1 ? "card or Folder" : "cards and Folders"
-              } inside`}
+          {inside.targets === 1
+            ? "1 thing inside has shares of its own."
+            : `${inside.targets} things inside have shares of their own.`}
         </p>
       )}
       {room && editable && hoists.length > 0 && (
@@ -1226,10 +1224,7 @@ function MatrixBody({
         {shown ? (
           <span className="tag accent">{shown.tag}</span>
         ) : store?.access ? (
-          <span className="matrix-count">
-            {everyoneSees && "Public · "}
-            {direct.length} direct
-          </span>
+          <span className="matrix-count">{everyoneSees && "Public"}</span>
         ) : (
           <span className="matrix-count">
             {everyoneSees && "Public · "}

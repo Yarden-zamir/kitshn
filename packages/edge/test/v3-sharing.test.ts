@@ -3,7 +3,7 @@ import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { generateKeyPair, SignJWT, exportJWK } from "jose";
 import { expect, it } from "vitest";
-import { EVERYONE_MEMBER_ID, KERNEL_SETS, KITSHN_ROOM_ID, type MemberId } from "@kitshn/core";
+import { canonicalJson, EVERYONE_MEMBER_ID, KERNEL_SETS, KITSHN_ROOM_ID, type MemberId } from "@kitshn/core";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { addMemberEdge, putCard, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
@@ -235,7 +235,10 @@ test("says in plain words who gets what, and never an internal id", async ({ api
   };
   const given = await api.review({ ...base(), wires: [share] });
   expect(given.effects.filter((text) => !text.startsWith("With these requirements"))).toEqual([
-    expect.stringMatching(/^Kim gets control on Room Garden · Approval by ana.* \+ Approval by bob/),
+    expect.stringMatching(
+      /^Kim gets control on Room Garden · without an end · Approval by ana.* \+ Approval by bob/,
+    ),
+    "This also covers what somebody puts into Room Garden later.",
     'Kim gains control on Room Garden, "Old shed", "Trip planner".',
   ]);
   expect(JSON.stringify(given.effects)).not.toContain(share.id);
@@ -298,7 +301,11 @@ test("refuses private keys, malformed keys and unauthorized pins, and names a ne
   await expect(api.review(proposal({ ...pin.publicKey, d: "private" }))).rejects.toThrow();
   await expect(api.review(proposal({ ...pin.publicKey, n: "abc" }))).rejects.toThrow();
   const { effects } = await api.review(proposal());
-  expect(effects).toContain("Trust ci · ci.example.org · built · app");
+  // Somebody who trusts a key has to see the key.
+  expect(effects).toContain(
+    "Trust ci · ci.example.org · built · app · at most 30 seconds old · RS256 · " +
+      canonicalJson(pin.publicKey),
+  );
 });
 test("each refused review says why", async ({ api, sql, state, base, wire, edit, login, s, hooks }) => {
   const at = (change: object) => expect(api.review({ ...base(), wires: [change] })).rejects;

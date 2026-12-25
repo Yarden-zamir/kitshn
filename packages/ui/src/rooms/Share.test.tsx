@@ -2,7 +2,7 @@ import { jsonBody } from "../lib/kernel-fixture.ts";
 import { buildGraph, type AskId, type ChangeId, type OpOutput, type WireId } from "@kitshn/core/client";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { leaf, M, onCard, onRoom, wire, world } from "../../../core/src/testkit.ts";
 import { App } from "../app/App.tsx";
 import { holdCount, resetReload, viewHeld } from "../lib/reload.ts";
@@ -167,7 +167,7 @@ it("reviews a Who drop on the Matrix before sending a public Wire", async () => 
 it("shows visible sources, no write controls on partial view, and follows the inherited source", async () => {
   const { open, click, read, runCall } = fixture(true);
   open();
-  expect(await screen.findByText("Some access is hidden")).toBeTruthy();
+  expect(await screen.findByText("You do not see everybody who has access here.")).toBeTruthy();
   expect(screen.queryByText("Share")).toBeNull();
   expect(screen.queryByText("Review removal")).toBeNull();
   expect(screen.queryByRole("button", { name: /Add a Member/ })).toBeNull();
@@ -177,8 +177,7 @@ it("shows visible sources, no write controls on partial view, and follows the in
   await click("Cancel");
   await click(/team.*via work/);
   await click("Open work");
-  expect(await screen.findByText(/Current and future Cards/)).toBeTruthy();
-  expect(read).toHaveBeenLastCalledWith({ _passive: true, roomId: "work" });
+  await vi.waitFor(() => expect(read).toHaveBeenLastCalledWith({ _passive: true, roomId: "work" }));
   expect(runCall).not.toHaveBeenCalled();
 });
 
@@ -209,7 +208,7 @@ it("keeps an unambiguous selection and draft through search, review, refusal and
   expect(who.getByRole<HTMLInputElement>("searchbox").value).toBe("runner-39");
   read.mockRejectedValueOnce(new Error("Offline"));
   await click("Review access");
-  await click("Edit draft");
+  await click("Back");
   expect(who.getByRole("button", { name: /Builder.*runner-39/ }).getAttribute("aria-pressed")).toBe("true");
   expect(runCall).not.toHaveBeenCalled();
 });
@@ -221,19 +220,6 @@ it("uses the server Wire when the local map missed a change", async () => {
   await click("Review removal");
   expect(await screen.findByText(/bob keeps view through team/)).toBeTruthy();
   expect(read).toHaveBeenLastCalledWith(expect.objectContaining({ expectedWire: direct }));
-});
-it("explains top-level access without opening installation-wide sharing", async () => {
-  const { open, read } = fixture();
-  const normal = read.getMockImplementation()!;
-  read.mockImplementation(async (query) => {
-    const result = await normal(query);
-    return result.kind === "card"
-      ? { ...result, inheritedWires: [wire("owner", onRoom("kitshn"), "alice", { level: "control" })] }
-      : result;
-  });
-  open();
-  expect(await screen.findByText(/Installation-wide access/)).toBeTruthy();
-  expect(screen.queryByText("Open kitshn")).toBeNull();
 });
 it("rechecks the audience before enabling Finish sharing", async () => {
   const { open, read, click, runCall } = fixture(false, true);
@@ -740,7 +726,7 @@ it("says what a share allows before anyone saves requirements that only combined
   expect(limit()).toMatch(/going back in time/);
   expect(screen.getByText(/Limited by requirements/)).toBeTruthy();
   await click("Review access");
-  await click("Edit draft");
+  await click("Back");
   await click("Remove requirement 2");
   expect(limit()).toBeUndefined();
   expect(screen.getByText(/All control operations/)).toBeTruthy();
@@ -873,22 +859,52 @@ it("reviews only public pin fields and checks independent proof refusal before s
   expect(identity.commit).not.toHaveBeenCalled();
 });
 
-it("stops an ordinary review if the source becomes explicit before confirmation", async () => {
-  const identity = identityFixture();
-  const { open, matrix, click, runCall } = fixture();
-  const view = open(graph, identity);
-  await click(/^bob ends/);
-  await click("USE");
-  await click("Review access");
-  const confirm = await screen.findByRole("button", { name: "Confirm changes" });
-  const wires = new Map(identity.wires);
-  const { asks: _asks, needsPasskey: _needsPasskey, ...base } = direct;
-  wires.set(direct.id, { ...base, requirements: [] });
-  view.rerender(matrix(graph, { ...identity, wires, revision: "r2" }));
-  fireEvent.click(confirm);
-  expect(await screen.findByText("Access changed. Check access again.")).toBeTruthy();
-  expect(identity.commit).not.toHaveBeenCalled();
-  expect(runCall).not.toHaveBeenCalled();
+describe("a review while somebody else changes access", () => {
+  /** Opens the review of a change, and then moves the map on. */
+  async function moved(later: readonly string[]) {
+    const identity = identityFixture();
+    const { open, matrix, click, runCall } = fixture();
+    const view = open(graph, identity);
+    await click(/^bob ends/);
+    await click("USE");
+    await click("Review access");
+    const before = await screen.findAllByText(/./, { selector: ".share-note" });
+    expect(before.length).toBeGreaterThan(0);
+    const review = vi.fn<IdentitySharing["review"]>(async (proposal) => ({
+      proposal,
+      reviewKey: "second",
+      effects: later,
+    }));
+    view.rerender(matrix(graph, { ...identity, review, revision: "r2" }));
+    await vi.waitFor(() => expect(review).toHaveBeenCalledOnce());
+    return { identity, runCall };
+  }
+  const confirm = () => screen.findByRole("button", { name: "Confirm changes" });
+
+  it("reads it again by itself, and stays ready while it says the same", async () => {
+    const first = (await identityFixture().review({} as never)).effects;
+    const { identity, runCall } = await moved(first);
+    expect(screen.queryByText("New")).toBeNull();
+    await vi.waitFor(async () => expect(await confirm()).toHaveProperty("disabled", false));
+    fireEvent.click(await confirm());
+    await vi.waitFor(() => expect(identity.commit).toHaveBeenCalledOnce());
+    expect(identity.commit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reviewKey: "second",
+        proposal: expect.objectContaining({ revision: "r2" }),
+      }),
+    );
+    expect(runCall).not.toHaveBeenCalled();
+  });
+
+  it("marks a line that is new, and takes no press that was meant for the old ones", async () => {
+    const { identity } = await moved(["Dana gains control on work."]);
+    expect((await screen.findByText("New")).closest("p")?.textContent).toContain("Dana gains control");
+    expect(await confirm()).toHaveProperty("disabled", true);
+    fireEvent.click(await confirm());
+    expect(identity.commit).not.toHaveBeenCalled();
+    await vi.waitFor(async () => expect(await confirm()).toHaveProperty("disabled", false), 2000);
+  });
 });
 
 it("lets a gated owner review a default without editing hidden providers", async () => {

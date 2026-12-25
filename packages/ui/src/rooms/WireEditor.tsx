@@ -900,8 +900,8 @@ export function WireEditor(props: WireEditorProps) {
               aria-haspopup="menu"
               disabled={blocked}
               onClick={(event) => {
-                const { left, bottom } = event.currentTarget.getBoundingClientRect();
-                setMore({ x: left, y: bottom });
+                const { right, bottom } = event.currentTarget.getBoundingClientRect();
+                setMore({ x: right, y: bottom + 4 });
               }}
             >
               ▾
@@ -912,6 +912,7 @@ export function WireEditor(props: WireEditorProps) {
           <MenuPopover
             label="More ways to save"
             anchor={more}
+            align="end"
             onClose={() => setMore(null)}
             items={[
               {
