@@ -2012,7 +2012,7 @@ function timeoutOf(value: string | undefined): number | null {
 }
 
 /** The client of the kitshn at `--server` or `KITSHN_SERVER`, with the credentials of `io`. */
-function serverOf(serverFlag: string | undefined, io: CliIo, call: CallOptions) {
+function serverOf(serverFlag: string | undefined, io: CliIo, call: CallOptions, quiet = false) {
   const server = serverFlag ?? io.env["KITSHN_SERVER"] ?? "";
   if (!URL.canParse(server))
     return missing(
@@ -2026,10 +2026,10 @@ function serverOf(serverFlag: string | undefined, io: CliIo, call: CallOptions) 
   const identity =
     io.credentials || serviceToken(io.env) || hasOidc(io.env)
       ? undefined
-      : identityClient(new URL(server).origin, store, fetcher, io);
+      : identityClient(new URL(server).origin, store, fetcher, io, quiet);
   const target: remote.Remote = {
     client: remote.githubMasked(
-      opClient(server, identity?.credentials ?? auth, fetcher, call, identity?.wait),
+      opClient(server, identity?.credentials ?? auth, fetcher, call, identity?.wait, identity?.renew),
       io,
     ),
     io,
@@ -2210,7 +2210,14 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       passkey: values.passkey ?? false,
       ...(values.intent === undefined ? {} : { intent: values.intent }),
     };
-    const { server, fetcher, store, auth, target: direct, identity } = serverOf(values.server, io, call);
+    const {
+      server,
+      fetcher,
+      store,
+      auth,
+      target: direct,
+      identity,
+    } = serverOf(values.server, io, call, values.json);
     const secrets = (values.secrets ?? [])
       .flatMap((value) => value.split(","))
       .filter((value) => value !== "");

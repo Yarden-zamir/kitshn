@@ -136,20 +136,50 @@ const Inbox = Schema.Struct({
 const decodeInbox = Schema.decodeUnknownSync(Inbox);
 
 // One command owns a snapshot. Even an exact retry must stop if another login replaced it.
-export function identityClient(origin: string, store: LoginStore, fetcher: Fetch, io: CliIo) {
+export function identityClient(origin: string, store: LoginStore, fetcher: Fetch, io: CliIo, quiet = false) {
   let pinned: LoginTokens | undefined;
+  let renewed = false;
   async function current() {
     const tokens = await loginTokens(store, origin);
     pinned ??= tokens;
-    if (pinned.kitshn !== tokens.kitshn || pinned.identity?.handle !== tokens.identity?.handle) invalid();
+    if (pinned.kitshn !== tokens.kitshn) invalid();
+    // Another command renewed the same login meanwhile.
+    if (!pinned.identity) pinned = tokens;
+    if (pinned.identity?.handle !== tokens.identity?.handle)
+      return fail("Your login changed while this command ran. Run the same command again.");
     if (!pinned.identity) return undefined;
     const login = checkedLogin(origin, pinned.identity);
     if (login.expiresAt <= Date.now()) throw new SignedOutError(expiredLoginMessage(origin));
     if (!samePerson(login.person, tokens.identity?.person)) invalid();
     return { login, headers: loginHeaders(pinned.kitshn, login) };
   }
+  /**
+   * A login from before combined approvals gets what `kitshn login` would give it now: a login of kitshn, for the same
+   * sign-in at Cloudflare, which still counts. It proves nothing more, and no passkey. Once for a command, so a call
+   * never goes out a third time.
+   */
+  async function renew() {
+    if (renewed || !pinned || pinned.identity) return false;
+    renewed = true;
+    if (!(await current())) {
+      const { kitshn } = pinned;
+      const identity = await connectIdentity(origin, kitshn, fetcher, store).catch((error: unknown) => {
+        if (!(error instanceof IdentityRefusal)) throw error;
+        throw new SignedOutError("Your login is from before combined approvals. Run kitshn login.");
+      });
+      if (!identity) return false;
+      // The login that another command saved first wins.
+      if (!(await current())) {
+        pinned = { ...pinned, identity };
+        await store.write(origin, pinned);
+      }
+    }
+    if (!quiet) io.err("kitshn renewed your login.");
+    return true;
+  }
+  const personalLogin = async () => (await current()) ?? ((await renew()) ? current() : undefined);
   /** An Ask read changes nothing, so it goes with a login that the same person renewed. Writes keep the snapshot. */
-  async function renewed(): Promise<Readonly<Record<string, string>> | null> {
+  async function newer(): Promise<Readonly<Record<string, string>> | null> {
     if (!pinned) return null;
     const tokens = await loginTokens(store, origin);
     if (tokens.kitshn === pinned.kitshn && tokens.identity?.handle === pinned.identity?.handle) return null;
@@ -164,8 +194,8 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     return loginHeaders(tokens.kitshn, login);
   }
   const credentials: Credentials = async (options) => {
-    const newer = options?.askRead && !options.passkey ? await renewed() : null;
-    if (newer) return newer;
+    const headers = options?.askRead && !options.passkey ? await newer() : null;
+    if (headers) return headers;
     const session = await current();
     if (!session) return personalHeaders(pinned ?? invalid(), options?.passkey);
     if (options?.passkey)
@@ -174,7 +204,8 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
   };
   async function inbox(opened?: string, signal?: AbortSignal) {
     const session =
-      (await current()) ?? fail("Requests need a personal login on a supported server. Run kitshn login.");
+      (await personalLogin()) ??
+      fail("Requests need a personal login on a supported server. Run kitshn login.");
     const data = await post(fetcher, origin, session.headers, "inbox", opened ? { opened } : {}, signal);
     let result;
     try {
@@ -389,6 +420,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     sharing,
     sharingStatus: status,
     commitSharing,
-    person: async () => (await current())?.login.person,
+    renew,
+    person: async () => (await personalLogin())?.login.person,
   };
 }

@@ -175,6 +175,8 @@ export function opClient(
   fetcher: Fetch = fetch,
   defaults: Pick<CallOptions, "passkey" | "intent"> = {},
   waitForRequest?: (name: string, id: string, signal: AbortSignal, withoutInput: boolean) => Promise<void>,
+  /** Makes a login of kitshn from one that is from before combined approvals. False: there is nothing to make. */
+  renew?: () => Promise<boolean>,
 ): OpClient {
   async function call(name: string, input: unknown, own: CallOptions = {}): Promise<OpAnswer> {
     const options = { ...defaults, ...own };
@@ -236,6 +238,15 @@ export function opClient(
           signal: signalNow(),
           ...(parent ? { headers: { ...init.headers, "x-kitshn-request-parent": parent } } : {}),
         }).catch(transportFailure);
+        const again = async () =>
+          !personal && !service && !oidc && !options.passkey && (await renew?.())
+            ? call(name, input, { ...own, requestId })
+            : null;
+        // Only the refusal of a login from before says so. Nothing happened, so the same call goes once more.
+        if (response.status === 403 && response.headers.get("Kitshn-Identity") === "on") {
+          const answer = await again();
+          if (answer) return answer;
+        }
         const AnswerError =
           response.status >= 500 || response.status === 429 ? TransientHttpError : HttpAnswerError;
         const type = response.headers.get("content-type") ?? "";
@@ -274,6 +285,9 @@ export function opClient(
               identityRequest: true,
               ...(raw["withoutInput"] === true ? { withoutInput: true as const } : {}),
             };
+          // The new login finds the same request, and waits for it.
+          const answer = await again();
+          if (answer) return answer;
           if (!personal)
             return fail(
               `Somebody has to answer this, and your login is from before combined approvals were turned on. Run kitshn login, then the same command again. The request stays open: ${askLink(server, raw["askId"])}?request=1`,

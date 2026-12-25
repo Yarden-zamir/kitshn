@@ -1,7 +1,7 @@
 import { identityClient } from "./identity.ts";
 import { opClient } from "./client.ts";
 import { readThrough, type VaultCache } from "./vault-cache.ts";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { runCli, type CliIo } from "./cli.ts";
 import type { LoginTokens } from "./login.ts";
 import { refusalSentence, refusalText, type Refusal, type RequestView } from "@kitshn/core/client";
@@ -170,12 +170,89 @@ it("signs in the ordinary way once kitshn says that combined approvals are off",
   expect(f.saved()?.identity).toBeUndefined();
   expect(f.calls[2]?.headers.has("Kitshn-Login")).toBe(false);
 });
-it("tells a login from before combined approvals to sign in again, with the request", async () => {
-  const f = fixture(pending);
-  f.save({ ...tokens, identity: undefined } as unknown as LoginTokens);
-  expect(await f.run(op)).toBe(1);
-  expect(f.err.join()).toContain("Run kitshn login, then the same command again.");
-  expect(f.err.join()).toContain(origin + "/ask/req?request=1");
+describe("a login from before combined approvals", () => {
+  const before = { ...tokens, identity: undefined } as unknown as LoginTokens;
+  const refusedAs = (headers: Record<string, string>) => () =>
+    Response.json({ ok: false, error: { code: "refused", message: "No." } }, { status: 403, headers });
+  const old = refusedAs({ "Kitshn-Identity": "on" });
+  const login = () => Response.json(identity);
+  const capabilities = "/api/identity/capabilities";
+  const path = "/op/room.rename";
+  const says = "kitshn renewed your login.";
+
+  it.each([
+    ["is refused", old],
+    ["asks for approvals", pending],
+  ])("gets a login of kitshn by itself when a call %s, and sends it once more", async (_, first) => {
+    const f = fixture(first, login, done);
+    f.save(before);
+    expect(await f.run(op)).toBe(0);
+    expect(f.calls.map((call) => call.path)).toEqual([path, capabilities, path]);
+    const [one, asked, two] = f.calls;
+    expect(asked!.headers.get("cf-access-token")).toBe(kitshn);
+    expect(two!.headers.get("Kitshn-Login")).toBe(identity.handle);
+    expect(two!.body).toEqual(one!.body);
+    expect(two!.headers.get("x-kitshn-request")).toBe(one!.headers.get("x-kitshn-request"));
+    expect(f.saved()).toEqual(tokens);
+    expect(f.err).toEqual([says]);
+    expect(f.out.join()).not.toContain(says);
+  });
+
+  it("says nothing with --json", async () => {
+    const f = fixture(login, inbox);
+    f.save(before);
+    expect(await f.run(["requests", "--json"])).toBe(0);
+    expect(f.err).toEqual([]);
+    expect(f.saved()).toEqual(tokens);
+  });
+
+  it("never sends a call a third time", async () => {
+    const f = fixture(old, login, old);
+    f.save(before);
+    expect(await f.run(op)).toBe(1);
+    expect(f.calls).toHaveLength(3);
+  });
+
+  it.each([
+    ["another refusal", refusedAs({})],
+    ["a refusal while they are off", refusedAs({ "Kitshn-Identity": "off" })],
+    [
+      "an error with an unknown end",
+      () => new Response("bad", { status: 502, headers: { "Kitshn-Identity": "on" } }),
+    ],
+  ])("stays as it is after %s", async (_, reply) => {
+    const f = fixture(reply, reply);
+    f.save(before);
+    expect(await f.run(op)).toBe(1);
+    expect(f.calls.map((call) => call.path)).not.toContain(capabilities);
+    expect(f.saved()).toEqual(before);
+  });
+
+  it("asks for kitshn login where the old one no longer counts", async () => {
+    const f = fixture(old, refusedAs({}));
+    f.save(before);
+    expect(await f.run(op)).toBe(1);
+    expect(f.err.join()).toContain("Your login is from before combined approvals. Run kitshn login.");
+    expect(f.calls).toHaveLength(2);
+    expect(f.saved()).toEqual(before);
+  });
+
+  it("uses the login that another command saved first", async () => {
+    const other = { ...tokens, identity: { ...identity, handle: "c".repeat(43) } };
+    const f = fixture(old, () => (f.save(other), login()), done);
+    f.save(before);
+    expect(await f.run(op)).toBe(0);
+    expect(f.calls[2]!.headers.get("Kitshn-Login")).toBe(other.identity.handle);
+    expect(f.saved()).toEqual(other);
+  });
+
+  it("stops when somebody else signs in here meanwhile", async () => {
+    const f = fixture(old, () => (f.save({ ...tokens, kitshn: kitshn + "x" }), login()));
+    f.save(before);
+    expect(await f.run(op)).toBe(1);
+    expect(f.calls).toHaveLength(2);
+    expect(f.saved()?.kitshn).toBe(kitshn + "x");
+  });
 });
 it("retries only the ready parent with the identical command and login", async () => {
   const f = fixture(

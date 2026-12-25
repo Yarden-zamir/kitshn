@@ -5706,12 +5706,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const name = tool?.name ?? opName;
       // A person's map must not hide who else holds access.
       const map = path === STATE_PATH || checkIds !== undefined || [READ_MAP, "state.access"].includes(name);
-      if (map && this.identityBindings()?.runtime && omittedWires(graph) > 0)
-        return error(
+      if (map && this.identityBindings()?.runtime && omittedWires(graph) > 0) {
+        const old = error(
           403,
           "refused",
-          "This client is too old for the access rules of this kitshn. Reload the page or update the CLI.",
+          "Your login is from before combined approvals. Run kitshn login, or reload the page.",
         );
+        // A command line gets a new login by itself then.
+        old.headers.set("Kitshn-Identity", "on");
+        return old;
+      }
     }
     if (infrastructureRead || infrastructureWrite) {
       if (
