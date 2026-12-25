@@ -56,7 +56,13 @@ export const LOOK_OPS = Object.keys(LOOKS) as [LookOp, ...LookOp[]];
 export const isLook = (op: string): op is LookOp => Object.hasOwn(LOOKS, op);
 
 /** The connections that several approvals open for an hour, as often as the caller likes. */
-export const TERMINALS = ["exec.ssh", "exec.forward", "ports.connect", "jobs.attach"] as const;
+export const TERMINALS = [
+  "exec.ssh",
+  "exec.forward",
+  "ports.connect",
+  "jobs.attach",
+  "ports.open_door",
+] as const;
 export const isTerminal = (op: string) => TERMINALS.some((each) => each === op);
 /** Whether the approvals of this operation count for an hour, and not only for one moment. */
 export const lastsAnHour = (op: string) => op === "card.look" || isTerminal(op);
@@ -70,6 +76,8 @@ export interface OpenLook {
   readonly ops: readonly string[];
   /** One of `TERMINALS`. It covers no read, and only the same call again. */
   readonly terminal?: string;
+  /** `ports.open_door`: the one IP address that the port is open for. */
+  readonly from?: string;
   readonly until: number;
 }
 

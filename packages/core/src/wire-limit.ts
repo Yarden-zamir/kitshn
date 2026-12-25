@@ -16,9 +16,9 @@ export const NOT_ASKED: readonly {
   readonly ops: readonly string[];
 }[] = [
   {
-    what: "opening a port for one address, and a local port at an address of its own",
-    why: "both stay open after the approval, and kitshn cannot close them together with it yet",
-    ops: ops("ports.open_door localhost.share"),
+    what: "a local port at an address of its own",
+    why: "it stays open after the approval, and kitshn cannot close it together with it yet",
+    ops: ops("localhost.share"),
   },
   {
     what: "signing with an SSH key of a machine",

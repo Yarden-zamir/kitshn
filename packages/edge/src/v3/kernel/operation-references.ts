@@ -47,6 +47,8 @@ export type Projection = {
   usedBy?: string;
   /** When a look inside is over (looks.ts). */
   until?: number;
+  /** `ports.open_door`: the IP address that the port is open for. */
+  from?: string;
   /** kitshn closed what ran on that look. */
   ended?: true;
 };

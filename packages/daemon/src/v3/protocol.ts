@@ -88,8 +88,10 @@ import { Schema } from "effect";
  *
  * Minor 4.21 checks the size and digest of an input before it starts the command (`input` of a job spec). An older daemon
  * would start it with whatever arrives, so it gets no such command (`speaksExactInput`).
+ *
+ * Minor 4.22 opens a port for one IP address on approvals, and closes it at their end (`doorOp`).
  */
-export const V3_PROTOCOL = "4.21.0";
+export const V3_PROTOCOL = "4.22.0";
 
 /** What a machine answers to a stop of a Job that it does not know. kitshn reads it, so the words stay as they are. */
 export const noSuchJob = (jobId: string) => `no Job ${jobId} runs on this machine`;
@@ -141,6 +143,11 @@ export const speaksBundleFiles = (protocol: string) => atLeast(protocol, 4, 13);
 
 /** Whether a daemon checks an input with its size and digest before it starts the command (4.21 or later). */
 export const speaksExactInput = (protocol: string) => atLeast(protocol, 4, 21);
+
+/** Whether a daemon opens a port for one IP address until its approvals end (4.22 or later). */
+export const speaksDoors = (protocol: string) => atLeast(protocol, 4, 22);
+/** The `op` of a client grant that opens the port of its card for this IP address, and for no other. */
+export const doorOp = (ip: string) => `ports.open_door:${ip}`;
 
 /** How a machine refuses an op of an app while another one works on it. An older daemon says the same words. */
 export const CARD_BUSY = "is in progress; try again when it ends.";

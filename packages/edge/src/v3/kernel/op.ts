@@ -108,6 +108,8 @@ import {
   lookOps,
   lookLevel,
   isLook,
+  isTerminal,
+  LOOK_MS,
   type Level,
   looksIntoData,
   type LookOp,
@@ -2724,6 +2726,7 @@ async function runPrepared(
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
             ...(combined ? { found: facts } : {}),
+            ...(combined && isTerminal(name) ? { after: { ...after, access: { ms: LOOK_MS } } } : {}),
             ...(call.op.query ? { command: queryPage(sql, call.op.query(call.input)) } : {}),
             beforeAsk(asks) {
               call.op.beforeAsk?.(call.input, caller.memberId, asks);

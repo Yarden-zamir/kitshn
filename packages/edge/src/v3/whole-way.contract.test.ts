@@ -568,8 +568,8 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       const review = await send(ANA, "sharing/review", proposal);
       expect(await send(ANA, "sharing/commit", review)).toEqual({ state: "committed" });
     };
-    /** Bob may do everything on the machine, each time that Ana and Kim approve. Until the end of `during`. */
-    async function shared(endsAt: number | null, during: () => Promise<void>) {
+    /** Bob may do everything on a card, each time that Ana and Kim approve. Until the end of `during`. */
+    async function shared(endsAt: number | null, during: () => Promise<void>, targetId: string = placeId) {
       const id = crypto.randomUUID();
       // In the order in which kitshn keeps them.
       const requirements = [people.ana, people.kim].sort().map((memberId) => ({
@@ -577,7 +577,7 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
         memberId,
         self: true,
       }));
-      const on = { targetKind: "card", targetId: placeId, level: "control", ops: null };
+      const on = { targetKind: "card", targetId, level: "control", ops: null };
       await change({ id, who: people.bob, ...on, endsAt, requirements });
       await during();
       // One that ended is gone already.
@@ -699,6 +699,63 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
         await expect(ask()).rejects.toThrow();
       }),
     );
+
+    it("opens a port for one address, until End and until its time", { timeout: TIMEOUT }, async () => {
+      const game = createServer((_request, response) => void response.end("game"));
+      const port = await listen(game);
+      const workload = { driver: "port", hostname: "game.localhost", port, protocol: "tcp" };
+      const { cardId: gameId } = await op("card.create", {
+        name: "Game",
+        roomId: "private",
+        placeId,
+        capabilities: { workload },
+      });
+      const { driver: _driver, ...set } = workload;
+      await op("ports.set", { cardId: gameId, ...set, srv: null, backup: null });
+      const wire = { wireId: null, targetKind: "card", targetId: gameId, who: people.kim, level: "control" };
+      await op("wire.set", { ...wire, ops: null, asks: null, needsPasskey: false, endsAt: null });
+      /** The firewall of the machine lets this computer through or drops what it sends. */
+      const reaches = () =>
+        fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(700) }).then(
+          () => true,
+          () => false,
+        );
+      const closes = () => until("the end of the port", async () => !(await reaches()) || null);
+      const open = async () => {
+        const command = cli(
+          BOB,
+          "op",
+          "ports.open_door",
+          JSON.stringify({ cardId: gameId, ip: "127.0.0.1" }),
+        );
+        const id = await approved();
+        const { code, said } = await command;
+        expect(code, said + log).toBe(0);
+        expect(await reaches(), said + log).toBe(true);
+        return id;
+      };
+      await closes();
+      await shared(
+        null,
+        async () => {
+          await op("card.look_end", { cardId: gameId, request: await open() }, BOB);
+          await closes();
+        },
+        gameId,
+      );
+      const endsAt = Date.now() + 10_000;
+      await shared(
+        endsAt,
+        async () => {
+          await open();
+          await closes();
+          expect(Date.now()).toBeGreaterThanOrEqual(endsAt - 1000);
+          expect(Date.now()).toBeLessThan(endsAt + 5000);
+        },
+        gameId,
+      );
+      game.close();
+    });
 
     // The last one: the machine stays away.
     it("closes on time while the machine cannot reach kitshn", { timeout: TIMEOUT }, async () => {

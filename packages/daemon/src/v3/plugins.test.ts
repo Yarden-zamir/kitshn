@@ -1,3 +1,4 @@
+import { doorOp } from "./protocol.ts";
 import { createServer } from "node:http";
 import {
   existsSync,
@@ -626,6 +627,62 @@ describe("ports plugin (K-2005)", () => {
       open: true,
       door: false,
     });
+  });
+
+  it("opens a port on approvals for one address until their end, also when kitshn is gone", async () => {
+    const { host, grants, lastScript, ports } = setup();
+    const [here, there] = ["198.51.100.4", "198.51.100.5"];
+    const start = Date.now();
+    const approved = (...of: (readonly [ip: string, ms: number])[]) =>
+      grants.replace(
+        [
+          {
+            cardId: C("mc"),
+            public: false,
+            rows: [],
+            clientGrants: {
+              paused: false,
+              grants: of.map(([ip, ms]) => ({
+                memberId: "kim",
+                entryPlaceId: "box",
+                connectionId: "request",
+                cardId: "mc",
+                placeId: "box",
+                level: "use" as const,
+                op: doorOp(ip),
+                endsAt: start + ms,
+                source: "wire" as const,
+                externalId: owner.externalId,
+              })),
+            },
+          },
+        ],
+        String(of),
+        [],
+        start + 120_000,
+      );
+    const open = (ip: string, who: Caller = owner) => host.call("ports.open_door", at("mc", { ip }, who));
+    approved([here, 60_000]);
+    await host.call("ports.set", at("mc", minecraft));
+    const { seconds } = (await open(here)) as { seconds: number };
+    expect(seconds).toBeGreaterThan(50);
+    expect(seconds).toBeLessThanOrEqual(60);
+    // The kernel of the machine closes it by itself.
+    const left = Number(/198\.51\.100\.4 timeout (\d+)ms/.exec(lastScript())![1]);
+    expect(left).toBeGreaterThan(50_000);
+    expect(left).toBeLessThanOrEqual(60_000);
+    await expect(open(there)).rejects.toThrow("needs a current use grant");
+    await expect(open(here, { ...owner, externalId: "sam@example.com" })).rejects.toThrow("use grant");
+    // A second address does not keep the first one open.
+    approved([here, 60_000], [there, 90_000]);
+    await open(there);
+    approved([there, 90_000]);
+    await ports.syncDoors();
+    expect(lastScript()).toContain(there);
+    expect(lastScript()).not.toContain(here);
+    grants.policyTime = () => start + 90_000;
+    await ports.syncDoors();
+    expect(lastScript()).not.toContain(there);
   });
 
   it("gives a backup hook for the world folder and removes the card with its doors", async () => {

@@ -20,7 +20,7 @@ import {
 import { createHash } from "node:crypto";
 import { type AttestPayload, attestedExternalId, attestedGroupName } from "@kitshn/core/attest";
 import { type JWTPayload, type JWTVerifyGetKey, createRemoteJWKSet, jwtVerify } from "jose";
-import type { CardAccess, Checked, PlaceClient } from "./protocol.ts";
+import { doorOp, type CardAccess, type Checked, type PlaceClient } from "./protocol.ts";
 
 /** One concrete slot op: `accounts.use.<slotId>`, never the `accounts.use.*` pattern of a Wire. */
 export const ACCOUNT_USE_OP = new RegExp(`^accounts\\.use\\.${ACCOUNT_SLOT_ID.source.slice(1, -1)}$`);
@@ -134,6 +134,24 @@ export class GrantTable {
         ({ op }) => op.startsWith(plugin + ".") || (accounts && isAccountUseOp(op)),
       ),
     };
+  }
+
+  /** Until when approvals open the port of this card for a person at one IP address (`doorOp`), or null. */
+  doorEndsAt(cardId: CardId, externalId: string, ip: string): number | null {
+    const clients = this.#clients.get(cardId);
+    const now = this.policyTime();
+    if (!clients || clients.paused || !(now < this.validUntil)) return null;
+    const ends = clients.grants.flatMap((each) =>
+      each.source === "wire" &&
+      each.cardId === cardId &&
+      each.externalId === externalId &&
+      each.op === doorOp(ip) &&
+      each.endsAt !== null &&
+      now < each.endsAt
+        ? [each.endsAt]
+        : [],
+    );
+    return ends.length > 0 ? Math.max(...ends) : null;
   }
 
   /**

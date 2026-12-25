@@ -124,9 +124,12 @@ export function portsPlugin(options: PortsOptions): MachinePlugin & { syncDoors:
   const doors = () => readJson<Door[]>(doorsFile, []);
   const doorsCommand: Argv = options.doorsCommand ?? ["sudo", "-n", "nft", "-f", "-"];
   const isPublic = (cardId: CardId) => grants.get(cardId)?.public ?? false;
-  const authorized = (door: Door) =>
-    grants.check(door.cardId, { verifier: "person", externalId: door.externalId, passkey: false }, "use")
-      .allowed;
+  /** The end of what lets this person open a door here: a share has none of its own, and approvals have one. */
+  const endOf = ({ cardId, externalId, ip }: Pick<Door, "cardId" | "externalId" | "ip">) =>
+    grants.check(cardId, { verifier: "person", externalId, passkey: false }, "use").allowed
+      ? Infinity
+      : grants.doorEndsAt(cardId, externalId, ip);
+  const authorized = (door: Door) => endOf(door) !== null;
   const live = (entries: readonly Door[], now: number) =>
     entries.filter((door) => door.expiresAt > now && grants.validUntil > now && authorized(door));
   const apply = async (nextCards: readonly PortCard[], nextDoors: readonly Door[]) => {
@@ -198,11 +201,11 @@ export function portsPlugin(options: PortsOptions): MachinePlugin & { syncDoors:
           if (context.caller.verifier !== "person") throw new Error("only a person opens a door (K-2005)");
           find(cardId);
           if (isPublic(cardId)) return { open: true, door: false };
+          const who = { cardId, ip, externalId: context.caller.externalId };
+          const now = grants.policyTime();
           const door = {
-            cardId,
-            ip,
-            externalId: context.caller.externalId,
-            expiresAt: grants.policyTime() + DOOR_SECONDS * 1000,
+            ...who,
+            expiresAt: Math.min(now + DOOR_SECONDS * 1000, endOf(who) ?? Infinity),
           };
           await serialize(async () => {
             find(cardId);
@@ -211,7 +214,7 @@ export function portsPlugin(options: PortsOptions): MachinePlugin & { syncDoors:
             await apply(cards(), next);
             writeJson(doorsFile, next);
           });
-          return { open: true, door: true, seconds: DOOR_SECONDS };
+          return { open: true, door: true, seconds: Math.round((door.expiresAt - now) / 1000) };
         },
       },
       "ports.remove": {
