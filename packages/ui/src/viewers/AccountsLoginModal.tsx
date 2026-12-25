@@ -253,11 +253,11 @@ export default function AccountsLoginModal({
     setPhase({ kind: "starting" });
     let last: PluginOpResult | null = null;
     ask(
-      async () => {
+      async (call) => {
         last = null;
         const thumbprint = await transport.thumbprint();
         if (!mine()) throw new Error("The sign-in ended.");
-        last = await source.login(card.id, slot.id, thumbprint);
+        last = await source.login(card.id, slot.id, thumbprint, call);
         if (last.ok) return last.data;
         if ("askId" in last && "identityRequest" in last)
           throw new PluginOpRefused("", false, null, { askId: last.askId, combined: true });
@@ -404,6 +404,7 @@ export default function AccountsLoginModal({
             callback={callback}
             onCallback={setCallback}
             onSend={sendCallback}
+            onShow={start}
           />
         )}
       </div>
@@ -421,6 +422,7 @@ function LoginStep(props: {
   readonly callback: string;
   readonly onCallback: (value: string) => void;
   readonly onSend: () => void;
+  readonly onShow: () => void;
 }) {
   const { phase, asked, slotId, machineName, authOrigins, now } = props;
   if (asked.at === "waits")
@@ -428,9 +430,15 @@ function LoginStep(props: {
       <div className="accounts-step">
         <p role="status">{asked.text}</p>
         <p className="muted">
-          Keep this window open. The sign-in goes on here by itself after the last approval, and you choose
-          the account then.
+          {asked.byHand
+            ? "Keep this window open. You choose the account after that."
+            : "Keep this window open. The sign-in goes on here by itself after the last approval, and you choose the account then."}
         </p>
+        {asked.byHand && (
+          <Button size="sm" variant="primary" onClick={props.onShow}>
+            Show
+          </Button>
+        )}
         <a className="btn sm" href={asked.link} target="_blank" rel="noreferrer">
           See the request
         </a>

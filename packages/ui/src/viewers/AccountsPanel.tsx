@@ -12,7 +12,7 @@ import {
   isRecord,
 } from "@kitshn/core/client";
 import { lazy, Suspense, useState } from "react";
-import { callPluginOp, pluginData, PluginOpRefused } from "../lib/plugin-op.ts";
+import { callPluginOp, pluginData, PluginOpRefused, type ReadCall } from "../lib/plugin-op.ts";
 import type { PluginOpResult } from "../lib/op.ts";
 import type { SessionHandlers } from "../lib/session.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -32,7 +32,7 @@ export const ACCOUNTS_LOGOUT_OP = "accounts.logout";
 /** The ops of the `accounts` capability. `login` answers the Pass of the guided login Session. */
 export interface AccountsSource {
   /** `key`: the thumbprint of the page's Session key. Always through the passkey route: the edge wants a fresh one. */
-  readonly login: (cardId: CardId, slotId: string, key: string) => Promise<PluginOpResult>;
+  readonly login: (cardId: CardId, slotId: string, key: string, call?: ReadCall) => Promise<PluginOpResult>;
   readonly logout: (cardId: CardId, slotId: string) => Promise<void>;
   /** Where the guided login opens its Session; the Worker relay when missing. The demo fakes it. */
   readonly transport?: LoginTransport;
@@ -49,8 +49,9 @@ export interface LoginTransport {
 }
 
 export const httpAccounts: AccountsSource = {
-  login: (cardId, slotId, key) =>
+  login: (cardId, slotId, key, call) =>
     callPluginOp(ACCOUNTS_LOGIN_OP, { cardId, slotId, key }, null, {
+      ...call,
       passkey: true,
       interactive: true,
     }),

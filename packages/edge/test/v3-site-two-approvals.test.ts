@@ -2643,6 +2643,245 @@ describe("the accounts of an app under a share that needs two approvals", () => 
   const login = (f: Fixture, passkey: boolean) =>
     f.as({ memberId: "kim", passkey }, "accounts.login", { cardId, slotId: "max", key: f.thumbprint });
 
+  const signIn = (f: Fixture, key: string, input: object = {}, memberId = "kim") =>
+    f.as({ memberId, passkey: true }, "accounts.login", { cardId, slotId: "max", key, ...input });
+  const seat = (f: Fixture, changes: object = {}, id = cardId) => {
+    const capabilities = { accounts: { ...accounts, ...changes }, "external:claude-accounts": {} };
+    putCard(f.sql, card(id, { roomId: "garden", placeId: "box", capabilities: capabilities as never }));
+  };
+
+  scenario("concurrent windows get just one Session", async (f) => {
+    withSeats(f);
+    const key = await jwkThumbprint(await exportSessionJwk((await newSessionKey()).publicKey));
+    const a = await signIn(f, key);
+    const b = await login(f, true);
+    expect(b.askId).toBe(a.askId);
+    await both(f, a.askId);
+    // Both windows go on by themselves.
+    const ask = { intent: null, requestedDuration: "once", labels: null, noAsk: false, repeats: true };
+    const goesOn = (each: string) =>
+      f.as({ memberId: "kim", passkey: true, ask }, "accounts.login", { cardId, slotId: "max", key: each });
+    const answers = await Promise.all([goesOn(f.thumbprint), goesOn(key)]);
+    expect(answers.filter((each) => each.ok)).toHaveLength(1);
+    expect(f.requests().filter((state) => state === "consumed")).toHaveLength(1);
+    expect(f.requests()).toEqual(["consumed"]);
+  });
+
+  scenario("a newly opened window of the same caller may use the approved login", async (f) => {
+    withSeats(f);
+    const key = await jwkThumbprint(await exportSessionJwk((await newSessionKey()).publicKey));
+    const a = await signIn(f, key);
+    await both(f, a.askId);
+    const b = await login(f, true);
+    expect(b.ok).toBe(true);
+    expect(await f.opens(b.data)).toMatchObject({ ok: true });
+    expect(f.requests()).toEqual(["consumed"]);
+  });
+
+  scenario("a different app, slot or caller cannot use the approvals", async (f) => {
+    withSeats(f);
+    const slots = [...accounts.slots, { ...accounts.slots[0]!, id: "other" }];
+    seat(f, { slots });
+    seat(f, { slots }, "second");
+    f.shareAll([
+      { id: "share", who: "kim", targetId: "garden", requirements: TWO },
+      { id: "another", who: "bot", targetId: "garden", requirements: TWO },
+    ]);
+    const asked = await login(f, true);
+    await both(f, asked.askId);
+    for (const answer of [
+      await signIn(f, f.thumbprint, { slotId: "other" }),
+      await signIn(f, f.thumbprint, { cardId: "second" }),
+      await signIn(f, f.thumbprint, {}, "bot"),
+    ]) {
+      expect(answer.ok).toBe(false);
+      expect(answer.askId).not.toBe(asked.askId);
+    }
+    expect((await login(f, true)).ok).toBe(true);
+  });
+
+  for (const change of ["label", "provider", "loginOp", "machine"])
+    scenario("approval ends on change of " + change, async (f) => {
+      withSeats(f);
+      const box = (key: string) =>
+        putCard(
+          f.sql,
+          card("box", { roomId: "shed", capabilities: { place: { name: "box", machine: { key } } } }),
+        );
+      box("first");
+      const asked = await login(f, true);
+      await both(f, asked.askId);
+      if (change === "machine") box("second");
+      else if (change === "loginOp") {
+        const loginOp = "claude-accounts.other";
+        const plugin = f.sites.plugins![0] as { ops: object[] };
+        plugin.ops.push({ name: loginOp, mode: "session", level: "control" });
+        seat(f, { loginOp });
+      } else seat(f, { slots: [{ ...accounts.slots[0]!, [change]: "changed" }] });
+      const result = await login(f, true);
+      expect(result.ok).toBe(false);
+      expect(result.askId).not.toBe(asked.askId);
+      expect(f.requests()).not.toContain("consumed");
+    });
+
+  scenario("no request when the manager has login but lacks logout", async (f) => {
+    withSeats(f);
+    (f.sites.plugins![0] as { ops: object[] }).ops.pop();
+    const result = await f.as({ memberId: "kim" }, "accounts.logout", { cardId, slotId: "max" });
+    expect(result.askId).toBeUndefined();
+    expect(f.requests()).toEqual([]);
+  });
+
+  scenario("no request when the login op no longer serves Sessions", async (f) => {
+    withSeats(f);
+    (f.sites.plugins![0] as { ops: { mode: string }[] }).ops[0]!.mode = "call";
+    const result = await login(f, true);
+    expect(result.askId).toBeUndefined();
+    expect(f.requests()).toEqual([]);
+  });
+
+  scenario("replacing all slots names the removed account", async (f) => {
+    withSeats(f);
+    const requested = await f.as({ memberId: "kim" }, "accounts.configure", {
+      cardId,
+      accounts: { slots: [] },
+    });
+    expect(requested.askId).toBeDefined();
+    const decision = (await f.view("jo", requested.askId!))?.decision;
+    expect(JSON.stringify(decision)).toContain("Claude Max");
+  });
+
+  scenario("ordinary and owner, identity turned off", async (f) => {
+    withSeats(f);
+    f.unshare();
+    putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
+    f.flags.enabled = false;
+    f.grant("garden", "kim", { asks: "owner" });
+    f.restart();
+    const input = { cardId, slotId: "max", key: f.thumbprint };
+    expect((await f.op("kim", "accounts.login", input)).error?.code).toBe("passkey");
+    expect(f.asks()).toEqual([]);
+    expect((await f.op("owner", "accounts.login", input)).error?.code).toBe("passkey");
+    expect((await signIn(f, f.thumbprint, {}, "owner")).ok).toBe(true);
+    const asked = await login(f, true);
+    expect(asked.askId).toBeDefined();
+    expect(asked.identityRequest).toBeUndefined();
+    const once = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+    expect((await f.op("owner", "ask.answer", { askId: asked.askId, ...once })).ok).toBe(true);
+    expect((await login(f, false)).error?.code).toBe("passkey");
+    expect((await login(f, true)).ok).toBe(true);
+    expect((await login(f, true)).ok).toBe(false);
+  });
+
+  for (const change of ["label", "provider", "loginOp", "machine"])
+    scenario("Pass checks " + change + " at Session open", async (f) => {
+      withSeats(f);
+      const box = (key: string) =>
+        putCard(
+          f.sql,
+          card("box", { roomId: "shed", capabilities: { place: { name: "box", machine: { key } } } }),
+        );
+      box("first");
+      const asked = await login(f, true);
+      await both(f, asked.askId);
+      const grant = await login(f, true);
+      expect(grant.ok).toBe(true);
+      if (change === "machine") box("second");
+      else if (change === "loginOp") seat(f, { loginOp: "claude-accounts.other" });
+      else seat(f, { slots: [{ ...accounts.slots[0]!, [change]: "changed" }] });
+      expect((await f.opens(grant.data)).ok).toBe(false);
+    });
+
+  scenario("direct map dispatch fresh passkey with a request id", async (f) => {
+    withSeats(f);
+    const send = () =>
+      f.as(
+        {
+          verifier: "person",
+          externalId: "kim@example.com",
+          passkey: true,
+          issuedAt: Math.floor(Date.now() / 1000),
+        },
+        "accounts.login",
+        { cardId, slotId: "max", key: f.thumbprint },
+      );
+    const asked = await send();
+    expect(asked).toMatchObject({ ok: false, identityRequest: true });
+    await both(f, asked.askId);
+    const grant = await send();
+    expect(grant).toMatchObject({ ok: true });
+    expect(await f.opens(grant.data)).toMatchObject({ ok: true });
+  });
+
+  scenario("an expired passkey after both approvals leaves them for a fresh retry", async (f) => {
+    withSeats(f);
+    const now = () => Math.floor(Date.now() / 1000);
+    const send = (issuedAt: number) =>
+      f.as({ verifier: "person", externalId: "kim@example.com", passkey: true, issuedAt }, "accounts.login", {
+        cardId,
+        slotId: "max",
+        key: f.thumbprint,
+      });
+    const then = now();
+    const asked = await send(then);
+    await both(f, asked.askId);
+    f.advance(11 * 60_000);
+    expect((await send(then)).error?.code).toBe("passkey");
+    expect(f.requests()).toEqual([null]);
+    expect((await send(now())).ok).toBe(true);
+    expect(f.requests()).toEqual(["consumed"]);
+  });
+
+  scenario("no slot details without a share, card errors as on the base", async (f) => {
+    withSeats(f);
+    f.unshare();
+    for (const passkey of [true, false]) {
+      const send = (target: string, slotId: string) =>
+        f.as({ memberId: "kim", passkey }, "accounts.login", { cardId: target, slotId, key: f.thumbprint });
+      const result = await send(cardId, "max");
+      expect(result.ok).toBe(false);
+      expect(await send(cardId, "none")).toEqual(result);
+      expect(result.error?.code).toBe("refused");
+      expect((await send("absent", "none")).error?.code).toBe("not-found");
+    }
+    expect(f.requests()).toEqual([]);
+  });
+
+  scenario("an external machine plugin cannot add another accounts operation", async (f) => {
+    withSeats(f);
+    f.sites.plugins = [
+      {
+        plugin: "accounts",
+        version: "1.0.0",
+        external: true,
+        ops: [{ name: "accounts.check", mode: "call", level: "use" }],
+      },
+    ];
+    putCard(
+      f.sql,
+      card(cardId, { roomId: "garden", placeId: "box", capabilities: { "external:accounts": {} } }),
+    );
+    f.restart();
+    for (const op of ["accounts.check", "accounts.use.max"]) {
+      const result = await f.op("kim", op, { cardId });
+      expect(result.ok).toBe(false);
+      expect(result.askId).toBeUndefined();
+    }
+    expect(f.requests()).toEqual([]);
+  });
+
+  scenario("an ordinary token caller cannot use accounts.login without a passkey", async (f) => {
+    withSeats(f);
+    f.unshare();
+    putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
+    f.flags.enabled = false;
+    f.grant("garden", "bot", { asks: "owner" });
+    f.restart();
+    const result = await f.op("bot", "accounts.login", { cardId, slotId: "max", key: f.thumbprint });
+    expect(result.error?.code).toBe("passkey");
+    expect(f.asks()).toEqual([]);
+  });
+
   scenario("asks for the passkey first, then the others, and signs in in the same attempt", async (f) => {
     withSeats(f);
     // Without a fresh passkey nobody is asked.

@@ -148,7 +148,7 @@ describe("AccountsLoginModal", () => {
       ),
     ).toBeTruthy();
     await start();
-    expect(login).toHaveBeenCalledWith("agent-accounts", "claude", "thumb");
+    expect(login).toHaveBeenCalledWith("agent-accounts", "claude", "thumb", expect.anything());
     await say({
       kind: "pkce_redirect",
       authUrl: "https://claude.ai/oauth/authorize?state=1",
@@ -239,6 +239,184 @@ describe("AccountsLoginModal", () => {
     expect((await within(dialog).findByRole("alert")).textContent).toBe(
       `The login needs a fresh passkey. ${message}`,
     );
+  });
+
+  const ASKED = { ok: false, askId: "one" as AskId, identityRequest: true } as const;
+  const request = (state: string) =>
+    [
+      {
+        id: "one",
+        op: "accounts.login",
+        caller: "you",
+        state,
+        expiresAt: Date.now() + 60_000,
+        rows: [{ kind: "approval", label: "Dana", answered: state === "ready" }],
+      },
+    ] as unknown as RequestView[];
+
+  it("without a watcher a visible action allows a manual retry", async () => {
+    const { source, login } = fakeLogin();
+    login.mockResolvedValueOnce(ASKED);
+    renderModal(source);
+    await start();
+    await screen.findByText(/Waiting for approval/);
+    expect(screen.queryByRole("button", { name: /Show|Start again|Continue sign-in/ })).not.toBeNull();
+  });
+
+  for (const state of ["denied", "expired", "cancelled", "consumed"])
+    it("" + state + " ends the wait, Start again is explicit", async () => {
+      const watch = watchMapRequests("you", () => {}, vi.fn());
+      try {
+        const { source, login, say } = fakeLogin();
+        login.mockResolvedValueOnce(ASKED);
+        renderModal(source);
+        await start();
+        await screen.findByText(/Keep this window open/);
+        await act(async () => watch.update(request(state)));
+        const again = await screen.findByRole("button", { name: /Start again/ });
+        await act(async () => watch.update(request("ready")));
+        expect(login).toHaveBeenCalledTimes(1);
+        await userEvent.click(again);
+        expect(login).toHaveBeenCalledTimes(2);
+        await say({ kind: "done" });
+        await screen.findByText(/^Signed in/);
+      } finally {
+        watch.close();
+      }
+    });
+
+  it("a lost watcher does not strand a pending login", async () => {
+    const watch = watchMapRequests("you", () => {}, vi.fn());
+    const { source, login } = fakeLogin();
+    login.mockResolvedValueOnce(ASKED);
+    renderModal(source);
+    await start();
+    await screen.findByText(/Keep this window open/);
+    act(() => watch.close());
+    const next = watchMapRequests("you", () => {}, vi.fn());
+    try {
+      await userEvent.click(await screen.findByRole("button", { name: "Show" }));
+      expect(login).toHaveBeenCalledTimes(2);
+      // Show looks for the approvals of this request, and asks nobody anew.
+      expect(login).toHaveBeenLastCalledWith(
+        "agent-accounts",
+        "claude",
+        "thumb",
+        expect.objectContaining({ repeats: true }),
+      );
+    } finally {
+      next.close();
+    }
+  });
+
+  it("unmount while pending cannot auto-start after approval", async () => {
+    const watch = watchMapRequests("you", () => {}, vi.fn());
+    try {
+      const { source, login } = fakeLogin();
+      login.mockResolvedValueOnce(ASKED);
+      renderModal(source);
+      await start();
+      await screen.findByText(/Keep this window open/);
+      cleanup();
+      await act(async () => watch.update(request("ready")));
+      expect(login).toHaveBeenCalledTimes(1);
+    } finally {
+      watch.close();
+    }
+  });
+
+  it("cancellation while renewing a passkey stops the approved POST", async () => {
+    const { httpAccounts } = await import("./AccountsPanel.tsx");
+    const { subscribeLoginPrompt, resetPasskeySession } = await import("../lib/op.ts");
+    const watch = watchMapRequests("you", () => {}, vi.fn());
+    const unsubscribe = subscribeLoginPrompt(() => {});
+    const { source } = fakeLogin();
+    const popup = vi.spyOn(window, "open").mockReturnValue({ closed: false, close() {} } as Window);
+    const post = vi
+      .fn(async (_url: string) => Response.json({ ok: true, data: null }))
+      .mockResolvedValueOnce(Response.json(ASKED))
+      .mockResolvedValueOnce({ type: "opaqueredirect", status: 0 } as Response);
+    vi.stubGlobal("fetch", post);
+    try {
+      renderModal({ ...source, login: httpAccounts.login });
+      await start();
+      await screen.findByText(/Keep this window open/);
+      await act(async () => watch.update(request("ready")));
+      expect(popup).toHaveBeenCalledTimes(1);
+      await userEvent.click(screen.getByRole("button", { name: "Cancel sign-in" }));
+      await act(async () => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            origin: window.location.origin,
+            data: { type: "kitshn:passkey-ready" },
+          }),
+        );
+      });
+      expect(post.mock.calls.map(([url]) => url)).toEqual(Array(2).fill("/op/passkey/accounts.login"));
+    } finally {
+      unsubscribe();
+      popup.mockRestore();
+      vi.unstubAllGlobals();
+      resetPasskeySession();
+      watch.close();
+    }
+  });
+
+  it("cancelling a pending login releases the map's wait", async () => {
+    const { mapRequestsWait } = await import("../lib/map-requests.ts");
+    const watch = watchMapRequests("you", () => {}, vi.fn());
+    try {
+      const { source, login } = fakeLogin();
+      login.mockResolvedValueOnce(ASKED);
+      renderModal(source);
+      await start();
+      await screen.findByText(/Keep this window open/);
+      expect(mapRequestsWait()).toBe(true);
+      await userEvent.click(screen.getByRole("button", { name: "Cancel sign-in" }));
+      expect(mapRequestsWait()).toBe(false);
+    } finally {
+      watch.close();
+    }
+  });
+
+  it("Keep it after submitting logout must not sign the slot out later", async () => {
+    const graph = buildGraph(demoGraph(Date.now()));
+    const card = graph.cards.get("agent-accounts" as CardId)!;
+    const watch = watchMapRequests("you", () => {}, vi.fn());
+    const marker = document.createElement("meta");
+    marker.name = "kitshn-identity";
+    marker.content = "1";
+    document.head.append(marker);
+    const post = vi
+      .fn(async (_url: string) => Response.json({ ok: true, data: null }))
+      .mockResolvedValueOnce(Response.json(ASKED));
+    vi.stubGlobal("location", { protocol: "https:" });
+    vi.stubGlobal("fetch", post);
+    try {
+      render(
+        <AccountsPanel
+          card={card}
+          graph={graph}
+          viewer={"you" as never}
+          now={Date.now()}
+          issues={[]}
+          issuesKnown
+        />,
+      );
+      await userEvent.click(screen.getAllByRole("button", { name: "Log out" })[0]!);
+      const dialog = screen.getByRole("dialog");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Log out" }));
+      await within(dialog).findByText(/waits for an approval/);
+      const keep = within(dialog).queryByRole("button", { name: "Keep it" });
+      if (!keep) return;
+      await userEvent.click(keep);
+      await act(async () => watch.update(request("ready").map((row) => ({ ...row, op: "accounts.logout" }))));
+      expect(post.mock.calls.map(([url]) => url)).toEqual(["/op/accounts.logout"]);
+    } finally {
+      marker.remove();
+      vi.unstubAllGlobals();
+      watch.close();
+    }
   });
 
   it("waits in the window until everybody approved, and signs in there in the same attempt", async () => {
