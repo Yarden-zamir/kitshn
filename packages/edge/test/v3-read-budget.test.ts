@@ -39,6 +39,8 @@ import { TestKitshnV3, type TestEnv } from "./v3-kernel-worker.ts";
 
 const DAY = 86_400_000;
 const machines = 5;
+/** `connect.ts` of the daemon, which does not load here. */
+const ASK_BEFORE_MS = KEEPALIVE_MS + 20_000;
 const namespace = (env as unknown as TestEnv).KITSHN_V3;
 const wire = (id: string, overrides: Partial<store.Wire> = {}): store.Wire => ({
   id,
@@ -376,6 +378,10 @@ it("tops up clipped Access evidence on mid-cycle pushes without lapsing or loopi
     { change: "graph" as const, pushAfter: 45_000, skew: 4_000 },
     { change: "graph" as const, pushAfter: 25_000, skew: 4_000 },
     { change: "same-graph" as const, pushAfter: 45_000, skew: 1_500 },
+    // Cloudflare answers no listing any more.
+    { change: "outage" as const, pushAfter: 5_000, skew: 4_000 },
+    { change: "outage" as const, pushAfter: 25_000, skew: 1_500 },
+    { change: "outage" as const, pushAfter: 45_000, skew: 4_000 },
   ]) {
     await runInDurableObject(namespace.getByName(crypto.randomUUID()), async (_, state) => {
       const sql = state.storage.sql;
@@ -430,6 +436,7 @@ it("tops up clipped Access evidence on mid-cycle pushes without lapsing or loopi
         },
       ];
       let reads = 0;
+      let pushed = false;
       const { socket, sent } = socketFixture("m0");
       const tasks: Promise<unknown>[] = [];
       const ctx = {
@@ -444,7 +451,8 @@ it("tops up clipped Access evidence on mid-cycle pushes without lapsing or loopi
           release: "test",
           teamDomain: "example.com",
           listAccessApps: async () => {
-            reads++;
+            if (++reads > 60) throw new Error("The kernel reads without a pause.");
+            if (pushed && scenario.change === "outage") throw new Error("no answer");
             return apps;
           },
         },
@@ -472,7 +480,6 @@ it("tops up clipped Access evidence on mid-cycle pushes without lapsing or loopi
       );
       let refreshAt = wall() + POLICY_REFRESH_MS;
       let leaseSentAt: number | null = null;
-      let pushed = false;
       const toWorker = async (message: object) => {
         now += 30;
         await worker.message(socket, JSON.stringify(message), () => loadGraph(sql));
@@ -486,9 +493,9 @@ it("tops up clipped Access evidence on mid-cycle pushes without lapsing or loopi
           policy.fresh();
           if (message.type === "policy-lease") {
             if (policy.extend(message.revision, message.expiresAt))
-              refreshAt = Math.min(wall() + POLICY_REFRESH_MS, message.expiresAt - KEEPALIVE_MS);
+              refreshAt = Math.min(wall() + POLICY_REFRESH_MS, message.expiresAt - ASK_BEFORE_MS);
           } else if (message.type === "grants" && message.policy && message.places) {
-            refreshAt = Math.min(wall() + POLICY_REFRESH_MS, message.policy.expiresAt - KEEPALIVE_MS);
+            refreshAt = Math.min(wall() + POLICY_REFRESH_MS, message.policy.expiresAt - ASK_BEFORE_MS);
             const applied = await policy.apply(message.policy, {
               tables: message.tables,
               places: message.places,
@@ -772,6 +779,8 @@ async function passkeyMachine(
     pass: (ms: number) => void;
     now: () => number;
     reads: () => number;
+    /** Whether Cloudflare gives no answer. */
+    fail: (now: boolean) => void;
   }) => Promise<void>,
 ) {
   await runInDurableObject(namespace.getByName(crypto.randomUUID()), async (_, state) => {
@@ -830,7 +839,13 @@ async function passkeyMachine(
       getWebSockets: () => [socket],
       waitUntil: (work: Promise<unknown>) => tasks.push(work),
     } as unknown as DurableObjectState;
-    const listAccessApps = async () => (reads++, structuredClone(apps));
+    let failing = false;
+    let allowed = 0;
+    const listAccessApps = async () => {
+      if (++reads > allowed) throw new Error("The kernel reads without a pause.");
+      if (failing) throw new Error("no answer");
+      return structuredClone(apps);
+    };
     const settings = {
       hosts: ["kit.example.com"],
       release: "test",
@@ -844,6 +859,7 @@ async function passkeyMachine(
         start: () => new ConnectBridge(ctx, settings, () => {}),
         push: async (kernel) => {
           sent.length = 0;
+          allowed = reads + 5;
           await kernel.pushGrants(loadGraph(sql), now);
           while (tasks.length) await Promise.all(tasks.splice(0));
           return sent
@@ -853,6 +869,7 @@ async function passkeyMachine(
         pass: (ms) => void (now += ms),
         now: () => now,
         reads: () => reads,
+        fail: (now) => void (failing = now),
       });
     } finally {
       clock.mockRestore();
@@ -930,6 +947,42 @@ it("saves the proof of passkeys at most twice a minute, and nothing without one"
     await push(start());
     expect(await writes(60_000)).toBe(0);
   }));
+it("keeps the proof while Cloudflare does not answer, and drops it at once when the answer has none", () =>
+  passkeyMachine(async ({ apps, start, push, pass, reads, fail }) => {
+    const kernel = start();
+    await push(kernel);
+    pass(61_000);
+    fail(true);
+    const before = reads();
+    const policies = await push(kernel);
+    expect(policies.map(proofOf)).toEqual(policies.map(() => expect.any(Number)));
+    expect(reads() - before).toBeLessThanOrEqual(2);
+    pass(5000);
+    expect(proofOf((await push(kernel))[0])).toBeDefined();
+    // Also after a cold start, and no longer than an observation counts.
+    expect(proofOf((await push(start()))[0])).toBeDefined();
+    pass(LEASE_MS - 66_000);
+    expect(proofOf((await push(kernel)).at(-1))).toBeUndefined();
+    fail(false);
+    pass(61_000);
+    expect(proofOf((await push(kernel)).at(-1))).toBeDefined();
+    // The answers come again, so a proof counts to its end again.
+    pass(90_000);
+    expect(proofOf((await push(kernel))[0])).toBeDefined();
+    // The first missing answer can come when the proof is nearly over. Then a whole lease without it follows at once.
+    pass(90_000);
+    fail(true);
+    const late = await push(kernel);
+    expect(late.map((policy) => proofOf(policy) !== undefined)).toEqual([true, false]);
+    expect(late[1]!.expiresAt - late[1]!.issuedAt).toBe(LEASE_MS);
+    fail(false);
+    pass(61_000);
+    await push(kernel);
+    pass(61_000);
+    apps.length = 0;
+    expect(proofOf((await push(kernel)).at(-1))).toBeUndefined();
+  }));
+
 const saves = (sql: SqlStorage) => store.getMeta(sql, "machine-access-observation");
 
 class AlarmInstallation extends Installation {

@@ -194,6 +194,11 @@ export class LinkClosedError extends Error {
 const REDEEM_ANSWER_MS = 30_000;
 /** During a Worker deploy `/connect` drops for a moment: a redeem waits this long for the next connection. */
 export const REDEEM_WAIT_MS = 30_000;
+/**
+ * How long before its lease ends a machine asks for the next one. It only asks at a keepalive, so the next one and the
+ * answer have to fit in here. A lease is short while Cloudflare does not answer kitshn.
+ */
+export const ASK_BEFORE_MS = KEEPALIVE_MS + 20_000;
 /** The close code of a socket that the daemon dropped because kitshn answered no ping, or no handshake in time. */
 export const DEAD_LINK = 4008;
 /**
@@ -623,7 +628,7 @@ export class Connection {
         return;
       case "policy-lease":
         if (deps.policy.extend(message.revision, message.expiresAt))
-          this.#refreshAt = Math.min(Date.now() + POLICY_REFRESH_MS, message.expiresAt - KEEPALIVE_MS);
+          this.#refreshAt = Math.min(Date.now() + POLICY_REFRESH_MS, message.expiresAt - ASK_BEFORE_MS);
         else {
           const current = deps.policy.appliedRevision();
           if (current === undefined || current === message.revision) this.#send({ type: "policy-refresh" });
@@ -632,7 +637,7 @@ export class Connection {
       case "grants": {
         const { policy, tables, places } = message;
         deps.access.requestCheck = () => this.#send({ type: "policy-refresh", checkAccess: true });
-        this.#refreshAt = Math.min(Date.now() + POLICY_REFRESH_MS, policy.expiresAt - KEEPALIVE_MS);
+        this.#refreshAt = Math.min(Date.now() + POLICY_REFRESH_MS, policy.expiresAt - ASK_BEFORE_MS);
         void deps.policy
           .apply(policy, { tables, places, peers: policy.peers, revoked: policy.revoked })
           .then((applied) => {

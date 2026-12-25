@@ -2163,12 +2163,16 @@ export class ConnectBridge {
     );
     // A cold or expired push can precede the provider response. If its digest was
     // unchanged there is no global broadcast, but this socket still needs its proof.
+    // Without a response it needs a policy that does without the proof, before the lease ends with it.
+    const observed = access?.expiresAt;
     if (access?.pending && awaitingEvidence)
       this.ctx.waitUntil(
         access.pending.then((changed) => {
           if (
             !changed &&
-            access.evidence &&
+            (access.expiresAt !== observed
+              ? access.evidence
+              : accessEvidence && !access.current(Date.now())) &&
             attachmentOf(socket)?.revision === revision &&
             this.socketOf(placeId)?.socket === socket
           )

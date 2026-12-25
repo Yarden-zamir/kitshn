@@ -1,7 +1,7 @@
 import { LOGIN_PASSKEY_PATH } from "@kitshn/core/active-site";
 // One fresh application listing supplies the passkey intervals and tunnel path policies.
 import { Schema } from "effect";
-import { CONTENT_MFA_MS, LEASE_MS } from "@kitshn/core";
+import { CONTENT_MFA_MS, KEEPALIVE_MS, LEASE_MS } from "@kitshn/core";
 import { T3_MCP_POST_PATHS } from "../../../../daemon/src/v3/protocol.ts";
 import { getMeta, putMeta } from "../db/store.ts";
 import { ACCESS_NAME_PREFIX, foreignPaths } from "../reconcile/plan.ts";
@@ -351,6 +351,8 @@ export class MachineAccess {
   /** The row of the last observation, read once. Null: there is none. */
   private saved: typeof Saved.Type | null | undefined;
   private restored = false;
+  /** Cloudflare gave no answer to the last listing. */
+  private unanswered = false;
 
   constructor(
     private readonly sql: SqlStorage,
@@ -410,13 +412,18 @@ export class MachineAccess {
     if (!this.pending && (force || age < 0 || age >= LEASE_MS / 2)) {
       this.checkedAt = now;
       let timer: ReturnType<typeof setTimeout>;
-      const timeout = new Promise<readonly unknown[]>((resolve) => {
-        timer = setTimeout(() => resolve([]), 4000);
+      const timeout = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), 4000);
       });
       const read = Promise.race([this.list(), timeout])
-        .catch(() => [])
+        .catch(() => null)
         .then(async (apps) => {
           clearTimeout(timer);
+          if (apps === null) {
+            // No answer is no removal. What the last one proved counts to its end.
+            this.unanswered = true;
+            return this.checkedAt !== now;
+          }
           const proofs = passkeyEvidence(apps, now);
           const { paths, scoped } = pathEvidence(apps, this.pathAudiences);
           // Application order and observation time do not change the evidence. Policy
@@ -443,6 +450,7 @@ export class MachineAccess {
           this.paths = paths;
           this.proofs = proofs;
           this.observedAt = now;
+          this.unanswered = false;
           this.save(now, digest, changed || discovered);
           return changed || discovered;
         })
@@ -464,9 +472,11 @@ export class MachineAccess {
   }
 
   /** Passkey timestamps use whole seconds. A snapshot built inside the final
-   * fifteen seconds omits evidence and needs a follow-up after the provider read. */
+   * fifteen seconds omits evidence and needs a follow-up after the provider read. Without an answer no follow-up comes.
+   * Then the lease that ends with this evidence has to reach the next question of the machine, or everything on it closes. */
   current(now: number) {
-    return this.observed !== undefined && Math.floor(this.observedAt / 1000) * 1000 + LEASE_MS > now + 15000;
+    const rest = this.unanswered ? KEEPALIVE_MS + 15000 : 15000;
+    return this.observed !== undefined && Math.floor(this.observedAt / 1000) * 1000 + LEASE_MS > now + rest;
   }
 
   /** After a cold start it can be the saved one. A renewal needs a fresh listing all the same (`extend`). */
@@ -485,14 +495,13 @@ export class MachineAccess {
   allowsAudience(id: string, aud: string, domain: string, now: number) {
     this.look(now);
     return (
-      !this.needsObservation(aud) ||
-      (this.paths.has(JSON.stringify([id, aud, domain])) && this.expiresAt > now + 15000)
+      !this.needsObservation(aud) || (this.paths.has(JSON.stringify([id, aud, domain])) && this.current(now))
     );
   }
 
   pathsFor(id: string, aud: string, domain: string, now: number, site: string | null) {
     this.look(now);
-    if (this.expiresAt <= now + 15000) return [];
+    if (!this.current(now)) return [];
     const evidence = this.paths.get(JSON.stringify([id, aud, domain]));
     if (!evidence) return [];
     if (!evidence.t3Mcp || !site || !isT3McpHost(site, domain)) return evidence.rules;
