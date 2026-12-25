@@ -978,7 +978,7 @@ async function untilHeard({ client, io }: remote.Remote, cardId: string, jobId: 
     await (io.sleep ?? remote.wait)(500);
   }
   io.err(
-    `kitshn: ${cardId} is live. Its machine did not tell kitshn yet, and its Actions change when it does.`,
+    `kitshn: ${cardId} is live. Its machine did not tell kitshn yet, and its Actions and functions change when it does.`,
   );
 }
 

@@ -26,6 +26,8 @@ import { RUNS_STAY, storeDiffers } from "./standing-page.ts";
 import { keyStays, reachesAll } from "./terminal-page.ts";
 
 const runs = (graph: Graph, caller: MemberId, need: Requirement, now: number) =>
+  // `validate` says what is gone.
+  (need.targetKind === "card" ? graph.cards.has(need.targetId) : graph.rooms.has(need.targetId)) &&
   evaluateRule(graph, { caller, passkey: false, requirements: [need] }, now).verdict === "run";
 
 /** What each run needs, and whether the subscriber holds all of it alone. A machine that comes later is not in it. */
@@ -153,6 +155,70 @@ const ENDS = line.detail(
 export interface Entry {
   readonly spec: SubscriptionSpec;
   readonly tells: boolean;
+  readonly asks: readonly Requirement[];
+  /** What people approved the last time under this name. null: nobody read about it yet. */
+  readonly before: { readonly spec: SubscriptionSpec; readonly needs: ReadonlySet<string> } | null;
+}
+
+const PARTS: Readonly<Record<string, readonly (keyof SubscriptionSpec)[]>> = {
+  "when it starts": ["on", "where"],
+  "its machines": ["runOn"],
+  "its keys": ["secrets"],
+  "its files": ["files"],
+  "its workflow at GitHub": ["fallback"],
+};
+/** What is not as people approved it the last time, besides the commit of a function. */
+function changedParts({ spec, asks, before }: Entry): string[] {
+  if (before === null) return [];
+  const differ = (one: unknown, other: unknown) =>
+    canonicalJson(one ?? null) !== canonicalJson(other ?? null);
+  const code = ({ handler }: SubscriptionSpec) => ({ ...handler, revision: null });
+  const named = Object.entries(PARTS).flatMap(([part, keys]) =>
+    keys.some((key) => differ(spec[key], before.spec[key])) ? [part] : [],
+  );
+  const known = new Set<string>([...Object.values(PARTS).flat(), "handler", "recipe"]);
+  const rest = (each: SubscriptionSpec) =>
+    Object.fromEntries(Object.entries(each).filter(([key]) => !known.has(key)));
+  const parts = [
+    ...named,
+    ...(differ(code(spec), code(before.spec))
+      ? [spec.handler.kind === "command" ? "its command" : "its function"]
+      : []),
+    ...(differ(rest(spec), rest(before.spec)) ? ["how it runs"] : []),
+  ];
+  // A label can name another machine by now, although nobody changed the recipe.
+  const more = asks.some((need) => !before.needs.has(canonicalJson(need)));
+  return parts.length === 0 && more ? ["what it can reach"] : parts;
+}
+
+/**
+ * What is new since the last approvals, before everything else: people see this page with each deploy. `its`: what a
+ * deploy calls them, because the app itself can have changed too.
+ */
+function newsOf(all: readonly Entry[], its: string | null): string[] {
+  if (all.every(({ before }) => before === null)) return [];
+  const news = all.map((entry) => ({ entry, parts: changedParts(entry) }));
+  const revision = ({ handler }: SubscriptionSpec) =>
+    handler.kind === "recipe" ? handler.revision : undefined;
+  const fresh = news.filter(({ entry }) => entry.before === null);
+  const changed = news.filter(({ parts }) => parts.length > 0);
+  const rest = news.length - fresh.length - changed.length;
+  const code = news.some(({ entry: { spec, before } }) => before && revision(spec) !== revision(before.spec));
+  const only = all.length === 1 ? "its" : "their";
+  if (fresh.length + changed.length === 0)
+    return its !== null
+      ? [code ? `${its}: only ${only} code is new.` : `${its}: nothing is new.`]
+      : [
+          code
+            ? `Only ${only} code is new. Everything else is as the last approvals had it.`
+            : "Nothing is new. It ran like this before.",
+        ];
+  const others = its === null ? "The others" : "Its other functions";
+  return [
+    ...(fresh.length === 0 ? [] : [`New: ${listed(fresh.map(({ entry }) => nameIn(entry)))}.`]),
+    ...changed.map(({ entry, parts }) => `Changed: ${nameIn(entry)}, ${listed(parts)}.`),
+    ...(rest === 0 ? [] : [code ? `${others} have only new code.` : `${others} are as before.`]),
+  ];
 }
 const nameIn = ({ spec }: Entry) => JSON.stringify(spec.recipe?.name ?? spec.on);
 
@@ -195,6 +261,8 @@ export function subscriptionPage(
   graph: Graph,
   all: readonly Entry[],
   who: string,
+  /** What leaves the recipe with this call, and runs until then. */
+  gone: readonly string[] = [],
   /** A deploy brings them, so each sentence names them, also when it is only one. */
   within: "deploy" | null = null,
 ): Page & { readonly headline: string } {
@@ -243,6 +311,14 @@ export function subscriptionPage(
         together(all, everyOne, ...group).map(line.differs);
       const reached = [...new Set(all.flatMap(({ spec }) => placesOf(spec)))];
       return [
+        ...newsOf(all, within === "deploy" ? everyOne : null).map(line.decides),
+        ...(gone.length === 0
+          ? []
+          : [
+              line.decides(
+                `Removed: ${listed(gone.map((name) => JSON.stringify(name)))}. ${gone.length === 1 ? "It runs" : "They run"} until everybody approved.`,
+              ),
+            ]),
         ...(one === null
           ? [
               line.decides(
@@ -353,6 +429,9 @@ export function subscriptionPage(
                   .join("; ")}.`,
             ).map(line.detail)
           : [line.detail(`kitshn calls this event ${one.on}.`)]),
+        ...(one === null
+          ? [line.detail("When a share that one of them rests on changes or ends, all of them end together.")]
+          : []),
         ENDS,
       ];
     },
@@ -372,5 +451,16 @@ export function subscriptionPage(
 }
 const factsOf = (spec: SubscriptionSpec) => [
   { label: "Stops after", value: spanText(spec.timeout ?? DEFAULT_HANDLER_TIMEOUT_MS).text },
+  ...(spec.debounce
+    ? [{ label: "Waits", value: `until nothing happened for ${spanText(spec.debounce.period).text}` }]
+    : []),
+  ...(spec.throttle
+    ? [
+        {
+          label: "At most",
+          value: `${times(spec.throttle.limit, "run")} in ${spanText(spec.throttle.period).text}. More events are skipped`,
+        },
+      ]
+    : []),
   ...limitsOf(spec),
 ];

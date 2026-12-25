@@ -56,12 +56,13 @@ function endIn(projection: Projection | null, name: string): StandingEnd | null 
 export const approvalStands = (sql: SqlStorage, id: string | undefined, name: string) =>
   id !== undefined && standingEnd(sql, id, name) === null;
 
-/** The needs that the people of a request approved, and whether they still stand by this one of it. It reads two rows. */
+/** The needs that the people of a request approved for this one of it, and whether they still stand by it. Two rows. */
 export function approvedFor(sql: SqlStorage, id: string, name: string): Approved {
   const projection = projectionOf(sql, id);
-  const requirements = projection?.review.spec.requirements ?? [];
+  const own = new Set(projection?.stands?.find((each) => each.name === name)?.needs);
+  const asked = (projection?.review.spec.requirements ?? []).map((need) => canonicalJson(need));
   return {
-    needs: new Set(requirements.map((need) => canonicalJson(need))),
+    needs: new Set(asked.filter((need) => own.has(need))),
     stands: endIn(projection, name) === null,
   };
 }
@@ -97,19 +98,31 @@ export const holdsNeed = (
   evaluateRule(graph, { caller, passkey: false, requirements: [need] }, now).verdict === "run";
 
 /** From now on this request keeps these Actions running, and no sweep deletes it. */
-export const standsFor = (sql: SqlStorage, id: string, names: readonly string[]) =>
+export const standsFor = (sql: SqlStorage, id: string, all: readonly StandingNeeds[]) =>
   write(
     sql,
     id,
     "$.stands",
-    names.map((name) => ({ name })),
+    all.map(({ name, needs }) => ({ name, needs: needs.map((need) => canonicalJson(need)) })),
   );
+/** What runs by itself, and what each of its runs needs. */
+export interface StandingNeeds {
+  readonly name: string;
+  readonly needs: readonly Requirement[];
+}
 
 /** One more of them. It ends with the request, also when that is over already. */
-export function standsAlso(sql: SqlStorage, id: string, name: string): void {
-  const stands = projectionOf(sql, id)?.stands;
-  if (!stands?.some((each) => each.name === name)) write(sql, id, "$.stands", [...(stands ?? []), { name }]);
+export function standsAlso(sql: SqlStorage, id: string, { name, needs }: StandingNeeds): void {
+  const stands = projectionOf(sql, id)?.stands ?? [];
+  if (stands.some((each) => each.name === name)) return;
+  write(sql, id, "$.stands", [...stands, { name, needs: needs.map((need) => canonicalJson(need)) }]);
 }
+/** All that the people of a request approved, for whatever it is about. */
+export const requestNeeds = (sql: SqlStorage, id: string): ReadonlySet<string> =>
+  new Set((projectionOf(sql, id)?.review.spec.requirements ?? []).map((need) => canonicalJson(need)));
+/** Whether somebody ended this one on purpose. A Pause or a lost share says nothing about what comes next. */
+export const endedByHand = (sql: SqlStorage, id: string, name: string) =>
+  standingEnd(sql, id, name)?.why === "end";
 
 /** How many events waited when it ended. The card says it. */
 export function countDropped(sql: SqlStorage, id: string, name: string, dropped: number): void {

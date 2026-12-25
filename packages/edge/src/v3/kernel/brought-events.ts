@@ -2,6 +2,7 @@
 // recipe that a deploy brings along. A deploy stores them when its app is live, together with its Actions (`starts.ts`).
 import {
   canonicalJson,
+  MAX_SUBSCRIPTIONS_PER_MEMBER,
   type CardId,
   type Graph,
   type MemberId,
@@ -17,6 +18,7 @@ import { Unchanged } from "../plugins/contract.ts";
 import { needText, OpFailure } from "./op.ts";
 import type { DeployRequests } from "./operation-requests.ts";
 import {
+  approvedOf,
   checkNeed,
   isSubject,
   NOT_APPROVED,
@@ -25,7 +27,7 @@ import {
   type EventEngine,
   type Subscription,
 } from "./pubsub.ts";
-import { approvalStands, approvedFor, standsAlso } from "./standing.ts";
+import { approvalStands, endedByHand, requestNeeds, standsAlso } from "./standing.ts";
 import { standsNever, subscriptionNeeds, subscriptionPage } from "./subscription-page.ts";
 
 const refused = (message: string) => new OpFailure("refused", message);
@@ -34,6 +36,8 @@ const refused = (message: string) => new OpFailure("refused", message);
 export interface Change {
   readonly old: Subscription | null;
   readonly spec: SubscriptionSpec;
+  /** The one of this name from before, also when a new one takes its place because its event is another one. */
+  readonly was?: Subscription | undefined;
 }
 /** Whether somebody ended this one, and the deploy brings nothing else than the next commit. Then it stays ended. */
 export function staysEnded(sql: SqlStorage, { old, spec }: Change): boolean {
@@ -86,7 +90,11 @@ export function entriesOf(
     const { asks, alone } = subscriptionNeeds(graph, owner, change.spec, now);
     if (alone) return [];
     const tells = tellsCommit(graph, owner, change.spec, asks, now, combined);
-    return [{ ...change, asks: typeof tells === "object" ? [...asks, tells] : asks, tells: tells !== false }];
+    const needs = typeof tells === "object" ? [...asks, tells] : asks;
+    const { was } = change;
+    // Nobody read about one that rests on no approvals.
+    const before = was?.request === undefined ? null : { spec: was.spec, needs: approvedOf(sql, was) };
+    return [{ ...change, asks: needs, tells: tells !== false, before }];
   });
   type Entry = (typeof entries)[number];
   const nameIn = ({ spec }: Entry) => JSON.stringify(spec.recipe?.name ?? spec.on);
@@ -133,11 +141,34 @@ export function entriesOf(
   };
 }
 
-/** One subscription that a deploy brings. `old`: what it takes the place of, as it was at the start. */
+/** Refuses a recipe that can never work, before anybody is asked. `others`: how many the caller has besides it. */
+export function checkRecipe(
+  others: number,
+  names: Set<string>,
+  { source, repo, specs }: RecipeEvents & { readonly repo?: CardId | undefined },
+): void {
+  for (const { recipe: marker, handler } of specs) {
+    if (!marker || marker.repo !== repo || marker.source !== source || names.has(marker.name))
+      throw new OpFailure("invalid", "Each desired subscription needs a unique name in this recipe.");
+    // The page names it, so nobody approves "docs" and runs "deploy".
+    if (handler.kind === "recipe" && handler.export !== marker.name)
+      throw new OpFailure(
+        "invalid",
+        `The subscription ${marker.name} runs the function ${handler.export}. Both need one name.`,
+      );
+    names.add(marker.name);
+  }
+  if (others + names.size > MAX_SUBSCRIPTIONS_PER_MEMBER)
+    throw refused(`A Member holds at most ${MAX_SUBSCRIPTIONS_PER_MEMBER} subscriptions.`);
+}
+
+/** One subscription that a deploy brings, with what its people approved for it. */
 export interface BroughtEvent {
   readonly id: string;
   readonly spec: SubscriptionSpec;
-  readonly old: Pick<Subscription, "id" | "version"> | null;
+  readonly needs: readonly Requirement[];
+  /** What it takes the place of, as it was at the start. */
+  readonly old: (Pick<Subscription, "id" | "version"> & { readonly ended: boolean }) | null;
 }
 /** The subscriptions of a deploy, as the deploy operations need them. */
 export interface Brought {
@@ -149,6 +180,8 @@ export interface Brought {
   /** Those that this request covers. Any other one stays for `subscriptions.replace`, which asks by itself. */
   on(request: string): readonly BroughtEvent[];
 }
+const pressedEnd = (sql: SqlStorage, { id, request }: Subscription) =>
+  request !== undefined && endedByHand(sql, request, standingName(id));
 
 /** What several people decide about the subscriptions that a deploy brings, or null when there is nothing like that. */
 export function broughtEvents(
@@ -156,26 +189,23 @@ export function broughtEvents(
   graph: Graph,
   engine: EventEngine,
   owner: MemberId,
-  { source, specs }: RecipeEvents,
+  recipe: RecipeEvents,
   combined: Pick<DeployRequests, "readers" | "sees"> | null,
   now: number,
 ): Brought | null {
   if (combined === null) return null;
-  const names = new Set(specs.map(({ recipe }) => recipe?.name));
-  if (
-    names.size !== specs.length ||
-    specs.some(({ recipe }) => recipe?.source !== source || recipe.repo !== undefined)
-  )
-    throw new OpFailure("invalid", "Each subscription of a deploy needs a unique name in its recipe.");
   const own = engine.allSubscriptions().filter((sub) => sub.owner === owner);
+  const names = new Set<string>();
+  const ids = new Set(recipeSubscriptions(own, owner, { source: recipe.source }).map(({ id }) => id));
+  const named = new Set(recipe.specs.map((spec) => spec.recipe?.name));
   // The other apps of the recipe have deploys of their own.
-  const mine = recipeSubscriptions(own, owner, { source }).filter(({ spec }) => names.has(spec.recipe!.name));
-  const olds = new Map<SubscriptionSpec, Subscription>();
-  const changes = replacementPlan(mine, specs, []).flatMap((step) => {
-    if (step.kind === "delete") return [];
-    const old = step.kind === "create" ? undefined : own.find(({ id }) => id === step.id);
-    if (old) olds.set(step.spec, old);
-    return [{ spec: step.spec, old: step.kind === "update" ? old! : null }];
+  const mine = own.filter(({ id, spec }) => ids.has(id) && named.has(spec.recipe!.name));
+  checkRecipe(own.length - mine.length, names, recipe);
+  const changes = replacementPlan(mine, recipe.specs, []).flatMap((step) => {
+    // The app does not wait for one that no approvals can cover. `subscriptions.replace` says why.
+    if (step.kind === "delete" || standsNever(step.spec) !== null) return [];
+    const was = step.kind === "create" ? undefined : mine.find(({ id }) => id === step.id);
+    return [{ spec: step.spec, old: step.kind === "update" ? was! : null, was }];
   });
   const asked = entriesOf(sql, graph, owner, changes, true, combined, now);
   const member = graph.members.get(owner);
@@ -187,25 +217,26 @@ export function broughtEvents(
     // `check` says which one nobody can give.
     needs: asked.needsOf(asked.given),
     adds: (names, titled, sees) =>
-      subscriptionPage(sql, graph, entries, nameOf(graph, owner), "deploy").inputs!(names, titled, sees),
+      subscriptionPage(sql, graph, entries, nameOf(graph, owner), [], "deploy").inputs!(names, titled, sees),
     check() {
       if (!repo) asked.requireAll();
       asked.check(engine, entries);
     },
     on(request) {
-      const { needs } = approvedFor(sql, request, "");
-      return entries.flatMap(({ spec, old, asks }) => {
-        if (!asks.every((need) => needs.has(canonicalJson(need)))) return [];
-        const before = olds.get(spec);
-        // A second try of the same deploy finds the same name.
-        const id = old?.id ?? `${request}_${spec.recipe!.name}`;
-        return [{ id, spec, old: before ? { id: before.id, version: before.version } : null }];
+      const approved = requestNeeds(sql, request);
+      return entries.flatMap(({ spec, old, was, asks }) => {
+        if (!asks.every((need) => approved.has(canonicalJson(need)))) return [];
+        const before = was ? { id: was.id, version: was.version, ended: pressedEnd(sql, was) } : null;
+        return [{ id: old?.id ?? crypto.randomUUID(), spec, needs: asks, old: before }];
       });
     },
   };
 }
 
-/** Stores them, once the app is live. What somebody changed since the start stays as they left it. How many it stored. */
+/**
+ * Stores them, once the app is live. What somebody changed, deleted or ended since the start stays as they left it. How
+ * many it stored.
+ */
 export function landEvents(
   engine: EventEngine,
   sql: SqlStorage,
@@ -215,14 +246,16 @@ export function landEvents(
   now: number,
 ): number {
   let stored = 0;
-  for (const { id, spec, old } of brought) {
-    const [own] = recipeSubscriptions(engine.allSubscriptions(), owner, spec.recipe!).filter(
-      (sub) => sub.spec.recipe!.name === spec.recipe!.name,
-    );
+  for (const { id, spec, needs, old } of brought) {
+    const all = engine.allSubscriptions().filter((sub) => sub.owner === owner);
+    const ids = new Set(recipeSubscriptions(all, owner, spec.recipe!).map((sub) => sub.id));
+    const own = all.find((sub) => ids.has(sub.id) && sub.spec.recipe!.name === spec.recipe!.name);
     if (own?.id !== old?.id || own?.version !== old?.version) continue;
+    if (own && !old!.ended && pressedEnd(sql, own)) continue;
+    if (!own && all.length >= MAX_SUBSCRIPTIONS_PER_MEMBER) continue;
     if (own && own.id !== id) engine.deleteSubscription(own.id, now);
     engine.putSubscription(id, owner, spec, now, own?.id === id ? own.createdAt : now, request);
-    standsAlso(sql, request, standingName(id));
+    standsAlso(sql, request, { name: standingName(id), needs });
     stored += 1;
   }
   return stored;

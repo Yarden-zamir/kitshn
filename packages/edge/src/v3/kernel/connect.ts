@@ -2694,7 +2694,7 @@ export class ConnectBridge {
       if (sets === null && events.length === 0) return null;
       if (this.applying.has(cardId)) throw new PluginError("refused", SERVICE_WORKS);
       this.config.brings.begin({ card_id: cardId, job, op: name, caller: memberId, approval }, sets, events);
-      return { actions: sets !== null };
+      return { actions: sets !== null, functions: events.length > 0 };
     };
     /** Tells the caller that `actions.configure` has nothing left to do. */
     const says = (answer: unknown, brings: ReturnType<typeof bring>) => {
@@ -2893,7 +2893,7 @@ export class ConnectBridge {
                   this.config.brings!.end(start);
                   // Also when only the answer got lost and the service runs.
                   if (error instanceof Error)
-                    error.message += ` Its ${brings.actions ? "Actions" : "functions"} are not set up. Deploy it again for that.`;
+                    error.message += ` Its ${[...(brings.actions ? ["Actions"] : []), ...(brings.functions ? ["functions"] : [])].join(" and ")} are not set up. Deploy it again for that.`;
                   throw error;
                 })
                 .finally(() => void (brings && this.applying.delete(cardId)));

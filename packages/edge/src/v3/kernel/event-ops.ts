@@ -50,8 +50,9 @@ import {
   holdsNeed,
   standingBy,
   standsFor,
+  type StandingNeeds,
 } from "./standing.ts";
-import { subscriptionPage } from "./subscription-page.ts";
+import { subscriptionNeeds, subscriptionPage } from "./subscription-page.ts";
 import { valueKeys } from "../db/store.ts";
 import { Writer } from "./changes.ts";
 import {
@@ -67,10 +68,12 @@ import {
   type OpOutcome,
   type PluginRun,
 } from "./op.ts";
-import { entriesOf, staysEnded, type Change } from "./brought-events.ts";
+import { checkRecipe, entriesOf, staysEnded, type Change } from "./brought-events.ts";
+import type { Requirement } from "@kitshn/core";
 import { inTime } from "./operation-requests.ts";
 import {
   APPROVALS_ENDED,
+  NOT_APPROVED,
   approvedOf,
   keyNeeds,
   EventEngine,
@@ -222,7 +225,7 @@ export async function runEventOp(
     name === "subscriptions.create" || name === "subscriptions.update" || name === "subscriptions.replace";
   const { engine } = runtime;
   const needsPeople =
-    sets ||
+    (sets && needsApprovals(sql, engine, caller, input as Parameters<typeof changesOf>[2], now)) ||
     rests ||
     (name === "deliveries.credentials" &&
       engine.rests((input as EventOpInput<"deliveries.credentials">).deliveryId));
@@ -260,9 +263,14 @@ export async function runEventOp(
       );
     let approved: Given | null = null;
     if (sets) {
-      const changes = changesOf(engine, caller, input as Parameters<typeof changesOf>[2]);
+      const given = input as Parameters<typeof changesOf>[2];
+      const changes = changesOf(engine, caller, given);
+      const recipe = "specs" in given ? given : null;
+      const key = recipe ? canonicalJson([recipe.source, recipe.repo ?? null]) : undefined;
+      const gone = recipe ? goneOf(sql, engine, caller, recipe) : [];
       const gated =
-        changes && severalPeople(storage, graph, engine, caller, name, changes, hash, now, plugins);
+        changes &&
+        severalPeople(storage, graph, engine, caller, name, changes, gone, key, hash, now, plugins);
       if (gated && "outcome" in gated) return gated.outcome;
       approved = gated;
     }
@@ -311,11 +319,26 @@ export async function runEventOp(
   }
 }
 
+/** Whether a call sets up something that its caller may not do alone. An ordinary one never waits for Cloudflare. */
+function needsApprovals(
+  sql: SqlStorage,
+  engine: EventEngine,
+  caller: Caller,
+  input: Parameters<typeof changesOf>[2],
+  now: number,
+): boolean {
+  const graph = loadGraph(sql);
+  return (changesOf(engine, caller, input) ?? []).some(
+    ({ spec }) => specProblem(spec) === null && !subscriptionNeeds(graph, caller.memberId, spec, now).alone,
+  );
+}
+
 /** What several people approved for a call, and for which subscriptions of it. */
 interface Given {
   readonly id: string;
   readonly use: (now: number) => void;
-  readonly specs: ReadonlySet<SubscriptionSpec>;
+  /** What they approved for each of them. */
+  readonly specs: ReadonlyMap<SubscriptionSpec, readonly Requirement[]>;
 }
 
 /**
@@ -333,13 +356,7 @@ function recipeChange(engine: EventEngine, caller: Caller, input: EventOpInput<"
       throw invalid("A kept subscription must belong to this recipe and have a unique name.");
     names.add(name);
   }
-  for (const { recipe: marker } of input.specs) {
-    if (!marker || marker.repo !== input.repo || marker.source !== input.source || names.has(marker.name))
-      throw invalid("Each desired subscription needs a unique name in this recipe.");
-    names.add(marker.name);
-  }
-  if (own.length - mine.length + names.size > MAX_SUBSCRIPTIONS_PER_MEMBER)
-    throw refused(`A Member holds at most ${MAX_SUBSCRIPTIONS_PER_MEMBER} subscriptions.`);
+  checkRecipe(own.length - mine.length, names, input);
   const steps = replacementPlan(mine, input.specs, input.keep);
   const expected = new Map(input.expected.map((each) => [each.id, each.version]));
   if (
@@ -352,7 +369,10 @@ function recipeChange(engine: EventEngine, caller: Caller, input: EventOpInput<"
   return { mine, steps };
 }
 
-/** What a call stores: all that changes. What stays exactly the same keeps the approvals that it has. */
+/**
+ * What a call may need people for: all that changes, and what rests on no approvals, because it can need some by now.
+ * What stays exactly the same keeps the approvals that it has.
+ */
 function changesOf(
   engine: EventEngine,
   caller: Caller,
@@ -363,16 +383,38 @@ function changesOf(
 ): readonly Change[] | null {
   if ("specs" in input) {
     const { mine, steps } = recipeChange(engine, caller, input);
-    return steps.flatMap((step) =>
-      step.kind === "delete"
+    const changed = steps.flatMap((step) => {
+      if (step.kind === "delete") return [];
+      const was = step.kind === "create" ? undefined : mine.find(({ id }) => id === step.id);
+      return [{ spec: step.spec, old: step.kind === "update" ? was! : null, was }];
+    });
+    const same = input.specs.flatMap((spec) => {
+      const old = mine.find((each) => each.spec.recipe!.name === spec.recipe!.name);
+      return old === undefined || old.request !== undefined || changed.some((each) => each.spec === spec)
         ? []
-        : [{ spec: step.spec, old: step.kind === "update" ? mine.find(({ id }) => id === step.id)! : null }],
-    );
+        : [{ spec, old, was: old }];
+    });
+    return [...changed, ...same];
   }
   if (!("subscriptionId" in input)) return [{ old: null, spec: input }];
   const old = engine.subscription(input.subscriptionId);
-  return old?.owner === caller.memberId ? [{ old, spec: input.spec }] : null;
+  return old?.owner === caller.memberId ? [{ old, spec: input.spec, was: old }] : null;
 }
+
+/** What leaves the recipe with this call, and runs until then. */
+const goneOf = (
+  sql: SqlStorage,
+  engine: EventEngine,
+  caller: Caller,
+  input: EventOpInput<"subscriptions.replace">,
+) => {
+  const { mine, steps } = recipeChange(engine, caller, input);
+  return steps.flatMap((step) => {
+    const old = step.kind === "delete" && mine.find(({ id }) => id === step.id);
+    const runs = old && (old.request === undefined || approvalStands(sql, old.request, standingName(old.id)));
+    return runs ? [step.name] : [];
+  });
+};
 
 /**
  * What only several people can give a subscriber: they approve it once, for each run (standing.ts). One request covers
@@ -385,6 +427,9 @@ function severalPeople(
   caller: Caller,
   name: "subscriptions.create" | "subscriptions.update" | "subscriptions.replace",
   changes: readonly Change[],
+  /** The names that leave the recipe with this call and run until then. */
+  gone: readonly string[],
+  recipe: string | undefined,
   hash: string,
   now: number,
   plugins: EventPlugins,
@@ -399,24 +444,25 @@ function severalPeople(
   const asked = entriesOf(sql, graph, caller.memberId, changes, replaces, combined, now);
   const { entries, requirements, given } = asked;
   if (entries.length === 0) return null;
-  // One person may give a repository a lasting share for its builds instead (builds.ts).
-  if (replaces && repoRunOf(graph, caller) !== undefined && given.length === 0) return null;
+  // Nobody can be asked for any of them. One person may give a repository a lasting share instead (builds.ts).
+  if (replaces && given.length === 0) return null;
   // One request covers them all, so one that nobody can give holds up the others.
   if (entries.length > 1) asked.requireAll();
   const check = () => asked.check(engine);
   const [event, ...needs] = requirements;
-  const page = { ...subscriptionPage(sql, graph, entries, nameOf(graph, caller.memberId)), needs, check };
+  const said = subscriptionPage(sql, graph, entries, nameOf(graph, caller.memberId), gone);
+  const page = { ...said, needs, check };
   const rule = evaluateRule(graph, { caller: caller.memberId, passkey: caller.passkey, requirements }, now);
   if (rule.verdict !== "refuse") return null;
   const gated = withPage(several, page, graph, caller, plugins.combined)!(
-    { op: name, text: page.headline, hash, requirements: [event!], after: BY_CALL },
+    { op: name, text: page.headline, hash, requirements: [event!], after: BY_CALL, recipe },
     rule,
   );
   if (gated === null) return null;
   if (gated.kind === "ask") return { outcome: gated.outcome };
   return gated.id === null
     ? null
-    : { id: gated.id, use: gated.use, specs: new Set(entries.map(({ spec }) => spec)) };
+    : { id: gated.id, use: gated.use, specs: new Map(entries.map(({ spec, asks }) => [spec, asks])) };
 }
 
 const done = (data: unknown): OpOutcome => ({ result: { ok: true, data }, events: [] });
@@ -690,13 +736,33 @@ function run(
     }
     case "subscriptions.replace": {
       const input = rawInput as EventOpInput<"subscriptions.replace">;
-      const { mine, steps } = recipeChange(engine, caller, input);
+      const { mine, steps: planned } = recipeChange(engine, caller, input);
+      const steps = [
+        ...planned,
+        // The same as before, on approvals from now on.
+        ...[...(approved?.specs.keys() ?? [])].flatMap((spec) => {
+          const { name } = spec.recipe!;
+          const old = planned.some((step) => step.name === name)
+            ? undefined
+            : mine.find((each) => each.spec.recipe!.name === name);
+          return old ? [{ kind: "update" as const, name, spec, id: old.id }] : [];
+        }),
+      ];
       const current = new Map(mine.map((sub) => [sub.id, sub]));
       const kept = restsOf(storage.sql, engine, caller, input);
-      const givenTo = (spec: SubscriptionSpec) =>
-        approved?.specs.has(spec) ? { id: "", request: approved.id } : (kept.get(spec) ?? { id: "" });
+      const requestOf = (spec: SubscriptionSpec) =>
+        approved?.specs.has(spec) ? approved.id : kept.get(spec)?.request;
+      const givenTo = (spec: SubscriptionSpec) => {
+        const own = approved?.specs.get(spec);
+        if (own) return new Set(own.map((need) => canonicalJson(need)));
+        const old = kept.get(spec);
+        return old ? approvedOf(storage.sql, old) : NOT_APPROVED;
+      };
       for (const spec of input.specs) {
-        validate(storage.sql, graph, caller.memberId, spec, now, approvedOf(storage.sql, givenTo(spec)));
+        const old = kept.get(spec);
+        // Nothing of it runs, so what it lacks by now holds up no other one.
+        if (old && !approvalStands(storage.sql, old.request, standingName(old.id))) continue;
+        validate(storage.sql, graph, caller.memberId, spec, now, givenTo(spec));
       }
       const stopped = [...kept].flatMap(([spec, { id, request }]) =>
         approvalStands(storage.sql, request, standingName(id)) ? [] : [spec.recipe!.name],
@@ -704,19 +770,19 @@ function run(
       const says = stopped.length === 0 ? {} : { stopped };
       if (!steps.length) return plain({ changed: 0, ...says });
       const texts = input.specs.flatMap(
-        (spec) =>
-          missedSites(graph, caller.memberId, spec, now, approvedOf(storage.sql, givenTo(spec)))?.text ?? [],
+        (spec) => missedSites(graph, caller.memberId, spec, now, givenTo(spec))?.text ?? [],
       );
       const changeId = storage.transactionSync(() => {
-        const stand: string[] = [];
+        const stand: StandingNeeds[] = [];
         for (const step of steps) {
           if (step.kind === "delete" || step.kind === "replace") engine.deleteSubscription(step.id, now);
           if (step.kind === "delete") continue;
           const old = step.kind === "update" ? current.get(step.id) : undefined;
           const id = old?.id ?? crypto.randomUUID();
-          if (approved?.specs.has(step.spec)) stand.push(standingName(id));
-          const { request } = givenTo(step.spec) as { readonly request?: string };
-          engine.putSubscription(id, caller.memberId, step.spec, now, old?.createdAt ?? now, request);
+          const needs = approved?.specs.get(step.spec);
+          if (needs) stand.push({ name: standingName(id), needs });
+          const createdAt = old?.createdAt ?? now;
+          engine.putSubscription(id, caller.memberId, step.spec, now, createdAt, requestOf(step.spec));
         }
         if (approved) {
           approved.use(now);
@@ -746,12 +812,14 @@ function run(
       if (old !== null && old.owner !== caller.memberId)
         throw refused("Only its subscriber changes a subscription. Delete it and subscribe as yourself.");
       const id = old?.id ?? crypto.randomUUID();
-      const given = approvedOf(storage.sql, approved ? { id, request: approved.id } : { id });
+      // A call that sets up one of them has one entry.
+      const needs = approved ? [...approved.specs.values()].flat() : [];
+      const given = new Set(needs.map((need) => canonicalJson(need)));
       const missed = storable(storage.sql, graph, engine, caller.memberId, old, spec, now, given);
       const changeId = storage.transactionSync(() => {
         if (approved) {
           approved.use(now);
-          standsFor(storage.sql, approved.id, [standingName(id)]);
+          standsFor(storage.sql, approved.id, [{ name: standingName(id), needs }]);
         }
         engine.putSubscription(id, caller.memberId, spec, now, old?.createdAt ?? now, approved?.id);
         return commit(

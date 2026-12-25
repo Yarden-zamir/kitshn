@@ -263,7 +263,14 @@ import {
   type BucketLister,
 } from "./backup.ts";
 import { broughtEvents, landEvents } from "./brought-events.ts";
-import { approveBrought, deployPlugin, liveOf, writeActions, type DeployPluginConfig } from "./deploy.ts";
+import {
+  approveBrought,
+  deployPlugin,
+  endedActions,
+  liveOf,
+  writeActions,
+  type DeployPluginConfig,
+} from "./deploy.ts";
 import { claimedHostnames, includedRefusal, includedZone } from "./hosts.ts";
 import {
   syncZoneCards,
@@ -3657,7 +3664,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                     const { sql } = this.ctx.storage;
                     const before = actionsOf(store.getCard(sql, start.card_id)!);
                     approveBrought(sql, start.card_id, start.caller, actions ?? {}, events, start.approval);
-                    const landing = { actions: actions && JSON.stringify(actions), before, events };
+                    const ended = endedActions(sql, before);
+                    const landing = { actions: actions && JSON.stringify(actions), before, ended, events };
                     beginBringing(sql, start, landing, Date.now());
                   },
                   events: (caller, events) => this.brought(caller, events),

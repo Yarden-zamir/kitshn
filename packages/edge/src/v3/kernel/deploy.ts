@@ -169,9 +169,10 @@ import {
   checkActions,
   definerHolds,
   stampActions,
+  standingActions,
   stoppedActions,
 } from "./schedules.ts";
-import { runsAlone, standsFor } from "./standing.ts";
+import { endedByHand, runsAlone, standsFor } from "./standing.ts";
 import { isSeveral, operationReference } from "./operation-references.ts";
 import type { Actions } from "./schedules.ts";
 import { RUNS_STAY, standingLines } from "./standing-page.ts";
@@ -422,14 +423,23 @@ export function approveBrought(
   const card = store.getCard(sql, cardId);
   const request = severalOf(sql, approval);
   if (card === null || request === undefined || operationReference(sql, request)?.stands) return;
-  const kept = definerHolds(loadGraph(sql), card, Date.now());
-  const stamped = stampActions(actions, caller, actionsOf(card), kept, request);
-  const names = [
-    ...Object.keys(stamped).filter((name) => stamped[name]!.approval === request),
-    ...events.map(({ id }) => standingName(id)),
-  ];
-  if (names.length > 0) standsFor(sql, request, names);
+  const graph = loadGraph(sql);
+  const kept = definerHolds(graph, card, Date.now());
+  const all = standingActions(
+    graph,
+    card,
+    stampActions(actions, caller, actionsOf(card), kept, request),
+    request,
+  );
+  const brought = events.map(({ id, needs }) => ({ name: standingName(id), needs }));
+  if (all.length + brought.length > 0) standsFor(sql, request, [...all, ...brought]);
 }
+
+/** The Actions that somebody ended on purpose. */
+export const endedActions = (sql: SqlStorage, actions: Actions): string[] =>
+  Object.entries(actions).flatMap(([name, { approval }]) =>
+    approval !== undefined && endedByHand(sql, approval, name) ? [name] : [],
+  );
 
 /**
  * Gives a card the Actions of the deploy that is live now, as a change in History. `checkActions` allowed them when it
@@ -438,15 +448,17 @@ export function approveBrought(
 export function writeActions(
   sql: SqlStorage,
   start: StartRow,
-  { actions, before }: Landing,
+  { actions, before, ended }: Landing,
   now: number,
 ): boolean {
   const card = store.getCard(sql, start.card_id);
   if (card === null || !actions) return false;
   const current = actionsOf(card);
   // An older kitshn did not note the Actions of the card.
+  const stopped = new Set(ended ? endedActions(sql, current).filter((name) => !ended.includes(name)) : []);
   const same = (name: string) =>
-    !before || canonicalJson(current[name] ?? null) === canonicalJson(before[name] ?? null);
+    !before ||
+    (canonicalJson(current[name] ?? null) === canonicalJson(before[name] ?? null) && !stopped.has(name));
   const kept = definerHolds(loadGraph(sql), card, now);
   const wanted = JSON.parse(actions) as Actions;
   const stamped = stampActions(wanted, start.caller, current, kept, severalOf(sql, start.approval));
@@ -2172,7 +2184,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 const approval = severalOf(sql, startOf(sql, start.job)?.approval);
                 const events = (approval && eventsOfStart(input, caller)?.on(approval)) || [];
                 approveBrought(sql, input.cardId, caller.memberId, input.actions ?? {}, events, approval);
-                const lands = { actions, before, ...(events.length > 0 ? { events } : {}) };
+                const lands = {
+                  actions,
+                  before,
+                  ended: endedActions(sql, before),
+                  ...(events.length > 0 ? { events } : {}),
+                };
                 if (!start.attempt({ job, live: liveOf(sql, input.cardId), ...lands }, Date.now()))
                   throw new PluginError("refused", refusalSentence({ reason: "deploy-replaced" }));
               },
