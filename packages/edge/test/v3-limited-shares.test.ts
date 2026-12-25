@@ -6,6 +6,7 @@ import {
   DEPLOY_SET_ID,
   mapOperations,
   notAsked,
+  unseenApprover,
   KITSHN_ROOM_ID,
   type MemberId,
   type WireRequirement,
@@ -21,6 +22,8 @@ import { migrateV3 } from "../src/v3/db/schema.ts";
 import { putCard, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { NO_ASK_HINT, runOp, type OpOutcome, type PluginRun } from "../src/v3/kernel/op.ts";
+import { policyAccess } from "../src/v3/kernel/introspect.ts";
+import { OWN_SHARES } from "../src/v3/kernel/passes.ts";
 import { readState } from "../src/v3/kernel/state.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { policyMap } from "../src/v3/sharing/map.ts";
@@ -339,20 +342,38 @@ inside("every operation asks, says why a limited share refuses it, or needs no s
   expect(Object.keys(WITHOUT_SHARE).filter((name) => !refusals.has(name))).toEqual([]);
 });
 
-inside("the map names everybody who approves a share, where one name would not be all", async (storage) => {
-  const { sql } = storage;
-  const { share, unshare } = setup(storage);
-  const approvers = () => {
-    const map = policyMap(identitySnapshot(sql), "sam" as MemberId, now);
-    return readState(sql, loadGraph(sql), "sam" as MemberId, now, undefined, map).approvers;
-  };
-  share(TWO);
-  // sam sees the first one, as before. Of the other, not even the ID goes out.
-  expect(approvers()).toEqual({ share: { members: ["jo"], more: 1 } });
-  unshare();
-  share([approval("owner"), verification(600_000, "access-passkey")]);
-  expect(approvers()).toEqual({});
-});
+inside(
+  "tells a viewer of each approver, and of one whom they do not see only that there is one",
+  async (storage) => {
+    const { sql } = storage;
+    const { share, unshare } = setup(storage);
+    const sam = "sam" as MemberId;
+    const all = () => {
+      const map = policyMap(identitySnapshot(sql), sam, now);
+      const caller = { memberId: sam, preview: false, plugin: null, basis: OWN_SHARES };
+      return {
+        approvers: readState(sql, loadGraph(sql), sam, now, undefined, map).approvers,
+        sources: map.sources,
+        access: policyAccess(sql, caller, now, { _passive: true, roomId: "r1" }, map),
+      };
+    };
+    share(TWO, { targetId: "r1" });
+    const seen = all();
+    expect(seen.approvers).toEqual({ share: ["jo", unseenApprover(1)] });
+    // The page and the command line read each of these.
+    for (const [what, each] of Object.entries(seen)) {
+      expect(JSON.stringify(each), what).toContain(unseenApprover(1));
+      expect(JSON.stringify(each), what).not.toContain('"owner"');
+    }
+    unshare();
+    share([approval("owner"), verification(600_000, "access-passkey")], { targetId: "r1" });
+    expect(all().approvers).toEqual({});
+    unshare();
+    // Whoever reads the whole map after an approval may name everybody.
+    share(TWO);
+    expect(all().approvers).toEqual({ share: ["jo", "owner"] });
+  },
+);
 
 inside("a page that only looks asks nobody, whatever it calls", async (storage) => {
   const { share } = setup(storage);

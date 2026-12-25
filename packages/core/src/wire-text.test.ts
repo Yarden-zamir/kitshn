@@ -1,7 +1,14 @@
+import type { MemberId } from "./model.ts";
 import { expect, it } from "vitest";
 import { leaf, M } from "./testkit.ts";
 import { ACCESS_WINDOW_MS, type WireRequirement } from "./wire-requirements.ts";
-import { describeOperations, describeRequirements, distinctName } from "./wire-text.ts";
+import {
+  approverList,
+  describeOperations,
+  describeRequirements,
+  distinctName,
+  unseenApprover,
+} from "./wire-text.ts";
 
 const approval = (id: string, self = true) => ({ kind: "approval", memberId: M(id), self }) as const;
 const describe = (requirements: readonly WireRequirement[], methods?: []) =>
@@ -38,4 +45,14 @@ it("adds the id when two members share a name", () => {
     "Bob",
     "4",
   ]);
+});
+
+it("counts the approvers whom the reader does not see, and never shows what stands for them", () => {
+  const list = (...ids: string[]) => approverList(ids as MemberId[], (id) => id.toUpperCase());
+  const [one, two] = [unseenApprover(0), unseenApprover(1)];
+  expect(list("dana", "robin")).toBe("DANA and ROBIN");
+  expect(list(one, "dana")).toBe("DANA and one more");
+  expect(list("dana", one, two)).toBe("DANA and 2 more");
+  expect(list(one)).toBe("one whom you do not see");
+  expect(distinctName({ members: new Map() }, one)).toBe("somebody whom you do not see");
 });

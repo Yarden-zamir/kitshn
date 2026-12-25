@@ -8,6 +8,7 @@ import {
   type MemberId,
   type RoomId,
   type WireId,
+  unseenApprover,
 } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
 import { cardRoom } from "./batch.ts";
@@ -90,7 +91,7 @@ describe("gates of the one rule for the viewer", () => {
   it("names everybody who has to approve", () => {
     const g = graph();
     const options = {
-      approvers: { "w-games-you": { members: ["dana", "claude-laptop"] as MemberId[], more: 1 } },
+      approvers: { "w-games-you": ["dana", "claude-laptop", unseenApprover(2)] as MemberId[] },
     };
     expect(moveGate(g, you, [card(g, "riffle")], room("games"), NOW, options)).toMatchObject({
       several: true,
