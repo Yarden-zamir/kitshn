@@ -80,6 +80,13 @@ function machineClientOf(graph: Graph, memberId: string): string | null | undefi
   return placeMachines(graph).get(placeId)?.clientId ?? null;
 }
 
+/** Which login or computer proves this Member now. Another one is somebody else, although the Member is the same. */
+export function provenBy(graph: Graph, memberId: string): string {
+  const member = graph.members.get(memberId as MemberId);
+  const login = member?.kind === "leaf" ? [member.verifier, member.externalId] : [];
+  return JSON.stringify([...login, machineClientOf(graph, memberId) ?? null]);
+}
+
 /** What a Pass keeps beside its spec: its gate, the stores whose values the redeem injects, and the preview flag. */
 const PassContext = Schema.Struct({
   ...SessionGate.fields,

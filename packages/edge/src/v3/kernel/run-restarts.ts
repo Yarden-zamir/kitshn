@@ -22,6 +22,8 @@ export interface CommandCall {
   readonly input: unknown;
   /** As the request knows them, such as the workflow run of a repository. */
   readonly caller: Identity;
+  /** What proved the caller when they asked (`provenBy`). */
+  readonly provenBy: string;
 }
 /** kitshn sent the call, and it did not run. `final`: another try could not start it either. */
 export class NotStarted extends Error {

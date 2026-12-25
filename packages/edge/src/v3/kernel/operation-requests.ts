@@ -42,7 +42,7 @@ import { askNames, heardNow, targetText } from "./ask-names.ts";
 import { heardAs, versionChanged } from "./ask-state.ts";
 import { siteState } from "./release-store.ts";
 import { newerRun } from "./first-deploy.ts";
-import type { Basis } from "./passes.ts";
+import { provenBy, type Basis } from "./passes.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { hasStart } from "./starts.ts";
 import { endRestart, oweRestart, restartOf, runState, type Run } from "./run-restarts.ts";
@@ -350,7 +350,9 @@ export function gateSeveral(
       ...(deploys?.place ? { place: deploys.place } : {}),
     },
     ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),
-    ...(call.run ? { start: { op: call.run.op, input: call.run.input } } : {}),
+    ...(call.run
+      ? { start: { op: call.run.op, input: call.run.input, provenBy: provenBy(graph, caller.memberId) } }
+      : {}),
     ...(call.window ? { window: call.window } : {}),
     // Only for a command: its page cannot say what it is for.
     ...(call.command && caller.ask?.intent ? { intent: caller.ask.intent } : {}),

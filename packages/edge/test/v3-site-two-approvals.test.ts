@@ -15,6 +15,7 @@ import {
   type RequestView,
   type WireRequirement,
   execOps,
+  type Verifier,
 } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -487,7 +488,37 @@ async function fixture(state: DurableObjectState) {
     );
     return response.json<Answer>();
   };
+  /** A caller as the edge proved it, or one that kitshn makes itself, such as a button of a Site. */
+  const as = async (caller: object, name: string, input: unknown): Promise<Answer> => {
+    if ("memberId" in caller) {
+      const kernel = map as unknown as {
+        runOperation(...call: unknown[]): Promise<{ result: Answer }>;
+      };
+      const ask = { intent: null, requestedDuration: "once", labels: null, noAsk: false };
+      return (
+        await kernel.runOperation(
+          { passkey: false, preview: false, plugin: null, ask, ...caller },
+          name,
+          input,
+          null,
+        )
+      ).result;
+    }
+    const response = await map.fetch(
+      new Request(origin + "/op/" + name, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          [CALLER_HEADER]: JSON.stringify({ preview: false, passkey: false, ...caller }),
+          "x-kitshn-request-id": crypto.randomUUID(),
+        },
+        body: JSON.stringify(input),
+      }),
+    );
+    return response.json<Answer>();
+  };
   return {
+    as,
     sql,
     flags,
     workers,
@@ -1961,6 +1992,94 @@ scenario("a share that ends before a detached command starts leaves nothing runn
   expect(sent).not.toHaveBeenCalled();
 });
 
+/** Each kind of caller, and what becomes of its detached command. A kind without an entry does not compile. */
+type Kind = Verifier | "site button";
+const REPO = {
+  verifier: "repo",
+  externalId: "acme/shop",
+  oidcRepoId: "777",
+  oidcRunId: "1",
+  oidcRunAttempt: "1",
+  oidcEvent: "push",
+  oidcRef: "refs/heads/main",
+  oidcActor: "owner",
+  oidcOwner: "acme",
+};
+const CALLERS: Record<Kind, { who: string; then: "starts" | "refused"; as?: object }> = {
+  person: { who: "kim", then: "starts" },
+  token: { who: "bot", then: "starts", as: { verifier: "token", externalId: "bot-client" } },
+  place: { who: "studio", then: "starts", as: { verifier: "token", externalId: "studio.access" } },
+  repo: { who: "shop", then: "starts", as: REPO },
+  // Nobody can answer a visitor or a button later, and a connected client has no commands.
+  everyone: { who: "everyone", then: "refused", as: { verifier: "everyone", externalId: "everyone" } },
+  oauth: { who: "client", then: "refused", as: { verifier: "oauth", externalId: "client" } },
+  proxy_token: { who: "proxy", then: "refused", as: { verifier: "proxy_token", externalId: "proxy" } },
+  "site button": {
+    who: "kim",
+    then: "refused",
+    as: { memberId: "kim", siteButton: { cardId: "tool", grantedBy: "owner" } },
+  },
+};
+/** The machine "box" with a computer of its own, and an Action on it. */
+const machineOf = (f: Fixture, clientId = "studio.access") => {
+  const key = { kind: "public", publicKey: "x", fingerprint: "y" };
+  const place = { machine: { clientId, key } } as JsonObject;
+  putCard(f.sql, card("box", { roomId: "garden", capabilities: { place } }));
+  putCard(
+    f.sql,
+    card("tool", { roomId: "garden", placeId: "box", capabilities: { actions: { x: command } } as never }),
+  );
+  putMember(f.sql, { kind: "leaf", id: "studio", verifier: "place", externalId: "box", body: {} });
+};
+const send = (f: Fixture, { who, as }: (typeof CALLERS)[Kind]) => {
+  const input = { cardId: "tool", action: "x", detach: true };
+  return as ? f.as(as, "action.run", input) : f.own(who, "action.run", input);
+};
+
+for (const [kind, caller] of Object.entries(CALLERS))
+  scenario(`a detached command of each kind of caller starts, or nobody is asked: ${kind}`, async (f) => {
+    const done = { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
+    const sent = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue(done);
+    machineOf(f);
+    if (caller.then === "starts" || kind === "site button") f.share(TWO, { who: caller.who });
+    const asked = await send(f, caller);
+    if (caller.then === "refused") {
+      expect(asked).toMatchObject({ ok: false, error: { code: "refused" } });
+      expect(f.requests()).toEqual([]);
+      return;
+    }
+    expect(asked).toMatchObject({ ok: false, startsItself: true });
+    await both(f, asked.askId);
+    await expect.poll(() => sent.mock.calls.length).toBe(1);
+    expect(f.requests()).toEqual(["consumed"]);
+    expect(f.sql.exec("SELECT caller FROM jobs").toArray()).toEqual([{ caller: caller.who }]);
+  });
+
+const changes: Record<string, { kind: Kind; change: (f: Fixture) => void }> = {
+  "another computer is the machine": { kind: "place", change: (f) => machineOf(f, "other.access") },
+  "another token is the agent": {
+    kind: "token",
+    change: (f) =>
+      putMember(f.sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "other-client", body: {} }),
+  },
+};
+for (const [what, { kind, change }] of Object.entries(changes))
+  scenario(`a detached command does not start once ${what} that asked`, async (f) => {
+    const sent = vi.spyOn(ConnectBridge.prototype, "startJob");
+    machineOf(f);
+    f.share(TWO, { who: CALLERS[kind].who });
+    const asked = await send(f, CALLERS[kind]);
+    f.sites.offline = true;
+    await both(f, asked.askId);
+    await f.settle();
+    change(f);
+    f.sites.offline = false;
+    f.advance(60_000);
+    await f.settle();
+    expect(sent).not.toHaveBeenCalled();
+    expect(f.requests()).not.toContain(null);
+  });
+
 describe("a detached command that waits for its machine", () => {
   const input = { cardId: "box", argv: ["ls"], detach: true };
   /** Kim asks with a login of their own, or an agent asks. Everybody approves while the machine is offline. */
@@ -2020,6 +2139,7 @@ describe("a detached command that waits for its machine", () => {
       op: "exec.run",
       input,
       caller: { memberId: "bot" as MemberId, plugin: null, preview: false },
+      provenBy: "",
     };
     endRestart(f.sql, askId);
     expect(restartOf(f.sql, askId)?.due).toBeUndefined();

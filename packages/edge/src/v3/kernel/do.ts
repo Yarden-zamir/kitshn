@@ -206,7 +206,7 @@ import { nextCheck, runsOfChecks, tellGitHub } from "./commit-checks.ts";
 import { EventEngine, EventError, LEASE_MS, type EndedDelivery } from "./pubsub.ts";
 import { eventInput } from "@kitshn/core/subscription-rules";
 import { isMachineEventOp, opHandlerOutcome, subscriberCaller } from "./event-ops.ts";
-import { prunePasses, redeemPass, type StoreEnv } from "./passes.ts";
+import { prunePasses, redeemPass, type StoreEnv, provenBy } from "./passes.ts";
 import { isPasskeyCliPath, nextPasskeyCliExpiry, passkeyCliRoute, sweepPasskeyCli } from "./passkey-cli.ts";
 import {
   passHash,
@@ -3047,7 +3047,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * Sends the call of a request again, with the login that asked. Its approvals and its Job commit together, so a second
    * try after a lost answer starts nothing.
    */
-  private commandRun({ op, input, caller }: CommandCall, request: string): WorkflowRun {
+  private commandRun({ op, input, caller, provenBy: asked }: CommandCall, request: string): WorkflowRun {
     const start = async () => {
       const combined = this.combined("any");
       if (!combined) throw new NotStarted("Combined approvals are off.");
@@ -3068,7 +3068,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         }
       };
       const session = by ? actor() : null;
-      if (by && !session) {
+      // The login of a person, or the token or computer of anybody else.
+      const current = () =>
+        provenBy(loadGraph(sessions.sql), caller.memberId) === asked && (!by || actor() !== null);
+      if (!current()) {
         this.deployRequests("any")?.end(request);
         throw new NotStarted("The login that asked has ended. Somebody has to ask again.", true);
       }
@@ -3077,7 +3080,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         passkey: false,
         plugin: null,
         ask: NO_ASK_HINT,
-        ...(by ? { current: () => actor() !== null } : {}),
+        current,
       };
       // It finds the one open request of exactly this caller and call. If something changed, it ends that one and asks anew.
       const identity = session ? operationRequest(sessions, bindings.runtime!, session) : undefined;
