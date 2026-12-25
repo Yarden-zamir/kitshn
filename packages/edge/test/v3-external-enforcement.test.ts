@@ -498,6 +498,14 @@ it("opens a Site to a machine only through a share that asks for nothing", async
       error: null,
       retryAt: null,
     });
+    putCfObject(sql, {
+      kind: "dns",
+      key: host,
+      desired: null,
+      applied: { id: "d", aud: "", revoke: false, body: { proxied: true, zoneId: "z" } },
+      error: null,
+      retryAt: null,
+    });
     const now = Date.now();
     beginProjectionDrain(sql, now - LEASE_MS - 5001, true);
     migrateV3(storage, "activate-identity");

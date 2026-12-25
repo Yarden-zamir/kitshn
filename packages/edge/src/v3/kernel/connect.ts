@@ -3101,21 +3101,31 @@ const accessRows = perPolicyEpoch(readAccessRows);
 
 /**
  * The Worker that Cloudflare confirmed to answer at each address. A machine sends its token to a Site only where that is
- * kitshn, so neither a name in a card nor an older DNS record can point the token at another server.
+ * kitshn, so neither a name in a card nor a DNS record of somebody else can point the token at another server. The
+ * reconciler writes a route before its record, and only a record with the proxy on, in the zone of the route, leads to
+ * it. An object that Cloudflare does not have any more (`gone`) proves nothing. A page Worker needs no record.
  */
-const routedScripts = perPolicyEpoch(
-  (sql): ReadonlyMap<string, string> =>
-    new Map(
-      sql
-        .exec<{ host: string; script: string }>(
-          `SELECT lower(key) AS host,
-             json_extract(applied, CASE kind WHEN 'page_worker' THEN '$.body.service' ELSE '$.body.script' END) AS script
-           FROM cf_objects WHERE kind IN ('worker_route', 'page_worker') AND script IS NOT NULL`,
-        )
-        .toArray()
-        .map(({ host, script }) => [host, script]),
+const routedScripts = perPolicyEpoch((sql): ReadonlyMap<string, string> => {
+  const rows = sql
+    .exec<{ kind: string; host: string; script: string | null; zone: string | null; proxied: number | null }>(
+      `SELECT kind, lower(key) AS host,
+         json_extract(applied, CASE kind WHEN 'page_worker' THEN '$.body.service' ELSE '$.body.script' END) AS script,
+         json_extract(applied, '$.body.zoneId') AS zone, json_extract(applied, '$.body.proxied') AS proxied
+       FROM cf_objects WHERE kind IN ('worker_route', 'page_worker', 'dns') AND applied IS NOT NULL
+         AND CASE WHEN json_valid(error) THEN json_extract(error, '$.gone') END IS NOT 1`,
+    )
+    .toArray();
+  const records = new Map(
+    rows.flatMap(({ kind, host, zone, proxied }) => (kind === "dns" && proxied === 1 ? [[host, zone]] : [])),
+  );
+  return new Map(
+    rows.flatMap(({ kind, host, script, zone }) =>
+      script !== null && (kind === "page_worker" || (kind === "worker_route" && records.get(host) === zone))
+        ? [[host, script]]
+        : [],
     ),
-);
+  );
+});
 
 /** Only a reconciled binding can grant card access. A stale row can still conflict with a path. */
 export function cardAccess(

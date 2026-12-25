@@ -1,7 +1,5 @@
-import { PLACE_EDGE_ID, PRIVATE_ROOM_ID, sessionHostname } from "@kitshn/core/client";
-import type { ActiveConfig } from "@kitshn/core/active-site";
+import { PLACE_EDGE_ID, sessionHostname } from "@kitshn/core/client";
 import type { JsonObject } from "@kitshn/core";
-import { runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { type Peer, V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { putCard, putCfObject, putRoom, putWire, type Wire } from "../src/v3/db/store.ts";
@@ -10,8 +8,9 @@ import { EDGE_SITE } from "../src/v3/kernel/connect.ts";
 import worker from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 import { machine } from "./machine.ts";
+import { asMachine, reach, route, site, sql } from "./machine-site.ts";
 import { checkScript, machineConfig } from "./site-conformance.ts";
-import { kernel, made, op, person, setPause, v3Env, wire } from "./worker.ts";
+import { made, op, person, setPause, v3Env, wire } from "./worker.ts";
 
 /**
  * A machine and a Site at Cloudflare: the peer that the daemon gets, and what the Worker answers to the request that the
@@ -21,76 +20,14 @@ import { kernel, made, op, person, setPause, v3Env, wire } from "./worker.ts";
 
 beforeEach(() => stubAccessCerts());
 
-const sql = <T>(work: (sql: SqlStorage, storage: DurableObjectStorage) => T) =>
-  runInDurableObject(kernel(), (_, state) => work(state.storage.sql, state.storage));
-
-/** What the reconciler keeps once Cloudflare confirmed the address: its Access application and its Worker route. */
-const routed = (host: string, script = "kitshn") =>
-  sql((sql) => {
-    const applied = (id: string, body: JsonObject, aud = "") => ({ id, aud, body, revoke: false });
-    const row = { desired: null, error: null, retryAt: null };
-    const app = applied(`app-${host}`, { domain: host }, `aud-${host}`);
-    putCfObject(sql, { ...row, kind: "access_app", key: `host-app:${host}`, applied: app });
-    if (host.endsWith(".workers.dev"))
-      putCfObject(sql, {
-        ...row,
-        kind: "page_worker",
-        key: host,
-        applied: applied("w", { script: host.split(".")[0]!, service: script }),
-      });
-    else
-      putCfObject(sql, {
-        ...row,
-        kind: "worker_route",
-        key: host,
-        applied: applied("r", { pattern: host + "/*", script, zoneId: "zone" }),
-      });
-  });
-
-async function site(
-  host: string,
-  active: ActiveConfig | null = machineConfig,
-  roomId: string = PRIVATE_ROOM_ID,
-) {
-  const cardId = await made(
-    "card.create",
-    {
-      name: host,
-      roomId,
-      placeId: null,
-      capabilities: { workload: { driver: "site", hostname: host } },
-    },
-    "cardId",
-  );
-  if (active) await made("site.configure", { cardId, active }, "changeId");
-  await routed(host);
-  return cardId;
-}
-
-/** The request that Access passes on when the daemon of \`id\` calls with its service token. */
-const as =
-  (id: string, host: string) =>
-  async (path: string, init: RequestInit = {}) => {
-    const headers = new Headers(init.headers);
-    headers.set("cf-access-jwt-assertion", await accessToken(`aud-${host}`, { common_name: `${id}.access` }));
-    return worker.fetch(new Request(`https://${host}${path}`, { ...init, headers }), v3Env);
-  };
-
 const peersOf = (message: Record<string, unknown> | undefined) =>
   (message as { policy: { peers: Peer[] } }).policy.peers;
-/** The reach list that the daemon of a machine gets when it connects now. */
-async function reach(box: Awaited<ReturnType<typeof machine>>) {
-  const daemon = await box.daemon(V3_PROTOCOL);
-  const peers = peersOf(await daemon.until("grants"));
-  daemon.socket.close();
-  return peers;
-}
 
 describe("a Site at Cloudflare from a machine", () => {
   it("is a peer at its own address, and takes the machine as its Member until the share ends", async () => {
     const box = await machine("reader-box");
     const host = "script-board.example.com";
-    const cardId = await site(host);
+    const cardId = await site(host, machineConfig);
     await v3Env.BUCKET!.put(`site-releases/${cardId}/rev1/index.html`, "<h1>board</h1>");
     await sql((sql) => {
       sql.exec("INSERT OR REPLACE INTO site_heads VALUES (?, 'rev1')", cardId);
@@ -99,7 +36,7 @@ describe("a Site at Cloudflare from a machine", () => {
         cardId,
       );
     });
-    const call = as(box.id, host);
+    const call = asMachine(host, box.id);
     expect((await call("/")).status).toBe(403);
     expect((await call("/_kitshn/data/notes")).status).toBe(403);
     expect((await reach(box)).some((peer) => peer.cardId === cardId)).toBe(false);
@@ -168,9 +105,9 @@ describe("a Site at Cloudflare from a machine", () => {
     const box = await machine("viewer-box");
     const stranger = await machine("stranger-box");
     const host = "view-board.example.com";
-    const cardId = await site(host);
+    const cardId = await site(host, machineConfig);
     await wire(cardId, box.id, "view");
-    const call = as(box.id, host);
+    const call = asMachine(host, box.id);
     const write = {
       method: "POST",
       headers: { origin: `https://${host}`, "x-kitshn-requested": "1" },
@@ -179,7 +116,7 @@ describe("a Site at Cloudflare from a machine", () => {
     expect((await reach(box)).find((peer) => peer.cardId === cardId)?.level).toBe("view");
     expect((await call("/_kitshn/data/notes")).status).toBe(200);
     expect((await call("/_kitshn/data/notes", write)).status).toBe(403);
-    expect((await as(stranger.id, host)("/_kitshn/data/notes")).status).toBe(403);
+    expect((await asMachine(host, stranger.id)("/_kitshn/data/notes")).status).toBe(403);
     // A token Member calls a webhook only. Nor does its client id stand for the machine that also has it.
     const token = await made(
       "member.set",
@@ -229,10 +166,10 @@ describe("which Sites a machine reaches", () => {
       return ["l-included", "l-moved", "l-plain", "l-second"];
     });
     for (const name of ["plain", "old", "ops", "asks", "ended", "other", "worker"])
-      await routed(`${name}.list.example.com`);
-    await routed("page.sample-team.workers.dev");
+      await route(`${name}.list.example.com`);
+    await route("page.sample-team.workers.dev");
     // The route of the address still leads to an older Worker of the owner.
-    await routed("foreign.list.example.com", "my-own-worker");
+    await route("foreign.list.example.com", "my-own-worker");
 
     const listed = async () => (await reach(box)).filter(({ cardId }) => cardId.startsWith("l-"));
     const peers = await listed();
@@ -257,7 +194,7 @@ describe("which Sites a machine reaches", () => {
       ),
     );
     expect((await listed()).map(({ cardId }) => cardId)).not.toContain("l-moved");
-    await routed("moved.list.example.com");
+    await route("moved.list.example.com");
     expect((await listed()).find(({ cardId }) => cardId === "l-moved")?.machineId).toBe(EDGE_SITE);
   });
 
@@ -277,7 +214,7 @@ describe("which Sites a machine reaches", () => {
       "wireId",
     );
     const host = "room-board.example.com";
-    const cardId = await site(host, machineConfig, roomId);
+    const cardId = await site(host, machineConfig, {}, roomId);
     const map = await op("state.access", { _passive: true, cardId });
     expect(map.data?.["inheritedWires"]).toContainEqual(
       expect.objectContaining({ id: wireId, who: box.id, level: "use" }),
@@ -290,7 +227,7 @@ describe("which Sites a machine reaches", () => {
       machineId: EDGE_SITE,
       level: "use",
     });
-    const call = as(box.id, host);
+    const call = asMachine(host, box.id);
     expect(await (await call("/_kitshn/me")).json()).toMatchObject({
       kind: "place",
       principalId: box.id,
@@ -331,6 +268,14 @@ describe("which Sites a machine reaches", () => {
           key: host,
           desired: null,
           applied: { id: `r${i}`, aud: "", body: { pattern: host + "/*", script: "kitshn", zoneId: "z" } },
+          error: null,
+          retryAt: null,
+        });
+        putCfObject(sql, {
+          kind: "dns",
+          key: host,
+          desired: null,
+          applied: { id: `d${i}`, aud: "", body: { proxied: true, zoneId: "z" } },
           error: null,
           retryAt: null,
         });

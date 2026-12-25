@@ -725,7 +725,7 @@ curl -fsS "${json[@]}" -X PATCH -H 'If-Match: "<revision>"' -d '{"done":true}' "
 curl -fsS "${write[@]}" -H "Content-Type: text/plain" --data-binary @report.txt "$site/_kitshn/uploads?filename=report.txt"
 ```
 
-- **The Site sees the machine.** `/_kitshn/me` says `kind: "place"`, and rows of the script have the machine as `createdBy`. So `author` rules, `:me` and personal keys belong to the machine, not to you.
+- **The Site sees the machine.** `/_kitshn/me` says `kind: "place"`, and rows of the script have the machine as `createdBy`. So `author` rules, `:me` and personal keys belong to the machine, not to you. If the machine is in the identity of a person, they are the ones of that person.
 - **Every program of that OS user can do the same.** Give the machine only the level that the script needs.
 - **A Site that everybody can open** without a login does not learn which machine calls. There a script can do only what everybody can. Use an [inbound webhook with a secret](#5-live-tracker-with-inbound-webhooks-crons-and-notifications), or take the public Wire away.
 - **A token Member** opens no page and no data of a Site at Cloudflare, only an inbound webhook with `auth: "wire"`.
