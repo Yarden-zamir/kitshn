@@ -1,4 +1,4 @@
-import { approvalDecision, askResubmits } from "@kitshn/core/client";
+import { approvalDecision, askResubmits, isLook, isRecord } from "@kitshn/core/client";
 import type { OpAnswer } from "./client.ts";
 import { pollAsk, type Remote } from "./remote.ts";
 
@@ -41,7 +41,9 @@ export function approvals(
       const { state, data, problem, waited, unreadable } = await pollAsk(remote, askId, left, options.signal);
       if (state === "pending" || state === "aborted")
         return { stopped: state, askId, problem, ...(unreadable ? { unreadable } : {}) };
-      const decision = approvalDecision(data, askId, op);
+      // The first read of logs, Jobs or status asks for the look inside that covers it.
+      const look = isLook(op) && isRecord(data) && data["op"] === "card.look";
+      const decision = approvalDecision(data, askId, look ? "card.look" : op);
       if (decision === "retryExact") return { stopped: null, askId, again: false };
       if (decision !== "resubmit") return { stopped: decision, askId };
       const newer = askResubmits(data)?.askId ?? null;

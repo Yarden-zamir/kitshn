@@ -355,6 +355,8 @@ function changeItems(
       const { cards, rooms, words } = patchTouches(graph, patch);
       const actorName = nameOf(graph, row.member);
       const op = changeOp(row.summary);
+      // A look changes no row, so only its text names the card.
+      if (op === "card.look" || op === "card.look_end") cards.push(row.summary.split(" ")[1]!);
       const linkedAsk = op === "ask.answer" ? linkedAskOf(context, row.summary) : null;
       const touches = touchesOf(graph, cards, rooms, [
         ...words,

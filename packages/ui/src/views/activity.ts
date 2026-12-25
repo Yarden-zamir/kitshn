@@ -87,6 +87,8 @@ const SAID_BY_SUMMARY: ReadonlySet<string> = new Set([
   "pause.set",
   "room.create",
   "room.delete",
+  "card.look",
+  "card.look_end",
   "room.move",
   "room.rename",
   "room.turn_into_room",

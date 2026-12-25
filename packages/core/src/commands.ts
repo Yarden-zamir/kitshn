@@ -6,6 +6,7 @@ import { receiptOperations } from "./receipts.generated.ts";
 export const mapOperations = [
   "room.rename",
   "card.look",
+  "card.look_end",
   "card.set_tags",
   "card.set_data",
   "card.stage_icon",

@@ -6,7 +6,6 @@ import { maybeLook } from "./face.ts";
 import {
   targetKey,
   LEVELS,
-  lookRequest,
   effectiveWires,
   getMember,
   effectiveAudience,
@@ -68,7 +67,7 @@ import { organize } from "./organize.ts";
 import { tierDrop } from "./drop.ts";
 import { CardChip, EntityText, RoomChip, type EntityNav } from "./EntityText.tsx";
 import { cardFace } from "./face.ts";
-import { MatrixDiff, TIERS, TIER_ICON, WireTags, memberIcon, tierOf } from "./MatrixDiff.tsx";
+import { MatrixDiff, TIERS, TIER_ICON, WireTags, memberIcon } from "./MatrixDiff.tsx";
 import {
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
@@ -90,6 +89,7 @@ import { useSharingSurface } from "./MapSharing.tsx";
 import { useSharing, WireInfo } from "./Share.tsx";
 import { nameOf } from "./sharing.ts";
 import { WireEditor } from "./WireEditor.tsx";
+import { OpenLooks } from "./LookInside.tsx";
 import { plural } from "../lib/format.ts";
 
 /** How far a press on a Wire chip moves before it is a drag and not a click. */
@@ -100,7 +100,7 @@ const TIER_HELP = "One Member can hold several tiers. Click a chip to edit it, o
 /** `CTRL 1 · USE 2`: the direct Wires of a room by tier, for its head. */
 export function tierCounts(wires: readonly Wire[]): string {
   const parts = TIERS.flatMap((level) => {
-    const count = wires.filter((wire) => tierOf(wire) === level).length;
+    const count = wires.filter((wire) => wire.level === level).length;
     return count > 0 ? [`${LEVEL_MARK[level]} ${count}`] : [];
   });
   return parts.length > 0 ? parts.join(" · ") : "No Wires";
@@ -761,15 +761,16 @@ function MatrixBody({
     );
   })();
 
-  /** A share that nobody edits here: of somebody unknown, of a connected app, or a look inside. It can only go. */
-  const fixed = (wire: Wire) =>
-    !graph.members.has(wire.who) ||
-    isConnectedApp(graph.members.get(wire.who)) ||
-    lookRequest(wire.id) !== null;
   const pressChip = (wire: Wire, event: ReactPointerEvent<HTMLButtonElement>) => {
     if (event.button !== 0) return;
     dragged.current = false;
-    if (protectedWire(wire) || !editable || fixed(wire)) return;
+    if (
+      protectedWire(wire) ||
+      !editable ||
+      !graph.members.has(wire.who) ||
+      isConnectedApp(graph.members.get(wire.who))
+    )
+      return;
     // The chip keeps the pointer while it leaves its row. jsdom has no pointer capture.
     event.currentTarget.setPointerCapture?.(event.pointerId);
     setWireDrag({
@@ -844,7 +845,9 @@ function MatrixBody({
     }),
   ];
   const chipItems = (wire: Wire): MenuItem[] => [
-    ...(!editable || fixed(wire) ? [] : editItems(wire)),
+    ...(!editable || !graph.members.has(wire.who) || isConnectedApp(graph.members.get(wire.who))
+      ? []
+      : editItems(wire)),
     {
       disabled: !removable,
       id: "delete",
@@ -988,8 +991,8 @@ function MatrixBody({
         <p className="matrix-note">The Private room holds no Wires. Grant on a card, or move it to a Room.</p>
       ) : (
         TIERS.map((level) => {
-          const own = direct.filter((wire) => tierOf(wire) === level);
-          const passed = inherited.filter((wire) => tierOf(wire) === level);
+          const own = direct.filter((wire) => wire.level === level);
+          const passed = inherited.filter((wire) => wire.level === level);
           const hit = highlight !== null && [...own, ...passed].some((wire) => wire.who === highlight);
           const chipOver = dropPreview?.level === level;
           const over = dropTier === level || chipOver;
@@ -1025,7 +1028,8 @@ function MatrixBody({
                 )}
                 {own.map((wire) => {
                   const lifted = wireDrag?.moved === true && wireDrag.wireId === wire.id;
-                  const managed = !editable || fixed(wire);
+                  const managed =
+                    !editable || !graph.members.has(wire.who) || isConnectedApp(graph.members.get(wire.who));
                   const up = !managed && canHoist !== null && isActive(wire, now) && !lifted;
                   return (
                     <span key={wire.id} className={cx("chip-slot", up && "hoists-up")}>
@@ -1051,14 +1055,9 @@ function MatrixBody({
                           if (!editable && !removable) return;
                           setChipMenu({ wireId: wire.id, anchor: { x: event.clientX, y: event.clientY } });
                         }}
-                        onClick={(event) => {
+                        onClick={() => {
                           if (dragged.current) {
                             dragged.current = false;
-                            return;
-                          }
-                          if (lookRequest(wire.id) !== null) {
-                            const { left, bottom } = event.currentTarget.getBoundingClientRect();
-                            if (removable) setChipMenu({ wireId: wire.id, anchor: { x: left, y: bottom } });
                             return;
                           }
                           if (store?.access) {
@@ -1178,6 +1177,13 @@ function MatrixBody({
         })
       )}
 
+      {!shown && card && (
+        <OpenLooks
+          looks={(snapshot.looks ?? []).filter(({ cardId, until }) => cardId === card.id && until > now)}
+          nameOf={memberName}
+          onEnd={(request) => void send({ name: "card.look_end", input: { cardId: card.id, request } })}
+        />
+      )}
       {!shown && (adding !== null || selectedWire !== null) && (
         <WireEditor
           identity={identity}

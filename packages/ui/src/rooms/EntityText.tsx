@@ -11,6 +11,7 @@ import {
   type RoomId,
   type WireId,
 } from "@kitshn/core/client";
+import { clock } from "../viewers/Sparkline.tsx";
 import { createContext, use, type ReactNode } from "react";
 import { CHANGE_WORDS } from "@kitshn/core/history";
 import { cx } from "../primitives/cx.ts";
@@ -364,7 +365,12 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
         ];
       break;
     case "card.look":
-      return ["Opened a look inside ", cardPart(parts[1]!), " for an hour"];
+      if (parts.length === 3)
+        return ["Opened a look inside ", cardPart(parts[1]!), ` until ${clock(Number(parts[2]))}`];
+      break;
+    case "card.look_end":
+      if (parts.length === 2) return ["Ended the look inside ", cardPart(parts[1]!)];
+      break;
     case "card.set_tags":
       if (parts.length >= 3)
         return ["Updated tags on ", cardPart(parts[1]!), ` (${parts.slice(2).join(" ")})`];

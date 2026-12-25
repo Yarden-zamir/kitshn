@@ -76,6 +76,8 @@ export interface RoomsSnapshot {
   readonly pageStop?: { readonly id: string; readonly closesAt: number; readonly canRestart: boolean };
   /** Everybody who approves a Wire that needs several. `Wire.asks` names only the first. */
   readonly approvers?: Readonly<Record<string, readonly MemberId[]>> | undefined;
+  /** The open looks inside (`card.look`) that the viewer has, and those into the cards that they control. */
+  readonly looks?: KernelState["looks"] | undefined;
   readonly pageClosures?: readonly { host: string; closed: boolean }[];
   /** kitshn came back from a copy: it waits for the first Resume, or something is left to do after it. */
   readonly returned?: KernelState["returned"];
@@ -239,6 +241,7 @@ const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   siteReleases: state.siteReleases,
   pauseMode: state.pauseMode,
   approvers: state.approvers,
+  looks: state.looks,
   pageClosures: state.pageClosures ?? [],
   ...(state.pageStop ? { pageStop: state.pageStop } : {}),
   ...(state.returned ? { returned: state.returned } : {}),

@@ -113,8 +113,6 @@ import {
   type EventType,
   evaluateProxyTokenRule,
   holdsGrant,
-  isLook,
-  lookRequest,
   type Member,
   type Wire,
   signedInOpen,
@@ -209,6 +207,7 @@ import { nextCheck, runsOfChecks, tellGitHub } from "./commit-checks.ts";
 import { EventEngine, EventError, LEASE_MS, type EndedDelivery } from "./pubsub.ts";
 import { eventInput } from "@kitshn/core/subscription-rules";
 import { isMachineEventOp, opHandlerOutcome, subscriberCaller } from "./event-ops.ts";
+import { lookEnds, looksToEnd } from "./looks.ts";
 import { prunePasses, redeemPass, type StoreEnv, provenBy } from "./passes.ts";
 import { isPasskeyCliPath, nextPasskeyCliExpiry, passkeyCliRoute, sweepPasskeyCli } from "./passkey-cli.ts";
 import {
@@ -1908,8 +1907,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             .catch(() => undefined)
             .then(() => {
               this.holdsFailed.set(id, "prepared");
-              this.endLooks();
-              this.pushGrants();
+              if (this.endLooks())
+                this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+              else this.pushGrants();
             }),
         );
       }
@@ -6521,8 +6521,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         body,
       });
     await this.lookUpNames(caller, name, input);
-    // A share that ends by its time changes no map until the alarm runs.
-    if (isLook(name)) this.endLooks();
     const askKey = await this.askKey();
     const exec = this.execRuntime();
     const bridge = this.bridge();
@@ -6661,7 +6659,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   publish(broadcasts: readonly Broadcast[], impact = this.impactOf(broadcasts)): void {
     if (impact !== undefined) {
-      this.endLooks();
+      if (this.endLooks()) impact = null;
       this.startPages();
       invalidate(this.ctx, this.identityRuntime());
       const sql = this.ctx.storage.sql;
@@ -6765,18 +6763,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     );
   }
 
-  /** A look inside ends together with what its request rests on, as an open Session does. */
-  private endLooks(): void {
-    const { storage } = this.ctx;
-    const ended = [...loadGraph(storage.sql).wires.keys()].filter((id) => {
-      const request = lookRequest(id);
-      return request !== null && !this.sessionHolds(request, Date.now());
-    });
-    if (ended.length === 0) return;
-    storage.transactionSync(() => {
-      for (const id of ended) storage.sql.exec("DELETE FROM wires WHERE id=?", id);
-    });
-    this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+  /**
+   * Ends each look that no longer holds, for good: nobody who takes access away expects it back because somebody undoes
+   * another change. Whether it ended one.
+   */
+  private endLooks(): boolean {
+    const { sql } = this.ctx.storage;
+    const now = Date.now();
+    // With combined approvals off nothing holds.
+    const on = this.deployRequests("any") !== null;
+    const over = looksToEnd(sql, now).filter(({ id }) => !on || !this.sessionHolds(id, now));
+    for (const { id } of over) lookEnds(sql, id, now);
+    return over.length > 0;
   }
 
   /** Subclasses with a `SITE_DO` binding override this to delete the `SiteDO` data and R2 uploads of a card. */
@@ -7089,6 +7087,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const drop = this.dropBucket() === null ? null : nextDropDue(sql, now);
     const goBack = this.goBacks.nextDue();
     const restart = nextRestart(sql);
+    const look = looksToEnd(sql, now).reduce((min, { until }) => Math.min(min, until), Infinity);
     // K-1817: the daily backup is a row of `action_schedules`, there only while backups are on with a card to back up.
     syncBackupSchedule(sql, this.backups() !== null && hasDailyBackupCards(sql), now);
     // A past-due run that the last step left (more than one batch) waits a retry time, so it cannot spin the alarm.
@@ -7134,6 +7133,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       next(this.handoverDue),
       next(goBack),
       next(restart),
+      next(Number.isFinite(look) ? look : null),
       next(pages),
       next(prune),
       due,
@@ -7336,6 +7336,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       } catch (sweepError) {
         console.error("v3 receipts or expired CLI passkey logins not swept", sweepError);
       }
+      if (this.endLooks()) this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
       try {
         await completeIdentitySwitch(this.identitySwitch(), now);
       } catch (switchError) {

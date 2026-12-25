@@ -53,6 +53,7 @@ export const samples = {
   "card.set_capability": { cardId: "c1", capability: "values_meta", config: { allowInPreviews: false } },
   "card.remove_capability": { cardId: "c1", capability: "external:t3" },
   "card.look": { cardId: "c1", ops: ["jobs.list"] },
+  "card.look_end": { cardId: "c1", request: "r1" },
   "card.set_tags": { cardId: "c1", tags: ["archived"] },
   "card.delete": { cardId: "c1" },
   "room.rename": { roomId: "r1", name: "Games" },

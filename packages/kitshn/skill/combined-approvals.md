@@ -14,6 +14,7 @@ These requirements limit what a share does:
 A share with one of them works for changes of the map, for deploys, for a new app, for sharing, for secrets, values and the list of their keys, for settings, files and the data of a Site, and for starting, stopping and removing apps, and for commands and Actions. One request also opens the inside of an app or a machine for an hour. kitshn refuses these without asking anyone:
 
 - Terminals and other connections: no request can show what happens in them.
+- The live logs of a Worker: Cloudflare keeps them open for hours, and nobody can close them.
 - Previews: a pull request starts them, and nobody waits there for an answer.
 - Schedules, events and webhooks: they run later, when nobody can answer.
 - New people and machines, and Pause: only an owner decides that.
@@ -22,7 +23,7 @@ A share with one of them works for changes of the map, for deploys, for a new ap
 - Storing a recipe without a deploy: the approvals of a deploy cover its recipe, and only in the same workflow run.
 - Going back in time with the data of a Site: a person confirms it with a passkey on the spot.
 
-**Logs, Jobs and status.** The first read of any of them asks once for all that you may read only with approvals: the logs, the Jobs and what they wrote, the problems, and the use of memory and processor. After the last approval, you get a share for exactly that. It ends by itself after an hour, and earlier when the share that it rests on ends or changes, or when an approver may not approve any more. "Who has access" of the app shows it, and whoever controls the app can remove it there. Nobody can pass it on or make it longer. This works the same on the map, with `kitshn logs`, `kitshn jobs` and `kitshn stats`, and for an agent. The next read after that hour asks again. A workflow run on GitHub asks for each read by itself, and the approvals count for that run only. A connected client cannot ask.
+**Logs, Jobs and status.** The first read of any of them asks once for all that you may read only with several approvals: the logs, the Jobs and what they wrote, the problems, and the use of memory and processor. The request names each of them. After the last approval, you can read exactly that for an hour, and nobody else can. It ends earlier when a share or an approver that it rests on goes away or changes, and with a Pause. Once it is over, only a new request opens it. "Who has access" of the app shows who looks inside and until when. You can end it there, and so can whoever controls the app. This works the same on the map, with `kitshn logs`, `kitshn jobs` and `kitshn stats`, and for an agent: the command waits for the approvals. Your own Jobs need none. A workflow run on GitHub asks for each read by itself, and the approvals count for that run only. A connected client cannot ask.
 
 If a change needs access in several places, each approver needs that access only where a share asks for their approval.
 

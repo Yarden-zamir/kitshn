@@ -33,6 +33,8 @@ import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { ACTION_KINDS } from "../../kitshn/src/v3/recipe.ts";
 import { endRestart, oweRestart, restartOf } from "../src/v3/kernel/run-restarts.ts";
 import { recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
+import { readState } from "../src/v3/kernel/state.ts";
+import { looksToEnd, openLooks } from "../src/v3/kernel/looks.ts";
 import { revokedJobs } from "../src/v3/kernel/passes.ts";
 import { beginProjectionDrain, currentProjection } from "../src/v3/kernel/external-projection.ts";
 import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
@@ -2606,20 +2608,26 @@ for (const what of ["pause", "unshare"] as const)
   });
 
 describe("a look inside for an hour", () => {
+  const LOOK_LINES = [
+    "Shows its Jobs, of everybody: what ran, who started it, and how it ended.",
+    "Reads what its Jobs wrote, also those of other people.",
+    "Shows its settings, its addresses, and its last changes and Jobs. For a machine, those of all its apps.",
+    "Shows the memory and processor time that it uses, and its deploys.",
+  ];
   const cardId = "app";
   const all = ["jobs.list", "jobs.output", "diagnostics.read", "compose.stats"] as const;
   const look = (f: Fixture, ops: readonly string[] = all, who = "bot") =>
     f.op(who, "card.look", { cardId, ops });
   const jobs = (f: Fixture, who = "bot") => f.op(who, "jobs.list", { cardId });
-  const wires = (f: Fixture) =>
-    f.sql.exec("SELECT who, level, ops, asks, ends_at FROM wires WHERE target_id=?", cardId).toArray();
+  const looks = (f: Fixture) => openLooks(f.sql, Date.now());
+  const shares = (f: Fixture) => f.sql.exec("SELECT * FROM wires ORDER BY id").toArray();
   const opened = async (f: Fixture, ops?: readonly string[]) => {
     const asked = await look(f, ops);
     expect(asked).toMatchObject(asks);
     await both(f, asked.askId);
     const done = await look(f, ops);
     expect(done).toMatchObject({ ok: true, data: { endsAt: expect.any(Number) } });
-    return done.data as { wireId: string; endsAt: number };
+    return done.data as { request: string; endsAt: number };
   };
 
   scenario("opens exactly what its page says, for one hour, on one request", async (f) => {
@@ -2630,21 +2638,14 @@ describe("a look inside for an hour", () => {
       decision: { access: { ms: HOUR }, undo: { lost: expect.stringContaining("stays known") } },
     });
     expect(seen!.decision!.lines.filter(({ kind }) => kind !== "detail").map((line) => line.text)).toEqual([
-      "Opens the Jobs, what they wrote, and when the next ones run.",
-      "Opens its problems, and what kitshn knows about them.",
-      "Opens whether it runs, and the memory and processor time that it uses.",
+      ...LOOK_LINES,
     ]);
-    expect(wires(f)).toEqual([]);
-    await opened(f);
-    expect(wires(f)).toEqual([
-      {
-        who: "bot",
-        level: "control",
-        ops: JSON.stringify([...all].sort()),
-        asks: null,
-        ends_at: expect.any(Number),
-      },
-    ]);
+    expect(looks(f)).toEqual([]);
+    const before = shares(f);
+    const { request, endsAt } = await opened(f);
+    expect(looks(f)).toEqual([{ id: request, caller: "bot", cardId, ops: all, until: endsAt }]);
+    // It is no share, so nothing that kitshn does with shares happens to it.
+    expect(shares(f)).toEqual(before);
     for (let n = 0; n < 3; n++) expect(await jobs(f)).toMatchObject({ ok: true });
     expect(await f.op("bot", "diagnostics.read", { cardId })).toMatchObject({ ok: true });
     expect(f.requests()).toEqual(["consumed"]);
@@ -2666,9 +2667,9 @@ describe("a look inside for an hour", () => {
     await f.approve("owner", asked.askId);
     expect((await jobs(f)).askId).toBe(asked.askId);
     await f.approve("jo", asked.askId);
-    expect(wires(f)).toEqual([]);
+    expect(looks(f)).toEqual([]);
     expect(await jobs(f)).toMatchObject({ ok: true, data: { jobs: expect.any(Array) } });
-    expect(wires(f)).toHaveLength(1);
+    expect(looks(f)).toHaveLength(1);
     expect(await f.op("bot", "diagnostics.read", { cardId })).toMatchObject({ ok: true });
     expect(await f.op("bot", "actions.schedules", { cardId })).toMatchObject({ ok: true });
     expect(f.requests()).toEqual(["consumed"]);
@@ -2691,10 +2692,10 @@ describe("a look inside for an hour", () => {
     scenario(`ends when ${what}`, async (f) => {
       await opened(f);
       f.changed();
-      expect(wires(f)).toHaveLength(1);
+      expect(looks(f)).toHaveLength(1);
       await happens(f);
       f.changed();
-      expect(wires(f)).toEqual([]);
+      expect(looks(f)).toEqual([]);
       expect((await jobs(f)).ok).toBe(false);
     });
 
@@ -2704,30 +2705,94 @@ describe("a look inside for an hour", () => {
     expect(await jobs(f)).toMatchObject({ ok: true });
     f.advance(HOUR / 2);
     expect((await jobs(f)).ok).toBe(false);
-    expect(wires(f)).toEqual([]);
+    expect(looks(f)).toEqual([]);
   });
 
-  scenario("is nothing that its caller can pass on, lengthen or keep", async (f) => {
-    const { wireId, endsAt } = await opened(f);
+  scenario("is nothing that its caller can pass on", async (f) => {
+    const { endsAt } = await opened(f);
     // The strongest case: a share of their own lets them share without anybody.
     f.grant("garden", "bot", { ops: ["wire.set", "wire.share", "wire.delete"] });
     const wire = { targetKind: "card", targetId: cardId, level: "control", needsPasskey: false, asks: null };
-    const tries: [string, object][] = [
+    for (const [op, input] of [
       ["wire.set", { ...wire, wireId: null, who: "kim", ops: ["jobs.list"], endsAt }],
       ["wire.set", { ...wire, wireId: null, who: "bot", ops: ["jobs.list"], endsAt: null }],
-      ["wire.set", { ...wire, wireId, who: "bot", ops: ["jobs.list"], endsAt: endsAt + HOUR }],
-      ["wire.set", { ...wire, wireId, who: "kim", ops: ["jobs.list"], endsAt }],
       ["wire.share", { ...wire, who: [{ memberId: "kim" }], ops: ["jobs.list"], endsAt }],
-    ];
-    for (const [op, input] of tries) {
+    ] as const) {
       const answer = await f.op("bot", op, input);
       expect(answer.ok, `${op} ${JSON.stringify(input)}`).toBe(false);
       expect(answer.error?.code, JSON.stringify(answer)).not.toBe("internal");
     }
-    expect(wires(f)).toHaveLength(1);
-    // Nor can the owner turn it into a share that lasts.
-    const longer = await f.op("owner", "wire.set", { ...wire, wireId, who: "bot", ops: null, endsAt: null });
-    expect(longer.error?.message).toContain("stays as it was approved");
+  });
+
+  scenario(
+    "ends by a button of the one who looks or of whoever controls the card, and says so",
+    async (f) => {
+      for (const who of ["bot", "owner", "jo"]) {
+        const { request } = await opened(f);
+        const end = (as: string) => f.op(as, "card.look_end", { cardId, request });
+        expect((await end("kim")).ok).toBe(false);
+        const { ok, data } = await end(who);
+        expect(ok, who).toBe(true);
+        expect(looks(f)).toEqual([]);
+        expect((await jobs(f)).ok).toBe(false);
+        const summaries = f.sql.exec("SELECT summary FROM changes ORDER BY id DESC LIMIT 2").toArray();
+        expect(summaries.map(({ summary }) => summary)).toEqual([
+          "card.look_end app",
+          expect.stringMatching(/^card\.look app \d+$/),
+        ]);
+        // Undo brings nothing back, and a second end says that it is over.
+        expect((await f.op("owner", "change.undo", { changeId: data.changeId })).ok).toBe(false);
+        expect(looks(f)).toEqual([]);
+        expect(await end("owner")).toMatchObject({ error: { code: "not-found" } });
+      }
+    },
+  );
+
+  scenario("shows to the one who looks and to whoever controls the card, and to nobody else", async (f) => {
+    const { request, endsAt } = await opened(f);
+    const seen = (who: string) =>
+      readState(f.sql, loadGraph(f.sql), who as MemberId, Date.now()).looks?.map(({ id, until }) => [
+        id,
+        until,
+      ]);
+    for (const who of ["bot", "owner", "jo"]) expect(seen(who), who).toEqual([[request, endsAt]]);
+    f.shareWith("kim");
+    expect(seen("kim")).toBeUndefined();
+    // Whoever controls the card only with approvals needs them for the look of somebody else too.
+    f.shareAll([{ id: "kims", targetId: "garden", who: "kim", requirements: TWO }]);
+    const end = () => f.own("kim", "card.look_end", { cardId, request });
+    const { askId } = await end();
+    expect(askId).toBeDefined();
+    expect(looks(f)).toHaveLength(1);
+    await both(f, askId);
+    expect(await f.own("kim", "card.look_end", { cardId, request }, { parent: askId! })).toMatchObject({
+      ok: true,
+    });
+    expect(looks(f)).toEqual([]);
+  });
+
+  scenario("closes its Sessions when the hour is over, by the alarm alone", async (f) => {
+    await opened(f);
+    f.advance(HOUR + 1000);
+    expect(looks(f)).toEqual([]);
+    expect(looksToEnd(f.sql, Date.now())).toHaveLength(1);
+    await f.settle();
+    expect(looksToEnd(f.sql, Date.now())).toEqual([]);
+  });
+
+  scenario("never comes back, whatever does", async (f) => {
+    for (const [away, back] of [
+      ["UPDATE cards SET room_id='shed' WHERE id='app'", "UPDATE cards SET room_id='garden' WHERE id='app'"],
+      ["UPDATE wires SET level='view' WHERE id='jo'", "UPDATE wires SET level='control' WHERE id='jo'"],
+    ] as const) {
+      await opened(f);
+      f.sql.exec(away);
+      f.changed();
+      f.sql.exec(back);
+      f.changed();
+      expect(await jobs(f), away).toMatchObject(asks);
+      expect(looks(f)).toEqual([]);
+    }
   });
 
   scenario("asks for each read of a workflow run by itself, and opens nothing for another run", async (f) => {
@@ -2741,7 +2806,7 @@ describe("a look inside for an hour", () => {
     const other = await read("2");
     expect(other.ok).toBe(false);
     expect(await read("1")).toMatchObject({ ok: true });
-    expect(wires(f)).toEqual([]);
+    expect(looks(f)).toEqual([]);
     expect((await read("1", { oidcEvent: "pull_request", oidcPr: "4" })).ok).toBe(false);
     expect((await f.as(REPO, "card.look", { cardId, ops: ["jobs.list"] })).askId).toBeUndefined();
   });
@@ -2755,7 +2820,7 @@ describe("a look inside for an hour", () => {
     const { askId } = await read(false);
     await both(f, askId);
     expect((await read(true)).ok).toBe(false);
-    expect(wires(f)).toEqual([]);
+    expect(looks(f)).toEqual([]);
     expect(await read(false, askId)).toMatchObject({ ok: true });
   });
 
@@ -2783,12 +2848,12 @@ describe("a look inside for an hour", () => {
     ] as const)
       expect(await look(f, ops, who)).toMatchObject({
         ok: false,
-        error: { code: "invalid", message: expect.stringContaining("already: jobs.list") },
+        error: { code: "invalid", message: expect.stringContaining("without a look inside: jobs.list") },
       });
     f.grant("garden", "kim", { needsPasskey: true });
     expect((await look(f, ["jobs.list"], "kim")).ok).toBe(false);
     expect(f.requests()).toHaveLength(before);
-    expect(wires(f).map((wire) => wire["ends_at"])).toEqual([endsAt]);
+    expect(looks(f).map(({ until }) => until)).toEqual([endsAt]);
   });
 
   scenario("asks nobody for what the card does not have", async (f) => {
@@ -2802,14 +2867,238 @@ describe("a look inside for an hour", () => {
   scenario(
     "ends at once when somebody removes the share, and gives nothing to a share that covers less",
     async (f) => {
-      const { wireId } = await opened(f);
-      expect(await f.op("owner", "wire.delete", { wireId })).toMatchObject({ ok: true });
+      await opened(f);
+      f.unshare();
+      f.changed();
       expect((await jobs(f)).ok).toBe(false);
       f.share(TWO, { ops: ["jobs.list"] });
       expect((await look(f, ["jobs.list", "jobs.output"])).askId).toBeUndefined();
       expect(await look(f, ["jobs.list"])).toMatchObject(asks);
     },
   );
+
+  scenario("leaves an ordinary share its own way: each read asks, and a look asks nobody", async (f) => {
+    for (const on of [true, false]) {
+      f.unshare();
+      if (!on) {
+        putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
+        f.flags.enabled = false;
+        f.restart();
+      }
+      f.grant("garden", "kim", { asks: "owner" });
+      expect((await look(f, ["jobs.list"], "kim")).askId).toBeUndefined();
+      const asked = await f.op("kim", "jobs.list", { cardId });
+      expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
+      expect(f.asks().find(({ id }) => id === asked.askId)).toBeDefined();
+      if (on) f.share(TWO);
+    }
+  });
+  scenario("reading one's own Job still needs no approval", async (f) => {
+    const at = Date.now();
+    putJob(f.sql, {
+      id: "job1",
+      placeId: "box",
+      cardId,
+      kind: "deploy",
+      caller: "bot",
+      state: "succeeded",
+      progress: {},
+      summary: null,
+      createdAt: at,
+      endedAt: at,
+    });
+    const mine = await f.op("bot", "jobs.get", { cardId, jobId: "job1" });
+    expect(mine, JSON.stringify(mine)).toMatchObject({ ok: true });
+    expect(f.requests()).toEqual([]);
+  });
+  scenario("Pause ends the hour even after Resume", async (f) => {
+    await opened(f);
+    f.pause(true);
+    f.changed();
+    f.pause(false);
+    f.changed();
+    expect(await jobs(f)).toMatchObject(asks);
+  });
+  scenario("a look does not change how other Cards or commands work", async (f) => {
+    await opened(f);
+    expect(await f.op("bot", "jobs.list", { cardId: "api" })).toMatchObject(asks);
+    expect(await f.op("bot", "card.set_tags", { cardId, tags: ["archived"] })).toMatchObject(asks);
+    expect((await f.op("bot", "jobs.list", { cardId: "box" })).ok).toBe(false);
+  });
+  scenario("a live Compose log still depends on the original end time before the alarm", async (f) => {
+    f.sites.plugins = [
+      {
+        plugin: "compose",
+        version: "3.0.0",
+        external: false,
+        capability: { workload: ["compose"] },
+        ops: [{ name: "compose.logs_live", mode: "session", level: "use" }],
+      },
+    ];
+    f.restart();
+    f.share(TWO, { endsAt: Date.now() + HOUR / 4 });
+    await opened(f, ["compose.logs_live"]);
+    const streamed = await f.op("bot", "compose.logs_live", { cardId, key: f.thumbprint });
+    expect(streamed).toMatchObject({ ok: true, data: { kind: "session" } });
+    expect(await f.opens(streamed.data)).toMatchObject({ ok: true });
+    const job = streamed.data.jobId;
+    f.report(job, { kind: "start" });
+    const revoked = () =>
+      currentProjection(f.sql)!.compileOffline(
+        (graph) => revokedJobs(f.sql, graph, Date.now(), f.sessionHolds).get("box" as never) ?? [],
+      );
+    expect(revoked()).toEqual([]);
+    f.advance(HOUR / 2);
+    const beforeAlarm = revoked();
+    f.changed();
+    expect(revoked(), "after publishing").toEqual([job]);
+    expect(beforeAlarm, "before publishing").toEqual([job]);
+  });
+  scenario("lockdown ends the hour even after Resume", async (f) => {
+    await opened(f);
+    putMeta(f.sql, PAUSE_MODE_KEY, "lockdown");
+    f.changed();
+    f.pause(false);
+    f.changed();
+    expect(await jobs(f)).toMatchObject(asks);
+  });
+  scenario("the first share's shorter time also bounds a Pass already issued for live logs", async (f) => {
+    f.sites.plugins = [
+      {
+        plugin: "compose",
+        version: "3.0.0",
+        external: false,
+        capability: { workload: ["compose"] },
+        ops: [{ name: "compose.logs_live", mode: "session", level: "use" }],
+      },
+    ];
+    f.restart();
+    f.share(TWO, { endsAt: Date.now() + 5000 });
+    await opened(f, ["compose.logs_live"]);
+    const stream = await f.op("bot", "compose.logs_live", { cardId, key: f.thumbprint });
+    expect(stream).toMatchObject({ ok: true, data: { kind: "session" } });
+    f.advance(6000);
+    expect(await f.opens(stream.data)).toMatchObject({ ok: false });
+  });
+  scenario("replacing the caller's computer closes its hour", async (f) => {
+    machineOf(f);
+    f.share(TWO, { who: "studio" });
+    const read = () => f.as(CALLERS.place.as!, "jobs.list", { cardId });
+    const asked = await read();
+    expect(asked).toMatchObject(asks);
+    await both(f, asked.askId);
+    expect(await read()).toMatchObject({ ok: true });
+    machineOf(f, "new.access");
+    f.changed();
+    const result = await f.as({ verifier: "token", externalId: "new.access" }, "jobs.list", { cardId });
+    expect(result, "read by the new computer " + JSON.stringify(result)).toMatchObject(asks);
+    expect(looks(f)).toEqual([]);
+  });
+  scenario("changing the app driver does not add the new driver's logs", async (f) => {
+    await opened(f);
+    putCard(
+      f.sql,
+      card(cardId, { roomId: "garden", placeId: "box", capabilities: { workload: { driver: "service" } } }),
+    );
+    f.changed();
+    expect(await f.op("bot", "service.logs", { cardId })).toMatchObject(asks);
+  });
+  scenario("an unfinished request can be disowned before the hour starts", async (f) => {
+    f.share(TWO, { who: "kim" });
+    const asked = await f.own("kim", "jobs.list", { cardId });
+    expect(asked).toMatchObject(asks);
+    await both(f, asked.askId);
+    f.advance(1000);
+    const login = await f.post("kim", "/api/identity/capabilities", JSON.stringify({ version: 1 }));
+    const { handle } = await login.json<{ handle: string }>();
+    const closed = await f.post("kim", "/api/identity/disown", JSON.stringify({ requestId: asked.askId }), {
+      "Kitshn-Login": handle,
+    });
+    expect(closed.status).toBe(200);
+    expect((await f.op("kim", "jobs.list", { cardId })).ok).toBe(false);
+    expect(looks(f)).toEqual([]);
+  });
+  scenario("the jobs approval for a workflow is separate from an attested place's", async (f) => {
+    machineOf(f);
+    f.share(TWO, { who: "shop" });
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "agent",
+      verifier: "place",
+      externalId: "box/agent:acme/shop",
+      body: {},
+    });
+    f.shareAll([{ id: "also", targetId: "garden", who: "agent", requirements: TWO }]);
+    const asked = await f.as(REPO, "jobs.list", { cardId });
+    expect(asked).toMatchObject(asks);
+    await both(f, asked.askId);
+    const other = await f.as({ memberId: "agent" }, "jobs.list", { cardId });
+    expect(other).toMatchObject(asks);
+    expect(other.askId).not.toBe(asked.askId);
+    expect(await f.as(REPO, "jobs.list", { cardId })).toMatchObject({ ok: true });
+  });
+  for (const op of ["compose.stats", "place.stats", "actions.schedules", "diagnostics.read"] as const)
+    scenario("a workflow can request its own " + op, async (f) => {
+      f.share(TWO, { who: "shop" });
+      putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+      const asked = await f.as(REPO, op, { cardId: op === "place.stats" ? "box" : "app" });
+      expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+      expect((await f.view("jo", asked.askId!))!.op).toBe(op);
+    });
+  scenario("a machine look names the disk and deployments of all apps on the machine", async (f) => {
+    putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+    const asked = await f.op("bot", "place.stats", { cardId: "box" });
+    expect(asked).toMatchObject(asks);
+    const lines = (await f.view("jo", asked.askId!))!.decision!.lines.map((line) => line.text);
+    expect(lines.join(" ")).toMatch(/disk/i);
+    expect(lines.join(" ")).toMatch(/deploy/i);
+  });
+  scenario("a Jobs list alone does not promise output or schedules", async (f) => {
+    f.share(TWO, { ops: ["jobs.list"] });
+    const asked = await jobs(f);
+    expect(asked).toMatchObject(asks);
+    const lines = (await f.view("jo", asked.askId!))!.decision!.lines.map((line) => line.text);
+    expect(lines.join(" ")).not.toMatch(/what they wrote|when the next ones run/i);
+  });
+  scenario("a look ends after its Card goes to Private and is restored", async (f) => {
+    await opened(f);
+    const moved = await f.op("owner", "card.move", { cardId, toRoomId: "private" });
+    expect(moved, JSON.stringify(moved)).toMatchObject({ ok: true });
+    const restored = await f.op("owner", "change.undo", { changeId: moved.data.changeId });
+    expect(restored, JSON.stringify(restored)).toMatchObject({ ok: true });
+    expect(await jobs(f)).toMatchObject(asks);
+  });
+  scenario("a guest goes away with the last share even while an hour is open", async (f) => {
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "kim",
+      verifier: "person",
+      externalId: "kim@example.com",
+      body: { name: "Kim", guest: true },
+    });
+    f.share(TWO, { who: "kim" });
+    const read = () => f.op("kim", "jobs.list", { cardId: "app" });
+    const asked = await read();
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await both(f, asked.askId);
+    expect(await read()).toMatchObject({ ok: true });
+    f.unshare();
+    f.changed();
+    expect(f.sql.exec("SELECT id FROM wires WHERE who='kim'").toArray()).toEqual([]);
+    expect(f.sql.exec("SELECT id FROM members WHERE id='kim'").toArray()).toEqual([]);
+  });
+  scenario("a restored Card does not bring back a look", async (f) => {
+    const read = () => f.op("bot", "jobs.list", { cardId });
+    const asked = await read();
+    await both(f, asked.askId);
+    expect(await read()).toMatchObject({ ok: true });
+    const removed = await f.op("owner", "card.delete", { cardId });
+    expect(removed, JSON.stringify(removed)).toMatchObject({ ok: true });
+    expect((await read()).ok).toBe(false);
+    const restored = await f.op("owner", "change.undo", { changeId: removed.data.changeId });
+    expect(restored, JSON.stringify(restored)).toMatchObject({ ok: true });
+    expect(await read()).toMatchObject(asks);
+  });
 });
 
 describe("settings and Site data under a share that needs two approvals", () => {
@@ -3069,6 +3358,39 @@ describe("settings and Site data under a share that needs two approvals", () => 
     // The caller of the copy still reads it, so each answer above is about who asked.
     expect(await f.as(CALLERS.token.as!, "site.upload_read", input)).toMatchObject(text("first"));
   });
+
+  scenario(
+    "gives another computer neither the files of a copy nor a value that the old one got",
+    async (f) => {
+      const { cardId } = await copied(f);
+      machineOf(f);
+      f.share(TWO, { who: "studio" });
+      const as = (client: string) => (op: string, input: object) =>
+        f.as({ verifier: "token", externalId: client }, op, input);
+      const old = as("studio.access");
+      const got = async (op: string, input: object) => {
+        await both(f, (await old(op, input)).askId);
+        const answer = await old(op, input);
+        expect(answer, op).toMatchObject({ ok: true });
+        return answer.data;
+      };
+      const key = { cardId: "api", key: "TOKEN" };
+      expect(await f.op("owner", "secrets.set", { ...key, value: "x", preview: false })).toMatchObject({
+        ok: true,
+      });
+      await got("secrets.read", key);
+      const file = { cardId, id: "one", copy: (await got("site.export", { cardId })).files.one };
+      for (const [op, input] of [
+        ["secrets.read", key],
+        ["site.upload_read", file],
+      ] as const)
+        expect(await old(op, input), op).toMatchObject({ ok: true });
+      machineOf(f, "new.access");
+      const next = as("new.access");
+      expect(await next("secrets.read", key)).toMatchObject(asks);
+      expect(await next("site.upload_read", file)).toMatchObject(no);
+    },
+  );
 
   scenario("opens no file of a copy once another token is the agent", async (f) => {
     const { read } = await copied(f);

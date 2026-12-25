@@ -23,7 +23,7 @@ import {
   type Shows,
 } from "./ask-inputs.ts";
 import { rulesOf } from "./capability-rules.ts";
-import { LOOKS, LOOK_MS, LOOK_OPS, type LookOp } from "./look.ts";
+import { LOOK_MS, LOOK_OPS, lookSays, type LookOp } from "./look.ts";
 import {
   ASK_STATES,
   LEVELS,
@@ -66,12 +66,6 @@ const MemberIdBase = Schema.String.check(Schema.isPattern(MEMBER_ID_PATTERN));
 
 const RoomId = ColonId.pipe(Schema.brand("RoomId"));
 const CardId = Id.pipe(Schema.brand("CardId"));
-const LOOK_SAID = {
-  logs: said`Opens the logs, the old lines and the new ones.`,
-  jobs: said`Opens the Jobs, what they wrote, and when the next ones run.`,
-  problems: said`Opens its problems, and what kitshn knows about them.`,
-  use: said`Opens whether it runs, and the memory and processor time that it uses.`,
-};
 const WireId = ColonId.pipe(Schema.brand("WireId"));
 const MemberId = MemberIdBase.pipe(Schema.brand("MemberId"));
 const AskId = Id.pipe(Schema.brand("AskId"));
@@ -688,20 +682,27 @@ export const kernelOps = {
       cardId: CardId,
       ops: Schema.Array(Schema.Literals(LOOK_OPS)).check(Schema.isMinLength(1), Schema.isUnique()),
     }),
-    output: Schema.Struct({ ...Changed.fields, wireId: WireId, endsAt: Time }),
+    output: Schema.Struct({ ...Changed.fields, request: Schema.String, endsAt: Time }),
     description:
-      "Open a look inside a card for an hour: its logs, Jobs, problems and metrics (ops), for a caller who needs approvals for them. The caller gets a share for exactly these ops, which ends by itself. Whoever may read one of them already leaves it out.",
+      "Open a look inside a card for an hour: its logs, Jobs, problems and metrics (ops), for a caller who needs several approvals for them. The approvals cover exactly these reads of this caller until endsAt. It ends earlier with a share or an approver that it rests on, and card.look_end ends it.",
     ask: { text: "look inside the card {cardId} for an hour" },
     shows: {
       cardId: TARGET,
-      ops: decides.line((ops: readonly LookOp[]) =>
-        [...new Set(ops.map((op) => LOOKS[op]))].map((what) => LOOK_SAID[what]),
-      ),
+      ops: decides.line((ops: readonly LookOp[]) => lookSays(ops)),
     },
     after: {
       undo: { lost: "Logs and Jobs can hold names, addresses and keys. What was read stays known." },
       access: { ms: LOOK_MS },
     },
+  }),
+  "card.look_end": defineOp({
+    input: Schema.Struct({ cardId: CardId, request: Id }),
+    output: Changed,
+    description:
+      "End an open look inside a card (request) now. The one who looks may always do it, and whoever controls the card.",
+    ask: { text: "end a look inside the card {cardId}" },
+    shows: { cardId: TARGET, request: PLUMBING },
+    after: { undo: { lost: "Only new approvals open it again." }, access: "none" },
   }),
   "card.set_tags": defineOp({
     input: Schema.Struct({
