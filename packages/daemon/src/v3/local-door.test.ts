@@ -1,5 +1,7 @@
 import { type JobId, PASS_TTL_MS, SESSION_CLOSE, newPassId } from "@kitshn/core/client";
-import { type Socket, connect as connectTcp } from "node:net";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { type Socket, connect as connectTcp, createServer } from "node:net";
 import { connect as connectTls } from "node:tls";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -9,6 +11,7 @@ import {
   sessionKey,
   webSocket,
 } from "../../../kitshn/src/v3/session.ts";
+import { runJobSession } from "../../../kitshn/src/v3/remote.ts";
 import { Jobs } from "./jobs.ts";
 import { LocalDoor } from "./local-door.ts";
 import type { LocalDoorAt, Service } from "./protocol.ts";
@@ -29,6 +32,15 @@ const demo: MachinePlugin = {
         return { code: 0, signal: null };
       },
     },
+    /** As large as `size` says. No block is like another, so a missing one shows. */
+    "demo.large": {
+      mode: "session",
+      level: "use",
+      async open(_context, io) {
+        for (const block of blocks()) await io.write(block, "stdout");
+        return { code: 0, signal: null };
+      },
+    },
     "demo.hello": {
       mode: "session",
       level: "use",
@@ -46,6 +58,15 @@ const demo: MachinePlugin = {
   },
 };
 const HOST = "127.0.0.1";
+const BLOCK = 1024 * 1024;
+let size = 0;
+function* blocks() {
+  const block = Buffer.alloc(BLOCK, 7);
+  for (let i = 0; i < size / BLOCK; i++) {
+    block.writeUInt32LE(i);
+    yield block;
+  }
+}
 const freePort = () => Bun.listen({ hostname: HOST, port: 0, socket: { data() {} } });
 
 /** What kitshn heard on one connection. */
@@ -117,6 +138,76 @@ async function machine(options: { service?: Service; host?: string } = {}) {
     };
   };
   return { door, at, port, grant, redeemed, reports, server, service, state, logs };
+}
+
+/** A line to `port` that carries `rate` bytes a second to the caller, and stops after `stop.at` bytes until `stop.goes`. */
+async function slowLine(port: number, rate: number) {
+  const stop = { at: Infinity, goes: Promise.resolve() };
+  const line = { port: 0, passed: 0, stop, cut: () => {} };
+  const server = createServer((near) => {
+    const far = connectTcp(port, HOST);
+    line.cut = () => {
+      // An end without a reset: the WebSocket client of Bun can miss a reset, and then only the keepalive finds it.
+      near.unpipe(far).resume().end();
+      far.destroy();
+    };
+    near.on("error", () => far.destroy()).pipe(far);
+    far.on("error", () => near.destroy());
+    void (async () => {
+      for await (const bytes of far as AsyncIterable<Buffer>)
+        for (let at = 0; at < bytes.length; at += 16_384) {
+          const part = bytes.subarray(at, at + 16_384);
+          if (line.passed >= stop.at) await stop.goes;
+          if (!near.write(part)) await Promise.race([once(near, "drain"), once(near, "close")]);
+          line.passed += part.length;
+          if (rate !== Infinity) await Bun.sleep((part.length / rate) * 1000);
+        }
+      near.end();
+    })().catch(() => near.destroy());
+  }).listen(0, HOST);
+  await once(server, "listening");
+  onTestFinished(() => void server.close());
+  line.port = (server.address() as { port: number }).port;
+  return line;
+}
+
+/** A way to `port` that loses each pong of the client, as a proxy could. */
+async function losesPongs(port: number) {
+  const way = { port: 0, lost: 0 };
+  const server = createServer((near) => {
+    const far = connectTcp(port, HOST);
+    far.on("error", () => near.destroy()).pipe(near);
+    let rest = Buffer.alloc(0);
+    let upgraded = false;
+    near.on("error", () => far.destroy());
+    near.on("end", () => far.end());
+    near.on("data", (bytes: Buffer) => {
+      rest = Buffer.concat([rest, bytes]);
+      if (!upgraded) {
+        const head = rest.indexOf("\r\n\r\n") + 4;
+        if (head < 4) return;
+        far.write(rest.subarray(0, head));
+        rest = rest.subarray(head);
+        upgraded = true;
+      }
+      // A frame of a client: two bytes, the longer lengths, the mask, the content.
+      while (rest.length >= 2) {
+        const short = rest[1]! & 127;
+        const header = 6 + (short === 126 ? 2 : short === 127 ? 8 : 0);
+        if (rest.length < header) return;
+        const length =
+          short === 126 ? rest.readUInt16BE(2) : short === 127 ? Number(rest.readBigUInt64BE(2)) : short;
+        if (rest.length < header + length) return;
+        if ((rest[0]! & 15) === 10) way.lost += 1;
+        else far.write(rest.subarray(0, header + length));
+        rest = rest.subarray(header + length);
+      }
+    });
+  }).listen(0, HOST);
+  await once(server, "listening");
+  onTestFinished(() => void server.close());
+  way.port = (server.address() as { port: number }).port;
+  return way;
 }
 
 const DEAD = "ws://127.0.0.1:1";
@@ -596,6 +687,106 @@ describe("a direct Session", () => {
     } finally {
       silent.stop(true);
     }
+  });
+
+  describe.each(["direct", "tunnel"] as const)("the output of a Session over the way: %s", (way) => {
+    /** A Session of `demo.large` whose only way is a slow line. */
+    const start = async (bytes: number, rate = Infinity, stop = {}) => {
+      const here = await machine();
+      here.state.op = "demo.large";
+      size = bytes;
+      const line = await slowLine(way === "direct" ? here.port : here.service.port, rate);
+      Object.assign(line.stop, stop);
+      const grant = here.grant({ tunnel: way === "direct" ? DEAD : `ws://${HOST}:${line.port}` });
+      const { local, ...tunnel } = grant;
+      const session = await open(
+        way === "direct" ? { ...grant, local: { ...local, port: line.port } } : tunnel,
+      );
+      expect(session.local).toBe(way === "direct");
+      return { ...here, line, session };
+    };
+    /** Reads all of it, `slow` ms for each part. */
+    const read = async (session: ClientSession, slow = 0) => {
+      const hash = createHash("sha256");
+      const exit = await pumpJob(session, {
+        stdin: null,
+        stderr() {},
+        async stdout(bytes) {
+          hash.update(bytes);
+          if (slow > 0) await Bun.sleep(slow);
+        },
+      });
+      const whole = createHash("sha256");
+      for (const block of blocks()) whole.update(block);
+      expect(hash.digest("hex")).toBe(whole.digest("hex"));
+      return exit.code;
+    };
+
+    it("comes whole over a slow line", async () => {
+      const { session } = await start(6 * BLOCK, 4_000_000);
+      expect(await read(session)).toBe(0);
+    }, 20_000);
+
+    it("comes whole when it is large and its reader is slow", async () => {
+      const { session } = await start(200 * BLOCK);
+      expect(await read(session, 1)).toBe(0);
+    }, 60_000);
+
+    it("ends only once the client has everything, also when the line stops at the end", async () => {
+      const goes = Promise.withResolvers<void>();
+      const { session, line, server } = await start(3 * BLOCK, Infinity, {
+        at: 2 * BLOCK,
+        goes: goes.promise,
+      });
+      const code = read(session);
+      await until(() => line.passed >= 2 * BLOCK, "most of it", 5000);
+      await Bun.sleep(1000);
+      expect(server.size).toBe(1);
+      goes.resolve();
+      expect(await code).toBe(0);
+      await until(() => server.size === 0, "the end of the Session");
+    }, 20_000);
+
+    it("says why the machine ended it, also when much is still on its way", async () => {
+      const { session, line, state } = await start(20 * BLOCK, 4_000_000);
+      const code = read(session).catch((error: Error) => error.message);
+      await until(() => line.passed > BLOCK, "a part of it", 5000);
+      state.lease = false;
+      expect(await code).toContain(String(SESSION_CLOSE.lease));
+    }, 20_000);
+
+    it("never looks like a success when the line breaks, and says how much came", async () => {
+      const { session, line } = await start(20 * BLOCK, 20_000_000);
+      let arrived = 0;
+      const io = {
+        err() {},
+        env: {},
+        write: async (bytes: Uint8Array) => void (arrived += bytes.byteLength),
+      };
+      const code = runJobSession(io as never, session, false, null, undefined, { cardId: "box", jobId: "j" });
+      const said = code.then(
+        (exit) => `exit ${exit}`,
+        (error: Error) => error.message,
+      );
+      await until(() => arrived > BLOCK, "a part of it", 5000);
+      line.cut();
+      expect(await said).toContain(`Its output is not complete: ${arrived} bytes arrived.`);
+    }, 20_000);
+  });
+
+  it("ends at the exit code, not at the close, when no pong ever comes", async () => {
+    const here = await machine();
+    const way = await losesPongs(here.service.port);
+    const { local: _, ...grant } = here.grant({ tunnel: `ws://${HOST}:${way.port}` });
+    const session = await open(grant);
+    // Nobody reads yet, so the client does not close by itself. The machine still waits for the answer to its last ping.
+    await until(() => way.lost === 1, "the lost pong");
+    expect(here.server.size).toBe(1);
+    const began = performance.now();
+    expect(await hello(session)).toBe("hello 0");
+    expect(performance.now() - began).toBeLessThan(1000);
+    // The close of the client ends it, so no update waits for it.
+    await until(() => here.server.size === 0, "the end of the Session", 1000);
   });
 
   // Longer than the 20 s after which a silent direct route counts as gone.
