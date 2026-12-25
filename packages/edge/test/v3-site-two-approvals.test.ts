@@ -190,6 +190,13 @@ async function fixture(state: DurableObjectState) {
             socket: { send() {} },
             attachment: { plugins: sites.plugins, protocol: V3_PROTOCOL },
           }),
+          report: () => ({
+            protocol: "v3",
+            connection: null,
+            version: null,
+            os: null,
+            plugins: sites.plugins,
+          }),
         });
       bridge.sendJob = (_place, _id, { kind }) => {
         sites.calls.push(kind);
@@ -2606,6 +2613,96 @@ for (const what of ["pause", "unshare"] as const)
     ).toBeUndefined();
     expect(result.ok).toBe(false);
   });
+
+describe("the accounts of an app under a share that needs two approvals", () => {
+  const cardId = "seats";
+  const accounts = {
+    slots: [{ id: "max", provider: "anthropic", label: "Claude Max", required: true }],
+    loginOp: "claude-accounts.login",
+    authOrigins: ["https://claude.ai"],
+  };
+  const withSeats = (f: Fixture) => {
+    f.sites.plugins = [
+      {
+        plugin: "claude-accounts",
+        version: "1.0.0",
+        external: true,
+        capability: {},
+        authOrigins: ["https://claude.ai"],
+        ops: [
+          { name: "claude-accounts.login", mode: "session", level: "control" },
+          { name: "claude-accounts.logout", mode: "call", level: "control" },
+        ],
+      },
+    ];
+    f.restart();
+    const capabilities = { accounts, "external:claude-accounts": {} };
+    putCard(f.sql, card(cardId, { roomId: "garden", placeId: "box", capabilities: capabilities as never }));
+    f.share(TWO, { who: "kim" });
+  };
+  const login = (f: Fixture, passkey: boolean) =>
+    f.as({ memberId: "kim", passkey }, "accounts.login", { cardId, slotId: "max", key: f.thumbprint });
+
+  scenario("asks for the passkey first, then the others, and signs in in the same attempt", async (f) => {
+    withSeats(f);
+    // Without a fresh passkey nobody is asked.
+    expect(await login(f, false)).toMatchObject({ ok: false, error: { code: "passkey" } });
+    expect(f.requests()).toEqual([]);
+    const { askId } = await login(f, true);
+    const seen = await f.view("jo", askId!);
+    const lines = seen!.decision!.lines.map((line) => line.text).join("\n");
+    expect(lines).toContain('The account "Claude Max" of anthropic');
+    expect(lines).toContain("kitshn does not know which one it is, and not whether the old login stays.");
+    expect(seen!.decision!.undo).toEqual({ lost: "If the old login goes, kitshn cannot bring it back." });
+    await both(f, askId);
+    // The passkey is too old by now: it is asked for again, and the approvals still count.
+    expect(await login(f, false)).toMatchObject({ ok: false, error: { code: "passkey" } });
+    expect(f.requests()).toEqual([null]);
+    const opened = await login(f, true);
+    expect(opened).toMatchObject({ ok: true, data: { kind: "session" } });
+    expect(await f.opens(opened.data)).toMatchObject({ ok: true });
+    expect(f.requests()).toEqual(["consumed"]);
+    // Each sign-in needs its own approvals.
+    expect((await login(f, true)).askId).not.toBe(askId);
+  });
+
+  scenario("closes a sign-in whose share is gone before the window opens", async (f) => {
+    withSeats(f);
+    await both(f, (await login(f, true)).askId);
+    const { data } = await login(f, true);
+    f.unshare();
+    expect(await f.opens(data)).toMatchObject({ ok: false });
+  });
+
+  scenario("signs out and configures once each", async (f) => {
+    withSeats(f);
+    f.share(TWO);
+    await once(f, "accounts.logout", { cardId, slotId: "max" }, /The account "Claude Max" of anthropic/);
+    expect(f.sites.calls).toEqual(["claude-accounts.logout"]);
+    const slots = [{ ...accounts.slots[0]!, label: "Claude Pro" }];
+    await once(f, "accounts.configure", { cardId, accounts: { ...accounts, slots } }, /Claude Pro/);
+  });
+
+  scenario("asks nobody for what cannot work", async (f) => {
+    withSeats(f);
+    f.share(TWO);
+    const refused = async (op: string, input: object, says: string) => {
+      const { error, askId } = await f.op("bot", op, { cardId, ...input });
+      expect(askId, op).toBeUndefined();
+      expect(error?.message, op).toContain(says);
+    };
+    await refused("accounts.logout", { slotId: "none" }, "has no account slot none");
+    await refused(
+      "accounts.configure",
+      { accounts: { ...accounts, authOrigins: ["https://evil.example"] } },
+      "declares no login origin",
+    );
+    f.sites.plugins = [];
+    f.restart();
+    await refused("accounts.logout", { slotId: "max" }, "reports no claude-accounts");
+    expect(f.requests()).toEqual([]);
+  });
+});
 
 describe("a look inside for an hour", () => {
   const LOOK_LINES = [

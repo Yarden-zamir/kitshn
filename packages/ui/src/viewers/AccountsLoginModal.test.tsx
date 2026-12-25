@@ -1,9 +1,16 @@
 // The guided login of an account slot: only an https link on an approved origin opens, the machine and its local
 // token are named, the localhost redirect is explained with a paste fallback, and a zoneless install gets the command.
-import { buildGraph, type CardId, type SessionGrant } from "@kitshn/core/client";
-import { act, render, screen, within } from "@testing-library/react";
+import {
+  buildGraph,
+  type AskId,
+  type CardId,
+  type RequestView,
+  type SessionGrant,
+} from "@kitshn/core/client";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { watchMapRequests } from "../lib/map-requests.ts";
 import type { SessionHandlers } from "../lib/session.ts";
 import { DEMO_ACCOUNTS, demoGraph } from "../rooms/demo.ts";
 import type { AccountsSource, LoginTransport } from "./AccountsPanel.tsx";
@@ -232,6 +239,44 @@ describe("AccountsLoginModal", () => {
     expect((await within(dialog).findByRole("alert")).textContent).toBe(
       `The login needs a fresh passkey. ${message}`,
     );
+  });
+
+  it("waits in the window until everybody approved, and signs in there in the same attempt", async () => {
+    const watch = watchMapRequests("you", () => {}, vi.fn());
+    const requests = (state: string, answered: boolean) =>
+      [
+        {
+          id: "one",
+          op: "accounts.login",
+          caller: "you",
+          state,
+          expiresAt: Date.now() + 60_000,
+          rows: [{ kind: "approval", label: "Dana", answered }],
+        },
+      ] as unknown as RequestView[];
+    const { source, login, say } = fakeLogin();
+    const asks = { ok: false, askId: "one" as AskId, identityRequest: true } as const;
+    login.mockResolvedValueOnce(asks);
+    const { dialog } = renderModal(source);
+    await start();
+    await within(dialog).findByText(/Keep this window open/);
+    act(() => watch.update(requests("pending", false)));
+    await within(dialog).findByText("Waiting for Dana to approve.");
+    expect(login).toHaveBeenCalledTimes(1);
+    await act(async () => watch.update(requests("ready", true)));
+    expect(login).toHaveBeenCalledTimes(2);
+    await say({ kind: "done" });
+    await within(dialog).findByText(/^Signed in/);
+    // A window that somebody closed signs nobody in, also once everybody approved.
+    login.mockResolvedValueOnce(asks);
+    cleanup();
+    renderModal(source);
+    await start();
+    await screen.findByText(/Keep this window open/);
+    await userEvent.click(screen.getByRole("button", { name: "Cancel sign-in" }));
+    await act(async () => watch.update(requests("ready", true)));
+    expect(login).toHaveBeenCalledTimes(3);
+    watch.close();
   });
 
   it("explains local sign-in on a zoneless install and opens no Session", async () => {

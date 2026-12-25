@@ -8,6 +8,9 @@ import type { Card, SessionGrant } from "@kitshn/core/client";
 import { useEffect, useRef, useState } from "react";
 import { openSession, sessionKey } from "../lib/session.ts";
 import { grantOf, lineSplitter } from "../lib/stream.ts";
+import { useAskedRead, type Asked } from "../lib/asked-read.ts";
+import type { PluginOpResult } from "../lib/op.ts";
+import { PluginOpRefused } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
@@ -211,8 +214,11 @@ export default function AccountsLoginModal({
   const startSeq = useRef(0);
   const transport = source.transport ?? httpLoginTransport;
 
+  const { asked, ask, reset } = useAskedRead();
+
   const stop = (cancel: boolean) => {
     aborted.current = true;
+    reset();
     startSeq.current += 1;
     const open = session.current;
     session.current = null;
@@ -225,45 +231,52 @@ export default function AccountsLoginModal({
   // Leaving the dialog cancels a login that is still running.
   useEffect(() => () => stop(true), []);
 
-  const start = async () => {
+  const fail = (text: string, suggestLocal = false) =>
+    setPhase({ kind: "failed", text, ...(suggestLocal ? { suggestLocal } : {}) });
+  const refused = (result: PluginOpResult | null, error: unknown) => {
+    if (result === null || result.ok) return fail(error instanceof Error ? error.message : String(error));
+    if ("askId" in result) {
+      // One approver, whose answer this page does not hear.
+      const waits = "The login waits for an approval. Start again once someone approves the request.";
+      return fail("identityRequest" in result && error instanceof Error ? error.message : waits);
+    }
+    const { code, message } = result.error;
+    if (code === "passkey") return fail(`The login needs a fresh passkey. ${message}`);
+    const noSession = /no custom domain|no zone|opens no remote|no domain|no session/i.test(message);
+    fail(`kitshn refused the login: ${message}`, code === "not-found" || noSession);
+  };
+
+  const start = () => {
     aborted.current = false;
     const seq = (startSeq.current += 1);
+    const mine = () => !aborted.current && seq === startSeq.current;
     setPhase({ kind: "starting" });
+    let last: PluginOpResult | null = null;
+    ask(
+      async () => {
+        last = null;
+        const thumbprint = await transport.thumbprint();
+        if (!mine()) throw new Error("The sign-in ended.");
+        last = await source.login(card.id, slot.id, thumbprint);
+        if (last.ok) return last.data;
+        if ("askId" in last && "identityRequest" in last)
+          throw new PluginOpRefused("", false, null, { askId: last.askId, combined: true });
+        throw new Error("kitshn refused the login.");
+      },
+      (data) => mine() && connect(data, seq),
+      (error) => mine() && refused(last, error),
+    );
+  };
+
+  /** Everybody who had to say yes did, so the machine can start the sign-in in this window. */
+  const connect = (data: unknown, seq: number) => {
     let grant: SessionGrant | null;
     try {
-      const thumbprint = await transport.thumbprint();
-      if (aborted.current || seq !== startSeq.current) return;
-      const result = await source.login(card.id, slot.id, thumbprint);
-      if (aborted.current || seq !== startSeq.current) return;
-      if (!result.ok) {
-        const noSession =
-          !("askId" in result) &&
-          (result.error.code === "not-found" ||
-            (result.error.code !== "passkey" &&
-              /no custom domain|no zone|opens no remote|no domain|no session/i.test(result.error.message)));
-        setPhase({
-          kind: "failed",
-          text:
-            "askId" in result
-              ? "The login waits for an approval. Start again once someone approves the request."
-              : result.error.code === "passkey"
-                ? `The login needs a fresh passkey. ${result.error.message}`
-                : `kitshn refused the login: ${result.error.message}`,
-          ...(noSession ? { suggestLocal: true } : {}),
-        });
-        return;
-      }
-      grant = grantOf(result.data);
+      grant = grantOf(data);
     } catch (error) {
-      if (aborted.current || seq !== startSeq.current) return;
-      setPhase({ kind: "failed", text: error instanceof Error ? error.message : String(error) });
-      return;
+      return fail(error instanceof Error ? error.message : String(error));
     }
-    if (aborted.current || seq !== startSeq.current) return;
-    if (grant === null) {
-      setPhase({ kind: "failed", text: "kitshn answered no Session for the login." });
-      return;
-    }
+    if (grant === null) return fail("kitshn answered no Session for the login.");
     const stdin = stdinQueue();
     let finished = false;
     const lines = lineSplitter((line) => {
@@ -351,7 +364,7 @@ export default function AccountsLoginModal({
             <Button onClick={onClose}>Close</Button>
             {!zoneless &&
               (phase.kind === "intro" || phase.kind === "failed" || phase.kind === "cancelled") && (
-                <Button variant="primary" onClick={() => void start()}>
+                <Button variant="primary" onClick={start}>
                   {phase.kind === "intro" ? "Continue with passkey" : "Start again"}
                   <span className="tag plain">🔑 Passkey</span>
                 </Button>
@@ -383,6 +396,7 @@ export default function AccountsLoginModal({
         ) : (
           <LoginStep
             phase={phase}
+            asked={asked}
             slotId={slot.id}
             machineName={machineName}
             authOrigins={authOrigins}
@@ -399,6 +413,7 @@ export default function AccountsLoginModal({
 
 function LoginStep(props: {
   readonly phase: Phase;
+  readonly asked: Asked;
   readonly slotId: string;
   readonly machineName: string;
   readonly authOrigins: readonly string[];
@@ -407,7 +422,20 @@ function LoginStep(props: {
   readonly onCallback: (value: string) => void;
   readonly onSend: () => void;
 }) {
-  const { phase, slotId, machineName, authOrigins, now } = props;
+  const { phase, asked, slotId, machineName, authOrigins, now } = props;
+  if (asked.at === "waits")
+    return (
+      <div className="accounts-step">
+        <p role="status">{asked.text}</p>
+        <p className="muted">
+          Keep this window open. The sign-in goes on here by itself after the last approval, and you choose
+          the account then.
+        </p>
+        <a className="btn sm" href={asked.link} target="_blank" rel="noreferrer">
+          See the request
+        </a>
+      </div>
+    );
   switch (phase.kind) {
     case "intro":
       return (

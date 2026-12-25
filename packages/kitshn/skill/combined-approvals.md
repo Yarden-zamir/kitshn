@@ -19,11 +19,12 @@ A share with one of them works for changes of the map, for deploys, for a new ap
 - Schedules, events and webhooks: they run later, when nobody can answer.
 - New people and machines, and Pause: only an owner decides that.
 - Browsing data: no request can show yet what that does.
-- Accounts: no request can show yet what that does.
 - Storing a recipe without a deploy: the approvals of a deploy cover its recipe, and only in the same workflow run.
 - Going back in time with the data of a Site: a person confirms it with a passkey on the spot.
 
 **Logs, Jobs and status.** The first read of any of them asks once for all that you may read only with several approvals: the logs, the Jobs and what they wrote, the problems, and the use of memory and processor. The request names each of them. After the last approval, you can read exactly that for an hour, and nobody else can. It ends earlier when a share or an approver that it rests on goes away or changes, and with a Pause. Once it is over, only a new request opens it. "Who has access" of the app shows who looks inside and until when. You can end it there, and so can whoever controls the app. This works the same on the map, with `kitshn logs`, `kitshn jobs` and `kitshn stats`, and for an agent: the command waits for the approvals. Your own Jobs need none. A workflow run on GitHub asks for each read by itself, and the approvals count for that run only. A connected client cannot ask.
+
+**Accounts.** Signing an account in or out, and changing the accounts of an app, ask like any other change. For a sign-in, you verify with your passkey first, and only then kitshn asks the others. Keep the window open: it goes on by itself after the last approval, and you choose the account there. If your passkey is too old by then, it asks you for it again, and the approvals still count.
 
 If a change needs access in several places, each approver needs that access only where a share asks for their approval.
 

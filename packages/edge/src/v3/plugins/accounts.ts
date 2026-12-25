@@ -27,6 +27,7 @@ import {
   details,
   leftOut,
   inside,
+  line,
   lost,
   parts,
   said,
@@ -193,6 +194,20 @@ function slotOf(
   return { card, accounts, loginOp };
 }
 
+/** The slot and its machine, or why nobody can sign it in or out now. What a request says names the account. */
+function readySlot(config: AccountsPluginConfig, cardId: CardId, slotId: string, what: string) {
+  notPaused(config, what);
+  const { accounts, loginOp } = slotOf(config, cardId, slotId);
+  if (config.pluginOp?.(cardId, loginOp) === null)
+    throw new PluginError(
+      "offline",
+      `The machine of ${cardId} reports no ${loginPluginOf(loginOp)}. Start it first.`,
+    );
+  const { label, provider } = accounts.slots.find(({ id }) => id === slotId)!;
+  return line.decides(said`The account ${label} of ${provider}`.text);
+}
+const NEEDS_PASSKEY = "Signing in an account needs a fresh passkey. Do it in the map.";
+
 export function accountsPlugin(config: AccountsPluginConfig): Plugin {
   return {
     kind: ACCOUNTS_PLUGIN,
@@ -211,6 +226,15 @@ export function accountsPlugin(config: AccountsPluginConfig): Plugin {
           ),
         },
         after: BY_CALL,
+        several: {
+          async find({ cardId, accounts }) {
+            const card = config.cards.get(cardId);
+            if (card === null) throw notFound(cardId);
+            const problem = configureProblem(config, card, accounts);
+            if (problem !== null) throw new PluginError("invalid", problem);
+            return {};
+          },
+        },
         async run(context, input) {
           signedIn(context.caller, "configures accounts");
           const card = config.cards.get(input.cardId);
@@ -233,15 +257,33 @@ export function accountsPlugin(config: AccountsPluginConfig): Plugin {
         ask: { text: "sign in the account slot {slotId} of {card}" },
         shows: { cardId: TARGET, slotId: decides("Account"), key: PLUMBING },
         after: BY_CALL,
+        /** The one who signs in proves it first. Nobody is asked before that, and no approval is used up. */
+        async ready(_input, caller) {
+          signedIn(caller, "signs in an account");
+          if (caller.passkey !== true) throw new PluginError("passkey", NEEDS_PASSKEY);
+        },
+        several: {
+          async find({ cardId, slotId }) {
+            const account = readySlot(config, cardId, slotId, "signs in");
+            if (config.openLoginSession === undefined)
+              throw new PluginError("not-found", "This kitshn opens no remote account login.");
+            return {
+              says: [
+                account,
+                line.decides(
+                  "Whoever asks chooses the account while signing in. kitshn does not know which one it is, and not whether the old login stays.",
+                ),
+                line.decides("Whatever uses this account on the machine then uses the new login."),
+              ],
+              lost: "If the old login goes, kitshn cannot bring it back.",
+            };
+          },
+        },
         async run(context, input) {
           signedIn(context.caller, "signs in an account");
           // The edge asks for a fresh passkey itself, so a plugin that declares a lower level cannot let a stolen
           // session swap the account of a slot.
-          if (context.caller.passkey !== true)
-            throw new PluginError(
-              "passkey",
-              "Signing in an account needs a fresh passkey. Call accounts.login through the passkey route.",
-            );
+          if (context.caller.passkey !== true) throw new PluginError("passkey", NEEDS_PASSKEY);
           notPaused(config, "signs in");
           const { loginOp } = slotOf(config, input.cardId, input.slotId);
           if (config.openLoginSession === undefined)
@@ -259,6 +301,14 @@ export function accountsPlugin(config: AccountsPluginConfig): Plugin {
         ask: { text: "sign out the account slot {slotId} of {card}" },
         shows: { cardId: TARGET, slotId: decides("Account") },
         after: lost("The slot stays signed out until someone signs in again."),
+        several: {
+          async find({ cardId, slotId }) {
+            const account = readySlot(config, cardId, slotId, "signs out");
+            if (config.logout === undefined)
+              throw new PluginError("not-found", "This kitshn signs out no account remotely.");
+            return { says: [account, line.decides("Whatever uses it on the machine fails until then.")] };
+          },
+        },
         async run(context, input) {
           signedIn(context.caller, "signs out an account");
           notPaused(config, "signs out");
