@@ -5,6 +5,7 @@ import {
   addressesOf,
   asTarget,
   canonicalJson,
+  cardTarget,
   configHostnames,
   endText,
   addressConfigs,
@@ -15,6 +16,7 @@ import {
   isRestrictedVerifier,
   KERNEL_SETS,
   leavesOf,
+  type NamedShareSchema,
   line,
   normalAddress,
   normalizeWireRequirements,
@@ -34,12 +36,14 @@ import {
   type Run,
   type Refuse,
   type AskLine,
+  type CardId,
   type Graph,
   type MemberId,
   type OpInput,
   type OpOutput,
   type Recipient,
   type Requirement,
+  type Target,
   type WireGrant,
   type Wire,
   type WireId,
@@ -49,16 +53,37 @@ import type { Writer } from "./changes.ts";
 import { canAnswer, mapHolders } from "./person-gate.ts";
 import { recipientProblem, recipientWriter } from "./suggest.ts";
 
-export type Share = OpInput<"wire.share">;
+/** A share after `normalShare`, which every rule, text and binding reads. */
+export type Share = typeof NamedShareSchema.Type;
 type Shared = OpOutput<"wire.share">;
 
-/** The share with each address in one spelling, so that two spellings are one Ask and one person. */
-export const normalShare = (share: Share): Share => ({
+/** The share with each address in one spelling, so that two spellings are one Ask and one person, and no machine. */
+export const normalShare = (share: OpInput<"wire.share">, machine: (cardId: CardId) => MemberId): Share => ({
   ...share,
   who: share.who.map((who) =>
-    "create" in who ? { create: { ...who.create, externalId: normalAddress(who.create.externalId) } } : who,
+    "create" in who
+      ? { create: { ...who.create, externalId: normalAddress(who.create.externalId) } }
+      : "machine" in who
+        ? { memberId: machine(who.machine) }
+        : who,
   ),
 });
+
+/** Whether everybody who reads a text sees this target. */
+export type Sees = (target: Target) => boolean;
+
+/** What access for a machine means, for whoever approves it. null: this Member is no machine. */
+export function machineLine(graph: Graph, id: MemberId, sees: Sees): AskLine | null {
+  const member = graph.members.get(id);
+  const card =
+    member?.kind === "leaf" && member.verifier === "place"
+      ? graph.cards.get(member.externalId as CardId)
+      : undefined;
+  if (card === undefined) return null;
+  // The Member keeps the name from joining. People know the one of the card, if they see it.
+  const name = sees(cardTarget(card.id)) ? showValue(cardTitle(card)) : "this machine";
+  return line.change(`Whoever can run commands on ${name} gets this access too.`);
+}
 
 /** What each person of the share gets. The approver must hold it, as for a requested Wire. */
 export const shareGrant = (share: Share): WireGrant => ({
@@ -89,6 +114,13 @@ export function shareProblem(graph: Graph, share: Share, now: number): string | 
     const member = "memberId" in who ? graph.members.get(who.memberId) : undefined;
     if (member?.kind === "leaf" && isRestrictedVerifier(member.verifier))
       return `${member.id} takes no new Wire.`;
+    // The Member of a removed machine stays, and so do those of its agents. Nobody can act as them.
+    if (
+      member?.kind === "leaf" &&
+      member.verifier === "place" &&
+      !graph.cards.has(member.externalId.split("/")[0] as CardId)
+    )
+      return "A machine in this share is no longer here.";
     if (member !== undefined) {
       const signedIn = signedInWireProblem(graph, { ...shareGrant(share), who: member.id });
       if (signedIn !== null) return signedIn;
@@ -141,7 +173,7 @@ const targetName = (graph: Graph, share: Share) =>
     : cardTitle(graph.cards.get(share.targetId) ?? { id: share.targetId, name: "" });
 
 /** What the approver reads. The addresses stand whole, and the warnings come from the full map. */
-export function shareEffects(graph: Graph, share: Share) {
+export function shareEffects(graph: Graph, share: Share, sees: Sees) {
   const views = recipientViews(graph, share);
   const labels = views.map((view) => showValue(view.address ?? view.name));
   const what = [
@@ -178,6 +210,8 @@ export function shareEffects(graph: Graph, share: Share) {
       lines.push(line.open(`${label} includes Everyone. Anyone on the internet receives this access.`));
     if (graph.members.get(id)?.kind !== "leaf")
       lines.push(line.change(`${label} has ${leaves.size} members now. Later members get this access too.`));
+    const machine = machineLine(graph, id, sees);
+    if (machine !== null) lines.push(machine);
   }
   lines.push(line.change("Approval permits this share once."));
   return { headline, lines, gained: share.who.map(() => ({ endsAt: share.endsAt })) };

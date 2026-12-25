@@ -74,6 +74,16 @@ To keep a person after their shares end, an owner makes them a full Member. They
 kitshn op member.set '{"memberId":"dana-id","kind":"leaf","name":"Dana","verifier":"person","externalId":"dana@example.com","guest":false}'
 ```
 
+## Share with a machine
+
+A machine can use a Card itself, for example a Card that its scripts call. Name it with `machine:` and its name or Card ID (`kitshn ls --kind machine`), as many as you want:
+
+```sh
+kitshn access grant models machine:attic machine:cellar --level use --permanent
+```
+
+**Whoever can run commands on the machine gets this access too.** The request says so for each machine. An agent on the machine is somebody else and gets nothing by it. To check the access first without asking, use `kitshn ready wire.set models machine:attic --level use --permanent`.
+
 ## Put a new version on a Card
 
 Open the Site or file Card and use **New version**. Choose a file or a folder, or drop it there. Then select **Publish new version**. A new version holds exactly the files that you choose. Files that you leave out go offline. The address and the access stay.

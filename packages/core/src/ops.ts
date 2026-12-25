@@ -46,6 +46,7 @@ import {
   PLACE_MESH_MODES,
   isCapabilityKey,
   parseCardIcon,
+  isRecord,
 } from "./card.ts";
 import { CapabilityConfig } from "./capability-config.ts";
 import { endText, isAddress, isTimeZone, SHARE_MAX } from "./guest.ts";
@@ -151,22 +152,12 @@ export const RecipientSchema = Schema.Union([
   }),
 ]);
 export type Recipient = typeof RecipientSchema.Type;
+/** A share also names a machine by its card. That means the Member of the machine itself, never an agent on it. */
+const ShareRecipientSchema = Schema.Union([...RecipientSchema.members, Schema.Struct({ machine: CardId })]);
 
 const { who: _, ...sharedFields } = wireFields;
 const shareFields = {
   ...sharedFields,
-  who: Schema.Array(RecipientSchema)
-    .check(Schema.isMinLength(1), Schema.isMaxLength(SHARE_MAX), Schema.isUnique())
-    .check(
-      Schema.makeFilter((who: readonly Recipient[]) =>
-        who.every(
-          (each) =>
-            !("create" in each) || (each.create.verifier === "person" && isAddress(each.create.externalId)),
-        )
-          ? undefined
-          : "create takes a person and one email address",
-      ),
-    ),
   /** The IANA zone that the caller meant `endsAt` in, so that the approver and the answer show the same date. */
   timeZone: Schema.optionalKey(
     Schema.String.check(
@@ -175,6 +166,25 @@ const shareFields = {
     ),
   ),
 };
+const shareWith = <Who extends Schema.Top>(who: Who) =>
+  Schema.Union([
+    Schema.Struct({ targetKind: Schema.Literal("room"), targetId: RoomId, ...shareFields, who }),
+    Schema.Struct({ targetKind: Schema.Literal("card"), targetId: CardId, ...shareFields, who }),
+  ]);
+/** A share as kitshn judges and keeps it: each machine is its Member by then. */
+export const NamedShareSchema = shareWith(Schema.Array(RecipientSchema));
+const shareWho = Schema.Array(ShareRecipientSchema)
+  .check(Schema.isMinLength(1), Schema.isMaxLength(SHARE_MAX), Schema.isUnique())
+  .check(
+    Schema.makeFilter((who: readonly (typeof ShareRecipientSchema.Type)[]) =>
+      who.every(
+        (each) =>
+          !("create" in each) || (each.create.verifier === "person" && isAddress(each.create.externalId)),
+      )
+        ? undefined
+        : "create takes a person and one email address",
+    ),
+  );
 
 /**
  * A Wire that the approver of a first deploy (`deploy.ensure_card`) puts on the new card: for an existing Member, or for
@@ -278,7 +288,7 @@ const IN_EFFECTS =
 const OPENS_UPLOADS = always(
   parts(
     (
-      who: string | readonly Recipient[],
+      who: string | readonly (typeof ShareRecipientSchema.Type)[],
       { targetKind, targetId, level, ops, needsPasskey, asks }: Omit<Wire, "id" | "who" | "endsAt">,
       names,
     ) =>
@@ -786,10 +796,7 @@ export const kernelOps = {
     after: ({ endsAt }) => ({ undo: "history", access: endsAt === null ? "forever" : { until: endsAt } }),
   }),
   "wire.share": defineOp({
-    input: Schema.Union([
-      Schema.Struct({ targetKind: Schema.Literal("room"), targetId: RoomId, ...shareFields }),
-      Schema.Struct({ targetKind: Schema.Literal("card"), targetId: CardId, ...shareFields }),
-    ]),
+    input: shareWith(shareWho),
     output: Schema.Struct({
       changeId: ChangeId,
       wires: Schema.Array(
@@ -811,7 +818,7 @@ export const kernelOps = {
       link: Schema.String,
     }),
     description:
-      'Share a Room or card with one or more people in one change and one approval. who names each by memberId, or by create {verifier: person, externalId: email address} for an address that has no Member: that creates a guest, who holds only what is shared with them and leaves with their last share. Creating needs control on the top Room; without it, the Ask goes to somebody who has it. Send each returned invitation yourself. The same share again writes nothing: it names the Wires that exist, and changeId is "0" when nothing changed.',
+      'Share a Room or card with one or more people in one change and one approval. who names each by memberId, a machine by {machine: <its card ID>}, which gives access to whoever can run commands on it, or a person by create {verifier: person, externalId: email address} for an address that has no Member: that creates a guest, who holds only what is shared with them and leaves with their last share. Creating needs control on the top Room; without it, the Ask goes to somebody who has it. Send each returned invitation yourself. The same share again writes nothing: it names the Wires that exist, and changeId is "0" when nothing changed.',
     ask: {
       text: "share the {targetKind} {targetId} with {people}: {level}, ops {ops}, asks {asks}, passkey {needsPasskey}, {end}",
     },
@@ -1095,7 +1102,16 @@ export type RouteOpName = (typeof routeOpNames)[number];
 export const isOpName = (name: string): name is OpName => Object.hasOwn(kernelOps, name);
 
 /** Decodes the input of a kernel op. Throws a `SchemaError` on input that does not match. */
+/** A schema drops the keys that it does not know, so an entry with two recipients would silently mean one of them. */
+function checkRecipients(input: unknown) {
+  const who = isRecord(input) && Array.isArray(input["who"]) ? (input["who"] as unknown[]) : [];
+  for (const each of who)
+    if (isRecord(each) && ["memberId", "machine", "create"].filter((kind) => kind in each).length > 1)
+      throw new Error("Name each recipient in one way: memberId, machine or create.");
+}
+
 export function decodeOpInput<K extends OpName>(name: K, input: unknown): OpInput<K> {
+  if (name === "wire.share") checkRecipients(input);
   const schema: Schema.Decoder<OpInput<K>> = kernelOps[name].input;
   return Schema.decodeUnknownSync(schema)(
     input,
@@ -1124,7 +1140,15 @@ export function kernelAskContext<K extends OpName>(name: K, input: OpInput<K>): 
     const share = input as OpInput<"wire.share">;
     return {
       people: share.who
-        .map((each) => showValue("memberId" in each ? each.memberId : each.create.externalId.toLowerCase()))
+        .map((each) =>
+          showValue(
+            "memberId" in each
+              ? each.memberId
+              : "machine" in each
+                ? each.machine
+                : each.create.externalId.toLowerCase(),
+          ),
+        )
         .join(", "),
       end: endText(share.endsAt, share.timeZone),
     };

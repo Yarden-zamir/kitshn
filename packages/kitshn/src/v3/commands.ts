@@ -613,7 +613,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     args: ["card"],
     usage: [
       "access <card> [--json]",
-      "access grant <card> <address|member>... --level <level> (--until <time> | --permanent) [flags]",
+      "access grant <card> <address|member|machine:name>... --level <level> (--until <time> | --permanent) [flags]",
       "access edit <wire-id> [flags]",
       "access revoke <wire-id> [--preview] [--json]",
     ],
@@ -623,7 +623,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         // A card and up to `SHARE_MAX` people.
         arity: [2, 21],
         args: ["card", "member"],
-        about: "share a Card with people by email address, or with a Member by ID",
+        about: "share a Card with people by email address, a machine as machine:<name>, or a Member by ID",
       },
       { name: "edit", arity: 1, args: ["wire"], about: "change at least one condition on an existing Wire" },
       { name: "revoke", arity: 1, args: ["wire"], about: "remove one Wire by its exact ID" },

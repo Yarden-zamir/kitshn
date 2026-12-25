@@ -83,6 +83,7 @@ import {
   callerLeaves,
   canUsePasskey,
   cardTarget,
+  machineLeaf,
   checkK105,
   covers,
   parseWireRequirements,
@@ -308,6 +309,8 @@ import { previewWire } from "./wire-preview.ts";
 import { READ_MAP, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
 import { FilesData, siteHostnames } from "../plugins/files.ts";
 import { sha256Hex } from "./parity.ts";
+import { identitySnapshot } from "../db/identity-store.ts";
+import { policyMap } from "../sharing/map.ts";
 import { claimedHostnames, configHostnames } from "./hosts.ts";
 import {
   CapabilityError,
@@ -719,7 +722,9 @@ export class AskPendingSignal {
 }
 
 type Storage = Pick<DurableObjectStorage, "sql" | "transactionSync">;
-type AnyCall = { [K in OpName]: { readonly op: K; readonly input: OpInput<K> } }[OpName];
+type DecodedCall = { [K in OpName]: { readonly op: K; readonly input: OpInput<K> } }[OpName];
+type AnyCall =
+  Exclude<DecodedCall, { readonly op: "wire.share" }> | { readonly op: "wire.share"; readonly input: Share };
 
 /** An expected refusal. Thrown inside the op transaction, it also rolls the transaction back. */
 export class OpFailure extends Error {
@@ -1090,14 +1095,35 @@ async function dispatch(
   }
 }
 
-function decode(name: string, rawInput: unknown): AnyCall {
+function decode(name: string, rawInput: unknown): DecodedCall {
   if (!isOpName(name)) throw new OpFailure("not-found", `No op ${name}.`);
   try {
     // The cast pairs `op` with the input type of the same name, which TypeScript cannot follow.
-    return { op: name, input: decodeOpInput(name, rawInput) } as AnyCall;
+    return { op: name, input: decodeOpInput(name, rawInput) } as DecodedCall;
   } catch (error) {
     throw new OpFailure("invalid", error instanceof Error ? error.message : String(error));
   }
+}
+
+/**
+ * The Member of the machine itself, for a caller whose map shows its card. One that it does not show answers as one that
+ * does not exist.
+ */
+export function machineMember(
+  sql: SqlStorage,
+  graph: Graph,
+  caller: MemberId,
+  cardId: CardId,
+  now: number,
+): MemberId {
+  const card = graph.cards.get(cardId);
+  // Also one that they see only through a share with several approvals.
+  const shown = policyMap(identitySnapshot(sql), caller, now).visible.cards;
+  if (card === undefined || !shown.some(({ id }) => id === cardId))
+    throw new OpFailure("not-found", `No card ${cardId}.`);
+  const member = machineLeaf(graph, card);
+  if (member === null) throw invalid(`${cardTitle(card)} is no machine.`);
+  return member;
 }
 
 async function run(
@@ -1116,7 +1142,11 @@ async function run(
       ? rawInput
       : null;
   const decoded = decode(name, reviewed ? reviewed["input"] : rawInput);
-  const call = decoded.op === "wire.share" ? { ...decoded, input: normalShare(decoded.input) } : decoded;
+  // Before the text and the binding of an Ask, so an approval is for this machine and not for whatever has its card later.
+  const machine = (cardId: CardId) =>
+    machineMember(storage.sql, loadGraph(storage.sql), caller.memberId, cardId, now);
+  const call =
+    decoded.op === "wire.share" ? { ...decoded, input: normalShare(decoded.input, machine) } : decoded;
   const image = call.op === "card.stage_icon" ? iconBytes(call.input) : null;
   if (call.op === "card.stage_icon" && image === null)
     throw invalid("Send a base64 PNG, JPEG or WebP image up to 100 KB that matches contentType.");
@@ -2012,7 +2042,7 @@ export function gate(
     gained?: Proposal["gained"] | null;
     wire?: string;
     requestedWire?: OpInput<"wire.set">;
-    share?: OpInput<"wire.share">;
+    share?: Share;
     wireChange?: OpInput<"wire.set">;
     memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
     /** K-1780: the call that an approval of a new Ask starts (exec.ts). */
@@ -2985,7 +3015,7 @@ export function refusal(
   verdict: Refuse,
   name: string,
   now: number,
-  share?: OpInput<"wire.share">,
+  share?: Share,
 ): OpFailure {
   if (verdict.reason !== "missing")
     return refused({
@@ -3020,7 +3050,7 @@ function checkApprover(graph: Graph, asks: MemberId | null) {
   if (problem !== null) throw invalid(problem);
 }
 
-export function checkShare(graph: Graph, share: OpInput<"wire.share">, now: number) {
+export function checkShare(graph: Graph, share: Share, now: number) {
   const problem = shareProblem(graph, share, now);
   if (problem !== null) throw invalid(problem);
 }
@@ -3125,7 +3155,7 @@ export interface Describing {
   gained?: Proposal["gained"] | null;
   wire?: string;
   requestedWire?: OpInput<"wire.set">;
-  share?: OpInput<"wire.share">;
+  share?: Share;
   wireChange?: OpInput<"wire.set">;
   subjects?: readonly string[];
   memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
@@ -3223,6 +3253,7 @@ export function describeAsk(
           now,
           ask.wireChange,
           next && plain ? namedGraph(next, plain, graph) : next,
+          allSee(graph, readers, now),
         ));
   const lines = [
     ...(ask.lead ?? []),

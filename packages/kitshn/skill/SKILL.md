@@ -59,7 +59,8 @@ kitshn access grant <card> dana@example.com --level view --until friday --json
 - Take the level and the end from the request. If it names no end, ask, or choose a short one and say so. Use `--permanent` only when the person asked for access with no end.
 - Exit 3 means that one approval covers the person and the access. Share the Ask link and the full address with the approver. After `retryExact`, repeat the command with the `--until <time>` that it printed. With `--wait-for-approval <seconds>` the same command finishes by itself.
 - When the reply is lost, repeat the command with the `--until <time>` that it printed. The same share again changes nothing and gives the same invitation. A guest approves no request of others, so never name one as `--approver`.
-- Nobody gets a message from kitshn. Hand `people[].invitation` and `until` to the person who asked you, so that they can send it.
+- A machine goes by `machine:<name>` instead.
+- kitshn sends no message. Hand `people[].invitation` and `until` to the person who asked you.
 
 ## Use a secret
 
