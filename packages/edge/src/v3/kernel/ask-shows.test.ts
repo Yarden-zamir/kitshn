@@ -282,6 +282,7 @@ describe("the page of a request", () => {
         "values.set.value",
         "wire.set.who",
         "wire.share.who[].create.externalId",
+        "wire.share.who[].machine",
         "wire.share.who[].memberId",
       ]
     `);

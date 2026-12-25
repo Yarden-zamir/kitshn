@@ -107,6 +107,14 @@ function callEffect(snapshot: RoomsSnapshot, call: Call, newId: string): RoomsSn
       const wires = who.map((recipient, index): Wire => {
         const id = `${newId}-${index}` as WireId;
         if ("memberId" in recipient) return { ...fields, id, who: recipient.memberId };
+        // Only a command names a machine by its card. The map names the Member.
+        if ("machine" in recipient) {
+          const machine = graph.members.find(
+            (each) =>
+              each.kind === "leaf" && each.verifier === "place" && each.externalId === recipient.machine,
+          );
+          return { ...fields, id, who: machine?.id ?? (recipient.machine as string as MemberId) };
+        }
         const externalId = normalAddress(recipient.create.externalId);
         const known = personAt(graph.members, externalId);
         if (known !== null) return { ...fields, id, who: known };

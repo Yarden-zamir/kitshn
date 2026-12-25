@@ -348,7 +348,7 @@ kitshn stats my-app-prod --window 24h
 
 ~~~text
 kitshn access <card> [--json]
-kitshn access grant <card> <address|member>... --level <level> (--until <time> | --permanent) [flags]
+kitshn access grant <card> <address|member|machine:name>... --level <level> (--until <time> | --permanent) [flags]
 kitshn access edit <wire-id> [flags]
 kitshn access revoke <wire-id> [--preview] [--json]
 ~~~
@@ -357,7 +357,7 @@ kitshn access revoke <wire-id> [--preview] [--json]
 
 **Daemon only**  `--as-machine`
 
-- `grant` — share a Card with people by email address, or with a Member by ID
+- `grant` — share a Card with people by email address, a machine as machine:<name>, or a Member by ID
 - `edit` — change at least one condition on an existing Wire
 - `revoke` — remove one Wire by its exact ID
 

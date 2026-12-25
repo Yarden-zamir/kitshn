@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { localTimeZone, REQUEST_HEADER, SHARE_MAX, UNSEEN_RECIPIENT } from "@kitshn/core/client";
 import { decodeOpInput } from "@kitshn/core";
 import { runCli } from "./cli.ts";
+import { parseAccess } from "./access.ts";
 import { COMMAND_SPECS } from "./commands.ts";
 import { endTime } from "./until.ts";
 
@@ -95,7 +96,8 @@ const ok = (data: unknown) => ({ ok: true, data });
 const asked = { ok: false, askId: "ask-1" };
 const reads = [catalog, ok(state)];
 
-async function cli(args: string, replies: unknown[]) {
+const attic = { id: "box-1", name: "Attic", look: "place" };
+async function cli(args: string, replies: unknown[], allowUnusedReplies = false) {
   const out: string[] = [],
     err: string[] = [];
   const calls: { path: string; body: Record<string, unknown>; requestId: string | undefined }[] = [];
@@ -116,7 +118,7 @@ async function cli(args: string, replies: unknown[]) {
       return Response.json(reply ?? { ok: false, error: { code: "unexpected", message: "extra call" } });
     },
   });
-  expect(replies).toHaveLength(0);
+  if (!allowUnusedReplies) expect(replies).toHaveLength(0);
   const made = calls.filter((call) => call.path === "/op/wire.share");
   const shares = made.map((call) => call.body);
   return {
@@ -341,4 +343,93 @@ describe("access grant with an address", () => {
     )!;
     expect(grant.arity).toEqual([2, 1 + SHARE_MAX]);
   });
+});
+
+describe("access grant for machines", () => {
+  const withMachine = [catalog, ok({ ...state, cards: [...state.cards, attic] })];
+
+  it("names each machine by its card, also a single one, and says what that means", async () => {
+    const wires = [
+      { ...shared.wires[0], memberId: "leaf-1", address: null, created: false, invitation: null },
+    ];
+    const r = await cli("menu machine:Attic --level use --permanent", [
+      ...withMachine,
+      ok({ ...shared, wires }),
+    ]);
+    expect(r.code).toBe(0);
+    expect(r.shares).toMatchObject([{ targetId: "menu", who: [{ machine: "box-1" }], level: "use" }]);
+    expect(() => decodeOpInput("wire.share", r.shares[0])).not.toThrow();
+    expect(r.text).toContain("Attic (box-1). Whoever can run commands on it gets this access too.");
+    expect(r.text).not.toContain("leaf-1");
+  });
+
+  it("sends nothing for a machine that the caller does not see", async () => {
+    const r = await cli("menu machine:cellar --level use --permanent", [...withMachine]);
+    expect(r.code).not.toBe(0);
+    expect(r.shares).toEqual([]);
+  });
+});
+
+describe("machine recipient boundaries", () => {
+  it.each(["--level wrong --permanent", "--level use"])("rejects %s before any call", async (flags) => {
+    const result = await cli("menu machine:Attic " + flags, []);
+    expect([result.code, result.paths]).toEqual([2, []]);
+  });
+
+  it("does not submit a partial share for an unknown second machine", async () => {
+    const result = await cli("menu machine:Attic machine:unknown --level use --permanent", [
+      catalog,
+      ok({ ...state, cards: [...state.cards, attic] }),
+    ]);
+    expect(result.code).not.toBe(0);
+    expect(result.shares).toEqual([]);
+  });
+
+  it("refuses equal names, and an ID still chooses just that machine", async () => {
+    const seen = ok({ ...state, cards: [...state.cards, attic, { ...attic, id: "box-2" }] });
+    const flags = " --level use --permanent";
+    const ambiguous = await cli("menu machine:Attic" + flags, [catalog, seen]);
+    expect(ambiguous.shares).toEqual([]);
+    expect(ambiguous.error).toContain("2 cards");
+    const exact = await cli("menu machine:box-2" + flags, [catalog, seen, asked]);
+    expect(exact.shares).toMatchObject([{ who: [{ machine: "box-2" }], level: "use", endsAt: null }]);
+  });
+
+  it("keeps all conditions in one request and does not retry a refused subset", async () => {
+    const seen = ok({ ...state, cards: [...state.cards, attic, { ...attic, id: "box-2", name: "Den" }] });
+    const result = await cli("menu machine:Attic machine:Den --level use --op exec.run --permanent", [
+      catalog,
+      seen,
+      { ok: false, error: { code: "refused", message: "refused" } },
+    ]);
+    expect(result.code).not.toBe(0);
+    expect(result.shares).toMatchObject([
+      {
+        who: [{ machine: "box-1" }, { machine: "box-2" }],
+        level: "use",
+        ops: ["exec.run"],
+        endsAt: null,
+      },
+    ]);
+  });
+});
+
+it("never substitutes a group for a machine with an empty name", async () => {
+  const members = [...state.members, { id: "group", kind: "set", name: "Machine" }];
+  const seen = ok({ ...state, cards: [...state.cards, attic], members });
+  const result = await cli(
+    "menu machine:Attic machine: --level use --permanent",
+    [catalog, seen, asked],
+    true,
+  );
+  expect(result.code).not.toBe(0);
+  expect(result.shares).toEqual([]);
+});
+
+it.each(["machine:", "machine:%20", "MACHINE:"])("refuses %s before any call", async (word) => {
+  const argv = `menu ${word} --level use --permanent`.split(" ").map((each) => each.replace("%20", " "));
+  expect(() => parseAccess(["grant", ...argv.slice(0, 2)], { level: "use", permanent: true })).toThrow(
+    "Name the machine",
+  );
+  if (!word.includes("%")) expect((await cli(argv.join(" "), [])).paths).toEqual([]);
 });

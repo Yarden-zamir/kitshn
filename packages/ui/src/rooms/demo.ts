@@ -672,10 +672,10 @@ function outputOf(call: Call, newId: string, changeId: ChangeId, paused: boolean
       const link = "https://kitshn.example.com/";
       const wires = who.map((each, index) => {
         const wireId = `${newId}-${index}` as WireId;
-        if ("memberId" in each)
+        if (!("create" in each))
           return {
             wireId,
-            memberId: each.memberId,
+            memberId: "memberId" in each ? each.memberId : (each.machine as string as MemberId),
             address: null,
             created: false,
             existing: false,
