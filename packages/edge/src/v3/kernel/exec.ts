@@ -936,6 +936,7 @@ function planOf(
           runsOnApproval: null,
           session: null,
           check: () => {},
+          ...(op === "jobs.stop" ? { found: () => stopSays(graph, job) } : {}),
           write: () => {
             if (op === "jobs.stop") stopRun(plugins, job.id, now);
           },
@@ -1834,22 +1835,24 @@ function sessionPlan(input: SessionInput): Plan {
   };
 }
 
+/** Whose work somebody wants to stop, and what stays. A Job that ended is no question for anybody. */
+function stopSays(graph: Graph, job: store.Job): Found {
+  if (!ACTIVE_JOB_STATES.some((state) => state === job.state))
+    throw invalid("This Job is over already, so there is nothing to stop.");
+  return {
+    says: [
+      said`Stops the Job: ${job.summary ?? job.kind}`,
+      said`${nameOf(graph, job.caller)} started it on ${utcTime(job.createdAt)}.`,
+    ].map(({ text }) => line.decides(text)),
+    lost: "It does not go on from there. What it did until then stays.",
+  };
+}
+
 /**
  * K-638: the user of an `exec.ssh` call. kitshn signs only for the OS user of the daemon, the default when the call
  * names none. It refuses root. The daemon user's own OS privileges still apply. It runs before the rule and again before
  * the write; a key that kitshn cannot sign fails before any row.
  */
-/** Whose work somebody wants to stop, and what it does. A Job that ended is no question for anybody. */
-function stopSays(graph: Graph, job: store.Job): Found {
-  const active = ACTIVE_JOB_STATES.some((state) => state === job.state);
-  const what = said`The Job: ${job.summary ?? job.kind}`;
-  const whose = said`${nameOf(graph, job.caller)} started it on ${utcTime(job.createdAt)}.`;
-  return {
-    says: active ? [what, whose].map(({ text }) => line.decides(text)) : [],
-    lost: "What it did so far stays, and what it did not finish stays undone.",
-  };
-}
-
 function sshUser(runtime: ExecRuntime, placeId: CardId, input: ExecOpInput<"exec.ssh">): string {
   if (runtime.sshCertificate === null)
     throw new OpFailure("refused", "This kitshn has no SSH CA: set the Worker secret KITSHN_STORES_KEY.");

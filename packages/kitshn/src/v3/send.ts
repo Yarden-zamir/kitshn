@@ -34,7 +34,15 @@ import { fail } from "../cli-error.ts";
 import { EXIT, callData, dataOf, isRecord, safeText, usage, type CliIo } from "./common.ts";
 import { dropTtlOf } from "./syntax.ts";
 export { dropTtlOf } from "./syntax.ts";
-import { grantOf, machineOf, openSession, sessionRoute, stderrOf, type Remote } from "./remote.ts";
+import {
+  callApproved,
+  grantOf,
+  machineOf,
+  openSession,
+  sessionRoute,
+  stderrOf,
+  type Remote,
+} from "./remote.ts";
 import { pumpJob, sessionKey } from "./session.ts";
 
 /** A file at least this large prints a progress line at each tenth. */

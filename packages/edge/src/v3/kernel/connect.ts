@@ -661,6 +661,27 @@ function namedAddresses(name: string, rawInput: unknown): readonly string[] | "i
   // The daemon reads only the list, which may give up the last address.
   return hostname === undefined ? (hostnames ?? null) : "invalid";
 }
+/** What a request with several approvals says about these, and why some of them ask nobody. */
+const FOUND = {
+  [BEAM_OP]: (input: unknown): Found => {
+    // Without it, the approvals would also count for another file with this name.
+    if (!isRecord(input) || typeof input["sha256"] !== "string")
+      throw new PluginError(
+        "invalid",
+        "Name the SHA-256 of the file, so that the approvals are for this file.",
+      );
+    return {
+      says: [
+        line.decides("It goes into the inbox folder of the machine. Nothing opens it there."),
+        line.decides("kitshn does not see what is in the file."),
+      ],
+    };
+  },
+  "localhost.stop": (): Found => ({
+    says: [line.decides("Nobody reaches the port at its address any more. The program behind it goes on.")],
+  }),
+} as const;
+
 const decodePublish = Schema.decodeUnknownOption(machineOps["service.publish"].input, {
   onExcessProperty: "error",
 });
@@ -2532,7 +2553,7 @@ export class ConnectBridge {
       ...(spec.lowersAccess === true && !plugin.external ? { lowersAccess: true } : {}),
       ...(spec.ask === undefined ? {} : { ask: spec.ask }),
       ...(!plugin.external && Object.hasOwn(FOUND, name)
-        ? { several: { find: () => FOUND[name as keyof typeof FOUND](rawInput) } }
+        ? { several: { find: async () => FOUND[name as keyof typeof FOUND](rawInput) } }
         : {}),
       passesOn: sent,
       // What a plugin of kitshn does is known here. An outside plugin cannot make its own op look harmless.

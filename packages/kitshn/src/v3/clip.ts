@@ -7,7 +7,7 @@ import { CliError, errorText, fail } from "../cli-error.ts";
 import { EXIT, isRecord, nameWithId, usage, type CliIo } from "./common.ts";
 import { ttlSecondsOf } from "./syntax.ts";
 export { ttlSecondsOf } from "./syntax.ts";
-import { machineOf, type Remote } from "./remote.ts";
+import { machineOf, readApproved, type Remote } from "./remote.ts";
 
 /** The bounds of the Worker (`CLIPBOARD_*` of plugins/clipboard.ts), checked here too so a refusal comes early. */
 export const MAX_CLIP_BYTES = 262_144;
