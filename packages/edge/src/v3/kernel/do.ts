@@ -80,6 +80,7 @@ import {
   cardHostnames,
   isIncluded,
   machinePlace,
+  opWords,
   type MemberId,
   type Outcome,
   type Requirement,
@@ -337,7 +338,7 @@ import {
   type ProxyTokenView,
 } from "../plugins/proxy.ts";
 import { removeCapability, setCapability, writeDeployedCapability } from "./capability-hooks.ts";
-import { capabilityRulesFrom } from "./plugin-capabilities.ts";
+import { builtInServes, capabilityRulesFrom } from "./plugin-capabilities.ts";
 import { nextReceiptSweep, sweepReceipts, tracks } from "./commands.ts";
 import { captureCapabilitySync, failCapabilitySync, settleCapabilitySync } from "./capability-sync.ts";
 import { accountsCardProblem, accountsPlugin } from "../plugins/accounts.ts";
@@ -3682,6 +3683,32 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
+   * Why an op of a machine is not there: the machine is offline, or it does not offer it. Only for who sees the card:
+   * anybody else gets the answer of an op that nobody knows, and does not learn that the card exists.
+   */
+  private saysWhyMissing(caller: Caller, name: string, input: unknown, outcome: OpOutcome): OpOutcome {
+    const { result } = outcome;
+    if (result.ok || !("error" in result) || result.error.message !== `No op ${name}.`) return outcome;
+    const { sql } = this.ctx.storage;
+    const cardId = isRecord(input) ? input["cardId"] : null;
+    const card = typeof cardId === "string" ? loadGraph(sql).cards.get(cardId as CardId) : undefined;
+    const placeId = card && machinePlace(card);
+    if (!card || !placeId || !builtInServes(name, card)) return outcome;
+    const { cards } = policyMap(identitySnapshot(sql), caller.memberId, Date.now()).visible;
+    if (!cards.some(({ id }) => id === card.id)) return outcome;
+    const place = cards.find(({ id }) => id === placeId);
+    const machine = place ? cardTitle(place) : "The machine of " + cardTitle(card);
+    const what = `${opWords(name)[0]} ${cardTitle(card)}`;
+    const error = this.machineStatus(placeId).online
+      ? {
+          code: "not-found" as const,
+          message: `${machine} is online, but it does not offer ${name}. Its kitshn may be older than this one.`,
+        }
+      : { code: "offline" as const, message: `${machine} is offline, so kitshn cannot ${what} now.` };
+    return { ...outcome, result: { ok: false, error } };
+  }
+
+  /**
    * The registry of one call: the edge plugins, or the machine op that a connected daemon serves for the target card.
    * An edge plugin or a kernel op of the same name always wins. In a namespace of an edge plugin (`site`: an Active
    * Site on the edge, a site on a machine), only a built-in plugin of the daemon serves the ops that the edge has not.
@@ -6533,7 +6560,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const bridge = this.bridge();
     const registry = this.registryFor(name, input, caller);
     let recipeCapabilityDropped = false;
-    const outcome = await runOp(this.ctx.storage, caller, name, input, Date.now(), {
+    const ran = await runOp(this.ctx.storage, caller, name, input, Date.now(), {
       askKey,
       requestId,
       ...(identityRequest ? { identityRequest } : {}),
@@ -6585,6 +6612,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         this.validateCardHostname(host, managed, retainedSite, edge),
       capabilityRules: capabilityRulesFrom(bridge?.allReports() ?? []),
     });
+    const outcome = this.saysWhyMissing(caller, name, input, ran);
     if (name === "machine.join" && outcome.result.ok) {
       const { placeId, cutOff } = input as OpInput<"machine.join">;
       if (placeId !== undefined && cutOff === true) {
