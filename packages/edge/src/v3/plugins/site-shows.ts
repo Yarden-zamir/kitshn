@@ -242,6 +242,7 @@ const ops: Kind<OpButtonConfig> = {
         (words) => said`Works only while ${words} may do it too`,
       ),
     ],
+    approval: [],
   },
 };
 
@@ -585,7 +586,7 @@ export const siteFeatures = parts((active: ActiveConfig | undefined, input: unkn
 /** A hook or webhook once more, as whoever set it up wrote it. */
 export const hookAgain = parts((key: string | undefined, input: unknown, names) => {
   if (key === undefined) return [];
-  const { hooks: all = {}, inbound: calls = {} } = names.features(targetOf(input));
+  const { hooks: all = {}, inbound: calls = {}, ops: buttons = {} } = names.features(targetOf(input));
   const [kind, name = ""] = key.split(":");
   const [hook, webhook] = [
     kind === "hook" ? all[name] : undefined,
@@ -596,7 +597,8 @@ export const hookAgain = parts((key: string | undefined, input: unknown, names) 
     : webhook
       ? inbound.line(name, webhook, names)
       : said`Nothing of the app has this name: ${key}`;
-  return [deciding(said`Starts this once more`), deciding(what)];
+  const button = kind === "button" ? buttons[name] : undefined;
+  return [deciding(said`Starts this once more`), deciding(button ? ops.line(name, button, names) : what)];
 });
 
 const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>

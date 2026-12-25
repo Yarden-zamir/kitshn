@@ -43,7 +43,11 @@ export interface ActiveSiteAutomationProps {
 type RecordKey = "hooks" | "ops" | "inbound" | "crons";
 type Entry<K extends RecordKey> = NonNullable<ActiveConfig[K]>[string];
 
-const WORKS = { runs: "Works", over: "It takes no calls." };
+const WORKS = {
+  hook: { runs: "Works", over: "It takes no calls." },
+  webhook: { runs: "Works", over: "It takes no calls." },
+  button: { runs: "Works", over: "Nobody can press it." },
+};
 
 export function ActiveSiteAutomation({
   card,
@@ -55,7 +59,7 @@ export function ActiveSiteAutomation({
 }: ActiveSiteAutomationProps) {
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
-  const entries = [...Object.values(config.hooks ?? {}), ...Object.values(config.inbound ?? {})];
+  const entries = [config.hooks, config.inbound, config.ops].flatMap((all) => Object.values(all ?? {}));
   const rests = entries.some(({ approval }) => approval !== undefined);
   // The time of the last End is in no config, so the End itself loads again.
   const approvals = useLoad(
@@ -69,7 +73,7 @@ export function ActiveSiteAutomation({
     setBusy(false);
     approvals.reload();
   };
-  const standing = (kind: "hook" | "webhook") => (name: string) => {
+  const standing = (kind: "hook" | "webhook" | "button") => (name: string) => {
     const key = `${kind}:${name}`;
     const approval = views?.get(key);
     if (!approval) return null;
@@ -78,12 +82,12 @@ export function ActiveSiteAutomation({
         approval={approval}
         graph={graph}
         busy={busy}
-        words={WORKS}
+        words={WORKS[kind]}
         onEnd={() =>
           void send(
             "card.look_end",
             { cardId: card.id, request: approval.request, action: key },
-            { done: `${name} takes no calls any more.`, asked: "" },
+            { done: `${name} does not work any more.`, asked: "" },
           )
         }
         onAgain={() =>
@@ -123,9 +127,9 @@ export function ActiveSiteAutomation({
         Saving signs every hook, op button and inbound webhook with your own access: they keep working while
         you hold it. One that rests on approvals keeps them until somebody changes it.
       </p>
-      <Blocked load={approvals} what="who approved the hooks" />
+      <Blocked load={approvals} what="who approved them" />
       {approvals.state.status === "failed" && !approvals.locked && !approvals.asks && (
-        <p className="muted">Who approved the hooks is hidden: {approvals.state.message}</p>
+        <p className="muted">Who approved them is hidden: {approvals.state.message}</p>
       )}
       {outcome !== null && <OutcomeNote outcome={outcome} />}
       <ConfigSection<HookConfig, HookForm>
@@ -150,6 +154,7 @@ export function ActiveSiteAutomation({
         entries={config.ops}
         editable={editable}
         route={(name) => `/_kitshn/op/${name}`}
+        below={standing("button")}
         summary={(button) => `${button.op} on ${title(button.cardId)} · needs ${button.level ?? "use"}`}
         toForm={opForm}
         fromForm={opOf}

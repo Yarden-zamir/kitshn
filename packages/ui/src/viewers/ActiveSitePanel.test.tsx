@@ -430,7 +430,7 @@ it("shows who approved a hook, and ends or starts it by its name", async () => {
     request: "r1",
     action: "hook:contact",
   });
-  expect(await screen.findByText("contact takes no calls any more.")).toBeTruthy();
+  expect(await screen.findByText("contact does not work any more.")).toBeTruthy();
   op.mockResolvedValue({ ok: false, askId: "a1" } as never);
   await userEvent.click(within(list).getByRole("button", { name: "Ask again" }));
   expect(op).toHaveBeenLastCalledWith("site.configure", { cardId: SITE, again: "hook:mail" });

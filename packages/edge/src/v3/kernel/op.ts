@@ -278,7 +278,7 @@ import { SSH_SIGN_OP, sshsigNamespace } from "../../../../kitshn/src/ssh-agent.t
 import { keepApprovals } from "./ask-keep.ts";
 import type { DeployRequests } from "./operation-requests.ts";
 import { lookEnds, openLooks } from "./looks.ts";
-import { endStanding, standingBy } from "./standing.ts";
+import { endStanding, holdsNeed, standingBy, type Approved } from "./standing.ts";
 import type { Page } from "./service-page.ts";
 import { provedLately } from "../identity/proof.ts";
 import { methods } from "../requests/evidence.ts";
@@ -440,6 +440,8 @@ export interface Caller {
   readonly plugin: PluginCaller | null;
   /** An op button of an Active Site (`/_kitshn/op/<name>`): the call may reach only this card (`siteButtonRefusal`). */
   readonly siteButton?: SiteButtonScope;
+  /** What several people approved for that button, and whether they stand by it now. null: kitshn cannot tell. */
+  readonly buttonApproved?: () => Approved | null;
   readonly siteAction?: { action: import("./site-actions.ts").SiteAction; approval: string | null };
   /**
    * The delivery of an `op` handler that makes this call (K-2106): a Job that it starts and an event that it publishes
@@ -475,6 +477,16 @@ export function siteButtonRefusal(
   if (requirements === null || requirements.length === 0) return refuse;
   if (requirements.some((need) => need.targetKind !== "card" || need.targetId !== scope.cardId))
     return refuse;
+  const approved = caller.buttonApproved?.();
+  if (approved === null)
+    return new OpFailure("offline", "kitshn cannot check this button now. Try again in a moment.");
+  if (approved) {
+    const own = (need: Requirement) => holdsNeed(graph, scope.grantedBy, need, approved.needs, now);
+    // A visitor reads this, so it names nothing.
+    return approved.stands && requirements.every(own)
+      ? null
+      : new OpFailure("refused", "This button does not work any more. Ask somebody who runs this app.");
+  }
   // No passkey and no Ask for the configurer: no session of theirs proves one now (as `grantUses` for hooks).
   const grantor = evaluateRule(graph, { caller: scope.grantedBy, passkey: false, requirements }, now);
   return grantor.verdict === "run"

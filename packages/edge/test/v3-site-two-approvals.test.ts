@@ -13527,3 +13527,114 @@ describe("the hooks and webhooks of a Site on the approvals of several people", 
     for (const { rowsRead } of covered) expect(rowsRead).toBeLessThanOrEqual(36);
   });
 });
+
+describe("the buttons of a Site on the approvals of several people", () => {
+  const cardId = "site";
+  const kv = { cardId: "panel", op: "site.kv_set", fixedInput: { key: "lamp" }, allowInputKeys: ["value"] };
+  const act = { cardId: "app", op: "action.restart" };
+  const active = { ops: { lamp: kv, restart: act } };
+  const ready = async (f: Fixture) => {
+    const capabilities = { workload: { driver: "site" }, data: { kv: true } } as never;
+    putCard(f.sql, card("panel", { roomId: "garden", capabilities }));
+    const restart = { title: "Restart", level: "use", run: ["restart"], grantedBy: "owner" };
+    const workload = { driver: "compose", hostname: "app.example.com" };
+    const all = { workload, actions: { restart } } as never;
+    putCard(f.sql, card("app", { roomId: "garden", placeId: "box", capabilities: all }));
+    f.changed();
+  };
+  const set = (f: Fixture, config: object = active) =>
+    f.op("bot", "site.configure", { cardId, active: config });
+  const passed = async (f: Fixture, send: () => Promise<Answer>) => {
+    const asked = await send();
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await both(f, asked.askId);
+    const done = await send();
+    expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+    return asked.askId!;
+  };
+  const press = (f: Fixture, who = "jo", given: object = { value: "on" }, button = "lamp") =>
+    f.site().siteOp(cardId, button, { leafId: who as MemberId, passkey: false }, given as never);
+  const OVER = {
+    status: "error",
+    code: "refused",
+    message: "This button does not work any more. Ask somebody who runs this app.",
+  };
+
+  scenario("people approve a button once, and each press needs the right of who presses", async (f) => {
+    await ready(f);
+    const asked = await set(f);
+    const page = (await f.view("jo", asked.askId!))!.effects.join("\n");
+    expect(page).toContain(
+      'Whoever is signed in, may use the app and may do the same without it can press the button "lamp". It runs site.kv_set on panel.',
+    );
+    expect(page).toContain("It runs the Action restart of app.");
+    expect(page).toContain('The page can press "lamp" by itself, for such a person who has the app open.');
+    expect(page).toContain("Each press runs as the person who presses it.");
+    expect(page).not.toContain("when a call comes");
+    await both(f, asked.askId);
+    expect(await set(f)).toMatchObject({ ok: true });
+    expect(await press(f)).toMatchObject({ status: "ok" });
+    expect(await press(f, "owner")).toMatchObject({ status: "ok" });
+    // The Action got as far as its machine, which is not there.
+    const started = await press(f, "jo", {}, "restart");
+    expect(started).toMatchObject({ status: "error", code: expect.not.stringMatching("refused") });
+    // Somebody without the right, somebody whose own share asks for approvals, and a visitor.
+    for (const who of ["kim", "bot", "everyone"])
+      expect(await press(f, who), who).toMatchObject({ status: "error" });
+    expect(f.requests()).toHaveLength(1);
+  });
+
+  scenario("it ends by itself, with a lost share, and an error ends nothing", async (f) => {
+    await ready(f);
+    const request = await passed(f, () => set(f));
+    const end = { cardId, request, action: "button:lamp" };
+    expect(await f.op("owner", "card.look_end", end)).toMatchObject({ ok: true });
+    expect(await press(f)).toMatchObject(OVER);
+    const views = async () => (await f.op("owner", "site.approvals", { cardId })).data.approvals;
+    expect(await views()).toMatchObject([
+      { name: "button:lamp", approval: { ended: { why: "end" } } },
+      { name: "button:restart", approval: { ended: null } },
+    ]);
+    await passed(f, () => f.op("bot", "site.configure", { cardId, again: "button:lamp" }));
+    expect(await press(f)).toMatchObject({ status: "ok" });
+    const real = ProductionKitshnV3.prototype as unknown as { deployRequests(any?: "any"): object | null };
+    const orig = real.deployRequests;
+    const broken = vi.spyOn(real, "deployRequests").mockImplementation(function (this: typeof real, any) {
+      const requests = orig.call(this, any);
+      const holds = () => {
+        throw new Error("Exceeded allowed rows read");
+      };
+      return requests && { ...requests, holds };
+    });
+    expect(await press(f)).toMatchObject({ status: "error", code: "offline" });
+    broken.mockRestore();
+    expect(await press(f)).toMatchObject({ status: "ok" });
+    f.unshare();
+    expect(await press(f)).toMatchObject(OVER);
+  });
+
+  scenario("the approvals give the named operation on its card and nothing else", async (f) => {
+    await ready(f);
+    await passed(f, () => set(f));
+    const stored = () => loadGraph(f.sql).cards.get(cardId as never)!.capabilities.data!;
+    const tamper = (button: object) =>
+      f.sql.exec(
+        "UPDATE card_capabilities SET config=json_set(config,'$.ops.lamp',json(?)) WHERE card_id=? AND capability='data'",
+        JSON.stringify({ ...(stored().config as any).ops.lamp, ...button }),
+        cardId,
+      );
+    for (const other of [{ op: "site.kv_delete" }, { cardId: "site" }]) {
+      tamper(other);
+      expect((await press(f)).status, JSON.stringify(other)).toBe("error");
+      tamper(kv);
+      expect(await press(f)).toMatchObject({ status: "ok" });
+    }
+  });
+
+  scenario("a button of somebody who holds it alone rests on no approvals", async (f) => {
+    await ready(f);
+    expect(await f.op("owner", "site.configure", { cardId, active })).toMatchObject({ ok: true });
+    expect((await f.op("owner", "site.approvals", { cardId })).data).toEqual({ approvals: [] });
+    expect(await press(f)).toMatchObject({ status: "ok" });
+  });
+});

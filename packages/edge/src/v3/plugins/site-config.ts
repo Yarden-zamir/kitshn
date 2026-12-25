@@ -17,7 +17,14 @@ import {
   inboundStore,
   type ActiveConfig,
 } from "@kitshn/core/active-site";
-import { entryCovers, hookName, siteEntries, webhookName, type SiteEntry } from "../kernel/site-standing.ts";
+import {
+  buttonName,
+  entryCovers,
+  hookName,
+  siteEntries,
+  webhookName,
+  type SiteEntry,
+} from "../kernel/site-standing.ts";
 import { PluginError, type CardReader, type Need } from "./contract.ts";
 /**
  * What configuring needs besides `control` on the site: `use` on every card that a hook calls and on the card of every
@@ -134,7 +141,9 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
       const kept = again === key ? null : keptOf(old, entry);
       if (kept) return kept;
       const now = Date.now();
-      const lacks = entry.needs.filter((need) => !entryCovers(graph(), memberId, [need], now));
+      const lacks = (entry.needs(graph()) ?? []).filter(
+        (need) => !entryCovers(graph(), memberId, [need], now),
+      );
       if (lacks.length === 0) return { grantedBy: memberId };
       rests?.set(key, lacks);
       if (request === undefined && !rests) refuse(lacks[0]!);
@@ -148,7 +157,11 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
           "not-found",
           `The op button ${name} acts on ${button.cardId}, which does not exist.`,
         );
-      ops[name] = again === undefined ? { ...button, grantedBy: memberId } : button;
+      const key = buttonName(name);
+      const { approval: _sent, ...own } = button;
+      // Without approvals each press checks whoever set it up, as before.
+      ops[name] =
+        again !== undefined && again !== key ? button : { ...own, ...grantOf(key, () => undefined) };
     }
     const inbound: Record<string, NonNullable<ActiveConfig["inbound"]>[string]> = {};
     for (const [name, each] of Object.entries(active.inbound ?? {})) {

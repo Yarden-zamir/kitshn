@@ -1,8 +1,11 @@
-// The hooks and webhooks of a Site that rest on the approvals of several people (`approval`), as Actions do
+// The hooks, webhooks and buttons of a Site that rest on the approvals of several people (`approval`), as Actions do
 // (standing.ts): approved once, checked again at each call, and each of them ends by itself.
 import {
+  actionOp,
   addressText,
+  OPERATION_LEVELS,
   canonicalJson,
+  capabilityConfig,
   cardTarget,
   line,
   said,
@@ -25,22 +28,27 @@ import {
   type ActiveConfig,
   type HookConfig,
   type InboundConfig,
+  type OpButtonConfig,
   type SecretRef,
 } from "@kitshn/core/active-site";
+import { isHttpAction, type RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
+import { httpActionGrants } from "./http-action.ts";
 import { approvedFor, holdsNeed, type Approved, type StandingNeeds } from "./standing.ts";
 
+type Config = HookConfig | InboundConfig | OpButtonConfig;
 export interface SiteEntry {
-  readonly kind: "hook" | "webhook";
+  readonly kind: "hook" | "webhook" | "button";
   readonly name: string;
-  readonly config: HookConfig | InboundConfig;
-  /** What each of its calls needs. */
-  readonly needs: readonly Requirement[];
+  readonly config: Config;
+  /** What each of its calls needs. null: only the call says it, so nobody can approve it before. */
+  readonly needs: (graph: Graph) => readonly Requirement[] | null;
   /** Another value is another hook. A schedule that calls it counts too: it says when, and with what data. */
   readonly same: string;
 }
 /** Its name among what runs on a request. No Action has a colon in its name. */
 export const hookName = (name: string) => `hook:${name}`;
 export const webhookName = (name: string) => `webhook:${name}`;
+export const buttonName = (name: string) => `button:${name}`;
 
 export const secretNeed = ({ storeId, key }: SecretRef): Requirement => ({
   ...cardTarget(storeId as CardId),
@@ -60,23 +68,55 @@ const webhookNeeds = (webhook: InboundConfig): Requirement[] => {
   const store = inboundStore(webhook);
   return store === null ? [] : [secretNeed(store)];
 };
+/** The Action that a button starts, or null when it starts another operation. undefined: the visitor names it. */
+function actionIn({ op, fixedInput }: OpButtonConfig): string | null | undefined {
+  if (!op.startsWith("action.")) return null;
+  if (op !== "action.run") return op.slice("action.".length);
+  const named = fixedInput?.["action"];
+  return typeof named === "string" ? named : undefined;
+}
+/** The operation on its one card, and nothing else. A press that needs more is refused (`siteButtonRefusal`). */
+function buttonNeeds(graph: Graph, button: OpButtonConfig): readonly Requirement[] | null {
+  const target = cardTarget(button.cardId as CardId);
+  const name = actionIn(button);
+  if (name === null) {
+    const level = OPERATION_LEVELS[button.op];
+    return level === undefined ? null : [{ ...target, level, op: button.op }];
+  }
+  const card = graph.cards.get(button.cardId as CardId);
+  // `actionsOf` of exec.ts would close a circle of imports.
+  const all = ((card && capabilityConfig(card, "actions")) ?? {}) as Readonly<Record<string, RecipeAction>>;
+  const action = name !== undefined && Object.hasOwn(all, name) ? all[name] : undefined;
+  if (action === undefined) return null;
+  return [
+    { ...target, level: action.level, op: actionOp(name!) },
+    ...(isHttpAction(action) ? httpActionGrants(card!.id, action) : []),
+  ];
+}
 const cronsOf = (active: ActiveConfig, hook: string) =>
   Object.values(active.crons ?? {}).filter((cron) => cron.hook === hook);
 
-/** The hooks and webhooks of a Site, by their name among what runs by itself. */
+/** The hooks, webhooks and buttons of a Site, by their name among what runs by itself. */
 export function siteEntries(active: ActiveConfig | null): ReadonlyMap<string, SiteEntry> {
-  const own = ({ grantedBy: _by, approval: _request, ...rest }: HookConfig | InboundConfig) => rest;
+  const own = ({ grantedBy: _by, approval: _request, ...rest }: Config) => rest;
   return new Map<string, SiteEntry>([
     ...Object.entries(active?.hooks ?? {}).map(([name, config]) => {
       const starts = cronsOf(active!, name).map((cron) => canonicalJson(cron));
       const same = canonicalJson([own(config), starts.sort()]);
-      return [hookName(name), { kind: "hook", name, config, needs: hookNeeds(config), same }] as const;
+      return [hookName(name), { kind: "hook", name, config, needs: () => hookNeeds(config), same }] as const;
     }),
     ...Object.entries(active?.inbound ?? {}).map(([name, config]) => {
       const same = canonicalJson(own(config));
       return [
         webhookName(name),
-        { kind: "webhook", name, config, needs: webhookNeeds(config), same },
+        { kind: "webhook", name, config, needs: () => webhookNeeds(config), same },
+      ] as const;
+    }),
+    ...Object.entries(active?.ops ?? {}).map(([name, config]) => {
+      const needs = (graph: Graph) => buttonNeeds(graph, config);
+      return [
+        buttonName(name),
+        { kind: "button", name, config, needs, same: canonicalJson(own(config)) },
       ] as const;
     }),
   ]);
@@ -84,7 +124,7 @@ export function siteEntries(active: ActiveConfig | null): ReadonlyMap<string, Si
 
 /** The config as a kitshn from before knows it. */
 export function withoutApprovals(active: ActiveConfig): ActiveConfig {
-  const strip = <E extends HookConfig | InboundConfig>(all: Readonly<Record<string, E>>) =>
+  const strip = <E extends Config>(all: Readonly<Record<string, E>>) =>
     Object.fromEntries(
       Object.entries(all).map(([name, { approval: _request, ...rest }]) => [name, rest]),
     ) as Record<string, E>;
@@ -92,6 +132,7 @@ export function withoutApprovals(active: ActiveConfig): ActiveConfig {
     ...active,
     ...(active.hooks && { hooks: strip(active.hooks) }),
     ...(active.inbound && { inbound: strip(active.inbound) }),
+    ...(active.ops && { ops: strip(active.ops) }),
   };
 }
 
@@ -100,10 +141,11 @@ const NONE: ReadonlySet<string> = new Set();
 export function entryCovers(
   graph: Graph,
   grantedBy: string | undefined,
-  needs: readonly Requirement[],
+  needs: readonly Requirement[] | null,
   now: number,
   approved = NONE,
 ): boolean {
+  if (needs === null) return false;
   const caller = grantedBy as MemberId | undefined;
   if (caller === undefined || graph.members.get(caller)?.kind !== "leaf") return false;
   return needs.every(
@@ -119,7 +161,9 @@ export function entryRuns(
   now: number,
 ): boolean {
   const approved = config.approval === undefined ? null : approvedFor(sql, config.approval, key);
-  return approved?.stands !== false && entryCovers(graph, config.grantedBy, needs, now, approved?.needs);
+  return (
+    approved?.stands !== false && entryCovers(graph, config.grantedBy, needs(graph), now, approved?.needs)
+  );
 }
 
 const resting = (graph: Graph) =>
@@ -147,9 +191,9 @@ export const approvedHooks = (sql: SqlStorage, graph: Graph, now: number): Reado
     ),
   );
 /** What the approvals of a write cover from now on. */
-export const standingEntries = (active: ActiveConfig, request: string): StandingNeeds[] =>
+export const standingEntries = (graph: Graph, active: ActiveConfig, request: string): StandingNeeds[] =>
   [...siteEntries(active)].flatMap(([name, { config, needs }]) =>
-    config.approval === request ? [{ name, needs }] : [],
+    config.approval === request ? [{ name, needs: needs(graph) ?? [] }] : [],
   );
 /** What one call may use. null: kitshn cannot tell now. */
 export type EntryApproval = (approval: string, key: string) => Approved | null;
@@ -167,12 +211,9 @@ export const entryApproval =
   };
 
 const ENDS = {
-  one: line.detail(
-    "It ends with End, with a change of it, with a Pause, or when a share that it rests on changes or ends, also one of somebody who approved it. A call that waits then is not sent any more.",
-  ),
-  more: line.detail(
-    "Each of them has its own End, and a change of one ends only that one. All of them end with a Pause, or when a share that one of them rests on changes or ends, also one of somebody who approved it. A call that waits then is not sent any more.",
-  ),
+  one: "It ends with End, with a change of it, with a Pause, or when a share that it rests on changes or ends, also one of somebody who approved it.",
+  more: "Each of them has its own End, and a change of one ends only that one. All of them end with a Pause, or when a share that one of them rests on changes or ends, also one of somebody who approved it.",
+  waits: " A call that waits then is not sent any more.",
 };
 const keyOf = ({ key, storeId }: SecretRef, names: AskNames) =>
   said`the key ${key} of ${names.card(storeId)}`;
@@ -248,6 +289,34 @@ function webhookLines(
     ),
   ];
 }
+function buttonLines(
+  { name, config }: SiteEntry & { readonly config: OpButtonConfig },
+  names: AskNames,
+): AskLine[] {
+  const { op, cardId, level = "use" } = config;
+  const card = names.card(cardId);
+  const action = actionIn(config);
+  const who = level === "control" ? said`controls the app` : said`may use the app`;
+  const what = action ? said`the Action ${action} of ${card}` : said`${op} on ${card}`;
+  return [
+    line.decides(
+      said`Whoever is signed in, ${who} and may do the same without it can press the button "${name}". It runs ${what}.`
+        .text,
+    ),
+    line.differs(
+      said`The page can press "${name}" by itself, for such a person who has the app open. Whoever deploys the app can change that.`
+        .text,
+    ),
+    ...(action
+      ? [
+          line.differs(
+            said`Whoever controls ${card} can change what the Action ${action} does, and nobody is asked again.`
+              .text,
+          ),
+        ]
+      : []),
+  ];
+}
 /** What the page says before anything else: where data goes, and who can start it. */
 export function entryLines(
   card: Card,
@@ -259,20 +328,37 @@ export function entryLines(
   const each = resting.flatMap((entry) =>
     entry.kind === "hook"
       ? hookLines(entry as SiteEntry & { config: HookConfig }, active, card.id, names)
-      : webhookLines(entry as SiteEntry & { config: InboundConfig }, card.id, names),
+      : entry.kind === "button"
+        ? buttonLines(entry as SiteEntry & { config: OpButtonConfig }, names)
+        : webhookLines(entry as SiteEntry & { config: InboundConfig }, card.id, names),
   );
+  const presses = resting.some(({ kind }) => kind === "button");
+  const calls = resting.some(({ kind }) => kind !== "button");
   const decides = each.filter(({ kind }) => kind === "decides");
   const rest = each.filter(({ kind }) => kind !== "decides");
   return [
     ...decides,
-    line.decides(
-      said`This works on your approvals, as ${who}. Nobody is asked again when a call comes.`.text,
-    ),
+    ...(calls
+      ? [
+          line.decides(
+            said`This works on your approvals, as ${who}. Nobody is asked again when a call comes.`.text,
+          ),
+        ]
+      : []),
+    ...(presses
+      ? [
+          line.decides(
+            "Each press runs as the person who presses it. Nobody is asked again about the button.",
+          ),
+        ]
+      : []),
     ...rest,
     ...(names.uses(card.id)
       ? []
       : [line.differs("Who may open and use the app can change later, also to everybody on the internet.")]),
-    line.final("Nothing takes back what a call sent or wrote."),
-    resting.length === 1 ? ENDS.one : ENDS.more,
+    line.final(
+      `Nothing takes back what ${calls ? `a call sent or wrote${presses ? ", or what a press did" : ""}` : "a press did"}.`,
+    ),
+    line.detail((resting.length === 1 ? ENDS.one : ENDS.more) + (calls ? ENDS.waits : "")),
   ];
 }

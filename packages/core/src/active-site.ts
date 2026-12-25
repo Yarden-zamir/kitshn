@@ -732,6 +732,8 @@ export const OpButtonConfigSchema = Schema.Struct({
   level: Schema.optionalKey(Schema.Literals(["use", "control"])),
   /** The Member who configured the button: `site.configure` writes the caller here and ignores any input value. */
   grantedBy: Schema.optionalKey(Schema.String),
+  /** As for a hook. */
+  approval: Schema.optionalKey(Schema.String),
 }).check(Schema.makeFilter((button) => opButtonProblem(button) ?? undefined, { expected: "an op button" }));
 export type OpButtonConfig = typeof OpButtonConfigSchema.Type;
 
