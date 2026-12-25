@@ -18,6 +18,9 @@ import { targetName, wants, type AskView } from "./model.ts";
 
 type Command = NonNullable<RequestView["command"]>;
 
+/** The block of what nobody can take back. */
+export const FINAL = "Cannot be undone";
+
 /** A block that Approve waits for: it never folds away, and the screen says so when it does not fit. */
 export interface Must {
   readonly title: string;
@@ -79,7 +82,7 @@ export function warningsOf(decision: AskDecision): Must[] {
   const unread = decision.lines.filter(isUnread).map(({ text }) => text);
   return [
     { title: "Read this first", icon: "warn", tone: "warning", lines: unread },
-    { title: "Cannot be undone", icon: "warn", tone: "coral", lines: final },
+    { title: FINAL, icon: "warn", tone: "coral", lines: final },
     isOpen(linesOf(decision, "public")),
   ];
 }

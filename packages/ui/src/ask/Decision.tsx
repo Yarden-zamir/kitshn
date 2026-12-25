@@ -7,7 +7,7 @@ import { cx } from "../primitives/cx.ts";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { Portrait } from "../primitives/Portrait.tsx";
 import { Tag } from "../primitives/Tag.tsx";
-import { WHOLE, merged, type Must } from "./consequences.ts";
+import { FINAL, WHOLE, merged, type Must } from "./consequences.ts";
 import "./decision.css";
 
 /** Buttons that just appeared rest this long, so the second of two quick taps never lands on something new. */
@@ -165,6 +165,13 @@ function useReading(body: RefObject<HTMLElement | null>, musts: readonly Must[])
   }, [all.join()]);
   return {
     unread: all.some((id) => !seen.has(id)),
+    unreadFinal: musts
+      .filter(({ title }) => title === FINAL)
+      .flatMap((must) =>
+        must.lines.filter((line, index) =>
+          piecesOf(must, line).some((piece, at) => !seen.has(pieceId(must, index, at, piece))),
+        ),
+      ).length,
     measured,
     readOn: () =>
       targets()
@@ -195,7 +202,7 @@ export function Decision(props: DecisionProps) {
   const heading = useRef<HTMLHeadingElement>(null);
   const result = useRef<HTMLDivElement>(null);
   const [detailsOpen, setDetailsOpen] = useState(Boolean(blocked));
-  const { unread, measured, readOn } = useReading(body, musts);
+  const { unread, unreadFinal, measured, readOn } = useReading(body, musts);
   const showUnread = unread && measured && !cannotApprove;
 
   const offer = outcome?.key ?? "decide";
@@ -218,9 +225,6 @@ export function Decision(props: DecisionProps) {
   const actions = cannotApprove ? props.actions.filter((action) => !action.needsReading) : props.actions;
   // It stays after your own approval, while the request waits for the others.
   const shared = progress && progress.total > 1 ? progress : null;
-  const lines = musts
-    .filter((must) => must.tone === "coral")
-    .reduce((sum, must) => sum + must.lines.length, 0);
   return (
     <section className="decision" aria-label="Request">
       <div
@@ -339,8 +343,8 @@ export function Decision(props: DecisionProps) {
             {showUnread && (
               <div className="decision-unread" role="note">
                 <span>
-                  {lines > 1
-                    ? `${lines} lines that you cannot take back do not fit here. Read them all to approve.`
+                  {unreadFinal > 1
+                    ? `${unreadFinal} lines that you cannot take back do not fit here. Read them all to approve.`
                     : "This does not fit here. Read it all to approve."}
                 </span>
                 <Button size="sm" onClick={readOn}>

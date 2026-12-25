@@ -373,7 +373,7 @@ describe("ApprovalCard", () => {
     it("holds Approve, not Deny, until each line that cannot be undone was on screen", async () => {
       screenOf.shows = (target) => target.textContent === "Delete one";
       const onAnswer = renderCard(final());
-      await waitFor(() => expect(note()).toBeTruthy());
+      await waitFor(() => expect(note()?.textContent).toMatch(/^2 lines that you cannot take back/));
       expect(approveButton()).toHaveProperty("disabled", true);
       expect(screen.getByRole("button", { name: "Deny" })).toHaveProperty("disabled", false);
       // A jump to the end skips the line in the middle, so it does not count as read.
@@ -388,8 +388,8 @@ describe("ApprovalCard", () => {
       press("Read on");
       expect(into).toHaveBeenCalledExactlyOnceWith("Delete two");
       scroll("Delete two");
-      // The lower edge of the box is still hidden, so it seems to go on.
-      expect(note()).toBeTruthy();
+      // The lower edge of the box is still hidden, so it seems to go on. It names no line that was read already.
+      expect(note()!.textContent).toBe("This does not fit here. Read it all to approve.");
       scroll("");
       expect(note()).toBeNull();
       // Approve takes the place of nothing, but it rests as any new button does.
