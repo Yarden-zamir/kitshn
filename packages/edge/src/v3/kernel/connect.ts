@@ -108,7 +108,6 @@ import {
   type WaitingUpdate,
   type WorkerMessage,
 } from "../../../../daemon/src/v3/protocol.ts";
-import { ipBucket } from "@kitshn/core/active-site";
 import { connectText, newChallenge, verifyForHosts } from "@kitshn/core/machine";
 import { captureCapabilitySync, settleCapabilitySync, type CapabilityDispatch } from "./capability-sync.ts";
 import { sampleSql, storageKey } from "../db/cost.ts";
@@ -505,8 +504,6 @@ interface Attachment {
   readonly mesh?: PlaceMeshMode;
   /** Where the machine takes direct Sessions. Only `invite` tells it, together with a Pass. */
   readonly local?: LocalDoorAt | null;
-  /** The public addresses of the machine (`ipBucket`), at most one of each family. */
-  readonly publicAt?: readonly string[];
   readonly uidCheck?: UidCheckMode;
   readonly composeGuard?: boolean;
   readonly plugins: readonly PluginReport[];
@@ -614,8 +611,6 @@ const AnswerMessage = Schema.Struct({
   protocol: Schema.optionalKey(Schema.String),
 });
 const decodeAnswer = Schema.decodeUnknownOption(AnswerMessage);
-
-const sameFamily = (a: string, b: string) => a.includes(":") === b.includes(":");
 
 const parse = (text: string): unknown => {
   try {
@@ -864,21 +859,21 @@ export class ConnectBridge {
     };
   }
 
-  /** Whether a caller at the public address `ip` gets a direct route to the machine, or why not. */
-  localRoute(place: Card, ip: string | null): LocalRouteState {
+  /**
+   * Whether a caller with a Pass gets a direct route to the machine, or why not. Only the caller knows whether both are in
+   * one network: a VPN gives either of them another public address, and one can come over IPv4 and the other over IPv6.
+   */
+  localRoute(place: Card): LocalRouteState {
     if (localNetworkOf(place) === "off") return "off";
     const attachment = this.socketOf(place.id)?.attachment;
-    if (!attachment?.local) return speaksLocalNetwork(attachment?.protocol ?? "") ? "none" : "old";
-    const from = ipBucket(ip);
-    const known = attachment.publicAt ?? [];
-    if (ip !== null && known.includes(from)) return "ready";
-    return known.some((at) => sameFamily(at, from)) ? "elsewhere" : "families";
+    if (attachment?.local) return "ready";
+    return speaksLocalNetwork(attachment?.protocol ?? "") ? "none" : "old";
   }
 
   /** Tells the machine that one caller comes over its local network, and answers where. Null: this one cannot. */
-  invite(place: Card, ip: string | null): LocalRoute | null {
+  invite(place: Card): LocalRoute | null {
     const found = this.socketOf(place.id);
-    if (!found?.attachment.local || this.localRoute(place, ip) !== "ready") return null;
+    if (!found?.attachment.local || this.localRoute(place) !== "ready") return null;
     const name = `${crypto.randomUUID().replaceAll("-", "")}.local.invalid`;
     send(found.socket, { type: "local-expect", name });
     return { ...found.attachment.local, name };
@@ -1039,19 +1034,11 @@ export class ConnectBridge {
         { ok: false, error: { code: "refused", message: "This service token belongs to no place." } },
         { status: 403 },
       );
-    const from = ipBucket(request.headers.get("cf-connecting-ip"));
-    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
-      // A daemon asks once over IPv4 and once over IPv6, so a caller of either family finds it.
-      const found = this.socketOf(place.placeId);
-      if (found !== null) {
-        const others = (found.attachment.publicAt ?? []).filter((at) => !sameFamily(at, from));
-        keep(found.socket, { ...found.attachment, publicAt: [...others, from] });
-      }
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
       return Response.json(
         { ok: false, error: { code: "invalid", message: "Expected a WebSocket." } },
         { status: 426 },
       );
-    }
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
     this.ctx.acceptWebSocket(server, [DAEMON_TAG, placeTag(place.placeId)]);
     const challenge = newChallenge();
@@ -1060,7 +1047,6 @@ export class ConnectBridge {
       challenge,
       phase: place.key === null ? "keyless" : "challenged",
       version: null,
-      publicAt: [from],
       plugins: [],
       updateSent: false,
     };

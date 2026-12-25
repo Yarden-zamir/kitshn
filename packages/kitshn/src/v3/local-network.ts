@@ -22,8 +22,7 @@ export const localAddresses = (interfaces?: ReturnType<typeof networkInterfaces>
 const bits = (address: string) => address.split(".").reduce((sum, part) => sum * 256 + Number(part), 0);
 
 /**
- * Whether `address` lies in the network of a real interface of this computer. The same public address does not prove
- * that: behind a company VPN or in another Wi-Fi of the building, a private address can belong to a stranger's machine.
+ * Whether `address` lies in the network of a real interface of this computer. Nothing else decides whom it dials: behind a company VPN or in another Wi-Fi of the building, a private address can belong to a stranger's machine.
  */
 export const onOwnNetwork = (address: string, interfaces?: ReturnType<typeof networkInterfaces>): boolean =>
   PRIVATE.test(address) &&

@@ -145,7 +145,7 @@ Each new staged copy clears inactive partials older than 24 hours and keeps at m
 
 Copies, commands, terminals, `kitshn ssh` and deploys go straight to a machine on the same network. Nobody sets anything up. `kitshn cp` says at the end `directly on your local network`. When the direct route does not answer or breaks, the tunnel takes over. The rights are the same on both.
 
-- **Why does it use the tunnel?** `kitshn connection box` names most reasons, such as another public address, a machine without its update, or one side on IPv4 and the other on IPv6. When it says `maybe shared`, both have the same public address. That does not prove one network: behind a company VPN, or in two Wi-Fis of one building, they stay apart. The last line of `kitshn cp` says which way it really took.
+- **Why does it use the tunnel?** `kitshn connection box` names a machine without its update, or one that is switched off. Else both must be in the same Wi-Fi or Ethernet. A VPN on one of them changes nothing about that, unless it closes the local network. The last line of `kitshn cp` says which way it really took.
 - **It never knocks on other networks:** kitshn dials a local address only if it lies in the network of your own Wi-Fi or Ethernet, never one behind a VPN.
 - **Questions of macOS:** the machine may ask once whether kitshn may take incoming connections. A tool that starts kitshn for you can be asked for the local network. Without an answer, the tunnel does the work.
 - **Who can reach it:** kitshn tells the local addresses only to a caller who gets a Pass for the machine at that moment. The machine opens a port only for that caller, and closes it once the caller is in.

@@ -6422,18 +6422,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const { result } = outcome;
     if (bridge === null || !result.ok || !isRecord(result.data)) return outcome;
     const { data } = result;
-    const ip = request.headers.get("cf-connecting-ip");
     const place = (id: unknown) => loadGraph(this.ctx.storage.sql).cards.get(id as CardId);
     if (data["kind"] === "session") {
       if (!request.headers.has(LOCAL_ROUTE_HEADER)) return outcome;
       const card = place(data["placeId"]);
-      const local = card && bridge.invite(card, ip);
+      const local = card && bridge.invite(card);
       return local ? { ...outcome, result: { ok: true, data: { ...data, local } } } : outcome;
     }
     if (name !== "state.read" || !Array.isArray(data["places"])) return outcome;
     const places = (data["places"] as (typeof MachineInfo.Type)[]).map((machine) => {
       const card = machine.checkAllowed ? place(machine.placeId) : null;
-      return card ? { ...machine, localRoute: bridge.localRoute(card, ip) } : machine;
+      return card ? { ...machine, localRoute: bridge.localRoute(card) } : machine;
     });
     return { ...outcome, result: { ok: true, data: { ...data, places } } };
   }

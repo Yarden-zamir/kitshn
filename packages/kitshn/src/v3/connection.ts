@@ -72,14 +72,11 @@ async function check(remote: Remote, route: SessionRoute, scope: RouteScope): Pr
 const localText: Readonly<Record<LocalRouteState, string>> = {
   // The WebSocket of Node takes no certificate (session.ts).
   ready: process.versions.bun
-    ? "maybe shared: this computer and the machine have the same public address. kitshn cp says at its end which way it took"
-    : "maybe shared, but only the installed kitshn goes straight to a machine, not the one from npm",
+    ? "used if this computer is in the same Wi-Fi or Ethernet as the machine. kitshn cp says at its end which way it took"
+    : "possible, but only the installed kitshn goes straight to a machine, not the one from npm",
   off: "switched off for this machine",
   old: "not used until this machine has its update",
   none: "not used, because this machine names no local address or switched it off itself",
-  elsewhere: "not shared: kitshn sees this computer and the machine at different public addresses",
-  families:
-    "unknown: kitshn sees one of the two over IPv4 and the other over IPv6, so it cannot tell whether they share one",
 };
 
 export async function connection(remote: Remote, name: string, json: boolean) {
