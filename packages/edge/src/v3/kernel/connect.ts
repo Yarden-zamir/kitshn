@@ -58,6 +58,7 @@ import {
   capabilityKeys,
   machinePlace,
   linksOf,
+  cardHostnames,
   workloadDriver,
   localNetworkOf,
   placeMesh,
@@ -248,6 +249,8 @@ export interface ConnectConfig {
   readonly extraZones?: readonly string[];
   /** Hostnames that the Worker serves itself besides `hosts`, so no daemon exposure can claim them. */
   readonly reservedHosts?: readonly string[];
+  /** The name of this Worker at Cloudflare. Missing: no machine reaches a Site at Cloudflare. */
+  readonly edgeScript?: string;
 }
 
 /** Capability 5: the `plugin_kv` kind of the plugin states of machines. The scope key is `<placeId>/<plugin>`. */
@@ -866,6 +869,14 @@ export class ConnectBridge {
           }),
         );
       });
+  }
+
+  /** Whether Cloudflare confirmed that an address leads to this Worker (`routedScripts`). */
+  private leadsHere(sql: SqlStorage): (host: string) => boolean {
+    const { edgeScript } = this.config;
+    if (edgeScript === undefined) return () => false;
+    const scripts = routedScripts(sql);
+    return (host) => scripts.get(host) === edgeScript;
   }
 
   /** The hosts of kitshn itself, in lowercase: no daemon exposure and no address of the direct path may name one. */
@@ -2115,6 +2126,7 @@ export class ConnectBridge {
       reserved: this.reservedHosts(),
       claimed: claimsOf(graph, exposures),
       adminHost,
+      leadsHere: this.leadsHere(sql),
     };
     const hosts = new Map<CardId, string[]>();
     // A `lan` card gets no tunnel host: the shared machine's tunnel gate never serves it.
@@ -3190,19 +3202,50 @@ function readAccessRows(sql: SqlStorage) {
     .toArray();
 }
 
-const accessByStorage = new WeakMap<SqlStorage, { epoch: string; rows: ReturnType<typeof readAccessRows> }>();
-
 // Only reuse the local rows. Re-evaluate the graph, provider evidence and deadlines on every build.
 // All cf_objects writes, including a change to an unrelated app with a duplicate AUD, rotate policy_epoch.
-function accessRows(sql: SqlStorage) {
-  const key = storageKey(sql);
-  const epoch = store.getMeta(sql, "policy_epoch");
-  const cached = accessByStorage.get(key);
-  if (cached && epoch === cached.epoch) return cached.rows;
-  const rows = readAccessRows(sql);
-  if (epoch !== null) accessByStorage.set(key, { epoch, rows });
-  return rows;
+function perPolicyEpoch<T>(read: (sql: SqlStorage) => T) {
+  const kept = new WeakMap<SqlStorage, { epoch: string; value: T }>();
+  return (sql: SqlStorage): T => {
+    const key = storageKey(sql);
+    const epoch = store.getMeta(sql, "policy_epoch");
+    const cached = kept.get(key);
+    if (cached && epoch === cached.epoch) return cached.value;
+    const value = read(sql);
+    if (epoch !== null) kept.set(key, { epoch, value });
+    return value;
+  };
 }
+
+const accessRows = perPolicyEpoch(readAccessRows);
+
+/**
+ * The Worker that Cloudflare confirmed to answer at each address. A machine sends its token to a Site only where that is
+ * kitshn, so neither a name in a card nor a DNS record of somebody else can point the token at another server. The
+ * reconciler writes a route before its record, and only a record with the proxy on, in the zone of the route, leads to
+ * it. An object that Cloudflare does not have any more (`gone`) proves nothing. A page Worker needs no record.
+ */
+const routedScripts = perPolicyEpoch((sql): ReadonlyMap<string, string> => {
+  const rows = sql
+    .exec<{ kind: string; host: string; script: string | null; zone: string | null; proxied: number | null }>(
+      `SELECT kind, lower(key) AS host,
+         json_extract(applied, CASE kind WHEN 'page_worker' THEN '$.body.service' ELSE '$.body.script' END) AS script,
+         json_extract(applied, '$.body.zoneId') AS zone, json_extract(applied, '$.body.proxied') AS proxied
+       FROM cf_objects WHERE kind IN ('worker_route', 'page_worker', 'dns') AND applied IS NOT NULL
+         AND CASE WHEN json_valid(error) THEN json_extract(error, '$.gone') END IS NOT 1`,
+    )
+    .toArray();
+  const records = new Map(
+    rows.flatMap(({ kind, host, zone, proxied }) => (kind === "dns" && proxied === 1 ? [[host, zone]] : [])),
+  );
+  return new Map(
+    rows.flatMap(({ kind, host, script, zone }) =>
+      script !== null && (kind === "page_worker" || (kind === "worker_route" && records.get(host) === zone))
+        ? [[host, script]]
+        : [],
+    ),
+  );
+});
 
 /** Only a reconciled binding can grant card access. A stale row can still conflict with a path. */
 export function cardAccess(
@@ -3274,18 +3317,25 @@ export function cardAccess(
 }
 
 /**
- * The direct path (K-1609): the cards on other machines that the place leaf reaches with a full, no-ask grant, the address of each, its
- * kind, and the highest such level. The address is the hostname of the card's accepted daemon exposure (`tunnels`),
+ * The `machineId` of a Site at Cloudflare in the reach list. No card and no session host can have this name. A daemon
+ * asks the session host of a silent peer whether its machine answers at all, and here nothing could.
+ */
+export const EDGE_SITE = "@edge";
+
+/**
+ * The direct path (K-1609): the cards on other machines, and the Sites at Cloudflare, that the place leaf reaches with a full, no-ask
+ * grant, the address of each, its kind, and the highest such level. The address is the hostname of the card's accepted daemon exposure (`tunnels`),
  * else the `address` or `hostname` of its body when that is a bare hostname inside the zone, no host of kitshn, and
  * held by this card (`claimed`). The link proxy sends the machine's credentials to the address, so a card body can
- * never point it elsewhere. A card with no such address has nothing to link to.
+ * never point it elsewhere. A Site at Cloudflare needs an address that `leadsHere`. A card with no such address has nothing to
+ * link to.
  */
 function reachOf(
   graph: Graph,
   placeId: CardId,
   now: number,
   tunnels: ReadonlyMap<CardId, string>,
-  rules: ExposureRules & { readonly adminHost: string | null },
+  rules: ExposureRules & { readonly adminHost: string | null; readonly leadsHere: (host: string) => boolean },
   projection?: Projection,
 ): Peer[] {
   const leaf = findLeaf(graph, "place", placeId);
@@ -3299,6 +3349,10 @@ function reachOf(
       ? text
       : null;
   };
+  const levelOn = (card: Card) =>
+    (projection?.daemon(card.id, now, "off") ?? daemonGrants(graph, card.id, now)).rows
+      .filter((row) => row.leafId === leaf && (!projection || !row.needsPasskey))
+      .reduce<Level | null>((best, row) => (best === null ? row.level : higherLevel(best, row.level)), null);
   const peers: Peer[] = [];
   const visibleMachines = new Set([placeId]);
   for (const card of graph.cards.values()) {
@@ -3309,10 +3363,24 @@ function reachOf(
       continue;
     }
     const machineId = machinePlace(card);
-    if (machineId === null) continue;
-    const level = (projection?.daemon(card.id, now, "off") ?? daemonGrants(graph, card.id, now)).rows
-      .filter((row) => row.leafId === leaf && (!projection || !row.needsPasskey))
-      .reduce<Level | null>((best, row) => (best === null ? row.level : higherLevel(best, row.level)), null);
+    if (machineId === null) {
+      // A card with a broken workload must not keep every other card from the machine, so no `workloadDriver` here.
+      if (capabilityConfig(card, "workload")?.["driver"] !== "site") continue;
+      const address = cardHostnames(card).find(
+        (host) => rules.leadsHere(host) && rules.claimed.get(host) === card.id,
+      );
+      const level = address === undefined ? null : levelOn(card);
+      if (address !== undefined && level !== null)
+        peers.push({
+          cardId: card.id,
+          machineId: EDGE_SITE,
+          address,
+          capabilities: capabilityKeys(card),
+          level,
+        });
+      continue;
+    }
+    const level = levelOn(card);
     if (machineId === placeId) {
       // A card of this same machine: the mesh reaches its loopback port or socket directly (`local`), so it needs no
       // address of its own; a card on a lan place has none.

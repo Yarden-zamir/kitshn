@@ -76,7 +76,7 @@ it("leaves Site paths to the Site", async () => {
   const response = await worker.fetch(new Request("https://site.example.com/oauth/token"), site);
   expect(response.status).toBe(403);
   expect(publicHost).toHaveBeenCalledWith("site.example.com");
-  expect(content).toHaveBeenCalledWith(expect.objectContaining({ pathname: "/oauth/token" }), null);
+  expect(content).toHaveBeenCalledWith(expect.objectContaining({ pathname: "/oauth/token" }), null, null);
 });
 
 it("keeps legacy MCP and ops behind their existing verifier", async () => {

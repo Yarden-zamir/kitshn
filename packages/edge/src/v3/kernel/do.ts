@@ -3737,13 +3737,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * RPC of the Worker: the R2 objects that answer a request on a host that is not the admin host. `login` is the person
-   * that the Worker verified from an Access token, or null.
+   * that the Worker verified from an Access token, or null. `service` is the client id of a verified service token.
    */
-  content(request: ContentRequest, login: ContentLogin | null): Promise<ContentAnswer> {
+  content(
+    request: ContentRequest,
+    login: ContentLogin | null,
+    service: string | null = null,
+  ): Promise<ContentAnswer> {
     return this.usage.run("content", { host: request.kind === "host" ? request.hostname : null }, () =>
       this.withPasskeyEvidence(
         login,
-        () => this.contentServed(request, login),
+        () => this.contentServed(request, login, service),
         (answer) => answer.kind === "private" && answer.unprovenLogin === true,
       ),
     );
@@ -3773,11 +3777,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return serve();
   }
 
-  private contentServed(request: ContentRequest, login: ContentLogin | null): ContentAnswer {
+  private contentServed(
+    request: ContentRequest,
+    login: ContentLogin | null,
+    service: string | null,
+  ): ContentAnswer {
     this.noteSignIn(login);
     return sampleSql(this.ctx.storage.sql, "content", (sql) =>
       resolveContent(sql, request, {
         login,
+        service,
         now: Date.now(),
         proofs: login?.passkey ? this.bridge()?.machineAccess : undefined,
       }),
@@ -3810,29 +3819,35 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * RPC of the Worker: the Active Site of a host and who calls it, for its `/_kitshn/*` routes. `service` is the client
-   * id of an Access service token, which only an inbound webhook route sends.
+   * id of an Access service token. A Worker of before sent one for a webhook only, without `webhook`.
    */
   activeSite(
     hostname: string,
     login: ContentLogin | null,
     service: string | null = null,
+    webhook = true,
   ): Promise<ActiveSiteAnswer> {
     return this.usage.run("activeSite", { host: hostname }, () =>
-      this.withPasskeyEvidence(login, () => this.activeSiteServed(hostname, login, service), unproven),
+      this.withPasskeyEvidence(
+        login,
+        () => this.activeSiteServed(hostname, login, service, webhook),
+        unproven,
+      ),
     );
   }
 
   private activeSiteServed(
     hostname: string,
     login: ContentLogin | null,
-    service: string | null = null,
+    service: string | null,
+    webhook: boolean,
   ): ActiveSiteAnswer {
     const proofs = login?.passkey ? this.bridge()?.machineAccess : undefined;
     const answer = resolveActiveSite(
       this.ctx.storage.sql,
       hostname,
-      { login, now: Date.now(), proofs },
-      service,
+      { login, service, now: Date.now(), proofs },
+      webhook,
     );
     this.noteSignIn(login);
     return answer.kind === "site" && this.goBacks.closed(answer.cardId) ? { kind: "closed" } : answer;
@@ -5711,12 +5726,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const name = tool?.name ?? opName;
       // A person's map must not hide who else holds access.
       const map = path === STATE_PATH || checkIds !== undefined || [READ_MAP, "state.access"].includes(name);
-      if (map && this.identityBindings()?.runtime && omittedWires(graph) > 0)
-        return error(
+      if (map && this.identityBindings()?.runtime && omittedWires(graph) > 0) {
+        const old = error(
           403,
           "refused",
-          "This client is too old for the access rules of this kitshn. Reload the page or update the CLI.",
+          "Your login is from before combined approvals. Run kitshn login, or reload the page.",
         );
+        // A command line gets a new login by itself then.
+        old.headers.set("Kitshn-Identity", "on");
+        return old;
+      }
     }
     if (infrastructureRead || infrastructureWrite) {
       if (

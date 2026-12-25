@@ -6,6 +6,7 @@ import {
   CONTENT_MFA_MS,
   KERNEL_SETS,
   LEASE_MS,
+  type WireRequirement,
   type CardId,
   type MemberId,
 } from "@kitshn/core/client";
@@ -26,7 +27,7 @@ import {
 } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { clientGrants } from "../src/v3/kernel/client-grants.ts";
-import { ConnectBridge } from "../src/v3/kernel/connect.ts";
+import { ConnectBridge, EDGE_SITE } from "../src/v3/kernel/connect.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { beginProjectionDrain, currentProjection } from "../src/v3/kernel/external-projection.ts";
 import { resolveActiveSite, resolveContent, SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
@@ -473,5 +474,93 @@ it("opens a passkey site on the first visit after sign-in, and never redirects a
       cold.machineSite("box.access", id, hostname, login(Math.floor(Date.now() / 1000)));
     expect(await passed(host)).toMatchObject({ caller: { passkey: true, level: "use" } });
     expect(await passed("other.example.com")).toMatchObject({ caller: { signedIn: false } });
+  });
+});
+
+it("opens a Site to a machine only through a share that asks for nothing", async () => {
+  await runInDurableObject(db(), async (_, { storage }) => {
+    seed(storage);
+    const { sql } = storage;
+    putMember(sql, { id: "jo", kind: "leaf", verifier: "person", externalId: "jo@example.com", body: {} });
+    putMember(sql, { id: "box", kind: "leaf", verifier: "place", externalId: place, body: {} });
+    const machine = { clientId: "box.access", key: { kind: "public", publicKey: "x", fingerprint: "f" } };
+    putCard(sql, card(place, { capabilities: { place: { kind: "machine", ingress: "tunnel", machine } } }));
+    putCfObject(sql, {
+      kind: "worker_route",
+      key: host,
+      desired: null,
+      applied: {
+        id: "r",
+        aud: "",
+        revoke: false,
+        body: { pattern: host + "/*", script: "kitshn", zoneId: "z" },
+      },
+      error: null,
+      retryAt: null,
+    });
+    putCfObject(sql, {
+      kind: "dns",
+      key: host,
+      desired: null,
+      applied: { id: "d", aud: "", revoke: false, body: { proxied: true, zoneId: "z" } },
+      error: null,
+      retryAt: null,
+    });
+    const now = Date.now();
+    beginProjectionDrain(sql, now - LEASE_MS - 5001, true);
+    migrateV3(storage, "activate-identity");
+    const peers = async () => {
+      let attachment = { phase: "v3", placeId: place, protocol: "4.8.0", plugins: [], version: "dev" };
+      const sent: WorkerMessage[] = [];
+      const socket = {
+        readyState: WebSocket.OPEN,
+        deserializeAttachment: () => attachment,
+        serializeAttachment: (a: typeof attachment) => (attachment = a),
+        send: (text: string) => sent.push(Schema.decodeUnknownSync(WorkerMessage)(JSON.parse(text))),
+      } as unknown as WebSocket;
+      const bridge = new ConnectBridge(
+        { storage, getWebSockets: () => [socket] } as unknown as DurableObjectState,
+        { hosts: [], release: "local", teamDomain: "example.com", zone: "example.com", edgeScript: "kitshn" },
+        () => {},
+      );
+      await bridge.message(socket, JSON.stringify({ type: "policy-refresh" }), () => loadGraph(sql));
+      const [grants] = sent;
+      if (grants?.type !== "grants") throw Error("missing lease");
+      return grants.policy!.peers.filter(({ cardId }) => cardId === id);
+    };
+    const share = (requirements: readonly WireRequirement[], more: object = {}) =>
+      changeIdentity(
+        storage,
+        {
+          revision: identitySnapshot(sql).revision,
+          wires: [{ ...wire, who: "box" as MemberId, requirements, ...more } as never],
+        },
+        policy,
+      );
+    const viewer = { login: null, service: "box.access", now };
+    const opens = () => ({
+      level: (resolveActiveSite(sql, host, viewer) as { caller: { level: string | null } }).caller.level,
+      page: resolveContent(sql, { kind: "host", hostname: host, pathname: "/" }, viewer).kind !== "private",
+    });
+
+    share([]);
+    expect(await peers()).toMatchObject([{ cardId: id, machineId: EDGE_SITE, address: host, level: "use" }]);
+    expect(opens()).toEqual({ level: "use", page: true });
+    const limits: [readonly WireRequirement[], object?][] = [
+      [[{ kind: "approval", memberId: "ana" as MemberId, self: false }]],
+      [
+        [
+          { kind: "approval", memberId: "ana" as MemberId, self: false },
+          { kind: "approval", memberId: "jo" as MemberId, self: false },
+        ],
+      ],
+      [[], { ops: ["site.rows_list"] }],
+      [[], { endsAt: now - 1 }],
+    ];
+    for (const [requirements, more] of limits) {
+      share(requirements, more);
+      expect(await peers(), JSON.stringify([requirements, more])).toEqual([]);
+      expect(opens()).toEqual({ level: null, page: false });
+    }
   });
 });

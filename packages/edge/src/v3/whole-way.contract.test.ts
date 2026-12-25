@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runCli, type CliIo } from "../../../kitshn/src/v3/cli.ts";
-import { connectIdentity } from "../../../kitshn/src/v3/identity.ts";
 import type { LoginTokens } from "../../../kitshn/src/v3/login.ts";
 import { door, listen } from "./door.fixture.ts";
 import { buildRelease, LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
@@ -92,7 +91,7 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
     return answer.data;
   };
 
-  /** What `kitshn login` keeps for a person once combined approvals are on. */
+  /** The logins that the command line keeps for a person. */
   const signedIn = new Map<string, LoginTokens>();
   /** The address of kitshn as a person knows it, with Access in front of it. */
   const visit = (async (address: string | URL, { signal: _signal, ...init }: RequestInit = {}) => {
@@ -140,7 +139,10 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
         new URL(address).origin === `https://${HOST}`
           ? visit(address, init)
           : fetch(here(address), init)) as typeof fetch,
-      login: { read: async () => login, write: async () => "test" },
+      login: {
+        read: async () => signedIn.get(email) ?? login,
+        write: async (_origin, tokens) => (signedIn.set(email, tokens), "test"),
+      },
       openSocket(url, headers, events) {
         const socket = new WebSocket(here(url), { headers } as any);
         socket.binaryType = "arraybuffer";
@@ -662,9 +664,8 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       const kitshn = await cloudflare.login({ email: BOB }, cloudflare.variable("ACCESS_ADMIN_AUD")!);
       const sessions = await cloudflare.login({ email: BOB }, "sessions");
       await sleep(1100);
-      const nothing = { read: async () => null, write: async () => "test" };
-      const identity = await connectIdentity(`https://${HOST}`, kitshn, visit, nothing as never);
-      signedIn.set(BOB, { kitshn, sessions, passkey: null, ...(identity && { identity }) });
+      // As from before combined approvals: his first command gets the new login by itself.
+      signedIn.set(BOB, { kitshn, sessions, passkey: null });
       const wire = { wireId: null, targetKind: "card", targetId: placeId, who: people.kim, level: "control" };
       await op("wire.set", { ...wire, ops: null, asks: null, needsPasskey: false, endsAt: null });
     });
@@ -673,7 +674,10 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       const endsAt = Date.now() + 25_000;
       await shared(endsAt, async () => {
         const { ends } = await two("time");
-        await closedInTime(await ends, endsAt);
+        const [first, second] = await ends;
+        await closedInTime([first, second], endsAt);
+        const renewed = "kitshn renewed your login.";
+        expect([first.said.split(renewed).length, second.said.split(renewed).length]).toEqual([2, 1]);
       });
     });
 

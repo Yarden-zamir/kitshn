@@ -269,13 +269,13 @@ scenario("authenticated socket sends only a hint and closes when its login ends"
   expect(await closed).toBe(4001);
 });
 scenario(
-  "membership cutoff and token rotation retire the previously active login",
+  "a renewed sign-in stays the same login, and the old assertion and a membership cutoff end it",
   async ({ call, login, sql }) => {
     const h = await login();
     const before = sql.exec("SELECT id FROM auth_sessions").one().id;
     const fresh = await accessToken("admin", { email }, { expiresAt: Math.floor(Date.now() / 1000) + 360 });
     expect((await call("refresh", {}, h, fresh)).ok).toBe(true);
-    expect(sql.exec("SELECT id FROM auth_sessions WHERE active=1").one().id).not.toBe(before);
+    expect(sql.exec("SELECT id FROM auth_sessions WHERE active=1").one().id).toBe(before);
     expect((await call("refresh", {}, h)).ok).toBe(false);
     sql.exec("INSERT OR REPLACE INTO meta VALUES('signed_out_at',?)", String(Date.now() + 1000));
     expect((await call("refresh", {}, h, fresh)).ok).toBe(false);
