@@ -197,8 +197,8 @@ function changedParts({ spec, asks, before }: Entry): string[] {
 }
 
 /**
- * What is new since the last approvals, before everything else: people see this page with each deploy. It claims only what
- * kitshn compared, which is the recipe and the rights. The repository behind a card is not among it.
+ * What is new since the last approvals, before everything else: people see this page with each deploy. It speaks only of the
+ * entries on this page, and claims only what kitshn compared: the recipe and the rights, not the repository of a card.
  */
 function newsOf(all: readonly Entry[], gone: readonly string[]): string[] {
   const removed =
@@ -225,21 +225,24 @@ function newsOf(all: readonly Entry[], gone: readonly string[]): string[] {
   const rest = news.filter(({ before, parts }) => before?.ended === false && parts.length === 0);
   const names = (some: typeof news) => listed(some.map(({ name }) => name));
   const code = rest.some((each) => each.code);
+  // One that ended can have taken a commit that nobody approved, so the first line names it.
+  const commits = new Set(all.flatMap(({ spec, before }) => (before?.ended ? [revision(spec)] : [])));
+  const [commit] = commits;
+  const from = commits.size === 1 && commit ? `, from commit ${commit.slice(0, 7)}` : "";
   if (rest.length === news.length) {
     const its = all.length === 1 ? "its" : "their";
     if (removed.length > 0)
       return [...(code ? [`${its === "its" ? "Its" : "Their"} code is new.`] : []), ...removed];
-    return [
-      code ? `Only ${its} code is new. The recipe changes nothing else.` : "The recipe changes nothing.",
-    ];
+    return [code ? `Only ${its} code is new.` : "The recipe changes nothing here."];
   }
   return [
     ...(ended.length === 0
       ? []
       : [
-          all.length === 1
-            ? "Its approvals ended, and it starts again."
-            : `The approvals of ${names(ended)} ended, and ${ended.length === 1 ? "it starts" : "they start"} again.`,
+          (all.length === 1
+            ? "Its approvals ended, and it starts again"
+            : `The approvals of ${names(ended)} ended, and ${ended.length === 1 ? "it starts" : "they start"} again`) +
+            `${from}.`,
         ]),
     ...(fresh.length === 0 ? [] : [`New: ${names(fresh)}.`]),
     ...changed.map(
@@ -247,7 +250,7 @@ function newsOf(all: readonly Entry[], gone: readonly string[]): string[] {
     ),
     ...(rest.length === 0
       ? []
-      : [`The recipe changes ${code ? "only the code of the others" : "nothing about the others"}.`]),
+      : [code ? "The others here have only new code." : "The others here are as before."]),
     ...removed,
   ];
 }

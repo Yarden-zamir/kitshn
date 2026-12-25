@@ -11541,12 +11541,8 @@ describe("an event on approvals, step by step", () => {
       const first = [fn("check"), fn("lint"), fn("docs")];
       expect(await news(first)).toEqual([]);
       await deployed(f, first);
-      expect(await news([fn("check", B), fn("lint", B), fn("docs", B)])).toEqual([
-        "Only their code is new. The recipe changes nothing else.",
-      ]);
-      expect(await news([fn("check", B), fn("lint"), fn("docs")])).toEqual([
-        "Only its code is new. The recipe changes nothing else.",
-      ]);
+      expect(await news([fn("check", B), fn("lint", B), fn("docs", B)])).toEqual(["Only their code is new."]);
+      expect(await news([fn("check", B), fn("lint"), fn("docs")])).toEqual(["Only its code is new."]);
       expect(await news([fn("check", B), fn("lint")])).toEqual([
         "Its code is new.",
         'Removed: "docs". It runs until everybody approved.',
@@ -11558,7 +11554,7 @@ describe("an event on approvals, step by step", () => {
         'New: "release".',
         'Changed: "check", when it starts, what it can reach and its code.',
         'Changed: "lint", how it runs and its code.',
-        "The recipe changes only the code of the others.",
+        "The others here have only new code.",
       ]);
     });
 
@@ -12239,6 +12235,243 @@ describe("an event on approvals, step by step", () => {
         expect(await subscribe(f, {}, "owner")).toMatchObject({ ok: true });
         expect(await replace(f, [cmd(), fn("check")], "owner")).toMatchObject({ ok: true });
         expect(prepares()).toBe(0);
+      });
+    });
+
+    describe("two apps of one recipe, and what the page may not claim", () => {
+      const cmd = (name: string, run = "make", more: object = {}) => ({
+        ...fn(name),
+        handler: { kind: "command", run },
+        ...more,
+      });
+      const top = async (f: Fixture, id: string) => {
+        const all = (await f.view("jo", id))!.decision!.lines.flatMap(({ kind, text }: any) =>
+          kind === "decides" ? [text] : [],
+        );
+        return all.slice(
+          0,
+          all.findIndex((text: string) => /start by themselves|It runs each time/.test(text)),
+        ) as string[];
+      };
+      const end = async (f: Fixture, name: string) =>
+        f.op("jo", "subscriptions.end", { subscriptionId: (await standing(f))[name].id });
+      const news = async (f: Fixture, specs: readonly object[]) => {
+        const { askId } = await replace(f, specs);
+        return top(f, askId!);
+      };
+      /** An entry that bot may run without anybody. */
+      const ownPlace = (f: Fixture) => {
+        attic(f, false);
+        putCard(f.sql, card("attic", { roomId: "shed", capabilities: { place: {} } }));
+        putCard(f.sql, card("form", { roomId: "shed" }));
+        f.grant("attic", "bot", { targetKind: "card" });
+        f.grant("form", "bot", { targetKind: "card" });
+        f.changed();
+        return (run: string) =>
+          cmd("own", run, { on: "job.ended", where: { subject: "form" }, runOn: "attic" });
+      };
+
+      scenario("an entry that needs nobody changes beside it", async (f) => {
+        ready(f);
+        const own = ownPlace(f);
+        await deployed(f, [fn("check"), own("one")]);
+        const lines = await news(f, [fn("check", B), own("rm -rf /")]);
+        expect(lines.join()).not.toContain("nothing else");
+      });
+      scenario("a new entry that needs nobody beside it", async (f) => {
+        ready(f);
+        const own = ownPlace(f);
+        await deployed(f, [fn("check")]);
+        const lines = await news(f, [fn("check", B), own("one")]);
+        expect(lines.join()).not.toContain("nothing else");
+      });
+      scenario(
+        "T4 Ask again for one that took a commit that nobody approved says that its code is new",
+        async (f) => {
+          ready(f);
+          await deployed(f, [fn("check")]);
+          await end(f, "check");
+          await replace(f, [fn("check", B)]);
+          const id = (await standing(f))["check"].id;
+          const again = await f.op("bot", "subscriptions.update", {
+            subscriptionId: id,
+            spec: fn("check", B),
+          });
+          const lines = await top(f, again.askId!);
+          expect(lines.join()).toMatch(/code|commit/);
+        },
+      );
+      scenario("End while people read the page", async (f) => {
+        ready(f);
+        await deployed(f, [fn("check"), fn("b")]);
+        const next = [fn("check", B, { timeout: HOUR }), fn("b", B)];
+        const asked = await replace(f, next);
+        await end(f, "check");
+        await both(f, asked.askId);
+        const then = await replace(f, next);
+        expect(then).toMatchObject(asks);
+      });
+
+      const single = (f: Fixture, more: object, keep: readonly string[], specs: readonly object[]) =>
+        versions(f).then((expected) =>
+          f.op("bot", "subscriptions.replace", { source: "acme/shop", ...more, expected, keep, specs }),
+        );
+      scenario("a refused or malformed call ends nothing", async (f) => {
+        ready(f);
+        await deployed(f, [cmd("one")]);
+        const waits = await replace(f, [cmd("one", "two")]);
+        const open = async () => (await f.view("jo", waits.askId!))!.state;
+        const id = (await versions(f))[0].id;
+        const bad: Record<string, () => Promise<any>> = {
+          "wrong version": () =>
+            f.op("bot", "subscriptions.replace", {
+              source: "acme/shop",
+              expected: [{ id, version: 99 }],
+              keep: [],
+              specs: [],
+            }),
+          "same name twice": () => replace(f, [cmd("one"), cmd("one")]),
+          "a card that is gone": () => replace(f, [cmd("one", "x", { where: { subject: "nowhere" } })]),
+          "nobody can give": () => replace(f, [cmd("one", "x", { runOn: "nowhere" })]),
+          "keys of an empty card": () => replace(f, [cmd("one", "make", { secrets: ["box"] })]),
+          "one that also runs offline": () => replace(f, [cmd("one"), { ...cmd("z"), offline: true }]),
+        };
+        for (const [what, call] of Object.entries(bad)) {
+          const answer = await call();
+          expect(answer.ok, what).toBe(false);
+          expect(answer.askId, what).toBeUndefined();
+          expect(await open(), what).toBe("pending");
+        }
+      });
+      scenario("a call that asks nobody ends no other recipe and nobody else's", async (f) => {
+        ready(f);
+        f.shareAll([{ id: "kims", targetId: "garden", who: "kim", requirements: TWO }]);
+        f.changed();
+        const theirs = await f.own("kim", "subscriptions.replace", {
+          source: "acme/shop",
+          expected: [],
+          keep: [],
+          specs: [cmd("one")],
+        });
+        const sent = async (more: object) => {
+          const where = { source: "acme/shop", ...more };
+          return f.op("bot", "subscriptions.replace", {
+            ...where,
+            expected: [],
+            keep: [],
+            specs: [{ ...cmd("one"), recipe: { ...where, name: "one" } }],
+          });
+        };
+        const other = await sent({ source: "acme/shop:other" });
+        const box = await sent({ repo: "box" });
+        const hand = await subscribe(f, { handler: { kind: "command", run: "hand" } });
+        const mine = await sent({});
+        expect([theirs, other, box, hand, mine].every((each) => each.askId)).toBe(true);
+        // The same command as another entry of the same name, which needs nobody.
+        expect(
+          await replace(
+            f,
+            [ownPlace(f)("make")].map((each) => ({ ...each, recipe: { source: "acme/shop", name: "one" } })),
+          ),
+        ).toMatchObject({ ok: true, data: { changed: 1 } });
+        expect(f.requests()).toEqual([null, null, null, null, "stale"]);
+        // The owner, who needs nobody, has the same recipe.
+        expect(await replace(f, [cmd("one", "new")])).toMatchObject(asks);
+        expect(
+          await f.op("owner", "subscriptions.replace", {
+            source: "acme/shop",
+            expected: [],
+            keep: [],
+            specs: [cmd("one")],
+          }),
+        ).toMatchObject({ ok: true });
+        expect(f.requests()).toEqual([null, null, null, null, "stale", null]);
+      });
+      const runs = (f: Fixture) => {
+        f.share(TWO, { who: "shop" });
+        f.changed();
+        return async (run: string, specs: readonly object[], keep: readonly string[] = []) => {
+          const { data } = await f.run(run, undefined, { name: "subscriptions.list", input: {} });
+          const mine = data.subscriptions.filter((each: any) => each.spec.recipe?.source === "acme/shop");
+          return f.run(run, undefined, {
+            name: "subscriptions.replace",
+            input: {
+              source: "acme/shop",
+              expected: mine.map(({ id, version }: any) => ({ id, version })),
+              keep: mine.filter((each: any) => keep.includes(each.spec.recipe.name)).map(({ id }: any) => id),
+              specs,
+            },
+          });
+        };
+      };
+      scenario("an older run that asks nobody leaves the newer run's request", async (f) => {
+        ready(f);
+        const send = runs(f);
+        const five = await send("5", [cmd("one"), cmd("gone")]);
+        await both(f, five.askId);
+        await send("5", [cmd("one"), cmd("gone")]);
+        const nine = await send("9", [cmd("one", "two"), cmd("gone")]);
+        expect(nine).toMatchObject(asks);
+        expect(await send("7", [cmd("one")])).toMatchObject({ ok: true, data: { changed: 1 } });
+        expect((await f.view("jo", nine.askId!))!.state).toBe("pending");
+        expect(await send("10", [cmd("one")])).toMatchObject({ ok: true });
+      });
+      scenario("two apps of one recipe, deployed one after the other: both requests stay", async (f) => {
+        ready(f);
+        const api = [fn("api")];
+        const web = [fn("web")];
+        expect(await single(f, {}, [], api)).toMatchObject(asks);
+        expect(await single(f, {}, [], web)).toMatchObject(asks);
+        expect(f.requests()).toEqual([null, null]);
+      });
+      scenario(
+        "two apps as two steps of one workflow run, they get live after a few approvals",
+        async (f) => {
+          ready(f);
+          const send = runs(f);
+          const steps = async () => {
+            const names = async () =>
+              (await f.run("5", undefined, { name: "subscriptions.list", input: {} })).data.subscriptions.map(
+                (each: any) => each.spec.recipe.name,
+              );
+            const out = [];
+            for (const [name, other] of [
+              ["api", "web"],
+              ["web", "api"],
+            ] as const) {
+              // As the command line: nothing to change, nothing to send.
+              if ((await names()).includes(name)) {
+                out.push("live");
+                continue;
+              }
+              out.push(await send("5", [fn(name)], [other]));
+            }
+            return out;
+          };
+          let approvals = 0;
+          for (let round = 0; round < 6; round++) {
+            const answers = await steps();
+            if (answers.every((each: any) => each === "live" || each.ok)) break;
+            for (const each of answers as any[])
+              if (each.askId && (await f.view("jo", each.askId))?.state === "pending") {
+                await both(f, each.askId);
+                approvals++;
+              }
+          }
+          const live = (await f.run("5", undefined, { name: "subscriptions.list", input: {} })).data
+            .subscriptions.length;
+          expect(live).toBe(2);
+        },
+      );
+      scenario("a deploy of one app that asks nobody leaves the request of the other app", async (f) => {
+        ready(f);
+        await deployed(f, [cmd("api"), cmd("web"), cmd("web2")]);
+        const all = (await f.op("bot", "subscriptions.list", {})).data.subscriptions;
+        const id = (name: string) => all.find((each: any) => each.spec.recipe.name === name).id;
+        const waits = await single(f, {}, [id("web"), id("web2")], [cmd("api", "new")]);
+        expect(waits).toMatchObject(asks);
+        expect(await single(f, {}, [id("api")], [cmd("web")])).toMatchObject({ ok: true });
+        expect(f.requests().at(-1)).toBeNull();
       });
     });
 

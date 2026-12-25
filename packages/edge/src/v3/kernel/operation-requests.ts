@@ -41,6 +41,7 @@ import {
   isMapOperation,
   projectIdentity,
   type Projection,
+  type RecipePart,
 } from "./operation-references.ts";
 import { graphEntities, loadGraph, nameOf, reviewGraph } from "./graph.ts";
 import { askNames, heardNow, targetText } from "./ask-names.ts";
@@ -312,7 +313,7 @@ export type SeveralCall = Describing & {
   /** The workflow run that asks starts again after the last approval, also where the call is no deploy (`deploys`). */
   readonly restartsRun?: true;
   /** `Projection.recipe` */
-  readonly recipe?: string | undefined;
+  readonly recipe?: RecipePart | undefined;
   /** The app of a deploy. */
   readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
 };
@@ -362,7 +363,10 @@ export function gateSeveral(
       "Refused: a newer run of this repository already asks to deploy this app.",
     );
   if (asks && call.recipe && newerAsks(sql, null, asks, call.recipe))
-    throw new OpFailure("refused", "Refused: a newer run of this repository already asks about its recipe.");
+    throw new OpFailure(
+      "refused",
+      "Refused: a newer run of this repository already asks about the same functions or commands.",
+    );
   // Another attempt of the run is the same request.
   const { attempt: _attempt, ...run } = asks ?? {};
   // `before` compares the parts of the card, and only until the deploy starts.
@@ -644,7 +648,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
      * A deploy of this recipe ran without asking anybody, so the open request of an older one is out of date. A run that
      * is older than the one that asks ends nothing.
      */
-    endRecipe(caller: Asking, recipe: string) {
+    endRecipe(caller: Asking, recipe: RecipePart) {
       const { sql, store } = sessions;
       const run = repoRunOf(loadGraph(sql), caller);
       if (run && newerAsks(sql, null, run, recipe)) return;
@@ -702,34 +706,39 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
 }
 export type DeployRequests = ReturnType<typeof deployRequests>;
 
-/** The other open requests of this caller that change this recipe. */
-const openOfRecipe = (sql: SqlStorage, caller: MemberId, recipe: string, except: string) =>
+/** Two apps of one recipe share no name, so the deploy of one says nothing about the other. */
+const sameNames = (part: string, { names }: RecipePart) =>
+  (JSON.parse(part) as RecipePart).names.some((name) => names.includes(name));
+/** The other open requests of this caller that change the same part of this recipe. */
+const openOfRecipe = (sql: SqlStorage, caller: MemberId, recipe: RecipePart, except: string) =>
   sql
-    .exec<{ id: string }>(
-      `SELECT id FROM request_parents JOIN request_operation_refs ON id=parent
-        WHERE closed IS NULL AND caller=? AND json_extract(projection,'$.recipe')=? AND id<>?`,
+    .exec<{ id: string; part: string }>(
+      `SELECT id, json_extract(projection,'$.recipe') AS part FROM request_parents JOIN request_operation_refs ON id=parent
+        WHERE closed IS NULL AND caller=? AND json_extract(projection,'$.recipe.key')=? AND id<>?`,
       caller,
-      recipe,
+      recipe.key,
       except,
     )
     .toArray()
+    .filter(({ part }) => sameNames(part, recipe))
     .map(({ id }) => id);
 
-/** Whether an open request for this Card, or for this recipe, comes from a later run of the same repository. */
-const newerAsks = (sql: SqlStorage, cardId: string | null, run: Run, recipe: string | null = null) =>
+/** Whether an open request for this Card, or for this part of a recipe, comes from a later run of the same repository. */
+const newerAsks = (sql: SqlStorage, cardId: string | null, run: Run, recipe: RecipePart | null = null) =>
   sql
-    .exec<{ run: string }>(
-      `SELECT json_extract(projection,'$.run') AS run FROM request_operation_refs JOIN request_parents ON id=parent
+    .exec<{ run: string; part: string | null }>(
+      `SELECT json_extract(projection,'$.run') AS run, json_extract(projection,'$.recipe') AS part FROM request_operation_refs JOIN request_parents ON id=parent
         WHERE closed IS NULL AND json_extract(projection,'$.run.repoId')=? 
           AND CASE WHEN ? IS NULL
             THEN coalesce(json_extract(projection,'$.review.app.cardId'),json_extract(projection,'$.review.spec.requirements[0].targetId'))=?
-            ELSE json_extract(projection,'$.recipe')=? END`,
+            ELSE json_extract(projection,'$.recipe.key')=? END`,
       run.repoId,
-      recipe,
+      recipe?.key ?? null,
       cardId,
-      recipe,
+      recipe?.key ?? null,
     )
     .toArray()
+    .filter(({ part }) => recipe === null || sameNames(part!, recipe))
     .some((row) => {
       const other = JSON.parse(row.run) as Run;
       return other.runId !== run.runId && newerRun(other, run);

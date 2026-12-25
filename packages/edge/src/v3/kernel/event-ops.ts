@@ -52,6 +52,7 @@ import {
   standsFor,
   type StandingNeeds,
 } from "./standing.ts";
+import type { RecipePart } from "./operation-references.ts";
 import { standsNever, subscriptionNeeds, subscriptionPage } from "./subscription-page.ts";
 import { Unchanged } from "../plugins/contract.ts";
 import { valueKeys } from "../db/store.ts";
@@ -274,8 +275,13 @@ export async function runEventOp(
       const given = input as Parameters<typeof changesOf>[2];
       const changes = changesOf(engine, caller, given);
       const recipe = "specs" in given ? given : null;
-      const key = recipe ? canonicalJson([recipe.source, recipe.repo ?? null]) : undefined;
       const gone = recipe ? goneOf(sql, engine, caller, recipe) : [];
+      const key = recipe
+        ? {
+            key: canonicalJson([recipe.source, recipe.repo ?? null]),
+            names: namesOf(engine, caller, recipe),
+          }
+        : undefined;
       const gated =
         changes &&
         severalPeople(storage, graph, engine, caller, name, changes, gone, key, hash, now, plugins);
@@ -430,6 +436,12 @@ function changesOf(
   return old?.owner === caller.memberId ? [{ old, spec: input.spec, was: old }] : null;
 }
 
+/** Every name that a call sets or removes. What it keeps for a skipped app is not among them. */
+const namesOf = (engine: EventEngine, caller: Caller, input: EventOpInput<"subscriptions.replace">) => [
+  ...input.specs.map((spec) => spec.recipe!.name),
+  ...recipeChange(engine, caller, input).steps.flatMap(({ kind, name }) => (kind === "delete" ? [name] : [])),
+];
+
 /** What leaves the recipe with this call, and runs until then. */
 const goneOf = (
   sql: SqlStorage,
@@ -466,7 +478,7 @@ function severalPeople(
   changes: readonly Change[],
   /** The names that leave the recipe with this call and run until then. */
   gone: readonly string[],
-  recipe: string | undefined,
+  recipe: RecipePart | undefined,
   hash: string,
   now: number,
   plugins: EventPlugins,

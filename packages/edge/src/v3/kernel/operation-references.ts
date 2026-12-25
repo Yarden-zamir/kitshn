@@ -61,10 +61,15 @@ export type Projection = {
     readonly dropped?: number;
   }[];
   /** The recipe that the request changes. A newer one of the same caller takes its place. */
-  recipe?: string;
+  recipe?: RecipePart;
   /** How all of them ended. */
   standsUntil?: StandingEnd;
 };
+/** The part of a recipe that a call sets: a deploy of one app says nothing about the others. */
+export interface RecipePart {
+  readonly key: string;
+  readonly names: readonly string[];
+}
 export const isDeploy = (name: string) => deployOperations.some((op) => op === name);
 /** Sharing and the verification settings have a review of their own. This kernel keeps every other request. */
 export const isSharing = (name: string) => ["wire.set", "wire.delete", "identity.trust"].includes(name);
