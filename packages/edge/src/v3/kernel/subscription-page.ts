@@ -147,6 +147,7 @@ function limitsOf(spec: SubscriptionSpec) {
   ];
 }
 
+const sentence = (text: string) => text[0]!.toUpperCase() + text.slice(1);
 const ENDS = line.detail(
   "It stops running by itself with End, with a change of it, with a Pause, or when a share that it rests on changes or ends, also one of somebody who approved it. Events that wait then never run. A run that goes on ends by itself, or with Cancel under Deliveries.",
 );
@@ -201,7 +202,7 @@ function changedParts({ spec, asks, before }: Entry): string[] {
  * entries on this page, and claims only what kitshn compared: the recipe and the rights, not the repository of a card.
  * `its`: what a deploy calls them, because the app itself can have changed too.
  */
-function newsOf(all: readonly Entry[], gone: readonly string[], its: string | null): string[] {
+function newsOf(graph: Graph, all: readonly Entry[], gone: readonly string[], its: string | null): string[] {
   const removed =
     gone.length === 0
       ? []
@@ -226,6 +227,13 @@ function newsOf(all: readonly Entry[], gone: readonly string[], its: string | nu
   const rest = news.filter(({ before, parts }) => before?.ended === false && parts.length === 0);
   const names = (some: typeof news) => listed(some.map(({ name }) => name));
   const code = rest.some((each) => each.code);
+  // A machine that the caller holds alone can join a label, and no right of the request says so.
+  const joined = all.some(
+    ({ spec, before }) =>
+      before?.ended === false &&
+      machinesOf(graph, spec).some((id) => !before.needs.has(canonicalJson(runNeed(id)))),
+  );
+  const only = joined ? "" : "only ";
   // One that ended can have taken a commit that nobody approved, so the first line names it.
   const commits = new Set(all.flatMap(({ spec, before }) => (before?.ended ? [revision(spec)] : [])));
   const [commit] = commits;
@@ -233,10 +241,10 @@ function newsOf(all: readonly Entry[], gone: readonly string[], its: string | nu
   if (rest.length === news.length) {
     const whose = all.length === 1 ? "its" : "their";
     if (its !== null)
-      return [code ? `${its}: only ${whose} code is new.` : `${its}: the recipe changes nothing.`];
+      return [code ? `${its}: ${only}${whose} code is new.` : `${its}: the recipe changes nothing.`];
     if (removed.length > 0)
       return [...(code ? [`${whose === "its" ? "Its" : "Their"} code is new.`] : []), ...removed];
-    return [code ? `Only ${whose} code is new.` : "The recipe changes nothing here."];
+    return [code ? sentence(`${only}${whose} code is new.`) : "The recipe changes nothing here."];
   }
   return [
     ...(ended.length === 0
@@ -254,7 +262,7 @@ function newsOf(all: readonly Entry[], gone: readonly string[], its: string | nu
     ...(rest.length === 0
       ? []
       : [
-          `The ${its === null ? "others" : "other functions"} here ${code ? "have only new code" : "are as before"}.`,
+          `The ${its === null ? "others" : "other functions"} here ${code ? `have ${only}new code` : joined ? "have the same recipe as before" : "are as before"}.`,
         ]),
     ...removed,
   ];
@@ -288,11 +296,10 @@ const listed = (names: readonly string[]) =>
   names.length < 2 ? names.join() : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 
 /** `function`, `command`, or both words. */
-const kindsOf = (all: readonly Entry[]) =>
-  [
-    ...(all.some(({ spec }) => spec.handler.kind === "recipe") ? ["functions"] : []),
-    ...(all.some(({ spec }) => spec.handler.kind === "command") ? ["commands"] : []),
-  ].join(" and ");
+export const kindsOf = (all: readonly Entry[]): string[] => [
+  ...(all.some(({ spec }) => spec.handler.kind === "recipe") ? ["functions"] : []),
+  ...(all.some(({ spec }) => spec.handler.kind === "command") ? ["commands"] : []),
+];
 
 /** What people approve once: one subscription, or everything that a recipe adds or changes. */
 export function subscriptionPage(
@@ -315,7 +322,7 @@ export function subscriptionPage(
         ? nameIn(all[0]!)
         : within === "deploy"
           ? // Another one of the app can need no approvals, and then nobody reads about it here.
-            `The ${all.length} ${kindsOf(all)} here`
+            `The ${all.length} ${kindsOf(all).join(" and ")} here`
           : all.length === 2
             ? "Both"
             : "All of them";
@@ -338,7 +345,7 @@ export function subscriptionPage(
     restartsRun: true,
     headline:
       one === null
-        ? `Let ${all.length} ${kindsOf(all)} run by themselves`
+        ? `Let ${all.length} ${kindsOf(all).join(" and ")} run by themselves`
         : one.recipe
           ? `Let "${one.recipe.name}" run by itself`
           : `Run a ${one.handler.kind === "recipe" ? "function" : "command"} for ${WORDS[one.on][0]}`,
@@ -351,7 +358,7 @@ export function subscriptionPage(
         together(all, everyOne, ...group).map(line.differs);
       const reached = [...new Set(all.flatMap(({ spec }) => placesOf(spec)))];
       return [
-        ...newsOf(all, gone, within === "deploy" ? everyOne : null).map(line.decides),
+        ...newsOf(graph, all, gone, within === "deploy" ? everyOne : null).map(line.decides),
         ...(one === null
           ? [
               line.decides(
@@ -462,7 +469,7 @@ export function subscriptionPage(
                   .join("; ")}.`,
             ).map(line.detail)
           : [line.detail(`kitshn calls this event ${one.on}.`)]),
-        ...(one === null
+        ...(one === null && within === null
           ? [line.detail("When a share that one of them rests on changes or ends, all of them end together.")]
           : []),
         ENDS,

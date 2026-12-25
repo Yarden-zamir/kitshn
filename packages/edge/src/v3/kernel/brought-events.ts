@@ -28,7 +28,7 @@ import {
   type Subscription,
 } from "./pubsub.ts";
 import { approvalStands, endedByHand, requestNeeds, standsAlso } from "./standing.ts";
-import { standsNever, subscriptionNeeds, subscriptionPage } from "./subscription-page.ts";
+import { kindsOf, standsNever, subscriptionNeeds, subscriptionPage } from "./subscription-page.ts";
 
 const refused = (message: string) => new OpFailure("refused", message);
 
@@ -183,6 +183,8 @@ export interface Brought {
   /** What the deploy needs for them besides its app. */
   readonly needs: readonly Requirement[];
   readonly adds: Inputs;
+  /** What the page calls them together, `the functions`, `the commands` or both. */
+  readonly kinds: readonly string[];
   /** Why they can never run like this. */
   check(): void;
   /** Those that this request covers. Any other one stays for `subscriptions.replace`, which asks by itself. */
@@ -203,12 +205,10 @@ export function broughtEvents(
 ): Brought | null {
   if (combined === null) return null;
   const own = engine.allSubscriptions().filter((sub) => sub.owner === owner);
-  const names = new Set<string>();
   const ids = new Set(recipeSubscriptions(own, owner, { source: recipe.source }).map(({ id }) => id));
   const named = new Set(recipe.specs.map((spec) => spec.recipe?.name));
   // The other apps of the recipe have deploys of their own.
   const mine = own.filter(({ id, spec }) => ids.has(id) && named.has(spec.recipe!.name));
-  checkRecipe(own.length - mine.length, names, recipe);
   const changes = replacementPlan(mine, recipe.specs, []).flatMap((step) => {
     // The app does not wait for one that no approvals can cover. `subscriptions.replace` says why.
     if (step.kind === "delete" || standsNever(step.spec) !== null) return [];
@@ -220,10 +220,13 @@ export function broughtEvents(
   const repo = member?.kind === "leaf" && member.verifier === "repo";
   // One person may give a repository a lasting share for its builds, and `subscriptions.replace` asks for it.
   const entries = repo ? asked.given : asked.entries;
+  // Without a question, `subscriptions.replace` says what is wrong with the recipe, and the app goes live as before.
   if (entries.length === 0) return null;
+  checkRecipe(own.length - mine.length, new Set(), recipe);
   return {
     // `check` says which one nobody can give.
     needs: asked.needsOf(asked.given),
+    kinds: kindsOf(entries).map((kind) => `the ${kind}`),
     adds: (names, titled, sees) =>
       subscriptionPage(sql, graph, entries, nameOf(graph, owner), [], "deploy").inputs!(names, titled, sees),
     check() {

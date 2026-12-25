@@ -1824,6 +1824,70 @@ describe("a Compose app under a share that needs two approvals", () => {
         expect(claimed.data.delivery).toMatchObject({ handler: { revision: A } });
       });
 
+      scenario("the page says that the whole request ends together, and it does", async (f) => {
+        prepared(f);
+        const { request, data } = await deployed(f, [fn("welcome")], { backup });
+        const said = (await f.view("jo", request))!.decision!.lines.map(({ text }) => text);
+        const together = said.filter((text) => text.includes("stops running by itself:"));
+        expect(together).toEqual([
+          "When a share that anything in this request rests on changes or ends, all of it stops running by itself: the functions and the Actions.",
+        ]);
+        expect(said.join()).not.toContain("all of them end together");
+        await lands(f, data);
+        f.unshare();
+        f.changed();
+        expect((await seen(f))["welcome"]).toEqual(["a", request, "share"]);
+        expect(await approvalOf(f)).toMatchObject({ request, ended: { why: "share" } });
+      });
+
+      scenario('a machine that joined a label is no part of "only its code is new"', async (f) => {
+        prepared(f);
+        putMember(f.sql, {
+          kind: "set",
+          id: "builders",
+          source: "manual",
+          body: { name: "Builders" },
+        } as never);
+        addMemberEdge(f.sql, "builders", "studio");
+        f.changed();
+        const group = { runOn: "builders" };
+        await lands(f, (await deployed(f, [fn("welcome", A, group)])).data);
+        const first = async (revision: string, digest: string) => {
+          const asked = await send(f, [fn("welcome", revision, group)], {}, digest);
+          return (await f.view("jo", asked.askId!))!
+            .decision!.lines.map(({ text }) => text)
+            .find((text) => text.includes("code is new"));
+        };
+        expect(await first(B, "b")).toBe('"welcome": only its code is new.');
+        const key = { kind: "public", publicKey: "x", fingerprint: "y" };
+        const place = { machine: { clientId: "den.access", key } } as JsonObject;
+        putCard(f.sql, card("den", { roomId: "shed", capabilities: { place } }));
+        putMember(f.sql, { kind: "leaf", id: "den", verifier: "place", externalId: "den", body: {} });
+        addMemberEdge(f.sql, "builders", "den");
+        f.grant("shed", "bot", { id: "bot-shed" });
+        f.changed();
+        expect(await first(B, "c")).toBe('"welcome": its code is new.');
+      });
+
+      scenario("a deploy that asks for no function does not stop at the limit of them", async (f) => {
+        prepared(f);
+        f.grant("garden", "bot", { id: "outright" });
+        f.changed();
+        const ids = Array.from({ length: 101 }, (_, index) => `many-${index}`);
+        const real = f.events().allSubscriptions();
+        const spec = { on: "place.wake", where: { subject: "box" }, handler: { kind: "command", run: "x" } };
+        vi.spyOn(Object.getPrototypeOf(f.events()), "allSubscriptions").mockReturnValue([
+          ...real,
+          ...ids.map((id) => ({ id, owner: "bot", version: 1, createdAt: 0, spec })),
+        ]);
+        expect(await send(f, [fn("welcome")])).toMatchObject({ ok: true });
+        f.sql.exec("DELETE FROM wires WHERE id='outright'");
+        f.changed();
+        const { askId, error } = await send(f, [fn("welcome")], {}, "b");
+        expect(askId).toBeUndefined();
+        expect(error!.message).toContain("holds at most");
+      });
+
       scenario("a deploy that fails leaves the functions of the last one", async (f) => {
         prepared(f);
         const first = await deployed(f, [fn("welcome")]);
