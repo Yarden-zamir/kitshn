@@ -542,6 +542,11 @@ export function releasePlugin(
     const lan = placeId !== PLACE_EDGE_ID && workloadIngress(graph, { ...card, placeId }) === "lan";
     config.validateHostnames?.(card.id, hostnames, undefined, lan, viewer, placeId === PLACE_EDGE_ID);
   }
+  /** Without combined approvals, no request could give it either. */
+  const hooksFirst = () =>
+    config.combined?.()
+      ? " A deploy brings no new or changed hook on approvals yet. Run site.configure with it first, which asks the people who can approve it. Then deploy again."
+      : undefined;
   const grants = siteGrants({
     cards: sqlCards(sql),
     graph: () => loadGraph(sql),
@@ -953,7 +958,7 @@ export function releasePlugin(
           op: n.op ?? "site.configure",
         })),
       );
-      grants(cardId, manifest.active, caller.memberId, graph);
+      grants(cardId, manifest.active, caller.memberId, graph, { instead: hooksFirst() });
     }
     if (caller.preview && requirements.some((n) => n.level === "control" && n.targetId !== cardId)) changed();
     const before = snapshot(graph, card);
@@ -1229,7 +1234,8 @@ export function releasePlugin(
     /** Writes the start of the release, and uses its approval up in the same transaction. */
     const begin = (combinedId: string | null = null) => {
       const fresh = getCard(caller, cardId);
-      if (manifest.active?.hooks) grants(cardId, manifest.active, caller.memberId, fresh.graph);
+      if (manifest.active?.hooks)
+        grants(cardId, manifest.active, caller.memberId, fresh.graph, { instead: hooksFirst() });
       if (snapshot(fresh.graph, fresh.card) !== before) changed();
       const at = Date.now();
       if (combinedId) plan.combinedId = combinedId;
@@ -1356,7 +1362,9 @@ export function releasePlugin(
         throw new PluginError("offline", CHANGES_TIME);
       return {
         card: fresh.card,
-        active: manifest.active && grants(card.id, manifest.active, caller.memberId, fresh.graph),
+        active:
+          manifest.active &&
+          grants(card.id, manifest.active, caller.memberId, fresh.graph, { instead: hooksFirst() }),
       };
     };
     let socket: string | null = null;

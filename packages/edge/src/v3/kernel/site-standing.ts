@@ -17,6 +17,7 @@ import {
 } from "@kitshn/core";
 import {
   activeConfigOf,
+  envelopeOf,
   HOOK_TARGET_OP,
   hookKey,
   hookStores,
@@ -193,7 +194,14 @@ function hookLines(
     target.kind === "card"
       ? said`${names.card(target.cardId)}, at the path ${addressText(target.path)}`
       : said`the address that ${keyOf(target.urlStore, names)} holds`;
-  const what = target.kind === "card" ? said`` : said` It goes to whatever address that key holds then.`;
+  const moves =
+    target.kind === "card"
+      ? said`Whoever controls ${names.card(target.cardId)} can give it another address, and nobody is asked again.`
+      : said`Whoever can change ${keyOf(target.urlStore, names)} can send the data of "${name}" somewhere else, and nobody is asked again.`;
+  const sender =
+    envelopeOf(config.envelope) === "raw"
+      ? said``
+      : said` With it goes who sent it: their name and their groups.`;
   const crons = cronsOf(active, name);
   return [
     line.decides(said`${who} can send this: the hook "${name}" sends data to ${where}.`.text),
@@ -206,12 +214,13 @@ function hookLines(
           ),
         ]),
     line.differs(
-      said`"${name}" sends whatever the page or the visitor puts in.${what}${
+      said`"${name}" sends what the page puts in. That can be anything that the visitor types or the page reads.${sender}${
         turnstile
           ? said` It checks visitors with ${keyOf(turnstile.secretStore, names)}, as it is then.`
           : said``
       }`.text,
     ),
+    line.differs(moves.text),
   ];
 }
 function webhookLines(
@@ -233,7 +242,10 @@ function webhookLines(
       said`${who} knows ${keyOf(auth.secretStore, names)} can call the webhook "${name}". Each call ${writes}.`
         .text,
     ),
-    line.differs(said`"${name}" takes the key with what it holds then.`.text),
+    line.differs(
+      said`Whoever can change ${keyOf(auth.secretStore, names)} decides who can call "${name}", and nobody is asked again.`
+        .text,
+    ),
   ];
 }
 /** What the page says before anything else: where data goes, and who can start it. */

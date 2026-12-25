@@ -108,6 +108,8 @@ export interface OnApprovals {
   readonly rests?: Map<string, readonly Requirement[]>;
   /** Only this one starts again (`hookName`). Everything else stays as it is, also whose access it uses. */
   readonly again?: string | undefined;
+  /** What a refusal says besides, such as what to do instead. */
+  readonly instead?: string | undefined;
 }
 
 export function siteGrants(config: { readonly cards: CardReader; readonly graph: () => Graph }) {
@@ -121,7 +123,7 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
     active: ActiveConfig,
     memberId: MemberId,
     snapshot?: Graph,
-    { request, rests, again }: OnApprovals = {},
+    { request, rests, again, instead = "" }: OnApprovals = {},
   ): ActiveConfig {
     const graph = () => (snapshot ??= config.graph());
     const before = siteEntries(activeConfigOf(graph().cards.get(cardId)));
@@ -191,7 +193,7 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
       ...(active.inbound === undefined ? {} : { inbound }),
     };
     if (granted.hooks === undefined) return granted;
-    return { ...granted, hooks: withHookGrants(cardId, granted.hooks, graph(), grantOf, again) };
+    return { ...granted, hooks: withHookGrants(cardId, granted.hooks, graph(), grantOf, again, instead) };
   };
 
   function withHookGrants(
@@ -200,6 +202,7 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
     graph: Graph,
     grantOf: (key: string, refuse: (lacks: Requirement) => void) => { grantedBy: string; approval?: string },
     again: string | undefined,
+    instead: string,
   ): NonNullable<ActiveConfig["hooks"]> {
     const hooks: Record<string, (typeof given)[string]> = {};
     for (const [name, hook] of Object.entries(given)) {
@@ -228,7 +231,7 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
           op === HOOK_TARGET_OP
             ? `use for site.hook on ${targetId}`
             : `permission to read ${op!.slice("secrets.read.".length)} of ${targetId}`;
-        throw new PluginError("refused", `Hook ${name} needs ${what} without an Ask or passkey.`);
+        throw new PluginError("refused", `Hook ${name} needs ${what} without an Ask or passkey.${instead}`);
       });
       hooks[name] = { ...own, ...grant };
     }

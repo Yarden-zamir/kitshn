@@ -4150,8 +4150,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async inboundSecretMatchesServed(siteId: string, name: string, token: string): Promise<boolean> {
     const sql = this.ctx.storage.sql;
     const key = webhookName(name);
-    const holds = await this.requestHolds(this.siteApproval(siteId, key) !== undefined);
-    const inbound = this.siteConfig(siteId)?.inbound;
+    let active = this.siteConfig(siteId);
+    const rests = siteEntries(active).get(key)?.config.approval !== undefined;
+    // A hook without approvals waits for nothing and reads nothing more.
+    const holds = rests ? await this.requestHolds() : () => false;
+    // Only approvals wait for something, and the map can change meanwhile.
+    if (rests) active = this.siteConfig(siteId);
+    const inbound = active?.inbound;
     if (inbound === undefined || !Object.hasOwn(inbound, name) || pauseModeOf(sql) !== "off") return false;
     const config = inbound[name]!;
     const ref = inboundStore(config);
@@ -4378,10 +4383,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     );
   }
 
-  /** The request that a hook or webhook of a Site rests on. */
-  private siteApproval = (siteId: string, key: string) =>
-    siteEntries(this.siteConfig(siteId)).get(key)?.config.approval;
-
   private async resolveHookServed(
     siteId: string,
     hook: string,
@@ -4390,10 +4391,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const host = this.deployment()?.host ?? null;
     const key = hookName(hook);
-    const rests = this.siteApproval(siteId, key) !== undefined;
-    const holds = await this.requestHolds(rests);
+    let site = store.getCard(sql, siteId as CardId);
+    const requestOf = () => siteEntries(activeConfigOf(site)).get(key)?.config.approval;
+    let request = requestOf();
+    const holds = request === undefined ? () => false : await this.requestHolds();
+    // Only approvals wait for something, and the map can change meanwhile.
+    if (request !== undefined) {
+      site = store.getCard(sql, siteId as CardId);
+      request = requestOf();
+    }
     const now = Date.now();
-    const site = store.getCard(sql, siteId as CardId);
     const resolution = await resolveHook(
       {
         graph: loadGraph(sql),
@@ -4410,7 +4417,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       hook,
       withTurnstile,
     );
-    const request = rests ? this.siteApproval(siteId, key) : undefined;
     return {
       ...resolution,
       ...(site !== null && machinePlace(site) !== null && { onMachine: true as const }),

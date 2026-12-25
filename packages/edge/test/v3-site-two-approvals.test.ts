@@ -13245,6 +13245,11 @@ describe("the hooks and webhooks of a Site on the approvals of several people", 
       'Everybody who can open the app and knows the key CI of vault can call the webhook "ci". Each call adds an entry to the collection notes.',
     );
     expect(page).toContain(
+      'Whoever can change the key URL of vault can send the data of "contact" somewhere else, and nobody is asked again.',
+    );
+    expect(page).toContain("With it goes who sent it: their name and their groups.");
+    expect(page).toContain('Whoever can change the key CI of vault decides who can call "ci"');
+    expect(page).toContain(
       "Who may open and use the app can change later, also to everybody on the internet.",
     );
     expect(JSON.stringify(seen)).not.toContain("secret-part");
@@ -13464,10 +13469,11 @@ describe("the hooks and webhooks of a Site on the approvals of several people", 
     const { hooks } = active;
     const other = { ...active, hooks: { ...hooks, contact: { ...hooks.contact, maxAttempts: 2 } } };
     // A deploy brings no new hook on approvals yet, and nobody is asked for it.
-    expect(await deploy(other)).toMatchObject({
-      ok: false,
-      error: { message: expect.stringContaining("Hook contact needs permission to read URL of vault") },
-    });
+    const refused = await deploy(other);
+    expect(refused).not.toHaveProperty("askId");
+    expect(refused.error!.message).toMatch(
+      /^Hook contact needs permission to read URL of vault .* Run site\.configure with it first/,
+    );
     const asked = await deploy(active);
     expect(asked, JSON.stringify(asked)).toMatchObject(asks);
     await both(f, asked.askId);
@@ -13512,9 +13518,10 @@ describe("the hooks and webhooks of a Site on the approvals of several people", 
     await set(f, {}, "owner");
     await passed(f, () => set(f));
     const covered = [await f.costOf(() => send(f)), await f.costOf(() => calls(f))];
-    // The people, their shares and the request: 22 rows more than a hook of one person, and nothing is written.
+    // The people, their shares and the request: 27 rows more than a hook of one person, and nothing is written.
     expect([...plain, ...covered].map(({ rowsWritten }) => rowsWritten)).toEqual([0, 0, 0, 0]);
-    for (const { rowsRead } of plain) expect(rowsRead).toBeLessThanOrEqual(12);
+    // The same as before there were approvals for hooks.
+    expect(plain.map(({ rowsRead }) => rowsRead)).toEqual([5, 5]);
     for (const { rowsRead } of covered) expect(rowsRead).toBeLessThanOrEqual(36);
   });
 });
