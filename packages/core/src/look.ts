@@ -4,8 +4,9 @@
 import { said } from "./ask-inputs.ts";
 import { hasCapability, workloadDriver } from "./card.ts";
 import { isMachineCard } from "./model.ts";
+import { cardTarget } from "./model.ts";
+import type { Requirement } from "./rule.ts";
 import { resourceLogs } from "./drivers.ts";
-import { atLeast } from "./levels.ts";
 import { OPERATION_LEVELS } from "./levels.generated.ts";
 import type { Card, CardId, Level, MemberId } from "./model.ts";
 
@@ -38,7 +39,7 @@ export const LOOKS = {
   ],
   "site.rows_list": [
     "data",
-    said`Shows the entries of its collections, of everybody, and who wrote them. A collection that shows each person only their own stays closed.`,
+    said`Shows the entries of its collections, of everybody, and who wrote them. A collection that shows each person only their own goes on doing that.`,
   ],
   "site.kv_get": ["data", said`Shows its shared state and its keys.`],
   "site.uploads_stats": [
@@ -90,17 +91,19 @@ export const lookSays = (ops: readonly LookOp[], level?: Level) => [
   ...new Set(
     ops.map((op) =>
       op === "site.rows_list" && level !== "control"
-        ? said`Shows the entries of its collections that ${level ?? plainLevel(op)} shows, and who wrote them.`
+        ? said`Shows the entries of its collections that ${level ?? "view"} shows, and who wrote them.`
         : LOOKS[op][1],
     ),
   ),
 ];
 export const lookKind = (op: LookOp) => LOOKS[op][0];
 /** The level that its contract asks for. */
-export const plainLevel = (op: LookOp): Level => OPERATION_LEVELS[op]!;
+export const lookLevel = (op: LookOp): Level => OPERATION_LEVELS[op]!;
 /**
- * The level that a look asks for. The rules of a Site show more to a higher level, so a look into the data has the level
- * of the share behind it: with approvals, a share opens what it opens without them.
+ * What a look needs. The rules of a Site show more than `view` only to a share that names no single operations, with or
+ * without approvals. So a look above that needs such a share, and nothing works its level out a second time.
  */
-export const lookLevel = (op: LookOp, level?: Level): Level =>
-  level !== undefined && looksIntoData(op) && atLeast(level, plainLevel(op)) ? level : plainLevel(op);
+export const lookRequires = (cardId: CardId, ops: readonly LookOp[], level?: Level): Requirement[] => [
+  ...ops.map((op) => ({ ...cardTarget(cardId), level: lookLevel(op), op })),
+  ...(level === undefined || level === "view" ? [] : [{ ...cardTarget(cardId), level, op: null }]),
+];

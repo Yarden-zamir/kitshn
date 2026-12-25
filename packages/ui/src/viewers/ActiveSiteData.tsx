@@ -41,6 +41,8 @@ import { useDraftHold, useHold } from "../lib/reload.ts";
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export interface ActiveSiteDataProps {
+  /** The look that shows this, or the own shares. Another one shows other entries. */
+  readonly seen: string;
   readonly card: Card;
   readonly config: ActiveConfig;
   readonly editable: boolean;
@@ -52,6 +54,7 @@ export interface ActiveSiteDataProps {
 
 export function ActiveSiteData({
   card,
+  seen,
   config,
   editable,
   save,
@@ -99,11 +102,11 @@ export function ActiveSiteData({
       />
       {/* The line above asks for these. A look that ends takes them away again. */}
       {config.state === true && !gates.view.several && (
-        <StateEditor key={`state-${dataGen}`} card={card} sites={sites} gates={gates} />
+        <StateEditor key={`state-${seen}-${dataGen}`} card={card} sites={sites} gates={gates} />
       )}
       {collections.length > 0 && !gates.view.several && (
         <RowsBrowser
-          key={`rows-${dataGen}`}
+          key={`rows-${seen}-${dataGen}`}
           card={card}
           collections={collections}
           sites={sites}

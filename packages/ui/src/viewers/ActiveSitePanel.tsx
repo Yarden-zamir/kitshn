@@ -18,7 +18,7 @@ import { Switch } from "../primitives/Toggle.tsx";
 import { GateTag, gateSentence } from "../rooms/ActionGate.tsx";
 import { MemberChip, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardOpGate, type Gate, type GateOptions } from "../rooms/impact.ts";
-import { dataOf, LookInside } from "../rooms/LookInside.tsx";
+import { dataOf, LookInside, openLookInto } from "../rooms/LookInside.tsx";
 import {
   LEVEL_WORDS,
   accessSummary,
@@ -82,6 +82,8 @@ export function ActiveSitePanel(props: ActiveSitePanelProps) {
     reads: gate("control", "site.deliveries"),
   };
   const look = dataOf(graph, viewer, card, now, gateOptions);
+  /** What a look showed goes with it, and the page loads what the viewer sees without it. */
+  const seen = openLookInto(card, viewer, now, gateOptions)?.id ?? "own";
 
   /** Saves the whole config; updates local base immediately so consecutive saves never clobber each other. */
   const save: Save = async (next) => {
@@ -154,6 +156,7 @@ export function ActiveSitePanel(props: ActiveSitePanelProps) {
       )}
       {shown === "data" && (
         <ActiveSiteData
+          seen={seen}
           card={card}
           config={config}
           editable={editable}
@@ -165,6 +168,7 @@ export function ActiveSitePanel(props: ActiveSitePanelProps) {
       )}
       {shown === "visitors" && (
         <ActiveSiteVisitors
+          key={`visitors-${seen}`}
           card={card}
           config={config}
           now={now}
@@ -176,7 +180,14 @@ export function ActiveSitePanel(props: ActiveSitePanelProps) {
         />
       )}
       {shown === "deliveries" && (
-        <ActiveSiteDeliveries card={card} now={now} sites={sites} gates={gates} onNotice={onNotice} />
+        <ActiveSiteDeliveries
+          key={`deliveries-${seen}`}
+          card={card}
+          now={now}
+          sites={sites}
+          gates={gates}
+          onNotice={onNotice}
+        />
       )}
       {shown === "automation" && (
         <ActiveSiteAutomation card={card} graph={graph} config={config} editable={editable} save={save} />

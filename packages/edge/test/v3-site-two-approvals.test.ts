@@ -6556,6 +6556,27 @@ describe("a call that goes out again by itself", () => {
   });
 });
 
+scenario("exact completed Job with combined approvals switched off", async (f) => {
+  f.unshare();
+  putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
+  f.flags.enabled = false;
+  putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+  putJob(f.sql, {
+    id: "done",
+    placeId: "box",
+    cardId: "box",
+    kind: "exec.run",
+    caller: "kim",
+    state: "succeeded",
+    progress: {},
+    summary: "done",
+    createdAt: Date.now(),
+    endedAt: Date.now(),
+  });
+  const answer = await f.op("owner", "jobs.stop", { cardId: "box", jobId: "done" });
+  expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true });
+});
+
 describe("a look into the data of a Site", () => {
   let cardId = "";
   const DATA = [
@@ -6591,6 +6612,114 @@ describe("a look into the data of a Site", () => {
     const read = await rows(f, collection, who);
     return read.ok ? read.data.rows.length : read;
   };
+
+  scenario("split approvers on rows and shared state", async (f) => {
+    await withData(f);
+    f.grant("garden", "kim");
+    f.share(TWO, { level: "view", ops: ["site.rows_list"] });
+    f.shareAll([
+      {
+        id: "state",
+        targetId: cardId,
+        targetKind: "card",
+        level: "view",
+        ops: ["site.kv_get"],
+        requirements: [approval("owner"), approval("kim")],
+      },
+    ]);
+    f.changed();
+    const asked = await rows(f, "open");
+    expect(asked).toMatchObject(asks);
+    const page = (await f.view("kim", asked.askId!))!;
+    expect(JSON.stringify(page.decision)).toContain("that view shows");
+    await both(f, asked.askId);
+    expect(await rows(f, "open")).toMatchObject({ askId: asked.askId });
+    await f.approve("kim", asked.askId);
+    expect(await count(f, "open")).toBe(1);
+    expect(await count(f, "own")).toBe(0);
+    expect(await f.op("bot", "site.kv_get", { cardId, key: "state" })).toMatchObject({ ok: true });
+    expect((await f.op("bot", "site.visitors", { cardId })).ok).toBe(false);
+  });
+
+  for (const level of ["view", "use", "control"] as const)
+    for (const limited of [false, true])
+      scenario(`parity ${level} limited=${limited}`, async (f) => {
+        await withData(f);
+        const collections = {
+          secret: { rules: { read: "control" } },
+          own: { rules: { read: "author | control" } },
+          mine: { rules: { read: "author" } },
+          open: { rules: { read: "view" } },
+          middle: { rules: { read: "use" } },
+          closed: { rules: { read: "none" } },
+        };
+        const active = { kv: true, state: true, collections };
+        expect(await f.op("owner", "site.configure", { cardId, active })).toMatchObject({ ok: true });
+        f.unshare();
+        f.grant("garden", "bot", { id: "writer" });
+        f.changed();
+        for (const collection of Object.keys(collections)) {
+          const row = { cardId, collection, action: "create", id: "bot", data: { text: "by bot" } };
+          expect(await f.op("bot", "site.rows_mutate", row)).toMatchObject({ ok: true });
+        }
+        const settings = { level, ops: limited ? ["site.rows_list"] : null };
+        f.grant("garden", "bot", { id: "writer", ...settings });
+        f.changed();
+        const see = async () => {
+          const result: Record<string, unknown> = {};
+          for (const collection of Object.keys(collections)) {
+            const read = await rows(f, collection);
+            result[collection] = read.ok ? read.data : read.error?.code;
+          }
+          return result;
+        };
+        const plain = await see();
+        f.grant("garden", "kim", { id: "writer" });
+        f.share(TWO, settings);
+        f.changed();
+        const asked = await rows(f, "open");
+        expect(asked).toMatchObject(asks);
+        await both(f, asked.askId);
+        expect(await see()).toEqual(plain);
+      });
+
+  for (const end of ["End", "hour", "lower", "pause"])
+    scenario(`mixed share after ${end}`, async (f) => {
+      await withData(f);
+      f.grant("garden", "bot", { id: "plain", level: "view" });
+      const asked = await look(f);
+      await both(f, asked.askId);
+      expect(await look(f)).toMatchObject({ ok: true });
+      expect(await count(f, "own")).toBe(1);
+      if (end === "End")
+        expect(await f.op("bot", "card.look_end", { cardId, request: asked.askId })).toMatchObject({
+          ok: true,
+        });
+      if (end === "hour") f.advance(HOUR);
+      if (end === "lower") {
+        f.share(TWO, { level: "use" });
+        f.changed();
+      }
+      if (end === "pause") f.pause(true);
+      expect(await count(f, "own")).toBe(0);
+      expect(await count(f, "open")).toBe(1);
+    });
+
+  scenario("opening logs first leaves the data separate on both Sites", async (f) => {
+    await withData(f);
+    const first = cardId;
+    const input = { cardId, ops: ["jobs.list"] };
+    const asked = await f.op("bot", "card.look", input);
+    await both(f, asked.askId);
+    expect(await f.op("bot", "card.look", input)).toMatchObject({ ok: true });
+    const data = await rows(f, "open");
+    expect(data).toMatchObject(asks);
+    await both(f, data.askId);
+    expect(await count(f, "open")).toBe(1);
+    await withData(f);
+    expect(cardId).not.toEqual(first);
+    expect(await rows(f, "open")).toMatchObject(asks);
+  });
 
   scenario("opens every entry for an hour, on one request, and says so", async (f) => {
     await withData(f);
@@ -6716,6 +6845,17 @@ describe("a look into the data of a Site", () => {
       error: { code: "invalid" },
     });
     expect(f.requests()).toEqual([]);
+  });
+
+  scenario("a share for single operations cannot ask for more than it shows", async (f) => {
+    await withData(f);
+    f.share(TWO, { ops: ["site.rows_list"] });
+    f.changed();
+    expect(await look(f, ["site.rows_list"])).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(f.requests()).toEqual([]);
+    const asked = await rows(f, "open");
+    const says = (await f.view("jo", asked.askId!))!.decision!.lines.map(({ text }) => text).join(" ");
+    expect(says).toContain("that view shows");
   });
 
   scenario("nobody else reads on it", async (f) => {
