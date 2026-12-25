@@ -4,7 +4,6 @@
 // An op that moves bytes answers a Pass (passes.ts): the daemon runs a Job only from a spec that the Worker stored.
 import {
   type AskNames,
-  notAsked,
   askText,
   type AskText,
   ACTION_NAME,
@@ -94,6 +93,7 @@ import {
   siteButtonRefusal,
   type Caller,
   type OpOutcome,
+  asksNobody,
   severalOf,
   type PluginRun,
   withoutFields,
@@ -201,7 +201,7 @@ function seenBy(sql: SqlStorage, graph: Graph, caller: Caller, call: Requirement
   // A share that waits for approvals shows the card too. The gate asks for them, at the level that the call needs.
   const any = { ...call, level: "view" } as const;
   const waits = limitedShare(sql, graph, caller.memberId, [any], now, call.op ?? "") !== null;
-  if (waits && identitySwitchedOn(sql) && !notAsked(call.op ?? "")) return;
+  if (waits && identitySwitchedOn(sql) && !asksNobody(call.op ?? "", caller)) return;
   const limit = limitedShare(sql, graph, caller.memberId, [call], now, call.op ?? "");
   throw new OpFailure("refused", `Refused: ${limit ?? `you hold no Wire on ${cardId}.`}`);
 }

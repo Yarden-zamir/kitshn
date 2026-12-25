@@ -113,6 +113,8 @@ import {
   type EventType,
   evaluateProxyTokenRule,
   holdsGrant,
+  isLook,
+  lookRequest,
   type Member,
   type Wire,
   signedInOpen,
@@ -1906,6 +1908,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             .catch(() => undefined)
             .then(() => {
               this.holdsFailed.set(id, "prepared");
+              this.endLooks();
               this.pushGrants();
             }),
         );
@@ -6518,6 +6521,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         body,
       });
     await this.lookUpNames(caller, name, input);
+    // A share that ends by its time changes no map until the alarm runs.
+    if (isLook(name)) this.endLooks();
     const askKey = await this.askKey();
     const exec = this.execRuntime();
     const bridge = this.bridge();
@@ -6656,6 +6661,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   publish(broadcasts: readonly Broadcast[], impact = this.impactOf(broadcasts)): void {
     if (impact !== undefined) {
+      this.endLooks();
       this.startPages();
       invalidate(this.ctx, this.identityRuntime());
       const sql = this.ctx.storage.sql;
@@ -6757,6 +6763,20 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           console.error("v3 grant push failed", pushError);
         }),
     );
+  }
+
+  /** A look inside ends together with what its request rests on, as an open Session does. */
+  private endLooks(): void {
+    const { storage } = this.ctx;
+    const ended = [...loadGraph(storage.sql).wires.keys()].filter((id) => {
+      const request = lookRequest(id);
+      return request !== null && !this.sessionHolds(request, Date.now());
+    });
+    if (ended.length === 0) return;
+    storage.transactionSync(() => {
+      for (const id of ended) storage.sql.exec("DELETE FROM wires WHERE id=?", id);
+    });
+    this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
   }
 
   /** Subclasses with a `SITE_DO` binding override this to delete the `SiteDO` data and R2 uploads of a card. */

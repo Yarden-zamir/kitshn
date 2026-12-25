@@ -103,6 +103,8 @@ import {
   kernelRequirements,
   lookOps,
   lookLevel,
+  lookRequest,
+  lookWireId,
   LOOK_MS,
   isLook,
   isRestrictedVerifier,
@@ -868,12 +870,16 @@ export async function runOp(
   }
 }
 
-/** Whether this Member can hold a share of its own. A connected client and a proxy token have what their owner gave. */
+/**
+ * Whether this caller can hold a share of its own. A connected client and a proxy token have what their owner gave, and
+ * the share of a repository is there for all of its runs.
+ */
 const holdsShares = (graph: Graph, id: MemberId) => {
   const leaf = graph.members.get(id);
   return (
     id !== EVERYONE_MEMBER_ID &&
     leaf?.kind === "leaf" &&
+    leaf.verifier !== "repo" &&
     !isRestrictedVerifier(leaf.verifier) &&
     !oauthMember(graph, id)
   );
@@ -1477,7 +1483,7 @@ async function run(
     if (taken !== null) throw new OpFailure("refused", hostTakenText(graph, taken, caller.memberId, now));
   };
   /** Writes the change, in the transaction that uses its approvals up. */
-  const write = (used: store.Ask | null): OpOutcome => {
+  const write = (used: store.Ask | null, request: string | null = null): OpOutcome => {
     if (call.op === "card.stage_icon") {
       if (image === null) throw new Error("Missing validated icon.");
       getCard(graph, call.input.cardId);
@@ -1495,6 +1501,7 @@ async function run(
       planned,
       { host: plugins.host ?? null, key: plugins.askKey },
       used?.id as AskId | undefined,
+      request,
     );
     if (save && "cardId" in data) save(data.cardId, used?.id ?? null);
     // Gateway consent is audited with an empty patch. Routes live outside the graph,
@@ -1604,7 +1611,7 @@ async function run(
   try {
     return storage.transactionSync(() => {
       gated.use(now);
-      const outcome = write(used);
+      const outcome = write(used, gated.id);
       if (gated.page && attempt && COMPARES_MAP.has(call.op)) {
         const { spec, readers } = gated.page;
         const page = describeAsk(sql, graph, caller, request, readers, hash, now, loadGraph(sql));
@@ -1841,6 +1848,12 @@ function ordinaryWaits(sql: SqlStorage, caller: Caller, { op, hash }: SeveralCal
 }
 
 type Rule = ReturnType<typeof askableVerdict>;
+/**
+ * Whether combined approvals ask nobody for this call. A workflow run asks for each read of logs, Jobs or status by
+ * itself: a share for an hour would belong to its repository, and so to every other run.
+ */
+export const asksNobody = (op: string, caller: Pick<Caller, "oidcRunId">) =>
+  notAsked(op) !== undefined && !(isLook(op) && caller.oidcRunId !== undefined);
 /** Combined approvals, for a call that the ordinary rule does not simply run. null: they do not serve this caller. */
 export function severalOf(
   sql: SqlStorage,
@@ -1849,7 +1862,7 @@ export function severalOf(
   caller: Caller,
   { identityRequest: login, combined, command }: PluginRun,
 ) {
-  if (command?.legacyAsk() || notAsked(op)) return null;
+  if (command?.legacyAsk() || asksNobody(op, caller)) return null;
   const isMissing = (rule: Rule) => rule.verdict === "refuse" && rule.reason === "missing";
   // A command shows the same page for one approver as for several. What stays with the ordinary Ask: a request that
   // exists, and a passkey that only a login of the page could renew.
@@ -2244,7 +2257,7 @@ async function runPlugin(
     return { rule, combined };
   };
   if (!op.starts) {
-    if (call.requirements.length > 0 && !notAsked(name)) await ruled();
+    if (call.requirements.length > 0 && !asksNobody(name, caller)) await ruled();
     return runPrepared(storage, caller, call, rawInput, now, plugins, op.continues ? {} : null);
   }
   const { cardId } = call.input as { readonly cardId: CardId };
@@ -5126,6 +5139,8 @@ function execute(
   /** What `writeShare` needs of the installation. */
   installation: { readonly host: string | null; readonly key: Uint8Array },
   approvalId?: AskId,
+  /** The request with several approvals that this call uses up. */
+  requestId?: string | null,
 ): OpOutput<OpName> {
   const caller = callerSession.memberId;
   const writer = new Writer(sql);
@@ -5280,7 +5295,7 @@ function execute(
         return evaluateRule(graph, asker, now).verdict === "run";
       });
       if (reads.length > 0) throw invalid(`You can read this already: ${reads.join(", ")}. Leave it out.`);
-      const wireId = crypto.randomUUID() as WireId;
+      const wireId = requestId ? lookWireId(requestId) : (crypto.randomUUID() as WireId);
       const endsAt = now + LOOK_MS;
       writer.wire(wireId, {
         id: wireId,
@@ -5449,6 +5464,7 @@ function execute(
         throw invalid(refusalSentence({ reason: "already-shared" }));
       const wireId = input.wireId ?? (crypto.randomUUID() as WireId);
       editableWire(sql, wireId);
+      if (lookRequest(wireId) !== null) throw invalid(refusalSentence({ reason: "look-stays" }));
       writer.wire(wireId, {
         id: wireId,
         targetKind: input.targetKind,

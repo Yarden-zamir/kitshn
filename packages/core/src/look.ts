@@ -4,7 +4,7 @@ import { workloadDriver } from "./card.ts";
 import { isMachineCard } from "./model.ts";
 import { resourceLogs } from "./drivers.ts";
 import { OPERATION_LEVELS } from "./levels.generated.ts";
-import type { Card, Level } from "./model.ts";
+import type { Card, Level, WireId } from "./model.ts";
 
 export const LOOK_MS = 60 * 60 * 1000;
 
@@ -28,6 +28,12 @@ export type LookOp = keyof typeof LOOKS;
 export const LOOK_OPS = Object.keys(LOOKS) as [LookOp, ...LookOp[]];
 
 export const isLook = (op: string): op is LookOp => Object.hasOwn(LOOKS, op);
+
+const HOUR = "look-";
+/** The share that a look opened. Its ID names the request that it rests on, and it ends with that. */
+export const lookWireId = (request: string) => (HOUR + request) as WireId;
+/** The request of such a share, or null for any other share. */
+export const lookRequest = (id: string) => (id.startsWith(HOUR) ? id.slice(HOUR.length) : null);
 
 /** What a look can open on this card. */
 export function lookOps(card: Card): readonly LookOp[] {

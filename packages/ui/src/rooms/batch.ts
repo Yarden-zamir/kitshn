@@ -4,6 +4,7 @@
 import {
   buildGraph,
   cardTarget,
+  lookRequest,
   effectiveWires,
   isActive,
   roomTarget,
@@ -59,10 +60,17 @@ export interface SharedWire {
 }
 
 /** The active direct Wires on `targets`, grouped by equal fields. */
-function groupWires(graph: Graph, targets: readonly Target[], now: number): SharedWire[] {
+function groupWires(
+  graph: Graph,
+  targets: readonly Target[],
+  now: number,
+  /** To take them away. A look inside goes into no Room. */
+  revokes = false,
+): SharedWire[] {
   const groups = new Map<string, { fields: WireFields; wires: Wire[] }>();
   for (const target of targets)
     for (const wire of directWires(graph, target)) {
+      if (!revokes && lookRequest(wire.id) !== null) continue;
       if (!isActive(wire, now)) continue;
       const fields = fieldsOf(wire);
       const key = JSON.stringify(fields);
@@ -77,7 +85,7 @@ function groupWires(graph: Graph, targets: readonly Target[], now: number): Shar
 export function sharedWires(graph: Graph, cardIds: readonly CardId[], now: number): SharedWire[] {
   const ids = new Set(cardIds);
   if (ids.size === 0) return [];
-  return groupWires(graph, [...ids].map(cardTarget), now).filter(
+  return groupWires(graph, [...ids].map(cardTarget), now, true).filter(
     (group) => new Set(group.wires.map((wire) => wire.targetId)).size === ids.size,
   );
 }

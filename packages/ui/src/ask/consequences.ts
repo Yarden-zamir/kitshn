@@ -106,9 +106,10 @@ export const inputsOf = (decision: AskDecision): Must => ({
   lines: linesOf(decision, "decides"),
 });
 
-/** The text of an operation without a sentence of its own: only the access that it needs (`requirementsText`). */
+/** The text of an operation that says no more than its title: only the access that it needs (`requirementsText`), or a look. */
 const isBare = (op: string, text: string) =>
-  text.startsWith(`${op} `) && /^(view|use|control) on (card|room):/.test(text.slice(op.length + 1));
+  op === "card.look" ||
+  (text.startsWith(`${op} `) && /^(view|use|control) on (card|room):/.test(text.slice(op.length + 1)));
 /** The exact text of the call. Nothing shows when the lines of its inputs say more than it does. */
 export const exactly = (op: string, text: string, decision: AskDecision): Must => {
   const command = op.startsWith("exec.");

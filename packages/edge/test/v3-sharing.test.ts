@@ -3,7 +3,14 @@ import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { generateKeyPair, SignJWT, exportJWK } from "jose";
 import { expect, it } from "vitest";
-import { canonicalJson, EVERYONE_MEMBER_ID, KERNEL_SETS, KITSHN_ROOM_ID, type MemberId } from "@kitshn/core";
+import {
+  canonicalJson,
+  lookWireId,
+  EVERYONE_MEMBER_ID,
+  KERNEL_SETS,
+  KITSHN_ROOM_ID,
+  type MemberId,
+} from "@kitshn/core";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { addMemberEdge, putCard, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
@@ -422,6 +429,36 @@ test("requires authority over both scopes and refuses a grant above the caller",
   await expect(api.review(edit())).rejects.toThrow();
   putWire(sql, { ...owner, id: "old", who: "carol", targetKind: "card", targetId: "other" });
   expect(api.commit(await api.review(edit())).state).toBe("committed");
+});
+test("keeps a look inside as it was approved: nobody passes it on, and it can only go", async ({
+  api,
+  s,
+  hooks,
+  sql,
+  login,
+  owner,
+  wire,
+  base,
+  state,
+}) => {
+  const card = { targetKind: "card", targetId: "app" } as const;
+  const [ops, endsAt] = [["jobs.list"], state.now + 3_600_000];
+  putWire(sql, { ...owner, id: "read", who: "carol", ops: ["state.read"] });
+  putWire(sql, { ...owner, ...card, id: "share", who: "carol", ops: ["wire.set", "wire.delete"] });
+  const look = lookWireId("request");
+  putWire(sql, { ...owner, ...card, id: look, who: "carol", ops, endsAt });
+  const carol = sharingAdapter(s, hooks, await login("carol"));
+  const give = { ...wire, who: "bob", ops, endsAt };
+  const passOn = () => carol.review({ ...base(), viewer: "carol", wires: [give] });
+  await expect(passOn()).rejects.toThrow();
+  await expect(
+    api.review({ ...base(), wires: [{ ...give, id: look, who: "carol", endsAt: null }] }),
+  ).rejects.toMatchObject(because("look-stays"));
+  const { effects } = await api.review({ ...base(), wires: [{ id: look, delete: true }] });
+  expect(effects.join(" ")).toContain("no longer looks inside");
+  // The same share without the look can be passed on.
+  putWire(sql, { ...owner, ...card, id: "own", who: "carol", ops, endsAt });
+  await expect(passOn()).resolves.toBeDefined();
 });
 test("demands a separate decision from an independently authorized approver", async ({
   s,

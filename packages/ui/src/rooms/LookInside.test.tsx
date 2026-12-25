@@ -1,8 +1,11 @@
-import { buildGraph, type CardId, type MemberId } from "@kitshn/core/client";
+import { buildGraph, cardTarget, lookWireId, type CardId, type MemberId } from "@kitshn/core/client";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { insideOf, LookInside } from "./LookInside.tsx";
 import { demoGraph } from "./demo.ts";
+import { tierCounts } from "./AccessMatrix.tsx";
+import { WireTags } from "./MatrixDiff.tsx";
+import { hoistToParentPlan, sharedWires } from "./batch.ts";
 
 const now = Date.now();
 const input = demoGraph(now);
@@ -49,4 +52,25 @@ it("asks once for all of it, and only after a tap", async () => {
   const [url, { body }] = fetch.mock.calls[0]!;
   expect(url).toContain("/op/card.look");
   expect(JSON.parse(body as string)).toEqual({ cardId: "minecraft", ops: look.ops });
+});
+
+it("shows as a look at the lowest tier, and goes into no Room", () => {
+  const wire = {
+    id: lookWireId("request"),
+    ...cardTarget(card.id),
+    who: you,
+    level: "control",
+    ops: ["jobs.list", "jobs.output"],
+    needsPasskey: false,
+    asks: null,
+    endsAt: now + 3_600_000,
+  } as const;
+  const graph = buildGraph({ ...input, wires: [...input.wires, wire] });
+  const { container } = render(<WireTags graph={graph} wire={wire} via={null} now={now} />);
+  expect(container.textContent).toContain("looks inside");
+  expect(container.textContent).not.toContain("ops");
+  expect(tierCounts([wire])).toBe("VIEW 1");
+  expect(JSON.stringify(hoistToParentPlan(graph, [card.id], now))).not.toContain(wire.id);
+  // Taking everything away from a selection takes it too.
+  expect(JSON.stringify(sharedWires(graph, [card.id], now))).toContain(wire.id);
 });

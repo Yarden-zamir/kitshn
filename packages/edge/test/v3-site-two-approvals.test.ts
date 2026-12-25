@@ -587,6 +587,8 @@ async function fixture(state: DurableObjectState) {
     dropOwner: () => putWire(sql, { ...plain, id: "admin", targetId: KITSHN_ROOM_ID, who: "kim" }),
     cameOnline: (placeId: string) =>
       (map as unknown as { machineCameOnline(placeId: string): void }).machineCameOnline(placeId),
+    /** What every change of the map does. */
+    changed: () => map.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]),
     pause: (on: boolean) => putMeta(sql, PAUSE_MODE_KEY, on ? "pause" : "off"),
     op,
     view,
@@ -2401,6 +2403,7 @@ it("keeps a Session open only while kitshn prepares its check once, and then an 
       waitUntil: (work: Promise<unknown>) => waits.push(work),
     },
     deployRequests: () => ({ holds: () => answer(), prepare: () => prepared.promise }),
+    endLooks: () => undefined,
     pushGrants: again,
   }) as { sessionHolds(id: string, at: number): boolean };
   const holds = () => kitshn.sessionHolds("request", 0);
@@ -2631,6 +2634,76 @@ describe("a look inside for an hour", () => {
     expect(f.requests()).toEqual(["consumed"]);
     f.advance(HOUR + 1000);
     expect(await jobs(f)).toMatchObject(asks);
+  });
+
+  const HOURS_END: Record<string, (f: Fixture) => unknown> = {
+    "somebody removes the share that it rests on": (f) => f.unshare(),
+    "that share gets narrower": (f) => f.share(TWO, { level: "view" }),
+    "that share needs somebody else": (f) => f.share([approval("jo"), approval("kim")]),
+    "that share gets an earlier end": (f) => f.share(TWO, { endsAt: Date.now() + HOUR / 4 }),
+    "an approver may not approve any more": (f) => f.sql.exec("DELETE FROM wires WHERE id='jo'"),
+    "the card moves to a Room that the share does not reach": (f) =>
+      f.sql.exec("UPDATE cards SET room_id='shed' WHERE id='app'"),
+    "another token takes the place of the caller": (f) =>
+      putMember(f.sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "other", body: {} }),
+  };
+  for (const [what, happens] of Object.entries(HOURS_END))
+    scenario(`ends when ${what}`, async (f) => {
+      await opened(f);
+      f.changed();
+      expect(wires(f)).toHaveLength(1);
+      await happens(f);
+      f.changed();
+      expect(wires(f)).toEqual([]);
+      expect((await jobs(f)).ok).toBe(false);
+    });
+
+  scenario("ends with the share that it rests on, also before the alarm runs", async (f) => {
+    f.share(TWO, { endsAt: Date.now() + HOUR / 4 });
+    await opened(f);
+    expect(await jobs(f)).toMatchObject({ ok: true });
+    f.advance(HOUR / 2);
+    expect((await jobs(f)).ok).toBe(false);
+    expect(wires(f)).toEqual([]);
+  });
+
+  scenario("is nothing that its caller can pass on, lengthen or keep", async (f) => {
+    const { wireId, endsAt } = await opened(f);
+    // The strongest case: a share of their own lets them share without anybody.
+    f.grant("garden", "bot", { ops: ["wire.set", "wire.share", "wire.delete"] });
+    const wire = { targetKind: "card", targetId: cardId, level: "control", needsPasskey: false, asks: null };
+    const tries: [string, object][] = [
+      ["wire.set", { ...wire, wireId: null, who: "kim", ops: ["jobs.list"], endsAt }],
+      ["wire.set", { ...wire, wireId: null, who: "bot", ops: ["jobs.list"], endsAt: null }],
+      ["wire.set", { ...wire, wireId, who: "bot", ops: ["jobs.list"], endsAt: endsAt + HOUR }],
+      ["wire.set", { ...wire, wireId, who: "kim", ops: ["jobs.list"], endsAt }],
+      ["wire.share", { ...wire, who: [{ memberId: "kim" }], ops: ["jobs.list"], endsAt }],
+    ];
+    for (const [op, input] of tries) {
+      const answer = await f.op("bot", op, input);
+      expect(answer.ok, `${op} ${JSON.stringify(input)}`).toBe(false);
+      expect(answer.error?.code, JSON.stringify(answer)).not.toBe("internal");
+    }
+    expect(wires(f)).toHaveLength(1);
+    // Nor can the owner turn it into a share that lasts.
+    const longer = await f.op("owner", "wire.set", { ...wire, wireId, who: "bot", ops: null, endsAt: null });
+    expect(longer.error?.message).toContain("stays as it was approved");
+  });
+
+  scenario("asks for each read of a workflow run by itself, and opens nothing for another run", async (f) => {
+    f.share(TWO, { who: "shop" });
+    const read = (run: string, more: object = {}) =>
+      f.as({ ...REPO, oidcRunId: run, ...more }, "jobs.list", { cardId });
+    const asked = await read("1");
+    expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
+    expect((await f.view("jo", asked.askId!))!.op).toBe("jobs.list");
+    await both(f, asked.askId);
+    const other = await read("2");
+    expect(other.ok).toBe(false);
+    expect(await read("1")).toMatchObject({ ok: true });
+    expect(wires(f)).toEqual([]);
+    expect((await read("1", { oidcEvent: "pull_request", oidcPr: "4" })).ok).toBe(false);
+    expect((await f.as(REPO, "card.look", { cardId, ops: ["jobs.list"] })).askId).toBeUndefined();
   });
 
   scenario("asks nobody for a look when a page only looks, and leaves the approvals for a tap", async (f) => {
@@ -5191,6 +5264,7 @@ it("checking a healthy request cannot renew the grace of another failing request
       },
       prepare,
     }),
+    endLooks: () => {},
     pushGrants: () => {},
   }) as { sessionHolds(id: string, at: number): boolean };
   expect(instance.sessionHolds("bad", 1)).toBe(true);

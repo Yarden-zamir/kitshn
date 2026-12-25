@@ -23,7 +23,7 @@ import {
   type Wire,
   type WireId,
 } from "./model.ts";
-import { lookLevel } from "./look.ts";
+import { lookLevel, lookRequest } from "./look.ts";
 import type { OpInput, OpName } from "./ops.ts";
 import { rulesOf } from "./capability-rules.ts";
 import { askable, coversScope, isApprover, ruleScope } from "./rule-scope.ts";
@@ -223,7 +223,10 @@ export function coversGrant(
   return ruleScope(graph, needs, now, "defer").canRun(
     holder,
     (held) =>
-      accepts(held) && (held.endsAt === null || (grant.endsAt !== null && grant.endsAt <= held.endsAt)),
+      // The approvals of a look were for one caller and one hour, so it gives nobody anything to pass on.
+      lookRequest(held.source.wireId) === null &&
+      accepts(held) &&
+      (held.endsAt === null || (grant.endsAt !== null && grant.endsAt <= held.endsAt)),
   );
 }
 

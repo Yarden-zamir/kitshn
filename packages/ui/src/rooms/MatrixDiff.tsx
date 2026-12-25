@@ -3,6 +3,7 @@
 // same wherever it shows. The model comes from `tierDiff` (impact.ts).
 import {
   approverList,
+  lookRequest,
   type Card,
   type Graph,
   type Level,
@@ -54,6 +55,9 @@ export function timeLeft(endsAt: number, now: number): string {
 }
 
 /** The tags of a Wire inside its chip: its ops, the Room it comes from, its end, who it asks, and the passkey key. */
+/** The tier that a Wire stands in. A look inside only reads, also where a read of it takes a higher level. */
+export const tierOf = (wire: Wire): Level => (lookRequest(wire.id) === null ? wire.level : "view");
+
 export function WireTags({
   graph,
   wire,
@@ -76,7 +80,11 @@ export function WireTags({
       : [];
   return (
     <>
-      {wire.ops !== null && <span className="chip-tag">{opsLabel(wire.ops)}</span>}
+      {lookRequest(wire.id) !== null ? (
+        <span className="chip-tag">looks inside</span>
+      ) : (
+        wire.ops !== null && <span className="chip-tag">{opsLabel(wire.ops)}</span>
+      )}
       {via !== null && <span className="chip-tag">via {via}</span>}
       {wire.endsAt !== null && (
         <span className="chip-tag">
