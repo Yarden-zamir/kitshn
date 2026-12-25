@@ -733,7 +733,6 @@ curl -fsS "${write[@]}" -H "Content-Type: text/plain" --data-binary @report.txt 
 
 These changes protect visitors’ data and files. Sites written for earlier releases may need to change.
 
-- **A machine with a Wire on a Site at Cloudflare is now a caller there.** Before, the Site took its token only for an inbound webhook. If a machine should not read or write a Site, check the Wires of the Site and of the Rooms around it.
 - **Uploads have no limit unless you set one.** Earlier releases stopped at 250 MB per Site. If strangers can upload, set `maxTotalBytes` and deploy again.
 - **Photos and videos of visitors lose their place.** A Site that reads the place from an upload finds none until its recipe sets `keepLocation: true` in `uploads` and you deploy it again. Files that kitshn stored before stay as they are. See [what kitshn removes](#4-media-gallery-or-drop-box).
 - **A file name can hold any letter.** Earlier releases kept only `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`. A page that puts `upload.filename` into HTML or an address must escape it.
