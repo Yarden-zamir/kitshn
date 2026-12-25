@@ -4342,6 +4342,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return {
       readKey: (memberId, cardId, ref, preview) => this.readKey(memberId, cardId, ref, preview),
       reserved: () => this.reservedTargets(),
+      holds: () => this.requestHolds(),
     };
   }
 

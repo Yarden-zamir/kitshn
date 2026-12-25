@@ -44,6 +44,8 @@ export const CommandShown = Schema.Struct({
   argv: Schema.Array(Schema.String),
   /** Where and with what it runs, one row for each. */
   facts: Schema.Array(Schema.Struct({ label: Schema.String, value: Schema.String })),
+  /** The names of the variables that the caller sets. Their values never show, but the approval covers them. */
+  variables: Schema.Array(Schema.String),
   /** What the command reads: nothing, what the caller types later, or bytes that the approval covers. */
   input: Schema.Union([
     Schema.Literals(["none", "typed"]),

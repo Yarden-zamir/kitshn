@@ -1112,9 +1112,10 @@ function httpActionPlan(
     runsOnApproval: null,
     session: null,
     check: () => {},
-    write: (_pass, approved = false) => {
+    write: (_pass, approved = false, _ask, request) => {
       run = startHttpAction({
         approved,
+        ...(request ? { request, onJob: (jobId) => linkJob(sql, request, jobId) } : {}),
         sql,
         card,
         name: actionName,
@@ -1162,6 +1163,8 @@ export async function startHttpAction(input: {
   readonly name: string;
   readonly action: HttpAction;
   readonly approved?: boolean;
+  /** The used request of combined approvals. */
+  readonly request?: string;
   readonly origin?: ExecutionOrigin;
   readonly caller: JobCaller;
   readonly requirements: readonly Requirement[];
@@ -1194,6 +1197,8 @@ export async function startHttpAction(input: {
   input.publish([jobEvent(job)]);
   let check: HttpActionRun["check"];
   try {
+    const { request } = input;
+    const holds = request === undefined ? undefined : ((await input.runtime.holds?.()) ?? (() => false));
     check = await runHttpCheck(
       input.runtime,
       caller.memberId,
@@ -1205,7 +1210,7 @@ export async function startHttpAction(input: {
         return (
           current?.state === "running" &&
           current.placeId === PLACE_EDGE_ID &&
-          dispatchAllowed(input, caller, input.approved)
+          dispatchAllowed(input, caller, input.approved, holds && { id: request!, holds })
         );
       },
     );

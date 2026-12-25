@@ -1311,6 +1311,49 @@ test("one approver gets the same request for a command as several", async (f) =>
   expect([f.count("asks"), state.started.length]).toEqual([2, 2]);
 });
 
+test("another value of a variable is another command, and never runs on the approvals of the first", async (f) => {
+  const { state, call, approve } = machine(f);
+  const env = (NODE_OPTIONS: string) => ({ env: { NODE_OPTIONS } });
+  const id = pending(await call(env("--trace-warnings"), "one"));
+  approve(id, "owner", "rita");
+  expect(pending(await call(env("--require=/tmp/x.js"), "two"))).not.toBe(id);
+  // Also under the ID of the approved call.
+  expect(await call(env("--require=/tmp/x.js"), "one")).toMatchObject({ ok: false });
+  expect(state.started).toHaveLength(0);
+  expect(await call(env("--trace-warnings"), "one")).toMatchObject({ ok: true });
+});
+
+test("an http Action makes its call once after everybody approved", async (f) => {
+  const { approve, jobs } = machine(f);
+  const ring = {
+    kind: "http",
+    title: "Ring",
+    level: "control",
+    method: "POST",
+    url: "https://bell.example.org/",
+  };
+  store.putCard(f.sql, card("bell", { roomId: "garden", capabilities: { actions: { ring } } }));
+  const calls: unknown[] = [];
+  const httpActions = {
+    reserved: () => ({ hosts: [], zones: [] }),
+    fetch: async (...sent: unknown[]) => {
+      calls.push(sent);
+      return new Response("ok");
+    },
+    holds: async () => (id: string) => deployRequests(f.hooks).holds(id),
+  } as never;
+  const act = () =>
+    f.run("sam", { httpActions, requestId: "ring" }, {}, "action.run", { cardId: "bell", action: "ring" });
+  const id = pending(await act());
+  approve(id, "owner", "rita");
+  expect(calls).toHaveLength(0);
+  expect(await act()).toMatchObject({ ok: true, data: { exitCode: 0, stderr: "" } });
+  expect(calls).toHaveLength(1);
+  expect(jobs().map(({ state }) => state)).toEqual(["succeeded"]);
+  expect(await act()).toMatchObject({ ok: false });
+  expect(calls).toHaveLength(1);
+});
+
 test("the request shows the command alone, and no value of a variable or a key", async (f) => {
   const { call } = machine(f);
   const id = pending(await call());
@@ -1320,11 +1363,11 @@ test("the request shows the command alone, and no value of a variable or a key",
       { label: "Machine", value: "studio" },
       { label: "As the user", value: "shop" },
       { label: "Folder", value: "the home folder" },
-      { label: "Variables", value: "DATABASE_URL" },
-      { label: "Every key of keys", value: "STRIPE_KEY" },
+      { label: "Every key of keys", value: "STRIPE_KEY (values not shown)" },
       { label: "Script", value: "It runs whatever the script is then." },
       { label: "Goes on", value: "when the one who asked is gone" },
     ],
+    variables: ["DATABASE_URL"],
     input: "none",
   });
   for (const table of ["request_operation_refs", "request_parents"])

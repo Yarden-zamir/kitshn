@@ -59,13 +59,16 @@ export function commandPage(
     add("As the user", at.user ?? "the one that kitshn runs as there");
     add("Service", at.service);
     add("Folder", at.folder ?? at.home);
-    add("Variables", variables.join(", "));
     const keys = secrets.map((id) => ({ id, keys: [...store.valueKeys(sql, id)].sort() }));
     for (const { id, keys: held } of keys) {
       const seen = held.every((name) => names.held(id, name, "app") !== undefined);
       add(
         `Every key of ${names.card(id).text}`,
-        seen ? held.join(", ") || "none now" : `${held.length}, whose names not everybody here may see`,
+        held.length === 0
+          ? "none now"
+          : seen
+            ? `${held.join(", ")} (values not shown)`
+            : `${held.length}, whose names not everybody here may see`,
       );
     }
     if (SCRIPTS.test(argv[0] ?? ""))
@@ -84,6 +87,7 @@ export function commandPage(
     return {
       argv: [...argv],
       facts,
+      variables: [...variables],
       input: stdin ? "typed" : "none",
       covers: digest(JSON.stringify([keys, at.version])),
     };
