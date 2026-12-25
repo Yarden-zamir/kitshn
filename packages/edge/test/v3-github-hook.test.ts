@@ -133,7 +133,7 @@ async function subscribe(object: string, spec: object = pushes, who = ana) {
   expect(answer.error?.message).toBeUndefined();
   return (answer.data?.["github"] ?? []) as string[];
 }
-const timeless = (line: string) => line.replace(/\d{4}-\d\d-\d\d \d\d:\d\d UTC/, "<time>");
+const timeless = (line: string) => line.replace(/\d{4}-\d\d-\d\d at \d\d:\d\d UTC/, "<time>");
 /** What Health reads. */
 async function health(object: string) {
   const response = await send(object, ana, "/api/installation");
@@ -175,8 +175,8 @@ async function sends(object: string, secret: string, event = "push") {
   return { status: response.status, body: await response.json() };
 }
 const TICK_PUSH = `GitHub does not tell kitshn about pushes yet. Tick Push on ${SETTINGS}/permissions.`;
-const TICK_ACTIVE = `If there were pushes since then, tick Active under Webhook on ${SETTINGS}.`;
-const SILENT = `GitHub has not sent anything since <time>. ${TICK_ACTIVE}`;
+const TICK_ACTIVE = `If there were pushes since then, tick Active under Webhook and save on ${SETTINGS}.`;
+const SILENT = `GitHub has not sent anything since kitshn set up the webhook on <time>. ${TICK_ACTIVE}`;
 const QUIET = 10 * 60_000;
 
 describe("the first subscription to an event of GitHub", () => {
@@ -389,7 +389,7 @@ describe("what a person reads", () => {
     [
       "no webhook at all",
       () => (github.active = false),
-      `The webhook of the GitHub App is off. Tick Active and enter the Webhook URL https://kit.example.com/join/hooks/github on ${SETTINGS}.`,
+      `The webhook of the GitHub App is off. Tick Active, enter the Webhook URL https://kit.example.com/join/hooks/github and save on ${SETTINGS}.`,
     ],
     [
       "no installation on the repo",
@@ -766,14 +766,18 @@ describe("what GitHub says that it sent", () => {
     github.sent = null;
     expect(await subscribe(object)).toEqual([]);
     passes(QUIET);
-    expect(await health(object)).toEqual([`Nothing came from GitHub since <time>. ${TICK_ACTIVE}`]);
+    expect(await health(object)).toEqual([
+      `Nothing came from GitHub since kitshn set up the webhook on <time>. ${TICK_ACTIVE}`,
+    ]);
   });
 
   it("says no more than it knows of the time before the three days that GitHub lists", async () => {
     const object = await seed();
     await subscribe(object);
     passes(4 * DAY);
-    expect(await health(object)).toEqual([`Nothing came from GitHub since <time>. ${TICK_ACTIVE}`]);
+    expect(await health(object)).toEqual([
+      `Nothing came from GitHub since kitshn set up the webhook on <time>. ${TICK_ACTIVE}`,
+    ]);
   });
 
   it("says that the messages arrive somewhere else", async () => {
@@ -782,7 +786,7 @@ describe("what GitHub says that it sent", () => {
     passes(QUIET);
     github.sent = [{ at: Date.now(), status: 200 }];
     expect(await health(object)).toEqual([
-      `GitHub says that its messages arrive, but none came here since <time>. Look where they go under Recent Deliveries on ${SETTINGS}/advanced.`,
+      `GitHub says that its messages arrive, but none came here since kitshn set up the webhook on <time>. Look where they go under Recent Deliveries on ${SETTINGS}/advanced.`,
     ]);
   });
 });
