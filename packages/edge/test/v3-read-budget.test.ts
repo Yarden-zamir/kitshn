@@ -29,7 +29,8 @@ import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { commit } from "../src/v3/kernel/op.ts";
 import { Copies } from "../src/v3/kernel/copies.ts";
 import { MachinePolicy } from "../../daemon/src/v3/policy.ts";
-import { V3_PROTOCOL, decodeWorkerMessage } from "../../daemon/src/v3/protocol.ts";
+import { AccessTable } from "../../daemon/src/v3/grants.ts";
+import { type Policy, V3_PROTOCOL, decodeWorkerMessage } from "../../daemon/src/v3/protocol.ts";
 import { projectionImpact } from "../src/v3/kernel/projections.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
 import { publishSeed } from "./kernel.ts";
@@ -317,9 +318,8 @@ it.each([-4000, 4000])(
         ).toBe(true);
         await send({ type: "policy-applied", revision: policy.appliedRevision(), supportsLeaseExtend: true });
         const epoch = store.getMeta(sql, "policy_epoch");
-        const writes = meter.cost().rowsWritten;
         for (const cold of [false, true, false]) {
-          const reads = meter.cost().rowsRead;
+          const { rowsRead: reads, rowsWritten: writes } = meter.cost();
           if (cold) worker = wake();
           apps = [guest, host];
           now += POLICY_REFRESH_MS;
@@ -331,9 +331,10 @@ it.each([-4000, 4000])(
           if (lease.type !== "policy-lease") throw new Error("Missing renewal");
           expect(policy.extend(lease.revision, lease.expiresAt)).toBe(true);
           expect(grants.validUntil).toBe(Math.min(now, now + skew) + LEASE_MS);
-          expect(meter.cost().rowsRead - reads).toBeLessThanOrEqual(cold ? 6 : 4);
+          expect(meter.cost().rowsRead - reads).toBeLessThanOrEqual(cold ? 7 : 5);
           expect(store.getMeta(sql, "policy_epoch")).toBe(epoch);
-          expect(meter.cost().rowsWritten).toBe(writes);
+          // The time of the observation, at most twice a minute for all machines together.
+          expect(meter.cost().rowsWritten - writes).toBe(1);
         }
         expect(grants.replace).toHaveBeenCalledTimes(1);
         // Losing either proof must publish the weaker policy immediately.
@@ -760,6 +761,176 @@ it("recovers Access evidence when a graph change supersedes a cold provider read
     }
   });
 });
+
+/** A machine with one card that needs a passkey. `start` is a cold start of the kernel, and `push` returns its policies. */
+async function passkeyMachine(
+  run: (made: {
+    sql: SqlStorage;
+    apps: { updated_at: string }[];
+    start: () => ConnectBridge;
+    push: (kernel: ConnectBridge) => Promise<Policy[]>;
+    pass: (ms: number) => void;
+    now: () => number;
+    reads: () => number;
+  }) => Promise<void>,
+) {
+  await runInDurableObject(namespace.getByName(crypto.randomUUID()), async (_, state) => {
+    const sql = state.storage.sql;
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const domain = "local.example.com";
+    const body = {};
+    store.putMember(sql, {
+      id: "owner",
+      kind: "leaf",
+      verifier: "person",
+      externalId: owner.externalId,
+      body,
+    });
+    store.putCard(sql, card("m0", { capabilities: { place: { kind: "machine" } } }));
+    store.putCard(
+      sql,
+      card("local", { placeId: "m0", capabilities: { workload: { driver: "local-port" } } }),
+    );
+    store.putWire(
+      sql,
+      wire("passkey", { targetKind: "card", targetId: "local", needsPasskey: true, level: "use" }),
+    );
+    store.putCfObject(sql, {
+      kind: "access_app",
+      key: "local:" + domain,
+      desired: { domain, policyKeys: ["local:people-passkey"] },
+      applied: { id: "host", aud: "aud", revoke: false, body: { domain, policies: [{ id: "policy" }] } },
+      error: null,
+      retryAt: null,
+    });
+    const updated_at = new Date(now - 5000).toISOString();
+    const mfa_config = { mfa_disabled: false, allowed_authenticators: ["security_key"] };
+    const policy = {
+      id: "policy",
+      name: "kitshn local people-passkey",
+      updated_at,
+      decision: "allow",
+      mfa_config,
+    };
+    const host = {
+      type: "self_hosted",
+      id: "host",
+      name: "kitshn " + domain,
+      domain,
+      aud: "aud",
+      updated_at,
+    };
+    const apps = [{ ...host, policies: [policy] }];
+    let reads = 0;
+    const { socket, sent } = socketFixture("m0");
+    const tasks: Promise<unknown>[] = [];
+    const ctx = {
+      storage: { sql },
+      getWebSockets: () => [socket],
+      waitUntil: (work: Promise<unknown>) => tasks.push(work),
+    } as unknown as DurableObjectState;
+    const listAccessApps = async () => (reads++, structuredClone(apps));
+    const settings = {
+      hosts: ["kit.example.com"],
+      release: "test",
+      teamDomain: "example.com",
+      listAccessApps,
+    };
+    try {
+      await run({
+        sql,
+        apps,
+        start: () => new ConnectBridge(ctx, settings, () => {}),
+        push: async (kernel) => {
+          sent.length = 0;
+          await kernel.pushGrants(loadGraph(sql), now);
+          while (tasks.length) await Promise.all(tasks.splice(0));
+          return sent
+            .map((item) => decodeWorkerMessage(item))
+            .flatMap((m) => (m.type === "grants" && m.policy) || []);
+        },
+        pass: (ms) => void (now += ms),
+        now: () => now,
+        reads: () => reads,
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+}
+const proofOf = (policy: Policy | undefined) => policy?.cards[0]?.audiences[0]?.passkeyAfter;
+
+it("keeps the proof of passkeys over a cold start, so no open request ends (#965)", () =>
+  passkeyMachine(async ({ start, push, pass, reads }) => {
+    const logins = new AccessTable();
+    for (const policy of await push(start())) logins.replace(policy.teamDomain, policy.cards);
+    const changed = vi.fn();
+    logins.onChange(changed);
+    pass(90_000);
+    const before = reads();
+    const policies = await push(start());
+    for (const policy of policies) logins.replace(policy.teamDomain, policy.cards);
+    expect(proofOf(policies[0])).toBeDefined();
+    expect(changed).not.toHaveBeenCalled();
+    // The saved proof counts no longer than in a warm kernel, and the machine gets the time of a fresh one too.
+    expect(policies[0]!.expiresAt - policies[0]!.issuedAt).toBeLessThanOrEqual(LEASE_MS - 90_000 + 1000);
+    expect(reads()).toBe(before + 1);
+    expect(policies.at(-1)!.expiresAt - policies.at(-1)!.issuedAt).toBeGreaterThan(LEASE_MS - 1001);
+  }));
+
+it("takes no saved proof that a warm kernel would not have", () =>
+  passkeyMachine(async ({ sql, apps, start, push, pass }) => {
+    await push(start());
+    // Older than an observation may be, or from later than now, as after a wrong clock.
+    pass(LEASE_MS - 14_000);
+    expect(proofOf((await push(start()))[0])).toBeUndefined();
+    pass(-60_000);
+    expect(proofOf((await push(start()))[0])).toBeUndefined();
+    pass(120_000);
+    const warm = start();
+    expect(proofOf((await push(warm)).at(-1))).toBeDefined();
+    // Somebody changed the rule at Cloudflare, and the kernel saw it a moment before it started again.
+    pass(61_000);
+    const [app] = apps.splice(0);
+    expect(proofOf((await push(warm)).at(-1))).toBeUndefined();
+    pass(1000);
+    expect(proofOf((await push(start()))[0])).toBeUndefined();
+    apps.push(app!);
+    pass(61_000);
+    expect(proofOf((await push(start())).at(-1))).toBeDefined();
+    // Everybody signed out, or the card got another application.
+    pass(10_000);
+    store.putMeta(sql, "signed_out_at", String(Date.now()));
+    const [out] = await push(start());
+    expect(out?.cards[0]?.audiences[0]).toMatchObject({ signedOutAt: Math.floor(Date.now() / 1000) });
+    expect(proofOf(out)).toBe(Math.floor(Date.now() / 1000));
+    sql.exec("UPDATE cf_objects SET applied=json_set(applied,'$.id','another')");
+    expect(proofOf((await push(start()))[0])).toBeUndefined();
+  }));
+
+it("saves the proof of passkeys at most twice a minute, and nothing without one", () =>
+  passkeyMachine(async ({ sql, apps, start, push, pass }) => {
+    const writes = async (step: number) => {
+      let count = 0;
+      let last = saves(sql);
+      for (let at = 0; at < 10 * 60_000; at += step) {
+        pass(step);
+        await push(start());
+        if (saves(sql) !== last) count++;
+        last = saves(sql);
+      }
+      return count;
+    };
+    await push(start());
+    expect(await writes(5000)).toBeLessThanOrEqual(20);
+    expect(await writes(60_000)).toBe(10);
+    apps.length = 0;
+    pass(61_000);
+    await push(start());
+    expect(await writes(60_000)).toBe(0);
+  }));
+const saves = (sql: SqlStorage) => store.getMeta(sql, "machine-access-observation");
 
 class AlarmInstallation extends Installation {
   override offlineZones = true;

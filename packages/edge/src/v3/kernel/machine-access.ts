@@ -84,8 +84,8 @@ export type PasskeyHost = {
 type Proof = {
   bounded: boolean;
   after: number;
-  policies: { id: string; name: string; role: string }[];
-  emails: string[] | null;
+  policies: readonly { readonly id: string; readonly name: string; readonly role: string }[];
+  emails: readonly string[] | null;
 };
 
 /** The signed email must identify exactly one admission rule. Only accept the
@@ -205,10 +205,43 @@ const authenticated = Schema.is(
   ),
 );
 const PATH_AUDIENCES = "machine-path-audiences";
+/**
+ * The last observation with its time. After a cold start it counts as long as in a warm kernel (`current`), and never
+ * longer. Give the key another name when the meaning of its value changes.
+ */
 const OBSERVATION = "machine-access-observation";
+const SAVE_MS = 30_000;
+const Text = Schema.String;
+const Saved = Schema.fromJsonString(
+  Schema.Struct({
+    observedAt: Schema.Finite,
+    digest: Text,
+    proofs: Schema.Array(
+      Schema.Tuple([
+        Text,
+        Schema.Struct({
+          bounded: Schema.Boolean,
+          after: Schema.Finite,
+          policies: Schema.Array(Schema.Struct({ id: Text, name: Text, role: Text })),
+          emails: Schema.NullOr(Schema.Array(Text)),
+        }),
+      ]),
+    ),
+    paths: Schema.Array(
+      Schema.Tuple([
+        Text,
+        Schema.Struct({
+          rules: Schema.Array(Schema.Struct({ hostname: Text, path: Text, aud: Schema.NullOr(Text) })),
+          t3Mcp: Schema.Boolean,
+        }),
+      ]),
+    ),
+  }),
+);
+const readSaved = Schema.decodeUnknownOption(Saved);
 const readAudiences = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 type PathRule = { hostname: string; path: string; aud: string | null };
-type HostPaths = { rules: PathRule[]; t3Mcp: boolean };
+type HostPaths = { readonly rules: readonly Readonly<PathRule>[]; readonly t3Mcp: boolean };
 const T3_MCP_PATHS = [
   "/.well-known/oauth-authorization-server",
   "/.well-known/oauth-protected-resource/mcp",
@@ -306,6 +339,9 @@ function pathEvidence(entries: readonly unknown[], previous: ReadonlySet<string>
   return { paths, scoped };
 }
 
+const fresh = (observedAt: number, now: number) =>
+  Math.floor(observedAt / 1000) * 1000 + LEASE_MS > now + 15000;
+
 /** Refresh on policy pushes. Never block delivery of a revocation on the provider. */
 export class MachineAccess {
   private pathAudiences: Set<string>;
@@ -314,17 +350,48 @@ export class MachineAccess {
   private checkedAt = -Infinity;
   pending: Promise<boolean> | undefined;
   private observedAt = -Infinity;
-  private previous: string | undefined;
   private observed: string | undefined;
+  /** The row of the last observation, read once. Null: there is none. */
+  private saved: typeof Saved.Type | null | undefined;
+  private restored = false;
 
   constructor(
     private readonly sql: SqlStorage,
     private readonly list: () => Promise<readonly unknown[]>,
     private readonly publish: (read: Promise<boolean>) => void,
   ) {
-    // Only exclusions survive as policy. A digest can suppress a redundant broadcast,
-    // but can never substitute for the current provider proof.
     this.pathAudiences = new Set(readAudiences(getMeta(sql, PATH_AUDIENCES) ?? "[]"));
+  }
+
+  private last() {
+    if (this.saved === undefined) {
+      const saved = readSaved(getMeta(this.sql, OBSERVATION));
+      this.saved = saved._tag === "Some" ? saved.value : null;
+    }
+    return this.saved;
+  }
+
+  /** What the last observation took away has to be gone after a cold start too, so only its time can wait. */
+  private save(observedAt: number, digest: string, changed: boolean) {
+    if (!changed && (digest === "" || observedAt - (this.last()?.observedAt ?? 0) < SAVE_MS)) return;
+    this.saved = { observedAt, digest, proofs: [...this.proofs], paths: [...this.paths] };
+    putMeta(this.sql, OBSERVATION, JSON.stringify(this.saved));
+  }
+
+  /**
+   * Before a policy or a login is built. Without the saved observation, the first policy after a cold start has no proof,
+   * and each machine ends the logins that need it.
+   */
+  private look(now: number) {
+    const saved = !this.restored && this.observed === undefined ? this.last() : null;
+    this.restored = true;
+    if (saved && saved.observedAt <= now && fresh(saved.observedAt, now)) {
+      this.observedAt = saved.observedAt;
+      this.observed = saved.digest;
+      this.proofs = new Map(saved.proofs);
+      this.paths = new Map(saved.paths);
+    }
+    this.refresh(now);
   }
 
   graphChanged() {
@@ -373,14 +440,12 @@ export class MachineAccess {
             this.observed = undefined;
           }
           if (this.checkedAt !== now) return true;
-          this.previous ??= getMeta(this.sql, OBSERVATION) ?? "";
-          const changed = digest !== this.previous;
-          if (changed) putMeta(this.sql, OBSERVATION, digest);
-          this.previous = digest;
+          const changed = digest !== (this.last()?.digest ?? "");
           this.observed = digest;
           this.paths = paths;
           this.proofs = proofs;
           this.observedAt = now;
+          this.save(now, digest, changed || discovered);
           return changed || discovered;
         })
         .finally(() => {
@@ -403,10 +468,10 @@ export class MachineAccess {
   /** Passkey timestamps use whole seconds. A snapshot built inside the final
    * fifteen seconds omits evidence and needs a follow-up after the provider read. */
   current(now: number) {
-    return this.observed !== undefined && Math.floor(this.observedAt / 1000) * 1000 + LEASE_MS > now + 15000;
+    return this.observed !== undefined && fresh(this.observedAt, now);
   }
 
-  /** Never populated from durable storage. Only a fresh listing can confirm a lease. */
+  /** After a cold start it can be the saved one. A renewal needs a fresh listing all the same (`extend`). */
   get evidence() {
     return this.observed;
   }
@@ -420,7 +485,7 @@ export class MachineAccess {
   }
 
   allowsAudience(id: string, aud: string, domain: string, now: number) {
-    this.refresh(now);
+    this.look(now);
     return (
       !this.needsObservation(aud) ||
       (this.paths.has(JSON.stringify([id, aud, domain])) && this.expiresAt > now + 15000)
@@ -428,7 +493,7 @@ export class MachineAccess {
   }
 
   pathsFor(id: string, aud: string, domain: string, now: number, site: string | null) {
-    this.refresh(now);
+    this.look(now);
     if (this.expiresAt <= now + 15000) return [];
     const evidence = this.paths.get(JSON.stringify([id, aud, domain]));
     if (!evidence) return [];
@@ -437,7 +502,7 @@ export class MachineAccess {
   }
 
   interval(host: PasskeyHost, now: number, requireBound = false) {
-    this.refresh(now);
+    this.look(now);
     const proof = this.proofs.get(JSON.stringify([host.id, host.aud, host.domain]));
     const before = Math.floor(this.observedAt / 1000);
     if (!proof || (requireBound && !proof.bounded) || !this.current(now)) return null;
