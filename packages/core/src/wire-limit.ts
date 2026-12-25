@@ -59,8 +59,7 @@ export const NOT_ASKED: readonly {
     what: "browsing data",
     why: NO_PAGE,
     ops: ops(`state.* plugins.list identity.status stores.check stores.consumers github.resolve_repo secrets.names deploy.context deploy.recipe_list deploy.recipe_read
-      ssh-agent.identities site.deliveries site.kv_get site.releases site.rows_list site.time
-      site.uploads_stats site.visitors`),
+      ssh-agent.identities site.releases`),
   },
   {
     what: "storing a recipe without a deploy",

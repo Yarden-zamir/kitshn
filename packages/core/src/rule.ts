@@ -336,7 +336,11 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
         : [room(call.input.roomId), control(cardTarget(call.input.placeId))];
     // The rights that it opens and no other, so whoever may only read the logs with approvals can ask for them.
     case "card.look":
-      return call.input.ops.map((op) => ({ ...cardTarget(call.input.cardId), level: lookLevel(op), op }));
+      return call.input.ops.map((op) => ({
+        ...cardTarget(call.input.cardId),
+        level: lookLevel(op, call.input.level),
+        op,
+      }));
     case "card.look_end":
     case "card.stage_icon":
     case "card.set_data":

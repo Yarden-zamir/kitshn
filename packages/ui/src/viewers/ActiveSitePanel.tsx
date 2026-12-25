@@ -18,6 +18,7 @@ import { Switch } from "../primitives/Toggle.tsx";
 import { GateTag, gateSentence } from "../rooms/ActionGate.tsx";
 import { MemberChip, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardOpGate, type Gate, type GateOptions } from "../rooms/impact.ts";
+import { dataOf, LookInside } from "../rooms/LookInside.tsx";
 import {
   LEVEL_WORDS,
   accessSummary,
@@ -55,6 +56,8 @@ export interface SiteGates {
   readonly control: Gate;
   readonly use: Gate;
   readonly view: Gate;
+  /** What only `control` reads: the visitors and the calls of the hooks. */
+  readonly reads: Gate;
 }
 
 export function ActiveSitePanel(props: ActiveSitePanelProps) {
@@ -76,7 +79,9 @@ export function ActiveSitePanel(props: ActiveSitePanelProps) {
     control: gate("control", "site.configure"),
     use: gate("use", "site.kv_set"),
     view: gate("view", "site.kv_get"),
+    reads: gate("control", "site.deliveries"),
   };
+  const look = dataOf(graph, viewer, card, now, gateOptions);
 
   /** Saves the whole config; updates local base immediately so consecutive saves never clobber each other. */
   const save: Save = async (next) => {
@@ -132,6 +137,7 @@ export function ActiveSitePanel(props: ActiveSitePanelProps) {
           Saving…
         </p>
       )}
+      {look && <LookInside key={viewer} card={card} look={look} />}
       {shown === "overview" && (
         <Overview
           card={card}

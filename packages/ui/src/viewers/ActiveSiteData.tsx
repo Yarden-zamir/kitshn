@@ -97,10 +97,11 @@ export function ActiveSiteData({
         }
         addLabel="Add query"
       />
-      {config.state === true && (
+      {/* The line above asks for these. A look that ends takes them away again. */}
+      {config.state === true && !gates.view.several && (
         <StateEditor key={`state-${dataGen}`} card={card} sites={sites} gates={gates} />
       )}
-      {collections.length > 0 && (
+      {collections.length > 0 && !gates.view.several && (
         <RowsBrowser
           key={`rows-${dataGen}`}
           card={card}
@@ -447,28 +448,24 @@ function RowsBrowser({
           <span className="mono">{current}</span>
         )}
       </div>
-      {gates.view.several ? (
-        <p className="muted">Each look at the rows would need its own approvals. Ask for one query below.</p>
-      ) : (
-        <form
-          className="as-row"
-          onSubmit={(event) => {
-            event.preventDefault();
-            load(current, false);
-          }}
-        >
-          <Field
-            label="Filter"
-            className="mono"
-            placeholder="status=open, votes=3"
-            value={filter}
-            onChange={(event) => setFilter(event.currentTarget.value)}
-          />
-          <Button size="sm" type="submit" className="as-row-end">
-            {page === null ? "Load rows" : "Apply"}
-          </Button>
-        </form>
-      )}
+      <form
+        className="as-row"
+        onSubmit={(event) => {
+          event.preventDefault();
+          load(current, false);
+        }}
+      >
+        <Field
+          label="Filter"
+          className="mono"
+          placeholder="status=open, votes=3"
+          value={filter}
+          onChange={(event) => setFilter(event.currentTarget.value)}
+        />
+        <Button size="sm" type="submit" className="as-row-end">
+          {page === null ? "Load rows" : "Apply"}
+        </Button>
+      </form>
       {problem !== null && (
         <p className="as-problem" role="alert">
           {problem}
@@ -782,7 +779,7 @@ export function ActiveSiteDeliveries({
   readonly card: Card;
   readonly now: number;
   readonly sites: SitesSource;
-  readonly gates: Pick<ActiveSiteDataProps["gates"], "control">;
+  readonly gates: Pick<ActiveSiteDataProps["gates"], "control" | "reads">;
   readonly onNotice: (message: string) => void;
 }) {
   const [list, setList] = useState<readonly HookDelivery[] | { readonly problem: string } | null>(null);
@@ -790,7 +787,7 @@ export function ActiveSiteDeliveries({
   const load = (call?: ReadCall) =>
     sites.deliveries(card.id, call).then(setList, (error: unknown) => setList({ problem: message(error) }));
   useEffect(() => {
-    if (gates.control.kind === "allow") void load(BACKGROUND);
+    if (gates.reads.kind === "allow") void load(BACKGROUND);
   }, []);
   const replay = (delivery: HookDelivery) => {
     setBusy(delivery.id);
@@ -813,7 +810,7 @@ export function ActiveSiteDeliveries({
         <div className="as-group-head">
           <span className="label">Queued hook calls</span>
           <span className="grow" />
-          <GateTag gate={gates.control} />
+          <GateTag gate={gates.reads} />
           <Button size="sm" onClick={() => void load()}>
             {list === null ? "Load" : "Refresh"}
           </Button>

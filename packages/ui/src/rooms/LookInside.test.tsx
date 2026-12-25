@@ -1,7 +1,7 @@
 import { buildGraph, type CardId, type MemberId } from "@kitshn/core/client";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { insideOf, LookInside, OpenLooks } from "./LookInside.tsx";
+import { dataOf, insideOf, LookInside, OpenLooks } from "./LookInside.tsx";
 import { demoGraph } from "./demo.ts";
 
 const now = Date.now();
@@ -78,4 +78,32 @@ it("the approved recent logs of a Worker show, also with no live ones", async ()
     looks: [{ id: "request", caller: you, cardId: worker.id, ops: look.ops, until: now + 60000 }],
   };
   expect(logsGate(graph, you, worker, now, approved).kind).toBe("allow");
+});
+
+it("asks for the data of a Site at the level of the share, apart from its logs", () => {
+  const of = (config: object) => ({ version: 1, grantedBy: null, config });
+  const capabilities = { workload: of({ driver: "site" }), data: of({ kv: true }) } as never;
+  const site = { ...card, id: "site" as CardId, capabilities };
+  const wire = input.wires.find(({ id }) => id === "w-games-you")!;
+  const at = (level: "view" | "control") =>
+    buildGraph({
+      ...input,
+      cards: [...input.cards, site],
+      wires: [{ ...wire, targetKind: "card", targetId: site.id, level, ops: null }],
+    });
+  const viewed = dataOf(at("view"), you, site, now, options)!;
+  expect([viewed.level, viewed.ops]).toEqual([
+    "view",
+    ["site.rows_list", "site.kv_get", "site.uploads_stats"],
+  ]);
+  const all = dataOf(at("control"), you, site, now, options)!;
+  expect(all.level).toBe("control");
+  expect(all.ops).toEqual(expect.arrayContaining(["site.rows_list", "site.visitors", "site.deliveries"]));
+  expect(insideOf(at("control"), you, site, now, options)!.ops.join()).not.toContain("site.");
+  render(<LookInside card={site} look={all} />);
+  expect(screen.getByText(/^The data of this app, for an hour/)).toBeTruthy();
+  const looks = [{ id: "request", caller: you, cardId: site.id, ops: all.ops, until: now + 60_000 }];
+  expect(dataOf(at("control"), you, site, now, { ...options, looks })).toBeNull();
+  render(<OpenLooks looks={looks} nameOf={() => "Kim"} onEnd={vi.fn()} />);
+  expect(screen.getByText(/Kim looks into the data until/)).toBeTruthy();
 });

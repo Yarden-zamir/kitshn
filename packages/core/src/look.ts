@@ -1,9 +1,11 @@
 // A look inside an app or a machine: its logs, its Jobs and how it is doing, for an hour. Whoever may read these only
-// with several approvals asks once (`card.look`), and the request covers them until its end.
+// with several approvals asks once (`card.look`), and the request covers them until its end. The data of a Site has a
+// look of its own, because it holds what other people wrote.
 import { said } from "./ask-inputs.ts";
-import { workloadDriver } from "./card.ts";
+import { hasCapability, workloadDriver } from "./card.ts";
 import { isMachineCard } from "./model.ts";
 import { resourceLogs } from "./drivers.ts";
+import { atLeast } from "./levels.ts";
 import { OPERATION_LEVELS } from "./levels.generated.ts";
 import type { Card, CardId, Level, MemberId } from "./model.ts";
 
@@ -34,6 +36,18 @@ export const LOOKS = {
     "problems",
     said`Shows its settings, its addresses, and its last changes and Jobs. For a machine, those of all its apps.`,
   ],
+  "site.rows_list": [
+    "data",
+    said`Shows the entries of its collections, of everybody, and who wrote them. A collection that shows each person only their own stays closed.`,
+  ],
+  "site.kv_get": ["data", said`Shows its shared state and its keys.`],
+  "site.uploads_stats": [
+    "data",
+    said`Shows how many files people uploaded. The files themselves stay closed.`,
+  ],
+  "site.visitors": ["data", said`Shows which visitors left something in it: an ID, never an email address.`],
+  "site.deliveries": ["data", said`Shows the calls of its hooks and their errors.`],
+  "site.time": ["data", said`Shows how far back its data goes, and the last time that somebody went back.`],
 } as const;
 export type LookOp = keyof typeof LOOKS;
 export const LOOK_OPS = Object.keys(LOOKS) as [LookOp, ...LookOp[]];
@@ -50,9 +64,15 @@ export interface OpenLook {
   readonly until: number;
 }
 
-/** What a look can open on this card. */
-export function lookOps(card: Card): readonly LookOp[] {
+/** How the text of a request for the data of a Site starts. */
+export const DATA_WORDS = "look into the data of";
+/** Whether it reads the data of a Site. One look never opens that together with the logs. */
+export const looksIntoData = (op: LookOp) => LOOKS[op][0] === "data";
+
+/** What a look can open on this card. `data`: the look into the data of a Site. */
+export function lookOps(card: Card, data = false): readonly LookOp[] {
   const driver = workloadDriver(card);
+  if (data) return driver === "site" && hasCapability(card, "data") ? LOOK_OPS.filter(looksIntoData) : [];
   return [
     ...((resourceLogs(card)?.ops ?? []) as readonly string[]).filter(isLook),
     ...(driver === "compose" ? (["compose.stats"] as const) : []),
@@ -66,7 +86,21 @@ export function lookOps(card: Card): readonly LookOp[] {
   ];
 }
 /** What the page of a look says that it opens. */
-export const lookSays = (ops: readonly LookOp[]) => [...new Set(ops.map((op) => LOOKS[op][1]))];
+export const lookSays = (ops: readonly LookOp[], level?: Level) => [
+  ...new Set(
+    ops.map((op) =>
+      op === "site.rows_list" && level !== "control"
+        ? said`Shows the entries of its collections that ${level ?? plainLevel(op)} shows, and who wrote them.`
+        : LOOKS[op][1],
+    ),
+  ),
+];
 export const lookKind = (op: LookOp) => LOOKS[op][0];
 /** The level that its contract asks for. */
-export const lookLevel = (op: LookOp): Level => OPERATION_LEVELS[op]!;
+export const plainLevel = (op: LookOp): Level => OPERATION_LEVELS[op]!;
+/**
+ * The level that a look asks for. The rules of a Site show more to a higher level, so a look into the data has the level
+ * of the share behind it: with approvals, a share opens what it opens without them.
+ */
+export const lookLevel = (op: LookOp, level?: Level): Level =>
+  level !== undefined && looksIntoData(op) && atLeast(level, plainLevel(op)) ? level : plainLevel(op);
