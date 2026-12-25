@@ -16,6 +16,7 @@ import {
   type RoomId,
   type Target,
   isMachineCard,
+  workloadDriver,
 } from "@kitshn/core/client";
 import {
   useCallback,
@@ -3165,7 +3166,8 @@ export function RoomsMap(props: RoomsMapProps) {
         ...cardDeleteBlock(graph, card),
         onSelect: () => {
           // `card.delete` alone leaves an app running, so an app card asks first.
-          if (appKindOf(card) !== null && !removedApps.has(card.id)) setDeleting(card.id);
+          const known = appKindOf(card) !== null && !removedApps.has(card.id);
+          if (known || workloadDriver(card) === "unknown") setDeleting(card.id);
           else void deleteCard(card);
         },
       },
@@ -4170,7 +4172,7 @@ export function RoomsMap(props: RoomsMapProps) {
             />
           </Dialog>
         )}
-        {deletingCard && deletingApp !== null && (
+        {deletingCard && (
           <AppDeleteDialog
             card={deletingCard}
             app={deletingApp}

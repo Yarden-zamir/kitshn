@@ -130,10 +130,6 @@ const REASONS = {
     "kitshn paused, or the access for this ended, before it was done. Nothing changed.",
     "Send it again once you have the access.",
   ),
-  "service-asks-one": says(
-    "Several people can't approve a service yet.",
-    "Ask an owner for a share that needs one approval or none.",
-  ),
   "deploy-unread": says(
     "The deploy stopped while it went live, and Cloudflare doesn't say now which version is live.",
     "Run the same deploy again in a minute.",

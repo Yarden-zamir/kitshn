@@ -271,7 +271,8 @@ function AppLifecycle({ card, app, source, onDone }: AppLifecycleProps) {
 
 export interface AppDeleteDialogProps {
   readonly card: Card;
-  readonly app: AppKind;
+  /** Null: a later version of kitshn put something here that this one does not know. */
+  readonly app: AppKind | null;
   readonly onOpenCard: () => void;
   readonly onDelete: () => void;
   readonly onClose: () => void;
@@ -300,8 +301,14 @@ export function AppDeleteDialog({ card, app, onOpenCard, onDelete, onClose }: Ap
     >
       <div className="panel-note" role="alert">
         <p>
-          Deleting the card does not stop the app: {WHAT[app].stays}. Use {WHAT[app].action} in the card
-          first, unless you already did.
+          {app === null ? (
+            "kitshn does not know what runs here, so it cannot stop it."
+          ) : (
+            <>
+              Deleting the card does not stop the app: {WHAT[app].stays}. Use {WHAT[app].action} in the card
+              first, unless you already did.
+            </>
+          )}
         </p>
       </div>
     </Dialog>

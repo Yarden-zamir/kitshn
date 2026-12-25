@@ -125,7 +125,7 @@ export const exactly = (op: string, text: string, decision: AskDecision): Must =
 
 /** The boxes of a command: what somebody can type into it, the command itself, and where it runs. */
 export function commandMusts(
-  { argv, facts, variables, input, http, query }: Command,
+  { argv, facts, variables, input, http, query, service }: Command,
   caller: string,
 ): readonly Must[] {
   // A query has no arguments to keep apart, so it needs no quotes around it.
@@ -134,7 +134,7 @@ export function commandMusts(
     : commandLines(argv);
   const many = lines.length > 1 ? `, ${lines.length} lines` : "";
   const [values, they] = variables.length === 1 ? ["its value", "it"] : ["their values", "they"];
-  const names = new Intl.ListFormat("en", { type: "conjunction" }).format(variables);
+  const names = new Intl.ListFormat("en", { type: "conjunction" }).format(variables.map(visibleText));
   return [
     {
       title: "You do not see everything",
@@ -164,7 +164,7 @@ export function commandMusts(
       mono: true,
     },
     {
-      title: query ? "The values in it" : "Where and with what",
+      title: query ? "The values in it" : service ? "How it runs" : "Where and with what",
       icon: query ? "sliders" : "machine",
       tone: "plain",
       lines: [

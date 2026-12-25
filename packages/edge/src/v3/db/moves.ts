@@ -178,6 +178,7 @@ export const KV_FATES = {
   /** What runs where: no machine tells it again before it connects. */
   "deploy-place": "moves",
   "service-place": "moves",
+  "service-stopped": "moves",
   "service-unconfirmed": "moves",
   "missing-app": "moves",
   "deploy-env-fp": "moves",

@@ -2,6 +2,7 @@
 // remote.ts. Every command but `check`, `types`, `skill show`, `usage` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
 // same endpoint as the UI and `/mcp`.
 import { causeLabel, type UsageSummary } from "@kitshn/core/usage";
+import { holdsSecret } from "@kitshn/core";
 import { identityClient } from "./identity.ts";
 import { edgeSiteRulesProblem, siteFiles, siteOutputProblem } from "./site-output.ts";
 import { createHash } from "node:crypto";
@@ -29,6 +30,7 @@ import {
   type RunOnTarget,
   ASK_RECOVERY_LIMIT,
   DRIVERS,
+  EACH_ASKS,
 } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
@@ -812,6 +814,26 @@ function serviceInput(
   };
 }
 
+/**
+ * An Action that runs on the machine needs the right to run commands there outright. Without it, the service would go
+ * live and the deploy would fail after everybody approved it, so this says it before anybody is asked. It answers what
+ * the start gave where nobody has to approve it, else null.
+ */
+async function actionsFirst(client: OpClient, app: App, op: string, input: { readonly cardId: string }) {
+  const onMachine = Object.entries(app.actions ?? {}).filter(([, action]) => action.kind !== "http");
+  if (onMachine.length === 0) return null;
+  const started = await client.call(op, input, { noAsk: true });
+  if (started.ok) return started.data;
+  if (!("error" in started) || started.error.message !== EACH_ASKS) return null;
+  const { cardId } = input;
+  const set = await client.call("actions.configure", { cardId, actions: app.actions }, { noAsk: true });
+  if (set.ok || !("error" in set) || set.error.code !== "refused") return null;
+  const names = onMachine.map(([name]) => name).join(", ");
+  return fail(
+    `Nobody was asked. Several people can approve this service, but not yet its Actions that run on the machine (${names}): ${set.error.message} Take them out of the recipe, or let somebody deploy who may run commands there without approvals.`,
+  );
+}
+
 async function deployService(
   target: remote.Remote,
   dir: string,
@@ -822,14 +844,23 @@ async function deployService(
   const { env, secretKeys, ...settings } = input;
   let result: unknown;
   if (app.service?.source) {
+    // Only the machine gets the values, and it would refuse after everybody approved.
+    const shown = [...settings.command, ...settings.hostnames, settings.recipeKey, settings.environment];
+    if (holdsSecret(shown, env, secretKeys))
+      return fail(
+        "Pass the secrets of a service only through env. Its command and settings would show one to others.",
+      );
     await withBundle("service", dir, undefined, async (bundle) => {
       const sessionKey = await newSessionKey();
-      const grant = await callData(client, "service.publish", {
+      const call = {
         ...settings,
         files: bundle.files,
         envNames: Object.keys(env).sort(),
         key: sessionKey.thumbprint,
-      });
+      };
+      const grant =
+        (await actionsFirst(client, app, "service.publish", call)) ??
+        (await callData(client, "service.publish", call));
       await openBundleSession(
         target,
         input.cardId,
@@ -842,7 +873,9 @@ async function deployService(
     });
     result = { started: true };
   } else {
-    result = await callData(client, FIELD_TARGETS.service.deploy, input);
+    result =
+      (await actionsFirst(client, app, "service.apply", input)) ??
+      (await callData(client, "service.apply", input));
   }
   if (app.actions !== undefined)
     await callData(client, "actions.configure", { cardId: input.cardId, actions: app.actions });

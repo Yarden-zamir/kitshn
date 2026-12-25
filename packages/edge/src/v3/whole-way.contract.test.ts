@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { createServer, request as httpRequest, type IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { runCli, type CliIo } from "../../../kitshn/src/v3/cli.ts";
 import type { LoginTokens } from "../../../kitshn/src/v3/login.ts";
 import { door, listen } from "./door.fixture.ts";
@@ -59,6 +59,9 @@ const signed =
   };
 
 describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose app", () => {
+  // What the commands and the machine said, also when a test ends by its time limit.
+  beforeEach(({ onTestFailed }) => onTestFailed(() => console.error(log.slice(-6000))));
+
   let cloudflare: LocalCloudflare;
   let kitshn: string;
   let map: ReturnType<typeof door>;
@@ -107,7 +110,11 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
   /** One command of the CLI in the folder of the app. */
   async function cli(email: string, ...args: string[]) {
     let said = "";
-    const say = (text: string) => void (said += `${text}\n`);
+    // The log too, so a test that ends by its time limit shows what the command said until then.
+    const say = (text: string) => {
+      said += `${text}\n`;
+      log += `[${args[0]}] ${text}\n`;
+    };
     const write = async (bytes: Uint8Array) => say(new TextDecoder().decode(bytes));
     /** The host of a Session is a tunnel, and `sessions` stands in for it. */
     const here = (address: string | URL) => {
@@ -863,6 +870,67 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
         await op("card.look_end", { cardId: placeId, request: id }, BOB);
         expect(await again("sshsig")).toBe(202);
       });
+    });
+
+    it("starts a service from new files, once for each version", { timeout: TIMEOUT }, async () => {
+      const { cardId: statusId } = await op("card.create", {
+        name: "Status",
+        roomId: "private",
+        placeId,
+        capabilities: { workload: { driver: "service" } },
+      });
+      const wire = {
+        wireId: null,
+        targetKind: "card",
+        targetId: statusId,
+        needsPasskey: false,
+        endsAt: null,
+      };
+      await op("wire.set", { ...wire, who: people.kim, level: "control", ops: null, asks: null });
+      const git = (...args: string[]) =>
+        execFileSync("git", ["-C", app, "-c", "user.name=Bob", "-c", `user.email=${BOB}`, ...args], {
+          env: { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+          encoding: "utf8",
+          stdio: "pipe",
+        });
+      const version = (name: string) => {
+        writeFileSync(
+          join(app, "server.sh"),
+          `while :; do date > ${join(home, name)}; sleep 1 & wait $!; done\n`,
+        );
+        git("add", "kitshn.recipe.ts", "server.sh");
+        git("commit", "-q", "-m", name);
+      };
+      writeFileSync(
+        join(app, "kitshn.recipe.ts"),
+        `import { defineApps, service } from "kitshn";
+export default defineApps({
+  status: service({ card: "${statusId}", source: true, command: ["sh", "server.sh"] }),
+});`,
+      );
+      git("init", "-q");
+      const deploy = () => cli(BOB, "deploy", "--app", "status");
+      /** Ana and Kim say yes, and the same command then starts it. */
+      const approvedDeploy = async () => {
+        const command = deploy();
+        await both(command);
+        expect(await command, log).toMatchObject({ code: 0 });
+      };
+      /** Bob needs the app and its machine. */
+      const mayDeploy = (during: () => Promise<void>) => shared(null, () => shared(null, during), statusId);
+      await mayDeploy(async () => {
+        version("status-1");
+        await approvedDeploy();
+        await opened("status-1");
+        // The yes was for those files.
+        version("status-2");
+        await approvedDeploy();
+        await opened("status-2");
+        await until("the end of the version before", () => !runs("status-1") || null);
+      });
+      await op("service.remove", { cardId: statusId });
+      await until("the end of the service", () => !runs("status-2") || null);
+      rmSync(join(app, ".git"), { recursive: true });
     });
 
     // The last one: the machine stays away.

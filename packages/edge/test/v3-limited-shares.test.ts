@@ -210,6 +210,8 @@ const PLUGIN_ASKS = [
   // The key asks, and a signature runs on its approvals.
   "exec.ssh_key",
   "ssh-agent.sign",
+  "service.publish",
+  "service.apply",
   ...["write", "read", "clear"].map((name) => "clipboard." + name),
 ];
 

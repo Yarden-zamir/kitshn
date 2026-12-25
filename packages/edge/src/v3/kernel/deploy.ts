@@ -1007,8 +1007,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const severalFor = (needs: readonly Requirement[]) => {
             if (!needs.some((need) => refused(need) && several?.readers(caller.memberId, [need])))
               return null;
-            if (input.driver === "service")
-              throw new PluginError("refused", refusalSentence({ reason: "service-asks-one" }));
             return several;
           };
 
@@ -1067,10 +1065,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               if (runs(graph, caller, need, now).verdict !== "run")
                 throw new PluginError("refused", `Refused: needs control on card:${cardId}.`);
             } else if (
-              // The deploy of any other app asks for its files, and nothing changes here, so one approval covers both.
-              input.driver === "service" ||
-              (runs(graph, caller, need, now).verdict === "refuse" &&
-                !several?.readers(caller.memberId, [need]))
+              // The deploy asks for its files, and nothing changes here, so one approval covers both.
+              runs(graph, caller, need, now).verdict === "refuse"
+                ? !several?.readers(caller.memberId, [need])
+                : input.driver === "service"
             ) {
               severalFor([need]);
               await gateDeployEnsure(storage, gateCaller(caller), {
@@ -1433,11 +1431,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const mayGive = (needs: readonly Requirement[]) =>
               lender(graph, caller.memberId, combined.readers(caller.memberId, needs.filter(covered)) ?? []);
             const needs = [roomNeed, ...zoneNeeds];
+            /** What each deploy of a service needs on its machine. Nobody can lend that, so kitshn asks for no app without it. */
+            const runsThere = (id: CardId): readonly Requirement[] =>
+              input.driver === "service" ? [{ ...cardTarget(id), level: "control", op: "exec.run" }] : [];
             let placeId: CardId = PLACE_EDGE_ID;
             if (!onEdge) {
               const may = mayGive(needs);
               const allowed = candidates.filter(
-                ({ id }) => covered(placeNeed(id)) || lends(may, graph, placeNeed(id), now),
+                ({ id }) =>
+                  (covered(placeNeed(id)) || lends(may, graph, placeNeed(id), now)) &&
+                  runsThere(id).every(covered),
               );
               // The people read which machine it is, so an open request keeps its own, also while that one sleeps.
               const asked = combined.askedPlace(caller.memberId, cardId);
@@ -1453,7 +1456,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             }
             const may = mayGive(needs);
             const lent = needs.filter((need) => !covered(need) && lends(may, graph, need, now));
-            const requirements = needs.filter((need) => !lent.includes(need));
+            const requirements = [...needs.filter((need) => !lent.includes(need)), ...runsThere(placeId)];
             const missing = requirements.filter((need) => !combined.readers(caller.memberId, [need]));
             const key = await config.askKey();
             const changed = () => new PluginError("refused", refusalSentence({ reason: "interrupted" }));

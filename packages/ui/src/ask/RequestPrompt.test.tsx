@@ -116,6 +116,50 @@ it("shows a line of a kind that it does not know first, and promises no Undo", (
   expect(screen.getByText("Access time not stated")).toBeTruthy();
 });
 
+it("says of a service what it can reach, before its command and the red boxes", () => {
+  const show = (op: string) => {
+    const { container, unmount } = render(
+      <RequestPrompt
+        request={{
+          ...request,
+          op,
+          names: { caller: "Kim", target: "Status page" },
+          command: {
+            argv: ["node", "server.js"],
+            service: true,
+            facts: [{ label: "Runs", value: "until somebody stops it" }],
+            variables: ["TOKEN"],
+            input: "none",
+          },
+          decision: {
+            headline: null,
+            lines: [line.decides("It runs directly on Studio.")],
+            undo: { lost: "What it does stays done." },
+            access: "none",
+          },
+        }}
+        onRespond={async () => {}}
+        onClose={() => {}}
+      />,
+    );
+    const text = container.textContent!;
+    unmount();
+    return text;
+  };
+  const text = show("service.publish");
+  const order = [
+    "Start a new version of Status page",
+    "It runs directly on Studio.",
+    "What it does stays done.",
+    "Kim set TOKEN. You do not see its value",
+    "node server.js",
+    "How it runs",
+  ].map((part) => text.indexOf(part));
+  expect(order).not.toContain(-1);
+  expect(order).toEqual(order.toSorted((a, b) => a - b));
+  expect(show("service.apply")).toContain("Start Status page with this command");
+});
+
 it("says before the touch what else a verification opens, and for which login", () => {
   const verification = { ...approval, kind: "verification", actions: ["verify"] } as const;
   const login = { since: Date.now() - 60_000, current: false, shared: false };
@@ -556,4 +600,23 @@ it("says in its title when a look is into the data", () => {
   const of = (text: string) => requestWords({ op: "card.look", target: "card:trip", text });
   expect(of("look into the data of the card trip for an hour")).toBe("Look into the data of");
   expect(of("look inside the card trip for an hour")).toBe("Look inside");
+});
+
+it("the name of a variable cannot hide a part of itself", () => {
+  const name = "A\u202e";
+  const { container } = render(
+    <RequestPrompt
+      request={{
+        ...request,
+        op: "service.apply",
+        names: { caller: "Kim", target: "Status page" },
+        command: { argv: ["./x"], service: true, facts: [], variables: [name], input: "none" },
+        decision: { headline: null, lines: [line.decides("x")], undo: { lost: "y" }, access: "none" },
+      }}
+      onRespond={async () => {}}
+      onClose={() => {}}
+    />,
+  );
+  const text = container.textContent!;
+  expect(text).not.toContain("\u202e");
 });

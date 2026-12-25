@@ -50,6 +50,7 @@ import type { Found } from "../plugins/contract.ts";
 import { provenBy, type Basis } from "./passes.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { hasStart } from "./starts.ts";
+import { SERVICE_APPLY_OP, SERVICE_PUBLISH_OP, stoppedSince } from "./workload-placement.ts";
 import { lookOpens, openLooks } from "./looks.ts";
 import { endRestart, oweRestart, restartOf, runState, type Run } from "./run-restarts.ts";
 import {
@@ -252,7 +253,11 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       if (!started && names && heardAs({ argsHash: op }, heard()) !== names.heard) return null;
       return {
         target: targetKey(app ? cardTarget(app.cardId) : spec.requirements[0]!),
-        ...(app ? { replaces: deployOperations } : {}),
+        ...(app
+          ? { replaces: deployOperations }
+          : SERVICE_STARTS.includes(op)
+            ? { replaces: SERVICE_STARTS }
+            : {}),
         completion: "retry",
         revision: "one-description",
         lent,
@@ -300,11 +305,16 @@ export type SeveralCall = Describing & {
   readonly finds?: ((readers: readonly MemberId[]) => Found) | undefined;
   /** The command that starts by itself after the last approval. */
   readonly run?: { readonly op: string; readonly input: unknown } | undefined;
+  /** The workflow run that asks starts again after the last approval, also where the call is no deploy (`deploys`). */
+  readonly restartsRun?: true;
   /** The app of a deploy. */
   readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
 };
 type Asking = Asker &
   Partial<Pick<Caller, "ask">> & { noAsk?: boolean; repeats?: boolean; oidcRunAttempt?: string | null };
+
+/** What starts a service. As for a deploy, a newer one of the same app takes the place of the older request. */
+const SERVICE_STARTS: readonly string[] = [SERVICE_PUBLISH_OP, SERVICE_APPLY_OP];
 
 /** Whether combined approvals keep an open request of exactly this call. They answer it, whatever changed since. */
 export function severalWaits(hooks: OperationRequest, caller: Asking, call: SeveralCall): boolean {
@@ -341,8 +351,9 @@ export function gateSeveral(
   if (!readers) return null;
   if (pauseModeOf(sql) !== "off") throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
   call.beforeAsk?.(true);
-  const asks = app && repoRunOf(graph, caller);
-  if (asks && newerAsks(sql, app.cardId, asks))
+  const asks = app || call.restartsRun ? repoRunOf(graph, caller) : undefined;
+  const deployed = app?.cardId ?? (SERVICE_STARTS.includes(op) ? call.requirements[0]!.targetId : undefined);
+  if (asks && deployed && newerAsks(sql, deployed, asks))
     throw new OpFailure(
       "refused",
       "Refused: a newer run of this repository already asks to deploy this app.",
@@ -549,6 +560,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
   const holds = (id: string, at = sessions.now(), goesOnPaused = false) => {
     const used = operationReference(sessions.sql, id);
     if (!used || used.ended || (used.until !== undefined && at >= used.until)) return false;
+    if (stoppedSince(sessions.sql, used)) return false;
     return requestMaintenance(sessions, operationKernel({ ...hooks, goesOnPaused })).holds(id, at);
   };
   const looks = (
@@ -657,7 +669,8 @@ const newerAsks = (sql: SqlStorage, cardId: string, run: Run) =>
   sql
     .exec<{ run: string }>(
       `SELECT json_extract(projection,'$.run') AS run FROM request_operation_refs JOIN request_parents ON id=parent
-        WHERE closed IS NULL AND json_extract(projection,'$.run.repoId')=? AND json_extract(projection,'$.review.app.cardId')=?`,
+        WHERE closed IS NULL AND json_extract(projection,'$.run.repoId')=? 
+          AND coalesce(json_extract(projection,'$.review.app.cardId'),json_extract(projection,'$.review.spec.requirements[0].targetId'))=?`,
       run.repoId,
       cardId,
     )

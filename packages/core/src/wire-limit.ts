@@ -7,7 +7,6 @@ import { ordinaryConditions, type WireConditions } from "./wire-requirements.ts"
 
 type Scope = Pick<Wire, "level" | "ops"> & WireConditions;
 
-const NO_PAGE = "no request can show yet what that does";
 const ops = (names: string) => names.split(/\s+/);
 
 export const NOT_ASKED: readonly {
@@ -15,11 +14,6 @@ export const NOT_ASKED: readonly {
   readonly why: string;
   readonly ops: readonly string[];
 }[] = [
-  {
-    what: "starting a service from new files or with a new command",
-    why: NO_PAGE,
-    ops: ops("service.publish service.apply"),
-  },
   {
     what: "the live logs of a Worker",
     why: "Cloudflare keeps them open for hours, and nobody can close them",
@@ -42,7 +36,7 @@ export const NOT_ASKED: readonly {
   },
   {
     what: "browsing data",
-    why: NO_PAGE,
+    why: "no request can show yet what that does",
     ops: ops(`state.* plugins.list identity.status stores.check stores.consumers github.resolve_repo secrets.names deploy.context deploy.recipe_list deploy.recipe_read
       ssh-agent.identities site.releases`),
   },

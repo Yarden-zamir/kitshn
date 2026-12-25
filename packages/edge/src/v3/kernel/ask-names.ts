@@ -39,6 +39,7 @@ import {
 import { activeConfigOf } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
 import type { RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
+import { serviceVersion } from "./workload-placement.ts";
 import { PLACEMENT_JOBS } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { spendsOpenly } from "./asks.ts";
@@ -130,7 +131,7 @@ export function previousRelease(sql: SqlStorage, graph: Graph, cardId: CardId): 
 }
 
 /** When the version that runs now came: for a Site the release itself, else what the last finished Job did. */
-function versionAt(sql: SqlStorage, card: Card): number | null {
+export function versionAt(sql: SqlStorage, card: Card): number | null {
   const release = workloadDriver(card) === "site" ? siteReleases(sql, card).current : null;
   if (release !== null) return releaseTime(release);
   const [last] = sql
@@ -202,6 +203,11 @@ export function askNames(
       return found && [actionsOf(found), definerHolds(graph, found, now)];
     },
     // The page may not say it to everybody, and the call still depends on it.
+    // A removal and a stop leave the same words behind as no version at all.
+    versionAt: (id) => {
+      const found = card(id);
+      return found && (workloadDriver(found) === "service" ? serviceVersion(sql, id) : versionAt(sql, found));
+    },
     setAt: (id, key, use) => {
       const row = valueOf(sql, id, key, use as "app" | "previews");
       return row && [row.setAt];

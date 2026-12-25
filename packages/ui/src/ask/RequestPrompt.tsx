@@ -105,7 +105,11 @@ export function useRequestClock() {
 export const requestWords = ({ op, target, text }: Pick<RequestView, "op" | "target" | "text">) =>
   op === "card.look" && text?.startsWith(DATA_WORDS)
     ? capital(DATA_WORDS)
-    : capital(wantWords(op, { kind: target.startsWith("room:") ? "room" : "card" }));
+    : op === "service.publish"
+      ? "Start a new version of"
+      : op === "service.apply"
+        ? "Start"
+        : capital(wantWords(op, { kind: target.startsWith("room:") ? "room" : "card" }));
 
 /** Its caller and target as people know them. An older installation sends only the ids. */
 export const namesOf = ({ names, caller, target }: Pick<RequestView, "names" | "caller" | "target">) =>
@@ -116,6 +120,7 @@ export function RequestTitle({ request }: { readonly request: RequestView }) {
   return (
     <>
       {requestWords(request)} <RequestText value={namesOf(request).target} />
+      {request.op === "service.apply" && " with this command"}
     </>
   );
 }
@@ -305,7 +310,7 @@ function Review(props: RequestPromptProps) {
       }}
       onClose={text ? undefined : onClose}
       title={
-        request.command && !request.command.query ? (
+        request.command && !request.command.query && !request.command.service ? (
           <CommandTitle command={request.command} on={namesOf(request).target} />
         ) : sent.headline === null ? (
           <RequestTitle request={request} />
@@ -338,6 +343,8 @@ function Review(props: RequestPromptProps) {
         </>
       }
       musts={[
+        // What a service can reach decides more than its command.
+        ...(request.command?.service ? [inputsOf(decision)] : []),
         ...warningsOf(decision),
         ...(request.command
           ? commandMusts(request.command, plain(namesOf(request).caller))

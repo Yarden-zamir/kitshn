@@ -23,6 +23,7 @@ import {
   type OpInput,
   type Member,
   effectiveAudience,
+  wantWords,
   effectiveWires,
   isActive,
   isGuest,
@@ -1105,6 +1106,10 @@ const title = (graph: Graph, target: Target) =>
     ? (graph.rooms.get(target.targetId)?.name ?? target.targetId)
     : graph.cards.get(target.targetId)?.name || target.targetId;
 const label = (graph: Graph, target: Target) => showValue(title(graph, target));
+const needWords = (graph: Graph, need: Requirement) =>
+  need.op === null
+    ? `Needs ${need.level} on ${label(graph, need)}.`
+    : `Needs the right to ${wantWords(need.op, { kind: need.targetKind })} ${label(graph, need)}.`;
 type Permission = Pick<Grant, "level" | "ops" | "needsPasskey" | "asks" | "self" | "endsAt"> & {
   readonly id?: WireId;
   readonly source?: Grant["source"];
@@ -1609,6 +1614,8 @@ export function proposedEffects(
   finished?: Graph,
   /** What everybody who reads the request sees. */
   sees: Sees = () => false,
+  /** Several people read what it needs in words, under Details. */
+  inWords = false,
 ): Proposal {
   // The effects of a page (`pageAsk`) name what it adds and who can open it.
   if (spec.publish) return { lines: [], gained: [] };
@@ -1644,11 +1651,13 @@ export function proposedEffects(
   // A release says in words what it does with that access.
   if (spec.requirements.length > 1 && !moves.has(spec.op) && !spec.newApp)
     for (const need of spec.requirements)
-      lines.push(
-        line[spec.op === "release.deploy" || spec.op === "card.look" ? "detail" : "change"](
-          `${need.level} on ${label(graph, need)} · ${need.op ?? "full level"}`,
-        ),
-      );
+      if (inWords) lines.push(line.detail(needWords(graph, need)));
+      else
+        lines.push(
+          line[spec.op === "release.deploy" || spec.op === "card.look" ? "detail" : "change"](
+            `${need.level} on ${label(graph, need)} · ${need.op ?? "full level"}`,
+          ),
+        );
   return {
     ...(headline === undefined ? {} : { headline }),
     lines,

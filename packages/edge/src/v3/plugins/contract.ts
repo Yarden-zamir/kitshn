@@ -188,7 +188,10 @@ export interface Found {
   readonly now?: readonly AskLine[];
   /** What nobody can take back. */
   readonly lost?: string;
-  /** Which version of a thing the call reads. Whoever got it may read it again for a day, and another one asks anew. */
+  /**
+   * Which version of a thing the call reads or replaces. The same call may run again for a day while it is still that
+   * one, and another one asks anew.
+   */
   readonly version?: string;
 }
 
@@ -358,6 +361,8 @@ interface OpBase<I extends Schema.Top> {
   readonly several?: {
     /** It throws why the call cannot work. `parts`: whether the share also reaches `partsBy`. */
     find(input: I["Type"], parts: boolean): Promise<Found>;
+    /** What takes the place of the lines of an ordinary request. */
+    readonly page?: import("../kernel/service-page.ts").Page;
     /** Input fields that name a part of one thing, such as an offset. The approvals cover all of it. */
     readonly together?: readonly string[];
     /** The operation that reads a part of what this one gives, with a ticket (`OpContext.ticket`). */
