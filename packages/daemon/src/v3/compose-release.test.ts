@@ -598,6 +598,53 @@ describe("compose releases", () => {
     expect(builds).toBe(1);
   });
 
+  it.each(["blue-green", "recreate"])(
+    "leaves no image of a build whose deploy failed (%s)",
+    async (strategy) => {
+      const data = tempFolder();
+      const project = strategy === "recreate" ? "shop" : "shop-b";
+      const fake = docker({ upCode: 1 });
+      const runner: typeof fake.runner = {
+        ...fake.runner,
+        run: async (argv, options) => {
+          const ran = await fake.runner.run(argv, options);
+          const names = [
+            `${project}-web:latest`,
+            `${project}-web:v2`,
+            "postgres:17",
+            `kitshn-rel/shop:1-web`,
+          ];
+          return argv.join(" ").startsWith("docker image ls") ? { ...ran, stdout: names.join("\n") } : ran;
+        },
+      };
+      const host = new PluginHost([composePlugin({ data, runner })]);
+      await expect(deployApp(host, at("shop", { ...deployInput, strategy }))).rejects.toThrow(
+        "failed (exit code 1)",
+      );
+      const images = commandsOf(fake.calls).filter((command) => /docker image (rm|prune)/.test(command));
+      // Never by force: Docker keeps an image that a container uses.
+      expect(images).toEqual([
+        `docker image rm ${project}-web:latest`,
+        `docker image prune --force --filter label=com.docker.compose.project=${project}`,
+      ]);
+    },
+  );
+
+  it("removes what an earlier failed build left without a name once a build works, and nothing on a rollback", async () => {
+    const data = tempFolder();
+    const { runner, calls } = docker();
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    await deployApp(host, at("shop", deployInput));
+    await deployApp(host, at("shop", deployInput));
+    const prunes = () => commandsOf(calls).filter((command) => command.startsWith("docker image prune"));
+    expect(new Set(prunes())).toEqual(
+      new Set(["docker image prune --force --filter label=com.docker.compose.project=shop"]),
+    );
+    expect(prunes()).toHaveLength(2);
+    await host.call("compose.rollback", at("shop", {}));
+    expect(prunes()).toHaveLength(2);
+  });
+
   it("keeps the running slot when the new one fails its health check", async () => {
     const data = tempFolder();
     const { runner, calls } = docker({ healthy: (project) => project !== "shop-g" });

@@ -852,6 +852,17 @@ async function imagesOf(runner: Runner, project: string): Promise<Map<string, st
   return images;
 }
 
+/** Removes the images of this project that have no name any more, such as one of a deploy that failed. */
+const dropNameless = (runner: Runner, project: string) =>
+  runner.run([
+    "docker",
+    "image",
+    "prune",
+    "--force",
+    "--filter",
+    `label=com.docker.compose.project=${project}`,
+  ]);
+
 async function down(runner: Runner, project: string, emit: (text: string) => void, extra: string[] = []) {
   const ran = await runner.run([...compose(project, "down", "--remove-orphans", ...extra)]);
   if (ran.code !== 0) emit(`kitshn: docker compose down of ${project} failed: ${ran.stderr.trim()}\n`);
@@ -1140,11 +1151,20 @@ async function rolloutIn(
   if (tail) emit(tail);
   flush();
 
+  /** Compose calls what it built `<project>-<service>:latest`. Docker keeps one that runs, or that has a release tag. */
+  const dropBuilt = async () => {
+    if (!source.build) return;
+    for (const image of await madeFor(runner, [project], "image"))
+      if (image.startsWith(`${project}-`) && /^[^/]+:latest$/.test(image))
+        await runner.run(["docker", "image", "rm", image]);
+    await dropNameless(runner, project);
+  };
   const fail = async (why: string): Promise<never> => {
     if (blueGreen) {
       const logs = await runner.run([...compose(project, "logs", "--no-color", "--tail", "50")]);
       if (logs.stdout.trim() !== "") emit(`kitshn: the last lines of ${project}:\n${logs.stdout}\n`);
       await down(runner, project, emit);
+      await dropBuilt().catch(() => {});
       clearPending();
       throw new Error(
         previous === null
@@ -1154,6 +1174,7 @@ async function rolloutIn(
             : `${why} ${fromProject} still serves.`,
       );
     }
+    await dropBuilt().catch(() => {});
     throw new Error(why);
   };
   if (code !== 0)
@@ -1246,6 +1267,8 @@ async function rolloutIn(
     for (const each of new Set(others)) await down(runner, each, emit, ["--timeout", "15"]);
     for (const tag of pruned) await dropRelease(runner, data, cardId, tag);
     await dropSources(runner, data, cardId, source.cwd);
+    // A failed deploy without blue/green still ran its image, and this build took over the name.
+    if (source.build) await dropNameless(runner, project);
   } catch (error) {
     emit(`kitshn: warning: ${cardId} runs, but the clean-up after its deploy failed: ${errorText(error)}\n`);
   }
