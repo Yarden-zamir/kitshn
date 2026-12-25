@@ -1,6 +1,7 @@
 import {
   commandLines,
   visibleText,
+  DATA_WORDS,
   wantWords,
   type RequestAction,
   type RequestResponse,
@@ -99,8 +100,10 @@ export function useRequestClock() {
 }
 
 /** What the request does, before its target, which the caller can name. Details show the operation itself. */
-export const requestWords = ({ op, target }: Pick<RequestView, "op" | "target">) =>
-  capital(wantWords(op, { kind: target.startsWith("room:") ? "room" : "card" }));
+export const requestWords = ({ op, target, text }: Pick<RequestView, "op" | "target" | "text">) =>
+  op === "card.look" && text?.startsWith(DATA_WORDS)
+    ? capital(DATA_WORDS)
+    : capital(wantWords(op, { kind: target.startsWith("room:") ? "room" : "card" }));
 
 /** Its caller and target as people know them. An older installation sends only the ids. */
 export const namesOf = ({ names, caller, target }: Pick<RequestView, "names" | "caller" | "target">) =>

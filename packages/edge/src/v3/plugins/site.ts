@@ -77,6 +77,7 @@ import {
   readWorkload,
   type CardReader,
   type Plugin,
+  type PluginCaller,
 } from "./contract.ts";
 
 export interface SiteConfig {
@@ -266,14 +267,15 @@ export function sitePlugin(config: SiteConfig): Plugin {
 
   /**
    * The caller of a row or upload rule. The one rule already proved `proven` on the card for this op, so the level is
-   * at least that, even through a Wire with an op list.
+   * at least that, even through a Wire with an op list. With several approvals, it is the approved one.
    */
   function ruleCaller(
-    context: { readonly caller: { readonly memberId: MemberId; readonly passkey?: boolean } },
+    context: { readonly caller: Pick<PluginCaller, "memberId" | "passkey" | "basis"> },
     cardId: CardId,
-    proven: Level,
+    needs: Level,
   ): RuleCaller {
-    const { memberId } = context.caller;
+    const { memberId, basis } = context.caller;
+    const proven = basis?.kind === "request" && basis.level ? higherLevel(basis.level, needs) : needs;
     const level = config.levelOf(cardId, memberId, context.caller.passkey === true);
     return {
       level: level === null ? proven : higherLevel(level, proven),

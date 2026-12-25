@@ -10,6 +10,7 @@ import {
   type CardId,
   type Graph,
   type JobId,
+  type Level,
   type MemberId,
   type Requirement,
   type SessionGrant,
@@ -280,7 +281,8 @@ export type Holds = (request: string, at: number) => boolean;
 export type Basis =
   | { readonly kind: "shares" }
   | { readonly kind: "ask"; readonly id: AskId }
-  | { readonly kind: "request"; readonly id: string };
+  /** `level`: the one that was approved, for the data of a Site, whose rules show more to a higher one. */
+  | { readonly kind: "request"; readonly id: string; readonly level?: Level };
 export const OWN_SHARES: Basis = { kind: "shares" };
 
 /** What the redeem needs besides the store: the store values of a caller, through `secrets.inject`. */

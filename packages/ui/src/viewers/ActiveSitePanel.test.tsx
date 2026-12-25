@@ -67,6 +67,56 @@ const section = (name: string) =>
     within(screen.getByRole("group", { name: "Active Site section" })).getByRole("button", { name }),
   );
 
+for (const mixed of [false, true])
+  it(`refreshes rows when a look ends, mixed=${mixed}`, async () => {
+    const now = Date.now();
+    const input = demoGraph(now);
+    const wire = input.wires.find(({ id }) => id === "w-games-you")!;
+    const both = {
+      ...wire,
+      targetKind: "card" as const,
+      targetId: SITE,
+      level: "control" as const,
+      ops: null,
+    };
+    const plain = { ...both, id: "plain" as WireId, asks: null, level: "view" as const };
+    const graph = buildGraph({ ...input, wires: mixed ? [both, plain] : [both] });
+    const sites = demoRoomsSource({ latencyMs: 0, live: false }).sites;
+    const rows = vi.spyOn(sites, "rows");
+    const page = (open: boolean) => (
+      <ActiveSitePanel
+        initialSection="data"
+        card={graph.cards.get(SITE)!}
+        graph={graph}
+        viewer={"you" as never}
+        now={now}
+        sites={sites}
+        gateOptions={{
+          complete: true,
+          approvers: { "w-games-you": ["dana", "sam"] as never },
+          looks: open
+            ? [
+                {
+                  id: "r",
+                  caller: "you" as never,
+                  cardId: SITE,
+                  ops: ["site.rows_list", "site.kv_get"],
+                  until: now + 60000,
+                },
+              ]
+            : [],
+        }}
+        onNotice={vi.fn()}
+      />
+    );
+    const { rerender } = render(page(true));
+    await screen.findByRole("list", { name: "Rows of guestbook" });
+    expect(rows).toHaveBeenCalledTimes(1);
+    rows.mockResolvedValue({ rows: [], cursor: null });
+    rerender(page(false));
+    await waitFor(() => expect(screen.queryByText(/Count me in for day 3!/)).toBeNull());
+  });
+
 describe("accessSummary", () => {
   it("says who opens the site, from the everyone Wire and the wired Members", () => {
     const now = Date.now();

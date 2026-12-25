@@ -75,10 +75,10 @@ it("lists the same kinds and reasons in the guide", () => {
 });
 
 it("shows a kind only when the level is enough for an operation that the share covers", () => {
-  expect(limit(TWO, { level: "view", ops: ["site.deliveries"] })).toBeNull();
-  expect(limit(TWO, { level: "control", ops: ["site.deliveries"] })).toContain("browsing data");
+  expect(limit(TWO, { level: "view", ops: ["member.set"] })).toBeNull();
+  expect(limit(TWO, { level: "view", ops: ["deploy.recipe_read"] })).toContain("browsing data");
   // One request opens these for an hour.
-  expect(limit(TWO, { level: "control", ops: ["jobs.output", "compose.logs"] })).toBeNull();
+  expect(limit(TWO, { level: "control", ops: ["jobs.output", "compose.logs", "site.rows_list"] })).toBeNull();
   // Names that only the installation knows.
   expect(limit(TWO, { level: "view", ops: ["action.restart"] })).toBeNull();
   expect(limit(TWO, { level: "control", ops: ["clipboard.other"] })).toContain(
@@ -97,7 +97,7 @@ it("names operations and patterns that exist", () => {
       known.some((op) => opPatternCovers(pattern, op)),
       pattern,
     ).toBe(true);
-  expect(notAsked("github.resolve_repo")).toBe(notAsked("site.deliveries"));
+  expect(notAsked("github.resolve_repo")).toBe(notAsked("site.releases"));
   expect(notAsked("jobs.list")!.why).toContain("share of its own");
 });
 
