@@ -116,7 +116,7 @@ import { SiteCardMark, CardMark } from "../rooms/CardMark.tsx";
 import { CardIconPicker } from "../rooms/CardIconPicker.tsx";
 import { pauseModeOf, publicCalls } from "../rooms/apply.ts";
 import { accessPending, topbarPending } from "../rooms/pending-actions.ts";
-import { asksToPublish, cardOpGate, publicGate, kernelGate } from "../rooms/impact.ts";
+import { gateOptionsOf, asksToPublish, cardOpGate, publicGate, kernelGate } from "../rooms/impact.ts";
 import { RoomsMap, type Arranged, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { TakenDrop } from "../rooms/drop/take.ts";
 import type { DropPaused } from "../rooms/drop/deploy.ts";
@@ -321,7 +321,7 @@ function actionEntries(
   onSelect: (selection: ActionSelection) => void,
 ): PaletteEntry[] {
   const entries: PaletteEntry[] = [];
-  const options = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
+  const options = gateOptionsOf(snapshot);
   for (const card of graph.cards.values()) {
     const actions = manualActions(actionsOf(card), graph, snapshot.viewer, card, now, options);
     if (!actions.length) continue;
@@ -1519,7 +1519,7 @@ export function App({
                 viewer={snapshot.viewer}
                 now={now}
                 admin={snapshot.admin}
-                gateOptions={{ complete: snapshot.admin, pauseMode: snapshot.pauseMode }}
+                gateOptions={gateOptionsOf(snapshot)}
                 cardId={route.cardId}
                 onCard={(cardId) => go({ view: "activity", cardId })}
                 liveTick={liveTick}
@@ -1538,7 +1538,7 @@ export function App({
                 graph={ready}
                 snapshot={snapshot}
                 now={now}
-                gateOptions={{ complete: snapshot.admin, pauseMode: snapshot.pauseMode }}
+                gateOptions={gateOptionsOf(snapshot)}
                 onOpenActivity={(cardId) => go({ view: "activity", cardId })}
                 onOpenSettings={() => openPanel("settings")}
                 onOpenCopies={openCopies}
@@ -1583,7 +1583,7 @@ export function App({
                 graph={ready}
                 viewer={snapshot.viewer}
                 now={now}
-                gateOptions={{ complete: snapshot.admin, pauseMode: snapshot.pauseMode }}
+                gateOptions={gateOptionsOf(snapshot)}
                 liveTick={liveTick}
                 activities={activities}
                 initialFilter={historyInit ?? undefined}
@@ -2315,7 +2315,7 @@ function CardPanel({
     setLogsEntry(logsOf());
   }
   const logs = logsEntry.stream;
-  const gateOpts = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
+  const gateOpts = gateOptionsOf(snapshot);
   const logsGated = logs === null ? null : logsGate(graph, snapshot.viewer, card, now, gateOpts);
   const host = card.placeId === null ? undefined : graph.cards.get(card.placeId);
   const unseen = host === undefined ? unseenPlace(card.placeId) : null;

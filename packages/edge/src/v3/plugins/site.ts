@@ -161,6 +161,7 @@ const SnapshotRow = Schema.Struct({
   version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
 });
 
+const EMPTY_TRUE_FALSE = { null: said`empty`, true: said`true`, false: said`false` };
 const ROW_ACTIONS = { create: said`adding it`, patch: said`changing it`, delete: said`deleting it` };
 
 export function sitePlugin(config: SiteConfig): Plugin {
@@ -627,7 +628,9 @@ export function sitePlugin(config: SiteConfig): Plugin {
             Object.entries(params ?? {}).map(([name, value]) =>
               typeof value === "string"
                 ? said`Value ${name}, a text: ${value}`
-                : said`Value ${name}: ${String(value)}`,
+                : typeof value === "number"
+                  ? said`Value ${name}: ${value}`
+                  : said`Value ${name} is ${EMPTY_TRUE_FALSE[String(value) as "null"]}`,
             ),
           ),
           sql: decides("SQL"),

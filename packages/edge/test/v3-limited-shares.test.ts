@@ -21,6 +21,9 @@ import { migrateV3 } from "../src/v3/db/schema.ts";
 import { putCard, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { NO_ASK_HINT, runOp, type OpOutcome, type PluginRun } from "../src/v3/kernel/op.ts";
+import { readState } from "../src/v3/kernel/state.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { policyMap } from "../src/v3/sharing/map.ts";
 import { onCard, PluginError, type Need, type PluginOp } from "../src/v3/plugins/contract.ts";
 import { createRegistry, type Registry } from "../src/v3/plugins/registry.ts";
 import type { V3Env } from "../src/v3/worker.ts";
@@ -187,7 +190,10 @@ const PLUGIN_ASKS = [
   ),
   "site.block_visitor",
   "site.unblock_visitor",
-  ...["site.sql", "proxy.list_tokens", "backup.list", "actions.schedules"],
+  "site.sql",
+  "proxy.list_tokens",
+  "backup.list",
+  "actions.schedules",
 ];
 
 /** Its refusal must not answer "sharing" to a person who just tried to share. */
@@ -331,6 +337,20 @@ inside("every operation asks, says why a limited share refuses it, or needs no s
   });
   expect(unexplained).toEqual([]);
   expect(Object.keys(WITHOUT_SHARE).filter((name) => !refusals.has(name))).toEqual([]);
+});
+
+inside("the map names everybody who approves a share, where one name would not be all", async (storage) => {
+  const { sql } = storage;
+  const { share, unshare } = setup(storage);
+  const approvers = () => {
+    const map = policyMap(identitySnapshot(sql), "sam" as MemberId, now);
+    return readState(sql, loadGraph(sql), "sam" as MemberId, now, undefined, map).approvers;
+  };
+  share(TWO);
+  expect(approvers()).toEqual({ share: ["jo", "owner"] });
+  unshare();
+  share([approval("owner"), verification(600_000, "access-passkey")]);
+  expect(approvers()).toEqual({});
 });
 
 inside("a page that only looks asks nobody, whatever it calls", async (storage) => {

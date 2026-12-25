@@ -47,6 +47,7 @@ export interface KernelState {
   /** `lockdown` also closes public cards behind Access (K-1504). */
   readonly pauseMode: PauseMode;
   readonly pageStop?: { readonly id: string; readonly closesAt: number; readonly canRestart: boolean };
+  readonly approvers?: Readonly<Record<string, readonly MemberId[]>>;
   readonly pageClosures?: readonly { host: string; closed: boolean }[];
   /** kitshn came back from a copy, and the owner still has something to look at (`copies.returned`). */
   readonly returned?: import("@kitshn/core/client").ReturnedState;

@@ -447,24 +447,28 @@ function RowsBrowser({
           <span className="mono">{current}</span>
         )}
       </div>
-      <form
-        className="as-row"
-        onSubmit={(event) => {
-          event.preventDefault();
-          load(current, false);
-        }}
-      >
-        <Field
-          label="Filter"
-          className="mono"
-          placeholder="status=open, votes=3"
-          value={filter}
-          onChange={(event) => setFilter(event.currentTarget.value)}
-        />
-        <Button size="sm" type="submit" className="as-row-end">
-          {page === null ? "Load rows" : "Apply"}
-        </Button>
-      </form>
+      {gates.view.several ? (
+        <p className="muted">Each look at the rows would need its own approvals. Ask for one query below.</p>
+      ) : (
+        <form
+          className="as-row"
+          onSubmit={(event) => {
+            event.preventDefault();
+            load(current, false);
+          }}
+        >
+          <Field
+            label="Filter"
+            className="mono"
+            placeholder="status=open, votes=3"
+            value={filter}
+            onChange={(event) => setFilter(event.currentTarget.value)}
+          />
+          <Button size="sm" type="submit" className="as-row-end">
+            {page === null ? "Load rows" : "Apply"}
+          </Button>
+        </form>
+      )}
       {problem !== null && (
         <p className="as-problem" role="alert">
           {problem}

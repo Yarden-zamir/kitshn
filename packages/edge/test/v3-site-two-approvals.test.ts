@@ -2587,7 +2587,7 @@ describe("settings and Site data under a share that needs two approvals", () => 
     const query = {
       cardId,
       sql: "SELECT id FROM rows\nWHERE data_json->>'name' = :name;",
-      params: { name: "Pear", n: 1, text: "1" },
+      params: { name: "Pear", n: 1, text: "1", old: false, none: null },
     };
     const asked = await f.op("bot", "site.sql", query);
     const seen = await f.view("jo", asked.askId!);
@@ -2598,6 +2598,8 @@ describe("settings and Site data under a share that needs two approvals", () => 
       "Value name, a text: Pear",
       "Value n: 1",
       "Value text, a text: 1",
+      "Value old is false",
+      "Value none is empty",
     ]);
     await both(f, asked.askId);
     const other = await f.op("bot", "site.sql", { ...query, params: { ...query.params, name: "Plum" } });

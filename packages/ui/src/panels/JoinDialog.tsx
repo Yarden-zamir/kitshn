@@ -18,7 +18,7 @@ import { CardChip } from "../rooms/EntityText.tsx";
 import { RoomSelect } from "../rooms/RoomDirectory.tsx";
 import { cardFace } from "../rooms/face.ts";
 import { NOT_HERE } from "../rooms/placement.ts";
-import { kernelGate } from "../rooms/impact.ts";
+import { gateOptionsOf, kernelGate } from "../rooms/impact.ts";
 import { PRIVATE_ROOM_ID, mapRooms } from "../rooms/model.ts";
 import { roomLabel } from "../rooms/MoveTo.tsx";
 import type { RoomsSnapshot } from "../rooms/source.ts";
@@ -100,7 +100,7 @@ export interface JoinDialogProps {
 export function JoinDialog(props: JoinDialogProps) {
   const { again, graph, snapshot, now, run, origin, onOpenMachine, onClose } = props;
   const rooms = mapRooms(graph);
-  const gateOpts = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
+  const gateOpts = gateOptionsOf(snapshot);
   const gateFor = (roomId: RoomId) =>
     kernelGate(graph, snapshot.viewer, { op: "machine.join", input: joinInput("", roomId) }, now, gateOpts);
 

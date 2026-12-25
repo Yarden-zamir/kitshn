@@ -183,9 +183,9 @@ describe("a first deploy keeps what the approver changed (#721)", () => {
     const object = await seed();
     await approve(object, await asked(object), { wires: [] });
     const quiet = { [NO_ASK_HEADER]: "1" };
-    expect(await deploy(object, {}, quiet)).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(await deploy(object, {}, quiet)).toMatchObject({ ok: false, error: { code: "approval" } });
     await aDayLater(object);
-    expect(await deploy(object, {}, quiet)).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(await deploy(object, {}, quiet)).toMatchObject({ ok: false, error: { code: "approval" } });
     expect(await appOf(object)).toBeNull();
     expect(await inDb(object, (sql) => sql.exec("SELECT count(*) AS n FROM asks").one()["n"])).toBe(1);
   });

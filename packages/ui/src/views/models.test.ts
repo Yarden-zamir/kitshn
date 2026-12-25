@@ -300,6 +300,11 @@ describe("liveApps", () => {
     expect(riffleOf(liveApps(steady(), [], {}, {}, placements)).off?.label).toBe(label);
   });
 
+  it("finds no fault in a place that only this person does not see", () => {
+    const riffle = { busy: false, deployed: true, lastDeploy: null, hidden: true };
+    expect(riffleOf(liveApps(steady(), [], {}, {}, { riffle })).off).toBeNull();
+  });
+
   it.each(SITE_RELEASE_STATES)("reports Site state %s independently of an old Compose deploy", (state) => {
     const site = {
       state,
