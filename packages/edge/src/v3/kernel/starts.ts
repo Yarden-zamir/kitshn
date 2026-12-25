@@ -5,6 +5,7 @@ import { refusalSentence, type CardId, type MemberId } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import type { Start } from "../plugins/contract.ts";
 import { OpFailure } from "./op.ts";
+import type { BroughtEvent } from "./brought-events.ts";
 import type { Actions } from "./schedules.ts";
 import type { Says } from "./version-lines.ts";
 import { SERVICE_PUBLISH_OP } from "./workload-placement.ts";
@@ -38,12 +39,21 @@ export interface Landing {
   readonly actions: string | null;
   /** The Actions of the card when it started. */
   readonly before?: Actions;
+  /** Those of them that somebody had ended by then. */
+  readonly ended?: readonly string[];
   readonly says?: Says;
+  /** The subscriptions that its people approved with it. */
+  readonly events?: readonly BroughtEvent[];
 }
-/** People approved what changes against the card of the first try. The next one goes by that too. */
-const seenBefore = (older: StartRow | undefined, approval: string | null): Pick<Landing, "before"> => {
-  const { before } = older && approval !== null && older.approval === approval ? landingOf(older) : {};
-  return before === undefined ? {} : { before };
+/**
+ * People approved what the first try would change. The next one goes by that too, and brings nothing that their page did
+ * not name.
+ */
+const seenBefore = (older: StartRow | undefined, approval: string | null): Partial<Landing> => {
+  // A start without one had no try yet.
+  if (!older?.upload || approval === null || older.approval !== approval) return {};
+  const { before, ended, events = [] } = landingOf(older);
+  return { ...(before === undefined ? {} : { before }), ...(ended === undefined ? {} : { ended }), events };
 };
 export const SERVICE_WORKS =
   "Another deploy of this service works right now, so this one did not start. Start it again when that one is over.";
@@ -226,6 +236,8 @@ export function startHandle(
           ? JSON.stringify({
               actions: next.actions,
               before: next.before,
+              ended: next.ended,
+              ...(next.events ? { events: next.events } : {}),
               ...seenBefore(startOf(sql, job), approval),
               says,
             } satisfies Landing)

@@ -147,6 +147,7 @@ function limitsOf(spec: SubscriptionSpec) {
   ];
 }
 
+const sentence = (text: string) => text[0]!.toUpperCase() + text.slice(1);
 const ENDS = line.detail(
   "It stops running by itself with End, with a change of it, with a Pause, or when a share that it rests on changes or ends, also one of somebody who approved it. Events that wait then never run. A run that goes on ends by itself, or with Cancel under Deliveries.",
 );
@@ -199,8 +200,9 @@ function changedParts({ spec, asks, before }: Entry): string[] {
 /**
  * What is new since the last approvals, before everything else: people see this page with each deploy. It speaks only of the
  * entries on this page, and claims only what kitshn compared: the recipe and the rights, not the repository of a card.
+ * `its`: what a deploy calls them, because the app itself can have changed too.
  */
-function newsOf(all: readonly Entry[], gone: readonly string[]): string[] {
+function newsOf(graph: Graph, all: readonly Entry[], gone: readonly string[], its: string | null): string[] {
   const removed =
     gone.length === 0
       ? []
@@ -225,21 +227,30 @@ function newsOf(all: readonly Entry[], gone: readonly string[]): string[] {
   const rest = news.filter(({ before, parts }) => before?.ended === false && parts.length === 0);
   const names = (some: typeof news) => listed(some.map(({ name }) => name));
   const code = rest.some((each) => each.code);
+  // A machine that the caller holds alone can join a label, and no right of the request says so.
+  const joined = all.some(
+    ({ spec, before }) =>
+      before?.ended === false &&
+      machinesOf(graph, spec).some((id) => !before.needs.has(canonicalJson(runNeed(id)))),
+  );
+  const only = joined ? "" : "only ";
   // One that ended can have taken a commit that nobody approved, so the first line names it.
   const commits = new Set(all.flatMap(({ spec, before }) => (before?.ended ? [revision(spec)] : [])));
   const [commit] = commits;
   const from = commits.size === 1 && commit ? `, from commit ${commit.slice(0, 7)}` : "";
   if (rest.length === news.length) {
-    const its = all.length === 1 ? "its" : "their";
+    const whose = all.length === 1 ? "its" : "their";
+    if (its !== null)
+      return [code ? `${its}: ${only}${whose} code is new.` : `${its}: the recipe changes nothing.`];
     if (removed.length > 0)
-      return [...(code ? [`${its === "its" ? "Its" : "Their"} code is new.`] : []), ...removed];
-    return [code ? `Only ${its} code is new.` : "The recipe changes nothing here."];
+      return [...(code ? [`${whose === "its" ? "Its" : "Their"} code is new.`] : []), ...removed];
+    return [code ? sentence(`${only}${whose} code is new.`) : "The recipe changes nothing here."];
   }
   return [
     ...(ended.length === 0
       ? []
       : [
-          (all.length === 1
+          (all.length === 1 && its === null
             ? "Its approvals ended, and it starts again"
             : `The approvals of ${names(ended)} ended, and ${ended.length === 1 ? "it starts" : "they start"} again`) +
             `${from}.`,
@@ -250,7 +261,9 @@ function newsOf(all: readonly Entry[], gone: readonly string[]): string[] {
     ),
     ...(rest.length === 0
       ? []
-      : [code ? "The others here have only new code." : "The others here are as before."]),
+      : [
+          `The ${its === null ? "others" : "other functions"} here ${code ? `have ${only}new code` : joined ? "have the same recipe as before" : "are as before"}.`,
+        ]),
     ...removed,
   ];
 }
@@ -259,6 +272,7 @@ const nameIn = ({ spec }: Entry) => JSON.stringify(spec.recipe?.name ?? spec.on)
 /** The entries that say the same, in one sentence. Nothing names them when all of them do. */
 function together(
   all: readonly Entry[],
+  everyOne: string,
   keyOf: (entry: Entry) => string | null,
   say: (who: string, many: boolean, entry: Entry) => string,
 ): string[] {
@@ -268,28 +282,24 @@ function together(
     const many = entries.length > 1;
     const rest = all.filter((each) => !entries.includes(each));
     const who =
-      all.length === 1
-        ? "It"
-        : rest.length === 0
-          ? EACH(all.length)
-          : rest.length < 3 && entries.length > 3
-            ? `All except ${listed(rest.map(nameIn))}`
-            : listed(entries.map(nameIn));
+      rest.length === 0
+        ? everyOne
+        : rest.length < 3 && entries.length > 3
+          ? `All except ${listed(rest.map(nameIn))}`
+          : listed(entries.map(nameIn));
     return [say(who, many, entries[0]!)];
   });
 }
-const EACH = (count: number) => (count === 2 ? "Both" : "All of them");
 /** The same words in the middle of a sentence. */
 const inside = (who: string) => who.replace(/^[A-Z]/, (first) => first.toLowerCase());
 const listed = (names: readonly string[]) =>
   names.length < 2 ? names.join() : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 
 /** `function`, `command`, or both words. */
-const kindsOf = (all: readonly Entry[]) =>
-  [
-    ...(all.some(({ spec }) => spec.handler.kind === "recipe") ? ["functions"] : []),
-    ...(all.some(({ spec }) => spec.handler.kind === "command") ? ["commands"] : []),
-  ].join(" and ");
+export const kindsOf = (all: readonly Entry[]): string[] => [
+  ...(all.some(({ spec }) => spec.handler.kind === "recipe") ? ["functions"] : []),
+  ...(all.some(({ spec }) => spec.handler.kind === "command") ? ["commands"] : []),
+];
 
 /** What people approve once: one subscription, or everything that a recipe adds or changes. */
 export function subscriptionPage(
@@ -299,9 +309,23 @@ export function subscriptionPage(
   who: string,
   /** What leaves the recipe with this call, and runs until then. */
   gone: readonly string[] = [],
+  /** A deploy brings them, so each sentence names them, also when it is only one. */
+  within: "deploy" | null = null,
 ): Page & { readonly headline: string } {
-  const one = all.length === 1 ? all[0]!.spec : null;
+  const one = all.length === 1 && within === null ? all[0]!.spec : null;
   const as = said`${who}`.text;
+  /** Who a sentence is about that holds for each of them. A deploy says more than this, so it names them. */
+  const everyOne =
+    one !== null
+      ? "It"
+      : all.length === 1
+        ? nameIn(all[0]!)
+        : within === "deploy"
+          ? // Another one of the app can need no approvals, and then nobody reads about it here.
+            `The ${all.length} ${kindsOf(all).join(" and ")} here`
+          : all.length === 2
+            ? "Both"
+            : "All of them";
   const placesOf = (spec: SubscriptionSpec) => machinesOf(graph, spec);
   const run = (many: boolean, verb: string, plural = verb.replace(/s$/, "")) => (many ? plural : verb);
   const machine = all.some(({ spec }) => placesOf(spec).length > 0);
@@ -321,23 +345,24 @@ export function subscriptionPage(
     restartsRun: true,
     headline:
       one === null
-        ? `Let ${all.length} ${kindsOf(all)} run by themselves`
+        ? `Let ${all.length} ${kindsOf(all).join(" and ")} run by themselves`
         : one.recipe
           ? `Let "${one.recipe.name}" run by itself`
           : `Run a ${one.handler.kind === "recipe" ? "function" : "command"} for ${WORDS[one.on][0]}`,
     inputs: (names): AskLine[] => {
       const machines = (spec: SubscriptionSpec) => either(placesOf(spec), names);
       const decides = (
-        ...group: Parameters<typeof together> extends [unknown, ...infer Rest] ? Rest : never
-      ) => together(all, ...group).map(line.decides);
-      const differs = (...group: Parameters<typeof decides>) => together(all, ...group).map(line.differs);
+        ...group: Parameters<typeof together> extends [unknown, unknown, ...infer Rest] ? Rest : never
+      ) => together(all, everyOne, ...group).map(line.decides);
+      const differs = (...group: Parameters<typeof decides>) =>
+        together(all, everyOne, ...group).map(line.differs);
       const reached = [...new Set(all.flatMap(({ spec }) => placesOf(spec)))];
       return [
-        ...newsOf(all, gone).map(line.decides),
+        ...newsOf(graph, all, gone, within === "deploy" ? everyOne : null).map(line.decides),
         ...(one === null
           ? [
               line.decides(
-                `${EACH(all.length)} start by themselves, as ${as}, however often it happens. Nobody is asked again.`,
+                `${everyOne} ${all.length === 1 ? "starts by itself" : "start by themselves"}, as ${as}, however often it happens. Nobody is asked again.`,
               ),
               ...all.map((each) => line.decides(`${nameIn(each)} when ${whenOf(each.spec, names)}`)),
             ]
@@ -351,8 +376,7 @@ export function subscriptionPage(
             handler.kind === "recipe" ? canonicalJson([handler.repo, handler.revision ?? null]) : null,
           (it, many, { spec: { handler } }) =>
             handler.kind === "recipe"
-              ? said``.text +
-                `${it} ${run(many, "is", "are")} ${many ? "functions" : "a function"} of the recipe of ${names.card(handler.repo).text}, from commit ${(handler.revision ?? "").slice(0, 7)}.`
+              ? `${it} ${it.endsWith(" functions here") ? "belong to" : many ? "are functions of" : "is a function of"} the recipe of ${names.card(handler.repo).text}, from commit ${(handler.revision ?? "").slice(0, 7)}.`
               : "",
         ),
         ...decides(
@@ -421,6 +445,7 @@ export function subscriptionPage(
         ...[...new Set(all.flatMap(({ spec }) => spec.secrets ?? []))].map((id) => {
           const [it] = together(
             all,
+            everyOne,
             ({ spec }) => (spec.secrets?.includes(id) ? "keys" : null),
             (group, many) => `${group} ${run(many, "gets")}`,
           );
@@ -436,6 +461,7 @@ export function subscriptionPage(
         ...(one === null
           ? together(
               all,
+              everyOne,
               ({ spec }) => canonicalJson(factsOf(spec)),
               (it, _many, { spec }) =>
                 `${it}: ${factsOf(spec)
@@ -443,7 +469,7 @@ export function subscriptionPage(
                   .join("; ")}.`,
             ).map(line.detail)
           : [line.detail(`kitshn calls this event ${one.on}.`)]),
-        ...(one === null
+        ...(one === null && within === null
           ? [line.detail("When a share that one of them rests on changes or ends, all of them end together.")]
           : []),
         ENDS,

@@ -9,7 +9,7 @@ import { recipeSource } from "./evaluate.ts";
 import type { Apps } from "./recipe.ts";
 import { snapshotOf, type LoadedRecipe } from "./recipe-cli.ts";
 import { recipeSubscriptions, replacementPlan } from "@kitshn/core/subscription-rules";
-import { syncSubscriptions } from "./subscription-sync.ts";
+import { broughtBy, syncSubscriptions } from "./subscription-sync.ts";
 
 const spec = (name: string, over: object = {}) =>
   ({
@@ -254,6 +254,20 @@ describe("syncSubscriptions", () => {
         "kitshn: some subscriptions cannot run now: Refused: the owner said no to this.",
       ]);
     });
+  });
+
+  it("a deploy brings exactly what the comparison sends afterwards", async () => {
+    const { client, calls } = fake([]);
+    await syncSubscriptions(client, io().io, apps, { app: "app-card" }, APP, null);
+    const [, sent] = calls.find(([name]) => name === "subscriptions.replace")!;
+    const at = { appCard: "app-card", machine: null };
+    expect(broughtBy(apps["app"]!, at, APP, {})).toEqual({
+      subscriptions: { source: APP.source, specs: (sent as { specs: unknown }).specs },
+    });
+    // The comparison says what is wrong with these.
+    expect(broughtBy(apps["app"]!, at, { ...APP, revision: "main" }, {})).toEqual({});
+    expect(broughtBy(apps["app"]!, { ...at, machine: "mac-1" }, APP, {})).toEqual({});
+    expect(broughtBy({}, at, APP, {})).toEqual({});
   });
 
   it("says which ones stay stopped, with and without a change", async () => {

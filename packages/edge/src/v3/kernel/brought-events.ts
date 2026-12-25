@@ -1,0 +1,273 @@
+// The subscriptions that several people approve in one request: those of an own call (`event-ops.ts`), and those of a
+// recipe that a deploy brings along. A deploy stores them when its app is live, together with its Actions (`starts.ts`).
+import {
+  canonicalJson,
+  MAX_SUBSCRIPTIONS_PER_MEMBER,
+  type CardId,
+  type Graph,
+  type MemberId,
+  type RecipeEvents,
+  type Requirement,
+  type SubscriptionSpec,
+} from "@kitshn/core";
+import { oneChance, recipeSubscriptions, replacementPlan } from "@kitshn/core/subscription-rules";
+import type { Inputs } from "./ask-names.ts";
+import { storable } from "./event-ops.ts";
+import { nameOf } from "./graph.ts";
+import { Unchanged } from "../plugins/contract.ts";
+import { needText, OpFailure } from "./op.ts";
+import type { DeployRequests } from "./operation-requests.ts";
+import {
+  approvedOf,
+  checkNeed,
+  isSubject,
+  NOT_APPROVED,
+  standingName,
+  writesCheck,
+  type EventEngine,
+  type Subscription,
+} from "./pubsub.ts";
+import { approvalStands, endedByHand, requestNeeds, standsAlso } from "./standing.ts";
+import { kindsOf, standsNever, subscriptionNeeds, subscriptionPage } from "./subscription-page.ts";
+
+const refused = (message: string) => new OpFailure("refused", message);
+
+/** One subscription that a call stores. `old`: the one whose place it takes. */
+export interface Change {
+  readonly old: Subscription | null;
+  readonly spec: SubscriptionSpec;
+  /** The one of this name from before, also when a new one takes its place because its event is another one. */
+  readonly was?: Subscription | undefined;
+}
+/** Whether somebody ended this one, and the deploy brings nothing else than the next commit. Then it stays ended. */
+export function staysEnded(sql: SqlStorage, { old, spec }: Change): boolean {
+  if (old?.request === undefined || approvalStands(sql, old.request, standingName(old.id))) return false;
+  const plain = ({ handler, ...rest }: SubscriptionSpec) =>
+    canonicalJson({ ...rest, handler: { ...handler, revision: null } });
+  return plain(old.spec) === plain(spec);
+}
+
+/**
+ * Whether a commit shows its run, or what else the subscriber needs for that, when the people who approve the rest can
+ * give it too. Nobody else is asked for it, because the run needs it not.
+ */
+function tellsCommit(
+  graph: Graph,
+  owner: MemberId,
+  spec: SubscriptionSpec,
+  asks: readonly Requirement[],
+  now: number,
+  combined: Pick<DeployRequests, "readers">,
+): Requirement | boolean {
+  if (!oneChance(spec)) return false;
+  const cards = [...graph.cards.values()].filter(({ id }) => isSubject(graph, spec, id));
+  if (cards.some(({ id }) => writesCheck(graph, owner, id, now, NOT_APPROVED))) return true;
+  const cardId = spec.where.subject;
+  if (typeof cardId !== "string") return false;
+  const readers = (needs: readonly Requirement[]) =>
+    JSON.stringify(combined.readers(owner, needs)?.toSorted() ?? null);
+  const need = checkNeed(cardId as CardId);
+  const all = readers([...asks, need]);
+  return all !== "null" && all === readers(asks) ? need : false;
+}
+
+/**
+ * What only several people can give, of all that a call changes. `given`: what the people whom the caller can ask can
+ * give. `recipe`: what somebody ended stays ended with the next commit.
+ */
+export function entriesOf(
+  sql: SqlStorage,
+  graph: Graph,
+  owner: MemberId,
+  changes: readonly Change[],
+  recipe: boolean,
+  combined: Pick<DeployRequests, "readers" | "sees">,
+  now: number,
+) {
+  const gives = (needs: readonly Requirement[]) => combined.readers(owner, needs) !== null;
+  const entries = changes.flatMap((change) => {
+    if (recipe && staysEnded(sql, change)) return [];
+    const { asks, alone } = subscriptionNeeds(graph, owner, change.spec, now);
+    if (alone) return [];
+    const tells = tellsCommit(graph, owner, change.spec, asks, now, combined);
+    const needs = typeof tells === "object" ? [...asks, tells] : asks;
+    const { was } = change;
+    // Nobody read about one that rests on no approvals.
+    const before =
+      was?.request === undefined
+        ? null
+        : {
+            spec: was.spec,
+            needs: approvedOf(sql, was),
+            ended: !approvalStands(sql, was.request, standingName(was.id)),
+          };
+    return [{ ...change, asks: needs, tells: tells !== false, before }];
+  });
+  type Entry = (typeof entries)[number];
+  const nameIn = ({ spec }: Entry) => JSON.stringify(spec.recipe?.name ?? spec.on);
+  const needsOf = (some: readonly Entry[]) => [
+    ...new Map(some.flatMap(({ asks }) => asks.map((need) => [canonicalJson(need), need]))).values(),
+  ];
+  return {
+    entries,
+    given: entries.filter(({ asks }) => gives(asks)),
+    needsOf,
+    requirements: needsOf(entries),
+    /** Refuses when nobody can give what one of them needs, and says which one it is. */
+    requireAll() {
+      const stuck = entries.find(({ asks }) => !gives(asks));
+      if (!stuck) return;
+      const missing = stuck.asks.find((need) => !gives([need]));
+      const what = missing ? `: ${needText(graph, { memberId: owner }, missing, combined)}` : "";
+      throw refused(
+        `Nobody was asked. The people who approve this cannot give what ${nameIn(stuck)} needs${what}. The others wait for it, because one request covers them all.`,
+      );
+    },
+    /** Refuses what can never work, before anybody is asked. */
+    check(engine: EventEngine, some: readonly Entry[] = entries) {
+      for (const entry of some) {
+        const { old, spec, asks } = entry;
+        try {
+          const never = standsNever(spec);
+          if (never !== null) throw refused(never);
+          const approved = new Set(asks.map((need) => canonicalJson(need)));
+          storable(sql, graph, engine, owner, recipe ? "recipe" : old, spec, now, approved);
+        } catch (error) {
+          // A deploy has more than this, so it says which one.
+          if (!(error instanceof OpFailure) || !(recipe || some.length > 1)) throw error;
+          throw new OpFailure(error.code, `${nameIn(entry)}: ${error.message}`);
+        }
+        // It runs already, exactly like this.
+        if (
+          old?.request !== undefined &&
+          canonicalJson(old.spec) === canonicalJson(spec) &&
+          approvalStands(sql, old.request, standingName(old.id))
+        )
+          throw new Unchanged({});
+      }
+    },
+  };
+}
+
+/** Refuses a recipe that can never work, before anybody is asked. `others`: how many the caller has besides it. */
+export function checkRecipe(
+  others: number,
+  names: Set<string>,
+  { source, repo, specs }: RecipeEvents & { readonly repo?: CardId | undefined },
+): void {
+  for (const { recipe: marker, handler } of specs) {
+    if (!marker || marker.repo !== repo || marker.source !== source || names.has(marker.name))
+      throw new OpFailure("invalid", "Each desired subscription needs a unique name in this recipe.");
+    // The page names it, so nobody approves "docs" and runs "deploy".
+    if (handler.kind === "recipe" && handler.export !== marker.name)
+      throw new OpFailure(
+        "invalid",
+        `The subscription ${marker.name} runs the function ${handler.export}. Both need one name.`,
+      );
+    names.add(marker.name);
+  }
+  if (others + names.size > MAX_SUBSCRIPTIONS_PER_MEMBER)
+    throw refused(`A Member holds at most ${MAX_SUBSCRIPTIONS_PER_MEMBER} subscriptions.`);
+}
+
+/** One subscription that a deploy brings, with what its people approved for it. */
+export interface BroughtEvent {
+  readonly id: string;
+  readonly spec: SubscriptionSpec;
+  readonly needs: readonly Requirement[];
+  /** What it takes the place of, as it was at the start. */
+  readonly old: (Pick<Subscription, "id" | "version"> & { readonly ended: boolean }) | null;
+}
+/** The subscriptions of a deploy, as the deploy operations need them. */
+export interface Brought {
+  /** What the deploy needs for them besides its app. */
+  readonly needs: readonly Requirement[];
+  readonly adds: Inputs;
+  /** What the page calls them together, `the functions`, `the commands` or both. */
+  readonly kinds: readonly string[];
+  /** Why they can never run like this. */
+  check(): void;
+  /** Those that this request covers. Any other one stays for `subscriptions.replace`, which asks by itself. */
+  on(request: string): readonly BroughtEvent[];
+}
+const pressedEnd = (sql: SqlStorage, { id, request }: Subscription) =>
+  request !== undefined && endedByHand(sql, request, standingName(id));
+
+/** What several people decide about the subscriptions that a deploy brings, or null when there is nothing like that. */
+export function broughtEvents(
+  sql: SqlStorage,
+  graph: Graph,
+  engine: EventEngine,
+  owner: MemberId,
+  recipe: RecipeEvents,
+  combined: Pick<DeployRequests, "readers" | "sees"> | null,
+  now: number,
+): Brought | null {
+  if (combined === null) return null;
+  const own = engine.allSubscriptions().filter((sub) => sub.owner === owner);
+  const ids = new Set(recipeSubscriptions(own, owner, { source: recipe.source }).map(({ id }) => id));
+  const named = new Set(recipe.specs.map((spec) => spec.recipe?.name));
+  // The other apps of the recipe have deploys of their own.
+  const mine = own.filter(({ id, spec }) => ids.has(id) && named.has(spec.recipe!.name));
+  const changes = replacementPlan(mine, recipe.specs, []).flatMap((step) => {
+    // The app does not wait for one that no approvals can cover. `subscriptions.replace` says why.
+    if (step.kind === "delete" || standsNever(step.spec) !== null) return [];
+    const was = step.kind === "create" ? undefined : mine.find(({ id }) => id === step.id);
+    return [{ spec: step.spec, old: step.kind === "update" ? was! : null, was }];
+  });
+  const asked = entriesOf(sql, graph, owner, changes, true, combined, now);
+  const member = graph.members.get(owner);
+  const repo = member?.kind === "leaf" && member.verifier === "repo";
+  // One person may give a repository a lasting share for its builds, and `subscriptions.replace` asks for it.
+  const entries = repo ? asked.given : asked.entries;
+  // Without a question, `subscriptions.replace` says what is wrong with the recipe, and the app goes live as before.
+  if (entries.length === 0) return null;
+  checkRecipe(own.length - mine.length, new Set(), recipe);
+  return {
+    // `check` says which one nobody can give.
+    needs: asked.needsOf(asked.given),
+    kinds: kindsOf(entries).map((kind) => `the ${kind}`),
+    adds: (names, titled, sees) =>
+      subscriptionPage(sql, graph, entries, nameOf(graph, owner), [], "deploy").inputs!(names, titled, sees),
+    check() {
+      if (!repo) asked.requireAll();
+      asked.check(engine, entries);
+    },
+    on(request) {
+      const approved = requestNeeds(sql, request);
+      return entries.flatMap(({ spec, old, was, asks }) => {
+        if (!asks.every((need) => approved.has(canonicalJson(need)))) return [];
+        const before = was ? { id: was.id, version: was.version, ended: pressedEnd(sql, was) } : null;
+        return [{ id: old?.id ?? crypto.randomUUID(), spec, needs: asks, old: before }];
+      });
+    },
+  };
+}
+
+/**
+ * Stores them, once the app is live. What somebody changed, deleted or ended since the start stays as they left it. How
+ * many it stored.
+ */
+export function landEvents(
+  engine: EventEngine,
+  sql: SqlStorage,
+  owner: MemberId,
+  request: string,
+  brought: readonly BroughtEvent[],
+  now: number,
+): number {
+  let stored = 0;
+  for (const { id, spec, needs, old } of brought) {
+    const all = engine.allSubscriptions().filter((sub) => sub.owner === owner);
+    const ids = new Set(recipeSubscriptions(all, owner, spec.recipe!).map((sub) => sub.id));
+    const own = all.find((sub) => ids.has(sub.id) && sub.spec.recipe!.name === spec.recipe!.name);
+    if (own?.id !== old?.id || own?.version !== old?.version) continue;
+    if (own && !old!.ended && pressedEnd(sql, own)) continue;
+    if (!own && all.length >= MAX_SUBSCRIPTIONS_PER_MEMBER) continue;
+    if (own && own.id !== id) engine.deleteSubscription(own.id, now);
+    engine.putSubscription(id, owner, spec, now, own?.id === id ? own.createdAt : now, request);
+    standsAlso(sql, request, { name: standingName(id), needs });
+    stored += 1;
+  }
+  return stored;
+}
