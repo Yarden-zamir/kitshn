@@ -144,6 +144,9 @@ it("says who has a terminal or a connection here, and until when", () => {
   expect(screen.getByText(/Kim can open a terminal here until \d/)).toBeTruthy();
   render(<OpenLooks looks={open("exec.forward")} nameOf={() => "Kim"} onEnd={vi.fn()} />);
   expect(screen.getByText(/Kim can connect here until \d/)).toBeTruthy();
+  const door = open("ports.open_door").map((look) => ({ ...look, from: "203.0.113.7" }));
+  render(<OpenLooks looks={door} nameOf={() => "Kim"} onEnd={vi.fn()} />);
+  expect(screen.getByText(/Kim can connect here from 203\.0\.113\.7 until \d/)).toBeTruthy();
 });
 
 it("one attachment does not preapprove a different Job on the same card", async () => {

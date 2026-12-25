@@ -3596,6 +3596,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                     protocol,
                   ),
                 holds: (id, at) => this.sessionHolds(id, at),
+                opens: (id, from) => {
+                  const until = this.deployRequests("any")!.openLook(id, from);
+                  this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+                  return until;
+                },
                 sshCaPublicKey: async () => {
                   const ca = await this.sshCa();
                   return ca === null ? null : caPublicLine(ca);

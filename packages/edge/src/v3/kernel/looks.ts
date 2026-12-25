@@ -19,7 +19,7 @@ export function looksToEnd(sql: SqlStorage, now: number): readonly OpenLook[] {
     )
     .toArray()
     .flatMap(({ id, op, projection }) => {
-      const { until, ended, identity, review } = JSON.parse(projection) as Projection;
+      const { until, ended, identity, review, from } = JSON.parse(projection) as Projection;
       const { requirements } = review.spec;
       if (until === undefined || ended) return [];
       return [
@@ -29,6 +29,7 @@ export function looksToEnd(sql: SqlStorage, now: number): readonly OpenLook[] {
           cardId: requirements[0]!.targetId as CardId,
           ops: requirements.flatMap(({ op }) => op ?? []),
           ...(op === "card.look" ? {} : { terminal: op }),
+          ...(from === undefined ? {} : { from }),
           until,
         },
       ];
@@ -37,10 +38,10 @@ export function looksToEnd(sql: SqlStorage, now: number): readonly OpenLook[] {
 export const openLooks = (sql: SqlStorage, now: number) =>
   looksToEnd(sql, now).filter(({ until }) => until > now);
 
-export const lookOpens = (sql: SqlStorage, id: string, until: number) =>
+export const lookOpens = (sql: SqlStorage, id: string, until: number, from?: string) =>
   void sql.exec(
-    "UPDATE request_operation_refs SET projection=json_set(projection,'$.until',?) WHERE parent=?",
-    until,
+    "UPDATE request_operation_refs SET projection=json_patch(projection,?) WHERE parent=?",
+    JSON.stringify({ until, from }),
     id,
   );
 /** For good: nothing gives a look its time again. */

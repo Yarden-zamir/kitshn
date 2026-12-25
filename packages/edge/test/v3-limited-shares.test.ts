@@ -204,6 +204,7 @@ const PLUGIN_ASKS = [
   "actions.schedules",
   "beam.send",
   "localhost.stop",
+  "ports.open_door",
   ...["write", "read", "clear"].map((name) => "clipboard." + name),
 ];
 

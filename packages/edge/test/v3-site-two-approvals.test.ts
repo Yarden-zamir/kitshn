@@ -46,6 +46,7 @@ import { endRestart, oweRestart, restartOf } from "../src/v3/kernel/run-restarts
 import { recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { readState } from "../src/v3/kernel/state.ts";
 import { looksToEnd, openLooks } from "../src/v3/kernel/looks.ts";
+import { externalFacts } from "../src/v3/kernel/external-projection.ts";
 import { terminalPage } from "../src/v3/kernel/terminal-page.ts";
 import { lookEndsAt, revokedJobs } from "../src/v3/kernel/passes.ts";
 import { beginProjectionDrain, currentProjection } from "../src/v3/kernel/external-projection.ts";
@@ -150,6 +151,13 @@ async function fixture(state: DurableObjectState) {
     offline: false,
     inputs: [] as unknown[],
     plugins: null as object[] | null,
+    protocol: V3_PROTOCOL as string,
+    /** What the machine got from kitshn, and whether its calls fail. */
+    sent: [] as unknown[],
+    fails: false,
+    /** The bridge uses its own `call`, and the machine is gone. */
+    real: false,
+    gone: false,
   };
   class Integrated extends ProductionKitshnV3 {
     protected override accountApi() {
@@ -197,12 +205,22 @@ async function fixture(state: DurableObjectState) {
     protected override deployBridge() {
       const bridge = super.deployBridge() as ConnectBridge;
       bridge.connected = () => !sites.offline;
-      if (sites.plugins)
+      if (sites.plugins) {
+        let attachment = {
+          phase: "v3",
+          placeId: "box",
+          version: "dev",
+          plugins: sites.plugins,
+          protocol: sites.protocol,
+        };
+        const socket = {
+          readyState: WebSocket.OPEN,
+          deserializeAttachment: () => attachment,
+          serializeAttachment: (next: typeof attachment) => (attachment = next),
+          send: (text: string) => void sites.sent.push(JSON.parse(text)),
+        };
         Object.assign(bridge, {
-          socketOf: () => ({
-            socket: { send() {} },
-            attachment: { plugins: sites.plugins, protocol: V3_PROTOCOL },
-          }),
+          socketOf: () => (sites.gone ? null : { socket, attachment }),
           report: () => ({
             protocol: "v3",
             connection: null,
@@ -211,6 +229,7 @@ async function fixture(state: DurableObjectState) {
             plugins: sites.plugins,
           }),
         });
+      }
       bridge.sendJob = (_place, _id, { kind }) => {
         sites.calls.push(kind);
         return true;
@@ -218,8 +237,19 @@ async function fixture(state: DurableObjectState) {
       bridge.call = async (_place, { op, input }) => {
         sites.calls.push(op);
         sites.inputs.push(input);
+        if (sites.fails) throw new PluginError("internal", "nft is missing");
         return { records: [] };
       };
+      if (sites.real) {
+        delete (bridge as Partial<ConnectBridge>).call;
+        Object.assign(bridge, {
+          request: async (_place: string, build: (id: string) => unknown) => {
+            if (sites.gone) throw new PluginError("offline", "The machine box is not connected.");
+            sites.sent.push(build("x"));
+            return { open: true, door: true, seconds: 3600 };
+          },
+        });
+      }
       bridge.machineCall = async (_place, _card, name, _member, input) => {
         sites.calls.push(name);
         if (name === "site.releases") return { staging: true, current: sites.current };
@@ -615,6 +645,23 @@ async function fixture(state: DurableObjectState) {
     cameOnline: (placeId: string) =>
       (map as unknown as { machineCameOnline(placeId: string): void }).machineCameOnline(placeId),
     /** What every change of the map does. */
+    /** The grants go to the machine, as they do after each change. */
+    push: () => {
+      const bridge = (map as unknown as { bridge(): never }).bridge() as {
+        socketOf(place: string): { socket: unknown };
+        pushTo(socket: unknown, graph: unknown, now: number): Promise<void>;
+      };
+      return bridge.pushTo(bridge.socketOf("box").socket, externalFacts(sql), Date.now());
+    },
+    /** What opens a port in the bridge. */
+    doorSessions: () =>
+      (
+        map as unknown as { deployBridge(): { sessions: { opens: (...a: unknown[]) => number } } }
+      ).deployBridge().sessions,
+    doorCall: (message: object) =>
+      (map as unknown as { deployBridge(): ConnectBridge })
+        .deployBridge()
+        .call("box" as never, message as never),
     changed: () => map.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]),
     pause: (on: boolean) => putMeta(sql, PAUSE_MODE_KEY, on ? "pause" : "off"),
     op,
@@ -6036,7 +6083,7 @@ it("checking a healthy request cannot renew the grace of another failing request
   await waits[0];
   // Recheck both jobs in the same order as on a grant push.
   expect(instance.sessionHolds("good", 30_002)).toBe(true);
-  expect.soft(instance.sessionHolds("bad", 30_002)).toBe(false);
+  expect(instance.sessionHolds("bad", 30_002)).toBe(false);
   expect(prepare).toHaveBeenCalledTimes(1);
 });
 
@@ -6813,9 +6860,338 @@ describe("one exact thing on a machine", () => {
     expect(await page(f, asked.askId)).toContain("Nobody reaches the port at its address any more");
   });
 
+  describe("a port for one IP address", () => {
+    const [here, there] = ["203.0.113.7", "198.51.100.4"];
+    const game = (port: number, more: object = {}) =>
+      card("game", {
+        roomId: "garden",
+        placeId: "box",
+        capabilities: {
+          workload: { driver: "port", hostname: "game.example.com", port, protocol: "tcp" },
+        } as never,
+        ...more,
+      });
+    const ready = (f: Fixture, protocol = V3_PROTOCOL) => {
+      machineOf(f);
+      putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+      putCard(f.sql, game(25565));
+      f.sites.protocol = protocol;
+      f.sites.plugins = [
+        {
+          plugin: "ports",
+          version: "3.0.0",
+          external: false,
+          capability: { workload: ["port"] },
+          ops: [{ name: "ports.open_door", mode: "call", level: "use" }],
+        },
+      ];
+      f.restart();
+      f.share(TWO, { who: "kim" });
+    };
+    const call = (f: Fixture, ip = here, who = "kim") => f.op(who, "ports.open_door", { cardId: "game", ip });
+    const open = async (f: Fixture, ip = here) => {
+      const asked = await call(f, ip);
+      expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+      await both(f, asked.askId);
+      const opened = await call(f, ip);
+      expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true });
+      return asked.askId!;
+    };
+    interface Table {
+      readonly cardId: string;
+      readonly rows: readonly { readonly externalId: string; readonly level: string }[];
+      readonly clientGrants?: {
+        readonly grants: readonly { readonly op: string; readonly endsAt: number }[];
+      };
+    }
+    interface Sent {
+      readonly type: string;
+      readonly tables: readonly Table[];
+      readonly policy: { readonly transitions: readonly { at: number; value: { tables: Table[] } }[] };
+    }
+    const last = (f: Fixture) => (f.sites.sent as Sent[]).findLast(({ type }) => type === "grants")!;
+    const doors = (tables: readonly Table[]) =>
+      tables.find(({ cardId }) => cardId === "game")!.clientGrants?.grants.map(({ op }) => op) ?? [];
+
+    scenario("says for whom and how long, and the machine hears the end before it opens", async (f) => {
+      ready(f);
+      const asked = await call(f);
+      const text = await page(f, asked.askId);
+      for (const part of [
+        "Opens the port 25565 (TCP) for the IP address: 203.0.113.7",
+        "Everybody behind that address reaches the port",
+        "What somebody does over the port stays",
+      ])
+        expect(text).toContain(part);
+      expect((await f.view("jo", asked.askId!))!.decision!.access).toEqual({ ms: 3_600_000 });
+      await both(f, asked.askId);
+      f.sites.sent.length = 0;
+      expect(await call(f)).toMatchObject({ ok: true });
+      const [look] = openLooks(f.sql, Date.now());
+      expect(look).toMatchObject({ caller: "kim", cardId: "game", terminal: "ports.open_door", from: here });
+      const sent = last(f);
+      const { rows, clientGrants } = sent.tables.find(({ cardId }) => cardId === "game")!;
+      expect(clientGrants!.grants).toMatchObject([
+        { op: "ports.open_door:tcp/25565:203.0.113.7", externalId: "kim@example.com", endsAt: look!.until },
+      ]);
+      // No share: nothing else on this card opens for Kim.
+      expect(rows.filter(({ externalId }) => externalId === "kim@example.com")).toEqual([]);
+      expect(f.sites.calls.at(-1)).toBe("ports.open_door");
+      expect(await call(f)).toMatchObject({ ok: true });
+      expect(f.requests()).toEqual(["consumed"]);
+    });
+
+    scenario("another address asks anew, and End closes only its own", async (f) => {
+      ready(f);
+      const first = await open(f);
+      await open(f, there);
+      const both = ["ports.open_door:tcp/25565:198.51.100.4", "ports.open_door:tcp/25565:203.0.113.7"];
+      expect(doors(last(f).tables).toSorted()).toEqual(both);
+      expect(await f.op("kim", "card.look_end", { cardId: "game", request: first })).toMatchObject({
+        ok: true,
+      });
+      await f.push();
+      expect(doors(last(f).tables)).toEqual([both[0]]);
+      expect(await call(f)).toMatchObject(asks);
+    });
+
+    const ends: Readonly<Record<string, (f: Fixture) => unknown>> = {
+      "the hour": async (f) => f.advance(3_600_010),
+      "the share": (f) => f.unshare(),
+      "another port": (f) => putCard(f.sql, game(25566)),
+      Pause: (f) => f.pause(true),
+    };
+    for (const [what, end] of Object.entries(ends))
+      scenario(`is over with ${what}`, async (f) => {
+        ready(f);
+        await open(f);
+        await end(f);
+        f.changed();
+        await f.settle();
+        f.sites.sent.length = 0;
+        await f.push();
+        expect(doors(last(f).tables)).toEqual([]);
+        f.pause(false);
+        const again = await call(f);
+        expect(again.ok).toBe(false);
+      });
+
+    scenario("the machine gets the end ahead, for when it cannot reach kitshn", async (f) => {
+      ready(f);
+      f.share(TWO, { who: "kim", endsAt: Date.now() + 60_000 });
+      await open(f);
+      const { transitions } = last(f).policy;
+      const { until } = openLooks(f.sql, Date.now())[0]!;
+      expect(doors(transitions.find(({ at }) => at === until)!.value.tables)).toEqual([]);
+    });
+
+    scenario("a failure on the machine says that the approvals still count", async (f) => {
+      ready(f);
+      const asked = await call(f);
+      await both(f, asked.askId);
+      f.sites.fails = true;
+      const failed = await call(f);
+      expect(failed).toMatchObject({ ok: false });
+      expect(failed.error!.message).toMatch(
+        /nft is missing\. The approvals count until .*try the same call again/,
+      );
+      f.sites.fails = false;
+      expect(await call(f)).toMatchObject({ ok: true });
+    });
+
+    scenario("asks nobody where it cannot work", async (f) => {
+      ready(f, "4.21.0");
+      expect((await call(f)).error!.message).toContain("Update that machine first");
+      ready(f);
+      expect((await call(f, "my-laptop")).error!.message).toContain("Name the IP address");
+      for (const part of [{}, { port: 25565 }, { protocol: "tcp" }]) {
+        const workload = { driver: "port", hostname: "game.example.com", ...part };
+        putCard(f.sql, game(25565, { capabilities: { workload } }));
+        expect((await call(f)).error!.message).toContain("names no port yet");
+      }
+      putCard(f.sql, game(25565));
+      f.share(TWO);
+      expect((await call(f, here, "bot")).error!.message).toContain("Only a person");
+      expect(f.requests()).toEqual([]);
+    });
+
+    describe("beside other things", () => {
+      const state = (f: Fixture, who: string) =>
+        (readState(f.sql, loadGraph(f.sql), who as never, Date.now()).looks ?? []).map(
+          ({ caller, from }) => `${caller} from ${from ?? "nowhere"}`,
+        );
+      const sentOps = (f: Fixture) =>
+        (f.sites.sent as { type: string }[]).filter(({ type }) => type === "op").length;
+
+      scenario("ports.set with another port ends the approval", async (f) => {
+        ready(f);
+        const set = { name: "ports.set", mode: "call", level: "control" };
+        const first = f.sites.plugins![0] as { ops: object[] };
+        f.sites.plugins = [{ ...first, ops: [...first.ops, set] }];
+        f.restart();
+        await open(f);
+        const input = { cardId: "game", hostname: "game.example.com", port: 5432, protocol: "tcp" };
+        const done = await f.op("owner", "ports.set", { ...input, srv: null, backup: null });
+        expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+        await f.settle();
+        await f.push();
+        const other = await call(f, there);
+        expect(await page(f, other.askId)).not.toContain("Opens the port 25565");
+        expect(doors(last(f).tables)).toEqual([]);
+        expect(state(f, "kim")).toEqual([]);
+      });
+
+      scenario("a card that an outside plugin manages too gets its entry", async (f) => {
+        ready(f);
+        const workload = { driver: "port", hostname: "game.example.com", port: 25565, protocol: "tcp" };
+        const capabilities = { workload, "external:mods": {} };
+        putCard(f.sql, game(25565, { capabilities }));
+        f.changed();
+        const asked = await call(f);
+        await both(f, asked.askId);
+        const answer = await call(f);
+        expect(answer).toMatchObject({ ok: true });
+        expect(doors(last(f).tables)).toHaveLength(1);
+      });
+
+      scenario("the real check before the call, with End, a Pause and other callers", async (f) => {
+        ready(f);
+        f.sites.real = true;
+        const id = await open(f);
+        expect(sentOps(f)).toBe(1);
+        const { until } = openLooks(f.sql, Date.now())[0]!;
+        const as = (leafId: string, ip: string) =>
+          f.doorCall({
+            op: "ports.open_door",
+            cardId: "game",
+            caller: { leafId, verifier: "person", externalId: leafId + "@example.com" },
+            input: { ip },
+          });
+        await expect(as("kim", here)).resolves.toBeTruthy();
+        await expect(as("kim", there)).rejects.toThrow("current unprotected");
+        await expect(as("jo", here)).resolves.toBeTruthy();
+        f.pause(true);
+        await expect(as("kim", here)).rejects.toThrow("current unprotected");
+        f.pause(false);
+        f.advance(600_000);
+        expect(await call(f)).toMatchObject({ ok: true });
+        expect(openLooks(f.sql, Date.now())[0]!.until).toBe(until);
+        expect(await f.op("kim", "card.look_end", { cardId: "game", request: id })).toMatchObject({
+          ok: true,
+        });
+        await expect(as("kim", here)).rejects.toThrow("current unprotected");
+      });
+
+      const more: Readonly<Record<string, (f: Fixture) => unknown>> = {
+        "an approver without a share": (f) => f.sql.exec("DELETE FROM wires WHERE id='jo'"),
+        "another machine": (f) => {
+          putCard(f.sql, card("box2", { roomId: "garden", capabilities: { place: {} } }));
+          putCard(f.sql, game(25565, { placeId: "box2" }));
+        },
+        "another protocol": (f) => {
+          const workload = { driver: "port", hostname: "game.example.com", port: 25565, protocol: "udp" };
+          putCard(f.sql, game(25565, { capabilities: { workload } }));
+        },
+        "a deleted card": (f) => f.sql.exec("DELETE FROM cards WHERE id='game'"),
+        "a lockdown": (f) => putMeta(f.sql, PAUSE_MODE_KEY, "lockdown"),
+        "combined approvals off": (f) => {
+          putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
+          f.flags.enabled = false;
+        },
+      };
+      for (const [what, end] of Object.entries(more))
+        scenario(`is over with ${what}`, async (f) => {
+          ready(f);
+          await open(f);
+          expect(doors(last(f).tables)).toHaveLength(1);
+          await end(f);
+          f.changed();
+          await f.settle();
+          f.sites.sent.length = 0;
+          await f.push();
+          const pushed = (f.sites.sent as Sent[]).filter(({ type }) => type === "grants");
+          const left = pushed.flatMap(({ tables }) =>
+            tables.flatMap((t) => t.clientGrants?.grants.map(({ op }) => op) ?? []),
+          );
+          expect(pushed).toHaveLength(1);
+          expect(left).toEqual([]);
+        });
+
+      scenario("an ordinary share beside it: each ends alone, and the hour stays", async (f) => {
+        ready(f);
+        await open(f);
+        const { until } = openLooks(f.sql, Date.now())[0]!;
+        f.grant("garden", "kim", { id: "plain", level: "use" });
+        f.changed();
+        expect(await call(f)).toMatchObject({ ok: true });
+        await f.push();
+        expect(doors(last(f).tables)).toHaveLength(1);
+        f.sql.exec("DELETE FROM wires WHERE id='plain'");
+        f.changed();
+        await f.push();
+        const table = last(f).tables.find(({ cardId }) => cardId === "game")!;
+        expect(table.rows.filter(({ externalId }) => externalId === "kim@example.com")).toEqual([]);
+        expect(table.clientGrants!.grants[0]!.endsAt).toBe(until);
+      });
+
+      scenario("who reads about it", async (f) => {
+        ready(f);
+        await open(f);
+        expect(["owner", "jo", "kim", "bot"].map((who) => `${who}: ${state(f, who).join()}`)).toEqual([
+          "owner: kim from 203.0.113.7",
+          "jo: kim from 203.0.113.7",
+          "kim: kim from 203.0.113.7",
+          "bot: ",
+        ]);
+      });
+
+      scenario("texts of an address", async (f) => {
+        ready(f);
+        const all = ["2001:DB8::1", "2001:db8::1", "::ffff:203.0.113.7", "fe80::1%eth0", "203.0.113.0/24"];
+        const said: string[] = [];
+        for (const ip of all) {
+          const asked = await call(f, ip);
+          said.push(ip + ": " + (asked.askId ? "asks" : asked.error!.message));
+        }
+        const odd = await f.op("kim", "ports.open_door", { cardId: "game", ip: here, seconds: 999_999 });
+        expect(said.map((each) => each.split(": ")[1])).toEqual([
+          ...Array.from({ length: 4 }, () => "asks"),
+          "Name the IP address in ip.",
+        ]);
+        expect(await page(f, odd.askId)).toContain("kitshn does not know what this input does");
+      });
+
+      scenario("the machine goes away as the port opens", async (f) => {
+        ready(f);
+        const asked = await call(f);
+        await both(f, asked.askId);
+        f.sites.real = true;
+        const sessions = f.doorSessions();
+        const { opens } = sessions;
+        sessions.opens = (...a) => {
+          f.sites.gone = true;
+          return opens(...a);
+        };
+        const failed = await call(f);
+        sessions.opens = opens;
+        f.sites.gone = false;
+        expect(await call(f)).toMatchObject({ ok: true });
+        expect(failed.error!.message).not.toContain("Cannot read properties");
+        expect(await call(f)).toMatchObject({ ok: true });
+      });
+    });
+
+    scenario("an ordinary share opens it as before, with no end of ours", async (f) => {
+      ready(f, "4.21.0");
+      f.grant("garden", "kim", { id: "plain", level: "use" });
+      expect(await call(f)).toMatchObject({ ok: true });
+      expect(openLooks(f.sql, Date.now())).toEqual([]);
+    });
+  });
+
   scenario("asks nobody for what stays open or cannot wait", async (f) => {
     machine(f);
-    for (const op of ["ssh-agent.sign", "ports.open_door", "localhost.share"])
+    for (const op of ["ssh-agent.sign", "localhost.share"])
       expect((await f.op("bot", op, { cardId })).askId, op).toBeUndefined();
     expect(f.requests()).toEqual([]);
   });

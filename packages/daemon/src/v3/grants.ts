@@ -136,6 +136,24 @@ export class GrantTable {
     };
   }
 
+  /** Until when approvals give this person this op on the card, such as a port for one IP address (`doorOp`), or null. */
+  approvedUntil(cardId: CardId, externalId: string, op: string): number | null {
+    const clients = this.#clients.get(cardId);
+    const now = this.policyTime();
+    if (!clients || clients.paused || !(now < this.validUntil)) return null;
+    const ends = clients.grants.flatMap((each) =>
+      each.source === "wire" &&
+      each.cardId === cardId &&
+      each.externalId === externalId &&
+      each.op === op &&
+      each.endsAt !== null &&
+      now < each.endsAt
+        ? [each.endsAt]
+        : [],
+    );
+    return ends.length > 0 ? Math.max(...ends) : null;
+  }
+
   /**
    * Whether one of `externalIds` may spend `op` (`accounts.use.<slotId>`) on the `accounts` card `cardId` that `plugin`
    * manages, from the lease alone. Fails closed during a Pause, after the lease ran out, and without a current Wire

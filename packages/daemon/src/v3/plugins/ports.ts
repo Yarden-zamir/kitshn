@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { BackupHook } from "../backup.ts";
 import type { GrantTable } from "../grants.ts";
 import type { MachinePlugin } from "../plugin.ts";
-import type { DnsRecord, Exposure } from "../protocol.ts";
+import { doorOp, type DnsRecord, type Exposure } from "../protocol.ts";
 import { type Argv, type Runner, must } from "../run.ts";
 import { cardOf, decode, readJson, writeJson } from "./common.ts";
 import { DOOR_SECONDS, SetInput, DoorInput } from "../driver-contracts.ts";
@@ -88,9 +88,15 @@ export function doorsScript(
     }
     const mine = doors.filter((door) => door.cardId === card.cardId);
     for (const family of ["v4", "v6"] as const) {
-      const ips = mine
-        .filter((door) => isIP(door.ip) === (family === "v4" ? 4 : 6))
-        .map((door) => `${door.ip} timeout ${Math.min(door.expiresAt, until) - now}ms`);
+      // Each address once, with the last end of the people behind it.
+      const ends = new Map<string, number>();
+      for (const { ip, expiresAt } of mine) {
+        if (isIP(ip) !== (family === "v4" ? 4 : 6)) continue;
+        // One IPv6 address has many spellings.
+        const same = family === "v6" && URL.parse(`http://[${ip}]`)?.hostname.slice(1, -1);
+        ends.set(same || ip, Math.max(ends.get(same || ip) ?? 0, expiresAt));
+      }
+      const ips = [...ends].map(([ip, end]) => `${ip} timeout ${Math.min(end, until) - now}ms`);
       const elements = ips.length > 0 ? ` elements = { ${ips.join(", ")} };` : "";
       sets.push(
         `  set door${index}_${family} { type ${family === "v4" ? "ipv4_addr" : "ipv6_addr"}; flags timeout;${elements} }`,
@@ -124,16 +130,23 @@ export function portsPlugin(options: PortsOptions): MachinePlugin & { syncDoors:
   const doors = () => readJson<Door[]>(doorsFile, []);
   const doorsCommand: Argv = options.doorsCommand ?? ["sudo", "-n", "nft", "-f", "-"];
   const isPublic = (cardId: CardId) => grants.get(cardId)?.public ?? false;
-  const authorized = (door: Door) =>
-    grants.check(door.cardId, { verifier: "person", externalId: door.externalId, passkey: false }, "use")
-      .allowed;
-  const live = (entries: readonly Door[], now: number) =>
-    entries.filter((door) => door.expiresAt > now && grants.validUntil > now && authorized(door));
+  /**
+   * The end of what lets this person open a door here, or null: a share has none of its own. Approvals have one, and
+   * they are for the port that their page named. `of`: the ports as the machine opens them now.
+   */
+  const endOf = ({ cardId, externalId, ip }: Omit<Door, "expiresAt">, of: readonly PortCard[]) => {
+    if (grants.check(cardId, { verifier: "person", externalId, passkey: false }, "use").allowed)
+      return Infinity;
+    const card = of.find((each) => each.cardId === cardId);
+    return card ? grants.approvedUntil(cardId, externalId, doorOp(card, ip)) : null;
+  };
+  const live = (entries: readonly Door[], of: readonly PortCard[], now: number) =>
+    entries.filter((door) => door.expiresAt > now && grants.validUntil > now && endOf(door, of) !== null);
   const apply = async (nextCards: readonly PortCard[], nextDoors: readonly Door[]) => {
     const now = grants.policyTime();
     const until = Math.min(grants.validUntil, now + DOOR_SECONDS * 1000);
     await must(runner, "nft", doorsCommand, {
-      stdin: doorsScript(nextCards, live(nextDoors, now), isPublic, until, now),
+      stdin: doorsScript(nextCards, live(nextDoors, nextCards, now), isPublic, until, now),
     });
   };
   let tail = Promise.resolve();
@@ -150,7 +163,7 @@ export function portsPlugin(options: PortsOptions): MachinePlugin & { syncDoors:
       const all = cards();
       if (all.length === 0) return;
       const before = doors();
-      const next = live(before, grants.policyTime());
+      const next = live(before, all, grants.policyTime());
       await apply(all, next);
       if (next.length !== before.length) writeJson(doorsFile, next);
     });
@@ -198,20 +211,24 @@ export function portsPlugin(options: PortsOptions): MachinePlugin & { syncDoors:
           if (context.caller.verifier !== "person") throw new Error("only a person opens a door (K-2005)");
           find(cardId);
           if (isPublic(cardId)) return { open: true, door: false };
+          const who = { cardId, ip, externalId: context.caller.externalId };
+          const now = grants.policyTime();
           const door = {
-            cardId,
-            ip,
-            externalId: context.caller.externalId,
-            expiresAt: grants.policyTime() + DOOR_SECONDS * 1000,
+            ...who,
+            expiresAt: Math.min(now + DOOR_SECONDS * 1000, endOf(who, cards()) ?? Infinity),
           };
           await serialize(async () => {
             find(cardId);
-            if (!authorized(door)) throw new Error("This door needs a current use grant.");
-            const next = [...doors().filter((door) => !(door.cardId === cardId && door.ip === ip)), door];
+            if (endOf(door, cards()) === null) throw new Error("This door needs a current use grant.");
+            // Somebody else behind the same address has a door of their own.
+            const others = doors().filter(
+              (each) => each.cardId !== cardId || each.ip !== ip || each.externalId !== who.externalId,
+            );
+            const next = [...others, door];
             await apply(cards(), next);
             writeJson(doorsFile, next);
           });
-          return { open: true, door: true, seconds: DOOR_SECONDS };
+          return { open: true, door: true, seconds: Math.round((door.expiresAt - now) / 1000) };
         },
       },
       "ports.remove": {

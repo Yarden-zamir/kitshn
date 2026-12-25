@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { dailyLimit } from "../plan-limit.ts";
 import { KITSHN_FEATURES, LOGIN_PASSKEY_PATH, type ActiveConfig } from "@kitshn/core/active-site";
 import {
@@ -39,6 +40,9 @@ import {
   placeGrantTable,
   runsOn,
   type Card,
+  type Member,
+  type OpenLook,
+  utcTime,
   type CardId,
   type CardIssue,
   type Graph,
@@ -89,6 +93,8 @@ import {
   BundleFiles,
   EnvNames,
   speaksBundleFiles,
+  doorOp,
+  speaksDoors,
   speaksExactInput,
   type PolicyView,
   decodeDaemonMessage,
@@ -175,6 +181,7 @@ import {
   type StoreEnv,
 } from "./passes.ts";
 import { executionContext, jobAudience, type Broadcast } from "./events.ts";
+import { openLooks } from "./looks.ts";
 import { cardTitle, findLeaf, loadGraph, daemonCaller } from "./graph.ts";
 import { unattendedGraph } from "./unattended.ts";
 import {
@@ -671,6 +678,15 @@ function namedAddresses(name: string, rawInput: unknown): readonly string[] | "i
 }
 /** What a request with several approvals says about these, and why some of them ask nobody. */
 const FOUND = {
+  "ports.open_door": (): Found => ({
+    says: [
+      line.decides(
+        "Everybody behind that address reaches the port, such as everybody in the same home or office.",
+      ),
+      line.decides("What answers there often asks for no password."),
+    ],
+    lost: "What somebody does over the port stays.",
+  }),
   [BEAM_OP]: (input: unknown): Found => {
     // Without it, the approvals would also count for another file with this name.
     if (!isRecord(input) || typeof input["sha256"] !== "string")
@@ -694,6 +710,11 @@ const FOUND = {
   }),
 } as const;
 
+const DOOR_OP = "ports.open_door";
+const isDoor = (look: OpenLook): look is OpenLook & { readonly from: string } =>
+  look.terminal === DOOR_OP && look.from !== undefined;
+
+const decodePort = Schema.decodeUnknownOption(machineOps["ports.set"].input);
 const decodePublish = Schema.decodeUnknownOption(machineOps["service.publish"].input, {
   onExcessProperty: "error",
 });
@@ -728,6 +749,8 @@ interface PendingCall {
 export interface SessionHooks {
   /** Whether a used request of combined approvals still holds (`Holds`). Missing: this kitshn has none. */
   readonly holds?: Holds;
+  /** Several people approved a port for this IP address. Answers until when it is open. */
+  readonly opens?: (request: string, from: string) => number;
   /** `session-redeem` (passes.ts `redeemPass`). */
   readonly redeem: (
     placeId: CardId,
@@ -2135,6 +2158,32 @@ export class ConnectBridge {
     const mesh =
       placeCard !== undefined ? { mesh: placeMesh(placeCard), localNetwork: localNetworkOf(placeCard) } : {};
     const bindings = readRoutes(sql, placeId);
+    const doors = speaksDoors(attachment.protocol ?? "") ? openLooks(sql, now).filter(isDoor) : [];
+    /** The addresses that this port is open for on approvals. The machine closes each one by its own clock too. */
+    const approvedDoors = (cardId: CardId, at: number) => {
+      const { port, protocol } = capabilityConfig(graph.cards.get(cardId)!, "workload") ?? {};
+      // The page named no other port, and a card without one asks nobody.
+      if (typeof port !== "number" || typeof protocol !== "string") return [];
+      return doors.flatMap(({ id, caller, cardId: of, from, until }) => {
+        const leaf = graph.members.get(caller);
+        return of === cardId && leaf?.kind === "leaf" && at < until && this.holds(id, at)
+          ? [
+              {
+                memberId: caller,
+                entryPlaceId: placeId,
+                connectionId: id,
+                cardId,
+                placeId,
+                level: "use" as const,
+                op: doorOp({ port, protocol }, from),
+                endsAt: until,
+                source: "wire" as const,
+                externalId: leaf.externalId,
+              },
+            ]
+          : [];
+      });
+    };
     const view = (at: number): PolicyView => {
       if (!graph.cards.has(placeId)) return { tables: [], places: [], peers: [], revoked: null, ...mesh };
       const clients = mode === "lockdown" ? null : clientGrants(sql, graph, placeId, at, projection);
@@ -2158,8 +2207,14 @@ export class ConnectBridge {
                   : gatewayRoutes(graph, bindings, at, mode),
               }
             : {}),
-          ...(table.capabilities?.some((key) => externalPluginOf(key) !== null)
-            ? { clientGrants: { paused: mode !== "off", grants: clients?.get(table.cardId) ?? [] } }
+          ...(table.capabilities?.some((key) => externalPluginOf(key) !== null) ||
+          (mode === "off" && doors.some(({ cardId }) => cardId === table.cardId))
+            ? {
+                clientGrants: {
+                  paused: mode !== "off",
+                  grants: [...(clients?.get(table.cardId) ?? []), ...approvedDoors(table.cardId, at)],
+                },
+              }
             : {}),
           ...(table.capabilities?.includes("external:t3")
             ? {
@@ -2190,8 +2245,9 @@ export class ConnectBridge {
         ...mesh,
       };
     };
+    const ends = [...lookEndsAt(sql, placeId, now), ...doors.map(({ until }) => until)];
     const { current, transitions, expiresAt } = projection
-      ? projection.schedule(now, deadline, view, lookEndsAt(sql, placeId, now))
+      ? projection.schedule(now, deadline, view, ends)
       : machinePolicy(graph, now, deadline, view);
     const dispatch = captureCapabilitySync(sql, "daemon", placeId);
     this.pending.set(socket, {
@@ -2577,6 +2633,8 @@ export class ConnectBridge {
         ? {
             several: {
               find: async () => {
+                if (name === DOOR_OP)
+                  this.checkDoor(placeId, card, graph.members.get(caller.memberId), rawInput);
                 const open = daemonTunnels(this.ctx.storage.sql, graph).find(
                   (each) => each.cardId === cardId,
                 );
@@ -2636,10 +2694,15 @@ export class ConnectBridge {
                 });
               }
               takeAddresses(memberId);
-              return this.call(placeId, {
+              const { basis } = context.caller;
+              if (name === DOOR_OP && !plugin.external && basis?.kind === "request")
+                return await this.openDoor(placeId, basis.id, rawInput, message(memberId));
+              const done = await this.call(placeId, {
                 ...message(memberId),
                 ...(isRecord(rawInput) ? { input: { ...rawInput, ...chosen } } : {}),
               });
+              if (name === "ports.set" && !plugin.external) this.namePort(cardId, rawInput);
+              return done;
             },
           })
         : callOp({
@@ -2785,6 +2848,17 @@ export class ConnectBridge {
     if (!writeDeployedCapability(sql, cardId, "workload", { config, grantedBy: workload.grantedBy })) return;
     this.mapChanged();
     this.exposuresChanged();
+  }
+
+  /** The machine opens this port now, so the card names it too: `kitshn deploy` tells only the machine. */
+  private namePort(cardId: CardId, input: unknown): void {
+    const port = decodePort(input);
+    const { sql } = this.ctx.storage;
+    const workload = store.getCard(sql, cardId)?.capabilities.workload;
+    if (workload === undefined || Option.isNone(port)) return;
+    const config = { ...workload.config, port: port.value.port, protocol: port.value.protocol };
+    if (writeDeployedCapability(sql, cardId, "workload", { config, grantedBy: workload.grantedBy }))
+      this.mapChanged();
   }
 
   /**
@@ -2944,9 +3018,48 @@ export class ConnectBridge {
     });
   }
 
+  /** Why nobody can open this port on approvals. It asks nobody then. */
+  private checkDoor(placeId: CardId, card: Card, member: Member | undefined, input: unknown) {
+    if (!isRecord(input) || typeof input["ip"] !== "string" || isIP(input["ip"]) === 0)
+      throw new PluginError("invalid", "Name the IP address in ip.");
+    if (member?.kind !== "leaf" || member.verifier !== "person")
+      throw new PluginError("refused", "Only a person opens a port for an address.");
+    const { port, protocol } = capabilityConfig(card, "workload") ?? {};
+    if (typeof port !== "number" || typeof protocol !== "string")
+      throw new PluginError("refused", `${cardTitle(card)} names no port yet. Deploy it once more.`);
+    if (!speaksDoors(this.socketOf(placeId)?.attachment.protocol ?? ""))
+      throw new PluginError(
+        "refused",
+        `The machine of ${cardTitle(card)} cannot close a port by itself yet. Update that machine first.`,
+      );
+  }
+
+  /** Opens a port on approvals: the machine first hears for which address and until when. */
+  private async openDoor(
+    placeId: CardId,
+    request: string,
+    input: unknown,
+    message: Parameters<ConnectBridge["call"]>[1],
+  ) {
+    const from = isRecord(input) && typeof input["ip"] === "string" ? input["ip"] : "";
+    const until = this.sessions.opens!(request, from);
+    try {
+      const connected = this.socketOf(placeId);
+      if (!connected) throw new PluginError("offline", `The machine ${placeId} is not connected.`);
+      await this.pushTo(connected.socket, externalFacts(this.ctx.storage.sql), Date.now());
+      return await this.call(placeId, message);
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      throw new PluginError(
+        error instanceof PluginError ? error.code : "internal",
+        `${error.message.replace(/\.?$/, ".")} The approvals count until ${utcTime(until)}, so try the same call again.`,
+      );
+    }
+  }
+
   /** Sends a machine op to the connected daemon of `placeId` and waits for its JSON result. */
   call(placeId: CardId, message: Omit<Extract<WorkerMessage, { type: "op" }>, "type" | "id">) {
-    if (message.op === "ports.open_door") {
+    if (message.op === DOOR_OP) {
       const sql = this.ctx.storage.sql;
       const projection = currentProjection(sql);
       if (projection) {
@@ -2955,6 +3068,15 @@ export class ConnectBridge {
         const card = cardId && projection.facts.cards.get(cardId);
         const mode = pauseModeOf(sql);
         const doors = card && projection.doors(card.id, Date.now(), mode);
+        const from = isRecord(message.input) ? message.input["ip"] : undefined;
+        const approved = openLooks(sql, Date.now()).some(
+          (look) =>
+            isDoor(look) &&
+            look.caller === caller.leafId &&
+            look.cardId === cardId &&
+            look.from === from &&
+            this.holds(look.id, Date.now()),
+        );
         if (
           !card ||
           machinePlace(card) !== placeId ||
@@ -2964,7 +3086,7 @@ export class ConnectBridge {
           leaf?.kind !== "leaf" ||
           leaf.verifier !== "person" ||
           leaf.externalId !== caller.externalId ||
-          (!doors.openToAll && !doors.people.some((person) => person.leafId === leaf.id))
+          (!approved && !doors.openToAll && !doors.people.some((person) => person.leafId === leaf.id))
         )
           return Promise.reject(
             new PluginError("refused", "This door requires a current unprotected use grant."),

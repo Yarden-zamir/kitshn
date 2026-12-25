@@ -227,7 +227,7 @@ export interface DaemonGrants {
   readonly lanPort?: number;
   /** One row per leaf and passkey need, with the highest level. */
   readonly rows: readonly GrantRow[];
-  /** Only the Worker adds this projection, on external cards in a leased policy. */
+  /** Only the Worker adds this projection, in a leased policy: on external cards, and on a port that approvals opened. */
   readonly clientGrants?: ClientGrants;
   /**
    * Compose cards only: the proxy cards this card may call (`CardId` for pre-4.5 daemons, `MeshProxyTarget` for 4.5+

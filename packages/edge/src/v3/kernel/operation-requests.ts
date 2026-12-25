@@ -569,7 +569,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
      * Gives a look its hour, or less: it never lasts longer than a share that it rests on. Each of these ends by its
      * time, so the first end at which the request no longer holds is the end of the look.
      */
-    openLook(id: string) {
+    openLook(id: string, from?: string) {
       const now = sessions.now();
       // A terminal opens again on the same approvals. Its end stays.
       const { until: had } = operationReference(sessions.sql, id)!;
@@ -578,7 +578,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
         endsAt !== null && endsAt > now && endsAt < now + LOOK_MS ? [endsAt] : [],
       );
       const until = [...new Set(ends)].sort((a, b) => a - b).find((end) => !holds(id, end)) ?? now + LOOK_MS;
-      lookOpens(sessions.sql, id, until);
+      lookOpens(sessions.sql, id, until, from);
       return until;
     },
     /** The looks of this caller into this Card that count now. */

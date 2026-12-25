@@ -158,11 +158,12 @@ export function OpenLooks({
   readonly nameOf: (id: MemberId) => string;
   readonly onEnd: (request: string) => void;
 }) {
-  return looks.map(({ id, caller, until, ops, terminal }) => (
+  return looks.map(({ id, caller, until, ops, terminal, from }) => (
     <div key={id} className="share-note open-look">
       <Icon name="eye" />
       <span className="grow">
-        {nameOf(caller)} {openWords(ops, terminal)} until {clock(until)}
+        {nameOf(caller)} {openWords(ops, terminal)}
+        {from && ` from ${from}`} until {clock(until)}
       </span>
       <Button size="sm" onClick={() => onEnd(id)}>
         End
