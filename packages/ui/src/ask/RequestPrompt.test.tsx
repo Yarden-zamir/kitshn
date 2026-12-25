@@ -674,6 +674,23 @@ it("says what a deploy runs by itself before how its runs can differ, and what t
   expect(text.indexOf("every day at 03:00 UTC")).toBeLessThan(text.indexOf("Each run can differ"));
 });
 
+it("counts the approval of a subscription until it ends", () => {
+  const lines = [
+    line.decides("It runs each time somebody pushes."),
+    line.differs("Whoever can push writes it."),
+  ];
+  const decision = { headline: null, lines, undo: { lost: "x" }, access: "none" } as const;
+  const { container } = render(
+    <RequestPrompt
+      request={{ ...request, op: "subscriptions.create", decision }}
+      onRespond={async () => {}}
+      onClose={() => {}}
+    />,
+  );
+  expect(container.textContent).toContain("until it ends");
+  expect(container.textContent).not.toContain("this deploy");
+});
+
 it("the name of a variable cannot hide a part of itself", () => {
   const name = "A\u202e";
   const { container } = render(

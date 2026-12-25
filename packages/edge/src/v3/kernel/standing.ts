@@ -48,20 +48,21 @@ const projectionOf = (sql: SqlStorage, id: string | undefined): Projection | nul
   id === undefined || !identityEnabled(sql) ? null : operationReference(sql, id);
 
 /** How this Action ended, or null while it runs. Missing: nobody knows its request any more. */
-export function standingEnd(sql: SqlStorage, id: string, name: string): StandingEnd | null | undefined {
-  const projection = projectionOf(sql, id);
+export const standingEnd = (sql: SqlStorage, id: string, name: string) => endIn(projectionOf(sql, id), name);
+function endIn(projection: Projection | null, name: string): StandingEnd | null | undefined {
   if (projection?.stands === undefined) return undefined;
   return projection.stands.find((each) => each.name === name)?.ended ?? projection.standsUntil ?? null;
 }
 export const approvalStands = (sql: SqlStorage, id: string | undefined, name: string) =>
   id !== undefined && standingEnd(sql, id, name) === null;
 
-/** The needs that the people of a request approved, and whether they still stand by this one of it. */
+/** The needs that the people of a request approved, and whether they still stand by this one of it. It reads two rows. */
 export function approvedFor(sql: SqlStorage, id: string, name: string): Approved {
-  const requirements = projectionOf(sql, id)?.review.spec.requirements ?? [];
+  const projection = projectionOf(sql, id);
+  const requirements = projection?.review.spec.requirements ?? [];
   return {
     needs: new Set(requirements.map((need) => canonicalJson(need))),
-    stands: approvalStands(sql, id, name),
+    stands: endIn(projection, name) === null,
   };
 }
 export interface Approved {

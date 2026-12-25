@@ -973,6 +973,34 @@ export default defineApps({
         await call();
         await sleep(2000);
         expect(ran(), log).toBe(2);
+        // The end of a Job starts a command on the machine, until End.
+        const { members } = await get("/api/state");
+        const runOn = (Object.values(members) as any[]).find(({ externalId }) => externalId === placeId).id;
+        const heard = () => existsSync(join(home, "heard"));
+        const spec = {
+          on: "job.ended",
+          where: { subject: placeId },
+          runOn,
+          handler: { kind: "command", run: `touch ${join(home, "heard")}` },
+        };
+        const { id: again } = await approvedCall("actions.configure", {
+          cardId: placeId,
+          actions: { hook: { ...actions.hook, title: "Hook again" } },
+        });
+        const { data: sub } = await approvedCall("subscriptions.create", spec);
+        const next = await op("actions.webhook_token", { cardId: placeId, action: "hook" });
+        const once = () =>
+          cloudflare.visit(next.path, { method: "POST", headers: { authorization: `Bearer ${next.token}` } });
+        await once();
+        await until("what the end of the Job starts", () => heard() || null);
+        await op("subscriptions.end", { subscriptionId: sub.subscriptionId }, KIM);
+        rmSync(join(home, "heard"));
+        await once();
+        await until("the fourth run", () => ran() === 4 || null);
+        await sleep(2000);
+        expect(heard(), log).toBe(false);
+        await op("subscriptions.delete", { subscriptionId: sub.subscriptionId });
+        expect(again).not.toBe(request);
       });
       await op("actions.configure", { cardId: placeId, actions: null });
     });

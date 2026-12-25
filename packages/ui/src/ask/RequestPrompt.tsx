@@ -363,9 +363,9 @@ function Review(props: RequestPromptProps) {
         approvals.some((row) => row.choices.length > 0) ? (
           <Tag>
             {stands
-              ? request.op === "actions.configure"
-                ? "until it ends"
-                : "for this deploy and what runs by itself"
+              ? /^(deploy|service)\./.test(request.op)
+                ? "for this deploy and what runs by itself"
+                : "until it ends"
               : minutes === null
                 ? "once"
                 : minutes === 60

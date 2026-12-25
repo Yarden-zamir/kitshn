@@ -1,5 +1,6 @@
 // A deploy to a Site that exists already, under a share that needs two approvals: both read one request, the start uses
 // it up, and the release goes live once.
+import { checkView } from "../src/v3/kernel/commit-checks.ts";
 import type { EventEngine } from "../src/v3/kernel/pubsub.ts";
 import { base64Of, concatBytes, sshString, utf8 } from "../../kitshn/src/ssh-agent.ts";
 import {
@@ -526,6 +527,20 @@ async function fixture(state: DurableObjectState) {
     map.works(event.kind === "start");
     machine.jobReport("box", { type: "job-report", jobId, event });
   };
+  const readsOf = (work: () => void) => {
+    const { storage } = (map as unknown as { ctx: { storage: DurableObjectStorage } }).ctx;
+    const plainSql = Object.getOwnPropertyDescriptor(storage, "sql");
+    const { sql: value, cost } = trackSql(storage.sql);
+    Object.defineProperty(storage, "sql", { value, configurable: true, enumerable: true });
+    try {
+      work();
+    } finally {
+      if (plainSql) Object.defineProperty(storage, "sql", plainSql);
+      else Reflect.deleteProperty(storage, "sql");
+    }
+    return cost().rowsRead;
+  };
+  const events = () => (map as unknown as { events(): EventEngine }).events();
   /** A workflow run of acme/shop deploys, or makes another call. */
   const run = async (runId: string, files = FILES, other?: { name: string; input: object }) => {
     const caller = {
@@ -697,24 +712,13 @@ async function fixture(state: DurableObjectState) {
       ),
     changed: () => map.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]),
     /** The rows that kitshn reads after a change, to find what nobody stands by any more. */
-    readsToEnd: () => {
-      const { storage } = (map as unknown as { ctx: { storage: DurableObjectStorage } }).ctx;
-      const plainSql = Object.getOwnPropertyDescriptor(storage, "sql");
-      const { sql: value, cost } = trackSql(storage.sql);
-      Object.defineProperty(storage, "sql", { value, configurable: true, enumerable: true });
-      try {
-        (map as unknown as { endLooks(): boolean }).endLooks();
-      } finally {
-        if (plainSql) Object.defineProperty(storage, "sql", plainSql);
-        else Reflect.deleteProperty(storage, "sql");
-      }
-      return cost().rowsRead;
-    },
+    readsToEnd: () => readsOf(() => void (map as unknown as { endLooks(): boolean }).endLooks()),
+    readsOf,
+    events,
     /** kitshn hears an event, and a machine works on one. */
     hears: (event: object) => {
-      const engine = (map as unknown as { events(): EventEngine }).events();
       const all = { v: 1, time: Date.now(), seq: 0, causationId: null, depth: 0, source: "test", ...event };
-      return engine.publish(loadGraph(sql), all as never, Date.now(), () => !sites.gone);
+      return events().publish(loadGraph(sql), all as never, Date.now(), () => !sites.gone);
     },
     pause: (on: boolean) => putMeta(sql, PAUSE_MODE_KEY, on ? "pause" : "off"),
     op,
@@ -10644,6 +10648,25 @@ describe("an event that runs something by itself on the approvals of several peo
     expect(JSON.stringify((await seen(f)).spec)).not.toContain(request);
   });
 
+  scenario("costs two rows more at each event and each heartbeat than an ordinary one", async (f) => {
+    ready(f);
+    const costs = async (who: string) => {
+      const id = who === "bot" ? (await approved(f)).id : (await subscribe(f, {}, who)).data.subscriptionId;
+      tag(f);
+      const beats = await claim(f);
+      const hears = f.readsOf(() => void tag(f));
+      const heart = f.readsOf(() => {
+        const lease = { deliveryId: beats.deliveryId, attempt: beats.attempt };
+        expect(f.events().heartbeat(loadGraph(f.sql), "box" as never, lease, Date.now())).toBe("ok");
+      });
+      await f.op("owner", "subscriptions.delete", { subscriptionId: id });
+      return [hears, heart];
+    };
+    const [ordinary, several] = [await costs("owner"), await costs("bot")];
+    expect(several[0]! - ordinary[0]!).toBeLessThanOrEqual(2);
+    expect(several[1]! - ordinary[1]!).toBeLessThanOrEqual(2);
+  });
+
   scenario("End drops what waits, says so at a new commit, and lets a run go on", async (f) => {
     ready(f);
     const { id } = await approved(f);
@@ -10659,6 +10682,7 @@ describe("an event that runs something by itself on the approvals of several peo
     expect(await claim(f)).toBeNull();
     expect((await seen(f)).approval).toMatchObject({ ended: { why: "end", by: "jo" }, dropped: 2 });
     const { id: gone } = f.sql.exec("SELECT id FROM deliveries WHERE state='dropped' LIMIT 1").one();
+    expect(checkView(f.sql, gone as string)).toEqual({ title: "Its approvals ended" });
     const replayed = await f.op("bot", "deliveries.replay", { deliveryId: gone });
     expect(replayed.error!.message).toContain("Its approvals ended. Ask again first");
     // The same once more asks again, and what was dropped stays so.
