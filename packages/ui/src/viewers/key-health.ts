@@ -2,6 +2,7 @@
 // its `testAction`, as stickers, and the one-click tests that make a hidden `http` Action for a key.
 import {
   ACTION_NAME,
+  hidesKey,
   keyExpiry,
   rotateUrlProblem,
   type Card,
@@ -12,7 +13,7 @@ import {
 import { capabilityConfig } from "@kitshn/core/client";
 import { ago } from "../panels/history.ts";
 import type { TagTone } from "../primitives/Tag.tsx";
-import { HIDDEN_KEY_REF, type ActionSchedule } from "../rooms/actions.ts";
+import type { ActionSchedule } from "../rooms/actions.ts";
 
 /** One sticker of a key row; `tip` is the scrubbed error of a failing test, shown in a tooltip. */
 export interface KeySticker {
@@ -194,7 +195,7 @@ export function withAction(
   replaces: string | null,
 ): { readonly actions: JsonObject } | { readonly error: string } {
   const current = capabilityConfig(card, "actions") ?? {};
-  if (JSON.stringify(current).includes(HIDDEN_KEY_REF))
+  if (hidesKey(JSON.stringify(current)))
     return {
       error: "This card has Actions that send keys you cannot see, so only their owner changes them.",
     };

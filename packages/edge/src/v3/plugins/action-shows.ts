@@ -35,7 +35,7 @@ const keysOf = ({ headers = {}, body = "" }: RecipeAction) =>
   sorted(new Set([...Object.values(headers), body].flatMap((text) => keyRefsOf(text).map(({ key }) => key))));
 
 const STARTS = {
-  login: said`when the machine starts`,
+  login: said`when kitshn starts on the machine`,
   wake: said`when the machine connects again`,
   webhook: said`when somebody calls its webhook with its token`,
 };
@@ -259,6 +259,17 @@ export const addedAction = parts(
   (actions: Actions | undefined, input: unknown, names) =>
     actionChanges({}, stampedBy(actions ?? {}, names.caller()), input, names).lines,
 );
+/** One of the card once more, for whoever sends the call. */
+export const startedAgain = parts((name: string | undefined, input: unknown, names) => {
+  const all = (names.config(targetOf(input), "actions") ?? {}) as Actions;
+  if (name === undefined) return [];
+  const action = Object.hasOwn(all, name) ? { [name]: all[name]! } : {};
+  return [
+    deciding(said`Starts the Action ${name} by itself again`),
+    ...actionChanges({}, stampedBy(action, names.caller()), input, names).lines,
+  ];
+});
+export const removes = (gone: readonly string[]) => said`Removes the Actions: ${gone}`;
 /** The whole set of Actions: those that the call does not name go. Missing: the card keeps the ones that it has. */
 export const allActions = parts((actions: Actions | null | undefined, input: unknown, names) => {
   const cardId = targetOf(input);
@@ -266,7 +277,7 @@ export const allActions = parts((actions: Actions | null | undefined, input: unk
   const after = actions === undefined ? before : names.storedActions(cardId, actions ?? {});
   const { lines, gone, same } = actionChanges(before, after, input, names);
   const kept = stays(same.length === 0 ? [] : [said`the Actions ${same}`]);
-  const says = [...lines, ...(gone.length === 0 ? [] : [deciding(said`Removes the Actions: ${gone}`)])];
+  const says = [...lines, ...(gone.length === 0 ? [] : [deciding(removes(gone))])];
   const compared = (all: readonly InputLine[], how: "same" | "change") =>
     all.map((each) => ({ ...each, compared: how }));
   if (actions === undefined || says.length > 0)

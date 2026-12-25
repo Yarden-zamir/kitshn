@@ -395,7 +395,7 @@ export function writeActions(
 ) {
   const card = store.getCard(sql, cardId);
   if (card === null) return false;
-  const kept = definerHolds(sql, loadGraph(sql), card, now);
+  const kept = definerHolds(loadGraph(sql), card, now);
   const wanted = JSON.parse(actions) as Parameters<typeof stampActions>[0];
   const config = stampActions(wanted, caller, actionsOf(card), kept) as JsonObject;
   return writeDeployedCapability(sql, cardId, "actions", { config, grantedBy: null }, true);

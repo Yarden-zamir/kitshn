@@ -356,6 +356,8 @@ import {
   runRetest,
   runTriggers,
   runWebhook,
+  approvalRuns,
+  approvedActions,
   scheduleViews,
   syncBackupSchedule,
   syncSchedules,
@@ -556,6 +558,7 @@ import {
   readState,
   seesKey,
   topRoomGrants,
+  visibleGraph,
 } from "./state.ts";
 
 /** A failed alarm step runs again after a minute, so one bad run never stops expiry for good. */
@@ -3372,6 +3375,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       reservedTargets: () => this.reservedTargets(),
       configure: (cardId, configured, memberId) => this.configureActions(cardId, configured, memberId),
       schedules: (cardId) => scheduleViews(sql, cardId),
+      seen: (memberId) =>
+        new Set(
+          (identitySwitchedOn(sql)
+            ? policyMap(identitySnapshot(sql), memberId, Date.now()).visible
+            : visibleGraph(loadGraph(sql), memberId, Date.now())
+          ).members.map(({ id }) => id),
+        ),
       webhookToken: (cardId, actionName, grantedBy, nonce) =>
         this.webhookToken(cardId, actionName, grantedBy, nonce),
     });
@@ -6856,15 +6866,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           console.error("v3 end of a local port not reconciled", scheduleError);
         }),
       );
+    let graph: Graph | undefined;
     const stopped = endLostStanding(sql, now, {
-      holds: (id) => on && this.sessionHolds(id, now),
+      // An error is no answer, so it ends nothing.
+      holds: (id) => on && (this.sessionHolds(id, now) || this.holdsFailed.has(id)),
+      covers: (each) => approvalRuns(sql, (graph ??= unattendedGraph(sql)), each, now),
       paused: pauseModeOf(sql) !== "off",
-      named: () =>
-        new Set(
-          [...loadGraph(sql).cards.values()].flatMap((card) =>
-            Object.values(actionsOf(card)).flatMap(({ approval }) => approval ?? []),
-          ),
-        ),
+      named: () => approvedActions(loadGraph(sql)),
     });
     return over.length > 0 || stopped;
   }

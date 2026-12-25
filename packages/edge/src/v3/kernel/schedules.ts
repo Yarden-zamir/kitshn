@@ -9,6 +9,7 @@
 import {
   EVERYONE_MEMBER_ID,
   canonicalJson,
+  hidesKey,
   cardTarget,
   evaluateRule,
   secretReadOp,
@@ -55,7 +56,15 @@ import {
   type ReservedTargets,
 } from "./http-action.ts";
 import { OWN_SHARES, type Basis, type Holds } from "./passes.ts";
-import { approvalCovers, approvalStands, standingBy, standingEnd, type StandingEnd } from "./standing.ts";
+import {
+  approvalCovers,
+  approvalStands,
+  runsAlone,
+  standingBy,
+  standingEnd,
+  type ApprovedAction,
+  type StandingEnd,
+} from "./standing.ts";
 import { unattendedGraph } from "./unattended.ts";
 
 export type Actions = Readonly<Record<string, RecipeAction>>;
@@ -73,6 +82,8 @@ export type ScheduleOutcome =
   | "failed"
   | "skipped:paused"
   | "skipped:unauthorized"
+  /** Its approvals ended, on purpose or with a share. That is no failure. */
+  | "skipped:ended"
   | "skipped:offline"
   | "skipped:running"
   | "skipped:off";
@@ -117,6 +128,8 @@ export interface ScheduleApproval {
   readonly request: string;
   readonly at: number;
   readonly by: readonly MemberId[];
+  /** How many approved it, also those whom the reader does not see. */
+  readonly people: number;
   readonly ended: StandingEnd | null;
 }
 
@@ -190,6 +203,12 @@ export function checkActions(
     if (problem !== undefined)
       throw new PluginError("invalid", `Action ${name}: ${problem.field}: ${problem.message}`);
     if (isHttpAction(action)) {
+      // A card shows a name like this to a person who may not see it (`shownCard`). Written back, it would lose the key.
+      if ([...Object.values(action.headers ?? {}), action.body ?? ""].some(hidesKey))
+        throw new PluginError(
+          "invalid",
+          `The Action ${name} sends a key whose name you do not see. Write the name of the key, or change it with somebody who sees it.`,
+        );
       const urlProblem = httpActionUrlProblem(action.url, reserved);
       if (urlProblem !== null) throw new PluginError("invalid", `Action ${name}: url: ${urlProblem}`);
     }
@@ -251,7 +270,7 @@ export function stampActions(
   memberId: MemberId,
   previous: Actions,
   keeps: (name: string, action: RecipeAction) => boolean,
-  /** The request that several people approved for this write, if it runs on one. */
+  /** The request that several people approved for this write, if it runs on one. A plain button takes none along. */
   approval?: string,
 ): Actions {
   return Object.fromEntries(
@@ -272,7 +291,7 @@ export function stampActions(
         {
           ...rest,
           grantedBy: memberId,
-          ...(approval === undefined ? {} : { approval }),
+          ...(approval === undefined || !runsAlone(rest) ? {} : { approval }),
           ...(action.trigger === "webhook" ? { webhookNonce: kept ?? newWebhookNonce() } : {}),
         },
       ];
@@ -294,45 +313,100 @@ function definerNeeds(graph: Graph, card: CardRef, name: string, action: RecipeA
 }
 
 /**
- * Whether the Member who defined an Action of `card` still holds what its runs need (`definerNeeds`): outright, or with
- * the people who approved it.
+ * Whether the Member who defined an Action of `card` still holds what its runs need (`definerNeeds`). One with approvals
+ * keeps them, also after they ended: a write of another Action never starts again what somebody ended.
  */
-export function definerHolds(sql: SqlStorage, graph: Graph, card: CardRef, now: number) {
+export function definerHolds(graph: Graph, card: CardRef, now: number) {
   return (name: string, action: RecipeAction): boolean => {
-    const grantedBy = action.grantedBy as MemberId | undefined;
-    if (
-      grantedBy === undefined ||
-      grantedBy === EVERYONE_MEMBER_ID ||
-      graph.members.get(grantedBy)?.kind !== "leaf"
-    )
-      return false;
+    if (action.approval !== undefined) return true;
+    const grantedBy = definerOf(graph, action);
+    if (grantedBy === null) return false;
     try {
       const requirements = definerNeeds(graph, card, name, action);
-      return (
-        evaluateRule(graph, { caller: grantedBy, passkey: false, requirements }, now).verdict === "run" ||
-        approvalStands(sql, action.approval, name)
-      );
+      return evaluateRule(graph, { caller: grantedBy, passkey: false, requirements }, now).verdict === "run";
     } catch {
       return false;
     }
   };
 }
+/** One person or machine that still exists, or null. */
+function definerOf(graph: Graph, action: RecipeAction): MemberId | null {
+  const id = action.grantedBy as MemberId | undefined;
+  return id !== undefined && id !== EVERYONE_MEMBER_ID && graph.members.get(id)?.kind === "leaf" ? id : null;
+}
 
-/** The Actions that a write of `actions.configure` adds or changes, as this Member would define them. */
-export function changedActions(
+/** Whether an Action with approvals has all that it needs now. Whether its people still stand by it is `Holds`. */
+export function approvalRuns(
   sql: SqlStorage,
+  graph: Graph,
+  { cardId, name, action }: ApprovedAction,
+  now: number,
+): boolean {
+  const card = graph.cards.get(cardId);
+  const caller = definerOf(graph, action);
+  if (!card || caller === null || action.approval === undefined) return false;
+  let needs: Requirement[];
+  try {
+    needs = definerNeeds(graph, card, name, action);
+  } catch (error) {
+    // A store or the machine went. Any other error says nothing about the approvals.
+    if (error instanceof PluginError) return false;
+    throw error;
+  }
+  return approvalCovers(sql, graph, caller, action.approval, name, needs, now);
+}
+/** The Actions of the map with approvals, by their request. */
+export const approvedActions = (graph: Graph): ReadonlyMap<string, readonly ApprovedAction[]> =>
+  Map.groupBy(
+    [...graph.cards.values()].flatMap((card) =>
+      Object.entries(actionsOf(card)).flatMap(([name, action]) =>
+        action.approval === undefined ? [] : [{ cardId: card.id, name, action }],
+      ),
+    ),
+    ({ action }) => action.approval!,
+  );
+
+/** An Action once more, as whoever set it up wrote it, with its token. It starts only on purpose. */
+export function againAction(card: CardRef, name: string, memberId: MemberId, approval?: string): Actions {
+  const before = actionsOf(card);
+  const action = Object.hasOwn(before, name) ? before[name] : undefined;
+  if (action === undefined) throw new PluginError("not-found", `Card ${card.id} has no Action ${name}.`);
+  return stampActions({ [name]: action }, memberId, before, () => false, approval);
+}
+
+/** Whether an Action of the card still runs by itself, so nothing has to start it again. */
+export function stillRuns(sql: SqlStorage, graph: Graph, card: CardRef, name: string, now: number): boolean {
+  const all = actionsOf(card);
+  const action = Object.hasOwn(all, name) ? all[name]! : undefined;
+  if (action === undefined) return false;
+  return action.approval === undefined
+    ? definerHolds(graph, card, now)(name, action)
+    : approvalStands(sql, action.approval, name);
+}
+
+/** The Actions that a write of `actions.configure` adds or changes, as this Member would define them on approvals. */
+export function changedActions(
   graph: Graph,
   card: Card,
   {
     actions,
     append,
-  }: { readonly actions?: Actions | null | undefined; readonly append?: Actions | undefined },
+    again,
+  }: {
+    readonly actions?: Actions | null | undefined;
+    readonly append?: Actions | undefined;
+    readonly again?: string | undefined;
+  },
   memberId: MemberId,
 ): Actions {
   if (append) return append;
+  if (again !== undefined) return againAction(card, again, memberId);
   const before = actionsOf(card);
-  const after = stampActions(actions ?? {}, memberId, before, definerHolds(sql, graph, card, Date.now()));
-  return Object.fromEntries(Object.entries(after).filter(([name, action]) => action !== before[name]));
+  const kept = definerHolds(graph, card, Date.now());
+  const after = stampActions(actions ?? {}, memberId, before, kept, "asked");
+  return Object.fromEntries(
+    Object.entries(after).filter(([name, action]) => canonicalJson(action) !== canonicalJson(before[name])),
+  );
 }
 
 /** 128 random bits for the token of a webhook Action. */
@@ -476,7 +550,7 @@ export function scheduleViews(sql: SqlStorage, cardId: CardId): ScheduleView[] {
     // Another Member can set it up again with an ordinary share, and then it carries no request.
     return request === undefined || by === null
       ? null
-      : { request, ...by, ended: standingEnd(sql, request, name) ?? null };
+      : { request, ...by, people: by.by.length, ended: standingEnd(sql, request, name) ?? null };
   };
   return sql
     .exec<{
@@ -703,7 +777,7 @@ export async function runWebhook(
 /**
  * The test of a key after a production write of it (`secrets.set`, `values.set`): its `testAction` runs once now, as a
  * detached Job of the Member who defined it, with the checks of a scheduled run (Pause, that Member's Wires, an offline
- * machine, a run that still runs). An `http` test runs only when it sends the key, so a link to another Action never
+ * machine, a run that still runs). Only what that Member holds alone counts: nobody approved that a key starts it. An `http` test runs only when it sends the key, so a link to another Action never
  * makes a key write start it. Once the run starts, its row forgets its failures in a row, so the new key needs one pass
  * to turn `ok` and one failure counts as the first; a skipped run keeps them. `cause` is the delivery of an `op`
  * handler behind the write (K-2106). Answers what the run did; null when the card has no such Action.
@@ -740,7 +814,9 @@ export async function runRetest(
       ),
   });
   // A retest never deletes a row: `syncSchedules` owns which Actions have one.
-  if (row !== undefined && run !== null) record(sql, cardId, actionName, run, now);
+  // Approvals are for its own time and its own trigger, so this says nothing about it.
+  const notCovered = run?.outcome === "skipped:unauthorized" && action.approval !== undefined;
+  if (row !== undefined && run !== null && !notCovered) record(sql, cardId, actionName, run, now);
   return run;
 }
 
@@ -828,7 +904,12 @@ async function runOne(
   const http = isHttpAction(action) ? action : null;
   const placeId = placeOf(card);
   if (http === null && placeId === null) return null;
-  const grantedBy = action.grantedBy as MemberId | undefined;
+  const { approval } = action;
+  const ended = { outcome: "skipped:ended" } as const;
+  // Also when its owner could do it alone by now: somebody ended it on purpose.
+  if (approval !== undefined && !approvalRuns(deps.sql, graph, { cardId, name: actionName, action }, now))
+    return ended;
+  const grantedBy = definerOf(graph, action);
   const unauthorized = (): { readonly outcome: ScheduleOutcome } => {
     const change = recordHealth(deps.sql, {
       cardId: card.id,
@@ -848,25 +929,25 @@ async function runOne(
     // A store that went, or that is no store any more.
     return unauthorized();
   }
-  if (
-    grantedBy === undefined ||
-    grantedBy === EVERYONE_MEMBER_ID ||
-    graph.members.get(grantedBy)?.kind !== "leaf"
-  )
-    return unauthorized();
+  if (grantedBy === null) return unauthorized();
   let basis: Basis = OWN_SHARES;
-  if (evaluateRule(graph, { caller: grantedBy, passkey: false, requirements }, now).verdict !== "run") {
-    const { approval } = action;
-    if (approval === undefined || !approvalCovers(deps.sql, approval, actionName, requirements))
-      return unauthorized();
-    const holds = await deps.holds?.();
-    // The Action can change, or end, while kitshn prepares the check.
-    const fresh = unattendedGraph(deps.sql).cards.get(cardId);
-    if (!fresh || canonicalJson(actionsOf(fresh)[actionName]) !== canonicalJson(action))
-      return unauthorized();
-    if (deps.isPaused()) return { outcome: "skipped:paused" };
-    if (!approvalStands(deps.sql, approval, actionName) || holds?.(approval, Date.now()) !== true)
-      return unauthorized();
+  if (approval === undefined || origin === "retest") {
+    if (evaluateRule(graph, { caller: grantedBy, passkey: false, requirements }, now).verdict !== "run")
+      return approval === undefined ? unauthorized() : { outcome: "skipped:unauthorized" };
+  } else {
+    try {
+      const holds = await deps.holds?.();
+      // The Action can change, or end, while kitshn prepares the check.
+      const fresh = unattendedGraph(deps.sql).cards.get(cardId);
+      if (!fresh || canonicalJson(actionsOf(fresh)[actionName]) !== canonicalJson(action)) return ended;
+      if (deps.isPaused()) return { outcome: "skipped:paused" };
+      if (!approvalStands(deps.sql, approval, actionName) || holds?.(approval, Date.now()) !== true)
+        return ended;
+    } catch (error) {
+      // Nobody knows whether they still stand by it, so this run does not start, and the approvals stay.
+      console.error(`v3 approvals of Action ${actionName} of ${cardId} not checked`, error);
+      return { outcome: "failed" };
+    }
     basis = { kind: "request", id: approval };
   }
   // Read here, after the rule and before any wait, so a run that started meanwhile counts.

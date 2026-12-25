@@ -7,24 +7,24 @@ import {
   line,
   said,
   scheduleWords,
+  spanText,
   type AskLine,
   type AskNames,
   type Card,
   type CardId,
 } from "@kitshn/core";
-import type { RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
+import { HTTP_ACTION_TIMEOUT_MS, type RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
 import { valueKeys } from "../db/store.ts";
 import { coversNothing } from "./command-page.ts";
+import { removes } from "../plugins/action-shows.ts";
 import type { Page } from "./service-page.ts";
+import { runsAlone } from "./standing.ts";
 import { keyStays, reachesAll } from "./terminal-page.ts";
 
 export type Actions = Readonly<Record<string, RecipeAction>>;
 
-export const runsAlone = ({ schedule, trigger }: RecipeAction) =>
-  schedule !== undefined || trigger !== undefined;
-
 const TRIGGERS = {
-  login: "each time the machine starts",
+  login: "each time kitshn starts on the machine",
   wake: "each time the machine connects again",
   webhook: "each time somebody calls its address",
 };
@@ -88,7 +88,14 @@ export function standingPage(
     user,
     who,
     lines,
-  }: { readonly user: string | null; readonly who: string; readonly lines: Page["inputs"] },
+    gone,
+  }: {
+    readonly user: string | null;
+    readonly who: string;
+    readonly lines: Page["inputs"];
+    /** The Actions that this call takes away. */
+    readonly gone: readonly string[];
+  },
 ): Page & { readonly headline?: string } {
   const alone = Object.entries(changed).filter(([, action]) => runsAlone(action));
   const one = alone.length === 1 && Object.keys(changed).length === 1 ? alone[0]! : null;
@@ -100,7 +107,7 @@ export function standingPage(
       ? [line.final(`What a run does stays done. ${keyStays(who, names.card(placeId!).text)}`)]
       : [line.final("What a run does stays done.")];
   const ends = line.detail(
-    "It stops running by itself with End, with a change of it, with a Pause, or when the one who set it up or somebody who approved it loses the access that it rests on. A run that goes on then ends by itself, or with Stop under Jobs.",
+    "It stops running by itself with End, with a change of it, with a Pause, or when a share that it rests on changes or ends, also one of somebody who approved it. A run that goes on then ends by itself, or with Stop under Jobs.",
   );
   // The lines name the machine. This only keeps the page from promising that somebody can undo it.
   const shared = { fields: [], restartsRun: true, found: { lost: "What a run does stays done." } } as const;
@@ -123,6 +130,8 @@ export function standingPage(
     };
   const [name, action] = one;
   const http = action.kind === "http";
+  const limit = action.timeoutMs ?? (http ? HTTP_ACTION_TIMEOUT_MS : undefined);
+  const removal = gone.length === 0 ? null : removes(gone).text;
   return {
     ...shared,
     headline: said`Let ${action.title || name} run by itself`.text,
@@ -135,10 +144,11 @@ export function standingPage(
             ? reaches(names)
             : said`It runs inside the app, in its service ${action.service!}.`.text,
       ),
+      ...(removal === null ? [] : [line.decides(removal)]),
       ...differs(sql, card, action, names),
       ...stays(names),
       ...(action.schedule === undefined ? [] : [line.detail(`Its schedule: ${action.schedule} (UTC)`)]),
-      ...lines(names, titled, sees).map(({ text }) => line.detail(text)),
+      ...lines(names, titled, sees).flatMap(({ text }) => (text === removal ? [] : [line.detail(text)])),
       ends,
     ],
     command: () => {
@@ -159,7 +169,7 @@ export function standingPage(
             "When the last run still goes on",
             action.concurrency === "replace" ? "it stops that one first" : "it skips this one",
           ),
-          ...row("Stops after", action.timeoutMs === undefined ? null : `${action.timeoutMs / 1000} seconds`),
+          ...row("Stops after", limit === undefined ? "no limit" : spanText(limit).text),
         ],
         variables: [],
         input: "none",

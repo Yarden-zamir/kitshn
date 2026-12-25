@@ -143,6 +143,8 @@ kitshn op actions.configure '{
 - Each `{secret:KEY}` and `{value:KEY}` of an `http` Action needs `secrets.read.KEY` or `values.read.KEY` at `control` on the card.
 - Only a signed-in Member defines Actions: not `everyone`, and not a pull request preview.
 
+An Action that runs by itself on the approvals of several people can stop, for example with **End**. The same set once more does not start it again, and neither does a deploy. Send `{"cardId":"nas","again":"backup"}` for that, or press **Ask again** on its card. A call that changes nothing asks nobody.
+
 kitshn records the change in History. Undo does not bring back earlier Actions: run `actions.configure` again. `card.create` and `card.set_capability` refuse the `actions` capability, and an Active Site button cannot call `actions.*` ops.
 
 ## Run an Action
@@ -202,7 +204,7 @@ The route sits below the public Access path `/join`: the token, not an Access lo
 kitshn op actions.schedules '{"cardId":"nas"}'
 ```
 
-Each row has `actionName`, `schedule`, `trigger`, `nextRunAt` (null for a trigger only), `lastRunAt`, `lastJobId` and `lastOutcome`. The outcome is `started`, `failed` (the Job did not start), `skipped:paused`, `skipped:unauthorized`, `skipped:offline` or `skipped:running`. A skipped run keeps the `lastRunAt` of the run before it. A hidden Action has its row too.
+Each row has `actionName`, `schedule`, `trigger`, `nextRunAt` (null for a trigger only), `lastRunAt`, `lastJobId` and `lastOutcome`. The outcome is `started`, `failed` (the Job did not start), `skipped:paused`, `skipped:unauthorized`, `skipped:ended` (its [approvals](combined-approvals.md) ended, which counts as no failure), `skipped:offline` or `skipped:running`. A skipped run keeps the `lastRunAt` of the run before it. A hidden Action has its row too.
 
 On the map, a scheduled Action shows its cron, its next run, its last run, its notify policy, the method and host of an `http` call, its folder and the names of its stores. The map never shows a store value. The output of each run is under Deploys / Jobs.
 

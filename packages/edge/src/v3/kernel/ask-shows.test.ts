@@ -346,6 +346,7 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
     "ssh-agent.sign.flags",
   ],
   "The call changes only what it names, and what stays was there before.": [
+    "actions.configure.again",
     "actions.configure.append",
     "card.set_data.icon",
     "card.set_data.name",

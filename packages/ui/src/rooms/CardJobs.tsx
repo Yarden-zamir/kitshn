@@ -22,7 +22,6 @@ import {
   actionFields,
   actionsOf,
   approvalText,
-  definitionsOf,
   manualActions,
   notifyText,
   outcomeText,
@@ -181,7 +180,7 @@ export function CardActions(props: CardActionsProps) {
       setOutcome(
         await standingCall(
           "actions.configure",
-          { cardId: card.id, actions: definitionsOf(card) },
+          { cardId: card.id, again: action.name },
           {
             done: `${action.title} runs by itself again.`,
             asked: `${action.title} waits for approvals. After the last one, press Ask again once more, and it runs by itself.`,

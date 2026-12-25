@@ -105,7 +105,7 @@ import {
   withoutFields,
 } from "./op.ts";
 import { openLooks } from "./looks.ts";
-import { approvalStands } from "./standing.ts";
+import { approvalCovers, approvalStands } from "./standing.ts";
 import { inputsOf, type Inputs } from "./ask-names.ts";
 import { keyStays, keyUse, sshKeySays, terminalPage, type Terminal } from "./terminal-page.ts";
 import { SSH_SIGN_OP, type SshIdentity } from "../../../../kitshn/src/ssh-agent.ts";
@@ -1617,14 +1617,18 @@ function dispatchAllowed(
   const name = input.name ?? input.actionName;
   if (name !== undefined && canonicalJson(actionsOf(fresh)[name]) !== canonicalJson(actionsOf(card)[name]))
     return false;
+  const approval = name === undefined ? undefined : actionsOf(fresh)[name]?.approval;
+  // Somebody can press End while kitshn prepares a run that no person started.
+  if (name !== undefined && approval !== undefined && input.origin && !approvalStands(sql, approval, name))
+    return false;
   if (basis.kind === "request")
     return (
       holds(basis.id, Date.now()) &&
       stillCovered(sql, basis.id) &&
-      // Somebody can press End while kitshn prepares the run.
+      // What the caller holds alone can go in that time too.
       (name === undefined ||
-        actionsOf(fresh)[name]?.approval !== basis.id ||
-        approvalStands(sql, basis.id, name))
+        approval !== basis.id ||
+        approvalCovers(sql, graph, caller.memberId, approval, name, requirements, Date.now()))
     );
   const approved = basis.kind === "ask";
   const verdict = evaluateRule(

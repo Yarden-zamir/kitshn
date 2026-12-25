@@ -12,6 +12,7 @@ import {
   covers,
   effectiveAudience,
   fillKeyRefs,
+  HIDDEN_KEY,
   hasFullControl,
   isJsonObject,
   isMachineCard,
@@ -265,7 +266,7 @@ export function shownCard(
     kind === "secret" ? runs(secretReadOp(key)) : runs(valueReadOp(key));
   const maskRefs = (text: string) =>
     fillKeyRefs(text, (ref) =>
-      canRead(ref.kind, ref.key) ? `{${ref.kind}:${ref.key}}` : `{${ref.kind}:[hidden]}`,
+      canRead(ref.kind, ref.key) ? `{${ref.kind}:${ref.key}}` : `{${ref.kind}:${HIDDEN_KEY}}`,
     );
   let nextCaps = card.capabilities;
   if (hasMetaKeys) {

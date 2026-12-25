@@ -197,6 +197,7 @@ import {
   type PluginOp,
   type Found,
   type Start,
+  Unchanged,
 } from "../plugins/contract.ts";
 import type { PreparedCall, Registry } from "../plugins/registry.ts";
 import {
@@ -1019,8 +1020,13 @@ async function lookFirst(
   });
 }
 
-const recordLook = (sql: SqlStorage, by: MemberId, summary: string, now: number) =>
-  recordChange(sql, new Writer(sql), by, summary, now, null, "Nothing takes back what somebody read.");
+const recordLook = (
+  sql: SqlStorage,
+  by: MemberId,
+  summary: string,
+  now: number,
+  stays = "Nothing takes back what somebody read.",
+) => recordChange(sql, new Writer(sql), by, summary, now, null, stays);
 const looked = (data: object, changeId: ChangeId): OpOutcome => ({
   result: { ok: true, data: { ...data, changeId } },
   events: [{ event: { type: "graph.changed", changeId: null }, to: "all" }],
@@ -1038,7 +1044,8 @@ function endLook(sql: SqlStorage, by: MemberId, input: OpInput<"card.look_end">,
   if (action !== undefined) {
     if (!standingOf(sql, input) || !endStanding(sql, request, action, { at: now, why: "end", by }))
       throw new OpFailure("not-found", "This Action does not run by itself on these approvals any more.");
-    return looked({}, recordLook(sql, by, `card.look_end ${cardId}`, now));
+    const stays = "It runs by itself again only on purpose, with Ask again on its card.";
+    return looked({}, recordLook(sql, by, `card.look_end ${cardId} ${action}`, now, stays));
   }
   if (!lookOf(sql, input, now)) throw new OpFailure("not-found", "This look inside is over already.");
   lookEnds(sql, input.request, now);
@@ -2065,9 +2072,14 @@ const withPage = (several: Several | null, page: Page | null | undefined): Sever
       return several({ ...call, ...shown, beforeAsk }, rule);
     }
     const requirements = [...call.requirements, ...needs];
-    const asked = several({ ...call, ...shown, requirements, beforeAsk: () => check?.() }, rule);
-    // Nobody may give what the caller lacks. The call without it says in its own words why it cannot run.
-    return asked ?? several(call, rule);
+    try {
+      const asked = several({ ...call, ...shown, requirements, beforeAsk: () => check?.() }, rule);
+      // Nobody may give what the caller lacks. The call without it says in its own words why it cannot run.
+      return asked ?? several(call, rule);
+    } catch (error) {
+      if (!(error instanceof Unchanged)) throw error;
+      return { kind: "ask", outcome: { result: { ok: true, data: error.data }, events: [] } };
+    }
   });
 
 /** Combined approvals, for a call that the ordinary rule does not simply run. null: they do not serve this caller. */

@@ -584,6 +584,7 @@ describe("scheduled Actions", () => {
       request: "req-1",
       at: Date.UTC(2026, 10, 25, 12),
       by: ["you" as MemberId],
+      people: 1,
       ended: null,
     };
     const sent = vi
@@ -600,21 +601,18 @@ describe("scheduled Actions", () => {
 
   it("says why it stopped, promises no next run, and asks again with the same definition", async () => {
     const ended = { at: Date.UTC(2026, 10, 30, 12), why: "share", by: null };
-    const approval = { request: "req-1", at: 1, by: ["ghost" as MemberId], ended };
+    const approval = { request: "req-1", at: 1, by: ["ghost" as MemberId], people: 1, ended };
     const sent = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValue(Response.json({ ok: false, identityRequest: true, askId: "a1" }, { status: 202 }));
     onTestFinished(() => sent.mockRestore());
     renderOps({ card: nas, graph: withNas, now: NOW, actionSchedules: async () => [row({ approval })] });
     const nightly = await screen.findByRole("listitem", { name: "Back up" });
-    expect(await within(nightly).findByText(/somebody lost the access that it rests on/)).toBeTruthy();
+    expect(await within(nightly).findByText(/a share that it rests on changed or ended/)).toBeTruthy();
     expect(within(nightly).queryByText(/^Next run/)).toBeNull();
     await userEvent.click(within(nightly).getByRole("button", { name: "Ask again" }));
-    const { grantedBy: _by, ...written } = NIGHTLY;
-    expect(sentTo(sent, "/op/actions.configure")).toEqual({
-      cardId: "nas",
-      actions: { restart: RESTART, nightly: written },
-    });
+    // kitshn takes what it stored. The map can hide the name of a key in it.
+    expect(sentTo(sent, "/op/actions.configure")).toEqual({ cardId: "nas", again: "nightly" });
   });
 
   it("shows a failing http Action with its reason and its host, and nothing for a healthy one", async () => {

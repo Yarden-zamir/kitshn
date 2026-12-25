@@ -139,6 +139,10 @@ function keyRefParts(template: string): KeyRefPart[] {
   return parts;
 }
 
+/** Stands for the name of a key that a reader may not see. It is no name, so a text that holds it sends no key. */
+export const HIDDEN_KEY = "[hidden]";
+export const hidesKey = (text: string) => text.includes(`:${HIDDEN_KEY}}`);
+
 /** The `{secret:KEY}` and `{value:KEY}` references of a text, once each. */
 export function keyRefsOf(template: string): KeyRef[] {
   const seen = new Map<string, KeyRef>();

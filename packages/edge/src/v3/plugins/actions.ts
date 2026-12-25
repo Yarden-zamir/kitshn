@@ -20,9 +20,11 @@ import { Schema } from "effect";
 import { ACTION_TRIGGERS, RecipeActions } from "../../../../kitshn/src/v3/recipe.ts";
 import { actionsOf } from "../kernel/exec.ts";
 import {
+  againAction,
   checkActions,
   newWebhookNonce,
   stampActions,
+  stillRuns,
   changedActions,
   definerHolds,
   type Actions,
@@ -31,10 +33,11 @@ import {
 import type { ReservedTargets } from "../kernel/http-action.ts";
 import { inputsOf } from "../kernel/ask-names.ts";
 import { nameOf } from "../kernel/graph.ts";
+import { NO_CHANGE } from "../kernel/op.ts";
 import { standingPage } from "../kernel/standing-page.ts";
 import { standsFor } from "../kernel/standing.ts";
-import { addedAction, allActions } from "./action-shows.ts";
-import { CardIdSchema, PluginError, callOp, onCard, type Plugin } from "./contract.ts";
+import { addedAction, allActions, startedAgain } from "./action-shows.ts";
+import { CardIdSchema, PluginError, Unchanged, callOp, onCard, type Plugin } from "./contract.ts";
 
 export interface ActionsPluginConfig {
   readonly sql: SqlStorage;
@@ -46,6 +49,8 @@ export interface ActionsPluginConfig {
   /** Writes the Actions into the card body as a recorded change, or removes them for null, and syncs the schedules. */
   readonly configure: (cardId: CardId, actions: Actions | null, memberId: MemberId) => Promise<string>;
   readonly schedules: (cardId: CardId) => readonly ScheduleView[];
+  /** Whom this Member sees on the map. */
+  readonly seen: (memberId: MemberId) => ReadonlySet<string>;
   /**
    * The token of the webhook of one Action, bound to the Member who defined the Actions: a new `grantedBy` (the Actions
    * defined again) makes a new token, and the old one stops working.
@@ -75,6 +80,7 @@ const ScheduleViewSchema = Schema.Struct({
       request: Schema.String,
       at: Schema.Number,
       by: Schema.Array(Schema.String),
+      people: Schema.Int,
       ended: Schema.NullOr(
         Schema.Struct({
           at: Schema.Number,
@@ -86,10 +92,17 @@ const ScheduleViewSchema = Schema.Struct({
   ),
 });
 
+const SHOWS = { cardId: TARGET, actions: allActions, append: addedAction, again: startedAgain };
+
 export function actionsPlugin(config: ActionsPluginConfig): Plugin {
   /** The card, once these Actions may stand on it. */
   const checked = (
-    { cardId, actions, append }: { cardId: CardId; actions?: Actions | null; append?: Actions },
+    {
+      cardId,
+      actions,
+      append,
+      again,
+    }: { cardId: CardId; actions?: Actions | null; append?: Actions; again?: string },
     caller: Parameters<typeof checkActions>[1],
     now: number,
     lacks?: Requirement[],
@@ -110,7 +123,8 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
         throw new PluginError("invalid", "Check existing Actions and the 20 Action limit.");
       all = next;
     }
-    checkActions(graph, caller, card, append ?? actions ?? {}, now, config.reservedTargets(), lacks);
+    const one = again === undefined ? undefined : againAction(card, again, caller.memberId);
+    checkActions(graph, caller, card, one ?? append ?? actions ?? {}, now, config.reservedTargets(), lacks);
     return { graph, card, all };
   };
   /** The approvals of this write keep the Actions running that it added or changed. */
@@ -124,22 +138,23 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
     ops: {
       configure: callOp({
         description:
-          "Use actions to replace the set (null or {} clears it) or append to add one new named Action. Commands need exec.run on the host and secrets.read.* on each store. HTTP Actions call HTTPS from kitshn. Each {secret:KEY} or {value:KEY} in a header or body needs secrets.read.KEY or values.read.KEY on the card. Schedules use UTC and run as you.",
+          "Use actions to replace the set (null or {} clears it) or append to add one new named Action. again names an Action of the card that stopped running by itself, and starts it once more as you. Commands need exec.run on the host and secrets.read.* on each store. HTTP Actions call HTTPS from kitshn. Each {secret:KEY} or {value:KEY} in a header or body needs secrets.read.KEY or values.read.KEY on the card. Schedules use UTC and run as you.",
         input: Schema.Struct({
           cardId: CardIdSchema,
           actions: Schema.optionalKey(Schema.NullOr(RecipeActions)),
           append: Schema.optionalKey(RecipeActions),
+          again: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(120))),
         }).check(
-          Schema.makeFilter(({ actions, append }) =>
-            (actions === undefined) === (append === undefined)
-              ? "Supply either actions or append."
-              : undefined,
+          Schema.makeFilter(({ actions, append, again }) =>
+            [actions, append, again].filter((each) => each !== undefined).length === 1
+              ? undefined
+              : "Supply one of actions, append and again.",
           ),
         ),
         output: Schema.Struct({ changeId: Schema.String }),
         ...onCard("control"),
         ask: { text: "set the Actions of {card}" },
-        shows: { cardId: TARGET, actions: allActions, append: addedAction },
+        shows: SHOWS,
         after: BY_CALL,
         // The caller must hold what an Action runs with, and one approval does not lend that. `run` knows their passkey.
         beforeAsk: (input, memberId) => void checked(input, { memberId, passkey: true }, Date.now()),
@@ -150,23 +165,34 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
             if (card === undefined) return null;
             const needs: Requirement[] = [];
             const caller = { memberId, passkey: false };
-            const check = () => void checked(input, caller, Date.now(), []);
+            const { again } = input;
+            const idle =
+              again !== undefined &&
+              (!Object.hasOwn(actionsOf(card), again) ||
+                stillRuns(config.sql, config.graph(), card, again, Date.now()));
+            const changed = idle ? {} : changedActions(config.graph(), card, input, memberId);
+            const gone =
+              input.actions === undefined
+                ? []
+                : Object.keys(actionsOf(card)).filter((name) => !Object.hasOwn(input.actions ?? {}, name));
+            const check = () => {
+              checked(input, caller, Date.now(), []);
+              if (Object.keys(changed).length + gone.length === 0)
+                throw new Unchanged({ changeId: NO_CHANGE });
+            };
             try {
               checked(input, caller, Date.now(), needs);
             } catch {
               // `check` says it, before anybody is asked.
             }
-            const changed = changedActions(config.sql, config.graph(), card, input, memberId);
             const placeId = machinePlace(card);
-            const lines = inputsOf(
-              { shows: { cardId: TARGET, actions: allActions, append: addedAction } },
-              input,
-            );
+            const lines = inputsOf({ shows: SHOWS }, input);
             return {
               ...standingPage(config.sql, card, placeId, changed, {
                 user: placeId === null ? null : config.userOf(placeId),
                 who: nameOf(config.graph(), memberId),
                 lines,
+                gone,
               }),
               needs,
               check,
@@ -189,6 +215,12 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
             context.now,
             request === undefined ? undefined : [],
           );
+          if (input.again !== undefined) {
+            if (stillRuns(config.sql, graph, card, input.again, context.now)) return { changeId: NO_CHANGE };
+            const next = againAction(card, input.again, memberId, request);
+            stands(request, next);
+            return { changeId: await config.configure(card.id, { ...actionsOf(card), ...next }, memberId) };
+          }
           if (input.append !== undefined) {
             // Read through the graph and commit synchronously before yielding. Preserve even blocked
             // schedules and their original authority. A name collision must never replace a definition.
@@ -203,7 +235,7 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
                   actions,
                   memberId,
                   actionsOf(card),
-                  definerHolds(config.sql, graph, card, context.now),
+                  definerHolds(graph, card, context.now),
                   request,
                 );
           stands(request, stamped ?? {});
@@ -279,7 +311,19 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
             throw new PluginError("refused", "Sign in to see the schedules of a card.");
           if (!config.graph().cards.has(input.cardId))
             throw new PluginError("not-found", `No card ${input.cardId}.`);
-          return { schedules: config.schedules(input.cardId) };
+          const seen = config.seen(context.caller.memberId);
+          return {
+            schedules: config.schedules(input.cardId).map((view) => {
+              if (view.approval === null) return view;
+              const { by, ended } = view.approval;
+              const shown =
+                ended?.by !== undefined && !seen.has(ended.by) ? { at: ended.at, why: ended.why } : ended;
+              return {
+                ...view,
+                approval: { ...view.approval, by: by.filter((id) => seen.has(id)), ended: shown },
+              };
+            }),
+          };
         },
       }),
     },

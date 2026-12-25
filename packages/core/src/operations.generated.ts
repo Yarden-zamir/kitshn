@@ -94,6 +94,7 @@ export type AdapterOperations = {
           readonly approval?: string;
         };
       };
+      readonly again?: string;
     };
     readonly output: { readonly changeId: string };
   };
@@ -116,6 +117,7 @@ export type AdapterOperations = {
           readonly request: string;
           readonly at: number;
           readonly by: globalThis.ReadonlyArray<string>;
+          readonly people: number;
           readonly ended: {
             readonly at: number;
             readonly why: "pause" | "share" | "end";
