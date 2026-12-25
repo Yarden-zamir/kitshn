@@ -1335,19 +1335,49 @@ export class EventEngine {
       return request === undefined ? [] : [{ request, name: standingName(id), covers }];
     });
   }
+  /** Whether GitHub Actions has something that rests on approvals and did not start yet. */
+  restsAtGitHub(): boolean {
+    return this.allSubscriptions().some(
+      (sub) =>
+        sub.request !== undefined && sub.spec.fallback !== undefined && this.#unstarted(sub).length > 0,
+    );
+  }
+  #unstarted(sub: Subscription): DeliveryRow[] {
+    return this.#sql
+      .exec<DeliveryRow>(
+        "SELECT * FROM deliveries WHERE subscription_id = ? AND state IN ('pending', 'leased')",
+        sub.id,
+      )
+      .toArray()
+      .filter(({ id, state }) => state === "pending" || workflowWaits(this.#sql, id));
+  }
+  /**
+   * The lease of GitHub Actions, as `heartbeat`. Before the workflow starts, the people must still stand by it: the
+   * alarm tells GitHub before it looks at the approvals.
+   */
+  keepWorkflow(
+    graph: Graph,
+    lease: { readonly deliveryId: string; readonly attempt: number },
+    now: number,
+    holds: (id: string, at: number) => boolean,
+  ): boolean {
+    if (this.heartbeat(graph, PLACE_EDGE_ID, lease, now) !== "ok") return false;
+    const row = this.#row(lease.deliveryId)!;
+    const sub = this.subscription(row.subscription_id)!;
+    if (sub.request === undefined || !workflowWaits(this.#sql, row.id)) return true;
+    if (this.#approved(sub)!.stands && holds(sub.request, now)) return true;
+    this.#drop(sub, [row], now);
+    return false;
+  }
+  #drop(sub: Subscription, rows: readonly DeliveryRow[], now: number): void {
+    const dropped = rows.filter((row) => this.#end(row, "dropped", APPROVALS_ENDED, now)).length;
+    if (dropped > 0) countDropped(this.#sql, sub.request!, standingName(sub.id), dropped);
+  }
   /** What did not start before the approvals ended never runs, also not on new ones. */
   dropEnded(now: number): void {
     for (const sub of this.allSubscriptions()) {
-      if (sub.request === undefined || this.#approved(sub)!.stands) continue;
-      const waiting = this.#sql
-        .exec<DeliveryRow>(
-          "SELECT * FROM deliveries WHERE subscription_id = ? AND state IN ('pending', 'leased')",
-          sub.id,
-        )
-        .toArray()
-        .filter(({ id, state }) => state === "pending" || workflowWaits(this.#sql, id));
-      const dropped = waiting.filter((row) => this.#end(row, "dropped", APPROVALS_ENDED, now)).length;
-      if (dropped > 0) countDropped(this.#sql, sub.request, standingName(sub.id), dropped);
+      if (sub.request !== undefined && !this.#approved(sub)!.stands)
+        this.#drop(sub, this.#unstarted(sub), now);
     }
   }
 
@@ -1652,10 +1682,11 @@ export class EventEngine {
     pinnedRecipes: boolean | "missing" = true,
     canRunRecipes: IsOnline = isOnline,
     takesRuns: IsOnline = isOnline,
-    /** Whether the people of a request still stand by it. Asked right before a start. */
-    holds: (id: string, at: number) => boolean = () => {
-      throw new Error("Nobody asked the people");
-    },
+    /**
+     * Whether the people of a request still stand by it. Asked right before a start. Without it, nothing starts that
+     * rests on approvals: the caller asks for that once nothing else is due, because it can take a moment.
+     */
+    holds?: (id: string, at: number) => boolean,
   ): {
     row: DeliveryRow;
     sub: Subscription;
@@ -1672,6 +1703,7 @@ export class EventEngine {
     >();
     const eligibleIds: string[] = [];
     for (const sub of this.allSubscriptions()) {
+      if (sub.request !== undefined && !holds) continue;
       if (!onEdge && !runsOnMachine(sub.spec.handler)) continue;
       if (!onEdge && needsRuntime(sub.spec) && pinnedRecipes === false) continue;
       // A machine handler has fallback rows only while it has a fallback; the alarm ends one that lost it.
@@ -1773,7 +1805,7 @@ export class EventEngine {
         }
       }
       if (sub.spec.files !== undefined && this.#writesTag(sub.id, rowEvent)) continue;
-      if (sub.request !== undefined) {
+      if (sub.request !== undefined && holds) {
         let stand: boolean;
         try {
           stand = holds(sub.request, now);

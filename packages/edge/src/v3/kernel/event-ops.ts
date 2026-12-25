@@ -75,6 +75,7 @@ import {
   NOT_APPROVED,
   approvedOf,
   checkNeed,
+  isSubject,
   keyNeeds,
   writesCheck,
   EventEngine,
@@ -211,6 +212,8 @@ export async function runEventOp(
   rawInput: unknown,
   now: number,
   plugins: EventPlugins,
+  /** A machine asks a second time in the same call: nothing ordinary was due. */
+  rests = false,
 ): Promise<OpOutcome> {
   const runtime = plugins.events;
   if (runtime === undefined) throw new OpFailure("not-found", `No op ${name}: this kitshn has no events.`);
@@ -221,21 +224,15 @@ export async function runEventOp(
   if (caller.preview) throw refused(`A pull request run cannot call ${name}.`);
   const sql = storage.sql;
   const sets = name === "subscriptions.create" || name === "subscriptions.update";
-  const combined = plugins.combined?.("any");
   const { engine } = runtime;
-  // Until this ran, a share that needs a verification counts as not there. An ordinary run never waits for it.
-  if (
+  const needsPeople =
     sets ||
+    rests ||
     (name === "deliveries.credentials" &&
-      engine.rests((input as EventOpInput<"deliveries.credentials">).deliveryId)) ||
-    (name === "deliveries.claim" &&
-      engine.restsDue(
-        () => unattendedGraph(sql),
-        (current) => callerMachine(current, caller),
-        now,
-      ))
-  )
-    await inTime(combined?.prepare());
+      engine.rests((input as EventOpInput<"deliveries.credentials">).deliveryId));
+  const combined = needsPeople ? plugins.combined?.("any") : null;
+  // Until this ran, a share that needs a verification counts as not there. An ordinary run never waits for it.
+  if (needsPeople) await inTime(combined?.prepare());
   const hash = sets ? await askBinding(plugins.askKey, name, rawInput) : "";
   const holds = (id: string, at: number) => combined?.holds(id, at) === true;
   const graph = isMachineEventOp(name) ? unattendedGraph(sql) : loadGraph(sql);
@@ -274,7 +271,8 @@ export async function runEventOp(
     }
     const recipe = name === "subscriptions.replace" && (input as EventOpInput<"subscriptions.replace">);
     const askMore = recipe && (await askForBuilds(storage, caller, recipe, now, plugins.askKey));
-    const apply = () => run(storage, graph, runtime, caller, name, input, now, approved, holds);
+    const apply = () =>
+      run(storage, graph, runtime, caller, name, input, now, approved, rests ? holds : undefined);
     const command = plugins.command;
     const { data, changeId } = command
       ? storage.transactionSync(() => {
@@ -283,6 +281,17 @@ export async function runEventOp(
           return result;
         })
       : apply();
+    if (
+      name === "deliveries.claim" &&
+      !rests &&
+      (data as EventOpOutput<"deliveries.claim">).delivery === null &&
+      engine.restsDue(
+        () => graph,
+        () => callerMachine(graph, caller),
+        now,
+      )
+    )
+      return runEventOp(storage, caller, name, rawInput, Date.now(), plugins, true);
     // A change of a subscription is a change of the map: History records it, and every tab hears it at once.
     const changed: OpOutcome["events"] =
       changeId === null ? [] : [{ event: { type: "graph.changed", changeId }, to: "all" }];
@@ -321,7 +330,7 @@ function severalPeople(
   const { asks, alone } = subscriptionNeeds(graph, caller.memberId, spec, now);
   if (alone) return null;
   const tells = tellsCommit(graph, caller.memberId, spec, asks, now, plugins.combined?.("any"));
-  if (tells) asks.push(tells);
+  if (typeof tells === "object") asks.push(tells);
   const check = () => {
     const never = standsNever(spec);
     if (never !== null) throw refused(never);
@@ -337,7 +346,7 @@ function severalPeople(
   };
   const [event, ...needs] = asks;
   const who = nameOf(graph, caller.memberId);
-  const page = { ...subscriptionPage(sql, graph, spec, who, tells !== null), needs, check };
+  const page = { ...subscriptionPage(sql, graph, spec, who, tells !== false), needs, check };
   const several = withPage(
     severalOf(sql, name, graph, caller, plugins),
     page,
@@ -355,8 +364,8 @@ function severalPeople(
 }
 
 /**
- * What shows each run on its commit, when the people who approve the rest can give it too. Nobody else is asked for it,
- * because the run needs it not.
+ * Whether a commit shows its run, or what else the subscriber needs for that, when the people who approve the rest can
+ * give it too. Nobody else is asked for it, because the run needs it not.
  */
 function tellsCommit(
   graph: Graph,
@@ -365,14 +374,17 @@ function tellsCommit(
   asks: readonly Requirement[],
   now: number,
   combined: ReturnType<NonNullable<EventPlugins["combined"]>> | undefined,
-): Requirement | null {
-  const cardId = subjectTarget(spec).targetId as CardId;
-  if (!oneChance(spec) || writesCheck(graph, owner, cardId, now, NOT_APPROVED)) return null;
+): Requirement | boolean {
+  if (!oneChance(spec)) return false;
+  const cards = [...graph.cards.values()].filter(({ id }) => isSubject(graph, spec, id));
+  if (cards.some(({ id }) => writesCheck(graph, owner, id, now, NOT_APPROVED))) return true;
+  const cardId = spec.where.subject;
+  if (typeof cardId !== "string") return false;
   const readers = (needs: readonly Requirement[]) =>
     JSON.stringify(combined?.readers(owner, needs)?.toSorted() ?? null);
-  const need = checkNeed(cardId);
+  const need = checkNeed(cardId as CardId);
   const all = readers([...asks, need]);
-  return all !== "null" && all === readers(asks) ? need : null;
+  return all !== "null" && all === readers(asks) ? need : false;
 }
 
 const done = (data: unknown): OpOutcome => ({ result: { ok: true, data }, events: [] });
@@ -564,7 +576,7 @@ function run(
   rawInput: EventOpInput<EventOpName>,
   now: number,
   approved: { readonly id: string; readonly use: (now: number) => void } | null,
-  holds: (id: string, at: number) => boolean,
+  holds: ((id: string, at: number) => boolean) | undefined,
 ): { readonly data: EventOpOutput<EventOpName>; readonly changeId: ChangeId | null } {
   const plain = (data: EventOpOutput<EventOpName>) => ({ data, changeId: null });
   switch (name) {

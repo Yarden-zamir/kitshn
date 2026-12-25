@@ -1574,12 +1574,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async runDueOpDeliveries(): Promise<number> {
     const sql = this.ctx.storage.sql;
     const engine = this.events();
-    const rests = engine.restsDue(
-      () => unattendedGraph(sql),
-      () => PLACE_EDGE_ID,
-      Date.now(),
-    );
-    const holds = rests ? await this.requestHolds() : undefined;
+    let holds: Awaited<ReturnType<KitshnV3["requestHolds"]>> | undefined;
+    const rests = () =>
+      engine.restsDue(
+        () => unattendedGraph(sql),
+        () => PLACE_EDGE_ID,
+        Date.now(),
+      );
     for (let runs = 0; runs < OP_RUNS_PER_DRAIN; runs += 1) {
       // K-1504: a Pause halts dispatch; the Resume drains again.
       if (pauseModeOf(sql) !== "off") return runs;
@@ -1593,7 +1594,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         undefined,
         holds,
       );
-      if (leased === null) return runs;
+      if (leased === null) {
+        if (holds || !rests()) return runs;
+        holds = await this.requestHolds();
+        runs -= 1;
+        continue;
+      }
       const lease = {
         deliveryId: leased.row.id,
         attempt: leased.row.attempt,
@@ -1683,6 +1689,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         const { sql } = this.ctx.storage;
         const tokens = this.gitHubTokens;
         const engine = this.events();
+        const holds = await this.requestHolds(engine.restsAtGitHub());
         /** The next run of its queue or of its tag can start. */
         let room = false;
         const attemptOf = (run: string) => ({
@@ -1707,8 +1714,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           printed: this.printed,
           wrote: (rows) => engine.count(Date.now(), rows),
           deliveries: {
-            keep: (run) =>
-              engine.heartbeat(unattendedGraph(sql), PLACE_EDGE_ID, attemptOf(run), Date.now()) === "ok",
+            keep: (run) => engine.keepWorkflow(unattendedGraph(sql), attemptOf(run), Date.now(), holds),
             end: (run, state, error) => {
               engine.endWorkflow(run, state, error, Date.now());
               room = true;
@@ -1927,9 +1933,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** Whether what runs on a used request may go on. Null requests: combined approvals are off, so nothing does. */
-  private async requestHolds() {
+  private async requestHolds(waits = true) {
     const requests = this.deployRequests("any");
-    await inTime(requests?.prepare());
+    if (waits) await inTime(requests?.prepare());
     return (id: string, at: number) => requests?.holds(id, at) === true;
   }
 

@@ -720,6 +720,15 @@ async function fixture(state: DurableObjectState) {
     readsToEnd: () => readsOf(() => void (map as unknown as { endLooks(): boolean }).endLooks()),
     readsOf,
     events,
+    /** Whether the people of a request still stand by it, as kitshn asks right before a start. */
+    holds: (id: string, at: number) =>
+      (
+        map as unknown as {
+          deployRequests(any: "any"): { holds(id: string, at: number): boolean } | null;
+        }
+      )
+        .deployRequests("any")
+        ?.holds(id, at) === true,
     /** kitshn hears an event, and a machine works on one. */
     hears: (event: object) => {
       const all = { v: 1, time: Date.now(), seq: 0, causationId: null, depth: 0, source: "test", ...event };
@@ -11374,12 +11383,17 @@ describe("an event on approvals, step by step", () => {
     wakes(f);
     tag(f);
     const prepares = slowly();
+    // The ordinary one goes first.
+    expect(await claim(f)).toMatchObject({ event: { type: "github.tagged" } });
+    expect(prepares()).toBe(0);
+    const real = setTimeout;
     vi.useFakeTimers({ toFake: ["setTimeout"] });
     try {
       const claimed = claim(f);
-      while (prepares() === 0) await Promise.resolve();
+      for (let turns = 0; prepares() === 0 && turns < 500; turns++)
+        await new Promise((next) => real(next, 1));
       await vi.advanceTimersByTimeAsync(5000);
-      expect(await claimed).not.toBeNull();
+      expect(await claimed).toMatchObject({ event: { type: "place.wake" } });
     } finally {
       vi.useRealTimers();
     }
@@ -11707,5 +11721,282 @@ describe("an event on approvals, step by step", () => {
     const answer = await subscribe(f);
     expect(answer.askId, JSON.stringify(answer)).toBeUndefined();
     expect(answer.error!.code).toBe("refused");
+  });
+
+  const only = { targetKind: "card" } as const;
+  const lines = async (f: Fixture, askId: string | undefined) =>
+    (await f.view("jo", askId!))!.decision!.lines.map((each) => each.text).join(" | ");
+  const lease = (f: Fixture) =>
+    f.events().claim(
+      loadGraph(f.sql),
+      "place-edge" as never,
+      Date.now(),
+      () => true,
+      true,
+      undefined,
+      undefined,
+      () => true,
+    )!;
+  const keeps = (f: Fixture, leased: ReturnType<typeof lease>) =>
+    f
+      .events()
+      .keepWorkflow(
+        loadGraph(f.sql),
+        { deliveryId: leased.row.id, attempt: leased.row.attempt },
+        Date.now(),
+        f.holds,
+      );
+  scenario(
+    "the page says that the commit shows the log, also when the subscriber controls the card",
+    async (f) => {
+      ready(f);
+      putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: {} } }));
+      f.grant("shop", "bot", only);
+      f.changed();
+      const { askId } = await subscribe(f);
+      const page = await lines(f, askId);
+      await both(f, askId);
+      expect(await subscribe(f)).toMatchObject({ ok: true });
+      tag(f);
+      const { record } = f.sql.exec("SELECT record FROM commit_checks").one() as any;
+      expect(JSON.parse(record).silent).toBeUndefined();
+      expect(page).toContain("Whoever sees the commit on GitHub");
+    },
+  );
+  const checkOnly = (f: Fixture, check: readonly WireRequirement[]) => {
+    f.unshare();
+    f.shareAll([
+      { id: "machine", targetKind: "card", targetId: "box", requirements: TWO },
+      { id: "code", targetKind: "card", targetId: "shop", level: "use", requirements: TWO },
+      {
+        id: "check",
+        targetKind: "card",
+        targetId: "shop",
+        ops: ["github.set_check_run"],
+        requirements: check,
+      },
+    ]);
+    f.changed();
+  };
+  scenario("the check on the commit adds no verification that the run does not need", async (f) => {
+    ready(f);
+    checkOnly(f, [...TWO, { kind: "verification", methods: ["access-passkey"], maxAgeMs: 600_000 }] as never);
+    const { askId, error } = await subscribe(f);
+    expect(askId, JSON.stringify(error)).toBeDefined();
+    await both(f, askId);
+    const done = await subscribe(f);
+    expect(done, JSON.stringify([done, (await f.view("jo", askId!))?.rows])).toMatchObject({ ok: true });
+  });
+  scenario("another approver only for the check: nobody asks them, and the page says nothing", async (f) => {
+    ready(f);
+    checkOnly(f, [approval("kim")]);
+    const { askId } = await subscribe(f);
+    expect(await lines(f, askId)).not.toContain("Whoever sees the commit on GitHub");
+    await both(f, askId);
+    expect(await subscribe(f)).toMatchObject({ ok: true });
+    tag(f);
+    const { record } = f.sql.exec("SELECT record FROM commit_checks").one() as any;
+    expect(JSON.parse(record).silent).toBe(true);
+  });
+  scenario("the approved right for the check lets its subscriber write no check", async (f) => {
+    ready(f);
+    await approved(f);
+    const input = {
+      cardId: "shop",
+      sha: "b".repeat(40),
+      name: "ci",
+      status: "completed",
+      conclusion: "success",
+      title: "x",
+      summary: "x",
+    };
+    const answer = await f.op("bot", "github.set_check_run", input);
+    expect(answer.ok, JSON.stringify(answer)).toBe(false);
+  });
+  scenario("with combined approvals turned off, no workflow starts that waited", async (f) => {
+    ready(f);
+    await approved(f, { fallback: "build.yml" });
+    f.sites.gone = true;
+    tag(f);
+    const leased = lease(f);
+    f.flags.enabled = false;
+    f.changed();
+    expect(keeps(f, leased)).toBe(false);
+    expect(rows(f)).toEqual(["dropped/edge-fallback: Its approvals ended."]);
+  });
+  scenario("no workflow starts after the share ended by its time", async (f) => {
+    ready(f);
+    f.share(TWO, { endsAt: Date.now() + HOUR });
+    f.changed();
+    await approved(f, { fallback: "build.yml" });
+    f.sites.gone = true;
+    tag(f);
+    const leased = lease(f);
+    f.advance(2 * HOUR);
+    // The alarm tells GitHub before it looks at the approvals (`fullAlarm`).
+    expect(keeps(f, leased)).toBe(false);
+    expect(rows(f)).toEqual(["dropped/edge-fallback: Its approvals ended."]);
+  });
+  scenario("Re-run and Replay after End start nothing anywhere", async (f) => {
+    ready(f);
+    const { id } = await approved(f, { fallback: "build.yml" });
+    f.sites.gone = true;
+    tag(f);
+    lease(f);
+    await f.op("owner", "subscriptions.end", { subscriptionId: id });
+    const { id: run } = f.sql.exec("SELECT id FROM deliveries").one() as any;
+    expect((await f.op("bot", "deliveries.replay", { deliveryId: run })).ok).toBe(false);
+    try {
+      f.events().again(loadGraph(f.sql), run, "again", Date.now(), () => false);
+    } catch (error) {
+      expect(String(error)).toContain("still stops");
+      f.advance(HOUR);
+      f.sql.exec("UPDATE deliveries SET attempts=json_set(attempts,'$[#-1].state','canceled'), next_at=NULL");
+      f.events().again(loadGraph(f.sql), run, "again", Date.now(), () => false);
+    }
+    expect(rows(f).filter((each) => !each.startsWith("dropped"))).toEqual([]);
+    expect(lease(f)).toBeNull();
+    expect(await claim(f)).toBeNull();
+  });
+  scenario("a workflow that GitHub started goes on after End", async (f) => {
+    ready(f);
+    const { id } = await approved(f, { fallback: "build.yml" });
+    f.sites.gone = true;
+    tag(f);
+    const leased = lease(f);
+    f.sql.exec("UPDATE commit_checks SET record=json_set(record,'$.workflow.id',7)");
+    await f.op("owner", "subscriptions.end", { subscriptionId: id });
+    expect(keeps(f, leased)).toBe(true);
+  });
+  scenario("ordinary events do not wait behind one on approvals that cannot start yet", async (f) => {
+    ready(f);
+    await subscribe(f, {}, "owner");
+    await approved(f, { ...wake, concurrency: { mode: "queue" } });
+    wakes(f);
+    expect(await claim(f)).not.toBeNull();
+    wakes(f);
+    const prepares = slowly();
+    for (let each = 0; each < 3; each++) {
+      tag(f);
+      expect(await soon(claim(f)), `prepares ${prepares()}`).not.toBe("hangs");
+    }
+  });
+  scenario("an error of the preparation: ordinary events start, and the other one stays", async (f) => {
+    ready(f);
+    await subscribe(f, {}, "owner");
+    await approved(f, wake);
+    const real = ProductionKitshnV3.prototype as unknown as { deployRequests(any?: "any"): object | null };
+    const orig = real.deployRequests;
+    const broken = vi.spyOn(real, "deployRequests").mockImplementation(function (this: typeof real, any) {
+      const requests = orig.call(this, any);
+      return (
+        requests && {
+          ...requests,
+          prepare: async () => {
+            throw new Error("no settings");
+          },
+        }
+      );
+    });
+    wakes(f);
+    tag(f);
+    const answer = await f.as(place(), "deliveries.claim", { pinnedRecipes: true });
+    const beats = rows(f);
+    broken.mockRestore();
+    expect(answer, JSON.stringify([answer, beats])).toMatchObject({ ok: true });
+  });
+  scenario("a match on the commit of a Job that the subscriber may not see", async (f) => {
+    ready(f);
+    const asked = await subscribe(f, {
+      on: "job.ended",
+      where: { subject: "app", match: { branch: "main" } },
+    });
+    expect(await lines(f, asked.askId)).toContain("main");
+  });
+  const room = { where: { subject: { room: "garden" }, match: { tag: "v*" } } };
+  scenario("a build for a Room asks its people", async (f) => {
+    ready(f);
+    const asked = await subscribe(f, room);
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    expect(await lines(f, asked.askId)).toContain("A card that joins the Room later counts too");
+  });
+  scenario("uploads of a Room are refused before anybody is asked", async (f) => {
+    ready(f);
+    const active = { active: { uploads: { enabled: true } } };
+    putCard(
+      f.sql,
+      card("form", {
+        roomId: "garden",
+        capabilities: { workload: { driver: "site" }, data: active.active } as never,
+      }),
+    );
+    f.changed();
+    const refused = await subscribe(f, { on: "site.uploaded", where: { subject: { room: "garden" } } });
+    expect(refused.askId).toBeUndefined();
+    expect(refused.error!.message).toContain("Name one page instead of the Room");
+  });
+  scenario("control: an owner gets the upload", async (f) => {
+    ready(f);
+    const active = { active: { uploads: { enabled: true } } };
+    putCard(
+      f.sql,
+      card("form", {
+        roomId: "garden",
+        capabilities: { workload: { driver: "site" }, data: active.active } as never,
+      }),
+    );
+    f.changed();
+    const made = await subscribe(f, { on: "site.uploaded", where: { subject: { room: "garden" } } }, "owner");
+    expect(made, JSON.stringify(made)).toMatchObject({ ok: true });
+    f.hears({
+      id: "up1",
+      type: "site.uploaded",
+      subject: "form",
+      data: { uploadId: "u1", filename: "a.txt", contentType: "text/plain", sizeBytes: 1 },
+    });
+    expect(rows(f)).toEqual(["pending/machine"]);
+  });
+  scenario("the end of a build of the branch that the request names starts it", async (f) => {
+    ready(f);
+    await approved(f, { on: "job.ended", where: { subject: "shop", match: { branch: "main" } } });
+    f.hears({
+      id: "job-1",
+      type: "job.ended",
+      subject: "shop",
+      data: { jobId: "job-1", kind: "deploy", state: "succeeded", sha: "a".repeat(40), branch: "main" },
+    });
+    expect(rows(f)).toEqual(["pending/machine"]);
+  });
+  scenario("hours of errors, with the real alarm", async (f) => {
+    ready(f);
+    await subscribe(f, { ...wake }, "owner");
+    await approved(f, wake);
+    const real = ProductionKitshnV3.prototype as unknown as { deployRequests(any?: "any"): object | null };
+    const orig = real.deployRequests;
+    const broken = vi.spyOn(real, "deployRequests").mockImplementation(function (this: typeof real, any) {
+      const requests = orig.call(this, any);
+      return (
+        requests && {
+          ...requests,
+          holds: () => {
+            throw new Error("rows");
+          },
+        }
+      );
+    });
+    wakes(f);
+    const first = await claim(f);
+    expect(first).not.toBeNull();
+    await complete(f, first, { _tag: "ack" });
+    for (let hours = 0; hours < 4; hours++) {
+      f.advance(HOUR);
+      f.changed();
+      await f.settle();
+      expect(await claim(f)).toBeNull();
+    }
+    expect(rows(f).toSorted()).toEqual(["pending/machine", "succeeded/machine"]);
+    broken.mockRestore();
+    f.changed();
+    expect(await claim(f)).not.toBeNull();
   });
 });

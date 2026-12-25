@@ -560,7 +560,9 @@ const COPY_READ_MS = 24 * 60 * 60 * 1000;
 export async function inTime(prepared: Promise<unknown> | undefined): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise((resolve) => (timer = setTimeout(resolve, 5000)));
-  await Promise.race([prepared, late]).finally(() => clearTimeout(timer));
+  await Promise.race([prepared, late])
+    .catch((error: unknown) => console.error("v3 login settings not read", error))
+    .finally(() => clearTimeout(timer));
 }
 
 /** The approvals of several people. `login`: the one of the call, if it brings one. Its gate asks without it. */

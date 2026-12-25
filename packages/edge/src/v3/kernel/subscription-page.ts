@@ -5,6 +5,7 @@ import {
   line,
   namesCommit,
   namesItem,
+  namesUpload,
   said,
   spanText,
   DEFAULT_HANDLER_TIMEOUT_MS,
@@ -44,7 +45,9 @@ export function subscriptionNeeds(graph: Graph, owner: MemberId, spec: Subscript
 }
 
 /** Why this subscription cannot rest on approvals, although they would give all that it needs. */
-export function standsNever({ offline, handler }: SubscriptionSpec): string | null {
+export function standsNever({ on, offline, handler, where }: SubscriptionSpec): string | null {
+  if (namesUpload(on) && typeof where.subject !== "string")
+    return "Each page of a Room decides for itself who reads its uploads, so approvals for the Room do not give them. Name one page instead of the Room.";
   if (offline === true)
     return "A machine starts this alone while it is offline, and then no End and no Pause reaches it. Leave offline out, or let somebody set it up who needs no approvals.";
   if (handler.kind === "command") return null;
@@ -191,7 +194,9 @@ export function subscriptionPage(
         : [line.decides(said`It puts these files into the release of the tag: ${files}`.text)]),
       line.differs(
         namesCommit(spec.on)
-          ? "Whoever can push to that repository writes the code that runs."
+          ? typeof spec.where.subject === "string"
+            ? "Whoever can push to that repository writes the code that runs."
+            : "Whoever can push to one of these repositories writes the code that runs."
           : "It runs the programs and scripts as they are on the machine at that moment.",
       ),
       ...(namesCommit(spec.on) && typeof spec.where.subject === "string"
@@ -202,6 +207,15 @@ export function subscriptionPage(
             ),
           ]
         : []),
+      ...(typeof spec.where.subject === "string"
+        ? []
+        : [
+            line.differs(
+              namesCommit(spec.on)
+                ? "A card that joins the Room later counts too, with the code of its repository."
+                : "A card that joins the Room later counts too.",
+            ),
+          ]),
       ...secrets.map((id) => storeDiffers(sql, id, names)),
       line.final(
         places.length === 0 ? RUNS_STAY.lost : `${RUNS_STAY.lost} ${keyStays(who, machines(names).text)}`,
