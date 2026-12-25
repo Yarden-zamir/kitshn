@@ -700,10 +700,40 @@ kitshn.kv("status").subscribe(({ value }) => {
 - A cron is a 5-field schedule in UTC. Each run calls its hook with `{ cron, scheduledAt, payload }`.
 - `notify` reaches only the Members in `recipients`, by Member id. A page names only the title, the body and a path of the site.
 
+## Call a Site from a script on a machine
+
+A script on a joined machine reads and writes a Site through [the loopback mesh](local-cli.md#reach-your-cards-from-local-tools-kitshn-mesh). It holds no token. This works the same for a Site at Cloudflare and for one on any of your machines.
+
+1. Give the machine a Wire on the Site: `view` to read, `use` to write. A Wire that needs a passkey or an approval opens nothing here.
+2. Run `kitshn mesh` on that machine for the address, such as `http://board.kitshn.localhost:4783`.
+3. Call the routes below `/_kitshn/`. Each write needs two headers: `X-Kitshn-Requested: 1`, and `Origin` with exactly the address that you call.
+
+```sh
+site=http://board.kitshn.localhost:4783
+write=(-H "Origin: $site" -H "X-Kitshn-Requested: 1")
+json=("${write[@]}" -H "Content-Type: application/json")
+
+curl -fsS "$site/_kitshn/me"                       # who the Site sees, and its level
+curl -fsS "$site/_kitshn/data/notes?limit=50"
+curl -fsS "${json[@]}" -d '{"title":"Backup done"}' "$site/_kitshn/data/notes"
+
+# Change a row only if nobody else did: 409 means that it changed since you read it.
+# <revision> is the "revision" of the row, such as r0123….
+curl -fsS "${json[@]}" -X PATCH -H 'If-Match: "<revision>"' -d '{"done":true}' "$site/_kitshn/data/notes/<id>"
+
+curl -fsS "${write[@]}" -H "Content-Type: text/plain" --data-binary @report.txt "$site/_kitshn/uploads?filename=report.txt"
+```
+
+- **The Site sees the machine.** `/_kitshn/me` says `kind: "place"`, and rows of the script have the machine as `createdBy`. So `author` rules, `:me` and personal keys belong to the machine, not to you.
+- **Every program of that OS user can do the same.** Give the machine only the level that the script needs.
+- **A Site that everybody can open** without a login does not learn which machine calls. There a script can do only what everybody can. Use an [inbound webhook with a secret](#5-live-tracker-with-inbound-webhooks-crons-and-notifications), or take the public Wire away.
+- **A token Member** opens no page and no data of a Site at Cloudflare, only an inbound webhook with `auth: "wire"`.
+
 ## Breaking changes
 
 These changes protect visitors’ data and files. Sites written for earlier releases may need to change.
 
+- **A machine with a Wire on a Site at Cloudflare is now a caller there.** Before, the Site took its token only for an inbound webhook. If a machine should not read or write a Site, check the Wires of the Site and of the Rooms around it.
 - **Uploads have no limit unless you set one.** Earlier releases stopped at 250 MB per Site. If strangers can upload, set `maxTotalBytes` and deploy again.
 - **Photos and videos of visitors lose their place.** A Site that reads the place from an upload finds none until its recipe sets `keepLocation: true` in `uploads` and you deploy it again. Files that kitshn stored before stay as they are. See [what kitshn removes](#4-media-gallery-or-drop-box).
 - **A file name can hold any letter.** Earlier releases kept only `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`. A page that puts `upload.filename` into HTML or an address must escape it.

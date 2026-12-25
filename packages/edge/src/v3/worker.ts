@@ -742,6 +742,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       zone: this.env.KITSHN_ZONE,
       extraZones: parseExtraZones(this.env.KITSHN_ZONE, this.env.KITSHN_ZONES).map((zone) => zone.name),
       reservedHosts: libraryHosts(this.env.KITSHN_ZONE),
+      edgeScript: EDGE_SCRIPT,
     };
   }
 
@@ -1028,25 +1029,30 @@ async function contentViewer(
   env: V3Env,
   library: "page" | "file" | null,
   stub: DurableObjectStub<ProductionKitshnV3>,
-  lookup: ReturnType<typeof createSiteCache>["auth"],
+  cache: Pick<ReturnType<typeof createSiteCache>, "auth" | "freshAuth">,
+  reuseAuth = false,
   ctx?: SiteContext,
 ) {
   if (env.ACCESS_TEAM_DOMAIN === "" || tokens.length === 0) return { viewer: null, service: null };
   const keys = teamKeys(env.ACCESS_TEAM_DOMAIN);
-  const auth = await lookup(
-    url.hostname,
-    () => stub.contentAuth(library === null ? url.hostname : null),
-    ctx,
-  );
-  const audiences = contentAudiences(env, library, auth.audiences);
-  const config = { teamDomain: env.ACCESS_TEAM_DOMAIN, keys, audiences, signedOutAt: auth.signedOutAt };
+  const configFrom = async (lookup: typeof cache.auth) => {
+    const auth = await lookup(
+      url.hostname,
+      () => stub.contentAuth(library === null ? url.hostname : null),
+      ctx,
+    );
+    const audiences = contentAudiences(env, library, auth.audiences);
+    return { teamDomain: env.ACCESS_TEAM_DOMAIN, keys, audiences, signedOutAt: auth.signedOutAt };
+  };
+  const config = await configFrom(reuseAuth ? cache.auth : cache.freshAuth);
   const viewer = await verifyContentLogin(tokens, config);
-  // Only inbound webhooks accept service tokens, using the same host audiences as the person check.
-  const service =
-    viewer === null && library === null && url.pathname.startsWith(`${ACTIVE_PREFIX}${INBOUND_ROUTE}`)
-      ? await verifyServiceLogin(tokens, { ...config, audiences: audiences.login })
-      : null;
-  return { viewer, service };
+  if (viewer !== null || library !== null) return { viewer, service: null };
+  const serviceOf = ({ audiences }: typeof config) =>
+    verifyServiceLogin(tokens, { ...config, audiences: audiences.login });
+  const service = await serviceOf(config);
+  // The kernel checks the application of a person again (`recheckAudience`). Only the Worker checks this one.
+  const again = service !== null && reuseAuth;
+  return { viewer, service: again ? await serviceOf(await configFrom(cache.freshAuth)) : service };
 }
 
 /** The `Content-Type` of an R2 object as kitshn serves it: the type of its upload. */
@@ -1340,7 +1346,8 @@ export async function serveHost(
     env,
     library,
     stub,
-    reuseAuth ? cache.auth : cache.freshAuth,
+    cache,
+    reuseAuth,
     ctx,
   ).catch((error: unknown) => {
     // An Active Site call can write in the name of its visitor, so it never runs as nobody.
@@ -1357,11 +1364,12 @@ export async function serveHost(
       !request.headers.has("cf-access-client-id") &&
       !request.headers.has("cf-access-client-secret") &&
       !request.headers.has("authorization");
+    const webhook = url.pathname.startsWith(ACTIVE_PREFIX + INBOUND_ROUTE);
     const ask = async () => ({
       at: cache.now(),
       site: (await (anonymousRead
         ? stub.activeSite(url.hostname, null, null)
-        : stub.activeSite(url.hostname, viewer, service))) as ActiveSiteAnswer,
+        : stub.activeSite(url.hostname, viewer, service, webhook))) as ActiveSiteAnswer,
     });
     const admission = anonymousRead ? await cache.active(url.hostname, ask, ctx) : await ask();
     const { site } = admission;
@@ -1410,6 +1418,7 @@ export async function serveHost(
             ? { kind: "host", hostname: url.hostname, pathname: url.pathname, recheckAudience: reuseAuth }
             : { kind: library, segment: url.pathname.split("/")[1] ?? "" },
           viewer,
+          service,
         );
   if (answer.kind === "objects") {
     const read = () => fromBucket(request, env, answer, library !== null, cache, ctx);
@@ -1606,14 +1615,7 @@ async function handleMachineSite(
   const visitor = new Request(url, { method, headers, body });
   // The data of this Site is on its machine, so nothing may write any here.
   if (!(await atKitshn(visitor))) return text("The machine answers this itself.", 400);
-  const { viewer } = await contentViewer(
-    contentTokens(visitor),
-    url,
-    env,
-    null,
-    stub,
-    isolateSites.freshAuth,
-  );
+  const { viewer } = await contentViewer(contentTokens(visitor), url, env, null, stub, isolateSites);
   const site = (await stub.machineSite(
     identity.externalId,
     cardId,
