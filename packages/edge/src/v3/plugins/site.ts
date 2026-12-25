@@ -267,7 +267,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
 
   /**
    * The caller of a row or upload rule. The one rule already proved `proven` on the card for this op, so the level is
-   * at least that, even through a Wire with an op list. Several people approved a look into the data for `control`.
+   * at least that, even through a Wire with an op list. With several approvals, it is the approved one.
    */
   function ruleCaller(
     context: { readonly caller: Pick<PluginCaller, "memberId" | "passkey" | "basis"> },
@@ -275,7 +275,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
     needs: Level,
   ): RuleCaller {
     const { memberId, basis } = context.caller;
-    const proven = basis?.kind === "request" && basis.look ? "control" : needs;
+    const proven = basis?.kind === "request" && basis.level ? higherLevel(basis.level, needs) : needs;
     const level = config.levelOf(cardId, memberId, context.caller.passkey === true);
     return {
       level: level === null ? proven : higherLevel(level, proven),

@@ -23,7 +23,7 @@ import {
   type Shows,
 } from "./ask-inputs.ts";
 import { rulesOf } from "./capability-rules.ts";
-import { LOOK_MS, LOOK_OPS, looksIntoData, lookSays, type LookOp } from "./look.ts";
+import { LOOK_MS, DATA_WORDS, LOOK_OPS, looksIntoData, lookSays, type LookOp } from "./look.ts";
 import {
   ASK_STATES,
   LEVELS,
@@ -681,14 +681,19 @@ export const kernelOps = {
     input: Schema.Struct({
       cardId: CardId,
       ops: Schema.Array(Schema.Literals(LOOK_OPS)).check(Schema.isMinLength(1), Schema.isUnique()),
+      /** Only for the data of a Site: the level whose entries it shows. */
+      level: Schema.optionalKey(Level),
     }),
     output: Schema.Struct({ ...Changed.fields, request: Schema.String, endsAt: Time }),
     description:
-      "Open a look inside a card for an hour: its logs, Jobs, problems and metrics (ops), or the data of a Site, for a caller who needs several approvals for them. The approvals cover exactly these reads of this caller until endsAt. It ends earlier with a share or an approver that it rests on, and card.look_end ends it.",
+      "Open a look inside a card for an hour: its logs, Jobs, problems and metrics (ops), or the data of a Site as level shows it, for a caller who needs several approvals for them. The approvals cover exactly these reads of this caller until endsAt. It ends earlier with a share or an approver that it rests on, and card.look_end ends it.",
     ask: { text: "{look} the card {cardId} for an hour" },
     shows: {
       cardId: TARGET,
-      ops: decides.line((ops: readonly LookOp[]) => lookSays(ops)),
+      ops: decides.line((ops: readonly LookOp[], input: unknown) =>
+        lookSays(ops, (input as { readonly level?: typeof Level.Type }).level),
+      ),
+      level: leftOut("The lines about the data say it."),
     },
     after: ({ ops }) => ({
       undo: {
@@ -1135,7 +1140,7 @@ export function kernelAskContext<K extends OpName>(name: K, input: OpInput<K>): 
   }
   if (name === "card.look")
     return {
-      look: (input as OpInput<"card.look">).ops.some(looksIntoData) ? "look into the data of" : "look inside",
+      look: (input as OpInput<"card.look">).ops.some(looksIntoData) ? DATA_WORDS : "look inside",
     };
   if (name === "routes.configure")
     return { routes: said`${(input as OpInput<"routes.configure">).routes.map(routeWords)}`.text };

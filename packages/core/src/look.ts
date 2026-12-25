@@ -5,6 +5,7 @@ import { said } from "./ask-inputs.ts";
 import { hasCapability, workloadDriver } from "./card.ts";
 import { isMachineCard } from "./model.ts";
 import { resourceLogs } from "./drivers.ts";
+import { atLeast } from "./levels.ts";
 import { OPERATION_LEVELS } from "./levels.generated.ts";
 import type { Card, CardId, Level, MemberId } from "./model.ts";
 
@@ -63,6 +64,8 @@ export interface OpenLook {
   readonly until: number;
 }
 
+/** How the text of a request for the data of a Site starts. */
+export const DATA_WORDS = "look into the data of";
 /** Whether it reads the data of a Site. One look never opens that together with the logs. */
 export const looksIntoData = (op: LookOp) => LOOKS[op][0] === "data";
 
@@ -83,9 +86,21 @@ export function lookOps(card: Card, data = false): readonly LookOp[] {
   ];
 }
 /** What the page of a look says that it opens. */
-export const lookSays = (ops: readonly LookOp[]) => [...new Set(ops.map((op) => LOOKS[op][1]))];
+export const lookSays = (ops: readonly LookOp[], level?: Level) => [
+  ...new Set(
+    ops.map((op) =>
+      op === "site.rows_list" && level !== "control"
+        ? said`Shows the entries of its collections that ${level ?? plainLevel(op)} shows, and who wrote them.`
+        : LOOKS[op][1],
+    ),
+  ),
+];
 export const lookKind = (op: LookOp) => LOOKS[op][0];
-/** The level at which an ordinary share reads it. */
+/** The level that its contract asks for. */
 export const plainLevel = (op: LookOp): Level => OPERATION_LEVELS[op]!;
-/** The level that a look asks for. The data: `control`, because its rules hide entries from anyone below. */
-export const lookLevel = (op: LookOp): Level => (looksIntoData(op) ? "control" : plainLevel(op));
+/**
+ * The level that a look asks for. The rules of a Site show more to a higher level, so a look into the data has the level
+ * of the share behind it: with approvals, a share opens what it opens without them.
+ */
+export const lookLevel = (op: LookOp, level?: Level): Level =>
+  level !== undefined && looksIntoData(op) && atLeast(level, plainLevel(op)) ? level : plainLevel(op);

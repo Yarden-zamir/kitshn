@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest";
 import { Refusal } from "./identity.ts";
 import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
-import { RequestPrompt } from "./RequestPrompt.tsx";
+import { RequestPrompt, requestWords } from "./RequestPrompt.tsx";
 import { screenOf } from "../test-setup.ts";
 
 const account = { origin: "https://home.example", member: "sam@example.org", installation: "home" };
@@ -550,4 +550,10 @@ it("shows what is final or open of an account request, and the sentence of the W
   expect(screen.getByRole("region", { name: "Open to the internet" })).toBeTruthy();
   expect(screen.getByText("Access forever")).toBeTruthy();
   expect(screen.queryByText("Can be undone")).toBeNull();
+});
+
+it("says in its title when a look is into the data", () => {
+  const of = (text: string) => requestWords({ op: "card.look", target: "card:trip", text });
+  expect(of("look into the data of the card trip for an hour")).toBe("Look into the data of");
+  expect(of("look inside the card trip for an hour")).toBe("Look inside");
 });

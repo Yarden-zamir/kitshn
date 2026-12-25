@@ -1,6 +1,6 @@
 // What a Wire is not good for when only combined approvals can check its requirements. The gate, the refusal, the sharing
 // editor, the review, the guide and the test read this one list. A kind of operation works once its line leaves the list.
-import { isLook, looksIntoData } from "./look.ts";
+import { isLook } from "./look.ts";
 import { OPERATION_LEVELS } from "./levels.generated.ts";
 import { atLeast, opPatternCovers, type Level, type Wire } from "./model.ts";
 import { ordinaryConditions, type WireConditions } from "./wire-requirements.ts";
@@ -65,17 +65,10 @@ const LOOK_ALONE = {
   why: "only a caller that can hold a share of its own can ask for it",
 };
 
-const DATA_ALONE = {
-  what: "the data of a Site",
-  why: "only a person, a service or a machine whose share gives `control` can ask for it",
-};
-
 /** Why combined approvals ask nobody for this operation, or undefined when they do ask. */
 export const notAsked = (op: string): { readonly what: string; readonly why: string } | undefined =>
   isLook(op)
-    ? looksIntoData(op)
-      ? DATA_ALONE
-      : LOOK_ALONE
+    ? LOOK_ALONE
     : NOT_ASKED.find((line) => line.ops.some((pattern) => opPatternCovers(pattern, op)));
 
 const listed = (lines: typeof NOT_ASKED) => lines.map(({ what }) => what).join("; ");

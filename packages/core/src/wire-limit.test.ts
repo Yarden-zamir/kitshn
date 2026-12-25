@@ -98,7 +98,6 @@ it("names operations and patterns that exist", () => {
       pattern,
     ).toBe(true);
   expect(notAsked("github.resolve_repo")).toBe(notAsked("site.releases"));
-  expect(notAsked("site.deliveries")!.why).toContain("`control`");
   expect(notAsked("jobs.list")!.why).toContain("share of its own");
 });
 

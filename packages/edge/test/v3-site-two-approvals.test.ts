@@ -6585,7 +6585,8 @@ describe("a look into the data of a Site", () => {
   };
   const rows = (f: Fixture, collection: string, who = "bot") =>
     f.op(who, "site.rows_list", { cardId, collection });
-  const look = (f: Fixture, ops = DATA, who = "bot") => f.op(who, "card.look", { cardId, ops });
+  const look = (f: Fixture, ops = DATA, who = "bot") =>
+    f.op(who, "card.look", { cardId, ops, level: "control" });
   const count = async (f: Fixture, collection: string, who = "bot") => {
     const read = await rows(f, collection, who);
     return read.ok ? read.data.rows.length : read;
@@ -6665,14 +6666,55 @@ describe("a look into the data of a Site", () => {
     expect(await count(f, "mine")).toBe(0);
   });
 
-  scenario("asks nobody for a share below control, a workflow run or a wrong input", async (f) => {
+  for (const level of ["view", "use"] as const)
+    scenario(`shows with ${level} and approvals what ${level} shows without them`, async (f) => {
+      await withData(f);
+      f.share(TWO, { level });
+      f.changed();
+      const asked = await rows(f, "open");
+      expect(asked).toMatchObject(asks);
+      const says = (await f.view("jo", asked.askId!))!.decision!.lines.map(({ text }) => text).join(" ");
+      expect(says).toContain(`that ${level} shows, and who wrote them`);
+      expect(says).not.toMatch(/of everybody|visitors/);
+      await both(f, asked.askId);
+      const see = async () => {
+        const all = [];
+        for (const collection of ["secret", "own", "mine", "open"]) {
+          const read = await count(f, collection);
+          all.push(typeof read === "number" ? read : read.error?.code);
+        }
+        return all;
+      };
+      const open = await see();
+      expect(open).toEqual(["refused", 0, 0, 1]);
+      // An owner alone gives the same share without approvals.
+      f.unshare();
+      f.changed();
+      f.grant("garden", "bot", { level });
+      expect(await see()).toEqual(open);
+      expect(f.requests()).toEqual(["consumed"]);
+    });
+
+  scenario("a workflow run asks for each read by itself, at the level of its share", async (f) => {
+    await withData(f);
+    f.share(TWO, { who: "shop" });
+    f.changed();
+    const read = (collection: string) => f.as(CALLERS.repo.as!, "site.rows_list", { cardId, collection });
+    const asked = await read("secret");
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await both(f, asked.askId);
+    expect((await read("secret")).data.rows).toHaveLength(1);
+    expect(await read("own")).toMatchObject(asks);
+  });
+
+  scenario("asks nobody for a wrong input", async (f) => {
     await withData(f);
     expect(await f.op("bot", "site.rows_list", { cardId })).toMatchObject({ error: { code: "invalid" } });
-    f.share(TWO, { level: "use" });
-    f.changed();
-    const below = await rows(f, "open");
-    expect(below).toMatchObject({ ok: false, error: { code: "refused" } });
-    expect(below.error!.message).toContain("`control`");
+    expect(
+      await f.op("bot", "card.look", { cardId: "app", ops: ["jobs.list"], level: "view" }),
+    ).toMatchObject({
+      error: { code: "invalid" },
+    });
     expect(f.requests()).toEqual([]);
   });
 

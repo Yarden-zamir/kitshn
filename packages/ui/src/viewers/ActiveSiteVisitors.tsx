@@ -97,14 +97,14 @@ export function ActiveSiteVisitors({
   readonly editable: boolean;
   readonly save: Save;
   readonly sites: SitesSource;
-  readonly gates: Pick<SiteGates, "control">;
+  readonly gates: Pick<SiteGates, "control" | "reads">;
   readonly onNotice: (message: string) => void;
 }) {
   const [list, setList] = useState<SiteVisitors | { readonly problem: string } | null>(null);
   const load = (call?: ReadCall) =>
     sites.visitors(card.id, call).then(setList, (error: unknown) => setList({ problem: message(error) }));
   useEffect(() => {
-    if (gates.control.kind === "allow") void load(BACKGROUND);
+    if (gates.reads.kind === "allow") void load(BACKGROUND);
   }, []);
   const { busy, change } = useBlock(sites, card.id, onNotice, () => void load());
   const item = (visitor: Visitor, blockedAt: number | null) => (
@@ -130,7 +130,7 @@ export function ActiveSiteVisitors({
         <div className="as-group-head">
           <span className="label">Visitors</span>
           <span className="grow" />
-          <GateTag gate={gates.control} />
+          <GateTag gate={gates.reads} />
           <Button size="sm" disabled={busy} onClick={() => void load()}>
             {list === null ? "Load" : "Refresh"}
           </Button>
