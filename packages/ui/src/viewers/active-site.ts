@@ -119,7 +119,7 @@ export interface SitesSource {
   /** `site.go_back`: starts and answers at once. `time` shows how it goes. `to` is a time in milliseconds. */
   readonly goBack: (cardId: CardId, to: number) => Promise<void>;
   readonly undoGoBack: (cardId: CardId, change: number) => Promise<void>;
-  readonly exportData: (cardId: CardId) => Promise<SiteSnapshot>;
+  readonly exportData: (cardId: CardId, opts?: ReadCall) => Promise<SiteSnapshot>;
   readonly importData: (cardId: CardId, snapshot: SiteImport) => Promise<{ kv: number; rows: number }>;
 }
 
@@ -239,7 +239,7 @@ export const httpSites: SitesSource = {
   async undoGoBack(cardId, change) {
     await call("site.undo_go_back", { cardId, change }, { passkey: true });
   },
-  exportData: async (cardId) => decodeSnapshot(await call("site.export", { cardId })),
+  exportData: async (cardId, opts) => decodeSnapshot(await call("site.export", { cardId }, opts)),
   async importData(cardId, snapshot) {
     const data = await call("site.import", { cardId, snapshot });
     if (!isRecord(data) || typeof data.kv !== "number" || typeof data.rows !== "number")

@@ -9,7 +9,7 @@ import {
   type SiteRow,
   type SiteUpload,
 } from "@kitshn/core/active-site";
-import type { SiteData, SiteVisitors } from "../shared/site-data.ts";
+import type { MovingData, SiteData, SiteVisitors } from "../shared/site-data.ts";
 
 export interface EdgeSiteBackend extends ActiveSiteBackend {
   writeRow(write: RowWrite, cause?: JobCause | null): Promise<RowWriteResult>;
@@ -18,6 +18,8 @@ export interface EdgeSiteBackend extends ActiveSiteBackend {
   finishFile(upload: SiteUpload, maxBytes: number): Promise<ReturnType<SiteData["finishFile"]>>;
   /** What the visitors of a Site for anyone who signs in left here (`SiteData`). */
   visitors(blocked: readonly string[], limit: number): Promise<SiteVisitors>;
+  /** `exportSite` with the key of each file, which names exactly one file for ever. */
+  exportMove(): Promise<MovingData | null>;
 }
 
 interface Entry {

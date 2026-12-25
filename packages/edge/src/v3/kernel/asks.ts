@@ -207,6 +207,8 @@ const AskSpec = Schema.Struct({
   changed: Schema.optionalKey(Schema.Boolean),
   /** One of its approvers could say yes when it was made. Without one it waits, and its page says what is missing. */
   answerable: Schema.optionalKey(Schema.Boolean),
+  /** Lines among `effects` that may be different when the call runs (`Ready.now`). */
+  passing: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The fields that the call changes, where the request depends on no other (`boundCard`). */
   fields: Schema.optionalKey(Schema.Array(Schema.String)),
   /** What the lines of the inputs read from the map, so that a reader learns when they would say something else. */

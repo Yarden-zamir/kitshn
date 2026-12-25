@@ -61,6 +61,7 @@ class LocalSite extends DiskSiteBackend implements EdgeSiteBackend {
     );
   }
   live = () => Promise.reject(new Error("No page is open."));
+  exportMove: EdgeSiteBackend["exportMove"] = async () => this.data.exportMove();
   stageFile: EdgeSiteBackend["stageFile"] = async (...args) => this.data.stageFile(...args);
   finishFile: EdgeSiteBackend["finishFile"] = async (...args) => this.data.finishFile(...args);
   visitors: EdgeSiteBackend["visitors"] = async (...args) => this.data.visitors(...args);

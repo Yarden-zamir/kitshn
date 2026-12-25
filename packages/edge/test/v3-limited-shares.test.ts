@@ -194,6 +194,8 @@ const PLUGIN_ASKS = [
   "site.block_visitor",
   "site.unblock_visitor",
   "site.sql",
+  "site.export",
+  "site.upload_read",
   "proxy.list_tokens",
   "backup.list",
   "actions.schedules",

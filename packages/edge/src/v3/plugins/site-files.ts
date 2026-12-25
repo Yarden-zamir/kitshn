@@ -5,6 +5,8 @@ import {
   TARGET,
   decides,
   details,
+  leftOut,
+  line,
   lost,
   said,
   sizeText,
@@ -250,6 +252,10 @@ export function siteFileOps(config: SiteFilesConfig) {
         cardId: CardIdSchema,
         id: UploadId,
         offset: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+        copy: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))).annotate({
+          description:
+            "The entry of this file in `files` of site.export. The approvals of that copy cover it for a day.",
+        }),
         ...BeforeMove,
       }),
       output: Schema.Struct({ base64: Schema.String, next: Schema.NullOr(Schema.Int) }),
@@ -260,9 +266,34 @@ export function siteFileOps(config: SiteFilesConfig) {
         cardId: TARGET,
         id: decides("File"),
         offset: details("Reads from byte", (offset: number | undefined) => said`${offset ?? 0}`),
+        copy: leftOut("With it, the call runs on the approvals of the copy and asks nobody."),
         ...BEFORE_MOVE_SHOWN,
       },
       after: READS,
+      several: {
+        together: ["offset", "copy"],
+        async find({ cardId, id, beforeMove }) {
+          const file = await config.backendOf(cardId, beforeMove).getUpload(id);
+          if (file === null) throw new PluginError("not-found", `No upload ${id} in ${cardId}.`);
+          return {
+            says: [
+              line.decides(said`Name of the file: ${file.filename}`.text),
+              line.decides(said`Size: ${sizeText(file.sizeBytes)}`.text),
+              line.decides(said`Whoever asks can read it again for a day.`.text),
+            ],
+            lost: "Whoever asks gets the file, and nobody can take it back.",
+            version: file.r2Key,
+          };
+        },
+        fromCopy: ({ cardId, id, copy, beforeMove }) =>
+          copy === undefined
+            ? null
+            : {
+                op: "site.export",
+                ticket: copy,
+                of: async () => (await config.backendOf(cardId, beforeMove).getUpload(id))?.r2Key ?? null,
+              },
+      },
       run: (_context, { cardId, id, offset = 0, beforeMove }) =>
         whileOpen(async () => {
           if (!beforeMove) config.activeOf(cardId);
