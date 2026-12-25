@@ -229,7 +229,9 @@ export async function runEventOp(
     name === "subscriptions.create" || name === "subscriptions.update" || name === "subscriptions.replace";
   const { engine } = runtime;
   const needsPeople =
-    (sets && needsApprovals(sql, engine, caller, input as Parameters<typeof changesOf>[2], now)) ||
+    (sets &&
+      plugins.combined?.("any") != null &&
+      needsApprovals(sql, engine, caller, input as Parameters<typeof changesOf>[2], now)) ||
     rests ||
     (name === "deliveries.credentials" &&
       engine.rests((input as EventOpInput<"deliveries.credentials">).deliveryId));
@@ -266,6 +268,8 @@ export async function runEventOp(
         ),
       );
     let approved: Given | null = null;
+    /** Ends the open request of an older deploy. A deploy that asks does that by itself. */
+    let older = () => {};
     if (sets) {
       const given = input as Parameters<typeof changesOf>[2];
       const changes = changesOf(engine, caller, given);
@@ -277,6 +281,8 @@ export async function runEventOp(
         severalPeople(storage, graph, engine, caller, name, changes, gone, key, hash, now, plugins);
       if (gated && "outcome" in gated) return gated.outcome;
       approved = gated;
+      if (key !== undefined && approved === null)
+        older = () => plugins.combined?.("any")?.endRecipe(caller, key);
     }
     const recipe = name === "subscriptions.replace" && (input as EventOpInput<"subscriptions.replace">);
     const askMore =
@@ -309,6 +315,7 @@ export async function runEventOp(
       )
     )
       return runEventOp(storage, caller, name, rawInput, Date.now(), plugins, true);
+    older();
     // A change of a subscription is a change of the map: History records it, and every tab hears it at once.
     const changed: OpOutcome["events"] =
       changeId === null ? [] : [{ event: { type: "graph.changed", changeId }, to: "all" }];
@@ -479,7 +486,14 @@ function severalPeople(
     const needs = typeof tells === "object" ? [...asks, tells] : asks;
     const { was } = change;
     // Nobody read about one that rests on no approvals.
-    const before = was?.request === undefined ? null : { spec: was.spec, needs: approvedOf(sql, was) };
+    const before =
+      was?.request === undefined
+        ? null
+        : {
+            spec: was.spec,
+            needs: approvedOf(sql, was),
+            ended: !approvalStands(sql, was.request, standingName(was.id)),
+          };
     return [{ ...change, asks: needs, tells: tells !== false, before }];
   });
   const gives = (needs: readonly Requirement[]) => combined.readers(caller.memberId, needs) !== null;

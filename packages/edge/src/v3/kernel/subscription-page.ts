@@ -157,7 +157,12 @@ export interface Entry {
   readonly tells: boolean;
   readonly asks: readonly Requirement[];
   /** What people approved the last time under this name. null: nobody read about it yet. */
-  readonly before: { readonly spec: SubscriptionSpec; readonly needs: ReadonlySet<string> } | null;
+  readonly before: {
+    readonly spec: SubscriptionSpec;
+    readonly needs: ReadonlySet<string>;
+    /** Its approvals ended. It can have taken a commit since then that nobody approved. */
+    readonly ended: boolean;
+  } | null;
 }
 
 const PARTS: Readonly<Record<string, readonly (keyof SubscriptionSpec)[]>> = {
@@ -167,7 +172,7 @@ const PARTS: Readonly<Record<string, readonly (keyof SubscriptionSpec)[]>> = {
   "its files": ["files"],
   "its workflow at GitHub": ["fallback"],
 };
-/** What is not as people approved it the last time, besides the commit of a function. */
+/** What the recipe changes, besides the commit of a function, and whether the entry reaches more than people approved. */
 function changedParts({ spec, asks, before }: Entry): string[] {
   if (before === null) return [];
   const differ = (one: unknown, other: unknown) =>
@@ -188,29 +193,62 @@ function changedParts({ spec, asks, before }: Entry): string[] {
   ];
   // A label can name another machine by now, although nobody changed the recipe.
   const more = asks.some((need) => !before.needs.has(canonicalJson(need)));
-  return parts.length === 0 && more ? ["what it can reach"] : parts;
+  return more ? [...parts, "what it can reach"] : parts;
 }
 
-/** What is new since the last approvals, before everything else: people see this page with each deploy. */
-function newsOf(all: readonly Entry[]): string[] {
-  if (all.every(({ before }) => before === null)) return [];
-  const news = all.map((entry) => ({ entry, parts: changedParts(entry) }));
+/**
+ * What is new since the last approvals, before everything else: people see this page with each deploy. It claims only what
+ * kitshn compared, which is the recipe and the rights. The repository behind a card is not among it.
+ */
+function newsOf(all: readonly Entry[], gone: readonly string[]): string[] {
+  const removed =
+    gone.length === 0
+      ? []
+      : [
+          `Removed: ${listed(gone.map((name) => JSON.stringify(name)))}. ${gone.length === 1 ? "It runs" : "They run"} until everybody approved.`,
+        ];
+  if (all.every(({ before }) => before === null)) return removed;
   const revision = ({ handler }: SubscriptionSpec) =>
     handler.kind === "recipe" ? handler.revision : undefined;
-  const fresh = news.filter(({ entry }) => entry.before === null);
+  const news = all.map((entry) => ({
+    name: nameIn(entry),
+    before: entry.before,
+    parts: changedParts(entry),
+    code:
+      entry.before !== null &&
+      revision(entry.spec) !== undefined &&
+      revision(entry.spec) !== revision(entry.before.spec),
+  }));
+  const fresh = news.filter(({ before }) => before === null);
+  const ended = news.filter(({ before }) => before?.ended);
   const changed = news.filter(({ parts }) => parts.length > 0);
-  const rest = news.length - fresh.length - changed.length;
-  const code = news.some(({ entry: { spec, before } }) => before && revision(spec) !== revision(before.spec));
-  if (fresh.length + changed.length === 0)
+  const rest = news.filter(({ before, parts }) => before?.ended === false && parts.length === 0);
+  const names = (some: typeof news) => listed(some.map(({ name }) => name));
+  const code = rest.some((each) => each.code);
+  if (rest.length === news.length) {
+    const its = all.length === 1 ? "its" : "their";
+    if (removed.length > 0)
+      return [...(code ? [`${its === "its" ? "Its" : "Their"} code is new.`] : []), ...removed];
     return [
-      code
-        ? `Only ${all.length === 1 ? "its" : "their"} code is new. Everything else is as the last approvals had it.`
-        : "Nothing is new. It ran like this before.",
+      code ? `Only ${its} code is new. The recipe changes nothing else.` : "The recipe changes nothing.",
     ];
+  }
   return [
-    ...(fresh.length === 0 ? [] : [`New: ${listed(fresh.map(({ entry }) => nameIn(entry)))}.`]),
-    ...changed.map(({ entry, parts }) => `Changed: ${nameIn(entry)}, ${listed(parts)}.`),
-    ...(rest === 0 ? [] : [code ? "The others have only new code." : "The others are as before."]),
+    ...(ended.length === 0
+      ? []
+      : [
+          all.length === 1
+            ? "Its approvals ended, and it starts again."
+            : `The approvals of ${names(ended)} ended, and ${ended.length === 1 ? "it starts" : "they start"} again.`,
+        ]),
+    ...(fresh.length === 0 ? [] : [`New: ${names(fresh)}.`]),
+    ...changed.map(
+      ({ name, parts, code }) => `Changed: ${name}, ${listed([...parts, ...(code ? ["its code"] : [])])}.`,
+    ),
+    ...(rest.length === 0
+      ? []
+      : [`The recipe changes ${code ? "only the code of the others" : "nothing about the others"}.`]),
+    ...removed,
   ];
 }
 const nameIn = ({ spec }: Entry) => JSON.stringify(spec.recipe?.name ?? spec.on);
@@ -292,14 +330,7 @@ export function subscriptionPage(
       const differs = (...group: Parameters<typeof decides>) => together(all, ...group).map(line.differs);
       const reached = [...new Set(all.flatMap(({ spec }) => placesOf(spec)))];
       return [
-        ...newsOf(all).map(line.decides),
-        ...(gone.length === 0
-          ? []
-          : [
-              line.decides(
-                `Removed: ${listed(gone.map((name) => JSON.stringify(name)))}. ${gone.length === 1 ? "It runs" : "They run"} until everybody approved.`,
-              ),
-            ]),
+        ...newsOf(all, gone).map(line.decides),
         ...(one === null
           ? [
               line.decides(
