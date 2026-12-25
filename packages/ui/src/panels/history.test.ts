@@ -222,6 +222,7 @@ describe("CHANGE_WORDS", () => {
       "subscriptions.create": "subscriptions.create s1 job.ended card:riffle",
       "subscriptions.update": "subscriptions.update s1 job.ended card:riffle",
       "subscriptions.delete": "subscriptions.delete s1 job.ended room:games",
+      "subscriptions.end": "subscriptions.end s1 job.ended room:games",
     };
     expect(Object.keys(samples).sort()).toEqual(Object.keys(CHANGE_WORDS).sort());
     for (const [op, summary] of Object.entries(samples)) {

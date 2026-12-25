@@ -10703,7 +10703,7 @@ describe("an event that runs something by itself on the approvals of several peo
       tag(f, "v2");
       expect(await claim(f)).toBeNull();
       expect((await seen(f)).approval).toMatchObject({ ended: { why } });
-      expect(deliveries(f).every((each) => String(each).startsWith("dropped"))).toBe(true);
+      for (const each of deliveries(f)) expect(each).toMatch(/^dropped/);
     });
 
   scenario("does not start when an approver loses the share right before", async (f) => {

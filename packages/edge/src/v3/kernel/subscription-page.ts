@@ -17,7 +17,7 @@ import {
 } from "@kitshn/core";
 import { readAllNeed } from "../plugins/stores.ts";
 import { coversNothing } from "./command-page.ts";
-import { eventNeeds, machinesOf, runNeed, subjectTarget } from "./pubsub.ts";
+import { eventNeeds, machinesOf, runNeed } from "./pubsub.ts";
 import type { Page } from "./service-page.ts";
 import { RUNS_STAY, storeDiffers } from "./standing-page.ts";
 import { keyStays, reachesAll } from "./terminal-page.ts";
