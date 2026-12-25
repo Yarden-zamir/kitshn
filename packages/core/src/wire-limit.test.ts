@@ -83,7 +83,7 @@ it("shows a kind only when the level is enough for an operation that the share c
   expect(limit(TWO, { level: "view", ops: ["action.restart"] })).toBeNull();
   expect(limit(TWO, { level: "control", ops: ["clipboard.read", "beam.send", "jobs.stop"] })).toBeNull();
   expect(limit(TWO, { level: "use", ops: ["ports.open_door"] })).toContain("opening a port for one address");
-  expect(limit(TWO, { level: "control", ops: ["exec.ssh"] })).toContain("terminals and other connections");
+  expect(limit(TWO, { level: "control", ops: ["exec.ssh", "jobs.attach"] })).toBeNull();
   // A command and an Action ask.
   expect(limit(TWO, { level: "control", ops: ["exec.run", "action.restart"] })).toBeNull();
   // One key asks by itself.

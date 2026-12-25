@@ -51,6 +51,8 @@ import {
   PLACE_EDGE_ID,
   afterOf,
   isRecord,
+  LOOK_MS,
+  isTerminal,
   leavesOf,
   line,
   utcTime,
@@ -81,7 +83,7 @@ import { checkView } from "./commit-checks.ts";
 import { decodeOr } from "./decode.ts";
 import { executionContext, jobAudience, runOfJob, type Broadcast } from "./events.ts";
 import { httpActionGrants, runHttpCheck, type HttpActionRuntime } from "./http-action.ts";
-import { loadGraph, nameOf } from "./graph.ts";
+import { cardTitle, loadGraph, nameOf } from "./graph.ts";
 import { identitySwitchedOn } from "./identity-switch.ts";
 import { limitedShare } from "./limited-share.ts";
 import { notifyTargets } from "./parity.ts";
@@ -103,7 +105,8 @@ import {
   withoutFields,
 } from "./op.ts";
 import { openLooks } from "./looks.ts";
-import { inputsOf } from "./ask-names.ts";
+import { inputsOf, type Inputs } from "./ask-names.ts";
+import { keyStays, terminalPage, type Terminal } from "./terminal-page.ts";
 import { linkJob, requestCommand } from "./operation-requests.ts";
 import { commandPage, httpPage, stillCovered, type ShownCommand } from "./command-page.ts";
 import {
@@ -209,7 +212,11 @@ function seenBy(sql: SqlStorage, graph: Graph, caller: Caller, call: Requirement
   // The gate checks the open look itself.
   const looks = () =>
     openLooks(sql, now).some(
-      (look) => look.caller === caller.memberId && look.cardId === cardId && look.ops.includes(call.op ?? ""),
+      (look) =>
+        !look.terminal &&
+        look.caller === caller.memberId &&
+        look.cardId === cardId &&
+        look.ops.includes(call.op ?? ""),
     );
   if (waits && identitySwitchedOn(sql) && (!asksNobody(call.op ?? "", caller) || looks())) return;
   const limit = limitedShare(sql, graph, caller.memberId, [call], now, call.op ?? "");
@@ -461,6 +468,8 @@ interface Plan {
   readonly check: () => void;
   /** What the page of a request with several approvals says about it, or why nobody can approve it. */
   readonly found?: (readers: readonly MemberId[]) => Found;
+  /** More of that page, which says by name only what everybody sees who approves. */
+  readonly inputs?: Inputs | undefined;
   /** The writes of the call, in the transaction that uses its approval. */
   readonly write: (
     pass: PreparedPass | null,
@@ -567,6 +576,23 @@ async function runOnce(
             preview: caller.preview,
           };
     const several = severalOf(sql, plan.op, graph, caller, plugins);
+    const after = afterOf<never>(
+      isExecOpName(plan.op) ? execOps[plan.op].after : actionAfter,
+      bound as never,
+    );
+    const inputs = inputsOf(
+      isExecOpName(plan.op)
+        ? execOps[plan.op]
+        : { shows: actionShowsAt(plan.runsAt ?? null, plan.stores), ask: actionAsk },
+      bound,
+    );
+    /** Several people approve a terminal for an hour, and their page says what it can reach. */
+    const page = {
+      ...(isTerminal(plan.op) ? { after: { ...after, access: { ms: LOOK_MS } } } : {}),
+      ...(plan.inputs
+        ? { inputs: ((...of) => [...inputs(of[0], of[1]), ...plan.inputs!(...of)]) satisfies Inputs }
+        : {}),
+    };
     const answer = gate(
       storage,
       graph,
@@ -576,13 +602,8 @@ async function runOnce(
         ...plan.text,
         hash,
         requirements: plan.requirements,
-        after: afterOf<never>(isExecOpName(plan.op) ? execOps[plan.op].after : actionAfter, bound as never),
-        inputs: inputsOf(
-          isExecOpName(plan.op)
-            ? execOps[plan.op]
-            : { shows: actionShowsAt(plan.runsAt ?? null, plan.stores), ask: actionAsk },
-          bound,
-        ),
+        after,
+        inputs,
         ...(run === undefined ? {} : { run }),
         ...(plan.command === undefined ? {} : { command: plan.command }),
       },
@@ -594,7 +615,7 @@ async function runOnce(
         ((call, rule) => {
           const combined = plugins.identityRequest?.enabled() || plugins.combined?.("any");
           if (offered && combined) throw new WithoutInput();
-          return several({ ...call, finds: plan.found, beforeAsk: () => plan.check() }, rule);
+          return several({ ...call, ...page, finds: plan.found, beforeAsk: () => plan.check() }, rule);
         }),
     );
     if (answer.kind === "ask") return answer.outcome;
@@ -611,14 +632,27 @@ async function runOnce(
     if (gated?.id !== caller.onlyOn) throw new OpFailure("refused", ANOTHER_SHARE);
     if (caller.current?.() === false) throw refused({ reason: "request-closed", state: "expired" });
   }
-  storage.transactionSync(() => {
+  const endsAt = storage.transactionSync(() => {
     gated?.use(now);
     command?.dispatch(gated?.id ?? undefined);
     plan.write(pass, basis);
+    return basis.kind === "request" && isTerminal(plan.op)
+      ? plugins.combined!("any")!.openLook(basis.id)
+      : null;
   });
+  // "Who has access" names a terminal from now on.
+  const events: OpOutcome["events"] =
+    endsAt === null ? [] : [{ event: { type: "graph.changed", changeId: null }, to: "all" }];
   try {
-    return { result: { ok: true, data: await plan.finish() }, events: [] };
+    const data = await plan.finish();
+    return { result: { ok: true, data: endsAt === null ? data : { ...(data as object), endsAt } }, events };
   } catch (error) {
+    if (endsAt !== null) {
+      console.error("v3 approved terminal not opened", error);
+      const why = error instanceof OpFailure ? `${error.message.replace(/\.?$/, ".")} ` : "";
+      const message = `${why}Nothing opened. The approvals count until ${utcTime(endsAt)}, so try the same command again.`;
+      return { result: { ok: false, error: { code: "internal", message } }, events };
+    }
     if (error instanceof UnconfirmedJobRequest) {
       const failure = { code: "internal", message: error.message, unconfirmed: true } as const;
       return { result: { ok: false, error: failure }, events: [] };
@@ -749,6 +783,9 @@ function planOf(
       let summary: string;
       let check = () => {};
       let extra = async (_jobId: JobId): Promise<Record<string, unknown>> => ({});
+      const page = (to: Parameters<typeof terminalPage>[3]) =>
+        terminalPage(graph, caller.memberId, graph.cards.get(placeId) ?? card, to);
+      let terminal: Terminal;
       if (op === "exec.ssh") {
         const requested = input as ExecOpInput<"exec.ssh">;
         // Before the rule, so nobody approves a call that can only fail. The Ask text and the binding take the user
@@ -757,17 +794,20 @@ function planOf(
         bound = ssh;
         spec = { kind: "ssh", ports: [SSH_PORT] };
         summary = `ssh as ${ssh.user}`;
+        terminal = page({ user: ssh.user });
         check = () => void sshUser(runtime, placeId, ssh);
         extra = async (jobId) => ({ cert: await sshCertificate(runtime, ssh, jobId, now), user: ssh.user });
       } else if (op === "exec.forward") {
         const port = (input as ExecOpInput<"exec.forward">).port;
         spec = { kind: "forward", ports: [port] };
+        terminal = page({ port });
         summary = `port ${port}`;
       } else {
         const port = capabilityConfig(card, "workload")?.["port"];
         if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535)
           throw invalid(`The port card ${card.id} names no port.`);
         spec = { kind: "connect", ports: [port] };
+        terminal = page({ port });
         summary = `port ${port}`;
       }
       return sessionPlan({
@@ -780,6 +820,7 @@ function planOf(
         spec,
         requirements,
         text: textOf(bound, card, requirements),
+        terminal,
         bound,
         summary,
         keyThumbprint: input.key,
@@ -979,6 +1020,15 @@ function planOf(
           card,
           placeId,
           spec: { kind: "attach", jobId },
+          terminal: terminalPage(graph, caller.memberId, card, {
+            job(readers) {
+              // The other kinds are connections, or run in kitshn.
+              if (job.kind !== "exec.run" && job.kind !== "action")
+                throw invalid(`The Job ${job.id} has no output that somebody could follow.`);
+              return allRead(graph, readers, job, now) ? (job.summary ?? job.kind) : null;
+            },
+            id: job.id,
+          }),
           requirements,
           text,
           bound: input,
@@ -1580,6 +1630,16 @@ function launchPlan(input: LaunchInput): Plan {
       caller,
       command: input.command,
       op: input.op,
+      // What somebody types can be any command, as in a terminal.
+      ...(options.stdin && !input.spec.input && input.op === "exec.run"
+        ? {
+            terminal: {
+              found: () => ({
+                lost: `Undo cannot take back what a command did. ${keyStays(nameOf(loadGraph(sql), caller.memberId), cardTitle(input.card))}`,
+              }),
+            },
+          }
+        : {}),
       kind: input.kind,
       card: input.card,
       placeId,
@@ -1732,6 +1792,8 @@ function launchPlan(input: LaunchInput): Plan {
 }
 
 interface SessionInput {
+  /** What several people read before they approve it. */
+  readonly terminal?: Terminal;
   readonly sql: SqlStorage;
   readonly caller: JobCaller;
   readonly op: string;
@@ -1795,6 +1857,7 @@ function sessionPlan(input: SessionInput): Plan {
     lowersAccess: false,
     runsOnApproval: null,
     ...(input.command ? { command: input.command } : {}),
+    ...(input.terminal ? { found: input.terminal.found, inputs: input.terminal.inputs } : {}),
     session: input.spec,
     check: () => {
       if (!runtime.connected(placeId)) throw offline(placeId);
@@ -1842,6 +1905,12 @@ function sessionPlan(input: SessionInput): Plan {
   };
 }
 
+/** Whether everybody who reads the page of a request may read this Job. An approver may be allowed less than the caller. */
+function allRead(graph: Graph, readers: readonly MemberId[], job: store.Job, now: number): boolean {
+  const leaves = readers.flatMap((each) => [...leavesOf(graph, each)]);
+  return leaves.length > 0 && leaves.every((leaf) => seesJob(graph, leaf, job, now));
+}
+
 /**
  * Whose work somebody wants to stop, and what stays. Whoever approves may be allowed to stop Jobs and not to read them,
  * so the page names the Job only where all of its readers may. A Job that ended is no question for anybody.
@@ -1849,8 +1918,7 @@ function sessionPlan(input: SessionInput): Plan {
 function stopSays(graph: Graph, job: store.Job, readers: readonly MemberId[], now: number): Found {
   if (!ACTIVE_JOB_STATES.some((state) => state === job.state))
     throw invalid("This Job is over already, so there is nothing to stop.");
-  const leaves = readers.flatMap((each) => [...leavesOf(graph, each)]);
-  const known = leaves.length > 0 && leaves.every((leaf) => seesJob(graph, leaf, job, now));
+  const known = allRead(graph, readers, job, now);
   return {
     says: (known
       ? [

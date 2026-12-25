@@ -501,6 +501,49 @@ export function grantOf(name: string, data: unknown): SessionGrant {
   return fail(`${name} answered no Pass for a Session.`);
 }
 
+/** The Sessions that ended because their time was over, which is no failure to explain. */
+const endedInTime = new WeakSet<Session>();
+/** A terminal closes without a warning otherwise, and takes the work in it along. */
+const WARN_MS = 5 * 60_000;
+/**
+ * Opens a connection that several people may have approved for a time. It says a little before the end that kitshn
+ * closes it, and afterwards why it closed. `what`: `terminal` or `connection`. `again`: the words that ask anew, without
+ * a command of the caller, which can hold a secret.
+ */
+async function openTimed(
+  remote: Remote,
+  name: string,
+  data: unknown,
+  [key, route]: readonly [SessionKey, SessionRoute],
+  what: string,
+  again: readonly string[],
+): Promise<Session> {
+  const grant = grantOf(name, data);
+  const session = await openSession(remote, grant, key, route);
+  const { endsAt } = grant;
+  if (endsAt === undefined) return session;
+  const { io } = remote;
+  const at = new Date(endsAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  const left = endsAt - Date.now();
+  const closes = `kitshn closes this ${what} at ${at}, as approved.`;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (left <= WARN_MS) io.err(closes);
+  else
+    timer = setTimeout(
+      () =>
+        io.err(`\n${closes} Work that takes longer goes on with: kitshn run <machine> --detach -- <command>`),
+      left - WARN_MS,
+    );
+  void session.ended.then(({ code }) => {
+    clearTimeout(timer);
+    // The machine closes it by its own clock. Anything else ended by itself.
+    if (code !== SESSION_CLOSE.revoked || Date.now() < endsAt - 5000) return;
+    endedInTime.add(session);
+    io.err(`\nkitshn closed this ${what} at ${at}, as approved. Ask again with: kitshn ${shellLine(again)}`);
+  });
+  return session;
+}
+
 export function openSession(
   remote: Remote,
   grant: SessionGrant,
@@ -1060,7 +1103,7 @@ export async function ssh(remote: Remote, target: string, user: string | null, c
     const key = await step(sessionKey());
     const sshPublicKey = readFileSync(join(dir, "id.pub"), "utf8").trim();
     const data = await step(
-      callData(remote.client, "exec.ssh", {
+      readApproved(remote, "exec.ssh", {
         cardId: placeId,
         ...(login === null ? {} : { user: login }),
         sshPublicKey,
@@ -1072,7 +1115,8 @@ export async function ssh(remote: Remote, target: string, user: string | null, c
     const answered = isRecord(data) ? data["user"] : undefined;
     if (typeof answered !== "string" || answered === "") return fail("exec.ssh answered no user.");
     writeFileSync(join(dir, "id-cert.pub"), `${cert.trim()}\n`, { mode: 0o600 });
-    opening = openSession(remote, grantOf("exec.ssh", data), key, route);
+    const again = ["ssh", ...(user === null ? [] : ["--user", user]), target];
+    opening = openTimed(remote, "exec.ssh", data, [key, route], "terminal", again);
     dials = dialServer(await step(opening), SSH_PORT, remote.io.err);
     const socket =
       process.platform === "win32" ? `\\\\.\\pipe\\kitshn-ssh-${randomUUID()}` : join(dir, "proxy.sock");
@@ -1149,7 +1193,7 @@ async function serveDials(io: CliIo, session: Session, port: number, local: numb
     );
     const end = await Promise.race([signal, session.ended]);
     if (end === "signal") return EXIT.ok;
-    io.err(`kitshn: ${closeText(end.code, end.reason)}`);
+    if (!endedInTime.has(session)) io.err(`kitshn: ${closeText(end.code, end.reason)}`);
     return EXIT.failed;
   } finally {
     stop();
@@ -1171,8 +1215,9 @@ export async function forward(remote: Remote, target: string, ports: string) {
   const cardId = await placeOf(remote.client, target);
   const route = await sessionRoute(remote);
   const key = await sessionKey();
-  const data = await callData(remote.client, "exec.forward", { cardId, port, key: key.thumbprint });
-  const session = await openSession(remote, grantOf("exec.forward", data), key, route);
+  const data = await readApproved(remote, "exec.forward", { cardId, port, key: key.thumbprint });
+  const again = ["forward", target, ports];
+  const session = await openTimed(remote, "exec.forward", data, [key, route], "connection", again);
   return serveDials(remote.io, session, port, local, localPort === undefined);
 }
 
@@ -1190,8 +1235,12 @@ export async function connect(remote: Remote, target: string, local: number | nu
     typeof body["port"] === "number" ? body["port"] : fail(`the port card ${label} names no port.`);
   const route = await sessionRoute(remote);
   const key = await sessionKey();
-  const data = await callData(remote.client, "ports.connect", { cardId, key: key.thumbprint });
-  const session = await openSession(remote, grantOf("ports.connect", data), key, route);
+  const data = await readApproved(remote, "ports.connect", { cardId, key: key.thumbprint });
+  const session = await openTimed(remote, "ports.connect", data, [key, route], "connection", [
+    "connect",
+    target,
+    ...(local === null ? [] : ["--port", String(local)]),
+  ]);
   return serveDials(remote.io, session, port, local ?? port, local === null);
 }
 
@@ -1717,7 +1766,7 @@ export async function jobs(
   args: readonly string[],
   flags: { readonly json: boolean; readonly follow: boolean; readonly stdin: boolean },
 ) {
-  const { client, io } = remote;
+  const { io } = remote;
   const [cardId, jobId] = args;
   if (cardId === undefined) return usage("jobs needs a machine or a card.");
   if (command === null && jobId === undefined) {
@@ -1755,12 +1804,16 @@ export async function jobs(
     case "attach": {
       const route = await sessionRoute(remote);
       const key = await sessionKey();
-      const data = await callData(client, "jobs.attach", { cardId, jobId, key: key.thumbprint });
-      return runJobSession(
-        io,
-        await openSession(remote, grantOf("jobs.attach", data), key, route),
-        flags.stdin,
-      );
+      const data = await readApproved(remote, "jobs.attach", { cardId, jobId, key: key.thumbprint });
+      const again = ["jobs", "attach", cardId, jobId, ...(flags.stdin ? ["--stdin"] : [])];
+      const session = await openTimed(remote, "jobs.attach", data, [key, route], "connection", again);
+      try {
+        return await runJobSession(io, session, flags.stdin);
+      } catch (error) {
+        await session.ended;
+        if (endedInTime.has(session)) return EXIT.failed;
+        throw error;
+      }
     }
     case "logs": {
       const encoder = new TextEncoder();

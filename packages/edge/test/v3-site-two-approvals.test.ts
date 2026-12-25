@@ -1,6 +1,8 @@
 // A deploy to a Site that exists already, under a share that needs two approvals: both read one request, the start uses
 // it up, and the release goes live once.
 import {
+  buildGraph,
+  isTerminal,
   approvalDecision,
   KERNEL_SETS,
   KITSHN_ROOM_ID,
@@ -44,6 +46,7 @@ import { endRestart, oweRestart, restartOf } from "../src/v3/kernel/run-restarts
 import { recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { readState } from "../src/v3/kernel/state.ts";
 import { looksToEnd, openLooks } from "../src/v3/kernel/looks.ts";
+import { terminalPage } from "../src/v3/kernel/terminal-page.ts";
 import { lookEndsAt, revokedJobs } from "../src/v3/kernel/passes.ts";
 import { beginProjectionDrain, currentProjection } from "../src/v3/kernel/external-projection.ts";
 import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
@@ -546,6 +549,11 @@ async function fixture(state: DurableObjectState) {
     workers,
     sites,
     storage: state.storage,
+    newLogin: (who: string) => logins.delete(who),
+    failNextCertificate: () =>
+      vi
+        .spyOn(map as unknown as { sshCa(): Promise<unknown> }, "sshCa")
+        .mockRejectedValueOnce(new Error("signer unavailable")),
     sessionHolds: (request: string, at: number) =>
       (machine.sessions as unknown as { holds(id: string, at: number): boolean }).holds(request, at),
     awake,
@@ -1908,8 +1916,8 @@ const MODES: Record<RunMode, object> = { done: { wait: true }, started: { detach
 it("has a call for each kind that can be asked", () => {
   const kinds = [
     ...Object.entries(execOps).flatMap(([op, { read }]) =>
-      // A stop starts nothing. It has tests of its own.
-      read || notAsked(op) || op === "action.run" || op === "jobs.stop" ? [] : [op],
+      // A stop starts nothing, and a terminal is no command. They have tests of their own.
+      read || notAsked(op) || isTerminal(op) || op === "action.run" || op === "jobs.stop" ? [] : [op],
     ),
     ...ACTION_KINDS.map((kind) => `${kind} Action`),
   ];
@@ -6807,7 +6815,7 @@ describe("one exact thing on a machine", () => {
 
   scenario("asks nobody for what stays open or cannot wait", async (f) => {
     machine(f);
-    for (const op of ["ssh-agent.sign", "ports.open_door", "localhost.share", "exec.ssh"])
+    for (const op of ["ssh-agent.sign", "ports.open_door", "localhost.share"])
       expect((await f.op("bot", op, { cardId })).askId, op).toBeUndefined();
     expect(f.requests()).toEqual([]);
   });
@@ -7126,5 +7134,549 @@ describe("a look into the data of a Site", () => {
     await both(f, asked.askId);
     expect(await look(f)).toMatchObject({ ok: true });
     expect((await rows(f, "secret", "kim")).ok).toBe(false);
+  });
+});
+
+describe("a terminal and other connections, for an hour", () => {
+  const port = { workload: { driver: "port", hostname: "db.example.com", port: 5432, protocol: "tcp" } };
+  const machine = (f: Fixture) => {
+    machineOf(f);
+    const at = { roomId: "garden", placeId: "box" } as const;
+    putCard(f.sql, card("db", { ...at, capabilities: port as never }));
+    putRoom(f.sql, { id: "attic", name: "Attic", parentRoomId: null });
+    putCard(
+      f.sql,
+      card("diary", { roomId: "attic", placeId: "box", capabilities: { workload: { driver: "compose" } } }),
+    );
+    putJob(f.sql, {
+      id: "import",
+      placeId: "box",
+      cardId: "tool",
+      kind: "exec.run",
+      caller: "kim",
+      state: "running",
+      progress: {},
+      summary: "npm run import",
+      createdAt: Date.now(),
+      endedAt: null,
+    });
+    f.changed();
+  };
+  const CALLS: Readonly<Record<string, readonly [input: object, says: readonly string[]]>> = {
+    "exec.forward": [{ cardId: "box", port: 5432 }, ["port 5432 of box", "no password"]],
+    "ports.connect": [{ cardId: "db" }, ["port 5432 of box"]],
+    "jobs.attach": [
+      { cardId: "tool", jobId: "import" },
+      ["npm run import", "can type into it", "stops getting its output", "can stop it"],
+    ],
+  };
+  const open = async (f: Fixture, op = "exec.forward") => {
+    const call = () => f.op("bot", op, { ...CALLS[op]![0], key: f.thumbprint });
+    const asked = await call();
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    const page = (await f.view("jo", asked.askId!))!.decision!;
+    await both(f, asked.askId);
+    const opened = await call();
+    expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true, data: { kind: "session" } });
+    expect(await f.opens(opened.data)).toMatchObject({ ok: true });
+    return { call, id: asked.askId!, page, ...(opened.data as { jobId: string; endsAt: number }) };
+  };
+  const revoked = (f: Fixture) =>
+    currentProjection(f.sql)!.compileOffline(
+      (graph) => revokedJobs(f.sql, graph, Date.now(), f.sessionHolds).get("box" as never) ?? [],
+    );
+  const inside = (f: Fixture) => openLooks(f.sql, Date.now());
+
+  for (const [op, [{ cardId }, says]] of Object.entries(CALLS) as [string, [{ cardId: string }, string[]]][])
+    scenario(`${op}: says what it reaches, opens once, and shows until when`, async (f) => {
+      machine(f);
+      const { call, id, page, endsAt } = await open(f, op);
+      const text = page.lines.map((each) => each.text).join(" ");
+      for (const part of ["You do not see what happens in it.", ...says]) expect(text).toContain(part);
+      expect(page.access).toEqual({ ms: HOUR });
+      expect(endsAt).toBeGreaterThan(Date.now() + HOUR - 60_000);
+      expect(inside(f)).toMatchObject([{ id, caller: "bot", cardId, terminal: op, until: endsAt }]);
+      // As often as they like, until the same end, and nothing to read.
+      f.advance(HOUR / 2);
+      const again = await call();
+      expect(again, JSON.stringify(again)).toMatchObject({ ok: true, data: { endsAt } });
+      expect(await f.opens(again.data)).toMatchObject({ ok: true });
+      expect(f.requests()).toEqual(["consumed"]);
+      expect(await f.op("bot", "jobs.list", { cardId })).toMatchObject(asks);
+      expect(f.sessionHolds(id, endsAt - 1)).toBe(true);
+      expect(f.sessionHolds(id, endsAt)).toBe(false);
+    });
+
+  scenario("kitshn ssh: names the user and what else runs as that user, with one certificate", async (f) => {
+    const user = vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("dev");
+    machine(f);
+    const sshPublicKey =
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@laptop";
+    const call = () => f.op("bot", "exec.ssh", { cardId: "box", sshPublicKey, key: f.thumbprint });
+    const asked = await call();
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    const page = (await f.view("jo", asked.askId!))!.decision!;
+    const text = page.lines.map((each) => each.text).join(" ");
+    for (const part of [
+      "everything there that the user dev can",
+      "become administrator",
+      "its apps: app and 1 that not",
+    ])
+      expect(text).toContain(part);
+    expect(text).not.toContain("diary");
+    expect(JSON.stringify(page.undo)).toContain("connects box again");
+    await both(f, asked.askId);
+    const opened = await call();
+    expect(opened, JSON.stringify(opened)).toMatchObject({
+      ok: true,
+      data: { user: "dev", cert: expect.stringContaining("ssh-ed25519-cert"), endsAt: expect.any(Number) },
+    });
+    // `kitshn ssh` makes a new key each time, and the approvals are not for one key.
+    const other =
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f other@laptop";
+    const again = await f.op("bot", "exec.ssh", { cardId: "box", sshPublicKey: other, key: f.thumbprint });
+    expect(again, JSON.stringify(again)).toMatchObject({ ok: true });
+    user.mockRestore();
+  });
+
+  scenario("another port, another caller and the time after the hour ask again", async (f) => {
+    machine(f);
+    const { call, jobId } = await open(f);
+    f.report(jobId, { kind: "start" });
+    f.report(jobId, { kind: "exit", code: 0, signal: null });
+    // Closed, and still open to come back.
+    expect(inside(f)).toHaveLength(1);
+    const forward = (port: number, who = "bot") =>
+      f.op(who, "exec.forward", { cardId: "box", port, key: f.thumbprint });
+    expect(await forward(5433)).toMatchObject(asks);
+    expect((await forward(5432, "kim")).ok).toBe(false);
+    f.advance(HOUR + 10);
+    await f.settle();
+    expect(await call()).toMatchObject(asks);
+  });
+
+  scenario("ends with a share that ends before the hour", async (f) => {
+    machine(f);
+    const until = Date.now() + 8 * 60_000;
+    f.share(TWO, { endsAt: until });
+    f.changed();
+    const { endsAt } = await open(f);
+    expect(endsAt).toBe(until);
+    expect(lookEndsAt(f.sql, "box" as never, Date.now())).toEqual([until]);
+  });
+
+  scenario("one End closes everything that was opened on it", async (f) => {
+    machine(f);
+    const { call, id, jobId } = await open(f);
+    f.report(jobId, { kind: "start" });
+    const second = (await call()).data;
+    expect(await f.opens(second)).toMatchObject({ ok: true });
+    f.report(second.jobId, { kind: "start" });
+    expect(await f.op("bot", "card.look_end", { cardId: "box", request: id })).toMatchObject({ ok: true });
+    expect(revoked(f)).toEqual(expect.arrayContaining([jobId, second.jobId]));
+    expect(await call()).toMatchObject(asks);
+  });
+
+  scenario("jobs attach asks nobody for a Job without output", async (f) => {
+    machine(f);
+    const attach = () => f.op("bot", "jobs.attach", { cardId: "tool", jobId: "import", key: f.thumbprint });
+    f.sql.exec("UPDATE jobs SET kind='exec.forward' WHERE id='import'");
+    expect(await attach()).toMatchObject({ ok: false, error: { code: "invalid" } });
+    expect(f.requests()).toEqual([]);
+    f.sql.exec("UPDATE jobs SET kind='action' WHERE id='import'");
+    expect(await attach()).toMatchObject(asks);
+  });
+
+  scenario("jobs attach names the Job only to who may read it", async (f) => {
+    machine(f);
+    f.grant("garden", "jo", { id: "jo", ops: ["jobs.attach"] });
+    f.changed();
+    const asked = await f.op("bot", "jobs.attach", { cardId: "tool", jobId: "import", key: f.thumbprint });
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    const text = JSON.stringify((await f.view("jo", asked.askId!))!.decision);
+    expect(text).toContain("The Job: import");
+    expect(text).not.toContain("npm run import");
+  });
+
+  const ends: Readonly<Record<string, (f: Fixture, id: string) => unknown>> = {
+    "with End": (f, request) => f.op("bot", "card.look_end", { cardId: "box", request }),
+    "with the share": (f) => (f.unshare(), f.changed()),
+    "after the hour": async (f) => (f.advance(HOUR + 10), f.settle()),
+  };
+  for (const [how, end] of Object.entries(ends))
+    scenario(`closes ${how}, for good`, async (f) => {
+      machine(f);
+      const { id, jobId } = await open(f);
+      f.report(jobId, { kind: "start" });
+      expect(revoked(f)).not.toContain(jobId);
+      const now = Date.now();
+      expect(lookEndsAt(f.sql, "box" as never, now)).toHaveLength(1);
+      await end(f, id);
+      expect(revoked(f)).toContain(jobId);
+      expect(inside(f)).toEqual([]);
+      f.share(TWO);
+      f.changed();
+      expect(f.sessionHolds(id, Date.now())).toBe(false);
+    });
+
+  scenario("a second login of the same person reuses the hour", async (f) => {
+    machine(f);
+    f.share(TWO, { who: "kim" });
+    const input = { cardId: "box", port: 5432, key: f.thumbprint };
+    const call = () => f.own("kim", "exec.forward", input);
+    const asked = await call();
+    expect(asked).toMatchObject(asks);
+    await both(f, asked.askId);
+    const first = await call();
+    expect(first.ok).toBe(true);
+    f.advance(2000);
+    f.newLogin("kim");
+    expect(await call()).toMatchObject({ ok: true, data: { endsAt: first.data.endsAt } });
+  });
+
+  scenario("a replacement caller machine asks again, even when the target is unchanged", async (f) => {
+    machine(f);
+    f.share(TWO, { who: "studio" });
+    const call = (externalId: string) =>
+      f.as({ verifier: "token", externalId }, "exec.forward", {
+        cardId: "box",
+        port: 5432,
+        key: f.thumbprint,
+      });
+    const asked = await call("studio.access");
+    expect(asked).toMatchObject(asks);
+    await both(f, asked.askId);
+    const first = await call("studio.access");
+    expect(first.ok).toBe(true);
+    machineOf(f, "new.access");
+    f.changed();
+    expect(await call("new.access")).toMatchObject(asks);
+    expect((await f.opens(first.data)).ok).toBe(false);
+  });
+
+  scenario("a certificate failure leaves a reusable hour and explains the retry", async (f) => {
+    vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("dev");
+    machine(f);
+    const sshPublicKey =
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@laptop";
+    const call = () => f.op("bot", "exec.ssh", { cardId: "box", sshPublicKey, key: f.thumbprint });
+    const asked = await call();
+    await both(f, asked.askId);
+    f.failNextCertificate();
+    const failed = await call();
+    expect(failed.ok).toBe(false);
+    expect(f.requests()).toEqual(["consumed"]);
+    const until = inside(f)[0]!.until;
+    expect(await call()).toMatchObject({ ok: true, data: { endsAt: until } });
+    expect(failed.error?.message).toMatch(/retry|again/i);
+  });
+
+  scenario("an unopened Pass expires without moving the end", async (f) => {
+    machine(f);
+    const call = () => f.op("bot", "exec.forward", { cardId: "box", port: 5432, key: f.thumbprint });
+    const asked = await call();
+    await both(f, asked.askId);
+    const grant = (await call()).data;
+    f.advance(65000);
+    expect((await f.opens(grant)).ok).toBe(false);
+    const again = (await call()).data;
+    expect(again.endsAt).toBe(grant.endsAt);
+    expect((await f.opens(again)).ok).toBe(true);
+  });
+
+  scenario("jobs.attach and a different Job, a command, logs and a different operation", async (f) => {
+    machine(f);
+    putJob(f.sql, {
+      id: "another",
+      placeId: "box",
+      cardId: "tool",
+      kind: "exec.run",
+      caller: "kim",
+      state: "running",
+      progress: {},
+      summary: "npm run second",
+      createdAt: Date.now(),
+      endedAt: null,
+    });
+    await open(f, "jobs.attach");
+    expect(
+      await f.op("bot", "jobs.attach", { cardId: "tool", jobId: "another", key: f.thumbprint }),
+    ).toMatchObject(asks);
+    expect(await f.op("bot", "jobs.output", { cardId: "tool", jobId: "import" })).toMatchObject(asks);
+    expect(await f.op("bot", "exec.run", { cardId: "box", argv: ["pwd"], key: f.thumbprint })).toMatchObject(
+      asks,
+    );
+    expect(await f.op("bot", "ports.connect", { cardId: "db", key: f.thumbprint })).toMatchObject(asks);
+  });
+
+  /** What Kim asks with a passkey, and what the same login then does without another question. */
+  const VERIFIED: Readonly<
+    Record<string, (f: Fixture) => Promise<{ input: object; goOn?: (first: Answer) => [string, object] }>>
+  > = {
+    "exec.forward": async (f) => ({ input: { cardId: "box", port: 5432, key: f.thumbprint } }),
+    "card.look": async () => ({
+      input: { cardId: "app", ops: ["jobs.list"] },
+      goOn: () => ["jobs.list", { cardId: "app" }],
+    }),
+    "secrets.read": async (f) => {
+      const input = { cardId: "api", key: "TOKEN" };
+      await f.op("owner", "secrets.set", { ...input, value: "x", preview: false });
+      return { input };
+    },
+    "site.export": async (f) => {
+      const cardId = crypto.randomUUID();
+      putCard(f.sql, card(cardId, { roomId: "garden", capabilities: { workload: { driver: "site" } } }));
+      const active = { kv: true, uploads: { enabled: true, create: "use", read: "view" } };
+      await f.op("owner", "site.configure", { cardId, active });
+      const file = { filename: "one.txt", contentType: "text/plain", sizeBytes: 5, createdAt: 1 };
+      const sha = await sha256("first");
+      await f.op("owner", "site.upload_add", { cardId, id: "one", ...file, sha256: sha }, "first");
+      return {
+        input: { cardId },
+        goOn: ({ data }) => ["site.upload_read", { cardId, id: "one", copy: data.files.one }],
+      };
+    },
+  };
+  for (const [op, prepare] of Object.entries(VERIFIED))
+    scenario(`${op}: only the login that verified goes on with the approvals`, async (f) => {
+      machine(f);
+      f.share([...TWO, { kind: "verification", methods: ["access-passkey"], maxAgeMs: 600_000 }], {
+        who: "kim",
+      });
+      const { input, goOn } = await prepare(f);
+      const call = (parent?: string) => f.own("kim", op, input, parent ? { parent } : {});
+      const asked = await call();
+      expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+      const id = asked.askId!;
+      await both(f, id);
+      const row = (await f.view("kim", id))!.rows.find((r) => r.actions.includes("verify"))!;
+      const verify = {
+        purpose: "access",
+        response: { requestId: id, rowId: row.id, nonce: row.nonce, action: "verify" },
+      };
+      const browser = await f.post("kim", "/api/identity/capabilities", JSON.stringify({ version: 1 }), {
+        origin,
+      });
+      const headers = { origin, cookie: browser.headers.get("set-cookie")!.split(";")[0]! };
+      const challenge = await f.post("kim", "/api/identity/challenge", JSON.stringify(verify), headers);
+      const { nonce } = await challenge.json<{ nonce: string }>();
+      const verified = await f.post(
+        "kim",
+        "/op/passkey/identity/respond",
+        JSON.stringify({ ...verify, nonce }),
+        {
+          ...headers,
+          "cf-access-jwt-assertion": await accessToken("step", { email: "kim@example.com" }),
+        },
+      );
+      expect(await verified.json()).toMatchObject({ accepted: true });
+      const first = await call(id);
+      expect(first, JSON.stringify(first)).toMatchObject({ ok: true });
+      const [next, what] = goOn?.(first) ?? [op, input];
+      expect(await f.own("kim", next, what)).toMatchObject({ ok: true });
+      f.advance(2000);
+      f.newLogin("kim");
+      expect((await f.own("kim", next, what)).ok).toBe(false);
+      // Also without any login of kitshn, as an older command line calls.
+      expect((await f.op("kim", next, what)).ok).toBe(false);
+    });
+
+  scenario("replacing a share with an earlier end invalidates an open hour", async (f) => {
+    machine(f);
+    const { id, call } = await open(f);
+    f.share(TWO, { endsAt: Date.now() + 300_000 });
+    expect(f.sessionHolds(id, Date.now())).toBe(false);
+    expect(await call()).toMatchObject(asks);
+  });
+
+  scenario("an approver whose share expires early limits every reopening", async (f) => {
+    machine(f);
+    const until = Date.now() + 120_000;
+    f.grant("garden", "jo", { id: "jo", endsAt: until });
+    f.changed();
+    const { call, endsAt } = await open(f);
+    expect(endsAt).toBe(until);
+    f.advance(60_000);
+    expect((await call()).data.endsAt).toBe(until);
+  });
+
+  scenario("typed run warns but has no hour", async (f) => {
+    machine(f);
+    const call = () =>
+      f.op("bot", "exec.run", { cardId: "box", argv: ["cat"], key: f.thumbprint, stdin: true });
+    const asked = await call();
+    const page = (await f.view("jo", asked.askId!))!;
+    expect(page.command?.input).toBe("typed");
+    expect(JSON.stringify(page.decision?.undo)).toContain("key of box");
+    await both(f, asked.askId);
+    expect((await call()).data.endsAt).toBeUndefined();
+    expect(inside(f)).toEqual([]);
+  });
+
+  scenario("feature off refuses a combined Wire but leaves a plain one alone", async (f) => {
+    machine(f);
+    f.flags.enabled = false;
+    f.restart();
+    const call = () => f.op("bot", "exec.forward", { cardId: "box", port: 5432, key: f.thumbprint });
+    expect((await call()).ok).toBe(false);
+    expect(f.requests()).toEqual([]);
+    f.grant("garden", "bot", { id: "plain" });
+    const direct = await call();
+    expect(direct.ok).toBe(true);
+    expect(direct.data.endsAt).toBeUndefined();
+    expect((await f.opens(direct.data)).ok).toBe(true);
+    expect(inside(f)).toEqual([]);
+  });
+
+  scenario("SSH without apps names the user and key without a list of apps", async (f) => {
+    vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("dev");
+    putCard(f.sql, card("empty", { roomId: "garden", capabilities: { place: {} } }));
+    const sshPublicKey =
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@laptop";
+    const asked = await f.op("bot", "exec.ssh", { cardId: "empty", sshPublicKey, key: f.thumbprint });
+    expect(asked).toMatchObject(asks);
+    const page = JSON.stringify((await f.view("jo", asked.askId!))!.decision);
+    expect(page).toContain("user dev");
+    expect(page).toContain("key of empty");
+    expect(page).not.toContain("its apps:");
+  });
+
+  const changePort = (f: Fixture) => {
+    putCard(
+      f.sql,
+      card("db", {
+        roomId: "garden",
+        placeId: "box",
+        capabilities: { workload: { ...port.workload, port: 6543 } } as never,
+      }),
+    );
+    f.changed();
+  };
+
+  scenario("a changed port on the same card asks again", async (f) => {
+    machine(f);
+    const { call } = await open(f, "ports.connect");
+    changePort(f);
+    const result = await call();
+    if (result.ok)
+      expect(await f.opens(result.data)).toMatchObject({
+        ok: true,
+        job: { spec: { kind: "connect", ports: [6543] } },
+      });
+    expect({ ok: result.ok, asked: Boolean(result.askId) }).toEqual({ ok: false, asked: true });
+  });
+
+  scenario("a port change between asking and first use needs a new page", async (f) => {
+    machine(f);
+    const call = () => f.op("bot", "ports.connect", { cardId: "db", key: f.thumbprint });
+    const first = await call();
+    await both(f, first.askId);
+    changePort(f);
+    const result = await call();
+    expect(result.askId).toBeDefined();
+    expect(result.askId).not.toBe(first.askId);
+  });
+
+  scenario("a port approver with no machine share sees no private machine name", async (f) => {
+    machine(f);
+    putCard(f.sql, {
+      ...card("box", { roomId: "shed", capabilities: { place: {} } }),
+      name: "Private laptop",
+    });
+    f.changed();
+    const asked = await f.op("bot", "ports.connect", { cardId: "db", key: f.thumbprint });
+    expect(asked).toMatchObject(asks);
+    expect(
+      readState(f.sql, loadGraph(f.sql), "jo" as MemberId, Date.now()).cards.some((c) => c.id === "box"),
+    ).toBe(false);
+    const page = (await f.view("jo", asked.askId!))!.decision!;
+    expect(page.lines.map((l) => l.text).join(" ")).not.toContain("Private laptop");
+  });
+
+  for (const cut of ["pause", "lockdown", "owner", "jo", "End", "time", "machine", "share"])
+    scenario("an active Session, an unused Pass and opening again end with " + cut, async (f) => {
+      machine(f);
+      if (cut === "time") f.share(TWO, { endsAt: Date.now() + 5000 });
+      const { id, call, jobId } = await open(f);
+      f.report(jobId, { kind: "start" });
+      const pass = (await call()).data;
+      if (cut === "End") await f.op("bot", "card.look_end", { cardId: "box", request: id });
+      if (cut === "pause" || cut === "lockdown") putMeta(f.sql, PAUSE_MODE_KEY, cut);
+      if (cut === "owner") f.dropOwner();
+      if (cut === "jo") f.grant("shed", "jo", { id: "jo" });
+      if (cut === "share") f.unshare();
+      if (cut === "machine")
+        putCard(
+          f.sql,
+          card("box", {
+            roomId: "garden",
+            capabilities: {
+              place: {
+                machine: {
+                  clientId: "new.access",
+                  key: { kind: "public", publicKey: "new", fingerprint: "new" },
+                },
+              },
+            } as never,
+          }),
+        );
+      if (cut === "time") f.advance(6000);
+      f.changed();
+      expect(revoked(f)).toContain(jobId);
+      expect(inside(f)).toEqual([]);
+      f.pause(false);
+      if (cut === "owner") f.grant(KITSHN_ROOM_ID, "owner", { id: "admin" });
+      if (cut === "jo") f.grant("garden", "jo", { id: "jo" });
+      if (cut === "machine") machineOf(f);
+      if (cut === "share" || cut === "time") f.share(TWO);
+      f.changed();
+      expect(await f.opens(pass)).toMatchObject({ ok: false });
+      expect(await call()).toMatchObject(asks);
+    });
+
+  scenario("offline before the first use keeps the approvals", async (f) => {
+    machine(f);
+    const call = () => f.op("bot", "exec.forward", { cardId: "box", port: 5432, key: f.thumbprint });
+    const asked = await call();
+    await both(f, asked.askId);
+    f.sites.offline = true;
+    expect((await call()).ok).toBe(false);
+    expect(f.requests()).toEqual([null]);
+    f.sites.offline = false;
+    expect((await call()).ok).toBe(true);
+  });
+
+  scenario("an ordinary share opens one as before, with no end", async (f) => {
+    machine(f);
+    f.grant("garden", "bot", { id: "plain" });
+    const opened = await f.op("bot", "exec.forward", { cardId: "box", port: 5432, key: f.thumbprint });
+    expect(opened).toMatchObject({ ok: true, data: { kind: "session" } });
+    expect(opened.data.endsAt).toBeUndefined();
+    expect(inside(f)).toEqual([]);
+  });
+
+  it("names the apps of the machine that everybody sees, and only counts the others", () => {
+    const at = (id: string, driver = "compose") => ({
+      ...card(id, { roomId: "garden", placeId: "box", capabilities: { workload: { driver } } }),
+      name: id,
+    });
+    const graph = buildGraph({
+      rooms: [{ id: "garden", name: "Garden", parentRoomId: null }],
+      members: [{ kind: "leaf", id: "kim", name: "Kim", verifier: "person", externalId: "kim@example.com" }],
+      wires: [],
+      cards: [
+        { ...card("box", { roomId: "garden", capabilities: { place: {} } }), name: "Studio" },
+        at("Shop"),
+        at("Diary"),
+        // No app: only a port.
+        at("Database", "port"),
+      ],
+    } as never);
+    const page = terminalPage(graph, "kim" as MemberId, graph.cards.get("box" as never)!, { user: "dev" });
+    const lines = page.inputs!(null as never, false, ({ targetId }) => targetId === "Shop");
+    expect(lines.map(({ text }) => text)).toEqual([
+      "That user also runs kitshn there, so Kim can read the values of its apps: Shop and 1 that not everybody here sees",
+    ]);
+    expect(page.found([]).lost).toContain("until an owner connects Studio again");
   });
 });
