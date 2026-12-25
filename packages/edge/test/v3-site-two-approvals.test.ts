@@ -1,5 +1,6 @@
 // A deploy to a Site that exists already, under a share that needs two approvals: both read one request, the start uses
 // it up, and the release goes live once.
+import { noSuchJob } from "../../daemon/src/v3/protocol.ts";
 import { base64Of, concatBytes, sshString, utf8 } from "../../kitshn/src/ssh-agent.ts";
 import {
   buildGraph,
@@ -521,6 +522,9 @@ async function fixture(state: DurableObjectState) {
     });
     return machine.sessions.redeem("box", { passId: grant.pass, nonce, proof }, protocol);
   };
+  /** The machine connects with a daemon that started anew. */
+  const boots = (id: string) =>
+    (machine as unknown as { booted(place: string, boot: string): void }).booted("box", id);
   const report = (jobId: string, event: { kind: string; [more: string]: unknown }) => {
     map.works(event.kind === "start");
     machine.jobReport("box", { type: "job-report", jobId, event });
@@ -608,6 +612,7 @@ async function fixture(state: DurableObjectState) {
     thumbprint,
     opens,
     report,
+    boots,
     finishBackup: (id: string, ok: boolean) =>
       machine.jobResult(
         { placeId: "box" },
@@ -8247,6 +8252,52 @@ describe("a service, which runs without a container", () => {
       const { error } = await apply(f, { actions: { backup } });
       expect(error!.message).toContain("Its Actions are not set up. Deploy it again for that.");
       expect(onCard(f)).toBeUndefined();
+    });
+
+    for (const [what, over] of [
+      ["the machine starts again", (f: Fixture) => f.boots("second")],
+      [
+        "the card is on another machine",
+        (f: Fixture) => {
+          putCard(f.sql, card("box2", { roomId: "garden", capabilities: { place: {} } }));
+          putCard(f.sql, { ...loadGraph(f.sql).cards.get("status" as never)!, placeId: "box2" } as never);
+          f.changed();
+        },
+      ],
+      [
+        "somebody stops it as the refusal says",
+        async (f: Fixture, message: string) => {
+          const [, cardId, jobId] = /kitshn jobs stop (\S+) (\S+)$/.exec(message)!;
+          // The machine does not know this Job any more.
+          vi.spyOn(ConnectBridge.prototype, "stopJob").mockRejectedValue(
+            new Error(noSuchJob(jobId as never)),
+          );
+          expect(await f.op("owner", "jobs.stop", { cardId, jobId })).toMatchObject({ ok: true });
+        },
+      ],
+    ] as const)
+      scenario(`a deploy whose end nobody heard blocks the next one only until ${what}`, async (f) => {
+        ready(f);
+        f.boots("first");
+        await under(f);
+        f.unshare();
+        f.grant("garden", "bot");
+        f.changed();
+        const next = () => publish(f, { key: f.thumbprint, actions: { backup } });
+        const refused = await next();
+        expect(refused.error!.message).toContain("Another deploy of this service works right now");
+        await over(f, refused.error!.message);
+        expect(await next()).toMatchObject({ ok: true });
+      });
+
+    scenario("whoever deploys follows the Job without a share for Jobs, and asks nobody", async (f) => {
+      ready(f);
+      const input = { key: f.thumbprint, actions: { backup } };
+      await both(f, (await publish(f, input)).askId);
+      const { jobId } = (await publish(f, input)).data;
+      const before = f.requests().length;
+      expect(await f.op("bot", "jobs.get", { cardId: "status", jobId })).toMatchObject({ ok: true });
+      expect(f.requests()).toHaveLength(before);
     });
 
     scenario("History says who brought them", async (f) => {

@@ -908,7 +908,9 @@ describe("kitshn deploy", () => {
           );
         expect(await cli(["deploy", "--dir", join(dir, "app")], answer)).toBe(EXIT.ok);
         expect(op("actions.configure")).toBeUndefined();
-        return server!.calls.filter(({ path }) => path === "/op/jobs.get").length;
+        const asked = server!.calls.filter(({ path }) => path === "/op/jobs.get");
+        for (const { headers } of asked) expect(headers["x-kitshn-no-ask"]).toBe("1");
+        return asked.length;
       };
       expect(await deploys(["running", "running", "succeeded"])).toBe(3);
       expect(err.join("\n")).not.toContain("did not tell kitshn yet");
