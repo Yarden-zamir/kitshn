@@ -13399,6 +13399,8 @@ describe("the hooks and webhooks of a Site on the approvals of several people", 
       await passed(f, () => set(f));
       const site = settings.SITE_DO!.getByName(crypto.randomUUID()) as unknown as DurableObjectStub<SiteDO>;
       const sent: string[] = [];
+      // Else the queue starts by itself, and asks another kitshn than this one.
+      await runInDurableObject(site, (object) => void Object.assign(object, { alarm: async () => {} }));
       const call = async (body: string) => {
         const target = {
           siteId: cardId,
@@ -13421,7 +13423,7 @@ describe("the hooks and webhooks of a Site on the approvals of several people", 
           };
           const resolver = () => ({ siteMayAct: async () => true, resolveHook: async () => resolution });
           Object.assign(object, { resolver, fetcher });
-          await object.alarm();
+          await SiteDO.prototype.alarm.call(object);
         });
       };
       const row = (id: string) =>
