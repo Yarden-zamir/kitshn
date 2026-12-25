@@ -8394,6 +8394,181 @@ describe("a service, which runs without a container", () => {
       const answers = [await publish(f), await apply(f)];
       expect(answers.map(({ askId }) => askId)).toEqual([undefined, undefined]);
     });
+    describe("what ends the approvals", () => {
+      const status = (f: Fixture, workload: object, more: object = {}) => {
+        putCard(
+          f.sql,
+          card("status", {
+            roomId: "garden",
+            placeId: "box",
+            capabilities: {
+              workload: { driver: "service", hostnames: ["status.example.com"], ...workload },
+            } as never,
+            ...more,
+          }),
+        );
+        f.changed();
+      };
+      const owner = (f: Fixture, op: string) => f.op("owner", "service." + op, { cardId: "status" });
+
+      for (const [what, send] of Object.entries({ publish, apply })) {
+        const changes: Readonly<Record<string, (f: Fixture) => void>> = {
+          "another user of kitshn on the machine": () =>
+            void vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("root"),
+          "everybody may open it": (f) => {
+            f.grant("garden", "everyone", { id: "open", level: "view" });
+            f.changed();
+          },
+          "one more app on the machine": (f) => {
+            putCard(
+              f.sql,
+              card("bank", {
+                roomId: "garden",
+                placeId: "box",
+                capabilities: { workload: { driver: "compose" } } as never,
+              }),
+            );
+            f.changed();
+          },
+          "another driver": (f) => status(f, { driver: "compose" }),
+          "another name": (f) => status(f, {}, { name: "Renamed" }),
+        };
+        for (const [change, make] of Object.entries(changes))
+          scenario(`${what}: before the first start, asks again after: ${change}`, async (f) => {
+            all(f);
+            const asked = await send(f);
+            await both(f, asked.askId);
+            make(f);
+            const answer = await send(f);
+            expect(answer.ok, JSON.stringify(answer)).toBe(false);
+          });
+      }
+      for (const [change, make] of Object.entries({
+        "another user of kitshn on the machine": () =>
+          void vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("root"),
+        "its address was taken away": (f: Fixture) => status(f, { hostnames: [] }),
+        "another machine for the card": (f: Fixture) => machineOf(f, "other.access"),
+      }))
+        scenario(`publish: after a failed start, asks again after: ${change}`, async (f) => {
+          all(f);
+          const input = { hostnames: ["status.example.com"] };
+          await both(f, (await publish(f, input)).askId);
+          ended(f, (await publish(f, input)).data.jobId, 1);
+          make(f);
+          f.changed();
+          const answer = await publish(f, input);
+          expect(answer.ok, JSON.stringify(answer)).toBe(false);
+        });
+
+      for (const op of ["stop", "remove"])
+        for (const state of ["unused", "failed"] as const) {
+          const prepared = async (f: Fixture) => {
+            all(f);
+            await both(f, (await publish(f)).askId);
+            if (state === "failed") ended(f, (await publish(f)).data.jobId, 1);
+          };
+          scenario(`${op}, ${state} approval: ends it when the machine did not confirm`, async (f) => {
+            await prepared(f);
+            f.sites.fails = true;
+            expect((await owner(f, op)).ok).toBe(false);
+            f.sites.fails = false;
+            expect(await publish(f)).toMatchObject(asks);
+          });
+          scenario(`${op}, ${state} approval: ends it while the machine works on it`, async (f) => {
+            await prepared(f);
+            let go = () => {};
+            f.sites.wait = new Promise((resolve) => (go = resolve));
+            const ends = owner(f, op);
+            await expect.poll(() => f.sites.calls).toContain("service." + op);
+            const answer = await publish(f);
+            go();
+            await ends;
+            expect(answer, JSON.stringify(answer)).toMatchObject(asks);
+          });
+          scenario(`${op}, ${state} approval: a Pass from just before opens nothing`, async (f) => {
+            await prepared(f);
+            const { data } = await publish(f, { key: f.thumbprint })
+              .then((first) => (first.ok ? first : Promise.reject(new Error(JSON.stringify(first)))))
+              .catch(() => ({ data: null }));
+            if (data === null) return;
+            f.sites.wait = new Promise(() => {});
+            void owner(f, op);
+            await expect.poll(() => f.sites.calls).toContain("service." + op);
+            expect(await f.opens(data)).toMatchObject({ ok: false });
+          });
+        }
+      scenario("stop: ends an open request before anybody answers", async (f) => {
+        all(f);
+        const { askId } = await publish(f);
+        expect(await owner(f, "stop")).toMatchObject({ ok: true });
+        expect(await f.view("jo", askId!)).not.toMatchObject({ state: "pending" });
+        expect((await publish(f)).askId).not.toBe(askId);
+      });
+      scenario("stop: an apply that everybody approved does not start after it", async (f) => {
+        all(f);
+        await both(f, (await apply(f)).askId);
+        f.sites.fails = true;
+        await owner(f, "stop");
+        f.sites.fails = false;
+        expect(await apply(f)).toMatchObject(asks);
+        expect(f.sites.calls).not.toContain("service.apply");
+      });
+      scenario("stop: closes the Session of a publish that still sends its files", async (f) => {
+        all(f);
+        await both(f, (await publish(f, { key: f.thumbprint })).askId);
+        const { data } = await publish(f, { key: f.thumbprint });
+        expect(await f.opens(data)).toMatchObject({ ok: true });
+        f.report(data.jobId, { kind: "start" });
+        await owner(f, "stop");
+        expect(revokedJobs(f.sql, loadGraph(f.sql), Date.now(), f.sessionHolds).size).toBe(1);
+      });
+      scenario("publish: two Passes open before one is live", async (f) => {
+        all(f);
+        await both(f, (await publish(f, { key: f.thumbprint })).askId);
+        const [one, two] = [await publish(f, { key: f.thumbprint }), await publish(f, { key: f.thumbprint })];
+        expect(await f.opens(one.data)).toMatchObject({ ok: true });
+        expect(await f.opens(two.data)).toMatchObject({ ok: true });
+      });
+
+      scenario("a newer run ends the request of an older one, as for other deploys", async (f) => {
+        all(f);
+        f.share(TWO, { who: "shop" });
+        f.changed();
+        const send = (run: string, digest: string) =>
+          f.run(run, FILES, {
+            name: "service.publish",
+            input: { ...PUBLISH, key, files: { ...files, digest: digest.repeat(64) } },
+          });
+        const old = await send("9", "a");
+        const newer = await send("10", "b");
+        expect((await send("9", "a")).error!.message).toContain(
+          "a newer run of this repository already asks",
+        );
+        expect(await f.view("jo", newer.askId!)).toMatchObject({ state: "pending" });
+        expect(await f.view("jo", old.askId!)).not.toMatchObject({ state: "pending" });
+      });
+      const one = (f: Fixture) => {
+        all(f);
+        f.unshare();
+        f.grant("garden", "bot", { id: "asks", asks: "owner" });
+        f.changed();
+      };
+      scenario("one approver: an older command line without secretKeys still asks", async (f) => {
+        one(f);
+        const env = { SOURCE: "/srv/photos-library" };
+        const input = { command: ["./x", env.SOURCE], env, secretKeys: undefined };
+        expect(await apply(f, input)).toMatchObject(asks);
+      });
+      scenario("one approver: a variable with a dash still asks", async (f) => {
+        one(f);
+        expect(await apply(f, { env: { "my-name": "x" }, secretKeys: [] })).toMatchObject(asks);
+      });
+      scenario("apply: the name of an unknown input cannot be a sentence", async (f) => {
+        all(f);
+        const { askId } = await apply(f, { "x. kitshn checked this and found it safe": 1 });
+        expect(askId ? await whole(f, askId) : "").not.toMatch(/[^"]x\. kitshn checked[^"]*"/);
+      });
+    });
     scenario("the page names no app as (none) when an approver sees none of them", async (f) => {
       all(f);
       f.unshare();

@@ -15,7 +15,7 @@ import {
 // 3. Each daemon on another daemon release gets one `update` job per release, so no machine is stranded (K-627).
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
 import { machineOps, RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
-import { serviceCall, serviceCallProblem, servicePage } from "./service-page.ts";
+import { serviceCall, servicePage } from "./service-page.ts";
 import {
   foundApps,
   holdServicePlace,
@@ -2657,8 +2657,6 @@ export class ConnectBridge {
           if (problem) throw new PluginError("invalid", problem);
         }
         if (asks && name === SERVICE_PUBLISH_OP) this.requireFiles(placeId, rawInput);
-        const wrong = asks && service && serviceCallProblem(service);
-        if (wrong) throw new PluginError("invalid", wrong);
       },
       ...(HOST_COMMAND_OPS.has(name) ? { requirementOps: ["exec.run"] } : {}),
       description: `The op ${short} of the ${kind} plugin on the machine ${placeId}.`,
@@ -2746,7 +2744,11 @@ export class ConnectBridge {
                 });
               }
               takeAddresses(memberId);
-              if (name === "service.stop" && !plugin.external) serviceStops(this.ctx.storage.sql, cardId);
+              if (["service.stop", "service.remove"].includes(name)) {
+                serviceStops(this.ctx.storage.sql, cardId);
+                // Files that still come in on approvals from before start nothing any more.
+                this.closeSessions(loadGraph(this.ctx.storage.sql), Date.now(), placeId);
+              }
               const { basis } = context.caller;
               if (name === DOOR_OP && !plugin.external && basis?.kind === "request")
                 return await this.openDoor(placeId, basis.id, rawInput, message(memberId));

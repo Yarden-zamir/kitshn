@@ -15,7 +15,7 @@ import {
   type Graph,
 } from "@kitshn/core";
 import { machineOps } from "../../../../daemon/src/v3/driver-contracts.ts";
-import type { Found } from "../plugins/contract.ts";
+import { PluginError, type Found } from "../plugins/contract.ts";
 import { inputsOf, type Inputs } from "./ask-names.ts";
 import { serviceVersion } from "./workload-placement.ts";
 import { coversNothing, type ShownCommand } from "./command-page.ts";
@@ -114,8 +114,8 @@ export function serviceCall(name: string, raw: unknown): ServiceCall | null {
 const unknownIn = (name: Call["name"], raw: unknown) =>
   Object.keys(raw as object).filter((field) => !Object.hasOwn(machineOps[name].input.fields, field));
 
-/** Why nobody is asked for this call: the page could not show it, or the machine would refuse it afterwards. */
-export function serviceCallProblem(call: ServiceCall): string | null {
+/** Why several people are not asked for this call: the page could not show it, or the machine would refuse it afterwards. */
+function serviceCallProblem(call: ServiceCall): string | null {
   const { command, folder, hostnames = [], gets, env, secretKeys } = call;
   // The page puts the names into a sentence of its own.
   const name = call.variables.find((each) => !ENV_NAME.test(each));
@@ -141,6 +141,8 @@ export interface Page {
    * the page reads of it counts until the start (`askNames`).
    */
   readonly fields: readonly [];
+  /** Throws why several people are not asked. One who approves alone is asked as before. */
+  readonly check?: () => void;
   /** A workflow run that asks goes on by itself after the last approval, as for any deploy. */
   readonly restartsRun: true;
 }
@@ -169,6 +171,10 @@ export function servicePage(
   const page: Page = {
     fields: [],
     restartsRun: true,
+    check() {
+      const problem = serviceCallProblem(call);
+      if (problem !== null) throw new PluginError("invalid", problem);
+    },
     inputs: (names, titled, sees): readonly AskLine[] => [
       line.decides(
         said`It runs directly on ${names.card(placeId)}, not in a container. It can do everything there that the user ${user ?? "of kitshn"} can.`
@@ -244,7 +250,7 @@ export function servicePage(
       Promise.resolve({
         lost: stays("this machine"),
         // The files are fixed, so a deploy that failed may run again. Without files, the scripts can be others by then.
-        ...(files ? { version: serviceVersion(sql, card.id) } : {}),
+        ...(files ? { version: `${serviceVersion(sql, card.id)}.${encodeURIComponent(user ?? "")}` } : {}),
       }),
   };
 }

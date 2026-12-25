@@ -11,7 +11,7 @@ import { PLACEMENT_JOBS, RUNNING_SERVICE } from "../db/schema.ts";
 import type { Graph, SiteReleaseState } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { loadGraph } from "./graph.ts";
-import { operationReference } from "./operation-references.ts";
+import { operationReference, type Projection } from "./operation-references.ts";
 import { FAILED_MOVE } from "./release-store.ts";
 import { cardHostnames, daemonTunnels, includedRefusal } from "./hosts.ts";
 import { readFingerprint, removed } from "./drift.ts";
@@ -224,7 +224,16 @@ export function otherVersion(
 ): boolean {
   if (op !== SERVICE_PUBLISH_OP || cardId === null) return false;
   const values = operationReference(sql, request)?.values;
-  return values !== undefined && !values.startsWith(serviceVersion(sql, cardId) + " ");
+  return values !== undefined && !values.startsWith(serviceVersion(sql, cardId) + ".");
+}
+/** Whether somebody stopped the service since its files began to come in on these approvals. */
+export function stoppedSince(
+  sql: SqlStorage,
+  { review, values }: Pick<Projection, "review" | "values">,
+): boolean {
+  const [first] = review.spec.requirements;
+  if (review.op !== SERVICE_PUBLISH_OP || values === undefined || !first) return false;
+  return values.split(".")[1] !== serviceVersion(sql, first.targetId).split(".")[1];
 }
 
 type WorkloadCard = Pick<store.Card, "id" | "capabilities" | "placeId">;

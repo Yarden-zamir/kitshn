@@ -268,6 +268,7 @@ import { SSH_SIGN_OP, sshsigNamespace } from "../../../../kitshn/src/ssh-agent.t
 import { keepApprovals } from "./ask-keep.ts";
 import type { DeployRequests } from "./operation-requests.ts";
 import { lookEnds, openLooks } from "./looks.ts";
+import type { Page } from "./service-page.ts";
 import { provedLately } from "../identity/proof.ts";
 import { methods } from "../requests/evidence.ts";
 import {
@@ -2034,8 +2035,17 @@ export const asksNobody = (op: string, caller: Pick<Caller, "oidcRunId">) =>
   notAsked(op) !== undefined && !(isLook(op) && caller.oidcRunId !== undefined);
 type Several = NonNullable<ReturnType<typeof severalOf>>;
 /** Whoever may ask one person keeps the ordinary request, with its own lines. */
-const withPage = (several: Several | null, page: Partial<SeveralCall> | undefined): Several | null =>
-  several && ((call, rule) => several(rule.verdict === "refuse" ? { ...call, ...page } : call, rule));
+const withPage = (several: Several | null, page: Page | undefined): Several | null =>
+  several &&
+  ((call, rule) => {
+    if (rule.verdict !== "refuse" || !page) return several(call, rule);
+    const { check, ...shown } = page;
+    const beforeAsk = (asks: boolean) => {
+      call.beforeAsk?.(asks);
+      check?.();
+    };
+    return several({ ...call, ...shown, beforeAsk }, rule);
+  });
 
 /** Combined approvals, for a call that the ordinary rule does not simply run. null: they do not serve this caller. */
 export function severalOf(

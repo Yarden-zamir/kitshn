@@ -549,4 +549,34 @@ describe("what a request for a service names", () => {
       expect(await publish(more, env)).toMatchObject({ code: 1, state: "stopped" });
     expect(await publish({ envNames: ["A"] }, { A: "1" })).toMatchObject({ code: 0, state: "running" });
   });
+  it("refuses a second upload and a stop while the first one still comes", async () => {
+    const { host } = serviceHost();
+    const source = tempFolder();
+    writeFileSync(join(source, "web.sh"), "exec sleep 30");
+    const archive = execFileSync("tar", ["-czf", "-", "-C", source, "web.sh"]);
+    const route = host.session("service.publish");
+    if (route.kind !== "builtIn") throw new Error("Expected service plugin");
+    let go = () => {};
+    const waits = new Promise<void>((resolve) => (go = resolve));
+    const publish = (wait: Promise<void>) =>
+      route.open(
+        { cardId: C("web"), caller: owner, input: { command: ["sh", "web.sh"] } },
+        {
+          signal: new AbortController().signal,
+          write: async () => {},
+          stdin: (async function* () {
+            yield Buffer.from(JSON.stringify({ env: {}, secretKeys: [] }) + "\n");
+            await wait;
+            yield archive;
+          })(),
+        },
+      );
+    const first = publish(waits);
+    await expect(Promise.resolve().then(() => publish(Promise.resolve()))).rejects.toThrow("an op on web");
+    await expect(call(host, "service.stop", "web")).rejects.toThrow("an op on web");
+    go();
+    expect((await first).code).toBe(0);
+    // The stop that was refused did nothing, so the service runs now.
+    expect((await statusOf(host, "web")).state).toBe("running");
+  });
 });
