@@ -7004,9 +7004,11 @@ describe("one exact thing on a machine", () => {
       expect((await call(f)).error!.message).toContain("Update that machine first");
       ready(f);
       expect((await call(f, "my-laptop")).error!.message).toContain("Name the IP address");
-      const workload = { driver: "port", hostname: "game.example.com" };
-      putCard(f.sql, game(25565, { capabilities: { workload } }));
-      expect((await call(f)).error!.message).toContain("names no port yet");
+      for (const part of [{}, { port: 25565 }, { protocol: "tcp" }]) {
+        const workload = { driver: "port", hostname: "game.example.com", ...part };
+        putCard(f.sql, game(25565, { capabilities: { workload } }));
+        expect((await call(f)).error!.message).toContain("names no port yet");
+      }
       putCard(f.sql, game(25565));
       f.share(TWO);
       expect((await call(f, here, "bot")).error!.message).toContain("Only a person");
@@ -7016,7 +7018,7 @@ describe("one exact thing on a machine", () => {
     describe("beside other things", () => {
       const state = (f: Fixture, who: string) =>
         (readState(f.sql, loadGraph(f.sql), who as never, Date.now()).looks ?? []).map(
-          ({ caller, from }) => `${caller} from ${from}`,
+          ({ caller, from }) => `${caller} from ${from ?? "nowhere"}`,
         );
       const sentOps = (f: Fixture) =>
         (f.sites.sent as { type: string }[]).filter(({ type }) => type === "op").length;
@@ -7135,7 +7137,7 @@ describe("one exact thing on a machine", () => {
       scenario("who reads about it", async (f) => {
         ready(f);
         await open(f);
-        expect(["owner", "jo", "kim", "bot"].map((who) => `${who}: ${state(f, who)}`)).toEqual([
+        expect(["owner", "jo", "kim", "bot"].map((who) => `${who}: ${state(f, who).join()}`)).toEqual([
           "owner: kim from 203.0.113.7",
           "jo: kim from 203.0.113.7",
           "kim: kim from 203.0.113.7",

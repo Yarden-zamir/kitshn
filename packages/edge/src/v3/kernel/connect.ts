@@ -2161,8 +2161,9 @@ export class ConnectBridge {
     const doors = speaksDoors(attachment.protocol ?? "") ? openLooks(sql, now).filter(isDoor) : [];
     /** The addresses that this port is open for on approvals. The machine closes each one by its own clock too. */
     const approvedDoors = (cardId: CardId, at: number) => {
-      const workload = capabilityConfig(graph.cards.get(cardId)!, "workload");
-      const named = { port: Number(workload?.["port"]), protocol: String(workload?.["protocol"]) };
+      const { port, protocol } = capabilityConfig(graph.cards.get(cardId)!, "workload") ?? {};
+      // The page named no other port, and a card without one asks nobody.
+      if (typeof port !== "number" || typeof protocol !== "string") return [];
       return doors.flatMap(({ id, caller, cardId: of, from, until }) => {
         const leaf = graph.members.get(caller);
         return of === cardId && leaf?.kind === "leaf" && at < until && this.holds(id, at)
@@ -2174,7 +2175,7 @@ export class ConnectBridge {
                 cardId,
                 placeId,
                 level: "use" as const,
-                op: doorOp(named, from),
+                op: doorOp({ port, protocol }, from),
                 endsAt: until,
                 source: "wire" as const,
                 externalId: leaf.externalId,
@@ -3023,7 +3024,8 @@ export class ConnectBridge {
       throw new PluginError("invalid", "Name the IP address in ip.");
     if (member?.kind !== "leaf" || member.verifier !== "person")
       throw new PluginError("refused", "Only a person opens a port for an address.");
-    if (typeof capabilityConfig(card, "workload")?.["port"] !== "number")
+    const { port, protocol } = capabilityConfig(card, "workload") ?? {};
+    if (typeof port !== "number" || typeof protocol !== "string")
       throw new PluginError("refused", `${cardTitle(card)} names no port yet. Deploy it once more.`);
     if (!speaksDoors(this.socketOf(placeId)?.attachment.protocol ?? ""))
       throw new PluginError(
