@@ -36,7 +36,7 @@ export function sshKeySays(
   const login = purpose === "ssh-auth";
   const both = [
     decides(`The key: "${shownName(utf8(key.comment)) || "no name"}", as its owner named it.`),
-    line.details(`Its fingerprint: ${key.fingerprint}`),
+    line.detail(`Its fingerprint: ${key.fingerprint}`),
     decides(`It stays on ${machine}. ${who} gets single signatures, and never the key.`),
   ];
   return login

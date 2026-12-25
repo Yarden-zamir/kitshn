@@ -1067,7 +1067,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     arity: 0,
     passthrough: true,
     usage: [
-      "ssh-agent --target <machine> [--socket <path>] [--ask-timeout <s>] [--env] [-- <command...>]",
+      "ssh-agent --target <machine> [--for login|sign] [--key <fingerprint>] [--socket <path>] [--ask-timeout <s>] [--env] [-- <command...>]",
       "ssh-agent init [--data <dir>] [--comment <label>] [--force]",
       "ssh-agent list [--target <machine> | --data <dir>] [--json]",
     ],
@@ -1090,6 +1090,20 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         value: "s",
         completes: { like: ["120", "600"] },
         about: "how long a signature waits for its Ask (default 120)",
+      },
+      {
+        name: "for",
+        only: [""],
+        value: "login|sign",
+        completes: { like: ["login", "sign"] },
+        about: "with several approvals: what the key is for, if the command does not show it",
+      },
+      {
+        name: "key",
+        only: [""],
+        value: "fingerprint",
+        completes: { like: ["SHA256:"] },
+        about: "with several approvals: which key, if the machine offers several",
       },
       { name: "env", only: [""], about: "print SSH_AUTH_SOCK for a shell", not: ["--"] },
       {

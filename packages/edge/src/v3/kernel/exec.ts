@@ -762,7 +762,9 @@ function planOf(
     if (plugins.exec === undefined) throw noMachines(name);
     return plugins.exec;
   };
-  if (!isExecOpName(name) || name === "action.run") throw new OpFailure("not-found", `No op ${name}.`);
+  // The key has a plan of its own (`sshKeyPlan`).
+  if (!isExecOpName(name) || name === "action.run" || name === "exec.ssh_key")
+    throw new OpFailure("not-found", `No op ${name}.`);
   const op = name;
   const def = execOps[op];
   const textOf = (

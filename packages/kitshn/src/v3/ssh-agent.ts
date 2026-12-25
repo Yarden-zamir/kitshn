@@ -5,7 +5,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { hostname, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import {
@@ -32,7 +32,17 @@ import {
 import { managedKeyPath, writeManagedKey } from "../ssh-key.ts";
 import { askLink, type CallOptions } from "./client.ts";
 import { EXIT, dataOf, isRecord, usage, type CliIo } from "./common.ts";
-import { exitOf, listen, machineOf, pollAsk, type Place, type Remote } from "./remote.ts";
+import {
+  clockTime,
+  exitOf,
+  listen,
+  machineOf,
+  pollAsk,
+  readApproved,
+  type Place,
+  type Remote,
+} from "./remote.ts";
+import { EACH_ASKS } from "@kitshn/core/client";
 
 export const SSH_AGENT_OPTIONS = {
   server: { type: "string" },
@@ -41,6 +51,8 @@ export const SSH_AGENT_OPTIONS = {
   target: { type: "string" },
   socket: { type: "string" },
   "ask-timeout": { type: "string" },
+  for: { type: "string" },
+  key: { type: "string" },
   env: { type: "boolean" },
   data: { type: "string" },
   comment: { type: "string" },
@@ -118,7 +130,54 @@ export async function sshAgentCommand(
     askTimeoutMs: Math.round(seconds * 1000),
     env: values.env ?? false,
     command: tail,
+    purpose: purposeOf(values.for, tail),
+    key: values.key ?? null,
   });
+}
+
+type Purpose = "ssh-auth" | "sshsig";
+const LOGINS = new Set(["ssh", "scp", "sftp", "rsync", "mosh"]);
+
+/** What the key is for: as `--for` says, or as the command shows. Null: nobody can tell. */
+export function purposeOf(named: string | undefined, command: readonly string[]): Purpose | null {
+  if (named !== undefined)
+    return named === "login" ? "ssh-auth" : named === "sign" ? "sshsig" : usage("--for takes login or sign.");
+  const [program = "", ...args] = command;
+  const name = basename(program);
+  if (LOGINS.has(name)) return "ssh-auth";
+  if (name !== "git") return null;
+  const verb = args.find((arg) => /^(commit|tag|merge|rebase|push|pull|fetch|clone|ls-remote)$/.test(arg));
+  if (verb === undefined) return null;
+  // A signed push or a pull that signs its merge needs both, so only the caller can say it.
+  return /^(commit|tag|merge|rebase)$/.test(verb) ? "sshsig" : "ssh-auth";
+}
+
+/**
+ * With several approvals, kitshn asks before SSH starts, because the other side waits only a moment. Answers the one key
+ * that they opened, or null for anybody who signs without them: then each signature goes its own way, as ever.
+ */
+async function approvedKey(remote: Remote, machine: Place, { purpose, key }: ServeOptions) {
+  const { client, io } = remote;
+  const input = {
+    cardId: machine.placeId,
+    purpose: purpose ?? "ssh-auth",
+    ...(key === null ? {} : { fingerprint: key }),
+  };
+  const first = await client.call("exec.ssh_key", input, { noAsk: true });
+  const several = !first.ok && "error" in first && first.error.message === EACH_ASKS;
+  const open = first.ok && isRecord(first.data) && first.data["endsAt"] !== undefined;
+  if (!several && !open) return null;
+  if (purpose === null)
+    return usage(
+      "This key needs approvals, and they are for one thing. Say which with --for login (ssh, git push) or --for sign (git commit -S).",
+    );
+  const data = open ? first.data : await readApproved(remote, "exec.ssh_key", input);
+  if (!isRecord(data) || typeof data["keyBlob"] !== "string") return fail("exec.ssh_key answered no key.");
+  const keyBlob = bytesOfBase64(data["keyBlob"]);
+  const comment = typeof data["comment"] === "string" ? data["comment"] : "";
+  if (typeof data["endsAt"] === "number")
+    io.err(`kitshn: ${machine.name} signs until ${clockTime(data["endsAt"])}, as approved.`);
+  return { keyBlob, comment, fingerprint: await fingerprintOf(keyBlob) } satisfies Listed;
 }
 
 // ── init and list ───────────────────────────────────────────────────────────
@@ -280,11 +339,15 @@ async function reply(
   message: Uint8Array,
   askTimeoutMs: number,
   signal: AbortSignal,
+  /** The one key that several people approved. */
+  approved: Listed | null,
 ) {
   try {
     const request = parseRequest(message);
     if (request.type === "identities")
-      return identitiesAnswer(await remoteKeys(remote, machine, askTimeoutMs, signal));
+      return identitiesAnswer(
+        approved ? [approved] : await remoteKeys(remote, machine, askTimeoutMs, signal),
+      );
     if (request.type === "sign")
       return signResponse(await remoteSign(remote, machine, request, askTimeoutMs, signal));
     // Adding, removing, locking and every extension stay refused: the keys live on the target machine.
@@ -375,6 +438,9 @@ interface ServeOptions {
   readonly askTimeoutMs: number;
   readonly env: boolean;
   readonly command: readonly string[];
+  readonly purpose: Purpose | null;
+  /** The fingerprint of the key, for a machine that offers several. */
+  readonly key: string | null;
 }
 
 async function serve(remote: Remote, target: string, options: ServeOptions): Promise<number> {
@@ -386,6 +452,7 @@ async function serve(remote: Remote, target: string, options: ServeOptions): Pro
   const machine = await machineOf(remote.client, target);
   if (!machine.connected)
     io.err(`kitshn: ${machine.name} is offline now: each signature fails until it is back.`);
+  const approved = await approvedKey(remote, machine, options);
   const temp = options.socket === null ? mkdtempSync(join(tmpdir(), `${SSH_AGENT_SOCKET_PREFIX}-`)) : null;
   const path = temp === null ? options.socket! : join(temp, "agent.sock");
   const sockets = new Set<Socket>();
@@ -402,7 +469,8 @@ async function serve(remote: Remote, target: string, options: ServeOptions): Pro
       serveClient(
         socket,
         serverAbort.signal,
-        (message, clientSignal) => reply(remote, machine, message, options.askTimeoutMs, clientSignal),
+        (message, clientSignal) =>
+          reply(remote, machine, message, options.askTimeoutMs, clientSignal, approved),
         io.err,
       );
     });
