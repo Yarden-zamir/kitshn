@@ -47,6 +47,30 @@ if (typeof Element !== "undefined")
     Element.prototype[name] = answers as never;
   }
 
+// A browser sends `hashchange` for a link and for Back, and never for `pushState` or `replaceState`. happy-dom sends it for
+// all of them, and a moment later: on a busy computer it came after the next step of a test, and closed what that opened.
+if (typeof window !== "undefined") {
+  const quiet: string[] = [];
+  for (const name of ["pushState", "replaceState"] as const) {
+    const write = window.history[name].bind(window.history);
+    window.history[name] = (...args) => {
+      const before = window.location.hash;
+      write(...args);
+      if (window.location.hash !== before) quiet.push(window.location.href);
+    };
+  }
+  window.addEventListener(
+    "hashchange",
+    (event) => {
+      const at = quiet.indexOf(event.newURL);
+      if (at === -1) return;
+      quiet.splice(at, 1);
+      event.stopImmediatePropagation();
+    },
+    true,
+  );
+}
+
 // `bun test --parallel=4` shares the CPU across four workers, so the first map render can take over 1 s on a busy CI
 // runner. The library's default `asyncUtilTimeout` (1 s) then fails `findBy*` and `waitFor` that would pass a moment
 // later. A passing assertion still resolves as soon as it holds; only the deadline moves. The per-test `--timeout` in
