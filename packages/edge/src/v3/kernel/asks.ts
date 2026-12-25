@@ -1605,7 +1605,7 @@ export function proposedEffects(
     lines.push(...moveLines(move, showValue(placeTitle(graph, move.toPlaceId))));
   } else if (spec.deploy) {
     add("Give the deployer permanent control of the new card.");
-  } else if (spec.run)
+  } else if (spec.run && !spec.command)
     lines.push(line.final("Start a detached Job immediately. Approval cannot undo its effects."));
   if (wireChange) {
     const wire = requestedWireEffects(graph, wireChange);

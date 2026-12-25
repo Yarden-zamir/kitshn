@@ -116,8 +116,7 @@ export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknow
         scope +
         (answer.requestRecovery === "unavailable" ? ASK_RECOVERY_LIMIT + "\n" : "") +
         (answer.startsItself
-          ? "It starts by itself after the last approval. Do not send it again.\n" +
-            `See how it goes: kitshn asks wait ${answer.askId}`
+          ? "It starts by itself after the last approval. Do not send it again."
           : "Check the decision before repeating the call. Approval can start a Job."),
       answer.askId,
     );

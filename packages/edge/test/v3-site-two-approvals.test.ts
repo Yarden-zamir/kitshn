@@ -547,6 +547,8 @@ async function fixture(state: DurableObjectState) {
     },
     /** kim owns kitshn instead of the owner. */
     dropOwner: () => putWire(sql, { ...plain, id: "admin", targetId: KITSHN_ROOM_ID, who: "kim" }),
+    cameOnline: (placeId: string) =>
+      (map as unknown as { machineCameOnline(placeId: string): void }).machineCameOnline(placeId),
     pause: (on: boolean) => putMeta(sql, PAUSE_MODE_KEY, on ? "pause" : "off"),
     op,
     view,
@@ -1987,6 +1989,13 @@ describe("a detached command that waits for its machine", () => {
       expect([f.requests(), open()]).toEqual([["consumed"], 0]);
       expect(f.sql.exec("SELECT caller FROM jobs").toArray()).toEqual([{ caller: who }]);
     });
+
+  scenario("starts as soon as its machine connects again", async (f) => {
+    const { started } = await waiting(f);
+    f.sites.offline = false;
+    f.cameOnline("box");
+    await expect.poll(started).toBe(1);
+  });
 
   const ends: Record<string, (f: Fixture, askId: string) => Promise<unknown>> = {
     "signed out": (f) => f.identity("kim", "logout", {}),

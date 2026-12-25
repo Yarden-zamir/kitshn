@@ -353,14 +353,18 @@ function Review(props: RequestPromptProps) {
                       Open the run
                     </a>
                   )}
-                  {props.onMap && request.ran && !request.target.startsWith("room:") && (
-                    <a
-                      className="btn"
-                      href={"/#activity/" + encodeURIComponent(request.target.replace(/^card:/, ""))}
-                    >
-                      Open Jobs
-                    </a>
-                  )}
+                  {props.onMap &&
+                    request.ran &&
+                    request.ran !== "starts" &&
+                    !request.why &&
+                    !request.target.startsWith("room:") && (
+                      <a
+                        className="btn"
+                        href={"/#activity/" + encodeURIComponent(request.target.replace(/^card:/, ""))}
+                      >
+                        Open Jobs
+                      </a>
+                    )}
                   {leave}
                 </>
               ),

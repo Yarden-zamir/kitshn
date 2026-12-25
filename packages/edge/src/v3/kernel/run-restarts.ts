@@ -78,6 +78,16 @@ export const restartOf = (sql: SqlStorage, request: string): Restart | undefined
 
 export const nextRestart = (sql: SqlStorage): number | null => next(sql)?.due ?? null;
 
+/** A machine is back, so commands that wait for one start now. false: none waits. */
+export const hastenCommands = (sql: SqlStorage, now: number): boolean =>
+  sql.exec(
+    `UPDATE run_restarts SET restart=json_set(restart,'$.due',?)
+      WHERE due>? AND json_extract(run,'$.op') IS NOT NULL AND json_extract(restart,'$.until')>?`,
+    now,
+    now,
+    now,
+  ).rowsWritten > 0;
+
 /** The call may still come: nobody used, replaced or withdrew the approval. */
 export const awaitsCall = (ask: store.Ask, spec: AskSpec, now: number) =>
   ask.state === "approved" &&
@@ -162,7 +172,7 @@ export async function runRestarts(
     if (over && "op" in call)
       after = {
         ...settled,
-        why: `${current.why ?? ""} kitshn tried for an hour. Send it again to start it.`.trim(),
+        why: `kitshn tried for an hour. Send it again to start it.`.trim(),
       };
     else if (isPausedNow) after = { ...withoutRuns(current), why: "kitshn is paused." };
     else if (run === null) after = { ...settled, why: "This kitshn has no GitHub App." };

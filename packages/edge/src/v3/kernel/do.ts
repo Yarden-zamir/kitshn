@@ -415,6 +415,7 @@ import {
 import { newerRequest } from "./first-deploy.ts";
 import {
   awaitsCall,
+  hastenCommands,
   nextRestart,
   NotStarted,
   restartOf,
@@ -3062,7 +3063,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (result.ok || ("error" in result && result.error.unconfirmed)) return true;
       if ("askId" in result)
         throw new NotStarted("Something changed, so a new request waits for approval.", true);
-      throw new NotStarted(result.error.message);
+      throw new NotStarted(
+        result.error.code === "offline"
+          ? "Its machine is offline. It starts when the machine is back, for up to an hour."
+          : result.error.message,
+      );
     };
     return {
       read: async () => ({ attempt: 0, ended: true, succeeded: false, conclusion: null }),
@@ -4952,6 +4957,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * of at their next retry. No other site wakes.
    */
   private machineCameOnline(placeId: CardId): void {
+    if (hastenCommands(this.ctx.storage.sql, Date.now())) this.restartRuns();
     // The `wake` Actions of the machine's cards run each time it connects again.
     this.ctx.waitUntil(
       runTriggers(this.scheduleDeps(), placeId, "wake", Date.now()).catch((error: unknown) => {
