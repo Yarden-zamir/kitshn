@@ -102,7 +102,8 @@ export function standingPage(
   const ends = line.detail(
     "It stops running by itself with End, with a change of it, with a Pause, or when the one who set it up or somebody who approved it loses the access that it rests on. A run that goes on then ends by itself, or with Stop under Jobs.",
   );
-  const shared = { fields: [], restartsRun: true } as const;
+  // The lines name the machine. This only keeps the page from promising that somebody can undo it.
+  const shared = { fields: [], restartsRun: true, found: { lost: "What a run does stays done." } } as const;
   if (one === null)
     return {
       ...shared,

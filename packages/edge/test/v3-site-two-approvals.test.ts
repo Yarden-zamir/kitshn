@@ -8677,6 +8677,7 @@ describe("an Action that runs by itself on the approvals of several people", () 
     ]);
     expect(of("final")).toEqual([expect.stringContaining("bot could copy the key of box")]);
     expect(of("detail").join()).toContain("with a Pause");
+    expect(decision!.undo).toEqual({ lost: "What a run does stays done." });
     expect(command).toMatchObject({ argv: ["restic", "backup"], schedule: "0 3 * * *", service: true });
   });
 

@@ -632,6 +632,8 @@ it("says what can differ at each run before what cannot be undone, and when it r
     />,
   );
   const text = container.textContent!;
+  expect(text).toContain("until it ends");
+  expect(screen.queryByRole("button", { name: "Approve once" })).toBeNull();
   const order = [
     'Let "Nightly backup" run by itself',
     "every day at 03:00 UTC",

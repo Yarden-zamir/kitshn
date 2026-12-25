@@ -138,6 +138,8 @@ export interface Page {
   readonly inputs: Inputs;
   readonly command?: (names: AskNames) => ShownCommand;
   readonly headline?: string;
+  /** Takes the place of what the operation itself found. */
+  readonly found?: Found;
   /**
    * No part of the app itself: the start writes its addresses there, and would end the approvals that it runs on. What
    * the page reads of it counts until the start (`askNames`).
