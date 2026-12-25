@@ -301,7 +301,7 @@ test("an unrelated Wire survives review while changed effects stale exact retry"
   operation.spec = { ...operation.spec, effects: ["Read revision 2"] };
   expect(alice.start(call)).toMatchObject({ id, state: "stale" });
 });
-test("answer step-up belongs to the answering login, survives origin rotation and cannot verify the caller", async ({
+test("answer step-up belongs to the answering login and cannot verify the caller, whose renewed login goes on", async ({
   s,
   state,
   start,
@@ -328,22 +328,41 @@ test("answer step-up belongs to the answering login, survives origin rotation an
   expect(refusal(() => other.answer(action))).toBe("verify-first");
   expect(bob.answer(action)).toBe(true);
   const caller = response(alice, id, "verify");
-  alice.issueProof(caller, "access");
+  const challenge = alice.issueProof(caller, "access");
   const next = await s.authenticate(await token("alice"), alice.handle!);
   const replacement = api("alice", next.session.id);
   expect(replacement.start(call)).toMatchObject({ state: "pending", id });
-  expect(count("verification_challenges")).toBe(0);
   expect(count("request_answers")).toBe(1);
-  expect(() => replacement.issueProof(caller, "access")).toThrow();
-  const fresh = response(replacement, id, "verify");
-  expect(fresh.nonce).not.toEqual(caller.nonce);
-  const challenge = replacement.issueProof(fresh, "access");
-  await replacement.submitProof(fresh, challenge.nonce, {
+  expect(response(replacement, id, "verify")).toEqual(caller);
+  await replacement.submitProof(caller, challenge.nonce, {
     method: "access",
     token: await token("alice", "step"),
   });
   expect(replacement.start(call).state).toBe("consumed");
   expect(count("dispatch")).toBe(1);
+});
+test("an approval with a passkey counts after the login of its approver was renewed", async ({
+  s,
+  state,
+  start,
+  login,
+  token,
+  response,
+}) => {
+  state.wires = [
+    grant("caller", "alice", approval("bob"), approval("carol")),
+    grant("approver", "bob", verify),
+    grant("other", "carol"),
+  ];
+  const { id } = start();
+  const bob = await login("bob");
+  const action = response(bob, id, "approve");
+  const requirement = bob.answerRequirements(action)![0]!.id;
+  const { nonce } = bob.issueProof(action, "access", requirement);
+  await bob.submitProof(action, nonce, { method: "access", token: await token("bob", "step") }, requirement);
+  expect(bob.answer(action)).toBe(true);
+  await s.authenticate(await token("bob"), bob.handle!);
+  expect(start()).toMatchObject({ id, state: "pending" });
 });
 test("one-use WebAuthn proof rolls back with the intent, then disappears at commit", async ({
   s,

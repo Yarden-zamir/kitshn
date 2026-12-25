@@ -571,7 +571,11 @@ When a signature asks for approval, the agent prints the `/ask` link and a short
 
 ## Reach your cards from local tools: `kitshn mesh`
 
-On a joined machine, the loopback mesh lets a browser, `curl` or a script reach the cards that the machine has Wires to, with no login. For a card on another machine, the daemon adds the machine's token. A card on this same machine gets the request straight on its local port or socket, with no token and no Cloudflare.
+On a joined machine, the loopback mesh lets a browser, `curl` or a script reach the cards that the machine has Wires to, with no login. For a card on another machine and for a Site at Cloudflare, the daemon adds the machine's token. A card on this same machine gets the request straight on its local port or socket, with no token and no Cloudflare.
+
+A card is there only while the machine itself holds `view`, `use` or `control` on it. A Wire that gives single operations, or that asks for a passkey or an approval, opens no address. When the Wire ends, and during a Pause, the address closes at once and open connections end. A Site at Cloudflare appears a moment after its first deploy, once its address works. A Worker of your own (`cf-worker`) is not on the mesh.
+
+To read and write the data of a Site from a script, see [Call a Site from a script on a machine](active-sites.md#call-a-site-from-a-script-on-a-machine).
 
 Use `kitshn mesh --socket <path>` to select a daemon. The command reads its socket and rejects `--config`. The mesh is on by default, on port 4783. On a machine shared by several OS users, any of them can use the machine's access through the local port. To turn it off, or to move it, set `KITSHN_MESH_PORT` in the daemon's service environment:
 

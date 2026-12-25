@@ -108,14 +108,16 @@ test("rotation rolls back with the parent, retires the previous digest only on t
   expect(pending(restart(), attempt, nonce, "access").login.member).toBe("a");
   let rotations = 0;
   const rotate = () =>
-    s.authenticate(next, client.handle!, (_old, session) => {
+    s.authenticate(next, client.handle!, (session) => {
       rotations++;
       issue(s, { ...attempt, session: session.id, attempt: "replacement" }, "access");
     });
   const rotated = await Promise.all([rotate(), rotate()]);
   expect(rotations).toBe(1);
   expect(rotated[0].session.id).toBe(rotated[1].session.id);
-  expect(() => pending(restart(), attempt, nonce, "access")).toThrow();
+  // What it began goes on, and the old assertion does not come back.
+  expect(rotated[0].session.id).toBe(client.session.id);
+  expect(pending(restart(), attempt, nonce, "access").login.member).toBe("a");
   await expect(s.authenticate(login, client.handle!)).rejects.toThrow();
   expect(s.live(other.session.id).member).toBe("a");
   await s.signOut(login);
@@ -377,14 +379,14 @@ test("unchanged authentication writes nothing and rotation and cleanup stay boun
   );
   await tracked.authenticate(login, client.handle!);
   expect(measured.cost().rowsWritten).toBe(0);
-  await tracked.authenticate(await token(), client.handle!, (_, session) => {
+  await tracked.authenticate(await token(), client.handle!, (session) => {
     issue(tracked, { ...attempt, session: session.id }, "access");
   });
   const rotation = measured.cost().rowsWritten;
   time.now += 3600000;
   tracked.sweep();
   const cleanup = measured.cost().rowsWritten - rotation;
-  expect(rotation).toBeLessThanOrEqual(10);
+  expect(rotation).toBeLessThanOrEqual(11);
   expect(cleanup).toBeLessThanOrEqual(3);
   expect(tracked.nextExpiry()).toBeNull();
 });

@@ -4,6 +4,7 @@ import { Suspense, lazy } from "react";
 import { createRoot } from "react-dom/client";
 import { PlanBoundary } from "./lib/PlanBoundary.tsx";
 import { AskApp } from "./ask/AskApp.tsx";
+import { animatePresses } from "./lib/press.ts";
 import { httpSource, type AskSource } from "./ask/source.ts";
 import { OpenPrompt } from "./primitives/OpenPrompt.tsx";
 import { ReloadPrompt } from "./primitives/ReloadPrompt.tsx";
@@ -13,6 +14,7 @@ import "./ask/ask.css";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("ask.html has no #root");
+animatePresses();
 
 const demo = new URLSearchParams(window.location.search).get("demo") === "1";
 // The Worker validates the id; the page only needs the path segment.

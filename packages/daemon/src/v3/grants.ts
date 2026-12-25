@@ -20,7 +20,7 @@ import {
 import { createHash } from "node:crypto";
 import { type AttestPayload, attestedExternalId, attestedGroupName } from "@kitshn/core/attest";
 import { type JWTPayload, type JWTVerifyGetKey, createRemoteJWKSet, jwtVerify } from "jose";
-import { doorOp, type CardAccess, type Checked, type PlaceClient } from "./protocol.ts";
+import type { CardAccess, Checked, PlaceClient } from "./protocol.ts";
 
 /** One concrete slot op: `accounts.use.<slotId>`, never the `accounts.use.*` pattern of a Wire. */
 export const ACCOUNT_USE_OP = new RegExp(`^accounts\\.use\\.${ACCOUNT_SLOT_ID.source.slice(1, -1)}$`);
@@ -136,8 +136,8 @@ export class GrantTable {
     };
   }
 
-  /** Until when approvals open the port of this card for a person at one IP address (`doorOp`), or null. */
-  doorEndsAt(cardId: CardId, externalId: string, ip: string): number | null {
+  /** Until when approvals give this person this op on the card, such as a port for one IP address (`doorOp`), or null. */
+  approvedUntil(cardId: CardId, externalId: string, op: string): number | null {
     const clients = this.#clients.get(cardId);
     const now = this.policyTime();
     if (!clients || clients.paused || !(now < this.validUntil)) return null;
@@ -145,7 +145,7 @@ export class GrantTable {
       each.source === "wire" &&
       each.cardId === cardId &&
       each.externalId === externalId &&
-      each.op === doorOp(ip) &&
+      each.op === op &&
       each.endsAt !== null &&
       now < each.endsAt
         ? [each.endsAt]

@@ -1,13 +1,18 @@
-import { describe, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { EVERYONE_MEMBER_ID, type MemberId } from "@kitshn/core/client";
 import {
+  checkScript,
+  machineConfig,
   testConfig,
   scenarios,
   checkSite,
   checkDiskQuotas,
   checkCompoundIndexes,
 } from "../../../edge/test/site-conformance.ts";
-import { MachineSiteBackend, serveActive } from "./plugins/site-active.ts";
+import { AccessTable, GrantTable } from "./grants.ts";
+import { ReachTable } from "./link.ts";
+import { serveMesh } from "./mesh.ts";
+import { MachineSiteBackend, serveActive, visitOf } from "./plugins/site-active.ts";
 import { C, tempFolder } from "./testkit.ts";
 
 describe("Bun Active Site", () => {
@@ -60,5 +65,158 @@ describe("Bun Active Site", () => {
     } finally {
       backend.close();
     }
+  });
+});
+
+describe("a Site at Cloudflare on the loopback mesh", () => {
+  /** The mesh of this machine in front of the routes of a Site. Access stands between them, and only checks the token. */
+  async function siteOnMesh(slow = 0) {
+    const cardId = C("board");
+    const backend = new MachineSiteBackend(tempFolder(), cardId);
+    const reach = new ReachTable(() => true);
+    const site = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(request) {
+        const { headers } = request;
+        if (
+          headers.get("cf-access-client-id") !== "box.access" ||
+          headers.get("cf-access-client-secret") !== "s"
+        )
+          return new Response("no login", { status: 403 });
+        await Bun.sleep(slow);
+        return serveActive(
+          request,
+          {
+            kind: "site",
+            config: machineConfig,
+            cardId,
+            paused: false,
+            everyoneLevel: null,
+            everyoneUses: false,
+            logins: { plain: false, passkey: false },
+            caller: {
+              signedIn: true,
+              principalId: "box" as MemberId,
+              leafId: "box" as MemberId,
+              name: "box",
+              kind: "place",
+              sets: [],
+              level: "use",
+              passkeyLevel: "use",
+              passkey: false,
+            },
+          },
+          backend,
+        );
+      },
+    });
+    // As the Worker sends it (`EDGE_SITE`): no machine is behind this peer.
+    reach.replace([
+      {
+        cardId,
+        machineId: "@edge",
+        address: `127.0.0.1:${site.port}`,
+        capabilities: ["workload"],
+        level: "use",
+      },
+    ]);
+    const mesh = await serveMesh(0, {
+      reach,
+      token: () => ({ clientId: "box.access", clientSecret: "s" }),
+      log: () => {},
+      scheme: "http",
+      silentMs: 20,
+      // What the daemon says of a name with no session host.
+      through: async () => "unsure",
+    });
+    onTestFinished(async () => {
+      mesh.stop();
+      await site.stop(true);
+      backend.close();
+    });
+    return { origin: `http://board.kitshn.localhost:${mesh.port}`, port: mesh.port, reach };
+  }
+  /** Not every system resolves `*.localhost`, so the call goes to the port with the name as its Host. */
+  const sender =
+    ({ port, origin }: Awaited<ReturnType<typeof siteOnMesh>>) =>
+    (path: string, init: RequestInit = {}) =>
+      fetch(`http://127.0.0.1:${port}${path}`, {
+        ...init,
+        headers: { ...Object.fromEntries(new Headers(init.headers)), host: new URL(origin).host },
+      });
+
+  it("takes everything that a script on the machine reads and writes", async () => {
+    const mesh = await siteOnMesh();
+    await checkScript("box", mesh.origin, sender(mesh));
+  });
+
+  it("reports the visitor on a private Site served by the calling machine", async () => {
+    const cardId = C("board");
+    const grants = new GrantTable();
+    grants.replace(
+      [
+        {
+          cardId,
+          public: false,
+          rows: [
+            {
+              leafId: "box" as MemberId,
+              verifier: "place",
+              externalId: "box",
+              level: "use",
+              needsPasskey: false,
+            },
+          ],
+          activeSite: { config: machineConfig, everyoneLevel: null, paused: false },
+        },
+      ],
+      "local",
+      [{ placeId: C("box"), clientId: "box.access" }],
+    );
+    const backend = new MachineSiteBackend(tempFolder(), cardId);
+    const path = tempFolder() + "/site.sock";
+    const local = Bun.serve({
+      unix: path,
+      async fetch(request) {
+        const found = await visitOf(grants, new AccessTable(), cardId, machineConfig, request);
+        if (!found) return new Response("No active Site", { status: 404 });
+        return serveActive(request, found.visit, backend);
+      },
+    });
+    const reach = new ReachTable(() => true);
+    reach.replace([{ cardId, machineId: "box", address: "board.example.com", level: "use", local: true }]);
+    const mesh = await serveMesh(0, {
+      reach,
+      token: () => ({ clientId: "box.access", clientSecret: "s" }),
+      log: () => {},
+      localTargets: () => ({ kind: "unix", path }),
+    });
+    onTestFinished(async () => {
+      mesh.stop();
+      await local.stop(true);
+      backend.close();
+    });
+    const origin = "http://board.kitshn.localhost:" + mesh.port;
+    const me = await sender({ port: mesh.port, origin, reach })("/_kitshn/me");
+    expect(await me.json()).toMatchObject({ signedIn: false, kind: "everyone", level: null });
+  });
+
+  it("forwards a script upload with the length supplied by the HTTP client", async () => {
+    const mesh = await siteOnMesh();
+    const response = await sender(mesh)("/_kitshn/uploads?filename=report.txt", {
+      method: "POST",
+      headers: { origin: mesh.origin, "x-kitshn-requested": "1", "content-type": "text/plain" },
+      body: "hello",
+    });
+    expect([response.status, await response.text()]).toEqual([201, expect.any(String)]);
+  });
+
+  it("waits for a slow answer, and refuses the next request once the share ended", async () => {
+    const mesh = await siteOnMesh(300);
+    const send = sender(mesh);
+    expect((await send("/_kitshn/me")).status).toBe(200);
+    mesh.reach.replace([]);
+    expect((await send("/_kitshn/me")).status).toBe(403);
   });
 });

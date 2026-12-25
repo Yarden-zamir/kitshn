@@ -421,3 +421,33 @@ kitshn.kv("status").subscribe(({ value }) => {
 - A row that a secret writes has no author (`createdBy: null`).
 - A cron is a 5-field schedule in UTC. Each run calls its hook with `{ cron, scheduledAt, payload }`.
 - `notify` reaches only the Members in `recipients`, by Member id. A page names only the title, the body and a path of the site.
+
+## Call a Site from a script on a machine
+
+A script on a joined machine reads and writes a Site through [the loopback mesh](remote.md#reach-your-cards-from-local-tools-kitshn-mesh). It holds no token. This works for a Site at Cloudflare and for a Site on another machine. It does not work for a private Site **on the same machine**: that request goes straight to the Site without a token, so the Site sees nobody.
+
+1. Give the machine a Wire on the Site: `view` to read, `use` to write. A Wire that needs a passkey or an approval opens nothing here.
+2. Run `kitshn mesh` on that machine for the address, such as `http://board.kitshn.localhost:4783`.
+3. Call the routes below `/_kitshn/`. Each write needs two headers: `X-Kitshn-Requested: 1`, and `Origin` with exactly the address that you call.
+
+```sh
+site=http://board.kitshn.localhost:4783
+write=(-H "Origin: $site" -H "X-Kitshn-Requested: 1")
+json=("${write[@]}" -H "Content-Type: application/json")
+
+curl -fsS "$site/_kitshn/me"                       # who the Site sees, and its level
+curl -fsS "$site/_kitshn/data/notes?limit=50"
+curl -fsS "${json[@]}" -d '{"title":"Backup done"}' "$site/_kitshn/data/notes"
+
+# Change a row only if nobody else did: 409 means that it changed since you read it.
+# <revision> is the "revision" of the row, such as r0123….
+curl -fsS "${json[@]}" -X PATCH -H 'If-Match: "<revision>"' -d '{"done":true}' "$site/_kitshn/data/notes/<id>"
+
+# An upload needs the current daemon on this machine. With an older one the Site answers 411.
+curl -fsS "${write[@]}" -H "Content-Type: text/plain" --data-binary @report.txt "$site/_kitshn/uploads?filename=report.txt"
+```
+
+- **The Site sees the machine.** `/_kitshn/me` says `kind: "place"`, and rows of the script have the machine as `createdBy`. So `author` rules, `:me` and personal keys belong to the machine, not to you. If the machine is in the identity of a person, they are the ones of that person.
+- **Every program of that OS user can do the same.** Give the machine only the level that the script needs.
+- **A Site that everybody can open** without a login does not learn which machine calls. There a script can do only what everybody can. Use an [inbound webhook with a secret](site-examples.md#5-live-tracker-with-inbound-webhooks-crons-and-notifications), or take the public Wire away.
+- **A token Member** opens no page and no data of a Site at Cloudflare, only an inbound webhook with `auth: "wire"`.

@@ -1120,10 +1120,8 @@ describe("the session endpoint", () => {
   });
 
   it("ends a stream whose port fails with exit, its error and close, and keeps the Session", async () => {
-    const free = createServer();
-    await new Promise<void>((resolve) => free.listen(0, "127.0.0.1", resolve));
-    const port = (free.address() as { port: number }).port;
-    await new Promise((resolve) => free.close(resolve));
+    // Nobody gets this port by chance. One that was free a moment ago can go to another test.
+    const port = 1;
     const session = endpoint(() => ({ jobId: J("refused"), spec: { kind: "forward", ports: [port] } }));
     const c = await client(session.port);
     await c.ready();

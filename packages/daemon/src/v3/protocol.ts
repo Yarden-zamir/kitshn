@@ -150,8 +150,11 @@ export const speaksExactInput = (protocol: string) => atLeast(protocol, 4, 21);
 export const speaksDoors = (protocol: string) => atLeast(protocol, 4, 22);
 /** Whether a daemon keeps the approvals of a local port, and drops it at their end (4.23 or later). */
 export const speaksApprovedPorts = (protocol: string) => atLeast(protocol, 4, 23);
-/** The `op` of a client grant that opens the port of its card for this IP address, and for no other. */
-export const doorOp = (ip: string) => `ports.open_door:${ip}`;
+/** The `op` of a client grant that opens exactly this port of its card for this IP address. */
+export const doorOp = (
+  { port, protocol }: { readonly port: number; readonly protocol: string },
+  ip: string,
+) => `ports.open_door:${protocol}/${port}:${ip}`;
 
 /** How a machine refuses an op of an app while another one works on it. An older daemon says the same words. */
 export const CARD_BUSY = "is in progress; try again when it ends.";

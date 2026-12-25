@@ -230,6 +230,63 @@ export async function checkTable(socket: WebSocket) {
   }
 }
 
+export const machineConfig = {
+  kv: true,
+  live: true,
+  uploads: { enabled: true },
+  collections: { notes: { rules: { update: "author", delete: "author" } } },
+  queries: { mine: { level: "use", sql: "SELECT id FROM rows WHERE created_by = :me" } },
+} satisfies ActiveConfig;
+
+/**
+ * What a script on a machine does with a Site through the loopback mesh, as docs/user/active-sites.md shows it. The
+ * host sends each call the way that the daemon does, or through the mesh itself. `self` is the Member of the machine.
+ */
+export async function checkScript(
+  self: string,
+  origin: string,
+  send: (path: string, init?: RequestInit) => Promise<Response>,
+) {
+  const call = async (path: string, status: number, init: RequestInit = {}) => {
+    const response = await send("/_kitshn/" + path, init);
+    const text = await response.text();
+    expect([response.status, text], `${init.method ?? "GET"} ${path}`).toEqual([status, expect.anything()]);
+    return text.startsWith("{") ? JSON.parse(text) : text;
+  };
+  const write = (method: string, body: unknown, more: Record<string, string> = {}): RequestInit => ({
+    method,
+    headers: { origin, "x-kitshn-requested": "1", "content-type": "application/json", ...more },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  expect(await call("me", 200)).toMatchObject({
+    signedIn: true,
+    kind: "place",
+    principalId: self,
+    level: "use",
+    canControl: false,
+  });
+  const row = await call("data/notes", 201, write("POST", { title: "one" }));
+  expect(row).toMatchObject({ data: { title: "one" }, createdBy: self, version: 1 });
+  const at = "data/notes/" + row.id;
+  const version = (value: number) => ({ "if-match": `"v${value}"` });
+  expect(await call(at, 200, write("PATCH", { title: "two" }, version(1)))).toMatchObject({ version: 2 });
+  await call(at, 409, write("PATCH", { title: "late" }, version(1)));
+  await call(at, 409, write("DELETE", undefined, version(1)));
+  expect(await call("data/notes", 200)).toMatchObject({ rows: [{ data: { title: "two" } }] });
+  expect(await call("query/mine", 200)).toMatchObject({ rows: [{ id: row.id }] });
+  await call("kv/me/last", 200, write("PUT", 1));
+  // The rules against other pages hold for a script too.
+  await call("data/notes", 403, { method: "POST", headers: { origin }, body: "{}" });
+  await call("data/notes", 403, { method: "POST", headers: { "x-kitshn-requested": "1" }, body: "{}" });
+  const file = await call("uploads?filename=a.txt", 201, {
+    method: "POST",
+    headers: { origin, "x-kitshn-requested": "1", "content-type": "text/plain", "content-length": "5" },
+    body: "hello",
+  });
+  expect(await call("uploads/" + file.id, 200)).toBe("hello");
+  await call(at, 204, write("DELETE", undefined, version(2)));
+}
+
 export const scenarios = [
   { identity: "anonymous", level: "view", denied: 401 },
   { identity: "view", level: "view", denied: 403 },

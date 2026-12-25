@@ -96,10 +96,12 @@ async function fixture(openAssets?: () => Promise<Cache>) {
   const rpc = {
     publicHost: vi.fn(async (host: string) => object.publicHost(host)),
     contentAuth: vi.fn((host: string | null) => object.contentAuth(host)),
-    activeSite: vi.fn((host: string, login: ContentLogin | null, service: string | null) =>
-      object.activeSite(host, login, service),
+    activeSite: vi.fn((host: string, login: ContentLogin | null, service: string | null, webhook?: boolean) =>
+      object.activeSite(host, login, service, webhook),
     ),
-    content: vi.fn((request: ContentRequest, login: ContentLogin | null) => object.content(request, login)),
+    content: vi.fn((request: ContentRequest, login: ContentLogin | null, service: string | null) =>
+      object.content(request, login, service),
+    ),
   };
   const match = vi.spyOn(Cache.prototype, "match");
   const store = vi.spyOn(Cache.prototype, "put");

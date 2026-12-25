@@ -41,7 +41,6 @@ export interface RequestTransport {
   sharing?(actor: Session, path: string, body: unknown): Promise<unknown>;
   list(actor: Session, opened?: string): readonly RequestView[];
   actions(actor: Session): RequestActions;
-  rotate?(oldId: string, next: Session): undefined;
   nextDue(): number | null;
   sweep(): void;
 }
