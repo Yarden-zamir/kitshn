@@ -8687,7 +8687,7 @@ describe("an Action that runs by itself on the approvals of several people", () 
     // Longer than kitshn keeps any other request.
     for (let nights = 1; nights <= 10; nights++) {
       await night(f);
-      await f.sweeps();
+      f.sweeps();
       expect(start).toHaveBeenCalledTimes(nights);
       over(f);
     }

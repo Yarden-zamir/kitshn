@@ -197,10 +197,12 @@ describe("the page of a request", () => {
     });
     expect(silent.sort()).toMatchInlineSnapshot(`
       [
+        "actions.configure.actions{}.value.approval",
         "actions.configure.actions{}.value.body",
         "actions.configure.actions{}.value.grantedBy",
         "actions.configure.actions{}.value.headers{}.value",
         "actions.configure.actions{}.value.webhookNonce",
+        "actions.configure.append{}.value.approval",
         "actions.configure.append{}.value.body",
         "actions.configure.append{}.value.grantedBy",
         "actions.configure.append{}.value.headers{}.value",
@@ -226,6 +228,7 @@ describe("the page of a request", () => {
         "deploy.recipe_save.cards{}",
         "deploy.recipe_save.inputs.repo.name",
         "deploy.recipe_save.inputs.repo.owner",
+        "deploy.start.actions{}.value.approval",
         "deploy.start.actions{}.value.body",
         "deploy.start.actions{}.value.grantedBy",
         "deploy.start.actions{}.value.headers{}.value",
@@ -329,6 +332,7 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
     "action.run.params",
     "action.run.secrets",
     "card.create.notes",
+    "card.look_end.action",
     "cf-app.deploy.compatibilityFlags",
     "exec.run.env",
     "exec.run.secrets",

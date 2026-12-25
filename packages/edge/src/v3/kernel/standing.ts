@@ -48,6 +48,17 @@ export const standsFor = (sql: SqlStorage, id: string, names: readonly string[])
     names.map((name) => ({ name })),
   );
 
+/** The requests that Actions rest on, also those that ended: the card still says who approved it and why it ended. */
+export const standingRequests = (sql: SqlStorage): readonly string[] =>
+  identityEnabled(sql)
+    ? sql
+        .exec<{ id: string }>(
+          "SELECT parent AS id FROM request_operation_refs WHERE json_type(projection,'$.stands')='array'",
+        )
+        .toArray()
+        .map(({ id }) => id)
+    : [];
+
 /** One Action ends, and the others of its request go on. */
 export function endStanding(sql: SqlStorage, id: string, name: string, end: StandingEnd): boolean {
   const projection = projectionOf(sql, id);

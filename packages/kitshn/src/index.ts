@@ -426,6 +426,7 @@ type RecipeAction = {
   readonly timeoutMs?: number;
   readonly cwd?: string;
   readonly secrets?: ReadonlyArray<string>;
+  readonly approval?: string;
 };
 
 type SiteConfig = {

@@ -52,6 +52,7 @@ import { bindsOf } from "./ask-binds.ts";
 import { hasStart } from "./starts.ts";
 import { SERVICE_APPLY_OP, SERVICE_PUBLISH_OP, stoppedSince } from "./workload-placement.ts";
 import { lookOpens, openLooks } from "./looks.ts";
+import { standingRequests } from "./standing.ts";
 import { endRestart, oweRestart, restartOf, runState, type Run } from "./run-restarts.ts";
 import {
   GONE_MESSAGE,
@@ -208,6 +209,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
     enabled,
     ...(hooks.browser ? { browser: hooks.browser } : {}),
     source: () => operationSource(hooks),
+    kept: () => standingRequests(s.sql),
     stage(change) {
       const saved = change.ready ? stored(change.requestId) : undefined;
       const run = saved?.run ?? (saved?.start && { ...saved.start, caller: saved.identity });

@@ -52,6 +52,8 @@ export interface Kernel {
     ask: Pick<FrozenAsk, "id" | "completion" | "op" | "target" | "scopeDigest">,
   ): "committed" | "confirmed";
   /** `ready`: everybody approved, and the call may come. */
+  /** The closed requests that something still runs on. */
+  kept?(): readonly string[];
   stage(
     change: Change & {
       ready: boolean;
@@ -254,6 +256,7 @@ class Authority implements RequestAuthority {
     const { id, op, completion, target, scopeDigest } = review;
     return this.kernel.commit({ id, op, completion, target, scopeDigest });
   }
+  kept = () => this.kernel.kept?.() ?? [];
   stage(change: Change, review: Review, closed: boolean) {
     // An answer can remove other choices for the same principal. Reconcile the remaining
     // rows against their previous recipients without notifying unchanged subscriptions twice.
