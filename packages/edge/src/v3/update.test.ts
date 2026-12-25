@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -203,7 +203,7 @@ const path = (program: string) =>
   spawnSync("sh", ["-c", "command -v " + program], { encoding: "utf8" }).stdout.trim();
 const CURL = `#!/bin/sh
 # The real curl, with each https address on the local port.
-start=$(cat "$CLOCK") limit=none visit="" page="" last="" url=""
+limit=none visit="" page="" last="" url=""
 for arg do
   shift
   [ "$last" != --max-time ] || limit=$arg
@@ -220,18 +220,13 @@ done
 echo "$limit $url" >>"$CLOCK.limits"
 echo "$*" >>"$CLOCK.args"
 [ -n "$visit" ] || exec ${path("curl")} -q "$@"
+set -- "$@" -H "x-visit: $page $limit"
 out=$(${path("curl")} -q "$@")
 code=$?
 case "$out" in
 "${SILENT} "*) exit 0 ;;
 "${HANGS} "*)
-  # It takes all the time that it has, and 0 is no limit. The 20 of a group start at once, also when this computer is
-  # slow: whoever comes first notes for all of them when that was.
-  group="$CLOCK.$PPID.$(((page - 1) / 20))"
-  echo "$start" >"$CLOCK.$$"
-  ln "$CLOCK.$$" "$group" 2>/dev/null || start=$(cat "$group")
-  echo $((start + (limit > 0 ? limit : 1000))) >"$CLOCK.$$.end"
-  mv "$CLOCK.$$.end" "$CLOCK"
+  # The server moved the clock on by all the time that this request had.
   out="000 \${out#* }" code=28 ;;
 esac
 printf '%s\\n' "$out"
@@ -265,6 +260,27 @@ async function update(
   const clock = join(dir, "clock");
   let end: number | null = null;
   cloud.now = () => end ?? Number(readFileSync(clock, "utf8"));
+  /** A slow computer must not see a clock that goes back, or an empty file. */
+  const forward = (to: number) => {
+    if (to <= cloud.now()) return;
+    writeFileSync(clock + ".next", String(to));
+    renameSync(clock + ".next", clock);
+  };
+  /**
+   * The installer visits 20 pages at once and then waits for all of them, so they start together, however slow this
+   * computer is. A page that comes later than the first one of its group still started with it.
+   */
+  const groups = new Map<number, { readonly start: number; readonly pages: Set<number> }>();
+  const hangs = (page: number, limit: number) => {
+    const number = Math.floor((page - 1) / 20);
+    let group = groups.get(number);
+    // The same page again, or a group that is over: this is the next visit.
+    if (!group || group.pages.has(page) || cloud.now() > group.start + 10)
+      groups.set(number, (group = { start: cloud.now(), pages: new Set() }));
+    group.pages.add(page);
+    // 0 is no limit.
+    forward(group.start + (limit > 0 ? limit : 1000));
+  };
   const server = createServer((request, response) => {
     let body = "";
     request.setEncoding("latin1");
@@ -273,6 +289,10 @@ async function update(
       const [, host, rest] = /^\/([^/]+)(\/.*)$/.exec(request.url!)!;
       const answer = cloud.answer(host!, request.method!, rest!, request.headers, body);
       if (answer === null) return void request.socket.destroy();
+      if (answer.status === HANGS) {
+        const [page, limit] = String(request.headers["x-visit"]).split(" ").map(Number);
+        hangs(page!, limit!);
+      }
       response.writeHead(answer.status, { "content-type": "application/json" });
       response.end(typeof answer.body === "string" ? answer.body : JSON.stringify(answer.body));
     });
