@@ -2,6 +2,7 @@
 // packages/core/src/ask.ts). The kind of each line, Undo and the access come from there: nothing here reads a meaning
 // from a text. What the Worker does not state counts as "cannot be undone" and "access time not stated".
 import {
+  lastsAnHour,
   LINE_KINDS,
   isRecord,
   commandLines,
@@ -106,9 +107,9 @@ export const inputsOf = (decision: AskDecision): Must => ({
   lines: linesOf(decision, "decides"),
 });
 
-/** The text of an operation that says no more than its title: only the access that it needs (`requirementsText`), or a look. */
+/** The text of an operation that says no more than its title: only the access that it needs (`requirementsText`), a look or a terminal. */
 const isBare = (op: string, text: string) =>
-  op === "card.look" ||
+  lastsAnHour(op) ||
   (text.startsWith(`${op} `) && /^(view|use|control) on (card|room):/.test(text.slice(op.length + 1)));
 /** The exact text of the call. Nothing shows when the lines of its inputs say more than it does. */
 export const exactly = (op: string, text: string, decision: AskDecision): Must => {
