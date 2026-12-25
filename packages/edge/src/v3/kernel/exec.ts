@@ -1567,8 +1567,10 @@ function launchPlan(input: LaunchInput): Plan {
         const message = error instanceof Error ? error.message : String(error);
         const now = store.getJob(sql, job.id);
         // It started. Such an error, like its time limit, says nothing about how it ended. The machine reports that.
-        if (basis.kind === "request" && now?.state === "running")
-          return void store.putJob(sql, { ...now, summary: message.slice(0, 2000) });
+        if (basis.kind === "request" && now?.state === "running") {
+          store.putJob(sql, { ...now, summary: message.slice(0, 2000) });
+          return;
+        }
         const ended = endJob(sql, job.id, { error: message }, Date.now());
         if (ended !== null) input.publish([jobEvent(ended)]);
       };
