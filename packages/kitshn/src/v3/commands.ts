@@ -1089,7 +1089,8 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         only: [""],
         value: "s",
         completes: { like: ["120", "600"] },
-        about: "how long a signature waits for its Ask (default 120)",
+        about:
+          "how long a signature waits for its Ask (default 120), and the start for several approvals (default 900)",
       },
       {
         name: "for",

@@ -35,7 +35,10 @@ export function sshKeySays(
 ): Found {
   const login = purpose === "ssh-auth";
   const both = [
-    decides(`The key: "${shownName(utf8(key.comment)) || "no name"}", as its owner named it.`),
+    // Its owner wrote the name. A quote in it would end the quotation, and the rest would read like words of kitshn.
+    decides(
+      `The key: "${shownName(utf8(key.comment)).replaceAll('"', "'") || "no name"}", as its owner named it.`,
+    ),
     line.detail(`Its fingerprint: ${key.fingerprint}`),
     decides(`It stays on ${machine}. ${who} gets single signatures, and never the key.`),
   ];

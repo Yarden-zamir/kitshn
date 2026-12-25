@@ -842,7 +842,7 @@ export async function callApproved(
     ),
   );
   const result = await runApproved(remote, name, answer, {
-    ms: APPROVALS_MS,
+    ms: options?.requestWait?.timeoutMs ?? APPROVALS_MS,
     combined: true,
     send,
     waiting: (askId) => {

@@ -264,7 +264,7 @@ import {
 import { trustSettings } from "../db/identity-store.ts";
 import { bindsOf } from "./ask-binds.ts";
 import { keyUse } from "./terminal-page.ts";
-import { SSH_SIGN_OP } from "../../../../kitshn/src/ssh-agent.ts";
+import { SSH_SIGN_OP, sshsigNamespace } from "../../../../kitshn/src/ssh-agent.ts";
 import { keepApprovals } from "./ask-keep.ts";
 import type { DeployRequests } from "./operation-requests.ts";
 import { lookEnds, openLooks } from "./looks.ts";
@@ -1994,13 +1994,19 @@ function ordinaryWaits(sql: SqlStorage, caller: Caller, { op, hash }: SeveralCal
   );
 }
 
+/** Something that acts for a member, such as a button or an event. Approvals that the member opened are not for it. */
+const notInPerson = (caller: Caller) =>
+  Boolean(caller.plugin || caller.siteButton || caller.siteAction || caller.preview || caller.cause);
+
+/** The page of `exec.ssh_key` names these two. `ssh-keygen -Y sign -n` takes any word. */
+const SIGNS_FOR: ReadonlySet<string> = new Set(["git", "file"]);
 /**
  * A signature on the approvals of `exec.ssh_key`: with the key and for the purpose of their page. The machine refuses
  * data that is something else. Nobody is asked for a single signature, because the other side does not wait that long.
  */
 function signsWithKey(caller: Caller, input: unknown, { combined }: PluginRun): Gated | null {
-  const { cardId, purpose, fingerprint } = isRecord(input) ? input : {};
-  const requests = combined?.();
+  const { cardId, purpose, fingerprint, data } = isRecord(input) ? input : {};
+  const requests = notInPerson(caller) ? null : combined?.();
   if (!requests || typeof cardId !== "string") return null;
   const use = keyUse(String(purpose), String(fingerprint));
   const [open] = requests.looks(
@@ -2008,6 +2014,11 @@ function signsWithKey(caller: Caller, input: unknown, { combined }: PluginRun): 
     cardId,
     ({ terminal, from }) => terminal === "exec.ssh_key" && from === use,
   );
+  if (open && purpose === "sshsig" && !SIGNS_FOR.has(sshsigNamespace(String(data)) ?? ""))
+    throw new OpFailure(
+      "refused",
+      "These approvals are for signatures of git and of files. Some services take another one as a login.",
+    );
   if (open) return { kind: "run", id: open.id, approval: null, page: null, use: () => {}, again: () => null };
   const need: Requirement = { ...cardTarget(cardId as CardId), level: "control", op: SSH_SIGN_OP };
   if (requests.readers(caller.memberId, [need]) === null) return null;
@@ -2031,8 +2042,7 @@ export function severalOf(
 ) {
   if (command?.legacyAsk()) return null;
   if (isLook(op) && caller.oidcRunId === undefined) {
-    if (caller.plugin || caller.siteButton || caller.siteAction || caller.preview || caller.cause)
-      return null;
+    if (notInPerson(caller)) return null;
     return (call: SeveralCall, rule: Rule): Gated | null => {
       const id = rule.verdict === "refuse" ? combined?.()?.look(caller, call.requirements) : null;
       return id ? { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null } : null;

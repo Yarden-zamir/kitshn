@@ -128,6 +128,7 @@ export async function sshAgentCommand(
   return serve(remote, target, {
     socket: values.socket === undefined ? null : resolve(io.cwd, values.socket),
     askTimeoutMs: Math.round(seconds * 1000),
+    approvalMs: values["ask-timeout"] === undefined ? undefined : Math.round(seconds * 1000),
     env: values.env ?? false,
     command: tail,
     purpose: purposeOf(values.for, tail),
@@ -137,6 +138,9 @@ export async function sshAgentCommand(
 
 type Purpose = "ssh-auth" | "sshsig";
 const LOGINS = new Set(["ssh", "scp", "sftp", "rsync", "mosh"]);
+const GIT_TAKES_A_WORD = new Set(
+  "-C -c --git-dir --work-tree --namespace --super-prefix --config-env --attr-source".split(" "),
+);
 
 /** What the key is for: as `--for` says, or as the command shows. Null: nobody can tell. */
 export function purposeOf(named: string | undefined, command: readonly string[]): Purpose | null {
@@ -146,17 +150,20 @@ export function purposeOf(named: string | undefined, command: readonly string[])
   const name = basename(program);
   if (LOGINS.has(name)) return "ssh-auth";
   if (name !== "git") return null;
-  const verb = args.find((arg) => /^(commit|tag|merge|rebase|push|pull|fetch|clone|ls-remote)$/.test(arg));
-  if (verb === undefined) return null;
+  // The options of git itself come first, and some of them take the next word.
+  let at = 0;
+  while (args[at]?.startsWith("-")) at += GIT_TAKES_A_WORD.has(args[at]!) ? 2 : 1;
+  const verb = args[at] ?? "";
+  if (/^(commit|tag|merge|rebase)$/.test(verb)) return "sshsig";
   // A signed push or a pull that signs its merge needs both, so only the caller can say it.
-  return /^(commit|tag|merge|rebase)$/.test(verb) ? "sshsig" : "ssh-auth";
+  return /^(push|pull|fetch|clone|ls-remote)$/.test(verb) ? "ssh-auth" : null;
 }
 
 /**
  * With several approvals, kitshn asks before SSH starts, because the other side waits only a moment. Answers the one key
  * that they opened, or null for anybody who signs without them: then each signature goes its own way, as ever.
  */
-async function approvedKey(remote: Remote, machine: Place, { purpose, key }: ServeOptions) {
+async function approvedKey(remote: Remote, machine: Place, { purpose, key, approvalMs }: ServeOptions) {
   const { client, io } = remote;
   const input = {
     cardId: machine.placeId,
@@ -166,12 +173,19 @@ async function approvedKey(remote: Remote, machine: Place, { purpose, key }: Ser
   const first = await client.call("exec.ssh_key", input, { noAsk: true });
   const several = !first.ok && "error" in first && first.error.message === EACH_ASKS;
   const open = first.ok && isRecord(first.data) && first.data["endsAt"] !== undefined;
+  if (!first.ok && "error" in first) {
+    // Whoever has to ask reads why nobody was asked. Without one key, the command could only fail.
+    if (first.error.code === "invalid") return fail(first.error.message);
+    if (first.error.code === "paused") io.err(`kitshn: ${first.error.message}`);
+  }
   if (!several && !open) return null;
   if (purpose === null)
     return usage(
       "This key needs approvals, and they are for one thing. Say which with --for login (ssh, git push) or --for sign (git commit -S).",
     );
-  const data = open ? first.data : await readApproved(remote, "exec.ssh_key", input);
+  const data = open
+    ? first.data
+    : await readApproved(remote, "exec.ssh_key", input, { requestWait: { timeoutMs: approvalMs } });
   if (!isRecord(data) || typeof data["keyBlob"] !== "string") return fail("exec.ssh_key answered no key.");
   const keyBlob = bytesOfBase64(data["keyBlob"]);
   const comment = typeof data["comment"] === "string" ? data["comment"] : "";
@@ -436,6 +450,8 @@ async function prepareSocket(path: string) {
 interface ServeOptions {
   readonly socket: string | null;
   readonly askTimeoutMs: number;
+  /** How long to wait before the start, if the caller says it. Several people need longer than one signature may wait. */
+  readonly approvalMs: number | undefined;
   readonly env: boolean;
   readonly command: readonly string[];
   readonly purpose: Purpose | null;

@@ -468,7 +468,7 @@ interface Plan {
   /** The spec of the Pass of a `session` call. */
   readonly session: JobSpec | null;
   /** Checks after the rule, before any write: the machine is connected, the SSH user is the daemon's. */
-  readonly check: () => void;
+  readonly check: (asks?: true) => void;
   /** What the page of a request with several approvals says about it, or why nobody can approve it. */
   readonly found?: (readers: readonly MemberId[]) => Found;
   /** The title of that page, where the operation alone does not say enough. */
@@ -626,7 +626,7 @@ async function runOnce(
         ((call, rule) => {
           const combined = plugins.identityRequest?.enabled() || plugins.combined?.("any");
           if (offered && combined) throw new WithoutInput();
-          return several({ ...call, ...page, finds: plan.found, beforeAsk: () => plan.check() }, rule);
+          return several({ ...call, ...page, finds: plan.found, beforeAsk: () => plan.check(true) }, rule);
         }),
     );
     if (answer.kind === "ask") return answer.outcome;
@@ -730,14 +730,21 @@ async function sshKeyPlan(
   const keys = may && runtime.connected(card.id) ? await runtime.sshKeys(card.id, caller.memberId) : [];
   const named = keys.filter(({ fingerprint }) => !input.fingerprint || fingerprint === input.fingerprint);
   const key = named.length === 1 ? named[0] : undefined;
-  const check = () => {
+  const shows = "Its owner sees them with kitshn ssh-agent list --target <machine>";
+  const problem = !runtime.connected(card.id)
+    ? "This machine is offline, so nobody was asked. Try again when it is back."
+    : key
+      ? null
+      : named.length > 1
+        ? `This machine offers several SSH keys. Name the right one with --key <fingerprint>. ${shows}.`
+        : input.fingerprint
+          ? `This machine offers no SSH key with this fingerprint. ${shows}. A key with a certificate has another one there than in ssh-add -l.`
+          : "This machine offers no SSH key.";
+  const check = (asks?: true) => {
+    // `kitshn ssh-agent` stops on `invalid`. Whoever signs without approvals needs no single key, and goes on.
+    if (asks && problem) throw invalid(problem);
     if (!runtime.connected(card.id)) throw offline(card.id);
-    if (key) return;
-    throw invalid(
-      named.length > 1
-        ? "This machine offers several SSH keys. Ask its owner for the fingerprint of the right one, and name it with --key."
-        : `This machine offers no ${input.fingerprint ? "such " : ""}SSH key.`,
-    );
+    if (problem) throw new OpFailure("not-found", problem);
   };
   const { cardId, purpose } = input;
   return {
@@ -751,7 +758,7 @@ async function sshKeyPlan(
     runsOnApproval: null,
     session: null,
     check,
-    found: () => (check(), sshKeySays(nameOf(graph, caller.memberId), cardTitle(card), purpose, key!)),
+    found: () => (check(true), sshKeySays(nameOf(graph, caller.memberId), cardTitle(card), purpose, key!)),
     from: keyUse(purpose, key?.fingerprint ?? ""),
     write: () => {},
     finish: () => Promise.resolve(key),

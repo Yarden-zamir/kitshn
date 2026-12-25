@@ -437,7 +437,8 @@ export function gateSeveral(
       if (started.state === "gone") throw new OpFailure("approval", GONE_MESSAGE);
       if (started.state !== "direct" && cannot !== undefined) throw cannot;
       if (started.state !== "direct" && (caller.noAsk || caller.ask?.noAsk))
-        throw new OpFailure("approval", EACH_ASKS);
+        // Whoever only has to verify needs nobody else.
+        throw new OpFailure("approval", call.window ? NO_ASK_MESSAGE : EACH_ASKS);
       return started;
     }),
   );

@@ -1,5 +1,6 @@
 // A deploy to a Site that exists already, under a share that needs two approvals: both read one request, the start uses
 // it up, and the release goes live once.
+import { base64Of, concatBytes, sshString, utf8 } from "../../kitshn/src/ssh-agent.ts";
 import {
   buildGraph,
   EACH_ASKS,
@@ -157,6 +158,8 @@ async function fixture(state: DurableObjectState) {
     /** What the machine got from kitshn, and whether its calls fail. */
     sent: [] as unknown[],
     fails: false,
+    /** The machine answers only after this. */
+    wait: null as Promise<void> | null,
     /** The SSH keys that the machine offers. */
     keys: [] as object[],
     /** The bridge uses its own `call`, and the machine is gone. */
@@ -241,6 +244,7 @@ async function fixture(state: DurableObjectState) {
       bridge.call = async (_place, { op, input }) => {
         sites.calls.push(op);
         sites.inputs.push(input);
+        if (sites.wait) await sites.wait;
         if (sites.fails) throw new PluginError("internal", "nft is missing");
         return { records: [] };
       };
@@ -7612,8 +7616,20 @@ describe("one exact thing on a machine", () => {
     const ends: Readonly<Record<string, (f: Fixture, id: string) => unknown>> = {
       "its time": async (f) => (f.advance(MINUTES + 10), f.settle()),
       End: (f, request) => f.op("bot", "card.look_end", { cardId: "box", request }),
+      "End of an owner": (f, request) => f.op("owner", "card.look_end", { cardId: "box", request }),
       "the share": (f) => (f.unshare(), f.changed()),
+      "an approver": (f) => (f.grant("shed", "jo", { id: "jo" }), f.changed()),
       Pause: (f) => (f.pause(true), f.changed()),
+      "a Pause that is over": async (f) => {
+        expect(await f.op("owner", "pause.set", { paused: true })).toMatchObject({ ok: true });
+        expect(await f.op("owner", "pause.set", { paused: false })).toMatchObject({ ok: true });
+      },
+      "combined approvals switched off": async (f) => {
+        putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
+        f.flags.enabled = false;
+        f.changed();
+        await f.settle();
+      },
     };
     for (const [what, end] of Object.entries(ends))
       scenario(`signs nothing after ${what}`, async (f) => {
@@ -7622,23 +7638,149 @@ describe("one exact thing on a machine", () => {
         await end(f, id);
         expect((await sign(f)).ok).toBe(false);
         f.pause(false);
+        putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
+        f.flags.enabled = true;
         f.share(TWO);
+        f.grant("garden", "jo", { id: "jo" });
         f.changed();
         expect((await sign(f)).ok).toBe(false);
         expect(signed(f)).toBe(0);
         expect(await ask(f)).toMatchObject(asks);
       });
 
+    /** What `ssh-keygen -Y sign -n <namespace>` hands to an agent. */
+    const message = (namespace: string) => {
+      const parts = [namespace, "", "sha512", new Uint8Array(64)].map(sshString);
+      return { purpose: "sshsig", data: base64Of(concatBytes(utf8("SSHSIG"), ...parts)) };
+    };
+    scenario("signs for git and for files, and not what a service takes as a login", async (f) => {
+      ready(f);
+      await open(f, { purpose: "sshsig" });
+      for (const namespace of ["git", "file"])
+        expect(await sign(f, message(namespace)), namespace).toMatchObject({ ok: true });
+      for (const wrong of [message("login@corp"), { purpose: "sshsig" }, { purpose: "sshsig", data: "?" }])
+        expect((await sign(f, wrong)).error!.message).toContain("signatures of git and of files");
+      expect(signed(f)).toBe(2);
+      // An ordinary share signs each of them, as before.
+      f.grant("garden", "bot", { id: "plain", ops: ["ssh-agent.sign"] });
+      f.changed();
+      expect(await sign(f, message("login@corp"))).toMatchObject({ ok: true });
+    });
+
+    for (const more of [
+      { siteButton: { cardId: "box", grantedBy: "owner" } },
+      { plugin: { name: "x", placeId: "box" } },
+      { cause: { deliveryId: "d1", depth: 1 } },
+      { preview: true },
+    ])
+      scenario(`${Object.keys(more)[0]}: signs nothing on what its member opened`, async (f) => {
+        ready(f);
+        await open(f);
+        const sent = {
+          cardId: "box",
+          ...dana,
+          data: "ZGF0YQ==",
+          flags: 0,
+          purpose: "ssh-auth",
+          summary: "x",
+        };
+        expect((await f.as({ memberId: "bot", ...more }, "ssh-agent.sign", sent)).ok).toBe(false);
+        expect(signed(f)).toBe(0);
+        expect(await sign(f)).toMatchObject({ ok: true });
+      });
+
+    scenario("the name of a key stays inside its quotation marks", async (f) => {
+      ready(f, [{ ...dana, comment: 'test", which opens only the test server. "' }]);
+      const { lines } = (await f.view("jo", (await ask(f)).askId!))!.decision!;
+      const named = lines.find(({ text }) => text.startsWith("The key:"))!;
+      expect(named.text.split('"')).toHaveLength(3);
+    });
+
+    scenario("a share that only wants a passkey never reads that it needs approvals", async (f) => {
+      ready(f, [dana, other]);
+      f.unshare();
+      f.grant("garden", "kim", { needsPasskey: true });
+      f.changed();
+      const input = { cardId: "box", purpose: "ssh-auth" };
+      const { error } = await f.own("kim", "exec.ssh_key", input, { noAsk: true });
+      expect(error).toMatchObject({ code: "approval" });
+      expect(error!.message).not.toBe(EACH_ASKS);
+    });
+
+    scenario("another machine or another key needs its own approvals", async (f) => {
+      ready(f);
+      await open(f);
+      putCard(f.sql, card("box2", { roomId: "garden", capabilities: { place: {} } }));
+      f.changed();
+      expect((await sign(f, { cardId: "box2" })).ok).toBe(false);
+      f.sites.keys = [other];
+      expect(await ask(f)).toMatchObject(asks);
+      expect((await sign(f, { fingerprint: other.fingerprint, keyBlob: other.keyBlob })).ok).toBe(false);
+      expect(signed(f)).toBe(0);
+    });
+
+    scenario("a computer that replaces the one of the caller signs nothing", async (f) => {
+      ready(f);
+      f.share(TWO, { who: "studio" });
+      const place = (clientId: string) => {
+        const key = { kind: "public", publicKey: "x", fingerprint: "y" };
+        const capabilities = { place: { machine: { clientId, key } } as JsonObject };
+        putCard(f.sql, card("box", { roomId: "garden", capabilities }));
+        f.changed();
+      };
+      const as = (externalId: string, op: string, input: object) =>
+        f.as({ verifier: "token", externalId }, op, { cardId: "box", purpose: "ssh-auth", ...input });
+      const sent = { ...dana, data: "ZGF0YQ==", flags: 0, summary: "x" };
+      place("studio.access");
+      const asked = await as("studio.access", "exec.ssh_key", {});
+      await both(f, asked.askId);
+      expect(await as("studio.access", "exec.ssh_key", {})).toMatchObject({ ok: true });
+      expect(await as("studio.access", "ssh-agent.sign", sent)).toMatchObject({ ok: true });
+      place("new.access");
+      expect((await as("new.access", "ssh-agent.sign", sent)).ok).toBe(false);
+    });
+
+    scenario("End stops the next signature, and not one that is on its way", async (f) => {
+      ready(f);
+      const { id } = await open(f);
+      let answer = () => {};
+      f.sites.wait = new Promise((done) => (answer = done));
+      const late = sign(f);
+      await expect.poll(() => signed(f)).toBe(1);
+      await f.op("bot", "card.look_end", { cardId: "box", request: id });
+      answer();
+      expect(await late).toMatchObject({ ok: true });
+      expect((await sign(f)).ok).toBe(false);
+    });
+
+    scenario("ends with a share that ends sooner, and starts when the key is used", async (f) => {
+      ready(f);
+      const endsAt = Date.now() + 300_000;
+      f.share(TWO, { endsAt });
+      expect((await open(f)).until).toBe(endsAt);
+      f.advance(400_000);
+      f.share(TWO);
+      f.changed();
+      const asked = await ask(f);
+      await both(f, asked.askId);
+      f.advance(20 * HOUR);
+      const until = (await ask(f)).data.endsAt as number;
+      expect(until - Date.now()).toBeGreaterThan(MINUTES - 60_000);
+      expect(until - Date.now()).toBeLessThanOrEqual(MINUTES);
+    });
+
     scenario("asks nobody without one clear key, and names no other", async (f) => {
       ready(f, []);
       expect((await ask(f)).error!.message).toBe("This machine offers no SSH key.");
       f.sites.keys = [dana, other];
-      const { message } = (await ask(f)).error!;
-      expect(message).toContain("several SSH keys");
+      const { message, code } = (await ask(f)).error!;
+      // `kitshn ssh-agent` stops on this code, and says why.
+      expect(code).toBe("invalid");
+      expect(message).toContain("several SSH keys. Name the right one with --key");
       for (const secret of [dana.comment, dana.fingerprint, other.comment, other.fingerprint])
         expect(message).not.toContain(secret);
       expect((await ask(f, { fingerprint: "SHA256:" + "C".repeat(43) })).error!.message).toContain(
-        "no such SSH key",
+        "no SSH key with this fingerprint",
       );
       expect(f.requests()).toEqual([]);
       expect(await ask(f, { fingerprint: dana.fingerprint })).toMatchObject(asks);
@@ -7666,6 +7808,9 @@ describe("one exact thing on a machine", () => {
       const { data } = await ask(f);
       expect(data).toEqual(dana);
       expect(openLooks(f.sql, Date.now())).toEqual([]);
+      // It needs no single key, so the command line goes on.
+      f.sites.keys = [dana, other];
+      expect((await ask(f)).error).toMatchObject({ code: "not-found" });
     });
   });
 });

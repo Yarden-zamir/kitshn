@@ -343,6 +343,9 @@ describe("an SSH key that several people approve", () => {
     [["git", "push"], "ssh-auth"],
     [["git", "-C", "repo", "commit", "-S", "-m", "push it"], "sshsig"],
     [["git", "tag", "-s", "v1"], "sshsig"],
+    [["git", "-C", "push", "commit", "-S"], "sshsig"],
+    [["git", "-c", "user.name=tag", "--no-pager", "push"], "ssh-auth"],
+    [["git", "stash", "push"], null],
     [["git", "status"], null],
     [["make", "release"], null],
     [[], null],
@@ -366,6 +369,56 @@ describe("an SSH key that several people approve", () => {
     expect(lines.join("\n")).toMatch(/home signs until .*, as approved/);
     stopSignal!();
     expect(await exit).toBe(EXIT.ok);
+  });
+
+  const start = (...flags: string[]) => {
+    const child = [process.execPath, "-e", `require("fs").writeFileSync(${JSON.stringify(ran())}, "")`];
+    return runCli(["ssh-agent", "--target", "home", "--for", "login", ...flags, "--", ...child], io());
+  };
+  const ran = () => join(dir, "ran");
+
+  it("says why nobody can be asked, and does not start the command", async () => {
+    const why = "This machine offers several SSH keys. Name the right one with --key <fingerprint>.";
+    server = await fakeKitshn((call) => (call.path === KEY_OP ? refuse(why, "invalid") : daemon()(call)));
+    expect(await start()).toBe(EXIT.failed);
+    expect(lines.join("\n")).toContain(why);
+    expect(existsSync(ran())).toBe(false);
+  });
+
+  it.each(["denied", "expired"])("does not start the command when the request is %s", async (state) => {
+    server = await fakeKitshn((call) =>
+      call.path === "/op/ask.read"
+        ? run({
+            askId: "a1",
+            op: "exec.ssh_key",
+            job: null,
+            used: false,
+            state,
+            nextAction: { kind: "stop" },
+          })
+        : waiting(call),
+    );
+    expect(await start()).not.toBe(EXIT.ok);
+    expect(existsSync(ran())).toBe(false);
+  });
+
+  it("waits before the start no longer than --ask-timeout says", async () => {
+    server = await fakeKitshn((call) =>
+      call.path === "/op/ask.read"
+        ? run({
+            askId: "a1",
+            op: "exec.ssh_key",
+            job: null,
+            used: false,
+            state: "pending",
+            nextAction: { kind: "wait" },
+          })
+        : waiting(call),
+    );
+    const began = Date.now();
+    expect(await start("--ask-timeout", "0.3")).not.toBe(EXIT.ok);
+    expect(Date.now() - began).toBeLessThan(5000);
+    expect(existsSync(ran())).toBe(false);
   });
 
   it("asks nobody when it cannot tell what the key is for", async () => {

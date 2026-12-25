@@ -365,6 +365,16 @@ function sshsigOf(data: Uint8Array): Uint8Array | null {
   }
 }
 
+/** What a signed message (base64) is for, such as `git`, or null for anything else. */
+export function sshsigNamespace(data: string): string | null {
+  try {
+    const namespace = sshsigOf(bytesOfBase64(data));
+    return namespace && new TextDecoder().decode(namespace);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * What the bytes of a sign request sign, in words that an approver reads: a login (`ssh-auth`), a signed message such
  * as a git commit (`sshsig`), or anything else (`raw`). Each summary carries a short digest tag of `data` (and the
