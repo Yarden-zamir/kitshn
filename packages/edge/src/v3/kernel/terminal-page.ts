@@ -87,8 +87,8 @@ export function appsThatItReads(
   const named = apps.filter(({ id }) => sees(id)).map(cardTitle);
   const rest = apps.length - named.length;
   const more = rest > 0 ? `${named.length > 0 ? " and " : ""}${rest} that not everybody here sees` : "";
-  const read = said`That user also runs kitshn there, so ${who} can read the values of its apps: ${named}`;
-  return [decides(`${read.text}${more}.`)];
+  const read = said`That user also runs kitshn there, so ${who} can read the values of its apps: `.text;
+  return [decides(`${read}${named.length > 0 ? said`${named}`.text : ""}${more}.`)];
 }
 
 export interface Terminal {

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { createServer, request as httpRequest, type IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { runCli, type CliIo } from "../../../kitshn/src/v3/cli.ts";
 import type { LoginTokens } from "../../../kitshn/src/v3/login.ts";
 import { door, listen } from "./door.fixture.ts";
@@ -59,6 +59,9 @@ const signed =
   };
 
 describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose app", () => {
+  // What the commands and the machine said, also when a test ends by its time limit.
+  beforeEach(({ onTestFailed }) => onTestFailed(() => console.error(log.slice(-6000))));
+
   let cloudflare: LocalCloudflare;
   let kitshn: string;
   let map: ReturnType<typeof door>;
@@ -107,7 +110,11 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("the whole way of a Compose 
   /** One command of the CLI in the folder of the app. */
   async function cli(email: string, ...args: string[]) {
     let said = "";
-    const say = (text: string) => void (said += `${text}\n`);
+    // The log too, so a test that ends by its time limit shows what the command said until then.
+    const say = (text: string) => {
+      said += `${text}\n`;
+      log += `[${args[0]}] ${text}\n`;
+    };
     const write = async (bytes: Uint8Array) => say(new TextDecoder().decode(bytes));
     /** The host of a Session is a tunnel, and `sessions` stands in for it. */
     const here = (address: string | URL) => {

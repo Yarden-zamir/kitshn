@@ -51,7 +51,7 @@ export const keysMatch = (name: RegExp, what: string) =>
       Object.keys(record).every((key) => name.test(key)) || `${what} names of the form ${name.source}`,
   );
 /** An environment variable name, as `secrets.inject` hands store keys to a process. */
-const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const Env = Schema.Record(Schema.String, Schema.String.check(Schema.isMaxLength(32_768))).check(
   Schema.isMaxProperties(100),
   keysMatch(ENV_NAME, "variable"),

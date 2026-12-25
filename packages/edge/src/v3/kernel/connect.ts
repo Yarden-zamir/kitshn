@@ -15,7 +15,7 @@ import {
 // 3. Each daemon on another daemon release gets one `update` job per release, so no machine is stranded (K-627).
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
 import { machineOps, RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
-import { ONLY_IN_ENV, serviceCall, servicePage, showsSecret } from "./service-page.ts";
+import { serviceCall, serviceCallProblem, servicePage } from "./service-page.ts";
 import {
   foundApps,
   holdServicePlace,
@@ -23,6 +23,7 @@ import {
   SERVICE_APPLY_OP,
   SERVICE_PUBLISH_OP,
   serviceProblem,
+  serviceStops,
   teardownProblem,
 } from "./workload-placement.ts";
 import {
@@ -2617,7 +2618,7 @@ export class ConnectBridge {
       const problem =
         name === "compose.remove"
           ? teardownProblem(sql, cardId, placeId)
-          : name === SERVICE_APPLY_OP || name === "service.remove"
+          : ["service.publish", "service.apply", "service.remove"].includes(name)
             ? serviceProblem(sql, cardId, placeId)
             : null;
       if (problem) throw new PluginError("refused", problem);
@@ -2656,7 +2657,8 @@ export class ConnectBridge {
           if (problem) throw new PluginError("invalid", problem);
         }
         if (asks && name === SERVICE_PUBLISH_OP) this.requireFiles(placeId, rawInput);
-        if (asks && service && showsSecret(service)) throw new PluginError("invalid", ONLY_IN_ENV);
+        const wrong = asks && service && serviceCallProblem(service);
+        if (wrong) throw new PluginError("invalid", wrong);
       },
       ...(HOST_COMMAND_OPS.has(name) ? { requirementOps: ["exec.run"] } : {}),
       description: `The op ${short} of the ${kind} plugin on the machine ${placeId}.`,
@@ -2744,6 +2746,7 @@ export class ConnectBridge {
                 });
               }
               takeAddresses(memberId);
+              if (name === "service.stop" && !plugin.external) serviceStops(this.ctx.storage.sql, cardId);
               const { basis } = context.caller;
               if (name === DOOR_OP && !plugin.external && basis?.kind === "request")
                 return await this.openDoor(placeId, basis.id, rawInput, message(memberId));

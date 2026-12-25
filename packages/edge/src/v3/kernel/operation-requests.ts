@@ -300,6 +300,8 @@ export type SeveralCall = Describing & {
   readonly finds?: ((readers: readonly MemberId[]) => Found) | undefined;
   /** The command that starts by itself after the last approval. */
   readonly run?: { readonly op: string; readonly input: unknown } | undefined;
+  /** The workflow run that asks starts again after the last approval, also where the call is no deploy (`deploys`). */
+  readonly restartsRun?: true;
   /** The app of a deploy. */
   readonly deploys?: (Pick<Described, "lent" | "place"> & { readonly cardId: CardId }) | undefined;
 };
@@ -341,8 +343,8 @@ export function gateSeveral(
   if (!readers) return null;
   if (pauseModeOf(sql) !== "off") throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
   call.beforeAsk?.(true);
-  const asks = app && repoRunOf(graph, caller);
-  if (asks && newerAsks(sql, app.cardId, asks))
+  const asks = app || call.restartsRun ? repoRunOf(graph, caller) : undefined;
+  if (asks && app && newerAsks(sql, app.cardId, asks))
     throw new OpFailure(
       "refused",
       "Refused: a newer run of this repository already asks to deploy this app.",

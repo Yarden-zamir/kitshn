@@ -42,6 +42,7 @@ import { placeMachines } from "./connect.ts";
 import { loadGraph } from "./graph.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { OpFailure, pauseModeOf } from "./op.ts";
+import { otherVersion } from "./workload-placement.ts";
 
 /**
  * What a Session needs from the rule, checked when a client opens it and again after each graph change: the caller,
@@ -336,7 +337,7 @@ export async function redeemPass(
   const context = Schema.decodeUnknownSync(PassContext)(pass.context);
   const spec = pass.spec as JobSpec;
   if (
-    (context.approval !== undefined || context.start === true) &&
+    (context.approval !== undefined || context.request !== undefined || context.start === true) &&
     spec.kind === "op" &&
     isRecord(spec.input) &&
     spec.input["files"] !== undefined &&
@@ -352,6 +353,8 @@ export async function redeemPass(
   const check = (graph: Graph, at: number): store.Job | string => {
     if (pauseModeOf(sql) !== "off") return "kitshn is paused, so it opens no Session.";
     if (!gatePasses(graph, context, at, holds)) return "The Wire of this Session is gone.";
+    if (context.request !== undefined && spec.kind === "op" && otherVersion(sql, context.request, spec))
+      return "Another version of the app went live since, or somebody stopped it. Deploy again.";
     if (!goesOn()) return "This deploy no longer goes on. Run the same command again.";
     if (context.request !== undefined && !stillCovered(sql, context.request))
       return "Something that the approvals cover changed. Run the same command again.";

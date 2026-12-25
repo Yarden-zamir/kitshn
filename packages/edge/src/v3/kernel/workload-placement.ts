@@ -11,6 +11,7 @@ import { PLACEMENT_JOBS, RUNNING_SERVICE } from "../db/schema.ts";
 import type { Graph, SiteReleaseState } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { loadGraph } from "./graph.ts";
+import { operationReference } from "./operation-references.ts";
 import { FAILED_MOVE } from "./release-store.ts";
 import { cardHostnames, daemonTunnels, includedRefusal } from "./hosts.ts";
 import { readFingerprint, removed } from "./drift.ts";
@@ -196,6 +197,34 @@ export function recordDeployment(sql: SqlStorage, job: store.Job) {
   else if (outcome === "teardown") foundApps(sql, [job.cardId], job.placeId);
   if (kind === SERVICE_PLACE && outcome && job.placeId && unconfirmedPlace(sql, job.cardId) === job.placeId)
     store.deletePluginKv(sql, UNCONFIRMED_SERVICE, job.cardId);
+}
+
+const SERVICE_STOPPED = "service-stopped";
+/** Whoever stops a service wants it off, so no approval from before starts it again (`serviceVersion`). */
+export const serviceStops = (sql: SqlStorage, id: string) =>
+  store.putPluginKv(sql, SERVICE_STOPPED, id, new TextEncoder().encode(crypto.randomUUID()).buffer);
+/** What the approvals of a service count for: the last deploy or removal that ended well, and the last stop. */
+export function serviceVersion(sql: SqlStorage, id: string): string {
+  const [last] = sql
+    .exec<{ id: string }>(
+      `SELECT id FROM jobs WHERE card_id=? AND ${PLACEMENT_JOBS} AND state='succeeded'
+        ORDER BY COALESCE(ended_at,created_at) DESC, rowid DESC LIMIT 1`,
+      id,
+    )
+    .toArray();
+  const stopped = store.getPluginKv(sql, SERVICE_STOPPED, id);
+  return `${last?.id ?? "none"}.${stopped ? new TextDecoder().decode(stopped) : "none"}`;
+}
+
+/** Whether the approvals of a `service.publish` were for another version than the one that its files would replace now. */
+export function otherVersion(
+  sql: SqlStorage,
+  request: string,
+  { op, cardId }: { readonly op: string; readonly cardId: string | null },
+): boolean {
+  if (op !== SERVICE_PUBLISH_OP || cardId === null) return false;
+  const values = operationReference(sql, request)?.values;
+  return values !== undefined && !values.startsWith(serviceVersion(sql, cardId) + " ");
 }
 
 type WorkloadCard = Pick<store.Card, "id" | "capabilities" | "placeId">;
