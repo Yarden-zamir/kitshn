@@ -14455,7 +14455,7 @@ describe("the hooks and webhooks of a Site on the approvals of several people", 
     const started = await deploy(active);
     expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
     const { revision } = started.data;
-    await f.upload(revision);
+    expect(await f.upload(revision)).toMatchObject([{ ok: true }, { ok: true }]);
     const manifest = await manifestOf(FILES, { hostnames: [], active: active as never });
     const live = await f.op("bot", "release.activate", { cardId, revision, manifest });
     expect(live, JSON.stringify(live)).toMatchObject({ ok: true });
