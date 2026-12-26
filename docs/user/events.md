@@ -248,7 +248,7 @@ mac_app: subscribe({
 - **`files` are patterns in the checkout.** They go up one after the other, in this order. Put an update feed last, so it appears only when everything that it names is there.
 - **Give each build its own file names,** for example with the version. Only the feed keeps its name and comes last. Then an old feed never names a file with other contents.
 - **The run fails** if a pattern finds no file, if two files get the same name in the release, or if a link leaves the checkout. Then nothing goes up.
-- **The release** is the one of the tag. If there is none, kitshn makes it, as a pre-release if the tag has a `-`, like `v1.2.0-nightly`. kitshn never touches a draft, and cannot add files to the published release of a repo with immutable releases.
+- **The release** is the one of the tag. If there is none, kitshn makes it, as a pre-release if the tag has a `-`, like `v1.2.0-nightly`. [`prerelease`](#a-normal-release-or-a-pre-release) changes that. kitshn never touches a draft, and cannot add files to the published release of a repo with immutable releases.
 - **A file with the same name is replaced.** The old one stays until the new one is there.
 - **One run at a time for each tag.** A newer event of the same tag, or **Run again**, stops the older run and starts when that is gone. With your own `concurrency`, it does what you say there. Its `key` cannot be `sha`.
 - If GitHub has a fault, kitshn tries a few more times. After that the run fails and names the file. **Run again** in the Events section builds again.
@@ -257,6 +257,15 @@ mac_app: subscribe({
 - In a release, spaces and some other characters of a name become a dot. If a feed names your files, use only letters, digits, `.`, `_` and `-`.
 
 The Events section of the card names the files with their size and links the release. A repo needs no share for its own releases. Anybody else needs `control` of the card.
+
+#### A normal release or a pre-release
+
+GitHub never calls a pre-release the latest. So an installer that reads `/releases/latest` never gets one. Say what you want beside `files`:
+
+- **`prerelease: false`** makes a normal release, also for a tag with a `-` such as `my-app-v1.2.0`. It is a pre-release until all files are there, so nobody gets half of it. Then it becomes the latest release of the repo, unless that one belongs to a newer commit of the same line of tags. Two tags are of one line when they start the same up to the first digit.
+- **`prerelease: true`** makes a pre-release for each tag.
+
+It only counts for a release that kitshn makes. One that you or a workflow made stays as it is. If a run breaks before the end, **Run again** builds again and finishes the release. Its text holds a hidden comment until then, so leave that in if you write the notes meanwhile.
 
 ## GitHub events
 

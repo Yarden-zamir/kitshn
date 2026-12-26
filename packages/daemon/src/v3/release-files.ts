@@ -393,8 +393,8 @@ export function releasePublisher({
     const finish = async (id: number) => {
       const found = await call("GET", `/releases/${id}`);
       if (!isRecord(found)) throw new GitHubFault("GitHub sent no release", null, true);
-      const body = String(found["body"] ?? "");
-      if (!body.includes(UNFINISHED)) return null;
+      const { body } = found;
+      if (typeof body !== "string" || !body.includes(UNFINISHED)) return null;
       const latest = await call("GET", "/releases/latest").catch(missing);
       // `created_at` of a release is the time of its commit. So an older tag that ends later does not become the latest.
       const newer =

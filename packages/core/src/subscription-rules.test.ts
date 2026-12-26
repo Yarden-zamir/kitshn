@@ -124,6 +124,20 @@ describe("the pull request of a stranger", () => {
   });
 });
 
+describe("prerelease", () => {
+  it("needs the files of a build of a tag, and no op handler takes it", () => {
+    const build = { on: "github.tagged", where: {}, runOn: "mac", handler: { kind: "command" } } as const;
+    const of = (more: object) =>
+      subscriptionShapeProblems({ ...build, ...more } as SubscriptionShape).map(({ path }) => path);
+    for (const prerelease of [true, false]) {
+      expect(of({ files: ["*.dmg"], prerelease })).toEqual([]);
+      expect(of({ prerelease })).toEqual(["prerelease"]);
+      const op = { handler: { kind: "op", op: "github.dispatch" }, runOn: undefined };
+      expect(of({ ...op, prerelease })).toEqual(["prerelease"]);
+    }
+  });
+});
+
 describe("fallback", () => {
   const command = { on: "github.pushed", where: {}, runOn: "mac", handler: { kind: "command" } } as const;
   const of = (more: object) =>

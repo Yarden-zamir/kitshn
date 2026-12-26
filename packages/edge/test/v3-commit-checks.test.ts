@@ -2256,6 +2256,13 @@ describe("an edit of a build", () => {
     },
   );
 
+  it("takes prerelease together with files", async () => {
+    const object = await seed({ files: ["*.dmg"] });
+    await edits(object, { prerelease: false });
+    await tag(object);
+    expect(await claim(object)).toMatchObject({ files: ["*.dmg"], prerelease: false });
+  });
+
   it("counts its rounds from the start again", async () => {
     const object = await seed(FALLBACK, false);
     await tag(object);
