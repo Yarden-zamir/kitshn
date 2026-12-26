@@ -90,7 +90,7 @@ jobs:
         env:
           KITSHN_REAL_DOCKER: "1"
       - if: matrix.of == 'daemon'
-        run: pnpm --filter kitshn run test src/v3/completion
+        run: pnpm --filter kitshn run test src/v3/completion src/v3/ssh-agent-real.test.ts
       # The oldest jq that the installer supports. The jq of this runner takes more syntax.
       - if: matrix.of == 'installer'
         run: |

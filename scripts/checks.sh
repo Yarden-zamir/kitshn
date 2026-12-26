@@ -88,7 +88,7 @@ profile='(version 1)
 (deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))'
 
 # The checks give way to all other work. `env -i` drops all variables of the service of kitshn. Only
-# checks.ts gives the commit back from in here, when the Mac was too busy for a failure to count.
+# the reasons above give the commit back, so a failure in here is never 75.
 code=0
 nice -n 10 sandbox-exec -p "$profile" \
   -D HOME="$home" -D CACHE="$cache" -D PNPM="$cache/pnpm" -D BROWSERS="$cache/browsers" \
@@ -96,8 +96,8 @@ nice -n 10 sandbox-exec -p "$profile" \
   env -i HOME="$work/home" TMPDIR="$work/tmp" PATH="$tools/bin:/usr/bin:/bin:/usr/sbin:/sbin" LANG=en_US.UTF-8 \
   GITHUB_ACTIONS=true GITHUB_WORKSPACE="$checkout" KITSHN_MESH_PORT=off KITSHN_WHY="$work/why" \
   PLAYWRIGHT_BROWSERS_PATH="$cache/browsers" PNPM_CONFIG_STORE_DIR="$cache/pnpm" \
-  bash -c '{ pnpm install --frozen-lockfile --reporter=append-only &&
-    pnpm --filter @kitshn/ui exec playwright install --only-shell chromium; } || exit 1
-    exec node scripts/checks.ts "$@"' checks "$@" || code=$?
+  bash -c 'pnpm install --frozen-lockfile --reporter=append-only &&
+    pnpm --filter @kitshn/ui exec playwright install --only-shell chromium && node scripts/checks.ts "$@"' \
+  checks "$@" || code=1
 if [ -f "$work/why" ]; then cat "$work/why" >"$why"; fi
 exit "$code"

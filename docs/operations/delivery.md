@@ -5,11 +5,11 @@
 The [release workflow](../../.github/workflows/edge.yml) runs on pull requests and pushes to the default branch. A pull request to this repository has two required checks:
 
 - **`kitshn / checks`** runs [the parts of `scripts/checks.ts`](../../scripts/checks.ts) on a Mac of the owner, through [the recipe](../../kitshn.recipe.ts): static checks, the tests of all packages but the daemon, and the browser checks. It checks the head commit as it is, not merged with `main`. When no Mac can, kitshn starts [the same parts at GitHub](../../.github/workflows/checks.yml).
-- **`kitshn v3 checks`** runs at GitHub, on the revision combined with `main`. It requires success from source selection, the tests that no Mac runs (the daemon, Docker, the installer, the updater and the delivery scripts), an update of the daemon under traffic, planning and packaging. On `main`, and for a pull request from a fork, it also requires all the parts above.
+- **`kitshn v3 checks`** runs at GitHub, on the revision combined with `main`. It requires success from source selection, the tests that no Mac runs (the daemon, Docker, the installer, the updater, the delivery scripts and a real `sshd`), an update of the daemon under traffic, planning and packaging. On `main`, and for a pull request from a fork, it also requires all the parts above.
 
 kitshn runs no code of a fork, so a pull request from one never gets `kitshn / checks`. The owner merges it with the bypass of the rule, and only when `kitshn v3 checks` is green.
 
-A Mac gives the commit back when it stays busy for a minute, runs on its battery or checks another commit. It also does so when a part fails while the load is above twice the number of its processors, because tests run out of time then. [`scripts/checks.sh`](../../scripts/checks.sh) gives the checks an empty home, and macOS keeps them out of the real one, because the real kitshn runs there too. So a test that needs the daemon, Docker, or thousands of processes belongs in the job `linux` of the release workflow.
+A Mac gives the commit back when it stays busy for a minute, runs on its battery or checks another commit. [`scripts/checks.sh`](../../scripts/checks.sh) gives the checks an empty home, and macOS keeps them out of the real one, because the real kitshn runs there too. So a test that needs the daemon, Docker, or thousands of processes belongs in the job `linux` of the release workflow.
 
 [An update of the daemon on a Mac](../../.github/workflows/mac-updates.yml) runs apart on a runner of GitHub, only for a pull request that touches the daemon, because no release waits for a Mac.
 

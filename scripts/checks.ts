@@ -35,7 +35,9 @@ export const parts: Readonly<Record<string, Part>> = Object.fromEntries<Part>([
     "packages",
     {
       takes: 2,
-      run: "VITEST_MAX_WORKERS=4 pnpm --filter './packages/*' --filter '!@kitshn/edge' --filter '!@kitshn/daemon' run test",
+      // A real sshd makes a fence of its own, and macOS allows none inside the fence of checks.sh.
+      run: `pnpm --filter './packages/*' --filter '!@kitshn/edge' --filter '!@kitshn/daemon' --filter '!kitshn' run test &&
+        VITEST_MAX_WORKERS=4 pnpm --filter kitshn run test --exclude 'src/v3/ssh-agent-real.test.ts'`,
     },
   ],
   // The tests of the installer start thousands of processes. A managed Mac needs 20 ms for each one, so GitHub runs them
@@ -63,46 +65,17 @@ export const parts: Readonly<Record<string, Part>> = Object.fromEntries<Part>([
 
 const seconds = (since: number) => `${Math.round((performance.now() - since) / 1000)} s`;
 
-/**
- * What a run with these failed parts means. `load` is the highest load of the Mac while the part ran. Tests run out of
- * time on an overloaded Mac, so a failure there proves nothing, and exit 75 gives the commit to the next machine.
- */
-export function resultOf(
-  failed: readonly { readonly name: string; readonly load: number }[],
-  processors: number,
-) {
-  const names = failed.map(({ name }) => name).join(", ");
-  const least = Math.floor(Math.min(...failed.map(({ load }) => load)));
-  if (failed.length === 0) return { code: 0, says: "All parts passed." };
-  if (least <= 2 * processors) return { code: 1, says: `These parts failed: ${names}.` };
-  return {
-    code: 75,
-    says: `This Mac was too busy (load ${least}, ${processors} processors): ${names} failed, so the next machine checks this commit.`,
-  };
-}
-
 /** Runs the parts side by side on at most half of the processors, because people and agents work on the same Mac. */
 async function runAll(names: readonly string[]) {
   const began = performance.now();
   const waiting = [...names];
   const alone = names.length === 1;
-  const failed: { name: string; end: string; load: number }[] = [];
-  const processors = availableParallelism();
-  let free = Math.max(2, Math.floor(processors / 2));
-  /** The highest load of the last minute that each running part saw. */
-  const loads = new Map<string, number>();
-  let highest = 0;
-  const look = () => {
-    const [load = 0] = loadavg();
-    highest = Math.max(highest, load);
-    for (const [name, before] of loads) loads.set(name, Math.max(before, load));
-  };
-  const looking = setInterval(look, 2000);
+  const failed: { name: string; end: string }[] = [];
+  let free = Math.max(2, Math.floor(availableParallelism() / 2));
 
   const run = (name: string, { takes, run: command }: Part) =>
     new Promise<void>((resolve) => {
       const since = performance.now();
-      loads.set(name, 0);
       // Side by side their lines would mix, so each part shows what it printed when it ends, and only if it failed.
       const stream = alone ? "inherit" : "pipe";
       // Nobody reads a note behind the name of a package.
@@ -112,9 +85,6 @@ async function runAll(names: readonly string[]) {
       for (const each of [child.stdout, child.stderr]) each?.on("data", (data: Buffer) => printed.push(data));
       child.on("close", (code) => {
         free += takes;
-        look();
-        const load = loads.get(name) ?? 0;
-        loads.delete(name);
         if (code !== 0) {
           const log = Buffer.concat(printed).toString("utf8");
           console.log(log);
@@ -123,7 +93,7 @@ async function runAll(names: readonly string[]) {
             .split("\n")
             .filter((line) => !line.startsWith("::"))
             .slice(-30);
-          failed.push({ name, end: end.join("\n"), load });
+          failed.push({ name, end: end.join("\n") });
         }
         console.log(`${code === 0 ? "passed" : "FAILED"}  ${name}  ${seconds(since)}`);
         resolve(more());
@@ -141,15 +111,16 @@ async function runAll(names: readonly string[]) {
     await Promise.all(now);
   };
   await more();
-  clearInterval(looking);
   if (waiting.length > 0) throw new Error(`These parts did not run: ${waiting.join(", ")}`);
 
   if (alone) return failed.length;
   for (const { name, end } of failed) console.log(`\nThe end of ${name}:\n${end}`);
-  const { code, says } = resultOf(failed, processors);
-  if (code !== 0 && process.env.KITSHN_WHY) writeFileSync(process.env.KITSHN_WHY, says);
-  console.log(`\n${seconds(began)}, load up to ${Math.round(highest)}. ${says}`);
-  return code;
+  const says = failed.length === 0 ? "" : `These parts failed: ${failed.map(({ name }) => name).join(", ")}.`;
+  // kitshn shows it beside the check.
+  if (says !== "" && process.env.KITSHN_WHY) writeFileSync(process.env.KITSHN_WHY, says);
+  // Tests that ran out of time at a high load say more about the Mac than about the commit.
+  console.log(`\n${seconds(began)}, load ${Math.round(loadavg()[0]!)}. ${says || "All parts passed."}`);
+  return failed.length;
 }
 
 if (import.meta.main) {
@@ -157,5 +128,5 @@ if (import.meta.main) {
   const wrong = names.filter((name) => !Object.hasOwn(parts, name));
   if (wrong.length > 0)
     throw new Error(`No part ${wrong.join(", ")}. The parts: ${Object.keys(parts).join(", ")}`);
-  process.exitCode = await runAll(names.length > 0 ? names : Object.keys(parts));
+  process.exitCode = (await runAll(names.length > 0 ? names : Object.keys(parts))) === 0 ? 0 : 1;
 }

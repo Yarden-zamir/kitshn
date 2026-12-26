@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { DAEMON_STAMP } from "../packages/edge/src/v3/daemon-version.ts";
 import { packRelease, stampRelease } from "../packages/edge/scripts/release.ts";
-import { parts, resultOf } from "./checks.ts";
+import { parts } from "./checks.ts";
 import { daemons as daemonFiles, fingerprint, select, verifiedRelease } from "./release.ts";
 
 // Each integration test can launch dozens of shell, jq and archive processes on a busy runner.
@@ -323,34 +323,24 @@ test("a commit gets the same checks from a Mac and from GitHub, and a Mac never 
     `\${{ github.event_name == 'pull_request' && ${head} == github.repository }}`,
   );
   expect(parts.packages!.run).toContain("--filter '!@kitshn/daemon'");
-  // What `edge` leaves out runs in the job `linux`, whose commands name the start of each path.
-  const left = [...parts.edge!.run.matchAll(/--exclude '(.+?)'/g)].map(([, glob]) => new Bun.Glob(glob!));
-  const linux = edge.jobs.linux!.steps.flatMap(({ run }) =>
-    run?.startsWith("pnpm --filter @kitshn/edge ")
-      ? run.split(" ").filter((word) => word.startsWith("src/"))
-      : [],
-  );
-  const files = [...new Bun.Glob("src/**/*.test.ts").scanSync(join(root, "packages/edge"))];
-  const only = files.filter((file) => left.some((glob) => glob.match(file)));
-  expect(only.length).toBeGreaterThan(0);
-  expect(only.filter((file) => !linux.some((start) => file.startsWith(start)))).toEqual([]);
-  expect(JSON.stringify(edge.jobs.linux)).toContain("pnpm --filter @kitshn/daemon run test");
-});
-
-test("a failure on an overloaded Mac gives the commit back, and any other failure is red", () => {
-  const run = (...loads: number[]) =>
-    resultOf(
-      loads.map((load, i) => ({ name: `part-${i + 1}`, load })),
-      18,
+  // What a part leaves out runs in the job `linux`, whose commands name the start of each path.
+  for (const [part, name, folder] of [
+    ["edge", "@kitshn/edge", "edge"],
+    ["packages", "kitshn", "kitshn"],
+  ] as const) {
+    const command = parts[part]!.run.slice(parts[part]!.run.indexOf(`--filter ${name} run test`));
+    const left = [...command.matchAll(/--exclude '(.+?)'/g)].map(([, glob]) => new Bun.Glob(glob!));
+    const linux = edge.jobs.linux!.steps.flatMap(({ run }) =>
+      run?.startsWith(`pnpm --filter ${name} `)
+        ? run.split(" ").filter((word) => word.startsWith("src/"))
+        : [],
     );
-  expect(run().code).toBe(0);
-  expect(run(36).code).toBe(1);
-  // One part failed while the Mac had time for it.
-  expect(run(113, 12)).toEqual({ code: 1, says: "These parts failed: part-1, part-2." });
-  expect(run(113.4)).toEqual({
-    code: 75,
-    says: "This Mac was too busy (load 113, 18 processors): part-1 failed, so the next machine checks this commit.",
-  });
+    const files = [...new Bun.Glob("src/**/*.test.ts").scanSync(join(root, "packages", folder))];
+    const only = files.filter((file) => left.some((glob) => glob.match(file)));
+    expect(only.length).toBeGreaterThan(0);
+    expect(only.filter((file) => !linux.some((start) => file.startsWith(start)))).toEqual([]);
+  }
+  expect(JSON.stringify(edge.jobs.linux)).toContain("pnpm --filter @kitshn/daemon run test");
 });
 
 test("a Mac that is busy or on its battery starts nothing and says why", () => {
