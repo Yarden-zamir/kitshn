@@ -129,6 +129,11 @@ describe("History of a Pause", () => {
     expect(words(f)).toEqual(["jo: Paused kitshn", "jo: Put kitshn in lockdown", "jo: Resumed kitshn"]);
     const [first] = entries(f);
     expect(await f.op("jo", "change.undo", { changeId: String(first!.id) })).toMatchObject({ ok: false });
+    // Then its row in History has no button for it either (`undoable` in history.ts).
+    const blocked = f.sql.exec(
+      "SELECT 1 FROM changes WHERE summary GLOB 'pause.set *' AND undo_blocked IS NOT NULL",
+    );
+    expect(blocked.toArray()).toHaveLength(3);
     expect(mode(f)).toBe("off");
   });
   for (const [way, several, who] of [
