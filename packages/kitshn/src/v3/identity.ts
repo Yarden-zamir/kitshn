@@ -12,7 +12,7 @@ import {
   type Credentials,
   type Fetch,
 } from "./client.ts";
-import { AskedError, isRecord, safeText, usage, type CliIo } from "./common.ts";
+import { AskedError, askLine, isRecord, safeText, usage, type CliIo } from "./common.ts";
 import { ACCESS_TOKEN_HEADER, jwtClaims, loginTokens, type LoginStore, type LoginTokens } from "./login.ts";
 
 const requestLink = (origin: string, id: string) => askLink(origin, id) + "?request=1";
@@ -385,7 +385,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
           `${view.id}  ${view.state}  ${view.names?.caller ?? view.caller} (${view.originDevice ?? "unknown device"})  ${view.op}  ${view.names?.target ?? view.target}  expires ${new Date(view.expiresAt).toISOString()}`,
         ),
       );
-      for (const text of [view.text, ...view.effects]) io.out("  " + safeText(text));
+      for (const text of [askLine(view.text), ...view.effects]) io.out("  " + safeText(text));
       for (const row of view.rows)
         io.out(
           safeText(
@@ -420,7 +420,11 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
         );
         const who = new Intl.ListFormat("en", { type: "conjunction" }).format(names);
         io.err(safeText(`Waiting for approval: ${requestLink(origin, id)}`));
-        io.err(safeText(names.length ? `Waiting for ${who} to approve: ${view.text}` : view.text));
+        io.err(
+          safeText(
+            names.length ? `Waiting for ${who} to approve: ${askLine(view.text)}` : askLine(view.text),
+          ),
+        );
         if (view.rows.some((row) => row.kind === "verification" && !row.answered))
           io.err("Verify this request on a device where you are signed in.");
         shown = true;

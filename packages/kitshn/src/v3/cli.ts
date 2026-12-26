@@ -2006,6 +2006,7 @@ export const OPTIONS = {
   notify: { type: "boolean" },
   json: { type: "boolean" },
   sh: { type: "string" },
+  script: { type: "string" },
   timeout: { type: "string" },
   "wait-for-approval": { type: "string" },
   user: { type: "string" },
@@ -2334,6 +2335,7 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
       json: values.json ?? false,
       timeoutMs: timeoutOf(values.timeout),
       sh: values.sh,
+      ...(values.script === undefined ? {} : { script: values.script }),
     };
     switch (command) {
       case "usage": {

@@ -1,5 +1,5 @@
 // K-815: `kitshn try` builds one app of the recipe file and runs it on this machine. It calls no kitshn server.
-import { type AddressInfo, createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { fail } from "./cli-error.ts";
 /** K-815: the wrangler that runs a static site or a Worker app here, pinned. npx downloads it, as esbuild (K-806). */
 export const WRANGLER = "wrangler@4.158.0";
@@ -24,14 +24,37 @@ export function pickApp<R>(
   return { key: picked, recipe };
 }
 
-/** Known limit: another program can take the port before the app does. Revisit when that happens; --port avoids it. */
-export function freePort(): Promise<number> {
-  return new Promise((done, failed) => {
-    const server = createServer();
-    server.once("error", failed);
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as AddressInfo;
-      server.close(() => done(port));
-    });
+/**
+ * No supported system gives these ports to a program by itself (see `LASTING_PORTS` of the daemon, which keeps the range
+ * above). A port that the system chose for a moment can belong to another program before its server listens.
+ */
+const PORTS = { first: 10_000, last: 19_999 } as const;
+let next = PORTS.first + Math.floor(Math.random() * (PORTS.last - PORTS.first + 1));
+
+/** Whether a program answers on this port of localhost. macOS lets two have one port when one listens on every address. */
+const answers = (port: number) =>
+  new Promise<boolean>((done) => {
+    const socket = connect({ host: "localhost", port });
+    const end = (is: boolean) => {
+      socket.destroy();
+      done(is);
+    };
+    socket.once("connect", () => end(true)).once("error", () => end(false));
+    // It neither answers nor refuses, so it is no port to choose.
+    socket.setTimeout(1000, () => end(true));
   });
+const canListen = (port: number) =>
+  new Promise<boolean>((done) => {
+    const server = createServer().once("error", () => done(false));
+    server.listen(port, "127.0.0.1", () => server.close(() => done(true)));
+  });
+
+/** A free port of loopback for a server that starts later. Each call of one process gives another one. */
+export async function freePort(): Promise<number> {
+  for (let tries = PORTS.last - PORTS.first; tries >= 0; tries--) {
+    const port = next;
+    next = port === PORTS.last ? PORTS.first : port + 1;
+    if (!(await answers(port)) && (await canListen(port))) return port;
+  }
+  return fail(`No port from ${PORTS.first} to ${PORTS.last} is free. Name one with --port.`);
 }

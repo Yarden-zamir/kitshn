@@ -116,6 +116,7 @@ import {
   speaksDoors,
   speaksApprovedPorts,
   speaksExactInput,
+  speaksScripts,
   type PolicyView,
   decodeDaemonMessage,
   decodeUpgradeMessage,
@@ -202,6 +203,7 @@ import {
   type RedeemResult,
   type StoreEnv,
   allOf,
+  SCRIPT_UPDATE,
 } from "./passes.ts";
 import { executionContext, type Broadcast } from "./events.ts";
 import { openLooks } from "./looks.ts";
@@ -549,6 +551,8 @@ interface Attachment {
   readonly kernel?: string;
   readonly placeId: CardId;
   readonly challenge: string;
+  /** When its answer passed. Missing on a socket from before kitshn kept it. */
+  readonly acceptedAt?: number;
   /**
    * `keyless`: only legacy daemons send status without a key (K-1708). `v3` and `legacy`: the answer
    * passed, and its protocol chose the path.
@@ -1102,6 +1106,14 @@ export class ConnectBridge {
     return speaksExactInput(this.socketOf(placeId)?.attachment.protocol ?? "");
   }
 
+  /** Why the connected daemon of the place takes no script, or null. */
+  scriptProblem(placeId: CardId): string | null {
+    const { os, protocol = "" } = this.socketOf(placeId)?.attachment ?? {};
+    if (os?.startsWith("win32"))
+      return "A script needs Linux or macOS, and this machine runs Windows. Copy the file with kitshn cp, then run the program that starts it.";
+    return speaksScripts(protocol) ? null : SCRIPT_UPDATE;
+  }
+
   /** K-638: the OS user that the connected daemon of the place runs as, or null. */
   osUser(placeId: CardId): string | null {
     return this.socketOf(placeId)?.attachment.user ?? null;
@@ -1270,6 +1282,7 @@ export class ConnectBridge {
       ...attachment,
       phase: speaksIdentityProjection(protocol) ? "v3" : "legacy",
       protocol,
+      acceptedAt: Date.now(),
     };
     socket.serializeAttachment(accepted);
     // The daemon drops what it did for its old connection, and the close of that one can come much later, or never.
@@ -1422,6 +1435,8 @@ export class ConnectBridge {
         };
         keep(socket, { ...nextBase, plugins: fitAttachment(message.plugins) });
         this.booted(attachment.placeId, message.bootId, message.installation);
+        if (message.jobs !== undefined && attachment.acceptedAt !== undefined)
+          this.endForgotten(attachment.placeId, new Set(message.jobs.map(String)), attachment.acceptedAt);
         if (attachment.version === null && speaksCopies(attachment.protocol ?? ""))
           this.copies.connected(attachment.placeId, message.installation);
         // The `place` sets follow the report; a change is a change of the map, so every tab reloads its Members.
@@ -1833,6 +1848,39 @@ export class ConnectBridge {
       this.mapChanged();
     if (!changed) return;
     this.exposuresChanged();
+  }
+
+  /**
+   * Ends the backups and restores that the machine does not know: the command went into a dead connection, or the daemon
+   * restarted in the middle. It sends the results that wait before its `status`. One that went out on this connection can
+   * still be on its way.
+   */
+  private endForgotten(placeId: CardId, known: ReadonlySet<string>, acceptedAt: number) {
+    const sql = this.ctx.storage.sql;
+    const gone = sql
+      .exec<{ id: string }>(
+        "SELECT id FROM jobs WHERE place_id = ? AND state = 'running' AND kind IN ('backup','restore')",
+        placeId,
+      )
+      .toArray()
+      .flatMap(({ id }) => {
+        const job = known.has(id) ? null : store.getJob(sql, id);
+        const sentAt = isRecord(job?.progress) ? job.progress["sentAt"] : undefined;
+        if (job === null || (typeof sentAt === "number" ? sentAt : job.createdAt) >= acceptedAt) return [];
+        const ended: store.Job = {
+          ...job,
+          state: "lost",
+          endedAt: Date.now(),
+          summary: `The machine does not know this ${job.kind} any more. It never got it, or it restarted in the middle. ${
+            job.kind === "restore"
+              ? "Look at the data of the app before you restore it again."
+              : "Start a new backup if you need one now."
+          }`,
+        };
+        store.putJob(sql, ended);
+        return [ended];
+      });
+    if (gone.length > 0) this.publish(gone.map(jobEvent));
   }
 
   private jobProgress(attachment: Attachment, message: Extract<DaemonV3Message, { type: "jobProgress" }>) {

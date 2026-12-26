@@ -74,13 +74,16 @@ describe("an event that runs something by itself on the approvals of several peo
     return { id: done.data.subscriptionId as string, request: asked.askId! };
   };
   let tags = 0;
-  const tag = (f: Fixture, name = "v1") =>
-    f.hears({
+  const tag = (f: Fixture, name = "v1") => {
+    // Each event has a time of its own, so the order of the runs is theirs.
+    f.advance(1);
+    return f.hears({
       id: `tag-${++tags}`,
       type: "github.tagged",
       subject: "shop",
       data: { repo: "acme/shop", repoId: "777", tag: name, sha: "a".repeat(40) },
     });
+  };
   const claim = async (f: Fixture) => {
     const { data } = await f.as({ verifier: "place", externalId: "box" }, "deliveries.claim", {
       pinnedRecipes: true,
@@ -435,7 +438,7 @@ describe("review 1002, each test says what should be true", () => {
       expect(
         await f.op("kim", "values.set", { cardId: "nas", key: "TOKEN", value: "x", preview: false }),
       ).toMatchObject({ ok: true });
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await f.done();
       expect(start).not.toHaveBeenCalled();
     });
   // Finding 6
@@ -792,8 +795,6 @@ describe("an event on approvals, step by step", () => {
     });
     return () => calls;
   };
-  const soon = <T>(work: Promise<T>) =>
-    Promise.race([work, new Promise<"hangs">((done) => setTimeout(() => done("hangs"), 1500))]);
   scenario("an ordinary run keeps its lease while Cloudflare does not answer", async (f) => {
     ready(f);
     await subscribe(f, {}, "owner");
@@ -801,9 +802,10 @@ describe("an event on approvals, step by step", () => {
     tag(f);
     const run = await claim(f);
     const prepares = slowly();
-    const beat = await soon(
-      f.as(place(), "deliveries.heartbeat", { deliveryId: run.deliveryId, attempt: run.attempt }),
-    );
+    const beat = await f.as(place(), "deliveries.heartbeat", {
+      deliveryId: run.deliveryId,
+      attempt: run.attempt,
+    });
     expect(prepares(), JSON.stringify(beat)).toBe(0);
     expect(beat).toMatchObject({ ok: true });
   });
@@ -813,7 +815,7 @@ describe("an event on approvals, step by step", () => {
     await approved(f, wake);
     tag(f);
     slowly();
-    expect(await soon(claim(f))).not.toBe("hangs");
+    expect(await claim(f)).not.toBeNull();
   });
   scenario("one on approvals holds a machine up for a moment at most", async (f) => {
     ready(f);
@@ -826,7 +828,9 @@ describe("an event on approvals, step by step", () => {
     expect(await claim(f)).toMatchObject({ event: { type: "github.tagged" } });
     expect(prepares()).toBe(0);
     const real = setTimeout;
-    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const now = Date.now();
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date"], now });
     try {
       const claimed = claim(f);
       for (let turns = 0; prepares() === 0 && turns < 500; turns++)
@@ -842,7 +846,7 @@ describe("an event on approvals, step by step", () => {
     await subscribe(f, {}, "owner");
     tag(f);
     const prepares = slowly();
-    expect(await soon(claim(f))).not.toBe("hangs");
+    expect(await claim(f)).not.toBeNull();
     expect(prepares()).toBe(0);
   });
 
@@ -2392,7 +2396,7 @@ describe("an event on approvals, step by step", () => {
     const prepares = slowly();
     for (let each = 0; each < 3; each++) {
       tag(f);
-      expect(await soon(claim(f)), `prepares ${prepares()}`).not.toBe("hangs");
+      expect(await claim(f), `prepares ${prepares()}`).not.toBeNull();
     }
   });
   scenario("an error of the preparation: ordinary events start, and the other one stays", async (f) => {
@@ -3134,6 +3138,7 @@ describe("what the hooks and webhooks of a Site keep to", () => {
     await call("waits");
     await due();
     expect(sent).toEqual(["waits"]);
+    f.advance(1);
     await end(f, request, "hook:contact");
     expect(await again(f, "hook:contact", "owner")).toMatchObject({ ok: true });
     await due();
@@ -4970,7 +4975,7 @@ describe("each entry of a request ends for itself", () => {
   const finish = async (f: Fixture, jobId: string, end: object = live) => {
     f.report(jobId, { kind: "start" });
     f.report(jobId, end as never);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await f.done();
   };
   const actionEnd = async (f: Fixture) => {
     const { data } = await f.op("owner", "actions.schedules", { cardId: "app" });
@@ -5018,7 +5023,7 @@ describe("each entry of a request ends for itself", () => {
     f.changed();
     // The machine was faster, so the app is live, and only what needs the app is over.
     f.report(data.jobId, live as never);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await f.done();
     expect(await ended(f)).toEqual({ check: null, release: null });
     expect(await actionEnd(f)).toBe("share");
     f.hears({ id: "after", type: "place.wake", subject: "box", data: { placeId: "box" } });
@@ -5062,7 +5067,7 @@ describe("each entry of a request ends for itself", () => {
       const noted = stands(f, request).filter(({ part }) => part).length;
       f.restart();
       f.report(data.jobId, live as never);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await f.done();
       expect([noted, await ended(f), await actionEnd(f)]).toEqual([
         expect.any(Number),
         { check: null, release: null },
@@ -5285,7 +5290,7 @@ describe("each entry of a request ends for itself", () => {
     expect(closes.size).toBe(1);
     expect(noted).toEqual([true]);
     f.report(done.data.jobId, { kind: "exit", code: 0, signal: null });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await f.done();
     const { data } = await f.op("owner", "actions.schedules", { cardId: "status" });
     const row = data.schedules.find((each: any) => each.actionName === "backup");
     expect(row === undefined ? "not there" : (row.approval?.ended?.why ?? null)).not.toBeNull();
@@ -6759,9 +6764,8 @@ describe("what the page of a request shows without a tap", () => {
       retainedReleases: ["r-2"],
     };
     f.report(data.jobId, { kind: "exit", code: 0, signal: null, deploy });
-    await expect
-      .poll(() => loadGraph(f.sql).cards.get("app" as never)?.capabilities)
-      .toHaveProperty("actions");
+    await f.done();
+    expect(loadGraph(f.sql).cards.get("app" as never)?.capabilities).toHaveProperty("actions");
     const two = { a: act("other", daily), b: act("more", { trigger: "webhook" }) };
     const seen = (await seenBy(f, await f.deployApp("b", { port: 22 }, { actions: two }))).split("\n");
     for (const power of ["can do everything on box", "every key of vault"])
@@ -6805,9 +6809,11 @@ describe("a request that somebody takes back is closed for ever", () => {
     const { askId } = await f.own("kim", "exec.run", { cardId: "box", argv: ["ls"], detach: true });
     f.sites.offline = true;
     await both(f, askId);
-    await expect
-      .poll(() => f.view("owner", askId!))
-      .toMatchObject({ state: "ready", why: expect.stringMatching("offline") });
+    await f.done();
+    expect(await f.view("owner", askId!)).toMatchObject({
+      state: "ready",
+      why: expect.stringMatching("offline"),
+    });
     return {
       askId: askId!,
       /** The machine is back, and kitshn tries again. */
@@ -6851,7 +6857,8 @@ describe("a request that somebody takes back is closed for ever", () => {
       const { starts } = await waiting(f);
       await during(f, async () => {});
       await starts();
-      await expect.poll(starts).toBe(1);
+      await f.done();
+      expect(await starts()).toBe(1);
     });
   }
 
@@ -7057,7 +7064,8 @@ for (const looked of [false, true])
       const { askId } = await f.own("kim", "exec.run", { cardId: "box", argv: ["ls"], detach: true });
       f.sites.offline = true;
       await both(f, askId);
-      await expect.poll(() => f.view("owner", askId!)).toMatchObject({ state: "ready" });
+      await f.done();
+      expect(await f.view("owner", askId!)).toMatchObject({ state: "ready" });
       f.pause(true);
       if (looked) await f.view("owner", askId!);
       const login = await f.post("kim", "/api/identity/capabilities", JSON.stringify({ version: 1 }));

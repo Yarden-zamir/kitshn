@@ -796,7 +796,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     arity: [1, Infinity],
     passthrough: true,
     usage: [
-      "run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [--detach] [--notify] [--json] [--timeout <s>] (-- <command...> | --sh <line>)",
+      "run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [--detach] [--notify] [--json] [--timeout <s>] (-- <command...> | --sh <line> | --script <file> [-- <arguments...>])",
       "run <machine> --sync [--dir <path>] [--out <path>]... [--cwd <subdir>] [--timeout <s>] (-- <command...> | --sh <line>)",
     ],
     args: ["machine"],
@@ -807,6 +807,14 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         completes: "text",
         not: ["--"],
         about: "run one quoted line in /bin/sh on Linux or macOS",
+      },
+      {
+        name: "script",
+        value: "file",
+        completes: "file",
+        not: ["sh", "sync"],
+        about:
+          "run a whole local script on Linux or macOS with the program of its first line, else sh (- for stdin)",
       },
       { name: "no-stdin", short: "n", about: "send no stdin", not: ["json"] },
       {
@@ -845,10 +853,15 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     examples: [
       "kitshn run my-box -- df -h",
       "kitshn run my-box --timeout 60 --sh 'pwd; ls'",
+      "kitshn run my-box --script deploy.sh -- staging",
       "kitshn run my-box --secrets personal -- ./deploy.sh",
       "kitshn run my-box --sync --out dist -- npm run build",
     ],
-    notes: ["It exits with the remote exit code, and 255 when kitshn itself fails."],
+    notes: [
+      "It exits with the remote exit code, and 255 when kitshn itself fails.",
+      "A script goes to the machine as it is, up to 64 KB, and no file of it stays there. Words after -- are its arguments.",
+      "On Linux and macOS a command also finds the folders of your login shell, after those of the system. So a tool that the system has in an older version, such as bash on macOS, still comes first.",
+    ],
   },
   {
     name: "draft",

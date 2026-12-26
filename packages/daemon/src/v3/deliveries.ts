@@ -5,10 +5,11 @@
 // kitshn may have given the delivery to another machine. A run longer than its `timeoutMs` is killed and retried.
 // An event with a file gets a copy of it first (event-file.ts), which goes again before the run ends.
 // The daemon does not update itself while a run goes on (`OpenRun`).
+// A run whose event type this version does not know goes back at once, as with `NOT_HERE_EXIT`, so another machine gets it.
 // Otherwise it ends with `deliveries.complete`; a complete that fails a few times is left, so the lease runs out and
 // `onLost` decides on the Worker (K-2105).
-import type { EventOpInput, EventOpOutput, Printed, RunEnd } from "@kitshn/core";
-import { NO_RECIPE_RUNTIME, namesCommit, namesUpload } from "@kitshn/core";
+import type { EventEnvelope, EventOpInput, EventOpOutput, Printed, RunEnd } from "@kitshn/core";
+import { NO_RECIPE_RUNTIME, NOT_HERE_EXIT, isEventType, namesCommit, namesUpload } from "@kitshn/core";
 import { KEEPALIVE_MS, LEASE_MS, type JobId } from "@kitshn/core/client";
 import { CommitRefused, NoCode } from "./event-checkout.ts";
 import type { EventFile, EventFiles } from "./event-file.ts";
@@ -16,7 +17,10 @@ import { type MachineOps, OpRefused, isTransient } from "./machine-ops.ts";
 import { errorText } from "./run.ts";
 
 type Checkpoint = Exclude<EventOpInput<"deliveries.heartbeat">["checkpoint"], undefined>;
-export type Lease = NonNullable<EventOpOutput<"deliveries.claim">["delivery"]>;
+type Claimed = NonNullable<EventOpOutput<"deliveries.claim">["delivery"]>;
+/** A run whose event this version knows. No other one reaches a handler. */
+export type Lease = Claimed & { readonly event: EventEnvelope };
+const isKnown = (claimed: Claimed): claimed is Lease => isEventType(claimed.event.type);
 export type Credentials = EventOpOutput<"deliveries.credentials">;
 export type HeartbeatStatus = EventOpOutput<"deliveries.heartbeat">["status"];
 
@@ -151,7 +155,7 @@ export class DeliveryWorker {
           const open = this.options.openRun?.();
           if (open === null) return this.#claimLater("an update of kitshn runs");
           const sentAt = this.#now;
-          let lease: Lease | null;
+          let lease: Claimed | null;
           try {
             const pinnedRecipes = this.options.canRunRecipes?.() ?? true;
             lease = (await this.options.ops("deliveries.claim", { pinnedRecipes })).delivery;
@@ -198,7 +202,7 @@ export class DeliveryWorker {
     this.#claimRetry.unref?.();
   }
 
-  async #run(lease: Lease, claimedAt: number, open?: OpenRun): Promise<void> {
+  async #run(lease: Claimed, claimedAt: number, open?: OpenRun): Promise<void> {
     const { ops, log } = this.options;
     const name = `delivery ${lease.deliveryId} (attempt ${lease.attempt})`;
     const controller = new AbortController();
@@ -316,11 +320,18 @@ export class DeliveryWorker {
   }
 
   async #outcome(
-    lease: Lease,
+    lease: Claimed,
     signal: AbortSignal,
     heartbeat: HandlerRun["heartbeat"],
     tell: Pick<HandlerRun, "printed" | "commandEnded" | "gettingCode">,
   ): Promise<RunEnd> {
+    if (!isKnown(lease))
+      return {
+        _tag: "exited",
+        code: NOT_HERE_EXIT,
+        signal: null,
+        why: `this kitshn is too old for ${lease.event.type}`.slice(0, 300),
+      };
     const { handler } = lease;
     if (
       lease.execution?.target !== "machine" ||
