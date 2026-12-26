@@ -451,6 +451,8 @@ export function sharingPatch(before: PolicyRows, after: PolicyRows): RowPatch[] 
 
 export const encodePatch = (patch: readonly RowPatch[]): store.Json => Schema.encodeSync(Patch)(patch);
 
+/** Who made a change, when, and its summary in History. */
+export type Made = { at: number; member: string; summary: string };
 export interface StoredChange {
   readonly id: number;
   readonly patch: readonly RowPatch[];
@@ -462,16 +464,17 @@ export interface StoredChange {
  */
 export function readChange(
   sql: SqlStorage,
-  id: number,
-): (StoredChange & { undoBlocked: string | null }) | null {
+  change: number,
+): (StoredChange & Made & { undoBlocked: string | null }) | null {
   const [row] = sql
-    .exec<{ id: number; patch: string; undo_blocked: string | null }>(
-      "SELECT id, patch,undo_blocked FROM changes WHERE id = ?",
-      id,
+    .exec<{ id: number; patch: string; undo_blocked: string | null } & Made>(
+      "SELECT id, patch, undo_blocked, at, member, summary FROM changes WHERE id = ?",
+      change,
     )
     .toArray();
   if (row === undefined) return null;
-  return { id: row.id, patch: decodePatch(row.patch), undoBlocked: row.undo_blocked };
+  const { id, at, member, summary, undo_blocked: undoBlocked } = row;
+  return { id, at, member, summary, patch: decodePatch(row.patch), undoBlocked };
 }
 
 /** The patch of a stored `changes` row. A row that does not decode throws. */

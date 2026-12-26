@@ -50,6 +50,12 @@
   line-height: 1.22;
   text-wrap: pretty;
 }
+.decision-title-cut {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
 .decision-title:focus-visible,
 .decision-outcome:focus-visible {
   outline: none;

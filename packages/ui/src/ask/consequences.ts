@@ -2,6 +2,7 @@
 // packages/core/src/ask.ts). The kind of each line, Undo and the access come from there: nothing here reads a meaning
 // from a text. What the Worker does not state counts as "cannot be undone" and "access time not stated".
 import {
+  KITSHN_ROOM_ID,
   lastsAnHour,
   LINE_KINDS,
   mayFold,
@@ -391,8 +392,12 @@ export function mustsOf(ask: AskView): Must[] {
 export const undoable = ({ undo, lines }: AskDecision) =>
   undo === "history" && !lines.some((line) => line.kind === "final" || isUnread(line));
 
-/** People, groups and devices belong to the whole kitshn, so the page names no Room. Undo has no button for them either. */
-export const aboutPeople = (op: string) => /^(member|device)\./.test(op);
+/**
+ * People, groups and devices belong to the whole kitshn, and so does the Undo of a change of them. Then neither the Room nor
+ * the level says anything. Undo has no button for people and devices either.
+ */
+export const aboutPeople = (op: string, room: string | null | undefined) =>
+  /^(member|device)\./.test(op) || (op === "change.undo" && room === KITSHN_ROOM_ID);
 
 const HOUR = 3_600_000;
 const span = (ms: number) => {

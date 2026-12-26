@@ -1456,7 +1456,15 @@ const roomOf = (graph: Graph, on: Target) =>
     ? graph.rooms.get(on.targetId)?.parentRoomId
     : graph.cards.get(on.targetId)?.roomId) ?? null;
 /** Who may open and use what, before a change and after it. Only the finished map shows that for each kind of change. */
-function mapEffects(before: Graph, after: Graph, op: string, now: number, sees: Sees) {
+function mapEffects(
+  before: Graph,
+  after: Graph,
+  op: string,
+  now: number,
+  sees: Sees,
+  /** What another part of the page says already. */
+  saidElsewhere: (grant: Grant) => boolean,
+) {
   const lines: AskLine[] = [];
   const add = (text: string) => lines.push(line.change(text));
   const gained: { readonly endsAt: number | null }[] = [];
@@ -1519,6 +1527,7 @@ function mapEffects(before: Graph, after: Graph, op: string, now: number, sees: 
     for (const grant of without(next, held)) {
       const more = widens(before, held, after, grant);
       if (more) gained.push(grant);
+      if (saidElsewhere(grant)) continue;
       lines.push(
         line[more && grant.leafId === EVERYONE_MEMBER_ID ? "open" : "change"](
           `${showValue(nameOf(after, grant.leafId))} ${was ? "gains" : "inherits"} ${source(after, grant)}${which(grant)}`,
@@ -1578,12 +1587,13 @@ export function proposedEffects(
   sees: Sees = () => false,
   /** Several people read what it needs in words, under Details. */
   inWords = false,
+  saidElsewhere: (grant: Grant) => boolean = () => false,
 ): Proposal {
   // The effects of a page (`pageAsk`) name what it adds and who can open it.
   if (spec.publish) return { lines: [], gained: [] };
   const graph = reviewGraph(ordinary);
   if (spec.share) return shareEffects(graph, spec.share, sees);
-  const map = finished && mapEffects(graph, reviewGraph(finished), spec.op, now, sees);
+  const map = finished && mapEffects(graph, reviewGraph(finished), spec.op, now, sees, saidElsewhere);
   const lines: AskLine[] = [...(map?.lines ?? [])];
   let headline = map && moves.has(spec.op) ? map.lines[0]?.text : undefined;
   const add = (...texts: string[]) => lines.push(...texts.map(line.change));

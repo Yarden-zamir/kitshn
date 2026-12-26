@@ -292,13 +292,13 @@ export interface Start {
  */
 export type Need = Target & { readonly level: Level; readonly op?: string | null };
 
+/** What a one-time review says, for everybody or for the ones who read it. */
+export type Reviewed = readonly AskLine[] | ((reads: Reads) => readonly AskLine[]);
+
 /**
  * The methods use method syntax on purpose: it lets a handler of a narrow input sit in a record of `PluginOp`. The
  * registry decodes the input with `input` before it calls `requires` or `run`, so the narrow type holds.
  */
-/** What a one-time review says, for everybody or for the ones who read it. */
-export type Reviewed = readonly AskLine[] | ((reads: Reads) => readonly AskLine[]);
-
 interface OpBase<I extends Schema.Top> {
   readonly input: I;
   /** The lowest level that `requires` asks for. `plugins.list` shows it; the rule reads `requires` only. */

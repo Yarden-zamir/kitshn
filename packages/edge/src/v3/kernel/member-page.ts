@@ -14,7 +14,9 @@ import {
   line,
   Said,
   said,
+  utcTime,
   type AskLine,
+  type Grant,
   type Graph,
   type JsonObject,
   type LeafMember,
@@ -27,6 +29,7 @@ import {
   type Verifier,
   type Wire,
 } from "@kitshn/core";
+import { changeText } from "@kitshn/core/change-text";
 import { CHANGES_MEMBERS, automaticMemberships } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { allSee, askNames } from "./ask-names.ts";
@@ -753,18 +756,44 @@ export function undoGains(map: Graph, finished: Graph, now: number): MemberId[] 
     ...splitsOf(plan).flatMap((split) => partGainers(split, now)),
   ];
 }
-/** What the page of an Undo says about people. What they get on each place stands there already (`mapEffects`). */
+/** The people of kitshn itself keep their groups, and a guest comes and goes with a share, which says so itself. */
+const isOwn = (member: Member) =>
+  !(member.kind === "set" && member.managedBy !== undefined) && !(member.kind === "leaf" && member.guest);
+interface Difference {
+  readonly member: Member;
+  /** Missing: this Member is new. */
+  readonly was: Member | undefined;
+  readonly joins: readonly MemberId[];
+  readonly leaves: readonly MemberId[];
+}
+/** What is different about people between two maps. */
+const differences = (before: Members, after: Members): readonly Difference[] =>
+  [...after.values()].filter(isOwn).flatMap((member) => {
+    const was = before.get(member.id);
+    const inside = childrenOf(member);
+    const previous = was ? childrenOf(was) : [];
+    const joins = inside.filter((id) => !previous.includes(id));
+    const leaves = previous.filter((id) => !inside.includes(id) && after.has(id));
+    const same =
+      was?.name === member.name &&
+      joins.length + leaves.length === 0 &&
+      !(member.kind === "leaf" && was.kind === "leaf" && loginText(member).text !== loginText(was).text);
+    return same ? [] : [{ member, was, joins, leaves }];
+  });
+const gone = (before: Members, after: Members) =>
+  [...before.values()].filter((member) => isOwn(member) && !after.has(member.id));
+
+/** What the page of an Undo says about people, and who controls everything by it. */
 export function undoLines(
   map: Graph,
   finished: Graph,
   caller: MemberId,
-  sees: Sees,
+  { sees, shown }: Reads,
   now: number,
 ): readonly AskLine[] {
-  const plan = undone(map, finished);
+  const plan = undone(shown(map), shown(finished));
   const { graph, before, after } = plan;
   const name = nameIn(graph, after);
-  const old = nameIn(reviewGraph(map), before);
   const lines: AskLine[] = [];
   for (const login of loginsIn(after)) {
     const acts = actsAgain(plan, login);
@@ -777,24 +806,55 @@ export function undoLines(
   }
   for (const split of splitsOf(plan)) lines.push(...apartLines(split, sees, now));
   const add = (text: Said) => lines.push(line.change(text.text));
-  // A guest comes and goes with a share, which says so itself.
-  const own = (member: Member) =>
-    !(member.kind === "set" && member.managedBy !== undefined) && !(member.kind === "leaf" && member.guest);
-  for (const member of [...before.values()].filter(own))
-    if (!after.has(member.id)) add(said`Delete ${old(member.id)}`);
-  for (const member of [...after.values()].filter(own)) {
-    const was = before.get(member.id);
-    const inside = childrenOf(member);
-    const previous = was ? childrenOf(was) : [];
+  for (const { id } of gone(before, after)) add(said`Delete ${nameIn(reviewGraph(map), before)(id)}`);
+  for (const { member, was, joins, leaves } of differences(before, after)) {
     if (was === undefined) add(said`Bring back ${name(member.id)}`);
     else if (was.name !== member.name) add(said`Rename ${was.name} to ${member.name}`);
-    const joins = inside.filter((id) => !previous.includes(id));
-    const leaves = previous.filter((id) => !inside.includes(id) && after.has(id));
     if (joins.length > 0) add(said`Add to ${name(member.id)}: ${joins.map(name)}`);
     if (leaves.length > 0) add(said`Take out of ${name(member.id)}: ${leaves.map(name)}`);
   }
   return lines;
 }
+/** Whether the red part of an Undo says this already: somebody who controls everything by it. */
+export function saysInRed(map: Graph, finished: Graph, now: number): (grant: Grant) => boolean {
+  const plan = undone(map, finished);
+  const whole = new Set(
+    loginsIn(plan.after).flatMap(({ id }) =>
+      newFor(plan, id, false, now)
+        .wires.filter(controlsAll)
+        .map((wire) => `${id} ${wire.id}`),
+    ),
+  );
+  return ({ leafId, source }) => whole.has(`${leafId} ${source.wireId}`);
+}
+
+const TIMES = { full: utcTime, clock: utcTime };
+/** What a change did, for the title of its Undo: in the words for people, or else in the ones of History. */
+export function changeWords(map: Graph, finished: Graph, summary: string): Said {
+  // Before the Undo is after the change.
+  const { graph: old, before: after, after: before } = undone(map, finished);
+  const graph = reviewGraph(map);
+  const name = (id: string) =>
+    (graph.members.has(id as MemberId) ? nameIn(graph, after) : nameIn(old, before))(id);
+  const several = (ids: readonly MemberId[]) =>
+    ids.length > 2 ? oneOf(`${ids.length} people`) : said`${ids.map(name)}`;
+  const away = gone(before, after);
+  const changed = differences(before, after);
+  const [first] = changed;
+  if (away.length === 1) return said`Deleted ${name(away[0]!.id)}`;
+  const added = changed.filter(({ was }) => was === undefined);
+  if (added.length === 1) return said`Added ${name(added[0]!.member.id)}`;
+  if (away.length + added.length > 0 || changed.length !== 1 || first === undefined)
+    return said`${changeText(summary, graph, TIMES)}`;
+  const { member, was, joins, leaves } = first;
+  if (joins.length > 0 && leaves.length > 0) return said`Changed who is in ${name(member.id)}`;
+  if (joins.length > 0) return said`Added ${several(joins)} to ${name(member.id)}`;
+  if (leaves.length > 0) return said`Took ${several(leaves)} out of ${name(member.id)}`;
+  return was!.name === member.name
+    ? said`Changed the sign-in of ${name(member.id)}`
+    : said`Renamed ${was!.name} to ${member.name}`;
+}
+
 /** The Access tokens that an Undo gives back to logins. */
 export function tokensBack(sql: SqlStorage, graph: Graph, patch: readonly RowPatch[]): readonly AskLine[] {
   return patch.flatMap((entry) => {

@@ -12,7 +12,7 @@ import {
   type RequestResponse,
   type RequestView,
 } from "@kitshn/core/client";
-import { AccessEnds } from "./AskParts.tsx";
+import { AccessEnds, Title } from "./AskParts.tsx";
 import { useEffect, useRef, useState } from "react";
 import { plain, RequestText } from "./RequestText.tsx";
 import { SignOut } from "./SignOut.tsx";
@@ -256,6 +256,7 @@ function Review(props: RequestPromptProps) {
       : {}),
   };
   const access = accessText(decision.access, request.op);
+  const people = aboutPeople(request.op, request.target.replace(/^room:/, ""));
   const rows = request.rows.map((row) => ({
     ...row,
     expired: row.validUntil !== null && row.validUntil <= now,
@@ -323,14 +324,16 @@ function Review(props: RequestPromptProps) {
         ) : sent.headline === null ? (
           <RequestTitle request={request} />
         ) : (
-          <RequestText value={sent.headline} />
+          <Title op={request.op}>
+            <RequestText value={sent.headline} />
+          </Title>
         )
       }
       lead={leadOf(decision)}
       why={request.intent === undefined ? null : plain(request.intent)}
       pills={
         <>
-          {!aboutPeople(request.op) && (
+          {!people && (
             <Pill icon="card">
               <RequestText value={namesOf(request).target} />
             </Pill>
@@ -345,7 +348,7 @@ function Review(props: RequestPromptProps) {
               Can be undone
             </Pill>
           )}
-          {decision.undo === "call" && !aboutPeople(request.op) && <Pill icon="undo">Undo by hand</Pill>}
+          {decision.undo === "call" && !people && <Pill icon="undo">Undo by hand</Pill>}
           {!ended && request.expiresAt - now < 10 * 60_000 && (
             <Pill icon="clock" tone="warning">
               {countdown(request.expiresAt - now)} left to decide
