@@ -260,6 +260,22 @@ class Authority implements RequestAuthority {
       "refuse"
     );
   }
+  asked(review: Review, actor: Actor) {
+    const { caller, argsHash, identity } = review.origin;
+    if (actor.leaf === EVERYONE_MEMBER_ID || actor.leaf !== caller) return false;
+    // `identity` holds the leaf and the email address or key behind it, and not the account that an owner groups it in.
+    // A change of shares keeps no asker once something about it changed. Only a person asks for one.
+    const asker = this.kernel.identity(locate(review)) ?? {
+      memberId: actor.leaf as MemberId,
+      plugin: null,
+      preview: false,
+    };
+    const source = this.source(review);
+    return (
+      !!source.actor(asker.memberId) &&
+      source.origin(asker, this.s.auth.installation, { op: review.op, argsHash }).identity === identity
+    );
+  }
   visible(review: Review, actor: Actor) {
     if (actor.leaf === EVERYONE_MEMBER_ID || (!this.plans.has(review.origin) && !this.origin(review)))
       return false;

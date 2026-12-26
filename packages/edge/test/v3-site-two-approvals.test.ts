@@ -18014,6 +18014,27 @@ describe("who may take a request back", () => {
     expect(f.requests()).toEqual(["cancelled"]);
   });
 
+  scenario("not another person whom an owner gave the same Member later", async (f) => {
+    f.share(TWO, { who: "kim" });
+    const { askId } = await f.deploy(FILES, undefined, "kim");
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "kim",
+      verifier: "person",
+      externalId: "sam@example.com",
+      body: {},
+    });
+    expect((await cancel(f, askId!)).error).toEqual({ code: "not-found", message: `No Ask ${askId}.` });
+    expect(f.requests()).toEqual([null]);
+  });
+
+  byRun("a workflow run takes its own request back", async (f) => {
+    const { askId } = await f.run("1");
+    const own = await f.run("1", FILES, { name: "ask.cancel", input: { askId } });
+    expect(own).toMatchObject({ ok: true });
+    expect(f.requests()).toEqual(["cancelled"]);
+  });
+
   scenario("whoever asked needs no passkey, and hears how it ended", async (f) => {
     f.share(TWO, { who: "kim" });
     const { askId } = await f.deploy(FILES, undefined, "kim");
